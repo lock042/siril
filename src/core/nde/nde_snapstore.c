@@ -454,6 +454,17 @@ static gboolean pick_all(nde_snap *s, gpointer user) {
 	return TRUE;
 }
 
+/* @edit->record_id is a FLOOR, not a position: callers pass the smallest id
+ * among the chain members at-or-after the edit (nde_chain_invalidation_floor),
+ * because ids are not ordered by position.
+ *
+ * Only the POST branch ever fires.  The pool holds nothing but replay
+ * deposits, which are POST-tagged; PRE and redo-POST tags belong to undo
+ * entries, which are not pool members and are never collected here.  Those
+ * stay correct only because nde_edit_finish() flushes the undo stack after
+ * every committed edit (nde_replay.c) — an undo entry surviving an edit would
+ * keep a PRE/POST state of the old chain indexed in the registry, where
+ * nde_edit_restart_state() would find it.  Keep that flush. */
 static gboolean pick_invalidated(nde_snap *s, gpointer user) {
 	const snap_tag *edit = user;
 	if (s->tag.item_id != edit->item_id)
@@ -464,17 +475,33 @@ static gboolean pick_invalidated(nde_snap *s, gpointer user) {
 }
 
 void nde_snapstore_deposit(const nde_state *state, gint item_id, gint64 record_id) {
-	if (!state || record_id <= 0 || com.pref.nde_cache_mb <= 0)
+	if (!state || record_id <= 0)
+		return;
+	snap_tag t = { item_id, record_id, TRUE };
+
+	/* Whatever the pool held under this tag describes the state BEFORE the
+	 * step that is depositing now, so it goes first — before the budget test
+	 * and before the write, either of which may stop this deposit.  Otherwise
+	 * a skipped deposit (budget 0) or a failed one (full swap directory)
+	 * leaves the older state indexed under the new one's tag, and the next
+	 * edit restarts from it.  Unrefs outside the lock, as always. */
+	GPtrArray *doomed = g_ptr_array_new();
+	g_mutex_lock(&store_mutex);
+	pool_collect_locked(doomed, pick_same_tag, &t);
+	g_mutex_unlock(&store_mutex);
+	pool_release(doomed);
+
+	if (com.pref.nde_cache_mb <= 0)
 		return;
 	nde_snap *s = nde_snap_create(state);   /* I/O outside the lock */
 	if (!s)
 		return;
 	nde_snap_set_tag(s, item_id, record_id, TRUE);
 
-	snap_tag t = { item_id, record_id, TRUE };
-	GPtrArray *doomed = g_ptr_array_new();
+	doomed = g_ptr_array_new();
 	g_mutex_lock(&store_mutex);
-	/* replace any same-tag pool entry, then insert at MRU */
+	/* A concurrent same-tag deposit may have landed while we wrote: replace
+	 * it, then insert at MRU. */
 	pool_collect_locked(doomed, pick_same_tag, &t);
 	g_queue_push_head(&pool, s);   /* pool takes the initial ref */
 	pool_bytes += s->bytes;

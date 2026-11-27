@@ -69,9 +69,13 @@ void nde_retention_notice_reset(void) {
 
 void nde_retention_enforce(void) {
 	gint64 budget = nde_retention_budget_bytes();
-	if (budget <= 0)
-		return;   /* deposits are already suppressed; reconstruction data is all
-		           * that is left, and that is kept whatever the budget says */
+	if (budget <= 0) {
+		/* Deposits are suppressed, and a budget lowered to 0 mid-session
+		 * must not leave an already-populated pool in place: the cache goes,
+		 * reconstruction data stays whatever the budget says. */
+		nde_snapstore_pool_purge();
+		return;
+	}
 
 	/* Serialised so two workers finishing together cannot both reclaim for the
 	 * same overshoot and announce it twice. */

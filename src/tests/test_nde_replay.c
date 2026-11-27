@@ -31,6 +31,7 @@
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_replay.h"
+#include "core/nde/nde_retention.h"
 #include "core/nde/nde_snapstore.h"
 #include "core/op_descriptor.h"
 #include "core/op_descriptors.h"
@@ -2413,6 +2414,137 @@ Test(nde_replay, edit_at_inserts_a_step_and_replays_forward) {
 	assert_pixels_bit_exact(gfit, expected, "edit-at-apply");
 
 	clearfits(expected); free(expected);
+	golden_teardown(NULL, f);
+}
+
+/* ---- F2: pool invalidation is positional, not by id ---- */
+
+/* A Tier-A member that is valid in the chain but fails when it is replayed:
+ * a zero-size crop deserializes fine and is refused by its hook. */
+static gint64 append_failing_crop(void) {
+	nde_record *rec = nde_record_new();
+	rec->op_id = g_strdup(op_desc_crop.id);
+	rec->op_version = op_desc_crop.version;
+	rec->tier = NDE_TIER_A;
+	rec->scope = NDE_SCOPE_CANVAS;
+	rec->target_item_id = -1;
+	rec->params = g_strdup("x=0;y=0;w=0;h=0");
+	return nde_history_append(rec);
+}
+
+static void deposit_current(gint64 record_id) {
+	nde_state st = { .pix = gfit };
+	nde_snapstore_deposit(&st, -1, record_id);
+	cr_assert(nde_snapstore_has(-1, record_id, TRUE), "fixture: deposit %" G_GINT64_FORMAT, record_id);
+}
+
+/* [1,2,3,4] reordered to positions [1,3,2,4]: member 2 now sits AFTER 3 but
+ * has the smaller id.  An amend of 3 whose replay fails on the last member
+ * must leave no pool state for anything at-or-after 3's position — the
+ * trial re-deposited POST(3) and POST(2) for a chain that was never
+ * committed. */
+Test(nde_replay, failed_amend_after_reorder_evicts_by_position) {
+	com.pref.nde_cache_mb = 256;
+	fits *f = flis_test_make_mono_fits(16, 12, 0.f);
+	fill_mono_gradient(f);
+	gfit = f;
+
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);   /* 1 */
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(20.f)), 0);   /* 2 */
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(30.f)), 0);   /* 3 */
+	cr_assert_eq(append_failing_crop(), 4);
+	gchar *err = NULL;
+	cr_assert(nde_history_reorder(3, 2, &err), "reorder: %s", err ? err : "?");
+	gint64 want[] = { 1, 3, 2, 4 };
+	assert_log_order(want, 4, "after reorder");
+
+	for (gint64 id = 1; id <= 4; id++)
+		deposit_current(id);
+
+	cr_assert(reserve_thread());
+	gboolean ok = nde_amend_execute(3, "beta=35;offset=0;human=0;clip_mode=1", &err);
+	unreserve_thread();
+	cr_assert_not(ok, "the zero-size crop must fail the trial replay");
+	g_clear_pointer(&err, g_free);
+
+	cr_assert_not(nde_snapstore_has(-1, 3, TRUE), "POST(3) survived");
+	cr_assert_not(nde_snapstore_has(-1, 2, TRUE), "POST(2), positioned after 3, survived");
+	cr_assert_not(nde_snapstore_has(-1, 4, TRUE), "POST(4) survived");
+	cr_assert(nde_snapstore_has(-1, 1, TRUE), "POST(1) is before the edit and stays");
+	golden_teardown(NULL, f);
+}
+
+/* An insertion before member 2 of [1,2,3] takes id 4 at position 1.  The
+ * forward replay re-deposits POST(2) and then fails on 3: neither POST(2)
+ * nor POST(3) may survive, although both ids are below first_inserted. */
+Test(nde_replay, failed_insertion_evicts_by_position) {
+	com.pref.nde_cache_mb = 256;
+	fits *f = flis_test_make_mono_fits(16, 12, 0.f);
+	fill_mono_gradient(f);
+	gfit = f;
+
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);   /* 1 */
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(20.f)), 0);   /* 2 */
+	cr_assert_eq(append_failing_crop(), 3);
+
+	gchar *err = NULL;
+	cr_assert(reserve_thread());
+	cr_assert(nde_edit_at_begin_execute(2, &err), "begin failed: %s", err ? err : "?");
+	unreserve_thread();
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(30.f)), 0);   /* 4, inserted */
+	gint64 want[] = { 1, 4, 2, 3 };
+	assert_log_order(want, 4, "while open");
+
+	for (gint64 id = 1; id <= 3; id++)
+		deposit_current(id);
+
+	cr_assert(reserve_thread());
+	gboolean ok = nde_edit_at_end_execute(TRUE, &err);
+	unreserve_thread();
+	cr_assert_not(ok, "the zero-size crop must fail the forward replay");
+	g_clear_pointer(&err, g_free);
+
+	cr_assert_not(nde_snapstore_has(-1, 2, TRUE), "POST(2) survived the failed insertion");
+	cr_assert_not(nde_snapstore_has(-1, 3, TRUE), "POST(3) survived the failed insertion");
+	cr_assert(nde_snapstore_has(-1, 1, TRUE), "POST(1) is before the insertion and stays");
+	golden_teardown(NULL, f);
+}
+
+/* A deposit that cannot be written must not leave the previous state under
+ * its tag: the step that deposits has changed what that tag means. */
+Test(nde_replay, failed_deposit_clears_its_tag) {
+	com.pref.nde_cache_mb = 256;
+	fits *f = flis_test_make_mono_fits(8, 8, 0.25f);
+	gfit = f;
+	deposit_current(7);
+
+	gchar *real = break_swap_dir();
+	nde_state st = { .pix = f };
+	nde_snapstore_deposit(&st, -1, 7);
+	restore_swap_dir(real);
+	cr_assert_not(nde_snapstore_has(-1, 7, TRUE),
+	              "a failed deposit left the older state under its tag");
+	golden_teardown(NULL, f);
+}
+
+/* Same for a deposit skipped because the budget was set to 0 mid-session —
+ * and enforcing a budget of 0 empties the pool. */
+Test(nde_replay, zero_budget_clears_tag_and_purges_pool) {
+	com.pref.nde_cache_mb = 256;
+	fits *f = flis_test_make_mono_fits(8, 8, 0.25f);
+	gfit = f;
+	deposit_current(7);
+	deposit_current(8);
+
+	com.pref.nde_cache_mb = 0;
+	nde_state st = { .pix = f };
+	nde_snapstore_deposit(&st, -1, 7);
+	cr_assert_not(nde_snapstore_has(-1, 7, TRUE));
+	cr_assert(nde_snapstore_has(-1, 8, TRUE), "only the deposited tag goes");
+
+	nde_retention_enforce();
+	cr_assert_eq(nde_snapstore_pool_bytes(), 0, "budget 0 must purge the pool");
+	cr_assert_not(nde_snapstore_has(-1, 8, TRUE));
 	golden_teardown(NULL, f);
 }
 

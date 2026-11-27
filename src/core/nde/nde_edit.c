@@ -1215,6 +1215,14 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 	/* Taken BEFORE the log is touched, because a delete removes the very
 	 * record the position would be measured against (cascade_derived_masks). */
 	const gint64 unchanged_upto = nde_log_predecessor(item_id, record_id);
+	if (!new_params)
+		boundary = (guint)pos_idx;   /* the deleted member's former index */
+	/* The pool floor is POSITIONAL: ids are not ordered by position (an
+	 * earlier reorder or insertion leaves members after the edit with smaller
+	 * ids), so the edited record's own id would let some of them survive.
+	 * The smallest id among every member at-or-after the boundary, and the
+	 * edited record itself (for a delete it is no longer a member). */
+	const gint64 inval_floor = nde_chain_invalidation_floor(chain, boundary, record_id);
 	/* Convergence C3 invalidation, BEFORE replay: pool states at-or-after
 	 * the edit describe the OLD chain and must not survive (they are never
 	 * consulted as restarts for THIS edit, but they would be stale for the
@@ -1222,14 +1230,12 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 	 * Joint factors likewise: the trial replays against a log that is not
 	 * yet committed, so factors cached before it must not leak in — and the
 	 * ones the trial caches must not survive a failed commit (below). */
-	nde_snapstore_invalidate_from(item_id, record_id);
+	nde_snapstore_invalidate_from(item_id, inval_floor);
 	nde_joint_cache_invalidate();
 	/* Restart from the LATEST cached state at-or-before the edit (undo/redo
 	 * entries, prior deposits, barrier checkpoints) rather than always the
 	 * tail start — the frozen prefix's effect is embodied in the restart
 	 * pixels either way. */
-	if (!new_params)
-		boundary = (guint)pos_idx;   /* the deleted member's former index */
 	guint start_idx = 0;
 	nde_state *start = nde_edit_restart_state(chain, boundary, record_id, &start_idx, err);
 	nde_replay_arm_position(start, chain);
@@ -1245,7 +1251,7 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 		/* Deposits made by a failed replay describe an uncommitted chain —
 		 * drop them along with anything else at-or-after the edit.  Factors
 		 * the trial cached describe the uncommitted params — same fate. */
-		nde_snapstore_invalidate_from(item_id, record_id);
+		nde_snapstore_invalidate_from(item_id, inval_floor);
 		nde_joint_cache_invalidate();
 		gui_iface.set_progress(PROGRESS_RESET, _("Edit failed — nothing was changed"));
 		return FALSE;
@@ -1279,6 +1285,9 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 	};
 	if (!nde_commit_replayed(&commit, edit_log_commit, &log_change, err)) {
 		g_array_unref(joint_targets);
+		/* The trial succeeded but was not committed: its deposits describe a
+		 * chain the log does not hold. */
+		nde_snapstore_invalidate_from(item_id, inval_floor);
 		gui_iface.set_progress(PROGRESS_RESET, _("Edit failed — nothing was changed"));
 		return FALSE;
 	}
@@ -1759,12 +1768,7 @@ gboolean nde_reorder_execute(gint64 record_id, gint64 anchor_id, gboolean after,
 	 * members (over-eviction is safe — the pool is cache). */
 	gint64 boundary_pre_id =
 			((const nde_record *)g_ptr_array_index(chain->records, min_idx))->record_id;
-	gint64 inval_min = boundary_pre_id;
-	for (guint i = min_idx; i < chain->records->len; i++) {
-		const nde_record *rec = g_ptr_array_index(chain->records, i);
-		if (rec->record_id < inval_min)
-			inval_min = rec->record_id;
-	}
+	gint64 inval_min = nde_chain_invalidation_floor(chain, min_idx, 0);
 
 	/* Log-side target: a GLOBAL before-id for nde_history_reorder — the
 	 * live record right after the anchor for an 'after' move (0 = end). */

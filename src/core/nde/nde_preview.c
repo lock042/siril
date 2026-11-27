@@ -1090,6 +1090,26 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 			break;
 		}
 	}
+	/* The pool floor for this edit, by POSITION: the inserted records took
+	 * the largest ids in the log while landing mid-chain, so first_inserted
+	 * as a floor would evict nothing positioned after the insertion.  From
+	 * the earliest inserted member (or the anchor, if none of them is a
+	 * member); from 0 — the whole item's pool — if neither can be found. */
+	gint64 inval_floor = 0;
+	{
+		guint from = k >= 0 ? (guint)k : G_MAXUINT;
+		for (guint i = 0; i < chain->records->len && i < from; i++) {
+			const nde_record *rec = g_ptr_array_index(chain->records, i);
+			for (guint j = 0; j < inserted->len; j++) {
+				if (rec->record_id == g_array_index(inserted, gint64, j)) {
+					from = i;
+					break;
+				}
+			}
+		}
+		if (from != G_MAXUINT)
+			inval_floor = nde_chain_invalidation_floor(chain, from, first_inserted);
+	}
 	nde_state *result = NULL;
 	if (k < 0) {
 		*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " is no longer part of this image's history"),
@@ -1106,7 +1126,7 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 		 * holds its true pixels again, and the cascade overwrites them with
 		 * the recomputed merge. */
 		gui_iface.set_progress(0.f, _("Recomputing edit history..."));
-		nde_snapstore_invalidate_from(item_id, first_inserted);
+		nde_snapstore_invalidate_from(item_id, inval_floor);
 		clearfits(saved);
 		free(saved);
 		saved = NULL;
@@ -1122,7 +1142,7 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 		gui_iface.set_progress(0.f, _("Recomputing edit history..."));
 		/* Cached states at or after the insertion describe the pre-insert
 		 * lineage; the replay re-deposits fresh ones as it goes. */
-		nde_snapstore_invalidate_from(item_id, first_inserted);
+		nde_snapstore_invalidate_from(item_id, inval_floor);
 		/* A positionless state: a chain that moves the layer is refused an
 		 * insertion point in the first place (apv_begin_execute), so there is
 		 * no position to restart from — and the layer's current one is not it,
@@ -1138,7 +1158,7 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 			clearfits(saved);
 			free(saved);
 		}
-		nde_snapstore_invalidate_from(item_id, first_inserted);
+		nde_snapstore_invalidate_from(item_id, inval_floor);
 		/* The target already holds the true pixels; take the log back to
 		 * match them so the two never disagree. */
 		nde_history_drop_records(inserted);

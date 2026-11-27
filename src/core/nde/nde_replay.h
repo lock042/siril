@@ -141,6 +141,17 @@ void nde_chain_free(nde_chain *chain);
  */
 gboolean nde_item_has_pixel_history(gint item_id);
 
+/**
+ * Smallest record id among @chain's members at positions >= @from_idx, and
+ * @also (ignored when 0).  The floor to pass to nde_snapstore_invalidate_from()
+ * for an edit at position @from_idx: record ids are not positional (an
+ * insertion takes the next id at a mid-log position, a reorder moves a record
+ * without renumbering), so the edited record's own id is not a safe floor.
+ * Returns @also when no member is at or after @from_idx, and 0 — evict the
+ * item's whole pool — when that leaves nothing.
+ */
+gint64 nde_chain_invalidation_floor(const nde_chain *chain, guint from_idx, gint64 also);
+
 /* ---- policy predicates (shared by the History panel and edit_execute) ----
  * POLICY only: these answer "could this record ever be edited / deleted?"
  * from the record's own kind, so the UI can grey out buttons without a

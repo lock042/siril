@@ -125,12 +125,17 @@ nde_state *nde_snapstore_lookup(gint item_id, gint64 record_id, gboolean post);
 /* ---- LRU cache pool ---------------------------------------------------- */
 
 /** Deposit @state as POST(@record_id) for @item_id into the pool (replaces
- *  any same-tag pool entry; evicts LRU over budget; no-op when the budget
- *  pref is 0).  Failures are silent — the pool is cache, not correctness. */
+ *  any same-tag pool entry; evicts LRU over budget).  The same-tag entry is
+ *  evicted FIRST, so when the budget pref is 0 or the write fails the tag is
+ *  left empty rather than holding an older state.  Failures are silent — the
+ *  pool is cache, not correctness. */
 void nde_snapstore_deposit(const nde_state *state, gint item_id, gint64 record_id);
 
-/** Invalidation rule for an edit at position @record_id of @item_id:
- *  evict pool entries POST(K >= record_id) and PRE(K > record_id). */
+/** Invalidation rule for an edit of @item_id: evict pool entries
+ *  POST(K >= @record_id) and PRE(K > @record_id).  @record_id is an id FLOOR,
+ *  not a position — pass nde_chain_invalidation_floor() for the edit's chain
+ *  position, never the edited record's own id (ids are not positional).
+ *  0 evicts every pool entry of the item. */
 void nde_snapstore_invalidate_from(gint item_id, gint64 record_id);
 
 /** Evict pool entries tagged with @record_id (the record was deleted or

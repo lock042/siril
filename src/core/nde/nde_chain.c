@@ -436,6 +436,16 @@ static gboolean record_is_pixel_step_of(const nde_record *rec, gint item_id,
 	}
 }
 
+gint64 nde_chain_invalidation_floor(const nde_chain *chain, guint from_idx, gint64 also) {
+	gint64 floor = also;
+	for (guint i = from_idx; chain && i < chain->records->len; i++) {
+		const nde_record *rec = g_ptr_array_index(chain->records, i);
+		if (floor == 0 || rec->record_id < floor)
+			floor = rec->record_id;
+	}
+	return floor;
+}
+
 gboolean nde_item_has_pixel_history(gint item_id) {
 	/* The snapshot is the only lock taken (the history leaf, briefly): no
 	 * checkpoint lookups, no descriptor parsing, no script hashing — which is
