@@ -116,6 +116,85 @@ static void deregister_locked(nde_snap *s) {
 /* Swap payload (I/O only — no lock)                                       */
 /* ======================================================================= */
 
+/* Largest single transfer.  Linux moves at most 0x7ffff000 bytes per
+ * read()/write() call and Windows' _read/_write take an unsigned int, so a
+ * payload over 2 GiB (a 16000x12000 RGB float image is 2.3 GiB) must be
+ * moved in pieces.  Settable for tests, which need the loop to run on a
+ * payload small enough to allocate. */
+#define SNAP_IO_CHUNK ((size_t)1 << 30)
+static size_t snap_io_chunk = SNAP_IO_CHUNK;
+
+void nde_swap_set_io_chunk_for_tests(size_t chunk) {
+	snap_io_chunk = chunk ? MIN(chunk, SNAP_IO_CHUNK) : SNAP_IO_CHUNK;
+}
+
+gboolean nde_swap_write_all(int fd, const void *buf, size_t n) {
+	const char *p = buf;
+	while (n > 0) {
+		size_t want = MIN(n, snap_io_chunk);
+#ifdef _WIN32
+		int got = _write(fd, p, (unsigned int)want);
+#else
+		ssize_t got = write(fd, p, want);
+#endif
+		if (got < 0) {
+			if (errno == EINTR)
+				continue;
+			return FALSE;   /* errno from write() */
+		}
+		if (got == 0) {
+			/* No progress and no error: nothing more will fit. */
+			errno = ENOSPC;
+			return FALSE;
+		}
+		p += got;
+		n -= (size_t)got;
+	}
+	return TRUE;
+}
+
+/* Positional: never touches the fd's shared offset, so two threads reading
+ * one snapshot cannot interleave each other's lseek and read. */
+gboolean nde_swap_read_all(int fd, void *buf, size_t n) {
+	char *p = buf;
+	guint64 off = 0;
+	while (n > 0) {
+		size_t want = MIN(n, snap_io_chunk);
+#ifdef _WIN32
+		HANDLE h = (HANDLE)_get_osfhandle(fd);
+		if (h == INVALID_HANDLE_VALUE) {
+			errno = EBADF;
+			return FALSE;
+		}
+		/* A synchronous handle honours the OVERLAPPED offset, which makes
+		 * this a positional read like pread(). */
+		OVERLAPPED ov = { 0 };
+		ov.Offset     = (DWORD)(off & 0xffffffffu);
+		ov.OffsetHigh = (DWORD)(off >> 32);
+		DWORD got = 0;
+		if (!ReadFile(h, p, (DWORD)want, &got, &ov)) {
+			errno = EIO;
+			return FALSE;
+		}
+#else
+		ssize_t got = pread(fd, p, want, (off_t)off);
+		if (got < 0) {
+			if (errno == EINTR)
+				continue;
+			return FALSE;   /* errno from pread() */
+		}
+#endif
+		if (got == 0) {
+			errno = EIO;   /* end of file before the payload ended: truncated */
+			return FALSE;
+		}
+		p += got;
+		off += (guint64)got;
+		n -= (size_t)got;
+	}
+	return TRUE;
+}
+
 static void swap_mark_delete_on_close(int fd, const gchar *path) {
 #ifndef _WIN32
 	(void)fd;
@@ -158,13 +237,14 @@ nde_snap *nde_snap_create(const nde_state *st) {
 
 	size_t n = (size_t)src->naxes[0] * src->naxes[1] * src->naxes[2];
 	size_t bytes = n * (src->type == DATA_USHORT ? sizeof(WORD) : sizeof(float));
-	errno = 0;
-	ssize_t written = (src->type == DATA_USHORT) ?
-			write(fd, src->data, bytes) : write(fd, src->fdata, bytes);
-	if (written < (ssize_t)bytes) {
+	const void *payload = (src->type == DATA_USHORT) ? (const void *)src->data
+	                                                 : (const void *)src->fdata;
+	if (!nde_swap_write_all(fd, payload, bytes)) {
+		int err = errno;
 		siril_log_error(_("File I/O Error: Unable to write snapshot swap file: [%s]\n"),
-		                strerror(errno));
+		                strerror(err));
 		g_close(fd, NULL);
+		errno = err;
 		return NULL;
 	}
 
@@ -234,14 +314,7 @@ nde_state *nde_snap_read(const nde_snap *s) {
 	out->orig_bitpix = s->orig_bitpix;
 
 	void *dst = (s->type == DATA_USHORT) ? (void *)out->data : (void *)out->fdata;
-	if (lseek(s->fd, 0, SEEK_SET) == (off_t)-1) {
-		siril_log_error(_("nde snapstore: error seeking swap file: [%s]\n"), strerror(errno));
-		clearfits(out);
-		free(out);
-		return NULL;
-	}
-	errno = 0;
-	if (read(s->fd, dst, s->bytes) < (ssize_t)s->bytes) {
+	if (!nde_swap_read_all(s->fd, dst, (size_t)s->bytes)) {
 		siril_log_error(_("nde snapstore: read failed with error [%s]\n"), strerror(errno));
 		clearfits(out);
 		free(out);
@@ -266,10 +339,20 @@ nde_state *nde_snap_read(const nde_snap *s) {
 int nde_snap_read_into(const nde_snap *s, fits *dst) {
 	if (!s || !dst)
 		return 1;
-	if (lseek(s->fd, 0, SEEK_SET) == (off_t)-1) {
-		siril_log_error(_("nde snapstore: error seeking swap file: [%s]\n"), strerror(errno));
+	/* Into a fresh buffer first: a failed read must leave @dst exactly as it
+	 * was — its dimensions, type and pixels — not with the snapshot's dims
+	 * over a realloc'd, partly filled buffer. */
+	void *buf = malloc((size_t)s->bytes);
+	if (!buf) {
+		PRINT_ALLOC_ERR;
 		return 1;
 	}
+	if (!nde_swap_read_all(s->fd, buf, (size_t)s->bytes)) {
+		siril_log_error(_("nde snapstore: read failed with error [%s]\n"), strerror(errno));
+		free(buf);
+		return 1;
+	}
+
 	size_t n = (size_t)s->rx * s->ry;
 	dst->rx = dst->naxes[0] = s->rx;
 	dst->ry = dst->naxes[1] = s->ry;
@@ -278,18 +361,9 @@ int nde_snap_read_into(const nde_snap *s, fits *dst) {
 	dst->type = s->type;
 	dst->orig_bitpix = s->orig_bitpix;
 
-	errno = 0;
 	if (s->type == DATA_USHORT) {
-		WORD *newdata = realloc(dst->data, s->bytes);
-		if (!newdata) {
-			PRINT_ALLOC_ERR;
-			return 1;
-		}
-		dst->data = newdata;
-		if (read(s->fd, dst->data, s->bytes) < (ssize_t)s->bytes) {
-			siril_log_error(_("nde snapstore: read failed with error [%s]\n"), strerror(errno));
-			return 1;
-		}
+		free(dst->data);
+		dst->data = buf;
 		dst->pdata[RLAYER] = dst->data;
 		if (dst->naxes[2] > 1) {
 			dst->pdata[GLAYER] = dst->data + n;
@@ -298,16 +372,8 @@ int nde_snap_read_into(const nde_snap *s, fits *dst) {
 			dst->pdata[GLAYER] = dst->pdata[BLAYER] = dst->pdata[RLAYER];
 		}
 	} else {
-		float *newdata = realloc(dst->fdata, s->bytes);
-		if (!newdata) {
-			PRINT_ALLOC_ERR;
-			return 1;
-		}
-		dst->fdata = newdata;
-		if (read(s->fd, dst->fdata, s->bytes) < (ssize_t)s->bytes) {
-			siril_log_error(_("nde snapstore: read failed with error [%s]\n"), strerror(errno));
-			return 1;
-		}
+		free(dst->fdata);
+		dst->fdata = buf;
 		dst->fpdata[RLAYER] = dst->fdata;
 		if (dst->naxes[2] > 1) {
 			dst->fpdata[GLAYER] = dst->fdata + n;

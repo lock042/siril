@@ -94,6 +94,23 @@ int nde_snap_read_into(const nde_snap *s, fits *dst);
 /** On-disk payload size in bytes (for budgets/diagnostics). */
 gint64 nde_snap_size(const nde_snap *s);
 
+/* ---- swap-file transfer helpers (also used by core/undo.c) -------------- */
+
+/** Write all @n bytes of @buf to @fd at its current offset, in chunks of at
+ *  most 1 GiB, retrying on EINTR.  FALSE on failure with errno set (ENOSPC
+ *  when a write makes no progress), so a short write is never success. */
+gboolean nde_swap_write_all(int fd, const void *buf, size_t n);
+
+/** Read exactly @n bytes from offset 0 of @fd into @buf, positionally
+ *  (pread / an OVERLAPPED offset): the fd's shared offset is not used, so
+ *  concurrent readers of one file are safe.  FALSE with errno set on error,
+ *  EIO when the file ends early. */
+gboolean nde_swap_read_all(int fd, void *buf, size_t n);
+
+/** Tests only: cap one transfer at @chunk bytes (0 restores the default) so
+ *  the chunk loop runs on a small payload. */
+void nde_swap_set_io_chunk_for_tests(size_t chunk);
+
 /* ---- tag registry ------------------------------------------------------ */
 
 /**

@@ -17,9 +17,13 @@
  * invalidation, stats.
  */
 
+#include <errno.h>
+#include <signal.h>
 #include <string.h>
+#include <sys/resource.h>
 
 #include <criterion/criterion.h>
+#include <glib/gstdio.h>
 
 #include "core/nde/nde_snapstore.h"
 #include "tests/flis_test_helpers.h"
@@ -35,6 +39,7 @@ static void setup(void) {
 }
 
 static void teardown(void) {
+	nde_swap_set_io_chunk_for_tests(0);
 	nde_snapstore_pool_purge();
 	flis_test_cleanup_com();
 }
@@ -282,5 +287,123 @@ Test(nde_snapstore, same_tag_deposit_replaces) {
 	nde_snapstore_stats_t st;
 	nde_snapstore_stats(&st);
 	cr_assert_eq(st.evictions, 1, "the replaced entry counts as one eviction");
+	clearfits(f); free(f);
+}
+
+/* ---- F3: whole transfers, positional reads ---------------------------- */
+
+/* A payload moved in many pieces — what every snapshot over 1 GiB does — must
+ * come back bit-exact through both readers.  An odd chunk size splits floats
+ * across transfers. */
+Test(nde_snapstore, chunked_transfer_roundtrip) {
+	nde_swap_set_io_chunk_for_tests(997);
+	fits *f = make_fixture(100, 80, 0.2f);
+	nde_snap *s = nde_snap_create(&(nde_state){ .pix = f });
+	cr_assert_not_null(s);
+
+	fits *back = nde_state_release(nde_snap_read(s));
+	cr_assert_not_null(back);
+	cr_assert(memcmp(back->fdata, f->fdata, 8000 * sizeof(float)) == 0);
+	clearfits(back); free(back);
+
+	fits *into = flis_test_make_mono_fits(3, 3, 0.f);
+	cr_assert_eq(nde_snap_read_into(s, into), 0);
+	cr_assert_eq(into->rx, 100);
+	cr_assert(memcmp(into->fdata, f->fdata, 8000 * sizeof(float)) == 0);
+	clearfits(into); free(into);
+
+	nde_snap_unref(s);
+	clearfits(f); free(f);
+}
+
+/* A file-size limit makes the first write SHORT and the next fail: that must
+ * be a failure with errno saying why, not success and not "[Success]". */
+static void limit_file_size(rlim_t bytes) {
+	signal(SIGXFSZ, SIG_IGN);   /* EFBIG instead of the signal */
+	struct rlimit rl = { bytes, bytes };
+	struct rlimit cur;
+	cr_assert_eq(getrlimit(RLIMIT_FSIZE, &cur), 0);
+	rl.rlim_max = cur.rlim_max;
+	cr_assert_eq(setrlimit(RLIMIT_FSIZE, &rl), 0);
+}
+
+Test(nde_snapstore, short_write_is_failure_with_errno) {
+	limit_file_size(10000);
+	fits *f = make_fixture(100, 80, 0.2f);   /* 32000 bytes */
+
+	errno = 0;
+	nde_snap *s = nde_snap_create(&(nde_state){ .pix = f });
+	cr_assert_null(s, "a truncated snapshot must not be created");
+	cr_assert_eq(errno, EFBIG, "errno must say why (got %d: %s)", errno, strerror(errno));
+	cr_assert_eq(nde_snapstore_total_bytes(), 0);
+
+	/* The helper directly, with a chunk that ends exactly on the limit. */
+	nde_swap_set_io_chunk_for_tests(5000);
+	gchar *path = g_build_filename(com.pref.swap_dir, "nde-short-XXXXXX", NULL);
+	int fd = g_mkstemp(path);
+	cr_assert(fd >= 0);
+	g_unlink(path);
+	g_free(path);
+	errno = 0;
+	cr_assert_not(nde_swap_write_all(fd, f->fdata, 32000));
+	cr_assert_eq(errno, EFBIG);
+	cr_assert(nde_swap_write_all(fd, f->fdata, 0), "nothing to write is success");
+	close(fd);
+	clearfits(f); free(f);
+}
+
+/* Reading back a file that is shorter than the payload is EIO, not a
+ * partly filled buffer reported as success. */
+Test(nde_snapstore, short_read_is_failure) {
+	gchar *path = g_build_filename(com.pref.swap_dir, "nde-trunc-XXXXXX", NULL);
+	int fd = g_mkstemp(path);
+	cr_assert(fd >= 0);
+	g_unlink(path);
+	g_free(path);
+	char data[100] = { 1 };
+	cr_assert(nde_swap_write_all(fd, data, sizeof(data)));
+	char back[200];
+	errno = 0;
+	cr_assert_not(nde_swap_read_all(fd, back, sizeof(back)));
+	cr_assert_eq(errno, EIO);
+	cr_assert(nde_swap_read_all(fd, back, sizeof(data)));
+	cr_assert(memcmp(back, data, sizeof(data)) == 0);
+	close(fd);
+}
+
+/* Two threads reading one snapshot through its single kept-open fd.  With a
+ * shared offset (lseek + read) the reads interleave and return each other's
+ * bytes with no error; positional reads cannot. */
+typedef struct {
+	nde_snap   *snap;
+	const fits *want;
+	gint        mismatches;
+} reader_ctx;
+
+static gpointer reader_thread(gpointer p) {
+	reader_ctx *c = p;
+	size_t n = (size_t)c->want->rx * c->want->ry;
+	for (int i = 0; i < 1000; i++) {
+		fits *back = nde_state_release(nde_snap_read(c->snap));
+		if (!back || memcmp(back->fdata, c->want->fdata, n * sizeof(float)))
+			g_atomic_int_inc(&c->mismatches);
+		if (back) { clearfits(back); free(back); }
+	}
+	return NULL;
+}
+
+Test(nde_snapstore, concurrent_readers_see_the_same_pixels) {
+	/* Many transfers per read, so the threads get every chance to collide. */
+	nde_swap_set_io_chunk_for_tests(512);
+	fits *f = make_fixture(64, 48, 0.4f);
+	nde_snap *s = nde_snap_create(&(nde_state){ .pix = f });
+	cr_assert_not_null(s);
+	reader_ctx ctx = { s, f, 0 };
+	GThread *a = g_thread_new("reader-a", reader_thread, &ctx);
+	GThread *b = g_thread_new("reader-b", reader_thread, &ctx);
+	g_thread_join(a);
+	g_thread_join(b);
+	cr_assert_eq(ctx.mismatches, 0, "%d of 2000 reads returned wrong pixels", ctx.mismatches);
+	nde_snap_unref(s);
 	clearfits(f); free(f);
 }

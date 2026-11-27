@@ -106,8 +106,7 @@ static int undo_build_mask_swapfile(fits *fit) {
 			return -2;
 	}
 
-	errno = 0;
-	if (-1 == write(fd, fit->mask->data, n_pixels * elem_size)) {
+	if (!nde_swap_write_all(fd, fit->mask->data, n_pixels * elem_size)) {
 		siril_log_error(_("File I/O Error: Unable to write mask swap file: [%s]\n"), strerror(errno));
 		g_close(fd, NULL);
 		return -2;
@@ -145,16 +144,17 @@ static int undo_build_swapfile_named(fits *fit, char **out_filename) {
 	}
 
 	size_t size = fit->naxes[0] * fit->naxes[1] * fit->naxes[2];
-	errno = 0;
-	ssize_t written = -1;
+	gboolean ok = FALSE;
+	errno = EINVAL;   /* neither pixel type: nothing was written */
 	if (fit->type == DATA_USHORT)
-		written = write(fd, fit->data, size * sizeof(WORD));
+		ok = nde_swap_write_all(fd, fit->data, size * sizeof(WORD));
 	else if (fit->type == DATA_FLOAT)
-		written = write(fd, fit->fdata, size * sizeof(float));
+		ok = nde_swap_write_all(fd, fit->fdata, size * sizeof(float));
+	int err = errno;
 
 	g_close(fd, NULL);
-	if (written < 0) {
-		siril_log_error(_("File I/O Error: Unable to write swap file: [%s]\n"), strerror(errno));
+	if (!ok) {
+		siril_log_error(_("File I/O Error: Unable to write swap file: [%s]\n"), strerror(err));
 		g_unlink(nameBuff);
 		g_free(nameBuff);
 		return 1;
@@ -194,11 +194,11 @@ static int undo_build_mask_swapfile_named(fits *fit, char **out_filename) {
 			return 1;
 	}
 
-	errno = 0;
-	ssize_t written = write(fd, fit->mask->data, n_pixels * elem_size);
+	gboolean ok = nde_swap_write_all(fd, fit->mask->data, n_pixels * elem_size);
+	int err = errno;
 	g_close(fd, NULL);
-	if (written < 0) {
-		siril_log_error(_("File I/O Error: Unable to write mask swap file: [%s]\n"), strerror(errno));
+	if (!ok) {
+		siril_log_error(_("File I/O Error: Unable to write mask swap file: [%s]\n"), strerror(err));
 		g_unlink(nameBuff);
 		g_free(nameBuff);
 		return 1;
@@ -244,12 +244,12 @@ static int undo_build_lmask_swapfile(layermask_t *lm,
 	}
 
 	size_t total = lm->w * lm->h * elem_size;
-	errno = 0;
-	ssize_t written = write(fd, lm->data, total);
+	gboolean ok = nde_swap_write_all(fd, lm->data, total);
+	int err = errno;
 	g_close(fd, NULL);
-	if (written < 0) {
+	if (!ok) {
 		siril_log_error(_("File I/O Error: Unable to write lmask swap file: [%s]\n"),
-		                strerror(errno));
+		                strerror(err));
 		g_unlink(nameBuff);
 		g_free(nameBuff);
 		return 1;
@@ -273,9 +273,9 @@ static void *read_swap_file(const char *filename, size_t expected) {
 	}
 	void *buf = malloc(expected);
 	if (!buf) { PRINT_ALLOC_ERR; g_close(fd, NULL); return NULL; }
-	ssize_t got = read(fd, buf, expected);
+	gboolean ok = nde_swap_read_all(fd, buf, expected);
 	g_close(fd, NULL);
-	if (got < (ssize_t)expected) {
+	if (!ok) {
 		siril_log_error(_("Undo: short read on swap file %s\n"), filename);
 		free(buf);
 		return NULL;
@@ -675,11 +675,6 @@ static int undo_get_mask_data(fits *fit, historic *hist) {
 		return 0;
 	}
 
-	if (lseek(hist->mask_fd, 0, SEEK_SET) == (off_t)-1) {
-		printf("Error seeking mask swap file: [%s]\n", strerror(errno));
-		return 1;
-	}
-
 	/* Allocate or reallocate mask structure */
 	if (!fit->mask) {
 		fit->mask = calloc(1, sizeof(mask_t));
@@ -709,8 +704,7 @@ static int undo_get_mask_data(fits *fit, historic *hist) {
 		return 1;
 	}
 
-	errno = 0;
-	if (read(hist->mask_fd, buf, size) < (ssize_t)size) {
+	if (!nde_swap_read_all(hist->mask_fd, buf, size)) {
 		printf("Undo Read of mask failed with error [%s]\n", strerror(errno));
 		free(buf);
 		return 1;
