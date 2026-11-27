@@ -1046,7 +1046,9 @@ void star_synthetic_activate(GSimpleAction *action, GVariant *parameter, gpointe
 static void align_activate(rgb_align_method m, const char *summary) {
 	if (!rgb_align_prerequisites_met(m))
 		return;
-	int undo_err = undo_save_state(gfit, "%s", summary);
+	int undo_err = undo_save_state_or_ask(gfit, TRUE, "%s", summary);
+	if (undo_err == UNDO_SAVE_ABORT)
+		return;   /* the user chose not to run it without undo */
 	rgb_align_and_capture(m, undo_err, summary);
 }
 

@@ -35,6 +35,7 @@
 
 #include <string.h>
 
+#include "core/gui_iface.h"
 #include "core/siril.h"
 #include "gui-gtk4/callbacks.h"
 #include "gui-gtk4/dialogs.h"
@@ -658,6 +659,47 @@ gboolean siril_confirm_dialog_async(gchar *title, gchar *msg, gchar *button_acce
     execute_idle_and_wait_for_it(confirm_dialog_idle, &data);
 
     return data.result;
+}
+
+/* The undo state of an operation could not be saved.  Abort is button 0 —
+ * the default and what Escape/close give — because it is the one choice
+ * that changes nothing. */
+struct undo_failed_dialog_data {
+	const gchar *what;
+	int result;
+};
+
+static gboolean undo_failed_dialog_idle(gpointer p) {
+	struct undo_failed_dialog_data *d = p;
+	GtkWindow *parent = siril_get_active_window();
+	if (!GTK_IS_WINDOW(parent)) {
+		message_dialog_init_statics();
+		parent = msg_control_window;
+	}
+	GtkAlertDialog *ad = gtk_alert_dialog_new(_("The undo state could not be saved"));
+	gchar *detail = g_strdup_printf(
+		_("%s cannot be undone if it goes ahead: its starting state could not "
+		  "be written to the swap directory (it may be full).\n\n"
+		  "Abort to leave the image unchanged."), d->what);
+	gtk_alert_dialog_set_detail(ad, detail);
+	g_free(detail);
+	const char *btns[] = { _("_Abort"), _("Continue _without undo"),
+	                       _("Continue and _don't ask again"), NULL };
+	gtk_alert_dialog_set_buttons(ad, btns);
+	gtk_alert_dialog_set_default_button(ad, 0);
+	gtk_alert_dialog_set_cancel_button(ad, 0);
+	int r = alert_choose_sync(ad, parent);
+	g_object_unref(ad);
+	d->result = (r == 1) ? UNDO_FAIL_CONTINUE
+	          : (r == 2) ? UNDO_FAIL_CONTINUE_ALWAYS
+	                     : UNDO_FAIL_ABORT;
+	return FALSE;
+}
+
+int siril_undo_save_failed_dialog(const gchar *what) {
+	struct undo_failed_dialog_data d = { what, UNDO_FAIL_ABORT };
+	execute_idle_and_wait_for_it(undo_failed_dialog_idle, &d);
+	return d.result;
 }
 
 gboolean siril_confirm_dialog_and_remember(gchar *title, gchar *msg, gchar *button_accept, gboolean *user_data) {

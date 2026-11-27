@@ -1639,6 +1639,7 @@ void siril_register_gui_iface(void) {
 	gui_iface.message_dialog        = impl_message_dialog;
 	gui_iface.message_dialog_modal  = impl_message_dialog_modal;
 	gui_iface.confirm_dialog        = impl_confirm_dialog;
+	gui_iface.undo_save_failed_dialog = siril_undo_save_failed_dialog;
 	gui_iface.confirm_dialog_with_avi_bayer = impl_confirm_dialog_with_avi_bayer;
 	gui_iface.open_dialog            = impl_open_dialog;
 	gui_iface.close_dialog           = impl_close_dialog;

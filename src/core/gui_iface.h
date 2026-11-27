@@ -108,6 +108,13 @@ typedef enum {
 } ActionResult;
 
 /* ── Group C: Message type ───────────────────────────────────────────────── */
+/* Answers of the undo_save_failed_dialog slot. */
+typedef enum {
+	UNDO_FAIL_ABORT = 0,
+	UNDO_FAIL_CONTINUE = 1,
+	UNDO_FAIL_CONTINUE_ALWAYS = 2,   /* and don't ask again this session */
+} undo_fail_answer;
+
 /* Toolkit-neutral replacement for GtkMessageType used in the dialog slot. */
 typedef enum {
 	SIRIL_MSG_INFO,
@@ -157,6 +164,10 @@ typedef struct {
 	/* Returns TRUE if the user clicked the accept button. */
 	gboolean (*confirm_dialog)(const char *title, const char *msg,
 	                           const char *button_accept);
+	/* The undo state for @what could not be saved: ask whether to go on
+	 * without it.  Returns an undo_fail_answer.  Callable from worker
+	 * threads (blocks until answered).  Headless stub: continue. */
+	int      (*undo_save_failed_dialog)(const char *what);
 	/* Same, but embeds a Bayer-pattern combo. On Accept, fills
 	 * *avi_bayer_pattern with the chosen `enum mpp_avi_bayer` value
 	 * (0..5; 0 = Auto). Headless stub auto-accepts with AUTO. */

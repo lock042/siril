@@ -1767,6 +1767,11 @@ gpointer generic_image_worker(gpointer p) {
 	gchar *history = NULL;
 	gchar *summary = NULL;
 	gboolean undo_state = FALSE;
+	/* The undo entry, built BEFORE the hook from the live fits and pushed only
+	 * once the result is installed (undo.h, prepare / commit).  undo_unsaved:
+	 * it could not be built and the op is going ahead without one. */
+	historic *undo_prep = NULL;
+	gboolean undo_unsaved = FALSE;
 	/* Assigned below once hook_fit's mask state is known; declared here so
 	 * the guard gotos above the assignment don't leave it indeterminate at
 	 * the_end (never read on those paths — retval gates it — but the
@@ -1995,6 +2000,54 @@ gpointer generic_image_worker(gpointer p) {
 		}
 	}
 
+	/* Undo only applies on the swap path (argfit == gfit), not
+	 * when previewing, running from a script, inside a python script
+	 * provenance scope (the scope suppresses per-command undo — its single
+	 * record covers the whole script), or during an NDE replay (a replayed
+	 * Tier-C script's cmd() ops reproduce existing history).  The scope
+	 * suppression applies only to the script's own ops (jobs submitted from
+	 * a python comm thread): a resident script merely being connected must
+	 * not swallow the undo of ops the user runs from the GUI. */
+	undo_state = use_swap && !(args->skip_generic_undo || args->for_preview
+	                           || com.script
+	                           || (nde_script_scope_active()
+	                               && processing_current_job_from_python())
+	                           || processing_is_reserved_for_replay());
+	if (undo_state) {
+		/* Built BEFORE the hook, from the LIVE fits under its reader lock,
+		 * like the mask worker: the build attributes the ICC profile only
+		 * when its argument is gfit, which `orig` never is.  Building first
+		 * is what lets a failure be decided before anything has changed,
+		 * and lets a failed op leave both stacks alone.  The label is the
+		 * log_hook summary, known only after the hook: set at commit. */
+		int perr;
+		g_rw_lock_reader_lock(&argfit->rwlock);
+		if (geom_flis && geom_active) {
+			/* Active-layer geometry: pixels + pmask + lmask + props
+			 * together.  On failure fall back to the pixels-only entry so
+			 * there is still SOMETHING to undo. */
+			perr = undo_prepare_flis_layer_full(argfit, geom_active,
+			                                    geom_pre_lmask, &geom_pre_props,
+			                                    desc, &undo_prep);
+			if (perr)
+				perr = undo_prepare_state(argfit, job_undo_layer, desc, &undo_prep);
+		} else {
+			/* Explicit layer attribution, captured at job start: a layer
+			 * switch during the hook cannot misattribute the entry. */
+			perr = undo_prepare_state(argfit, job_undo_layer, desc, &undo_prep);
+		}
+		g_rw_lock_reader_unlock(&argfit->rwlock);
+		if (perr) {
+			/* Asked with no lock held: the dialog runs on the main thread,
+			 * which may need gfit's lock to redraw. */
+			undo_unsaved = TRUE;
+			if (!undo_save_failed_continue(desc, !args->command)) {
+				args->retval = 1;
+				goto the_end;
+			}
+		}
+	}
+
 	// Output print of operation description
 	if (args->description && verbose) {
 		gchar *desc_pretty = g_strdup_printf(_("%s: processing%s...\n"), args->description, using_mask ? _(" (mask active)"): "");
@@ -2035,19 +2088,6 @@ gpointer generic_image_worker(gpointer p) {
 
 		// Generate the message used for undo label and HISTORY
 		history = args->log_hook ? args->log_hook(args->user, DETAILED): g_strdup(args->description);
-		/* Undo only applies on the swap path (argfit == gfit), not
-		 * when previewing, running from a script, inside a python script
-		 * provenance scope (the scope suppresses per-command undo — its single
-		 * record covers the whole script), or during an NDE replay (a replayed
-		 * Tier-C script's cmd() ops reproduce existing history).  The scope
-		 * suppression applies only to the script's own ops (jobs submitted from
-		 * a python comm thread): a resident script merely being connected must
-		 * not swallow the undo of ops the user runs from the GUI. */
-		undo_state = use_swap && !(args->skip_generic_undo || args->for_preview
-		                           || com.script
-		                           || (nde_script_scope_active()
-		                               && processing_current_job_from_python())
-		                           || processing_is_reserved_for_replay());
 		if (undo_state)
 			summary = args->log_hook ? args->log_hook(args->user, SUMMARY): g_strdup(args->description);
 	}
@@ -2223,6 +2263,7 @@ the_end:;
 	 * skipped via the non-swap path (asserted at entry).  Free only the
 	 * locals this invocation created. */
 	if (args->nde_replay) {
+		undo_discard(undo_prep);   /* never built on this path; belt and braces */
 		g_free(summary);
 		g_free(history);
 		g_free(desc);
@@ -2365,31 +2406,24 @@ the_end:;
 	if (!argpreview && !retval)
 		siril_log_message("%s\n", history); // Log the full detailed description
 
-	if (!retval && undo_state && orig) {
-		/* On the swap path, `orig` now holds the pre-op image — the
-		 * swap above moved the original gfit content into it.  That's
-		 * exactly what undo_save_state wants to snapshot. */
-		int undo_err;
-		if (geom_flis && geom_active) {
-			/* Active-layer geometry undo: bundles pixels + pmask + lmask
-			 * + props.  On failure fall back to the legacy path so we
-			 * still record SOMETHING in the undo stack. */
-			undo_err = undo_save_flis_layer_full(orig, geom_active,
-			                                     geom_pre_lmask, &geom_pre_props,
-			                                     summary);
-			if (undo_err)
-				undo_err = undo_save_state_for_layer(orig, job_undo_layer, summary);
-		} else {
-			/* Explicit layer attribution: `orig` is a private snapshot, so
-			 * undo_save_state's pointer walk could never resolve its layer —
-			 * the entry restored into whichever layer was active at undo
-			 * time.  job_undo_layer was captured at job start. */
-			undo_err = undo_save_state_for_layer(orig, job_undo_layer, summary);
-		}
-		/* Couple the fresh undo entry to the provenance record so
-		 * undo/redo of this op moves live_count (nde sketch §13.3). */
-		if (!undo_err)
+	if (undo_prep) {
+		if (!retval) {
+			/* The result is installed: push the entry built before the
+			 * hook, and couple it to the provenance record so undo/redo of
+			 * this op moves live_count (nde sketch §13.3). */
+			undo_prepared_set_label(undo_prep, summary);
+			undo_commit(undo_prep);
 			undo_tag_top_nde_record(nde_rec_id);
+		} else {
+			/* Hook failed, job cancelled or result discarded: nothing
+			 * changed, so neither stack may. */
+			undo_discard(undo_prep);
+		}
+		undo_prep = NULL;
+	} else if (!retval && undo_unsaved) {
+		/* Went ahead without an entry: the redo branch no longer applies,
+		 * and there is no entry to couple the record to. */
+		undo_drop_redo();
 	}
 	if (geom_pre_lmask) {
 		layermask_free(geom_pre_lmask);
@@ -2527,6 +2561,11 @@ gpointer generic_mask_worker(gpointer p) {
 	 * a switch between the two would tag an unrelated top-of-stack entry
 	 * (or skip a tag the entry needs). */
 	gboolean pushed_undo = FALSE;
+	/* Undo entries built before the hook, pushed after a successful install
+	 * (undo.h): up to two for a routed op — the processing mask, then the
+	 * target layer's lmask, which ends on top. */
+	historic *undo_prep[2] = { NULL, NULL };
+	gboolean undo_unsaved = FALSE;
 
 	gui_iface.set_progress(PROGRESS_RESET, NULL);
 	gettimeofday(&t_start, NULL);
@@ -2630,8 +2669,8 @@ gpointer generic_mask_worker(gpointer p) {
 		 * undo_push_to captures the ICC profile and the layer attribution
 		 * only when its argument is a live gfit, neither of which a
 		 * post-swap save from the private snapshot could provide.  The
-		 * cost: a discarded or failed op leaves a no-op entry on the
-		 * stack, a wart the hook-failure path always had. */
+		 * entries are only BUILT here; they are pushed once the result is
+		 * installed, so a failed or discarded op leaves both stacks alone. */
 		orig = calloc(1, sizeof(fits));
 		if (!orig) {
 			PRINT_ALLOC_ERR;
@@ -2639,8 +2678,10 @@ gpointer generic_mask_worker(gpointer p) {
 			goto the_end;
 		}
 		g_rw_lock_reader_lock(&gfit->rwlock);
+		gchar *undo_msg = NULL;
 		if (!args->command) {
-			gchar *undo_msg = args->log_hook ? args->log_hook(args->user, SUMMARY) : g_strdup(args->description);
+			undo_msg = args->log_hook ? args->log_hook(args->user, SUMMARY) : g_strdup(args->description);
+			int perr = 0;
 			if (args->target_layer_id != 0 && is_current_image_flis()) {
 				/* §5.2 routed op (target validated by the pre-check above):
 				 * the meaningful pre-state is the target layer's lmask —
@@ -2649,19 +2690,32 @@ gpointer generic_mask_worker(gpointer p) {
 				 * snapshot here left undo restoring identical pixels while
 				 * the freshly routed lmask survived untouched. */
 				if (argfit->mask && argfit->mask->data)
-					undo_save_processing_mask(argfit, "%s", undo_msg);
+					perr |= undo_prepare_processing_mask(argfit, undo_msg, &undo_prep[0]);
 				flis_layer_t *undo_target =
 					flis_layer_get_by_id(args->target_layer_id);
-				if (undo_target)
-					undo_save_flis_lmask(undo_target, undo_msg);
+				if (undo_target && !perr)
+					perr |= undo_prepare_flis_lmask(undo_target, undo_msg, &undo_prep[1]);
 			} else {
-				undo_save_state(argfit, undo_msg);
+				perr = undo_prepare_state(argfit, FLIS_UNDO_LAYER_AUTO, undo_msg, &undo_prep[0]);
 			}
-			pushed_undo = TRUE;
-			g_free(undo_msg);
+			if (perr) {
+				/* All or nothing: half an entry pair would undo half the op. */
+				for (int k = 0; k < 2; k++) {
+					undo_discard(undo_prep[k]);
+					undo_prep[k] = NULL;
+				}
+				undo_unsaved = TRUE;
+			}
 		}
 		int rc = copyfits(gfit, orig, CP_DEEPCOPY | CP_ALLOC, -1);
 		g_rw_lock_reader_unlock(&gfit->rwlock);
+		/* Asked with no lock held: the dialog runs on the main thread. */
+		gboolean abort_op = undo_unsaved && !undo_save_failed_continue(undo_msg, TRUE);
+		g_free(undo_msg);
+		if (abort_op) {
+			args->retval = 1;
+			goto the_end;
+		}
 		if (rc) {
 			siril_log_error(_("Failed to copy original image.\n"));
 			args->retval = 1;
@@ -2751,6 +2805,23 @@ the_end:
 			gui_iface.set_suppress_redraws(FALSE);
 	}
 	g_rw_lock_reader_unlock(&com.pref_rwlock);
+
+	/* The result is installed (or not): push the entries built before the
+	 * hook, or drop them.  Before the provenance block, which tags the top
+	 * entry with the record it captures. */
+	for (int k = 0; k < 2; k++) {
+		if (!undo_prep[k])
+			continue;
+		if (!retval) {
+			undo_commit(undo_prep[k]);
+			pushed_undo = TRUE;
+		} else {
+			undo_discard(undo_prep[k]);
+		}
+		undo_prep[k] = NULL;
+	}
+	if (!retval && undo_unsaved)
+		undo_drop_redo();   /* went ahead without one: redo no longer applies */
 
 	/* NDE provenance.  A mask is an item in its own right (step 3 gave it a
 	 * real id), so a mask operation is recorded against the MASK, not against

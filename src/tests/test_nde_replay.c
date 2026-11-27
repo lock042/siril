@@ -37,6 +37,8 @@
 #include "core/op_descriptors.h"
 #include "core/processing.h"
 #include "core/processing_thread.h"
+#include "core/undo.h"
+#include "core/gui_iface.h"
 #include "filters/asinh.h"
 #include "filters/curve_transform.h"
 #include "filters/epf.h"
@@ -3818,3 +3820,160 @@ Test(nde_replay, losing_the_baseline_blocks_the_chain_not_a_member) {
 	golden_teardown(NULL, f);
 }
 
+
+/* ---- F6: a failed undo save asks, and Abort means nothing happens ---- */
+
+static int dialog_calls;
+static int dialog_answer;
+static int answer_dialog(const char *what) {
+	(void)what;
+	dialog_calls++;
+	return dialog_answer;
+}
+
+static gboolean free_args_idle(gpointer p) {
+	free_generic_img_args(p);
+	return FALSE;
+}
+
+/* An interactive (GUI, not command) run of @op on gfit through the worker,
+ * then the completion idle it queued. */
+static int apply_op_interactive(const op_descriptor *op, gpointer user_heap) {
+	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
+	args->fit = gfit;
+	args->op = op;
+	args->user = user_heap;
+	args->max_threads = 1;
+	args->mem_ratio = -1.0f;
+	args->idle_function = free_args_idle;
+	int rc = GPOINTER_TO_INT(generic_image_worker(args));
+	while (g_main_context_iteration(NULL, FALSE));
+	return rc;
+}
+
+static void undo_fixture(fits **f_out, fits **copy_out) {
+	com.script = FALSE;
+	com.headless = FALSE;
+	com.uniq->chans = 1;   /* single_image_is_loaded() */
+	undo_save_failed_reset_session();
+	fits *f = flis_test_make_mono_fits(16, 12, 0.f);
+	fill_mono_gradient(f);
+	gfit = f;
+	/* One entry on each stack, so "untouched" means something. */
+	cr_assert_eq(undo_save_state(gfit, "older"), 0);
+	historic *r = NULL;
+	cr_assert_eq(undo_prepare_state(gfit, FLIS_UNDO_LAYER_NONE, "redo", &r), 0);
+	com.redo_stack = g_list_prepend(com.redo_stack, r);
+	fits *copy = calloc(1, sizeof(fits));
+	copyfits(f, copy, CP_DEEPCOPY | CP_ALLOC, -1);
+	*f_out = f;
+	*copy_out = copy;
+	dialog_calls = 0;
+	gui_iface.undo_save_failed_dialog = answer_dialog;
+}
+
+static void undo_teardown(fits *f, fits *copy) {
+	undo_flush();
+	clearfits(copy); free(copy);
+	golden_teardown(NULL, f);
+}
+
+Test(nde_replay, undo_save_failure_abort_changes_nothing) {
+	fits *f, *copy;
+	undo_fixture(&f, &copy);
+	dialog_answer = UNDO_FAIL_ABORT;
+
+	gchar *real = break_swap_dir();
+	int rc = apply_op_interactive(&op_desc_asinh, asinh_beta(10.f));
+	restore_swap_dir(real);
+
+	cr_assert_neq(rc, 0, "an aborted op reports failure");
+	cr_assert_eq(dialog_calls, 1, "the user must be asked");
+	assert_pixels_bit_exact(gfit, copy, "Abort: pixels untouched");
+	cr_assert_eq(nde_history_live_count(), 0, "Abort: no record");
+	cr_assert_eq(g_list_length(com.undo_stack), 1, "Abort: undo stack untouched");
+	cr_assert_eq(g_list_length(com.redo_stack), 1, "Abort: redo stack untouched");
+	undo_teardown(f, copy);
+}
+
+Test(nde_replay, undo_save_failure_continue_runs_without_an_entry) {
+	fits *f, *copy;
+	undo_fixture(&f, &copy);
+	dialog_answer = UNDO_FAIL_CONTINUE;
+
+	gchar *real = break_swap_dir();
+	int rc = apply_op_interactive(&op_desc_asinh, asinh_beta(10.f));
+	restore_swap_dir(real);
+
+	cr_assert_eq(rc, 0);
+	cr_assert_eq(dialog_calls, 1);
+	cr_assert(memcmp(gfit->fdata, copy->fdata, 16 * 12 * sizeof(float)) != 0,
+	          "Continue: the op ran");
+	cr_assert_eq(nde_history_live_count(), 1, "Continue: the record is appended");
+	cr_assert_null(com.redo_stack, "Continue: the redo branch no longer applies");
+	cr_assert_eq(g_list_length(com.undo_stack), 1, "Continue: nothing pushed");
+	cr_assert_eq(((historic *)com.undo_stack->data)->nde_record_id, 0,
+	             "the older entry must not be tagged with the new record");
+	undo_teardown(f, copy);
+}
+
+Test(nde_replay, undo_save_failure_dont_ask_again) {
+	fits *f, *copy;
+	undo_fixture(&f, &copy);
+	dialog_answer = UNDO_FAIL_CONTINUE_ALWAYS;
+
+	gchar *real = break_swap_dir();
+	cr_assert_eq(apply_op_interactive(&op_desc_asinh, asinh_beta(10.f)), 0);
+	cr_assert_eq(apply_op_interactive(&op_desc_asinh, asinh_beta(20.f)), 0);
+	restore_swap_dir(real);
+	cr_assert_eq(dialog_calls, 1, "asked once, then not again this session");
+	cr_assert_eq(nde_history_live_count(), 2);
+	undo_teardown(f, copy);
+}
+
+/* A command never asks: it goes ahead and logs that it cannot be undone. */
+Test(nde_replay, undo_save_failure_command_does_not_ask) {
+	fits *f, *copy;
+	undo_fixture(&f, &copy);
+	dialog_answer = UNDO_FAIL_ABORT;
+
+	gchar *real = break_swap_dir();
+	int rc = apply_op_real(&op_desc_asinh, asinh_beta(10.f));   /* headless command */
+	restore_swap_dir(real);
+	cr_assert_eq(rc, 0);
+	cr_assert_eq(dialog_calls, 0);
+	cr_assert_eq(nde_history_live_count(), 1);
+	cr_assert_null(com.redo_stack);
+	undo_teardown(f, copy);
+}
+
+/* The prepared entry is pushed only on success, so a failed hook leaves both
+ * stacks exactly as they were — no no-op entry, redo branch kept. */
+Test(nde_replay, failed_op_leaves_undo_stacks_alone) {
+	fits *f, *copy;
+	undo_fixture(&f, &copy);
+	struct crop_args *ca = calloc(1, sizeof(*ca));   /* zero area: hook fails */
+	cr_assert_neq(apply_op_interactive(&op_desc_crop, ca), 0);
+	cr_assert_eq(dialog_calls, 0);
+	cr_assert_eq(g_list_length(com.undo_stack), 1);
+	cr_assert_eq(g_list_length(com.redo_stack), 1);
+	undo_teardown(f, copy);
+}
+
+/* And on success the entry built before the hook is pushed, labelled, tagged
+ * with the record and restoring the pre-op pixels. */
+Test(nde_replay, successful_op_commits_the_prepared_entry) {
+	fits *f, *copy;
+	undo_fixture(&f, &copy);
+	cr_assert_eq(apply_op_interactive(&op_desc_asinh, asinh_beta(10.f)), 0);
+	cr_assert_eq(g_list_length(com.undo_stack), 2);
+	cr_assert_null(com.redo_stack);
+	historic *top = com.undo_stack->data;
+	cr_assert_eq(top->nde_record_id, nde_history_last_record_for_item(-1));
+	cr_assert(top->history[0] != '\0', "the entry carries the op's label");
+	fits *back = flis_test_make_mono_fits(1, 1, 0.f);
+	cr_assert_eq(nde_snap_read_into(top->snap, back), 0);
+	assert_pixels_bit_exact(back, copy, "the entry holds the pre-op pixels");
+	clearfits(back); free(back);
+	undo_teardown(f, copy);
+}

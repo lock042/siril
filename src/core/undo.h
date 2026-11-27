@@ -53,6 +53,57 @@ int undo_save_state_with_icc(fits *fit, cmsHPROFILE pre_icc,
 int undo_save_state_for_layer(fits *fit, gint flis_layer_id,
                               const char *message, ...);
 int	undo_flush();
+
+/* ---- prepare / commit ---------------------------------------------------
+ * The undo entry for an operation is BUILT before the operation runs and
+ * PUSHED only after it has succeeded: a failed or aborted operation then
+ * leaves no no-op entry and keeps the redo branch.  An undo_prepare_*()
+ * touches neither stack; it returns 0 with *out set (or *out NULL when there
+ * is nothing to save — no image loaded, or a headless FLIS save), and
+ * non-zero when the state could not be stored.  Every prepared entry goes to
+ * exactly one of undo_commit() (clears redo, pushes) or undo_discard(). */
+
+/* undo_prepare_state()'s @flis_layer_id value meaning "resolve the layer from
+ * @fit's pointer identity" — correct when @fit is a live layer fit. */
+#define FLIS_UNDO_LAYER_AUTO (-2)
+
+int  undo_prepare_state(fits *fit, gint flis_layer_id, const char *label,
+                        historic **out);
+int  undo_prepare_flis_layer_full(fits *fit_snapshot, flis_layer_t *lay,
+                                  layermask_t *lmask_snapshot,
+                                  const flis_layer_props_t *props_snapshot,
+                                  const char *label, historic **out);
+int  undo_prepare_processing_mask(fits *fit, const char *label, historic **out);
+int  undo_prepare_flis_lmask(flis_layer_t *layer, const char *label, historic **out);
+/* The label is often only known once the operation has run (log_hook). */
+void undo_prepared_set_label(historic *h, const char *label);
+void undo_commit(historic *h);
+void undo_discard(historic *h);
+/* For an operation that goes ahead WITHOUT an entry: the redo branch no
+ * longer applies either way. */
+void undo_drop_redo(void);
+
+/* The undo state for @what could not be saved: may the operation go ahead
+ * without one?  Asks the user (Continue without undo / Abort / Continue and
+ * don't ask again this session) when @may_ask and the session is
+ * interactive; headless, script, python and command-line runs (pass @may_ask
+ * FALSE) continue with a logged warning.  FALSE means abort: the caller must
+ * leave pixels, history and both stacks untouched. */
+gboolean undo_save_failed_continue(const char *what, gboolean may_ask);
+/* Forget a "don't ask again" answer (tests). */
+void undo_save_failed_reset_session(void);
+
+enum {
+	UNDO_SAVE_ABORT   = -1,  /* not saved, user aborted: do not run the op */
+	UNDO_SAVE_OK      =  0,  /* saved and pushed */
+	UNDO_SAVE_FAILED  =  1,  /* not saved, continuing: redo already cleared */
+	UNDO_SAVE_SKIPPED =  2,  /* nothing to save (no image loaded) */
+};
+/* undo_save_state() for a direct-apply operation that runs right after:
+ * on failure asks (undo_save_failed_continue) instead of going ahead
+ * silently.  Tag the entry (undo_tag_top_nde_record) only on UNDO_SAVE_OK. */
+int undo_save_state_or_ask(fits *fit, gboolean may_ask, const char *message, ...);
+
 gboolean undo_in_thread(gpointer user_data);
 gboolean redo_in_thread(gpointer user_data);
 

@@ -419,7 +419,13 @@ void negative_processing() {
 	 * worker runs here, so this is the sole commit point.  pos_to_neg is void
 	 * — capture after it and tag the entry saved just above.  The op is
 	 * serializer-less/paramless, so params NULL yields a Tier B record. */
-	int undo_err = undo_save_state(gfit, _("Negative Transformation"));
+	/* Saved BEFORE the op: if it cannot be, the user decides whether the op
+	 * runs at all (UNDO_SAVE_ABORT leaves everything as it was). */
+	int undo_err = undo_save_state_or_ask(gfit, TRUE, _("Negative Transformation"));
+	if (undo_err == UNDO_SAVE_ABORT) {
+		set_cursor_waiting(FALSE);
+		return;
+	}
 	siril_log_info(_("Negative Transformation\n"));
 	/* NDE baseline (phase 2): direct-apply — snapshot pre-op pixels first. */
 	nde_checkpoint_baseline_ensure(gfit, nde_capture_target_item());
