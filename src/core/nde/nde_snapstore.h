@@ -67,8 +67,12 @@ typedef struct nde_snap nde_snap;
 /* ---- snapshot lifecycle ------------------------------------------------ */
 
 /** Deep-copy @st's pixels (+ geometry/WCS) and its canvas position into a
- *  fresh snapshot, ref 1.  NULL on error.  Swap I/O only — safe while other
- *  locks are held.  @st is only read; it is not taken over. */
+ *  fresh snapshot, ref 1.  NULL on error, with errno set.  When the write
+ *  fails for lack of space (ENOSPC, EDQUOT, or ENOMEM from tmpfs) the LRU
+ *  pool is reclaimed and the write retried once, so a pin never fails while
+ *  cache holds the space.  That takes the store's leaf lock, so do not call
+ *  this holding another NDE leaf lock.  @st is only read; it is not taken
+ *  over. */
 nde_snap *nde_snap_create(const nde_state *st);
 
 nde_snap *nde_snap_ref(nde_snap *s);
@@ -110,6 +114,10 @@ gboolean nde_swap_read_all(int fd, void *buf, size_t n);
 /** Tests only: cap one transfer at @chunk bytes (0 restores the default) so
  *  the chunk loop runs on a small payload. */
 void nde_swap_set_io_chunk_for_tests(size_t chunk);
+
+/** Tests only: make the next @count snapshot payload writes fail with @err,
+ *  as a physically full directory would. */
+void nde_swap_inject_write_failure_for_tests(int err, guint count);
 
 /* ---- tag registry ------------------------------------------------------ */
 

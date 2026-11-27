@@ -40,6 +40,7 @@ static void setup(void) {
 
 static void teardown(void) {
 	nde_swap_set_io_chunk_for_tests(0);
+	nde_swap_inject_write_failure_for_tests(0, 0);
 	nde_snapstore_pool_purge();
 	flis_test_cleanup_com();
 }
@@ -405,5 +406,55 @@ Test(nde_snapstore, concurrent_readers_see_the_same_pixels) {
 	g_thread_join(b);
 	cr_assert_eq(ctx.mismatches, 0, "%d of 2000 reads returned wrong pixels", ctx.mismatches);
 	nde_snap_unref(s);
+	clearfits(f); free(f);
+}
+
+/* ---- F4: a full directory takes its space from the cache first --------- */
+
+static void pool_two_entries(void) {
+	for (gint64 id = 1; id <= 2; id++) {
+		fits *f = make_fixture(32, 32, 0.1f * id);
+		nde_snapstore_deposit(&(nde_state){ .pix = f }, 3, id);
+		clearfits(f); free(f);
+	}
+	cr_assert(nde_snapstore_pool_bytes() > 0);
+}
+
+Test(nde_snapstore, space_error_reclaims_pool_and_retries) {
+	pool_two_entries();
+	nde_swap_inject_write_failure_for_tests(ENOSPC, 1);
+	fits *f = make_fixture(32, 32, 0.7f);
+	nde_snap *s = nde_snap_create(&(nde_state){ .pix = f });
+	cr_assert_not_null(s, "the retry after reclaiming the pool must succeed");
+	cr_assert(nde_snapstore_pool_bytes() < 2 * 32 * 32 * (gint64)sizeof(float),
+	          "the pool must have given up space");
+	fits *back = nde_state_release(nde_snap_read(s));
+	cr_assert(memcmp(back->fdata, f->fdata, 32 * 32 * sizeof(float)) == 0);
+	clearfits(back); free(back);
+	nde_snap_unref(s);
+	clearfits(f); free(f);
+}
+
+Test(nde_snapstore, other_errors_do_not_touch_the_pool) {
+	pool_two_entries();
+	gint64 before = nde_snapstore_pool_bytes();
+	nde_swap_inject_write_failure_for_tests(EIO, 1);
+	fits *f = make_fixture(32, 32, 0.7f);
+	errno = 0;
+	cr_assert_null(nde_snap_create(&(nde_state){ .pix = f }));
+	cr_assert_eq(errno, EIO);
+	cr_assert_eq(nde_snapstore_pool_bytes(), before);
+	clearfits(f); free(f);
+}
+
+Test(nde_snapstore, space_error_with_empty_pool_fails_once) {
+	nde_swap_inject_write_failure_for_tests(ENOSPC, 2);
+	fits *f = make_fixture(32, 32, 0.7f);
+	cr_assert_null(nde_snap_create(&(nde_state){ .pix = f }),
+	               "nothing to reclaim: no retry, the failure stands");
+	/* No retry consumed the second injected failure. */
+	nde_snap *s = nde_snap_create(&(nde_state){ .pix = f });
+	cr_assert_null(s);
+	nde_swap_inject_write_failure_for_tests(0, 0);
 	clearfits(f); free(f);
 }

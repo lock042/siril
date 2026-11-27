@@ -209,6 +209,61 @@ static void swap_mark_delete_on_close(int fd, const gchar *path) {
 #endif
 }
 
+/* Errors that more free space could cure.  ENOMEM is what tmpfs reports
+ * when it cannot get pages for a write. */
+static gboolean snap_errno_is_space(int err) {
+	return err == ENOSPC
+#ifdef EDQUOT
+	    || err == EDQUOT
+#endif
+	    || err == ENOMEM;
+}
+
+/* Tests only: the next @count snapshot writes fail with @err. */
+static gint inject_count;
+static int  inject_errno;
+
+void nde_swap_inject_write_failure_for_tests(int err, guint count) {
+	inject_errno = err;
+	g_atomic_int_set(&inject_count, (gint)count);
+}
+
+/* A new anonymous swap file in @dir holding @bytes of @payload.  The fd, or
+ * -1 with errno set and nothing left behind. */
+static int snap_write_new(const gchar *dir, const void *payload, size_t bytes) {
+	gchar *nameBuff = g_build_filename(dir, "siril_ndes-XXXXXX", NULL);
+#ifndef _WIN32
+	int fd = g_mkstemp(nameBuff);
+#else
+	int fd = g_mkstemp_full(nameBuff, _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY | _O_TEMPORARY,
+	    _S_IREAD | _S_IWRITE);
+#endif
+	if (fd < 0) {
+		int err = errno;
+		g_free(nameBuff);
+		errno = err;
+		return -1;
+	}
+	swap_mark_delete_on_close(fd, nameBuff);
+	g_free(nameBuff);
+
+	gboolean ok;
+	gint pending = g_atomic_int_get(&inject_count);
+	if (pending > 0 && g_atomic_int_compare_and_exchange(&inject_count, pending, pending - 1)) {
+		errno = inject_errno;
+		ok = FALSE;
+	} else {
+		ok = nde_swap_write_all(fd, payload, bytes);
+	}
+	if (!ok) {
+		int err = errno;
+		g_close(fd, NULL);
+		errno = err;
+		return -1;
+	}
+	return fd;
+}
+
 nde_snap *nde_snap_create(const nde_state *st) {
 	const fits *src = st ? st->pix : NULL;
 	if (!src)
@@ -219,31 +274,25 @@ nde_snap *nde_snap_create(const nde_state *st) {
 	    (src->type == DATA_FLOAT && !src->fdata))
 		return NULL;
 
-	gchar *nameBuff = g_build_filename(com.pref.swap_dir, "siril_ndes-XXXXXX", NULL);
-#ifndef _WIN32
-	int fd = g_mkstemp(nameBuff);
-#else
-	int fd = g_mkstemp_full(nameBuff, _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY | _O_TEMPORARY,
-	    _S_IREAD | _S_IWRITE);
-#endif
-	if (fd < 0) {
-		siril_log_error(_("File I/O Error: Unable to create snapshot swap file in %s: [%s]\n"),
-		                com.pref.swap_dir, strerror(errno));
-		g_free(nameBuff);
-		return NULL;
-	}
-	swap_mark_delete_on_close(fd, nameBuff);
-	g_free(nameBuff);
-
 	size_t n = (size_t)src->naxes[0] * src->naxes[1] * src->naxes[2];
 	size_t bytes = n * (src->type == DATA_USHORT ? sizeof(WORD) : sizeof(float));
 	const void *payload = (src->type == DATA_USHORT) ? (const void *)src->data
 	                                                 : (const void *)src->fdata;
-	if (!nde_swap_write_all(fd, payload, bytes)) {
+	const gchar *dir = com.pref.swap_dir;
+	int fd = snap_write_new(dir, payload, bytes);
+	if (fd < 0 && snap_errno_is_space(errno)) {
+		/* Physically full.  The pool lives in the same directory and is pure
+		 * cache: give its space to this snapshot — a baseline or barrier
+		 * that fails to store costs editability — and retry once.  No lock
+		 * is held here, so taking the store's leaf lock inside reclaim is
+		 * within the rules. */
+		if (nde_snapstore_reclaim_pool((gint64)bytes) > 0)
+			fd = snap_write_new(dir, payload, bytes);
+	}
+	if (fd < 0) {
 		int err = errno;
-		siril_log_error(_("File I/O Error: Unable to write snapshot swap file: [%s]\n"),
-		                strerror(err));
-		g_close(fd, NULL);
+		siril_log_error(_("File I/O Error: Unable to store a snapshot in %s: [%s]\n"),
+		                dir, strerror(err));
 		errno = err;
 		return NULL;
 	}
