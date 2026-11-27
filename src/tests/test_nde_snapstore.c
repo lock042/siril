@@ -458,3 +458,28 @@ Test(nde_snapstore, space_error_with_empty_pool_fails_once) {
 	nde_swap_inject_write_failure_for_tests(0, 0);
 	clearfits(f); free(f);
 }
+
+/* ---- F5: a pool deposit does not hide a pinned state ------------------- */
+
+Test(nde_snapstore, pool_deposit_does_not_displace_a_pin) {
+	fits *pin_px = make_fixture(8, 8, 0.11f);
+	fits *pool_px = make_fixture(8, 8, 0.77f);
+	nde_snap *pin = nde_snap_create(&(nde_state){ .pix = pin_px });
+	nde_snap_set_tag(pin, 3, 5, TRUE);
+
+	nde_snapstore_deposit(&(nde_state){ .pix = pool_px }, 3, 5);
+	nde_snapstore_invalidate_from(3, 0);   /* the pool entry goes */
+	cr_assert_eq(nde_snapstore_pool_bytes(), 0);
+
+	cr_assert(nde_snapstore_has(3, 5, TRUE), "the pin must still be indexed");
+	fits *back = nde_state_release(nde_snapstore_lookup(3, 5, TRUE));
+	cr_assert_not_null(back);
+	cr_assert(memcmp(back->fdata, pin_px->fdata, 64 * sizeof(float)) == 0,
+	          "the lookup must return the pin's pixels");
+	clearfits(back); free(back);
+
+	nde_snap_unref(pin);
+	cr_assert_not(nde_snapstore_has(3, 5, TRUE));
+	clearfits(pin_px); free(pin_px);
+	clearfits(pool_px); free(pool_px);
+}

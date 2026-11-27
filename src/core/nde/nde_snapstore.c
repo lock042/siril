@@ -69,6 +69,7 @@ struct nde_snap {
 	gboolean   has_pos;
 	gboolean   tagged;
 	snap_tag   tag;
+	gboolean   pooled;        /* a pool member (store_mutex) */
 };
 
 /* ======================================================================= */
@@ -443,7 +444,15 @@ gint64 nde_snap_size(const nde_snap *s) {
 /* Tag registry                                                            */
 /* ======================================================================= */
 
-void nde_snap_set_tag(nde_snap *s, gint item_id, gint64 record_id, gboolean post) {
+/* @for_pool: @s is about to become a pool member.  A pool snapshot never
+ * displaces a non-pool one (a baseline, barrier output, mask pin or undo
+ * state) from the index: evicting the pool entry later would remove the index
+ * entry and leave the pinned state unfindable by nde_snapstore_lookup() — a
+ * slower restart, never wrong pixels, since pins are read through their own
+ * tables.  @s still carries the tag, which is how the pool finds its own
+ * same-tag entries. */
+static void snap_set_tag(nde_snap *s, gint item_id, gint64 record_id, gboolean post,
+                         gboolean for_pool) {
 	if (!s)
 		return;
 	g_mutex_lock(&store_mutex);
@@ -453,10 +462,19 @@ void nde_snap_set_tag(nde_snap *s, gint item_id, gint64 record_id, gboolean post
 	s->tag.record_id = record_id;
 	s->tag.post = post;
 	s->tagged = TRUE;
+	nde_snap *cur = g_hash_table_lookup(registry, &s->tag);
+	if (for_pool && cur && cur != s && !cur->pooled) {
+		g_mutex_unlock(&store_mutex);
+		return;
+	}
 	snap_tag *key = g_new(snap_tag, 1);
 	*key = s->tag;
 	g_hash_table_replace(registry, key, s);   /* latest same-tag snap wins */
 	g_mutex_unlock(&store_mutex);
+}
+
+void nde_snap_set_tag(nde_snap *s, gint item_id, gint64 record_id, gboolean post) {
+	snap_set_tag(s, item_id, record_id, post, FALSE);
 }
 
 /* Where the stored value sits, without reading its pixels back.  FALSE when it
@@ -546,6 +564,7 @@ static void pool_collect_locked(GPtrArray *doomed,
 		if (pick(s, user)) {
 			g_queue_unlink(&pool, l);
 			g_list_free_1(l);
+			s->pooled = FALSE;
 			pool_bytes -= s->bytes;
 			stats.evictions++;
 			g_ptr_array_add(doomed, s);
@@ -611,7 +630,7 @@ void nde_snapstore_deposit(const nde_state *state, gint item_id, gint64 record_i
 	nde_snap *s = nde_snap_create(state);   /* I/O outside the lock */
 	if (!s)
 		return;
-	nde_snap_set_tag(s, item_id, record_id, TRUE);
+	snap_set_tag(s, item_id, record_id, TRUE, TRUE);
 
 	doomed = g_ptr_array_new();
 	g_mutex_lock(&store_mutex);
@@ -619,6 +638,7 @@ void nde_snapstore_deposit(const nde_state *state, gint item_id, gint64 record_i
 	 * it, then insert at MRU. */
 	pool_collect_locked(doomed, pick_same_tag, &t);
 	g_queue_push_head(&pool, s);   /* pool takes the initial ref */
+	s->pooled = TRUE;
 	pool_bytes += s->bytes;
 	stats.deposits++;
 	/* Evict LRU over budget (never the snap just inserted).  The test is on
@@ -638,6 +658,7 @@ void nde_snapstore_deposit(const nde_state *state, gint item_id, gint64 record_i
 	gint64 evicted = 0;
 	while (live_bytes - evicted > budget && pool.length > 1) {
 		nde_snap *victim = g_queue_pop_tail(&pool);
+		victim->pooled = FALSE;
 		pool_bytes -= victim->bytes;
 		evicted += victim->bytes;
 		stats.evictions++;
@@ -694,6 +715,7 @@ gint64 nde_snapstore_reclaim_pool(gint64 want) {
 	 * budget, and a cache entry is always the cheaper thing to lose. */
 	while (freed < want && pool.length > 0) {
 		nde_snap *victim = g_queue_pop_tail(&pool);
+		victim->pooled = FALSE;
 		pool_bytes -= victim->bytes;
 		freed += victim->bytes;
 		stats.evictions++;
