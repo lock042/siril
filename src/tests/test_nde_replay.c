@@ -363,6 +363,116 @@ static void golden_teardown(fits *result, fits *f) {
 	gfit = NULL;
 }
 
+/* ---- F1: a baseline is only ever the item's origin ---- */
+
+/* Swap the snapshot directory for one that does not exist, so every
+ * nde_snap_create() fails the way a full disk would.  Returns the real one. */
+static gchar *break_swap_dir(void) {
+	gchar *real = com.pref.swap_dir;
+	com.pref.swap_dir = g_build_filename(real, "nde-no-such-dir-XXXXXX-gone", NULL);
+	return real;
+}
+
+static void restore_swap_dir(gchar *real) {
+	g_free(com.pref.swap_dir);
+	com.pref.swap_dir = real;
+}
+
+static gboolean chain_has_reason(const nde_chain *chain, const char *needle) {
+	for (guint i = 0; i < chain->reasons->len; i++)
+		if (strstr(g_ptr_array_index(chain->reasons, i), needle))
+			return TRUE;
+	return FALSE;
+}
+
+/* The first operation's baseline could not be written.  The second operation
+ * must NOT take its own pre-op pixels — which already contain the first — as
+ * the baseline: a replay would then apply the first record twice. */
+Test(nde_replay, baseline_not_created_mid_history) {
+	fits *f = flis_test_make_mono_fits(16, 12, 0.f);
+	fill_mono_gradient(f);
+	gfit = f;
+
+	gchar *real = break_swap_dir();
+	struct mirror_args *a = calloc(1, sizeof(*a));
+	a->x_axis = TRUE;
+	cr_assert_eq(apply_op_real(&op_desc_mirrorx, a), 0);
+	restore_swap_dir(real);
+	cr_assert_not(nde_checkpoint_baseline_exists(-1));
+
+	struct mirror_args *b = calloc(1, sizeof(*b));
+	b->x_axis = FALSE;
+	cr_assert_eq(apply_op_real(&op_desc_mirrory, b), 0);
+	cr_assert_not(nde_checkpoint_baseline_exists(-1),
+	              "a baseline taken after op A would contain op A");
+
+	nde_chain *chain = nde_chain_build(-1);
+	cr_assert_eq(chain->records->len, 2);
+	cr_assert_not(chain->replayable);
+	cr_assert(chain_has_reason(chain, "baseline"),
+	          "expected the no-baseline reason, got: %s",
+	          chain->reasons->len ? (char *)g_ptr_array_index(chain->reasons, 0) : "none");
+	nde_chain_free(chain);
+	golden_teardown(NULL, f);
+}
+
+/* Regression: an ordinary first operation still seeds the baseline. */
+Test(nde_replay, baseline_created_by_first_op) {
+	fits *f = flis_test_make_mono_fits(16, 12, 0.f);
+	fill_mono_gradient(f);
+	fits *orig = calloc(1, sizeof(fits));
+	copyfits(f, orig, CP_DEEPCOPY | CP_ALLOC, -1);
+	gfit = f;
+
+	struct mirror_args *a = calloc(1, sizeof(*a));
+	a->x_axis = TRUE;
+	cr_assert_eq(apply_op_real(&op_desc_mirrorx, a), 0);
+	cr_assert(nde_checkpoint_baseline_exists(-1));
+	fits *base = nde_state_release(nde_checkpoint_baseline_get(-1));
+	assert_pixels_bit_exact(base, orig, "baseline = pre-first-op pixels");
+	clearfits(base); free(base);
+
+	fits *result = replay_current_chain(1);
+	assert_pixels_bit_exact(result, gfit, "first op replays");
+	clearfits(orig); free(orig);
+	golden_teardown(result, f);
+}
+
+/* Undo everything, then run a new op: the undone record is not live, so the
+ * new op's pre-op pixels (the original image again) are a valid origin. */
+Test(nde_replay, baseline_after_undo_all) {
+	fits *f = flis_test_make_mono_fits(16, 12, 0.f);
+	fill_mono_gradient(f);
+	fits *orig = calloc(1, sizeof(fits));
+	copyfits(f, orig, CP_DEEPCOPY | CP_ALLOC, -1);
+	gfit = f;
+
+	gchar *real = break_swap_dir();
+	struct mirror_args *a = calloc(1, sizeof(*a));
+	a->x_axis = TRUE;
+	cr_assert_eq(apply_op_real(&op_desc_mirrorx, a), 0);
+	restore_swap_dir(real);
+	cr_assert_not(nde_checkpoint_baseline_exists(-1));
+
+	/* What undo does: the pixels go back, the record is retired. */
+	mirrorx(gfit, FALSE);
+	assert_pixels_bit_exact(gfit, orig, "undo restored the original");
+	nde_history_on_undo(nde_history_last_record_for_item(-1));
+	cr_assert_eq(nde_history_live_count(), 0);
+
+	struct mirror_args *b = calloc(1, sizeof(*b));
+	cr_assert_eq(apply_op_real(&op_desc_mirrory, b), 0);
+	cr_assert(nde_checkpoint_baseline_exists(-1));
+	fits *base = nde_state_release(nde_checkpoint_baseline_get(-1));
+	assert_pixels_bit_exact(base, orig, "baseline = pixels before the new op");
+	clearfits(base); free(base);
+
+	fits *result = replay_current_chain(1);
+	assert_pixels_bit_exact(result, gfit, "the new op replays from the baseline");
+	clearfits(orig); free(orig);
+	golden_teardown(result, f);
+}
+
 /* ---- geometry: the six ops ---- */
 
 Test(nde_replay, golden_mirrorx) {

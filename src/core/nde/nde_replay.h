@@ -128,6 +128,19 @@ nde_chain *nde_chain_build(gint item_id);
 
 void nde_chain_free(nde_chain *chain);
 
+/**
+ * TRUE when the live log holds any step that changed @item_id's pixels —
+ * the records nde_chain_build() would consider for membership, before asking
+ * whether they replay (so a crop on a layer without a recorded position
+ * counts, although the chain build refuses it).  Compositing-state and
+ * structural records do not count.  Takes only the history leaf mutex, via
+ * nde_history_snapshot(); safe wherever that is.
+ *
+ * The guard for creating a baseline: the current pixels are the item's
+ * origin only while this is FALSE.
+ */
+gboolean nde_item_has_pixel_history(gint item_id);
+
 /* ---- policy predicates (shared by the History panel and edit_execute) ----
  * POLICY only: these answer "could this record ever be edited / deleted?"
  * from the record's own kind, so the UI can grey out buttons without a

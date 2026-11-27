@@ -63,6 +63,14 @@ extern "C" {
  * @pre must be a fully-populated single image (DATA_USHORT or DATA_FLOAT).
  * A NULL @pre or a fits with no pixel buffer is ignored.
  *
+ * Only an item with NO pixel history gets one (nde_item_has_pixel_history):
+ * pixels that already contain a recorded step are not an origin, and storing
+ * them would make a replay apply that step twice.  Call it before appending
+ * the operation's own record.  The guard takes the history leaf mutex, so the
+ * caller must hold neither it nor cp_mutex.  When the snapshot cannot be
+ * written the item is announced once per document (reset by
+ * nde_retention_notice_reset()) as having a history that cannot be edited.
+ *
  * A layer's value includes where it sits (nde_state.h), and this records the
  * position @item_id's layer has AT THE MOMENT OF THE CALL — which is the
  * position the pre-op pixels go with, because the operation that will move the
@@ -118,6 +126,10 @@ void nde_checkpoint_drop(gint item_id);
 
 /** Drop every checkpoint (document closed / new document loaded). */
 void nde_checkpoint_purge(void);
+
+/** Forget which items were told their baseline could not be stored, so the
+ *  next document warns afresh.  Called from nde_retention_notice_reset(). */
+void nde_checkpoint_notice_reset(void);
 
 /* ---- output checkpoints (phase-4 barriers, nde-phase4-plan.md) ----------
  * A barrier record's POST-op pixels, keyed by record_id: the restart point

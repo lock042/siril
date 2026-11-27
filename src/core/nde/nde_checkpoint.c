@@ -40,6 +40,7 @@
 
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
+#include "core/nde/nde_replay.h"
 #include "core/nde/nde_retention.h"
 #include "core/nde/nde_snapstore.h"
 #include "core/nde/nde_state.h"
@@ -88,6 +89,38 @@ static nde_state state_here(const fits *pix, gint item_id) {
 /* Baselines                                                               */
 /* ======================================================================= */
 
+/* Items whose baseline could not be stored and the user has been told so —
+ * once per item per document, not once per operation (every later operation
+ * on the item retries and fails the same way, or is refused by the history
+ * guard).  Its own leaf lock: it is touched with nothing else held. */
+static GMutex      warned_mutex;
+static GHashTable *warned_items;   /* item_id (GINT_TO_POINTER) set */
+
+static void warn_baseline_failed(gint item_id) {
+	g_mutex_lock(&warned_mutex);
+	if (!warned_items)
+		warned_items = g_hash_table_new(g_direct_hash, g_direct_equal);
+	gboolean first = g_hash_table_add(warned_items, GINT_TO_POINTER(item_id));
+	g_mutex_unlock(&warned_mutex);
+	if (!first)
+		return;
+	flis_layer_t *lay = item_id >= 0 ? flis_layer_get_by_id(item_id) : NULL;
+	if (lay && lay->layer_name)
+		siril_log_warning(_("The starting state of layer '%s' could not be stored: "
+		                    "its edit history will not be editable.\n"),
+		                  lay->layer_name);
+	else
+		siril_log_warning(_("The starting state of this image could not be stored: "
+		                    "its edit history will not be editable.\n"));
+}
+
+void nde_checkpoint_notice_reset(void) {
+	g_mutex_lock(&warned_mutex);
+	if (warned_items)
+		g_hash_table_remove_all(warned_items);
+	g_mutex_unlock(&warned_mutex);
+}
+
 void nde_checkpoint_baseline_ensure(const fits *pre, gint item_id) {
 	nde_state st = state_here(pre, item_id);
 	nde_checkpoint_baseline_ensure_at(&st, item_id);
@@ -104,10 +137,27 @@ void nde_checkpoint_baseline_ensure_at(const nde_state *pre, gint item_id) {
 	if (exists)
 		return;
 
+	/* A baseline is the item's ORIGIN: only pixels with no history behind
+	 * them qualify.  Without this, a first attempt that failed (full swap
+	 * directory, short write) let the next operation store pixels that
+	 * already contain the first one, the chain then reported replayable, and
+	 * a replay applied that first record twice.  Likewise a loaded document
+	 * whose file holds records but no baseline, and an item born of a merge,
+	 * whose origin is the merge's inputs.  Every capture site calls this
+	 * before appending its own record, so a genuine first operation passes;
+	 * undone records are not live, so "undo all, then a new op" does too.
+	 * Pixel history, not any record: a layer whose only records are
+	 * compositing state still shows its original pixels.  No lock is held
+	 * here, and the predicate takes only the history leaf. */
+	if (nde_item_has_pixel_history(item_id))
+		return;
+
 	/* Prepare the (expensive) snapshot OUTSIDE the lock. */
 	nde_snap *s = nde_snap_create(pre);
-	if (!s)
+	if (!s) {
+		warn_baseline_failed(item_id);
 		return;
+	}
 	nde_snap_set_tag(s, item_id, 0, TRUE);   /* baseline = POST(0) */
 
 	/* Re-check under the lock: first writer keeps its snapshot — the

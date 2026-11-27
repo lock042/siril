@@ -63,6 +63,8 @@ void nde_retention_notice_reset(void) {
 	g_mutex_lock(&ret_mutex);
 	warned_limit = FALSE;
 	g_mutex_unlock(&ret_mutex);
+	/* Outside ret_mutex: the checkpoint notice has its own leaf lock. */
+	nde_checkpoint_notice_reset();
 }
 
 void nde_retention_enforce(void) {

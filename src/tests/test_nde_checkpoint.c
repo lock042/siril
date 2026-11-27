@@ -24,8 +24,11 @@
 #include <glib/gstdio.h>
 
 #include "core/nde/nde_checkpoint.h"
+#include "core/nde/nde_history.h"
+#include "core/nde/nde_replay.h"
 #include "core/siril.h"
 #include "io/image_format_fits.h"
+#include "tests/flis_test_helpers.h"
 
 cominfo com;
 fits *gfit;
@@ -177,4 +180,132 @@ Test(nde_checkpoint, captures_pre_first_op_state) {
 	cr_assert_neq(got->fdata[0], pre->fdata[0]);
 	free_fit(got);
 	free_fit(pre);
+}
+
+/* ======================================================================= */
+/* F1: a baseline is only ever created for an item with no pixel history   */
+/* ======================================================================= */
+
+/* A FLIS document, so layer items and joint records are real.  The history is
+ * dropped before the layers (attach(NULL) also purges the checkpoints). */
+static void guard_setup(void) {
+	flis_test_init_com();
+}
+
+static void guard_teardown(void) {
+	nde_history_attach(NULL);
+	flis_test_cleanup_com();
+}
+
+TestSuite(nde_baseline_guard, .init = guard_setup, .fini = guard_teardown);
+
+static gchar *break_swap_dir(void) {
+	gchar *real = com.pref.swap_dir;
+	com.pref.swap_dir = g_build_filename(real, "nde-no-such-dir-XXXXXX-gone", NULL);
+	return real;
+}
+
+static void restore_swap_dir(gchar *real) {
+	g_free(com.pref.swap_dir);
+	com.pref.swap_dir = real;
+}
+
+/* A replayable-looking Tier-A record on @item (LAYER scope), or a JOINT one
+ * when @outputs names its participants. */
+static gint64 append_layer_record(const char *op_id, gint item,
+                                  const gint *outputs, guint n_outputs) {
+	nde_record *rec = nde_record_new();
+	rec->op_id = g_strdup(op_id);
+	rec->op_version = 1;
+	rec->tier = NDE_TIER_A;
+	rec->scope = NDE_SCOPE_LAYER;
+	rec->target_item_id = item;
+	for (guint i = 0; i < n_outputs; i++)
+		nde_record_add_output(rec, "image", outputs[i]);
+	return nde_history_append(rec);
+}
+
+Test(nde_baseline_guard, flis_layer_failed_first_baseline) {
+	flis_layer_t *lay = flis_test_add_layer(make_float(8, 8, 1, 0.2f), "L");
+	cr_assert_not_null(lay);
+	gint item = lay->item_id;
+
+	/* Op A: the baseline write fails, the record is appended regardless. */
+	gchar *real = break_swap_dir();
+	nde_checkpoint_baseline_ensure(lay->fit, item);
+	restore_swap_dir(real);
+	cr_assert_not(nde_checkpoint_baseline_exists(item));
+	append_layer_record("filters.asinh", item, NULL, 0);
+
+	/* Op B: the pixels now contain A — they are not this layer's origin. */
+	nde_checkpoint_baseline_ensure(lay->fit, item);
+	cr_assert_not(nde_checkpoint_baseline_exists(item));
+}
+
+Test(nde_baseline_guard, joint_participants_failed_first_baseline) {
+	flis_layer_t *l1 = flis_test_add_layer(make_float(8, 8, 1, 0.2f), "A");
+	flis_layer_t *l2 = flis_test_add_layer(make_float(8, 8, 1, 0.3f), "B");
+	gint parts[2] = { l1->item_id, l2->item_id };
+
+	/* A joint op whose participants' baselines could not be written: one
+	 * record, anchored on the first, writing both (image_format_flis.c). */
+	gchar *real = break_swap_dir();
+	nde_checkpoint_baseline_ensure(l1->fit, parts[0]);
+	nde_checkpoint_baseline_ensure(l2->fit, parts[1]);
+	restore_swap_dir(real);
+	append_layer_record("flis.layers_match", parts[0], parts, 2);
+
+	/* The NON-anchor participant's history is the joint record too. */
+	nde_checkpoint_baseline_ensure(l1->fit, parts[0]);
+	nde_checkpoint_baseline_ensure(l2->fit, parts[1]);
+	cr_assert_not(nde_checkpoint_baseline_exists(parts[0]));
+	cr_assert_not(nde_checkpoint_baseline_exists(parts[1]));
+}
+
+/* Compositing state is not pixel history: a tinted layer still shows its
+ * original pixels, and those may become its baseline. */
+Test(nde_baseline_guard, compositing_only_history_still_seeds) {
+	flis_layer_t *lay = flis_test_add_layer(make_float(8, 8, 1, 0.2f), "L");
+	nde_record *rec = nde_record_new();
+	rec->op_id = g_strdup("layer.set_tint");
+	rec->tier = NDE_TIER_A;
+	rec->scope = NDE_SCOPE_LAYER;
+	rec->target_item_id = lay->item_id;
+	nde_history_append(rec);
+	cr_assert_not(nde_item_has_pixel_history(lay->item_id));
+
+	nde_checkpoint_baseline_ensure(lay->fit, lay->item_id);
+	cr_assert(nde_checkpoint_baseline_exists(lay->item_id));
+}
+
+/* Another layer's history is not this one's. */
+Test(nde_baseline_guard, other_items_history_does_not_block) {
+	flis_layer_t *l1 = flis_test_add_layer(make_float(8, 8, 1, 0.2f), "A");
+	flis_layer_t *l2 = flis_test_add_layer(make_float(8, 8, 1, 0.3f), "B");
+	append_layer_record("filters.asinh", l1->item_id, NULL, 0);
+	nde_checkpoint_baseline_ensure(l2->fit, l2->item_id);
+	cr_assert(nde_checkpoint_baseline_exists(l2->item_id));
+}
+
+/* An item born of a merge has the merge as its first record; its origin is
+ * the merge's inputs, so it never acquires a baseline afterwards. */
+Test(nde_baseline_guard, composite_born_item_gets_no_baseline) {
+	flis_layer_t *lay = flis_test_add_layer(make_float(8, 8, 1, 0.2f), "M");
+	nde_record *rec = nde_record_new();
+	rec->op_id = g_strdup("layer.merge_down");
+	rec->tier = NDE_TIER_A;
+	rec->scope = NDE_SCOPE_DOCUMENT;
+	rec->target_item_id = lay->item_id;
+	nde_history_append(rec);
+	cr_assert(nde_item_has_pixel_history(lay->item_id));
+	nde_checkpoint_baseline_ensure(lay->fit, lay->item_id);
+	cr_assert_not(nde_checkpoint_baseline_exists(lay->item_id));
+}
+
+/* The loader's adopt is the on-disk baseline and stays unconditional. */
+Test(nde_baseline_guard, adopt_ignores_history) {
+	flis_layer_t *lay = flis_test_add_layer(make_float(8, 8, 1, 0.2f), "L");
+	append_layer_record("filters.asinh", lay->item_id, NULL, 0);
+	nde_checkpoint_baseline_adopt(&(nde_state){ .pix = lay->fit }, lay->item_id);
+	cr_assert(nde_checkpoint_baseline_exists(lay->item_id));
 }

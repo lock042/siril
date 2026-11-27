@@ -401,6 +401,55 @@ nde_chain *nde_chain_build(gint item_id) {
 	return nde_chain_build_excluding(item_id, 0);
 }
 
+/* Would @rec be considered for @item_id's chain, before any question of
+ * whether it can be replayed?  The membership switch of
+ * nde_chain_build_excluding() with its validity gates removed, so it errs
+ * towards TRUE: a geometry step on a layer with no recorded starting position
+ * is "history" here although the chain build refuses it membership, and a
+ * merge that cannot be re-run is "history" although the build only adds a
+ * reason for it.  Both are pixel changes the current pixels already contain.
+ *
+ * Deliberately NOT history: compositing state (a tinted layer still shows its
+ * original pixels), structural and other CHAIN_IGNORE records, and
+ * document-wide records that only add a freeze reason (they make the chain
+ * unreplayable whatever its baseline is, so they cannot cause a wrong
+ * replay). */
+static gboolean record_is_pixel_step_of(const nde_record *rec, gint item_id,
+                                        gboolean is_flis) {
+	if (nde_compositing_is_op(rec->op_id))
+		return FALSE;
+	switch (rec->scope) {
+	case NDE_SCOPE_LAYER:
+		return nde_record_writes_item(rec, item_id);
+	case NDE_SCOPE_CANVAS:
+		/* On a plain image a geometry step belongs to the image, not to its
+		 * mask: the mask item's history is its own mask ops. */
+		return (!is_flis && item_id == NDE_ITEM_IMAGE) ||
+		       rec->target_item_id == item_id;
+	case NDE_SCOPE_DOCUMENT: {
+		const nde_op_class *cls = nde_op_class_for(rec->op_id);
+		return (cls->traits & NDE_OPT_DESTRUCTIVE) &&
+		       rec->target_item_id == item_id;
+	}
+	default:
+		return FALSE;
+	}
+}
+
+gboolean nde_item_has_pixel_history(gint item_id) {
+	/* The snapshot is the only lock taken (the history leaf, briefly): no
+	 * checkpoint lookups, no descriptor parsing, no script hashing — which is
+	 * why this is not nde_chain_build(item_id)->records->len. */
+	GPtrArray *live = nde_history_snapshot(NULL);
+	gboolean is_flis = is_current_image_flis();
+	gboolean found = FALSE;
+	for (guint i = 0; !found && live && i < live->len; i++)
+		found = record_is_pixel_step_of(g_ptr_array_index(live, i), item_id, is_flis);
+	if (live)
+		g_ptr_array_unref(live);
+	return found;
+}
+
 void nde_chain_free(nde_chain *chain) {
 	if (!chain)
 		return;

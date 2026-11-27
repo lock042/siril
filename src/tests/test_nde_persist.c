@@ -965,14 +965,15 @@ Test(nde_persist, checkpoints_of_non_barrier_records_persist) {
 Test(nde_persist, baseline_layer_offset_round_trips) {
 	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.25f), "base");
 	gint lid = l->item_id;
-	append_full("geometry.crop", 1, "x=1;y=2;w=4;h=4", "crop", NDE_TIER_A,
-	            NDE_SCOPE_CANVAS, lid, FALSE);
 	fits *seed = ramp_float(8, 8, 1, 0.5f);
 	/* Where the layer stands when the baseline is taken IS the baseline's
-	 * position — there is nothing separate to record. */
+	 * position — there is nothing separate to record.  Seeded before the
+	 * crop is recorded, as a capture site does: a baseline is the origin. */
 	l->position_x = 17;
 	l->position_y = 23;
 	nde_checkpoint_baseline_ensure(seed, lid);
+	append_full("geometry.crop", 1, "x=1;y=2;w=4;h=4", "crop", NDE_TIER_A,
+	            NDE_SCOPE_CANVAS, lid, FALSE);
 
 	cr_assert_eq(save_flis(tmppath), 0);
 	flis_free_layers(com.uniq);
