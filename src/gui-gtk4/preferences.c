@@ -450,6 +450,11 @@ static void update_misc_preferences() {
 
 	com.pref.swap_dir = siril_file_chooser_get_filename(swap_dir);
 
+	/* Empty means the default (nde_swapdir.h), so it is stored as given. */
+	const gchar *disk_dir = gtk_editable_get_text(GTK_EDITABLE(lookup_widget("pref_nde_disk_dir")));
+	g_free(com.pref.nde_disk_dir);
+	com.pref.nde_disk_dir = g_strstrip(g_strdup(disk_dir ? disk_dir : ""));
+
 	com.pref.gui.silent_quit = siril_toggle_get_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("miscAskQuit"))));
 	com.pref.gui.silent_linear = siril_toggle_get_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("miscAskSave"))));
 
@@ -475,6 +480,19 @@ void initialize_path_directory(const gchar *path) {
 	} else {
 		siril_file_chooser_set_filename (swap_dir, g_get_tmp_dir());
 	}
+}
+
+void initialize_nde_disk_dir(const gchar *path) {
+	GtkWidget *entry = lookup_widget("pref_nde_disk_dir");
+	gtk_editable_set_text(GTK_EDITABLE(entry), path ? path : "");
+	/* Show what empty means rather than describing it. */
+	gchar *def = g_build_filename(g_get_user_cache_dir(), "siril", "snapshots", NULL);
+	gtk_entry_set_placeholder_text(GTK_ENTRY(entry), def);
+	g_free(def);
+}
+
+void on_button_reset_nde_disk_dir_clicked(GtkButton *button, gpointer user_data) {
+	gtk_editable_set_text(GTK_EDITABLE(lookup_widget("pref_nde_disk_dir")), "");
 }
 
 void initialize_asnet_directory(const gchar *path) {
@@ -816,6 +834,7 @@ void update_preferences_from_model() {
 
 	/* tab Miscellaneous */
 	initialize_path_directory(pref->swap_dir);
+	initialize_nde_disk_dir(pref->nde_disk_dir);
 	initialize_asnet_directory(pref->asnet_dir);
 
 	siril_toggle_set_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("miscHideInfoROI"))), pref->gui.enable_roi_warning ? FALSE : TRUE);

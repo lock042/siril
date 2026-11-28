@@ -110,6 +110,7 @@ src_files = [
   'core/nde/nde_graph.c',
   'core/nde/nde_retention.c',
   'core/nde/nde_snapstore.c',
+  'core/nde/nde_swapdir.c',
   'core/nde/nde_state.c',
   'core/op_descriptor.c',
   'core/OS_utils.c',

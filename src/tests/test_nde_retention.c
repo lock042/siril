@@ -37,6 +37,7 @@ static void setup(void) {
 	memset(&com, 0, sizeof(com));
 	com.max_thread = 1;
 	com.pref.swap_dir = g_strdup(g_get_tmp_dir());
+	com.pref.nde_disk_dir = g_strdup(g_get_tmp_dir());   /* one tier, never ~/.cache */
 	com.pref.nde_cache_mb = 1;
 	nde_retention_stats_reset();
 	nde_snapstore_stats_reset();
@@ -47,6 +48,7 @@ static void teardown(void) {
 	nde_snapstore_pool_purge();
 	g_free(com.pref.swap_dir);
 	com.pref.swap_dir = NULL;
+	g_clear_pointer(&com.pref.nde_disk_dir, g_free);
 }
 
 TestSuite(nde_retention, .init = setup, .fini = teardown);

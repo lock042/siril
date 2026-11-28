@@ -44,6 +44,9 @@ static inline void flis_test_init_com(void) {
 	com.uniq->chans = 0;  /* set when first layer added */
 	com.max_thread = 1;
 	com.pref.swap_dir = g_strdup(g_get_tmp_dir());
+	/* One storage tier, in the temp directory: a test must never write into
+	 * the user's real cache directory (nde_swapdir.h). */
+	com.pref.nde_disk_dir = g_strdup(g_get_tmp_dir());
 	com.script = TRUE;  /* tests run headless; ensures undo paths short-circuit */
 }
 
@@ -67,6 +70,7 @@ static inline void flis_test_cleanup_com(void) {
 		g_free(com.pref.swap_dir);
 		com.pref.swap_dir = NULL;
 	}
+	g_clear_pointer(&com.pref.nde_disk_dir, g_free);
 }
 
 /* Build a fresh constant-colour float fits.  For mono pass chans=1; for RGB

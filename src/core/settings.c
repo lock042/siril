@@ -52,6 +52,7 @@ preferences pref_init = {
  #endif
 	.lang = 0,
 	.swap_dir = NULL,
+	.nde_disk_dir = NULL,
 	.binning_update = TRUE,
 	.wcs_formalism = WCS_FORMALISM_1,
 	.catalogue_paths[0] = NULL,
@@ -309,6 +310,8 @@ void free_preferences(preferences *pref) {
 	pref->ext = NULL;
 	g_free(pref->swap_dir);
 	pref->swap_dir = NULL;
+	g_free(pref->nde_disk_dir);
+	pref->nde_disk_dir = NULL;
 	g_free(pref->copyright);
 	pref->copyright = NULL;
 	g_free(pref->asnet_dir);
@@ -368,6 +371,7 @@ struct settings_access all_settings[] = {
 	{ "core", "check_updates", STYPE_BOOL, N_("check update at start-up"), &com.pref.check_update },
 	{ "core", "lang", STYPE_STR, N_("active siril language"), &com.pref.lang },
 	{ "core", "swap_dir", STYPE_STRDIR, N_("swap directory"), &com.pref.swap_dir },
+	{ "core", "nde_disk_dir", STYPE_STR, N_("disk directory for edit-history snapshots when the swap directory is in RAM or full; empty = the user cache directory"), &com.pref.nde_disk_dir },
 	{ "core", "binning_update", STYPE_BOOL, N_("update pixel size of binned images"), &com.pref.binning_update },
 	{ "core", "wcs_formalism", STYPE_INT, N_("WCS formalism used in FITS header"), &com.pref.wcs_formalism, { .range_int = { 0, 1 } } },
 	{ "core", "catalogue_namedstars", STYPE_STR, N_("Path of the namedstars.dat catalogue"), &com.pref.catalogue_paths[0] },

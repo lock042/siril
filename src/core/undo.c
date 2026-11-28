@@ -52,63 +52,31 @@
 #define O_BINARY 0
 #endif
 
-/* Mark fd so the file is deleted automatically when the last handle closes.
- * On POSIX: unlink removes the directory entry immediately; the data lives
- * until the fd is closed (even on SIGKILL).
- * On Windows: SetFileInformationByHandle with FileDispositionInfo achieves the
- * same effect - the OS deletes the file when the process exits or the fd is
- * closed, including on abnormal termination. */
-static void swap_mark_delete_on_close(int fd, const gchar *path) {
-#ifndef _WIN32
-	(void)fd;
-	/* Best-effort: if the entry is already gone the swap simply persists. */
-	(void) g_unlink(path);
-#else
-	(void)path;
-	HANDLE h = (HANDLE)_get_osfhandle(fd);
-	if (h != INVALID_HANDLE_VALUE) {
-		FILE_DISPOSITION_INFO fdi = { .DeleteFile = TRUE };
-		(void) SetFileInformationByHandle(h, FileDispositionInfo, &fdi, sizeof(fdi));
+static size_t mask_elem_size(int bitpix) {
+	switch (bitpix) {
+		case 8:  return sizeof(uint8_t);
+		case 16: return sizeof(uint16_t);
+		case 32: return sizeof(float);
+		default: return 0;
 	}
-#endif
 }
 
+/* An anonymous swap file holding @fit's mask, placed like any undo state
+ * (nde_swapdir.h).  The fd; -1 when there is no mask (not an error); -2 on
+ * error. */
 static int undo_build_mask_swapfile(fits *fit) {
 	if (!fit->mask || !fit->mask->data)
 		return -1;  /* no mask - not an error */
 
-	char name[] = "siril_msk-XXXXXX";
-	gchar *nameBuff = g_build_filename(com.pref.swap_dir, name, NULL);
-#ifndef _WIN32
-	int fd = g_mkstemp(nameBuff);
-#else
-	int fd = g_mkstemp_full(nameBuff, _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY | _O_TEMPORARY, 
-    _S_IREAD | _S_IWRITE);
-#endif
-	if (fd < 0) {
-		siril_log_error(_("File I/O Error: Unable to create mask swap file in %s: [%s]\n"),
-				com.pref.swap_dir, strerror(errno));
-		g_free(nameBuff);
+	size_t n_pixels = fit->naxes[0] * fit->naxes[1];
+	size_t elem_size = mask_elem_size(fit->mask->bitpix);
+	if (!elem_size) {
+		siril_log_error(_("Error: Invalid mask bitpix value: %d\n"), fit->mask->bitpix);
 		return -2;
 	}
-	swap_mark_delete_on_close(fd, nameBuff);
-	g_free(nameBuff);
-
-	size_t n_pixels = fit->naxes[0] * fit->naxes[1];
-	size_t elem_size;
-	switch (fit->mask->bitpix) {
-		case 8:  elem_size = sizeof(uint8_t);  break;
-		case 16: elem_size = sizeof(uint16_t); break;
-		case 32: elem_size = sizeof(float);    break;
-		default:
-			siril_log_error(_("Error: Invalid mask bitpix value: %d\n"), fit->mask->bitpix);
-			g_close(fd, NULL);
-			return -2;
-	}
-
-	if (!nde_swap_write_all(fd, fit->mask->data, n_pixels * elem_size)) {
+	int fd = nde_swap_store_anon(NDE_SNAP_UNDO, fit->mask->data, n_pixels * elem_size);
+	if (fd < 0) {
 		siril_log_error(_("File I/O Error: Unable to write mask swap file: [%s]\n"), strerror(errno));
-		g_close(fd, NULL);
 		return -2;
 	}
 	return fd;
@@ -134,32 +102,25 @@ static int undo_build_mask_swapfile(fits *fit) {
  * heap-allocated path that the caller is responsible for. */
 static int undo_build_swapfile_named(fits *fit, char **out_filename) {
 	*out_filename = NULL;
-	gchar *nameBuff = g_build_filename(com.pref.swap_dir, "siril_swp-XXXXXX", NULL);
-	int fd = g_mkstemp(nameBuff);
-	if (fd < 0) {
-		siril_log_error(_("File I/O Error: Unable to create swap file in %s: [%s]\n"),
-				com.pref.swap_dir, strerror(errno));
-		g_free(nameBuff);
-		return 1;
-	}
-
 	size_t size = fit->naxes[0] * fit->naxes[1] * fit->naxes[2];
-	gboolean ok = FALSE;
-	errno = EINVAL;   /* neither pixel type: nothing was written */
-	if (fit->type == DATA_USHORT)
-		ok = nde_swap_write_all(fd, fit->data, size * sizeof(WORD));
-	else if (fit->type == DATA_FLOAT)
-		ok = nde_swap_write_all(fd, fit->fdata, size * sizeof(float));
-	int err = errno;
-
-	g_close(fd, NULL);
-	if (!ok) {
-		siril_log_error(_("File I/O Error: Unable to write swap file: [%s]\n"), strerror(err));
-		g_unlink(nameBuff);
-		g_free(nameBuff);
+	const void *data = NULL;
+	size_t bytes = 0;
+	if (fit->type == DATA_USHORT) {
+		data = fit->data;
+		bytes = size * sizeof(WORD);
+	} else if (fit->type == DATA_FLOAT) {
+		data = fit->fdata;
+		bytes = size * sizeof(float);
+	}
+	/* In this process's session directory of the chosen tier, so a crash
+	 * leaves it where the next start sweeps it (nde_swapdir.h). */
+	gchar *path = data ? nde_swap_store_named(NDE_SNAP_UNDO, "siril_swp-", data, bytes) : NULL;
+	if (!path) {
+		siril_log_error(_("File I/O Error: Unable to write swap file: [%s]\n"),
+		                strerror(data ? errno : EINVAL));
 		return 1;
 	}
-	*out_filename = nameBuff;
+	*out_filename = path;
 	return 0;
 }
 
@@ -171,39 +132,19 @@ static int undo_build_mask_swapfile_named(fits *fit, char **out_filename) {
 	if (!fit->mask || !fit->mask->data)
 		return 0; /* no mask — success with NULL filename */
 
-	gchar *nameBuff = g_build_filename(com.pref.swap_dir, "siril_msk-XXXXXX", NULL);
-	int fd = g_mkstemp(nameBuff);
-	if (fd < 0) {
-		siril_log_error(_("File I/O Error: Unable to create mask swap file in %s: [%s]\n"),
-				com.pref.swap_dir, strerror(errno));
-		g_free(nameBuff);
-		return 1;
-	}
-
 	size_t n_pixels = fit->naxes[0] * fit->naxes[1];
-	size_t elem_size;
-	switch (fit->mask->bitpix) {
-		case 8:  elem_size = sizeof(uint8_t);  break;
-		case 16: elem_size = sizeof(uint16_t); break;
-		case 32: elem_size = sizeof(float);    break;
-		default:
-			siril_log_error(_("Error: Invalid mask bitpix value: %d\n"), fit->mask->bitpix);
-			g_close(fd, NULL);
-			g_unlink(nameBuff);
-			g_free(nameBuff);
-			return 1;
-	}
-
-	gboolean ok = nde_swap_write_all(fd, fit->mask->data, n_pixels * elem_size);
-	int err = errno;
-	g_close(fd, NULL);
-	if (!ok) {
-		siril_log_error(_("File I/O Error: Unable to write mask swap file: [%s]\n"), strerror(err));
-		g_unlink(nameBuff);
-		g_free(nameBuff);
+	size_t elem_size = mask_elem_size(fit->mask->bitpix);
+	if (!elem_size) {
+		siril_log_error(_("Error: Invalid mask bitpix value: %d\n"), fit->mask->bitpix);
 		return 1;
 	}
-	*out_filename = nameBuff;
+	gchar *path = nde_swap_store_named(NDE_SNAP_UNDO, "siril_msk-",
+	                                   fit->mask->data, n_pixels * elem_size);
+	if (!path) {
+		siril_log_error(_("File I/O Error: Unable to write mask swap file: [%s]\n"), strerror(errno));
+		return 1;
+	}
+	*out_filename = path;
 	return 0;
 }
 
@@ -234,24 +175,11 @@ static int undo_build_lmask_swapfile(layermask_t *lm,
 			return 1;
 	}
 
-	gchar *nameBuff = g_build_filename(com.pref.swap_dir, "siril_lmsk-XXXXXX", NULL);
-	int fd = g_mkstemp(nameBuff);
-	if (fd < 0) {
-		siril_log_error(_("File I/O Error: Unable to create lmask swap file in %s: [%s]\n"),
-		                com.pref.swap_dir, strerror(errno));
-		g_free(nameBuff);
-		return 1;
-	}
-
 	size_t total = lm->w * lm->h * elem_size;
-	gboolean ok = nde_swap_write_all(fd, lm->data, total);
-	int err = errno;
-	g_close(fd, NULL);
-	if (!ok) {
+	gchar *nameBuff = nde_swap_store_named(NDE_SNAP_UNDO, "siril_lmsk-", lm->data, total);
+	if (!nameBuff) {
 		siril_log_error(_("File I/O Error: Unable to write lmask swap file: [%s]\n"),
-		                strerror(err));
-		g_unlink(nameBuff);
-		g_free(nameBuff);
+		                strerror(errno));
 		return 1;
 	}
 
@@ -564,7 +492,7 @@ static historic *build_state_entry(fits *fit, const char *label, gint layer_id) 
 	/* Undo restores pixels into an existing fits and never moves a layer, so
 	 * the snapshot it takes carries no canvas position (nde_state.h). */
 	nde_state pixels = { .pix = fit };
-	nde_snap *snap = nde_snap_create(&pixels);
+	nde_snap *snap = nde_snap_create_as(&pixels, NDE_SNAP_UNDO);
 	if (!snap)
 		return NULL;
 
@@ -1572,7 +1500,7 @@ static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *to
 		h->mask_bitpix  = (lay->fit->mask && lay->fit->mask->data)
 		                  ? lay->fit->mask->bitpix : 0;
 		nde_state pixels = { .pix = lay->fit };
-		h->snap = nde_snap_create(&pixels);
+		h->snap = nde_snap_create_as(&pixels, NDE_SNAP_UNDO);
 		if (!h->snap) { undo_free_item(h); return 1; }
 		int mfd = undo_build_mask_swapfile(lay->fit);
 		if (mfd == -2) { undo_free_item(h); return 1; }
@@ -1938,7 +1866,7 @@ int undo_prepare_flis_layer_full(fits *fit_snapshot,
 	/* Pixels via the snapshot store so undo_restore_plain can read them;
 	 * pmask keeps the legacy fd path. */
 	nde_state pixels = { .pix = fit_snapshot };
-	h->snap = nde_snap_create(&pixels);
+	h->snap = nde_snap_create_as(&pixels, NDE_SNAP_UNDO);
 	if (!h->snap) { undo_free_item(h); return 1; }
 	int mfd = undo_build_mask_swapfile(fit_snapshot);
 	if (mfd == -2) { undo_free_item(h); return 1; }

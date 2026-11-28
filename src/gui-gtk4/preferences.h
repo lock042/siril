@@ -31,5 +31,6 @@ void initialize_compression_param();
 void initialize_default_preferences();
 void update_preferences_from_model();
 gchar *get_swap_dir();
+void initialize_nde_disk_dir(const gchar *path);
 
 #endif /* SRC_GUI_PREFERENCES_H_ */

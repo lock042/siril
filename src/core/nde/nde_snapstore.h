@@ -57,6 +57,7 @@
 #include <glib.h>
 
 #include "core/nde/nde_state.h"
+#include "core/nde/nde_swapdir.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -74,6 +75,15 @@ typedef struct nde_snap nde_snap;
  *  this holding another NDE leaf lock.  @st is only read; it is not taken
  *  over. */
 nde_snap *nde_snap_create(const nde_state *st);
+
+/** nde_snap_create() for an owner of a given @role, which picks the
+ *  snapshot's storage tier (nde_swapdir.h): pins go to the disk tier when
+ *  the swap directory is RAM-backed, undo and pool states to the swap
+ *  directory while it has headroom.  nde_snap_create() is the PIN role. */
+nde_snap *nde_snap_create_as(const nde_state *st, nde_snap_role role);
+
+/** The tier @s was stored in.  FALSE for NULL. */
+gboolean nde_snap_tier(const nde_snap *s, nde_store_tier *tier);
 
 nde_snap *nde_snap_ref(nde_snap *s);
 
@@ -119,6 +129,33 @@ void nde_swap_set_io_chunk_for_tests(size_t chunk);
  *  as a physically full directory would. */
 void nde_swap_inject_write_failure_for_tests(int err, guint count);
 
+/** Store a payload that is not a snapshot (undo's mask files) under the
+ *  same placement, fallback and reclaim-and-retry as nde_snap_create_as():
+ *  an anonymous file whose fd the caller owns, or -1 with errno set. */
+int nde_swap_store_anon(nde_snap_role role, const void *payload, size_t bytes);
+
+/** Same for a NAMED file (undo's filename-mode entries), created in the
+ *  tier's session directory from @prefix and closed: the path, which the
+ *  caller owns and must g_unlink, or NULL with errno set. */
+gchar *nde_swap_store_named(nde_snap_role role, const gchar *prefix,
+                            const void *payload, size_t bytes);
+
+/* ---- clock and write-speed estimate (the deposit rule) ------------------ */
+
+/** Monotonic microseconds — the clock every payload write and the replay's
+ *  deposit rule are timed with.  Injectable for tests. */
+gint64 nde_now_us(void);
+void   nde_set_clock_for_tests(gint64 (*now_us)(void));
+
+/** Estimated time to write a @bytes deposit to the tier it would land in,
+ *  from that tier's measured write speed.  FALSE when there is no
+ *  measurement yet. */
+gboolean nde_snapstore_estimate_deposit_us(gint64 bytes, gint64 *us_out);
+
+/** Tests only: pin @tier's write speed (and freeze the estimate); a rate
+ *  <= 0 forgets every tier's estimate and unfreezes. */
+void nde_snapstore_set_write_rate_for_tests(nde_store_tier tier, double bytes_per_sec);
+
 /* ---- tag registry ------------------------------------------------------ */
 
 /**
@@ -156,6 +193,21 @@ nde_state *nde_snapstore_lookup(gint item_id, gint64 record_id, gboolean post);
  *  pool is cache, not correctness. */
 void nde_snapstore_deposit(const nde_state *state, gint item_id, gint64 record_id);
 
+/** nde_snapstore_deposit() recording @compute_us, the replay compute the
+ *  entry stands for since the previous deposit (kept for a future cost-aware
+ *  eviction policy; LRU does not read it). */
+void nde_snapstore_deposit_costed(const nde_state *state, gint item_id,
+                                  gint64 record_id, gint64 compute_us);
+
+/** Evict the pool entry POST(@record_id) of @item_id, if any: the replay
+ *  passed that step without depositing, so what the tag holds may describe
+ *  an older chain. */
+void nde_snapstore_forget(gint item_id, gint64 record_id);
+
+/** The compute cost stored with pool entry POST(@record_id).  FALSE when
+ *  the pool holds none. */
+gboolean nde_snapstore_pool_entry_cost(gint item_id, gint64 record_id, gint64 *compute_us);
+
 /** Invalidation rule for an edit of @item_id: evict pool entries
  *  POST(K >= @record_id) and PRE(K > @record_id).  @record_id is an id FLOOR,
  *  not a position — pass nde_chain_invalidation_floor() for the edit's chain
@@ -189,6 +241,13 @@ gint64 nde_snapstore_pool_bytes(void);
  * happens before anything the user must be told about.
  */
 gint64 nde_snapstore_reclaim_pool(gint64 want);
+
+/** Same, taking @prefer_tier's entries first (-1: plain LRU).  For a
+ *  shortage in one tier, where freeing the other's files does not help. */
+gint64 nde_snapstore_reclaim_pool_tier(gint64 want, int prefer_tier);
+
+/** Payload bytes of every live snapshot stored in @tier. */
+gint64 nde_snapstore_tier_bytes(nde_store_tier tier);
 
 /* ---- stats (tests/diagnostics) ----------------------------------------- */
 

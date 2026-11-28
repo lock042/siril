@@ -153,7 +153,7 @@ void nde_checkpoint_baseline_ensure_at(const nde_state *pre, gint item_id) {
 		return;
 
 	/* Prepare the (expensive) snapshot OUTSIDE the lock. */
-	nde_snap *s = nde_snap_create(pre);
+	nde_snap *s = nde_snap_create_as(pre, NDE_SNAP_PIN);
 	if (!s) {
 		warn_baseline_failed(item_id);
 		return;
@@ -243,7 +243,7 @@ void nde_checkpoint_place_item(gint item_id, gint pos_x, gint pos_y) {
 void nde_checkpoint_baseline_adopt(const nde_state *src, gint item_id) {
 	if (!src || !src->pix)
 		return;
-	nde_snap *s = nde_snap_create(src);   /* outside the lock */
+	nde_snap *s = nde_snap_create_as(src, NDE_SNAP_PIN);   /* outside the lock */
 	if (!s)
 		return;
 	nde_snap_set_tag(s, item_id, 0, TRUE);
@@ -304,7 +304,7 @@ gboolean nde_checkpoint_baseline_exists(gint item_id) {
 static void output_insert(const nde_state *src, gint64 record_id, gint item_id) {
 	if (!src || !src->pix || record_id <= 0)
 		return;
-	nde_snap *s = nde_snap_create(src);   /* outside the lock */
+	nde_snap *s = nde_snap_create_as(src, NDE_SNAP_PIN);   /* outside the lock */
 	if (!s)
 		return;
 	nde_snap_set_tag(s, item_id, record_id, TRUE);

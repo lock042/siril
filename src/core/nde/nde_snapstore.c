@@ -39,6 +39,7 @@
 #include "algos/statistics.h"
 #include "core/nde/nde_snapstore.h"
 #include "core/nde/nde_state.h"
+#include "core/nde/nde_swapdir.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
 #include "io/image_format_fits.h"
@@ -70,6 +71,11 @@ struct nde_snap {
 	gboolean   tagged;
 	snap_tag   tag;
 	gboolean   pooled;        /* a pool member (store_mutex) */
+	nde_store_tier tier;      /* where its file lives; fixed at creation */
+	gint64     compute_us;    /* pool entries: replay compute since the
+	                           * previous deposit — the work a restart here
+	                           * saves (kept for a cost-aware eviction policy
+	                           * to be evaluated against; LRU ignores it) */
 };
 
 /* ======================================================================= */
@@ -85,7 +91,25 @@ static gint64 pool_bytes;
  * storage (design note §7), and since convergence C1 every owner holds an
  * nde_snap, so this counter is the whole of it. */
 static gint64 live_bytes;
+static gint64 tier_bytes[NDE_STORE_NTIERS];   /* live_bytes split by tier */
 static nde_snapstore_stats_t stats;
+
+/* Measured write speed per tier, bytes per second, as an exponential moving
+ * average over every payload write (store_mutex). */
+#define RATE_EMA_ALPHA 0.3
+static double   rate_bps[NDE_STORE_NTIERS];
+static gboolean rate_known[NDE_STORE_NTIERS];
+static gboolean rate_frozen;   /* tests pinned it */
+
+static gint64 (*clock_fn)(void) = g_get_monotonic_time;
+
+gint64 nde_now_us(void) {
+	return clock_fn();
+}
+
+void nde_set_clock_for_tests(gint64 (*now_us)(void)) {
+	clock_fn = now_us ? now_us : g_get_monotonic_time;
+}
 
 static guint tag_hash(gconstpointer p) {
 	const snap_tag *t = p;
@@ -196,20 +220,6 @@ gboolean nde_swap_read_all(int fd, void *buf, size_t n) {
 	return TRUE;
 }
 
-static void swap_mark_delete_on_close(int fd, const gchar *path) {
-#ifndef _WIN32
-	(void)fd;
-	(void) g_unlink(path);
-#else
-	(void)path;
-	HANDLE h = (HANDLE)_get_osfhandle(fd);
-	if (h != INVALID_HANDLE_VALUE) {
-		FILE_DISPOSITION_INFO fdi = { .DeleteFile = TRUE };
-		(void) SetFileInformationByHandle(h, FileDispositionInfo, &fdi, sizeof(fdi));
-	}
-#endif
-}
-
 /* Errors that more free space could cure.  ENOMEM is what tmpfs reports
  * when it cannot get pages for a write. */
 static gboolean snap_errno_is_space(int err) {
@@ -229,26 +239,51 @@ void nde_swap_inject_write_failure_for_tests(int err, guint count) {
 	g_atomic_int_set(&inject_count, (gint)count);
 }
 
-/* A new anonymous swap file in @dir holding @bytes of @payload.  The fd, or
- * -1 with errno set and nothing left behind. */
-static int snap_write_new(const gchar *dir, const void *payload, size_t bytes) {
-	gchar *nameBuff = g_build_filename(dir, "siril_ndes-XXXXXX", NULL);
-#ifndef _WIN32
-	int fd = g_mkstemp(nameBuff);
-#else
-	int fd = g_mkstemp_full(nameBuff, _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY | _O_TEMPORARY,
-	    _S_IREAD | _S_IWRITE);
-#endif
+static void rate_note(nde_store_tier t, size_t bytes, gint64 dt_us) {
+	if (dt_us <= 0 || bytes == 0)
+		return;   /* too fast to measure, or a clock that did not move */
+	double sample = (double)bytes * 1e6 / (double)dt_us;
+	g_mutex_lock(&store_mutex);
+	if (!rate_frozen) {
+		rate_bps[t] = rate_known[t] ? RATE_EMA_ALPHA * sample + (1.0 - RATE_EMA_ALPHA) * rate_bps[t]
+		                            : sample;
+		rate_known[t] = TRUE;
+	}
+	g_mutex_unlock(&store_mutex);
+}
+
+void nde_snapstore_set_write_rate_for_tests(nde_store_tier tier, double bytes_per_sec) {
+	g_mutex_lock(&store_mutex);
+	if (bytes_per_sec > 0) {
+		rate_bps[tier] = bytes_per_sec;
+		rate_known[tier] = TRUE;
+		rate_frozen = TRUE;
+	} else {
+		for (int t = 0; t < NDE_STORE_NTIERS; t++)
+			rate_known[t] = FALSE;
+		rate_frozen = FALSE;
+	}
+	g_mutex_unlock(&store_mutex);
+}
+
+/* A new file in @tier holding @bytes of @payload — anonymous, or named from
+ * @prefix with the path in *@path_out.  The fd, or -1 with errno set and
+ * nothing left behind. */
+static int write_in_tier(nde_store_tier tier, const void *payload, size_t bytes,
+                         const gchar *prefix, gchar **path_out) {
+	gchar *dir = nde_swapdir_dir(tier);
+	gchar *path = NULL;
+	int fd = prefix ? nde_swapdir_open_named(dir, prefix, &path)
+	                : nde_swapdir_open_anon(dir);
+	int err = errno;
+	g_free(dir);
 	if (fd < 0) {
-		int err = errno;
-		g_free(nameBuff);
 		errno = err;
 		return -1;
 	}
-	swap_mark_delete_on_close(fd, nameBuff);
-	g_free(nameBuff);
 
 	gboolean ok;
+	gint64 t0 = nde_now_us();
 	gint pending = g_atomic_int_get(&inject_count);
 	if (pending > 0 && g_atomic_int_compare_and_exchange(&inject_count, pending, pending - 1)) {
 		errno = inject_errno;
@@ -256,16 +291,96 @@ static int snap_write_new(const gchar *dir, const void *payload, size_t bytes) {
 	} else {
 		ok = nde_swap_write_all(fd, payload, bytes);
 	}
+	gint64 dt = nde_now_us() - t0;
 	if (!ok) {
-		int err = errno;
+		err = errno;
 		g_close(fd, NULL);
+		if (path) {
+			(void) g_unlink(path);
+			g_free(path);
+		}
 		errno = err;
 		return -1;
 	}
+	rate_note(tier, bytes, dt);
+	if (path_out)
+		*path_out = path;
+	else
+		g_free(path);
 	return fd;
 }
 
+/* The tiers to try for a @role payload of @bytes, in order (nde_swapdir.h). */
+static guint placement_for(nde_snap_role role, gint64 bytes,
+                           nde_store_tier order[NDE_STORE_NTIERS]) {
+	gboolean two = nde_swapdir_two_tiers();
+	gboolean ram = two && nde_swapdir_fast_is_ram();
+	gboolean headroom = TRUE;
+	if (two && role != NDE_SNAP_PIN) {
+		nde_fast_status st;
+		nde_swapdir_fast_status(&st);
+		g_mutex_lock(&store_mutex);
+		gint64 own = tier_bytes[NDE_STORE_FAST];
+		g_mutex_unlock(&store_mutex);
+		headroom = nde_fast_has_headroom(&st, own, bytes);
+	}
+	return nde_placement_order(role, two, ram, headroom, order);
+}
+
+/* Store @bytes of @payload for @role: first-choice tier, then the other,
+ * then — if anything failed for lack of space — reclaim the pool (its
+ * first-choice tier's entries first) and try the order once more.  No lock
+ * is held here, so the reclaim's leaf lock is within the rules. */
+static int store_payload(nde_snap_role role, const void *payload, size_t bytes,
+                         const gchar *prefix, gchar **path_out,
+                         nde_store_tier *tier_out) {
+	nde_store_tier order[NDE_STORE_NTIERS];
+	guint n = placement_for(role, (gint64)bytes, order);
+	int fd = -1, err = 0;
+	gboolean space = FALSE;
+	for (int pass = 0; pass < 2 && fd < 0; pass++) {
+		if (pass == 1) {
+			/* Physically full: the pool is pure cache, give its space to
+			 * this payload — a baseline or barrier that fails to store
+			 * costs editability. */
+			if (!space || nde_snapstore_reclaim_pool_tier((gint64)bytes, order[0]) <= 0)
+				break;
+		}
+		for (guint i = 0; i < n && fd < 0; i++) {
+			fd = write_in_tier(order[i], payload, bytes, prefix, path_out);
+			if (fd >= 0) {
+				if (tier_out)
+					*tier_out = order[i];
+			} else {
+				err = errno;
+				space = space || snap_errno_is_space(err);
+			}
+		}
+	}
+	if (fd < 0)
+		errno = err;
+	return fd;
+}
+
+int nde_swap_store_anon(nde_snap_role role, const void *payload, size_t bytes) {
+	return store_payload(role, payload, bytes, NULL, NULL, NULL);
+}
+
+gchar *nde_swap_store_named(nde_snap_role role, const gchar *prefix,
+                            const void *payload, size_t bytes) {
+	gchar *path = NULL;
+	int fd = store_payload(role, payload, bytes, prefix, &path, NULL);
+	if (fd < 0)
+		return NULL;
+	g_close(fd, NULL);
+	return path;
+}
+
 nde_snap *nde_snap_create(const nde_state *st) {
+	return nde_snap_create_as(st, NDE_SNAP_PIN);
+}
+
+nde_snap *nde_snap_create_as(const nde_state *st, nde_snap_role role) {
 	const fits *src = st ? st->pix : NULL;
 	if (!src)
 		return NULL;
@@ -279,21 +394,14 @@ nde_snap *nde_snap_create(const nde_state *st) {
 	size_t bytes = n * (src->type == DATA_USHORT ? sizeof(WORD) : sizeof(float));
 	const void *payload = (src->type == DATA_USHORT) ? (const void *)src->data
 	                                                 : (const void *)src->fdata;
-	const gchar *dir = com.pref.swap_dir;
-	int fd = snap_write_new(dir, payload, bytes);
-	if (fd < 0 && snap_errno_is_space(errno)) {
-		/* Physically full.  The pool lives in the same directory and is pure
-		 * cache: give its space to this snapshot — a baseline or barrier
-		 * that fails to store costs editability — and retry once.  No lock
-		 * is held here, so taking the store's leaf lock inside reclaim is
-		 * within the rules. */
-		if (nde_snapstore_reclaim_pool((gint64)bytes) > 0)
-			fd = snap_write_new(dir, payload, bytes);
-	}
+	nde_store_tier tier = NDE_STORE_FAST;
+	int fd = store_payload(role, payload, bytes, NULL, NULL, &tier);
 	if (fd < 0) {
 		int err = errno;
+		gchar *dir = nde_swapdir_base(NDE_STORE_FAST);
 		siril_log_error(_("File I/O Error: Unable to store a snapshot in %s: [%s]\n"),
 		                dir, strerror(err));
+		g_free(dir);
 		errno = err;
 		return NULL;
 	}
@@ -324,8 +432,11 @@ nde_snap *nde_snap_create(const nde_state *st) {
 	s->pos_y        = st->pos_y;
 	s->has_pos      = st->has_pos;
 
+	s->tier         = tier;
+
 	g_mutex_lock(&store_mutex);
 	live_bytes += s->bytes;
+	tier_bytes[tier] += s->bytes;
 	g_mutex_unlock(&store_mutex);
 	return s;
 }
@@ -344,6 +455,7 @@ void nde_snap_unref(nde_snap *s) {
 	g_mutex_lock(&store_mutex);
 	deregister_locked(s);
 	live_bytes -= s->bytes;
+	tier_bytes[s->tier] -= s->bytes;
 	g_mutex_unlock(&store_mutex);
 	if (s->fd >= 0)
 		g_close(s->fd, NULL);   /* delete-on-close removes the file */
@@ -608,7 +720,21 @@ static gboolean pick_invalidated(nde_snap *s, gpointer user) {
 	                   : (s->tag.record_id >  edit->record_id);
 }
 
+void nde_snapstore_forget(gint item_id, gint64 record_id) {
+	snap_tag t = { item_id, record_id, TRUE };
+	GPtrArray *doomed = g_ptr_array_new();
+	g_mutex_lock(&store_mutex);
+	pool_collect_locked(doomed, pick_same_tag, &t);
+	g_mutex_unlock(&store_mutex);
+	pool_release(doomed);
+}
+
 void nde_snapstore_deposit(const nde_state *state, gint item_id, gint64 record_id) {
+	nde_snapstore_deposit_costed(state, item_id, record_id, 0);
+}
+
+void nde_snapstore_deposit_costed(const nde_state *state, gint item_id,
+                                  gint64 record_id, gint64 compute_us) {
 	if (!state || record_id <= 0)
 		return;
 	snap_tag t = { item_id, record_id, TRUE };
@@ -627,9 +753,10 @@ void nde_snapstore_deposit(const nde_state *state, gint item_id, gint64 record_i
 
 	if (com.pref.nde_cache_mb <= 0)
 		return;
-	nde_snap *s = nde_snap_create(state);   /* I/O outside the lock */
+	nde_snap *s = nde_snap_create_as(state, NDE_SNAP_POOL);   /* I/O outside the lock */
 	if (!s)
 		return;
+	s->compute_us = compute_us;
 	snap_set_tag(s, item_id, record_id, TRUE, TRUE);
 
 	doomed = g_ptr_array_new();
@@ -705,25 +832,82 @@ gint64 nde_snapstore_pool_bytes(void) {
 }
 
 gint64 nde_snapstore_reclaim_pool(gint64 want) {
+	return nde_snapstore_reclaim_pool_tier(want, -1);
+}
+
+gint64 nde_snapstore_reclaim_pool_tier(gint64 want, int prefer_tier) {
 	if (want <= 0)
 		return 0;
 	GPtrArray *doomed = g_ptr_array_new();
 	gint64 freed = 0;
 	g_mutex_lock(&store_mutex);
-	/* Straight LRU from the tail.  Unlike the over-budget loop in deposit()
-	 * this may empty the pool: the caller is reclaiming on behalf of the whole
-	 * budget, and a cache entry is always the cheaper thing to lose. */
-	while (freed < want && pool.length > 0) {
-		nde_snap *victim = g_queue_pop_tail(&pool);
-		victim->pooled = FALSE;
-		pool_bytes -= victim->bytes;
-		freed += victim->bytes;
-		stats.evictions++;
-		g_ptr_array_add(doomed, victim);
+	/* LRU from the tail.  Unlike the over-budget loop in deposit() this may
+	 * empty the pool: the caller is reclaiming on behalf of the whole budget
+	 * or a full directory, and a cache entry is always the cheaper thing to
+	 * lose.  With @prefer_tier, a first pass takes only that tier's entries
+	 * — freeing DISK files does nothing for a full FAST directory. */
+	for (int pass = (prefer_tier >= 0 ? 0 : 1); pass < 2 && freed < want; pass++) {
+		GList *l = pool.tail;
+		while (l && freed < want) {
+			GList *prev = l->prev;
+			nde_snap *victim = l->data;
+			if (pass == 1 || (int)victim->tier == prefer_tier) {
+				g_queue_unlink(&pool, l);
+				g_list_free_1(l);
+				victim->pooled = FALSE;
+				pool_bytes -= victim->bytes;
+				freed += victim->bytes;
+				stats.evictions++;
+				g_ptr_array_add(doomed, victim);
+			}
+			l = prev;
+		}
 	}
 	g_mutex_unlock(&store_mutex);
 	pool_release(doomed);
 	return freed;
+}
+
+gboolean nde_snapstore_estimate_deposit_us(gint64 bytes, gint64 *us_out) {
+	nde_store_tier order[NDE_STORE_NTIERS];
+	placement_for(NDE_SNAP_POOL, bytes, order);
+	g_mutex_lock(&store_mutex);
+	gboolean known = rate_known[order[0]] && rate_bps[order[0]] > 0;
+	if (known && us_out)
+		*us_out = (gint64)((double)bytes * 1e6 / rate_bps[order[0]]);
+	g_mutex_unlock(&store_mutex);
+	return known;
+}
+
+gint64 nde_snapstore_tier_bytes(nde_store_tier tier) {
+	g_mutex_lock(&store_mutex);
+	gint64 n = tier_bytes[tier];
+	g_mutex_unlock(&store_mutex);
+	return n;
+}
+
+gboolean nde_snapstore_pool_entry_cost(gint item_id, gint64 record_id, gint64 *compute_us) {
+	snap_tag t = { item_id, record_id, TRUE };
+	gboolean found = FALSE;
+	g_mutex_lock(&store_mutex);
+	for (GList *l = pool.head; l && !found; l = l->next) {
+		nde_snap *e = l->data;
+		if (tag_equal(&e->tag, &t)) {
+			found = TRUE;
+			if (compute_us)
+				*compute_us = e->compute_us;
+		}
+	}
+	g_mutex_unlock(&store_mutex);
+	return found;
+}
+
+gboolean nde_snap_tier(const nde_snap *s, nde_store_tier *tier) {
+	if (!s)
+		return FALSE;
+	if (tier)
+		*tier = s->tier;
+	return TRUE;
 }
 
 void nde_snapstore_pool_purge(void) {

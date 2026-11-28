@@ -436,6 +436,8 @@ struct pref_struct {
 	gchar *lang;		// string value of the combobox lang
 
 	gchar *swap_dir;	// swap directory
+	gchar *nde_disk_dir;	// disk tier for edit-history snapshots; empty/NULL =
+				// g_get_user_cache_dir()/siril/snapshots (nde_swapdir.h)
 
 	gboolean binning_update;// update pixel size of binned images
 

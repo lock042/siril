@@ -48,6 +48,7 @@
 #include "filters/scnr.h"
 #include "filters/synthstar.h"
 #include "io/image_format_fits.h"
+#include "io/single_image.h"
 #include "tests/flis_test_helpers.h"
 
 cominfo com;
@@ -370,15 +371,25 @@ static void golden_teardown(fits *result, fits *f) {
 
 /* Swap the snapshot directory for one that does not exist, so every
  * nde_snap_create() fails the way a full disk would.  Returns the real one. */
+/* Both storage tiers, or the second would quietly catch what the first
+ * refuses.  The disk tier's real value is kept in a static: one break at a
+ * time. */
+static gchar *real_disk_dir;
+
 static gchar *break_swap_dir(void) {
 	gchar *real = com.pref.swap_dir;
 	com.pref.swap_dir = g_build_filename(real, "nde-no-such-dir-XXXXXX-gone", NULL);
+	real_disk_dir = com.pref.nde_disk_dir;
+	com.pref.nde_disk_dir = g_strdup(com.pref.swap_dir);
 	return real;
 }
 
 static void restore_swap_dir(gchar *real) {
 	g_free(com.pref.swap_dir);
 	com.pref.swap_dir = real;
+	g_free(com.pref.nde_disk_dir);
+	com.pref.nde_disk_dir = real_disk_dir;
+	real_disk_dir = NULL;
 }
 
 static gboolean chain_has_reason(const nde_chain *chain, const char *needle) {
@@ -3976,4 +3987,54 @@ Test(nde_replay, successful_op_commits_the_prepared_entry) {
 	assert_pixels_bit_exact(back, copy, "the entry holds the pre-op pixels");
 	clearfits(back); free(back);
 	undo_teardown(f, copy);
+}
+
+/* ---- Part 2: closing a document returns every byte ---- */
+
+Test(nde_replay, closing_a_plain_image_releases_every_snapshot) {
+	com.pref.nde_cache_mb = 256;
+	com.script = FALSE;     /* undo entries too */
+	com.headless = TRUE;
+	fits *f = flis_test_make_mono_fits(16, 12, 0.f);
+	fill_mono_gradient(f);
+	gfit = f;
+	com.uniq->chans = 1;
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(20.f)), 0);
+	deposit_current(1);
+	cr_assert_not_null(com.undo_stack);
+	cr_assert(nde_snapstore_total_bytes() > 0);
+
+	close_single_image();
+	cr_assert_eq(nde_snapstore_total_bytes(), 0, "a reference leaked: %" G_GINT64_FORMAT " bytes",
+	             nde_snapstore_total_bytes());
+	cr_assert_eq(nde_snapstore_pool_bytes(), 0);
+	clearfits(f); free(f);
+	gfit = NULL;
+}
+
+Test(nde_replay, closing_a_flis_releases_every_snapshot) {
+	com.pref.nde_cache_mb = 256;
+	com.script = FALSE;
+	com.headless = TRUE;
+	fits *a = flis_test_make_mono_fits(16, 12, 0.f);
+	fill_mono_gradient(a);
+	flis_layer_t *la = flis_test_add_layer(a, "A");
+	flis_test_add_layer(flis_test_make_mono_fits(16, 12, 0.3f), "B");
+	uniq_set_active_layer(com.uniq, 0);
+	gfit = flis_active_layer_fit();
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(20.f)), 0);
+	cr_assert(nde_checkpoint_baseline_exists(la->item_id));
+	nde_state st = { .pix = gfit };
+	nde_snapstore_deposit(&st, la->item_id, nde_history_last_record_for_item(la->item_id));
+	cr_assert(nde_snapstore_total_bytes() > 0);
+
+	close_single_image();
+	cr_assert_eq(nde_snapstore_total_bytes(), 0, "a reference leaked: %" G_GINT64_FORMAT " bytes",
+	             nde_snapstore_total_bytes());
+	if (gfit) {
+		free(gfit);   /* the fresh empty fits the close left */
+		gfit = NULL;
+	}
 }

@@ -37,12 +37,14 @@ static void setup(void) {
 	memset(&com, 0, sizeof(com));
 	com.max_thread = 1;
 	com.pref.swap_dir = g_strdup(g_get_tmp_dir());
+	com.pref.nde_disk_dir = g_strdup(g_get_tmp_dir());   /* one tier, never ~/.cache */
 }
 
 static void teardown(void) {
 	nde_checkpoint_purge();
 	g_free(com.pref.swap_dir);
 	com.pref.swap_dir = NULL;
+	g_clear_pointer(&com.pref.nde_disk_dir, g_free);
 }
 
 TestSuite(nde_checkpoint, .init = setup, .fini = teardown);
@@ -199,15 +201,25 @@ static void guard_teardown(void) {
 
 TestSuite(nde_baseline_guard, .init = guard_setup, .fini = guard_teardown);
 
+/* Both storage tiers, or the second would quietly catch what the first
+ * refuses.  The disk tier's real value is kept in a static: one break at a
+ * time. */
+static gchar *real_disk_dir;
+
 static gchar *break_swap_dir(void) {
 	gchar *real = com.pref.swap_dir;
 	com.pref.swap_dir = g_build_filename(real, "nde-no-such-dir-XXXXXX-gone", NULL);
+	real_disk_dir = com.pref.nde_disk_dir;
+	com.pref.nde_disk_dir = g_strdup(com.pref.swap_dir);
 	return real;
 }
 
 static void restore_swap_dir(gchar *real) {
 	g_free(com.pref.swap_dir);
 	com.pref.swap_dir = real;
+	g_free(com.pref.nde_disk_dir);
+	com.pref.nde_disk_dir = real_disk_dir;
+	real_disk_dir = NULL;
 }
 
 /* A replayable-looking Tier-A record on @item (LAYER scope), or a JOINT one
