@@ -2038,10 +2038,18 @@ gpointer generic_image_worker(gpointer p) {
 		}
 		g_rw_lock_reader_unlock(&argfit->rwlock);
 		if (perr) {
-			/* Asked with no lock held: the dialog runs on the main thread,
-			 * which may need gfit's lock to redraw. */
+			/* The dialog runs on the main thread and waits for the user, so
+			 * hold no lock this job took while it is open: gfit's was dropped
+			 * above, and the pref lock is let go for the duration (Preferences
+			 * takes it as a writer).  Nothing before this point keeps a pref
+			 * value that the hook relies on; the hook reads prefs only after
+			 * the lock is taken back.  the_end releases it, so it must be held
+			 * again on every path out of here. */
 			undo_unsaved = TRUE;
-			if (!undo_save_failed_continue(desc, !args->command)) {
+			g_rw_lock_reader_unlock(&com.pref_rwlock);
+			gboolean go_on = undo_save_failed_continue(desc, !args->command);
+			g_rw_lock_reader_lock(&com.pref_rwlock);
+			if (!go_on) {
 				args->retval = 1;
 				goto the_end;
 			}
@@ -2709,8 +2717,16 @@ gpointer generic_mask_worker(gpointer p) {
 		}
 		int rc = copyfits(gfit, orig, CP_DEEPCOPY | CP_ALLOC, -1);
 		g_rw_lock_reader_unlock(&gfit->rwlock);
-		/* Asked with no lock held: the dialog runs on the main thread. */
-		gboolean abort_op = undo_unsaved && !undo_save_failed_continue(undo_msg, TRUE);
+		/* The dialog runs on the main thread and waits for the user: gfit's
+		 * lock is already dropped, and the pref lock is let go while it is
+		 * open (Preferences takes it as a writer), then taken back before the
+		 * hook, which is the only reader of prefs here; the_end releases it. */
+		gboolean abort_op = FALSE;
+		if (undo_unsaved) {
+			g_rw_lock_reader_unlock(&com.pref_rwlock);
+			abort_op = !undo_save_failed_continue(undo_msg, TRUE);
+			g_rw_lock_reader_lock(&com.pref_rwlock);
+		}
 		g_free(undo_msg);
 		if (abort_op) {
 			args->retval = 1;

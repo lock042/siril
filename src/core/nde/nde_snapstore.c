@@ -501,9 +501,32 @@ nde_state *nde_snap_read(const nde_snap *s) {
 int nde_snap_read_into(const nde_snap *s, fits *dst) {
 	if (!s || !dst)
 		return 1;
-	/* Into a fresh buffer first: a failed read must leave @dst exactly as it
-	 * was — its dimensions, type and pixels — not with the snapshot's dims
-	 * over a realloc'd, partly filled buffer. */
+	/* Same type and size (the usual undo of a pixel op): read straight into
+	 * @dst's own buffer.  A second full-size buffer would double peak memory
+	 * for every undo, which is what runs a small machine out of RAM.  A read
+	 * that fails part-way leaves @dst's dimensions alone but its pixels mixed;
+	 * undo has already saved the current state as the redo entry before
+	 * restoring, so Redo gets it back. */
+	void *cur = (dst->type == DATA_USHORT) ? (void *)dst->data :
+	            (dst->type == DATA_FLOAT)  ? (void *)dst->fdata : NULL;
+	size_t cur_bytes = (size_t)dst->naxes[0] * dst->naxes[1] * dst->naxes[2] *
+	                   (dst->type == DATA_USHORT ? sizeof(WORD) : sizeof(float));
+	if (cur && dst->type == s->type && cur_bytes == (size_t)s->bytes &&
+	    dst->rx == s->rx && dst->ry == s->ry && (guint)dst->naxes[2] == s->nchans) {
+		if (!nde_swap_read_all(s->fd, cur, (size_t)s->bytes)) {
+			siril_log_error(_("nde snapstore: read failed with error [%s]; "
+			                  "the image may be damaged — Redo restores it\n"),
+			                strerror(errno));
+			full_stats_invalidation_from_fit(dst);
+			return 1;
+		}
+		dst->orig_bitpix = s->orig_bitpix;
+		full_stats_invalidation_from_fit(dst);
+		return 0;
+	}
+	/* Shape or type changes (undo of a crop, a resample, a mono/RGB
+	 * conversion): the buffer has to be replaced anyway.  Read into the new
+	 * one first, so a failed read leaves @dst exactly as it was. */
 	void *buf = malloc((size_t)s->bytes);
 	if (!buf) {
 		PRINT_ALLOC_ERR;

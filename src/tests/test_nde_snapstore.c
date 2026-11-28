@@ -100,6 +100,27 @@ Test(nde_snapstore, read_into_matches_read) {
 	clearfits(f); free(f);
 }
 
+/* The usual undo restores a same-shape image.  That must read into the
+ * buffer the fits already has: a second full-size buffer doubles peak memory
+ * for every undo, which is what runs a small machine out of RAM. */
+Test(nde_snapstore, read_into_same_shape_reuses_the_buffer) {
+	fits *f = make_fixture(10, 4, 0.3f);
+	nde_snap *s = nde_snap_create(&(nde_state){ .pix = f });
+	cr_assert_not_null(s);
+
+	fits *dst = make_fixture(10, 4, 7.0f);   /* same shape, other pixels */
+	float *before = dst->fdata;
+	cr_assert_eq(nde_snap_read_into(s, dst), 0);
+	cr_assert_eq(dst->fdata, before, "a same-shape restore must not reallocate");
+	cr_assert_eq(dst->fpdata[0], dst->fdata);
+	cr_assert(memcmp(dst->fdata, f->fdata, 40 * sizeof(float)) == 0,
+	          "the restore must be bit-exact");
+
+	clearfits(dst); free(dst);
+	nde_snap_unref(s);
+	clearfits(f); free(f);
+}
+
 /* A snapshot's BITPIX describes the buffer it holds, not the depth its content
  * really has — an 8-bit mask travels widened into WORDs, and only orig_bitpix
  * says so.  Dropping it silently promoted restored 8-bit masks to 16-bit. */
