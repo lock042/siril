@@ -468,9 +468,53 @@ void nde_replay_set_current_record(gint64 record_id) {
 	replay_current_record = record_id;
 }
 
+/* ---- the deposit rule (see nde_replay.h) ------------------------------- */
+
+gboolean nde_deposit_due(gint64 compute_us, gboolean have_estimate,
+                         gint64 est_write_us, gboolean last) {
+	if (last || !have_estimate)
+		return TRUE;   /* the end of the chain; or no measurement yet, which
+		                * this deposit then provides */
+	return (double)compute_us > NDE_DEPOSIT_K * (double)est_write_us;
+}
+
+static gint64 state_payload_bytes(const nde_state *state) {
+	const fits *f = state ? state->pix : NULL;
+	if (!f)
+		return 0;
+	size_t n = (size_t)f->naxes[0] * f->naxes[1] * f->naxes[2];
+	return (gint64)(n * (f->type == DATA_USHORT ? sizeof(WORD) : sizeof(float)));
+}
+
+/* After step @rec, which began at @step_t0: deposit its state if the compute
+ * since the last deposit outweighs what writing one would cost, else make
+ * sure the pool holds nothing older under its tag.  Measured, not
+ * configured: write speed comes from the snapstore's per-tier estimate, so
+ * deposits are nearly free on a RAM-backed tier and rare on slow storage.
+ * Buffered writes return before they reach the device, so the estimate runs
+ * fast and this deposits more often than ideal — never more than the old
+ * deposit-every-step behaviour. */
+static void replay_deposit(const nde_state *state, const nde_chain *chain,
+                           const nde_record *rec, gboolean last,
+                           gint64 *acc_us, gint64 step_t0) {
+	*acc_us += nde_now_us() - step_t0;
+	gint64 est = 0;
+	gboolean have = nde_snapstore_estimate_deposit_us(state_payload_bytes(state), &est);
+	if (nde_deposit_due(*acc_us, have, est, last)) {
+		nde_snapstore_deposit_costed(state, chain->item_id, rec->record_id, *acc_us);
+		*acc_us = 0;
+	} else {
+		nde_snapstore_forget(chain->item_id, rec->record_id);
+	}
+}
+
 nde_state *nde_replay_apply_records(nde_state *state, const nde_chain *chain,
                                     guint from, guint upto, gchar **err) {
+	/* Compute since this replay's last deposit (the deposit rule). */
+	gint64 acc_us = 0;
 	for (guint i = from; i < upto; i++) {
+		const gint64 step_t0 = nde_now_us();
+		const gboolean last = (i + 1 == upto);
 		fits *scratch = state ? state->pix : NULL;
 		gint *pos_x = (state && state->has_pos) ? &state->pos_x : NULL;
 		gint *pos_y = (state && state->has_pos) ? &state->pos_y : NULL;
@@ -508,7 +552,7 @@ nde_state *nde_replay_apply_records(nde_state *state, const nde_chain *chain,
 			 * of them cleared the conductor's.  Take it back: there may be
 			 * many records still to replay after this one. */
 			gui_iface.set_busy(TRUE);
-			nde_snapstore_deposit(state, chain->item_id, rec->record_id);
+			replay_deposit(state, chain, rec, last, &acc_us, step_t0);
 			continue;
 		}
 		/* Every family is listed so that adding one is a compiler warning
@@ -530,7 +574,7 @@ nde_state *nde_replay_apply_records(nde_state *state, const nde_chain *chain,
 			if (nde_joint_is_geometric_op(rec->op_id)) {
 				if (!nde_joint_register_apply(rec, state, chain->item_id, err))
 					goto fail;
-				nde_snapstore_deposit(state, chain->item_id, rec->record_id);
+				replay_deposit(state, chain, rec, last, &acc_us, step_t0);
 				continue;
 			}
 			double s = 1.0, o = 0.0;
@@ -539,7 +583,7 @@ nde_state *nde_replay_apply_records(nde_state *state, const nde_chain *chain,
 				goto fail;
 			flis_affine_layer_pixels(scratch, s, o);
 			invalidate_stats_from_fit(scratch);
-			nde_snapstore_deposit(state, chain->item_id, rec->record_id);
+			replay_deposit(state, chain, rec, last, &acc_us, step_t0);
 			continue;
 		}
 		case NDE_OPC_COMPOSITE: {
@@ -550,7 +594,7 @@ nde_state *nde_replay_apply_records(nde_state *state, const nde_chain *chain,
 			 * a merge has no prior state for the composite to replace. */
 			nde_state_free(state);
 			state = merged;
-			nde_snapstore_deposit(state, chain->item_id, rec->record_id);
+			replay_deposit(state, chain, rec, last, &acc_us, step_t0);
 			continue;
 		}
 		/* Everything else runs its descriptor's hook below.  The families that
@@ -621,9 +665,10 @@ nde_state *nde_replay_apply_records(nde_state *state, const nde_chain *chain,
 			goto fail;
 		}
 		/* Convergence C3: deposit the intermediate state so the NEXT edit
-		 * restarts here instead of the baseline.  Pure cache — silent when
-		 * the budget pref is 0 or the write fails. */
-		nde_snapstore_deposit(state, chain->item_id, rec->record_id);
+		 * restarts here instead of the baseline — when the rule says it is
+		 * worth writing.  Pure cache — silent when the budget pref is 0 or
+		 * the write fails. */
+		replay_deposit(state, chain, rec, last, &acc_us, step_t0);
 	}
 	replay_current_record = 0;
 	return state;

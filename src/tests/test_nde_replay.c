@@ -3989,6 +3989,84 @@ Test(nde_replay, successful_op_commits_the_prepared_entry) {
 	undo_teardown(f, copy);
 }
 
+/* ---- Part 2: the deposit rule ---- */
+
+/* The bounds the rule promises, over a long run of uneven steps with a fixed
+ * write cost W: deposit I/O stays within about 1/K of compute, and the work
+ * a restart would have to redo never exceeds about K writes plus one step. */
+Test(nde_replay, deposit_rule_bounds) {
+	const gint64 W = 2000;
+	GRand *r = g_rand_new_with_seed(42);
+	gint64 compute = 0, acc = 0, max_redo = 0, max_step = 0;
+	guint deposits = 0;
+	const guint N = 2000;
+	for (guint i = 0; i < N; i++) {
+		gint64 step = g_rand_int_range(r, 50, 6000);
+		max_step = MAX(max_step, step);
+		compute += step;
+		acc += step;
+		gboolean first = (i == 0);
+		if (nde_deposit_due(acc, !first, W, i + 1 == N)) {
+			deposits++;
+			acc = 0;
+		}
+		max_redo = MAX(max_redo, acc);
+	}
+	g_rand_free(r);
+	/* every non-forced deposit came after more than K*W of compute */
+	cr_assert((double)(deposits - 2) * W <= (double)compute / NDE_DEPOSIT_K,
+	          "deposit I/O %" G_GINT64_FORMAT " us vs compute %" G_GINT64_FORMAT " us",
+	          (gint64)deposits * W, compute);
+	cr_assert((double)max_redo <= NDE_DEPOSIT_K * W + max_step,
+	          "a restart could redo %" G_GINT64_FORMAT " us", max_redo);
+	/* and with no estimate, or at the end, it always deposits */
+	cr_assert(nde_deposit_due(0, FALSE, 0, FALSE));
+	cr_assert(nde_deposit_due(0, TRUE, 1000000, TRUE));
+	cr_assert_not(nde_deposit_due(1500, TRUE, 1000, FALSE));
+	cr_assert(nde_deposit_due(1501, TRUE, 1000, FALSE));
+}
+
+/* A clock that moves 1 ms every time it is read: each replayed step is read
+ * twice (start, end), so every step "costs" exactly 1 ms. */
+static gint64 fake_now;
+static gint64 fake_clock(void) {
+	gint64 t = fake_now;
+	fake_now += 1000;
+	return t;
+}
+
+/* With a pinned write speed that makes one deposit cost 3 ms, the threshold
+ * is K * 3 = 4.5 ms: deposits land after every fifth 1 ms step, and after the
+ * last — not after every step. */
+Test(nde_replay, deposit_rule_in_the_replay) {
+	com.pref.nde_cache_mb = 256;
+	fits *f = flis_test_make_mono_fits(16, 12, 0.f);   /* 768-byte state */
+	fill_mono_gradient(f);
+	gfit = f;
+	for (int i = 0; i < 12; i++)
+		cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(1.f + i)), 0);
+	nde_snapstore_pool_purge();
+
+	nde_snapstore_set_write_rate_for_tests(NDE_STORE_FAST, 768.0 / 0.003);
+	fake_now = 0;
+	nde_set_clock_for_tests(fake_clock);
+	fits *result = replay_current_chain(12);
+	nde_set_clock_for_tests(NULL);
+	nde_snapstore_set_write_rate_for_tests(NDE_STORE_FAST, 0);
+
+	for (gint64 id = 1; id <= 12; id++) {
+		gboolean want = (id == 5 || id == 10 || id == 12);
+		cr_assert_eq(nde_snapstore_has(-1, id, TRUE), want,
+		             "POST(%" G_GINT64_FORMAT ") %s", id, want ? "missing" : "deposited");
+	}
+	gint64 cost = 0;
+	cr_assert(nde_snapstore_pool_entry_cost(-1, 5, &cost));
+	cr_assert_eq(cost, 5000, "a deposit records the compute it stands for");
+	cr_assert(nde_snapstore_pool_entry_cost(-1, 12, &cost));
+	cr_assert_eq(cost, 2000);
+	golden_teardown(result, f);
+}
+
 /* ---- Part 2: closing a document returns every byte ---- */
 
 Test(nde_replay, closing_a_plain_image_releases_every_snapshot) {

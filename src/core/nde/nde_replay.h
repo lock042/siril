@@ -141,6 +141,23 @@ void nde_chain_free(nde_chain *chain);
  */
 gboolean nde_item_has_pixel_history(gint item_id);
 
+/* ---- the deposit rule ---------------------------------------------------
+ * A replay deposits a step's state into the pool when the compute since its
+ * last deposit exceeds NDE_DEPOSIT_K times the estimated time to write it to
+ * the tier it would land in (measured per tier by the snapstore), always when
+ * there is no estimate yet, and always after the last member.  Deposit I/O is
+ * then at most about 1/K of replay compute, and a restart recomputes at most
+ * about K writes' worth of work plus one step.  No absolute thresholds: both
+ * quantities are measured on the running machine.  Each deposit carries the
+ * compute it stands for (nde_snapstore_deposit_costed); eviction stays plain
+ * LRU for now. */
+#define NDE_DEPOSIT_K 1.5
+
+/** The rule itself, pure: @compute_us since the last deposit, the write
+ *  estimate if @have_estimate, and whether this is the last member. */
+gboolean nde_deposit_due(gint64 compute_us, gboolean have_estimate,
+                         gint64 est_write_us, gboolean last);
+
 /**
  * Smallest record id among @chain's members at positions >= @from_idx, and
  * @also (ignored when 0).  The floor to pass to nde_snapstore_invalidate_from()
