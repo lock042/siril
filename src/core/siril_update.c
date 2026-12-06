@@ -687,17 +687,6 @@ void siril_check_notifications(gboolean verbose) {
 
 // Parse SPCC mirrors JSON and populate the global string vector
 static int parseJsonSpccMirrors(const char *jsonString) {
-	// Free existing catalogues if any
-	if (spcc_mirrors) {
-		g_strfreev(spcc_mirrors);
-		spcc_mirrors = NULL;
-	}
-
-	if (spcc_mirrors_desc) {
-		g_strfreev(spcc_mirrors_desc);
-		spcc_mirrors_desc= NULL;
-	}
-
 	// Parse JSON from string using yyjson
 	yyjson_doc *doc = yyjson_read(jsonString, strlen(jsonString), YYJSON_READ_NOFLAG);
 	if (!doc) {
@@ -720,8 +709,8 @@ static int parseJsonSpccMirrors(const char *jsonString) {
 	}
 
 	// Allocate string vector (NULL-terminated)
-	spcc_mirrors = g_new0(gchar *, length + 1);
-	spcc_mirrors_desc = g_new0(gchar *, length + 1);
+	gchar **urls = g_new0(gchar *, length + 1);
+	gchar **descs = g_new0(gchar *, length + 1);
 
 	// Iterate over mirror entries
 	size_t valid_count = 0;
@@ -742,8 +731,8 @@ static int parseJsonSpccMirrors(const char *jsonString) {
 		}
 
 		// Store the URL in parallel string vectors
-		spcc_mirrors[valid_count] = g_strdup(url);
-		spcc_mirrors_desc[valid_count] = g_strdup(description);
+		urls[valid_count] = g_strdup(url);
+		descs[valid_count] = g_strdup(description);
 		valid_count++;
 
 		siril_log_debug("SPCC mirror %zu: %s (%s)\n", valid_count, url, description);
@@ -753,13 +742,13 @@ static int parseJsonSpccMirrors(const char *jsonString) {
 	yyjson_doc_free(doc);
 
 	if (valid_count == 0) {
-		g_strfreev(spcc_mirrors);
-		spcc_mirrors = NULL;
-		g_strfreev(spcc_mirrors_desc);
-                spcc_mirrors_desc = NULL;
+		g_strfreev(urls);
+		g_strfreev(descs);
 		siril_log_error(_("Error parsing SPCC mirrors JSON: No valid mirrors found\n"));
 		return 1;
 	}
+	/* Replacing the list invalidates the per-catalogue mirror probe */
+	spcc_set_mirror_list(urls, descs);
 	return 0;
 }
 

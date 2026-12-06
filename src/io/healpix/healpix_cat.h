@@ -34,6 +34,9 @@ local_gaia_photo_kind detect_local_gaia_photo_kind(const char *dir);
 /* Backwards-compatible: returns non-zero iff *any* photometric chunk file
  * (xpsamp OR xpcts) is found in catalogue_paths[5]. */
 int local_gaia_xpsamp_available();
+/* Response time in ms if mirror serves the photometric catalogue of cat_type
+ * (2 = DR3 xp_sampled, 3 = DR4 xp_continuous) with a valid header, else -1. */
+int remote_gaia_xp_probe(const char *mirror, int cat_type);
 
 /* New: distinct probes if a caller specifically wants one kind. */
 int local_gaia_xpcts_available();

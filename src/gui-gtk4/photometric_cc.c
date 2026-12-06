@@ -100,110 +100,132 @@ void on_S_PCC_Mag_Limit_toggled(GtkCheckButton *button, gpointer user) {
 	gtk_widget_set_sensitive(spinmag, !siril_toggle_get_active(GTK_WIDGET(button)));
 }
 
-static gboolean end_gaiacheck_idle(gpointer p) {
-	GtkWidget *image = lookup_widget("gaia_status_widget");
-	gtk_image_set_from_resource(GTK_IMAGE(image), "/org/siril/ui/pixmaps/status_grey.svg");
-	gtk_widget_set_tooltip_text(image, _("Checking SPCC remote catalogue status..."));
-	gtk_widget_set_visible(image, TRUE);
-	int resptime = GPOINTER_TO_INT(p);;
-	gchar *text = NULL, *colortext = NULL;
+/* ── SPCC catalogue choices ──────────────────────────────────────────────────
+ * The catalogue drop-down lists only what is available: the local
+ * photometric catalogue under the release it actually holds (DR3 xp_sampled
+ * or DR4 xp_continuous; both if the directory holds both), and each remote
+ * release that at least one SPCC mirror serves. Order is also the default
+ * preference: local before remote, DR4 before DR3. */
+#define SPCC_MAX_CHOICES 5
+static siril_cat_index spcc_choice_cat[SPCC_MAX_CHOICES];
+static guint spcc_nchoices = 0;
 
-	if (resptime == -1) {
-		// Failed to fetch status
-		text = g_strdup(_("The Gaia remote SPCC catalogue is not responding."));
-		colortext = "red";
-		gtk_image_set_from_resource(GTK_IMAGE(image), "/org/siril/ui/pixmaps/status_red.svg");
-	} else {
-		// Check if response contains "true" or "false"
-		if (resptime < 500) {
-			text = g_strdup_printf(_("Gaia remote SPCC catalogue available, response %d ms"), resptime);
-			colortext = "green";
-			gtk_image_set_from_resource(GTK_IMAGE(image), "/org/siril/ui/pixmaps/status_green.svg");
-		} else if (resptime < 1000) {
-			text = g_strdup_printf(_("Gaia remote SPCC catalogue slow, response %d ms"), resptime);
-			colortext = "salmon";
-			gtk_image_set_from_resource(GTK_IMAGE(image), "/org/siril/ui/pixmaps/status_yellow.svg");
-		} else {
-			text = g_strdup_printf(_("Gaia remote SPCC catalogue very slow, response %d ms"), resptime);
-			colortext = "red";
-			gtk_image_set_from_resource(GTK_IMAGE(image), "/org/siril/ui/pixmaps/status_red.svg");
-		}
+static const gchar *spcc_choice_label(siril_cat_index cat) {
+	switch (cat) {
+		case CAT_LOCAL_GAIA_XPCTS:
+			return _("Gaia DR4 (local catalogue)");
+		case CAT_LOCAL_GAIA_XPSAMP:
+			return _("Gaia DR3 (local catalogue)");
+		case CAT_REMOTE_GAIA_XPCTS:
+			return _("Gaia DR4 (remote catalogue)");
+		case CAT_REMOTE_GAIA_XPSAMP:
+			return _("Gaia DR3 (remote catalogue)");
+		default:
+			return _("No Gaia catalogue available");
 	}
-	gtk_widget_set_visible(image, TRUE);
-	gtk_widget_set_tooltip_text(image, text);
-	if (colortext[0] == 'g')
-		siril_log_info("%s\n", text);
-	else if (colortext[0] == 's')
-		siril_log_warning("%s\n", text);
+}
+
+static void populate_spcc_catalogue_choices(void) {
+	GtkDropDown *combo = GTK_DROP_DOWN(lookup_widget("ComboBoxSPCCCatalog"));
+	GtkStringList *model = GTK_STRING_LIST(gtk_drop_down_get_model(combo));
+	guint sel = gtk_drop_down_get_selected(combo);
+	siril_cat_index previous = (sel < spcc_nchoices) ? spcc_choice_cat[sel] : CAT_UNDEF;
+
+	int local = spcc_local_catalogue_releases();
+	int remote = spcc_remote_catalogue_releases();
+	spcc_nchoices = 0;
+	if (local & SPCC_RELEASE_DR4)
+		spcc_choice_cat[spcc_nchoices++] = CAT_LOCAL_GAIA_XPCTS;
+	if (local & SPCC_RELEASE_DR3)
+		spcc_choice_cat[spcc_nchoices++] = CAT_LOCAL_GAIA_XPSAMP;
+	if (remote & SPCC_RELEASE_DR4)
+		spcc_choice_cat[spcc_nchoices++] = CAT_REMOTE_GAIA_XPCTS;
+	if (remote & SPCC_RELEASE_DR3)
+		spcc_choice_cat[spcc_nchoices++] = CAT_REMOTE_GAIA_XPSAMP;
+	gboolean none = spcc_nchoices == 0;
+	if (none)
+		spcc_choice_cat[spcc_nchoices++] = CAT_UNDEF;
+
+	const gchar *labels[SPCC_MAX_CHOICES + 1] = { NULL };
+	guint restore = 0;
+	for (guint i = 0; i < spcc_nchoices; i++) {
+		labels[i] = spcc_choice_label(spcc_choice_cat[i]);
+		if (spcc_choice_cat[i] == previous)
+			restore = i;
+	}
+
+	g_signal_handlers_block_by_func(combo, on_ComboBoxSPCCCatalog_changed, NULL);
+	gtk_string_list_splice(model, 0, g_list_model_get_n_items(G_LIST_MODEL(model)), labels);
+	gtk_drop_down_set_selected(combo, restore);
+	g_signal_handlers_unblock_by_func(combo, on_ComboBoxSPCCCatalog_changed, NULL);
+	gtk_widget_set_sensitive(GTK_WIDGET(combo), !none);
+	gtk_widget_set_sensitive(lookup_widget("button_spcc_ok"), !none);
+	on_ComboBoxSPCCCatalog_changed(G_OBJECT(combo), NULL, NULL);
+}
+
+static gchar *remote_status_text(const char *name, int ms) {
+	if (ms == SPCC_REMOTE_UNKNOWN)
+		return g_strdup_printf(_("%s remote catalogue: not checked yet"), name);
+	if (ms < 0)
+		return g_strdup_printf(_("%s remote catalogue: not available from any mirror"), name);
+	if (ms < 500)
+		return g_strdup_printf(_("%s remote catalogue: available, response %d ms"), name, ms);
+	if (ms < 1000)
+		return g_strdup_printf(_("%s remote catalogue: slow, response %d ms"), name, ms);
+	return g_strdup_printf(_("%s remote catalogue: very slow, response %d ms"), name, ms);
+}
+
+static gboolean end_gaiacheck_idle(gpointer p) {
+	(void) p;
+	GtkWidget *image = lookup_widget("gaia_status_widget");
+	int ms4 = spcc_remote_catalogue_status(CAT_REMOTE_GAIA_XPCTS);
+	int ms3 = spcc_remote_catalogue_status(CAT_REMOTE_GAIA_XPSAMP);
+	/* the icon reflects the fastest available release */
+	int best = (ms4 >= 0 && (ms3 < 0 || ms4 <= ms3)) ? ms4 : ms3;
+	const gchar *icon;
+	if (best < 0)
+		icon = "/org/siril/ui/pixmaps/status_red.svg";
+	else if (best < 500)
+		icon = "/org/siril/ui/pixmaps/status_green.svg";
+	else if (best < 1000)
+		icon = "/org/siril/ui/pixmaps/status_yellow.svg";
 	else
-		siril_log_error("%s\n", text);
+		icon = "/org/siril/ui/pixmaps/status_red.svg";
+	gchar *t4 = remote_status_text("Gaia DR4", ms4);
+	gchar *t3 = remote_status_text("Gaia DR3", ms3);
+	gchar *text = g_strdup_printf("%s\n%s", t4, t3);
+	gtk_image_set_from_resource(GTK_IMAGE(image), icon);
+	gtk_widget_set_tooltip_text(image, text);
+	gtk_widget_set_visible(image, TRUE);
+	if (best < 0)
+		siril_log_error(_("No remote SPCC catalogue is available.\n"));
+	g_free(t4);
+	g_free(t3);
 	g_free(text);
+	populate_spcc_catalogue_choices();
 	return FALSE;
 }
 
 gpointer gaia_check(gpointer user_data) {
-    int best_mirror_index = -1;
-    int best_responsetime = INT32_MAX;
-    int num_mirrors = 0;
-
-    // Count mirrors
-    while (spcc_mirrors[num_mirrors]) num_mirrors++;
-
-    // Arrays to store results from parallel checks
-    int *response_times = g_new(int, num_mirrors);
-
-    // Parallel loop to check all mirrors
-    #pragma omp parallel for
-    for (int i = 0; i < num_mirrors; i++) {
-        gchar *mirror_url = g_strdup_printf("%s/siril_cat1_healpix8_xpsamp_0.dat",
-                                           spcc_mirrors[i]);
-        response_times[i] = http_check(mirror_url);
-        g_free(mirror_url);
-    }
-    #pragma omp barrier
-
-    // Log results for all mirrors for transparency
-    int working_mirrors = 0;
-    for (int i = 0; i < num_mirrors; i++) {
-        if (response_times[i] > -1) {
-            working_mirrors++;
-            siril_log_debug("Mirror %s: %d ms\n", spcc_mirrors[i], response_times[i]);
-            if (response_times[i] < best_responsetime) {
-                best_mirror_index = i;
-                best_responsetime = response_times[i];
-            }
-        } else {
-            siril_log_warning(_("Mirror %s: Not responding\n"), spcc_mirrors[i]);
-        }
-    }
-
-    g_free(response_times);
-
-    if (best_mirror_index != -1) {
-        g_free(com.spcc_remote_catalogue);
-        com.spcc_remote_catalogue = g_strdup(spcc_mirrors[best_mirror_index]);
-
-	// Prefer the description field
-        const char *display_name = (spcc_mirrors_desc && spcc_mirrors_desc[best_mirror_index]) ?
-                                   spcc_mirrors_desc[best_mirror_index] : com.spcc_remote_catalogue;
-
-        siril_log_message(_("Primary SPCC catalogue set to: %s (%d working mirrors available)\n"),
-                               display_name, working_mirrors);
-    }
-
-    execute_idle_and_wait_for_it(end_gaiacheck_idle, GINT_TO_POINTER(best_responsetime));
-    return NULL;
+	(void) user_data;
+	spcc_probe_mirrors();
+	execute_idle_and_wait_for_it(end_gaiacheck_idle, NULL);
+	return NULL;
 }
 
 void check_gaia_archive_status() {
+	GtkWidget *image = lookup_widget("gaia_status_widget");
 	if (!is_online()) {
-		GtkWidget *image = lookup_widget("gaia_status_widget");
 		gtk_image_set_from_resource(GTK_IMAGE(image), "/org/siril/ui/pixmaps/status_red.svg");
-		const gchar *text = N_("Siril is offline or built without networking. The remote Gaia catalogue is unavailable.\n");
+		const gchar *text = N_("Siril is offline or built without networking. The remote Gaia catalogues are unavailable.\n");
 		gtk_widget_set_tooltip_text(image, text);
 		siril_log_error("%s", text);
+		populate_spcc_catalogue_choices();
 		return;
 	}
+	gtk_image_set_from_resource(GTK_IMAGE(image), "/org/siril/ui/pixmaps/status_grey.svg");
+	gtk_widget_set_tooltip_text(image, _("Checking the SPCC mirrors for the remote Gaia catalogues..."));
+	gtk_widget_set_visible(image, TRUE);
 	g_thread_unref(g_thread_new("gaia-status-check", gaia_check, NULL));
 }
 
@@ -219,7 +241,12 @@ static void start_photometric_cc(gboolean spcc) {
 	set_bg_sigma(pcc_args);
 	if (spcc) {
 		pcc_args->catalog = get_spcc_catalog_from_GUI();
-		siril_log_debug(_("Using Gaia DR3 for SPCC\n"));
+		if (pcc_args->catalog == CAT_UNDEF) {
+			free(pcc_args);
+			siril_message_dialog(GTK_MESSAGE_ERROR, _("No catalogue available"),
+					_("No local photometric catalogue is configured and no remote Gaia catalogue is available."));
+			return;
+		}
 		pcc_args->spcc = TRUE;
 		if (set_spcc_args(pcc_args)) {
 			free(pcc_args);
@@ -416,7 +443,10 @@ void initialize_spectrophotometric_cc_dialog() {
 	gtk_adjustment_set_value(selection_cc_black_adjustment[2], 0);
 	gtk_adjustment_set_value(selection_cc_black_adjustment[3], 0);
 
-	gtk_drop_down_set_selected(GTK_DROP_DOWN(catalog_box_spcc), local_gaia_xpsamp_available() ? 1 : 0);
+	populate_spcc_catalogue_choices();
+	/* First use (or the mirror list changed): find which releases the mirrors serve */
+	if (!spcc_mirrors_have_been_probed())
+		check_gaia_archive_status();
 
 	gchar *tooltip = NULL;
 	double airmass, centalt = gfit->keywords.centalt, height = gfit->keywords.siteelev;
@@ -445,7 +475,6 @@ void initialize_spectrophotometric_cc_dialog() {
 	g_free(txt);
 	g_free(tooltip);
 
-	on_ComboBoxSPCCCatalog_changed(G_OBJECT(catalog_box_spcc), NULL, NULL);
 	gtk_label_set_text(GTK_LABEL(lookup_widget("astrometry_catalog_label")), "");
 	g_signal_handlers_block_by_func(G_OBJECT(monoselector), on_spcc_sensor_switch_state_set, NULL);
 	gtk_switch_set_active(monoselector, com.pref.spcc.is_mono);
@@ -475,14 +504,8 @@ int get_photometry_catalog_from_GUI() {
 
 int get_spcc_catalog_from_GUI() {
 	GtkDropDown *box = GTK_DROP_DOWN(lookup_widget("ComboBoxSPCCCatalog"));
-	if (gtk_drop_down_get_selected(box) == 1) {
-		/* Local. The loader auto-detects xpsamp vs xpcts in the photometric dir,
-		 * so requesting CAT_LOCAL_GAIA_XPSAMP routes to either kind transparently. */
-		return CAT_LOCAL_GAIA_XPSAMP;
-	} else {
-		/* Remote. Prefer xp_continuous mirrors when configured. */
-		return siril_select_remote_gaia_xp_kind();
-	}
+	guint sel = gtk_drop_down_get_selected(box);
+	return sel < spcc_nchoices ? spcc_choice_cat[sel] : CAT_UNDEF;
 }
 /*****
  * CALLBACKS FUNCTIONS
@@ -567,20 +590,20 @@ void on_combophoto_catalog_changed(GObject *obj, GParamSpec *pspec, gpointer use
 }
 
 void on_ComboBoxSPCCCatalog_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
-	GtkDropDown *combo = GTK_DROP_DOWN(obj);
+	(void)obj;
 	(void)pspec;
-	static GtkLabel *photocat_label = NULL;
-	if (!photocat_label) {
-		photocat_label = GTK_LABEL(lookup_widget("photometric_catalog_label"));
-	}
-	switch (gtk_drop_down_get_selected(combo)) {
-		case 0: // Gaia archive
+	GtkLabel *photocat_label = GTK_LABEL(lookup_widget("photometric_catalog_label"));
+	switch (get_spcc_catalog_from_GUI()) {
+		case CAT_REMOTE_GAIA_XPCTS:
+		case CAT_REMOTE_GAIA_XPSAMP:
 			gtk_label_set_text(photocat_label, _("(online catalogue)"));
 			break;
-		case 1: // Local Gaia xp_sampled
+		case CAT_LOCAL_GAIA_XPCTS:
+		case CAT_LOCAL_GAIA_XPSAMP:
 			gtk_label_set_text(photocat_label, _("(local catalogue)"));
 			break;
 		default:
+			gtk_label_set_text(photocat_label, "");
 			break;
 	}
 }

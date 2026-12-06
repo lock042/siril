@@ -42,8 +42,12 @@
 
 #define ZENODO_GAIA_XPSAMP_RECORD_ID "YOUR_RECORD_ID_HERE"
 
-extern "C" gchar **spcc_mirrors;
-extern "C" gchar **spcc_mirrors_xpcts;
+/* SPCC mirror state, owned by algos/photometric_cc.c */
+extern "C" {
+    gchar **spcc_get_kind_mirrors(siril_cat_index kind);
+    gchar *spcc_get_current_mirror(siril_cat_index kind);
+    void spcc_set_current_mirror(siril_cat_index kind, const gchar *mirror);
+}
 
 // Enum for Gaia version designator
 enum class GaiaVersion {
@@ -83,6 +87,23 @@ enum class CatalogueType {
     Photometric_XP_Sampled = 2,
     Photometric_XP_Continuous = 3
 };
+
+static_assert(XPCTS_GAIA_VERSION == (int) GaiaVersion::DR4,
+              "xp_continuous records and design matrices are Gaia DR4 specific");
+
+// xp_continuous records hold coefficients in a release-specific basis, with a
+// release-specific record layout (DR4: 51 BP + 55 RP coefficients). Only the
+// release the baked design matrices were built for can be decoded; anything
+// else would be misparsed silently, so reject it.
+static bool xp_cat_release_supported(uint8_t cat_type, uint8_t gaia_version, const char *where) {
+    if (cat_type != (uint8_t) CatalogueType::Photometric_XP_Continuous ||
+            gaia_version == XPCTS_GAIA_VERSION)
+        return true;
+    siril_log_error(_("Error: xp_continuous catalogue at %s was built from Gaia data release "
+                      "designator %u, but only Gaia DR4 (designator %d) is supported.\n"),
+                    where, gaia_version, XPCTS_GAIA_VERSION);
+    return false;
+}
 
 // Struct for the Healpix catalogue header
 #pragma pack(push, 1)  // Ensure no padding between members
@@ -876,6 +897,10 @@ static int local_gaia_xp_query_impl(double ra, double dec, double radius, double
         *stars = nullptr; *nb_stars = 0;
         return 1;
     }
+    if (!xp_cat_release_supported(header.cat_type, header.gaia_version, chunkpath.c_str())) {
+        *stars = nullptr; *nb_stars = 0;
+        return 1;
+    }
     if (epoch)
         *epoch = gaia_version_to_epoch(header.gaia_version);
 
@@ -1179,7 +1204,7 @@ static int remote_gaia_xp_query_impl(double ra, double dec, double radius, doubl
                                      gchar **mirrors, gchar **current_mirror_ptr,
                                      EntryType **stars, uint32_t *nb_stars, double *epoch) {
     if (!mirrors || !mirrors[0] || !current_mirror_ptr || !*current_mirror_ptr) {
-        siril_log_error(_("No remote %s mirrors are configured.\n"), type_tag);
+        siril_log_error(_("The remote %s catalogue is not available from any SPCC mirror.\n"), type_tag);
         *stars = nullptr; *nb_stars = 0;
         return 1;
     }
@@ -1223,6 +1248,11 @@ static int remote_gaia_xp_query_impl(double ra, double dec, double radius, doubl
         *stars = nullptr; *nb_stars = 0;
         return 1;
     }
+    if (!xp_cat_release_supported(header.cat_type, header.gaia_version, *current_mirror_ptr)) {
+        curl_easy_cleanup(curl);
+        *stars = nullptr; *nb_stars = 0;
+        return 1;
+    }
     if (epoch)
         *epoch = gaia_version_to_epoch(header.gaia_version);
     curl_easy_cleanup(curl);
@@ -1258,7 +1288,10 @@ static int remote_gaia_xp_query_impl(double ra, double dec, double radius, doubl
         int cache_count = 0;
         for (int hp : chunk_pixels) {
             std::vector<char> cached_blob;
-            if (cache->getCacheEntry(static_cast<uint32_t>(hp), cached_blob)) {
+            // A blob that is not a whole number of records was written with a
+            // different record layout: treat it as a miss and refetch.
+            if (cache->getCacheEntry(static_cast<uint32_t>(hp), cached_blob) &&
+                    cached_blob.size() % sizeof(EntryType) == 0) {
                 if (!cached_blob.empty()) {
                     const EntryType* entries = reinterpret_cast<const EntryType*>(cached_blob.data());
                     size_t count = cached_blob.size() / sizeof(EntryType);
@@ -1368,24 +1401,76 @@ static int remote_gaia_xp_query_impl(double ra, double dec, double radius, doubl
     return 0;
 }
 
-/* As for the local queries, no exception may reach the C callers */
+/* As for the local queries, no exception may reach the C callers.
+ * The query works on private copies of the kind's mirror list (as probed by
+ * spcc_probe_mirrors(), fastest first) and of its current mirror, and stores
+ * back whichever mirror the fallback ended on. */
 template<typename EntryType>
 static int remote_gaia_xp_query(double ra, double dec, double radius, double limitmag,
                                 const char *type_tag, uint8_t expected_cat_type,
-                                gchar **mirrors, gchar **current_mirror_ptr,
+                                siril_cat_index kind,
                                 EntryType **stars, uint32_t *nb_stars, double *epoch) {
+    gchar **mirrors = spcc_get_kind_mirrors(kind);
+    gchar *current = spcc_get_current_mirror(kind);
+    int retval = 1;
     try {
-        return remote_gaia_xp_query_impl<EntryType>(ra, dec, radius, limitmag,
-                                                    type_tag, expected_cat_type,
-                                                    mirrors, current_mirror_ptr, stars, nb_stars, epoch);
+        retval = remote_gaia_xp_query_impl<EntryType>(ra, dec, radius, limitmag,
+                                                      type_tag, expected_cat_type,
+                                                      mirrors, &current, stars, nb_stars, epoch);
     } catch (const std::exception& e) {
         siril_log_error(_("Error querying the remote %s catalogue: %s\n"), type_tag, e.what());
+        *stars = nullptr;
+        *nb_stars = 0;
     } catch (...) {
         siril_log_error(_("Error querying the remote %s catalogue\n"), type_tag);
+        *stars = nullptr;
+        *nb_stars = 0;
     }
-    *stars = nullptr;
-    *nb_stars = 0;
-    return 1;
+    if (current)
+        spcc_set_current_mirror(kind, current);
+    g_free(current);
+    g_strfreev(mirrors);
+    return retval;
+}
+
+/* Checks that a mirror really serves a photometric catalogue kind, by
+ * fetching and validating the header of its first chunk. A bare HTTP status
+ * check is not enough: some S3 "website" mirrors answer a range request for a
+ * missing object with 206 and a slice of their HTML error page. The header
+ * cache is deliberately bypassed (it is keyed by file name, not by mirror).
+ * Returns the response time in ms, or -1 if the mirror does not serve it. */
+extern "C" int remote_gaia_xp_probe(const char *mirror, int cat_type) {
+    if (!mirror || !*mirror)
+        return -1;
+    const char *tag = cat_type == (int) CatalogueType::Photometric_XP_Continuous ? "xpcts" : "xpsamp";
+    gchar *url = g_strdup_printf("%s/siril_cat1_healpix8_%s_0.dat", mirror, tag);
+    CURL *curl = curl_easy_init();
+    if (!curl) {
+        g_free(url);
+        return -1;
+    }
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    gint64 t0 = g_get_monotonic_time();
+    gsize len = 0;
+    int error = 0;
+    char *buffer = fetch_url_range_with_curl((void *) curl, url, 0, sizeof(HealpixCatHeader), &len, &error, TRUE);
+    int ms = (int) ((g_get_monotonic_time() - t0) / 1000);
+    curl_easy_cleanup(curl);
+    g_free(url);
+
+    bool ok = false;
+    if (!error && buffer && len == sizeof(HealpixCatHeader)) {
+        HealpixCatHeader header;
+        memcpy(&header, buffer, sizeof(header));
+        const uint8_t release = cat_type == (int) CatalogueType::Photometric_XP_Continuous
+            ? (uint8_t) XPCTS_GAIA_VERSION : (uint8_t) GaiaVersion::DR3;
+        ok = healpix_cat_header_is_valid(header) && header.cat_type == (uint8_t) cat_type
+            && header.healpix_level == 8 && header.gaia_version == release;
+    }
+    free(buffer);
+    return ok ? ms : -1;
 }
 
 extern "C" {
@@ -1393,11 +1478,14 @@ extern "C" {
                                                            double limitmag, SourceEntryXPsamp **stars,
                                                            uint32_t *nb_stars, double *epoch) {
         return remote_gaia_xp_query<SourceEntryXPsamp>(ra, dec, radius, limitmag,
-                                                       "xpsamp", 2,
-                                                       spcc_mirrors, &com.spcc_remote_catalogue,
+                                                       "xpsamp", 2, CAT_REMOTE_GAIA_XPSAMP,
                                                        stars, nb_stars, epoch);
     }
 #else
+    int remote_gaia_xp_probe(const char *mirror, int cat_type) {
+        (void)mirror; (void)cat_type;
+        return -1;
+    }
     int get_raw_stars_from_remote_gaia_xpsampled_catalogue(double ra, double dec, double radius,
                                                            double limitmag, SourceEntryXPsamp **stars,
                                                            uint32_t *nb_stars, double *epoch) {
@@ -1409,16 +1497,14 @@ extern "C" {
     }
 #endif
 
-    /* Remote xp_continuous loader. Becomes operational the moment a non-empty
-     * spcc_mirrors_xpcts list is provided to initialize_spcc_mirrors() — until
-     * then the templated body returns "no mirrors configured". */
+    /* Remote xp_continuous loader: uses the mirrors that spcc_probe_mirrors()
+     * found serving xpcts chunks ("no mirrors configured" if none). */
 #ifdef HAVE_LIBCURL
     int get_raw_stars_from_remote_gaia_xpcontinuous_catalogue(double ra, double dec, double radius,
                                                               double limitmag, SourceEntryXPcts **stars,
                                                               uint32_t *nb_stars, double *epoch) {
         return remote_gaia_xp_query<SourceEntryXPcts>(ra, dec, radius, limitmag,
-                                                      "xpcts", 3,
-                                                      spcc_mirrors_xpcts, &com.spcc_remote_catalogue_xpcts,
+                                                      "xpcts", 3, CAT_REMOTE_GAIA_XPCTS,
                                                       stars, nb_stars, epoch);
     }
 #else

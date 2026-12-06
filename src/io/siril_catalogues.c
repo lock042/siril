@@ -300,7 +300,7 @@ const char *catalog_to_str(siril_cat_index cat) {
 			return _("Gaia DR3 xp_sampled");
 		case CAT_LOCAL_GAIA_XPCTS:
 		case CAT_REMOTE_GAIA_XPCTS:
-			return _("Gaia DR3 xp_continuous");
+			return _("Gaia DR4 xp_continuous");
 		case CAT_AN_MESSIER:
 			return "Messier";
 		case CAT_AN_NGC:

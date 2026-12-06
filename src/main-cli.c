@@ -163,7 +163,7 @@ static void siril_app_activate(GApplication *application) {
 	siril_initialize_rng();
 	global_initialization();
 	com.spcc_remote_catalogue = g_strdup("https://zenodo.org/records/17988559/files");
-	com.spcc_remote_catalogue_xpcts = NULL;	/* No xp_continuous catalogue published yet. */
+	com.spcc_remote_catalogue_xpcts = NULL;	/* set by spcc_probe_mirrors() if a mirror serves it */
 
 	/* initialize sequence-related stuff */
 	initialize_sequence(&com.seq, TRUE);
@@ -225,6 +225,11 @@ static void siril_app_activate(GApplication *application) {
 
 	initialize_profiles_and_transforms(); // color management
 
+	/* Must precede execute_script() / read_pipe(): both run the commands
+	 * synchronously here, and SPCC needs the default mirror list in place
+	 * before it reads spcc_mirrors.json and probes the mirrors. */
+	initialize_spcc_mirrors();
+
 	if (main_option_script) {
 		GInputStream *input_stream = NULL;
 
@@ -256,7 +261,6 @@ static void siril_app_activate(GApplication *application) {
 		read_pipe(main_option_rpipe_path);
 	}
 
-	initialize_spcc_mirrors();
 	if (main_option_sync_spcc) {
 		siril_check_spcc_mirrors(TRUE, TRUE);
 		g_free(supported_files);

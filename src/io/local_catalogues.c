@@ -799,8 +799,8 @@ int siril_catalog_get_stars_from_local_catalogues(siril_catalogue *siril_cat) {
 			siril_cat->cat_items[i].pmdec = (double)stars[i].ddec_scaled;
 			siril_cat->cat_items[i].mag = (float)stars[i].mag_scaled * 0.001;
 			/* Reconstruct the xp_sampled flux from the continuous coefficients
-			 * via the baked Gaia external-calibration design matrix. The runtime
-			 * already zeroes samples past 1018 nm where the response is undefined. */
+			 * (Gaia DR4: 51 BP + 55 RP) via the baked Gaia external-calibration
+			 * design matrices, after the DR4 input coefficient correction. */
 			xpcts_to_xpsampled(&stars[i], 0 /* full bases by default */, siril_cat->cat_items[i].xp_sampled);
 			siril_cat->cat_items[i].included = TRUE;
 		}

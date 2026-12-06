@@ -61,11 +61,34 @@ int get_favourite_spccobject(GList *list, const gchar *favourite);
 int get_favourite_oscsensor(GList *list, const gchar *favourite);
 int make_selection_around_a_star(cat_item *star, rectangle *area, fits *fit, struct phot_config *pset);
 
-/* SPCC mirror management (defined in algos/photometric_cc.c) */
-extern gchar **spcc_mirrors;
+/* SPCC catalogue availability (defined in algos/photometric_cc.c) */
+extern gchar **spcc_mirrors;		/* every listed mirror */
 extern gchar **spcc_mirrors_desc;
-extern gchar **spcc_mirrors_xpcts;
+
+#define SPCC_RELEASE_DR3 1
+#define SPCC_RELEASE_DR4 2
+
+/* spcc_remote_catalogue_status(): >= 0 is the fastest mirror's response time in ms */
+#define SPCC_REMOTE_UNAVAILABLE (-1)
+#define SPCC_REMOTE_UNKNOWN (-2)	/* mirrors not probed yet */
+
 void initialize_spcc_mirrors(void);
+/* Takes ownership of both NULL-terminated vectors; invalidates the probe. */
+void spcc_set_mirror_list(gchar **urls, gchar **descriptions);
+/* Blocking: checks every mirror for both catalogue kinds. Not in the GUI thread. */
+void spcc_probe_mirrors(void);
+void spcc_ensure_mirrors_probed(void);
+gboolean spcc_mirrors_have_been_probed(void);
+/* kind is CAT_REMOTE_GAIA_XPSAMP or CAT_REMOTE_GAIA_XPCTS */
+int spcc_remote_catalogue_status(siril_cat_index kind);
+gchar **spcc_get_kind_mirrors(siril_cat_index kind);
+gchar *spcc_get_current_mirror(siril_cat_index kind);
+void spcc_set_current_mirror(siril_cat_index kind, const gchar *mirror);
+/* SPCC_RELEASE_* flags; cheap, non-blocking */
+int spcc_local_catalogue_releases(void);
+int spcc_remote_catalogue_releases(void);
+/* Catalogue for a source and release (0 = any, DR4 preferred), or CAT_UNDEF */
+siril_cat_index spcc_catalogue_for(gboolean local, int release);
 siril_cat_index siril_select_remote_gaia_xp_kind(void);
 
 #endif /* SRC_GUI_PHOTOMETRIC_CC_H_ */
