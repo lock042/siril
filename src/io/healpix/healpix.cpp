@@ -106,6 +106,32 @@ static bool xp_cat_release_supported(CatalogueType cat_type, GaiaVersion gaia_ve
     return false;
 }
 
+// Gaia release a remote catalogue of the given kind must hold: the only
+// release Siril publishes (and, for xp_continuous, can decode) for that kind.
+static GaiaVersion expected_gaia_release(CatalogueType cat_type) {
+    return cat_type == CatalogueType::Photometric_XP_Continuous
+        ? (GaiaVersion) XPCTS_GAIA_VERSION : GaiaVersion::DR3;
+}
+
+// Catalogue file names are
+//   siril_cat<chunk level>[_dr<N>]_healpix<level>_<type>_<chunk id>.dat
+// The _dr<N> release element is used from Gaia DR4 onwards, so that catalogues
+// built from different releases (whose record layouts may differ) never share
+// a name. Its absence means DR3, so the DR3 files keep the names that older
+// versions of Siril look for. It is a naming convention only: the release a
+// file holds is always read from its header.
+static std::string gaia_release_name_element(GaiaVersion gaia_version) {
+    if ((int) gaia_version <= (int) GaiaVersion::DR3)
+        return "";
+    return "_dr" + std::to_string((int) gaia_version);
+}
+
+static std::string cat_chunk_filename(unsigned chunk_level, const std::string& release_element,
+                                      unsigned healpix_level, const char *type_tag, int chunk_id) {
+    return "siril_cat" + std::to_string(chunk_level) + release_element + "_healpix"
+        + std::to_string(healpix_level) + "_" + type_tag + "_" + std::to_string(chunk_id) + ".dat";
+}
+
 // Struct for the Healpix catalogue header
 #pragma pack(push, 1)  // Ensure no padding between members
 typedef struct HealpixCatHeader {
@@ -877,30 +903,40 @@ static std::vector<T> flatten(const std::vector<std::vector<T>>& nested_vectors)
     return flattened;
 }
 
-static std::string find_matching_cat_file(std::string& path, const char *type_tag = "xpsamp") {
-    // siril_cat<chunk_level>_healpix<level>_<type>_<N>.dat per the format spec;
-    // a null type_tag matches either photometric kind.
+// Find a chunk file in `path` whose <type> field matches `type_tag` (nullptr
+// accepts either photometric type, "xpsamp" or "xpcts"). File names with and
+// without a release element are accepted; if both are present the newest
+// release element wins, so the choice does not depend on directory order.
+// *release_element receives the element of the file found ("" or e.g.
+// "_dr4"): the other chunks of the same catalogue are named with it.
+static std::string find_matching_cat_file(const std::string& path, const char *type_tag = "xpsamp",
+                                          std::string *release_element = nullptr) {
+    // siril_cat<chunk_level>[_dr<N>]_healpix<level>_<type>_<N>.dat
     std::string type_re = type_tag ? std::string(type_tag) : std::string("(?:xpsamp|xpcts)");
-    std::string pattern = "siril_cat(\\d+)_healpix(\\d+)_" + type_re + "_(\\d+)\\.dat";
-    std::regex file_regex(pattern);
+    std::regex file_regex("siril_cat(\\d+)(_dr(\\d{1,3}))?_healpix(\\d+)_" + type_re + "_(\\d+)\\.dat");
 
+    std::string best, best_element;
+    int best_release = -1;
     try {
         for (const auto& entry : std::filesystem::directory_iterator(path)) {
-            if (!entry.is_regular_file()) {
-                continue;
-            }
+            if (!entry.is_regular_file()) continue;
             std::string filename = entry.path().filename().string();
             std::smatch matches;
-            if (std::regex_match(filename, matches, file_regex)) {
-                return filename;
+            if (!std::regex_match(filename, matches, file_regex)) continue;
+            int release = matches[2].matched ? std::stoi(matches[3].str()) : (int) GaiaVersion::DR3;
+            if (release > best_release) {
+                best_release = release;
+                best = filename;
+                best_element = matches[2].str();
             }
         }
     } catch (const std::filesystem::filesystem_error& e) {
         g_warning("Error accessing directory: %s", e.what());
         return "";
     }
-
-    return "";
+    if (release_element)
+        *release_element = best_element;
+    return best;
 }
 
 // Keeps only the entries within limitmag and within the search cone. Shared by
@@ -966,7 +1002,8 @@ static int local_gaia_xp_query_impl(double ra, double dec, double radius, double
     // Read the basic catalogue header from the first available chunk that matches
     // the expected pattern
     std::string chunkpath(com.pref.catalogue_paths[5]);
-    std::string first_chunk = find_matching_cat_file(chunkpath, type_tag);
+    std::string release_element;
+    std::string first_chunk = find_matching_cat_file(chunkpath, type_tag, &release_element);
     if (first_chunk.empty()) {
         siril_log_color_message(_("Error: no %s chunks detected.\n"), "red", type_tag);
         return 1;
@@ -1011,9 +1048,8 @@ static int local_gaia_xp_query_impl(double ra, double dec, double radius, double
         // Reduce the pixels to a list of continuous ranges
         std::vector<HealPixelRange> healpixel_ranges = create_healpixel_ranges(chunk_pixels);
 
-        gchar *filename = g_strdup_printf("siril_cat%u_healpix%u_%s_%d.dat", header.chunk_level, header.healpix_level, type_tag, chunk_id);
-        std::string chunkfile(filename);
-        g_free(filename);
+        std::string chunkfile = cat_chunk_filename(header.chunk_level, release_element,
+                                                   header.healpix_level, type_tag, chunk_id);
         std::string this_chunk_path = (std::filesystem::path(chunkpath) / chunkfile).string();
 
         if (!std::filesystem::exists(this_chunk_path)) {
@@ -1090,9 +1126,11 @@ static int remote_gaia_xp_query_impl(double ra, double dec, double radius, doubl
     }
 
     // Read header from first chunk with mirror fallback
-    gchar *first = g_strdup_printf("siril_cat1_healpix8_%s_0.dat", type_tag);
-    std::string first_chunk_filename(first);
-    g_free(first);
+    // Remote file names carry the release element of the release this kind
+    // must hold (see gaia_release_name_element()); the header checks below
+    // still decide whether the catalogue is accepted.
+    const std::string release_element = gaia_release_name_element(expected_gaia_release(expected_cat_type));
+    std::string first_chunk_filename = cat_chunk_filename(1, release_element, 8, type_tag, 0);
 
     int status = 0;
     HealpixCatHeader header;
@@ -1147,10 +1185,8 @@ static int remote_gaia_xp_query_impl(double ra, double dec, double radius, doubl
 
         std::vector<HealPixelRange> healpixel_ranges = create_healpixel_ranges(chunk_pixels);
 
-        gchar *filename = g_strdup_printf("siril_cat%u_healpix%u_%s_%d.dat",
-                                          header.chunk_level, header.healpix_level, type_tag, chunk_id);
-        std::string chunk_filename(filename);
-        g_free(filename);
+        std::string chunk_filename = cat_chunk_filename(header.chunk_level, release_element,
+                                                        header.healpix_level, type_tag, chunk_id);
 
         // Verify chunk header with fallback - this helps catch if a mirror
         // has incomplete data
@@ -1434,7 +1470,10 @@ extern "C" {
         if (!mirror || !*mirror)
             return -1;
         const bool xpcts = cat_type == (int) CatalogueType::Photometric_XP_Continuous;
-        gchar *url = g_strdup_printf("%s/siril_cat1_healpix8_%s_0.dat", mirror, xpcts ? "xpcts" : "xpsamp");
+        const GaiaVersion release = expected_gaia_release((CatalogueType) cat_type);
+        std::string first_chunk = cat_chunk_filename(1, gaia_release_name_element(release), 8,
+                                                     xpcts ? "xpcts" : "xpsamp", 0);
+        gchar *url = g_strdup_printf("%s/%s", mirror, first_chunk.c_str());
         CURL *curl = curl_easy_init();
         if (!curl) {
             g_free(url);
@@ -1454,7 +1493,6 @@ extern "C" {
         bool ok = false;
         if (!error && buffer && len == HEALPIX_CAT_HEADER_SIZE) {
             HealpixCatHeader header = parse_healpix_cat_header((const uint8_t *) buffer);
-            const GaiaVersion release = xpcts ? (GaiaVersion) XPCTS_GAIA_VERSION : GaiaVersion::DR3;
             ok = healpix_cat_header_is_valid(header) && (int) header.cat_type == cat_type
                 && header.healpix_level == 8 && header.gaia_version == release;
         }
