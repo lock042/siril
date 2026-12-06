@@ -17,18 +17,21 @@ extern "C" {
 // own typedefs (both define `int64`).
 gboolean has_wcs(fits *fit);
 void pix2wcs(fits *fit, double pixel_x, double pixel_y, double *world_x, double *world_y);
+int wcs2pix(fits *fit, double ra, double dec, double *x, double *y);
 }
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include <healpix_base.h>
 #include <pointing.h>
 #include <rangeset.h>
+#include <vec3.h>
 
 #ifndef G_PI
 #define G_PI 3.14159265358979323846
@@ -51,23 +54,24 @@ pointing radec_to_pointing(double ra_deg, double dec_deg) {
     return pointing(theta, phi);
 }
 
-} // namespace
-
-extern "C" int log_image_healpixels(fits *fit) {
+// Projects the image footprint (its four corners) to the sky and queries the
+// NESTED pixels at LEVEL_LOW and LEVEL_HIGH overlapping it. Errors are logged.
+bool query_image_healpixels(fits *fit, std::vector<int> &low_pixels,
+                            std::vector<int> &high_pixels) {
     if (!fit) {
         siril_log_error(_("No image loaded\n"));
-        return 1;
+        return false;
     }
     if (!has_wcs(fit)) {
         siril_log_error(_("This command only works on plate solved images\n"));
-        return 1;
+        return false;
     }
 
     const double w = static_cast<double>(fit->rx);
     const double h = static_cast<double>(fit->ry);
     if (w <= 0.0 || h <= 0.0) {
         siril_log_error(_("Image has no usable dimensions\n"));
-        return 1;
+        return false;
     }
 
     // Four corner pixel centres traversed counter-clockwise in pixel space.
@@ -83,13 +87,11 @@ extern "C" int log_image_healpixels(fits *fit) {
         if (std::isnan(ra) || std::isnan(dec)) {
             siril_log_error(_("Failed to project image corner (%.0f, %.0f) to world coordinates\n"),
                             px[i], py[i]);
-            return 1;
+            return false;
         }
         vertices.push_back(radec_to_pointing(ra, dec));
     }
 
-    std::vector<int> low_pixels;
-    std::vector<int> high_pixels;
     try {
         T_Healpix_Base<int> base_low(LEVEL_LOW, NEST);
         T_Healpix_Base<int> base_high(LEVEL_HIGH, NEST);
@@ -103,8 +105,37 @@ extern "C" int log_image_healpixels(fits *fit) {
         set_high.toVector(high_pixels);
     } catch (const std::exception &e) {
         siril_log_error(_("HEALPix query failed: %s\n"), e.what());
-        return 1;
+        return false;
     }
+    return true;
+}
+
+// Overlay state. Written by the command (possibly from a script thread) and
+// read by the GUI drawing code: guarded by overlay_mutex, which callers of
+// healpix_overlay_get_cells() hold through healpix_overlay_lock().
+struct overlay_cell_store {
+    std::vector<double> x, y;
+};
+
+std::mutex overlay_mutex;
+std::vector<overlay_cell_store> overlay_points;
+std::vector<healpix_overlay_cell> overlay_cells;
+bool overlay_active = false;
+
+// Safety limit: beyond this the overlay would be an unreadable mesh and slow
+// to redraw (a level 8 pixel covers about 0.05 square degrees).
+constexpr size_t OVERLAY_MAX_CELLS = 20000;
+// Points per pixel edge, so that the drawn boundaries follow the curvature of
+// the HEALPix edges and the image distortion.
+constexpr size_t OVERLAY_EDGE_STEP = 4;
+
+} // namespace
+
+extern "C" int log_image_healpixels(fits *fit) {
+    std::vector<int> low_pixels;
+    std::vector<int> high_pixels;
+    if (!query_image_healpixels(fit, low_pixels, high_pixels))
+        return 1;
 
     // In NESTED ordering, the level-1 parent of a level-N pixel is obtained by
     // shifting right by 2 * (N - 1) bits.
@@ -143,4 +174,137 @@ extern "C" int log_image_healpixels(fits *fit) {
     }
 
     return 0;
+}
+
+extern "C" int healpix_overlay_build(fits *fit) {
+    std::vector<int> low_pixels;
+    std::vector<int> high_pixels;
+    if (!query_image_healpixels(fit, low_pixels, high_pixels))
+        return 1;
+
+    if (high_pixels.size() > OVERLAY_MAX_CELLS) {
+        siril_log_error(_("The image covers %u level 8 HEALPix pixels, too many to "
+                          "draw (the limit is %u)\n"),
+                        (unsigned) high_pixels.size(), (unsigned) OVERLAY_MAX_CELLS);
+        return 1;
+    }
+
+    const int shift = 2 * (LEVEL_HIGH - LEVEL_LOW);
+    const double ry = static_cast<double>(fit->ry);
+
+    std::vector<overlay_cell_store> points;
+    std::vector<healpix_overlay_cell> cells;
+    points.reserve(high_pixels.size());
+    cells.reserve(high_pixels.size());
+
+    // wcs2pix returns 0 inside the image, 10 for a valid projection outside it,
+    // and other values when the point cannot be projected at all.
+    auto project = [fit, ry](const pointing &pt, double &x, double &y) -> bool {
+        double ra = pt.phi * (180.0 / G_PI);
+        double dec = 90.0 - pt.theta * (180.0 / G_PI);
+        double fx, fy;
+        int status = wcs2pix(fit, ra, dec, &fx, &fy);
+        if (status != 0 && status != 10)
+            return false;
+        if (std::isnan(fx) || std::isnan(fy))
+            return false;
+        // convert to display coordinates (y axis pointing down)
+        x = fx;
+        y = ry - fy;
+        return true;
+    };
+
+    try {
+        T_Healpix_Base<int> base_high(LEVEL_HIGH, NEST);
+        std::vector<vec3> boundary;
+        for (int pix : high_pixels) {
+            base_high.boundaries(pix, OVERLAY_EDGE_STEP, boundary);
+            overlay_cell_store store;
+            store.x.reserve(boundary.size());
+            store.y.reserve(boundary.size());
+            bool ok = true;
+            double xmin = 1e300, xmax = -1e300, ymin = 1e300, ymax = -1e300;
+            for (const vec3 &v : boundary) {
+                double x, y;
+                if (!project(pointing(v), x, y)) {
+                    ok = false;
+                    break;
+                }
+                store.x.push_back(x);
+                store.y.push_back(y);
+                xmin = std::min(xmin, x);
+                xmax = std::max(xmax, x);
+                ymin = std::min(ymin, y);
+                ymax = std::max(ymax, y);
+            }
+            double cx, cy;
+            if (!ok || !project(base_high.pix2ang(pix), cx, cy))
+                continue;
+
+            healpix_overlay_cell cell;
+            cell.parent = pix >> shift;
+            cell.pix = pix;
+            cell.npts = static_cast<int>(store.x.size());
+            cell.x = nullptr;
+            cell.y = nullptr;
+            cell.cx = cx;
+            cell.cy = cy;
+            cell.size = std::min(xmax - xmin, ymax - ymin);
+            points.push_back(std::move(store));
+            cells.push_back(cell);
+        }
+    } catch (const std::exception &e) {
+        siril_log_error(_("HEALPix query failed: %s\n"), e.what());
+        return 1;
+    }
+
+    // The point vectors are final now: let the cells point into them.
+    for (size_t i = 0; i < cells.size(); ++i) {
+        cells[i].x = points[i].x.data();
+        cells[i].y = points[i].y.data();
+    }
+
+    std::map<int, int> parents;
+    for (const auto &c : cells)
+        parents[c.parent]++;
+    const size_t ncells = cells.size();
+
+    {
+        std::lock_guard<std::mutex> lock(overlay_mutex);
+        overlay_points.swap(points);
+        overlay_cells.swap(cells);
+        overlay_active = true;
+    }
+
+    siril_log_message(_("HEALPix overlay: %u level 8 pixel(s) in %u level 1 pixel(s)\n"),
+                      (unsigned) ncells, (unsigned) parents.size());
+    return 0;
+}
+
+extern "C" void healpix_overlay_clear(void) {
+    std::vector<overlay_cell_store> points;
+    std::vector<healpix_overlay_cell> cells;
+    std::lock_guard<std::mutex> lock(overlay_mutex);
+    overlay_points.swap(points);
+    overlay_cells.swap(cells);
+    overlay_active = false;
+}
+
+extern "C" gboolean healpix_overlay_is_active(void) {
+    std::lock_guard<std::mutex> lock(overlay_mutex);
+    return overlay_active ? TRUE : FALSE;
+}
+
+extern "C" void healpix_overlay_lock(void) {
+    overlay_mutex.lock();
+}
+
+extern "C" void healpix_overlay_unlock(void) {
+    overlay_mutex.unlock();
+}
+
+extern "C" size_t healpix_overlay_get_cells(const healpix_overlay_cell **cells) {
+    if (cells)
+        *cells = overlay_cells.empty() ? nullptr : overlay_cells.data();
+    return overlay_cells.size();
 }

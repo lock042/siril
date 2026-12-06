@@ -64,6 +64,7 @@
 #include "gui-gtk4/user_polygons.h"
 #include "gui-gtk4/utils.h"
 #include "io/annotation_catalogues.h"
+#include "io/healpix/healpix_image.h"
 #include "io/sequence.h"
 #include "io/single_image.h"
 #include "io/siril_catalogues.h"
@@ -629,6 +630,7 @@ void annotate_object_state(GSimpleAction *action, GVariant *state, gpointer user
 		com.found_object = NULL;
 		purge_user_catalogue(CAT_AN_USER_TEMP);
 		refresh_annotation_visibility();
+		healpix_overlay_clear();
 	}
 	g_simple_action_set_state(action, state);
 	gui_iface.redraw_image(REDRAW_OVERLAY);
@@ -636,6 +638,8 @@ void annotate_object_state(GSimpleAction *action, GVariant *state, gpointer user
 
 void wcs_grid_state(GSimpleAction *action, GVariant *state, gpointer user_data) {
 	gui.show_wcs_grid = g_variant_get_boolean(state);
+	if (!gui.show_wcs_grid)
+		healpix_overlay_clear();
 	g_simple_action_set_state(action, state);
 	gui_iface.redraw_image(REDRAW_OVERLAY);
 }

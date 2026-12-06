@@ -68,6 +68,7 @@
 #include "gui-gtk4/user_polygons.h"
 #include "gui-gtk4/utils.h"
 #include "io/annotation_catalogues.h"
+#include "io/healpix/healpix_image.h"
 #include "io/image_format_fits.h"
 #include "io/sequence.h"
 #include "io/single_image.h"
@@ -591,6 +592,7 @@ static gboolean free_image_data_gui(gpointer p) {
 	gui.qphot = NULL;
 	gui.show_wcs_disto = FALSE;
 	clear_sensor_tilt();
+	healpix_overlay_clear();
 
 	g_signal_handlers_unblock_by_func(focal_entry,  on_focal_entry_changed,  NULL);
 	g_signal_handlers_unblock_by_func(pitchX_entry, on_pitchX_entry_changed, NULL);

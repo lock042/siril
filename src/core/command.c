@@ -7088,9 +7088,41 @@ static gpointer histo_cmd_worker(gpointer p) {
 }
 
 int process_healpix(int nb) {
+	gboolean overlay = FALSE, clear = FALSE;
+	for (int i = 1; i < nb; i++) {
+		if (!g_strcmp0(word[i], "-overlay"))
+			overlay = TRUE;
+		else if (!g_strcmp0(word[i], "-clear"))
+			clear = TRUE;
+		else {
+			siril_log_error(_("Unknown parameter %s, aborting.\n"), word[i]);
+			return CMD_ARG_ERROR;
+		}
+	}
+	if (overlay && clear) {
+		siril_log_error(_("Options -overlay and -clear cannot be used together\n"));
+		return CMD_ARG_ERROR;
+	}
+
+	if (clear) {
+		healpix_overlay_clear();
+		gui_iface.redraw_image_async(REDRAW_OVERLAY);
+		return CMD_OK;
+	}
+
 	if (!has_wcs(gfit)) {
 		siril_log_error(_("This command only works on plate solved images\n"));
 		return CMD_FOR_PLATE_SOLVED;
+	}
+	if (overlay) {
+		if (com.headless) {
+			siril_log_error(_("The HEALPix overlay can only be drawn in the GUI\n"));
+			return CMD_ARG_ERROR;
+		}
+		if (healpix_overlay_build(gfit) != 0)
+			return CMD_GENERIC_ERROR;
+		gui_iface.redraw_image_async(REDRAW_OVERLAY);
+		return CMD_OK;
 	}
 	if (log_image_healpixels(gfit) != 0)
 		return CMD_GENERIC_ERROR;

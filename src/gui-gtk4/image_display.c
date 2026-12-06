@@ -46,6 +46,7 @@
 #include "gui-gtk4/siril_preview.h"
 #include "gui-gtk4/utils.h"
 #include "io/annotation_catalogues.h"
+#include "io/healpix/healpix_image.h"
 #include "io/image_format_fits.h"
 #include "io/sequence.h"
 #include "io/single_image.h"
@@ -2745,6 +2746,7 @@ static void draw_stars(const draw_data_t* dd);
 static void draw_wcs_grid(const draw_data_t* dd);
 static void draw_wcs_disto(const draw_data_t *dd);
 static void draw_annotates(const draw_data_t* dd);
+static void draw_healpix(const draw_data_t* dd);
 static void draw_analysis(const draw_data_t *dd);
 static void draw_brg_boxes(const draw_data_t* dd);
 static void draw_regframe(const draw_data_t* dd);
@@ -3146,6 +3148,7 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 	draw_stars(&dd);
 	g_mutex_unlock(&com.mutex);
 	draw_wcs_grid(&dd);
+	draw_healpix(&dd);
 	draw_wcs_disto(&dd);
 	draw_annotates(&dd);
 	draw_analysis(&dd);
@@ -4488,6 +4491,65 @@ static void draw_wcs_grid(const draw_data_t* dd) {
 	draw_compass(dd);
 }
 
+static void draw_healpix(const draw_data_t* dd) {
+	healpix_overlay_lock();
+	const healpix_overlay_cell *cells = NULL;
+	size_t ncells = healpix_overlay_get_cells(&cells);
+	if (!ncells) {
+		healpix_overlay_unlock();
+		return;
+	}
+	cairo_t *cr = dd->cr;
+	cairo_save(cr);
+	cairo_rectangle(cr, 0., 0., (double) dd->image_width, (double) dd->image_height);
+	cairo_clip(cr);
+	cairo_set_dash(cr, NULL, 0, 0);
+	cairo_set_line_width(cr, 1.0 / dd->zoom);
+	if (dd->neg_view)
+		cairo_set_source_rgb(cr, 0.0, 0.4, 1.0);
+	else
+		cairo_set_source_rgb(cr, 1.0, 0.6, 0.0);
+
+	for (size_t i = 0; i < ncells; i++) {
+		const healpix_overlay_cell *c = &cells[i];
+		if (c->npts < 2) continue;
+		cairo_move_to(cr, c->x[0], c->y[0]);
+		for (int k = 1; k < c->npts; k++)
+			cairo_line_to(cr, c->x[k], c->y[k]);
+		cairo_close_path(cr);
+	}
+	cairo_stroke(cr);
+
+	/* Labels: level 1 parent above, level 8 number below, centred on the
+	 * cell. The text is shrunk to fit the cell and omitted when it would be
+	 * too small to read on screen. */
+	cairo_select_font_face(cr, "Liberation Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+	const double nominal = 13.0 * (com.pref.gui.font_scale / 100.0) / dd->zoom;
+	for (size_t i = 0; i < ncells; i++) {
+		const healpix_overlay_cell *c = &cells[i];
+		/* six digits for the level 8 number take about 3.3 font sizes */
+		double size = min(nominal, c->size / 4.5);
+		if (size * dd->zoom < 6.0)
+			continue;
+		if (c->cx < -c->size || c->cy < -c->size
+				|| c->cx > dd->image_width + c->size || c->cy > dd->image_height + c->size)
+			continue;
+		cairo_set_font_size(cr, size);
+		gchar top[16], bottom[16];
+		g_snprintf(top, sizeof(top), "%d", c->parent);
+		g_snprintf(bottom, sizeof(bottom), "%d", c->pix);
+		cairo_text_extents_t te;
+		cairo_text_extents(cr, top, &te);
+		cairo_move_to(cr, c->cx - te.width / 2.0 - te.x_bearing, c->cy - 0.15 * size);
+		cairo_show_text(cr, top);
+		cairo_text_extents(cr, bottom, &te);
+		cairo_move_to(cr, c->cx - te.width / 2.0 - te.x_bearing, c->cy + 0.85 * size);
+		cairo_show_text(cr, bottom);
+	}
+	cairo_restore(cr);
+	healpix_overlay_unlock();
+}
+
 static void draw_wcs_disto(const draw_data_t* dd) {
 	if (!gui.show_wcs_disto) return;
 	fits *fit = gfit;
@@ -5129,6 +5191,7 @@ void add_image_and_label_to_cairo(cairo_t *cr, int vport) {
 	g_mutex_unlock(&com.mutex);
 	/* wcs_grid */
 	draw_wcs_grid(&dd);
+	draw_healpix(&dd);
 	/* detected objects */
 	draw_annotates(&dd);
 	/* analysis */

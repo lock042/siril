@@ -29,6 +29,7 @@
 #include "core/siril_log.h"
 #include "core/siril_world_cs.h"
 #include "io/annotation_catalogues.h"
+#include "io/healpix/healpix_image.h"
 #include "io/sequence.h"
 #include "io/siril_catalogues.h"
 
@@ -774,5 +775,11 @@ void refresh_annotations(gboolean purge_temp) {
 		refresh_found_objects();
 	} else {
 		cleanup_annotation_catalogues(purge_temp);
+	}
+	/* the HEALPix overlay is stored in image coordinates: project it again
+	 * for the new geometry, or drop it if the image lost its WCS */
+	if (healpix_overlay_is_active()) {
+		if (!has_wcs(gfit) || healpix_overlay_build(gfit))
+			healpix_overlay_clear();
 	}
 }
