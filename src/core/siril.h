@@ -936,7 +936,8 @@ struct cominf {
 	struct common_icc icc;		// Holds common ICC color profile data
 	version_number python_version; // Holds the python version number
 	GSList *children;		// List of children; children->data is of type child_info
-	gchar *spcc_remote_catalogue;	// Which catalogue to use for SPCC
+	gchar *spcc_remote_catalogue;	// Current mirror for the remote DR3 xp_sampled catalogue (see spcc_probe_mirrors)
+	gchar *spcc_remote_catalogue_xpcts;	// Current mirror for the remote DR4 xp_continuous catalogue (NULL if no mirror serves it)
 };
 
 #ifndef MAIN

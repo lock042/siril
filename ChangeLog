@@ -9,6 +9,12 @@ siril-1.4.6
 * Fixed crash when adding a FITS keyword with a value but no name (#2033)
 * Fixed build failure with OpenCV 5.1 (#2024)
 * Fixed wrong Bayer pattern when saving CFA images to SER if their row order was not given by the ROWORDER keyword (#2034)
+* Fixed the uncertainty (sigma) reported for the SPCC colour fits, which was inflated by outliers and misaligned with the inlier mask
+* Fixed siril-cli crashing when the first remote SPCC catalogue mirror fails, as the mirror list was never initialised
+
+**Improvements**
+* Added support for the Gaia DR4 photometric catalogue for SPCC, using continuous representation (xp_continuous) spectra, alongside the Gaia DR3 xp_sampled catalogue. Catalogue positions now use the reference epoch of their Gaia release
+* The SPCC dialog now lists only the catalogues that are available: the local catalogue under the Gaia release it holds, and each remote release served by at least one mirror. The `spcc` command accepts `-catalog=[local]gaia[dr3|dr4]`, and uses DR4 when both releases are available
 
 siril-1.4.5
 10/28/26

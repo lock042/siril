@@ -9941,12 +9941,44 @@ int process_rgbcomp(int nb) {
 }
 
 // used for PCC and SPCC commands
+/* Resolve the spcc command's catalogue choice against what is available.
+ * automatic: no -catalog= given: local if there is one, else remote.
+ * local / release: from -catalog={local}gaia{dr3|dr4}, release 0 meaning any.
+ * When both releases are available DR4 is used. A local request falls back to
+ * the remote catalogue of the same release. Returns CAT_UNDEF (after logging)
+ * if nothing suitable is available. */
+static siril_cat_index spcc_resolve_command_catalogue(gboolean automatic, gboolean local, int release) {
+	const char *relname = release == SPCC_RELEASE_DR3 ? "Gaia DR3" : release == SPCC_RELEASE_DR4 ? "Gaia DR4" : "Gaia";
+	siril_cat_index cat = CAT_UNDEF;
+	if (automatic || local) {
+		cat = spcc_catalogue_for(TRUE, release);
+		if (cat != CAT_UNDEF)
+			return cat;
+		if (local) {
+			if (spcc_local_catalogue_releases())
+				siril_log_color_message(_("The local photometric catalogue is not %s, trying the remote catalogue\n"), "salmon", relname);
+			else
+				siril_log_color_message(_("No local photometric catalogue is available, trying the remote catalogue\n"), "salmon");
+		}
+	}
+#ifdef HAVE_LIBCURL
+	siril_check_spcc_mirrors_sync();
+#endif
+	spcc_ensure_mirrors_probed();
+	cat = spcc_catalogue_for(FALSE, release);
+	if (cat == CAT_UNDEF)
+		siril_log_color_message(_("The remote %s photometric catalogue is not available from any SPCC mirror\n"), "red", relname);
+	return cat;
+}
+
 static int do_pcc(int nb, gboolean spectro) {
 	if (!has_wcs(&gfit)) {
 		siril_log_color_message(_("This command only works on plate solved images\n"), "red");
 		return CMD_FOR_PLATE_SOLVED;
 	}
 	siril_cat_index cat = CAT_AUTO;
+	gboolean spcc_local = FALSE;	/* spcc -catalog= source and release */
+	int spcc_release = 0;
 	double mag_offset = 0.0, target_mag = -1.0;
 	gchar *monosensor = NULL, *oscsensor = NULL, *rfilter = NULL, *gfilter = NULL, *bfilter = NULL, *oscfilter = NULL, *osclpf = NULL, *whiteref = NULL;
 	gchar* spcc_strings_to_free[8] = { oscsensor, oscfilter, osclpf, monosensor, rfilter, gfilter, bfilter, whiteref };
@@ -10011,17 +10043,24 @@ static int do_pcc(int nb, gboolean spectro) {
 					return CMD_ARG_ERROR;
 				}
 			} else {
+				/* {local}gaia{dr3|dr4}: source and optional release; resolved
+				 * against what is actually available after argument parsing */
 				char *arg = word[next_arg] + 9;
+				spcc_local = g_str_has_prefix(arg, "local");
+				if (spcc_local)
+					arg += 5;
 				if (!g_strcmp0(arg, "gaia"))
-					cat = CAT_REMOTE_GAIA_XPSAMP;
-				else if (!g_strcmp0(arg, "localgaia")) {
-					cat = CAT_LOCAL_GAIA_XPSAMP;
-					if (!local_gaia_xpsamp_available()) {
-						siril_log_color_message(_("Local Gaia catalog is unavailable, reverting to online Gaia catalog via ESA\n"), "salmon");
-						cat = CAT_REMOTE_GAIA_XPSAMP;
-				
-					}
-				} else {
+					spcc_release = 0;
+				else if (!g_strcmp0(arg, "gaiadr3"))
+					spcc_release = SPCC_RELEASE_DR3;
+				else if (!g_strcmp0(arg, "gaiadr4"))
+					spcc_release = SPCC_RELEASE_DR4;
+				else {
+					arg = NULL;
+				}
+				if (arg)
+					cat = CAT_UNDEF;	/* marks "spcc catalogue requested" */
+				else {
 					siril_log_message(_("Invalid argument to %s, aborting.\n"), word[next_arg]);
 					for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
 					return CMD_ARG_ERROR;
@@ -10132,8 +10171,12 @@ static int do_pcc(int nb, gboolean spectro) {
 
 	if (!spectro && cat == CAT_AUTO) {
 		cat = local_kstars ? CAT_LOCAL_KSTARS : CAT_NOMAD;
-	} else if (spectro && cat == CAT_AUTO) {
-		cat = local_gaia_xpsamp_available() ? CAT_LOCAL_GAIA_XPSAMP : CAT_REMOTE_GAIA_XPSAMP;
+	} else if (spectro) {
+		cat = spcc_resolve_command_catalogue(cat == CAT_AUTO, spcc_local, spcc_release);
+		if (cat == CAT_UNDEF) {
+			for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
+			return CMD_GENERIC_ERROR;
+		}
 	}
 	if (!spectro && local_kstars && cat != CAT_LOCAL_KSTARS) {
 		siril_log_color_message(_("Using remote %s instead of local NOMAD catalogue\n"),

@@ -66,6 +66,7 @@
 #include "core/siril_networking.h"
 #include "core/OS_utils.h"
 #include "algos/siril_random.h"
+#include "algos/photometric_cc.h" /* initialize_spcc_mirrors() */
 #include "io/sequence.h"
 #include "io/conversion.h"
 #include "io/siril_pythonmodule.h"
@@ -164,6 +165,10 @@ static void siril_app_activate(GApplication *application) {
 	siril_initialize_rng();
 	global_initialization();
 	com.spcc_remote_catalogue = g_strdup("https://zenodo.org/records/17988559/files");
+	com.spcc_remote_catalogue_xpcts = NULL;	/* set by spcc_probe_mirrors() if a mirror serves it */
+	/* SPCC needs the default mirror list before any command can run: this was
+	 * missing, and a failing first mirror then dereferenced a NULL list */
+	initialize_spcc_mirrors();
 
 	/* initialize sequence-related stuff */
 	initialize_sequence(&com.seq, TRUE);

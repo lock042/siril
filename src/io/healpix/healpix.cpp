@@ -14,6 +14,8 @@
 #include "core/siril_networking.h"
 #include "io/local_catalogues.h"
 #include "io/siril_catalogues.h"
+#include "io/healpix/healpix_cat.h"
+#include "io/healpix/xp_continuous.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -43,7 +45,12 @@ extern "C" {
 
 #define ZENODO_GAIA_XPSAMP_RECORD_ID "YOUR_RECORD_ID_HERE"
 
-extern const char** spcc_mirrors;
+/* SPCC mirror state, owned by algos/photometric_cc.c */
+extern "C" {
+    gchar **spcc_get_kind_mirrors(siril_cat_index kind);
+    gchar *spcc_get_current_mirror(siril_cat_index kind);
+    void spcc_set_current_mirror(siril_cat_index kind, const gchar *mirror);
+}
 
 // Enum for Gaia version designator
 enum class GaiaVersion {
@@ -62,6 +69,42 @@ enum class CatalogueType {
     Photometric_XP_Sampled = 2,
     Photometric_XP_Continuous = 3
 };
+
+// Reference epoch of the positions published by each Gaia data release, as a
+// Julian Date (Julian epochs: JD = 2451545.0 + (epoch - 2000.0) * 365.25).
+// Siril catalogues store positions at the native epoch of the release they
+// were built from, so this is what proper motions must be propagated from.
+// Returns 0.0 for a release whose epoch is not known yet.
+static double gaia_version_to_epoch(GaiaVersion gaia_version) {
+    double year;
+    switch (gaia_version) {
+        case GaiaVersion::DR1:  year = 2015.0; break;
+        case GaiaVersion::DR2:  year = 2015.5; break;
+        case GaiaVersion::EDR3:
+        case GaiaVersion::DR3:  year = 2016.0; break;
+        case GaiaVersion::DR4:  year = 2017.5; break;
+        default:
+            siril_log_color_message(_("Unknown reference epoch for Gaia data release designator %u, "
+                                "assuming the default catalogue epoch\n"), "salmon", (unsigned) gaia_version);
+            return 0.0;
+    }
+    return 2451545.0 + (year - 2000.0) * 365.25;
+}
+
+static_assert(XPCTS_GAIA_VERSION == (int) GaiaVersion::DR4,
+              "xp_continuous design matrices are baked for Gaia DR4");
+
+// The xp_continuous basis functions (and so the baked design matrices) are
+// release specific: only the release they were baked for can be decoded.
+static bool xp_cat_release_supported(CatalogueType cat_type, GaiaVersion gaia_version, const char *where) {
+    if (cat_type != CatalogueType::Photometric_XP_Continuous ||
+            (int) gaia_version == XPCTS_GAIA_VERSION)
+        return true;
+    siril_log_color_message(_("Error: xp_continuous catalogue at %s was built from Gaia data release "
+                      "designator %u, but only Gaia DR4 (designator %d) is supported.\n"), "red",
+                    where, (unsigned) gaia_version, XPCTS_GAIA_VERSION);
+    return false;
+}
 
 // Struct for the Healpix catalogue header
 #pragma pack(push, 1)  // Ensure no padding between members
@@ -138,6 +181,24 @@ static bool healpix_cat_header_is_valid(const HealpixCatHeader& header) {
     if (header.chunked && header.chunk_level > header.healpix_level)
         return false;
     return true;
+}
+
+#define HEALPIX_CAT_HEADER_SIZE 128
+
+// Header fields from the 128 bytes at the start of a catalogue file, without
+// any validation (see healpix_cat_header_is_valid())
+static HealpixCatHeader parse_healpix_cat_header(const uint8_t *buf) {
+    HealpixCatHeader header{};
+    header.title = std::string((const char *) buf, strnlen((const char *) buf, 48));
+    header.gaia_version = static_cast<GaiaVersion>(buf[48]);
+    header.healpix_level = buf[49];
+    header.cat_type = static_cast<CatalogueType>(buf[50]);
+    header.chunked = buf[51];
+    header.chunk_level = buf[52];
+    memcpy(&header.chunk_healpix, buf + 53, sizeof(uint32_t));
+    memcpy(&header.chunk_first_healpixel, buf + 57, sizeof(uint32_t));
+    memcpy(&header.chunk_last_healpixel, buf + 61, sizeof(uint32_t));
+    return header;
 }
 
 // Function to read the Healpix catalogue header. If quiet is true, an invalid
@@ -596,15 +657,22 @@ static std::vector<EntryType> query_catalog_http(const std::string& base_url,
 }
 
 /**
- * Try fetching from the current mirror, and if it fails, try other mirrors
- * Updates com.spcc_remote_catalogue to the working mirror
- * Returns true if a working mirror was found, false otherwise
+ * Try fetching from the current mirror, and if it fails, walk the supplied
+ * mirror list. Updates *current_mirror_ptr in place to the working mirror so
+ * subsequent calls start there. The list and the current mirror are those of
+ * one catalogue kind (xpsamp or xpcts). Returns true if a working mirror was
+ * found, false otherwise.
  */
 static bool try_mirrors_and_update(CURL* curl, const char* path_suffix,
-                                   HealpixCatHeader* header_out, int* error_status) {
+                                   HealpixCatHeader* header_out, int* error_status,
+                                   gchar **mirrors, gchar **current_mirror_ptr) {
+    if (!mirrors || !mirrors[0] || !*current_mirror_ptr) {
+        *error_status = -1;
+        return false;
+    }
 
     // First try the current mirror
-    std::string current_url = std::string(com.spcc_remote_catalogue) + "/" + path_suffix;
+    std::string current_url = std::string(*current_mirror_ptr) + "/" + path_suffix;
     *header_out = read_healpix_cat_header_http_with_curl(curl, current_url, error_status);
 
     if (*error_status == 0) {
@@ -612,26 +680,25 @@ static bool try_mirrors_and_update(CURL* curl, const char* path_suffix,
     }
 
     siril_log_color_message(_("Mirror %s failed, trying alternatives...\n"),
-                           "salmon", com.spcc_remote_catalogue);
+                           "salmon", *current_mirror_ptr);
 
     // Try each mirror in sequence
-    for (int i = 0; spcc_mirrors[i] != NULL; i++) {
+    for (int i = 0; mirrors[i] != NULL; i++) {
         // Skip if this is the current mirror (already tried)
-        if (g_strcmp0(spcc_mirrors[i], com.spcc_remote_catalogue) == 0) {
+        if (g_strcmp0(mirrors[i], *current_mirror_ptr) == 0) {
             continue;
         }
 
-        std::string test_url = std::string(spcc_mirrors[i]) + "/" + path_suffix;
-        siril_log_message(_("Trying mirror: %s\n"), spcc_mirrors[i]);
+        std::string test_url = std::string(mirrors[i]) + "/" + path_suffix;
+        siril_log_message(_("Trying mirror: %s\n"), mirrors[i]);
 
         *header_out = read_healpix_cat_header_http_with_curl(curl, test_url, error_status);
 
         if (*error_status == 0) {
-            // This mirror works! Update the global setting
-            g_free(com.spcc_remote_catalogue);
-            com.spcc_remote_catalogue = g_strdup(spcc_mirrors[i]);
+            g_free(*current_mirror_ptr);
+            *current_mirror_ptr = g_strdup(mirrors[i]);
             siril_log_color_message(_("Switched to working mirror: %s\n"),
-                                   "green", com.spcc_remote_catalogue);
+                                   "green", *current_mirror_ptr);
             return true;
         }
     }
@@ -643,9 +710,6 @@ static bool try_mirrors_and_update(CURL* curl, const char* path_suffix,
 
 /**
  * Wrapper for query_catalog_http_with_curl that implements mirror fallback
- */
-/**
- * Wrapper for query_catalog_http_with_curl that implements mirror fallback
  * Note: Makes a copy of healpixel_ranges since query_catalog_http_with_curl
  * modifies them in place based on chunk offsets
  */
@@ -654,12 +718,15 @@ static std::vector<EntryType> query_catalog_http_with_fallback(
                                     CURL* curl,
                                     const std::string& filename,
                                     const std::vector<HealPixelRange>& healpixel_ranges,
-                                    const HealpixCatHeader& header) {
+                                    const HealpixCatHeader& header,
+                                    gchar **mirrors, gchar **current_mirror_ptr) {
     std::vector<EntryType> results;
+    if (!mirrors || !mirrors[0] || !*current_mirror_ptr)
+        return results;
 
     // Try current mirror first - make a copy since the function modifies ranges
     std::vector<HealPixelRange> ranges_copy = healpixel_ranges;
-    std::string base_url(com.spcc_remote_catalogue);
+    std::string base_url(*current_mirror_ptr);
     results = query_catalog_http_with_curl<EntryType>(curl, base_url, filename,
                                                       ranges_copy, header);
 
@@ -669,16 +736,16 @@ static std::vector<EntryType> query_catalog_http_with_fallback(
 
     // Current mirror failed, try alternatives
     siril_log_color_message(_("Query failed on mirror %s, trying alternatives...\n"),
-                           "salmon", com.spcc_remote_catalogue);
+                           "salmon", *current_mirror_ptr);
 
-    for (int i = 0; spcc_mirrors[i] != NULL; i++) {
+    for (int i = 0; mirrors[i] != NULL; i++) {
         // Skip if this is the current mirror (already tried)
-        if (g_strcmp0(spcc_mirrors[i], com.spcc_remote_catalogue) == 0) {
+        if (g_strcmp0(mirrors[i], *current_mirror_ptr) == 0) {
             continue;
         }
 
-        siril_log_message(_("Trying mirror: %s\n"), spcc_mirrors[i]);
-        std::string test_base_url(spcc_mirrors[i]);
+        siril_log_message(_("Trying mirror: %s\n"), mirrors[i]);
+        std::string test_base_url(mirrors[i]);
 
         // Make a fresh copy of the original ranges for each attempt
         ranges_copy = healpixel_ranges;
@@ -686,11 +753,10 @@ static std::vector<EntryType> query_catalog_http_with_fallback(
                                                           ranges_copy, header);
 
         if (!results.empty()) {
-            // This mirror works! Update the global setting
-            g_free(com.spcc_remote_catalogue);
-            com.spcc_remote_catalogue = g_strdup(spcc_mirrors[i]);
+            g_free(*current_mirror_ptr);
+            *current_mirror_ptr = g_strdup(mirrors[i]);
             siril_log_color_message(_("Switched to working mirror: %s\n"),
-                                   "green", com.spcc_remote_catalogue);
+                                   "green", *current_mirror_ptr);
             return results;
         }
     }
@@ -811,23 +877,20 @@ static std::vector<T> flatten(const std::vector<std::vector<T>>& nested_vectors)
     return flattened;
 }
 
-static std::string find_matching_cat_file(std::string& path) {
-    // Convert the pattern to a regex pattern
-    // Replace %u with regex pattern for unsigned integers
-    std::string pattern = "siril_cat(\\d+)_healpix(\\d+)_xpsamp_(\\d+)\\.dat";
+static std::string find_matching_cat_file(std::string& path, const char *type_tag = "xpsamp") {
+    // siril_cat<chunk_level>_healpix<level>_<type>_<N>.dat per the format spec;
+    // a null type_tag matches either photometric kind.
+    std::string type_re = type_tag ? std::string(type_tag) : std::string("(?:xpsamp|xpcts)");
+    std::string pattern = "siril_cat(\\d+)_healpix(\\d+)_" + type_re + "_(\\d+)\\.dat";
     std::regex file_regex(pattern);
 
     try {
-        // Iterate through directory entries
         for (const auto& entry : std::filesystem::directory_iterator(path)) {
             if (!entry.is_regular_file()) {
                 continue;
             }
-
             std::string filename = entry.path().filename().string();
             std::smatch matches;
-
-            // Check if filename matches our pattern
             if (std::regex_match(filename, matches, file_regex)) {
                 return filename;
             }
@@ -840,6 +903,332 @@ static std::string find_matching_cat_file(std::string& path) {
     return "";
 }
 
+// Keeps only the entries within limitmag and within the search cone. Shared by
+// the local and remote photometric queries.
+template<typename EntryType>
+static void filter_matches(std::vector<EntryType>& matches, double ra, double dec,
+                           double radius_h, double limitmag) {
+    double scaled_limitmag = limitmag * 1000.0;
+    matches.erase(
+        std::remove_if(matches.begin(), matches.end(),
+                       [scaled_limitmag](const EntryType& entry) {
+                           return entry.mag_scaled > scaled_limitmag;
+                       }),
+        matches.end());
+
+    double scale = 360.0 / (double) INT32_MAX;
+    matches.erase(
+        std::remove_if(matches.begin(), matches.end(),
+                       [scale, radius_h, ra, dec](const EntryType& entry) {
+                           return compute_coords_distance_h(ra, dec,
+                               (double)entry.ra_scaled * scale,
+                               (double)entry.dec_scaled * scale) > radius_h;
+                       }),
+        matches.end());
+}
+
+template<typename EntryType>
+static int copy_matches(const std::vector<EntryType>& matches, EntryType **stars, uint32_t *nb_stars) {
+    if (matches.empty()) {
+        *nb_stars = 0;
+        *stars = nullptr;
+        return 1;
+    }
+    *nb_stars = matches.size();
+    *stars = (EntryType*) malloc(*nb_stars * sizeof(EntryType));
+    if (*stars == nullptr) {
+        *nb_stars = 0;
+        return -1;
+    }
+    std::copy(matches.begin(), matches.end(), *stars);
+    return 0;
+}
+
+// Local photometric query, for either catalogue kind (the template allows use of
+// SourceEntryXPsamp or SourceEntryXPcts): type_tag names the chunk files and
+// expected_cat_type is the matching cat_type header value.
+template<typename EntryType>
+static int local_gaia_xp_query_impl(double ra, double dec, double radius, double limitmag,
+                                    const char *type_tag, CatalogueType expected_cat_type,
+                                    EntryType **stars, uint32_t *nb_stars, double *epoch) {
+    *stars = nullptr;
+    *nb_stars = 0;
+    radius /= 60.0; // the catalogue radius is in arcmin, we want it in degrees to convert to radians
+    siril_debug_print("Search radius: %f deg\n", radius);
+    const double DEG_TO_RAD = M_PI / 180.0;
+    double radius_rad = radius * DEG_TO_RAD;
+    double ra_rad = ra * DEG_TO_RAD;
+    double dec_rad = dec * DEG_TO_RAD;
+    double theta = M_PI / 2.0 - dec_rad;
+    double phi = ra_rad;
+    double radius_h = pow(sin(0.5 * radius_rad), 2);
+
+    // Read the basic catalogue header from the first available chunk that matches
+    // the expected pattern
+    std::string chunkpath(com.pref.catalogue_paths[5]);
+    std::string first_chunk = find_matching_cat_file(chunkpath, type_tag);
+    if (first_chunk.empty()) {
+        siril_log_color_message(_("Error: no %s chunks detected.\n"), "red", type_tag);
+        return 1;
+    }
+    int status = 0;
+    std::string final_path = (std::filesystem::path(chunkpath) / first_chunk).string();
+    HealpixCatHeader header = read_healpix_cat_header(final_path, &status);
+    if (status)
+        return 1;
+    if (header.cat_type != expected_cat_type) {
+        siril_log_color_message(_("Error: catalogue at %s has cat_type=%d, expected %d for %s.\n"), "red",
+                chunkpath.c_str(), (int) header.cat_type, (int) expected_cat_type, type_tag);
+        return 1;
+    }
+    if (!xp_cat_release_supported(header.cat_type, header.gaia_version, chunkpath.c_str()))
+        return 1;
+    if (epoch)
+        *epoch = gaia_version_to_epoch(header.gaia_version);
+
+    pointing point(theta, phi);
+
+    // Perform the cone search
+    std::vector<int> pixel_indices;
+    T_Healpix_Base<int> healpix_base(header.healpix_level, NEST); // For getting the pixel indices to look up
+    healpix_base.query_disc_inclusive(point, radius_rad, pixel_indices);
+
+    // Get the set of unique chunks
+    std::set<int> chunks;  // Use a set for automatic uniqueness
+    for (const int& healpix : pixel_indices) {
+        chunks.insert(convert_healpix_level(healpix, header.healpix_level, header.chunk_level));
+    }
+    std::vector<int> chunk_indices(chunks.begin(), chunks.end());
+
+    // Split the pixel_indices into separate vectors for each chunk
+    std::vector<std::vector<int>> chunked_pixel_indices = group_pixels_by_chunk(chunk_indices, pixel_indices, header.chunk_level, header.healpix_level);
+
+    std::vector<std::vector<EntryType>> results_in_chunks(chunk_indices.size());
+
+    for (size_t i = 0; i < chunk_indices.size(); ++i) {
+        const int chunk_id = chunk_indices[i];
+        const std::vector<int>& chunk_pixels = chunked_pixel_indices[i];
+        // Reduce the pixels to a list of continuous ranges
+        std::vector<HealPixelRange> healpixel_ranges = create_healpixel_ranges(chunk_pixels);
+
+        gchar *filename = g_strdup_printf("siril_cat%u_healpix%u_%s_%d.dat", header.chunk_level, header.healpix_level, type_tag, chunk_id);
+        std::string chunkfile(filename);
+        g_free(filename);
+        std::string this_chunk_path = (std::filesystem::path(chunkpath) / chunkfile).string();
+
+        if (!std::filesystem::exists(this_chunk_path)) {
+            siril_log_color_message(_("Chunk file not found: %s\n"), "red", this_chunk_path.c_str());
+            return 1;
+        }
+        // Read this specific header
+        int chunk_status = 0;
+        HealpixCatHeader this_header = read_healpix_cat_header(this_chunk_path, &chunk_status);
+        if (chunk_status)
+            return 1;
+        if (!header_compatible(header, this_header) || this_header.cat_type != expected_cat_type) {
+            siril_log_color_message(_("Error: catalog header values for chunk %d are incompatible with previous values. All chunk files must have the same chunk level and indexing level and must represent the same Gaia data release\n"), "red", chunk_id);
+            return 1;
+        }
+        // Query the catalogue for matches
+        results_in_chunks[i] = query_catalog<EntryType>(this_chunk_path, healpixel_ranges, this_header);
+    }
+
+    std::vector<EntryType> matches = flatten(results_in_chunks);
+    filter_matches(matches, ra, dec, radius_h, limitmag);
+    return copy_matches(matches, stars, nb_stars);
+}
+
+// No exception may reach the C callers: the healpix library reports errors by
+// throwing, and an uncaught exception would terminate Siril
+template<typename EntryType>
+static int local_gaia_xp_query(double ra, double dec, double radius, double limitmag,
+                               const char *type_tag, CatalogueType expected_cat_type,
+                               EntryType **stars, uint32_t *nb_stars, double *epoch) {
+    try {
+        return local_gaia_xp_query_impl<EntryType>(ra, dec, radius, limitmag,
+                                                   type_tag, expected_cat_type, stars, nb_stars, epoch);
+    } catch (const std::exception& e) {
+        siril_log_color_message(_("Error querying the local %s catalogue: %s\n"), "red", type_tag, e.what());
+    } catch (...) {
+        siril_log_color_message(_("Error querying the local %s catalogue\n"), "red", type_tag);
+    }
+    *stars = nullptr;
+    *nb_stars = 0;
+    return 1;
+}
+
+#ifdef HAVE_LIBCURL
+// Remote photometric query, for either catalogue kind, over the given mirror
+// list. *current_mirror_ptr is the mirror tried first, and is updated in place
+// to whichever mirror the fallback ends on.
+template<typename EntryType>
+static int remote_gaia_xp_query_impl(double ra, double dec, double radius, double limitmag,
+                                     const char *type_tag, CatalogueType expected_cat_type,
+                                     gchar **mirrors, gchar **current_mirror_ptr,
+                                     EntryType **stars, uint32_t *nb_stars, double *epoch) {
+    *stars = nullptr;
+    *nb_stars = 0;
+    if (!mirrors || !mirrors[0] || !current_mirror_ptr || !*current_mirror_ptr) {
+        siril_log_color_message(_("The remote %s catalogue is not available from any SPCC mirror.\n"), "red", type_tag);
+        return 1;
+    }
+    radius /= 60.0;
+    siril_debug_print("Search radius: %f deg\n", radius);
+    const double DEG_TO_RAD = M_PI / 180.0;
+    double radius_rad = radius * DEG_TO_RAD;
+    double ra_rad = ra * DEG_TO_RAD;
+    double dec_rad = dec * DEG_TO_RAD;
+    double theta = M_PI / 2.0 - dec_rad;
+    double phi = ra_rad;
+    double radius_h = pow(sin(0.5 * radius_rad), 2);
+
+    // Initialize CURL handle for all requests
+    CURL* curl = curl_easy_init();
+    if (!curl) {
+        siril_log_color_message(_("Error initialising CURL handle\n"), "red");
+        return 1;
+    }
+
+    // Read header from first chunk with mirror fallback
+    gchar *first = g_strdup_printf("siril_cat1_healpix8_%s_0.dat", type_tag);
+    std::string first_chunk_filename(first);
+    g_free(first);
+
+    int status = 0;
+    HealpixCatHeader header;
+    if (!try_mirrors_and_update(curl, first_chunk_filename.c_str(), &header, &status, mirrors, current_mirror_ptr)) {
+        curl_easy_cleanup(curl);
+        return 1;
+    }
+    if (header.cat_type != expected_cat_type) {
+        siril_log_color_message(_("Error: remote catalogue at %s has cat_type=%d, expected %d for %s.\n"), "red",
+                *current_mirror_ptr, (int) header.cat_type, (int) expected_cat_type, type_tag);
+        curl_easy_cleanup(curl);
+        return 1;
+    }
+    if (!xp_cat_release_supported(header.cat_type, header.gaia_version, *current_mirror_ptr)) {
+        curl_easy_cleanup(curl);
+        return 1;
+    }
+    if (epoch)
+        *epoch = gaia_version_to_epoch(header.gaia_version);
+
+    pointing point(theta, phi);
+
+    // Perform cone search. The curl handle must be released whatever happens,
+    // so the healpix calls, which report errors by throwing, are guarded here
+    std::vector<int> pixel_indices;
+    try {
+        T_Healpix_Base<int> healpix_base(header.healpix_level, NEST);
+        healpix_base.query_disc_inclusive(point, radius_rad, pixel_indices);
+    } catch (const std::exception& e) {
+        siril_log_color_message(_("Error querying the remote %s catalogue: %s\n"), "red", type_tag, e.what());
+        curl_easy_cleanup(curl);
+        return 1;
+    }
+
+    // Get unique chunks
+    std::set<int> chunks;
+    for (const int& healpix : pixel_indices) {
+        chunks.insert(convert_healpix_level(healpix, header.healpix_level, header.chunk_level));
+    }
+    std::vector<int> chunk_indices(chunks.begin(), chunks.end());
+
+    // Split pixel_indices into separate vectors for each chunk
+    std::vector<std::vector<int>> chunked_pixel_indices =
+        group_pixels_by_chunk(chunk_indices, pixel_indices, header.chunk_level, header.healpix_level);
+
+    std::vector<std::vector<EntryType>> results_in_chunks(chunk_indices.size());
+
+    bool file_error = false;
+    for (size_t i = 0; i < chunk_indices.size(); ++i) {
+        const int chunk_id = chunk_indices[i];
+        const std::vector<int>& chunk_pixels = chunked_pixel_indices[i];
+
+        std::vector<HealPixelRange> healpixel_ranges = create_healpixel_ranges(chunk_pixels);
+
+        gchar *filename = g_strdup_printf("siril_cat%u_healpix%u_%s_%d.dat",
+                                          header.chunk_level, header.healpix_level, type_tag, chunk_id);
+        std::string chunk_filename(filename);
+        g_free(filename);
+
+        // Verify chunk header with fallback - this helps catch if a mirror
+        // has incomplete data
+        std::string chunk_url = std::string(*current_mirror_ptr) + "/" + chunk_filename;
+        int chunk_status = 0;
+        HealpixCatHeader this_header = read_healpix_cat_header_http_with_curl(curl, chunk_url, &chunk_status);
+
+        // If initial header read fails, try other mirrors
+        if (chunk_status != 0) {
+            if (!try_mirrors_and_update(curl, chunk_filename.c_str(), &this_header, &chunk_status, mirrors, current_mirror_ptr)) {
+                siril_log_color_message(_("Failed to read header for chunk %d from any mirror\n"),
+                                        "red", chunk_id);
+                file_error = true;
+                break;
+            }
+        }
+
+        if (!header_compatible(header, this_header) || this_header.cat_type != expected_cat_type) {
+            siril_log_color_message(_("Error: catalog header values for chunk %d are incompatible\n"),
+                                    "red", chunk_id);
+            file_error = true;
+            break;
+        }
+
+        // Query with automatic fallback
+        results_in_chunks[i] = query_catalog_http_with_fallback<EntryType>(
+            curl, chunk_filename, healpixel_ranges, this_header, mirrors, current_mirror_ptr);
+
+        if (results_in_chunks[i].empty() && !chunk_pixels.empty()) {
+            // Query returned nothing but we expected data - this might indicate failure
+            siril_log_color_message(_("Warning: No data retrieved for chunk %d\n"),
+                                    "salmon", chunk_id);
+        }
+    }
+
+    // Clean up CURL handle
+    curl_easy_cleanup(curl);
+
+    if (file_error)
+        return 1;
+
+    std::vector<EntryType> matches = flatten(results_in_chunks);
+    filter_matches(matches, ra, dec, radius_h, limitmag);
+    return copy_matches(matches, stars, nb_stars);
+}
+
+/* The query works on private copies of the kind's mirror list (as probed by
+ * spcc_probe_mirrors(), fastest first) and of its current mirror, and stores
+ * back whichever mirror the fallback ended on. */
+template<typename EntryType>
+static int remote_gaia_xp_query(double ra, double dec, double radius, double limitmag,
+                                const char *type_tag, CatalogueType expected_cat_type,
+                                siril_cat_index kind,
+                                EntryType **stars, uint32_t *nb_stars, double *epoch) {
+    gchar **mirrors = spcc_get_kind_mirrors(kind);
+    gchar *current = spcc_get_current_mirror(kind);
+    int retval = 1;
+    try {
+        retval = remote_gaia_xp_query_impl<EntryType>(ra, dec, radius, limitmag,
+                                                      type_tag, expected_cat_type,
+                                                      mirrors, &current, stars, nb_stars, epoch);
+    } catch (const std::exception& e) {
+        siril_log_color_message(_("Error querying the remote %s catalogue: %s\n"), "red", type_tag, e.what());
+        *stars = nullptr;
+        *nb_stars = 0;
+    } catch (...) {
+        siril_log_color_message(_("Error querying the remote %s catalogue\n"), "red", type_tag);
+        *stars = nullptr;
+        *nb_stars = 0;
+    }
+    if (current)
+        spcc_set_current_mirror(kind, current);
+    g_free(current);
+    g_strfreev(mirrors);
+    return retval;
+}
+#endif
+
 // This function is the main entry point and is declared extern "C" for ease of
 // calling from the Siril C code. For integration into the code it will need to
 // return an array of structs for use with SPCC, or possibly (maybe as a separate
@@ -848,8 +1237,17 @@ static std::string find_matching_cat_file(std::string& path) {
 
 extern "C" {
     int local_gaia_xpsamp_available() {
+        // Back-compat: report 'available' if the photometric dir contains
+        // either xpsamp OR xpcts chunks (callers route via the loader, which
+        // converts xpcts to xp_sampled at load time).
         std::string chunkpath(com.pref.catalogue_paths[5]);
-        std::string first_chunk = find_matching_cat_file(chunkpath);
+        std::string first_chunk = find_matching_cat_file(chunkpath, nullptr);
+        return (!first_chunk.empty());
+    }
+
+    int local_gaia_xpcts_available() {
+        std::string chunkpath(com.pref.catalogue_paths[5]);
+        std::string first_chunk = find_matching_cat_file(chunkpath, "xpcts");
         return (!first_chunk.empty());
     }
 
@@ -864,7 +1262,32 @@ extern "C" {
         return status == 0;
     }
 
-    static int get_raw_stars_from_local_gaia_astro_catalogue_impl(double ra, double dec, double radius, double limitmag, gboolean phot, deepStarData **stars, uint32_t *nb_stars) {
+    /* Walk the photometric catalogue directory and report which kind of
+     * catalogue it holds. Filename pattern narrows candidates; the cat_type
+     * byte in the first chunk's header confirms (per the Siril HEALpix
+     * Catalog Format 1.0.0 spec). */
+    local_gaia_photo_kind detect_local_gaia_photo_kind(const char *dir) {
+        if (!dir || !*dir) return LOCAL_GAIA_PHOTO_NONE;
+        std::string chunkpath(dir);
+        std::string xpsamp_chunk = find_matching_cat_file(chunkpath, "xpsamp");
+        std::string xpcts_chunk  = find_matching_cat_file(chunkpath, "xpcts");
+        if (xpsamp_chunk.empty() && xpcts_chunk.empty())
+            return LOCAL_GAIA_PHOTO_NONE;
+        if (!xpsamp_chunk.empty() && !xpcts_chunk.empty())
+            return LOCAL_GAIA_PHOTO_MIXED;
+
+        std::string chosen = xpsamp_chunk.empty() ? xpcts_chunk : xpsamp_chunk;
+        std::string final_path = (std::filesystem::path(chunkpath) / chosen).string();
+        int status = 0;
+        HealpixCatHeader header = read_healpix_cat_header(final_path, &status, true);
+        if (status) return LOCAL_GAIA_PHOTO_BAD;
+
+        if (header.cat_type == CatalogueType::Photometric_XP_Sampled) return LOCAL_GAIA_PHOTO_XPSAMP;
+        if (header.cat_type == CatalogueType::Photometric_XP_Continuous) return LOCAL_GAIA_PHOTO_XPCTS;
+        return LOCAL_GAIA_PHOTO_BAD;
+    }
+
+    static int get_raw_stars_from_local_gaia_astro_catalogue_impl(double ra, double dec, double radius, double limitmag, gboolean phot, deepStarData **stars, uint32_t *nb_stars, double *epoch) {
 
 #ifdef HEALPIX_DEBUG
         show_healpixel_entries(0);
@@ -888,6 +1311,9 @@ extern "C" {
             *nb_stars = 0;
             return 1;
         }
+        if (epoch)
+            *epoch = gaia_version_to_epoch(header.gaia_version);
+
         pointing point(theta, phi);
         std::vector<int> pixel_indices;
         siril_debug_print("query_disc_inclusive params: theta = %f, phi = %f, rad = %f\n", point.theta, point.phi, radius_rad);
@@ -972,11 +1398,11 @@ extern "C" {
         return 0;
     }
 
-    int get_raw_stars_from_local_gaia_astro_catalogue(double ra, double dec, double radius, double limitmag, gboolean phot, deepStarData **stars, uint32_t *nb_stars) {
+    int get_raw_stars_from_local_gaia_astro_catalogue(double ra, double dec, double radius, double limitmag, gboolean phot, deepStarData **stars, uint32_t *nb_stars, double *epoch) {
         // Nothing may escape into the C caller: the healpix library reports errors
         // by throwing, and an uncaught exception would terminate Siril
         try {
-            return get_raw_stars_from_local_gaia_astro_catalogue_impl(ra, dec, radius, limitmag, phot, stars, nb_stars);
+            return get_raw_stars_from_local_gaia_astro_catalogue_impl(ra, dec, radius, limitmag, phot, stars, nb_stars, epoch);
         } catch (const std::exception& e) {
             siril_log_color_message(_("Error querying the local Gaia astrometric catalogue: %s\n"), "red", e.what());
         } catch (...) {
@@ -987,342 +1413,90 @@ extern "C" {
         return 1;
     }
 
-    static int get_raw_stars_from_local_gaia_xpsampled_catalogue_impl(double ra, double dec, double radius, double limitmag, SourceEntryXPsamp **stars, uint32_t *nb_stars) {
-        radius /= 60.0; // the catalogue radius is in arcmin, we want it in degrees to convert to radians
-        siril_debug_print("Search radius: %f deg\n", radius);
-        const double DEG_TO_RAD = M_PI / 180.0;
-        double radius_rad = radius * DEG_TO_RAD;
-        double ra_rad = ra * DEG_TO_RAD;
-        double dec_rad = dec * DEG_TO_RAD;
-        double theta = M_PI / 2.0 - dec_rad;
-        double phi = ra_rad;
-        double radius_h = pow(sin(0.5 * radius_rad), 2);
-
-        // Read the basic catalogue header from the first available chunk that matches
-        // the expected pattern
-
-        std::string chunkpath(com.pref.catalogue_paths[5]);
-        std::string first_chunk = find_matching_cat_file(chunkpath);
-
-        if (first_chunk.empty()) {
-            siril_log_color_message(_("Error: no chunks detected.\n"), "red");
-            *stars = nullptr;
-            *nb_stars = 0;
-            return 1;
-        }
-        // Check the correct healpixel level and create our healpix_base
-        int status = 0;
-        std::string final_path = (std::filesystem::path(chunkpath) / first_chunk).string();
-        HealpixCatHeader header = read_healpix_cat_header(final_path, &status);
-        if (status) {
-            *stars = nullptr;
-            *nb_stars = 0;
-            return 1;
-        }
-
-        pointing point(theta, phi);
-
-        // Perform the cone search
-        std::vector<int> pixel_indices;
-        T_Healpix_Base<int> healpix_base(header.healpix_level, NEST); // For getting the pixel indices to look up
-        healpix_base.query_disc_inclusive(point, radius_rad, pixel_indices);
-
-        // Get the set of unique chunks
-        std::set<int> chunks;  // Use a set for automatic uniqueness
-        for (const int& healpix : pixel_indices) {
-            chunks.insert(convert_healpix_level(healpix, header.healpix_level, header.chunk_level));
-        }
-        std::vector<int> chunk_indices(chunks.begin(), chunks.end());
-
-        // Split the pixel_indices into separate vectors for each chunk
-        std::vector<std::vector<int>> chunked_pixel_indices = group_pixels_by_chunk(chunk_indices, pixel_indices, header.chunk_level, header.healpix_level);
-
-        // Initialize the vector of results vectors for each chunk
-        std::vector<std::vector<SourceEntryXPsamp>> results_in_chunks(chunk_indices.size());
-
-        // Iterate over the chunk indices and their pixel lists
-        bool file_error = false;
-        for (size_t i = 0; i < chunk_indices.size(); ++i) {
-            const int chunk_id = chunk_indices[i];
-            const std::vector<int>& chunk_pixels = chunked_pixel_indices[i];
-            // Reduce the pixels to a list of continuous ranges
-            std::vector<HealPixelRange> healpixel_ranges = create_healpixel_ranges(chunk_pixels);
-
-            gchar *filename = g_strdup_printf("siril_cat%u_healpix%u_xpsamp_%d.dat", header.chunk_level, header.healpix_level, chunk_id);
-            std::string chunkfile(filename);
-            g_free(filename);
-            std::string this_chunk_path = (std::filesystem::path(chunkpath) / chunkfile).string();
-
-            if (!std::filesystem::exists(this_chunk_path)) {
-                siril_log_color_message(_("Chunk file not found: %s\n"), "red", this_chunk_path.c_str());
-                file_error = true;
-                break;
-            }
-            // Read this specific header
-            int status = 0;
-            HealpixCatHeader this_header = read_healpix_cat_header(this_chunk_path, &status);
-            if (status) {
-                file_error = true;
-                break;
-            }
-            if (!header_compatible(header, this_header)) {
-                siril_log_color_message(_("Error: catalog header values for chunk %d are incompatible with previous values. All chunk files must have the same chunk level and indexing level and must represent the same Gaia data release\n"), "red", chunk_id);
-                file_error = true;
-                break;
-            }
-            // Query the catalogue for matches
-            results_in_chunks[i] = query_catalog<SourceEntryXPsamp>(this_chunk_path, healpixel_ranges, this_header);
-        }
-        if (file_error)
-            return 1;
-
-        std::vector<SourceEntryXPsamp> matches = flatten(results_in_chunks);
-
-
-        // Check if no matches were found, return 1 in that case
-        if (matches.empty()) {
-            *nb_stars = 0;
-            *stars = nullptr;
-            return 1;
-        }
-
-        // Filter by magnitude
-        double scaled_limitmag = limitmag * 1000.0;
-        matches.erase(
-            std::remove_if(matches.begin(), matches.end(),
-                           [scaled_limitmag](const SourceEntryXPsamp& entry) {
-                               return entry.mag_scaled > scaled_limitmag;
-                           }
-            ),
-            matches.end()
-        );
-
-        // Filter by distance from the center of the cone
-        double scale = 360.0 / (double) INT32_MAX;
-        matches.erase(
-            std::remove_if(matches.begin(), matches.end(),
-                           [scale, radius_h, ra, dec](const SourceEntryXPsamp& entry) {
-                               return compute_coords_distance_h(ra, dec, (double)entry.ra_scaled * scale, (double)entry.dec_scaled * scale) > radius_h;
-                           }
-            ),
-            matches.end()
-        );
-
-        // Check if no matches remain after filtering, again return 1 in that case
-        if (matches.empty()) {
-            *nb_stars = 0;
-            *stars = nullptr;
-            return 1;
-        }
-
-        // Populate return data
-        *nb_stars = matches.size();
-        *stars = (SourceEntryXPsamp*) malloc(*nb_stars * sizeof(SourceEntryXPsamp));
-        if (*stars == nullptr) {
-            return -1;  // Memory allocation failed, return -1
-        }
-        std::copy(matches.begin(), matches.end(), *stars);
-
-        return 0;
+    int get_raw_stars_from_local_gaia_xpsampled_catalogue(double ra, double dec, double radius, double limitmag, SourceEntryXPsamp **stars, uint32_t *nb_stars, double *epoch) {
+        return local_gaia_xp_query<SourceEntryXPsamp>(ra, dec, radius, limitmag, "xpsamp",
+                CatalogueType::Photometric_XP_Sampled, stars, nb_stars, epoch);
     }
 
-    int get_raw_stars_from_local_gaia_xpsampled_catalogue(double ra, double dec, double radius, double limitmag, SourceEntryXPsamp **stars, uint32_t *nb_stars) {
-        try {
-            return get_raw_stars_from_local_gaia_xpsampled_catalogue_impl(ra, dec, radius, limitmag, stars, nb_stars);
-        } catch (const std::exception& e) {
-            siril_log_color_message(_("Error querying the local Gaia photometric catalogue: %s\n"), "red", e.what());
-        } catch (...) {
-            siril_log_color_message(_("Error querying the local Gaia photometric catalogue\n"), "red");
-        }
-        *stars = nullptr;
-        *nb_stars = 0;
-        return 1;
+    int get_raw_stars_from_local_gaia_xpcontinuous_catalogue(double ra, double dec, double radius, double limitmag, SourceEntryXPcts **stars, uint32_t *nb_stars, double *epoch) {
+        return local_gaia_xp_query<SourceEntryXPcts>(ra, dec, radius, limitmag, "xpcts",
+                CatalogueType::Photometric_XP_Continuous, stars, nb_stars, epoch);
     }
 
 #ifdef HAVE_LIBCURL
-    static int get_raw_stars_from_remote_gaia_xpsampled_catalogue_impl(double ra, double dec, double radius,
-                                                           double limitmag, SourceEntryXPsamp **stars,
-                                                           uint32_t *nb_stars) {
-        radius /= 60.0;
-        siril_debug_print("Search radius: %f deg\n", radius);
-        const double DEG_TO_RAD = M_PI / 180.0;
-        double radius_rad = radius * DEG_TO_RAD;
-        double ra_rad = ra * DEG_TO_RAD;
-        double dec_rad = dec * DEG_TO_RAD;
-        double theta = M_PI / 2.0 - dec_rad;
-        double phi = ra_rad;
-        double radius_h = pow(sin(0.5 * radius_rad), 2);
-
-        // Initialize CURL handle for all requests
-        CURL* curl = curl_easy_init();
+    /* Checks that a mirror really serves a photometric catalogue kind, by
+     * fetching and validating the header of its first chunk. A bare HTTP status
+     * check is not enough: some S3 "website" mirrors answer a range request for a
+     * missing object with 206 and a slice of their HTML error page. The header
+     * cache is deliberately bypassed (it is keyed by file name, not by mirror).
+     * Returns the response time in ms, or -1 if the mirror does not serve it. */
+    int remote_gaia_xp_probe(const char *mirror, int cat_type) {
+        if (!mirror || !*mirror)
+            return -1;
+        const bool xpcts = cat_type == (int) CatalogueType::Photometric_XP_Continuous;
+        gchar *url = g_strdup_printf("%s/siril_cat1_healpix8_%s_0.dat", mirror, xpcts ? "xpcts" : "xpsamp");
+        CURL *curl = curl_easy_init();
         if (!curl) {
-            siril_log_color_message(_("Error initialising CURL handle\n"), "red");
-            *stars = nullptr;
-            *nb_stars = 0;
-            return 1;
-        }
-
-        // Read header from first chunk with mirror fallback
-        std::string first_chunk_filename = "siril_cat1_healpix8_xpsamp_0.dat";
-
-        int status = 0;
-        HealpixCatHeader header;
-        if (!try_mirrors_and_update(curl, first_chunk_filename.c_str(), &header, &status)) {
-            curl_easy_cleanup(curl);
-            *stars = nullptr;
-            *nb_stars = 0;
-            return 1;
-        }
-
-        pointing point(theta, phi);
-
-        // Perform cone search. The curl handle must be released whatever happens,
-        // so the healpix calls, which report errors by throwing, are guarded here
-        std::vector<int> pixel_indices;
-        try {
-            T_Healpix_Base<int> healpix_base(header.healpix_level, NEST);
-            healpix_base.query_disc_inclusive(point, radius_rad, pixel_indices);
-        } catch (const std::exception& e) {
-            siril_log_color_message(_("Error querying the remote Gaia photometric catalogue: %s\n"), "red", e.what());
-            curl_easy_cleanup(curl);
-            *stars = nullptr;
-            *nb_stars = 0;
-            return 1;
-        }
-
-        // Get unique chunks
-        std::set<int> chunks;
-        for (const int& healpix : pixel_indices) {
-            chunks.insert(convert_healpix_level(healpix, header.healpix_level, header.chunk_level));
-        }
-        std::vector<int> chunk_indices(chunks.begin(), chunks.end());
-
-        // Split pixel_indices into separate vectors for each chunk
-        std::vector<std::vector<int>> chunked_pixel_indices =
-            group_pixels_by_chunk(chunk_indices, pixel_indices, header.chunk_level, header.healpix_level);
-
-        std::vector<std::vector<SourceEntryXPsamp>> results_in_chunks(chunk_indices.size());
-
-        bool file_error = false;
-        for (size_t i = 0; i < chunk_indices.size(); ++i) {
-            const int chunk_id = chunk_indices[i];
-            const std::vector<int>& chunk_pixels = chunked_pixel_indices[i];
-
-            std::vector<HealPixelRange> healpixel_ranges = create_healpixel_ranges(chunk_pixels);
-
-            gchar *filename = g_strdup_printf("siril_cat%u_healpix%u_xpsamp_%d.dat",
-                                             header.chunk_level, header.healpix_level, chunk_id);
-            std::string chunk_filename(filename);
-            g_free(filename);
-
-            // Verify chunk header with fallback - this helps catch if a mirror
-            // has incomplete data
-            std::string chunk_url = std::string(com.spcc_remote_catalogue) + "/" + chunk_filename;
-            int chunk_status = 0;
-            HealpixCatHeader this_header = read_healpix_cat_header_http_with_curl(curl, chunk_url, &chunk_status);
-
-            // If initial header read fails, try other mirrors
-            if (chunk_status != 0) {
-                if (!try_mirrors_and_update(curl, chunk_filename.c_str(), &this_header, &chunk_status)) {
-                    siril_log_color_message(_("Failed to read header for chunk %d from any mirror\n"),
-                                          "red", chunk_id);
-                    file_error = true;
-                    break;
-                }
-            }
-
-            if (!header_compatible(header, this_header)) {
-                siril_log_color_message(_("Error: catalog header values for chunk %d are incompatible\n"),
-                                       "red", chunk_id);
-                file_error = true;
-                break;
-            }
-
-            // Query with automatic fallback
-            results_in_chunks[i] = query_catalog_http_with_fallback<SourceEntryXPsamp>(
-                curl, chunk_filename, healpixel_ranges, this_header);
-
-            if (results_in_chunks[i].empty() && !chunk_pixels.empty()) {
-                // Query returned nothing but we expected data - this might indicate failure
-                siril_log_color_message(_("Warning: No data retrieved for chunk %d\n"),
-                                       "salmon", chunk_id);
-            }
-        }
-
-        // Clean up CURL handle
-        curl_easy_cleanup(curl);
-
-        if (file_error) {
-            *stars = nullptr;
-            *nb_stars = 0;
-            return 1;
-        }
-
-        std::vector<SourceEntryXPsamp> matches = flatten(results_in_chunks);
-
-        if (matches.empty()) {
-            *nb_stars = 0;
-            *stars = nullptr;
-            return 1;
-        }
-
-        // Filter by magnitude
-        double scaled_limitmag = limitmag * 1000.0;
-        matches.erase(
-            std::remove_if(matches.begin(), matches.end(),
-                          [scaled_limitmag](const SourceEntryXPsamp& entry) {
-                              return entry.mag_scaled > scaled_limitmag;
-                          }),
-            matches.end()
-        );
-
-        // Filter by distance
-        double scale = 360.0 / (double) INT32_MAX;
-        matches.erase(
-            std::remove_if(matches.begin(), matches.end(),
-                          [scale, radius_h, ra, dec](const SourceEntryXPsamp& entry) {
-                              return compute_coords_distance_h(ra, dec,
-                                  (double)entry.ra_scaled * scale,
-                                  (double)entry.dec_scaled * scale) > radius_h;
-                          }),
-            matches.end()
-        );
-
-        if (matches.empty()) {
-            *nb_stars = 0;
-            *stars = nullptr;
-            return 1;
-        }
-
-        // Populate return data
-        *nb_stars = matches.size();
-        *stars = (SourceEntryXPsamp*) malloc(*nb_stars * sizeof(SourceEntryXPsamp));
-        if (*stars == nullptr) {
+            g_free(url);
             return -1;
         }
-        std::copy(matches.begin(), matches.end(), *stars);
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
+        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+        gint64 t0 = g_get_monotonic_time();
+        gsize len = 0;
+        int error = 0;
+        char *buffer = fetch_url_range_with_curl((void *) curl, url, 0, HEALPIX_CAT_HEADER_SIZE, &len, &error, TRUE);
+        int ms = (int) ((g_get_monotonic_time() - t0) / 1000);
+        curl_easy_cleanup(curl);
+        g_free(url);
 
-        return 0;
+        bool ok = false;
+        if (!error && buffer && len == HEALPIX_CAT_HEADER_SIZE) {
+            HealpixCatHeader header = parse_healpix_cat_header((const uint8_t *) buffer);
+            const GaiaVersion release = xpcts ? (GaiaVersion) XPCTS_GAIA_VERSION : GaiaVersion::DR3;
+            ok = healpix_cat_header_is_valid(header) && (int) header.cat_type == cat_type
+                && header.healpix_level == 8 && header.gaia_version == release;
+        }
+        free(buffer);
+        return ok ? ms : -1;
     }
 
     int get_raw_stars_from_remote_gaia_xpsampled_catalogue(double ra, double dec, double radius,
                                                            double limitmag, SourceEntryXPsamp **stars,
-                                                           uint32_t *nb_stars) {
-        try {
-            return get_raw_stars_from_remote_gaia_xpsampled_catalogue_impl(ra, dec, radius, limitmag, stars, nb_stars);
-        } catch (const std::exception& e) {
-            siril_log_color_message(_("Error querying the remote Gaia photometric catalogue: %s\n"), "red", e.what());
-        } catch (...) {
-            siril_log_color_message(_("Error querying the remote Gaia photometric catalogue\n"), "red");
-        }
+                                                           uint32_t *nb_stars, double *epoch) {
+        return remote_gaia_xp_query<SourceEntryXPsamp>(ra, dec, radius, limitmag, "xpsamp",
+                CatalogueType::Photometric_XP_Sampled, CAT_REMOTE_GAIA_XPSAMP, stars, nb_stars, epoch);
+    }
+
+    /* Remote xp_continuous loader: uses the mirrors that spcc_probe_mirrors()
+     * found serving xpcts chunks ("not available" if none). */
+    int get_raw_stars_from_remote_gaia_xpcontinuous_catalogue(double ra, double dec, double radius,
+                                                              double limitmag, SourceEntryXPcts **stars,
+                                                              uint32_t *nb_stars, double *epoch) {
+        return remote_gaia_xp_query<SourceEntryXPcts>(ra, dec, radius, limitmag, "xpcts",
+                CatalogueType::Photometric_XP_Continuous, CAT_REMOTE_GAIA_XPCTS, stars, nb_stars, epoch);
+    }
+#else
+    int remote_gaia_xp_probe(const char *mirror, int cat_type) {
+        (void)mirror; (void)cat_type;
+        return -1;
+    }
+
+    int get_raw_stars_from_remote_gaia_xpsampled_catalogue(double ra, double dec, double radius,
+                                                           double limitmag, SourceEntryXPsamp **stars,
+                                                           uint32_t *nb_stars, double *epoch) {
+        (void)ra; (void)dec; (void)radius; (void)limitmag; (void)epoch;
+        siril_log_color_message(_("Error: Siril was compiled without libcurl support. Remote catalogue access is unavailable.\n"), "red");
         *stars = nullptr;
         *nb_stars = 0;
         return 1;
     }
-#else
-    int get_raw_stars_from_remote_gaia_xpsampled_catalogue(double ra, double dec, double radius,
-                                                           double limitmag, SourceEntryXPsamp **stars,
-                                                           uint32_t *nb_stars) {
+
+    int get_raw_stars_from_remote_gaia_xpcontinuous_catalogue(double ra, double dec, double radius,
+                                                              double limitmag, SourceEntryXPcts **stars,
+                                                              uint32_t *nb_stars, double *epoch) {
+        (void)ra; (void)dec; (void)radius; (void)limitmag; (void)epoch;
         siril_log_color_message(_("Error: Siril was compiled without libcurl support. Remote catalogue access is unavailable.\n"), "red");
         *stars = nullptr;
         *nb_stars = 0;
