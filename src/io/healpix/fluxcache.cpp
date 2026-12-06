@@ -56,8 +56,9 @@ void FluxCache::purge(int days) { }
 FluxCacheStats FluxCache::getDatabaseStats() { return {0, 0, 0}; }
 std::vector<int> FluxCache::getCachedHealpixelIds() { return {}; };
 
-std::shared_ptr<FluxCache> FluxCache::getCache(uint32_t c_lvl, uint32_t h_lvl, uint32_t chunk_id, const char *type_tag) {
-    (void)c_lvl; (void)h_lvl; (void)chunk_id; (void)type_tag;
+std::shared_ptr<FluxCache> FluxCache::getCache(uint32_t c_lvl, uint32_t h_lvl, uint32_t chunk_id, const char *type_tag,
+                                               const std::string& release_element) {
+    (void)c_lvl; (void)h_lvl; (void)chunk_id; (void)type_tag; (void)release_element;
     // Return a dummy object so calling code doesn't crash on null
     return std::shared_ptr<FluxCache>(new FluxCache(""));
 }
@@ -143,15 +144,17 @@ FluxCache::~FluxCache() {
 }
 
 // Get a cache instance for the given healpixel parameters.
-// type_tag distinguishes xpsamp ("xpsamp") and xpcts ("xpcts") shards so
-// the on-disk SQLite blobs (which carry no per-row type marker) are never
-// reinterpreted across record sizes.
+// type_tag distinguishes xpsamp ("xpsamp") and xpcts ("xpcts") shards, and
+// release_element (the catalogue file names' "_dr<N>" element, "" for DR3)
+// the Gaia releases, so the on-disk SQLite blobs (which carry no per-row type
+// marker) are never reinterpreted across record types or layouts.
 std::shared_ptr<FluxCache> FluxCache::getCache(uint32_t chunk_level, uint32_t healpix_level,
-                                               uint32_t chunk_id, const char *type_tag) {
+                                               uint32_t chunk_id, const char *type_tag,
+                                               const std::string& release_element) {
     std::lock_guard<std::mutex> lock(mtx);
 
     const std::string tag = (type_tag && *type_tag) ? type_tag : "xpsamp";
-    const std::string key = tag + ":" + std::to_string(chunk_id);
+    const std::string key = tag + release_element + ":" + std::to_string(chunk_id);
 
     // Try to find the instance
     auto it = instances.find(key);
@@ -165,7 +168,7 @@ std::shared_ptr<FluxCache> FluxCache::getCache(uint32_t chunk_level, uint32_t he
 
     // Not found or expired: Create new instance
     std::filesystem::path cache_dir = get_or_create_cache_dir();
-    std::string db_filename = "siril_cat" + std::to_string(chunk_level) + "_healpix" +
+    std::string db_filename = "siril_cat" + std::to_string(chunk_level) + release_element + "_healpix" +
                               std::to_string(healpix_level) + "_" + tag + "_" +
                               std::to_string(chunk_id) + ".dat.cache";
     std::string full_path = (cache_dir / db_filename).string();

@@ -1118,8 +1118,9 @@ gchar *photometric_cc_log_hook(gpointer p, log_hook_detail detail) {
  *
  * Every mirror listed in spcc_mirrors.json may serve the Gaia DR3 xp_sampled
  * catalogue, the Gaia DR4 xp_continuous catalogue, or both: their chunk files
- * have distinct names (siril_cat1_healpix8_{xpsamp,xpcts}_N.dat), so one
- * mirror directory can hold both. spcc_probe_mirrors() checks each mirror for
+ * have distinct names (siril_cat1_healpix8_xpsamp_N.dat for DR3,
+ * siril_cat1_dr4_healpix8_xpcts_N.dat for DR4), so one mirror directory can
+ * hold both. spcc_probe_mirrors() checks each mirror for
  * the first chunk of each kind and builds, per kind, the list of mirrors that
  * serve it, fastest first. The remote loaders use those lists (with fallback),
  * and the GUI and the spcc command offer only what is actually available.
