@@ -73,8 +73,10 @@ extern gchar **spcc_mirrors_desc;
 #define SPCC_REMOTE_UNKNOWN (-2)	/* mirrors not probed yet */
 
 void initialize_spcc_mirrors(void);
-/* Takes ownership of both NULL-terminated vectors; invalidates the probe. */
-void spcc_set_mirror_list(gchar **urls, gchar **descriptions);
+/* Takes ownership of the NULL-terminated vectors and of releases, an array of
+ * SPCC_RELEASE_* flags parallel to urls (0 = may serve either; NULL = all 0).
+ * Invalidates the probe. */
+void spcc_set_mirror_list(gchar **urls, gchar **descriptions, int *releases);
 /* Blocking: checks every mirror for both catalogue kinds. Not in the GUI thread. */
 void spcc_probe_mirrors(void);
 void spcc_ensure_mirrors_probed(void);
