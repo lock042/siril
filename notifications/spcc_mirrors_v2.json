@@ -7,6 +7,13 @@
     ]
   },
   {
+    "url": "https://zenodo.org/records/24925294/files",
+    "description": "Zenodo (Gaia DR4)",
+    "releases": [
+      "DR4"
+    ]
+  },
+  {
     "url": "http://siril-spcc-public-lz-hel.s3-website.eu-north-lz-hel-a.cloud.ovh.net",
     "description": "OVH Helsinki"
   },
@@ -28,7 +35,17 @@
   },
   {
     "url": "http://gaia.wheep.co.uk",
-    "description": "Global Backup Mirror"
+    "description": "Global Backup Mirror (Gaia DR3)",
+    "releases": [
+      "DR3"
+    ]
+  },
+  {
+    "url": "https://gaia.wheep.co.uk/dr4",
+    "description": "Global Backup Mirror (Gaia DR4)",
+    "releases": [
+      "DR4"
+    ]
   },
   {
     "url": "https://huggingface.co/datasets/siril-spcc/gaia/resolve/main",
