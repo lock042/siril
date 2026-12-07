@@ -1013,22 +1013,28 @@ gpointer photometric_cc_standalone(gpointer p) {
 
 /* ── SPCC catalogue availability ─────────────────────────────────────────────
  *
- * Every mirror listed in spcc_mirrors.json may serve the Gaia DR3 xp_sampled
- * catalogue, the Gaia DR4 xp_continuous catalogue, or both: their chunk files
- * have distinct names (siril_cat1_healpix8_xpsamp_N.dat for DR3,
- * siril_cat1_dr4_healpix8_xpcts_N.dat for DR4), so one mirror directory can
- * hold both. spcc_probe_mirrors() checks each mirror for
- * the first chunk of each kind and builds, per kind, the list of mirrors that
- * serve it, fastest first. The remote loaders use those lists (with fallback),
- * and the GUI and the spcc command offer only what is actually available.
+ * A mirror may serve the Gaia DR3 xp_sampled catalogue, the Gaia DR4
+ * xp_continuous catalogue, or both: their chunk files have distinct names
+ * (siril_cat1_healpix8_xpsamp_N.dat for DR3, siril_cat1_dr4_healpix8_xpcts_N.dat
+ * for DR4), so one mirror directory can hold both.
  *
- * Until a probe has run, DR3 is assumed to be on every listed mirror (the
- * historical behaviour) and DR4 on none.
+ * Each mirror carries a set of SPCC_RELEASE_* flags from the "releases" field
+ * of spcc_mirrors_v2.json (see siril_update.c). A mirror with no flags (an
+ * entry of the legacy spcc_mirrors.json, or one without "releases") may serve
+ * either. spcc_probe_mirrors() checks each mirror for the first chunk of each
+ * kind it may serve and builds, per kind, the list of mirrors that serve it,
+ * fastest first. The remote loaders use those lists (with fallback), and the
+ * GUI and the spcc command offer only what is actually available.
+ *
+ * Until a probe has run, DR3 is assumed to be on every mirror that may serve
+ * it (the historical behaviour) and DR4 on none.
  */
 
-/* All mirrors from spcc_mirrors.json (or the built-in default) */
+/* All mirrors from spcc_mirrors_v2.json or spcc_mirrors.json (or the built-in default) */
 gchar **spcc_mirrors = NULL;
 gchar **spcc_mirrors_desc = NULL;
+/* SPCC_RELEASE_* flags per mirror, 0 = unspecified (may serve either) */
+static int *spcc_mirrors_releases = NULL;
 
 static GMutex spcc_mirrors_mutex;
 /* Per-kind derived state, indexed by spcc_kind_index() */
@@ -1046,30 +1052,46 @@ static gchar **spcc_current_mirror_field(int k) {
 	return k ? &com.spcc_remote_catalogue_xpcts : &com.spcc_remote_catalogue;
 }
 
+static const int spcc_kind_release[2] = { SPCC_RELEASE_DR3, SPCC_RELEASE_DR4 };
+
+/* Whether a mirror with these SPCC_RELEASE_* flags may serve kind index k */
+static gboolean spcc_mirror_may_serve(int releases, int k) {
+	return releases == 0 || (releases & spcc_kind_release[k]);
+}
+
 /* Caller holds the mutex. Resets the derived lists to the un-probed defaults. */
 static void spcc_reset_kind_lists_locked(void) {
 	g_strfreev(spcc_kind_mirrors[0]);
 	g_strfreev(spcc_kind_mirrors[1]);
-	spcc_kind_mirrors[0] = g_strdupv(spcc_mirrors);
+	guint n = spcc_mirrors ? g_strv_length(spcc_mirrors) : 0;
+	spcc_kind_mirrors[0] = g_new0(gchar *, n + 1);
+	for (guint i = 0, j = 0; i < n; i++)
+		if (spcc_mirror_may_serve(spcc_mirrors_releases[i], 0))
+			spcc_kind_mirrors[0][j++] = g_strdup(spcc_mirrors[i]);
 	spcc_kind_mirrors[1] = g_new0(gchar *, 1);
 	spcc_kind_best_ms[0] = spcc_kind_best_ms[1] = -1;
 	spcc_mirrors_probed = FALSE;
-	/* keep the current DR3 mirror if it is still listed */
-	if (!com.spcc_remote_catalogue || !spcc_mirrors
-			|| !g_strv_contains((const gchar * const *) spcc_mirrors, com.spcc_remote_catalogue)) {
+	/* keep the current DR3 mirror if it may still serve DR3 */
+	if (!com.spcc_remote_catalogue
+			|| !g_strv_contains((const gchar * const *) spcc_kind_mirrors[0], com.spcc_remote_catalogue)) {
 		g_free(com.spcc_remote_catalogue);
-		com.spcc_remote_catalogue = g_strdup(spcc_mirrors ? spcc_mirrors[0] : NULL);
+		com.spcc_remote_catalogue = g_strdup(spcc_kind_mirrors[0][0]);
 	}
 	g_free(com.spcc_remote_catalogue_xpcts);
 	com.spcc_remote_catalogue_xpcts = NULL;
 }
 
-void spcc_set_mirror_list(gchar **urls, gchar **descriptions) {
+void spcc_set_mirror_list(gchar **urls, gchar **descriptions, int *releases) {
+	guint n = urls ? g_strv_length(urls) : 0;
+	if (!releases)
+		releases = g_new0(int, n + 1);
 	g_mutex_lock(&spcc_mirrors_mutex);
 	g_strfreev(spcc_mirrors);
 	g_strfreev(spcc_mirrors_desc);
+	g_free(spcc_mirrors_releases);
 	spcc_mirrors = urls;
 	spcc_mirrors_desc = descriptions;
+	spcc_mirrors_releases = releases;
 	spcc_reset_kind_lists_locked();
 	g_mutex_unlock(&spcc_mirrors_mutex);
 }
@@ -1079,7 +1101,9 @@ void initialize_spcc_mirrors(void) {
 	urls[0] = g_strdup("https://zenodo.org/records/17988559/files");
 	gchar **desc = g_new0(gchar *, 2);
 	desc[0] = g_strdup("Zenodo");
-	spcc_set_mirror_list(urls, desc);
+	int *releases = g_new0(int, 2);
+	releases[0] = SPCC_RELEASE_DR3;
+	spcc_set_mirror_list(urls, desc, releases);
 }
 
 typedef struct {
@@ -1106,14 +1130,19 @@ void spcc_probe_mirrors(void) {
 	g_mutex_lock(&spcc_mirrors_mutex);
 	gchar **mirrors = g_strdupv(spcc_mirrors);
 	gchar **desc = g_strdupv(spcc_mirrors_desc);
+	int n = mirrors ? (int) g_strv_length(mirrors) : 0;
+	int *releases = g_new0(int, n + 1);	/* g_memdup2 needs GLib 2.68 */
+	if (n)
+		memcpy(releases, spcc_mirrors_releases, n * sizeof(int));
 	g_mutex_unlock(&spcc_mirrors_mutex);
 
-	int n = mirrors ? (int) g_strv_length(mirrors) : 0;
 	int *ms = g_new(int, 2 * n + 1);
 	if (is_online()) {
 #pragma omp parallel for schedule(dynamic)
 		for (int i = 0; i < 2 * n; i++) {
-			ms[i] = remote_gaia_xp_probe(mirrors[i / 2], i % 2 ? 3 : 2);
+			/* don't probe a mirror for a release it is listed without */
+			ms[i] = spcc_mirror_may_serve(releases[i / 2], i % 2) ?
+				remote_gaia_xp_probe(mirrors[i / 2], i % 2 ? 3 : 2) : -1;
 		}
 	} else {
 		for (int i = 0; i < 2 * n; i++)
@@ -1150,7 +1179,8 @@ void spcc_probe_mirrors(void) {
 
 	g_mutex_lock(&spcc_mirrors_mutex);
 	/* Only publish if the mirror list was not replaced meanwhile */
-	gboolean same = strv_equal(spcc_mirrors, mirrors);
+	gboolean same = strv_equal(spcc_mirrors, mirrors)
+		&& (!n || !memcmp(spcc_mirrors_releases, releases, n * sizeof(int)));
 	for (int k = 0; k < 2; k++) {
 		if (same) {
 			g_strfreev(spcc_kind_mirrors[k]);
@@ -1168,6 +1198,7 @@ void spcc_probe_mirrors(void) {
 	g_mutex_unlock(&spcc_mirrors_mutex);
 	g_strfreev(mirrors);
 	g_strfreev(desc);
+	g_free(releases);
 }
 
 gboolean spcc_mirrors_have_been_probed(void) {
