@@ -965,6 +965,7 @@ void on_apply_settings_button_clicked(GtkButton *button, gpointer user_data) {
 		scripts_updated = FALSE;
 		initialize_FITS_name_entries();	// To update UI with new preferences
 		refresh_star_list();		// To update star list with new preferences
+		update_gaia_catalogue_labels();	// The local Gaia catalogue may have changed
 		if (com.found_object)
 			refresh_found_objects();
 		save_main_window_state(NULL);

@@ -1111,6 +1111,24 @@ void siril_drop_down_clear_strings(GtkDropDown *dd) {
 	g_object_unref(sl);
 }
 
+void siril_drop_down_set_item_text(GtkDropDown *dd, guint pos, const gchar *text) {
+	if (!dd || !text) return;
+	GListModel *m = gtk_drop_down_get_model(dd);
+	if (!m || !GTK_IS_STRING_LIST(m) || pos >= g_list_model_get_n_items(m)) return;
+	GtkStringList *sl = GTK_STRING_LIST(m);
+	if (!g_strcmp0(gtk_string_list_get_string(sl, pos), text)) return;
+	guint signal_id = g_signal_lookup("notify", G_TYPE_OBJECT);
+	GQuark detail = g_quark_from_static_string("selected");
+	guint sel = gtk_drop_down_get_selected(dd);
+	g_signal_handlers_block_matched(dd, G_SIGNAL_MATCH_ID | G_SIGNAL_MATCH_DETAIL,
+			signal_id, detail, NULL, NULL, NULL);
+	const gchar *items[] = { text, NULL };
+	gtk_string_list_splice(sl, pos, 1, items);
+	gtk_drop_down_set_selected(dd, sel);
+	g_signal_handlers_unblock_matched(dd, G_SIGNAL_MATCH_ID | G_SIGNAL_MATCH_DETAIL,
+			signal_id, detail, NULL, NULL, NULL);
+}
+
 void siril_drop_down_append_text(GtkDropDown *dd, const gchar *text) {
 	if (!dd || !text) return;
 	GListModel *m = gtk_drop_down_get_model(dd);

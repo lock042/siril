@@ -45,6 +45,11 @@ int local_gaia_xpcts_available();
  * really is a Siril Healpix catalogue header. */
 int local_gaia_astro_available();
 
+/* Gaia release designator (gaia_version header byte: 3 = DR3, 4 = DR4...) of
+ * the catalogue in catalogue_paths[4], or -1 if it is not a readable Siril
+ * Healpix catalogue. */
+int local_gaia_astro_release();
+
 int get_raw_stars_from_local_gaia_astro_catalogue(double ra,
 												  double dec,
 												  double radius,

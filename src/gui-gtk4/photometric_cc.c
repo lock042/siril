@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "algos/astrometry_solver.h"
 #include "algos/photometric_cc.h"
 #include "algos/siril_wcs.h"
 #include "algos/spcc.h"
@@ -362,6 +363,7 @@ void initialize_photometric_cc_dialog() {
 	gtk_adjustment_set_value(selection_cc_black_adjustment[2], 0);
 	gtk_adjustment_set_value(selection_cc_black_adjustment[3], 0);
 
+	update_gaia_catalogue_labels();
 	gtk_drop_down_set_selected(GTK_DROP_DOWN(catalog_box_pcc), local_gaia_available() ? 2 : (local_kstars_available() ? 0 : 2));
 	gtk_label_set_text(GTK_LABEL(lookup_widget("astrometry_catalog_label")), "");
 }
