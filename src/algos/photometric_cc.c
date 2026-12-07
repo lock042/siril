@@ -1144,6 +1144,9 @@ static GMutex spcc_mirrors_mutex;
 static gchar **spcc_kind_mirrors[2] = { NULL, NULL };	/* fastest first */
 static int spcc_kind_best_ms[2] = { -1, -1 };
 static gboolean spcc_mirrors_probed = FALSE;
+/* Only one probe runs at a time: a second caller waits for it */
+static gboolean spcc_probing = FALSE;
+static GCond spcc_probe_cond;
 
 static const char *spcc_kind_tag[2] = { "xpsamp", "xpcts" };
 
@@ -1184,18 +1187,37 @@ static void spcc_reset_kind_lists_locked(void) {
 	com.spcc_remote_catalogue_xpcts = NULL;
 }
 
+static gboolean strv_equal(gchar **a, gchar **b) {	/* g_strv_equal needs GLib 2.60 */
+	guint na = a ? g_strv_length(a) : 0, nb = b ? g_strv_length(b) : 0;
+	if (na != nb)
+		return FALSE;
+	for (guint i = 0; i < na; i++)
+		if (g_strcmp0(a[i], b[i]))
+			return FALSE;
+	return TRUE;
+}
+
 void spcc_set_mirror_list(gchar **urls, gchar **descriptions, int *releases) {
 	guint n = urls ? g_strv_length(urls) : 0;
 	if (!releases)
 		releases = g_new0(int, n + 1);
 	g_mutex_lock(&spcc_mirrors_mutex);
-	g_strfreev(spcc_mirrors);
+	/* The same list again (e.g. the download matches the cache): keep the
+	 * probe results, only the descriptions may have changed */
+	gboolean same = spcc_mirrors && strv_equal(spcc_mirrors, urls)
+		&& (!n || !memcmp(spcc_mirrors_releases, releases, n * sizeof(int)));
 	g_strfreev(spcc_mirrors_desc);
-	g_free(spcc_mirrors_releases);
-	spcc_mirrors = urls;
 	spcc_mirrors_desc = descriptions;
-	spcc_mirrors_releases = releases;
-	spcc_reset_kind_lists_locked();
+	if (same) {
+		g_strfreev(urls);
+		g_free(releases);
+	} else {
+		g_strfreev(spcc_mirrors);
+		g_free(spcc_mirrors_releases);
+		spcc_mirrors = urls;
+		spcc_mirrors_releases = releases;
+		spcc_reset_kind_lists_locked();
+	}
 	g_mutex_unlock(&spcc_mirrors_mutex);
 }
 
@@ -1214,22 +1236,14 @@ typedef struct {
 	int ms;
 } mirror_time;
 
-static gboolean strv_equal(gchar **a, gchar **b) {	/* g_strv_equal needs GLib 2.60 */
-	guint na = a ? g_strv_length(a) : 0, nb = b ? g_strv_length(b) : 0;
-	if (na != nb)
-		return FALSE;
-	for (guint i = 0; i < na; i++)
-		if (g_strcmp0(a[i], b[i]))
-			return FALSE;
-	return TRUE;
-}
-
 static int compare_mirror_time(const void *a, const void *b) {
 	const mirror_time *x = a, *y = b;
 	return (x->ms > y->ms) - (x->ms < y->ms);
 }
 
-void spcc_probe_mirrors(void) {
+/* Returns FALSE if the mirror list was replaced while probing, and the
+ * results were discarded */
+static gboolean spcc_probe_mirrors_once(void) {
 	g_mutex_lock(&spcc_mirrors_mutex);
 	gchar **mirrors = g_strdupv(spcc_mirrors);
 	gchar **desc = g_strdupv(spcc_mirrors_desc);
@@ -1302,6 +1316,28 @@ void spcc_probe_mirrors(void) {
 	g_strfreev(mirrors);
 	g_strfreev(desc);
 	g_free(releases);
+	return same;
+}
+
+void spcc_probe_mirrors(void) {
+	g_mutex_lock(&spcc_mirrors_mutex);
+	if (spcc_probing) {
+		/* its results are as fresh as ours would be */
+		while (spcc_probing)
+			g_cond_wait(&spcc_probe_cond, &spcc_mirrors_mutex);
+		g_mutex_unlock(&spcc_mirrors_mutex);
+		return;
+	}
+	spcc_probing = TRUE;
+	g_mutex_unlock(&spcc_mirrors_mutex);
+
+	while (!spcc_probe_mirrors_once())
+		;	/* the list changed meanwhile: probe the new one */
+
+	g_mutex_lock(&spcc_mirrors_mutex);
+	spcc_probing = FALSE;
+	g_cond_broadcast(&spcc_probe_cond);
+	g_mutex_unlock(&spcc_mirrors_mutex);
 }
 
 gboolean spcc_mirrors_have_been_probed(void) {

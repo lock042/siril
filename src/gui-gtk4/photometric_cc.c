@@ -110,6 +110,11 @@ void on_S_PCC_Mag_Limit_toggled(GtkCheckButton *button, gpointer user) {
 #define SPCC_MAX_CHOICES 5
 static siril_cat_index spcc_choice_cat[SPCC_MAX_CHOICES];
 static guint spcc_nchoices = 0;
+/* The catalogue the user picked, kept while it stays available; otherwise
+ * the first (preferred) choice is selected, as the choices change when the
+ * mirror probe ends */
+static siril_cat_index spcc_user_choice = CAT_UNDEF;
+static gboolean spcc_populating = FALSE;
 
 static const gchar *spcc_choice_label(siril_cat_index cat) {
 	switch (cat) {
@@ -129,9 +134,6 @@ static const gchar *spcc_choice_label(siril_cat_index cat) {
 static void populate_spcc_catalogue_choices(void) {
 	GtkDropDown *combo = GTK_DROP_DOWN(lookup_widget("ComboBoxSPCCCatalog"));
 	GtkStringList *model = GTK_STRING_LIST(gtk_drop_down_get_model(combo));
-	guint sel = gtk_drop_down_get_selected(combo);
-	siril_cat_index previous = (sel < spcc_nchoices) ? spcc_choice_cat[sel] : CAT_UNDEF;
-
 	int local = spcc_local_catalogue_releases();
 	int remote = spcc_remote_catalogue_releases();
 	spcc_nchoices = 0;
@@ -151,7 +153,7 @@ static void populate_spcc_catalogue_choices(void) {
 	guint restore = 0;
 	for (guint i = 0; i < spcc_nchoices; i++) {
 		labels[i] = spcc_choice_label(spcc_choice_cat[i]);
-		if (spcc_choice_cat[i] == previous)
+		if (spcc_choice_cat[i] == spcc_user_choice)
 			restore = i;
 	}
 
@@ -161,7 +163,9 @@ static void populate_spcc_catalogue_choices(void) {
 	g_signal_handlers_unblock_by_func(combo, on_ComboBoxSPCCCatalog_changed, NULL);
 	gtk_widget_set_sensitive(GTK_WIDGET(combo), !none);
 	gtk_widget_set_sensitive(lookup_widget("button_spcc_ok"), !none);
+	spcc_populating = TRUE;
 	on_ComboBoxSPCCCatalog_changed(G_OBJECT(combo), NULL, NULL);
+	spcc_populating = FALSE;
 }
 
 static gchar *remote_status_text(const char *name, int ms) {
@@ -595,7 +599,10 @@ void on_ComboBoxSPCCCatalog_changed(GObject *obj, GParamSpec *pspec, gpointer us
 	(void)obj;
 	(void)pspec;
 	GtkLabel *photocat_label = GTK_LABEL(lookup_widget("photometric_catalog_label"));
-	switch (get_spcc_catalog_from_GUI()) {
+	siril_cat_index cat = get_spcc_catalog_from_GUI();
+	if (!spcc_populating)
+		spcc_user_choice = cat;
+	switch (cat) {
 		case CAT_REMOTE_GAIA_XPCTS:
 		case CAT_REMOTE_GAIA_XPSAMP:
 			gtk_label_set_text(photocat_label, _("(online catalogue)"));
