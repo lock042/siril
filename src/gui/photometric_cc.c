@@ -106,6 +106,11 @@ void on_S_PCC_Mag_Limit_toggled(GtkToggleButton *button, gpointer user) {
 #define SPCC_MAX_CHOICES 5
 static siril_cat_index spcc_choice_cat[SPCC_MAX_CHOICES];
 static int spcc_nchoices = 0;
+/* The catalogue the user picked, kept while it stays available; otherwise
+ * the first (preferred) choice is selected, as the choices change when the
+ * mirror probe ends */
+static siril_cat_index spcc_user_choice = CAT_UNDEF;
+static gboolean spcc_populating = FALSE;
 
 static const gchar *spcc_choice_label(siril_cat_index cat) {
 	switch (cat) {
@@ -124,9 +129,6 @@ static const gchar *spcc_choice_label(siril_cat_index cat) {
 
 static void populate_spcc_catalogue_choices(void) {
 	GtkComboBoxText *combo = GTK_COMBO_BOX_TEXT(lookup_widget("ComboBoxSPCCCatalog"));
-	int sel = gtk_combo_box_get_active(GTK_COMBO_BOX(combo));
-	siril_cat_index previous = (sel >= 0 && sel < spcc_nchoices) ? spcc_choice_cat[sel] : CAT_UNDEF;
-
 	int local = spcc_local_catalogue_releases();
 	int remote = spcc_remote_catalogue_releases();
 	spcc_nchoices = 0;
@@ -147,14 +149,16 @@ static void populate_spcc_catalogue_choices(void) {
 	gtk_combo_box_text_remove_all(combo);
 	for (int i = 0; i < spcc_nchoices; i++) {
 		gtk_combo_box_text_append_text(combo, spcc_choice_label(spcc_choice_cat[i]));
-		if (spcc_choice_cat[i] == previous)
+		if (spcc_choice_cat[i] == spcc_user_choice)
 			restore = i;
 	}
 	gtk_combo_box_set_active(GTK_COMBO_BOX(combo), restore);
 	g_signal_handlers_unblock_by_func(combo, on_ComboBoxSPCCCatalog_changed, NULL);
 	gtk_widget_set_sensitive(GTK_WIDGET(combo), !none);
 	gtk_widget_set_sensitive(lookup_widget("button_spcc_ok"), !none);
+	spcc_populating = TRUE;
 	on_ComboBoxSPCCCatalog_changed(GTK_COMBO_BOX(combo), NULL);
+	spcc_populating = FALSE;
 }
 
 static gchar *remote_status_text(const char *name, int ms) {
@@ -429,10 +433,8 @@ void initialize_spectrophotometric_cc_dialog() {
 	gtk_adjustment_set_value(selection_cc_black_adjustment[2], 0);
 	gtk_adjustment_set_value(selection_cc_black_adjustment[3], 0);
 
+	/* filled again when the mirror probe started above ends */
 	populate_spcc_catalogue_choices();
-	/* First use (or the mirror list changed): find which releases the mirrors serve */
-	if (!spcc_mirrors_have_been_probed())
-		check_gaia_archive_status();
 
 	gchar *tooltip = NULL;
 	double airmass, centalt = gfit.keywords.centalt, height = gfit.keywords.siteelev;
@@ -576,7 +578,10 @@ void on_combophoto_catalog_changed(GtkComboBox *combo, gpointer user_data) {
 void on_ComboBoxSPCCCatalog_changed(GtkComboBox *combo, gpointer user_data) {
 	(void) combo;
 	GtkLabel *photocat_label = GTK_LABEL(lookup_widget("photometric_catalog_label"));
-	switch (get_spcc_catalog_from_GUI()) {
+	siril_cat_index cat = get_spcc_catalog_from_GUI();
+	if (!spcc_populating)
+		spcc_user_choice = cat;
+	switch (cat) {
 		case CAT_REMOTE_GAIA_XPCTS:
 		case CAT_REMOTE_GAIA_XPSAMP:
 			gtk_label_set_text(photocat_label, _("(online catalogue)"));
