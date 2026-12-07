@@ -1298,6 +1298,14 @@ extern "C" {
         return status == 0;
     }
 
+    int local_gaia_astro_release() {
+        if (!com.pref.catalogue_paths[4] || com.pref.catalogue_paths[4][0] == '\0')
+            return -1;
+        int status = 0;
+        HealpixCatHeader header = read_healpix_cat_header(std::string(com.pref.catalogue_paths[4]), &status, true);
+        return status ? -1 : (int) header.gaia_version;
+    }
+
     /* Walk the photometric catalogue directory and report which kind of
      * catalogue it holds. Filename pattern narrows candidates; the cat_type
      * byte in the first chunk's header confirms (per the Siril HEALpix

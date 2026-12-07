@@ -35,6 +35,7 @@
 #include "io/annotation_catalogues.h"
 #include "algos/astrometry_solver.h"
 #include "algos/comparison_stars.h"
+#include "io/healpix/healpix_cat.h"
 #include "io/remote_catalogues.h"
 #include "io/local_catalogues.h"
 #include "registration/matching/misc.h"
@@ -298,7 +299,16 @@ const char *catalog_to_str(siril_cat_index cat) {
 		case CAT_LOCAL_KSTARS:
 			return _("Tycho-2+NOMAD");
 		case CAT_LOCAL_GAIA_ASTRO:
-			return _("Gaia DR3 astrometry");
+			// named after the release the configured catalogue holds
+			switch (local_gaia_astro_release()) {
+				case -1:
+				case 3:
+					return _("Gaia DR3 astrometry");
+				case 4:
+					return _("Gaia DR4 astrometry");
+				default:
+					return _("Gaia astrometry");
+			}
 		case CAT_LOCAL_GAIA_XPSAMP:
 		case CAT_REMOTE_GAIA_XPSAMP:
 			return _("Gaia DR3 xp_sampled");

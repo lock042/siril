@@ -716,6 +716,31 @@ gboolean local_gaia_available() {
 	return local_gaia_astro_available() ? TRUE : FALSE;
 }
 
+/* Name of the Gaia release behind the "Gaia" catalogue choice of the plate
+ * solver and PCC dialogs: the release held by the local astrometric catalogue
+ * set in Preferences if there is one (they are used in preference to the
+ * remote catalogue), otherwise DR3, the release of the remote catalogue. */
+const char *gaia_astro_release_name() {
+	int release = is_readable_file(com.pref.catalogue_paths[4]) ? local_gaia_astro_release() : -1;
+	switch (release) {
+		case -1:
+		case 3:
+			return "Gaia DR3";
+		case 0:
+			return "Gaia DR1";
+		case 1:
+			return "Gaia DR2";
+		case 2:
+			return "Gaia EDR3";
+		case 4:
+			return "Gaia DR4";
+		case 5:
+			return "Gaia DR5";
+		default:
+			return "Gaia";
+	}
+}
+
 /* This function is the main interface to collect a local catalogue
    It sends a conesearch around given center, within given radius and for stars below limit_mag
    Internally, it uses get_raw_stars_from_local_catalogues which returns a list of deepStarData stars
