@@ -27,6 +27,7 @@
 #include "core/siril_log.h"
 #include "core/processing.h"
 #include "core/siril_networking.h"
+#include "core/siril_update.h"
 #include "algos/photometric_cc.h"
 #include "algos/spcc.h"
 #include "algos/siril_wcs.h"
@@ -227,6 +228,23 @@ void check_gaia_archive_status() {
 	g_thread_unref(g_thread_new("gaia-status-check", gaia_check, NULL));
 }
 
+/* Updates the remote catalogue status of the SPCC dialog. The mirrors are
+ * probed once per session (by the first opening of the dialog or the first
+ * spcc command), assuming a mirror that was good at the start of the session
+ * stays good; force probes them again (the status button). The mirror list is
+ * fetched first if this session has not done it yet. */
+static void refresh_spcc_remote_status(gboolean force) {
+	if (!force && is_online() && spcc_mirrors_have_been_probed()) {
+		end_gaiacheck_idle(NULL);	/* show the results we have */
+		return;
+	}
+#ifdef HAVE_LIBCURL
+	siril_check_spcc_mirrors(FALSE);
+#else
+	check_gaia_archive_status();
+#endif
+}
+
 static void start_photometric_cc(gboolean spcc) {
 	GtkToggleButton *auto_bkg = GTK_TOGGLE_BUTTON(lookup_widget("button_cc_bkg_auto"));
 
@@ -372,7 +390,7 @@ void populate_nb_spinbuttons() {
 }
 
 void initialize_spectrophotometric_cc_dialog() {
-	check_gaia_archive_status();
+	refresh_spcc_remote_status(FALSE);
 	GtkWidget *button_cc_ok, *button_spcc_ok, *catalog_label,
 			*pcc_catalog_label, *catalog_box_pcc, *catalog_box_spcc, *frame_cc_bkg,
 			*catalog_label_pcc, *spcc_options, *spcc_do_plot, *spcc_nb_controls,
@@ -433,7 +451,7 @@ void initialize_spectrophotometric_cc_dialog() {
 	gtk_adjustment_set_value(selection_cc_black_adjustment[2], 0);
 	gtk_adjustment_set_value(selection_cc_black_adjustment[3], 0);
 
-	/* filled again when the mirror probe started above ends */
+	/* filled again when the mirror probe started above, if any, ends */
 	populate_spcc_catalogue_choices();
 
 	gchar *tooltip = NULL;
@@ -1538,7 +1556,7 @@ void on_nb_spin_changed(GtkSpinButton *button, gpointer user_data) {
 }
 
 void on_button_gaia_status_check_clicked(GtkButton *button, gpointer user_data) {
-	check_gaia_archive_status();
+	refresh_spcc_remote_status(TRUE);
 }
 
 void on_spcc_atmos_corr_toggled(GtkToggleButton *button, gpointer user_data) {

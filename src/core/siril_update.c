@@ -835,8 +835,11 @@ static int parseJsonSpccMirrors(const char *jsonString) {
 	return 0;
 }
 
-/* Set once the up-to-date mirror list has been fetched in this session */
-static gboolean spcc_mirrors_fetched = FALSE;
+/* Set once the up-to-date mirror list has been fetched in this session. Set
+ * by the GUI thread or by the spcc command's thread, hence atomic. */
+static gint spcc_mirrors_fetched = FALSE;
+/* Whether the GUI's async fetch is running (GUI thread only) */
+static gboolean spcc_mirrors_fetching = FALSE;
 
 /* file is SPCC_MIRRORS or SPCC_MIRRORS_V2 */
 static gchar *spcc_mirrors_url(const char *file) {
@@ -887,7 +890,7 @@ static int apply_spcc_mirrors_download(const char *file, const char *content) {
 		g_error_free(error);
 	}
 	g_free(path);
-	spcc_mirrors_fetched = TRUE;
+	g_atomic_int_set(&spcc_mirrors_fetched, TRUE);
 	return 0;
 }
 
@@ -913,40 +916,51 @@ static gboolean spcc_mirrors_v2_cached = FALSE;
 
 static gboolean end_spcc_mirrors_idle(gpointer p) {
 	fetch_url_async_data *args = (fetch_url_async_data *) p;
+	gboolean done = TRUE;
 	if (!apply_spcc_mirrors_download(spcc_mirrors_async_legacy ? SPCC_MIRRORS : SPCC_MIRRORS_V2, args->content)) {
-		/* pre-check the Gaia archive status */
-		check_gaia_archive_status();
+		/* fetched */
 	} else if (!spcc_mirrors_async_legacy && spcc_mirrors_v2_cached) {
 		siril_debug_print("SPCC mirrors v2 list unavailable, keeping the cached one\n");
 	} else if (!spcc_mirrors_async_legacy) {
 		siril_debug_print("SPCC mirrors v2 list unavailable, trying the legacy list\n");
 		spcc_mirrors_async_legacy = TRUE;
 		fetch_spcc_mirrors_async(SPCC_MIRRORS, args->verbose);
+		done = FALSE;
 	} else {
-		siril_log_message(_("Error fetching or parsing SPCC mirrors JSON file from URL\n"));
+		siril_log_message(_("Error fetching or parsing SPCC mirrors JSON file from URL, using the cached or built-in list\n"));
 	}
 
-	set_cursor_waiting(FALSE);
-	/* free data */
+	if (done) {
+		spcc_mirrors_fetching = FALSE;
+		/* probe the mirrors of whichever list is now in use */
+		check_gaia_archive_status();
+	}
+	/* This may run while a processing thread is: do not touch it, the
+	 * cursor or the progress bar text */
 	free(args->content);
 	free(args);
-	set_progress_bar_data(PROGRESS_TEXT_RESET, PROGRESS_RESET);
-	stop_processing_thread();
 	return FALSE;
 }
 
+/* GUI thread only, called when the SPCC dialog opens or its status is
+ * rechecked. Fetches the mirror list if that has not been done in this
+ * session, then probes the mirrors and updates the dialog's status
+ * (check_gaia_archive_status()); both happen off the GUI thread. */
 void siril_check_spcc_mirrors(gboolean verbose) {
+	if (spcc_mirrors_fetching)
+		return;	/* the running fetch will probe when it ends */
+	if (g_atomic_int_get(&spcc_mirrors_fetched) || !is_online()) {
+		check_gaia_archive_status();	/* also reports offline mode */
+		return;
+	}
+
 	// Use the locally cached list until a fresh one is fetched
 	spcc_mirrors_v2_cached = !read_spcc_mirrors_cache(SPCC_MIRRORS_V2);
 	if (!spcc_mirrors_v2_cached)
 		read_spcc_mirrors_cache(SPCC_MIRRORS);
 
-	if (!is_online()) {
-		siril_log_color_message(_("Siril is in offline mode, cannot check SPCC mirrors.\n"), "red");
-		return;
-	}
-
 	siril_log_message(_("Checking SPCC mirrors...\n"));
+	spcc_mirrors_fetching = TRUE;
 	spcc_mirrors_async_legacy = FALSE;
 	fetch_spcc_mirrors_async(SPCC_MIRRORS_V2, verbose);
 }
@@ -966,11 +980,12 @@ static int fetch_spcc_mirrors_sync(const char *file) {
 
 /* Synchronous variant for the spcc command, which needs the mirror list
  * before it can tell which remote catalogues are available. Uses the list
- * fetched earlier in the session (by the GUI at startup) if there is one,
+ * fetched earlier in the session (by the SPCC dialog or an earlier spcc
+ * command) if there is one,
  * otherwise fetches it now, falling back to the locally cached copy. In each
  * case the v2 list is preferred to the legacy one. */
 void siril_check_spcc_mirrors_sync(void) {
-	if (spcc_mirrors_fetched)
+	if (g_atomic_int_get(&spcc_mirrors_fetched))
 		return;
 	gboolean online = is_online();
 	if (online && !fetch_spcc_mirrors_sync(SPCC_MIRRORS_V2))

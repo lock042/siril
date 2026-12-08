@@ -442,7 +442,9 @@ static void siril_app_activate(GApplication *application) {
 				siril_check_updates(FALSE);
 			}
 			siril_check_notifications(FALSE);
-			siril_check_spcc_mirrors(FALSE);
+			/* The SPCC mirror list is fetched and the mirrors probed only
+			 * when the remote catalogues are needed: when the SPCC dialog
+			 * opens or the spcc command runs */
 		}
 
 #else

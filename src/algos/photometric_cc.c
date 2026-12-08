@@ -30,6 +30,7 @@
 #include "core/OS_utils.h"
 #include "core/siril_log.h"
 #include "core/siril_networking.h"
+#include "core/siril_update.h"
 #include "algos/colors.h"
 #include "algos/fitting.h"
 #include "algos/sorting.h"
@@ -912,6 +913,18 @@ gpointer photometric_cc_standalone(gpointer p) {
 		return GINT_TO_POINTER(1);
 	}
 
+	/* spcc command needing the remote catalogue: done here rather than in
+	 * the command because it may block on the network */
+	if (args->spcc_resolve_remote) {
+		args->catalog = spcc_resolve_remote_catalogue(args->spcc_release);
+		if (args->catalog == CAT_UNDEF) {
+			g_free(args->datalink_path);
+			free(args);
+			siril_add_idle(end_generic, NULL);
+			return GINT_TO_POINTER(1);
+		}
+	}
+
 	/* run peaker to measure FWHM of the image to adjust photometry settings */
 	args->fwhm = measure_image_FWHM(args->fit, -1);
 	if (args->fwhm <= 0.0f) {
@@ -1319,12 +1332,19 @@ siril_cat_index spcc_catalogue_for(gboolean local, int release) {
 	return CAT_UNDEF;
 }
 
-/* Best available remote SPCC catalogue (DR4 preferred). Probes the mirrors
- * synchronously if that has not been done yet: do not call from the GUI
- * thread. Returns CAT_REMOTE_GAIA_XPSAMP if nothing is available, so that the
- * query reports the failure. */
-siril_cat_index siril_select_remote_gaia_xp_kind(void) {
+/* Remote SPCC catalogue of release (SPCC_RELEASE_*, 0 for any, DR4 preferred
+ * when both are available). Fetches the mirror list and probes the mirrors
+ * synchronously if this session has not done it yet: do not call from the GUI
+ * thread. Returns CAT_UNDEF, after logging, if no mirror serves it. */
+siril_cat_index spcc_resolve_remote_catalogue(int release) {
+#ifdef HAVE_LIBCURL
+	siril_check_spcc_mirrors_sync();
+#endif
 	spcc_ensure_mirrors_probed();
-	siril_cat_index cat = spcc_catalogue_for(FALSE, 0);
-	return cat == CAT_UNDEF ? CAT_REMOTE_GAIA_XPSAMP : cat;
+	siril_cat_index cat = spcc_catalogue_for(FALSE, release);
+	if (cat == CAT_UNDEF) {
+		const char *relname = release == SPCC_RELEASE_DR3 ? "Gaia DR3" : release == SPCC_RELEASE_DR4 ? "Gaia DR4" : "Gaia";
+		siril_log_color_message(_("The remote %s photometric catalogue is not available from any SPCC mirror\n"), "red", relname);
+	}
+	return cat;
 }
