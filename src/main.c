@@ -341,6 +341,13 @@ static void siril_app_activate(GApplication *application) {
 	/* initialize sequence-related stuff */
 	initialize_sequence(&com.seq, TRUE);
 
+	/* must be set before checkinitfile(), which otherwise loads the default
+	 * configuration file and makes it the one saved by writeinitfile() */
+	if (main_option_initfile) {
+		/* absolute, as the working directory may change before it is saved */
+		com.initfile = g_canonicalize_filename(main_option_initfile, NULL);
+	}
+
 	if (checkinitfile()) {
 		fprintf(stderr,	_("Could not load or create settings file, exiting.\n"));
 		exit(EXIT_FAILURE);
@@ -357,10 +364,6 @@ static void siril_app_activate(GApplication *application) {
 
 	/* initialize converters (utilities used for different image types importing) */
 	gchar *supported_files = initialize_converters();
-
-	if (main_option_initfile) {
-		com.initfile = g_strdup(main_option_initfile);
-	}
 
 	if (main_option_directory) {
 		gchar *cwd_forced;

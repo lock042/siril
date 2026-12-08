@@ -174,7 +174,8 @@ static void siril_app_activate(GApplication *application) {
 	initialize_sequence(&com.seq, TRUE);
 
 	if (main_option_initfile) {
-		com.initfile = g_strdup(main_option_initfile);
+		/* absolute, as the working directory may change before it is saved */
+		com.initfile = g_canonicalize_filename(main_option_initfile, NULL);
 	}
 
 	if (checkinitfile()) {
