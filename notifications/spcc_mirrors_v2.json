@@ -64,7 +64,7 @@
   },
   {
     "url": "http://siril-spcc-public-az-mumbai.s3-website.ap-south-mum.io.cloud.ovh.net/dr4",
-    "description": "OVH Mumbai  (Gaia DR4)",
+    "description": "OVH Mumbai (Gaia DR4)",
     "releases": [
       "DR4"
     ]
