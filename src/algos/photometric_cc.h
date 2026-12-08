@@ -49,6 +49,11 @@ struct photometric_cc_data {
 	double nb_center[3]; // for SPCC
 	double nb_bandwidth[3]; // for SPCC
 	cmsCIExyYTRIPLE primaries; // used for SPCC source profile
+	/* spcc command: catalog is the remote Gaia catalogue of spcc_release
+	 * (SPCC_RELEASE_*, 0 for any), chosen by the worker thread because it may
+	 * have to contact the mirrors */
+	gboolean spcc_resolve_remote;
+	int spcc_release;
 };
 
 int apply_photometric_color_correction(fits *fit, const float *kw, const float *bg);
@@ -91,6 +96,8 @@ int spcc_local_catalogue_releases(void);
 int spcc_remote_catalogue_releases(void);
 /* Catalogue for a source and release (0 = any, DR4 preferred), or CAT_UNDEF */
 siril_cat_index spcc_catalogue_for(gboolean local, int release);
-siril_cat_index siril_select_remote_gaia_xp_kind(void);
+/* Blocking: fetches the mirror list and probes the mirrors if not done yet in
+ * this session. Not in the GUI thread. CAT_UNDEF (logged) if unavailable. */
+siril_cat_index spcc_resolve_remote_catalogue(int release);
 
 #endif /* SRC_GUI_PHOTOMETRIC_CC_H_ */

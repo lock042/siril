@@ -803,7 +803,11 @@ static int parseJsonSpccMirrors(const char *jsonString) {
 	return 0;
 }
 
-static gboolean spcc_mirrors_checked = FALSE;
+/* Set once the up-to-date mirror list has been fetched in this session. Set
+ * by the GUI thread or by the spcc command's thread, hence atomic. */
+static gint spcc_mirrors_checked = FALSE;
+/* Whether the GUI's async fetch is running (GUI thread only) */
+static gboolean spcc_mirrors_fetching = FALSE;
 
 /* file is SPCC_MIRRORS or SPCC_MIRRORS_V2 */
 static gchar *spcc_mirrors_url(const char *file) {
@@ -854,7 +858,7 @@ static int apply_spcc_mirrors_download(const char *file, const char *content) {
 		g_error_free(error);
 	}
 	g_free(path);
-	spcc_mirrors_checked = TRUE;
+	g_atomic_int_set(&spcc_mirrors_checked, TRUE);
 	return 0;
 }
 
@@ -880,25 +884,29 @@ static gboolean spcc_mirrors_v2_cached = FALSE;
 
 static gboolean end_spcc_mirrors_idle(gpointer p) {
 	fetch_url_async_data *args = (fetch_url_async_data *) p;
+	gboolean done = TRUE;
 	if (!apply_spcc_mirrors_download(spcc_mirrors_async_legacy ? SPCC_MIRRORS : SPCC_MIRRORS_V2, args->content)) {
-		/* pre-check the Gaia archive status */
-		gui_iface.check_gaia_status();
+		/* fetched */
 	} else if (!spcc_mirrors_async_legacy && spcc_mirrors_v2_cached) {
 		siril_log_debug("SPCC mirrors v2 list unavailable, keeping the cached one\n");
 	} else if (!spcc_mirrors_async_legacy) {
 		siril_log_debug("SPCC mirrors v2 list unavailable, trying the legacy list\n");
 		spcc_mirrors_async_legacy = TRUE;
 		fetch_spcc_mirrors_async(SPCC_MIRRORS, args->verbose);
+		done = FALSE;
 	} else {
-		siril_log_error(_("Error fetching or parsing SPCC mirrors JSON file from URL\n"));
+		siril_log_error(_("Error fetching or parsing SPCC mirrors JSON file from URL, using the cached or built-in list\n"));
 	}
 
-	gui_iface.set_busy(FALSE);
-	/* free data */
+	if (done) {
+		spcc_mirrors_fetching = FALSE;
+		/* probe the mirrors of whichever list is now in use */
+		gui_iface.check_gaia_status();
+	}
+	/* This may run while a processing thread is: do not touch it, the
+	 * cursor or the progress bar text */
 	free(args->content);
 	free(args);
-	gui_iface.set_progress(PROGRESS_RESET, PROGRESS_TEXT_RESET);
-	stop_processing_thread();
 	return FALSE;
 }
 
@@ -915,9 +923,24 @@ static int fetch_spcc_mirrors_sync(const char *file) {
 	return retval;
 }
 
+/* Fetches the mirror list once per session, falling back to the locally
+ * cached copy.
+ * !sync: GUI thread only, for the SPCC dialog: fetches the list in the
+ * background if needed, then probes the mirrors and updates the dialog
+ * (gui_iface.check_gaia_status()), also when the list was already fetched.
+ * sync: blocks until the list is fetched; for the spcc command's worker
+ * thread and --sync_spcc. */
 void siril_check_spcc_mirrors(gboolean verbose, gboolean sync) {
-	if (spcc_mirrors_checked) { // no need to check more than once per Siril instance
-		siril_log_debug("Skipping SPCC mirror checked, already done since program start\n");
+	if (!sync && spcc_mirrors_fetching)
+		return;	/* the running fetch will probe when it ends */
+	if (g_atomic_int_get(&spcc_mirrors_checked)) { // no need to fetch more than once per Siril instance
+		siril_log_debug("Skipping SPCC mirror list fetch, already done since program start\n");
+		if (!sync)
+			gui_iface.check_gaia_status();
+		return;
+	}
+	if (!sync && !is_online()) {
+		gui_iface.check_gaia_status();	/* reports offline mode */
 		return;
 	}
 
@@ -932,6 +955,7 @@ void siril_check_spcc_mirrors(gboolean verbose, gboolean sync) {
 	}
 	if (!sync) {
 		siril_log_message(_("Checking SPCC mirrors...\n"));
+		spcc_mirrors_fetching = TRUE;
 		spcc_mirrors_async_legacy = FALSE;
 		fetch_spcc_mirrors_async(SPCC_MIRRORS_V2, verbose);
 	} else {
@@ -946,8 +970,9 @@ void siril_check_spcc_mirrors(gboolean verbose, gboolean sync) {
 				return;
 			}
 		}
-		/* pre-check the Gaia archive status */
-		gui_iface.trigger_gaia_check();
+		/* The caller probes the mirrors (spcc_ensure_mirrors_probed()):
+		 * waiting here for the GUI to show the result could deadlock a
+		 * worker thread holding locks the GUI needs */
 	}
 }
 

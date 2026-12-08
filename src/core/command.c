@@ -13052,13 +13052,14 @@ int process_rgbcomp(int nb) {
 }
 
 // used for PCC and SPCC commands
-/* Resolve the spcc command's catalogue choice against what is available.
+/* The local catalogue the spcc command uses, or CAT_UNDEF if it must use the
+ * remote one of the same release, which the worker thread chooses (see
+ * spcc_resolve_remote_catalogue()) because that may block on the network.
  * automatic: no -catalog= given: local if there is one, else remote.
  * local / release: from -catalog={local}gaia{dr3|dr4}, release 0 meaning any.
  * When both releases are available DR4 is used. A local request falls back to
- * the remote catalogue of the same release. Returns CAT_UNDEF (after logging)
- * if nothing suitable is available. */
-static siril_cat_index spcc_resolve_command_catalogue(gboolean automatic, gboolean local, int release) {
+ * the remote catalogue of the same release. */
+static siril_cat_index spcc_command_local_catalogue(gboolean automatic, gboolean local, int release) {
 	const char *relname = release == SPCC_RELEASE_DR3 ? "Gaia DR3" : release == SPCC_RELEASE_DR4 ? "Gaia DR4" : "Gaia";
 	siril_cat_index cat = CAT_UNDEF;
 	if (automatic || local) {
@@ -13072,11 +13073,7 @@ static siril_cat_index spcc_resolve_command_catalogue(gboolean automatic, gboole
 				siril_log_warning(_("No local photometric catalogue is available, trying the remote catalogue\n"));
 		}
 	}
-	spcc_ensure_mirrors_probed();
-	cat = spcc_catalogue_for(FALSE, release);
-	if (cat == CAT_UNDEF)
-		siril_log_error(_("The remote %s photometric catalogue is not available from any SPCC mirror\n"), relname);
-	return cat;
+	return CAT_UNDEF;
 }
 
 static int do_pcc(int nb, gboolean spectro) {
@@ -13280,11 +13277,8 @@ static int do_pcc(int nb, gboolean spectro) {
 	if (!spectro && cat == CAT_AUTO) {
 		cat = local_kstars ? CAT_LOCAL_KSTARS : CAT_NOMAD;
 	} else if (spectro) {
-		cat = spcc_resolve_command_catalogue(cat == CAT_AUTO, spcc_local, spcc_release);
-		if (cat == CAT_UNDEF) {
-			for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
-			return CMD_GENERIC_ERROR;
-		}
+		/* CAT_UNDEF: remote, chosen by the worker thread */
+		cat = spcc_command_local_catalogue(cat == CAT_AUTO, spcc_local, spcc_release);
 	}
 	if (!spectro && local_kstars && cat != CAT_LOCAL_KSTARS) {
 		siril_log_warning(_("Using remote %s instead of local NOMAD catalogue\n"), catalog_to_str(cat));
@@ -13362,6 +13356,8 @@ static int do_pcc(int nb, gboolean spectro) {
 	}
 
 	pcc_args->catalog = cat;
+	pcc_args->spcc_resolve_remote = spectro && cat == CAT_UNDEF;
+	pcc_args->spcc_release = spcc_release;
 	if (spectro)
 		load_spcc_metadata_if_needed();
 
@@ -13388,7 +13384,8 @@ int process_pcc(int nb) {
 }
 
 int process_spcc(int nb) {
-	siril_check_spcc_mirrors(TRUE, TRUE);
+	/* the mirror list is fetched by the worker thread, if the remote
+	 * catalogue is needed */
 	return do_pcc(nb, TRUE);
 }
 

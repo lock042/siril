@@ -211,7 +211,7 @@ static gboolean end_gaiacheck_idle(gpointer p) {
 	return FALSE;
 }
 
-gpointer gaia_check(gpointer user_data) {
+static gpointer gaia_check(gpointer user_data) {
 	(void) user_data;
 	spcc_probe_mirrors();
 	execute_idle_and_wait_for_it(end_gaiacheck_idle, NULL);
@@ -232,6 +232,23 @@ void check_gaia_archive_status() {
 	gtk_widget_set_tooltip_text(image, _("Checking the SPCC mirrors for the remote Gaia catalogues..."));
 	gtk_widget_set_visible(image, TRUE);
 	g_thread_unref(g_thread_new("gaia-status-check", gaia_check, NULL));
+}
+
+/* Updates the remote catalogue status of the SPCC dialog. The mirrors are
+ * probed once per session (by the first opening of the dialog or the first
+ * spcc command), assuming a mirror that was good at the start of the session
+ * stays good; force probes them again (the status button). The mirror list is
+ * fetched first if this session has not done it yet. */
+static void refresh_spcc_remote_status(gboolean force) {
+	if (!force && is_online() && spcc_mirrors_have_been_probed()) {
+		end_gaiacheck_idle(NULL);	/* show the results we have */
+		return;
+	}
+#ifdef HAVE_LIBCURL
+	siril_check_spcc_mirrors(TRUE, FALSE);
+#else
+	check_gaia_archive_status();
+#endif
 }
 
 static void start_photometric_cc(gboolean spcc) {
@@ -388,7 +405,7 @@ void populate_nb_spinbuttons() {
 }
 
 void initialize_spectrophotometric_cc_dialog() {
-	siril_check_spcc_mirrors(TRUE, FALSE);
+	refresh_spcc_remote_status(FALSE);
 	GtkWidget *button_cc_ok, *button_spcc_ok, *catalog_label,
 			*pcc_catalog_label, *catalog_box_pcc, *catalog_box_spcc, *frame_cc_bkg,
 			*catalog_label_pcc, *spcc_options, *spcc_do_plot, *spcc_nb_controls,
@@ -449,10 +466,8 @@ void initialize_spectrophotometric_cc_dialog() {
 	gtk_adjustment_set_value(selection_cc_black_adjustment[2], 0);
 	gtk_adjustment_set_value(selection_cc_black_adjustment[3], 0);
 
+	/* filled again when the mirror probe started above, if any, ends */
 	populate_spcc_catalogue_choices();
-	/* First use (or the mirror list changed): find which releases the mirrors serve */
-	if (!spcc_mirrors_have_been_probed())
-		check_gaia_archive_status();
 
 	gchar *tooltip = NULL;
 	double airmass, centalt = gfit->keywords.centalt, height = gfit->keywords.siteelev;
@@ -1526,7 +1541,7 @@ void on_nb_spin_changed(GtkSpinButton *button, gpointer user_data) {
 }
 
 void on_button_gaia_status_check_clicked(GtkButton *button, gpointer user_data) {
-	check_gaia_archive_status();
+	refresh_spcc_remote_status(TRUE);
 }
 
 void on_spcc_atmos_corr_toggled(GtkCheckButton *button, gpointer user_data) {
