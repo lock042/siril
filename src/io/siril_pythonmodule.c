@@ -3280,27 +3280,12 @@ void execute_python_script(gchar* script_name, gboolean from_file, gboolean sync
 	cleanup->is_temp_file = is_temp_file;
 	cleanup->python_conn = commstate.python_conn;
 
-	if (sync) {
-		// Cross-platform process waiting
-#ifdef _WIN32
-		// Use Windows-specific waiting
-		HANDLE process_handle = (HANDLE) child_pid;
-		if (process_handle != NULL) {
-			WaitForSingleObject(process_handle, INFINITE);
-			CloseHandle(process_handle);
-		}
-#else
-		// Use POSIX waitpid
-		gint status;
-		waitpid(child_pid, &status, 0);
-#endif
-		// Handle cleanup directly
-		python_process_cleanup(child_pid, 0, cleanup);
-	} else {
-		// Set up child process monitoring with cleanup
-		g_child_watch_add(child_pid, python_process_cleanup, cleanup);
-	}
-
+	/* Start reading the child's stdout and stderr before waiting for it.
+	 * In sync mode nothing else drains the pipes: if they were only read
+	 * after waitpid() returned, a script writing more than the pipe buffer
+	 * holds would block forever in write() and Siril would wait forever for
+	 * it to exit. Reading them now also streams the output live instead of
+	 * logging it all once the script has finished. */
 	// Create input streams with appropriate flags
 	GInputStream *stdout_stream = NULL;
 	GInputStream *stderr_stream = NULL;
@@ -3337,7 +3322,35 @@ void execute_python_script(gchar* script_name, gboolean from_file, gboolean sync
 	g_thread_unref(stdout_thread);
 	g_thread_unref(stderr_thread);
 
-	siril_debug_print("Python script launched asynchronously with PID %d\n", child_pid);
+	siril_debug_print("Python script launched %s with PID %d\n",
+			sync ? "synchronously" : "asynchronously", child_pid);
+
+	if (sync) {
+		// Cross-platform process waiting
+#ifdef _WIN32
+		// Use Windows-specific waiting
+		HANDLE process_handle = (HANDLE) child_pid;
+		if (process_handle != NULL) {
+			WaitForSingleObject(process_handle, INFINITE);
+			CloseHandle(process_handle);
+		}
+#else
+		// Use POSIX waitpid
+		gint status = 0;
+		while (waitpid(child_pid, &status, 0) == -1 && errno == EINTR);
+#endif
+		// Handle cleanup directly. The monitor threads own the pipe fds and
+		// exit by themselves at EOF.
+#ifdef _WIN32
+		python_process_cleanup(child_pid, 0, cleanup);
+#else
+		python_process_cleanup(child_pid, status, cleanup);
+#endif
+	} else {
+		// Set up child process monitoring with cleanup
+		g_child_watch_add(child_pid, python_process_cleanup, cleanup);
+	}
+
 	g_free(working_dir);
 	g_strfreev(env);
 
