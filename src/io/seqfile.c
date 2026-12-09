@@ -672,6 +672,14 @@ error:
 	return NULL;
 }
 
+/* Image statistics are reused by later operations, such as stacking
+ * normalization, instead of being computed again. They are written with 17
+ * significant digits so that they read back as the exact doubles that were
+ * computed, and a later stack gives the same result as the first one. The
+ * longest line this gives stays well within the 512-byte line buffer of
+ * readseqfile(), including in older versions. */
+#define STATS_FMT " %.17lg"
+
 /* Saves the sequence in the seqname.seq file. */
 int writeseqfile(sequence *seq){
 	char *filename;
@@ -779,7 +787,8 @@ int writeseqfile(sequence *seq){
 			for (i = 0; i < seq->number; ++i) {
 				if (!seq->stats[layer][i]) continue;
 
-				fprintf(seqfile, "M%c-%d %ld %ld %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg\n",
+				fprintf(seqfile, "M%c-%d %ld %ld" STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT
+						STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT "\n",
 						seq->cfa_opened_monochrome ? '*' : '0' + layer, i,
 						seq->stats[layer][i]->total,
 						seq->stats[layer][i]->ngoodpix,
@@ -826,7 +835,8 @@ int writeseqfile(sequence *seq){
 			for (i = 0; i < seq->number; ++i) {
 				if (!seq->stats_bkp[layer][i]) continue;
 
-				fprintf(seqfile, "M%c-%d %ld %ld %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg\n",
+				fprintf(seqfile, "M%c-%d %ld %ld" STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT
+						STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT "\n",
 						seq->cfa_opened_monochrome ? '0' + layer : '*', i,
 						seq->stats_bkp[layer][i]->total,
 						seq->stats_bkp[layer][i]->ngoodpix,
