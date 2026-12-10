@@ -13052,12 +13052,38 @@ int process_rgbcomp(int nb) {
 }
 
 // used for PCC and SPCC commands
+/* The local catalogue the spcc command uses, or CAT_UNDEF if it must use the
+ * remote one of the same release, which the worker thread chooses (see
+ * spcc_resolve_remote_catalogue()) because that may block on the network.
+ * automatic: no -catalog= given: local if there is one, else remote.
+ * local / release: from -catalog={local}gaia{dr3|dr4}, release 0 meaning any.
+ * When both releases are available DR4 is used. A local request falls back to
+ * the remote catalogue of the same release. */
+static siril_cat_index spcc_command_local_catalogue(gboolean automatic, gboolean local, int release) {
+	const char *relname = release == SPCC_RELEASE_DR3 ? "Gaia DR3" : release == SPCC_RELEASE_DR4 ? "Gaia DR4" : "Gaia";
+	siril_cat_index cat = CAT_UNDEF;
+	if (automatic || local) {
+		cat = spcc_catalogue_for(TRUE, release);
+		if (cat != CAT_UNDEF)
+			return cat;
+		if (local) {
+			if (spcc_local_catalogue_releases())
+				siril_log_warning(_("The local photometric catalogue is not %s, trying the remote catalogue\n"), relname);
+			else
+				siril_log_warning(_("No local photometric catalogue is available, trying the remote catalogue\n"));
+		}
+	}
+	return CAT_UNDEF;
+}
+
 static int do_pcc(int nb, gboolean spectro) {
 	if (!has_wcs(gfit)) {
 		siril_log_error(_("This command only works on plate solved images\n"));
 		return CMD_FOR_PLATE_SOLVED;
 	}
 	siril_cat_index cat = CAT_AUTO;
+	gboolean spcc_local = FALSE;	/* spcc -catalog= source and release */
+	int spcc_release = 0;
 	double mag_offset = 0.0, target_mag = -1.0;
 	gchar *monosensor = NULL, *oscsensor = NULL, *rfilter = NULL, *gfilter = NULL, *bfilter = NULL, *oscfilter = NULL, *osclpf = NULL, *whiteref = NULL;
 	gchar* spcc_strings_to_free[8] = { oscsensor, oscfilter, osclpf, monosensor, rfilter, gfilter, bfilter, whiteref };
@@ -13122,16 +13148,24 @@ static int do_pcc(int nb, gboolean spectro) {
 					return CMD_ARG_ERROR;
 				}
 			} else {
+				/* {local}gaia{dr3|dr4}: source and optional release; resolved
+				 * against what is actually available after argument parsing */
 				char *arg = word[next_arg] + 9;
+				spcc_local = g_str_has_prefix(arg, "local");
+				if (spcc_local)
+					arg += 5;
 				if (!g_strcmp0(arg, "gaia"))
-					cat = siril_select_remote_gaia_xp_kind();
-				else if (!g_strcmp0(arg, "localgaia")) {
-					cat = CAT_LOCAL_GAIA_XPSAMP; /* loader auto-detects xpsamp vs xpcts */
-					if (!local_gaia_xpsamp_available()) {
-						siril_log_warning(_("Local Gaia catalog is unavailable, reverting to online Gaia catalog via ESA\n"));
-						cat = siril_select_remote_gaia_xp_kind();
-					}
-				} else {
+					spcc_release = 0;
+				else if (!g_strcmp0(arg, "gaiadr3"))
+					spcc_release = SPCC_RELEASE_DR3;
+				else if (!g_strcmp0(arg, "gaiadr4"))
+					spcc_release = SPCC_RELEASE_DR4;
+				else {
+					arg = NULL;
+				}
+				if (arg)
+					cat = CAT_UNDEF;	/* marks "spcc catalogue requested" */
+				else {
 					siril_log_error(_("Invalid argument to %s, aborting.\n"), word[next_arg]);
 					for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
 					return CMD_ARG_ERROR;
@@ -13242,8 +13276,9 @@ static int do_pcc(int nb, gboolean spectro) {
 
 	if (!spectro && cat == CAT_AUTO) {
 		cat = local_kstars ? CAT_LOCAL_KSTARS : CAT_NOMAD;
-	} else if (spectro && cat == CAT_AUTO) {
-		cat = local_gaia_xpsamp_available() ? CAT_LOCAL_GAIA_XPSAMP : siril_select_remote_gaia_xp_kind();
+	} else if (spectro) {
+		/* CAT_UNDEF: remote, chosen by the worker thread */
+		cat = spcc_command_local_catalogue(cat == CAT_AUTO, spcc_local, spcc_release);
 	}
 	if (!spectro && local_kstars && cat != CAT_LOCAL_KSTARS) {
 		siril_log_warning(_("Using remote %s instead of local NOMAD catalogue\n"), catalog_to_str(cat));
@@ -13321,6 +13356,8 @@ static int do_pcc(int nb, gboolean spectro) {
 	}
 
 	pcc_args->catalog = cat;
+	pcc_args->spcc_resolve_remote = spectro && cat == CAT_UNDEF;
+	pcc_args->spcc_release = spcc_release;
 	if (spectro)
 		load_spcc_metadata_if_needed();
 
@@ -13347,7 +13384,8 @@ int process_pcc(int nb) {
 }
 
 int process_spcc(int nb) {
-	siril_check_spcc_mirrors(TRUE, TRUE);
+	/* the mirror list is fetched by the worker thread, if the remote
+	 * catalogue is needed */
 	return do_pcc(nb, TRUE);
 }
 

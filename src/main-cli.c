@@ -163,7 +163,7 @@ static void siril_app_activate(GApplication *application) {
 	siril_initialize_rng();
 	global_initialization();
 	com.spcc_remote_catalogue = g_strdup("https://zenodo.org/records/17988559/files");
-	com.spcc_remote_catalogue_xpcts = NULL;	/* No xp_continuous catalogue published yet. */
+	com.spcc_remote_catalogue_xpcts = NULL;	/* set by spcc_probe_mirrors() if a mirror serves it */
 
 	/* initialize sequence-related stuff */
 	initialize_sequence(&com.seq, TRUE);
@@ -221,9 +221,30 @@ static void siril_app_activate(GApplication *application) {
 	 * to sit after execute_script() / read_pipe(), so com.python_init_thread
 	 * was still NULL for the whole script and every `pyscript` failed with
 	 * "python not ready yet".  See main.c for the details. */
-	initialize_python_venv_in_thread();
+	if (!main_option_sync_spcc)
+		initialize_python_venv_in_thread();
 
 	initialize_profiles_and_transforms(); // color management
+
+	/* Must precede execute_script() / read_pipe(): both run the commands
+	 * synchronously here, and SPCC needs the default mirror list in place
+	 * before it reads spcc_mirrors.json and probes the mirrors. */
+	initialize_spcc_mirrors();
+
+	/* --sync_spcc is a standalone action: handle it before the script or the
+	 * pipe, otherwise it only ran once read_pipe() returned, i.e. never in
+	 * practice when siril-cli was started with just --sync_spcc. */
+	if (main_option_sync_spcc) {
+#if defined(HAVE_LIBCURL)
+		siril_check_spcc_mirrors(TRUE, TRUE);
+		g_free(supported_files);
+		exit(EXIT_SUCCESS);
+#else
+		siril_log_error(_("This version of Siril was built without networking support, cannot sync SPCC mirrors.\n"));
+		g_free(supported_files);
+		exit(EXIT_FAILURE);
+#endif
+	}
 
 	if (main_option_script) {
 		GInputStream *input_stream = NULL;
@@ -254,13 +275,6 @@ static void siril_app_activate(GApplication *application) {
 	} else {
 		pipe_start(main_option_rpipe_path, main_option_wpipe_path);
 		read_pipe(main_option_rpipe_path);
-	}
-
-	initialize_spcc_mirrors();
-	if (main_option_sync_spcc) {
-		siril_check_spcc_mirrors(TRUE, TRUE);
-		g_free(supported_files);
-		exit(EXIT_SUCCESS);
 	}
 
 	g_free(supported_files);
