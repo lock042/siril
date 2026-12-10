@@ -10,12 +10,16 @@ machine precision (~1e-13 max relative error), and used as both:
   - the truth source that tools/xpcts_validate/diff_against_numpy.py compares
     Siril's C++ runtime against.
 
+The Hermite path (load_bases, build_design_matrix, merge_weights, main())
+is the Gaia DR3 model; the "Gaia DR4" section implements the DR4 B-spline
+model (51 BP / 55 RP bases) that the Siril runtime now uses.
+
 Re-run the bake/diff scripts after editing this file. Path defaults below
 assume a sibling GaiaXPy checkout; override via env vars or function args.
 """
 import os
+import csv
 import numpy as np
-import pandas as pd
 from scipy import interpolate
 from os.path import join
 
@@ -70,10 +74,38 @@ def load_response(path):
 
 
 def parse_paren_array(s):
+    """Parse '(a, b, ...)' or '[a, b, ...]'. Empty / missing -> empty array."""
+    if not isinstance(s, str):
+        return np.zeros(0, dtype=np.float64)   # NaN cell: band missing
     s = s.strip()
-    if s.startswith("(") and s.endswith(")"):
+    if s[:1] in "([" and s[-1:] in ")]":
         s = s[1:-1]
-    return np.fromstring(s, sep=",", dtype=np.float64)
+    if not s.strip():
+        return np.zeros(0, dtype=np.float64)
+    return np.array([float(v) for v in s.split(",")], dtype=np.float64)
+
+
+# Siril xp_continuous record layout (Gaia DR4): must match SourceEntryXPcts in
+# src/io/healpix/xp_continuous.h.
+XPCTS_BP_NBASES = 51
+XPCTS_RP_NBASES = 55
+XPCTS_RECORD_SIZE = 4 + 4 + 2 + 2 + 2 + 1 + 1 + 4 * XPCTS_BP_NBASES + 4 * XPCTS_RP_NBASES
+assert XPCTS_RECORD_SIZE == 440
+
+
+def xpcts_band_coefficients(coeff, n, band):
+    """Coefficients for one band as stored in a SourceEntryXPcts record.
+
+    A missing band (no coefficients) is stored as all zeros, which the Siril
+    runtime treats as 'no data'. Any other length is an error: silently
+    padding or truncating would put the coefficients in the wrong basis.
+    """
+    coeff = np.asarray(coeff, dtype=np.float64).ravel()
+    if coeff.size == 0 or np.all(np.isnan(coeff)):
+        return np.zeros(n, dtype=np.float32)
+    if coeff.size != n:
+        raise ValueError(f"{band}: expected {n} coefficients (Gaia DR4), got {coeff.size}")
+    return coeff.astype(np.float32)
 
 
 def load_bases(path):
@@ -82,6 +114,7 @@ def load_bases(path):
              nInverseBasesCoefficients, inverseBasesCoefficients,
              nTransformedBases, transformationMatrix
     """
+    import pandas as pd  # only needed for the DR3 CSV configs
     df = pd.read_csv(path)
     row = df.iloc[0]
     n_bases = int(row["nBases"])
@@ -151,8 +184,143 @@ def merge_weights(sampling):
     return bp, rp
 
 
+# ---------- Gaia DR4 ----------------------------------------------------------
+# DR4 changes the external-calibration model completely (Montegriffo et al.
+# 2026; GaiaXPy >= 3.x, sampled_basis_functions.get_bspline_design_matrix):
+#   - the bases are cubic B-splines in pseudo-wavelength (no Hermite functions,
+#     no pwl -> normalised-range rescale), defined by knots / order /
+#     transformationMatrix in the shared DR4 "fluxCal" bases file;
+#   - BP has 51 bases, RP has 55 (DR3 had 55 for both);
+#   - dispersion and response are natural cubic splines on the response grid;
+#   - the normalisation is HC / (lambda * R(lambda)), with no pupil area;
+#   - the BP/RP merge crossover is 634..642 nm (DR3: 635..643 nm);
+#   - coefficients get an additive, first-coefficient-binned input correction
+#     (C5PPV-204) before calibration.
+# Config files are the GaiaXPy NPZ files; paths are relative to its config dir.
+DR4_BP_WL_HIGH, DR4_RP_WL_LOW = 642.0, 634.0
+# GaiaXPy moved to the exact (CODATA 2018 / SI 2019) Planck constant along
+# with DR4 support; the DR4 precomputed XpFilter matrices use it.
+PLANCK_DR4 = 6.62607015e-34
+HC_NM_DR4 = 1.0e9 * C * PLANCK_DR4
+DR4_FILES = {
+    "bp_bases": "calibrator_config/dr4/basic/bp_dr4_v461z-q15_bases.npz",
+    "bp_disp":  "calibrator_config/dr4/basic/bp_dr4_v461z-q15_dispersion.npz",
+    "bp_resp":  "calibrator_config/dr4/basic/bp_dr4_v461z-q15_response.npz",
+    "rp_bases": "calibrator_config/dr4/basic/rp_dr4_v198u-q18_bases.npz",
+    "rp_disp":  "calibrator_config/dr4/basic/rp_dr4_v198u-q18_dispersion.npz",
+    "rp_resp":  "calibrator_config/dr4/basic/rp_dr4_v198u-q18_response.npz",
+    "spline":   "fluxCal_DIOPS-1620_BS_opt_800K_NoErrorCorrection.npz",
+    "xpfilter": "xp_filter/dr4/XpFilter_v461z-q15_v198u-q18.npz",
+    "corr":     "input_correction/C5PPV-204_corrections.csv",
+}
+
+
+def load_table_npz(path):
+    """Dispersion / response NPZ: data[0] = wavelength, data[1] = values."""
+    with np.load(path, allow_pickle=False) as z:
+        d = z["data"]
+        return d[0].copy(), d[1].copy()
+
+
+def load_bases_npz(path):
+    with np.load(path, allow_pickle=False) as z:
+        n = int(z["nBases"])
+        n_inv = int(z["nInverseBasesCoefficients"])
+        return {
+            "nBases": n,
+            "inverseBases": z["inverseBasesCoefficients"].reshape(n, n_inv).copy(),
+        }
+
+
+def load_spline_config(path, band):
+    """B-spline basis definition for 'bp' or 'rp' from the DR4 fluxCal NPZ."""
+    pre = f"basisDefinition/spline/{band}Config/"
+    with np.load(path, allow_pickle=False) as z:
+        knots = z[pre + "knots"].copy()
+        order = int(z[pre + "order"])
+        n = int(z[pre + "transformedSetDimension"])
+        tr = z[pre + "transformationMatrix"].reshape(n, n).copy()
+    assert len(knots) - order == n, (band, len(knots), order, n)
+    return {"knots": knots, "order": order, "nBases": n, "transformation": tr}
+
+
+def build_design_matrix_dr4(sampling, spline_cfg, bases, disp_pwl, resp_wl, resp_r, weights):
+    """Reproduce GaiaXPy's get_bspline_design_matrix (DR4).
+
+    Returns design matrix of shape (nBases, len(sampling)); columns where
+    weights == 0 are zero.
+    """
+    from scipy.interpolate import BSpline, CubicSpline
+    sampling = np.asarray(sampling, dtype=np.float64)
+    knots, order, n = spline_cfg["knots"], spline_cfg["order"], spline_cfg["nBases"]
+    bspline = BSpline(knots, np.eye(len(knots) - order), order - 1, extrapolate=True)
+    # GaiaXPy uses the response wavelength grid as abscissa for both splines
+    # (the two NPZ tables share the same grid).
+    wl_to_pwl = CubicSpline(resp_wl, disp_pwl, bc_type="natural")
+    resp = CubicSpline(resp_wl, resp_r, bc_type="natural")
+    inv, tr = bases["inverseBases"], spline_cfg["transformation"]
+    assert inv.shape == (n, n), inv.shape
+
+    m = np.zeros((n, sampling.size), dtype=np.float64)
+    for i in np.flatnonzero(np.asarray(weights) > 0.0):
+        wl = sampling[i]
+        v = float(resp(wl))
+        v_norm = 1.0 / v if abs(v) > np.finfo(float).tiny else 0.0
+        m[:, i] = inv @ (tr @ bspline(float(wl_to_pwl(wl)))) * (v_norm * HC_NM_DR4 / wl)
+    return m
+
+
+def merge_weights_dr4(sampling):
+    """Reproduce calibrator._create_merge with the DR4 wavelength limits."""
+    s = np.asarray(sampling, dtype=np.float64)
+    frac = (s - DR4_RP_WL_LOW) / (DR4_BP_WL_HIGH - DR4_RP_WL_LOW)
+    bp = np.where(s < DR4_RP_WL_LOW, 1.0, np.where(s > DR4_BP_WL_HIGH, 0.0, 1.0 - frac))
+    rp = np.where(s < DR4_RP_WL_LOW, 0.0, np.where(s > DR4_BP_WL_HIGH, 1.0, frac))
+    return bp, rp
+
+
+def load_dr4_design(config_path=None, sampling=SAMPLING):
+    """Return (bp_design, rp_design, bp_merge, rp_merge) for DR4 on `sampling`."""
+    cfg = config_path or CONFIG_PATH
+    p = {k: join(cfg, v) for k, v in DR4_FILES.items()}
+    bp_w, rp_w = merge_weights_dr4(sampling)
+    out = []
+    for band, w in (("bp", bp_w), ("rp", rp_w)):
+        _, pwl = load_table_npz(p[f"{band}_disp"])
+        rwl, r = load_table_npz(p[f"{band}_resp"])
+        out.append(build_design_matrix_dr4(sampling, load_spline_config(p["spline"], band),
+                                           load_bases_npz(p[f"{band}_bases"]), pwl, rwl, r, w))
+    return out[0], out[1], bp_w, rp_w
+
+
+def load_dr4_input_correction(path):
+    """Parse C5PPV-204: returns {band: (mag_min[nbins], mag_max[nbins], corr[nbins, nBases])},
+    bins sorted by mag_min. The bin is selected with the source's first
+    (uncorrected) coefficient, clipped to the table's outer limits, and the
+    correction vector is *added* to the coefficients."""
+    with open(path, newline="") as f:
+        rows = list(csv.DictReader(line for line in f if not line.startswith("#")))
+    out = {}
+    for band in ("bp", "rp"):
+        g = sorted((r for r in rows if r["xp"].strip() == band), key=lambda r: float(r["mag_min"]))
+        out[band] = (np.array([float(r["mag_min"]) for r in g]),
+                     np.array([float(r["mag_max"]) for r in g]),
+                     np.stack([parse_paren_array(r["corr"]) for r in g]))
+    return out
+
+
+def apply_dr4_input_correction(coeff, table):
+    """Mirror gaiaxpy.input_reader.input_correction.correct_coefficients for one
+    band (first matching bin; bins share their boundary values)."""
+    mag_min, mag_max, corr = table
+    x = np.clip(coeff[0], mag_min[0], mag_max[-1])
+    idx = int(np.flatnonzero((mag_min <= x) & (x <= mag_max))[0])
+    return coeff + corr[idx]
+
+
 # ---------- Fixture loader (parses the GaiaXPy CSV format) -----------------
 def load_fixture_coefficients(path):
+    import pandas as pd
     df = pd.read_csv(path)
     out = []
     for _, row in df.iterrows():

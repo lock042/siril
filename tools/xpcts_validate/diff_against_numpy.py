@@ -1,127 +1,131 @@
-"""Compare xpcts_validate's CSV output against numpy_repro reconstruction.
+"""Compare xpcts_validate's CSV output against the numpy_repro (Gaia DR4)
+reconstruction.
 
-Three reconstruction passes are checked:
-  truncation=0  : full 55 bases per band (the production default)
-  truncation=-1 : honour bp/rp_n_relevant_bases from struct
-  truncation=30 : forced low N (stress-test)
+The reference applies the DR4 input coefficient correction (C5PPV-204) and
+the DR4 design matrices computed independently by numpy_repro, so this checks
+the baked tables, the record layout (51 BP + 55 RP) and the C++ runtime.
 
-Reports per-source band-integrated relative error matching the metric used
-in the dtype sweep, plus per-sample max in the SPCC range.
+Truncation regimes (pass --truncation, or let it be inferred from the CSV
+name: trunc0 / truncm1 / trunc<N>):
+  0  : all bases (51 BP, 55 RP; the production default)
+  -1 : honour bp/rp_n_relevant_bases
+  N  : forced N for both bands (capped per band)
+
+Reports per-source band-integrated relative error, plus the per-sample max
+in the SPCC range.
+
+usage: diff_against_numpy.py <archive.csv> <c_output.csv> [--truncation N]
+                             [--config-path GAIAXPY_CONFIG]
 """
+import argparse
+import csv
+import re
 import sys
 import numpy as np
-import pandas as pd
-from os.path import join, dirname
+from os.path import join, dirname, basename
 
 sys.path.insert(0, join(dirname(__file__), ".."))
-from numpy_repro import (SAMPLING, build_design_matrix, merge_weights,
-                         load_bases, load_dispersion, load_response,
-                         parse_paren_array, CONFIG_PATH)
-from os.path import join as pjoin
+from numpy_repro import (SAMPLING, CONFIG_PATH, DR4_FILES, load_dr4_design,
+                         load_dr4_input_correction, apply_dr4_input_correction,
+                         parse_paren_array, xpcts_band_coefficients,
+                         XPCTS_BP_NBASES, XPCTS_RP_NBASES)
 
-BANDS = [("B",430,490),("V",500,580),("R",600,680),("I",750,870),
-         ("Ha",655,660),("OIII",499,502),("BPw",380,640),("RPw",640,950),("Gw",400,850)]
+BANDS = [("B", 430, 490), ("V", 500, 580), ("R", 600, 680), ("I", 750, 870),
+         ("Ha", 655, 660), ("OIII", 499, 502), ("BPw", 380, 640), ("RPw", 640, 950),
+         ("Gw", 400, 850)]
+
 
 def integ(flux, lo, hi):
     m = (SAMPLING >= lo) & (SAMPLING <= hi)
     return np.trapezoid(flux[m], SAMPLING[m])
 
 
-def numpy_reference(csv_path, design):
-    bp_d, rp_d, bp_w, rp_w = design
-    df = pd.read_csv(csv_path)
-    out = {}
-    nrel = {}
-    for _, row in df.iterrows():
-        sid = int(row["source_id"])
-        # Match what pack_xpcts.py does: cast coefficients to float32 (and
-        # back to float64 for accumulation) so the reference matches what
-        # the C++ runtime sees from the struct.
-        bp = parse_paren_array(row["bp_coefficients"]).astype(np.float32).astype(np.float64)
-        rp = parse_paren_array(row["rp_coefficients"]).astype(np.float32).astype(np.float64)
-        bp = np.pad(bp, (0, max(0, 55 - bp.size)))[:55]
-        rp = np.pad(rp, (0, max(0, 55 - rp.size)))[:55]
-        out[sid] = (bp, rp)
-        nrel[sid] = (int(row["bp_n_relevant_bases"]), int(row["rp_n_relevant_bases"]))
-    return out, nrel, design
+def read_csv(path):
+    with open(path, newline="") as f:
+        return list(csv.DictReader(line for line in f if not line.startswith("#")))
 
 
-def reconstruct(bp, rp, bp_n, rp_n, design):
+def band_n(trunc, hint, nmax):
+    if trunc == -1:
+        n = hint if hint > 0 else nmax
+    elif trunc <= 0:
+        n = nmax
+    else:
+        n = trunc
+    return min(n, nmax)
+
+
+def reconstruct(bp32, rp32, bp_n, rp_n, design, corr):
+    """Mirror xpcts_to_xpsampled(): stored float32 coefficients, correction on
+    present bands, then truncation."""
     bp_d, rp_d, bp_w, rp_w = design
-    bp = bp.copy(); rp = rp.copy()
-    if bp_n is not None: bp[bp_n:] = 0
-    if rp_n is not None: rp[rp_n:] = 0
-    return (bp @ bp_d) * bp_w + (rp @ rp_d) * rp_w
+    flux = np.zeros(SAMPLING.size)
+    for c32, n, d, w, band in ((bp32, bp_n, bp_d, bp_w, "bp"), (rp32, rp_n, rp_d, rp_w, "rp")):
+        if not np.any(c32):
+            continue
+        c = apply_dr4_input_correction(c32.astype(np.float64), corr[band])
+        c[n:] = 0.0
+        flux += (c @ d) * w
+    return flux
 
 
 def main():
-    if len(sys.argv) != 3:
-        print("usage: diff_against_numpy.py <archive.csv> <c_output.csv>")
-        sys.exit(2)
-    archive_csv, c_csv = sys.argv[1], sys.argv[2]
+    ap = argparse.ArgumentParser()
+    ap.add_argument("archive_csv")
+    ap.add_argument("c_csv")
+    ap.add_argument("--truncation", type=int, default=None)
+    ap.add_argument("--config-path", default=CONFIG_PATH)
+    args = ap.parse_args()
 
-    bp_bases = load_bases(pjoin(CONFIG_PATH, "bpC03_v375wi_bases.csv"))
-    rp_bases = load_bases(pjoin(CONFIG_PATH, "rpC03_v142r_bases.csv"))
-    bp_disp = load_dispersion(pjoin(CONFIG_PATH, "bpC03_v375wi_dispersion.csv"))
-    rp_disp = load_dispersion(pjoin(CONFIG_PATH, "rpC03_v142r_dispersion.csv"))
-    bp_resp = load_response(pjoin(CONFIG_PATH, "bpC03_v375wi_response.csv"))
-    rp_resp = load_response(pjoin(CONFIG_PATH, "rpC03_v142r_response.csv"))
-    bp_w, rp_w = merge_weights(SAMPLING)
-    bp_d = np.nan_to_num(build_design_matrix(SAMPLING, bp_bases, *bp_disp, *bp_resp, bp_w))
-    rp_d = np.nan_to_num(build_design_matrix(SAMPLING, rp_bases, *rp_disp, *rp_resp, rp_w))
-    design = (bp_d, rp_d, bp_w, rp_w)
+    trunc = args.truncation
+    if trunc is None:
+        m = re.search(r"trunc(m?)(\d+)", basename(args.c_csv))
+        trunc = (-int(m.group(2)) if m.group(1) else int(m.group(2))) if m else 0
 
-    coeffs, nrel, _ = numpy_reference(archive_csv, design)
+    design = load_dr4_design(args.config_path)
+    corr = load_dr4_input_correction(join(args.config_path, DR4_FILES["corr"]))
 
-    # Read C output.
-    c_df = pd.read_csv(c_csv)
-    c_df["source_id"] = (c_df["source_id_hi"].astype(np.uint64).to_numpy() << np.uint64(32)) | c_df["source_id_lo"].astype(np.uint64).to_numpy()
-    flux_cols = [f"f{i}" for i in range(343)]
+    coeffs = {}
+    for row in read_csv(args.archive_csv):
+        bp = xpcts_band_coefficients(parse_paren_array(row["bp_coefficients"]), XPCTS_BP_NBASES, "bp")
+        rp = xpcts_band_coefficients(parse_paren_array(row["rp_coefficients"]), XPCTS_RP_NBASES, "rp")
+        hint = lambda k: int(float(row[k])) if row.get(k) not in (None, "") else 0
+        coeffs[int(row["source_id"])] = (bp, rp, hint("bp_n_relevant_bases"), hint("rp_n_relevant_bases"))
 
-    # Determine truncation regime from CSV filename (lazy but cheap).
-    if "trunc0" in c_csv:
-        regime = ("truncation=0 (full)", lambda sid: (None, None))
-    elif "truncm1" in c_csv:
-        regime = ("truncation=-1 (use_hint)", lambda sid: nrel[sid])
-    elif "trunc30" in c_csv:
-        regime = ("truncation=30 (forced)", lambda sid: (30, 30))
-    else:
-        regime = ("unknown", lambda sid: (None, None))
-    print(f"\n=== {regime[0]} — {len(c_df)} sources ===")
-
-    persamp_max, persamp_p99, persamp_med = [], [], []
-    band_max_list = []
+    print(f"\n=== truncation={trunc} ===")
     spcc_mask = (SAMPLING >= 380) & (SAMPLING <= 950)
-    for _, row in c_df.iterrows():
-        sid = int(row["source_id"])
+    persamp_max, band_max = [], []
+    for row in read_csv(args.c_csv):
+        sid = (int(row["source_id_hi"]) << 32) | int(row["source_id_lo"])
         if sid not in coeffs:
             continue
-        bp, rp = coeffs[sid]
-        bp_n, rp_n = regime[1](sid)
-        ref = reconstruct(bp, rp, bp_n, rp_n, design)
-        c_flux = row[flux_cols].astype(np.float64).values
-        # per-sample
+        bp, rp, bp_h, rp_h = coeffs[sid]
+        ref = reconstruct(bp, rp, band_n(trunc, bp_h, XPCTS_BP_NBASES),
+                          band_n(trunc, rp_h, XPCTS_RP_NBASES), design, corr)
+        c_flux = np.array([float(row[f"f{i}"]) for i in range(SAMPLING.size)])
         m = spcc_mask & (np.abs(ref) > 0)
-        rel = np.abs((c_flux - ref)[m] / ref[m])
-        persamp_max.append(rel.max()); persamp_p99.append(np.percentile(rel, 99)); persamp_med.append(np.median(rel))
-        # band-integrated
+        if m.any():
+            persamp_max.append(np.max(np.abs((c_flux - ref)[m] / ref[m])))
         ref_int = np.array([integ(ref, lo, hi) for _, lo, hi in BANDS])
         c_int = np.array([integ(c_flux, lo, hi) for _, lo, hi in BANDS])
-        bre = np.max(np.abs((c_int - ref_int) / ref_int))
-        band_max_list.append(bre)
+        ok = ref_int != 0
+        if ok.any():
+            band_max.append(np.max(np.abs((c_int - ref_int)[ok] / ref_int[ok])))
 
-    persamp_max = np.array(persamp_max); band_max_arr = np.array(band_max_list)
+    if not band_max:
+        sys.exit("no matching sources")
+    persamp_max = np.array(persamp_max)
+    band_max = np.array(band_max)
+    print(f"  sources compared: {len(band_max)}")
     print(f"  per-sample max |rel err|: max-over-sources = {persamp_max.max():.3e},"
-          f" p99-over-sources = {np.percentile(persamp_max,99):.3e}")
-    print(f"  band-integrated:          max = {band_max_arr.max():.3e},"
-          f" p99 = {np.percentile(band_max_arr,99):.3e},"
-          f" med = {np.median(band_max_arr):.3e}")
-    if band_max_arr.max() < 1e-5:
-        print("  PASS: C++ runtime matches numpy reference to <1e-5 band error")
-    elif band_max_arr.max() < 1e-3:
-        print("  OK: <0.1% band error (within fp32 expectations for full bases)")
+          f" p99-over-sources = {np.percentile(persamp_max, 99):.3e}")
+    print(f"  band-integrated:          max = {band_max.max():.3e},"
+          f" p99 = {np.percentile(band_max, 99):.3e}, med = {np.median(band_max):.3e}")
+    if band_max.max() < 1e-9:
+        print("  PASS: C++ runtime matches numpy reference")
     else:
-        print("  WARN: band error >0.1% — check truncation regime, this is expected for forced=30")
+        print("  FAIL: C++ runtime and numpy reference disagree")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

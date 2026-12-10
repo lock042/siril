@@ -715,6 +715,31 @@ gboolean local_gaia_available() {
 	return local_gaia_astro_available() ? TRUE : FALSE;
 }
 
+/* Name of the Gaia release behind the "Gaia" catalogue choice of the plate
+ * solver and PCC dialogs: the release held by the local astrometric catalogue
+ * set in Preferences if there is one (they are used in preference to the
+ * remote catalogue), otherwise DR3, the release of the remote catalogue. */
+const char *gaia_astro_release_name() {
+	int release = is_readable_file(com.pref.catalogue_paths[4]) ? local_gaia_astro_release() : -1;
+	switch (release) {
+		case -1:
+		case 3:
+			return "Gaia DR3";
+		case 0:
+			return "Gaia DR1";
+		case 1:
+			return "Gaia DR2";
+		case 2:
+			return "Gaia EDR3";
+		case 4:
+			return "Gaia DR4";
+		case 5:
+			return "Gaia DR5";
+		default:
+			return "Gaia";
+	}
+}
+
 /* This function is the main interface to collect a local catalogue
    It sends a conesearch around given center, within given radius and for stars below limit_mag
    Internally, it uses get_raw_stars_from_local_catalogues which returns a list of deepStarData stars
@@ -799,8 +824,8 @@ int siril_catalog_get_stars_from_local_catalogues(siril_catalogue *siril_cat) {
 			siril_cat->cat_items[i].pmdec = (double)stars[i].ddec_scaled;
 			siril_cat->cat_items[i].mag = (float)stars[i].mag_scaled * 0.001;
 			/* Reconstruct the xp_sampled flux from the continuous coefficients
-			 * via the baked Gaia external-calibration design matrix. The runtime
-			 * already zeroes samples past 1018 nm where the response is undefined. */
+			 * (Gaia DR4: 51 BP + 55 RP) via the baked Gaia external-calibration
+			 * design matrices, after the DR4 input coefficient correction. */
 			xpcts_to_xpsampled(&stars[i], 0 /* full bases by default */, siril_cat->cat_items[i].xp_sampled);
 			siril_cat->cat_items[i].included = TRUE;
 		}

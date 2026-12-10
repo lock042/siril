@@ -815,12 +815,8 @@ static void impl_set_display_range(int lo, int hi) {
 }
 
 static void impl_check_gaia_status(void) {
-	/* the offline branch sets a GtkImage; caller is the update-check thread */
+	/* sets GtkImages; called from the GUI thread (the SPCC mirror list fetch) */
 	dispatch_void_gui_helper(check_gaia_archive_status);
-}
-
-static void impl_trigger_gaia_check(void) {
-	gaia_check(NULL);
 }
 
 /* ── Steps 5.11–5.15: additional slots ───────────────────────────────────── */
@@ -1575,7 +1571,6 @@ void siril_register_gui_iface(void) {
 	gui_iface.update_mask_enable          = impl_update_mask_enable;
 	gui_iface.set_display_range           = impl_set_display_range;
 	gui_iface.check_gaia_status           = impl_check_gaia_status;
-	gui_iface.trigger_gaia_check          = impl_trigger_gaia_check;
 	gui_iface.remap_all_vports            = impl_remap_all_vports;
 	gui_iface.drop_lazy_tile_textures     = impl_drop_lazy_tile_textures;
 	gui_iface.quit_application            = impl_quit_application;

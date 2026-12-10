@@ -977,8 +977,8 @@ struct cominf {
 	struct gui_icc gui_icc;		// Display ICC profiles (monitor, soft proof); initialized even headlessly
 	version_number python_version;	// Holds the python version number
 	GSList *children;		// List of children; children->data is of type child_info
-	gchar *spcc_remote_catalogue;	// Current preferred mirror for the remote xp_sampled catalogue
-	gchar *spcc_remote_catalogue_xpcts;	// Current preferred mirror for the remote xp_continuous catalogue (NULL until configured)
+	gchar *spcc_remote_catalogue;	// Current mirror for the remote DR3 xp_sampled catalogue (see spcc_probe_mirrors)
+	gchar *spcc_remote_catalogue_xpcts;	// Current mirror for the remote DR4 xp_continuous catalogue (NULL if no mirror serves it)
 
 	/* Repository / script state (not display state; lives here, not in guiinfo) */
 	GSList *repo_scripts;		// list of scripts from the remote repository

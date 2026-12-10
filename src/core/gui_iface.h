@@ -288,8 +288,6 @@ typedef struct {
 	void     (*set_display_range)(int lo, int hi);
 	/* Trigger a Gaia archive connectivity check. */
 	void     (*check_gaia_status)(void);
-	/* Initiate an on-demand Gaia catalogue check. */
-	void     (*trigger_gaia_check)(void);
 
 	/* H – Geometry / ROI / Mask state ------------------------------------- */
 	/* Called before a geometry-altering operation; clears ROI if active. */

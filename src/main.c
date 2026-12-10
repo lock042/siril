@@ -318,7 +318,7 @@ static void global_initialization() {
 	com.kernelsize = 0;
 	com.kernelchannels = 0;
 	com.spcc_remote_catalogue = g_strdup("https://zenodo.org/records/17988559/files");
-	com.spcc_remote_catalogue_xpcts = NULL;	/* No xp_continuous catalogue published yet; remains NULL until initialize_spcc_mirrors() supplies one. */
+	com.spcc_remote_catalogue_xpcts = NULL;	/* set by spcc_probe_mirrors() if a mirror serves it */
 	memset(&com.spcc_data, 0, sizeof(struct spcc_data_store));
 	memset(&com.selection, 0, sizeof(rectangle));
 	memset(com.layers_hist, 0, sizeof(com.layers_hist));
@@ -418,7 +418,7 @@ static void siril_app_activate(GApplication *application) {
 	if (siril_app_activated) return;
 	siril_app_activated = TRUE;
 	/* the first thing we need to do is to know if we are headless or not */
-	if (main_option_script || main_option_pipe) {
+	if (main_option_script || main_option_pipe || main_option_sync_spcc) {
 		com.script = TRUE;
 		com.headless = TRUE;
 	}
@@ -492,6 +492,26 @@ static void siril_app_activate(GApplication *application) {
 			// no other option
 			siril_change_dir(siril_get_startup_dir(), NULL);
 		}
+	}
+
+	/* Must precede execute_script() / read_pipe(): both run the commands
+	 * synchronously here, and SPCC needs the default mirror list in place
+	 * before it reads the cached mirror list and probes the mirrors. */
+	initialize_spcc_mirrors();
+
+	/* --sync_spcc is a standalone action (it implies headless, see above):
+	 * handle it before any script, pipe or GUI start-up. */
+	if (main_option_sync_spcc) {
+#if defined(HAVE_LIBCURL)
+		curl_global_init(CURL_GLOBAL_ALL);
+		siril_check_spcc_mirrors(TRUE, TRUE);
+		g_free(supported_files);
+		exit(EXIT_SUCCESS);
+#else
+		siril_log_error(_("This version of Siril was built without networking support, cannot sync SPCC mirrors.\n"));
+		g_free(supported_files);
+		exit(EXIT_FAILURE);
+#endif
 	}
 
 	if (com.headless) {
@@ -638,11 +658,6 @@ static void siril_app_activate(GApplication *application) {
 
 	/* last initialization because now, GUI is built and logs can be displayed */
 	initialize_profiles_and_transforms(); // color management
-	initialize_spcc_mirrors();
-	if (main_option_sync_spcc) {
-		siril_check_spcc_mirrors(TRUE, TRUE);
-		exit(EXIT_SUCCESS);
-	}
 	/* Headless already started it above, before the script ran; by now that
 	 * initialisation has completed and cleared com.python_init_thread, so an
 	 * unconditional call here would kick off a second, pointless one. */
