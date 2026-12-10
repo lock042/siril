@@ -66,6 +66,7 @@ typedef enum {
 // Non TAP Queries (stars)
 	CAT_AAVSO_CHART = 40,
 	CAT_REMOTE_GAIA_XPSAMP = 41, // exact equivalent of 101 but using HTTP RANGE instead of local disk reads
+	CAT_REMOTE_GAIA_XPCTS = 42,  // xp_continuous variant of 41, converts to xp_sampled at load time
 // Non TAP Queries (others)
 	CAT_IMCCE = 50,
 
@@ -90,6 +91,7 @@ typedef enum {
 	CAT_LOCAL_KSTARS = 99,		// siril local (KStars Tycho-2 and NOMAD)
 	CAT_LOCAL_GAIA_ASTRO = 100, // siril local (with Gaia source_id)
 	CAT_LOCAL_GAIA_XPSAMP = 101, // siril local (with Gaia source_id and sampled SPCC data)
+	CAT_LOCAL_GAIA_XPCTS = 102,  // siril local with xp_continuous data; converts to xp_sampled at load time
 	CAT_LOCAL_TRIX = 103, // for trixel query
 } siril_cat_index;
 
@@ -193,6 +195,7 @@ typedef struct {
 	uint32_t columns; // the list of columns which where parsed when read
 	gchar *header; // the file header lines (#) if read from file
 	int trixel; // trixelID
+	double epoch; // reference epoch of the positions (JD) as reported by the catalogue itself, 0 if unknown
 } siril_catalogue;
 
 #define has_field(cat, column) (cat->columns & (1 << CAT_FIELD_##column))

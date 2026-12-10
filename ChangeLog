@@ -9,6 +9,11 @@ siril-1.4.6
 * Fixed crash when adding a FITS keyword with a value but no name (#2033)
 * Fixed build failure with OpenCV 5.1 (#2024)
 * Fixed wrong Bayer pattern when saving CFA images to SER if their row order was not given by the ROWORDER keyword (#2034)
+* Fixed the uncertainty (sigma) reported for the SPCC colour fits, which was inflated by outliers and misaligned with the inlier mask
+* Fixed siril-cli crashing when the first remote SPCC catalogue mirror fails, as the mirror list was never initialised
+
+**Improvements**
+* Added support for the Gaia DR4 astrometric and photometric catalogues (the Gaia DR3 ones remain supported). (!1129)
 * Fixed Python scripts run with `pyscript` from a script file hanging when they wrote more than a few tens of kilobytes of output, and their output only being shown once they had finished
 * Fixed the `-i` (`--initfile`) option being ignored by the GUI, which loaded the default configuration and then saved it to the given file; relative paths are now also resolved before the working directory changes
 * Fixed stacking a sequence again giving slightly different results from the first stack: image statistics, reused for normalization, were saved in the seq file with only 6 significant digits

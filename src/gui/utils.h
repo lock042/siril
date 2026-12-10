@@ -57,5 +57,9 @@ OverrangeResponse apply_limits(fits *fit, double minval, double maxval, Overrang
 gboolean value_check(fits *fit); // checks for pixel values outside [0.0, 1.0]
 gchar* get_control_window_id();
 GdkRGBA uint32_to_gdk_rgba(uint32_t packed_rgba);
+/* Replace the text of entry pos of a GtkComboBoxText, keeping the active entry
+ * and without emitting "changed". No-op if pos is out of range or the text is
+ * unchanged. */
+void siril_combo_box_text_set_item_text(GtkComboBoxText *combo, gint pos, const gchar *text);
 
 #endif /* SRC_GUI_UTILS_H_ */
