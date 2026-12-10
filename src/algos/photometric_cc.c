@@ -29,6 +29,8 @@
 #include "core/undo.h"
 #include "core/OS_utils.h"
 #include "core/siril_log.h"
+#include "core/siril_networking.h"
+#include "core/siril_update.h"
 #include "algos/colors.h"
 #include "algos/fitting.h"
 #include "algos/sorting.h"
@@ -44,6 +46,7 @@
 #include "io/image_format_fits.h" // For the datalink FITS functions
 #include "io/local_catalogues.h"
 #include "io/remote_catalogues.h"
+#include "io/healpix/healpix_cat.h"
 #include "gui/siril_plot.h"
 #include "gui/progress_and_log.h"
 #include "gui/photometric_cc.h"
@@ -910,6 +913,18 @@ gpointer photometric_cc_standalone(gpointer p) {
 		return GINT_TO_POINTER(1);
 	}
 
+	/* spcc command needing the remote catalogue: done here rather than in
+	 * the command because it may block on the network */
+	if (args->spcc_resolve_remote) {
+		args->catalog = spcc_resolve_remote_catalogue(args->spcc_release);
+		if (args->catalog == CAT_UNDEF) {
+			g_free(args->datalink_path);
+			free(args);
+			siril_add_idle(end_generic, NULL);
+			return GINT_TO_POINTER(1);
+		}
+	}
+
 	/* run peaker to measure FWHM of the image to adjust photometry settings */
 	args->fwhm = measure_image_FWHM(args->fit, -1);
 	if (args->fwhm <= 0.0f) {
@@ -939,7 +954,7 @@ gpointer photometric_cc_standalone(gpointer p) {
 		mag += args->magnitude_arg;
 
 	int retval = 0;
-	if (args->catalog == CAT_LOCAL_KSTARS || args->catalog == CAT_LOCAL_GAIA_ASTRO || args->catalog == CAT_LOCAL_GAIA_XPSAMP) {
+	if (args->catalog == CAT_LOCAL_KSTARS || args->catalog == CAT_LOCAL_GAIA_ASTRO || args->catalog == CAT_LOCAL_GAIA_XPSAMP || args->catalog == CAT_LOCAL_GAIA_XPCTS) {
 		siril_log_message(_("Getting stars from local catalogue %s for %s, with a radius of %.2f degrees and limit magnitude %.2f\n"), catalog_to_str(args->catalog), args->spcc ? _("SPCC") : _("PCC"), radius * 2.0,  mag);
 	} else {
 		switch (args->catalog) {
@@ -948,6 +963,7 @@ gpointer photometric_cc_standalone(gpointer p) {
 				break;
 			case CAT_GAIADR3_DIRECT:
 			case CAT_REMOTE_GAIA_XPSAMP:
+			case CAT_REMOTE_GAIA_XPCTS:
 				mag = min(mag, 17.6);	// most Gaia XP_SAMPLED spectra are for mag < 17.6
 				break;
 			case CAT_APASS:
@@ -960,7 +976,7 @@ gpointer photometric_cc_standalone(gpointer p) {
 				siril_log_color_message(_("No valid catalog found.\n"), "red");
 				return GINT_TO_POINTER(1);
 		}
-		siril_log_message(_("Getting stars from online catalogue %s for PCC, with a radius of %.2f degrees and limit magnitude %.2f\n"), catalog_to_str(args->catalog),radius * 2.0,  mag);
+		siril_log_message(_("Getting stars from online catalogue %s for %s, with a radius of %.2f degrees and limit magnitude %.2f\n"), catalog_to_str(args->catalog), args->spcc ? _("SPCC") : _("PCC"), radius * 2.0,  mag);
 	}
 
 	// preparing the catalogue query
@@ -1006,4 +1022,329 @@ gpointer photometric_cc_standalone(gpointer p) {
 	}
 	else siril_add_idle(end_generic, NULL);
 	return GINT_TO_POINTER(retval);
+}
+
+/* ── SPCC catalogue availability ─────────────────────────────────────────────
+ *
+ * A mirror may serve the Gaia DR3 xp_sampled catalogue, the Gaia DR4
+ * xp_continuous catalogue, or both: their chunk files have distinct names
+ * (siril_cat1_healpix8_xpsamp_N.dat for DR3, siril_cat1_dr4_healpix8_xpcts_N.dat
+ * for DR4), so one mirror directory can hold both.
+ *
+ * Each mirror carries a set of SPCC_RELEASE_* flags from the "releases" field
+ * of spcc_mirrors_v2.json (see siril_update.c). A mirror with no flags (an
+ * entry of the legacy spcc_mirrors.json, or one without "releases") may serve
+ * either. spcc_probe_mirrors() checks each mirror for the first chunk of each
+ * kind it may serve and builds, per kind, the list of mirrors that serve it,
+ * fastest first. The remote loaders use those lists (with fallback), and the
+ * GUI and the spcc command offer only what is actually available.
+ *
+ * Until a probe has run, DR3 is assumed to be on every mirror that may serve
+ * it (the historical behaviour) and DR4 on none.
+ */
+
+/* All mirrors from spcc_mirrors_v2.json or spcc_mirrors.json (or the built-in default) */
+gchar **spcc_mirrors = NULL;
+gchar **spcc_mirrors_desc = NULL;
+/* SPCC_RELEASE_* flags per mirror, 0 = unspecified (may serve either) */
+static int *spcc_mirrors_releases = NULL;
+
+static GMutex spcc_mirrors_mutex;
+/* Per-kind derived state, indexed by spcc_kind_index() */
+static gchar **spcc_kind_mirrors[2] = { NULL, NULL };	/* fastest first */
+static int spcc_kind_best_ms[2] = { -1, -1 };
+static gboolean spcc_mirrors_probed = FALSE;
+/* Only one probe runs at a time: a second caller waits for it */
+static gboolean spcc_probing = FALSE;
+static GCond spcc_probe_cond;
+
+static const char *spcc_kind_tag[2] = { "xpsamp", "xpcts" };
+
+static int spcc_kind_index(siril_cat_index kind) {
+	return kind == CAT_REMOTE_GAIA_XPCTS ? 1 : 0;
+}
+
+static gchar **spcc_current_mirror_field(int k) {
+	return k ? &com.spcc_remote_catalogue_xpcts : &com.spcc_remote_catalogue;
+}
+
+static const int spcc_kind_release[2] = { SPCC_RELEASE_DR3, SPCC_RELEASE_DR4 };
+
+/* Whether a mirror with these SPCC_RELEASE_* flags may serve kind index k */
+static gboolean spcc_mirror_may_serve(int releases, int k) {
+	return releases == 0 || (releases & spcc_kind_release[k]);
+}
+
+/* Caller holds the mutex. Resets the derived lists to the un-probed defaults. */
+static void spcc_reset_kind_lists_locked(void) {
+	g_strfreev(spcc_kind_mirrors[0]);
+	g_strfreev(spcc_kind_mirrors[1]);
+	guint n = spcc_mirrors ? g_strv_length(spcc_mirrors) : 0;
+	spcc_kind_mirrors[0] = g_new0(gchar *, n + 1);
+	for (guint i = 0, j = 0; i < n; i++)
+		if (spcc_mirror_may_serve(spcc_mirrors_releases[i], 0))
+			spcc_kind_mirrors[0][j++] = g_strdup(spcc_mirrors[i]);
+	spcc_kind_mirrors[1] = g_new0(gchar *, 1);
+	spcc_kind_best_ms[0] = spcc_kind_best_ms[1] = -1;
+	spcc_mirrors_probed = FALSE;
+	/* keep the current DR3 mirror if it may still serve DR3 */
+	if (!com.spcc_remote_catalogue
+			|| !g_strv_contains((const gchar * const *) spcc_kind_mirrors[0], com.spcc_remote_catalogue)) {
+		g_free(com.spcc_remote_catalogue);
+		com.spcc_remote_catalogue = g_strdup(spcc_kind_mirrors[0][0]);
+	}
+	g_free(com.spcc_remote_catalogue_xpcts);
+	com.spcc_remote_catalogue_xpcts = NULL;
+}
+
+static gboolean strv_equal(gchar **a, gchar **b) {	/* g_strv_equal needs GLib 2.60 */
+	guint na = a ? g_strv_length(a) : 0, nb = b ? g_strv_length(b) : 0;
+	if (na != nb)
+		return FALSE;
+	for (guint i = 0; i < na; i++)
+		if (g_strcmp0(a[i], b[i]))
+			return FALSE;
+	return TRUE;
+}
+
+void spcc_set_mirror_list(gchar **urls, gchar **descriptions, int *releases) {
+	guint n = urls ? g_strv_length(urls) : 0;
+	if (!releases)
+		releases = g_new0(int, n + 1);
+	g_mutex_lock(&spcc_mirrors_mutex);
+	/* The same list again (e.g. the download matches the cache): keep the
+	 * probe results, only the descriptions may have changed */
+	gboolean same = spcc_mirrors && strv_equal(spcc_mirrors, urls)
+		&& (!n || !memcmp(spcc_mirrors_releases, releases, n * sizeof(int)));
+	g_strfreev(spcc_mirrors_desc);
+	spcc_mirrors_desc = descriptions;
+	if (same) {
+		g_strfreev(urls);
+		g_free(releases);
+	} else {
+		g_strfreev(spcc_mirrors);
+		g_free(spcc_mirrors_releases);
+		spcc_mirrors = urls;
+		spcc_mirrors_releases = releases;
+		spcc_reset_kind_lists_locked();
+	}
+	g_mutex_unlock(&spcc_mirrors_mutex);
+}
+
+void initialize_spcc_mirrors(void) {
+	gchar **urls = g_new0(gchar *, 2);
+	urls[0] = g_strdup("https://zenodo.org/records/17988559/files");
+	gchar **desc = g_new0(gchar *, 2);
+	desc[0] = g_strdup("Zenodo");
+	int *releases = g_new0(int, 2);
+	releases[0] = SPCC_RELEASE_DR3;
+	spcc_set_mirror_list(urls, desc, releases);
+}
+
+typedef struct {
+	int index;
+	int ms;
+} mirror_time;
+
+static int compare_mirror_time(const void *a, const void *b) {
+	const mirror_time *x = a, *y = b;
+	return (x->ms > y->ms) - (x->ms < y->ms);
+}
+
+/* Returns FALSE if the mirror list was replaced while probing, and the
+ * results were discarded */
+static gboolean spcc_probe_mirrors_once(void) {
+	g_mutex_lock(&spcc_mirrors_mutex);
+	gchar **mirrors = g_strdupv(spcc_mirrors);
+	gchar **desc = g_strdupv(spcc_mirrors_desc);
+	int n = mirrors ? (int) g_strv_length(mirrors) : 0;
+	int *releases = g_new0(int, n + 1);	/* g_memdup2 needs GLib 2.68 */
+	if (n)
+		memcpy(releases, spcc_mirrors_releases, n * sizeof(int));
+	g_mutex_unlock(&spcc_mirrors_mutex);
+
+	int *ms = g_new(int, 2 * n + 1);
+	if (is_online()) {
+#pragma omp parallel for schedule(dynamic)
+		for (int i = 0; i < 2 * n; i++) {
+			/* don't probe a mirror for a release it is listed without */
+			ms[i] = spcc_mirror_may_serve(releases[i / 2], i % 2) ?
+				remote_gaia_xp_probe(mirrors[i / 2], i % 2 ? 3 : 2) : -1;
+		}
+	} else {
+		for (int i = 0; i < 2 * n; i++)
+			ms[i] = -1;
+	}
+
+	gchar **lists[2];
+	int best[2];
+	for (int k = 0; k < 2; k++) {
+		mirror_time *mt = g_new(mirror_time, n + 1);
+		int m = 0;
+		for (int i = 0; i < n; i++) {
+			if (ms[2 * i + k] >= 0)
+				mt[m++] = (mirror_time) { i, ms[2 * i + k] };
+		}
+		qsort(mt, m, sizeof(mirror_time), compare_mirror_time);
+		lists[k] = g_new0(gchar *, m + 1);
+		for (int j = 0; j < m; j++)
+			lists[k][j] = g_strdup(mirrors[mt[j].index]);
+		best[k] = m ? mt[0].ms : -1;
+		for (int i = 0; i < n; i++)
+			siril_debug_print("SPCC mirror %s, %s: %s (%d ms)\n", mirrors[i], spcc_kind_tag[k],
+					ms[2 * i + k] >= 0 ? "available" : "not available", ms[2 * i + k]);
+		if (m) {
+			const char *name = (desc && desc[mt[0].index]) ? desc[mt[0].index] : mirrors[mt[0].index];
+			siril_log_message(_("Remote %s catalogue: %d mirror(s) available, using %s (%d ms)\n"),
+					k ? "Gaia DR4" : "Gaia DR3", m, name, mt[0].ms);
+		} else {
+			siril_log_message(_("Remote %s catalogue: not available from any mirror\n"), k ? "Gaia DR4" : "Gaia DR3");
+		}
+		g_free(mt);
+	}
+	g_free(ms);
+
+	g_mutex_lock(&spcc_mirrors_mutex);
+	/* Only publish if the mirror list was not replaced meanwhile */
+	gboolean same = strv_equal(spcc_mirrors, mirrors)
+		&& (!n || !memcmp(spcc_mirrors_releases, releases, n * sizeof(int)));
+	for (int k = 0; k < 2; k++) {
+		if (same) {
+			g_strfreev(spcc_kind_mirrors[k]);
+			spcc_kind_mirrors[k] = lists[k];
+			spcc_kind_best_ms[k] = best[k];
+			gchar **current = spcc_current_mirror_field(k);
+			g_free(*current);
+			*current = g_strdup(lists[k][0]);
+		} else {
+			g_strfreev(lists[k]);
+		}
+	}
+	if (same)
+		spcc_mirrors_probed = TRUE;
+	g_mutex_unlock(&spcc_mirrors_mutex);
+	g_strfreev(mirrors);
+	g_strfreev(desc);
+	g_free(releases);
+	return same;
+}
+
+void spcc_probe_mirrors(void) {
+	g_mutex_lock(&spcc_mirrors_mutex);
+	if (spcc_probing) {
+		/* its results are as fresh as ours would be */
+		while (spcc_probing)
+			g_cond_wait(&spcc_probe_cond, &spcc_mirrors_mutex);
+		g_mutex_unlock(&spcc_mirrors_mutex);
+		return;
+	}
+	spcc_probing = TRUE;
+	g_mutex_unlock(&spcc_mirrors_mutex);
+
+	while (!spcc_probe_mirrors_once())
+		;	/* the list changed meanwhile: probe the new one */
+
+	g_mutex_lock(&spcc_mirrors_mutex);
+	spcc_probing = FALSE;
+	g_cond_broadcast(&spcc_probe_cond);
+	g_mutex_unlock(&spcc_mirrors_mutex);
+}
+
+gboolean spcc_mirrors_have_been_probed(void) {
+	g_mutex_lock(&spcc_mirrors_mutex);
+	gboolean probed = spcc_mirrors_probed;
+	g_mutex_unlock(&spcc_mirrors_mutex);
+	return probed;
+}
+
+void spcc_ensure_mirrors_probed(void) {
+	if (!spcc_mirrors_have_been_probed())
+		spcc_probe_mirrors();
+}
+
+int spcc_remote_catalogue_status(siril_cat_index kind) {
+	if (!is_online())
+		return SPCC_REMOTE_UNAVAILABLE;
+	int k = spcc_kind_index(kind);
+	g_mutex_lock(&spcc_mirrors_mutex);
+	int status;
+	if (!spcc_mirrors_probed)
+		status = (k == 0 && spcc_kind_mirrors[0] && spcc_kind_mirrors[0][0]) ? SPCC_REMOTE_UNKNOWN : SPCC_REMOTE_UNAVAILABLE;
+	else
+		status = spcc_kind_best_ms[k];	/* >= 0 or SPCC_REMOTE_UNAVAILABLE (-1) */
+	g_mutex_unlock(&spcc_mirrors_mutex);
+	return status;
+}
+
+gchar **spcc_get_kind_mirrors(siril_cat_index kind) {
+	g_mutex_lock(&spcc_mirrors_mutex);
+	gchar **copy = g_strdupv(spcc_kind_mirrors[spcc_kind_index(kind)]);
+	g_mutex_unlock(&spcc_mirrors_mutex);
+	return copy;
+}
+
+gchar *spcc_get_current_mirror(siril_cat_index kind) {
+	g_mutex_lock(&spcc_mirrors_mutex);
+	gchar *copy = g_strdup(*spcc_current_mirror_field(spcc_kind_index(kind)));
+	g_mutex_unlock(&spcc_mirrors_mutex);
+	return copy;
+}
+
+void spcc_set_current_mirror(siril_cat_index kind, const gchar *mirror) {
+	g_mutex_lock(&spcc_mirrors_mutex);
+	gchar **current = spcc_current_mirror_field(spcc_kind_index(kind));
+	if (g_strcmp0(*current, mirror)) {
+		g_free(*current);
+		*current = g_strdup(mirror);
+	}
+	g_mutex_unlock(&spcc_mirrors_mutex);
+}
+
+int spcc_local_catalogue_releases(void) {
+	switch (detect_local_gaia_photo_kind(com.pref.catalogue_paths[5])) {
+		case LOCAL_GAIA_PHOTO_XPSAMP:
+			return SPCC_RELEASE_DR3;
+		case LOCAL_GAIA_PHOTO_XPCTS:
+			return SPCC_RELEASE_DR4;
+		case LOCAL_GAIA_PHOTO_MIXED:
+			return SPCC_RELEASE_DR3 | SPCC_RELEASE_DR4;
+		default:
+			return 0;
+	}
+}
+
+int spcc_remote_catalogue_releases(void) {
+	int releases = 0;
+	if (spcc_remote_catalogue_status(CAT_REMOTE_GAIA_XPSAMP) != SPCC_REMOTE_UNAVAILABLE)
+		releases |= SPCC_RELEASE_DR3;
+	if (spcc_remote_catalogue_status(CAT_REMOTE_GAIA_XPCTS) != SPCC_REMOTE_UNAVAILABLE)
+		releases |= SPCC_RELEASE_DR4;
+	return releases;
+}
+
+siril_cat_index spcc_catalogue_for(gboolean local, int release) {
+	int avail = local ? spcc_local_catalogue_releases() : spcc_remote_catalogue_releases();
+	int wanted = release ? release & avail : avail;
+	if (wanted & SPCC_RELEASE_DR4)	/* DR4 preferred when both are available */
+		return local ? CAT_LOCAL_GAIA_XPCTS : CAT_REMOTE_GAIA_XPCTS;
+	if (wanted & SPCC_RELEASE_DR3)
+		return local ? CAT_LOCAL_GAIA_XPSAMP : CAT_REMOTE_GAIA_XPSAMP;
+	return CAT_UNDEF;
+}
+
+/* Remote SPCC catalogue of release (SPCC_RELEASE_*, 0 for any, DR4 preferred
+ * when both are available). Fetches the mirror list and probes the mirrors
+ * synchronously if this session has not done it yet: do not call from the GUI
+ * thread. Returns CAT_UNDEF, after logging, if no mirror serves it. */
+siril_cat_index spcc_resolve_remote_catalogue(int release) {
+#ifdef HAVE_LIBCURL
+	siril_check_spcc_mirrors_sync();
+#endif
+	spcc_ensure_mirrors_probed();
+	siril_cat_index cat = spcc_catalogue_for(FALSE, release);
+	if (cat == CAT_UNDEF) {
+		const char *relname = release == SPCC_RELEASE_DR3 ? "Gaia DR3" : release == SPCC_RELEASE_DR4 ? "Gaia DR4" : "Gaia";
+		siril_log_color_message(_("The remote %s photometric catalogue is not available from any SPCC mirror\n"), "red", relname);
+	}
+	return cat;
 }

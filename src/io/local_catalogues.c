@@ -716,6 +716,31 @@ gboolean local_gaia_available() {
 	return local_gaia_astro_available() ? TRUE : FALSE;
 }
 
+/* Name of the Gaia release behind the "Gaia" catalogue choice of the plate
+ * solver and PCC dialogs: the release held by the local astrometric catalogue
+ * set in Preferences if there is one (they are used in preference to the
+ * remote catalogue), otherwise DR3, the release of the remote catalogue. */
+const char *gaia_astro_release_name() {
+	int release = is_readable_file(com.pref.catalogue_paths[4]) ? local_gaia_astro_release() : -1;
+	switch (release) {
+		case -1:
+		case 3:
+			return "Gaia DR3";
+		case 0:
+			return "Gaia DR1";
+		case 1:
+			return "Gaia DR2";
+		case 2:
+			return "Gaia EDR3";
+		case 4:
+			return "Gaia DR4";
+		case 5:
+			return "Gaia DR5";
+		default:
+			return "Gaia";
+	}
+}
+
 /* This function is the main interface to collect a local catalogue
    It sends a conesearch around given center, within given radius and for stars below limit_mag
    Internally, it uses get_raw_stars_from_local_catalogues which returns a list of deepStarData stars
@@ -728,6 +753,7 @@ int siril_catalog_get_stars_from_local_catalogues(siril_catalogue *siril_cat) {
 	if (siril_cat->cat_index != CAT_LOCAL_KSTARS &&
 			siril_cat->cat_index != CAT_LOCAL_GAIA_ASTRO &&
 			siril_cat->cat_index != CAT_LOCAL_GAIA_XPSAMP &&
+			siril_cat->cat_index != CAT_LOCAL_GAIA_XPCTS &&
 			siril_cat->cat_index != CAT_LOCAL_TRIX) {
 		siril_debug_print("Local cat query - Should not happen\n");
 		return 0;
@@ -738,9 +764,28 @@ int siril_catalog_get_stars_from_local_catalogues(siril_catalogue *siril_cat) {
 	double ra_mult = siril_catalog_ra_multiplier(siril_cat->cat_index);
 	double dec_mult = siril_catalog_dec_multiplier(siril_cat->cat_index);
 
-	if (siril_cat->cat_index == CAT_LOCAL_GAIA_XPSAMP) {
+	/* For the "give me sampled SPCC data" entry point, transparently route
+	 * to xpcts -> xpsampled conversion if the photometric directory holds
+	 * xp_continuous chunks. Callers requesting CAT_LOCAL_GAIA_XPCTS
+	 * explicitly skip the auto-detect. */
+	siril_cat_index xp_cat = siril_cat->cat_index;
+	if (xp_cat == CAT_LOCAL_GAIA_XPSAMP) {
+		local_gaia_photo_kind kind = detect_local_gaia_photo_kind(com.pref.catalogue_paths[5]);
+		if (kind == LOCAL_GAIA_PHOTO_XPCTS) {
+			xp_cat = CAT_LOCAL_GAIA_XPCTS;
+		} else if (kind == LOCAL_GAIA_PHOTO_MIXED) {
+			siril_log_color_message(_("Local Gaia photo dir contains both xpsamp and xpcts chunks; using xpsamp.\n"), "salmon");
+		} else if (kind == LOCAL_GAIA_PHOTO_BAD) {
+			siril_log_color_message(_("Local Gaia photo dir has unreadable headers.\n"), "red");
+			return 0;
+		} else if (kind == LOCAL_GAIA_PHOTO_NONE) {
+			return 0;
+		}
+	}
+
+	if (xp_cat == CAT_LOCAL_GAIA_XPSAMP) {
 		SourceEntryXPsamp *stars = NULL;
-		if (get_raw_stars_from_local_gaia_xpsampled_catalogue(siril_cat->center_ra, siril_cat->center_dec, siril_cat->radius, siril_cat->limitmag, &stars, &nb_stars))
+		if (get_raw_stars_from_local_gaia_xpsampled_catalogue(siril_cat->center_ra, siril_cat->center_dec, siril_cat->radius, siril_cat->limitmag, &stars, &nb_stars, &siril_cat->epoch))
 			return 0;
 		siril_cat->nbitems = (int)nb_stars;
 		siril_cat->nbincluded = (int)nb_stars;
@@ -765,7 +810,33 @@ int siril_catalog_get_stars_from_local_catalogues(siril_catalogue *siril_cat) {
 		return siril_cat->nbitems;
 	}
 
-	if (siril_cat->cat_index == CAT_LOCAL_GAIA_ASTRO && get_raw_stars_from_local_gaia_astro_catalogue(siril_cat->center_ra, siril_cat->center_dec, siril_cat->radius, siril_cat->limitmag, siril_cat->phot, &stars, &nb_stars))
+	if (xp_cat == CAT_LOCAL_GAIA_XPCTS) {
+		SourceEntryXPcts *stars = NULL;
+		if (get_raw_stars_from_local_gaia_xpcontinuous_catalogue(siril_cat->center_ra, siril_cat->center_dec, siril_cat->radius, siril_cat->limitmag, &stars, &nb_stars, &siril_cat->epoch))
+			return 0;
+		siril_cat->nbitems = (int)nb_stars;
+		siril_cat->nbincluded = (int)nb_stars;
+		siril_cat->cat_items = calloc(siril_cat->nbitems, sizeof(cat_item));
+		for (int i = 0; i < siril_cat->nbitems; i++) {
+			siril_cat->cat_items[i].xp_sampled = malloc(XPSAMPLED_LEN * sizeof(double));
+			siril_cat->cat_items[i].ra = (double)stars[i].ra_scaled * ra_mult;
+			siril_cat->cat_items[i].dec = (double)stars[i].dec_scaled * dec_mult;
+			siril_cat->cat_items[i].pmra = (double)stars[i].dra_scaled;
+			siril_cat->cat_items[i].pmdec = (double)stars[i].ddec_scaled;
+			siril_cat->cat_items[i].mag = (float)stars[i].mag_scaled * 0.001;
+			/* Reconstruct xp_sampled flux from continuous coefficients
+			 * (Gaia DR4: 51 BP + 55 RP) via the baked external-calibration
+			 * design matrices, after the DR4 input coefficient correction. */
+			xpcts_to_xpsampled(&stars[i], 0 /* full bases */, siril_cat->cat_items[i].xp_sampled);
+			siril_cat->cat_items[i].included = TRUE;
+		}
+		free(stars);
+		if (!siril_cat->nbitems)
+			return -1;
+		return siril_cat->nbitems;
+	}
+
+	if (siril_cat->cat_index == CAT_LOCAL_GAIA_ASTRO && get_raw_stars_from_local_gaia_astro_catalogue(siril_cat->center_ra, siril_cat->center_dec, siril_cat->radius, siril_cat->limitmag, siril_cat->phot, &stars, &nb_stars, &siril_cat->epoch))
 		return 0;
 
 	if (siril_cat->cat_index == CAT_LOCAL_KSTARS && get_raw_stars_from_local_catalogues(siril_cat->center_ra, siril_cat->center_dec, siril_cat->radius, siril_cat->limitmag,
