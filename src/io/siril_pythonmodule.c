@@ -2463,9 +2463,12 @@ static PythonVenvInfo* prepare_venv_environment(const gchar *venv_path, GError *
 		get_python_magic_number(com.python_magic, 9);
 		// this repopulates gui.repo_scripts and updates the script menu
 		// the reason for doing it on completion of python installation is that pyscript_version_check
-		// cannot check python script versions until it knows what module version is installed
+		// cannot check python script versions until it knows what module version is installed.
+		// Headless runs have no script menu and nothing else reads com.repo_scripts, so
+		// don't leave a detached git thread running there for nothing.
 #ifdef HAVE_LIBGIT2
-		g_thread_unref(g_thread_new("update_scripts_list", update_repo_scripts_list_and_menu_in_thread, NULL));
+		if (!com.headless)
+			g_thread_unref(g_thread_new("update_scripts_list", update_repo_scripts_list_and_menu_in_thread, NULL));
 #endif
 	}
 	g_free(module_path);
@@ -2483,6 +2486,106 @@ cleanup:
 	return NULL;
 }
 
+/* The venv initialisation runs on its own thread, and anything that wants to run
+ * a python script — or to delete the venv from under it — has to know whether
+ * that initialisation has finished.  The handle and that readiness are both
+ * shared state, so both live behind this mutex: the unlocked test-then-join this
+ * replaces raced the initialisation releasing the handle itself, which in
+ * headless mode happens on the venv thread rather than from the GTK main loop.
+ *
+ * Readiness is published as a flag rather than as the liveness of the handle,
+ * because a GThread can only be joined once and only by one caller: handing the
+ * handle to the first waiter would leave every other one free to run ahead of an
+ * initialisation that is still in flight.  The flag releases all of them, and
+ * python_init_cond is broadcast when it clears.  com.python_init_thread is then
+ * bookkeeping only — it holds the reference g_thread_new() returned until
+ * python_init_finished() drops it. */
+static GMutex python_init_mutex;
+static GCond python_init_cond;
+static gboolean python_init_in_flight = FALSE;
+/* Set once the first initialisation is started and never cleared, so that
+ * start_python_init_once() does not retry an initialisation that failed: the
+ * caller then gets the usual "python not ready" error instead of a fresh
+ * venv check on every pyscript. */
+static gboolean python_init_started = FALSE;
+static gboolean python_exit_wait_registered = FALSE;
+
+/* Upper bound on how long process exit waits for an initialisation in flight.
+ * The common case (venv already healthy) takes well under a second; this only
+ * bites when the venv is being created or packages installed, and then it
+ * stops a hung pip from wedging the exit forever.  The signal handler lowers
+ * it through python_init_limit_exit_wait(). */
+#define PYTHON_INIT_EXIT_WAIT_SECONDS 60
+static gint python_exit_wait_seconds = PYTHON_INIT_EXIT_WAIT_SECONDS;
+
+/* Block until no venv initialisation is in flight.  A no-op when none is
+ * running, and safe from any thread — including the initialisation thread
+ * itself, which reaches this through execute_startup_scripts() and by then has
+ * already cleared the flag.  waiting_message, when given, is logged only if
+ * there is actually something to wait for. */
+static void wait_for_python_init(const gchar *waiting_message) {
+	g_mutex_lock(&python_init_mutex);
+	if (python_init_in_flight && waiting_message)
+		siril_log_color_message("%s", "salmon", waiting_message);
+	while (python_init_in_flight)
+		g_cond_wait(&python_init_cond, &python_init_mutex);
+	g_mutex_unlock(&python_init_mutex);
+}
+
+/* atexit() handler, registered when the first initialisation starts.
+ *
+ * The initialisation thread launches python several times in a row with
+ * g_spawn_sync().  If the process exits while one of those children is still
+ * starting, the child is re-parented to init/launchd before it execs.  On macOS
+ * the bundled Python.app carries a parent launch constraint (CVE-2025-15523,
+ * #1957) that then kills it at launch and pops a "Python quit unexpectedly"
+ * crash report on the user's screen (#2021).  Waiting here covers every exit
+ * path at once: return from main(), exit() from the CLI's error paths, and the
+ * GUI quit handler. */
+static void wait_for_python_init_at_exit(void) {
+	gint seconds = g_atomic_int_get(&python_exit_wait_seconds);
+	if (seconds <= 0)
+		return;
+	gint64 deadline = g_get_monotonic_time() + seconds * G_TIME_SPAN_SECOND;
+	gboolean announced = FALSE;
+	/* This can run from exit() in the signal handler, on whichever thread the
+	 * signal interrupted.  That thread may hold python_init_mutex, so take it
+	 * with a trylock polled against the deadline rather than g_mutex_lock(),
+	 * which could deadlock; and if it is the initialisation thread itself there
+	 * is nothing to wait for, since it cannot finish while it is here. */
+	while (TRUE) {
+		if (g_mutex_trylock(&python_init_mutex)) {
+			if (com.python_init_thread && com.python_init_thread == g_thread_self()) {
+				g_mutex_unlock(&python_init_mutex);
+				return;
+			}
+			if (python_init_in_flight && !announced) {
+				g_printerr("%s", _("Waiting for the Python initialization to finish before exiting...\n"));
+				announced = TRUE;
+			}
+			if (python_init_in_flight)
+				g_cond_wait_until(&python_init_cond, &python_init_mutex, deadline);
+			gboolean in_flight = python_init_in_flight;
+			g_mutex_unlock(&python_init_mutex);
+			if (!in_flight)
+				return;
+		} else {
+			g_usleep(10 * G_TIME_SPAN_MILLISECOND);
+		}
+		if (g_get_monotonic_time() >= deadline) {
+			g_printerr("%s", _("Python initialization still running, exiting anyway.\n"));
+			return;
+		}
+	}
+}
+
+/* Called from the signal handler before it exits, to bound or skip the exit
+ * wait: 0 skips it, for a crash, where the initialisation thread may be the
+ * one that crashed and will never clear the flag. */
+void python_init_limit_exit_wait(guint seconds) {
+	g_atomic_int_set(&python_exit_wait_seconds, (gint) MIN(seconds, (guint) PYTHON_INIT_EXIT_WAIT_SECONDS));
+}
+
 //***********************************************************************************
 // WARNING: the following function will IMMEDIATELY kill all running python scripts,
 // delete the siril venv directory and rebuild it. Any call to this MUST be
@@ -2492,14 +2595,10 @@ cleanup:
 //***********************************************************************************
 
 void rebuild_venv() {
-	// Warn if initialization is still in progress
-	if (com.python_init_thread) {
-		siril_log_color_message(
-			_("Warning: Python initialization in progress. Waiting for it to complete...\n"),
-			"salmon");
-		g_thread_join(com.python_init_thread);
-		com.python_init_thread = NULL;
-	}
+	// The venv directory is about to be deleted, so an initialisation still
+	// building it has to be waited out, not just noticed.
+	wait_for_python_init(_("Warning: Python initialization in progress. "
+				"Waiting for it to complete...\n"));
 	gchar* venv_path = g_build_filename(g_get_user_data_dir(), "siril", "venv", NULL);
 	gchar *user_module_path = g_build_filename(g_get_user_data_dir(), "siril", ".python_module", NULL);
 	GError *error = NULL, *error2 = NULL;
@@ -2763,10 +2862,27 @@ static void execute_startup_scripts(void) {
 	}
 }
 
-gboolean python_venv_idle(gpointer user_data) {
-//	g_thread_unref(com.python_init_thread);
+/* Called by the initialisation thread at each of its exit points, once the venv
+ * is either prepared or known to have failed.  Clearing the flag here — before
+ * execute_startup_scripts() runs, and on the failure returns as well as the
+ * successful one — is what makes "not in flight" mean "com.python_version, the
+ * python magic number and the venv's environment variables are final", which is
+ * the property execute_python_script() relies on.
+ *
+ * It takes the same mutex that initialize_python_venv_in_thread() holds across
+ * g_thread_new(), so it cannot run ahead of the assignment it is releasing. */
+static void python_init_finished(void) {
+	g_mutex_lock(&python_init_mutex);
+	GThread *thread = com.python_init_thread;
 	com.python_init_thread = NULL;
-	return FALSE;
+	python_init_in_flight = FALSE;
+	g_cond_broadcast(&python_init_cond);
+	g_mutex_unlock(&python_init_mutex);
+	/* Drop the reference g_thread_new() returned.  It used to be leaked — the
+	 * g_thread_unref() was commented out — and dropping it from the thread
+	 * itself is safe: a running thread holds a reference of its own. */
+	if (thread)
+		g_thread_unref(thread);
 }
 
 /*
@@ -2783,6 +2899,7 @@ static gpointer initialize_python_venv(gpointer user_data) {
 				error ? error->message : "Unknown error");
 		g_clear_error(&error);
 		g_free(project_path);
+		python_init_finished();
 		return GINT_TO_POINTER(1);
 	}
 
@@ -2795,6 +2912,7 @@ static gpointer initialize_python_venv(gpointer user_data) {
 				prep_error ? prep_error->message : "Unknown error");
 		g_clear_error(&prep_error);		g_free(venv_path);
 		g_free(project_path);
+		python_init_finished();
 		return GINT_TO_POINTER(1);
 	}
 
@@ -2834,33 +2952,50 @@ static gpointer initialize_python_venv(gpointer user_data) {
 	}
 	g_free(venv_path);
 	g_free(project_path);
-	if (!com.headless) {
-		gdk_threads_add_idle(python_venv_idle, NULL);
+	/* The venv is ready: release the waiters before running the startup
+	 * scripts, which go through execute_python_script() on this very thread and
+	 * would otherwise wait for an initialisation that is already done. */
+	python_init_finished();
+	if (!com.headless)
 		execute_startup_scripts(); // execute any scripts marked as execute-at-startup
-	} else {
-		python_venv_idle(NULL);
-	}
 	return GINT_TO_POINTER(0);
 }
 
-void initialize_python_venv_in_thread() {
-	// Prevent multiple simultaneous initializations
-	static GMutex init_mutex;
-
-	if (!g_mutex_trylock(&init_mutex)) {
-		siril_log_color_message(_("Python initialization already in progress\n"), "salmon");
+/* Start an initialisation unless one is in flight.  Called with
+ * python_init_mutex held: holding it across the assignment orders it before the
+ * new thread's own call to python_init_finished(), which takes the same lock. */
+static void start_python_init_locked(void) {
+	if (python_init_in_flight) {
+		siril_debug_print("Python initialization already in progress\n");
 		return;
 	}
-
-	// Check if already initialized or in progress
-	if (com.python_init_thread) {
-		siril_debug_print("Python initialization thread already exists\n");
-		g_mutex_unlock(&init_mutex);
-		return;
+	if (!python_exit_wait_registered) {
+		atexit(wait_for_python_init_at_exit);
+		python_exit_wait_registered = TRUE;
 	}
-
+	python_init_started = TRUE;
+	python_init_in_flight = TRUE;
 	com.python_init_thread = g_thread_new("initialize python venv", initialize_python_venv, NULL);
-	g_mutex_unlock(&init_mutex);
+}
+
+void initialize_python_venv_in_thread() {
+	/* Blocking rather than a trylock: the critical section is a flag check and
+	 * a g_thread_new(), and a caller that lost the trylock used to return
+	 * having neither started an initialisation nor waited for one. */
+	g_mutex_lock(&python_init_mutex);
+	start_python_init_locked();
+	g_mutex_unlock(&python_init_mutex);
+}
+
+/* Start the initialisation if it has never been started.  The GUI starts it at
+ * launch; headless runs (siril-cli, siril -s, pipe mode) leave it until the first
+ * Python script needs it, which saves the five or six python launches of the
+ * venv check on every call that never runs Python. */
+static void start_python_init_once(void) {
+	g_mutex_lock(&python_init_mutex);
+	if (!python_init_started)
+		start_python_init_locked();
+	g_mutex_unlock(&python_init_mutex);
 }
 
 void shutdown_python_communication(CommunicationState *commstate) {
@@ -2990,22 +3125,26 @@ gboolean pyc_matches_magic(const char *pyc_path, const char *expected_hex_magic)
 void execute_python_script(gchar* script_name, gboolean from_file, gboolean sync,
 						gchar** argv_script, gboolean is_temp_file, gboolean from_cli,
 						gboolean debug_mode) {
+	/* Wait for the initialisation whenever one is in flight, rather than only
+	 * when com.python_version is still unset: the version is assigned early in
+	 * the venv setup, while the venv's environment variables are only exported
+	 * at the end of it, so testing the version alone let a script launch python
+	 * against a half-prepared environment.  Headless runs start it lazily, so
+	 * the first script to get here kicks it off. */
+	start_python_init_once();
+	wait_for_python_init(NULL);
+
 	version_number none = { 0 };
 	if (compare_version(none, com.python_version) >= 0) {
-		if (com.python_init_thread) {
-			g_thread_join(com.python_init_thread); // wait for python initialization to start
-			com.python_init_thread = NULL;
-		} else {
-			siril_log_color_message(_("Error: python not ready yet. This may happen at first run "
-					"if the python venv and module setup has not yet completed. Please wait a short "
-					"time for a completion message in the log and try again.\n"), "red");
-			// Clean up the temporary file if it's one
-			if (is_temp_file && script_name) {
-				g_unlink(script_name);
-				g_free(script_name);
-			}
-			return;
-		}
+		siril_log_color_message(_("Error: python not ready yet. This may happen at first run "
+				"if the python venv and module setup has not yet completed. Please wait a short "
+				"time for a completion message in the log and try again.\n"), "red");
+		// Clean up the temporary file if it's one; script_name is owned by this
+		// function either way, so it is freed on every path
+		if (is_temp_file && script_name)
+			g_unlink(script_name);
+		g_free(script_name);
+		return;
 	}
 
 	// Generate a unique connection path for the pipe or socket for this script
@@ -3105,6 +3244,10 @@ void execute_python_script(gchar* script_name, gboolean from_file, gboolean sync
 	// Set from_cli env
 	if (from_cli)
 		env = g_environ_setenv(env, "SIRIL_PYTHON_CLI", "1", TRUE);
+
+	//Set siril_headless env
+	if (com.headless)
+		env = g_environ_setenv(env, "SIRIL_HEADLESS", "1", TRUE);
 
 	// Set from_cli env
 	if (debug_mode)
@@ -3227,27 +3370,12 @@ void execute_python_script(gchar* script_name, gboolean from_file, gboolean sync
 	cleanup->is_temp_file = is_temp_file;
 	cleanup->python_conn = commstate.python_conn;
 
-	if (sync) {
-		// Cross-platform process waiting
-#ifdef _WIN32
-		// Use Windows-specific waiting
-		HANDLE process_handle = (HANDLE) child_pid;
-		if (process_handle != NULL) {
-			WaitForSingleObject(process_handle, INFINITE);
-			CloseHandle(process_handle);
-		}
-#else
-		// Use POSIX waitpid
-		gint status;
-		waitpid(child_pid, &status, 0);
-#endif
-		// Handle cleanup directly
-		python_process_cleanup(child_pid, 0, cleanup);
-	} else {
-		// Set up child process monitoring with cleanup
-		g_child_watch_add(child_pid, python_process_cleanup, cleanup);
-	}
-
+	/* Start reading the child's stdout and stderr before waiting for it.
+	 * In sync mode nothing else drains the pipes: if they were only read
+	 * after waitpid() returned, a script writing more than the pipe buffer
+	 * holds would block forever in write() and Siril would wait forever for
+	 * it to exit. Reading them now also streams the output live instead of
+	 * logging it all once the script has finished. */
 	// Create input streams with appropriate flags
 	GInputStream *stdout_stream = NULL;
 	GInputStream *stderr_stream = NULL;
@@ -3284,7 +3412,35 @@ void execute_python_script(gchar* script_name, gboolean from_file, gboolean sync
 	g_thread_unref(stdout_thread);
 	g_thread_unref(stderr_thread);
 
-	siril_debug_print("Python script launched asynchronously with PID %d\n", child_pid);
+	siril_debug_print("Python script launched %s with PID %d\n",
+			sync ? "synchronously" : "asynchronously", child_pid);
+
+	if (sync) {
+		// Cross-platform process waiting
+#ifdef _WIN32
+		// Use Windows-specific waiting
+		HANDLE process_handle = (HANDLE) child_pid;
+		if (process_handle != NULL) {
+			WaitForSingleObject(process_handle, INFINITE);
+			CloseHandle(process_handle);
+		}
+#else
+		// Use POSIX waitpid
+		gint status = 0;
+		while (waitpid(child_pid, &status, 0) == -1 && errno == EINTR);
+#endif
+		// Handle cleanup directly. The monitor threads own the pipe fds and
+		// exit by themselves at EOF.
+#ifdef _WIN32
+		python_process_cleanup(child_pid, 0, cleanup);
+#else
+		python_process_cleanup(child_pid, status, cleanup);
+#endif
+	} else {
+		// Set up child process monitoring with cleanup
+		g_child_watch_add(child_pid, python_process_cleanup, cleanup);
+	}
+
 	g_free(working_dir);
 	g_strfreev(env);
 

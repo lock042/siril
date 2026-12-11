@@ -49,14 +49,15 @@
 
 static gboolean should_use_keyword(const fits *fit, KeywordInfo keyword) {
 
+	/* depends on the output BITPIX, which may differ from the data type */
 	if (g_strcmp0(keyword.key, "MIPS-HI") == 0) {
-		return (fit->type == DATA_USHORT);
+		return (fit->bitpix != FLOAT_IMG);
 	} else if (g_strcmp0(keyword.key, "MIPS-LO") == 0) {
-		return (fit->type == DATA_USHORT);
+		return (fit->bitpix != FLOAT_IMG);
 	} else if (g_strcmp0(keyword.key, "MIPS-FLO") == 0) {
-		return (fit->type == DATA_FLOAT);
+		return (fit->bitpix == FLOAT_IMG);
 	} else if (g_strcmp0(keyword.key, "MIPS-FHI") == 0) {
-		return (fit->type == DATA_FLOAT);
+		return (fit->bitpix == FLOAT_IMG);
 	} else if (g_strcmp0(keyword.key, "ROWORDER") == 0) {
 		return ((g_strcmp0(fit->keywords.row_order, "BOTTOM-UP") == 0)
 				|| (g_strcmp0(fit->keywords.row_order, "TOP-DOWN") == 0));
@@ -223,19 +224,14 @@ static void dec_handler_read(fits *fit, const char *comment, KeywordInfo *info) 
 
 }
 
+/* MIPS-FLO/FHI are derived from hi/lo, which hold the current display cutoffs */
 static void flo_handler_save(fits *fit, KeywordInfo *info) {
-	if (!fit->keywords.hi && (fit->orig_bitpix == FLOAT_IMG || fit->orig_bitpix == DOUBLE_IMG)) {
+	if (fit->bitpix == FLOAT_IMG && fit->keywords.hi) {
 		fit->keywords.flo = ushort_to_float_range(fit->keywords.lo);
-	}
-}
-
-static void fhi_handler_save(fits *fit, KeywordInfo *info) {
-	if (!fit->keywords.hi && (fit->orig_bitpix == FLOAT_IMG || fit->orig_bitpix == DOUBLE_IMG)) {
 		fit->keywords.fhi = ushort_to_float_range(fit->keywords.hi);
-	}
-	if (fit->keywords.fhi == 0.0) {
-		fit->keywords.fhi = DEFAULT_FLOAT_VALUE;
+	} else {
 		fit->keywords.flo = DEFAULT_FLOAT_VALUE;
+		fit->keywords.fhi = DEFAULT_FLOAT_VALUE;
 	}
 }
 
@@ -300,7 +296,7 @@ KeywordInfo *initialize_keywords(fits *fit, GHashTable **hash) {
 			KEYWORD_PRIMARY( "image", "MIPS-LO", KTYPE_USHORT, "Upper visualization cutoff", &(fit->keywords.lo), NULL, NULL),
 			KEYWORD_SECONDA( "image", "CBLACK", KTYPE_USHORT, "Upper visualization cutoff", &(fit->keywords.lo), NULL, NULL),
 			KEYWORD_PRIMARY( "image", "MIPS-FLO", KTYPE_FLOAT, "Lower visualization cutoff", &(fit->keywords.flo), flo_handler_read, flo_handler_save),
-			KEYWORD_PRIMARY( "image", "MIPS-FHI", KTYPE_FLOAT, "Upper visualization cutoff", &(fit->keywords.fhi), fhi_handler_read, fhi_handler_save),
+			KEYWORD_PRIMARY( "image", "MIPS-FHI", KTYPE_FLOAT, "Upper visualization cutoff", &(fit->keywords.fhi), fhi_handler_read, NULL),
 			/* ATTENTION: PROGRAM MUST BE BEFORE DATAMAX */
 			KEYWORD_PRIMARY( "image", "PROGRAM", KTYPE_STR, "Software that created this HDU", &(fit->keywords.program), NULL, program_handler_save),
 			KEYWORD_SECONDA( "image", "SWCREATE", KTYPE_STR, "Software that created this HDU", &(fit->keywords.program), NULL, NULL),
@@ -689,40 +685,37 @@ int save_wcs_keywords(fits *fit) {
 
 	if (fit->keywords.wcslib) {
 		gboolean has_sip = fit->keywords.wcslib->lin.dispre != NULL; // we don't handle the disseq terms for now
-		if (!has_sip) {// no distortions
-			fits_update_key(fit->fptr, TSTRING, "CTYPE1", "RA---TAN", "TAN (gnomic) projection", &status);
-			status = 0;
-			fits_update_key(fit->fptr, TSTRING, "CTYPE2", "DEC--TAN", "TAN (gnomic) projection", &status);
-			status = 0;
-		} else {
-			fits_update_key(fit->fptr, TSTRING, "CTYPE1", "RA---TAN-SIP", "TAN (gnomic) projection + SIP distortions", &status);
-			status = 0;
-			fits_update_key(fit->fptr, TSTRING, "CTYPE2", "DEC--TAN-SIP", "TAN (gnomic) projection + SIP distortions", &status);
-			status = 0;
-		}
+		gchar *comment = g_strdup_printf("%s projection%s", fit->keywords.wcslib->cel.prj.code,
+						has_sip ? " + SIP distortions" : "");
+		fits_update_key(fit->fptr, TSTRING, "CTYPE1", fit->keywords.wcslib->ctype[0], comment, &status);
+		status = 0;
+		fits_update_key(fit->fptr, TSTRING, "CTYPE2", fit->keywords.wcslib->ctype[1], comment, &status);
+		g_free(comment);
 		status = 0;
 		fits_update_key(fit->fptr, TSTRING, "CUNIT1", "deg","Unit of coordinates", &status);
 		status = 0;
 		fits_update_key(fit->fptr, TSTRING, "CUNIT2", "deg","Unit of coordinates", &status);
 		status = 0;
-		fits_update_key(fit->fptr, TDOUBLE, "EQUINOX", &(fit->keywords.wcslib->equinox),	"Equatorial equinox", &status);
-		status = 0;
+		if (fit->keywords.wcslib->equinox != UNDEFINED) {
+			fits_update_key(fit->fptr, TDOUBLE, "EQUINOX", &(fit->keywords.wcslib->equinox),	"Equatorial equinox", &status);
+			status = 0;
+		}
 		fits_update_key(fit->fptr, TDOUBLE, "CRPIX1", &(fit->keywords.wcslib->crpix[0]), "Axis1 reference pixel", &status);
 		status = 0;
 		fits_update_key(fit->fptr, TDOUBLE, "CRPIX2", &(fit->keywords.wcslib->crpix[1]), "Axis2 reference pixel", &status);
 		status = 0;
-		fits_update_key(fit->fptr, TDOUBLE, "CRVAL1", &(fit->keywords.wcslib->crval[0]), "[deg] Axis1 reference value", &status);
+		fits_update_key(fit->fptr, TDOUBLE, "CRVAL1", &(fit->keywords.wcslib->crval[0]), "[deg] Axis1 reference value", &status);
 		status = 0;
-		fits_update_key(fit->fptr, TDOUBLE, "CRVAL2", &(fit->keywords.wcslib->crval[1]), "[deg] Axis2 reference value", &status);
+		fits_update_key(fit->fptr, TDOUBLE, "CRVAL2", &(fit->keywords.wcslib->crval[1]), "[deg] Axis2 reference value", &status);
 		if (fit->keywords.wcslib->lonpole) {
 			status = 0;
 			fits_update_key(fit->fptr, TDOUBLE, "LONPOLE", &(fit->keywords.wcslib->lonpole), "Native longitude of celestial pole", &status);
 		}
 		if (com.pref.wcs_formalism == WCS_FORMALISM_1) {
 			status = 0;
-			fits_update_key(fit->fptr, TDOUBLE, "CDELT1", &(fit->keywords.wcslib->cdelt[0]), "[deg] X pixel size", &status);
+			fits_update_key(fit->fptr, TDOUBLE, "CDELT1", &(fit->keywords.wcslib->cdelt[0]), "[deg] X pixel size", &status);
 			status = 0;
-			fits_update_key(fit->fptr, TDOUBLE, "CDELT2", &(fit->keywords.wcslib->cdelt[1]), "[deg] Y pixel size", &status);
+			fits_update_key(fit->fptr, TDOUBLE, "CDELT2", &(fit->keywords.wcslib->cdelt[1]), "[deg] Y pixel size", &status);
 			status = 0;
 			fits_update_key(fit->fptr, TDOUBLE, "PC1_1", &(fit->keywords.wcslib->pc[0]), "Linear transformation matrix (1, 1)", &status);
 			status = 0;
@@ -1270,6 +1263,7 @@ static int keywords_finalize_hook(struct generic_seq_args *arg) {
 		writeseqfile(arg->seq);
 finish:
 	free(kargs->FITS_key);
+	free(kargs->newkey);
 	free(kargs->value);
 	free(kargs->comment);
 	free(kargs);

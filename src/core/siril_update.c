@@ -38,6 +38,7 @@
 #include "gui/message_dialog.h"
 #include "gui/progress_and_log.h"
 #include "gui/photometric_cc.h"
+#include "algos/photometric_cc.h" /* spcc_set_mirror_list() */
 
 #define SIRIL_DOMAIN "https://siril.org/"
 #define SIRIL_VERSIONS SIRIL_DOMAIN"siril_versions.json"
@@ -46,10 +47,10 @@
 #define BRANCH "master"
 #define SIRIL_NOTIFICATIONS "notifications/siril_notifications.json"
 #define SPCC_MIRRORS "notifications/spcc_mirrors.json"
+#define SPCC_MIRRORS_V2 "notifications/spcc_mirrors_v2.json"
 
 #endif
 
-extern gchar** spcc_mirrors;
 
 // ============================================================================
 // UTILITY FUNCTIONS - Independent of libcurl
@@ -717,14 +718,43 @@ void siril_check_notifications(gboolean verbose) {
 	g_thread_new("siril-notifications", fetch_url_async, args);
 }
 
-// Parse SPCC mirrors JSON and populate the global string vector
-static int parseJsonSpccMirrors(const char *jsonString) {
-	// Free existing catalogues if any
-	if (spcc_mirrors) {
-		g_strfreev(spcc_mirrors);
-		spcc_mirrors = NULL;
-	}
+/* SPCC mirror lists.
+ *
+ * notifications/spcc_mirrors.json is the legacy list, read by Siril 1.4.5 and
+ * earlier: a JSON array of { "url", "description" } objects, every one of which
+ * those versions take to serve the Gaia DR3 catalogue. It must therefore only
+ * list mirrors that serve DR3, and is kept for them.
+ *
+ * notifications/spcc_mirrors_v2.json has the same layout, plus an optional
+ * "releases" array per entry naming the Gaia releases the mirror serves
+ * ("DR3", "DR4"), so that the DR3 and DR4 catalogues can live on different
+ * mirrors (they do not both fit in one Zenodo record). An entry without
+ * "releases" may serve either and is probed for both; an entry whose
+ * "releases" names none that this version knows (a future release) is
+ * skipped. This version reads v2, and falls back to the legacy list (all
+ * entries untagged) if v2 can neither be downloaded nor read from the cache.
+ * Each list is cached in the config directory under its own name, as several
+ * versions of Siril may share it.
+ */
 
+static int parse_spcc_mirror_releases(yyjson_val *array) {
+	int releases = 0;
+	size_t idx, max;
+	yyjson_val *val;
+	yyjson_arr_foreach(array, idx, max, val) {
+		const char *name = yyjson_get_str(val);
+		if (!name)
+			continue;
+		if (!g_ascii_strcasecmp(name, "DR3"))
+			releases |= SPCC_RELEASE_DR3;
+		else if (!g_ascii_strcasecmp(name, "DR4"))
+			releases |= SPCC_RELEASE_DR4;
+	}
+	return releases;
+}
+
+// Parse SPCC mirrors JSON (either version) and set the mirror list
+static int parseJsonSpccMirrors(const char *jsonString) {
 	// Parse JSON from string using yyjson
 	yyjson_doc *doc = yyjson_read(jsonString, strlen(jsonString), YYJSON_READ_NOFLAG);
 	if (!doc) {
@@ -746,8 +776,10 @@ static int parseJsonSpccMirrors(const char *jsonString) {
 		return 1;
 	}
 
-	// Allocate string vector (NULL-terminated)
-	spcc_mirrors = g_new0(gchar *, length + 1);
+	// Allocate parallel vectors (string ones NULL-terminated)
+	gchar **urls = g_new0(gchar *, length + 1);
+	gchar **descs = g_new0(gchar *, length + 1);
+	int *releases = g_new0(int, length + 1);
 
 	// Iterate over mirror entries
 	size_t valid_count = 0;
@@ -767,102 +799,202 @@ static int parseJsonSpccMirrors(const char *jsonString) {
 			continue;
 		}
 
-		// Store the URL in the string vector
-		spcc_mirrors[valid_count] = g_strdup(url);
+		// Optional: the Gaia releases served (absent = unspecified)
+		int rel = 0;
+		yyjson_val *rel_val = yyjson_obj_get(mirror, "releases");
+		if (yyjson_is_arr(rel_val)) {
+			rel = parse_spcc_mirror_releases(rel_val);
+			if (!rel) {
+				siril_debug_print("SPCC mirror %s serves no known Gaia release, skipped\n", url);
+				continue;
+			}
+		}
+
+		urls[valid_count] = g_strdup(url);
+		descs[valid_count] = g_strdup(description);
+		releases[valid_count] = rel;
 		valid_count++;
 
-		siril_debug_print("SPCC mirror %zu: %s (%s)\n", valid_count, url, description);
+		siril_debug_print("SPCC mirror %zu: %s (%s), releases:%s%s%s\n", valid_count, url, description,
+				rel ? "" : " unspecified",
+				rel & SPCC_RELEASE_DR3 ? " DR3" : "", rel & SPCC_RELEASE_DR4 ? " DR4" : "");
 	}
 
 	// Clean up
 	yyjson_doc_free(doc);
 
 	if (valid_count == 0) {
-		g_strfreev(spcc_mirrors);
-		spcc_mirrors = NULL;
+		g_strfreev(urls);
+		g_strfreev(descs);
+		g_free(releases);
 		siril_log_color_message(_("Error parsing SPCC mirrors JSON: No valid mirrors found\n"), "red");
 		return 1;
 	}
-
-	// siril_log_message(_("Successfully loaded %zu SPCC mirror(s)\n"), valid_count);
+	/* Replacing the list invalidates the per-catalogue mirror probe */
+	spcc_set_mirror_list(urls, descs, releases);
 	return 0;
 }
 
-static gboolean end_spcc_mirrors_idle(gpointer p) {
-	fetch_url_async_data *args = (fetch_url_async_data *) p;
-	if (!args->content)
-		goto end_spcc_mirrors_error;
+/* Set once the up-to-date mirror list has been fetched in this session. Set
+ * by the GUI thread or by the spcc command's thread, hence atomic. */
+static gint spcc_mirrors_fetched = FALSE;
+/* Whether the GUI's async fetch is running (GUI thread only) */
+static gboolean spcc_mirrors_fetching = FALSE;
 
-	// Cache the JSON locally
-	gchar *spcc_mirror_path = g_build_path(G_DIR_SEPARATOR_S, siril_get_config_dir(),"siril", "spcc_mirrors.json", NULL);
-	GError *error = NULL;
-
-	if (g_file_set_contents(spcc_mirror_path, args->content, -1, &error)) {
-		siril_debug_print("Wrote spcc_mirrors.json file at %s\n", spcc_mirror_path);
-	} else {
-		// Handle error
-		siril_debug_print("Failed to write spcc_mirrors.json file: %s\n", error->message);
-		g_error_free(error);
-	}
-
-	// Parse JSON file and populate spcc_mirrors
-	if (parseJsonSpccMirrors(args->content) != 0) {
-		siril_log_message(_("Error fetching or parsing SPCC mirrors JSON file from URL\n"));
-		goto end_spcc_mirrors_error;
-	}
-	/* pre-check the Gaia archive status */
-	check_gaia_archive_status();
-
-
-end_spcc_mirrors_error:
-	set_cursor_waiting(FALSE);
-	/* free data */
-	free(args->content);
-	free(args);
-	set_progress_bar_data(PROGRESS_TEXT_RESET, PROGRESS_RESET);
-	stop_processing_thread();
-	return FALSE;
+/* file is SPCC_MIRRORS or SPCC_MIRRORS_V2 */
+static gchar *spcc_mirrors_url(const char *file) {
+	return g_strdup_printf("%s/%s/%s", GITLAB_URL, BRANCH, file);
 }
 
-void siril_check_spcc_mirrors(gboolean verbose) {
-	// Try to read the local cached version of the SPCC mirrors file
-	gchar *spcc_mirror_path = g_build_path(G_DIR_SEPARATOR_S, siril_get_config_dir(), "siril", "spcc_mirrors.json", NULL);
-	if (g_file_test(spcc_mirror_path, G_FILE_TEST_EXISTS)) {
+static gchar *spcc_mirrors_cache_path(const char *file) {
+	gchar *base = g_path_get_basename(file);
+	gchar *path = g_build_filename(siril_get_config_dir(), "siril", base, NULL);
+	g_free(base);
+	return path;
+}
+
+/* Parses a cached list. Returns 0 if it was read and valid. */
+static int read_spcc_mirrors_cache(const char *file) {
+	gchar *path = spcc_mirrors_cache_path(file);
+	int retval = 1;
+	if (g_file_test(path, G_FILE_TEST_EXISTS)) {
 		gchar *content = NULL;
 		gsize length;
 		GError *error = NULL;
-		if (g_file_get_contents(spcc_mirror_path, &content, &length, &error)) {
-			if (parseJsonSpccMirrors(content))
-				siril_debug_print("Failed to parse spcc_mirrors.json file\n");
+		if (g_file_get_contents(path, &content, &length, &error)) {
+			retval = parseJsonSpccMirrors(content);
+			if (retval)
+				siril_debug_print("Failed to parse %s\n", path);
 			else
-				siril_debug_print("Read spcc_mirrors.json file at %s\n", spcc_mirror_path);
+				siril_debug_print("Read %s\n", path);
 			g_free(content);
 		} else {
-			// Handle error
-			siril_debug_print("Failed to read spcc_mirrors.json: %s", error->message);
+			siril_debug_print("Failed to read %s: %s\n", path, error->message);
 			g_error_free(error);
 		}
 	}
-	g_free(spcc_mirror_path);
+	g_free(path);
+	return retval;
+}
 
-	if (!is_online()) {
-		siril_log_color_message(_("Siril is in offline mode, cannot check SPCC mirrors.\n"), "red");
-		return;
+/* Parses a downloaded list and, if it is valid, caches it. Returns 0 on success. */
+static int apply_spcc_mirrors_download(const char *file, const char *content) {
+	if (!content || !*content || parseJsonSpccMirrors(content))
+		return 1;
+	gchar *path = spcc_mirrors_cache_path(file);
+	GError *error = NULL;
+	if (g_file_set_contents(path, content, -1, &error)) {
+		siril_debug_print("Wrote %s\n", path);
+	} else {
+		siril_debug_print("Failed to write %s: %s\n", path, error->message);
+		g_error_free(error);
 	}
+	g_free(path);
+	g_atomic_int_set(&spcc_mirrors_fetched, TRUE);
+	return 0;
+}
 
+static gboolean end_spcc_mirrors_idle(gpointer p);
+
+static void fetch_spcc_mirrors_async(const char *file, gboolean verbose) {
 	fetch_url_async_data *args = calloc(1, sizeof(fetch_url_async_data));
-	GString *url = g_string_new(GITLAB_URL);
-	g_string_append_printf(url, "/%s/%s", BRANCH, SPCC_MIRRORS);
-	args->url = g_string_free(url, FALSE);
+	args->url = spcc_mirrors_url(file);
 	siril_debug_print("SPCC mirrors URL: %s\n", args->url);
 	args->content = NULL;
 	args->verbose = verbose;
 	args->idle_function = end_spcc_mirrors_idle;
+	/* this is a graphical operation, we don't use the main processing
+	 * thread for it, it could block file opening */
+	g_thread_unref(g_thread_new("siril-spcc-mirrors", fetch_url_async, args));
+}
+
+/* Whether the running async fetch is of the legacy list (fetched if v2 fails) */
+static gboolean spcc_mirrors_async_legacy = FALSE;
+/* Whether the list in use came from the v2 cache: if so, it is better than the
+ * legacy list, which may lack mirrors, when v2 cannot be downloaded */
+static gboolean spcc_mirrors_v2_cached = FALSE;
+
+static gboolean end_spcc_mirrors_idle(gpointer p) {
+	fetch_url_async_data *args = (fetch_url_async_data *) p;
+	gboolean done = TRUE;
+	if (!apply_spcc_mirrors_download(spcc_mirrors_async_legacy ? SPCC_MIRRORS : SPCC_MIRRORS_V2, args->content)) {
+		/* fetched */
+	} else if (!spcc_mirrors_async_legacy && spcc_mirrors_v2_cached) {
+		siril_debug_print("SPCC mirrors v2 list unavailable, keeping the cached one\n");
+	} else if (!spcc_mirrors_async_legacy) {
+		siril_debug_print("SPCC mirrors v2 list unavailable, trying the legacy list\n");
+		spcc_mirrors_async_legacy = TRUE;
+		fetch_spcc_mirrors_async(SPCC_MIRRORS, args->verbose);
+		done = FALSE;
+	} else {
+		siril_log_message(_("Error fetching or parsing SPCC mirrors JSON file from URL, using the cached or built-in list\n"));
+	}
+
+	if (done) {
+		spcc_mirrors_fetching = FALSE;
+		/* probe the mirrors of whichever list is now in use */
+		check_gaia_archive_status();
+	}
+	/* This may run while a processing thread is: do not touch it, the
+	 * cursor or the progress bar text */
+	free(args->content);
+	free(args);
+	return FALSE;
+}
+
+/* GUI thread only, called when the SPCC dialog opens or its status is
+ * rechecked. Fetches the mirror list if that has not been done in this
+ * session, then probes the mirrors and updates the dialog's status
+ * (check_gaia_archive_status()); both happen off the GUI thread. */
+void siril_check_spcc_mirrors(gboolean verbose) {
+	if (spcc_mirrors_fetching)
+		return;	/* the running fetch will probe when it ends */
+	if (g_atomic_int_get(&spcc_mirrors_fetched) || !is_online()) {
+		check_gaia_archive_status();	/* also reports offline mode */
+		return;
+	}
+
+	// Use the locally cached list until a fresh one is fetched
+	spcc_mirrors_v2_cached = !read_spcc_mirrors_cache(SPCC_MIRRORS_V2);
+	if (!spcc_mirrors_v2_cached)
+		read_spcc_mirrors_cache(SPCC_MIRRORS);
 
 	siril_log_message(_("Checking SPCC mirrors...\n"));
+	spcc_mirrors_fetching = TRUE;
+	spcc_mirrors_async_legacy = FALSE;
+	fetch_spcc_mirrors_async(SPCC_MIRRORS_V2, verbose);
+}
 
-	// this is a graphical operation, we don't use the main processing thread for it, it could block file opening
-	g_thread_new("siril-spcc-mirrors", fetch_url_async, args);
+/* Returns 0 if the list was fetched, parsed and cached */
+static int fetch_spcc_mirrors_sync(const char *file) {
+	gchar *url = spcc_mirrors_url(file);
+	siril_debug_print("SPCC mirrors URL: %s\n", url);
+	gsize length = 0;
+	int interror = 0;
+	char *content = fetch_url(url, &length, &interror, TRUE);
+	g_free(url);
+	int retval = (interror || length < 1) ? 1 : apply_spcc_mirrors_download(file, content);
+	free(content);
+	return retval;
+}
+
+/* Synchronous variant for the spcc command, which needs the mirror list
+ * before it can tell which remote catalogues are available. Uses the list
+ * fetched earlier in the session (by the SPCC dialog or an earlier spcc
+ * command) if there is one,
+ * otherwise fetches it now, falling back to the locally cached copy. In each
+ * case the v2 list is preferred to the legacy one. */
+void siril_check_spcc_mirrors_sync(void) {
+	if (g_atomic_int_get(&spcc_mirrors_fetched))
+		return;
+	gboolean online = is_online();
+	if (online && !fetch_spcc_mirrors_sync(SPCC_MIRRORS_V2))
+		return;
+	if (!read_spcc_mirrors_cache(SPCC_MIRRORS_V2))
+		return;
+	if (online && !fetch_spcc_mirrors_sync(SPCC_MIRRORS))
+		return;
+	read_spcc_mirrors_cache(SPCC_MIRRORS);
 }
 
 #endif // HAVE_LIBCURL

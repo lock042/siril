@@ -375,8 +375,12 @@ siril_common_SOURCES = \
 	io/fits_sequence.h \
 	io/FITS_symlink.c \
 	io/FITS_symlink.h \
+	io/healpix/gaia_xp_design.c \
+	io/healpix/gaia_xp_design.h \
 	io/healpix/healpix.cpp \
 	io/healpix/healpix_cat.h \
+	io/healpix/xp_continuous.cpp \
+	io/healpix/xp_continuous.h \
 	io/image_format_fits.c \
 	io/image_format_fits.h \
 	io/image_formats_internal.c \
