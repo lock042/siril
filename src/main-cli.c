@@ -217,12 +217,13 @@ static void siril_app_activate(GApplication *application) {
 	curl_global_init(CURL_GLOBAL_ALL);
 #endif
 
-	/* Start the python venv initialisation BEFORE the script runs.  This used
-	 * to sit after execute_script() / read_pipe(), so com.python_init_thread
-	 * was still NULL for the whole script and every `pyscript` failed with
-	 * "python not ready yet".  See main.c for the details. */
-	if (!main_option_sync_spcc)
-		initialize_python_venv_in_thread();
+	/* The python venv initialisation is not started here: the first `pyscript`
+	 * starts it and waits for it (execute_python_script()).  Starting it
+	 * eagerly cost five or six python launches on every call, and on macOS a
+	 * run that ended while one was still starting left an orphaned python that
+	 * the bundle's launch constraint killed, with a crash report each time
+	 * (#2021).  An initialisation in flight at exit is waited for by an
+	 * atexit() handler. */
 
 	initialize_profiles_and_transforms(); // color management
 

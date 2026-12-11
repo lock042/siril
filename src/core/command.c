@@ -15670,6 +15670,15 @@ int process_pyscript(int nb) {
 		arg_offset = 2;
 	}
 
+	/* Scripts run synchronously by design, and a headless Siril may exit as
+	 * soon as the command returns, leaving the python child orphaned.  -async
+	 * used to be silently ignored in a script (the thread was joined anyway);
+	 * reject it so the caller is not misled about what it does. */
+	if (async && (com.script || com.headless)) {
+		siril_log_error(_("pyscript -async cannot be used in a script or in headless mode\n"));
+		return CMD_ARG_ERROR;
+	}
+
 	// Ensure we still have a script name
 	if (nb < arg_offset) {
 		return CMD_GENERIC_ERROR;
