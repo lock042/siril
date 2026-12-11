@@ -778,7 +778,13 @@ static int parseJsonSpccMirrors(const char *jsonString) {
 			}
 		}
 
-		urls[valid_count] = g_strdup(url);
+		// Store the URL stripped of any trailing slash so the later
+		// "base/filename" concatenation cannot produce a double slash.
+		gchar *mirror_url = g_strdup(url);
+		size_t mirror_len = strlen(mirror_url);
+		while (mirror_len > 0 && mirror_url[mirror_len - 1] == '/')
+			mirror_url[--mirror_len] = '\0';
+		urls[valid_count] = mirror_url;
 		descs[valid_count] = g_strdup(description);
 		releases[valid_count] = rel;
 		valid_count++;
