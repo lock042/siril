@@ -190,6 +190,65 @@ static gboolean have_catalog(const gchar *code) {
 	return exists;
 }
 
+/* A territory subtag: two letters ("TW") or three digits ("419"). A script
+ * subtag ("Hant") has four letters and is told apart by that. */
+static gboolean is_region_subtag(const gchar *s) {
+	gsize len = strlen(s);
+	if (len == 2)
+		return g_ascii_isalpha(s[0]) && g_ascii_isalpha(s[1]);
+	if (len == 3)
+		return g_ascii_isdigit(s[0]) && g_ascii_isdigit(s[1]) && g_ascii_isdigit(s[2]);
+	return FALSE;
+}
+
+/* Split a locale code as the platform spells it ("zh_Hant_HK", "nl_NL", "de")
+ * into its subtags. *script and *region point into the returned vector, or are
+ * NULL when absent. Free the vector with g_strfreev(). */
+static gchar **split_locale_code(const gchar *code, const gchar **script, const gchar **region) {
+	gchar **parts = g_strsplit(code, "_", -1);
+	*script = NULL;
+	*region = NULL;
+	for (guint i = 1; parts[i]; i++) {
+		if (strlen(parts[i]) == 4)
+			*script = parts[i];
+		else if (is_region_subtag(parts[i]))
+			*region = parts[i];
+	}
+	return parts;
+}
+
+/* The region whose catalog to prefer for this language. It is the territory
+ * asked for, except for Chinese, where we have zh_CN (Simplified) and zh_TW
+ * (Traditional) and what decides between them is the script: Hong Kong and
+ * Macau read Traditional (zh_Hant_HK), Singapore reads Simplified. */
+static const gchar *catalog_region(const gchar *lang, const gchar *script, const gchar *region) {
+	if (g_ascii_strcasecmp(lang, "zh"))
+		return region;
+	if (script && !g_ascii_strcasecmp(script, "Hant"))
+		return "TW";
+	if (script && !g_ascii_strcasecmp(script, "Hans"))
+		return "CN";
+	if (region && (!g_ascii_strcasecmp(region, "HK") || !g_ascii_strcasecmp(region, "MO")))
+		return "TW";
+	if (region && !g_ascii_strcasecmp(region, "SG"))
+		return "CN";
+	return region;
+}
+
+/* @code in the form gettext understands, language[_REGION]. gettext knows
+ * nothing of script subtags, so "zh_Hant_HK" would never find a zh_HK catalog;
+ * written "zh_HK" it finds GTK's. Chinese given a script but no region
+ * ("zh_Hant") gets the region its script implies. */
+static gchar *posix_locale_code(const gchar *code) {
+	const gchar *script, *region;
+	gchar **parts = split_locale_code(code, &script, &region);
+	if (!region)
+		region = catalog_region(parts[0], script, NULL);
+	gchar *posix = region ? g_strdup_printf("%s_%s", parts[0], region) : g_strdup(parts[0]);
+	g_strfreev(parts);
+	return posix;
+}
+
 /* Find the catalog that serves @code, which is a locale code as the platform
  * spells it ("nl_NL", "de_CH", "zh_Hant_TW"). An exact match wins; failing
  * that any catalog for the same language will do, because gettext strips the
@@ -198,14 +257,16 @@ static gboolean have_catalog(const gchar *code) {
  * translated. Returns the catalog name, or NULL if we have none.
  */
 static gchar *find_catalog_for(const gchar *code) {
-	if (have_catalog(code))
-		return g_strdup(code);
+	gchar *posix = posix_locale_code(code);
+	gboolean exact = have_catalog(posix);
+	if (exact)
+		return posix;
+	g_free(posix);
 
-	gchar **parts = g_strsplit(code, "_", -1);
+	const gchar *script, *region;
+	gchar **parts = split_locale_code(code, &script, &region);
 	const gchar *lang = parts[0];
-	const gchar *region = NULL;	// last subtag, if any: "zh_Hant_TW" -> "TW"
-	for (guint i = 1; parts[i]; i++)
-		region = parts[i];
+	const gchar *wanted = catalog_region(lang, script, region);
 
 	gchar *found = NULL;
 	if (have_catalog(lang)) {
@@ -218,7 +279,7 @@ static gchar *find_catalog_for(const gchar *code) {
 			gsize len = strlen(lang);
 
 			while ((name = g_dir_read_name(locales_dir)) != NULL) {
-				if (strncmp(name, lang, len) || (name[len] && name[len] != '_'))
+				if (g_ascii_strncasecmp(name, lang, len) || (name[len] && name[len] != '_'))
 					continue;
 				if (have_catalog(name))	// sorted, g_dir_read_name order is not
 					candidates = g_slist_insert_sorted(candidates,
@@ -227,10 +288,10 @@ static gchar *find_catalog_for(const gchar *code) {
 			g_dir_close(locales_dir);
 		}
 		/* prefer the catalog for the region that was actually asked for, so
-		 * that zh_Hant_TW picks zh_TW rather than zh_CN */
-		for (GSList *l = candidates; l && region; l = l->next) {
+		 * that zh_Hant_HK picks zh_TW rather than zh_CN */
+		for (GSList *l = candidates; l && wanted; l = l->next) {
 			const gchar *sep = strchr((const gchar *) l->data, '_');
-			if (sep && !g_ascii_strcasecmp(sep + 1, region)) {
+			if (sep && !g_ascii_strcasecmp(sep + 1, wanted)) {
 				found = g_strdup((const gchar *) l->data);
 				break;
 			}
@@ -282,7 +343,44 @@ static gchar **macos_preferred_languages(void) {
 	return (gchar **) g_ptr_array_free(codes, FALSE);
 }
 
-/* Pick a language for the "System Language" setting.
+/* Build the LANGUAGE value for the user's preferred languages, most wanted
+ * first. As a native application does, take the first of them that we can
+ * serve and use it for the whole interface, GTK's half included, rather than
+ * mixing two languages on one screen. English is always servable, since it is
+ * the language the sources are written in, and is written "C", which ends
+ * gettext's search with the untranslated string.
+ *
+ * The language chosen goes in as the user spelled it, then as our catalog for
+ * it where that differs: gettext walks LANGUAGE separately for each text
+ * domain, so GTK can still use its own regional catalog for the same language
+ * (zh_HK, en_GB, nl) while we use ours (zh_TW, untranslated, nl_BE).
+ *
+ * Returns NULL if none of the languages can be served: the environment is then
+ * left alone, so GTK stays in the user's own language while our strings fall
+ * back to English until a translation exists.
+ */
+static gchar *negotiate_from_preferences(gchar **preferred) {
+	for (gsize i = 0; preferred[i]; i++) {
+		gchar *posix = posix_locale_code(preferred[i]);
+		gchar *result = NULL;
+
+		if (!g_ascii_strncasecmp(posix, "en", 2) && (posix[2] == '\0' || posix[2] == '_')) {
+			result = posix[2] == '_' ? g_strconcat(posix, ":C", NULL) : g_strdup("C");
+		} else {
+			gchar *catalog = find_catalog_for(preferred[i]);
+			if (catalog)
+				result = g_strcmp0(posix, catalog) ?
+						g_strconcat(posix, ":", catalog, NULL) : g_strdup(catalog);
+			g_free(catalog);
+		}
+		g_free(posix);
+		if (result)
+			return result;
+	}
+	return NULL;
+}
+
+/* Pick the interface languages for the "System Language" setting.
  *
  * A bundled application launched from the Finder gets no LANG or LC_* in its
  * environment at all, so gettext falls back to CoreFoundation and uses
@@ -292,10 +390,9 @@ static gchar **macos_preferred_languages(void) {
  * that comparison: an English-first user whose second language is Dutch gets
  * our strings in English (we have no nl_NL catalog) and GTK's in Dutch (it has
  * an nl one). Do the negotiation ourselves instead, walking the preferences in
- * order and stopping at the first language we can serve, counting English as
- * always available since it is the language the sources are written in.
+ * order: see negotiate_from_preferences().
  *
- * Returns the language to use, or NULL to leave the environment alone.
+ * Returns the value for LANGUAGE, or NULL to leave the environment alone.
  */
 static gchar *negotiate_system_language(void) {
 	static const gchar * const locale_vars[] = { "LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG" };
@@ -310,19 +407,9 @@ static gchar *negotiate_system_language(void) {
 	if (!preferred)
 		return NULL;
 
-	gchar *language = NULL;
-	for (gsize i = 0; preferred[i] && !language; i++) {
-		if (!g_ascii_strncasecmp(preferred[i], "en", 2)
-				&& (preferred[i][2] == '\0' || preferred[i][2] == '_'))
-			language = g_strdup("en");
-		else
-			language = find_catalog_for(preferred[i]);
-	}
+	gchar *language = negotiate_from_preferences(preferred);
 	g_strfreev(preferred);
-
-	/* nothing we can serve: English is every application's last resort here,
-	 * and picking it keeps GTK's half of the interface in step with ours */
-	return language ? language : g_strdup("en");
+	return language;
 }
 #endif
 
@@ -354,7 +441,7 @@ void language_init(const gchar *language) {
 	setlocale(LC_NUMERIC, "C");
 	if (negotiated) {
 		/* worth a line in the log: this is the case users report against */
-		siril_log_message(_("Interface language taken from the system preferences: %s\n"),
+		siril_log_message(_("Interface languages taken from the system preferences: %s\n"),
 				negotiated);
 		g_free(negotiated);
 	}
