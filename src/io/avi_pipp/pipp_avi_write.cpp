@@ -1,16 +1,15 @@
-#include <cstdlib>
 #include <cstdint>
 #include <cstdio>
-#include <iostream>
-#include <fstream>
+#include <cstdlib>
 #include <cstring>
-#include "pipp_avi_write.h"
-#include "pipp_utf8.h"
+#include <cwchar>
+#include <iostream>
+#include <memory>
+
 #include <glib/gstdio.h>  // g_fopen: UTF-8/non-ASCII path support on Windows
 
-#include <cwchar>
-#include <memory>
-#include <sstream>
+#include "io/avi_pipp/pipp_avi_write.h"
+#include "io/avi_pipp/pipp_utf8.h"
 
 using namespace std;
 

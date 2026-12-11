@@ -9,47 +9,46 @@
 #ifdef HAVE_LIBCURL
 #include <curl/curl.h> // needs to be included before siril.h for Windows
 #endif
-#include "core/siril_log.h"
-#include "core/siril.h"
-#include "core/siril_networking.h"
-#include "io/local_catalogues.h"
-#include "io/siril_catalogues.h"
-#include "io/healpix/fluxcache.h"
-#include "io/healpix/healpix_cat.h"
-#include "io/healpix/xp_continuous.h"
-#include <glib/gstdio.h>
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <healpix_base.h>
 #include <iomanip>
 #include <iostream>
 #include <map>
 #include <memory>
-#include <pointing.h>
+#include <optional>
 #include <regex>
 #include <set>
-#include <stdexcept>
 #include <utility>
 #include <vector>
-#include <optional>
-#include <string_view>
+
+#include <glib/gstdio.h>
+#include <healpix_base.h>
+#include <pointing.h>
+
+#include "core/siril.h"
+#include "core/siril_log.h"
+#include "core/siril_networking.h"
+#include "io/healpix/fluxcache.h"
+#include "io/healpix/healpix_cat.h"
+#include "io/healpix/xp_continuous.h"
+#include "io/local_catalogues.h"
+#include "io/siril_catalogues.h"
 #ifndef G_PI
 #define G_PI 3.14159265358979323846  /* pi */
 #endif
-
-extern "C" {
-#include "core/siril_app_dirs.h"
-}
 
 //#define HEALPIX_DEBUG
 
 #define ZENODO_GAIA_XPSAMP_RECORD_ID "YOUR_RECORD_ID_HERE"
 
-extern "C" gchar **spcc_mirrors;
-extern "C" gchar **spcc_mirrors_xpcts;
+/* SPCC mirror state, owned by algos/photometric_cc.c */
+extern "C" {
+    gchar **spcc_get_kind_mirrors(siril_cat_index kind);
+    gchar *spcc_get_current_mirror(siril_cat_index kind);
+    void spcc_set_current_mirror(siril_cat_index kind, const gchar *mirror);
+}
 
 // RAII handle for a C FILE* opened through g_fopen(). Unlike std::ifstream /
 // std::ofstream / std::filesystem::path, g_fopen() correctly handles UTF-8
@@ -95,6 +94,27 @@ enum class GaiaVersion {
     DR5 = 5
 };
 
+// Reference epoch of the positions published by each Gaia data release, as a
+// Julian Date (Julian epochs: JD = 2451545.0 + (epoch - 2000.0) * 365.25).
+// Siril catalogues store positions at the native epoch of the release they
+// were built from, so this is what proper motions must be propagated from.
+// Returns 0.0 for a release whose epoch is not known yet.
+static double gaia_version_to_epoch(uint8_t gaia_version) {
+    double year;
+    switch (static_cast<GaiaVersion>(gaia_version)) {
+        case GaiaVersion::DR1:  year = 2015.0; break;
+        case GaiaVersion::DR2:  year = 2015.5; break;
+        case GaiaVersion::EDR3:
+        case GaiaVersion::DR3:  year = 2016.0; break;
+        case GaiaVersion::DR4:  year = 2017.5; break;
+        default:
+            siril_log_warning(_("Unknown reference epoch for Gaia data release designator %u, "
+                                "assuming the default catalogue epoch\n"), gaia_version);
+            return 0.0;
+    }
+    return 2451545.0 + (year - 2000.0) * 365.25;
+}
+
 // Enum for Catalogue Type
 enum class CatalogueType {
     Cat_None = 0,
@@ -102,6 +122,49 @@ enum class CatalogueType {
     Photometric_XP_Sampled = 2,
     Photometric_XP_Continuous = 3
 };
+
+static_assert(XPCTS_GAIA_VERSION == (int) GaiaVersion::DR4,
+              "xp_continuous records and design matrices are Gaia DR4 specific");
+
+// xp_continuous records hold coefficients in a release-specific basis, with a
+// release-specific record layout (DR4: 51 BP + 55 RP coefficients). Only the
+// release the baked design matrices were built for can be decoded; anything
+// else would be misparsed silently, so reject it.
+static bool xp_cat_release_supported(uint8_t cat_type, uint8_t gaia_version, const char *where) {
+    if (cat_type != (uint8_t) CatalogueType::Photometric_XP_Continuous ||
+            gaia_version == XPCTS_GAIA_VERSION)
+        return true;
+    siril_log_error(_("Error: xp_continuous catalogue at %s was built from Gaia data release "
+                      "designator %u, but only Gaia DR4 (designator %d) is supported.\n"),
+                    where, gaia_version, XPCTS_GAIA_VERSION);
+    return false;
+}
+
+// Gaia release a remote catalogue of the given kind must hold: the only
+// release Siril publishes (and, for xp_continuous, can decode) for that kind.
+static uint8_t expected_gaia_release(uint8_t cat_type) {
+    return cat_type == (uint8_t) CatalogueType::Photometric_XP_Continuous
+        ? (uint8_t) XPCTS_GAIA_VERSION : (uint8_t) GaiaVersion::DR3;
+}
+
+// Catalogue file names are
+//   siril_cat<chunk level>[_dr<N>]_healpix<level>_<type>_<chunk id>.dat
+// The _dr<N> release element is used from Gaia DR4 onwards, so that catalogues
+// built from different releases (whose record layouts may differ) never share
+// a name. Its absence means DR3, so the DR3 files keep the names that older
+// versions of Siril look for. It is a naming convention only: the release a
+// file holds is always read from its header.
+static std::string gaia_release_name_element(uint8_t gaia_version) {
+    if (gaia_version <= (uint8_t) GaiaVersion::DR3)
+        return "";
+    return "_dr" + std::to_string(gaia_version);
+}
+
+static std::string cat_chunk_filename(unsigned chunk_level, const std::string& release_element,
+                                      unsigned healpix_level, const char *type_tag, int chunk_id) {
+    return "siril_cat" + std::to_string(chunk_level) + release_element + "_healpix"
+        + std::to_string(healpix_level) + "_" + type_tag + "_" + std::to_string(chunk_id) + ".dat";
+}
 
 // Struct for the Healpix catalogue header
 #pragma pack(push, 1)  // Ensure no padding between members
@@ -570,7 +633,8 @@ static std::optional<std::vector<EntryType>> query_catalog_http_with_curl(CURL* 
 	}
 
 	// Get our data cache regardless. We always want to write a cache entry even if there's no data
-	auto cache = FluxCache::getCache(header.chunk_level, header.healpix_level, header.chunk_healpix, type_tag);
+	auto cache = FluxCache::getCache(header.chunk_level, header.healpix_level, header.chunk_healpix, type_tag,
+	                                 gaia_release_name_element(header.gaia_version));
         std::vector<FluxCache::CacheSegment> segments;
 
 	// Unfortunately, the binary data does not contain the healpix id so we need process it
@@ -836,15 +900,20 @@ static std::vector<T> flatten(const std::vector<std::vector<T>>& nested_vectors)
     return flattened;
 }
 
-// Find the first chunk file in `path` whose <type> field matches `type_tag`.
-// Pass type_tag = nullptr to accept any photometric type ("xpsamp" or "xpcts").
-static std::string find_matching_cat_file(std::string& path, const char *type_tag = "xpsamp") {
-    // siril_cat<chunk_level>_healpix<level>_<type>_<N>.dat per the format spec.
+// Find a chunk file in `path` whose <type> field matches `type_tag` (nullptr
+// accepts either photometric type, "xpsamp" or "xpcts"). File names with and
+// without a release element are accepted; if both are present the newest
+// release element wins, so the choice does not depend on directory order.
+// *release_element receives the element of the file found ("" or e.g.
+// "_dr4"): the other chunks of the same catalogue are named with it.
+static std::string find_matching_cat_file(const std::string& path, const char *type_tag = "xpsamp",
+                                          std::string *release_element = nullptr) {
+    // siril_cat<chunk_level>[_dr<N>]_healpix<level>_<type>_<N>.dat
     std::string type_re = type_tag ? std::string(type_tag) : std::string("(?:xpsamp|xpcts)");
-    std::string pattern = "siril_cat(\\d+)_healpix(\\d+)_" + type_re + "_(\\d+)\\.dat";
-    std::regex file_regex(pattern);
+    std::regex file_regex("siril_cat(\\d+)(_dr(\\d{1,3}))?_healpix(\\d+)_" + type_re + "_(\\d+)\\.dat");
 
-    // g_dir_open handles non-ASCII (UTF-8) directory paths on Windows
+    // g_dir_open handles non-ASCII (UTF-8) directory paths on Windows, unlike
+    // std::filesystem::directory_iterator constructed from a narrow string.
     GError *error = NULL;
     GDir *dir = g_dir_open(path.c_str(), 0, &error);
     if (!dir) {
@@ -854,7 +923,8 @@ static std::string find_matching_cat_file(std::string& path, const char *type_ta
         return "";
     }
 
-    std::string match;
+    std::string best, best_element;
+    int best_release = -1;
     const gchar *name;
     while ((name = g_dir_read_name(dir)) != NULL) {
         std::string filename(name);
@@ -863,14 +933,19 @@ static std::string find_matching_cat_file(std::string& path, const char *type_ta
         gchar *full = g_build_filename(path.c_str(), name, NULL);
         gboolean is_regular = g_file_test(full, G_FILE_TEST_IS_REGULAR);
         g_free(full);
-        if (is_regular) {
-            match = filename;
-            break;
+        if (!is_regular) continue;
+        int release = matches[2].matched ? std::stoi(matches[3].str()) : (int) GaiaVersion::DR3;
+        if (release > best_release) {
+            best_release = release;
+            best = filename;
+            best_element = matches[2].str();
         }
     }
     g_dir_close(dir);
 
-    return match;
+    if (release_element)
+        *release_element = best_element;
+    return best;
 }
 
 // This function is the main entry point and is declared extern "C" for ease of
@@ -889,7 +964,7 @@ static std::string find_matching_cat_file(std::string& path, const char *type_ta
 template<typename EntryType>
 static int local_gaia_xp_query_impl(double ra, double dec, double radius, double limitmag,
                                     const char *type_tag, uint8_t expected_cat_type,
-                                    EntryType **stars, uint32_t *nb_stars) {
+                                    EntryType **stars, uint32_t *nb_stars, double *epoch) {
     radius /= 60.0; // arcmin -> deg, then radians below
     siril_log_debug("Search radius: %f deg\n", radius);
     const double DEG_TO_RAD = G_PI / 180.0;
@@ -901,7 +976,8 @@ static int local_gaia_xp_query_impl(double ra, double dec, double radius, double
     double radius_h = pow(sin(0.5 * radius_rad), 2);
 
     std::string chunkpath(com.pref.catalogue_paths[5]);
-    std::string first_chunk = find_matching_cat_file(chunkpath, type_tag);
+    std::string release_element;
+    std::string first_chunk = find_matching_cat_file(chunkpath, type_tag, &release_element);
     if (first_chunk.empty()) {
         siril_log_error(_("Error: no %s chunks detected.\n"), type_tag);
         *stars = nullptr; *nb_stars = 0;
@@ -923,6 +999,12 @@ static int local_gaia_xp_query_impl(double ra, double dec, double radius, double
         *stars = nullptr; *nb_stars = 0;
         return 1;
     }
+    if (!xp_cat_release_supported(header.cat_type, header.gaia_version, chunkpath.c_str())) {
+        *stars = nullptr; *nb_stars = 0;
+        return 1;
+    }
+    if (epoch)
+        *epoch = gaia_version_to_epoch(header.gaia_version);
 
     T_Healpix_Base<int> healpix_base(header.healpix_level, NEST);
     pointing point(theta, phi);
@@ -945,12 +1027,11 @@ static int local_gaia_xp_query_impl(double ra, double dec, double radius, double
         const std::vector<int>& chunk_pixels = chunked_pixel_indices[i];
         std::vector<HealPixelRange> healpixel_ranges = create_healpixel_ranges(chunk_pixels);
 
-        gchar *filename = g_strdup_printf("siril_cat%u_healpix%u_%s_%d.dat",
-                                          header.chunk_level, header.healpix_level, type_tag, chunk_id);
-        gchar *this_chunk_path_c = g_build_filename(chunkpath.c_str(), filename, NULL);
+        std::string chunkfile = cat_chunk_filename(header.chunk_level, release_element,
+                                                   header.healpix_level, type_tag, chunk_id);
+        gchar *this_chunk_path_c = g_build_filename(chunkpath.c_str(), chunkfile.c_str(), NULL);
         std::string this_chunk_path(this_chunk_path_c);
         g_free(this_chunk_path_c);
-        g_free(filename);
 
         if (!g_file_test(this_chunk_path.c_str(), G_FILE_TEST_EXISTS)) {
             siril_log_error(_("Chunk file not found: %s\n"), this_chunk_path.c_str());
@@ -1008,10 +1089,10 @@ static int local_gaia_xp_query_impl(double ra, double dec, double radius, double
 template<typename EntryType>
 static int local_gaia_xp_query(double ra, double dec, double radius, double limitmag,
                                const char *type_tag, uint8_t expected_cat_type,
-                               EntryType **stars, uint32_t *nb_stars) {
+                               EntryType **stars, uint32_t *nb_stars, double *epoch) {
     try {
         return local_gaia_xp_query_impl<EntryType>(ra, dec, radius, limitmag,
-                                                   type_tag, expected_cat_type, stars, nb_stars);
+                                                   type_tag, expected_cat_type, stars, nb_stars, epoch);
     } catch (const std::exception& e) {
         siril_log_error(_("Error querying the local %s catalogue: %s\n"), type_tag, e.what());
     } catch (...) {
@@ -1041,6 +1122,14 @@ extern "C" {
         int status = 0;
         read_healpix_cat_header(std::string(com.pref.catalogue_paths[4]), &status, true);
         return status == 0;
+    }
+
+    int local_gaia_astro_release() {
+        if (!com.pref.catalogue_paths[4] || com.pref.catalogue_paths[4][0] == '\0')
+            return -1;
+        int status = 0;
+        HealpixCatHeader header = read_healpix_cat_header(std::string(com.pref.catalogue_paths[4]), &status, true);
+        return status ? -1 : (int) header.gaia_version;
     }
 
     int local_gaia_xpcts_available() {
@@ -1076,7 +1165,7 @@ extern "C" {
         return LOCAL_GAIA_PHOTO_BAD;
     }
 
-    static int get_raw_stars_from_local_gaia_astro_catalogue_impl(double ra, double dec, double radius, double limitmag, gboolean phot, deepStarData **stars, uint32_t *nb_stars) {
+    static int get_raw_stars_from_local_gaia_astro_catalogue_impl(double ra, double dec, double radius, double limitmag, gboolean phot, deepStarData **stars, uint32_t *nb_stars, double *epoch) {
 
 #ifdef HEALPIX_DEBUG
         show_healpixel_entries(0);
@@ -1100,6 +1189,8 @@ extern "C" {
             *nb_stars = 0;
             return 1;
         }
+        if (epoch)
+            *epoch = gaia_version_to_epoch(header.gaia_version);
         T_Healpix_Base<int> healpix_base(header.healpix_level, NEST);
 
         pointing point(theta, phi);
@@ -1185,9 +1276,9 @@ extern "C" {
         return 0;
     }
 
-    int get_raw_stars_from_local_gaia_astro_catalogue(double ra, double dec, double radius, double limitmag, gboolean phot, deepStarData **stars, uint32_t *nb_stars) {
+    int get_raw_stars_from_local_gaia_astro_catalogue(double ra, double dec, double radius, double limitmag, gboolean phot, deepStarData **stars, uint32_t *nb_stars, double *epoch) {
         try {
-            return get_raw_stars_from_local_gaia_astro_catalogue_impl(ra, dec, radius, limitmag, phot, stars, nb_stars);
+            return get_raw_stars_from_local_gaia_astro_catalogue_impl(ra, dec, radius, limitmag, phot, stars, nb_stars, epoch);
         } catch (const std::exception& e) {
             siril_log_error(_("Error querying the local Gaia astrometric catalogue: %s\n"), e.what());
         } catch (...) {
@@ -1198,12 +1289,12 @@ extern "C" {
         return 1;
     }
 
-    int get_raw_stars_from_local_gaia_xpsampled_catalogue(double ra, double dec, double radius, double limitmag, SourceEntryXPsamp **stars, uint32_t *nb_stars) {
-        return local_gaia_xp_query<SourceEntryXPsamp>(ra, dec, radius, limitmag, "xpsamp", 2, stars, nb_stars);
+    int get_raw_stars_from_local_gaia_xpsampled_catalogue(double ra, double dec, double radius, double limitmag, SourceEntryXPsamp **stars, uint32_t *nb_stars, double *epoch) {
+        return local_gaia_xp_query<SourceEntryXPsamp>(ra, dec, radius, limitmag, "xpsamp", 2, stars, nb_stars, epoch);
     }
 
-    int get_raw_stars_from_local_gaia_xpcontinuous_catalogue(double ra, double dec, double radius, double limitmag, SourceEntryXPcts **stars, uint32_t *nb_stars) {
-        return local_gaia_xp_query<SourceEntryXPcts>(ra, dec, radius, limitmag, "xpcts", 3, stars, nb_stars);
+    int get_raw_stars_from_local_gaia_xpcontinuous_catalogue(double ra, double dec, double radius, double limitmag, SourceEntryXPcts **stars, uint32_t *nb_stars, double *epoch) {
+        return local_gaia_xp_query<SourceEntryXPcts>(ra, dec, radius, limitmag, "xpcts", 3, stars, nb_stars, epoch);
     }
 
 #ifdef HAVE_LIBCURL
@@ -1223,9 +1314,9 @@ template<typename EntryType>
 static int remote_gaia_xp_query_impl(double ra, double dec, double radius, double limitmag,
                                      const char *type_tag, uint8_t expected_cat_type,
                                      gchar **mirrors, gchar **current_mirror_ptr,
-                                     EntryType **stars, uint32_t *nb_stars) {
+                                     EntryType **stars, uint32_t *nb_stars, double *epoch) {
     if (!mirrors || !mirrors[0] || !current_mirror_ptr || !*current_mirror_ptr) {
-        siril_log_error(_("No remote %s mirrors are configured.\n"), type_tag);
+        siril_log_error(_("The remote %s catalogue is not available from any SPCC mirror.\n"), type_tag);
         *stars = nullptr; *nb_stars = 0;
         return 1;
     }
@@ -1249,9 +1340,11 @@ static int remote_gaia_xp_query_impl(double ra, double dec, double radius, doubl
 
     /* The first chunk is conventionally chunk_level=1 / healpix_level=8 / id=0.
      * We re-read the header once more per chunk below to pick up per-chunk values. */
-    gchar *first_filename_g = g_strdup_printf("siril_cat1_healpix8_%s_0.dat", type_tag);
-    std::string first_chunk_filename(first_filename_g);
-    g_free(first_filename_g);
+    /* Remote file names carry the release element of the release this kind
+     * must hold (see gaia_release_name_element()); the header check below
+     * still decides whether the catalogue is accepted. */
+    const std::string release_element = gaia_release_name_element(expected_gaia_release(expected_cat_type));
+    std::string first_chunk_filename = cat_chunk_filename(1, release_element, 8, type_tag, 0);
 
     int status = 0;
     HealpixCatHeader header;
@@ -1269,6 +1362,13 @@ static int remote_gaia_xp_query_impl(double ra, double dec, double radius, doubl
         *stars = nullptr; *nb_stars = 0;
         return 1;
     }
+    if (!xp_cat_release_supported(header.cat_type, header.gaia_version, *current_mirror_ptr)) {
+        curl_easy_cleanup(curl);
+        *stars = nullptr; *nb_stars = 0;
+        return 1;
+    }
+    if (epoch)
+        *epoch = gaia_version_to_epoch(header.gaia_version);
     curl_easy_cleanup(curl);
 
     T_Healpix_Base<int> healpix_base(header.healpix_level, NEST);
@@ -1295,14 +1395,18 @@ static int remote_gaia_xp_query_impl(double ra, double dec, double radius, doubl
         const int chunk_id = chunk_indices[i];
         const std::vector<int>& chunk_pixels = chunked_pixel_indices[i];
 
-        auto cache = FluxCache::getCache(header.chunk_level, header.healpix_level, chunk_id, type_tag);
+        auto cache = FluxCache::getCache(header.chunk_level, header.healpix_level, chunk_id, type_tag,
+                                         gaia_release_name_element(header.gaia_version));
         std::vector<int> remaining_pixels;
         std::vector<EntryType> results_for_this_chunk;
 
         int cache_count = 0;
         for (int hp : chunk_pixels) {
             std::vector<char> cached_blob;
-            if (cache->getCacheEntry(static_cast<uint32_t>(hp), cached_blob)) {
+            // A blob that is not a whole number of records was written with a
+            // different record layout: treat it as a miss and refetch.
+            if (cache->getCacheEntry(static_cast<uint32_t>(hp), cached_blob) &&
+                    cached_blob.size() % sizeof(EntryType) == 0) {
                 if (!cached_blob.empty()) {
                     const EntryType* entries = reinterpret_cast<const EntryType*>(cached_blob.data());
                     size_t count = cached_blob.size() / sizeof(EntryType);
@@ -1333,10 +1437,8 @@ static int remote_gaia_xp_query_impl(double ra, double dec, double radius, doubl
 
         std::vector<HealPixelRange> healpixel_ranges = create_healpixel_ranges(remaining_pixels);
 
-        gchar *filename = g_strdup_printf("siril_cat%u_healpix%u_%s_%d.dat",
-                                         header.chunk_level, header.healpix_level, type_tag, chunk_id);
-        std::string chunk_filename(filename);
-        g_free(filename);
+        std::string chunk_filename = cat_chunk_filename(header.chunk_level, release_element,
+                                                        header.healpix_level, type_tag, chunk_id);
 
         std::string chunk_url = std::string(*current_mirror_ptr) + "/" + chunk_filename;
         int chunk_status = 0;
@@ -1412,39 +1514,95 @@ static int remote_gaia_xp_query_impl(double ra, double dec, double radius, doubl
     return 0;
 }
 
-/* As for the local queries, no exception may reach the C callers */
+/* As for the local queries, no exception may reach the C callers.
+ * The query works on private copies of the kind's mirror list (as probed by
+ * spcc_probe_mirrors(), fastest first) and of its current mirror, and stores
+ * back whichever mirror the fallback ended on. */
 template<typename EntryType>
 static int remote_gaia_xp_query(double ra, double dec, double radius, double limitmag,
                                 const char *type_tag, uint8_t expected_cat_type,
-                                gchar **mirrors, gchar **current_mirror_ptr,
-                                EntryType **stars, uint32_t *nb_stars) {
+                                siril_cat_index kind,
+                                EntryType **stars, uint32_t *nb_stars, double *epoch) {
+    gchar **mirrors = spcc_get_kind_mirrors(kind);
+    gchar *current = spcc_get_current_mirror(kind);
+    int retval = 1;
     try {
-        return remote_gaia_xp_query_impl<EntryType>(ra, dec, radius, limitmag,
-                                                    type_tag, expected_cat_type,
-                                                    mirrors, current_mirror_ptr, stars, nb_stars);
+        retval = remote_gaia_xp_query_impl<EntryType>(ra, dec, radius, limitmag,
+                                                      type_tag, expected_cat_type,
+                                                      mirrors, &current, stars, nb_stars, epoch);
     } catch (const std::exception& e) {
         siril_log_error(_("Error querying the remote %s catalogue: %s\n"), type_tag, e.what());
+        *stars = nullptr;
+        *nb_stars = 0;
     } catch (...) {
         siril_log_error(_("Error querying the remote %s catalogue\n"), type_tag);
+        *stars = nullptr;
+        *nb_stars = 0;
     }
-    *stars = nullptr;
-    *nb_stars = 0;
-    return 1;
+    if (current)
+        spcc_set_current_mirror(kind, current);
+    g_free(current);
+    g_strfreev(mirrors);
+    return retval;
+}
+
+/* Checks that a mirror really serves a photometric catalogue kind, by
+ * fetching and validating the header of its first chunk. A bare HTTP status
+ * check is not enough: some S3 "website" mirrors answer a range request for a
+ * missing object with 206 and a slice of their HTML error page. The header
+ * cache is deliberately bypassed (it is keyed by file name, not by mirror).
+ * Returns the response time in ms, or -1 if the mirror does not serve it. */
+extern "C" int remote_gaia_xp_probe(const char *mirror, int cat_type) {
+    if (!mirror || !*mirror)
+        return -1;
+    const char *tag = cat_type == (int) CatalogueType::Photometric_XP_Continuous ? "xpcts" : "xpsamp";
+    const uint8_t release = expected_gaia_release((uint8_t) cat_type);
+    std::string first_chunk = cat_chunk_filename(1, gaia_release_name_element(release), 8, tag, 0);
+    gchar *url = g_strdup_printf("%s/%s", mirror, first_chunk.c_str());
+    CURL *curl = curl_easy_init();
+    if (!curl) {
+        g_free(url);
+        return -1;
+    }
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    gint64 t0 = g_get_monotonic_time();
+    gsize len = 0;
+    int error = 0;
+    char *buffer = fetch_url_range_with_curl((void *) curl, url, 0, sizeof(HealpixCatHeader), &len, &error, TRUE);
+    int ms = (int) ((g_get_monotonic_time() - t0) / 1000);
+    curl_easy_cleanup(curl);
+    g_free(url);
+
+    bool ok = false;
+    if (!error && buffer && len == sizeof(HealpixCatHeader)) {
+        HealpixCatHeader header;
+        memcpy(&header, buffer, sizeof(header));
+        ok = healpix_cat_header_is_valid(header) && header.cat_type == (uint8_t) cat_type
+            && header.healpix_level == 8 && header.gaia_version == release;
+    }
+    free(buffer);
+    return ok ? ms : -1;
 }
 
 extern "C" {
     int get_raw_stars_from_remote_gaia_xpsampled_catalogue(double ra, double dec, double radius,
                                                            double limitmag, SourceEntryXPsamp **stars,
-                                                           uint32_t *nb_stars) {
+                                                           uint32_t *nb_stars, double *epoch) {
         return remote_gaia_xp_query<SourceEntryXPsamp>(ra, dec, radius, limitmag,
-                                                       "xpsamp", 2,
-                                                       spcc_mirrors, &com.spcc_remote_catalogue,
-                                                       stars, nb_stars);
+                                                       "xpsamp", 2, CAT_REMOTE_GAIA_XPSAMP,
+                                                       stars, nb_stars, epoch);
     }
 #else
+    int remote_gaia_xp_probe(const char *mirror, int cat_type) {
+        (void)mirror; (void)cat_type;
+        return -1;
+    }
     int get_raw_stars_from_remote_gaia_xpsampled_catalogue(double ra, double dec, double radius,
                                                            double limitmag, SourceEntryXPsamp **stars,
-                                                           uint32_t *nb_stars) {
+                                                           uint32_t *nb_stars, double *epoch) {
+        (void)epoch;
         siril_log_error(_("Error: Siril was compiled without libcurl support. Remote catalogue access is unavailable.\n"));
         *stars = nullptr;
         *nb_stars = 0;
@@ -1452,23 +1610,21 @@ extern "C" {
     }
 #endif
 
-    /* Remote xp_continuous loader. Becomes operational the moment a non-empty
-     * spcc_mirrors_xpcts list is provided to initialize_spcc_mirrors() — until
-     * then the templated body returns "no mirrors configured". */
+    /* Remote xp_continuous loader: uses the mirrors that spcc_probe_mirrors()
+     * found serving xpcts chunks ("no mirrors configured" if none). */
 #ifdef HAVE_LIBCURL
     int get_raw_stars_from_remote_gaia_xpcontinuous_catalogue(double ra, double dec, double radius,
                                                               double limitmag, SourceEntryXPcts **stars,
-                                                              uint32_t *nb_stars) {
+                                                              uint32_t *nb_stars, double *epoch) {
         return remote_gaia_xp_query<SourceEntryXPcts>(ra, dec, radius, limitmag,
-                                                      "xpcts", 3,
-                                                      spcc_mirrors_xpcts, &com.spcc_remote_catalogue_xpcts,
-                                                      stars, nb_stars);
+                                                      "xpcts", 3, CAT_REMOTE_GAIA_XPCTS,
+                                                      stars, nb_stars, epoch);
     }
 #else
     int get_raw_stars_from_remote_gaia_xpcontinuous_catalogue(double ra, double dec, double radius,
                                                               double limitmag, SourceEntryXPcts **stars,
-                                                              uint32_t *nb_stars) {
-        (void)ra; (void)dec; (void)radius; (void)limitmag;
+                                                              uint32_t *nb_stars, double *epoch) {
+        (void)ra; (void)dec; (void)radius; (void)limitmag; (void)epoch;
         siril_log_error(_("Error: Siril was compiled without libcurl support. Remote catalogue access is unavailable.\n"));
         *stars = nullptr; *nb_stars = 0;
         return 1;

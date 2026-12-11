@@ -18,32 +18,30 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <math.h>
 
+#include "algos/demosaicing.h"
+#include "algos/siril_wcs.h"
 #include "algos/sorting.h"
 #include "algos/statistics.h"
-#include "algos/siril_wcs.h"
-#include "algos/demosaicing.h"
-#include "core/siril.h"
-#include "core/proto.h"
-#include "core/siril_alloc.h"
-#include "core/processing.h"
-#include "core/OS_utils.h"
-#include "core/siril_log.h"
 #include "core/gui_iface.h"
+#include "core/processing.h"
+#include "core/proto.h"
+#include "core/siril.h"
+#include "core/siril_alloc.h"
+#include "core/siril_log.h"
 #include "drizzle/cdrizzlebox.h"
 #include "drizzle/cdrizzlemap.h"
 #include "drizzle/cdrizzleutil.h"
+#include "io/fits_keywords.h"
+#include "io/image_format_fits.h"
 #include "io/sequence.h"
 #include "io/ser.h"
-#include "io/image_format_fits.h"
-#include "io/fits_keywords.h"
-#include "registration/registration.h"
-
 #include "opencv/opencv.h"
+#include "registration/registration.h"
 
 #define MIN_RATIO 0.1 // minimum fraction of ref image dimensions to validate output sequence is worth creating
 
@@ -624,25 +622,16 @@ int apply_reg_image_hook(struct generic_seq_args *args, int out_index, int in_in
 
 		// Save drizzle weights to the drizztmp folder
 		const gchar *count_filename = get_sequence_cache_filename(args->seq, in_index, "drizztmp", "fit", args->new_seq_prefix);
-		// if original data is USHORT or drizz_weight_match_bitpix is FALSE,
-		// weights need to be renormed in the [0,1] range, because they will be saved as 8b or 16b
-		if ((fit->type == DATA_USHORT && !com.pref.force_16bit) || !com.pref.drizz_weight_match_bitpix) {
-			size_t nbpix_per_channel = output_counts->rx * output_counts->ry;
-			for (int c = 0; c < output_counts->naxes[2]; c++) {
-				float *counts = output_counts->fpdata[c];
-				float factor = 1.f / driz->max_weight[c];
-				for (size_t i = 0; i < nbpix_per_channel; i++) {
-					counts[i] *= factor;
-				}
-			}
-		}
+		// 8b and 16b weights are scaled to each frame's own maximum, see save_drizzle_weights()
+		int weights_bitpix = FLOAT_IMG;
 		if (!com.pref.drizz_weight_match_bitpix || fit->bitpix == BYTE_IMG) { // we save as 8b
-			output_counts->bitpix = BYTE_IMG;
+			weights_bitpix = BYTE_IMG;
 		} else if (fit->type == DATA_USHORT && !com.pref.force_16bit) { // we save as 16b
-			output_counts->bitpix = USHORT_IMG;
+			weights_bitpix = USHORT_IMG;
 		} // else we save as 32b
 
-		savefits(count_filename, output_counts);
+		if (save_drizzle_weights(count_filename, output_counts, weights_bitpix))
+			siril_log_error(_("Could not save the drizzle weights for image %d\n"), in_index + 1);
 		siril_free(output_counts->fdata); // was siril_calloc'ed, we need to free it here
 		output_counts->fdata = NULL;
 		clearfits(output_counts);
@@ -672,6 +661,8 @@ int apply_reg_image_hook(struct generic_seq_args *args, int out_index, int in_in
 	regargs->regparam[out_index].roundness = sadata->current_regdata[in_index].roundness;
 	regargs->regparam[out_index].background_lvl = sadata->current_regdata[in_index].background_lvl;
 	regargs->regparam[out_index].number_of_stars = sadata->current_regdata[in_index].number_of_stars;
+	regargs->regparam[out_index].psf_flux = sadata->current_regdata[in_index].psf_flux;
+	regargs->regparam[out_index].psf_mean_flux = sadata->current_regdata[in_index].psf_mean_flux;
 	regargs->regparam[out_index].H = Hs;
 
 	if (scale != 1.f) {
@@ -903,210 +894,6 @@ int apply_reg_compute_mem_limits(struct generic_seq_args *args, gboolean for_wri
 	return limit;
 }
 
-static int compute_max_drizzle_weights(struct driz_args_t *driz, fits *reffits, disto_data *disto) {
-	struct driz_param_t *p = calloc(1, sizeof(struct driz_param_t));
-	driz_param_init(p);
-	p->kernel = driz->kernel;
-	p->driz = driz;
-	p->error = malloc(sizeof(struct driz_error_t));
-	p->scale = driz->scale;
-	p->pixel_fraction = driz->pixel_fraction;
-	if (driz->is_bayer) {
-		p->cfadim = driz->cfadim;
-		memcpy(p->cfa, driz->cfa, 36 * sizeof(BYTE));
-	}
-	int retval = 0;
-	int src_rx = 0, src_ry = 0;
-	fits out = { 0 };
-	fits *fit = NULL;
-	fits *output_counts = NULL;
-
-	int patch_size_in = max(20, p->cfadim);
-	patch_size_in *= 2;
-	int extent = (driz->scale >= 1) ? patch_size_in : (int)(patch_size_in / driz->scale);
-	fits *tiny_flat = NULL;
-	float *flatbuf = NULL;
-	siril_log_debug("Drizzle scale: %f, patch size: %d, extent: %d\n", driz->scale, patch_size_in, extent);
-
-	if (disto) {
-		src_rx = reffits->rx;
-		src_ry = reffits->ry;
-	} else {
-		src_rx = extent;
-		src_ry = extent;
-	}
-
-	// Set bounds equal to whole image
-	p->xmin = p->ymin = 0;
-	p->xmax = src_rx - 1;
-	p->ymax = src_ry - 1;
-	p->pixmap = calloc(1, sizeof(imgmap_t));
-	p->pixmap->rx = src_rx;
-	p->pixmap->ry = src_ry;
-	size_t size_in = src_rx * src_ry;
-
-	float *buffer = calloc(size_in, sizeof(float));
-	if (!buffer) {
-		siril_log_error(_("Drizzle: Could not allocate memory for weight calculation.\n"));
-		retval = 1;
-		goto clean_and_exit;
-	}
-	if (driz->flat && !disto) {
-		flatbuf = calloc(size_in, sizeof(float));
-		if (!flatbuf) {
-			siril_log_error(_("Drizzle: Could not allocate memory for tiny flat calculation.\n"));
-			retval = 1;
-			goto clean_and_exit;
-		}
-	}
-
-	if (disto) {
-		// we will fill patches:
-		// - at the 4 corners
-		// - in the center
-		// the rest of the mock-up image will be black so that most of the pixels are skipped during this fake calc
-
-		// Fill 4 corners
-		for (int y = 0; y < extent; y++) {
-			for (int x = 0; x < extent; x++) {
-				buffer[y * src_rx + x] = 1.f;
-				buffer[y * src_rx + (src_rx - extent + x)] = 1.f;
-				buffer[(src_ry - extent + y) * src_rx + x] = 1.f;
-				buffer[(src_ry - extent + y) * src_rx + (src_rx - extent + x)] = 1.f;
-			}
-		}
-
-		// Fill center patch (2*extent x 2*extent)
-		int cx = src_rx / 2 - extent;
-		int cy = src_ry / 2 - extent;
-		for (int y = 0; y < 2 * extent; y++) {
-			int yy = cy + y;
-			if (yy < 0 || yy >= src_ry)
-				continue;
-			for (int x = 0; x < 2 * extent; x++) {
-				int xx = cx + x;
-				if (xx < 0 || xx >= src_rx)
-					continue;
-				buffer[yy * src_rx + xx] = 1.f;
-			}
-		}
-	} else { // we just fill the whole (tiny) image with 1.f
-		for (size_t i = 0; i < size_in; i++)
-			buffer[i] = 1.0f;
-	}
-
-	new_fit_image_with_data(&fit, src_rx, src_ry, 1, DATA_FLOAT, buffer);
-	int dst_rx = (int)(src_rx * driz->scale);
-	int dst_ry = (int)(src_ry * driz->scale);
-	Homography H = { 0 };
-	cvGetEye(&H);
-
-	if (map_image_coordinates_h(fit, H, p->pixmap, dst_rx, dst_ry, driz->scale, disto, 1)) {
-		siril_log_error(_("Drizzle: Could not compute mapping for weights calculation.\n"));
-		retval = 1;
-		goto clean_and_exit;
-	}
-
-	if (!p->pixmap->xmap) {
-		siril_log_error(_("Drizzle:Error generating mapping array.\n"));
-		retval = 1;
-		goto clean_and_exit;
-	}
-	p->data = fit;
-
-	/* Set up output fits */
-	copyfits(fit, &out, CP_FORMAT, -1);
-	out.rx = out.naxes[0] = dst_rx;
-	out.ry = out.naxes[1] = dst_ry;
-	out.naxes[2] = driz->is_bayer ? 3 : 1;
-	size_t chansize = out.rx * out.ry * sizeof(float);
-	out.fdata = calloc(out.naxes[2] * chansize, 1);
-	out.fpdata[RLAYER] = out.fdata;
-	out.fpdata[GLAYER] = out.naxes[2] == 1 ? out.fdata : out.fdata + chansize;
-	out.fpdata[BLAYER] = out.naxes[2] == 1 ? out.fdata : out.fdata + 2 * chansize;
-	p->output_data = &out;
-
-	// Set up the output_counts fits to store pixel hit counts
-	output_counts = calloc(1, sizeof(fits));
-	copyfits(&out, output_counts, CP_FORMAT, -1);
-	output_counts->fdata = calloc(output_counts->rx * output_counts->ry * output_counts->naxes[2], sizeof(float));
-	output_counts->fpdata[RLAYER] = output_counts->fdata;
-	output_counts->fpdata[GLAYER] = output_counts->naxes[2] == 1 ? output_counts->fdata : output_counts->fdata + out.rx * out.ry;
-	output_counts->fpdata[BLAYER] = output_counts->naxes[2] == 1 ? output_counts->fdata : output_counts->fdata + 2 * out.rx * out.ry;
-	p->output_counts = output_counts;
-
-	if (driz->flat) {
-		if (disto)
-			p->weights = driz->flat;
-		else {
-			if (output_counts->naxes[2] == 1) {
-				imstats *stat = statistics(NULL, -1, driz->flat, 0, NULL, STATS_MINMAX, 1);
-				if (!stat || stat->max <= 1e-3f) {
-					siril_log_error(_("Drizzle: Statistics for drizzle flat on layer %d is invalid.\n"), 0);
-					retval = 1;
-					goto clean_and_exit;
-				}
-				for (size_t i = 0; i < size_in; i++)
-					flatbuf[i] = stat->max;
-			} else {
-				float max[3] = { 0.f, 0.f, 0.f };
-				for (int c = 0; c < 3; c++) { // we need to do the stats on cfa channels to create the mock-up tiny flat
-					imstats *stat = statistics(NULL, -1, driz->flat, -(c + 1), NULL, STATS_MINMAX, 1);
-					if (!stat || stat->max <= 1e-3f) {
-						siril_log_error(_("Drizzle: Statistics for drizzle flat on layer %d is invalid.\n"), c - 1);
-						retval = 1;
-						goto clean_and_exit;
-					}
-					max[c] = stat->max;
-				}
-				for (size_t i = 0; i < extent; i++) { // column
-					for (size_t j = 0; j < extent; j++) { // row
-						int c = FC_array(j, i, driz->cfa, driz->cfadim);
-						flatbuf[i * src_rx + j] = max[c];
-					}
-				}
-			}
-			new_fit_image_with_data(&tiny_flat, src_rx, src_ry, 1, DATA_FLOAT, flatbuf);
-			p->weights = tiny_flat;
-		}
-	}
-
-	if (dobox(p)) { // Do the drizzle
-		siril_log_error("%s\n", p->error->last_message);
-		return 1;
-	}
-	for (int c = 0; c < output_counts->naxes[2]; c++) {
-		imstats *stat = statistics(NULL, -1, output_counts, c, NULL, STATS_MINMAX, 1);
-		if (!stat) {
-			siril_log_error(_("Error computing statistics for drizzle weights.\n"));
-			retval = 1;
-			continue;
-		}
-		if (stat->max <= 1e-3f) {
-			siril_log_error(_("Max drizzle weight for layer %d is invalid.\n"), c);
-			retval = 1;
-			continue;
-		}
-		siril_log_message("Max drizzle weight for layer %d: %f\n", c, stat->max);
-		driz->max_weight[c] = stat->max;
-	}
-clean_and_exit:
-	clearfits(fit);
-	clearfits(&out);
-	clearfits(output_counts);
-	free(fit);
-	free(output_counts);
-	if (tiny_flat) {
-		clearfits(tiny_flat);
-		free(tiny_flat);
-	}
-	siril_free(p->pixmap->xmap);
-	free(p->pixmap);
-	free(p->error);
-	free(p);
-	return retval;
-}
-
 // Used by both apply_reg and global methods: definition is in registration.h
 int initialize_drizzle_params(struct generic_seq_args *args, struct registration_args *regargs) {
 	struct driz_args_t *driz = regargs->driz;
@@ -1129,28 +916,8 @@ int initialize_drizzle_params(struct generic_seq_args *args, struct registration
 	}
 	if (driz->is_bayer)
 		driz->cfadim = (int)cfadim;
-	int status = 0;
-	if 	(!(com.pref.drizz_weight_match_bitpix && (fit.bitpix == DATA_FLOAT || !com.pref.force_16bit))) { // we save as 32b, we don't need to renorm the weights
-		disto_data *disto = NULL;
-		gboolean free_disto = FALSE;
-		if (regargs->undistort) {
-			if (regargs->disto->dtype == DISTO_MAP_D2S || regargs->disto->dtype == DISTO_MAP_S2D) {
-				disto = regargs->disto;
-			} else {
-				disto = calloc(1, sizeof(disto_data));
-				copy_disto(&regargs->disto[regargs->reference_image], disto);
-				free_disto = TRUE;
-			}
-		}
-		status = compute_max_drizzle_weights(driz, &fit, disto);
-		if (free_disto)
-			free_disto_args(disto);
-	} else { // just to be sure it's correctly initialized
-		for (int c = 0; c < 3; c++)
-			driz->max_weight[c] = 1.f;
-	}
 	clearfits(&fit);
-	return status;
+	return 0;
 }
 
 int register_apply_reg(struct registration_args *regargs) {

@@ -17,21 +17,22 @@
 */
 
 #include <gtk/gtk.h>
-#include "core/siril.h"
-#include "core/op_descriptors.h"
+
 #include "core/masks.h"
+#include "core/op_descriptors.h"
 #include "core/processing.h"
+#include "core/siril.h"
 #include "core/undo.h"
-#include "gui-gtk4/image_display.h"
 #include "gui-gtk4/callbacks.h"
 #include "gui-gtk4/dialogs.h"
 #include "gui-gtk4/file_browser.h"
 #include "gui-gtk4/histogram.h"
+#include "gui-gtk4/image_display.h"
 #include "gui-gtk4/image_interactions.h"
+#include "gui-gtk4/masks_gui.h"
 #include "gui-gtk4/message_dialog.h"
 #include "gui-gtk4/utils.h"
 #include "io/image_format_fits.h"
-#include "masks_gui.h"
 #include "opencv/opencv.h"
 
 /* Static widget pointers */
@@ -673,7 +674,7 @@ void mask_color_handle_image_click(int x, int y) {
 
 	if (x < 0 || x >= gfit->rx || y < 0 || y >= gfit->ry) return;
 
-	size_t pixel_index = (gfit->ry - y) * gfit->rx + x;
+	size_t pixel_index = (gfit->ry - 1 - y) * gfit->rx + x;
 	float r, g, b;
 
 	if (gfit->type == DATA_USHORT) {

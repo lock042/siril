@@ -31,6 +31,7 @@
  */
 
 #include <stdio.h>
+
 #include "core/gui_iface.h"
 
 /* ── Stub implementations ─────────────────────────────────────────────────── */
@@ -116,6 +117,7 @@ static void stub_on_crop_complete(void) {}
 static void stub_on_stats_ready(void) {}
 static void stub_on_photometry_changed(void) {}
 static void stub_show_siril_plot(gpointer spl_data) { (void)spl_data; }
+static void stub_show_siril_plot_group(gpointer group) { (void)group; }
 static void stub_update_star_list(psf_star **stars, gboolean update_psf_list,
                                   gboolean wait) {
 	(void)stars; (void)update_psf_list; (void)wait;
@@ -129,6 +131,7 @@ static GPid stub_select_child_process(GSList *children) { (void)children; return
 /* D additions */
 static void stub_invalidate_histogram(void) {}
 static void stub_update_histogram(void) {}
+static void stub_curves_reset_after_undo(void) {}
 static void stub_redraw_mask_idle(gboolean remap_tints) { (void)remap_tints; }
 
 /* G additions */
@@ -170,7 +173,6 @@ static void stub_update_disk_space(gint64 space_bytes, const char *label_id) {
 static void stub_update_mask_enable(gboolean state) { (void)state; }
 static void stub_set_display_range(int lo, int hi) { (void)lo; (void)hi; }
 static void stub_check_gaia_status(void) {}
-static void stub_trigger_gaia_check(void) {}
 
 /* Steps 5.11–5.15 */
 static void stub_remap_all_vports(void) {}
@@ -302,12 +304,7 @@ static void stub_draw_plot(void) {}
 static void stub_notify_new_photometry(void) {}
 static void stub_init_plot_colors(void) {}
 static gboolean stub_save_siril_plot_to_clipboard(gpointer s, int w, int h) { (void)s;(void)w;(void)h; return FALSE; }
-static gchar *stub_build_save_filename(gchar *p, gchar *e, gboolean f, gboolean t) { (void)p;(void)e;(void)f;(void)t; return NULL; }
 /* Cut */
-static void stub_apply_cut_to_sequence(gpointer a) { (void)a; }
-static gpointer stub_run_cut_profile(gpointer a) { (void)a; return NULL; }
-static gpointer stub_run_tri_cut(gpointer a) { (void)a; return NULL; }
-static gpointer stub_run_cfa_cut(gpointer a) { (void)a; return NULL; }
 static void stub_reset_cut_gui_filedependent(gpointer u) { (void)u; }
 /* Preview */
 static int stub_copy_backup_to_gfit(void) { return 0; }
@@ -361,6 +358,7 @@ SirilGuiInterface gui_iface = {
 	.on_stats_ready         = stub_on_stats_ready,
 	.on_photometry_changed  = stub_on_photometry_changed,
 	.show_siril_plot        = stub_show_siril_plot,
+	.show_siril_plot_group  = stub_show_siril_plot_group,
 	.update_star_list       = stub_update_star_list,
 	.clear_star_list        = stub_clear_star_list,
 	.get_reg_layer          = stub_get_reg_layer,
@@ -368,6 +366,7 @@ SirilGuiInterface gui_iface = {
 	.select_child_process        = stub_select_child_process,
 	.invalidate_histogram        = stub_invalidate_histogram,
 	.update_histogram            = stub_update_histogram,
+	.curves_reset_after_undo     = stub_curves_reset_after_undo,
 	.redraw_mask_idle            = stub_redraw_mask_idle,
 	.on_channel_count_changed    = stub_on_channel_count_changed,
 	.on_precision_changed        = stub_on_precision_changed,
@@ -393,7 +392,6 @@ SirilGuiInterface gui_iface = {
 	.update_mask_enable          = stub_update_mask_enable,
 	.set_display_range           = stub_set_display_range,
 	.check_gaia_status           = stub_check_gaia_status,
-	.trigger_gaia_check          = stub_trigger_gaia_check,
 	.remap_all_vports            = stub_remap_all_vports,
 	.drop_lazy_tile_textures     = stub_drop_lazy_tile_textures,
 	.quit_application            = stub_quit_application,
@@ -439,12 +437,7 @@ SirilGuiInterface gui_iface = {
 	.notify_new_photometry           = stub_notify_new_photometry,
 	.init_plot_colors                = stub_init_plot_colors,
 	.save_siril_plot_to_clipboard    = stub_save_siril_plot_to_clipboard,
-	.build_save_filename             = stub_build_save_filename,
 	/* Cut */
-	.apply_cut_to_sequence           = stub_apply_cut_to_sequence,
-	.run_cut_profile                 = stub_run_cut_profile,
-	.run_tri_cut                     = stub_run_tri_cut,
-	.run_cfa_cut                     = stub_run_cfa_cut,
 	.reset_cut_gui_filedependent     = stub_reset_cut_gui_filedependent,
 	/* Preview */
 	.copy_backup_to_gfit             = stub_copy_backup_to_gfit,

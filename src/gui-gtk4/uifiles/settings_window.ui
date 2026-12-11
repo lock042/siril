@@ -629,6 +629,15 @@
                                         <property name="tooltip-text" translatable="yes">Verify file checksums if they exist. The verification occurs each time the file is read, which may significantly impact Siril's performance when using a sequence.</property>
                                       </object>
                                     </child>
+                                    <child>
+                                      <object class="GtkCheckButton" id="checkbutton_fits_mips_lohi">
+                                        <property name="active">1</property>
+                                        <property name="focusable">1</property>
+                                        <property name="halign">start</property>
+                                        <property name="label" translatable="yes">Set display sliders from MIPS-LO and MIPS-HI keywords</property>
+                                        <property name="tooltip-text" translatable="yes">When an image contains the MIPS-LO and MIPS-HI visualization cutoff keywords, use them to set the display sliders. If unchecked, the sliders are set to the minimum and maximum pixel values of the image.</property>
+                                      </object>
+                                    </child>
                                   </object>
                                 </property>
                                 <child type="label">
@@ -1200,6 +1209,85 @@
                                             <property name="margin-bottom">10</property>
                                             <property name="margin-top">10</property>
                                             <property name="single-line-mode">1</property>
+                                            <property name="use-markup">1</property>
+                                          </object>
+                                        </child>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkFrame">
+                                        <property name="child">
+                                          <object class="GtkGrid">
+                                            <property name="column-spacing">6</property>
+                                            <property name="margin-start">6</property>
+                                            <property name="row-spacing">6</property>
+                                            <child>
+                                              <object class="GtkLabel">
+                                                <property name="halign">start</property>
+                                                <property name="label" translatable="yes">SIMBAD server:</property>
+                                                <layout>
+                                                  <property name="column">0</property>
+                                                  <property name="row">0</property>
+                                                </layout>
+                                              </object>
+                                            </child>
+                                            <child>
+                                              <object class="GtkDropDown" id="simbad_mirror_combo">
+                                                <property name="halign">start</property>
+                                                <property name="model">
+                                                  <object class="GtkStringList">
+                                                    <items>
+                                                      <item>CDS (Strasbourg)</item>
+                                                      <item>CfA (Harvard)</item>
+                                                      <item>IDIA (South Africa)</item>
+                                                    </items>
+                                                  </object>
+                                                </property>
+                                                <property name="tooltip-text" translatable="yes">Server used for SIMBAD queries (object search, SIMBAD catalogue). Choose a mirror if the CDS in Strasbourg is unavailable.</property>
+                                                <layout>
+                                                  <property name="column">1</property>
+                                                  <property name="row">0</property>
+                                                </layout>
+                                              </object>
+                                            </child>
+                                            <child>
+                                              <object class="GtkLabel">
+                                                <property name="halign">start</property>
+                                                <property name="label" translatable="yes">VizieR server:</property>
+                                                <layout>
+                                                  <property name="column">0</property>
+                                                  <property name="row">1</property>
+                                                </layout>
+                                              </object>
+                                            </child>
+                                            <child>
+                                              <object class="GtkDropDown" id="vizier_mirror_combo">
+                                                <property name="halign">start</property>
+                                                <property name="model">
+                                                  <object class="GtkStringList">
+                                                    <items>
+                                                      <item>CDS (Strasbourg)</item>
+                                                      <item>CfA (Harvard)</item>
+                                                      <item>IDIA (South Africa)</item>
+                                                      <item>NAOJ (Japan)</item>
+                                                      <item>China-VO</item>
+                                                    </items>
+                                                  </object>
+                                                </property>
+                                                <property name="tooltip-text" translatable="yes">Server used for VizieR catalogues (Tycho-2, NOMAD, Gaia, APASS, GCVS, VSX...) and name resolution. Mirrors are queried with the ASU interface as they do not provide TAP.</property>
+                                                <layout>
+                                                  <property name="column">1</property>
+                                                  <property name="row">1</property>
+                                                </layout>
+                                              </object>
+                                            </child>
+                                          </object>
+                                        </property>
+                                        <child type="label">
+                                          <object class="GtkLabel">
+                                            <property name="label" translatable="yes">&lt;b&gt;Online Catalogue Servers&lt;/b&gt;</property>
+                                            <property name="margin-bottom">10</property>
+                                            <property name="margin-top">10</property>
                                             <property name="use-markup">1</property>
                                           </object>
                                         </child>
@@ -4094,7 +4182,7 @@
                                         <property name="halign">start</property>
                                         <property name="numeric">1</property>
                                         <property name="text">0.90</property>
-                                        <property name="tooltip-text" translatable="yes">Sets a new ratio of free memory on memory used for stacking. Value should be between 0.05 and 2, depending on other activities of the machine. A higher ratio should allow siril to stack faster, but setting the ratio of memory used for stacking above 1 will require the use of on-disk memory, which is very slow and unrecommended</property>
+                                        <property name="tooltip-text" translatable="yes">Sets a new ratio of free memory on memory used for stacking. Value should be between 0.05 and 2, depending on other activities of the machine. A higher ratio should allow siril to stack faster, but setting the ratio of memory used for stacking above 1 will require the use of on-disk memory, which is very slow and not recommended</property>
                                         <property name="valign">center</property>
                                         <property name="value">0.90</property>
                                         <property name="width-chars">5</property>

@@ -18,32 +18,27 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <stdio.h>
 #include <ctype.h>
 #include <string.h>
 
-#include "core/siril.h"
-#include "core/proto.h"
-#include "core/icc_profile.h"
 #include "core/processing.h"
-#include "core/siril_log.h"
+#include "core/proto.h"
+#include "core/siril.h"
 #include "core/siril_date.h"
-#include "gui-gtk4/progress_and_log.h"
-#include "gui-gtk4/utils.h"
-#include "gui-gtk4/message_dialog.h"
-#include "gui-gtk4/dialog_preview.h"
+#include "core/siril_log.h"
+#include "gui-gtk4/callbacks.h"
 #include "gui-gtk4/dialogs.h"
 #include "gui-gtk4/file_browser.h"
 #include "gui-gtk4/icc_profile.h"
 #include "gui-gtk4/image_display.h"
-#include "gui-gtk4/callbacks.h"
+#include "gui-gtk4/message_dialog.h"
+#include "gui-gtk4/progress_and_log.h"
+#include "gui-gtk4/save_dialog.h"
+#include "gui-gtk4/utils.h"
 #include "io/Astro-TIFF.h"
-#include "io/conversion.h"
+#include "io/image_format_fits.h"
 #include "io/sequence.h"
 #include "io/single_image.h"
-#include "io/image_format_fits.h"
-
-#include "save_dialog.h"
 
 static image_type type_of_image = TYPEUNDEF;
 
@@ -241,16 +236,20 @@ static void prepare_savepopup() {
 }
 
 static gchar *get_filename_and_replace_ext() {
-	gchar *basename;
+	gchar *basename = NULL;
 
-	if (sequence_is_loaded() && com.seq.current != RESULT_IMAGE) {
-		char fname[256];
+	/* com.seq.current is negative for anything that is not a frame of the sequence
+	 * (RESULT_IMAGE, UNRELATED_IMAGE, SCALED_IMAGE); seq_get_image_filename() then
+	 * returns NULL without writing into the buffer */
+	if (sequence_is_loaded() && com.seq.current >= 0) {
+		char fname[256] = "";
 		/* set the output file name default as the current image.jpg */
-		seq_get_image_filename(&com.seq, com.seq.current, fname);
-		basename = g_path_get_basename(fname);
-	} else {
-		basename = g_path_get_basename(com.uniq->filename);
+		if (seq_get_image_filename(&com.seq, com.seq.current, fname))
+			basename = g_path_get_basename(fname);
 	}
+	if (!basename)
+		basename = g_path_get_basename(com.uniq && com.uniq->filename ?
+				com.uniq->filename : "image");
 
 	gboolean is_format_valid = get_type_from_filename(basename)
 			& (TYPEFITS | TYPEBMP | TYPETIFF | TYPEPNG | TYPEJPG | TYPEPNM);
@@ -564,10 +563,11 @@ static gpointer mini_save_dialog(gpointer p) {
 
 void set_entry_filename() {
 	if (sequence_is_loaded() && !single_image_is_loaded()) {
-		char filename[256];
+		char filename[256] = "";
 		/* set the output file name default as the current image.jpg */
 		GtkEntry *entry = sd_savetxt_entry;
-		seq_get_image_filename(&com.seq, com.seq.current, filename);
+		if (!seq_get_image_filename(&com.seq, com.seq.current, filename))
+			return;
 		char *file_no_ext = remove_ext_from_filename(filename);
 		gtk_editable_set_text(GTK_EDITABLE(entry), file_no_ext);
 		free(file_no_ext);
@@ -891,8 +891,14 @@ void on_header_snapshot_button_clicked(gboolean clipboard) {
 	gint x1 = max(0, (int) gui.display_offset.x);
 	gint y1 = max(0, (int) gui.display_offset.y);
 
-	gint x2 = min(width * z + (int) gui.display_offset.x, gtk_widget_get_width(widget));
-	gint y2 = min(height * z + (int) gui.display_offset.y, gtk_widget_get_height(widget));
+	/* crop to the displayed image, not the canvas around it */
+	gint x2 = min(gfit->rx * z + (int) gui.display_offset.x, gtk_widget_get_width(widget));
+	gint y2 = min(gfit->ry * z + (int) gui.display_offset.y, gtk_widget_get_height(widget));
+	if (x2 <= x1 || y2 <= y1) {
+		cairo_surface_destroy(surface);
+		g_free(filename);
+		return;
+	}
 
 	/* Crop into a fresh ARGB32 image surface, then build a GdkTexture
 	 * from it.  Cairo sub-surfaces aren't image surfaces and don't have

@@ -18,23 +18,20 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <math.h>
 #include <stdlib.h>
-#include <string.h>
 
 #include "core/siril.h"
 #include "core/siril_log.h"
-#include "gui-gtk4/utils.h"
 #include "gui-gtk4/message_dialog.h"
 #include "gui-gtk4/progress_and_log.h"
+#include "gui-gtk4/stacking.h"
+#include "gui-gtk4/utils.h"
 #include "io/sequence.h"
-#include "registration/registration.h"
 #include "registration/mpp.h"
 #include "registration/mpp/mpp_config.h"
-#include "stacking/sum.h"
+#include "registration/registration.h"
 #include "stacking/stacking.h"
-
-#include "gui-gtk4/stacking.h"
+#include "stacking/sum.h"
 
 static struct stacking_args stackparam = { 0 };
 
@@ -164,6 +161,7 @@ static void start_stacking() {
 	stackparam.coeff.scale = NULL;
 	stackparam.method =	stacking_methods[gtk_drop_down_get_selected(method_combo)];
 	gboolean weighing_is_enabled = gtk_widget_get_visible(GTK_WIDGET(weighing_combo));
+	stackparam.weighting_type = NO_WEIGHT;
 	if (weighing_is_enabled) {
 		int weight_type = gtk_drop_down_get_selected(weighing_combo);
 		if (weight_type == NOISE_WEIGHT) {
@@ -171,11 +169,9 @@ static void start_stacking() {
 			if (norm_type == NO_NORM) {
 				siril_log_error(_("Weighting by noise is allowed only if normalization has been activated, ignoring weights.\n"));
 				weight_type = NO_WEIGHT;
-			} else
-				stackparam.weighting_type = norm_type;
-		} else {
-			stackparam.weighting_type = weight_type;
+			}
 		}
+		stackparam.weighting_type = weight_type;
 	}
 	stackparam.equalizeRGB = siril_toggle_get_active(GTK_WIDGET(RGB_equal)) && gtk_widget_is_visible(RGB_equal)  && (gtk_drop_down_get_selected(norm_combo) != NO_NORM);
 	stackparam.lite_norm = siril_toggle_get_active(GTK_WIDGET(fast_norm));

@@ -25,14 +25,13 @@
 
 // #define DEBUG_MAIN
 
-#include <gsl/gsl_errno.h>
-#include <gtk/gtk.h>
-#include <gtksourceview/gtksource.h>
+#include <locale.h>
 #include <stdio.h>
 #include <string.h>
-#include <locale.h>
-#include <unistd.h>
+
 #include <fftw3.h>
+#include <gsl/gsl_errno.h>
+#include <gtk/gtk.h>
 
 #include "gui-gtk4/histo_display.h"
 #ifdef OS_OSX
@@ -58,38 +57,38 @@
 #include <git2.h>
 #endif
 
-#include "siril_resource.h"
-#include "git-version.h"
-#include "core/siril.h"
-#include "gui-gtk4/gui_state.h"
-#include "core/icc_profile.h"
-#include "core/proto.h"
-#include "algos/siril_random.h"
 #include "algos/photometric_cc.h"
-#include "gui-gtk4/siril_actions.h"
-#include "core/initfile.h"
+#include "algos/siril_random.h"
 #include "core/command_line_processor.h"
-#include "core/processing_thread.h"
+#include "core/gui_iface.h"
+#include "core/icc_profile.h"
+#include "core/initfile.h"
+#include "core/OS_utils.h"
 #include "core/pipe.h"
+#include "core/processing_thread.h"
+#include "core/proto.h"
 #include "core/signals.h"
+#include "core/siril.h"
 #include "core/siril_app_dirs.h"
 #include "core/siril_language.h"
-#include "core/siril_networking.h"
-#include "io/siril_pythonmodule.h"
-#include "core/siril_update.h"
-#include "core/gui_iface.h"
 #include "core/siril_log.h"
-#include "core/OS_utils.h"
-#include "io/sequence.h"
-#include "io/conversion.h"
-#include "io/single_image.h"
-#include "gui-gtk4/ui_files.h"
-#include "gui-gtk4/utils.h"
+#include "core/siril_networking.h"
+#include "core/siril_update.h"
+#include "git-version.h"
 #include "gui-gtk4/callbacks.h"
+#include "gui-gtk4/file_browser.h"
+#include "gui-gtk4/gui_state.h"
 #include "gui-gtk4/image_display.h"
+#include "gui-gtk4/siril_actions.h"
 #include "gui-gtk4/siril_css.h"
 #include "gui-gtk4/splashscreen.h"
-#include "gui-gtk4/file_browser.h"
+#include "gui-gtk4/ui_files.h"
+#include "gui-gtk4/utils.h"
+#include "io/conversion.h"
+#include "io/sequence.h"
+#include "io/single_image.h"
+#include "io/siril_pythonmodule.h"
+#include "siril_resource.h"
 
 /* initialize_spcc_mirrors() declared in algos/photometric_cc.h (via gui-gtk4/photometric_cc.h) */
 void force_paned_restore();
@@ -319,7 +318,7 @@ static void global_initialization() {
 	com.kernelsize = 0;
 	com.kernelchannels = 0;
 	com.spcc_remote_catalogue = g_strdup("https://zenodo.org/records/17988559/files");
-	com.spcc_remote_catalogue_xpcts = NULL;	/* No xp_continuous catalogue published yet; remains NULL until initialize_spcc_mirrors() supplies one. */
+	com.spcc_remote_catalogue_xpcts = NULL;	/* set by spcc_probe_mirrors() if a mirror serves it */
 	memset(&com.spcc_data, 0, sizeof(struct spcc_data_store));
 	memset(&com.selection, 0, sizeof(rectangle));
 	memset(com.layers_hist, 0, sizeof(com.layers_hist));
@@ -419,7 +418,7 @@ static void siril_app_activate(GApplication *application) {
 	if (siril_app_activated) return;
 	siril_app_activated = TRUE;
 	/* the first thing we need to do is to know if we are headless or not */
-	if (main_option_script || main_option_pipe) {
+	if (main_option_script || main_option_pipe || main_option_sync_spcc) {
 		com.script = TRUE;
 		com.headless = TRUE;
 	}
@@ -493,6 +492,26 @@ static void siril_app_activate(GApplication *application) {
 			// no other option
 			siril_change_dir(siril_get_startup_dir(), NULL);
 		}
+	}
+
+	/* Must precede execute_script() / read_pipe(): both run the commands
+	 * synchronously here, and SPCC needs the default mirror list in place
+	 * before it reads the cached mirror list and probes the mirrors. */
+	initialize_spcc_mirrors();
+
+	/* --sync_spcc is a standalone action (it implies headless, see above):
+	 * handle it before any script, pipe or GUI start-up. */
+	if (main_option_sync_spcc) {
+#if defined(HAVE_LIBCURL)
+		curl_global_init(CURL_GLOBAL_ALL);
+		siril_check_spcc_mirrors(TRUE, TRUE);
+		g_free(supported_files);
+		exit(EXIT_SUCCESS);
+#else
+		siril_log_error(_("This version of Siril was built without networking support, cannot sync SPCC mirrors.\n"));
+		g_free(supported_files);
+		exit(EXIT_FAILURE);
+#endif
 	}
 
 	if (com.headless) {
@@ -639,11 +658,6 @@ static void siril_app_activate(GApplication *application) {
 
 	/* last initialization because now, GUI is built and logs can be displayed */
 	initialize_profiles_and_transforms(); // color management
-	initialize_spcc_mirrors();
-	if (main_option_sync_spcc) {
-		siril_check_spcc_mirrors(TRUE, TRUE);
-		exit(EXIT_SUCCESS);
-	}
 	/* Headless already started it above, before the script ran; by now that
 	 * initialisation has completed and cleared com.python_init_thread, so an
 	 * unconditional call here would kick off a second, pointless one. */

@@ -18,33 +18,31 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <string.h>
 #include <math.h>
+#include <string.h>
 
-#include "core/siril.h"
-#include "core/proto.h"
-#include "core/OS_utils.h"
-#include "core/siril_log.h"
-#include "core/arithm.h"
-#include "core/masks.h"
 #include "algos/astrometry_solver.h"
 #include "algos/demosaicing.h"
-#include "algos/statistics.h"
+#include "algos/geometry.h"
 #include "algos/siril_wcs.h"
-#include "core/processing.h"
-#include "opencv/opencv.h"
-#include "io/sequence.h"
-#include "io/image_format_fits.h"
-#include "io/gps_parser.h"
-#include "io/single_image.h"
+#include "algos/statistics.h"
+#include "core/arithm.h"
 #include "core/gui_iface.h"
-
-#include "geometry.h"
+#include "core/masks.h"
 #include "core/op_descriptors.h"
+#include "core/processing.h"
+#include "core/proto.h"
+#include "core/siril.h"
+#include "core/siril_log.h"
+#include "io/gps_parser.h"
+#include "io/image_format_fits.h"
+#include "io/sequence.h"
+#include "io/single_image.h"
+#include "opencv/opencv.h"
 
 /* Op descriptors — single source of truth for the geometry operations.
- * All change image dimensions, hence OP_GEOMETRY_CHANGING (consumed by the
- * FLIS branch; the master worker ignores it). */
+ * All change image dimensions, hence OP_GEOMETRY_CHANGING (the master worker
+ * uses it to reproject annotations, the FLIS branch for more). */
 const op_descriptor op_desc_crop = {
 	.id = "geometry.crop", .version = 1,
 	.image_hook = crop_image_hook_single,
@@ -811,7 +809,6 @@ int fits_binning(fits *fit, int factor, gboolean mean) {
 		cvApplyFlips(&H, old_ry, fit->ry);
 		reframe_astrometry_data(fit, &H);
 		update_fits_header(fit);
-		refresh_annotations(FALSE);
 	}
 
 	return 0;
@@ -886,11 +883,9 @@ int verbose_resize_gaussian(fits *image, int toX, int toY, opencv_interpolation 
 			cvApplyFlips(&H, old_ry, toY);
 			reframe_astrometry_data(image, &H);
 			update_fits_header(image);
-			refresh_annotations(FALSE);
 		} else {
 			free_wcs(image);
 			reset_wcsdata(image);
-			refresh_annotations(TRUE);
 		}
 	}
 
@@ -949,7 +944,6 @@ int verbose_rotate_fast(fits *image, int angle) {
 		reframe_astrometry_data(image, &H);
 		update_wcsdata_from_wcs(image);
 		update_fits_header(image);
-		refresh_annotations(FALSE);
 	}
 	return 0;
 }
@@ -990,7 +984,6 @@ int verbose_rotate_image(fits *image, rectangle area, double angle, int interpol
 		reframe_astrometry_data(image, &H);
 		update_wcsdata_from_wcs(image);
 		update_fits_header(image);
-		refresh_annotations(FALSE);
 	}
 	return 0;
 }
@@ -1037,7 +1030,6 @@ void mirrorx(fits *fit, gboolean verbose) {
 		reframe_astrometry_data(fit, &H);
 		update_wcsdata_from_wcs(fit);
 		update_fits_header(fit);
-		refresh_annotations(FALSE);
 	}
 }
 
@@ -1083,7 +1075,6 @@ void mirrory(fits *fit, gboolean verbose) {
 		reframe_astrometry_data(fit, &H);
 		update_wcsdata_from_wcs(fit);
 		update_fits_header(fit);
-		refresh_annotations(FALSE);
 	}
 }
 
@@ -1292,7 +1283,6 @@ int crop(fits *fit, rectangle *bounds) {
 		reframe_astrometry_data(fit, &H);
 		update_wcsdata_from_wcs(fit);
 		update_fits_header(fit);
-		refresh_annotations(FALSE);
 	}
 	return 0;
 }

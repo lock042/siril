@@ -18,14 +18,12 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
-
-
-#include "core/proto.h"
-#include "core/gui_iface.h"
-#include "core/siril_log.h"
-#include "opencv/opencv.h"
-#include "drizzle/cdrizzleutil.h"
 #include "algos/siril_wcs.h"
+#include "core/gui_iface.h"
+#include "core/proto.h"
+#include "core/siril_log.h"
+#include "drizzle/cdrizzleutil.h"
+#include "opencv/opencv.h"
 
 /* end_register_idle: defined in gui/registration.c (GUI) or
  * core/headless_stubs.c (headless/CLI). */
@@ -58,6 +56,24 @@ int get_first_selected(sequence *seq) {
 gboolean layer_has_registration(const sequence *seq, int layer) {
 	if (!seq || layer < 0 || !seq->regparam || seq->nb_layers < 0 || layer >= seq->nb_layers || !seq->regparam[layer] ) return FALSE;
 	return TRUE;
+}
+
+/* mean of the PSF weights of the included images, null ones included as for
+ * stacking, 0 if there is no valid weight */
+double psf_weight_mean(const sequence *seq, int layer, gboolean signal_weight) {
+	if (!layer_has_registration(seq, layer))
+		return 0.;
+	double sum = 0.;
+	int nb = 0;
+	for (int i = 0; i < seq->number; i++) {
+		if (!seq->imgparam[i].incl)
+			continue;
+		double w = psf_weight(seq->regparam[layer][i].psf_flux, seq->regparam[layer][i].psf_mean_flux, signal_weight);
+		if (w > 0.)
+			sum += w;
+		nb++;
+	}
+	return (nb && sum > 0.) ? sum / nb : 0.;
 }
 
 gboolean layer_has_usable_registration(sequence *seq, int layer) {
@@ -341,6 +357,7 @@ int shift_fit_from_reg(fits *fit, Homography H) {
 		}
 	}
 	copy_fits_metadata(fit, destfit);
+	destfit->top_down = fit->top_down;
 	destfit->rx = destfit->naxes[0] = fit->rx;
 	destfit->ry = destfit->naxes[1] = fit->ry;
 	int shiftx, shifty;

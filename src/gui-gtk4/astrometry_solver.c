@@ -20,26 +20,24 @@
 
 #include <glib.h>
 #include <gtk/gtk.h>
+
 #include "algos/astrometry_solver.h"
-#include "algos/siril_wcs.h"
-#include "registration/registration.h"
-#include "io/annotation_catalogues.h"
 #include "algos/search_objects.h"
+#include "algos/siril_wcs.h"
 #include "core/processing.h"
 #include "core/siril_log.h"
-#include "gui-gtk4/utils.h"
 #include "gui-gtk4/callbacks.h"
-#include "gui-gtk4/progress_and_log.h"
 #include "gui-gtk4/dialogs.h"
-#include "gui-gtk4/message_dialog.h"
 #include "gui-gtk4/image_display.h"
 #include "gui-gtk4/image_interactions.h"
-#include "gui-gtk4/PSF_list.h"
-#include "gui-gtk4/photometric_cc.h"
-#include "io/single_image.h"
-#include "io/sequence.h"
-#include "io/siril_catalogues.h"
+#include "gui-gtk4/message_dialog.h"
+#include "gui-gtk4/progress_and_log.h"
+#include "gui-gtk4/utils.h"
+#include "io/annotation_catalogues.h"
 #include "io/local_catalogues.h"
+#include "io/sequence.h"
+#include "io/single_image.h"
+#include "io/siril_catalogues.h"
 
 /* forward-declared here after being removed from algos/astrometry_solver.h (plan 1.4) */
 void on_GtkButton_IPS_metadata_clicked(GtkButton *button, gpointer user_data);
@@ -241,6 +239,7 @@ static void load_all_ips_statics() {
 }
 
 void initialize_ips_dialog() {
+	update_gaia_catalogue_labels();
 	if (!order_set) {
 		gtk_drop_down_set_selected(orderbox, com.pref.astrometry.sip_correction_order - 1);
 		order_set = TRUE;
@@ -990,8 +989,19 @@ gboolean confirm_delete_wcs_keywords(fits *fit) {
 	return erase;
 }
 
+/* The Gaia entry of the plate solver and PCC catalogue drop-downs uses the
+ * local astrometric catalogue when one is configured: name it after the Gaia
+ * release that catalogue holds. Called at startup, when the dialogs are opened
+ * and when Preferences are applied. */
+void update_gaia_catalogue_labels() {
+	const char *name = gaia_astro_release_name();
+	siril_drop_down_set_item_text(GTK_DROP_DOWN(lookup_widget("ComboBoxIPSCatalog")), 2, name);
+	siril_drop_down_set_item_text(GTK_DROP_DOWN(lookup_widget("ComboBoxPCCCatalog")), 2, name);
+}
+
 void init_astrometry() {
 	load_all_ips_statics();
+	update_gaia_catalogue_labels();
 	reset_astrometry_checks();
 	// Prefer Gaia to NOMAD and local to remote
 	gtk_drop_down_set_selected(catalogbox, local_gaia_available() ? 2 : have_local_cat ? 1 : 2);

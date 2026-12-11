@@ -22,21 +22,18 @@
 #include <config.h>
 #endif
 
+#include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/types.h>
-#include <sys/stat.h>
-#include <assert.h>
 
-#include "core/siril.h"
-#include "core/OS_utils.h"
-#include "core/siril_log.h"
 #include "algos/statistics.h"
-#include "io/fits_sequence.h"
-#include "io/ser.h"
-#include "io/sequence.h"
 #include "core/proto.h"
+#include "core/siril.h"
+#include "core/siril_log.h"
+#include "io/fits_sequence.h"
+#include "io/sequence.h"
+#include "io/ser.h"
 #include "registration/registration.h"
 #include "stacking/stacking.h"
 #ifdef HAVE_FFMS2
@@ -60,8 +57,11 @@
  * version 7
  * - added E card:
  * 	=> E filename ext_ref_rx ext_ref_ry
+ * version 8
+ * - added PSF photometry terms at the end of R cards, used for PSF weighting:
+ * 	=> ... H h00 ... h22 P psf_flux psf_mean_flux
  */
-#define CURRENT_SEQFILE_VERSION 7	// to increment on format change
+#define CURRENT_SEQFILE_VERSION 8	// to increment on format change
 
 /* File format (lines starting with # are comments, lines that are (for all
  * something) need to be in all in sequence of this only type of line):
@@ -400,7 +400,8 @@ sequence * readseqfile(const char *name){
 				else {
 					// version 4 without shifts and with homography matrix
 					// version 5
-					if (sscanf(line+3, "%g %g %g %lg %g %d H %lg %lg %lg %lg %lg %lg %lg %lg %lg",
+					// version 8 with PSF photometry terms
+					int nb_read = sscanf(line+3, "%g %g %g %lg %g %d H %lg %lg %lg %lg %lg %lg %lg %lg %lg P %g %g",
 								&(regparam[i].fwhm),
 								&(regparam[i].weighted_fwhm),
 								&(regparam[i].roundness),
@@ -415,7 +416,10 @@ sequence * readseqfile(const char *name){
 								&(regparam[i].H.h12),
 								&(regparam[i].H.h20),
 								&(regparam[i].H.h21),
-								&(regparam[i].H.h22)) != 15) {
+								&(regparam[i].H.h22),
+								&(regparam[i].psf_flux),
+								&(regparam[i].psf_mean_flux));
+					if (nb_read != (version >= 8 ? 17 : 15)) {
 						fprintf(stderr,"readseqfile: sequence file format error: %s\n",line);
 						goto error;
 					}
@@ -726,6 +730,14 @@ error:
 	return NULL;
 }
 
+/* Image statistics are reused by later operations, such as stacking
+ * normalization, instead of being computed again. They are written with 17
+ * significant digits so that they read back as the exact doubles that were
+ * computed, and a later stack gives the same result as the first one. The
+ * longest line this gives stays well within the 512-byte line buffer of
+ * readseqfile(), including in older versions. */
+#define STATS_FMT " %.17lg"
+
 /* Saves the sequence in the seqname.seq file. */
 int writeseqfile(sequence *seq){
 	char *filename;
@@ -811,7 +823,7 @@ int writeseqfile(sequence *seq){
 				}
 			}
 			for (i = 0; i < seq->number; ++i) {
-				fprintf(seqfile, "R%c %g %g %g %g %g %d H %g %g %g %g %g %g %g %g %g\n",
+				fprintf(seqfile, "R%c %g %g %g %g %g %d H %g %g %g %g %g %g %g %g %g P %g %g\n",
 						seq->cfa_opened_monochrome ? '*' : '0' + layer,
 						seq->regparam[layer][i].fwhm,
 						seq->regparam[layer][i].weighted_fwhm,
@@ -827,7 +839,9 @@ int writeseqfile(sequence *seq){
 						seq->regparam[layer][i].H.h12,
 						seq->regparam[layer][i].H.h20,
 						seq->regparam[layer][i].H.h21,
-						seq->regparam[layer][i].H.h22
+						seq->regparam[layer][i].H.h22,
+						seq->regparam[layer][i].psf_flux,
+						seq->regparam[layer][i].psf_mean_flux
 					);
 			}
 		}
@@ -835,7 +849,8 @@ int writeseqfile(sequence *seq){
 			for (i = 0; i < seq->number; ++i) {
 				if (!seq->stats[layer][i]) continue;
 
-				fprintf(seqfile, "M%c-%d %ld %ld %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg\n",
+				fprintf(seqfile, "M%c-%d %ld %ld" STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT
+						STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT "\n",
 						seq->cfa_opened_monochrome ? '*' : '0' + layer, i,
 						seq->stats[layer][i]->total,
 						seq->stats[layer][i]->ngoodpix,
@@ -858,7 +873,7 @@ int writeseqfile(sequence *seq){
 	for (layer = 0; layer < 3; layer++) {
 		if (seq->regparam_bkp && seq->regparam_bkp[layer]) {
 			for (i = 0; i < seq->number; ++i) {
-				fprintf(seqfile, "R%c %g %g %g %g %g %d H %g %g %g %g %g %g %g %g %g\n",
+				fprintf(seqfile, "R%c %g %g %g %g %g %d H %g %g %g %g %g %g %g %g %g P %g %g\n",
 						seq->cfa_opened_monochrome ? '0' + layer : '*',
 						seq->regparam_bkp[layer][i].fwhm,
 						seq->regparam_bkp[layer][i].weighted_fwhm,
@@ -874,7 +889,9 @@ int writeseqfile(sequence *seq){
 						seq->regparam_bkp[layer][i].H.h12,
 						seq->regparam_bkp[layer][i].H.h20,
 						seq->regparam_bkp[layer][i].H.h21,
-						seq->regparam_bkp[layer][i].H.h22
+						seq->regparam_bkp[layer][i].H.h22,
+						seq->regparam_bkp[layer][i].psf_flux,
+						seq->regparam_bkp[layer][i].psf_mean_flux
 					);
 			}
 		}
@@ -882,7 +899,8 @@ int writeseqfile(sequence *seq){
 			for (i = 0; i < seq->number; ++i) {
 				if (!seq->stats_bkp[layer][i]) continue;
 
-				fprintf(seqfile, "M%c-%d %ld %ld %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg\n",
+				fprintf(seqfile, "M%c-%d %ld %ld" STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT
+						STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT "\n",
 						seq->cfa_opened_monochrome ? '0' + layer : '*', i,
 						seq->stats_bkp[layer][i]->total,
 						seq->stats_bkp[layer][i]->ngoodpix,

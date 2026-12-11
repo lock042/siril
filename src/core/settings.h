@@ -121,6 +121,8 @@ struct astrometry_config {
 	gboolean update_default_scale;	// update default focal length and pixel size from the result
 	int percent_scale_range;	// percent below and above the expected sampling to allow
 	int gaia_cache_duration;        // duration in days to keep the gaia local cache
+	int simbad_mirror;		// SIMBAD server, see simbad_mirror enum
+	int vizier_mirror;		// VizieR server, see vizier_mirror enum
 	int sip_correction_order;	// degrees of the polynomial correction
 	double radius_degrees;		// radius around the target coordinates (degrees)
 	int max_seconds_run;		// maximum seconds of CPU time to try solving
@@ -425,6 +427,7 @@ struct pref_struct {
 
 	gboolean rgb_aladin;	// Add CTYPE3='RGB' in the FITS header
 	gboolean use_checksum;  // Verify checksum in FITS header
+	gboolean use_mips_lohi; // set display sliders from MIPS-LO/HI keywords
 	gchar *copyright;	// User copyright when saving image as TIFF
 
 	gchar *asnet_dir;	// Location of solve-field or asnet-ansvr installation on Windows
@@ -496,6 +499,5 @@ void free_preferences(preferences *pref);	// TODO check if they're used
 void initialize_default_settings();
 void set_wisdom_file();
 
-void update_gain_from_gfit();
 
 #endif

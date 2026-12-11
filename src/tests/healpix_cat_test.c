@@ -23,14 +23,15 @@
  * level made it throw, and the exception, crossing the extern "C" boundary,
  * terminated Siril while plate solving. */
 
-#include <criterion/criterion.h>
 #include <stdio.h>
 #include <string.h>
 
+#include <criterion/criterion.h>
+
 #include "core/siril.h"
-#include "io/siril_catalogues.h"
-#include "io/local_catalogues.h"
 #include "io/healpix/healpix_cat.h"
+#include "io/local_catalogues.h"
+#include "io/siril_catalogues.h"
 
 cominfo com;	// the core data struct
 fits *gfit;	// currently loaded image
@@ -88,7 +89,7 @@ Test(healpix_cat, invalid_catalogue_query_fails_cleanly) {
 	deepStarData *stars = (deepStarData*) 0x1;	// must be reset by the callee
 	uint32_t nb_stars = 42;
 	int retval = get_raw_stars_from_local_gaia_astro_catalogue(302.0, 60.0, 30.0,
-			17.0, FALSE, &stars, &nb_stars);
+			17.0, FALSE, &stars, &nb_stars, NULL);
 	cr_expect_neq(retval, 0, "querying an invalid catalogue must report an error");
 	cr_expect_null(stars);
 	cr_expect_eq(nb_stars, 0);
@@ -100,7 +101,7 @@ Test(healpix_cat, truncated_catalogue_query_fails_cleanly) {
 	deepStarData *stars = (deepStarData*) 0x1;
 	uint32_t nb_stars = 42;
 	int retval = get_raw_stars_from_local_gaia_astro_catalogue(302.0, 60.0, 30.0,
-			17.0, FALSE, &stars, &nb_stars);
+			17.0, FALSE, &stars, &nb_stars, NULL);
 	cr_expect_neq(retval, 0, "querying a truncated catalogue must report an error");
 	cr_expect_null(stars);
 	cr_expect_eq(nb_stars, 0);

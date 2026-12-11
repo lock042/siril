@@ -19,17 +19,18 @@
  */
 
 #include <gtk/gtk.h>
-#include "core/siril.h"
-#include "core/siril_log.h"
+
+#include "algos/comparison_stars.h"
 #include "algos/photometry.h"
 #include "algos/siril_wcs.h"
-#include "algos/comparison_stars.h"
-#include "nina_light_curve.h"
-#include "io/sequence.h"
-#include "gui-gtk4/message_dialog.h"
+#include "core/siril.h"
+#include "core/siril_log.h"
 #include "gui-gtk4/dialogs.h"
+#include "gui-gtk4/message_dialog.h"
+#include "gui-gtk4/nina_light_curve.h"
 #include "gui-gtk4/plot.h"
 #include "gui-gtk4/utils.h"
+#include "io/sequence.h"
 
 static GtkWidget *dialog = NULL;	// the window, a GtkDialog
 static GtkWidget *file_chooser = NULL;
@@ -41,8 +42,7 @@ static GtkWidget *apert = NULL;
 static GtkWidget *apert_value = NULL;
 static GtkWidget *inner_value = NULL;
 static GtkWidget *outer_value = NULL;
-static double radius_value = 0.;
-const char *radius_label = NULL;
+static GtkWidget *max_refs_spin = NULL;
 
 static void on_nina_lc_response(GtkWindow *self, gint response_id, gpointer user_data);
 
@@ -52,22 +52,34 @@ static GtkWidget *nina_ok_button = NULL;
 static void nina_btn_ok_clicked(GtkButton *btn, gpointer ud)    { (void)btn; on_nina_lc_response(GTK_WINDOW(dialog), GTK_RESPONSE_ACCEPT, ud); }
 static void nina_btn_close_clicked(GtkButton *btn, gpointer ud) { (void)btn; on_nina_lc_response(GTK_WINDOW(dialog), GTK_RESPONSE_REJECT, ud); }
 
+// shows the current photometry settings, refreshed each time the dialog is shown
+static void update_aperture_info() {
+	gboolean forced = com.pref.phot_set.force_radius;
+	gtk_label_set_text(GTK_LABEL(apert), forced ? _("Aperture radius (px):") : _("Radius/half-FWHM ratio:"));
+	gchar *txt = g_strdup_printf("%1.2lf", forced ? com.pref.phot_set.aperture : com.pref.phot_set.auto_aperture_factor);
+	gtk_editable_set_text(GTK_EDITABLE(apert_value), txt);
+	g_free(txt);
+	txt = g_strdup_printf("%1.2lf", com.pref.phot_set.inner);
+	gtk_editable_set_text(GTK_EDITABLE(inner_value), txt);
+	g_free(txt);
+	txt = g_strdup_printf("%1.2lf", com.pref.phot_set.outer);
+	gtk_editable_set_text(GTK_EDITABLE(outer_value), txt);
+	g_free(txt);
+}
+
 static void build_the_dialog() {
 	/* Phase 14G.4: GtkDialog → GtkWindow. */
 	dialog = gtk_window_new();
 	gtk_window_set_title(GTK_WINDOW(dialog), _("Automated light curve"));
 	gtk_window_set_default_size(GTK_WINDOW(dialog), 400, 200);
 	gtk_window_set_resizable(GTK_WINDOW(dialog), FALSE);
-	gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
-	/* A modal GtkWindow with no transient parent grabs input with no anchor
-	 * and can wedge the whole session on Wayland/Xorg. */
 	gtk_window_set_transient_for(GTK_WINDOW(dialog), GTK_WINDOW(lookup_widget("control_window")));
 	gtk_window_set_hide_on_close(GTK_WINDOW(dialog), TRUE);
 	g_signal_connect(G_OBJECT(dialog), "close-request", G_CALLBACK(siril_widget_hide_on_delete), NULL);
 
-	/* Phase 14: GtkFileChooserButton removed in GTK4.  Use a placeholder
-	 * GtkButton until Phase 18 routes this through GtkFileDialog. */
 	file_chooser = gtk_button_new_with_label(_("Select the comparison star list file"));
+	siril_path_button_init(file_chooser, _("Select the comparison star list file"), "filter_csv", FALSE);
+	siril_file_chooser_set_current_folder_path(file_chooser, com.wd);
 	gtk_widget_set_margin_start(GTK_WIDGET(file_chooser), 15);
 	gtk_widget_set_margin_end(GTK_WIDGET(file_chooser), 15);
 	gtk_widget_set_margin_top(GTK_WIDGET(file_chooser), 15);
@@ -111,6 +123,17 @@ static void build_the_dialog() {
 	gtk_widget_set_margin_bottom(GTK_WIDGET(display_curve), 0);
 	siril_toggle_set_active(GTK_WIDGET(display_curve), TRUE);
 	gtk_box_append(GTK_BOX(options_box), display_curve);
+	// Maximum number of reference stars
+	GtkWidget *max_refs_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	gtk_widget_set_margin_start(GTK_WIDGET(max_refs_box), 15);
+	gtk_widget_set_margin_end(GTK_WIDGET(max_refs_box), 15);
+	GtkWidget *max_refs_label = gtk_label_new(_("Maximum number of reference stars:"));
+	gtk_box_append(GTK_BOX(max_refs_box), max_refs_label);
+	max_refs_spin = gtk_spin_button_new_with_range(1, MAX_REF_STARS - 1, 1);
+	gtk_spin_button_set_value(GTK_SPIN_BUTTON(max_refs_spin), DEFAULT_MAX_REF_STARS);
+	gtk_widget_set_tooltip_text(max_refs_spin, _("The reference stars are taken in the order of the list file, which Siril sorts by quality"));
+	gtk_box_append(GTK_BOX(max_refs_box), max_refs_spin);
+	gtk_box_append(GTK_BOX(options_box), max_refs_box);
 
 	// Horizontal Separator
 	sep = gtk_separator_new (GTK_ORIENTATION_HORIZONTAL);
@@ -138,8 +161,7 @@ static void build_the_dialog() {
 
 	/* Fill the 1st box */
 	/* The label */
-	radius_label = !com.pref.phot_set.force_radius ? "Radius/half-FWHM ratio:" : "Aperture radius (px):";
-	apert = gtk_label_new(radius_label);	// The label depends on the "force_radius" value
+	apert = gtk_label_new(NULL);	// The label depends on the "force_radius" value
 	gtk_label_set_wrap(GTK_LABEL(apert), TRUE);
 	gtk_widget_set_margin_start(GTK_WIDGET(apert), 15);
 	gtk_widget_set_margin_top(GTK_WIDGET(apert), 0);
@@ -151,8 +173,6 @@ static void build_the_dialog() {
 	gtk_widget_set_margin_start(GTK_WIDGET(apert_value), 15);
 	gtk_widget_set_margin_top(GTK_WIDGET(apert_value), 0);
 	gtk_widget_set_halign(apert_value, GTK_ALIGN_START);
-	radius_value = !com.pref.phot_set.force_radius ? com.pref.phot_set.auto_aperture_factor : com.pref.phot_set.aperture;
-	gtk_editable_set_text(GTK_EDITABLE(apert_value), g_strdup_printf("%1.2lf", radius_value));
 	gtk_box_append(GTK_BOX(aperture_box), apert_value);
 
 	/* Fill the 2nd box */
@@ -169,7 +189,6 @@ static void build_the_dialog() {
 	gtk_widget_set_margin_start(GTK_WIDGET(inner_value), 15);
 	gtk_widget_set_margin_top(GTK_WIDGET(inner_value), 0);
 	gtk_widget_set_halign(inner_value, GTK_ALIGN_START);
-	gtk_editable_set_text(GTK_EDITABLE(inner_value), g_strdup_printf("%1.2lf", com.pref.phot_set.inner));
 	gtk_box_append(GTK_BOX(inner_box), inner_value);
 
 	/* Fill the 3rd box */
@@ -186,7 +205,6 @@ static void build_the_dialog() {
 	gtk_widget_set_margin_start(GTK_WIDGET(outer_value), 15);
 	gtk_widget_set_margin_top(GTK_WIDGET(outer_value), 0);
 	gtk_widget_set_halign(outer_value, GTK_ALIGN_START);
-	gtk_editable_set_text(GTK_EDITABLE(outer_value), g_strdup_printf("%1.2lf", com.pref.phot_set.outer));
 	gtk_box_append(GTK_BOX(outer_box), outer_value);
 
 	// Gather the graphical elements //
@@ -218,6 +236,8 @@ static void build_the_dialog() {
 	gtk_window_set_default_widget(GTK_WINDOW(dialog), nina_ok_button);
 
 	gtk_window_set_child(GTK_WINDOW(dialog), content_area);
+	update_aperture_info();
+	g_signal_connect(G_OBJECT(dialog), "show", G_CALLBACK(update_aperture_info), NULL);
 }
 
 // the public getter
@@ -231,12 +251,6 @@ static void on_nina_lc_response(GtkWindow *self, gint response_id, gpointer user
 	(void)self; (void)user_data;
 	siril_log_debug("got response event\n");
 	if (response_id != GTK_RESPONSE_ACCEPT) {
-		radius_label = !com.pref.phot_set.force_radius ? "Radius/half-FWHM ratio:" : "Aperture radius (px):";
-		gtk_label_set_text(GTK_LABEL(apert), radius_label);
-		radius_value = !com.pref.phot_set.force_radius ? com.pref.phot_set.auto_aperture_factor : com.pref.phot_set.aperture;
-		gtk_editable_set_text(GTK_EDITABLE(apert_value), g_strdup_printf("%1.2lf", radius_value));
-		gtk_editable_set_text(GTK_EDITABLE(inner_value), g_strdup_printf("%1.2lf", com.pref.phot_set.inner));
-		gtk_editable_set_text(GTK_EDITABLE(outer_value), g_strdup_printf("%1.2lf", com.pref.phot_set.outer));
 		gtk_widget_set_visible(dialog, FALSE);
 		reactivate_parent(dialog);
 		return;
@@ -255,7 +269,8 @@ static void on_nina_lc_response(GtkWindow *self, gint response_id, gpointer user
 	if (g_strcmp0(dirname, com.wd) != 0) {	// Tests if the file is in the CWD
 		siril_message_dialog(GTK_MESSAGE_ERROR, _("Error"), _("The current comparison stars file is not located in the CWD"));
 		siril_file_chooser_set_current_folder_path(file_chooser, com.wd);
-		/* GTK4: gtk_file_chooser_unselect_all removed */;
+		g_object_set_data(G_OBJECT(file_chooser), "siril-path", NULL);
+		gtk_button_set_label(GTK_BUTTON(file_chooser), _("Select the comparison star list file"));
 		g_free(dirname);
 		g_free(nina_file);
 		return;
@@ -299,7 +314,8 @@ static void on_nina_lc_response(GtkWindow *self, gint response_id, gpointer user
 	gboolean use_c1 = siril_toggle_get_active(GTK_WIDGET(use_comp1));
 	gboolean use_c2 = siril_toggle_get_active(GTK_WIDGET(use_comp2));
 
-	if (parse_nina_stars_file_using_WCS(args, nina_file, use_c1, use_c2, gfit)) {
+	int max_refs = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(max_refs_spin));
+	if (parse_nina_stars_file_using_WCS(args, nina_file, use_c1, use_c2, max_refs, gfit)) {
 		// fail
 		siril_message_dialog(GTK_MESSAGE_ERROR, _("Error"), _("Something went wrong while saving plot"));
 		free(args);
@@ -313,15 +329,7 @@ static void on_nina_lc_response(GtkWindow *self, gint response_id, gpointer user
 	siril_log_debug("starting PSF analysis of %d stars\n", args->nb);
 
 	if (!start_in_new_thread(light_curve_worker, args)) {
-		free(args);
+		free_light_curve_args(args);
 		return;
 	}
-	// Update of the UI
-	radius_label = !com.pref.phot_set.force_radius ? "Radius/half-FWHM ratio:" : "Aperture radius (px):";
-	gtk_label_set_text(GTK_LABEL(apert), radius_label);
-	radius_value = !com.pref.phot_set.force_radius ? com.pref.phot_set.auto_aperture_factor : com.pref.phot_set.aperture;
-	gtk_editable_set_text(GTK_EDITABLE(apert_value), g_strdup_printf("%1.2lf", radius_value));
-	gtk_editable_set_text(GTK_EDITABLE(inner_value), g_strdup_printf("%1.2lf", com.pref.phot_set.inner));
-	gtk_editable_set_text(GTK_EDITABLE(outer_value), g_strdup_printf("%1.2lf", com.pref.phot_set.outer));
-
 }

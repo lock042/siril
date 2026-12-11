@@ -18,28 +18,29 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <string.h>
 #include <math.h>
-#include <gsl/gsl_statistics_ushort.h>
-#include <gsl/gsl_cdf.h>
+#include <string.h>
 
-#include "core/siril.h"
-#include "core/gui_iface.h"
-#include "core/proto.h"
-#include "core/OS_utils.h"
-#include "core/siril_log.h"
-#include "core/siril_alloc.h"
-#include "io/sequence.h"
-#include "io/ser.h"
-#include "io/image_format_fits.h"
+#include <gsl/gsl_cdf.h>
+#include <gsl/gsl_statistics_ushort.h>
+
+#include "algos/siril_wcs.h"
 #include "algos/sorting.h"
 #include "algos/statistics.h"
-#include "algos/siril_wcs.h"
-#include "stacking/stacking.h"
-#include "stacking/siril_fit_linear.h"
-#include "stacking/blending.h"
-#include "registration/registration.h"
+#include "core/gui_iface.h"
+#include "core/OS_utils.h"
+#include "core/proto.h"
+#include "core/siril.h"
+#include "core/siril_alloc.h"
+#include "core/siril_log.h"
+#include "io/image_format_fits.h"
+#include "io/sequence.h"
+#include "io/ser.h"
 #include "opencv/opencv.h"
+#include "registration/registration.h"
+#include "stacking/blending.h"
+#include "stacking/siril_fit_linear.h"
+#include "stacking/stacking.h"
 
 static int stack_mean_or_median(struct stacking_args *args, gboolean is_mean);
 
@@ -304,8 +305,7 @@ int stack_compute_parallel_blocks(struct _image_block **blocksptr, long max_numb
 	*nb_blocks = candidate;
 	long height_of_blocks = naxes[1] * naxes[2] / candidate;
 	int remainder = naxes[1] % (candidate / naxes[2]);
-	siril_log_message(_("We have %d parallel blocks of size %d (+%d) for stacking.\n"),
-			*nb_blocks, height_of_blocks, remainder);
+	int first_remainder = remainder;
 
 	*largest_block_height = 0;
 	long channel = 0, row = 0, j = 0;
@@ -351,6 +351,11 @@ int stack_compute_parallel_blocks(struct _image_block **blocksptr, long max_numb
 		j++;
 
 	} while (channel < naxes[2]) ;
+
+	/* images with fewer rows than candidate blocks leave some unused */
+	*nb_blocks = j;
+	siril_log_message(_("We have %d parallel blocks of size %d (+%d) for stacking.\n"),
+			*nb_blocks, height_of_blocks, first_remainder);
 
 	return ST_OK;
 }
@@ -685,7 +690,8 @@ int check_G_values(float Gs, float Gc) {
 void confirm_outliers(struct ESD_outliers *out, int N, double median, int *rejected, int rej[2]) {
 	int i = N - 1;
 
-	while (i > 1 && !out[i].out) {
+	/* number of outliers is the largest i for which R_i > lambda_i, or none */
+	while (i >= 0 && !out[i].out) {
 		i--;
 	}
 	for (int j = i; j >= 0; j--) {
@@ -930,7 +936,8 @@ static int apply_rejection_ushort(struct _data_block *data, int nb_frames, struc
 				grubbs_stat(w_stack, size, &Gstat, &max_index);
 				out[iter].out = check_G_values(Gstat, args->critical_value[iter + removed]);
 				out[iter].x = w_stack[max_index];
-				out[iter].i = (max_index == 0) ? cold++ : max_index;
+				/* w_stack has lost the cold values already removed from its head */
+				out[iter].i = (max_index == 0) ? cold++ : max_index + cold;
 				remove_element(w_stack, max_index, size);
 			}
 			confirm_outliers(out, max_outliers, median, rejected, rej);
@@ -1120,26 +1127,38 @@ static int compute_noise_weights(struct stacking_args *args) {
 		pweights[layer] = args->weights + layer * nb_frames;
 		for (int i = 0; i < args->nb_images_to_stack; ++i) {
 			int idx = args->image_indices[i];
-			pweights[layer][i] = 1.f /
-				(args->coeff.pscale[layer][i] * args->coeff.pscale[layer][i] *
-				 args->seq->stats[layer][idx]->bgnoise * args->seq->stats[layer][idx]->bgnoise);
+			const imstats *stat = args->seq->stats[layer][idx];
+			/* noise of the normalized frame: pixels are multiplied by pscale * pmul */
+			double sigma = stat ? stat->bgnoise * args->coeff.pscale[layer][i] * args->coeff.pmul[layer][i] : 0.0;
+			if (sigma > 0.0) {
+				pweights[layer][i] = 1.0 / (sigma * sigma);
+			} else {
+				siril_log_warning(_("Image #%d - Layer %d: invalid noise estimate, weight set to 0\n"), idx + 1, layer);
+				pweights[layer][i] = 0.0;
+			}
 			norm += pweights[layer][i];
 		}
 		norm /= (double) nb_frames;
+		if (!norm) {
+			siril_log_error(_("No valid weight could be computed\n"));
+			return ST_GENERIC_ERROR;
+		}
 
 		for (int i = 0; i < args->nb_images_to_stack; i++) {
+			int idx = args->image_indices[i];
 			pweights[layer][i] /= norm;
+			siril_log_debug("Image #%d - Layer %d - noise: %g, scale: %g, mul: %g - weight: %.4f\n", idx + 1, layer,
+					args->seq->stats[layer][idx] ? args->seq->stats[layer][idx]->bgnoise : 0.0,
+					args->coeff.pscale[layer][i], args->coeff.pmul[layer][i], pweights[layer][i]);
 		}
 	}
 	return ST_OK;
 }
 
+/* weights are proportional to 1 / wFWHM^2, the SNR of point sources at equal noise */
 static int compute_wfwhm_weights(struct stacking_args *args) {
 	int nb_frames = args->nb_images_to_stack;
 	int nb_layers = args->seq->nb_layers;
-	double fwhmmin = DBL_MAX;
-	double fwhmmax = -DBL_MAX;
-	double invdenom, invfwhmax2;
 
 	if (!layer_has_registration(args->seq, args->reglayer)) {
 		siril_log_error(_("Sequence does not have registration info, cannot use weighing by %s, aborting\n"), "wFWHM");
@@ -1149,44 +1168,32 @@ static int compute_wfwhm_weights(struct stacking_args *args) {
 	args->weights = malloc(nb_layers * nb_frames * sizeof(double));
 	double *pweights[3];
 
-	for (int i = 0; i < args->nb_images_to_stack; ++i) {
-		int idx = args->image_indices[i];
-		if (args->seq->regparam[args->reglayer][idx].weighted_fwhm < fwhmmin && args->seq->regparam[args->reglayer][idx].weighted_fwhm > 0) fwhmmin = args->seq->regparam[args->reglayer][idx].weighted_fwhm;
-		if (args->seq->regparam[args->reglayer][idx].weighted_fwhm > fwhmmax) fwhmmax = args->seq->regparam[args->reglayer][idx].weighted_fwhm;
-	}
-	invdenom = 1. / (1. / (fwhmmin * fwhmmin) - 1. / (fwhmmax * fwhmmax));
-	invfwhmax2 = 1. / (fwhmmax * fwhmmax);
-
 	for (int layer = 0; layer < nb_layers; ++layer) {
 		double norm = 0.0;
 		pweights[layer] = args->weights + layer * nb_frames;
 		for (int i = 0; i < args->nb_images_to_stack; ++i) {
-			int idx = args->image_indices[i];
-			if (args->seq->regparam[args->reglayer][idx].weighted_fwhm > 0) {
-				pweights[layer][i] = (1. / (args->seq->regparam[args->reglayer][idx].weighted_fwhm * args->seq->regparam[args->reglayer][idx].weighted_fwhm) - invfwhmax2) * invdenom;
-				norm += pweights[layer][i];
-			} else {
-				pweights[layer][i] = 0.;
-			}
+			double wfwhm = args->seq->regparam[args->reglayer][args->image_indices[i]].weighted_fwhm;
+			pweights[layer][i] = wfwhm > 0. ? 1. / (wfwhm * wfwhm) : 0.;
+			norm += pweights[layer][i];
 		}
 		norm /= (double) nb_frames;
-		if (!norm)
+		if (!norm) {
+			siril_log_error(_("No valid weight could be computed\n"));
 			return ST_GENERIC_ERROR;
+		}
 
 		for (int i = 0; i < args->nb_images_to_stack; i++) {
 			pweights[layer][i] /= norm;
-			siril_log_debug("Image #%d - Layer %d - wFWHM: %3.2f - weight: %3.2f\n", args->image_indices[i], layer, args->seq->regparam[args->reglayer][args->image_indices[i]].weighted_fwhm, pweights[layer][i]);
+			siril_log_debug("Image #%d - Layer %d - wFWHM: %3.2f - weight: %.4f\n", args->image_indices[i] + 1, layer, args->seq->regparam[args->reglayer][args->image_indices[i]].weighted_fwhm, pweights[layer][i]);
 		}
 	}
 	return ST_OK;
 }
 
+/* weights are proportional to the square of the number of stars */
 static int compute_nbstars_weights(struct stacking_args *args) {
 	int nb_frames = args->nb_images_to_stack;
 	int nb_layers = args->seq->nb_layers;
-	int starmin = INT_MAX;
-	int starmax = 0;
-	double invdenom;
 
 	if (!layer_has_registration(args->seq, args->reglayer)) {
 		siril_log_error(_("Sequence does not have registration info, cannot use weighing by %s, aborting\n"), _("number of stars"));
@@ -1196,35 +1203,64 @@ static int compute_nbstars_weights(struct stacking_args *args) {
 	args->weights = malloc(nb_layers * nb_frames * sizeof(double));
 	double *pweights[3];
 
-	for (int i = 0; i < args->nb_images_to_stack; ++i) {
-		int idx = args->image_indices[i];
-		if (args->seq->regparam[args->reglayer][idx].number_of_stars < starmin) starmin = args->seq->regparam[args->reglayer][idx].number_of_stars;
-		if (args->seq->regparam[args->reglayer][idx].number_of_stars > starmax) starmax = args->seq->regparam[args->reglayer][idx].number_of_stars;
-	}
-	if (starmax == starmin)
-		invdenom = 1.0;
-	else invdenom = 1. / (double)(starmax - starmin);
-
 	for (int layer = 0; layer < nb_layers; ++layer) {
 		double norm = 0.0;
 		pweights[layer] = args->weights + layer * nb_frames;
 		for (int i = 0; i < args->nb_images_to_stack; ++i) {
-			if (starmax == starmin)
-				pweights[layer][i] = 1.;
-			else {
-				int idx = args->image_indices[i];
-				pweights[layer][i] = (double)(args->seq->regparam[args->reglayer][idx].number_of_stars - starmin) *
-					(double)(args->seq->regparam[args->reglayer][idx].number_of_stars - starmin) *
-					invdenom * invdenom;
-			}
+			double nbstars = (double)args->seq->regparam[args->reglayer][args->image_indices[i]].number_of_stars;
+			pweights[layer][i] = nbstars * nbstars;
 			norm += pweights[layer][i];
 		}
 		norm /= (double) nb_frames;
+		if (!norm) {
+			siril_log_error(_("No valid weight could be computed\n"));
+			return ST_GENERIC_ERROR;
+		}
 
 		for (int i = 0; i < args->nb_images_to_stack; i++) {
 			pweights[layer][i] /= norm;
-			siril_log_debug("Image #%d - Layer %d - nbstars: %d - weight: %3.2f\n", args->image_indices[i], layer, args->seq->regparam[args->reglayer][args->image_indices[i]].number_of_stars, pweights[layer][i]);
+			siril_log_debug("Image #%d - Layer %d - nbstars: %d - weight: %.4f\n", args->image_indices[i] + 1, layer, args->seq->regparam[args->reglayer][args->image_indices[i]].number_of_stars, pweights[layer][i]);
 		}
+	}
+	return ST_OK;
+}
+
+/* PSF Signal Weight = psf_flux * psf_mean_flux and PSF SNR = psf_flux^2, with
+ * the terms computed from the stars matched with the reference during the
+ * global star registration (see compute_psf_terms()) */
+static int compute_psf_weights(struct stacking_args *args) {
+	int nb_frames = args->nb_images_to_stack;
+	int nb_layers = args->seq->nb_layers;
+	gboolean is_psfsw = args->weighting_type == PSFSW_WEIGHT;
+	const gchar *name = is_psfsw ? _("PSF signal weight") : _("PSF SNR");
+
+	if (!layer_has_registration(args->seq, args->reglayer)) {
+		siril_log_error(_("Sequence does not have registration info, cannot use weighing by %s, aborting\n"), name);
+		return ST_GENERIC_ERROR;
+	}
+
+	args->weights = malloc(nb_layers * nb_frames * sizeof(double));
+	double norm = 0.0;
+	for (int i = 0; i < nb_frames; i++) {
+		const regdata *reg = &args->seq->regparam[args->reglayer][args->image_indices[i]];
+		double w = psf_weight(reg->psf_flux, reg->psf_mean_flux, is_psfsw);
+		args->weights[i] = w > 0. ? w : 0.;
+		norm += args->weights[i];
+	}
+	norm /= (double) nb_frames;
+	if (!norm) {
+		siril_log_error(_("Sequence has no PSF photometry, a global star registration is required for weighing by %s, aborting\n"), name);
+		return ST_GENERIC_ERROR;
+	}
+	for (int i = 0; i < nb_frames; i++) {
+		const regdata *reg = &args->seq->regparam[args->reglayer][args->image_indices[i]];
+		if (args->weights[i] == 0.)
+			siril_log_warning(_("Image #%d: not enough stars matched with the reference, weight set to 0\n"), args->image_indices[i] + 1);
+		args->weights[i] /= norm;
+		for (int l = 1; l < nb_layers; l++)
+			args->weights[l * nb_frames + i] = args->weights[i];
+		siril_log_debug("Image #%d - Layer %d - psf flux: %g, psf mean flux: %g - weight: %.4f\n",
+				args->image_indices[i] + 1, args->reglayer, reg->psf_flux, reg->psf_mean_flux, args->weights[i]);
 	}
 	return ST_OK;
 }
@@ -1420,9 +1456,19 @@ static int stack_mean_or_median(struct stacking_args *args, gboolean is_mean) {
 			bufferSize += ielem_size * nb_frames; // for w_frame
 		} else if (args->type_of_rejection == GESDT) {
 			bufferSize += ielem_size * nb_frames; // for w_frame
-			bufferSize += sizeof(float) * (int) floor(nb_frames * args->sig[0]); //and GCritical
 		} else if (args->type_of_rejection == LINEARFIT) {
 			bufferSize += 2 * sizeof(float) * nb_frames; // for xc and yc
+		}
+	}
+	if (is_mean && args->type_of_rejection == GESDT) {
+		/* critical values are shared by all threads */
+		int max_outliers = (int) floor(nb_frames * args->sig[0]);
+		args->critical_value = malloc(max_outliers * sizeof(float));
+		for (int j = 0, size = nb_frames; j < max_outliers; j++, size--) {
+			float t_dist = gsl_cdf_tdist_Pinv(1 - args->sig[1] / (2 * size), size - 2);
+			float numerator = (size - 1) * t_dist;
+			float denominator = sqrtf(size) * sqrtf(size - 2 + (t_dist * t_dist));
+			args->critical_value[j] = numerator / denominator;
 		}
 	}
 	for (i = 0; i < pool_size; i++) {
@@ -1476,14 +1522,6 @@ static int stack_mean_or_median(struct stacking_args *args, gboolean is_mean) {
 				data_pool[i].w_stack = (void*)((char*)data_pool[i].o_stack + ielem_size * nb_frames);
 			} else if (args->type_of_rejection == GESDT) {
 				data_pool[i].w_stack = (void*)((char*)data_pool[i].o_stack + ielem_size * nb_frames);
-				int max_outliers = (int) floor(nb_frames * args->sig[0]);
-				args->critical_value = malloc(max_outliers * sizeof(float)); // why do we malloc here? space has already been booked in tmp
-				for (int j = 0, size = nb_frames; j < max_outliers; j++, size--) {
-					float t_dist = gsl_cdf_tdist_Pinv(1 - args->sig[1] / (2 * size), size - 2);
-					float numerator = (size - 1) * t_dist;
-					float denominator = sqrtf(size) * sqrtf(size - 2 + (t_dist * t_dist));
-					args->critical_value[j] = numerator / denominator;
-				}
 			} else if (args->type_of_rejection == LINEARFIT) {
 				data_pool[i].xf = (float (*)) ((char*)data_pool[i].o_stack + ielem_size * nb_frames);
 				data_pool[i].yf = data_pool[i].xf + nb_frames;
@@ -1535,6 +1573,11 @@ static int stack_mean_or_median(struct stacking_args *args, gboolean is_mean) {
 			break;
 		case NBSTACK_WEIGHT:
 			siril_log_message(_("Computing weights based on number of stacked images...\n"));
+			break;
+		case PSFSW_WEIGHT:
+		case PSFSNR_WEIGHT:
+			siril_log_message(_("Computing weights based on PSF photometry...\n"));
+			retval = compute_psf_weights(args);
 			break;
 	}
 	if (retval) {

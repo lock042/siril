@@ -10,6 +10,15 @@ siril-1.5.0
 * Fixed pyscript failing with "python not ready yet" in scripts run with -s: the python venv initialisation was ordered after script execution and could never be reached (#1976)
 * Fixed a crash when closing a large image: the pixel data was freed without the gfit writer lock, and the display's tile grid without the mutex guarding it, while the tile-materialisation threads were still reading both (#1975)
 * Fixed a race in the Python venv initialisation: the shared initialisation handle was read and cleared without a lock, and pyscript could launch python before the virtual environment's variables had been exported (#1977)
+* Fixed crash when using PCC in a script with siril-cli. (!1100)
+* Fixed full-resolution rendering at zoom ≥ 100% for images exceeding Cairo's 32767-pixel limit
+* Fixed blurry image display on HiDPI and Wayland fractional-scaling displays (!1052)
+* Fixed command help popover being too tall on low-resolution screens
+* Fixed freeze when previewing JPEG XL files in the open dialog (#1961)
+* Fixed Curves dropping the ICC profile of the image on undo or cancel, which made it appear and save very dark (#1978)
+* Fixed aperture photometry and its uncertainties and the e-/ADU value of the last opened image no longer overwrites the gain set in preferences (#1211)
+* Fixed seq file corruption (#1934)
+* Fixed Pixel Math presets, functions, operators and variables always being inserted in the R expression instead of the focused G or B one (#2023)
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
@@ -26,7 +35,7 @@ siril-1.5.0
 * Improved management of the processing thread and separation of image data processing and GUI update code (!998)
 * Improved locking of data structs that may be accessed by multiple threads (!1014)
 * Added background sample optimization, random sample placement and sample constraint by area (!1017)
-* Added an automatic, sample-free background/gradient removal model to Background Extraction and the `subsky` command (`-auto`): the background is fitted on every pixel surviving an iterative robust rejection of structures, using a multiscale surface with structure protection or a simplified polynomial
+* Added an automatic, sample-free background/gradient removal model to Background Extraction and the `subsky` command (`-auto`): the background is fitted on every pixel surviving an iterative robust rejection of structures, using a multiscale surface with structure protection, optionally preceded by a simplified model (`-simplified`): a stiff polynomial fitted and removed first, the multiscale surface then working on what it leaves, which helps on strong gradients whose amplitude rivals the objects of interest
 * Background Extraction: replaced the press-and-hold "show original" button with a view selector to switch the display between the processed image, the removed background model and the original
 * Parallelize min/max stacking algorithms (#194)
 * Update astrometry solution when resampling or binning instead of deleting it
@@ -35,7 +44,7 @@ siril-1.5.0
 * Refactored the undo/redo mechanism. A right click displays the history list. The command line now supports undo and redo functions.
 * Added external reference image support to global star alignment, allowing multi-session alignment via the GUI or the new `-extref=` option of the `register` command
 * Adding TIFF support in Pixelmath (#1726)
-* Added support for continuous representation Gaia spectra. This will support a more space-efficient Gaia DR4 SPCC catalogue.
+* Added support for continuous representation Gaia spectra. This will support a more space-efficient Gaia DR4 SPCC catalogue (!1028). Also support correct Gaia catalog epochs (!1120)
 * Converge NL_Bayes and DA3D to use the same img_t framework as deconvolution: makes noise reduction c. 11% faster (!1038).
 * Added Search Entry in the Script menu to filter scripts by name (!1042)
 * Migrated GUI to GTK4 and improved image rendering to use GPU-backed GtkSurface (!1027)
@@ -47,26 +56,62 @@ siril-1.5.0
 * Added static autostretch mode to keep display stretch parameters fixed across images
 * Improve speed of extract_thumbnail_from_fits (!1066)
 * Improved à trous wavelets tool: better strength control, per-scale denoising, faster (!1049, !1085)
+* Improved the Curves tool with the VeraLux engine: R, G, B, L*, chroma and saturation curves, Akima splines, luminance range masking and non-destructive stages (!983)
+* Improved plot windows: SPCC fits grouped in a single window with summary tiles and key figures, y-axis log scale and whole-window PNG export
+* Added HDR composition of registered linear images taken with different exposure times, with exposure ratios measured on the data, noise-optimal weighting and feathered saturation masks (hdr command and Image Processing > Composition menu)
+* Added PSF Signal Weight and PSF SNR stacking weighting, and fixed the existing weighting methods
+* Added a preference to not use the MIPS-LO/HI keywords to set the display sliders
+* Added Search box in the menus treeview (Image processing, Tools, Scripts)
+
+siril-1.4.6
+--/--/--
 
 **Fixes**
-* Fixed full-resolution rendering at zoom ≥ 100% for images exceeding Cairo's 32767-pixel limit
-* Fixed blurry image display on HiDPI and Wayland fractional-scaling displays (!1052)
-* Fixed command help popover being too tall on low-resolution screens
-* Fixed freeze when previewing JPEG XL files in the open dialog (#1961)
+* Fixed snapshots including the empty canvas area around the image when the image is smaller than the display area
+* Fixed PSF fitting converging on wrong solutions when the width parameter became negative (sign error in the Jacobian) (#2015)
+* Fixed sequence processing with SER or FITS sequence output (e.g. calibration) and `convert` hanging in some cases
+* Fixed crash when adding a FITS keyword with a value but no name (#2033)
+* Fixed build failure with OpenCV 5.1 (#2024)
+* Fixed wrong Bayer pattern when saving CFA images to SER if their row order was not given by the ROWORDER keyword (#2034)
 
 siril-1.4.5
-xx/xx/xx
+10/28/26
 
 **Fixes**
 * Fixed constellation names in annotations (#1055)
+* Fixed python-related thread contention bug (#1959)
 * Fixed opening JPEG XL files wrapped in an ISO/IEC 18181-2 container (#1961)
 * Fixed compilation when the version of opencv is >= 5
+* Fixed a race in the Python venv initialisation: the shared initialisation handle was read and cleared without a lock, and pyscript could launch python before the virtual environment's variables had been exported (#1977)
+* Fixed an invalid EQUINOX value written in the FITS header when the astrometric solution came from a solver that does not write an EQUINOX card (#1979)
+* Fixed FITS extension truncation (e.g., .fit.) causing corrupted filenames like foo.fit..fit..fz; invalid extensions are now rejected (#1984)
+* Fixed garbage characters in the save dialog file name when a sequence is loaded and the displayed image is not one of its frames (#1980)
+* Fixed GESDT rejection always rejecting the two most extreme samples of each pixel whatever the significance, and rejecting the neighbour of a high outlier instead of the outlier itself when a low outlier had been found first (#1993)
+* Fixed the `stack` command refusing rejection parameters written in scientific notation, such as 1e-8 (#1993)
+* Fixed stacking of images having fewer rows than threads, which processed uninitialized blocks (#1993)
+* Fixed crash when exporting monochrome sequence as mp4 (#1992)
+* Fixed a selection dragged past the right or bottom edge of the image losing its last column and row, which made the crop one pixel smaller than expected (#1996)
+* Fixed the 100% zoom button jumping to the top-left corner of the image instead of keeping the current view center (#1997)
+* Fixed crash when the `wavelet` or `linear_match` commands were called with too few arguments (#1998)
+* Fixed a potential issue with XISF handling of Bayer Pattern stored as XISF-native metadata (#1102)
+* Fixed `cancel` command from pipes to stop a command (#2000)
+* Fixed the display sliders not being reset to 0–65535 when switching to linear display while a stretch tool is open (#2002)
+* Fixed crash when converting files in parallel with a cfitsio built without thread safety (#2003)
+* Fixed MIPS-FHI not being saved in 32-bit FITS files, so their display cutoffs were lost on reopening
+* Fixed cosmetic correction in calibration and live stacking ignoring the hot and cold sigma values of the Calibration tab and using those of the Cosmetic Correction dialog instead (#2009)
+* Fixed AAVSO export writing V-C instead of the standardized magnitude when Cstd was left at its default of 0: Cstd is now mandatory, and empty text fields and an unknown airmass (previously -999) are written as "na" as the format requires
+
+**Improvements**
+* Allowed editing FITS keywords of a whole sequence from the UI
+* Reviewed banding reduction command arguments and reimplemented the algorithm for improved speed (!1097)
+* Added 2 commands `addwcs` and `catquery` (!1103)
+* Add a SirilInterface.is_headless property that scripts can check to avoid running a GUI (!1111)
 
 siril-1.4.4
 06/17/26
 
 **Fixes**
-* Fixed seq file corruption (#1204, #1934)
+* Fixed seq file corruption (#1204)
 * Fixed crash when loading a sequence with an out-of-range reference image, e.g. after preprocessing (#1950)
 * Fixed wrong "not enough disk space" error on macOS external APFS/HFS volumes
 * Fixed scripts in custom subfolders showing up under "Other" instead of their folder name on Windows
@@ -104,7 +149,7 @@ siril-1.4.2-HF1
 * Removes deprecated build environment msys2/mingw64 from Windows build scripts
 
 siril-1.4.2
-02/18/26
+18/02/26
 
 **Fixes**
 * Fixed crash in RGB composition when trying to align RGB while L is loaded but not checked
@@ -118,8 +163,8 @@ siril-1.4.2
 * Added new Windows build environment, UCRT64, to expand the max limit of files in a sequence to 8192 (!987)
 * Improved robustness of python venv creation (!990)
 * Improved sirilpy.gpuhelper to provide better GPU detection and capabilities for use by the Helper classes (!988)
-* Added passing a list of sequence frame numbers to sirilpy.set_seq_frame_incl (!995)
 * Improved sirilpy.ensure_installed to handle downgrades, add sirilpy.uninstall_package
+* Added passing a list of sequence frame numbers to sirilpy.set_seq_frame_incl (!995)
 
 siril-1.4.1
 01/05/26
@@ -162,7 +207,6 @@ siril 1.4.0-RC2
 * Updated log messages to avoid double newlines
 * Fixed rejection stacking for sequence in 16b (#1858)
 * Increase sirilpy timeouts
-* Fixed rejection stacking for sequence in 16b (#1858)
 * Attempted fix for memory allocation issue during stacking on Windows (#1858, #1866)
 * Fixed regression in pixelmath where FITS header keywords were not properly copied from the source image to the result (#1851)
 

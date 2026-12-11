@@ -46,21 +46,19 @@
 #include <cstdlib>
 #include <cstring>
 #include <numeric>
+#include <set>
 #include <vector>
 
 #include <opencv2/imgproc.hpp>
 
+#include "core/gui_iface.h"                    /* set_progress (no-op stub in headless) */
+#include "core/processing.h"                   /* processing_should_continue */
+#include "core/siril_log.h"
 #include "registration/mpp.h"
 #include "registration/mpp/mpp_align_priv.hpp"     /* multilevel_correlation */
 #include "registration/mpp/mpp_rank_priv.hpp"
 #include "registration/mpp/mpp_shift_priv.hpp"     /* shift_prepare_ref_boxes */
 #include "registration/mpp/mpp_stack_priv.hpp"
-
-#include "core/gui_iface.h"                    /* set_progress (no-op stub in headless) */
-#include "core/processing.h"                   /* processing_should_continue */
-#include "core/siril_log.h"
-
-#include <set>
 
 namespace mpp {
 
@@ -338,9 +336,9 @@ void stack_remap_subpixel(const cv::Mat &frame, cv::Mat &buffer,
 	 * only at frame edges) are replicated — the affected ring is inside
 	 * the border trim. warpAffine's cost scales with the dst patch, not
 	 * the frame, so passing the whole frame as src costs nothing. */
-	const cv::Mat M = (cv::Mat_<double>(2, 3)
-	    << 1.0, 0.0, (double) (x_low + x_low_dst) + shift_x,
-	       0.0, 1.0, (double) (y_low + y_low_dst) + shift_y);
+	const cv::Mat M = cv::Mat_<double>({2, 3},
+	    {1.0, 0.0, (double) (x_low + x_low_dst) + shift_x,
+	     0.0, 1.0, (double) (y_low + y_low_dst) + shift_y});
 	cv::Mat patch;
 	cv::warpAffine(frame, patch, M,
 	               cv::Size(x_high_dst - x_low_dst, y_high_dst - y_low_dst),

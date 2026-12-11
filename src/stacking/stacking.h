@@ -1,7 +1,6 @@
 #ifndef STACKING_H_
 #define STACKING_H_
 
-#include "core/processing.h"
 #include "core/sequence_filtering.h"
 
 //#define STACK_DEBUG
@@ -49,7 +48,9 @@ typedef enum {
 	NBSTARS_WEIGHT,
 	WFWHM_WEIGHT,
 	NOISE_WEIGHT,
-	NBSTACK_WEIGHT
+	NBSTACK_WEIGHT,
+	PSFSW_WEIGHT,
+	PSFSNR_WEIGHT
 } weightingType;
 
 typedef struct {

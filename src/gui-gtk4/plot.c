@@ -18,36 +18,30 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "plot.h"
-
-#include <cairo.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef _WIN32
-#include <sys/wait.h>
-#endif
 
+#include <cairo.h>
+
+#include "algos/PSF.h"
 #include "core/siril.h"
-#include "core/proto.h"
 #include "core/siril_date.h"
-#include "core/processing.h"
 #include "core/siril_log.h"
-#include "gui-gtk4/utils.h"
 #include "gui-gtk4/callbacks.h"
 #include "gui-gtk4/dialogs.h"
 #include "gui-gtk4/message_dialog.h"
+#include "gui-gtk4/plot.h"
 #include "gui-gtk4/progress_and_log.h"
 #include "gui-gtk4/sequence_list.h"
 #include "gui-gtk4/siril_plot.h"
-#include "registration/registration.h"
-#include "algos/PSF.h"
+#include "gui-gtk4/utils.h"
 #include "io/aavso_extended.h"
 #include "io/sequence.h"
 #include "io/siril_plot.h"
 #include "opencv/opencv.h"
-#include "algos/comparison_stars.h"
+#include "registration/registration.h"
 
 // TODO: Would probably be more efficient to cache plot surface and add selection as an overlay
 
@@ -94,8 +88,8 @@ static gboolean is_fwhm = TRUE;
 static gboolean is_arcsec = FALSE;
 static gboolean force_Julian = FALSE;
 static plot_draw_data_t pdd = { 0 };
-static char *regfmt32[] = { "%0.2f", "%0.2f", "%0.2f", "%0.4f", "%0.0f", "%0.1f", "%0.1f", "%0.3f", "%0.0f" };
-static char *regfmt16[] = { "%0.2f", "%0.2f", "%0.2f", "%0.0f", "%0.0f", "%0.1f", "%0.1f", "%0.3f", "%0.0f" };
+static char *regfmt32[] = { "%0.2f", "%0.2f", "%0.2f", "%0.4f", "%0.0f", "%0.3f", "%0.3f", "%0.1f", "%0.1f", "%0.3f", "%0.0f" };
+static char *regfmt16[] = { "%0.2f", "%0.2f", "%0.2f", "%0.0f", "%0.0f", "%0.3f", "%0.3f", "%0.1f", "%0.1f", "%0.3f", "%0.0f" };
 static char *phtfmt32[] = { "%0.2f", "%0.2f", "%0.2f", "%0.2f", "%0.4f", "%0.1f", "%0.1f", "%0.2f"};
 static char *phtfmt16[] = { "%0.2f", "%0.2f", "%0.2f", "%0.2f", "%0.0f", "%0.1f", "%0.1f", "%0.2f"};
 /* Phase 15: GtkMenu was replaced in siril.ui by a GtkPopover (id
@@ -183,6 +177,8 @@ static const gchar *registration_labels[] = {
 	N_("wFWHM"),
 	N_("Background"),
 	N_("# Stars"),
+	N_("PSF SNR"),
+	N_("PSF signal weight"),
 	N_("X Position"),
 	N_("Y Position"),
 	N_("Quality"),
@@ -492,6 +488,9 @@ static void build_registration_dataset(sequence *seq, int layer, int ref_image,
 	}
 	pdd.datamin = (point){ DBL_MAX, DBL_MAX};
 	pdd.datamax = (point){ -DBL_MAX, -DBL_MAX};
+	// PSF weights are shown relative to their mean, as used for stacking
+	double psfsnr_mean = psf_weight_mean(seq, layer, FALSE);
+	double psfsw_mean = psf_weight_mean(seq, layer, TRUE);
 
 	for (i = 0, j = 0; i < seq->number; i++) {
 		if (!seq->imgparam[i].incl)
@@ -538,6 +537,10 @@ static void build_registration_dataset(sequence *seq, int layer, int ref_image,
 				break;
 			case r_NBSTARS:
 				plot->data[j].x = seq->regparam[layer][i].number_of_stars;
+				break;
+			case r_PSFSNR:
+			case r_PSFSW:
+				plot->data[j].x = relative_psf_weight(&seq->regparam[layer][i], X_selected_source == r_PSFSW, X_selected_source == r_PSFSW ? psfsw_mean : psfsnr_mean);
 				break;
 			case r_FRAME:
 				plot->data[j].x = (double) i + 1;
@@ -588,6 +591,11 @@ static void build_registration_dataset(sequence *seq, int layer, int ref_image,
 				break;
 			case r_NBSTARS:
 				plot->data[j].y = seq->regparam[layer][i].number_of_stars;
+				break;
+			case r_PSFSNR:
+			case r_PSFSW:
+				plot->data[j].y = relative_psf_weight(&seq->regparam[layer][i], registration_selected_source == r_PSFSW,
+						registration_selected_source == r_PSFSW ? psfsw_mean : psfsnr_mean);
 				break;
 			default:
 				break;
@@ -1423,7 +1431,13 @@ void on_button_aavso_apply_clicked(GtkButton *button, gpointer user_data) {
 	aavso_ptr->cname = gtk_editable_get_text(GTK_EDITABLE(plot_cname_entry));
 	aavso_ptr->filter = siril_drop_down_get_active_text(plot_filter_combo);
 	aavso_ptr->kname = gtk_editable_get_text(GTK_EDITABLE(plot_kname_entry));
-	aavso_ptr->c_std = g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(plot_cstd_entry)), NULL);
+	const gchar *cstd_text = gtk_editable_get_text(GTK_EDITABLE(plot_cstd_entry));
+	gchar *cstd_end = NULL;
+	aavso_ptr->c_std = g_ascii_strtod(cstd_text, &cstd_end);
+	gboolean cstd_valid = cstd_end != cstd_text;
+	while (g_ascii_isspace(*cstd_end))
+		cstd_end++;
+	cstd_valid = cstd_valid && *cstd_end == '\0';
 	aavso_ptr->c_idx = gtk_drop_down_get_selected(GTK_DROP_DOWN(plot_cstar_combo));
 	aavso_ptr->k_idx = gtk_drop_down_get_selected(GTK_DROP_DOWN(plot_kstar_combo));
 	aavso_ptr->chart = gtk_editable_get_text(GTK_EDITABLE(plot_chart_entry));
@@ -1431,6 +1445,15 @@ void on_button_aavso_apply_clicked(GtkButton *button, gpointer user_data) {
 
 	if (aavso_ptr->c_idx == -1 || aavso_ptr->k_idx == -1) {
 		siril_message_dialog(GTK_MESSAGE_WARNING, _("Incomplete data"), _("You must select a comparison star and a check star."));
+		g_free((gchar*) aavso_ptr->obstype);
+		g_free((gchar*) aavso_ptr->filter);
+		free(aavso_ptr);
+		return;
+	}
+
+	if (!cstd_valid) {
+		/* without Cstd the MAG column would hold V-C, not a standardized magnitude */
+		siril_message_dialog(GTK_MESSAGE_WARNING, _("Incomplete data"), _("You must enter the catalogue magnitude (Cstd) of the comparison star."));
 		g_free((gchar*) aavso_ptr->obstype);
 		g_free((gchar*) aavso_ptr->filter);
 		free(aavso_ptr);
@@ -1609,7 +1632,8 @@ void drawing_the_graph(GtkWidget *widget, cairo_t *cr) {
 	if (nb_graphs == 1 && plot_data->nb > 0) {
 		if (!use_photometry && (registration_selected_source == r_FWHM || registration_selected_source == r_WFWHM ||
 					registration_selected_source == r_ROUNDNESS || registration_selected_source == r_QUALITY ||
-					registration_selected_source == r_BACKGROUND || registration_selected_source == r_NBSTARS)) {
+					registration_selected_source == r_BACKGROUND || registration_selected_source == r_NBSTARS ||
+					registration_selected_source == r_PSFSNR || registration_selected_source == r_PSFSW)) {
 			if (X_selected_source == r_FRAME) {
 				struct kpair *sorted_data;
 				sorted_data = calloc(plot_data->nb, sizeof(struct kpair));
@@ -1619,7 +1643,8 @@ void drawing_the_graph(GtkWidget *widget, cairo_t *cr) {
 				}
 				qsort(sorted_data, plot_data->nb, sizeof(struct kpair),
 						(registration_selected_source == r_ROUNDNESS || registration_selected_source == r_QUALITY ||
-						 registration_selected_source == r_NBSTARS) ? comparey_desc : comparey);
+						 registration_selected_source == r_NBSTARS || registration_selected_source == r_PSFSNR ||
+						 registration_selected_source == r_PSFSW) ? comparey_desc : comparey);
 				double imin = pdd.pdatamin.x;
 				double imax = pdd.pdatamax.x;
 				double pace = (imax - imin) / ((double)plot_data->nb - 1.);
@@ -1806,6 +1831,12 @@ static void update_ylabel() {
 			case r_NBSTARS:
 				ylabel = _("Number of stars");
 				break;
+			case r_PSFSNR:
+				ylabel = _("PSF SNR (relative weight)");
+				break;
+			case r_PSFSW:
+				ylabel = _("PSF signal weight (relative)");
+				break;
 			default:
 				break;
 		}
@@ -1833,6 +1864,12 @@ static void update_ylabel() {
 				break;
 			case r_NBSTARS:
 				xlabel = _("Number of stars");
+				break;
+			case r_PSFSNR:
+				xlabel = _("PSF SNR (relative weight)");
+				break;
+			case r_PSFSW:
+				xlabel = _("PSF signal weight (relative)");
 				break;
 			case r_FRAME:
 				xlabel = _("Frames");
@@ -1908,9 +1945,10 @@ static void set_colors(struct kplotcfg *cfg) {
 	}
 
 	for (int i = 0; i < MAX_SEQPSF; i++) {
-		cfg->clrs[i].rgba[0] = color_tab[i][0] / 255.0;
-		cfg->clrs[i].rgba[1] = color_tab[i][1] / 255.0;
-		cfg->clrs[i].rgba[2] = color_tab[i][2] / 255.0;
+		int c = i % G_N_ELEMENTS(color_tab);
+		cfg->clrs[i].rgba[0] = color_tab[c][0] / 255.0;
+		cfg->clrs[i].rgba[1] = color_tab[c][1] / 255.0;
+		cfg->clrs[i].rgba[2] = color_tab[c][2] / 255.0;
 	}
 }
 

@@ -5,17 +5,16 @@
 #endif
 
 #include <stdint.h>
+
+#include <gio/gio.h>
 #include <glib.h>
 #include <glib/gstdio.h>
-#include <glib/gprintf.h>
-#include <gio/gio.h>
 #include <gsl/gsl_histogram.h>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
-#include <libintl.h>
-
 #include <fitsio.h>	// fitsfile
+#include <libintl.h>
 
 #include "core/settings.h"
 
@@ -103,7 +102,8 @@
 typedef unsigned char BYTE;	// default type for image display data
 typedef unsigned short WORD;	// default type for internal image data
 
-#define MAX_REF_STARS 20	// uchar
+#define MAX_REF_STARS 50	// uchar
+#define DEFAULT_MAX_REF_STARS 19	// reference stars taken from a star list by default
 #define MAX_SEQPSF MAX_REF_STARS// max number of stars for which seqpsf can be run
 				// if we use seqpsf for the light curve, we must allow as many as MAX_REF_STARS
 
@@ -441,6 +441,8 @@ typedef struct {
 	float background_lvl;
 	int number_of_stars;
 	Homography H;
+	float psf_flux;		// median ratio of fluxes with the reference / noise, for PSF weighting
+	float psf_mean_flux;	// median ratio of amplitudes with the reference / noise, for PSF weighting
 } regdata;
 
 // to be stored in the seq file
@@ -975,8 +977,8 @@ struct cominf {
 	struct gui_icc gui_icc;		// Display ICC profiles (monitor, soft proof); initialized even headlessly
 	version_number python_version;	// Holds the python version number
 	GSList *children;		// List of children; children->data is of type child_info
-	gchar *spcc_remote_catalogue;	// Current preferred mirror for the remote xp_sampled catalogue
-	gchar *spcc_remote_catalogue_xpcts;	// Current preferred mirror for the remote xp_continuous catalogue (NULL until configured)
+	gchar *spcc_remote_catalogue;	// Current mirror for the remote DR3 xp_sampled catalogue (see spcc_probe_mirrors)
+	gchar *spcc_remote_catalogue_xpcts;	// Current mirror for the remote DR4 xp_continuous catalogue (NULL if no mirror serves it)
 
 	/* Repository / script state (not display state; lives here, not in guiinfo) */
 	GSList *repo_scripts;		// list of scripts from the remote repository

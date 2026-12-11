@@ -22,7 +22,9 @@
 #define SRC_GUI_PLOT_H_
 
 #include <cairo.h>
+
 #include "core/siril.h"
+
 #include "kplot.h"
 
 void clear_all_photometry_and_plot();
@@ -64,6 +66,8 @@ enum registration_source {
 	r_WFWHM,
 	r_BACKGROUND,
 	r_NBSTARS,
+	r_PSFSNR,
+	r_PSFSW,
 	r_X_POSITION,
 	r_Y_POSITION,
 	r_QUALITY,

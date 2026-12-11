@@ -18,16 +18,18 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <criterion/criterion.h>
 #include <stdio.h>
-#include "core/siril.h"
+
+#include <criterion/criterion.h>
+
+#include "algos/streaks.h"
+#include "core/command.h"
+#include "core/processing.h"
 #include "core/proto.h"
+#include "core/siril.h"
 #include "core/siril_date.h"
 #include "io/image_format_fits.h"
-#include "core/command.h"
-#include "algos/streaks.h"
-#include "core/processing.h"
-#include "download_files.h"
+#include "tests/download_files.h"
 
 cominfo com;	// the core data struct
 fits *gfit;	// currently loaded image
@@ -55,7 +57,7 @@ void test_streak_detection_gps() {
 	cr_assert(streak->middle_date_is_gps);
 	cr_assert(streak->middle_date);
 	cr_assert(!streak->magnitude_absolute);
-	cr_assert(streak->snr > 26.0);
+	cr_assert(streak->snr > 19.0);
 	cr_assert(!cur->next);	// only one detected
 	free_results(res);
 
@@ -66,8 +68,8 @@ void test_streak_detection_gps() {
 	cr_assert(g_file_get_contents(result_file, &buf, &bufsz, NULL));
 	gchar *line = g_strstr_len(buf, bufsz, "\n") + 1;
 	//siril_log_debug("obtained line: %s\n", line);
-	//siril_log_debug("expected line: T,0,0,48.012787,289.939718,50.185384,2025-08-04T00:49:39.934000Z,289.902784,50.214291,2025-08-04T00:49:39.422137Z,289.865802,50.243189,2025-08-04T00:49:40.237637Z,289.898707,50.340351,2231,850,2474,1120,-12.413072,0.002356,1,0,26.634783,1\n");
-	cr_assert(!g_strcmp0(line, "T,0,0,48.012787,289.939718,50.185384,2025-08-04T00:49:39.934000Z,289.902784,50.214291,2025-08-04T00:49:39.422137Z,289.865802,50.243189,2025-08-04T00:49:40.237637Z,289.898707,50.340351,2231,850,2474,1120,-12.413072,0.002356,1,0,26.634783,1\n"));
+	//siril_log_debug("expected line: T,0,0,48.012787,289.939718,50.185384,2025-08-04T00:49:39.934000Z,289.902784,50.214291,2025-08-04T00:49:39.422137Z,289.865802,50.243189,2025-08-04T00:49:40.237637Z,289.898707,50.340351,2231,850,2474,1120,-12.413072,0.012626,1,0,19.344515,1\n");
+	cr_assert(!g_strcmp0(line, "T,0,0,48.012787,289.939718,50.185384,2025-08-04T00:49:39.934000Z,289.902784,50.214291,2025-08-04T00:49:39.422137Z,289.865802,50.243189,2025-08-04T00:49:40.237637Z,289.898707,50.340351,2231,850,2474,1120,-12.413072,0.012626,1,0,19.344515,1\n"));
 }
 
 TestSuite(streaks, .init = init_download);

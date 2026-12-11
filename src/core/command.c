@@ -18,18 +18,17 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include <ctype.h>
+#include <dirent.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h>
-#include <dirent.h>
-#include <math.h>
 #include <string.h>
-#include <ctype.h>
-#include <gsl/gsl_histogram.h>
-#include <sys/types.h>
 #include <sys/stat.h>
+
 #include <glib.h>
+#include <gsl/gsl_histogram.h>
 #ifdef _WIN32
 #include <windows.h>
 #include <tchar.h>
@@ -37,99 +36,96 @@
 #ifdef HAVE_CONFIG_H
 #include <config.h>
 #endif
-#include "yyjson.h"
-
-#include "git-version.h"
-#include "core/siril.h"
-#include "core/proto.h"
-#include "core/gui_iface.h"
-#include "core/cut.h"
-#include "core/icc_profile.h"
 #include "core/arithm.h"
+#include "core/cut.h"
+#include "core/gui_iface.h"
+#include "core/icc_profile.h"
 #include "core/initfile.h"
-#include "core/siril_app_dirs.h"
 #include "core/masks.h"
+#include "core/op_descriptors.h"
+#include "core/OS_utils.h"
 #include "core/preprocess.h"
 #include "core/processing.h"
-#include "core/op_descriptors.h"
+#include "core/proto.h"
 #include "core/sequence_filtering.h"
-#include "core/OS_utils.h"
+#include "core/siril.h"
+#include "core/siril_app_dirs.h"
 #include "core/siril_date.h"
 #include "core/siril_log.h"
 #include "core/siril_networking.h"
 #include "core/siril_update.h"
 #include "core/undo.h"
+#include "drizzle/cdrizzleutil.h"
+#include "io/annotation_catalogues.h"
 #include "io/Astro-TIFF.h"
 #include "io/conversion.h"
+#include "io/fits_keywords.h"
+#include "io/FITS_symlink.h"
+#include "io/gps_parser.h"
 #include "io/image_format_fits.h"
+#include "io/local_catalogues.h"
 #include "io/path_parse.h"
 #include "io/sequence.h"
 #include "io/single_image.h"
 #include "io/siril_catalogues.h"
-#include "io/local_catalogues.h"
-#include "io/FITS_symlink.h"
-#include "io/fits_keywords.h"
 #include "io/siril_pythonmodule.h"
-#include "io/gps_parser.h"
-#include "drizzle/cdrizzleutil.h"
+
+#include "yyjson.h"
 /* gui_calls.h removed: all former direct calls now route through gui_iface */
+#include "algos/astrometry_solver.h"
+#include "algos/background_extraction.h"
+#include "algos/ccd-inspector.h"
+#include "algos/colors.h"
+#include "algos/comparison_stars.h"
+#include "algos/Def_Wavelet.h"
+#include "algos/demosaicing.h"
+#include "algos/extraction.h"
+#include "algos/fix_xtrans_af.h"
+#include "algos/geometry.h"
+#include "algos/noise.h"
+#include "algos/photometric_cc.h"
+#include "algos/PSF.h"
+#include "algos/quality.h"
+#include "algos/siril_wcs.h"
+#include "algos/sorting.h"
+#include "algos/spcc.h"
+#include "algos/star_finder.h"
+#include "algos/statistics.h"
+#include "algos/streaks.h"
+#include "compositing/align_rgb.h"
+#include "compositing/hdr.h"
+#include "core/command.h"
+#include "core/command_line_processor.h"
+#include "core/command_list.h"
 #include "filters/asinh.h"
 #include "filters/banding.h"
-#include "filters/epf.h"
-#include "filters/nlbayes/call_nlbayes.h"
 #include "filters/clahe.h"
 #include "filters/cosmetic_correction.h"
 #include "filters/deconvolution/deconvolution.h"
+#include "filters/epf.h"
+#include "filters/fft.h"
+#include "filters/ght.h"
 #include "filters/linear_match.h"
 #include "filters/median.h"
 #include "filters/mtf.h"
-#include "filters/ght.h"
-#include "filters/fft.h"
+#include "filters/nlbayes/call_nlbayes.h"
 #include "filters/rgradient.h"
 #include "filters/saturation.h"
 #include "filters/scnr.h"
-#include "filters/synthstar.h"
 #include "filters/unpurple.h"
 #include "filters/wavelets.h"
-#include "algos/PSF.h"
-#include "algos/astrometry_solver.h"
-#include "algos/search_objects.h"
-#include "algos/star_finder.h"
-#include "algos/Def_Wavelet.h"
-#include "algos/background_extraction.h"
-#include "algos/ccd-inspector.h"
-#include "algos/demosaicing.h"
-#include "algos/extraction.h"
-#include "algos/fitting.h"
-#include "algos/colors.h"
-#include "algos/quality.h"
-#include "algos/noise.h"
-#include "algos/statistics.h"
-#include "algos/sorting.h"
-#include "algos/spcc.h"
-#include "algos/siril_wcs.h"
-#include "algos/geometry.h"
-#include "algos/photometric_cc.h"
-#include "algos/fix_xtrans_af.h"
-#include "algos/comparison_stars.h"
-#include "algos/streaks.h"
-#include "stacking/stacking.h"
-#include "stacking/sum.h"
-#include "registration/registration.h"
+#include "io/healpix/healpix_cat.h"
+#include "io/healpix/healpix_image.h"
+#include "livestacking/livestacking.h"
+#include "pixelMath/pixel_math_runner.h"
 #include "registration/mpp.h"
 #include "registration/mpp/mpp_ap.h"
 #include "registration/mpp/mpp_config.h"
 #include "registration/mpp/mpp_shift.h"
 #include "registration/mpp/mpp_sidecar.h"
-#include "compositing/align_rgb.h"
-#include "livestacking/livestacking.h"
-#include "pixelMath/pixel_math_runner.h"
-#include "io/healpix/healpix_cat.h"
-#include "io/healpix/healpix_image.h"
-
-#include "command.h"
-#include "command_list.h"
-#include "command_line_processor.h"
+#include "registration/registration.h"
+#include "stacking/stacking.h"
+#include "stacking/sum.h"
 
 /* The op_descriptors for command.c's ops are declared in core/op_descriptors.h
  * (included above) and defined at the end of this file, after their static
@@ -1028,6 +1024,54 @@ int process_rebayer(int nb){
 		return CMD_GENERIC_ERROR;
 	}
 	gui_iface.set_busy(FALSE);
+	return CMD_OK;
+}
+
+int process_hdr(int nb) {
+	struct hdr_args *args = calloc(1, sizeof(struct hdr_args));
+	if (!args) {
+		PRINT_ALLOC_ERR;
+		return CMD_ALLOC_ERROR;
+	}
+	hdr_params_init(&args->params);
+	for (int i = 1; i < nb; i++) {
+		char *end = NULL;
+		if (g_str_has_prefix(word[i], "-feather=")) {
+			args->params.feather = (int) g_ascii_strtoll(word[i] + 9, &end, 10);
+			if (end == word[i] + 9 || *end || args->params.feather < 0 || args->params.feather > 100) {
+				siril_log_error(_("Invalid argument to %s, aborting.\n"), word[i]);
+				free_hdr_args(args);
+				return CMD_ARG_ERROR;
+			}
+		} else if (word[i][0] == '-') {
+			siril_log_error(_("Invalid argument %s\n"), word[i]);
+			free_hdr_args(args);
+			return CMD_ARG_ERROR;
+		} else {
+			image_type type;
+			char *realname = NULL;
+			long maxpath = get_pathmax();
+			char name[maxpath];
+			normalize_rebayerfilename(name, word[i], maxpath);
+			if (stat_file(name, &type, &realname) || type != TYPEFITS) {
+				siril_log_error(_("%s is not a FITS image\n"), name);
+				free(realname);
+				free_hdr_args(args);
+				return CMD_FILE_NOT_FOUND;
+			}
+			args->files = g_slist_append(args->files, g_strdup(realname));
+			free(realname);
+		}
+	}
+	if (g_slist_length(args->files) < 2) {
+		siril_log_error(_("HDR composition needs at least two images\n"));
+		free_hdr_args(args);
+		return CMD_WRONG_N_ARG;
+	}
+	if (!start_in_new_thread(hdr_worker, args)) {
+		free_hdr_args(args);
+		return CMD_GENERIC_ERROR;
+	}
 	return CMD_OK;
 }
 
@@ -4635,7 +4679,7 @@ int process_merge(int nb) {
 			int written_frames = 0;
 			for (int i = 0; i < nb_seq; i++) {
 				for (unsigned int frame = 0; frame < seqs[i]->number; frame++) {
-					seqwriter_wait_for_memory();
+					seqwriter_wait_for_memory(-1);
 					fits *fit = calloc(1, sizeof(fits));
 					if (ser_read_frame(seqs[i]->ser_file, frame, fit, FALSE, com.pref.debayer.open_debayer)) {
 						siril_log_error(_("Failed to read frame %d from input sequence `%s'\n"), frame, word[i + 1]);
@@ -4676,7 +4720,7 @@ int process_merge(int nb) {
 			written_frames = 0;
 			for (int i = 0; i < nb_seq; i++) {
 				for (unsigned int frame = 0; frame < seqs[i]->number; frame++) {
-					seqwriter_wait_for_memory();
+					seqwriter_wait_for_memory(-1);
 					fits *fit = calloc(1, sizeof(fits));
 					if (fitseq_read_frame(seqs[i]->fitseq_file, frame, fit, FALSE, -1)) {
 						siril_log_error(_("Failed to read frame %d from input sequence `%s'\n"), frame, word[i + 1]);
@@ -5363,9 +5407,9 @@ int process_set(int nb) {
 		GKeyFile *kf = g_key_file_new();
 		g_key_file_load_from_data(kf, fakefile, filelen, G_KEY_FILE_NONE, NULL);
 		g_rw_lock_writer_lock(&com.pref_rwlock);
-		int retval = read_keyfile(kf) == 0;
+		int nb_read = read_keyfile(kf);
 		g_rw_lock_writer_unlock(&com.pref_rwlock);
-		return retval;
+		return nb_read == 0 ? CMD_ARG_ERROR : CMD_OK;
 	}
 	return 0;
 }
@@ -5419,7 +5463,7 @@ int process_set_mag(int nb) {
 int process_set_photometry(int nb) {
 	double inner = -1.0, outer = -1.0, aperture = -1.0, gain = -1.0, force = -1.0;
 	int min = -65536, max = -1;
-	gboolean error = FALSE;
+	gboolean error = FALSE, has_dyn_ratio = FALSE;
 
 	if (nb > 0) {
 		for (int i = 1; i < nb; i++) {
@@ -5466,6 +5510,7 @@ int process_set_photometry(int nb) {
 				arg += 11;
 				force = g_ascii_strtod(arg, &end);
 				if (arg == end) error = TRUE;
+				has_dyn_ratio = TRUE;
 			}
 			else {
 				siril_log_error(_("Unknown parameter %s, aborting.\n"), arg);
@@ -5482,39 +5527,35 @@ int process_set_photometry(int nb) {
 	g_rw_lock_writer_lock(&com.pref_rwlock);
 
 	if (nb > 0) {
-		if (inner > 0) {
-			if (outer > 0) {
-				if (outer > inner) {
-					com.pref.phot_set.inner = inner;
-					com.pref.phot_set.outer = outer;
-				} else {
-					siril_log_message(_("Inner radius value must be less than outer. Please change the value."));
-					error = TRUE;
-				}
-			} else {
-				if (com.pref.phot_set.outer > inner) {
-					com.pref.phot_set.inner = inner;
-				} else {
-					siril_log_message(_("Inner radius value must be less than outer. Please change the value."));
-					error = TRUE;
-				}
-			}
+		// rings and aperture are validated together and applied only if all valid
+		double new_inner = inner > 0.0 ? inner : com.pref.phot_set.inner;
+		double new_outer = outer > 0.0 ? outer : com.pref.phot_set.outer;
+		gboolean rings_ok = new_inner < new_outer;
+		if ((inner > 0.0 || outer > 0.0) && !rings_ok) {
+			siril_log_message(_("Inner radius value must be less than outer. Please change the value."));
+			error = TRUE;
 		}
-		else if (outer > 0) {
-			if (outer > com.pref.phot_set.inner) {
-				com.pref.phot_set.outer = outer;
-			} else {
-					siril_log_message(_("Inner radius value must be less than outer. Please change the value."));
-					error = TRUE;
-				}
+		// the aperture mode only changes if requested: a ratio in range makes it
+		// dynamic, a ratio out of range (or NaN) or an explicit aperture forces it
+		gboolean new_force = com.pref.phot_set.force_radius;
+		if (has_dyn_ratio)
+			new_force = !(force >= 1.0 && force <= 5.0);
+		else if (aperture > 0.0)
+			new_force = TRUE;
+		double new_aperture = aperture > 0.0 ? aperture : com.pref.phot_set.aperture;
+		// only checked if one of the related values is changed, to not break unrelated calls
+		if (!error && (inner > 0.0 || aperture > 0.0 || has_dyn_ratio) &&
+				new_force && new_aperture >= new_inner) {
+			siril_log_message(_("The aperture radius must be smaller than the inner radius of the background annulus.\n"));
+			error = TRUE;
 		}
-		if (aperture > 0.0)
-			com.pref.phot_set.aperture = aperture;
-		if (force && force >= 1.0 && force <= 5.0) {
-			com.pref.phot_set.force_radius = FALSE;
-			com.pref.phot_set.auto_aperture_factor = (double)force;
-		} else {
-			com.pref.phot_set.force_radius = TRUE;
+		if (!error) {
+			com.pref.phot_set.inner = new_inner;
+			com.pref.phot_set.outer = new_outer;
+			com.pref.phot_set.aperture = new_aperture;
+			com.pref.phot_set.force_radius = new_force;
+			if (!new_force && has_dyn_ratio)
+				com.pref.phot_set.auto_aperture_factor = force;
 		}
 
 		if (gain > 0.0)
@@ -5631,20 +5672,20 @@ int process_set_mag_seq(int nb) {
 
 int process_set_ext(int nb) {
 	if (word[1]) {
-		if ((g_ascii_strncasecmp(word[1], "fit", 3))
-				&& (g_ascii_strncasecmp(word[1], "fts", 3))
-				&& (g_ascii_strncasecmp(word[1], "fits", 4))) {
+		gchar *lower = g_ascii_strdown(word[1], -1);
+		gchar *new_ext = g_strconcat(lower[0] == '.' ? "" : ".", lower, NULL);
+		g_free(lower);
+		if (!is_valid_fits_extension(new_ext)) {
 			siril_log_message(_("FITS extension unknown: %s\n"), word[1]);
+			g_free(new_ext);
 			return CMD_ARG_ERROR;
 		}
 
-		gchar *lower = g_ascii_strdown(word[1], strlen(word[1]));
 		g_rw_lock_writer_lock(&com.pref_rwlock);
 		g_free(com.pref.ext);
-		com.pref.ext = g_strdup_printf(".%s", lower);
+		com.pref.ext = new_ext;
 		writeinitfile();
 		g_rw_lock_writer_unlock(&com.pref_rwlock);
-		g_free(lower);
 	}
 
 	return CMD_OK;
@@ -6164,8 +6205,8 @@ int process_seq_tilt(int nb) {
 	return CMD_OK;
 }
 
-/* com.pref.phot_set.outer needs to be set at this point */
-static int parse_star_position_arg(char *arg, sequence *seq, fits *first, rectangle *seqpsf_area, gchar **target_descr) {
+/* outer is the outer ring radius used for the run, it sets the size of the area */
+static int parse_star_position_arg(char *arg, sequence *seq, fits *first, double outer, rectangle *seqpsf_area, gchar **target_descr) {
 	rectangle area;
 	if (g_str_has_prefix(arg, "-at=") || g_str_has_prefix(arg, "-refat=")) {
 		gchar *value, *end;
@@ -6180,8 +6221,8 @@ static int parse_star_position_arg(char *arg, sequence *seq, fits *first, rectan
 		int y = g_ascii_strtoull(value, &end, 10);
 		if (end == value) return CMD_ARG_ERROR;
 
-		double start = 1.5 * com.pref.phot_set.outer;
-		double size = 3 * com.pref.phot_set.outer;
+		double start = 1.5 * outer;
+		double size = 3 * outer;
 
 		area.x = x - start;
 		area.y = y - start;
@@ -6236,8 +6277,8 @@ static int parse_star_position_arg(char *arg, sequence *seq, fits *first, rectan
 		}
 		double dx, dy;
 		siril_to_display(fx, fy, &dx, &dy, first->ry);
-		double start = 1.5 * com.pref.phot_set.outer;
-		double size = 3 * com.pref.phot_set.outer;
+		double start = 1.5 * outer;
+		double size = 3 * outer;
 		area.x = dx - start;
 		area.y = dy - start;
 		area.w = size;
@@ -6321,7 +6362,7 @@ int process_seq_psf(int nb) {
 					}
 					seq->current = 0;
 
-					if (parse_star_position_arg(word[i], seq, &first, &area, NULL) == 0) {
+					if (parse_star_position_arg(word[i], seq, &first, com.pref.phot_set.outer, &area, NULL) == 0) {
 						has_area = TRUE;
 						clearfits(&first);
 					} else {
@@ -6354,7 +6395,7 @@ int process_seq_psf(int nb) {
 			}
 			seq->current = 0;
 
-			if (parse_star_position_arg(word[i], seq, &first, &area, NULL) == 0) {
+			if (parse_star_position_arg(word[i], seq, &first, com.pref.phot_set.outer, &area, NULL) == 0) {
 				has_area = TRUE;
 				clearfits(&first);
 			} else {
@@ -6484,7 +6525,9 @@ int process_light_curve(int nb) {
 	}
 
 	fits reffit = { 0 };
+	double ring_inner = com.pref.phot_set.inner, ring_outer = com.pref.phot_set.outer;
 	if (autoring) { // we detect the stars in the reference frame
+		// reffit is kept until the end: its WCS is used to find the stars in headless mode
 		if (seq_read_frame(seq, refimage, &reffit, FALSE, -1)) {
 			if (seq != &com.seq)
 				free_sequence(seq, TRUE);
@@ -6500,11 +6543,18 @@ int process_light_curve(int nb) {
 		}
 		/* automatic aperture is 2 times each star's FWHM, which can be
 		 * significantly larger than the mean FWHM that we get here */
-		com.pref.phot_set.inner = com.pref.phot_set.auto_inner_factor * fwhm;
-		com.pref.phot_set.outer = com.pref.phot_set.auto_outer_factor * fwhm;
+		ring_inner = com.pref.phot_set.auto_inner_factor * fwhm;
+		ring_outer = com.pref.phot_set.auto_outer_factor * fwhm;
 		siril_log_message(_("Setting inner and outer photometry ring radii to %.1f and %.1f (FWHM is %f)\n"),
-				com.pref.phot_set.inner, com.pref.phot_set.outer, fwhm);
-		clearfits(&reffit);
+				ring_inner, ring_outer, fwhm);
+		if (com.pref.phot_set.force_radius && com.pref.phot_set.aperture >= ring_inner) {
+			siril_log_error(_("The forced aperture radius (%.1f) is not smaller than the inner radius computed by -autoring (%.1f). Use a dynamic or a smaller aperture, aborting.\n"),
+					com.pref.phot_set.aperture, ring_inner);
+			if (seq != &com.seq)
+				free_sequence(seq, TRUE);
+			clearfits(&reffit);
+			return CMD_ARG_ERROR;
+		}
 	} else {
 		if (seq_read_frame_metadata(seq, refimage, &reffit)) {
 			if (seq != &com.seq)
@@ -6514,46 +6564,69 @@ int process_light_curve(int nb) {
 		siril_log_message(_("Using preconfigured inner and outer photometry ring radii of %.1f and %.1f\n"),
 				com.pref.phot_set.inner, com.pref.phot_set.outer);
 	}
-	g_assert(com.pref.phot_set.inner < com.pref.phot_set.outer);
+	g_assert(ring_inner < ring_outer);
 
 	struct light_curve_args *args = calloc(1, sizeof(struct light_curve_args));
 	if (!args) {
 		PRINT_ALLOC_ERR;
 		if (seq != &com.seq)
 			free_sequence(seq, TRUE);
+		clearfits(&reffit);
 		return CMD_ALLOC_ERROR;
 	}
+	// the settings are not modified, the radii are only used for this run
+	args->inner = ring_inner;
+	args->outer = ring_outer;
 
 	/* we have a sequence and channel, now we iterate with seqpsf on the list of stars */
 	if (g_str_has_prefix(word[argidx], "-ninastars=")) {
 		char *file = word[argidx] + 11;
+		int max_refs = DEFAULT_MAX_REF_STARS;
+		if (argidx + 1 < nb && g_str_has_prefix(word[argidx + 1], "-maxrefs=")) {
+			gchar *value = word[argidx + 1] + 9, *end_val;
+			max_refs = g_ascii_strtoll(value, &end_val, 10);
+			if (end_val == value || *end_val != '\0' || max_refs < 1 || max_refs > MAX_REF_STARS - 1) {
+				siril_log_error(_("Invalid argument to %s, it must be between 1 and %d, aborting.\n"), "-maxrefs=", MAX_REF_STARS - 1);
+				free_light_curve_args(args);
+				if (seq != &com.seq)
+					free_sequence(seq, TRUE);
+				clearfits(&reffit);
+				return CMD_ARG_ERROR;
+			}
+		}
 		if (file[0] == '\0') {
 			siril_log_error(_("Missing argument to %s, aborting.\n"), word[argidx]);
-			free(args);
+			free_light_curve_args(args);
 			if (seq != &com.seq)
 				free_sequence(seq, TRUE);
+			clearfits(&reffit);
 			return CMD_GENERIC_ERROR;
 		}
 		if (!seq_has_wcs) {
 			siril_log_message(_("No image in the sequence was found with the WCS information required for star selection by equatorial coordinates, plate solve the reference or the current\n"));
-			free(args);
+			free_light_curve_args(args);
 			if (seq != &com.seq)
 				free_sequence(seq, TRUE);
+			clearfits(&reffit);
 			return CMD_FOR_PLATE_SOLVED;
 		}
-		if (parse_nina_stars_file_using_WCS(args, file, TRUE, TRUE, has_GUI ? gfit : &reffit)) {
+		if (parse_nina_stars_file_using_WCS(args, file, TRUE, TRUE, max_refs, has_GUI ? gfit : &reffit)) {
 			if (seq != &com.seq)
 				free_sequence(seq, TRUE);
 			free_light_curve_args(args);
+			clearfits(&reffit);
 			return CMD_GENERIC_ERROR;
 		}
 	} else {
 		args->areas = malloc((nb - argidx) * sizeof(rectangle));
 		for (int arg_index = argidx; arg_index < nb; arg_index++) {
-			if (parse_star_position_arg(word[arg_index], seq, has_GUI ? gfit : &reffit,
+			if (parse_star_position_arg(word[arg_index], seq, has_GUI ? gfit : &reffit, ring_outer,
 						&args->areas[arg_index - argidx], &args->target_descr)) {
 				free_light_curve_args(args);
-				return CMD_ARG_ERROR;;
+				if (seq != &com.seq)
+					free_sequence(seq, TRUE);
+				clearfits(&reffit);
+				return CMD_ARG_ERROR;
 			}
 		}
 		args->nb = nb - argidx;
@@ -6565,10 +6638,7 @@ int process_light_curve(int nb) {
 	siril_log_debug("starting PSF analysis of %d stars\n", args->nb);
 
 	if (!start_in_new_thread(light_curve_worker, args)) {
-		g_free(args->target_descr);
-		free(args->areas);
-		free(args->target_descr);
-		free(args);
+		free_light_curve_args(args);
 		return CMD_GENERIC_ERROR;
 	}
 	return CMD_OK;
@@ -8516,23 +8586,23 @@ int process_fft(int nb){
 int process_fixbanding(int nb) {
 	gchar *end1, *end2;
 	double amount = g_ascii_strtod(word[1], &end1);
-	if (end1 == word[1] || amount < 0 || amount > 4) {
-		siril_log_message(_("Amount value must be in the [0, 4] range.\n"));
+	if (end1 == word[1] || amount <= 0 || amount > 4) {
+		siril_log_message(_("Amount value must be in the ]0, 4] range.\n"));
 		return CMD_ARG_ERROR;
 	}
 	double sigma = g_ascii_strtod(word[2], &end2);
 	if (end2 == word[2] || sigma < 0 || sigma > 5) {
-		siril_log_message(_("1/sigma value must be in the [0, 5] range.\n"));
+		siril_log_message(_("sigma value must be in the [0, 5] range, 0 for disabled.\n"));
 		return CMD_ARG_ERROR;
 	}
 
-	gboolean applyRotation = FALSE;
+	gboolean vertical = FALSE;
 	if (nb > 3) {
 		int arg_index = 3;
 		while (arg_index < nb && word[arg_index]) {
 			char *arg = word[arg_index];
-			if (!g_strcmp0(arg, "-vertical")) {
-				applyRotation = TRUE;
+			if (!g_strcmp0(arg, "-vert") || !g_strcmp0(arg, "-vertical")) {
+				vertical = TRUE;
 			} else {
 				siril_log_error(_("Unknown parameter %s, aborting.\n"), arg);
 				return CMD_ARG_ERROR;
@@ -8550,10 +8620,10 @@ int process_fixbanding(int nb) {
 		return CMD_GENERIC_ERROR;
 	}
 
-	params->protect_highlights = TRUE;
+	params->protect_highlights = sigma > 0;
 	params->amount = amount;
 	params->sigma = sigma;
-	params->applyRotation = applyRotation;
+	params->vertical = vertical;
 	params->seqEntry = NULL;
 	params->seq = NULL;
 	params->fit = NULL;
@@ -8563,7 +8633,6 @@ int process_fixbanding(int nb) {
 	if (!args) {
 		PRINT_ALLOC_ERR;
 		free_banding_data(params);
-		free(params);
 		return CMD_GENERIC_ERROR;
 	}
 
@@ -8580,7 +8649,6 @@ int process_fixbanding(int nb) {
 
 	if (!start_in_new_thread(generic_image_worker, args)) {
 		free_banding_data(params);
-		free(params);
 		free(args);
 		return CMD_GENERIC_ERROR;
 	}
@@ -8600,8 +8668,8 @@ int process_seq_fixbanding(int nb) {
 	}
 	args->seq = seq;
 	args->amount = g_ascii_strtod(word[2], &end1);
-	if (end1 == word[2] || args->amount < 0 || args->amount > 4) {
-		siril_log_message(_("Amount value must be in the [0, 4] range.\n"));
+	if (end1 == word[2] || args->amount <= 0 || args->amount > 4) {
+		siril_log_message(_("Amount value must be in the ]0, 4] range.\n"));
 		if (!check_seq_is_comseq(args->seq))
 			free_sequence(args->seq, TRUE);
 		free(args);
@@ -8616,9 +8684,9 @@ int process_seq_fixbanding(int nb) {
 		return CMD_ARG_ERROR;
 	}
 	// settings default optional values
-	args->protect_highlights = TRUE;
-	args->applyRotation = FALSE;
+	args->vertical = FALSE;
 	args->fit = NULL;
+	args->protect_highlights = args->sigma > 0;
 
 	if (nb > 4) {
 		int arg_index = 4;
@@ -8635,8 +8703,8 @@ int process_seq_fixbanding(int nb) {
 					return CMD_ARG_ERROR;
 				}
 				args->seqEntry = strdup(value);
-			} else if (!g_strcmp0(arg, "-vertical")) {
-				args->applyRotation = TRUE;
+			} else if (!g_strcmp0(arg, "-vert") || !g_strcmp0(arg, "-vertical")) {
+				args->vertical = TRUE;
 			} else {
 				siril_log_error(_("Unknown parameter %s, aborting.\n"), arg);
 				free((char*) args->seqEntry);
@@ -8695,7 +8763,7 @@ int process_subsky(int nb) {
 		struct autograd_data ag = {
 			.scale = 5.0, .smoothness = 1.0, .protect = TRUE,
 			.protect_threshold = 0.05, .protect_amount = 0.5,
-			.simplified = FALSE, .degree = 2, .downsample = 4,
+			.simplified = FALSE, .degree = 1, .downsample = 4,
 		};
 		background_correction mode = BACKGROUND_CORRECTION_SUBTRACT;
 		arg_index++;
@@ -11523,6 +11591,10 @@ static int parse_stack_command_line(struct stacking_configuration *arg, int firs
 					arg->weighting_type = NBSTACK_WEIGHT;
 				else if (!strcmp(value, "wfwhm"))
 					arg->weighting_type = WFWHM_WEIGHT;
+				else if (!strcmp(value, "psfsw"))
+					arg->weighting_type = PSFSW_WEIGHT;
+				else if (!strcmp(value, "psfsnr"))
+					arg->weighting_type = PSFSNR_WEIGHT;
 				else {
 					siril_log_error(_("Unknown argument to %s, aborting.\n"), current);
 					return CMD_ARG_ERROR;
@@ -12536,7 +12608,7 @@ int process_set_mem(int nb) {
 		return CMD_ARG_ERROR;
 	}
 	if (ratio > 1.0) {
-		siril_log_message(_("Setting the ratio of memory used for stacking above 1 will require the use of on-disk memory, which can be very slow and is unrecommended (%g requested)\n"), ratio);
+		siril_log_message(_("Setting the ratio of memory used for stacking above 1 will require the use of on-disk memory, which can be very slow and is not recommended (%g requested)\n"), ratio);
 	}
 	g_rw_lock_writer_lock(&com.pref_rwlock);
 	com.pref.memory_ratio = ratio;
@@ -12980,12 +13052,38 @@ int process_rgbcomp(int nb) {
 }
 
 // used for PCC and SPCC commands
+/* The local catalogue the spcc command uses, or CAT_UNDEF if it must use the
+ * remote one of the same release, which the worker thread chooses (see
+ * spcc_resolve_remote_catalogue()) because that may block on the network.
+ * automatic: no -catalog= given: local if there is one, else remote.
+ * local / release: from -catalog={local}gaia{dr3|dr4}, release 0 meaning any.
+ * When both releases are available DR4 is used. A local request falls back to
+ * the remote catalogue of the same release. */
+static siril_cat_index spcc_command_local_catalogue(gboolean automatic, gboolean local, int release) {
+	const char *relname = release == SPCC_RELEASE_DR3 ? "Gaia DR3" : release == SPCC_RELEASE_DR4 ? "Gaia DR4" : "Gaia";
+	siril_cat_index cat = CAT_UNDEF;
+	if (automatic || local) {
+		cat = spcc_catalogue_for(TRUE, release);
+		if (cat != CAT_UNDEF)
+			return cat;
+		if (local) {
+			if (spcc_local_catalogue_releases())
+				siril_log_warning(_("The local photometric catalogue is not %s, trying the remote catalogue\n"), relname);
+			else
+				siril_log_warning(_("No local photometric catalogue is available, trying the remote catalogue\n"));
+		}
+	}
+	return CAT_UNDEF;
+}
+
 static int do_pcc(int nb, gboolean spectro) {
 	if (!has_wcs(gfit)) {
 		siril_log_error(_("This command only works on plate solved images\n"));
 		return CMD_FOR_PLATE_SOLVED;
 	}
 	siril_cat_index cat = CAT_AUTO;
+	gboolean spcc_local = FALSE;	/* spcc -catalog= source and release */
+	int spcc_release = 0;
 	double mag_offset = 0.0, target_mag = -1.0;
 	gchar *monosensor = NULL, *oscsensor = NULL, *rfilter = NULL, *gfilter = NULL, *bfilter = NULL, *oscfilter = NULL, *osclpf = NULL, *whiteref = NULL;
 	gchar* spcc_strings_to_free[8] = { oscsensor, oscfilter, osclpf, monosensor, rfilter, gfilter, bfilter, whiteref };
@@ -13050,16 +13148,24 @@ static int do_pcc(int nb, gboolean spectro) {
 					return CMD_ARG_ERROR;
 				}
 			} else {
+				/* {local}gaia{dr3|dr4}: source and optional release; resolved
+				 * against what is actually available after argument parsing */
 				char *arg = word[next_arg] + 9;
+				spcc_local = g_str_has_prefix(arg, "local");
+				if (spcc_local)
+					arg += 5;
 				if (!g_strcmp0(arg, "gaia"))
-					cat = siril_select_remote_gaia_xp_kind();
-				else if (!g_strcmp0(arg, "localgaia")) {
-					cat = CAT_LOCAL_GAIA_XPSAMP; /* loader auto-detects xpsamp vs xpcts */
-					if (!local_gaia_xpsamp_available()) {
-						siril_log_warning(_("Local Gaia catalog is unavailable, reverting to online Gaia catalog via ESA\n"));
-						cat = siril_select_remote_gaia_xp_kind();
-					}
-				} else {
+					spcc_release = 0;
+				else if (!g_strcmp0(arg, "gaiadr3"))
+					spcc_release = SPCC_RELEASE_DR3;
+				else if (!g_strcmp0(arg, "gaiadr4"))
+					spcc_release = SPCC_RELEASE_DR4;
+				else {
+					arg = NULL;
+				}
+				if (arg)
+					cat = CAT_UNDEF;	/* marks "spcc catalogue requested" */
+				else {
 					siril_log_error(_("Invalid argument to %s, aborting.\n"), word[next_arg]);
 					for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
 					return CMD_ARG_ERROR;
@@ -13170,8 +13276,9 @@ static int do_pcc(int nb, gboolean spectro) {
 
 	if (!spectro && cat == CAT_AUTO) {
 		cat = local_kstars ? CAT_LOCAL_KSTARS : CAT_NOMAD;
-	} else if (spectro && cat == CAT_AUTO) {
-		cat = local_gaia_xpsamp_available() ? CAT_LOCAL_GAIA_XPSAMP : siril_select_remote_gaia_xp_kind();
+	} else if (spectro) {
+		/* CAT_UNDEF: remote, chosen by the worker thread */
+		cat = spcc_command_local_catalogue(cat == CAT_AUTO, spcc_local, spcc_release);
 	}
 	if (!spectro && local_kstars && cat != CAT_LOCAL_KSTARS) {
 		siril_log_warning(_("Using remote %s instead of local NOMAD catalogue\n"), catalog_to_str(cat));
@@ -13249,6 +13356,8 @@ static int do_pcc(int nb, gboolean spectro) {
 	}
 
 	pcc_args->catalog = cat;
+	pcc_args->spcc_resolve_remote = spectro && cat == CAT_UNDEF;
+	pcc_args->spcc_release = spcc_release;
 	if (spectro)
 		load_spcc_metadata_if_needed();
 
@@ -13275,7 +13384,8 @@ int process_pcc(int nb) {
 }
 
 int process_spcc(int nb) {
-	siril_check_spcc_mirrors(TRUE, TRUE);
+	/* the mirror list is fetched by the worker thread, if the remote
+	 * catalogue is needed */
 	return do_pcc(nb, TRUE);
 }
 
@@ -13839,6 +13949,230 @@ static conesearch_params* parse_conesearch_args(int nb) {
 	return params;
 }
 
+
+int process_catquery(int nb) {
+	// catquery [limit_magnitude] [-cat=] [-ra=] [-dec=] [-radius=] [-obscode=] -out=filename
+	gboolean local_gaia = local_gaia_available();
+	gboolean local_kstars = local_kstars_available();
+	siril_cat_index cat = CAT_AUTO;
+	float limit_mag = -1.0f;
+	gboolean have_limit_mag = FALSE;
+	double ra = 0.0, dec = 0.0, radius = 0.0;
+	gboolean have_ra = FALSE, have_dec = FALSE, have_radius = FALSE;
+	gchar *outfilename = NULL;
+	gchar *obscode = com.pref.astrometry.default_obscode ? g_strdup(com.pref.astrometry.default_obscode) : NULL;
+	gboolean default_obscode_used = obscode != NULL;
+
+	int arg_idx = 1;
+	while (arg_idx < nb) {
+		if (g_str_has_prefix(word[arg_idx], "-cat=")) {
+			char *arg = word[arg_idx] + 5;
+			if (!g_strcmp0(arg, "tycho2"))
+				cat = CAT_TYCHO2;
+			else if (!g_strcmp0(arg, "nomad"))
+				cat = CAT_NOMAD;
+			else if (!g_strcmp0(arg, "gaia"))
+				cat = CAT_GAIADR3;
+			else if (!g_strcmp0(arg, "localgaia"))
+				cat = CAT_LOCAL_GAIA_ASTRO;
+			else if (!g_strcmp0(arg, "ppmxl"))
+				cat = CAT_PPMXL;
+			else if (!g_strcmp0(arg, "bsc"))
+				cat = CAT_BSC;
+			else if (!g_strcmp0(arg, "apass"))
+				cat = CAT_APASS;
+			else if (!g_strcmp0(arg, "gcvs"))
+				cat = CAT_GCVS;
+			else if (!g_strcmp0(arg, "vsx"))
+				cat = CAT_VSX;
+			else if (!g_strcmp0(arg, "varisum"))
+				cat = CAT_VARISUM;
+			else if (!g_strcmp0(arg, "simbad"))
+				cat = CAT_SIMBAD;
+			else if (!g_strcmp0(arg, "exo"))
+				cat = CAT_EXOPLANETARCHIVE;
+			else if (!g_strcmp0(arg, "pgc"))
+				cat = CAT_PGC;
+			else if (!g_strcmp0(arg, "aavso_chart"))
+				cat = CAT_AAVSO_CHART;
+			else if (!g_strcmp0(arg, "solsys"))
+				cat = CAT_IMCCE;
+			else {
+				siril_log_error(_("Invalid argument to %s, aborting.\n"), word[arg_idx]);
+				g_free(obscode);
+				g_free(outfilename);
+				return CMD_ARG_ERROR;
+			}
+		} else if (g_str_has_prefix(word[arg_idx], "-obscode=")) {
+			char *arg = word[arg_idx] + 9;
+			if (strlen(arg) != 3) {
+				siril_log_error(_("The observatory should be coded as a 3-letter word\n"));
+				g_free(obscode);
+				g_free(outfilename);
+				return CMD_ARG_ERROR;
+			}
+			g_free(obscode);
+			obscode = g_strdup(arg);
+			default_obscode_used = FALSE;
+		} else if (g_str_has_prefix(word[arg_idx], "-ra=")) {
+			gchar *end;
+			ra = g_ascii_strtod(word[arg_idx] + 4, &end);
+			if (end == word[arg_idx] + 4 || ra < 0.0 || ra >= 360.0) {
+				siril_log_error(_("Invalid argument to %s, aborting.\n"), word[arg_idx]);
+				g_free(obscode);
+				g_free(outfilename);
+				return CMD_ARG_ERROR;
+			}
+			have_ra = TRUE;
+		} else if (g_str_has_prefix(word[arg_idx], "-dec=")) {
+			gchar *end;
+			dec = g_ascii_strtod(word[arg_idx] + 5, &end);
+			if (end == word[arg_idx] + 5 || dec < -90.0 || dec > 90.0) {
+				siril_log_error(_("Invalid argument to %s, aborting.\n"), word[arg_idx]);
+				g_free(obscode);
+				g_free(outfilename);
+				return CMD_ARG_ERROR;
+			}
+			have_dec = TRUE;
+		} else if (g_str_has_prefix(word[arg_idx], "-radius=")) {
+			gchar *end;
+			radius = g_ascii_strtod(word[arg_idx] + 8, &end);
+			if (end == word[arg_idx] + 8 || radius <= 0.0) {
+				siril_log_error(_("Invalid argument to %s, aborting.\n"), word[arg_idx]);
+				g_free(obscode);
+				g_free(outfilename);
+				return CMD_ARG_ERROR;
+			}
+			have_radius = TRUE;
+		} else if (g_str_has_prefix(word[arg_idx], "-out=")) {
+			char *arg = word[arg_idx] + 5;
+			if (arg[0] == '\0') {
+				siril_log_error(_("Missing argument to %s, aborting.\n"), word[arg_idx]);
+				g_free(obscode);
+				g_free(outfilename);
+				return CMD_ARG_ERROR;
+			}
+			g_free(outfilename);
+			outfilename = g_strdup(arg);
+		} else {
+			gchar *end;
+			limit_mag = g_ascii_strtod(word[arg_idx], &end);
+			if (end == word[arg_idx]) {
+				siril_log_error(_("Invalid argument %s, aborting.\n"), word[arg_idx]);
+				g_free(obscode);
+				g_free(outfilename);
+				return CMD_ARG_ERROR;
+			}
+			have_limit_mag = TRUE;
+		}
+		arg_idx++;
+	}
+
+	if (!outfilename)
+		outfilename = g_strdup("cat.csv");
+
+	if (have_ra != have_dec) {
+		siril_log_error(_("-ra= and -dec= must be provided together, aborting.\n"));
+		g_free(obscode);
+		g_free(outfilename);
+		return CMD_ARG_ERROR;
+	}
+
+	gboolean has_image = (single_image_is_loaded() || (sequence_is_loaded() && com.seq.current >= 0))
+			&& gfit->rx > 0 && gfit->ry > 0;
+
+	if (!have_ra && has_image &&
+			(gfit->keywords.wcsdata.ra > DEFAULT_DOUBLE_VALUE || strlen(gfit->keywords.wcsdata.objctra) > 0) &&
+			(gfit->keywords.wcsdata.dec > DEFAULT_DOUBLE_VALUE || strlen(gfit->keywords.wcsdata.objctdec) > 0)) {
+		if (strlen(gfit->keywords.wcsdata.objctra) > 0 && strlen(gfit->keywords.wcsdata.objctdec) > 0) {
+			ra = parse_hms(gfit->keywords.wcsdata.objctra);
+			dec = parse_dms(gfit->keywords.wcsdata.objctdec);
+		} else {
+			ra = gfit->keywords.wcsdata.ra;
+			dec = gfit->keywords.wcsdata.dec;
+		}
+		have_ra = have_dec = !isnan(ra) && !isnan(dec) && ra >= 0.0 && ra < 360.0 && dec >= -90.0 && dec <= 90.0;
+	}
+
+	if (!have_radius && has_image) {
+		double resolution = get_wcs_image_resolution(gfit) * 3600.0; // arcsec/px
+		if (resolution > 0.0) {
+			radius = get_radius_deg(resolution, gfit->rx, gfit->ry);
+			have_radius = TRUE;
+		}
+	}
+
+	if (!have_ra) {
+		siril_log_error(_("No RA/Dec provided and none could be determined from the loaded image, use -ra= and -dec=, aborting.\n"));
+		g_free(obscode);
+		g_free(outfilename);
+		return CMD_ARG_ERROR;
+	}
+	if (!have_radius) {
+		siril_log_error(_("No radius provided and none could be computed from the loaded image (needs a plate solve, or a focal length and pixel size), use -radius=, aborting.\n"));
+		g_free(obscode);
+		g_free(outfilename);
+		return CMD_ARG_ERROR;
+	}
+
+	if (cat == CAT_AUTO)
+		cat = local_gaia ? CAT_LOCAL_GAIA_ASTRO : local_kstars ? CAT_LOCAL_KSTARS : CAT_NOMAD;
+
+	if (cat == CAT_IMCCE && !(has_image && gfit->keywords.date_obs)) {
+		siril_log_error(_("The solsys catalogue requires observation date information from a loaded image, aborting.\n"));
+		g_free(obscode);
+		g_free(outfilename);
+		return CMD_ARG_ERROR;
+	}
+
+	if (limit_mag == -1.0f) {
+		if (cat == CAT_GAIADR3 || cat == CAT_LOCAL_KSTARS || cat == CAT_LOCAL_GAIA_ASTRO || cat == CAT_NOMAD) {
+			limit_mag = (float) compute_mag_limit_from_position_and_fov(ra, dec, radius * 2.0, BRIGHTEST_STARS);
+			have_limit_mag = TRUE;
+		} else {
+			siril_log_warning(_("Limit mag of -1 is only available for GAIA, KStars, and NOMAD catalogues, ignoring.\n"));
+			have_limit_mag = FALSE;
+		}
+}
+	if (!have_limit_mag)
+		limit_mag = siril_catalog_get_default_limit_mag(cat);
+
+	siril_catalogue *siril_cat = siril_catalog_new(cat);
+	siril_cat->center_ra = ra;
+	siril_cat->center_dec = dec;
+	siril_cat->radius = radius * 60.0; // degrees to arcmin
+	siril_cat->limitmag = limit_mag;
+	if (cat == CAT_IMCCE) {
+		siril_cat->dateobs = gfit->keywords.date_obs;
+		if (obscode) {
+			siril_cat->IAUcode = obscode;
+			obscode = NULL;
+			if (default_obscode_used)
+				siril_log_message(_("Using default observatory code %s\n"), siril_cat->IAUcode);
+		} else {
+			siril_cat->IAUcode = g_strdup("500");
+			siril_log_warning(_("Did not specify an observatory code, using geocentric by default, positions may not be accurate\n"));
+		}
+	}
+	g_free(obscode);
+
+	catquery_args *args = calloc(1, sizeof(catquery_args));
+	if (!args) {
+		siril_catalog_free(siril_cat);
+		g_free(outfilename);
+		PRINT_ALLOC_ERR;
+		return CMD_ALLOC_ERROR;
+	}
+	args->siril_cat = siril_cat;
+	args->outfilename = outfilename;
+
+	if (!start_in_new_thread(catquery_worker, args)) {
+		free_catquery_args(args);
+		return CMD_GENERIC_ERROR;
+	}
+	return CMD_OK;
+}
+
 int process_conesearch(int nb) {
 	conesearch_params *params = parse_conesearch_args(nb);
 	if (!params)
@@ -14343,21 +14677,21 @@ int process_profile(int nb) {
 	if (err)
 		return err;
 
-	cut_args->display_graph = (!com.script); // we can display the plot if not in a script
+	cut_args->display_graph = !com.script && !com.headless; // we can display the plot if not in a script
 	cut_args->save_png_too = TRUE;
 
 	if (cut_args->cfa) {
-		if (!start_in_new_thread(gui_iface.run_cfa_cut, cut_args)) {
+		if (!start_in_new_thread(cfa_cut, cut_args)) {
 			free_cut_args(cut_args);
 			return CMD_ARG_ERROR;
 		}
 	} else if (cut_args->tri) {
-		if (!start_in_new_thread(gui_iface.run_tri_cut, cut_args)) {
+		if (!start_in_new_thread(tri_cut, cut_args)) {
 			free_cut_args(cut_args);
 			return CMD_ARG_ERROR;
 		}
 	} else {
-		if (!start_in_new_thread(gui_iface.run_cut_profile, cut_args)) {
+		if (!start_in_new_thread(cut_profile, cut_args)) {
 			free_cut_args(cut_args);
 			return CMD_ARG_ERROR;
 		}
@@ -14383,7 +14717,7 @@ int process_seq_profile(int nb) {
 	cut_args->display_graph = FALSE;
 	cut_args->save_png_too = FALSE;
 
-	gui_iface.apply_cut_to_sequence(cut_args);
+	apply_cut_to_sequence(cut_args);
 
 	return CMD_OK;
 }
@@ -14558,6 +14892,78 @@ int process_spcc_list(int nb) {
 		siril_log_message("%s\n", is_osc_sensor ? object->model : object->name);
 		list = list->next;
 	}
+	return CMD_OK;
+}
+
+int process_addwcs(int nb) {
+	if (nb > 3)
+		return CMD_WRONG_N_ARG;
+
+	if (nb == 1) {
+		if (!has_wcs(gfit)) {
+			siril_log_message(_("Image is not plate solved, nothing to remove\n"));
+			return CMD_OK;
+		}
+		free_wcs(gfit);
+		reset_wcsdata(gfit);
+		update_fits_header(gfit);
+		gfit_modified_update_gui();
+		refresh_annotations(TRUE);
+		gui_iface.update_menu_state();
+		gui_iface.redraw_image_async(REDRAW_OVERLAY);
+		siril_log_message(_("WCS solution removed\n"));
+		return CMD_OK;
+	}
+
+	char *filename = word[1];
+	if (!g_file_test(filename, G_FILE_TEST_EXISTS)) {
+		siril_log_error(_("File [%s] does not exist.\n"), filename);
+		return CMD_FILE_NOT_FOUND;
+	}
+
+	gboolean flip = FALSE;
+	if (nb > 2) {
+		if (!g_strcmp0(word[2], "-flip")) {
+			flip = TRUE;
+		} else {
+			siril_log_error(_("Unknown parameter %s, aborting.\n"), word[2]);
+			return CMD_ARG_ERROR;
+		}
+	}
+
+	fits result = { 0 };
+	if (read_fits_metadata_from_path_first_HDU(filename, &result)) {
+		siril_log_error(_("Could not read the WCS solution from %s\n"), filename);
+		clearfits(&result);
+		return CMD_FILE_NOT_FOUND;
+	}
+	if (!result.keywords.wcslib) {
+		siril_log_error(_("No WCS solution found in %s\n"), filename);
+		clearfits(&result);
+		return CMD_ARG_ERROR;
+	}
+
+	free_wcs(gfit);
+	gfit->keywords.wcslib = result.keywords.wcslib;
+	wcsset(gfit->keywords.wcslib);
+	result.keywords.wcslib = NULL;
+	clearfits(&result);
+
+	if (flip) {
+		flip_bottom_up_astrometry_data(gfit);
+	}
+
+	if (has_wcsdata(gfit))
+		reset_wcsdata(gfit);
+	gfit->keywords.wcsdata.pltsolvd = TRUE;
+	g_snprintf(gfit->keywords.wcsdata.pltsolvd_comment, FLEN_COMMENT, "WCS loaded from file");
+	update_wcsdata_from_wcs(gfit);
+	update_fits_header(gfit);
+	gfit_modified_update_gui();
+	refresh_annotations(TRUE);
+	gui_iface.update_menu_state();
+	gui_iface.redraw_image_async(REDRAW_OVERLAY);
+	siril_log_message(_("WCS solution loaded from %s\n"), filename);
 	return CMD_OK;
 }
 

@@ -1,11 +1,9 @@
 #ifndef SRC_ALGOS_ASTROMETRY_SOLVER_H_
 #define SRC_ALGOS_ASTROMETRY_SOLVER_H_
 
-#include "core/siril.h"
-#include "core/gtk_forward_decls.h"
-#include "core/siril_world_cs.h"
-#include "io/remote_catalogues.h"
 #include "algos/search_objects.h"
+#include "core/siril.h"
+#include "core/siril_world_cs.h"
 #include "registration/matching/degtorad.h"
 
 #define BRIGHTEST_STARS 2000
@@ -132,6 +130,7 @@ void update_wcsdata_from_wcs(fits *fit);
 void init_astrometry();
 void reset_astrometry_checks();
 void initialize_ips_dialog();
+void update_gaia_catalogue_labels();
 void free_astrometry_data(struct astrometry_data *args);
 
 void start_sequence_astrometry(sequence *seq, struct astrometry_data *args);

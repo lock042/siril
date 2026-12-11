@@ -18,19 +18,15 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "core/siril.h"
-#include "core/proto.h"
-#include "core/processing.h"
 #include <glib.h>
 
 #include "algos/statistics.h"
-#include "core/arithm.h"
-#include "io/single_image.h"
-#include "gui-gtk4/callbacks.h"
+#include "core/processing.h"
+#include "core/proto.h"
+#include "core/siril.h"
 #include "gui-gtk4/dialogs.h"
-#include "core/siril_log.h"
-#include "utils.h"
-#include "message_dialog.h"
+#include "gui-gtk4/message_dialog.h"
+#include "gui-gtk4/utils.h"
 
 struct _label_data {
 	const char *label_name;
@@ -1113,6 +1109,24 @@ void siril_drop_down_clear_strings(GtkDropDown *dd) {
 	GtkStringList *sl = gtk_string_list_new(NULL);
 	gtk_drop_down_set_model(dd, G_LIST_MODEL(sl));
 	g_object_unref(sl);
+}
+
+void siril_drop_down_set_item_text(GtkDropDown *dd, guint pos, const gchar *text) {
+	if (!dd || !text) return;
+	GListModel *m = gtk_drop_down_get_model(dd);
+	if (!m || !GTK_IS_STRING_LIST(m) || pos >= g_list_model_get_n_items(m)) return;
+	GtkStringList *sl = GTK_STRING_LIST(m);
+	if (!g_strcmp0(gtk_string_list_get_string(sl, pos), text)) return;
+	guint signal_id = g_signal_lookup("notify", G_TYPE_OBJECT);
+	GQuark detail = g_quark_from_static_string("selected");
+	guint sel = gtk_drop_down_get_selected(dd);
+	g_signal_handlers_block_matched(dd, G_SIGNAL_MATCH_ID | G_SIGNAL_MATCH_DETAIL,
+			signal_id, detail, NULL, NULL, NULL);
+	const gchar *items[] = { text, NULL };
+	gtk_string_list_splice(sl, pos, 1, items);
+	gtk_drop_down_set_selected(dd, sel);
+	g_signal_handlers_unblock_matched(dd, G_SIGNAL_MATCH_ID | G_SIGNAL_MATCH_DETAIL,
+			signal_id, detail, NULL, NULL, NULL);
 }
 
 void siril_drop_down_append_text(GtkDropDown *dd, const gchar *text) {

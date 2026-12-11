@@ -29,28 +29,24 @@
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <ctype.h>
-#include <time.h>
-#include <unistd.h>
 #include <sys/time.h>
-#include <sys/types.h>
 
-#include "core/siril.h"
-#include "core/proto.h"
-#include "core/processing.h"
-#include "core/OS_utils.h"
-#include "core/siril_log.h"
 #include "algos/demosaicing.h"
+#include "core/gui_iface.h"
+#include "core/OS_utils.h"
+#include "core/processing.h"
+#include "core/proto.h"
+#include "core/siril.h"
+#include "core/siril_log.h"
+#include "io/conversion.h"
 #include "io/films.h"
 #include "io/fits_sequence.h"
-#include "io/image_format_fits.h"
-#include "io/ser.h"
-#include "io/seqwriter.h"
-#include "io/sequence.h"
 #include "io/FITS_symlink.h"
-#include "core/gui_iface.h"
+#include "io/image_format_fits.h"
+#include "io/sequence.h"
+#include "io/seqwriter.h"
+#include "io/ser.h"
 #include "registration/mpp/mpp_config.h"  /* enum mpp_avi_bayer */
-#include "conversion.h"
 
 #ifdef HAVE_LIBRAW
 #include <libraw/libraw_version.h>
@@ -681,6 +677,7 @@ gpointer convert_thread_worker(gpointer p) {
 	args->pool = g_thread_pool_new(pool_worker, &convert, 1, FALSE, NULL);
 	open_next_input_seq(&convert);
 	open_next_output_seq(args, &convert);
+	gboolean queued = FALSE;
 	do {
 		struct reader_data *reader = calloc(1, sizeof(struct reader_data));
 		seqread_status rstatus = get_next_read_details(&convert, reader);
@@ -717,6 +714,7 @@ gpointer convert_thread_worker(gpointer p) {
 			free(rwarg);
 			break;
 		}
+		queued = TRUE;
 		if (rstatus == GOT_OK_LAST_FILE || rstatus == GOT_OK_LAST_IN_SEQ_LAST_FILE)
 			break;
 		if (rstatus == GOT_OK_LAST_IN_SEQ || rstatus == GOT_OK_FILE) {
@@ -727,7 +725,8 @@ gpointer convert_thread_worker(gpointer p) {
 	} while (processing_should_continue());
 	siril_log_debug("conversion scheduling loop finished, waiting for first read task to signal\n");
 	g_mutex_lock(&args->pool_mutex);
-	while (convert.first <= 0) {
+	// no task to signal if nothing was queued
+	while (queued && convert.first <= 0) {
 		g_cond_wait(&args->pool_cond, &args->pool_mutex);
 	}
 	g_mutex_unlock(&args->pool_mutex);
@@ -1099,6 +1098,8 @@ static void readjust_memory_limits(convert_status *conv, fits *fit) {
 	compute_nb_images_fit_mem(fit, conv->args->debayer, &nb_threads, &nb_images);
 	if (nb_threads <= 0)
 		goto unlock_end;
+	if (!fits_is_reentrant())
+		nb_threads = 1;
 	siril_log_message("%d image(s) can be processed in parallel\n", nb_threads);
 	g_thread_pool_set_max_threads(conv->args->pool, nb_threads, NULL);
 	if (conv->args->output_type == SEQ_SER || conv->args->output_type == SEQ_FITSEQ)
@@ -1126,7 +1127,7 @@ static void pool_worker(gpointer data, gpointer user_data) {
 	convert_status *conv = (convert_status *)user_data;
 	seqread_status read_status;
 	if (rwdata->writer->have_seqwriter)
-		seqwriter_wait_for_memory();
+		seqwriter_wait_for_memory(rwdata->writer->index);
 
 	if (!processing_should_continue() || g_atomic_int_get(&conv->fatal_error)) {
 		handle_error(rwdata);

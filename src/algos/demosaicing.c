@@ -18,22 +18,19 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <string.h>
-#include <math.h>
-#include <stdint.h>
 #include <assert.h>
+#include <stdint.h>
+#include <string.h>
 
-#include "core/siril.h"
-#include "core/proto.h"
-#include "core/icc_profile.h"
-#include "core/processing.h"
-#include "core/siril_log.h"
-#include "io/sequence.h"
-#include "io/image_format_fits.h"
-#include "io/fits_keywords.h"
 #include "algos/demosaicing.h"
 #include "algos/extraction.h"
-
+#include "core/icc_profile.h"
+#include "core/processing.h"
+#include "core/siril.h"
+#include "core/siril_log.h"
+#include "io/fits_keywords.h"
+#include "io/image_format_fits.h"
+#include "io/sequence.h"
 
 const char *filter_pattern[] = {
 	"RGGB",
@@ -79,13 +76,16 @@ static gboolean get_debayer_orientation(fits *fit, gboolean *forced, gboolean *h
 	gboolean top_down = FALSE;
 	if (header)
 		*header = FALSE;
+	/* frames read from SER keep the row order set by Siril: forcing only applies to FITS */
+	gboolean ser_frame = fit->top_down && (!g_strcmp0(fit->keywords.row_order, "TOP-DOWN")
+			|| !g_strcmp0(fit->keywords.row_order, "BOTTOM-UP"));
 	if (forced)
-		*forced = com.pref.debayer.orientation == ROW_ORDER_FORCE_BOTTOMUP || com.pref.debayer.orientation == ROW_ORDER_FORCE_TOPDOWN;
-	if (com.pref.debayer.orientation == ROW_ORDER_FORCE_BOTTOMUP)
+		*forced = !ser_frame && (com.pref.debayer.orientation == ROW_ORDER_FORCE_BOTTOMUP || com.pref.debayer.orientation == ROW_ORDER_FORCE_TOPDOWN);
+	if (!ser_frame && com.pref.debayer.orientation == ROW_ORDER_FORCE_BOTTOMUP)
 		return FALSE;
-	if (com.pref.debayer.orientation == ROW_ORDER_FORCE_TOPDOWN)
+	if (!ser_frame && com.pref.debayer.orientation == ROW_ORDER_FORCE_TOPDOWN)
 		return TRUE;
-	if (com.pref.debayer.orientation == ROW_ORDER_HEADER_TOPDOWN || com.pref.debayer.orientation == ROW_ORDER_HEADER_BOTTOMUP) {
+	if (ser_frame || com.pref.debayer.orientation == ROW_ORDER_HEADER_TOPDOWN || com.pref.debayer.orientation == ROW_ORDER_HEADER_BOTTOMUP) {
 		if (!g_strcmp0(fit->keywords.row_order, "TOP-DOWN")) {
 			if (header)
 				*header = TRUE;
@@ -100,6 +100,11 @@ static gboolean get_debayer_orientation(fits *fit, gboolean *forced, gboolean *h
 		}
 	}
 	return top_down;
+}
+
+/* row order of a CFA image, as debayering interprets it */
+gboolean cfa_is_top_down(fits *fit) {
+	return get_debayer_orientation(fit, NULL, NULL);
 }
 
 static void adjust_Bayer_pattern_offset(sensor_pattern *pattern, int xbayeroff, int ybayeroff) {

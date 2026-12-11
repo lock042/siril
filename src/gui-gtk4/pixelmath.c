@@ -24,28 +24,22 @@
  * pixelMath/pixel_math_runner.c.
  */
 
-#include <gdk/gdkkeysyms.h>
 #include <gtk/gtk.h>
 
-#include "core/siril.h"
-#include "core/proto.h"
-#include "core/processing.h"
+#include "algos/demosaicing.h"
+#include "core/gui_iface.h"
 #include "core/icc_profile.h"
 #include "core/initfile.h"
+#include "core/proto.h"
+#include "core/siril.h"
 #include "core/siril_log.h"
-#include "core/gui_iface.h"
-#include "gui-gtk4/utils.h"
 #include "gui-gtk4/dialogs.h"
-#include "gui-gtk4/dialog_preview.h"
 #include "gui-gtk4/file_browser.h"
-#include "gui-gtk4/open_dialog.h"
-#include "gui-gtk4/progress_and_log.h"
 #include "gui-gtk4/gui_state.h"
-#include "io/single_image.h"
-#include "io/sequence.h"
-#include "io/image_format_fits.h"
+#include "gui-gtk4/open_dialog.h"
+#include "gui-gtk4/utils.h"
 #include "io/conversion.h"
-#include "algos/demosaicing.h"
+#include "io/image_format_fits.h"
 #include "pixelMath/pixel_math_runner.h"
 
 /* ── Operator / function tables (GUI-side; used by tooltips and list views) */
@@ -415,6 +409,17 @@ static void on_pm_var_selection_changed(GtkSelectionModel *sm, guint position, g
 
 /* ── Widget initialisation ──────────────────────────────────────────────── */
 
+/* GTK4 has no focus-in-event: track the last focused expression entry. */
+static void on_pm_entry_focus_enter(GtkEventControllerFocus *ctrl, gpointer user_data) {
+	entry_has_focus = GPOINTER_TO_INT(user_data);
+}
+
+static void track_entry_focus(GtkEntry *entry, int idx) {
+	GtkEventController *fc = gtk_event_controller_focus_new();
+	g_signal_connect(fc, "enter", G_CALLBACK(on_pm_entry_focus_enter), GINT_TO_POINTER(idx));
+	gtk_widget_add_controller(GTK_WIDGET(entry), fc);
+}
+
 static void init_widgets() {
 	if (!pm_var_store) {
 		pixel_math_status_bar = GTK_LABEL(GTK_WIDGET(gtk_builder_get_object(gui.builder, "pixel_math_status")));
@@ -422,6 +427,9 @@ static void init_widgets() {
 		pixel_math_entry_r = GTK_ENTRY(GTK_WIDGET(gtk_builder_get_object(gui.builder, "pixel_math_entry_r")));
 		pixel_math_entry_g = GTK_ENTRY(GTK_WIDGET(gtk_builder_get_object(gui.builder, "pixel_math_entry_g")));
 		pixel_math_entry_b = GTK_ENTRY(GTK_WIDGET(gtk_builder_get_object(gui.builder, "pixel_math_entry_b")));
+		track_entry_focus(pixel_math_entry_r, 0);
+		track_entry_focus(pixel_math_entry_g, 1);
+		track_entry_focus(pixel_math_entry_b, 2);
 #if GTK_CHECK_VERSION(3, 22, 0)
 		gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(GTK_WIDGET(gtk_builder_get_object(gui.builder, "pixel_math_scrolled_functions"))), TRUE);
 		gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(GTK_WIDGET(gtk_builder_get_object(gui.builder, "pixel_math_scrolled_operators"))), TRUE);
@@ -440,7 +448,7 @@ static void init_widgets() {
 		g_signal_connect(facvar, "setup",  G_CALLBACK(pm_var_setup_var_cb),  NULL);
 		g_signal_connect(facvar, "bind",   G_CALLBACK(pm_var_bind_var_cb),   NULL);
 		g_signal_connect(facvar, "unbind", G_CALLBACK(pm_var_unbind_var_cb), NULL);
-		GtkColumnViewColumn *cvar = gtk_column_view_column_new(N_("Variable"), GTK_LIST_ITEM_FACTORY(facvar));
+		GtkColumnViewColumn *cvar = gtk_column_view_column_new(_("Variable"), GTK_LIST_ITEM_FACTORY(facvar));
 		gtk_column_view_column_set_resizable(cvar, TRUE);
 		gtk_column_view_append_column(pm_var_view, cvar);
 		g_object_unref(cvar);
@@ -448,7 +456,7 @@ static void init_widgets() {
 		GtkSignalListItemFactory *facpath = GTK_SIGNAL_LIST_ITEM_FACTORY(gtk_signal_list_item_factory_new());
 		g_signal_connect(facpath, "setup", G_CALLBACK(pm_var_setup_path_cb), NULL);
 		g_signal_connect(facpath, "bind",  G_CALLBACK(pm_var_bind_path_cb),  NULL);
-		GtkColumnViewColumn *cpath = gtk_column_view_column_new(N_("Path"), GTK_LIST_ITEM_FACTORY(facpath));
+		GtkColumnViewColumn *cpath = gtk_column_view_column_new(_("Path"), GTK_LIST_ITEM_FACTORY(facpath));
 		gtk_column_view_column_set_resizable(cpath, TRUE);
 		gtk_column_view_column_set_expand(cpath, TRUE);
 		gtk_column_view_append_column(pm_var_view, cpath);
@@ -468,7 +476,7 @@ static void init_widgets() {
 		GtkSignalListItemFactory *fac = GTK_SIGNAL_LIST_ITEM_FACTORY(gtk_signal_list_item_factory_new());
 		g_signal_connect(fac, "setup", G_CALLBACK(pm_string_setup_cb), NULL);
 		g_signal_connect(fac, "bind",  G_CALLBACK(pm_string_bind_cb),  NULL);
-		GtkColumnViewColumn *c = gtk_column_view_column_new(N_("expression"), GTK_LIST_ITEM_FACTORY(fac));
+		GtkColumnViewColumn *c = gtk_column_view_column_new(_("expression"), GTK_LIST_ITEM_FACTORY(fac));
 		gtk_column_view_column_set_expand(c, TRUE);
 		gtk_column_view_append_column(pm_preset_view, c);
 		g_object_unref(c);
@@ -494,7 +502,7 @@ static void init_widgets() {
 		GtkSignalListItemFactory *facop = GTK_SIGNAL_LIST_ITEM_FACTORY(gtk_signal_list_item_factory_new());
 		g_signal_connect(facop, "setup", G_CALLBACK(pm_string_setup_cb), NULL);
 		g_signal_connect(facop, "bind",  G_CALLBACK(pm_op_bind_cb),      NULL);
-		GtkColumnViewColumn *cop = gtk_column_view_column_new(N_("Operator"), GTK_LIST_ITEM_FACTORY(facop));
+		GtkColumnViewColumn *cop = gtk_column_view_column_new(_("Operator"), GTK_LIST_ITEM_FACTORY(facop));
 		gtk_column_view_column_set_expand(cop, TRUE);
 		gtk_column_view_append_column(pm_op_view, cop);
 		g_object_unref(cop);
@@ -513,7 +521,7 @@ static void init_widgets() {
 		GtkSignalListItemFactory *facfn = GTK_SIGNAL_LIST_ITEM_FACTORY(gtk_signal_list_item_factory_new());
 		g_signal_connect(facfn, "setup", G_CALLBACK(pm_string_setup_cb), NULL);
 		g_signal_connect(facfn, "bind",  G_CALLBACK(pm_fn_bind_cb),      NULL);
-		GtkColumnViewColumn *cfn = gtk_column_view_column_new(N_("Function"), GTK_LIST_ITEM_FACTORY(facfn));
+		GtkColumnViewColumn *cfn = gtk_column_view_column_new(_("Function"), GTK_LIST_ITEM_FACTORY(facfn));
 		gtk_column_view_column_set_expand(cfn, TRUE);
 		gtk_column_view_append_column(pm_fn_view, cfn);
 		g_object_unref(cfn);
@@ -1077,7 +1085,7 @@ static void select_image(int nb) {
 				gchar *name = g_path_get_basename(filename);
 				gchar *str = g_strdup_printf("%s will not be added in the pixel math tool because its size is different from the other loaded images"
 						" (width, height or number of channels).", name);
-				gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Image must have same dimension"), str);
+				gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Image must have same dimension"), _(str));
 				g_free(name);
 				g_free(str);
 			} else {
@@ -1222,24 +1230,6 @@ void on_pm_use_rgb_button_toggled(GtkCheckButton *button, gpointer user_data) {
 	gtk_widget_set_sensitive(GTK_WIDGET(gtk_builder_get_object(gui.builder, "pixel_math_entry_b")), !siril_toggle_get_active(GTK_WIDGET(button)));
 	gtk_label_set_text(GTK_LABEL(GTK_WIDGET(gtk_builder_get_object(gui.builder, "label_RGBK"))), siril_toggle_get_active(GTK_WIDGET(button)) ? _("RGB/K") : _("R"));
 	if (siril_toggle_get_active(GTK_WIDGET(button))) entry_has_focus = 0;
-}
-
-gboolean on_pixel_math_entry_r_focus_in_event(GtkWidget *widget,
-		GdkEvent *event, gpointer user_data) {
-	entry_has_focus = 0;
-	return FALSE;
-}
-
-gboolean on_pixel_math_entry_g_focus_in_event(GtkWidget *widget,
-		GdkEvent *event, gpointer user_data) {
-	entry_has_focus = 1;
-	return FALSE;
-}
-
-gboolean on_pixel_math_entry_b_focus_in_event(GtkWidget *widget,
-		GdkEvent *event, gpointer user_data) {
-	entry_has_focus = 2;
-	return FALSE;
 }
 
 void on_pixel_math_add_var_button_clicked(GtkButton *button, gpointer user_data) {

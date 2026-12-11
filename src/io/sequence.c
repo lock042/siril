@@ -22,49 +22,43 @@
 #include <config.h>
 #endif
 
-#include <stdio.h>
-#include <stdint.h>
-#include <string.h>
-#include <time.h>
-#include <sys/types.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#include <sys/time.h>
-#include <ctype.h>
 #include <assert.h>
-#include <math.h>
+#include <ctype.h>
 #include <libgen.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 
-#include "core/siril.h"
-#include "core/proto.h"
-#include "core/OS_utils.h"
-#include "core/initfile.h"
-#include "core/undo.h"
-#include "core/siril_log.h"
-#include "io/conversion.h"
 #include "core/gui_iface.h"
-#include "ser.h"
-#include "fits_sequence.h"
+#include "core/initfile.h"
+#include "core/OS_utils.h"
+#include "core/proto.h"
+#include "core/siril.h"
+#include "core/siril_log.h"
+#include "core/undo.h"
+#include "io/conversion.h"
+#include "io/fits_sequence.h"
+#include "io/ser.h"
 #ifdef HAVE_FFMS2
-#include "films.h"
+#include "io/films.h"
 #endif
-#include "single_image.h"
-#include "image_format_fits.h"
+#include "algos/demosaicing.h"
 #include "algos/PSF.h"
+#include "algos/siril_wcs.h"
 #include "algos/star_finder.h"
 #include "algos/statistics.h"
-#include "algos/siril_wcs.h"
-#include "algos/demosaicing.h"
-#include "registration/registration.h"
-#include "registration/mpp.h"
-#include "registration/mpp/mpp_sidecar.h"
-#include "registration/mpp/mpp_ap.h"
-#include "stacking/stacking.h"	// for stack_method and related types
-#include "opencv/opencv.h"
 #include "core/siril_date.h"
-
-#include "sequence.h"
-
+#include "io/image_format_fits.h"
+#include "io/sequence.h"
+#include "io/single_image.h"
+#include "opencv/opencv.h"
+#include "registration/mpp.h"
+#include "registration/mpp/mpp_ap.h"
+#include "registration/mpp/mpp_sidecar.h"
+#include "registration/registration.h"
 
 /* com.seq is a static struct containing the sequence currently selected by the
  * user from the interface. It may change to be a pointer to any sequence
@@ -424,12 +418,15 @@ static sequence *check_seq_one_file(const char* name, gboolean check_for_fitseq)
 		 * subsequent reads use the correct extension.  Write under pref_rwlock
 		 * since workers may be reading com.pref.ext concurrently. */
 		if (strcasecmp(ext, com_ext + 1)) {
-			gchar *new_ext = g_strdup_printf(".%s", ext);
-			if (is_fz) new_ext[strlen(new_ext) - 2] = '\0';
+			/* ext holds the compression suffix too (like "fit.fz"), com.pref.ext must not */
+			gchar *base = g_ascii_strdown(ext, is_fz ? (gssize)strlen(ext) - 3 : -1);
+			gchar *new_ext = g_strconcat(".", base, NULL);
+			g_free(base);
 			g_rw_lock_writer_lock(&com.pref_rwlock);
 			g_free(com.pref.ext);
 			com.pref.ext = new_ext;
 			g_rw_lock_writer_unlock(&com.pref_rwlock);
+			com_ext = get_com_ext(is_fz);	// com.pref.ext was reallocated
 		}
 
 		fitseq *fitseq_file = malloc(sizeof(fitseq));
@@ -619,9 +616,6 @@ gboolean set_seq(gpointer user_data){
 
 	/* Sequence is stored in com.seq for now */
 	memcpy(&com.seq, seq, sizeof(sequence));
-	g_rw_lock_reader_lock(&gfit->rwlock);
-	update_gain_from_gfit();
-	g_rw_lock_reader_unlock(&gfit->rwlock);
 
 	/* If a .mpp sidecar exists next to this sequence, load it into the
 	 * cached run so the AP overlay (and shift arrows, when shifts were
@@ -2025,8 +2019,13 @@ int seqpsf_image_hook(struct generic_seq_args *args, int out_index, int index, f
 	rectangle psfarea = { .x = 0, .y = 0, .w = fit->rx, .h = fit->ry };
 	psf_error error;
 	struct phot_config *ps = NULL;
-	if (spsfargs->for_photometry)
+	if (spsfargs->for_photometry) {
 		ps = phot_set_adjusted_for_image(fit);
+		if (ps && spsfargs->inner > 0.0 && spsfargs->outer > 0.0) {
+			ps->inner = spsfargs->inner;
+			ps->outer = spsfargs->outer;
+		}
+	}
 	data->psf = psf_get_minimisation(fit, 0, &psfarea, spsfargs->for_photometry, spsfargs->init_from_center, ps, TRUE, com.pref.starfinder_conf.profile, &error);
 	free(ps);
 	if (data->psf) {
@@ -2262,6 +2261,15 @@ proper_ending:
 int seqpsf(sequence *seq, int layer, gboolean for_registration,
 		gboolean init_from_center, gboolean regall, framing_mode framing,
 		gboolean run_in_thread, gboolean no_GUI) {
+	return seqpsf_with_rings(seq, layer, for_registration, init_from_center, regall,
+			framing, run_in_thread, no_GUI, 0.0, 0.0);
+}
+
+/* same as seqpsf() with the photometry ring radii given instead of taken from
+ * the settings, if inner and outer are > 0 */
+int seqpsf_with_rings(sequence *seq, int layer, gboolean for_registration,
+		gboolean init_from_center, gboolean regall, framing_mode framing,
+		gboolean run_in_thread, gboolean no_GUI, double inner, double outer) {
 
 	if (framing == REGISTERED_FRAME && !layer_has_usable_registration(seq, layer))
 		framing = ORIGINAL_FRAME;
@@ -2281,6 +2289,8 @@ int seqpsf(sequence *seq, int layer, gboolean for_registration,
 	spsfargs->framing = framing;
 	spsfargs->list = NULL;	// GSList init is NULL
 	spsfargs->init_from_center = init_from_center;
+	spsfargs->inner = inner;
+	spsfargs->outer = outer;
 
 	args->partial_image = TRUE;
 	memcpy(&args->area, &com.selection, sizeof(rectangle));

@@ -26,23 +26,22 @@
  * See also ../../subprojects/htmesh/README for complete information.
  */
 
-#include "io/kstars/binfile.h"
-#include "io/kstars/htmesh_wrapper.h"
-#include "core/siril.h"
-#include "core/arithm.h" // for half_to_float()
-#include "core/siril_log.h"
-#include "core/siril_date.h"
-#include "core/proto.h"
-#include "core/OS_utils.h"
-#include "core/processing.h"
-#include "algos/photometry.h"
-#include "algos/siril_wcs.h"
-#include "registration/matching/degtorad.h"
-#include "siril_catalogues.h"
-#include "local_catalogues.h"
-#include "io/healpix/healpix_cat.h"
 #include <stdio.h>
 #include <stdlib.h>
+
+#include "algos/siril_wcs.h"
+#include "core/arithm.h" // for half_to_float()
+#include "core/OS_utils.h"
+#include "core/processing.h"
+#include "core/proto.h"
+#include "core/siril.h"
+#include "core/siril_log.h"
+#include "io/healpix/healpix_cat.h"
+#include "io/kstars/binfile.h"
+#include "io/kstars/htmesh_wrapper.h"
+#include "io/local_catalogues.h"
+#include "io/siril_catalogues.h"
+#include "registration/matching/degtorad.h"
 
 #ifndef fseek64
 #ifdef _WIN32
@@ -716,6 +715,31 @@ gboolean local_gaia_available() {
 	return local_gaia_astro_available() ? TRUE : FALSE;
 }
 
+/* Name of the Gaia release behind the "Gaia" catalogue choice of the plate
+ * solver and PCC dialogs: the release held by the local astrometric catalogue
+ * set in Preferences if there is one (they are used in preference to the
+ * remote catalogue), otherwise DR3, the release of the remote catalogue. */
+const char *gaia_astro_release_name() {
+	int release = is_readable_file(com.pref.catalogue_paths[4]) ? local_gaia_astro_release() : -1;
+	switch (release) {
+		case -1:
+		case 3:
+			return "Gaia DR3";
+		case 0:
+			return "Gaia DR1";
+		case 1:
+			return "Gaia DR2";
+		case 2:
+			return "Gaia EDR3";
+		case 4:
+			return "Gaia DR4";
+		case 5:
+			return "Gaia DR5";
+		default:
+			return "Gaia";
+	}
+}
+
 /* This function is the main interface to collect a local catalogue
    It sends a conesearch around given center, within given radius and for stars below limit_mag
    Internally, it uses get_raw_stars_from_local_catalogues which returns a list of deepStarData stars
@@ -760,7 +784,7 @@ int siril_catalog_get_stars_from_local_catalogues(siril_catalogue *siril_cat) {
 
 	if (xp_cat == CAT_LOCAL_GAIA_XPSAMP) {
 		SourceEntryXPsamp *stars = NULL;
-		if (get_raw_stars_from_local_gaia_xpsampled_catalogue(siril_cat->center_ra, siril_cat->center_dec, siril_cat->radius, siril_cat->limitmag, &stars, &nb_stars))
+		if (get_raw_stars_from_local_gaia_xpsampled_catalogue(siril_cat->center_ra, siril_cat->center_dec, siril_cat->radius, siril_cat->limitmag, &stars, &nb_stars, &siril_cat->epoch))
 			return 0;
 		siril_cat->nbitems = (int)nb_stars;
 		siril_cat->nbincluded = (int)nb_stars;
@@ -787,7 +811,7 @@ int siril_catalog_get_stars_from_local_catalogues(siril_catalogue *siril_cat) {
 
 	if (xp_cat == CAT_LOCAL_GAIA_XPCTS) {
 		SourceEntryXPcts *stars = NULL;
-		if (get_raw_stars_from_local_gaia_xpcontinuous_catalogue(siril_cat->center_ra, siril_cat->center_dec, siril_cat->radius, siril_cat->limitmag, &stars, &nb_stars))
+		if (get_raw_stars_from_local_gaia_xpcontinuous_catalogue(siril_cat->center_ra, siril_cat->center_dec, siril_cat->radius, siril_cat->limitmag, &stars, &nb_stars, &siril_cat->epoch))
 			return 0;
 		siril_cat->nbitems = (int)nb_stars;
 		siril_cat->nbincluded = (int)nb_stars;
@@ -800,8 +824,8 @@ int siril_catalog_get_stars_from_local_catalogues(siril_catalogue *siril_cat) {
 			siril_cat->cat_items[i].pmdec = (double)stars[i].ddec_scaled;
 			siril_cat->cat_items[i].mag = (float)stars[i].mag_scaled * 0.001;
 			/* Reconstruct the xp_sampled flux from the continuous coefficients
-			 * via the baked Gaia external-calibration design matrix. The runtime
-			 * already zeroes samples past 1018 nm where the response is undefined. */
+			 * (Gaia DR4: 51 BP + 55 RP) via the baked Gaia external-calibration
+			 * design matrices, after the DR4 input coefficient correction. */
 			xpcts_to_xpsampled(&stars[i], 0 /* full bases by default */, siril_cat->cat_items[i].xp_sampled);
 			siril_cat->cat_items[i].included = TRUE;
 		}
@@ -811,7 +835,7 @@ int siril_catalog_get_stars_from_local_catalogues(siril_catalogue *siril_cat) {
 		return siril_cat->nbitems;
 	}
 
-	if (siril_cat->cat_index == CAT_LOCAL_GAIA_ASTRO && get_raw_stars_from_local_gaia_astro_catalogue(siril_cat->center_ra, siril_cat->center_dec, siril_cat->radius, siril_cat->limitmag, siril_cat->phot, &stars, &nb_stars))
+	if (siril_cat->cat_index == CAT_LOCAL_GAIA_ASTRO && get_raw_stars_from_local_gaia_astro_catalogue(siril_cat->center_ra, siril_cat->center_dec, siril_cat->radius, siril_cat->limitmag, siril_cat->phot, &stars, &nb_stars, &siril_cat->epoch))
 		return 0;
 
 	if (siril_cat->cat_index == CAT_LOCAL_KSTARS && get_raw_stars_from_local_catalogues(siril_cat->center_ra, siril_cat->center_dec, siril_cat->radius, siril_cat->limitmag,

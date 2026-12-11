@@ -18,30 +18,24 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <float.h>
 #include <stdlib.h>
 #include <string.h>
-#include <float.h>
-#include <sys/stat.h>
 
-#include "core/siril.h"
-#include "core/proto.h"
+#include "algos/noise.h"
+#include "core/arithm.h"
 #include "core/gui_iface.h"
 #include "core/icc_profile.h"
-#include "core/initfile.h"
 #include "core/OS_utils.h"
+#include "core/proto.h"
+#include "core/siril.h"
 #include "core/siril_date.h"
 #include "core/siril_log.h"
-#include "core/arithm.h"
 #include "io/image_format_fits.h"
 #include "io/path_parse.h"
-#include "io/sequence.h"
 #include "io/single_image.h"
-#include "registration/registration.h"
-#include "algos/noise.h"
+#include "stacking/stacking.h"
 #include "stacking/sum.h"
-#include "opencv/opencv.h"
-
-#include "stacking.h"
 
 static gboolean end_stacking(gpointer p);
 
@@ -358,6 +352,10 @@ void _show_summary(struct stacking_args *args) {
 		siril_log_message(_("Image weighting ........... from weighted FWHM\n"));
 	else if (args->weighting_type == NBSTARS_WEIGHT)
 		siril_log_message(_("Image weighting ........... from star count\n"));
+	else if (args->weighting_type == PSFSW_WEIGHT)
+		siril_log_message(_("Image weighting ........... from PSF signal weight\n"));
+	else if (args->weighting_type == PSFSNR_WEIGHT)
+		siril_log_message(_("Image weighting ........... from PSF SNR\n"));
 	else siril_log_message(_("Image weighting ........... disabled\n"));
 
 	if (args->feather_dist > 0)
@@ -486,6 +484,10 @@ void describe_stack_for_history(struct stacking_args *args, GSList **hist, gbool
 		g_string_append(str, ", image weighting from weighted FWHM");
 	else if (args->weighting_type == NBSTARS_WEIGHT)
 		g_string_append(str, ", image weighting from star count");
+	else if (args->weighting_type == PSFSW_WEIGHT)
+		g_string_append(str, ", image weighting from PSF signal weight");
+	else if (args->weighting_type == PSFSNR_WEIGHT)
+		g_string_append(str, ", image weighting from PSF SNR");
 	else g_string_append(str, ", no image weighting");
 
 	if (args->feather_dist > 0)

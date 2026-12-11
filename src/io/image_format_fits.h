@@ -2,6 +2,7 @@
 #define _IMAGE_FORMAT_FITS_H
 
 #include <fitsio.h>
+
 #include "core/siril.h"
 
 #define FITS_DOUBLE_BLOC_SIZE 2 * IOBUFLEN // 2 * 2880, the size of a double FITS block, used to allocate bigger chunk and avoid reallocating
@@ -103,6 +104,7 @@ int save_wcs_fits(fits *f, const gchar *filename);
 int save_mask_fits(int rx, int ry, float *buffer, const gchar *name);
 int read_mask_fits_area(const gchar *name, rectangle *area, int ry, float *mask);
 int read_drizz_fits_area(const gchar *name, int layer, rectangle *area, int ry, float *drizz);
+int save_drizzle_weights(const char *name, fits *counts, int bitpix);
 
 void interpolate_nongreen(fits *fit);
 

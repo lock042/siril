@@ -41,7 +41,9 @@
 #define SRC_CORE_GUI_IFACE_H_
 
 #include <stdint.h>        /* uint32_t — used by heif_dialog slot */
+
 #include <glib.h>          /* gboolean, gchar — GLib only, no GTK */
+
 #include "core/settings.h" /* rectangle — used by Group H ROI slots */
 
 /* Forward declaration for Group K — avoids including siril.h or PSF.h */
@@ -240,6 +242,8 @@ typedef struct {
 	void     (*invalidate_histogram)(void);
 	/* Recompute histogram if stale (call while holding at least a read lock). */
 	void     (*update_histogram)(void);
+	/* Reset the curves tool state after an undo/redo (no-op in headless mode). */
+	void     (*curves_reset_after_undo)(void);
 	/* Run the mask redraw now.  remap_tints as in queue_redraw_mask. */
 	void     (*redraw_mask_idle)(gboolean remap_tints);
 
@@ -284,8 +288,6 @@ typedef struct {
 	void     (*set_display_range)(int lo, int hi);
 	/* Trigger a Gaia archive connectivity check. */
 	void     (*check_gaia_status)(void);
-	/* Initiate an on-demand Gaia catalogue check. */
-	void     (*trigger_gaia_check)(void);
 
 	/* H – Geometry / ROI / Mask state ------------------------------------- */
 	/* Called before a geometry-altering operation; clears ROI if active. */
@@ -320,6 +322,9 @@ typedef struct {
 	void     (*on_photometry_changed)(void);
 	/* Open a new siril-plot window for the given siril_plot_data pointer. */
 	void     (*show_siril_plot)(gpointer spl_data);
+	/* Open a new siril-plot window grouping all the plots of the given
+	 * siril_plot_group pointer side by side. */
+	void     (*show_siril_plot_group)(gpointer group);
 
 	/* K – Star list -------------------------------------------------------- */
 	/* Update the star list display and optionally the PSF list panel. */
@@ -449,16 +454,8 @@ typedef struct {
 	void     (*init_plot_colors)(void);
 	/* Save the siril_plot_data pointed to by spl_data as an image to clipboard. */
 	gboolean (*save_siril_plot_to_clipboard)(gpointer spl_data, int width, int height);
-	/* Build a save filename (wraps build_save_filename). Returns newly allocated string. */
-	gchar   *(*build_save_filename)(gchar *prepend, gchar *ext, gboolean forsequence, gboolean add_time_stamp);
 
 	/* ── Cut / spectral profile operations ──────────────────────────────────── */
-	/* Apply cut to all images in the sequence. spl_data is cut_struct*. */
-	void     (*apply_cut_to_sequence)(gpointer cut_args);
-	/* Launch profile / tri-cut / CFA cut thread; returns newly allocated GThread or NULL stub. */
-	gpointer (*run_cut_profile)(gpointer args);
-	gpointer (*run_tri_cut)(gpointer args);
-	gpointer (*run_cfa_cut)(gpointer args);
 	/* Reset per-file cut GUI state (depth/spectro labels). No-op in headless. */
 	void     (*reset_cut_gui_filedependent)(gpointer user_data);
 

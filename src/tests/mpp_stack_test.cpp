@@ -5,10 +5,6 @@
  * coverage in lock-step with the implementation so divergences from PSS
  * surface at the smallest unit they appear at.
  */
-#include <criterion/criterion.h>
-#include <opencv2/imgcodecs.hpp>
-#include <opencv2/imgproc.hpp>
-
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -20,6 +16,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <criterion/criterion.h>
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
 
 #include "registration/mpp/mpp_align_priv.hpp"
 #include "registration/mpp/mpp_ap_priv.hpp"
@@ -78,7 +78,7 @@ cv::Mat blurred(const cv::Mat &mono, const mpp_config_t &cfg) {
 }
 
 cv::Mat shifted(const cv::Mat &mono, int dy, int dx) {
-	const cv::Mat M = (cv::Mat_<double>(2, 3) << 1, 0, dx, 0, 1, dy);
+	const cv::Mat M = cv::Mat_<double>({2, 3}, {1., 0., (double) dx, 0., 1., (double) dy});
 	cv::Mat out;
 	cv::warpAffine(mono, out, M, mono.size(), cv::INTER_NEAREST,
 	               cv::BORDER_REPLICATE);

@@ -1,12 +1,14 @@
 #ifndef FLUX_CACHE_H
 #define FLUX_CACHE_H
 
-#include <vector>
-#include <string>
-#include <memory>
-#include <map>
+#include <config.h>
+
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <mutex>
+#include <string>
+#include <vector>
 
 // Forward declare the header so we don't need the whole project header here
 struct HealpixCatHeader;
@@ -37,20 +39,22 @@ private:
 #endif
 
     explicit FluxCache(const std::string& dbPath);
-    // Keyed by "<type_tag>:<chunk_id>" so xpsamp and xpcts caches for the
-    // same chunk_id are independent shards.
+    // Keyed by "<type_tag><release_element>:<chunk_id>" so caches for each
+    // catalogue kind and Gaia release are independent shards.
     static std::map<std::string, std::weak_ptr<FluxCache>> instances;
     static std::mutex mtx;
 
 public:
     ~FluxCache();
 
-    // Static Factory: Returns the correct DB instance based on chunk_healpix
-    // and the xp catalogue kind ("xpsamp" or "xpcts"). The kind is part of the
-    // filename AND the singleton key so the two record types never share a
-    // SQLite database.
+    // Static Factory: Returns the correct DB instance based on chunk_healpix,
+    // the xp catalogue kind ("xpsamp" or "xpcts") and the release element of
+    // the catalogue file names ("" for DR3, "_dr4" for DR4...). Kind and
+    // release are part of the filename AND the singleton key, so record types
+    // and layouts from different catalogues never share a SQLite database.
     static std::shared_ptr<FluxCache> getCache(uint32_t chunk_level, uint32_t healpix_level,
-                                               uint32_t chunk_id, const char *type_tag);
+                                               uint32_t chunk_id, const char *type_tag,
+                                               const std::string& release_element);
 
     // Management function that affect all shards are static functions
     // We don't push sharding complexity to the caller

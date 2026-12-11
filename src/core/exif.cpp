@@ -24,14 +24,11 @@ extern "C" {
 #endif
 }
 
+#include <cassert>
+#include <iostream>
+#include <string>
 
 #include <glib.h>
-
-#include <cassert>
-#include <fstream>
-#include <iostream>
-#include <sstream>
-#include <string>
 
 /* Windows path handling. Exiv2 <= 0.27 interprets a narrow path in the ANSI code
  * page unless it was built with EXV_UNICODE_PATH, which enables the wstring
@@ -50,7 +47,7 @@ extern "C" {
 #include <exiv2/exiv2.hpp>
 #endif
 
-#include "exif.h"
+#include "core/exif.h"
 
 /** code from darktable */
 /**
