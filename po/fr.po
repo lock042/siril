@@ -2701,9 +2701,8 @@ msgstr "Binning"
 
 #: src/gui-gtk4/uifiles/canon_fixbanding_dialog.ui:44
 #: src/gui-gtk4/uifiles/canon_fixbanding_dialog.ui:56
-#, fuzzy
 msgid "Defines the strength of the correction (1 is normal)."
-msgstr "Définit la force de la correction."
+msgstr "Définit la force de la correction (1 pour une correction normale)."
 
 #: src/gui-gtk4/uifiles/canon_fixbanding_dialog.ui:64
 msgid "Protect from Highlights"
@@ -2720,13 +2719,12 @@ msgstr "Coeff. 1/Sigma"
 
 #: src/gui-gtk4/uifiles/canon_fixbanding_dialog.ui:83
 #: src/gui-gtk4/uifiles/canon_fixbanding_dialog.ui:95
-#, fuzzy
 msgid ""
 "Background for lines is computed by rejecting pixels brighter than "
 "SigmaFactor * StdDev."
 msgstr ""
-"L'arrière-plan des lignes est calculé en utilisant les pixels de SigmaFactor "
-"* StdDev uniquement. Une valeur plus élevée donnera une meilleure protection."
+"L'arrière-plan des lignes est calculé en rejetant les pixels plus brillants "
+"que SigmaFactor * StdDev."
 
 #: src/gui-gtk4/uifiles/canon_fixbanding_dialog.ui:103
 msgid "Vertical banding"
@@ -7907,20 +7905,20 @@ msgstr ""
 "d'infos</a>)"
 
 #: src/gui-gtk4/uifiles/settings_window.ui:1227
-#, fuzzy
 msgid "SIMBAD server:"
-msgstr "Retour du serveur SIMBAD :\n"
+msgstr "Serveur SIMBAD :"
 
 #: src/gui-gtk4/uifiles/settings_window.ui:1246
 msgid ""
 "Server used for SIMBAD queries (object search, SIMBAD catalogue). Choose a "
 "mirror if the CDS in Strasbourg is unavailable."
 msgstr ""
+"Serveur utilisé pour les requêtes SIMBAD (recherche d'objets, catalogue "
+"SIMBAD). Choisissez un miroir si le CDS de Strasbourg est indisponible."
 
 #: src/gui-gtk4/uifiles/settings_window.ui:1256
-#, fuzzy
 msgid "VizieR server:"
-msgstr "VizieR"
+msgstr "Serveur VizieR :"
 
 #: src/gui-gtk4/uifiles/settings_window.ui:1277
 msgid ""
@@ -7928,10 +7926,13 @@ msgid ""
 "VSX...) and name resolution. Mirrors are queried with the ASU interface as "
 "they do not provide TAP."
 msgstr ""
+"Serveur utilisé pour les catalogues VizieR (Tycho-2, NOMAD, Gaia, APASS, "
+"GCVS, VSX...) et la résolution des noms. Les miroirs sont interrogés via "
+"l'interface ASU car ils ne proposent pas TAP."
 
 #: src/gui-gtk4/uifiles/settings_window.ui:1288
 msgid "<b>Online Catalogue Servers</b>"
-msgstr ""
+msgstr "<b>Serveurs de catalogues en ligne</b>"
 
 #: src/gui-gtk4/uifiles/settings_window.ui:1306
 msgid "Update default focal length and pixel size from the result"
@@ -15933,13 +15934,13 @@ msgid "No valid catalog found.\n"
 msgstr "Aucune catalogue valide trouvé.\n"
 
 #: src/algos/photometric_cc.c:1088
-#, fuzzy, c-format
+#, c-format
 msgid ""
 "Getting stars from online catalogue %s for %s, with a radius of %.2f degrees "
 "and limit magnitude %.2f\n"
 msgstr ""
-"Obtenir des étoiles du catalogue en ligne %s pour PCC, avec un rayon de %.2f "
-"degrés et une magnitude limite de %.2f\n"
+"Récupération des étoiles du catalogue en ligne %s pour %s, avec un rayon de "
+"%.2f degrés et une magnitude limite de %.2f\n"
 
 #: src/algos/photometric_cc.c:1112
 msgid "Catalog error, no stars identified!\n"
@@ -15954,20 +15955,24 @@ msgid "Photometric Color Calibration"
 msgstr "Étalonnage des couleurs par photométrie"
 
 #: src/algos/photometric_cc.c:1297
-#, fuzzy, c-format
+#, c-format
 msgid "Remote %s catalogue: %d mirror(s) available, using %s (%d ms)\n"
-msgstr "Catalogue SPCC distant Gaia disponible, réponse %d ms"
+msgstr ""
+"Catalogue distant %s : %d miroir(s) disponible(s), utilisation de %s (%d "
+"ms)\n"
 
 #: src/algos/photometric_cc.c:1300
-#, fuzzy, c-format
+#, c-format
 msgid "Remote %s catalogue: not available from any mirror\n"
-msgstr "Catalogue SPCC distant Gaia disponible, réponse %d ms"
+msgstr "Catalogue distant %s : disponible sur aucun miroir\n"
 
 #: src/algos/photometric_cc.c:1446
 #, c-format
 msgid ""
 "The remote %s photometric catalogue is not available from any SPCC mirror\n"
 msgstr ""
+"Le catalogue photométrique distant %s n'est disponible sur aucun miroir "
+"SPCC\n"
 
 #: src/algos/photometry.c:123
 #, fuzzy, c-format
@@ -18554,9 +18559,8 @@ msgid "Too many arguments\n"
 msgstr "Trop d'arguments\n"
 
 #: src/core/command.c:8590 src/core/command.c:8672
-#, fuzzy
 msgid "Amount value must be in the ]0, 4] range.\n"
-msgstr "La valeur de amount doit être comprise dans la plage [0, 4].\n"
+msgstr "La valeur de amount doit être comprise dans la plage ]0, 4].\n"
 
 #: src/core/command.c:8595
 #, fuzzy
@@ -19615,12 +19619,14 @@ msgstr ""
 msgid ""
 "The local photometric catalogue is not %s, trying the remote catalogue\n"
 msgstr ""
+"Le catalogue photométrique local n'est pas %s, essai du catalogue distant\n"
 
 #: src/core/command.c:13073
-#, fuzzy
 msgid ""
 "No local photometric catalogue is available, trying the remote catalogue\n"
-msgstr "Aucune donnée photométrique n'est disponible pour cet objet.\n"
+msgstr ""
+"Aucun catalogue photométrique local n'est disponible, essai du catalogue "
+"distant\n"
 
 #: src/core/command.c:13140 src/core/command.c:13537
 msgid ""
@@ -19859,33 +19865,41 @@ msgstr ""
 "stellaires, ignorer.\n"
 
 #: src/core/command.c:14075
-#, fuzzy
 msgid "-ra= and -dec= must be provided together, aborting.\n"
-msgstr "La tolérance chromatique (-tolerance) doit être spécifiée, abandon.\n"
+msgstr "-ra= et -dec= doivent être fournis ensemble, abandon.\n"
 
 #: src/core/command.c:14106
 msgid ""
 "No RA/Dec provided and none could be determined from the loaded image, use "
 "-ra= and -dec=, aborting.\n"
 msgstr ""
+"Aucune position AD/DEC fournie et aucune n'a pu être déterminée à partir de "
+"l'image chargée, utilisez -ra= et -dec=, abandon.\n"
 
 #: src/core/command.c:14112
 msgid ""
 "No radius provided and none could be computed from the loaded image (needs a "
 "plate solve, or a focal length and pixel size), use -radius=, aborting.\n"
 msgstr ""
+"Aucun rayon fourni et aucun n'a pu être calculé à partir de l'image chargée "
+"(nécessite une résolution astrométrique, ou une focale et une taille de "
+"pixel), utilisez -radius=, abandon.\n"
 
 #: src/core/command.c:14122
 msgid ""
 "The solsys catalogue requires observation date information from a loaded "
 "image, aborting.\n"
 msgstr ""
+"Le catalogue solsys nécessite la date d'observation d'une image chargée, "
+"abandon.\n"
 
 #: src/core/command.c:14133
 msgid ""
 "Limit mag of -1 is only available for GAIA, KStars, and NOMAD catalogues, "
 "ignoring.\n"
 msgstr ""
+"Une magnitude limite de -1 n'est disponible que pour les catalogues GAIA, "
+"KStars et NOMAD, ignorée.\n"
 
 #: src/core/command.c:14151 src/io/siril_catalogues.c:1153
 #, c-format
@@ -20017,31 +20031,27 @@ msgid "Unknown SPCC list\n"
 msgstr "Liste SPCC inconnue\n"
 
 #: src/core/command.c:14904
-#, fuzzy
 msgid "Image is not plate solved, nothing to remove\n"
-msgstr "L'image n'est pas résolue en astrométrie !\n"
+msgstr "L'image n'est pas résolue astrométriquement, rien à supprimer\n"
 
 #: src/core/command.c:14914
-#, fuzzy
 msgid "WCS solution removed\n"
-msgstr "Profile ICC supprimé"
+msgstr "Solution WCS supprimée\n"
 
 #: src/core/command.c:14936
-#, fuzzy, c-format
+#, c-format
 msgid "Could not read the WCS solution from %s\n"
-msgstr ""
-"Impossible de lire la solution depuis solve-field (attendu dans le fichier "
-"%s)\n"
+msgstr "Impossible de lire la solution WCS depuis %s\n"
 
 #: src/core/command.c:14941
-#, fuzzy, c-format
+#, c-format
 msgid "No WCS solution found in %s\n"
-msgstr "Aucune solution astrométrique trouvée\n"
+msgstr "Aucune solution WCS trouvée dans %s\n"
 
 #: src/core/command.c:14966
-#, fuzzy, c-format
+#, c-format
 msgid "WCS solution loaded from %s\n"
-msgstr "Profil du moniteur chargé à partir de %s\n"
+msgstr "Solution WCS chargée depuis %s\n"
 
 #: src/core/command.c:14972 src/gui-gtk4/siril_actions.c:741
 msgid ""
@@ -20233,9 +20243,10 @@ msgid "Current working directory: '%s'\n"
 msgstr "Répertoire de travail actuel : '%s'\n"
 
 #: src/core/command.c:15678
-#, fuzzy
 msgid "pyscript -async cannot be used in a script or in headless mode\n"
-msgstr "Cette commande ne peut pas être utilisée dans un script : %s\n"
+msgstr ""
+"pyscript -async ne peut pas être utilisé dans un script ou en mode ligne de "
+"commande\n"
 
 #: src/core/command.c:15816
 msgid "The loaded image does not have the expected QHY GPS headers from NINA\n"
@@ -20574,6 +20585,16 @@ msgid ""
 "If no argument is provided, any existing plate solve solution is removed "
 "from the image"
 msgstr ""
+"Ajoute ou supprime une solution WCS (c.-à-d. une résolution astrométrique) "
+"sur l'image chargée.\n"
+"\n"
+"Si <b>filename</b>, le chemin d'un fichier FITS ou wcs, est fourni, sa "
+"solution WCS est chargée dans l'image, en remplaçant celle éventuellement "
+"existante.\n"
+"L'option <b>-flip</b> retourne la solution avant de l'appliquer.\n"
+"\n"
+"Si aucun argument n'est fourni, toute solution astrométrique existante est "
+"supprimée de l'image"
 
 #: src/core/command_def.h:8
 msgid ""
@@ -20963,6 +20984,21 @@ msgid ""
 "default to what can be derived from the image and can be overridden by the "
 "above options"
 msgstr ""
+"Interroge un catalogue autour de coordonnées données et enregistre le "
+"résultat dans un fichier csv, sans rien afficher. Le fichier de sortie est "
+"défini avec <b>-out=</b> et vaut cat.csv par défaut s'il n'est pas fourni.\n"
+"\n"
+"Le catalogue est défini avec <b>-cat=</b>, qui accepte les mêmes valeurs que "
+"pour CONESEARCH, avec le même catalogue par défaut. Une <b>limit_magnitude</"
+"b> optionnelle peut être fournie comme pour CONESEARCH ; pour gaia (en ligne "
+"ou local), kstar ou nomad, passer -1 la calcule à partir de la position et "
+"de la taille du champ, en visant quelques milliers d'étoiles.\n"
+"Le centre de la recherche est défini avec <b>-ra=</b> et <b>-dec=</b> (en "
+"degrés) et le rayon de recherche avec <b>-radius=</b> (en degrés). Si une "
+"image est chargée et fournit suffisamment d'informations (position AD/DEC, "
+"et une solution WCS ou une focale et une taille de pixel pour en déduire le "
+"champ de vision), ces valeurs sont par défaut déduites de l'image et peuvent "
+"être remplacées par les options ci-dessus"
 
 #: src/core/command_def.h:25
 msgid ""
@@ -21766,7 +21802,6 @@ msgstr ""
 "ce qui donne un carré visible au milieu des images sombres/biaisées"
 
 #: src/core/command_def.h:68
-#, fuzzy
 msgid ""
 "Remove the horizontal or vertical banding on the loaded image.\n"
 "<b>amount</b> defines the amount of correction, between 0 and 4, 1 for "
@@ -21777,14 +21812,15 @@ msgid ""
 "<b>-vert</b> or <b>-vertical</b> option performs vertical banding removal, "
 "horizontal being the default"
 msgstr ""
-"Tente de supprimer les bandes horizontales ou verticales de l'image "
-"chargée.\n"
-"<b>amount</b> définit le montant de la correction, entre 0 et 4.\n"
+"Supprime les bandes horizontales ou verticales de l'image chargée.\n"
+"<b>amount</b> définit le niveau de correction, entre 0 et 4, 1 pour une "
+"correction normale.\n"
 "<b>sigma</b> définit le niveau de protection contre les hautes lumières de "
-"l'algorithme, un sigma plus élevé donne une protection plus élevée, entre 0 "
-"et 5. Les valeurs de 1 et 1 sont souvent suffisantes.\n"
-"L'option <b>-vertical</b> permet d'effectuer la suppression des bandes "
-"verticales, horizontal est la valeur par défaut"
+"l'algorithme, un sigma plus élevé donne une protection plus faible, entre 0 "
+"et 5, 0 désactive la protection. Les valeurs de 1 et 1 sont souvent "
+"suffisantes.\n"
+"L'option <b>-vert</b> ou <b>-vertical</b> permet d'effectuer la suppression "
+"des bandes verticales, horizontal étant la valeur par défaut"
 
 #: src/core/command_def.h:69
 msgid ""
@@ -23332,7 +23368,6 @@ msgid "Prints the current working directory"
 msgstr "Imprime le répertoire de travail actuel"
 
 #: src/core/command_def.h:141
-#, fuzzy
 msgid ""
 "Executes a Siril python script\n"
 "\n"
@@ -23355,16 +23390,17 @@ msgid ""
 msgstr ""
 "Exécute un script Siril en python\n"
 "\n"
-"Un argument facultatif <b>-async</b> peut être fourni. S'il est fourni, il "
-"<b>doit</b> être le premier argument. Cela permet au script lancé par "
-"pyscript de s'exécuter en arrière-plan sans bloquer un script qui l'appelle. "
-"Ceci est censé être utile pour les scripts de type lanceur. Par défaut, le "
-"script bloque jusqu'à la fin de son exécution s'il est lancé dans le cadre "
-"d'un script, mais ne bloque pas s'il est lancé depuis la ligne de commande "
-"de l'interface graphique (l'argument -async ne change donc rien dans ce "
-"cas).\n"
+"Un argument optionnel <b>-async</b> peut être fourni. S'il est fourni, il "
+"<b>doit</b> être le premier argument. Il permet au script lancé par pyscript "
+"de s'exécuter en arrière-plan sans bloquer le script qui l'appelle, ce qui "
+"est utile pour les scripts de type lanceur. Par défaut, le script est "
+"bloquant jusqu'à la fin de son exécution si pyscript est exécuté depuis un "
+"script, mais pas s'il est lancé depuis la ligne de commande de l'interface "
+"graphique (l'argument -async ne change donc rien dans ce cas). Les scripts "
+"s'exécutant de manière synchrone, <b>-async</b> provoque une erreur dans un "
+"script Siril ou en mode ligne de commande.\n"
 "\n"
-"Le nom du script doit être fourni ensuite (ou en premier, si <b>-async</b> "
+"Le nom du script doit être fourni ensuite (ou en premier si <b>-async</b> "
 "n'est pas fourni). S'il n'est pas trouvé dans le répertoire de travail "
 "courant, les chemins de scripts définis par l'utilisateur dans les "
 "préférences et le dépôt local siril-scripts seront recherchés. Tous les "
@@ -25213,7 +25249,6 @@ msgstr ""
 "Ceci n'est disponible qu'à partir de l'interface graphique de Siril"
 
 #: src/core/command_def.h:218
-#, fuzzy
 msgid ""
 "Run the Spectrophotometric Color Correction on the loaded platesolved "
 "image.\n"
@@ -25267,10 +25302,15 @@ msgstr ""
 "taille du champ de vision, mais peut être ajustée en passant une valeur "
 "d'offset positive ou négative à <b>-limitmag=</b>, ou simplement une valeur "
 "absolue positive pour fixer la magnitude limite. \n"
-"Le catalogue d'étoiles utilisé pour la SPCC est toujours Gaia DR3 : par "
-"défaut, le catalogue Gaia DR3 local xp_sampled est utilisé s'il est "
-"disponible, mais cela peut être modifié avec l'option <b>-catalog={gaia | "
-"localgaia}</b>.\n"
+"Le catalogue d'étoiles utilisé pour la SPCC est Gaia, version DR3 (spectres "
+"xp_sampled) ou DR4 (spectres xp_continuous). Par défaut, le catalogue "
+"photométrique local est utilisé s'il existe, sinon le catalogue distant ; "
+"lorsque les deux versions sont disponibles, DR4 est utilisée. Cela peut être "
+"modifié avec <b>-catalog=</b> : <b>gaia</b> pour le catalogue distant, "
+"<b>localgaia</b> pour le catalogue local, chacun pouvant être suivi d'une "
+"version, <b>dr3</b> ou <b>dr4</b> (par exemple <b>-catalog=gaiadr3</b> ou "
+"<b>-catalog=localgaiadr4</b>). Si le catalogue local demandé n'est pas "
+"disponible, le catalogue distant de la même version est utilisé.\n"
 "\n"
 "Les noms des capteurs et des filtres peuvent être spécifiés via les options "
 "suivantes : <b>-monosensor=</b>, <b>-rfilter=</b>, <b>-gfilter=</b>, <b>-"
@@ -27618,11 +27658,11 @@ msgstr "Durée de vie en jours des éléments du cache Gaia en ligne"
 
 #: src/core/settings.c:429
 msgid "SIMBAD server (0: CDS, 1: CfA, 2: IDIA)"
-msgstr ""
+msgstr "serveur SIMBAD (0 : CDS, 1 : CfA, 2 : IDIA)"
 
 #: src/core/settings.c:430
 msgid "VizieR server (0: CDS, 1: CfA, 2: IDIA, 3: NAOJ, 4: China-VO)"
-msgstr ""
+msgstr "serveur VizieR (0 : CDS, 1 : CfA, 2 : IDIA, 3 : NAOJ, 4 : China-VO)"
 
 #: src/core/settings.c:431
 msgid "degrees of the polynomial correction"
@@ -28426,13 +28466,12 @@ msgstr ""
 "trouvé.\n"
 
 #: src/core/siril_update.c:904
-#, fuzzy
 msgid ""
 "Error fetching or parsing SPCC mirrors JSON file from URL, using the cached "
 "or built-in list\n"
 msgstr ""
 "Erreur lors de la récupération ou de l'analyse du fichier JSON des miroirs "
-"SPCC à partir de l'URL\n"
+"SPCC à partir de l'URL, utilisation de la liste en cache ou intégrée\n"
 
 #: src/core/siril_update.c:959
 msgid "Siril is in offline mode, cannot check SPCC mirrors.\n"
@@ -28626,7 +28665,7 @@ msgstr "Réduction de trame (qté=%.2f, Protection=TRUE, invsigma=%.2f)"
 
 #: src/filters/banding.c:245 src/filters/banding.c:357
 msgid "Unsupported operation for very small images\n"
-msgstr ""
+msgstr "Opération non prise en charge pour les très petites images\n"
 
 #: src/filters/clahe.c:31
 msgid "CLAHE"
@@ -31819,7 +31858,7 @@ msgstr "_Ajouter"
 
 #: src/gui-gtk4/keywords_tree.c:837
 msgid "A keyword name is required to set a value."
-msgstr ""
+msgstr "Un nom de mot-clé est requis pour définir une valeur."
 
 #: src/gui-gtk4/keywords_tree.c:851
 msgid ""
@@ -32643,72 +32682,65 @@ msgid "Open '%s'"
 msgstr "Ouvrir '%s'"
 
 #: src/gui-gtk4/photometric_cc.c:122
-#, fuzzy
 msgid "Gaia DR4 (local catalogue)"
-msgstr "Gaia DR3 (catalogue local)"
+msgstr "Gaia DR4 (catalogue local)"
 
 #: src/gui-gtk4/photometric_cc.c:124
 msgid "Gaia DR3 (local catalogue)"
 msgstr "Gaia DR3 (catalogue local)"
 
 #: src/gui-gtk4/photometric_cc.c:126
-#, fuzzy
 msgid "Gaia DR4 (remote catalogue)"
-msgstr "Gaia DR3 (catalogue local)"
+msgstr "Gaia DR4 (catalogue distant)"
 
 #: src/gui-gtk4/photometric_cc.c:128
-#, fuzzy
 msgid "Gaia DR3 (remote catalogue)"
-msgstr "Gaia DR3 (catalogue local)"
+msgstr "Gaia DR3 (catalogue distant)"
 
 #: src/gui-gtk4/photometric_cc.c:130
-#, fuzzy
 msgid "No Gaia catalogue available"
-msgstr "Les archives de Gaia sont disponibles"
+msgstr "Aucun catalogue Gaia disponible"
 
 #: src/gui-gtk4/photometric_cc.c:173
 #, c-format
 msgid "%s remote catalogue: not checked yet"
-msgstr ""
+msgstr "Catalogue distant %s : pas encore vérifié"
 
 #: src/gui-gtk4/photometric_cc.c:175
-#, fuzzy, c-format
+#, c-format
 msgid "%s remote catalogue: not available from any mirror"
-msgstr "Catalogue SPCC distant Gaia disponible, réponse %d ms"
+msgstr "Catalogue distant %s : disponible sur aucun miroir"
 
 #: src/gui-gtk4/photometric_cc.c:177
-#, fuzzy, c-format
+#, c-format
 msgid "%s remote catalogue: available, response %d ms"
-msgstr "Catalogue SPCC distant Gaia disponible, réponse %d ms"
+msgstr "Catalogue distant %s : disponible, réponse %d ms"
 
 #: src/gui-gtk4/photometric_cc.c:179
-#, fuzzy, c-format
+#, c-format
 msgid "%s remote catalogue: slow, response %d ms"
-msgstr "Le catalogue SPCC distant Gaia est lent, réponse %d ms"
+msgstr "Catalogue distant %s : lent, réponse %d ms"
 
 #: src/gui-gtk4/photometric_cc.c:180
-#, fuzzy, c-format
+#, c-format
 msgid "%s remote catalogue: very slow, response %d ms"
-msgstr "Le catalogue SPCC distant Gaia est très lent, réponse %d ms"
+msgstr "Catalogue distant %s : très lent, réponse %d ms"
 
 #: src/gui-gtk4/photometric_cc.c:206
-#, fuzzy
 msgid "No remote SPCC catalogue is available.\n"
-msgstr "Catalogue SPCC distant Gaia disponible, réponse %d ms"
+msgstr "Aucun catalogue SPCC distant n'est disponible.\n"
 
 #: src/gui-gtk4/photometric_cc.c:225
-#, fuzzy
 msgid ""
 "Siril is offline or built without networking. The remote Gaia catalogues are "
 "unavailable.\n"
 msgstr ""
-"Siril est hors ligne ou n'est pas configuré pour fonctionner en réseau. Le "
-"catalogue Gaia distant n'est pas disponible.\n"
+"Siril est hors ligne ou compilé sans prise en charge du réseau. Les "
+"catalogues Gaia distants ne sont pas disponibles.\n"
 
 #: src/gui-gtk4/photometric_cc.c:232
-#, fuzzy
 msgid "Checking the SPCC mirrors for the remote Gaia catalogues..."
-msgstr "Vérification de l'état du catalogue distant SPCC..."
+msgstr "Vérification des miroirs SPCC pour les catalogues Gaia distants..."
 
 #: src/gui-gtk4/photometric_cc.c:258
 msgid ""
@@ -32718,15 +32750,16 @@ msgstr ""
 "d'abord.\n"
 
 #: src/gui-gtk4/photometric_cc.c:268
-#, fuzzy
 msgid "No catalogue available"
-msgstr "Aucune regdata disponible"
+msgstr "Aucun catalogue disponible"
 
 #: src/gui-gtk4/photometric_cc.c:269
 msgid ""
 "No local photometric catalogue is configured and no remote Gaia catalogue is "
 "available."
 msgstr ""
+"Aucun catalogue photométrique local n'est configuré et aucun catalogue Gaia "
+"distant n'est disponible."
 
 #: src/gui-gtk4/photometric_cc.c:476
 msgid "Airmass read from FITS header AIRMASS card"
@@ -33258,11 +33291,9 @@ msgstr ""
 "Vous devez sélectionner une étoile de comparaison et une étoile de contrôle."
 
 #: src/gui-gtk4/plot.c:1456
-#, fuzzy
 msgid "You must enter the catalogue magnitude (Cstd) of the comparison star."
 msgstr ""
-"Erreur de magnitude autorisée dans le catalogue pour les étoiles de "
-"comparaison"
+"Vous devez saisir la magnitude catalogue (Cstd) de l'étoile de comparaison."
 
 #: src/gui-gtk4/plot.c:1464
 msgid "Wrong data"
@@ -35848,6 +35879,8 @@ msgid ""
 "Unknown reference epoch for Gaia data release designator %u, assuming the "
 "default catalogue epoch\n"
 msgstr ""
+"Époque de référence inconnue pour l'identifiant de version Gaia %u, "
+"utilisation de l'époque par défaut du catalogue\n"
 
 #: src/io/healpix/healpix.cpp:137
 #, c-format
@@ -35855,6 +35888,9 @@ msgid ""
 "Error: xp_continuous catalogue at %s was built from Gaia data release "
 "designator %u, but only Gaia DR4 (designator %d) is supported.\n"
 msgstr ""
+"Erreur : le catalogue xp_continuous situé dans %s a été construit à partir "
+"de l'identifiant de version Gaia %u, mais seul Gaia DR4 (identifiant %d) est "
+"pris en charge.\n"
 
 #. Handle file opening error
 #: src/io/healpix/healpix.cpp:251 src/io/healpix/healpix.cpp:258
@@ -36029,9 +36065,9 @@ msgid "Error querying the local Gaia astrometric catalogue\n"
 msgstr "Erreur lors de l'interrogation du catalogue astrométrique local Gaia\n"
 
 #: src/io/healpix/healpix.cpp:1319
-#, fuzzy, c-format
+#, c-format
 msgid "The remote %s catalogue is not available from any SPCC mirror.\n"
-msgstr "Catalogue SPCC distant Gaia disponible, réponse %d ms"
+msgstr "Le catalogue distant %s n'est disponible sur aucun miroir SPCC.\n"
 
 #: src/io/healpix/healpix.cpp:1336
 msgid "Error initialising CURL handle\n"
@@ -36254,7 +36290,7 @@ msgstr ""
 
 #: src/io/image_format_fits.c:3813
 msgid "A keyword name is required.\n"
-msgstr ""
+msgstr "Un nom de mot-clé est requis.\n"
 
 #: src/io/image_format_fits.c:4067
 #, c-format
@@ -36857,7 +36893,7 @@ msgstr "Utilisation du fichier le plus proche : %s\n"
 
 #: src/io/remote_catalogues.c:338
 msgid "VizieR mirror returned an unexpected answer\n"
-msgstr ""
+msgstr "Le miroir VizieR a renvoyé une réponse inattendue\n"
 
 #: src/io/remote_catalogues.c:504
 #, c-format
@@ -37611,23 +37647,20 @@ msgid "Gaia DR3 astrometry"
 msgstr "Gaia DR3 astrométrie"
 
 #: src/io/siril_catalogues.c:304
-#, fuzzy
 msgid "Gaia DR4 astrometry"
-msgstr "Gaia DR3 astrométrie"
+msgstr "Gaia DR4 astrométrie"
 
 #: src/io/siril_catalogues.c:306
-#, fuzzy
 msgid "Gaia astrometry"
-msgstr "Gaia DR3 astrométrie"
+msgstr "Gaia astrométrie"
 
 #: src/io/siril_catalogues.c:310
 msgid "Gaia DR3 xp_sampled"
 msgstr "Gaia DR3 xp_sampled"
 
 #: src/io/siril_catalogues.c:313
-#, fuzzy
 msgid "Gaia DR4 xp_continuous"
-msgstr "Gaia DR3 xp_continuous"
+msgstr "Gaia DR4 xp_continuous"
 
 #: src/io/siril_catalogues.c:409
 #, c-format
@@ -37743,21 +37776,21 @@ msgid ""
 "Querying the %s catalogue at RA: %.5f, Dec: %.5f, radius: %.3f deg, limit "
 "mag: %.2f\n"
 msgstr ""
+"Interrogation du catalogue %s à AD : %.5f, DEC : %.5f, rayon : %.3f deg, mag "
+"limite : %.2f\n"
 
 #: src/io/siril_catalogues.c:1747
-#, fuzzy
 msgid "Catalogue query failed\n"
-msgstr "Suppression du catalogue"
+msgstr "Échec de l'interrogation du catalogue\n"
 
 #: src/io/siril_catalogues.c:1749
-#, fuzzy
 msgid "Catalogue query returned no object\n"
-msgstr "Taille du catalogue Bright stars : %d objets\n"
+msgstr "L'interrogation du catalogue n'a renvoyé aucun objet\n"
 
 #: src/io/siril_catalogues.c:1751
-#, fuzzy, c-format
+#, c-format
 msgid "%d objects returned by the %s catalogue\n"
-msgstr "Aucune colonne trouvée dans le catalogue\n"
+msgstr "%d objets renvoyés par le catalogue %s\n"
 
 #: src/io/siril_git.c:141
 msgid ""
@@ -38789,16 +38822,12 @@ msgid "Python module is up-to-date\n"
 msgstr "Le module Python est à jour\n"
 
 #: src/io/siril_pythonmodule.c:3148
-#, fuzzy
 msgid "Waiting for the Python initialization to finish before exiting...\n"
-msgstr ""
-"Avertissement : initialisation de Python en cours. Attente de la fin de "
-"l'initialisation...\n"
+msgstr "Attente de la fin de l'initialisation de Python avant de quitter...\n"
 
 #: src/io/siril_pythonmodule.c:3161
-#, fuzzy
 msgid "Python initialization still running, exiting anyway.\n"
-msgstr "L'initialisation de Python est déjà en cours\n"
+msgstr "Initialisation de Python toujours en cours, fermeture malgré tout.\n"
 
 #. The venv directory is about to be deleted, so an initialisation still
 #. building it has to be waited out, not just noticed.
@@ -39693,9 +39722,9 @@ msgid "Error generating mapping array.\n"
 msgstr "Erreur de génération du tableau de correspondance.\n"
 
 #: src/registration/applyreg.c:634
-#, fuzzy, c-format
+#, c-format
 msgid "Could not save the drizzle weights for image %d\n"
-msgstr "Impossible d'enregistrer le fichier CSV de résultats %s\n"
+msgstr "Impossible de sauvegarder les poids drizzle de l'image %d\n"
 
 #: src/registration/applyreg.c:695 src/registration/global.c:579
 msgid "No image was registered to the reference\n"
