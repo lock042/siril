@@ -515,16 +515,9 @@ static void siril_app_activate(GApplication *application) {
 	}
 
 	if (com.headless) {
-		/* Start the python venv initialisation BEFORE the script runs.  The
-		 * initialize_python_venv_in_thread() call further down is only reached
-		 * once execute_script() / read_pipe() has already finished, so on the
-		 * headless path com.python_init_thread stayed NULL for the whole run
-		 * and every `pyscript` failed with "python not ready yet" no matter how
-		 * long the script waited.  execute_python_script() joins
-		 * com.python_init_thread when one exists, so starting it here is all
-		 * `pyscript` needs to wait for the venv instead of erroring out. */
-		initialize_python_venv_in_thread();
-
+		/* The python venv initialisation is not started on the headless path:
+		 * the first `pyscript` starts it and waits for it (see
+		 * execute_python_script() and main-cli.c, #2021). */
 		if (main_option_script) {
 			GInputStream *input_stream = NULL;
 
@@ -658,9 +651,7 @@ static void siril_app_activate(GApplication *application) {
 
 	/* last initialization because now, GUI is built and logs can be displayed */
 	initialize_profiles_and_transforms(); // color management
-	/* Headless already started it above, before the script ran; by now that
-	 * initialisation has completed and cleared com.python_init_thread, so an
-	 * unconditional call here would kick off a second, pointless one. */
+	/* Headless runs start it lazily, from the first `pyscript`. */
 	if (!com.headless)
 		initialize_python_venv_in_thread();
 
