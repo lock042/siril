@@ -9,7 +9,6 @@ siril-1.5.0
 * Fixed reading of FITS images storing floating point data as BSCALE/BZERO-scaled integers, which loaded as pure black and white: they are now read as 32-bit float and normalized to Siril's [0, 1] range, the normalization being recorded in HISTORY and the DATA* keywords describing the original physical data dropped
 * Fixed pyscript failing with "python not ready yet" in scripts run with -s: the python venv initialisation was ordered after script execution and could never be reached (#1976)
 * Fixed a crash when closing a large image: the pixel data was freed without the gfit writer lock, and the display's tile grid without the mutex guarding it, while the tile-materialisation threads were still reading both (#1975)
-* Fixed a race in the Python venv initialisation: the shared initialisation handle was read and cleared without a lock, and pyscript could launch python before the virtual environment's variables had been exported (#1977)
 * Fixed crash when using PCC in a script with siril-cli. (!1100)
 * Fixed full-resolution rendering at zoom ≥ 100% for images exceeding Cairo's 32767-pixel limit
 * Fixed blurry image display on HiDPI and Wayland fractional-scaling displays (!1052)
@@ -69,10 +68,21 @@ siril-1.4.6
 **Fixes**
 * Fixed snapshots including the empty canvas area around the image when the image is smaller than the display area
 * Fixed PSF fitting converging on wrong solutions when the width parameter became negative (sign error in the Jacobian) (#2015)
+* Fixed crash when cropping, mirroring or otherwise transforming a plate-solved image with OpenCV >= 5 (#1967)
 * Fixed sequence processing with SER or FITS sequence output (e.g. calibration) and `convert` hanging in some cases
 * Fixed crash when adding a FITS keyword with a value but no name (#2033)
 * Fixed build failure with OpenCV 5.1 (#2024)
 * Fixed wrong Bayer pattern when saving CFA images to SER if their row order was not given by the ROWORDER keyword (#2034)
+* Fixed the uncertainty (sigma) reported for the SPCC colour fits, which was inflated by outliers and misaligned with the inlier mask
+* Fixed siril-cli crashing when the first remote SPCC catalogue mirror fails, as the mirror list was never initialised
+
+**Improvements**
+* Added support for the Gaia DR4 astrometric and photometric catalogues (the Gaia DR3 ones remain supported). (!1129)
+* Added a choice of mirror servers for SIMBAD and VizieR queries in the preferences, for when the CDS in Strasbourg is unavailable
+* Fixed Python scripts run with `pyscript` from a script file hanging when they wrote more than a few tens of kilobytes of output, and their output only being shown once they had finished
+* Fixed the `-i` (`--initfile`) option being ignored by the GUI, which loaded the default configuration and then saved it to the given file; relative paths are now also resolved before the working directory changes
+* Fixed 8-bit and 16-bit drizzle weights being clipped for frames whose footprint exceeded a grid-aligned one, and small weights being rounded to zero, which removed covered samples from stacking and could leave holes: weights are now scaled to each frame's own maximum, recorded in BSCALE, and any nonzero weight is stored as at least one step
+* Fixed stacking a sequence again giving slightly different results from the first stack: image statistics, reused for normalization, were saved in the seq file with only 6 significant digits
 
 siril-1.4.5
 10/28/26
