@@ -45,13 +45,13 @@ parsed_code locale_str[] = {
 	{"de", "Deutsch"},
 	{"el", "Ελληνικά"},
 	{"en", "English"},
-	{"es_ES", "Espanol"},
+	{"es_ES", "Español"},
 	{"fr", "Français"},
 	{"it_IT", "Italiano"},
 	{"ja_JP", "日本語"},
 	{"ko_KR", "한국어"},
 	{"nl_BE", "Nederlands"},
-	{"pl_PL", "Polish"},
+	{"pl_PL", "Polski"},
 	{"pt_BR", "Português brasileiro"},
 	{"pt_PT", "Português"},
 	{"ru", "русский"},
@@ -315,44 +315,110 @@ static gchar **macos_preferred_languages(void) {
 	return (gchar **) g_ptr_array_free(codes, FALSE);
 }
 
-/* Build the LANGUAGE value for the user's preferred languages, most wanted
- * first. As a native application does, take the first of them that we can
+/* The outcome of negotiating the "System Language" setting */
+typedef struct {
+	gchar **preferred;	// the user's preferred languages, most wanted first
+	gsize chosen;		// index in preferred of the one used, if language is set
+	gchar *catalog;		// our catalog for it, NULL for English
+	gchar *language;	// the value for LANGUAGE, NULL if none could be served
+} language_negotiation;
+
+static void free_negotiation(language_negotiation *neg) {
+	if (!neg)
+		return;
+	g_strfreev(neg->preferred);
+	g_free(neg->catalog);
+	g_free(neg->language);
+	g_free(neg);
+}
+
+/* Choose from neg->preferred, filling in the rest of @neg.
+ *
+ * As a native application does, take the first preferred language that we can
  * serve and use it for the whole interface, GTK's half included, rather than
  * mixing two languages on one screen. English is always servable, since it is
- * the language the sources are written in, and is written "C", which ends
- * gettext's search with the untranslated string.
+ * the language the sources are written in, and is written "C" in LANGUAGE,
+ * which ends gettext's search with the untranslated string.
  *
  * The language chosen goes in as the user spelled it, then as our catalog for
  * it where that differs: gettext walks LANGUAGE separately for each text
  * domain, so GTK can still use its own regional catalog for the same language
  * (zh_HK, en_GB, nl) while we use ours (zh_TW, untranslated, nl_BE).
  *
- * Returns NULL if none of the languages can be served: the environment is then
- * left alone, so GTK stays in the user's own language while our strings fall
- * back to English until a translation exists.
+ * If none of the languages can be served, neg->language stays NULL and the
+ * environment is to be left alone, so GTK stays in the user's own language
+ * while our strings fall back to English until a translation exists.
  */
-static gchar *negotiate_from_preferences(gchar **preferred) {
-	for (gsize i = 0; preferred[i]; i++) {
-		gchar *posix = posix_locale_code(preferred[i]);
-		gchar *result = NULL;
+static void negotiate_from_preferences(language_negotiation *neg) {
+	for (gsize i = 0; neg->preferred[i]; i++) {
+		gchar *posix = posix_locale_code(neg->preferred[i]);
 
 		if (!g_ascii_strncasecmp(posix, "en", 2) && (posix[2] == '\0' || posix[2] == '_')) {
-			result = posix[2] == '_' ? g_strconcat(posix, ":C", NULL) : g_strdup("C");
+			neg->language = posix[2] == '_' ? g_strconcat(posix, ":C", NULL) : g_strdup("C");
 		} else {
-			gchar *catalog = find_catalog_for(preferred[i]);
-			if (catalog)
-				result = g_strcmp0(posix, catalog) ?
-						g_strconcat(posix, ":", catalog, NULL) : g_strdup(catalog);
-			g_free(catalog);
+			neg->catalog = find_catalog_for(neg->preferred[i]);
+			if (neg->catalog)
+				neg->language = g_strcmp0(posix, neg->catalog) ?
+						g_strconcat(posix, ":", neg->catalog, NULL) : g_strdup(neg->catalog);
 		}
 		g_free(posix);
-		if (result)
-			return result;
+		if (neg->language) {
+			neg->chosen = i;
+			return;
+		}
 	}
-	return NULL;
 }
 
-/* Pick the interface languages for the "System Language" setting.
+/* @count tags of @tags as macOS displays them ("zh-Hant-HK"), comma-separated */
+static gchar *display_tags(gchar **tags, gsize count) {
+	GString *str = g_string_new(NULL);
+	for (gsize i = 0; i < count && tags[i]; i++) {
+		if (i)
+			g_string_append(str, ", ");
+		g_string_append(str, tags[i]);
+	}
+	g_strdelimit(str->str, "_", '-');
+	return g_string_free(str, FALSE);
+}
+
+/* Our catalog @code as the preferences combo names it ("Deutsch [de]") */
+static gchar *display_language(const gchar *code) {
+	if (!code)
+		return g_strdup(_("default locale (English)"));
+	for (int i = 0; locale_str[i].locale; i++) {
+		if (!g_strcmp0(code, locale_str[i].locale))
+			return g_strdup_printf("%s [%s]", locale_str[i].language_name, code);
+	}
+	return g_strdup_printf("[%s]", code);
+}
+
+/* Say in the log what was chosen and why: the case users report against. Run
+ * once LANGUAGE is set, so that the message comes out in the language chosen. */
+static void report_negotiation(const language_negotiation *neg) {
+	if (!neg->language) {
+		gchar *all = display_tags(neg->preferred, G_MAXSIZE);
+		siril_log_message(_("None of the system's preferred languages (%s) has a Siril translation: "
+				"Siril's own text will be in English, standard dialogs in the system language\n"), all);
+		g_free(all);
+		return;
+	}
+
+	gchar *name = display_language(neg->catalog);
+	gchar *tag = display_tags(neg->preferred + neg->chosen, 1);
+	if (neg->chosen > 0) {
+		gchar *skipped = display_tags(neg->preferred, neg->chosen);
+		siril_log_message(_("Interface language: %s, from system preference %s (no Siril translation for %s)\n"),
+				name, tag, skipped);
+		g_free(skipped);
+	} else {
+		siril_log_message(_("Interface language: %s, from system preference %s\n"), name, tag);
+	}
+	siril_log_debug("LANGUAGE set to %s\n", neg->language);
+	g_free(tag);
+	g_free(name);
+}
+
+/* Negotiate the interface languages for the "System Language" setting.
  *
  * A bundled application launched from the Finder gets no LANG or LC_* in its
  * environment at all, so gettext falls back to CoreFoundation and uses
@@ -364,36 +430,52 @@ static gchar *negotiate_from_preferences(gchar **preferred) {
  * an nl one). Do the negotiation ourselves instead, walking the preferences in
  * order: see negotiate_from_preferences().
  *
- * Returns the value for LANGUAGE, or NULL to leave the environment alone.
+ * Returns NULL, having changed nothing, if the environment already asks for a
+ * locale or there is no preference list to go by. Free with free_negotiation().
  */
-static gchar *negotiate_system_language(void) {
+static language_negotiation *negotiate_system_language(void) {
 	static const gchar * const locale_vars[] = { "LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG" };
 
 	for (gsize i = 0; i < G_N_ELEMENTS(locale_vars); i++) {
 		const gchar *value = g_getenv(locale_vars[i]);
-		if (value && value[0] != '\0')
-			return NULL;	// started from a shell that asked for something
+		if (value && value[0] != '\0') {
+			// started from a shell, or a launcher, that asked for something
+			siril_log_debug("Locale environment already set (%s=%s), leaving it alone\n",
+					locale_vars[i], value);
+			return NULL;
+		}
 	}
 
 	gchar **preferred = macos_preferred_languages();
-	if (!preferred)
+	if (!preferred || !preferred[0]) {
+		siril_log_debug("No preferred languages in the system preferences\n");
+		g_strfreev(preferred);
 		return NULL;
+	}
 
-	gchar *language = negotiate_from_preferences(preferred);
-	g_strfreev(preferred);
-	return language;
+	language_negotiation *neg = g_new0(language_negotiation, 1);
+	neg->preferred = preferred;
+	negotiate_from_preferences(neg);
+	return neg;
 }
 #endif
 
 void language_init(const gchar *language) {
-	gchar *negotiated = NULL;
+#ifdef OS_OSX
+	language_negotiation *neg = NULL;
+#endif
 
 	if ((!language) || (language[0] == '\0')) {
 #ifdef OS_OSX
-		negotiated = negotiate_system_language();
-		if (!negotiated)
+		neg = negotiate_system_language();
+		if (!neg)
 			return;
-		language = negotiated;
+		if (!neg->language) {	// nothing we can serve: leave the environment alone
+			report_negotiation(neg);
+			free_negotiation(neg);
+			return;
+		}
+		language = neg->language;
 #else
 		return;
 #endif
@@ -411,12 +493,12 @@ void language_init(const gchar *language) {
 	g_mutex_unlock(&com.env_mutex);
 	setlocale(LC_ALL, "");
 	setlocale(LC_NUMERIC, "C");
-	if (negotiated) {
-		/* worth a line in the log: this is the case users report against */
-		siril_log_message(_("Interface languages taken from the system preferences: %s\n"),
-				negotiated);
-		g_free(negotiated);
+#ifdef OS_OSX
+	if (neg) {
+		report_negotiation(neg);
+		free_negotiation(neg);
 	}
+#endif
 }
 
 /* siril_language_fill_combo and get_interface_language are GUI functions
