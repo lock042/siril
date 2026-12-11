@@ -216,7 +216,13 @@ static void siril_app_activate(GApplication *application) {
 	}
 
 	init_num_procs();
-	initialize_python_venv_in_thread();
+	/* The python venv initialisation is not started here: the first `pyscript`
+	 * starts it and waits for it (execute_python_script()).  Starting it
+	 * eagerly cost five or six python launches on every call, and on macOS a
+	 * run that ended while one was still starting left an orphaned python that
+	 * the bundle's launch constraint killed, with a crash report each time
+	 * (#2021).  An initialisation in flight at exit is waited for by an
+	 * atexit() handler. */
 	initialize_profiles_and_transforms(); // color management
 
 #if defined(HAVE_LIBCURL)
