@@ -75,6 +75,7 @@ siril-1.4.6
 * Fixed wrong Bayer pattern when saving CFA images to SER if their row order was not given by the ROWORDER keyword (#2034)
 * Fixed the uncertainty (sigma) reported for the SPCC colour fits, which was inflated by outliers and misaligned with the inlier mask
 * Fixed siril-cli crashing when the first remote SPCC catalogue mirror fails, as the mirror list was never initialised
+* Fixed the interface language on macOS when launched from the Finder: Siril now uses the first of the system's preferred languages that it has a translation for, and the standard dialogs follow it instead of appearing in a different language (#1615)
 
 **Improvements**
 * Added support for the Gaia DR4 astrometric and photometric catalogues (the Gaia DR3 ones remain supported). (!1129)
