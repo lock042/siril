@@ -410,7 +410,7 @@ int any_to_fits(image_type imagetype, const char *source, fits *dest,
 
 #ifdef HAVE_FFMS2
 int convert_single_film_to_ser(sequence *seq) {
-	char **files_to_convert = malloc(1 * sizeof(char *));
+	char **files_to_convert = calloc(2, sizeof(char *)); // NULL-terminated for g_strfreev()
 
 	if (!files_to_convert) {
 		PRINT_ALLOC_ERR;
