@@ -1999,10 +1999,8 @@ static void remap(int vport) {
 			else find_linked_midtones_balance(gfit, AS_DEFAULT_SHADOWS_CLIPPING, gui.autostretch_target_bg, stf);
 			stf_computed = TRUE;
 		}
-		if (gui.rendering_mode == STF_DISPLAY && gui.use_hd_remap && gfit->type == DATA_FLOAT) {
-			make_hd_index_for_current_display(vport);
-		}
-		else
+		if (!(gui.rendering_mode == STF_DISPLAY && gui.use_hd_remap && gfit->type == DATA_FLOAT
+				&& !make_hd_index_for_current_display(vport)))
 			make_index_for_current_display(vport, NULL);
 		siril_add_idle(viewer_mode_sensitive_idle,
 		               GINT_TO_POINTER(gui.rendering_mode != STF_DISPLAY));
@@ -2547,10 +2545,14 @@ static int make_hd_index_for_current_display(int vport) {
 	int i;
 	BYTE *index;
 	float pxl;
-	// Check if the bit depth matches the LUT size, if not we need to realloc
-	if (gui.hd_remap_max != 1 << com.pref.hd_bitdepth) {
-		gui.hd_remap_max = 1 << com.pref.hd_bitdepth;
+	/* (Re)allocate if the bit depth no longer matches the LUT size, or if the
+	 * LUTs were never allocated: HD mode can be enabled while a non-float
+	 * image is displayed, in which case allocation is deferred to here. */
+	if (gui.hd_remap_max != 1 << com.pref.hd_bitdepth || !gui.hd_remap_index[0]
+			|| !gui.hd_remap_index[1] || !gui.hd_remap_index[2]) {
 		allocate_hd_remap_indices();
+		if (!gui.use_hd_remap)
+			return 1;	// allocation failed, HD mode has been switched off
 	}
 
 	/* initialization of data required to build the remap_index
