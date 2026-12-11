@@ -350,8 +350,11 @@ void chain_channels_state_change(GSimpleAction *action, GVariant *state, gpointe
 }
 
 gboolean chain_channels_idle_callback(gpointer user_data) {
-	gboolean linked = GPOINTER_TO_INT(user_data);
-	update_chain_channels_ui(linked);
+	/* Go through the action so its state (and the toggle button bound to it)
+	 * follows the change; chain_channels_state_change() updates the UI. */
+	GtkApplicationWindow *app_win = GTK_APPLICATION_WINDOW(lookup_widget("control_window"));
+	GAction *action_chain = g_action_map_lookup_action(G_ACTION_MAP(app_win), "chain-chan");
+	g_action_change_state(action_chain, g_variant_new_boolean(GPOINTER_TO_INT(user_data)));
 	return G_SOURCE_REMOVE;
 }
 
