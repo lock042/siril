@@ -14,6 +14,7 @@ siril-1.4.6
 
 **Improvements**
 * Added support for the Gaia DR4 astrometric and photometric catalogues (the Gaia DR3 ones remain supported). (!1129)
+* Added a choice of mirror servers for SIMBAD and VizieR queries in the preferences, for when the CDS in Strasbourg is unavailable
 * Fixed Python scripts run with `pyscript` from a script file hanging when they wrote more than a few tens of kilobytes of output, and their output only being shown once they had finished
 * Fixed the `-i` (`--initfile`) option being ignored by the GUI, which loaded the default configuration and then saved it to the given file; relative paths are now also resolved before the working directory changes
 * Fixed 8-bit and 16-bit drizzle weights being clipped for frames whose footprint exceeded a grid-aligned one, and small weights being rounded to zero, which removed covered samples from stacking and could leave holes: weights are now scaled to each frame's own maximum, recorded in BSCALE, and any nonzero weight is stored as at least one step

@@ -39,7 +39,7 @@
 #include "io/siril_plot.h"
 #include "opencv/opencv.h"
 
-#define MIN_SKY    5	// min number of backgroun pixels for valid photometry
+#define MIN_SKY    5	// min number of background pixels for valid photometry
 
 static double getMagnitude(double intensity) {
 	return -2.5 * log10(intensity);

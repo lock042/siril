@@ -449,7 +449,12 @@ char *search_in_online_catalogs(sky_object_query_args *args) {
 		g_string_replace(string_url, "+", "%2B", 0);
 		g_string_replace(string_url, "-", "%2D", 0);
 		string_url = g_string_prepend(string_url, "/-oI/A?");
-		string_url = g_string_prepend(string_url, CDSSESAME);
+		if (get_vizier_mirror()) {
+			string_url = g_string_prepend(string_url, MIRRORSESAME);
+			string_url = g_string_prepend(string_url, get_vizier_mirror());
+		} else {
+			string_url = g_string_prepend(string_url, CDSSESAME);
+		}
 		siril_log_message(_("Searching %s in CDSESAME...\n"), name);
 		break;
 	case QUERY_SERVER_VIZIER:
@@ -457,7 +462,12 @@ char *search_in_online_catalogs(sky_object_query_args *args) {
 		g_string_replace(string_url, "+", "%2B", 0);
 		g_string_replace(string_url, "-", "%2D", 0);
 		string_url = g_string_prepend(string_url, "/-oI/A?");
-		string_url = g_string_prepend(string_url, VIZIERSESAME);
+		if (get_vizier_mirror()) {
+			string_url = g_string_prepend(string_url, MIRRORSESAME);
+			string_url = g_string_prepend(string_url, get_vizier_mirror());
+		} else {
+			string_url = g_string_prepend(string_url, VIZIERSESAME);
+		}
 		siril_log_message(_("Searching %s in VIZIER...\n"), name);
 		break;
 	default:
@@ -466,6 +476,7 @@ char *search_in_online_catalogs(sky_object_query_args *args) {
 		g_string_replace(string_url, "+", "%2B", 0);
 		g_string_replace(string_url, "-", "%2D", 0);
 		string_url = g_string_prepend(string_url, SIMBADSESAME);
+		string_url = g_string_prepend(string_url, get_simbad_server());
 		string_url = g_string_append(string_url, "';");
 		siril_log_message(_("Searching %s in SIMBAD...\n"), name);
 		break;
@@ -500,6 +511,7 @@ char *search_in_online_catalogs(sky_object_query_args *args) {
 		g_string_replace(string_url, "+", "%2B", 0);
 		g_string_replace(string_url, "-", "%2D", 0);
 		string_url = g_string_prepend(string_url, SIMBAD);
+		string_url = g_string_prepend(string_url, get_simbad_server());
 		siril_log_message(_("Searching %s in SIMBAD\n"), name);
 		break;
 	}

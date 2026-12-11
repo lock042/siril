@@ -125,6 +125,9 @@ static void update_astrometry_preferences() {
 		com.pref.catalogue_paths[5] = newpath;
 	}
 
+	com.pref.astrometry.simbad_mirror = gtk_combo_box_get_active(GTK_COMBO_BOX(lookup_widget("simbad_mirror_combo")));
+	com.pref.astrometry.vizier_mirror = gtk_combo_box_get_active(GTK_COMBO_BOX(lookup_widget("vizier_mirror_combo")));
+
 	com.pref.astrometry.sip_correction_order = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(lookup_widget("spin_asnet_sip_order")));
 	com.pref.astrometry.percent_scale_range = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(lookup_widget("spin_sampling_tolerance")));
 	com.pref.astrometry.radius_degrees = gtk_spin_button_get_value(GTK_SPIN_BUTTON(lookup_widget("spin_asnet_radius")));
@@ -713,6 +716,8 @@ void update_preferences_from_model() {
 		GtkFileChooser *button = GTK_FILE_CHOOSER(lookup_widget("localcatalogue_path6"));
 		gtk_file_chooser_set_filename(button, pref->catalogue_paths[5]);
 	}
+	gtk_combo_box_set_active(GTK_COMBO_BOX(lookup_widget("simbad_mirror_combo")), pref->astrometry.simbad_mirror);
+	gtk_combo_box_set_active(GTK_COMBO_BOX(lookup_widget("vizier_mirror_combo")), pref->astrometry.vizier_mirror);
 	gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_asnet_sip_order")), pref->astrometry.sip_correction_order);
 	gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_sampling_tolerance")), pref->astrometry.percent_scale_range);
 	gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_asnet_radius")), pref->astrometry.radius_degrees);
