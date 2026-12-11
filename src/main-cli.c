@@ -182,6 +182,7 @@ static void siril_app_activate(GApplication *application) {
 	gchar *version_string = get_siril_version_string();
 	siril_log_message(_("Welcome to %s - CLI\n"), version_string);
 	g_free(version_string);
+	language_report_negotiation();
 
 	/* initialize converters (utilities used for different image types importing) */
 	gchar *supported_files = initialize_converters();

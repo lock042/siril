@@ -467,6 +467,8 @@ static void siril_app_activate(GApplication *application) {
 	 * which still needs negotiating on platforms that give us no locale
 	 * environment to inherit */
 	language_init(com.pref.lang);
+	if (com.headless)
+		language_report_negotiation();	// no GUI log to wait for
 
 	/* initialize converters (utilities used for different image types importing) */
 	if (!com.headless)
@@ -632,6 +634,7 @@ static void siril_app_activate(GApplication *application) {
 		gchar *version_string = get_siril_version_string();
 		siril_log_message(_("Welcome to %s - GUI\n"), version_string);
 		g_free(version_string);
+		language_report_negotiation();	// now that the GUI log can show it
 
 		log_num_procs();
 		siril_log_message(_("Supported file types: %s\n"), supported_files);

@@ -460,6 +460,11 @@ static language_negotiation *negotiate_system_language(void) {
 }
 #endif
 
+#ifdef OS_OSX
+/* The negotiation made by language_init(), held until the log can show it */
+static language_negotiation *pending_report = NULL;
+#endif
+
 void language_init(const gchar *language) {
 #ifdef OS_OSX
 	language_negotiation *neg = NULL;
@@ -471,8 +476,8 @@ void language_init(const gchar *language) {
 		if (!neg)
 			return;
 		if (!neg->language) {	// nothing we can serve: leave the environment alone
-			report_negotiation(neg);
-			free_negotiation(neg);
+			free_negotiation(pending_report);
+			pending_report = neg;
 			return;
 		}
 		language = neg->language;
@@ -495,8 +500,23 @@ void language_init(const gchar *language) {
 	setlocale(LC_NUMERIC, "C");
 #ifdef OS_OSX
 	if (neg) {
-		report_negotiation(neg);
-		free_negotiation(neg);
+		free_negotiation(pending_report);
+		pending_report = neg;
+	}
+#endif
+}
+
+/* Log the interface language that language_init() chose for the "System
+ * Language" setting, if it negotiated one. language_init() runs before the GUI
+ * log is attached (siril_register_gui_iface()), so anything it logged itself
+ * would only reach stdout: call this once the log can show it. Runs at most
+ * once; a no-op on other platforms or with an explicit language. */
+void language_report_negotiation(void) {
+#ifdef OS_OSX
+	if (pending_report) {
+		report_negotiation(pending_report);
+		free_negotiation(pending_report);
+		pending_report = NULL;
 	}
 #endif
 }
