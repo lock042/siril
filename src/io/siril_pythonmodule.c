@@ -2463,9 +2463,12 @@ static PythonVenvInfo* prepare_venv_environment(const gchar *venv_path, GError *
 		get_python_magic_number(com.python_magic, 9);
 		// this repopulates gui.repo_scripts and updates the script menu
 		// the reason for doing it on completion of python installation is that pyscript_version_check
-		// cannot check python script versions until it knows what module version is installed
+		// cannot check python script versions until it knows what module version is installed.
+		// Headless runs have no script menu and nothing else reads com.repo_scripts, so
+		// don't leave a detached git thread running there for nothing.
 #ifdef HAVE_LIBGIT2
-		g_thread_unref(g_thread_new("update_scripts_list", update_repo_scripts_list_and_menu_in_thread, NULL));
+		if (!com.headless)
+			g_thread_unref(g_thread_new("update_scripts_list", update_repo_scripts_list_and_menu_in_thread, NULL));
 #endif
 	}
 	g_free(module_path);
@@ -2500,6 +2503,20 @@ cleanup:
 static GMutex python_init_mutex;
 static GCond python_init_cond;
 static gboolean python_init_in_flight = FALSE;
+/* Set once the first initialisation is started and never cleared, so that
+ * start_python_init_once() does not retry an initialisation that failed: the
+ * caller then gets the usual "python not ready" error instead of a fresh
+ * venv check on every pyscript. */
+static gboolean python_init_started = FALSE;
+static gboolean python_exit_wait_registered = FALSE;
+
+/* Upper bound on how long process exit waits for an initialisation in flight.
+ * The common case (venv already healthy) takes well under a second; this only
+ * bites when the venv is being created or packages installed, and then it
+ * stops a hung pip from wedging the exit forever.  The signal handler lowers
+ * it through python_init_limit_exit_wait(). */
+#define PYTHON_INIT_EXIT_WAIT_SECONDS 60
+static gint python_exit_wait_seconds = PYTHON_INIT_EXIT_WAIT_SECONDS;
 
 /* Block until no venv initialisation is in flight.  A no-op when none is
  * running, and safe from any thread — including the initialisation thread
@@ -2513,6 +2530,60 @@ static void wait_for_python_init(const gchar *waiting_message) {
 	while (python_init_in_flight)
 		g_cond_wait(&python_init_cond, &python_init_mutex);
 	g_mutex_unlock(&python_init_mutex);
+}
+
+/* atexit() handler, registered when the first initialisation starts.
+ *
+ * The initialisation thread launches python several times in a row with
+ * g_spawn_sync().  If the process exits while one of those children is still
+ * starting, the child is re-parented to init/launchd before it execs.  On macOS
+ * the bundled Python.app carries a parent launch constraint (CVE-2025-15523,
+ * #1957) that then kills it at launch and pops a "Python quit unexpectedly"
+ * crash report on the user's screen (#2021).  Waiting here covers every exit
+ * path at once: return from main(), exit() from the CLI's error paths, and the
+ * GUI quit handler. */
+static void wait_for_python_init_at_exit(void) {
+	gint seconds = g_atomic_int_get(&python_exit_wait_seconds);
+	if (seconds <= 0)
+		return;
+	gint64 deadline = g_get_monotonic_time() + seconds * G_TIME_SPAN_SECOND;
+	gboolean announced = FALSE;
+	/* This can run from exit() in the signal handler, on whichever thread the
+	 * signal interrupted.  That thread may hold python_init_mutex, so take it
+	 * with a trylock polled against the deadline rather than g_mutex_lock(),
+	 * which could deadlock; and if it is the initialisation thread itself there
+	 * is nothing to wait for, since it cannot finish while it is here. */
+	while (TRUE) {
+		if (g_mutex_trylock(&python_init_mutex)) {
+			if (com.python_init_thread && com.python_init_thread == g_thread_self()) {
+				g_mutex_unlock(&python_init_mutex);
+				return;
+			}
+			if (python_init_in_flight && !announced) {
+				g_printerr("%s", _("Waiting for the Python initialization to finish before exiting...\n"));
+				announced = TRUE;
+			}
+			if (python_init_in_flight)
+				g_cond_wait_until(&python_init_cond, &python_init_mutex, deadline);
+			gboolean in_flight = python_init_in_flight;
+			g_mutex_unlock(&python_init_mutex);
+			if (!in_flight)
+				return;
+		} else {
+			g_usleep(10 * G_TIME_SPAN_MILLISECOND);
+		}
+		if (g_get_monotonic_time() >= deadline) {
+			g_printerr("%s", _("Python initialization still running, exiting anyway.\n"));
+			return;
+		}
+	}
+}
+
+/* Called from the signal handler before it exits, to bound or skip the exit
+ * wait: 0 skips it, for a crash, where the initialisation thread may be the
+ * one that crashed and will never clear the flag. */
+void python_init_limit_exit_wait(guint seconds) {
+	g_atomic_int_set(&python_exit_wait_seconds, (gint) MIN(seconds, (guint) PYTHON_INIT_EXIT_WAIT_SECONDS));
 }
 
 //***********************************************************************************
@@ -2890,23 +2961,40 @@ static gpointer initialize_python_venv(gpointer user_data) {
 	return GINT_TO_POINTER(0);
 }
 
+/* Start an initialisation unless one is in flight.  Called with
+ * python_init_mutex held: holding it across the assignment orders it before the
+ * new thread's own call to python_init_finished(), which takes the same lock. */
+static void start_python_init_locked(void) {
+	if (python_init_in_flight) {
+		siril_debug_print("Python initialization already in progress\n");
+		return;
+	}
+	if (!python_exit_wait_registered) {
+		atexit(wait_for_python_init_at_exit);
+		python_exit_wait_registered = TRUE;
+	}
+	python_init_started = TRUE;
+	python_init_in_flight = TRUE;
+	com.python_init_thread = g_thread_new("initialize python venv", initialize_python_venv, NULL);
+}
+
 void initialize_python_venv_in_thread() {
 	/* Blocking rather than a trylock: the critical section is a flag check and
 	 * a g_thread_new(), and a caller that lost the trylock used to return
-	 * having neither started an initialisation nor waited for one.  Holding the
-	 * lock across the assignment also orders it before the new thread's own
-	 * call to python_init_finished(), which takes the same lock. */
+	 * having neither started an initialisation nor waited for one. */
 	g_mutex_lock(&python_init_mutex);
+	start_python_init_locked();
+	g_mutex_unlock(&python_init_mutex);
+}
 
-	// Check if already initialized or in progress
-	if (python_init_in_flight) {
-		siril_debug_print("Python initialization already in progress\n");
-		g_mutex_unlock(&python_init_mutex);
-		return;
-	}
-
-	python_init_in_flight = TRUE;
-	com.python_init_thread = g_thread_new("initialize python venv", initialize_python_venv, NULL);
+/* Start the initialisation if it has never been started.  The GUI starts it at
+ * launch; headless runs (siril-cli, siril -s, pipe mode) leave it until the first
+ * Python script needs it, which saves the five or six python launches of the
+ * venv check on every call that never runs Python. */
+static void start_python_init_once(void) {
+	g_mutex_lock(&python_init_mutex);
+	if (!python_init_started)
+		start_python_init_locked();
 	g_mutex_unlock(&python_init_mutex);
 }
 
@@ -3041,7 +3129,9 @@ void execute_python_script(gchar* script_name, gboolean from_file, gboolean sync
 	 * when com.python_version is still unset: the version is assigned early in
 	 * the venv setup, while the venv's environment variables are only exported
 	 * at the end of it, so testing the version alone let a script launch python
-	 * against a half-prepared environment. */
+	 * against a half-prepared environment.  Headless runs start it lazily, so
+	 * the first script to get here kicks it off. */
+	start_python_init_once();
 	wait_for_python_init(NULL);
 
 	version_number none = { 0 };

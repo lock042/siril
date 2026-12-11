@@ -388,7 +388,10 @@ static void siril_app_activate(GApplication *application) {
 	}
 
 	init_num_procs();
-	initialize_python_venv_in_thread();
+	/* Headless runs start the python venv initialisation lazily, from the
+	 * first `pyscript` (see execute_python_script() and main-cli.c, #2021). */
+	if (!com.headless)
+		initialize_python_venv_in_thread();
 	initialize_profiles_and_transforms(); // color management
 
 	if (com.headless) {
