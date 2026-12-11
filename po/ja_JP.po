@@ -8,8 +8,8 @@ msgstr ""
 "Project-Id-Version: \n"
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-10-20 14:55+0200\n"
-"PO-Revision-Date: 2026-11-22 20:55+0000\n"
-"Last-Translator: KOIZUMI Satoru <koizumistr@minos.ocn.ne.jp>\n"
+"PO-Revision-Date: 2026-12-11 11:55+0000\n"
+"Last-Translator: Hiroshi Nisyiyama <hiroshi24801@mac.com>\n"
 "Language-Team: Japanese <https://weblate.siril.org/projects/siril/software/"
 "siril-1-6/ja/>\n"
 "Language: ja_JP\n"
@@ -1037,8 +1037,9 @@ msgstr ""
 "らは選択したカタログに基づいています。"
 
 #: src/gui-gtk4/uifiles/astrometry_dialog.ui:375
+#, fuzzy
 msgid "Flip image if needed"
-msgstr "画像の反転"
+msgstr "必要に応じて画像を反転"
 
 #: src/gui-gtk4/uifiles/astrometry_dialog.ui:376
 msgid "Flip image at the end of the platesolving if image is mirrored."
