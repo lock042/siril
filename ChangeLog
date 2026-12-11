@@ -2,6 +2,8 @@ siril-1.4.6
 --/--/--
 
 **Fixes**
+* Fixed crash after converting a film (e.g. AVI) to SER (#2026)
+* Fixed the linked channels button not following the state set from Python with `set_siril_stf_linked()` (#2028)
 * Fixed snapshots including the empty canvas area around the image when the image is smaller than the display area
 * Fixed PSF fitting converging on wrong solutions when the width parameter became negative (sign error in the Jacobian) (#2015)
 * Fixed crash when cropping, mirroring or otherwise transforming a plate-solved image with OpenCV >= 5 (#1967)
