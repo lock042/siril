@@ -70,6 +70,7 @@ siril-1.5.0
 * Added PSF Signal Weight and PSF SNR stacking weighting, and fixed the existing weighting methods
 * Added a preference to not use the MIPS-LO/HI keywords to set the display sliders
 * Added Search box in the menus treeview (Image processing, Tools, Scripts)
+* Sequence operations now use the threads left over when fewer images than processor threads can be processed at once (e.g. limited by memory) to process each image faster
 
 siril-1.4.6
 12/17/26

@@ -189,8 +189,12 @@ gpointer generic_sequence_worker(gpointer p) {
 	siril_log_message(_("%s: with the current memory and thread limits, up to %d thread(s) can be used\n"),
 			args->description, args->max_parallel_images);
 
-	// remaining threads distribution per image thread
-	threads_per_image = compute_thread_distribution(args->max_parallel_images, com.max_thread);
+	/* Threads left over when fewer images than threads can be processed at
+	 * once are shared by the images, but only evenly: an image with more
+	 * threads than the others does not make the processing faster and slows
+	 * down the others by competing for processor cores. */
+	int threads_to_share = com.max_thread - com.max_thread % args->max_parallel_images;
+	threads_per_image = compute_thread_distribution(args->max_parallel_images, threads_to_share);
 #endif
 
 	if (args->prepare_hook && args->prepare_hook(args)) {
@@ -300,6 +304,14 @@ gpointer generic_sequence_worker(gpointer p) {
 		 * otherwise each use all processors. Set inside the frame's task, this
 		 * does not affect the calling thread. */
 		omp_set_num_threads(nb_subthreads);
+		/* Let the hook use its share of threads in nested parallel regions:
+		 * the processing threads have OpenMP's default of one active level,
+		 * which serialised every region inside the hooks whenever several
+		 * images were processed in parallel. Only one level is allowed below
+		 * the frame, and none if it has a single thread, so that code
+		 * ignoring nb_subthreads cannot oversubscribe the machine. This is
+		 * scoped to the frame's task too. */
+		omp_set_max_active_levels(omp_get_active_level() + (nb_subthreads > 1 ? 1 : 0));
 #endif
 
 		gboolean read_image = args->image_read_hook ? args->image_read_hook(args, input_idx) : TRUE;
