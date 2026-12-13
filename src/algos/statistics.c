@@ -597,7 +597,11 @@ void add_stats_to_fit(fits *fit, int layer, imstats *stat) {
 	siril_log_debug("- stats %p saved to fit %p (%d)\n", stat, fit, layer);
 }
 
-static void add_stats_to_stats(sequence *seq, int nb_layers, imstats ****stats, int image_index, int layer, imstats *stat) {
+/* Frames of a sequence are processed in parallel and each saves its own
+ * stats: the arrays are allocated by the first one, under this lock. */
+static GMutex seq_stats_mutex;
+
+static void add_stats_to_stats_unlocked(sequence *seq, int nb_layers, imstats ****stats, int image_index, int layer, imstats *stat) {
 	if (!*stats) {
 		*stats = calloc(nb_layers, sizeof(imstats **));
 		if (!*stats) {
@@ -623,6 +627,12 @@ static void add_stats_to_stats(sequence *seq, int nb_layers, imstats ****stats, 
 	(*stats)[layer][image_index] = stat;
 	seq->needs_saving = TRUE;
 	g_atomic_int_inc(&stat->_nb_refs);
+}
+
+static void add_stats_to_stats(sequence *seq, int nb_layers, imstats ****stats, int image_index, int layer, imstats *stat) {
+	g_mutex_lock(&seq_stats_mutex);
+	add_stats_to_stats_unlocked(seq, nb_layers, stats, image_index, layer, stat);
+	g_mutex_unlock(&seq_stats_mutex);
 }
 
 void add_stats_to_seq(sequence *seq, int image_index, int layer, imstats *stat) {
