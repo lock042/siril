@@ -127,8 +127,13 @@ int register_shift_dft(struct registration_args *args) {
 
 	set_wisdom_file();
 	gchar* wisdomFile = com.pref.fftw_conf.wisdom_file;
+	/* frames are processed in parallel below when the sequence can be read
+	 * concurrently: the transforms of each frame must then be single-threaded,
+	 * or each frame would run com.max_thread FFTW threads of its own */
+	gboolean parallel_frames = args->seq->type == SEQ_SER ||
+		((args->seq->type == SEQ_REGULAR || args->seq->type == SEQ_FITSEQ) && fits_is_reentrant());
 #ifdef HAVE_FFTW3F_MULTITHREAD
-	fftwf_plan_with_nthreads(com.max_thread);
+	fftwf_plan_with_nthreads(parallel_frames ? 1 : com.max_thread);
 #endif
 	// test for available wisdom
 	p = fftwf_plan_dft_2d(size, size, ref, out, FFTW_FORWARD, FFTW_WISDOM_ONLY);
@@ -184,8 +189,7 @@ int register_shift_dft(struct registration_args *args) {
 	int q_index = ref_image;
 
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(guided) \
-	if (args->seq->type == SEQ_SER || ((args->seq->type == SEQ_REGULAR || args->seq->type == SEQ_FITSEQ) && fits_is_reentrant()))
+#pragma omp parallel for num_threads(com.max_thread) schedule(guided) if (parallel_frames)
 #endif
 	for (frame = 0; frame < args->seq->number; ++frame) {
 		if (abort) continue;
