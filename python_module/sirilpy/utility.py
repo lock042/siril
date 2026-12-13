@@ -423,7 +423,8 @@ def _stream_output(process):
         print(line.rstrip())
 
 def _install_package(package_name: str, version_constraint: Optional[str] = None, from_url: Optional[str] = None,
-                     index_url: Optional[str] = None, reinstall: Optional[bool] = False, nodeps: Optional[bool] = False):
+                     index_url: Optional[str] = None, reinstall: Optional[bool] = False, nodeps: Optional[bool] = False,
+                     extra_index_url: Optional[str] = None):
     """
     Install a package with optional version constraint, streaming pip output to stdout.
 
@@ -436,6 +437,8 @@ def _install_package(package_name: str, version_constraint: Optional[str] = None
         nodeps (bool, optional): whether to install without dependencies. Defaults to
             False, but occasionally useful together with reinstall=True for problematic
             packages such as torch.
+        extra_index_url (str, optional): additional repository URL, passed as
+            "--extra-index-url URL" to pip.
 
     Note: the from_url and index_url parameters are not for general use and are only
     required for certain very specific circustances.
@@ -456,6 +459,10 @@ def _install_package(package_name: str, version_constraint: Optional[str] = None
         # Add index-url option if index_url is provided
         if index_url:
             pip_command.extend(["--index-url", index_url])
+
+        # Add extra-index-url option if extra_index_url is provided
+        if extra_index_url:
+            pip_command.extend(["--extra-index-url", extra_index_url])
 
         # Add find-links option if from_url is provided
         if from_url:

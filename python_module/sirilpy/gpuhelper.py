@@ -14,74 +14,19 @@ import os
 import sys
 import json
 import time
-import shutil
 import platform
 import tempfile
 import importlib
+import importlib.metadata
+import importlib.util
 import subprocess
 from typing import Tuple, Optional, Dict, Any, List
-from packaging import version as pkg_version
+from packaging.requirements import Requirement
 import requests
 import numpy as np
 from .version import __version__
 from .utility import ensure_installed, _check_package_installed, _install_package, \
                      SuppressedStderr
-
-def _detect_cuda_version(system) -> Optional[str]:
-    """
-    Detects the CUDA version by parsing the output of 'nvcc -v'.
-    Returns:
-        Optional[str]: The CUDA version as a string (e.g., '11.7') if detected,
-                        or "0.0" if nvcc is not installed or version cannot be determined.
-    """
-    nvcc_command = 'nvcc.exe' if system == 'windows' else 'nvcc'
-
-    # Check if nvcc exists in PATH
-    if shutil.which(nvcc_command) is None:
-        print(f"{nvcc_command} not found in PATH, trying torch fallback")
-        return _try_torch_cuda_version()
-
-    try:
-        # Run nvcc -V and capture the output
-        result = subprocess.run([nvcc_command, '-V'],
-                                stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE,
-                                text=True,
-                                check=False)
-
-        output = result.stderr if result.stderr else result.stdout
-
-        version_match = re.search(r'release (\d+\.\d+)', output)
-        if version_match:
-            return version_match.group(1)
-
-        alt_match = re.search(r'V(\d+\.\d+\.\d+)', output)
-        if alt_match:
-            # Return just the major.minor part (e.g., 11.7 from 11.7.0)
-            version_parts = alt_match.group(1).split('.')
-            return f"{version_parts[0]}.{version_parts[1]}"
-        print("Unable to confirm CUDA availability from nvcc output")
-        return "0.0"
-
-    except (subprocess.SubprocessError, FileNotFoundError):
-        # nvcc command failed
-        return _try_torch_cuda_version()
-
-def _try_torch_cuda_version():
-    """Helper method to get CUDA version from torch"""
-    try:
-        # possibly we have torch installed (this is a bit slow to import
-        # which is why we don't try it first...)
-        torch_helper = TorchHelper()
-        if torch_helper.is_torch_installed():
-            import torch
-            cuda_version = torch.version.cuda  # e.g., '12.1'
-            return cuda_version
-        print("Torch unavailable, unable to confirm CUDA availability")
-        return "0.0"
-    except Exception:
-        print("Unable to confirm CUDA availability")
-        return "0.0"
 
 def _get_windows_gpu_names(vendor_filter: str) -> List[str]:
     """
@@ -157,125 +102,86 @@ def _detect_nvidia_gpu(system):
         pass
     return False
 
-def _detect_amd_gpu():
+def _query_nvidia_smi(fields: str) -> Optional[List[List[str]]]:
     """
-    Detect if AMD GPU is available on Windows or Linux.
-    This is a legacy function - prefer using _get_amd_gpu_info() for more detailed info.
-
-    Returns:
-        bool: True if AMD GPU is detected, False otherwise.
+    Run nvidia-smi with a list of query fields and return one list of values per GPU,
+    or None if nvidia-smi is missing or does not know one of the fields.
     """
-    system = platform.system().lower()
-
-    # Windows detection
-    if system == 'windows':
-        for vendor in ['AMD', 'Radeon', 'ATI']:
-            if _get_windows_gpu_info(vendor):
-                return True
-        return False
-
-    # Linux detection
     try:
-        # Try rocm-smi first
-        try:
-            output = subprocess.check_output(["rocm-smi"], stderr=subprocess.DEVNULL, text=True)
-            return True
-        except (subprocess.SubprocessError, FileNotFoundError):
-            pass
+        result = subprocess.run(
+            ['nvidia-smi', f'--query-gpu={fields}', '--format=csv,noheader'],
+            capture_output=True,
+            text=True,
+            check=False
+        )
+    except (subprocess.SubprocessError, FileNotFoundError, OSError):
+        return None
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+    return [[part.strip() for part in line.split(',')]
+            for line in result.stdout.strip().split('\n') if line.strip()]
 
-        # Fallback to lspci
-        try:
-            output = subprocess.check_output(["lspci"], text=True)
-            return any(gpu in output for gpu in ["AMD", "ATI", "Radeon"])
-        except (subprocess.SubprocessError, FileNotFoundError):
-            return False
-    except Exception:
-        pass
-    return False
 
-def _detect_intel_gpu_for_openvino():
-    """
-    Detect if an Intel GPU compatible with OpenVINO is available.
-
-    Returns:
-        bool: True if compatible Intel GPU is detected
-    """
-    # First try using OpenVINO's native detection if available
+def _nvidia_driver_major(driver_version: Optional[str]) -> Optional[int]:
+    """The major version of an NVIDIA driver version string such as '580.95.05'."""
     try:
-        import openvino as ov
-        core = ov.Core()
-        available_devices = core.available_devices
-        return any(device.startswith("GPU") for device in available_devices)
-    except ImportError:
-        print("OpenVINO not installed, falling back to hardware detection")
-    except Exception as e:
-        print(f"Error using OpenVINO device detection: {e}")
+        return int(str(driver_version).split('.')[0])
+    except (TypeError, ValueError):
+        return None
 
-    # Fall back to lspci detection if OpenVINO is not available
+
+def _compute_capability_value(compute_cap: Optional[str]) -> Optional[int]:
+    """A compute capability such as '8.6' as an integer such as 86."""
     try:
-        output = subprocess.check_output(["lspci"], text=True).lower()
+        major, minor = map(int, str(compute_cap).split('.'))
+        return major * 10 + minor
+    except (TypeError, ValueError):
+        return None
 
-        # Intel integrated and discrete GPU keywords
-        intel_keywords = ["intel", "graphics", "iris", "uhd", "hd graphics", "arc",
-                        "a3", "a5", "a7", "a370m", "a730m", "a770", "a750",
-                        "a580", "a380", "battlemage"]
-
-        # Check for any Intel GPU
-        return "intel" in output and any(keyword in output for keyword in intel_keywords)
-
-    except (subprocess.SubprocessError, FileNotFoundError):
-        return False
-    except Exception as e:
-        print(f"Error detecting Intel GPU: {e}")
-        return False
 
 def _get_nvidia_gpu_info() -> Optional[Dict[str, Any]]:
     """
     Detect NVIDIA GPU and determine the appropriate CUDA version for PyTorch.
 
     Returns:
-        Dict with 'detected', 'gpu_name', 'compute_capability', 'recommended_cuda' keys,
-        or None if no NVIDIA GPU detected.
+        Dict with 'detected', 'gpu_name', 'compute_capability', 'driver_version' and
+        'recommended_cuda' keys, or None if no NVIDIA GPU detected. 'recommended_cuda'
+        is None if no CUDA build of PyTorch supports the GPU and driver. With several
+        GPUs, 'gpu_name' is the first one (the one PyTorch uses by default), and the
+        other values are for the oldest GPU, so the recommended build works on all of them.
     """
     system = platform.system().lower()
 
-    try:
-        # Try nvidia-smi first (works on both Windows and Linux)
-        result = subprocess.run(
-            ['nvidia-smi', '--query-gpu=name,compute_cap', '--format=csv,noheader'],
-            capture_output=True,
-            text=True,
-            check=False
-        )
-
-        if result.returncode == 0 and result.stdout.strip():
-            lines = result.stdout.strip().split('\n')
-            parts = lines[0].split(',')
-            gpu_name = parts[0].strip()
-            compute_cap = parts[1].strip() if len(parts) > 1 else None
-
-            # Determine recommended CUDA version based on GPU generation
-            recommended_cuda = _determine_cuda_version_for_gpu(gpu_name, compute_cap)
-
-            return {
-                'detected': True,
-                'gpu_name': gpu_name,
-                'compute_capability': compute_cap,
-                'recommended_cuda': recommended_cuda
-            }
-    except (subprocess.SubprocessError, FileNotFoundError):
-        pass
+    # nvidia-smi (installed with the driver on both Windows and Linux). Drivers older
+    # than about 510 do not know the compute_cap field, so ask again without it
+    rows = _query_nvidia_smi('name,driver_version,compute_cap')
+    if rows is None:
+        rows = _query_nvidia_smi('name,driver_version')
+    if rows:
+        gpu_name = rows[0][0]
+        driver_version = rows[0][1] if len(rows[0]) > 1 else None
+        compute_caps = [row[2] for row in rows
+                        if len(row) > 2 and _compute_capability_value(row[2]) is not None]
+        compute_cap = min(compute_caps, key=_compute_capability_value) if compute_caps else None
+        return {
+            'detected': True,
+            'gpu_name': gpu_name,
+            'compute_capability': compute_cap,
+            'driver_version': driver_version,
+            'recommended_cuda': _determine_cuda_version_for_gpu(gpu_name, compute_cap,
+                                                                driver_version)
+        }
 
     # Windows fallback using PowerShell
     if system == 'windows':
         gpu_name = _get_windows_gpu_info('NVIDIA')
         if gpu_name:
-            recommended_cuda = _determine_cuda_version_for_gpu(gpu_name, None)
             return {
                 'detected': True,
                 'gpu_name': gpu_name,
                 'compute_capability': None,
-                'recommended_cuda': recommended_cuda
+                'driver_version': None,
+                'recommended_cuda': _determine_cuda_version_for_gpu(gpu_name, None)
             }
 
     # Linux fallback to basic detection
@@ -284,66 +190,90 @@ def _get_nvidia_gpu_info() -> Optional[Dict[str, Any]]:
             'detected': True,
             'gpu_name': 'Unknown NVIDIA GPU',
             'compute_capability': None,
-            'recommended_cuda': 'cu126'  # Safe default for most modern cards
+            'driver_version': None,
+            'recommended_cuda': 'cu126'  # Maxwell to Hopper, with any CUDA 12 driver
         }
 
     return None
 
 
-def _determine_cuda_version_for_gpu(gpu_name: str, compute_cap: Optional[str] = None) -> str:
+# Oldest driver branches supporting each CUDA major version through CUDA minor
+# version compatibility, which PyTorch's wheels rely on (the CUDA runtime comes from PyPI)
+_NVIDIA_MIN_DRIVER_CUDA11 = 450
+_NVIDIA_MIN_DRIVER_CUDA12 = 525
+_NVIDIA_MIN_DRIVER_CUDA13 = 580
+
+
+def _determine_cuda_version_for_gpu(gpu_name: str, compute_cap: Optional[str] = None,
+                                    driver_version: Optional[str] = None) -> Optional[str]:
     """
-    Determine the safest CUDA version for PyTorch based on GPU generation.
+    Determine the PyTorch CUDA build to install for an NVIDIA GPU.
+
+    The PyTorch builds for each CUDA version support these GPUs (compute capability):
+
+    - cu118: Kepler K80 (3.7) to Hopper (9.0); the last release is torch 2.7.1, for
+      Python 3.9 to 3.13. Only for GPUs or drivers that nothing newer supports.
+    - cu126: Maxwell (5.0) to Hopper (9.0), driver 525 or newer; last release 2.14.
+    - cu128: Turing (7.5) to Blackwell (12.0), driver 525 or newer (Blackwell itself
+      needs 570); last release 2.11.
+    - cu130 / cu132: Turing (7.5) to Blackwell, driver 580 or newer; cu132 is current
+      but needs Python 3.11 or newer, cu130's last release is 2.14.
 
     Args:
         gpu_name: Name of the GPU (e.g., "GeForce RTX 3090")
         compute_cap: Compute capability (e.g., "8.6"), if available
+        driver_version: NVIDIA driver version (e.g., "580.95.05"), if available
 
     Returns:
-        CUDA version string for PyTorch (e.g., "cu118", "cu126", "cu128")
+        PyTorch CUDA build name (e.g., "cu126", "cu132"), or None if no CUDA build of
+        PyTorch supports this GPU and driver
     """
+    driver = _nvidia_driver_major(driver_version)
+    cc_val = _compute_capability_value(compute_cap)
 
-    # Use compute capability if available
-    if compute_cap:
-        try:
-            major, minor = map(int, compute_cap.split('.'))
-            cc_val = major * 10 + minor
+    if driver is not None and driver < _NVIDIA_MIN_DRIVER_CUDA11:
+        return None
 
-            # SM 9.0+ (Blackwell and future) - CUDA 12.8+
-            if cc_val >= 90:
-                return 'cu128'
-            # SM 7.0-8.9 (Volta, Turing, Ampere, Ada) - CUDA 12.6
-            elif cc_val >= 70:
-                return 'cu126'
-            # SM 5.0-6.x (Maxwell, Pascal) - CUDA 11.8
-            elif cc_val >= 50:
-                return 'cu118'
-        except (ValueError, AttributeError):
-            pass
-
-    # Use GPU name
-    gpu_lower = gpu_name.lower()
-    # RTX 50xx series (Blackwell) - requires CUDA 12.8+
-    if any(x in gpu_lower for x in ['rtx 50', 'rtx50']):
-        return 'cu128'
-
-    # RTX 40xx series (Ada Lovelace) - CUDA 12.6 recommended
-    # RTX 30xx series (Ampere) - CUDA 12.6 supported
-    # RTX 20xx series (Turing) - CUDA 12.6 supported
-    # GTX 16xx series (Turing) - CUDA 12.6 supported
-    # GTX 10xx series (Pascal) - CUDA 12.6 supported
-    if any(x in gpu_lower for x in ['rtx 40', 'rtx40', 'rtx 30', 'rtx30',
-                                     'rtx 20', 'rtx20', 'gtx 16', 'gtx16',
-                                     'gtx 10', 'gtx10', 'titan x', 'tesla p']):
+    if cc_val is not None:
+        if cc_val < 37:
+            # Kepler GK10x/GK11x: dropped from PyTorch binaries long ago
+            return None
+        if cc_val < 50 or (driver is not None and driver < _NVIDIA_MIN_DRIVER_CUDA12):
+            # Tesla K80, or a driver too old for CUDA 12
+            return 'cu118'
+        if driver is not None and driver >= _NVIDIA_MIN_DRIVER_CUDA13 and cc_val >= 75:
+            return 'cu132' if sys.version_info >= (3, 11) else 'cu130'
+        if cc_val >= 100:
+            # Blackwell with a driver older than 580 (or unknown)
+            return 'cu128'
         return 'cu126'
 
-    # GTX 9xx series (Maxwell) - CUDA 11.8 is safest
-    # GTX 7xx/8xx series (Kepler) - CUDA 11.8
-    if any(x in gpu_lower for x in ['gtx 9', 'gtx 8', 'gtx 7',
-                                     'titan', 'tesla k', 'quadro k']):
+    # No compute capability: identify the generation from the GPU name
+    gpu_lower = gpu_name.lower()
+    if driver is not None and driver < _NVIDIA_MIN_DRIVER_CUDA12:
+        return 'cu118'
+    # RTX 50xx series (Blackwell) requires CUDA 12.8 or newer
+    if re.search(r'rtx ?50[5-9]0|rtx pro|\bg?b[12]00\b', gpu_lower):
+        return 'cu128'
+    # Kepler (GTX 6xx/7xx, Tesla K, Quadro K) - only the Tesla K80 is still supported,
+    # by cu118; it is also the safest choice for the few Maxwell GTX 7xx/8xx parts
+    if re.search(r'gtx ?[678]\d\d\b|tesla k|quadro k', gpu_lower):
         return 'cu118'
 
-    # Default to cu126 for unknown modern GPUs
+    # Maxwell (GTX 9xx) to Ada (RTX 40xx): cu126 works with any CUDA 12 driver
     return 'cu126'
+
+
+def _nvidia_cuda13_capable(nvidia: Optional[Dict[str, Any]]) -> bool:
+    """
+    Whether the NVIDIA GPU and driver can use CUDA 13 builds: driver 580 or newer
+    and a Turing (compute capability 7.5) or newer GPU.
+    """
+    nvidia = nvidia or {}
+    driver = _nvidia_driver_major(nvidia.get('driver_version'))
+    cc_val = _compute_capability_value(nvidia.get('compute_capability'))
+    return (driver is not None and driver >= _NVIDIA_MIN_DRIVER_CUDA13 and
+            (cc_val is None or cc_val >= 75))
 
 
 _AMD_VENDOR_RE = re.compile(r'\b(amd|ati|radeon)\b', re.IGNORECASE)
@@ -666,31 +596,48 @@ def _select_amd_torch_target(targets: List[str]) -> Optional[str]:
     return supported[0] if supported else None
 
 
+_INTEL_ARC_KEYWORDS = [
+    # Discrete Arc GPUs
+    'arc', 'a770', 'a750', 'a580', 'a380',
+    'a370m', 'a730m', 'a550m', 'a350m',
+
+    # Xe-based iGPUs (should be treated as Arc)
+    'iris xe',
+    'xe graphics',
+    'arc graphics',      # Meteor Lake / Core Ultra iGPUs
+]
+
+
+def _is_intel_arc(gpu_name: str) -> bool:
+    """Whether an Intel GPU name is an Arc GPU or an Xe-based iGPU."""
+    gpu_lower = gpu_name.lower()
+    return any(x in gpu_lower for x in _INTEL_ARC_KEYWORDS)
+
+
 def _get_intel_gpu_info() -> Optional[Dict[str, Any]]:
     """
     Detect Intel GPU and determine if it's Arc (discrete) or iGPU.
 
     Returns:
         Dict with 'detected', 'gpu_name', 'is_arc', 'is_igpu', 'torch_compatible' keys,
-        or None if no Intel GPU detected.
+        or None if no Intel GPU detected. With several Intel GPUs (typically an
+        integrated GPU and an Arc card) the Arc GPU is reported.
     """
     system = platform.system().lower()
-    gpu_name = None
+    gpu_names = []
 
     # Windows detection
     if system == 'windows':
-        gpu_name = _get_windows_gpu_info('Intel')
+        gpu_names = _get_windows_gpu_names('Intel')
 
     # Linux detection
     elif system == 'linux':
         try:
             output = subprocess.check_output(['lspci'], text=True)
-            intel_lines = [line for line in output.split('\n')
-                          if 'intel' in line.lower() and
-                          any(x in line.lower() for x in ['vga', 'display', '3d', 'graphics'])]
-            if intel_lines:
-                gpu_name = intel_lines[0].split(':')[-1].strip()
-        except (subprocess.SubprocessError, FileNotFoundError):
+            gpu_names = [line.split(':')[-1].strip() for line in output.split('\n')
+                         if re.search(r'\bintel\b', line, re.IGNORECASE) and
+                         re.search(r'vga|display|3d controller', line, re.IGNORECASE)]
+        except (subprocess.SubprocessError, FileNotFoundError, OSError):
             pass
 
     # macOS detection
@@ -704,26 +651,18 @@ def _get_intel_gpu_info() -> Optional[Dict[str, Any]]:
                 for line in output.split('\n'):
                     if 'Chipset Model' in line or 'Graphics' in line:
                         if 'Intel' in line:
-                            gpu_name = line.split(':')[-1].strip()
+                            gpu_names = [line.split(':')[-1].strip()]
                             break
         except (subprocess.SubprocessError, FileNotFoundError):
             pass
 
-    if not gpu_name:
+    if not gpu_names:
         return None
 
+    # Prefer an Arc GPU to an older integrated GPU listed before it
+    gpu_name = next((name for name in gpu_names if _is_intel_arc(name)), gpu_names[0])
     gpu_lower = gpu_name.lower()
-
-    is_arc = any(x in gpu_lower for x in [
-        # Discrete Arc GPUs
-        'arc', 'a770', 'a750', 'a580', 'a380',
-        'a370m', 'a730m', 'a550m', 'a350m',
-
-        # Xe-based iGPUs (should be treated as Arc)
-        'iris xe',
-        'xe graphics',
-        'arc graphics',      # Meteor Lake / Core Ultra iGPUs
-    ])
+    is_arc = _is_intel_arc(gpu_name)
 
     # --- Legacy (non-Xe) Intel iGPUs ---
     is_igpu = (
@@ -735,7 +674,7 @@ def _get_intel_gpu_info() -> Optional[Dict[str, Any]]:
         and not is_arc
     )
 
-    # Intel Arc GPUs support PyTorch via Intel Extension for PyTorch
+    # Intel Arc GPUs support PyTorch through its XPU backend
     # iGPUs generally have limited/no PyTorch support
     torch_compatible = is_arc
 
@@ -963,6 +902,81 @@ def get_gpu_detection_report() -> Dict[str, Any]:
 
     return report
 
+# onnxruntime-gpu 1.27 and newer are built for CUDA 13; 1.26 is the last CUDA 12 release
+_ONNXRUNTIME_GPU_CUDA12 = '<1.27'
+# OpenVINO release matching the onnxruntime-openvino wheels on PyPI (1.24.x), which on
+# Windows need the OpenVINO runtime installed separately
+_OPENVINO_FOR_ONNXRUNTIME = '~=2025.4.0'
+_openvino_dll_directories = []
+
+
+def _installed_torch_cuda_major() -> Optional[int]:
+    """
+    The CUDA major version of the installed PyTorch, from its version label (for
+    example 12 for '2.14.1+cu126'), or None if torch is not installed or the version
+    does not say.
+    """
+    try:
+        torch_version = importlib.metadata.version('torch')
+    except importlib.metadata.PackageNotFoundError:
+        return None
+    match = re.search(r'\+cu(\d+)', torch_version)
+    if not match:
+        return None
+    return int(match.group(1)[:2])
+
+
+def _onnxruntime_gpu_requirement(nvidia: Optional[Dict[str, Any]]) -> Optional[str]:
+    """
+    The onnxruntime-gpu requirement for an NVIDIA GPU on Linux, with the CUDA and
+    cuDNN libraries it needs, or None if the driver is too old for any current
+    onnxruntime-gpu.
+
+    The CUDA 13 builds need driver 580 or newer and a Turing (compute capability
+    7.5) or newer GPU: other GPUs get the last CUDA 12 build. A CUDA 12 build is
+    also chosen if the installed PyTorch uses CUDA 12, so they share its libraries.
+    """
+    driver = _nvidia_driver_major((nvidia or {}).get('driver_version'))
+    if driver is not None and driver < _NVIDIA_MIN_DRIVER_CUDA12:
+        return None
+    cuda13 = _nvidia_cuda13_capable(nvidia) and _installed_torch_cuda_major() != 12
+    requirement = 'onnxruntime-gpu[cuda,cudnn]'
+    return requirement if cuda13 else requirement + _ONNXRUNTIME_GPU_CUDA12
+
+
+def _add_openvino_libs_to_path():
+    """
+    On Windows, make the OpenVINO runtime DLLs that the onnxruntime-openvino
+    execution provider links to findable. This does what
+    onnxruntime.tools.add_openvino_win_libs does, without exiting Python if
+    OpenVINO is missing. It must be done in every process before the OpenVINO
+    execution provider is used.
+    """
+    if sys.platform != 'win32':
+        return
+    lib_dirs = []
+    try:
+        spec = importlib.util.find_spec('openvino')
+    except (ImportError, ValueError):
+        spec = None
+    if spec is not None and spec.submodule_search_locations:
+        lib_dirs = [os.path.join(location, 'libs')
+                    for location in spec.submodule_search_locations]
+    if not any(os.path.isdir(lib_dir) for lib_dir in lib_dirs):
+        # An OpenVINO installed with Intel's installer and setupvars.bat
+        lib_dirs = [d for d in os.environ.get('OPENVINO_LIB_PATHS', '').split(';') if d]
+    for lib_dir in lib_dirs:
+        lib_dir = os.path.abspath(lib_dir)
+        if not os.path.isdir(lib_dir) or lib_dir in _openvino_dll_directories:
+            continue
+        os.environ['PATH'] = lib_dir + os.pathsep + os.environ.get('PATH', '')
+        try:
+            os.add_dll_directory(lib_dir)
+        except (AttributeError, OSError):
+            pass
+        _openvino_dll_directories.append(lib_dir)
+
+
 class ONNXHelper:
     """
     A class to handle detection and installation of the appropriate ONNX Runtime
@@ -994,8 +1008,11 @@ class ONNXHelper:
         When multiple GPUs are present, uses priority system to choose the best one.
 
         Note: ONNX Runtime has platform-specific backend support:
-        - Windows: DirectML for all GPUs (NVIDIA, AMD, Intel) - more reliable, no driver dependencies
-        - Linux: CUDA for NVIDIA, CPU for AMD (no ROCm support yet), OpenVINO for Intel
+        - Windows: DirectML for NVIDIA and AMD GPUs and Intel iGPUs - more reliable, no
+          driver dependencies; OpenVINO for Intel Arc
+        - Linux: CUDA for NVIDIA, CPU for AMD (ONNX Runtime's ROCm support has been removed
+          and its MIGraphX builds are not on PyPI), OpenVINO for Intel Arc
+        - macOS: the standard package, which includes CoreML
 
         Returns:
             Backend name: 'gpu', 'directml', 'openvino', 'coreml', or 'cpu'
@@ -1035,7 +1052,9 @@ class ONNXHelper:
 
         Returns:
             tuple: (package_name, from_url, index_url) where from_url and index_url
-                   are None except for special cases like ROCm
+                   are None except for special cases. package_name is a pip
+                   requirement, which may include extras and a version constraint
+                   (e.g. 'onnxruntime-gpu[cuda,cudnn]<1.27')
         """
         from_url = None
         index_url = None
@@ -1043,11 +1062,13 @@ class ONNXHelper:
         backend = self.get_recommended_backend()
 
         if backend == 'gpu':
-            onnxruntime_pkg = 'onnxruntime-gpu'
-            # Check CUDA version for index_url
-            cuda_version = _detect_cuda_version(self.system)
-            if cuda_version and pkg_version.Version(cuda_version).major == 11:
-                index_url = "https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-11/pypi/simple/"
+            # The CUDA and cuDNN libraries come from PyPI, built for the CUDA version
+            # the driver supports; a driver too old for CUDA 12 gets the CPU package
+            onnxruntime_pkg = _onnxruntime_gpu_requirement(_get_nvidia_gpu_info())
+            if onnxruntime_pkg is None:
+                print("The NVIDIA driver is too old for onnxruntime-gpu (driver "
+                      f"{_NVIDIA_MIN_DRIVER_CUDA12} or newer is needed): installing the CPU package")
+                onnxruntime_pkg = 'onnxruntime'
 
         elif backend == 'directml':
             onnxruntime_pkg = 'onnxruntime-directml'
@@ -1074,20 +1095,23 @@ class ONNXHelper:
         print(f"ONNXHelper status as of sirilpy version {__version__}")
         if self.system == 'windows':
             print("Windows: ONNXHelper will install the DirectML runtime wherever it is supported. "
-                "This includes NVidia CPUs which might see a slight performance improvement using "
+                "This includes NVidia GPUs which might see a slight performance improvement using "
                 "the onnxruntime-gpu module as this is difficult to configure correctly on some "
                 "systems as it relies on system libraries and paths, so onnxruntime-directml is "
-                "more robust.")
+                "more robust. For Intel Arc GPUs onnxruntime-openvino and the OpenVINO runtime "
+                "are installed.")
         elif self.system == 'linux':
-            print("Linux: ONNXHelper will attempt to detect NVidia, AMD and Intel GPUs and install "
-                "either onnxruntime-gpu, onnxruntime-rocm or onnxruntime-intel as appropriate. "
-                "Note that we have had limited feedback so far from AMD or Intel GPU users and none of "
-                "the developers have these GPUs, so although it is believed to work on them "
-                "we would be particularly grateful for bug reports on these systems.")
+            print("Linux: ONNXHelper will attempt to detect NVidia and Intel GPUs and install "
+                "either onnxruntime-gpu (with the CUDA and cuDNN libraries for the installed "
+                "driver: CUDA 13 for driver 580 or newer on Turing and newer GPUs, otherwise "
+                "CUDA 12) or onnxruntime-openvino as appropriate. ONNX Runtime no longer "
+                "provides ROCm support on PyPI, so AMD GPUs use the CPU package. Note that we have "
+                "had limited feedback so far from Intel GPU users, so we would be particularly "
+                "grateful for bug reports on these systems.")
         elif self.system == 'darwin':
             print("MacOS: ONNXHelper will install the standard onnxruntime module on MacOS. This "
-                "provides good support for Apple silicon and may provide reasonable support for "
-                "older Intel silicon Macs.")
+                "provides good support for Apple silicon through CoreML. ONNX Runtime no longer "
+                "supports Intel Macs: pip installs its last release for them, 1.23.")
         print("Detection of working ExecutionProviders: ONNXHelper tests using a simple model to "
             "confirm whether each supported ExecutionProvider in the installed runtime actually "
             "works or not. This helps to ensure that scripts calling "
@@ -1191,6 +1215,9 @@ class ONNXHelper:
         CUDA and if so preload the CUDA and CUDNN libraries to improve the chances
         of finding them if Torch[CUDA] happens to be installed.
         """
+        if self.system == 'windows':
+            # Needed by onnxruntime-openvino on every run, not just after installation
+            _add_openvino_libs_to_path()
         import onnxruntime
         globals()['onnxruntime'] = onnxruntime  # Add to the global dict
         providers = onnxruntime.get_available_providers()
@@ -1206,7 +1233,7 @@ class ONNXHelper:
         """
         Test an imported onnxruntime.
 
-        Args:install_torch(cuda_version=cuda_version)
+        Args:
             ort: The ONNX runtime module to test. If None, the method will
                 attempt to import onnxruntime for the test.
 
@@ -1370,26 +1397,29 @@ class ONNXHelper:
         # If not installed, get recommended package
         onnxruntime_pkg, from_url, index_url = self._get_onnxruntime_package()
 
-        # Check if the package exists
-        if not self._check_onnxruntime_availability(onnxruntime_pkg):
-            print(f"Package {onnxruntime_pkg} not found. Falling back to default onnxruntime.")
-            onnxruntime_pkg = "onnxruntime"
+        # Check if the package exists (onnxruntime_pkg may include extras and a
+        # version constraint, so check by name)
+        package_name = Requirement(onnxruntime_pkg).name
+        if not self._check_onnxruntime_availability(package_name):
+            print(f"Package {package_name} not found. Falling back to default onnxruntime.")
+            onnxruntime_pkg = package_name = "onnxruntime"
 
         # Install the package
         try:
-            if not _check_package_installed(onnxruntime_pkg):
+            if not _check_package_installed(package_name):
                 _install_package(onnxruntime_pkg, None, from_url=from_url, index_url=index_url)
-                # For openvino we need to set the runtime environment:
-                # https://github.com/intel/onnxruntime/releases/tag/v5.6
-                if self.system == 'windows' and onnxruntime_pkg == 'onnxruntime-openvino':
-                    import onnxruntime.tools.add_openvino_win_libs as utils
-                    utils.add_openvino_libs_to_path()
+                # On Windows the OpenVINO execution provider needs the OpenVINO runtime,
+                # which is a separate package, and its DLLs on the search path:
+                # https://onnxruntime.ai/docs/execution-providers/OpenVINO-ExecutionProvider.html
+                if self.system == 'windows' and package_name == 'onnxruntime-openvino':
+                    if not _check_package_installed('openvino'):
+                        _install_package('openvino', _OPENVINO_FOR_ONNXRUNTIME)
                 try:
                     self.import_onnxruntime()
                 except ImportError as e:
                     print(f"Checked installed runtime {onnxruntime_pkg} cannot be imported: {e}. Falling back to the basic CPU runtime", file=sys.stderr)
                     self.uninstall_onnxruntime()
-                    _install_package(onnxruntime, None)
+                    _install_package("onnxruntime", None)
         except TimeoutError as e:
             print(f"Failed to install {onnxruntime_pkg}: timeout error {str(e)}")
             raise TimeoutError("Error: timeout in install_onnxruntime()") from e
@@ -1409,7 +1439,8 @@ class ONNXHelper:
         Wrapper for install_onnxruntime() that only installs it if needed, with
         negligible overhead if it is already installed.
         """
-        if not self.is_onnxruntime_installed():
+        is_installed, _ = self.is_onnxruntime_installed()
+        if not is_installed:
             return self.install_onnxruntime()
         return True
 
@@ -1446,14 +1477,14 @@ class ONNXHelper:
         print(f"Detected ONNX Runtime with providers: {providers}")
 
         # Check for specific provider patterns
-        if any(p for p in providers if "CUDA" in p or "GPU" in p):
+        if 'CUDAExecutionProvider' in providers or 'TensorrtExecutionProvider' in providers:
             package_name = "onnxruntime-gpu"
-        elif any(p for p in providers if "DirectML" in p):
+        elif 'DmlExecutionProvider' in providers:
             package_name = "onnxruntime-directml"
-        elif any(p for p in providers if "ROCm" in p):
-            package_name = "onnxruntime-rocm"
-        elif any(p for p in providers if "OpenVINO" in p or "DML" in p):
-            package_name = "onnxruntime-intel"
+        elif 'OpenVINOExecutionProvider' in providers:
+            package_name = "onnxruntime-openvino"
+        elif 'MIGraphXExecutionProvider' in providers:
+            package_name = "onnxruntime-migraphx"
 
         return True, package_name
 
@@ -1560,7 +1591,7 @@ class ONNXHelper:
                 return None
 
             print(f"Using cached execution providers from {self.config_file}")
-            return valid_providers
+            return cached_providers
 
         except (json.JSONDecodeError, IOError, KeyError) as e:
             print(f"Failed to load cached providers: {e}", file=sys.stderr)
@@ -1734,9 +1765,11 @@ class TorchHelper:
         print(f"TorchHelper status as of sirilpy version {__version__}")
         if self.system in ('windows', 'linux'):
             print(f"{self.system.capitalize()}: TorchHelper will install Torch. A version may be "
-                "specified but by default autodetection will take place. The recommended CUDA version "
-                "will be installed for NVidia GPUs but other CUDA versions may be specified manually. "
-                "For Intel GPUs the XPU version will be installed. For AMD GPUs the ROCm version is "
+                "specified but by default autodetection will take place. For NVidia GPUs the CUDA "
+                "build is chosen from the GPU generation and driver version: CUDA 13 for Turing "
+                "(GTX 16xx / RTX 20xx) and newer GPUs with driver 580 or newer, otherwise CUDA 12; "
+                "other CUDA versions may be specified manually. For Intel Arc GPUs the XPU version "
+                "will be installed. For AMD GPUs the ROCm version is "
                 "installed from AMD's package index, built for the detected GPU architecture: RDNA1 "
                 "(RX 5000) and later discrete GPUs, and the Radeon 680M, 780M, 8x0M and 8060S "
                 "integrated GPUs, are supported.")
@@ -1744,16 +1777,14 @@ class TorchHelper:
                 print("AMD on Windows requires a recent AMD Software: Adrenalin Edition driver; AMD "
                     "documents ROCm on Windows for Windows 11.")
         elif self.system == 'darwin':
-            print("MacOS: TorchHelper will install the standard Torch module on MacOS. This is targeted "
-                "at all Apple Macs regardless of CPU architecture: any issues with Torch on MacOS "
-                "should be reported upstream to Torch.")
-        print("Dependencies: Torch is currently excessively strict about required versions of some "
-            "dependencies including CUDnn: it requires an exact version match rather than at least a "
-            "certain version. This cauess conflict with other GPU acceleration modules that have "
-            "differing dependency requirements, including jax. In order to accommodate scripts that "
-            "require both, Torch is installed twice - first normally, and second with the --nodeps "
-            "flag, as advised by the Torch project. However we note that this is a problematic approach "
-            "and have encouraged Torch to adopte a more pragmatic approach in future.")
+            print("MacOS: TorchHelper will install the standard Torch module on MacOS. On Apple "
+                "Silicon it uses the GPU through MPS where the macOS version supports it, otherwise the "
+                "CPU. Torch no longer supports "
+                "Intel Macs: the last release for them, 2.2.2, requires Python 3.12 or older. Any "
+                "issues with Torch on MacOS should be reported upstream to Torch.")
+        print("Testing: test_torch() checks that the installed Torch computes correctly on the "
+            "GPU it detects (CUDA, ROCm, XPU or MPS). If a ROCm build installed by ensure_torch() "
+            "cannot use the GPU, it is replaced with the CPU-only build.")
 
     def get_recommended_backend(self) -> Dict[str, Any]:
         """
@@ -1782,6 +1813,9 @@ class TorchHelper:
         # NVIDIA GPUs - CUDA backend on all platforms
         if primary_gpu == 'nvidia':
             cuda_version = caps['nvidia']['recommended_cuda']
+            if cuda_version is None:
+                # Too old for any current CUDA build of PyTorch
+                return self._cpu_backend(cpu_only_build=True)
             return {
                 'backend': 'cuda',
                 'cuda_version': cuda_version,
@@ -1849,7 +1883,9 @@ class TorchHelper:
                 print(f"Error: {error}")
             print(f"The {backend_info['backend']} backend cannot be installed: falling back to "
                   "CPU-only PyTorch")
-            backend_info = self._cpu_backend(cpu_only_build=is_rocm)
+            # The default PyPI torch for Linux is a CUDA build, no use here either
+            backend_info = self._cpu_backend(
+                cpu_only_build=backend_info['backend'] in ('rocm', 'cuda'))
             is_rocm = False
 
         print(f"Installing PyTorch with backend: {backend_info['backend']}")
@@ -1995,6 +2031,9 @@ class TorchHelper:
         errors = []
         warnings = []
 
+        if backend_info.get('backend') == 'cuda':
+            self._check_cuda_prerequisites(backend_info.get('cuda_version'), errors, warnings)
+
         if backend_info.get('backend') == 'rocm':
             if sys.version_info < (3, 10):
                 errors.append(
@@ -2022,6 +2061,50 @@ class TorchHelper:
                     "architecture will be installed: this is a much larger download.")
 
         return {'ok': not errors, 'errors': errors, 'warnings': warnings}
+
+    # Python versions with wheels and the oldest driver branch, for each PyTorch
+    # CUDA build: (oldest Python, newest Python, minimum driver, oldest compute
+    # capability, newest compute capability). Python limits are those of the last
+    # release built for that CUDA version.
+    _CUDA_BUILD_REQUIREMENTS = {
+        'cu118': ((3, 9), (3, 13), _NVIDIA_MIN_DRIVER_CUDA11, 37, 90),
+        'cu126': ((3, 10), None, _NVIDIA_MIN_DRIVER_CUDA12, 50, 90),
+        'cu128': ((3, 10), (3, 14), _NVIDIA_MIN_DRIVER_CUDA12, 75, 120),
+        'cu130': ((3, 10), None, _NVIDIA_MIN_DRIVER_CUDA13, 75, None),
+        'cu132': ((3, 11), None, _NVIDIA_MIN_DRIVER_CUDA13, 75, None),
+        'cu134': ((3, 11), None, _NVIDIA_MIN_DRIVER_CUDA13, 75, None),
+    }
+
+    def _check_cuda_prerequisites(self, cuda_version: Optional[str],
+                                  errors: List[str], warnings: List[str]):
+        """Add the reasons a PyTorch CUDA build cannot be installed or may not work."""
+        requirements = self._CUDA_BUILD_REQUIREMENTS.get(cuda_version)
+        if requirements is None:
+            return
+        oldest_python, newest_python, min_driver, oldest_cc, newest_cc = requirements
+        this_python = f"{sys.version_info[0]}.{sys.version_info[1]}"
+        if tuple(sys.version_info[:2]) < oldest_python:
+            errors.append(
+                f"PyTorch builds for {cuda_version} require Python {oldest_python[0]}."
+                f"{oldest_python[1]} or newer: this is Python {this_python}.")
+        elif newest_python is not None and tuple(sys.version_info[:2]) > newest_python:
+            errors.append(
+                f"PyTorch builds for {cuda_version} are only available for Python up to "
+                f"{newest_python[0]}.{newest_python[1]}: this is Python {this_python}.")
+
+        nvidia = _get_nvidia_gpu_info() or {}
+        driver = _nvidia_driver_major(nvidia.get('driver_version'))
+        if driver is not None and driver < min_driver:
+            warnings.append(
+                f"PyTorch builds for {cuda_version} need NVIDIA driver {min_driver} or newer: "
+                f"this system has driver {nvidia.get('driver_version')}.")
+        cc_val = _compute_capability_value(nvidia.get('compute_capability'))
+        if cc_val is not None and (cc_val < oldest_cc or
+                                   (newest_cc is not None and cc_val > newest_cc)):
+            warnings.append(
+                f"PyTorch builds for {cuda_version} do not support the "
+                f"{nvidia.get('gpu_name', 'NVIDIA GPU')} (compute capability "
+                f"{nvidia.get('compute_capability')}).")
 
     def list_install_options(self) -> List[Dict[str, Any]]:
         """
@@ -2056,10 +2139,11 @@ class TorchHelper:
 
         options = [option("torch (CPU only)", 'cpu', 'https://download.pytorch.org/whl/cpu')]
         for cuda_version, label in [
-                ('cu118', "CUDA 11.8 - GTX 9xx-RTX 40xx"),
-                ('cu126', "CUDA 12.6 - GTX 10xx-RTX 40xx"),
-                ('cu128', "CUDA 12.8 - GTX 16xx-RTX 50xx"),
-                ('cu130', "CUDA 13.0 - GTX 16xx-RTX 50xx")]:
+                ('cu118', "CUDA 11.8 - legacy: Tesla K80, or drivers older than 525"),
+                ('cu126', "CUDA 12.6 - GTX 9xx-RTX 40xx, driver 525+"),
+                ('cu128', "CUDA 12.8 - GTX 16xx-RTX 50xx, driver 570+"),
+                ('cu130', "CUDA 13.0 - GTX 16xx-RTX 50xx, driver 580+"),
+                ('cu132', "CUDA 13.2 - GTX 16xx-RTX 50xx, driver 580+, Python 3.11+")]:
             options.append(option(f"torch+{cuda_version} ({label})", 'cuda',
                                   f'https://download.pytorch.org/whl/{cuda_version}',
                                   cuda_version=cuda_version))
@@ -2073,7 +2157,7 @@ class TorchHelper:
         rocm_all['label'] = "torch+rocm (AMD ROCm - all architectures, large download)"
         options.append(rocm_all)
 
-        options.append(option("torch+xpu (Intel Arc GPUs / Xe-core iGPUs)", 'intel',
+        options.append(option("torch+xpu (Intel Arc A/B-series and Core Ultra with Arc graphics)", 'intel',
                               'https://download.pytorch.org/whl/xpu'))
         return options
 
@@ -2112,33 +2196,6 @@ class TorchHelper:
         except subprocess.CalledProcessError as e:
             print(f"Failed to install PyTorch: {e}")
             raise
-
-    def _detect_compute_platform(self) -> str:
-        """
-        Auto-detect the appropriate compute platform for PyTorch installation.
-
-        Returns:
-            str: The compute platform string ('cu128', 'rocm', 'cpu')
-        """
-        if self.system == 'darwin':
-            # macOS: use standard package
-            return 'cpu'  # This will trigger standard installation
-
-        if self.system == 'windows':
-            if _detect_nvidia_gpu(self.system):
-                return 'cu128'
-            return 'cpu'
-
-        if self.system == 'linux':
-            if _detect_nvidia_gpu(self.system):
-                return 'cu128'
-            if _detect_amd_gpu():
-                return 'rocm'
-            return 'cpu'
-
-        # Unknown system, default to CPU
-        print(f"Unknown system '{self.system}', defaulting to CPU installation")
-        return 'cpu'
 
     def _import_torch(self) -> bool:
         """Import torch modules to verify availability."""
@@ -2180,7 +2237,31 @@ class TorchHelper:
             for i in range(torch.cuda.device_count()):
                 info['gpu_names'].append(torch.cuda.get_device_name(i))
 
+        # Intel GPUs (XPU) and Apple Silicon (MPS)
+        try:
+            info['xpu_available'] = hasattr(torch, 'xpu') and torch.xpu.is_available()
+            if info['xpu_available']:
+                info['xpu_names'] = [torch.xpu.get_device_name(i)
+                                     for i in range(torch.xpu.device_count())]
+        except Exception:
+            info['xpu_available'] = False
+        try:
+            info['mps_available'] = torch.backends.mps.is_available()
+        except Exception:
+            info['mps_available'] = False
+
         return info
+
+    @staticmethod
+    def _synchronize(device):
+        """Wait for the work queued on a torch device to finish, for timing."""
+        import torch
+        if device.type == 'cuda':
+            torch.cuda.synchronize()
+        elif device.type == 'xpu':
+            torch.xpu.synchronize()
+        elif device.type == 'mps':
+            torch.mps.synchronize()
 
     def _create_simple_model(self, input_dim=256, hidden_dim=512, output_dim=128):
         """Create a simple neural network model."""
@@ -2236,16 +2317,14 @@ class TorchHelper:
                 _ = model(input_data)
 
         # Benchmark
-        if device.type == 'cuda':
-            torch.cuda.synchronize()
+        self._synchronize(device)
         start_time = time.time()
 
         for _ in range(num_runs):
             with torch.no_grad():
                 output = model(input_data)
 
-        if device.type == 'cuda':
-            torch.cuda.synchronize()
+        self._synchronize(device)
         end_time = time.time()
 
         avg_time = (end_time - start_time) / num_runs
@@ -2266,6 +2345,12 @@ class TorchHelper:
             print(f"GPU count: {self.device_info['gpu_count']}")
             for i, name in enumerate(self.device_info['gpu_names']):
                 print(f"  GPU {i}: {name}")
+        if self.device_info.get('xpu_available'):
+            print("XPU (Intel GPU) available: True")
+            for i, name in enumerate(self.device_info.get('xpu_names', [])):
+                print(f"  XPU {i}: {name}")
+        if self.device_info.get('mps_available'):
+            print("MPS (Apple Silicon GPU) available: True")
 
     def get_torch_device(self, use_gpu: Optional[bool] = True) -> "torch.device":
         """
@@ -2366,16 +2451,15 @@ class TorchHelper:
             except Exception as e:
                 print(f"(x) GPU execution failed: {e}")
         else:
-            print("\n(!) CUDA not available - cannot test GPU execution")
-            print("To enable GPU support:")
-            print("  1. Install CUDA toolkit")
-            print("  2. Use install_torch() with appropriate CUDA version")
+            print("\n(!) No GPU available to PyTorch - cannot test GPU execution")
+            print("To enable GPU support, make sure the GPU driver is up to date and reinstall "
+                  "PyTorch with the build for your GPU (see install_torch())")
 
         print("\n" + "="*50)
         return True
 
     def _test_tensor_operations(self):
-        """Test basic tensor operations on GPU."""
+        """Test basic tensor operations on the GPU (CUDA, ROCm, XPU or MPS)."""
         print("=== Tensor Operations Test ===")
         retval = None
 
@@ -2388,8 +2472,9 @@ class TorchHelper:
         except ImportError:
             return False
 
-        if not torch.cuda.is_available():
-            print("(!) CUDA not available - skipping tensor operations test")
+        device = self.get_torch_device()
+        if not isinstance(device, torch.device) or device.type == 'cpu':
+            print("(!) No GPU available to PyTorch - skipping tensor operations test")
             return False
 
         # Create large tensors for meaningful GPU test with fixed seed
@@ -2402,8 +2487,8 @@ class TorchHelper:
         b_cpu = torch.randn(size, size)
 
         # GPU tensors (copy the same data)
-        a_gpu = a_cpu.clone().cuda()
-        b_gpu = b_cpu.clone().cuda()
+        a_gpu = a_cpu.clone().to(device)
+        b_gpu = b_cpu.clone().to(device)
 
         # CPU matrix multiplication
         start_time = time.time()
@@ -2411,10 +2496,10 @@ class TorchHelper:
         cpu_time = time.time() - start_time
 
         # GPU matrix multiplication
-        torch.cuda.synchronize()
+        self._synchronize(device)
         start_time = time.time()
         c_gpu = torch.mm(a_gpu, b_gpu)
-        torch.cuda.synchronize()
+        self._synchronize(device)
         gpu_time = time.time() - start_time
 
         # Verify results using appropriate tolerance for large matrix operations
@@ -2551,34 +2636,27 @@ class JaxHelper:
         """
         print(f"JaxHelper status as of sirilpy version {__version__}")
         if self.system == 'windows':
-            print("Windows: JaxHelper will install the CPU version of jax. This does not provide "
+            print("Windows: JaxHelper will install the CPU version of jax. JAX does not support "
+                "GPUs on native Windows (it does under WSL2). The CPU version does not provide "
                 "acceleration and jax.numpy may often be slower than numpy itself, so it is only "
-                "recommended for development and research purposes at the moment. A jax CUDA wheel is "
-                "in development for Windows however the current version does not support numpy v2.x "
-                "and therefore causes unacceptable conflict with other modules. As the wheel develops "
-                "the CUDA wheel will hopefully be supportable in the future. There is also an Intel "
-                "plugin under development, however as with the CUDA wheel this is not yet built so "
-                "as to be compatible with numpy 2.x so the helper will not install it. An issue has "
-                "been raised with the plugin authors and we hope progress on this plugin improves soon.")
+                "recommended for development and research purposes.")
         elif self.system == 'linux':
             print("Linux: JaxHelper will install jax variants for NVidia or AMD GPUs, with automatic "
-                "GPU hardware detection. Note that as none of the developers have an AMD GPU, feedback "
-                "on how well jax[rocm] works would be very much appreciated. There is also an Intel "
-                "plugin under development, however as with the CUDA wheel this is not yet built so "
-                "as to be compatible with numpy 2.x so the helper will not install it. An issue has "
-                "been raised with the plugin authors and we hope progress on this plugin improves soon.")
+                "GPU hardware detection: jax[cuda13] for Turing (GTX 16xx / RTX 20xx) and newer "
+                "NVidia GPUs with driver 580 or newer, otherwise jax[cuda12], and for AMD GPUs the "
+                "ROCm 10 plugin built for the detected GPU architecture, with ROCm from AMD's "
+                "package index. Note that as none of the developers have an AMD GPU, feedback on "
+                "how well the ROCm plugin works would be very much appreciated. Intel's JAX plugin "
+                "has been discontinued, so Intel GPUs use the CPU version.")
         elif self.system == 'darwin':
-            print("MacOS: ONNXHelper will install the Metal jax backed on MacOS. Note that this is still "
-                "experimental and may provide only limited acceleration at present. We hope that support "
-                "for this platform improves soon.")
+            print("MacOS: JaxHelper will install the CPU version of jax. JAX no longer supports "
+                "Apple GPUs: Apple's jax-metal plugin has not been updated for current JAX "
+                "releases.")
         print("Dependencies: Jax has a sensible dependency on CUDnn however unfortunately it conflicts "
             "with Torch, which is currently excessively strict about required versions of some "
             "dependencies including CUDnn: it requires an exact version match rather than at least a "
-            "certain version, and the version Torch requires is older than the version that jax is "
-            "built against. This issue is best handled by using TorchHelper.install_torch() to install "
-            "Torch first (this auto-reinstalls with --no-deps), and then using JaxHelper.install_jax() to "
-            "install Jax. (You can do this the other way round and it will still work but will be less "
-            "efficient.)")
+            "certain version. If a script needs both, install Torch first using "
+            "TorchHelper.ensure_torch() and then Jax using JaxHelper.install_jax().")
 
     def is_jax_installed(self) -> bool:
         """Check if PyTorch is installed without importing it."""
@@ -2592,62 +2670,83 @@ class JaxHelper:
             return True
         return False
 
+    # GPU architectures with a ROCm 10 build of the JAX plugin
+    _JAX_ROCM_GFX_TARGETS = frozenset({
+        'gfx908', 'gfx90a', 'gfx942', 'gfx950',
+        'gfx1010', 'gfx1011', 'gfx1012',
+        'gfx1030', 'gfx1031', 'gfx1032', 'gfx1033', 'gfx1034', 'gfx1035', 'gfx1036',
+        'gfx1100', 'gfx1101', 'gfx1102', 'gfx1103',
+        'gfx1150', 'gfx1151', 'gfx1152', 'gfx1153',
+        'gfx1200', 'gfx1201', 'gfx1250',
+    })
+
+    def _jax_install_spec(self, primary_gpu: str, caps: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        The JAX variant to install for the primary GPU.
+
+        Returns:
+            Dict with 'backend', 'package' (a pip requirement), 'extra_index_url'
+            and 'message' (why this variant, or None) keys
+        """
+        system = caps.get('system', self.system)
+
+        def spec(backend, package, extra_index_url=None, message=None):
+            return {'backend': backend, 'package': package,
+                    'extra_index_url': extra_index_url, 'message': message}
+
+        if system == 'linux' and primary_gpu == 'nvidia':
+            # jax 0.7 and later, the first with CUDA 13 builds, need Python 3.11
+            if _nvidia_cuda13_capable(caps.get('nvidia')) and sys.version_info >= (3, 11):
+                return spec('cuda', 'jax[cuda13]')
+            return spec('cuda', 'jax[cuda12]')
+
+        amd = caps.get('amd') or {}
+        if system == 'linux' and primary_gpu in ('amd_rocm', 'amd_other', 'amd_igpu') and (
+                amd.get('gfx_target') or primary_gpu == 'amd_rocm'):
+            # The ROCm 10 plugin is on PyPI but the ROCm libraries it needs are on
+            # AMD's package index. The plugin (and ROCm 10) needs Python 3.12
+            if sys.version_info < (3, 12):
+                return spec('cpu', 'jax', message="The ROCm build of JAX requires Python 3.12 "
+                            "or newer: installing the CPU version")
+            gfx = amd.get('gfx_target')
+            if gfx in self._JAX_ROCM_GFX_TARGETS:
+                return spec('rocm', f'jax[rocm10-device-{gfx}]', AMD_ROCM_TORCH_INDEX_URL)
+            if gfx is None and primary_gpu == 'amd_rocm':
+                # Not identified: support every architecture (a much larger download)
+                return spec('rocm', 'jax[rocm10]', AMD_ROCM_TORCH_INDEX_URL)
+
+        if system == 'windows' and primary_gpu in ('nvidia', 'amd_rocm'):
+            return spec('cpu', 'jax', message="JAX does not support GPUs on native Windows "
+                        "(it does under WSL2): installing the CPU version")
+        if primary_gpu == 'intel_arc':
+            return spec('cpu', 'jax', message="Intel's JAX plugin for Intel GPUs has been "
+                        "discontinued: installing the CPU version")
+        if primary_gpu == 'apple_silicon':
+            return spec('cpu', 'jax', message="JAX no longer supports Apple GPUs (the jax-metal "
+                        "plugin does not work with current JAX releases): installing the CPU "
+                        "version")
+        return spec('cpu', 'jax')
+
     def get_recommended_backend(self) -> Dict[str, Any]:
         """
         Determine the recommended JAX backend and installation parameters.
         When multiple GPUs are present, uses priority system to choose the best one.
 
         JAX has limited platform support:
-        - NVIDIA: CUDA on Linux (Windows support experimental/limited)
-        - AMD ROCm: Linux only
-        - Apple Silicon: Metal backend
-        - Intel: Experimental plugin with dependency issues
+        - NVIDIA: CUDA on Linux only
+        - AMD ROCm: Linux only, with ROCm from AMD's package index
+        - Apple Silicon, Intel GPUs and Windows: CPU only
 
         Returns:
-            Dict with 'backend', 'packages', 'extra_index_url' keys
+            Dict with 'backend', 'packages', 'extra_index_url' keys.
+            'extra_index_url' is passed to pip as ``--extra-index-url``.
         """
         priority = _get_gpu_priority()
-        primary_gpu = priority['primary_gpu']
-        system = priority['capabilities']['system']
-
-        # NVIDIA GPU - CUDA on Linux
-        if primary_gpu == 'nvidia' and system == 'linux':
-            return {
-                'backend': 'cuda',
-                'packages': ['jax[cuda12]'],
-                'extra_index_url': None
-            }
-
-        # AMD ROCm - Linux only
-        if primary_gpu == 'amd_rocm' and system == 'linux':
-            return {
-                'backend': 'rocm',
-                'packages': ['jax[rocm]'],
-                'extra_index_url': None
-            }
-
-        # Apple Silicon
-        if primary_gpu == 'apple_silicon':
-            return {
-                'backend': 'metal',
-                'packages': ['jax-metal'],
-                'extra_index_url': None
-            }
-
-        # Intel Arc (has dependency conflicts currently)
-        if primary_gpu == 'intel_arc':
-            return {
-                'backend': 'intel',
-                'packages': ['jax', 'intel-extension-for-openxla'],
-                'extra_index_url': None
-            }
-
-        # All other cases fall back to CPU
-        # This includes: NVIDIA/AMD on Windows, AMD non-ROCm, iGPUs
+        install = self._jax_install_spec(priority['primary_gpu'], priority['capabilities'])
         return {
-            'backend': 'cpu',
-            'packages': ['jax'],
-            'extra_index_url': None
+            'backend': install['backend'],
+            'packages': [install['package']],
+            'extra_index_url': install['extra_index_url']
         }
 
     def _detect_hardware_config(self) -> Dict[str, Any]:
@@ -2664,6 +2763,7 @@ class JaxHelper:
         config = {
             'system': self.system,
             'primary_gpu': priority['primary_gpu'],
+            'capabilities': caps,
             'has_nvidia_gpu': caps['nvidia'] is not None and caps['nvidia']['detected'],
             'has_amd_gpu': caps['amd'] is not None and caps['amd']['detected'],
             'has_intel_gpu': caps['intel'] is not None and caps['intel']['detected'],
@@ -2673,7 +2773,8 @@ class JaxHelper:
             'apple_silicon': caps['apple_silicon'] is not None,
             'recommended_jax_variant': 'jax[cpu]',
             'install_url': None,
-            'index_url': None
+            'index_url': None,
+            'extra_index_url': None
         }
 
         # Determine JAX variant based on hardware
@@ -2694,95 +2795,32 @@ class JaxHelper:
         Returns:
             Updated configuration with JAX variant recommendation
         """
-        if config['system'] == 'windows':
-            print("(!) The Windows jax[cuda] wheel currently does not "
-                "support numpy 2.x and therefore causes unacceptable "
-                "conflicts with other packages. As jax Windows support "
-                "matures we hope to enable the cuda wheel however at "
-                "present only CPU support is available, which is mostly "
-                "only useful for development purposes.")
-
+        cpu_warning = ("(!) Warning: performance of the CPU-only jax variant "
+                       "is slow and is intended for development use only. It "
+                       "is generally recommended that you do NOT enable jax "
+                       "optimisation in scripts that offer it!")
         if force_cpu:
             config['recommended_jax_variant'] = 'jax[cpu]'
-            print("(!) Warning: performance of the CPU-only jax variant "
-                "is slow and is intended for development use only. It "
-                "is generally recommended that you do NOT enable jax "
-                "optimisation in scripts that offer it!")
+            config['extra_index_url'] = None
+            print(cpu_warning)
             return config
 
-        # Use primary_gpu if available (from priority system)
-        primary_gpu = config.get('primary_gpu', 'cpu')
+        caps = config.get('capabilities') or {'system': config['system']}
+        install = self._jax_install_spec(config.get('primary_gpu', 'cpu'), caps)
+        if install['message']:
+            print(f"(!) {install['message']}")
 
-        # NVIDIA GPU - Linux only
-        if primary_gpu == 'nvidia' and config['system'] == 'linux':
-            config['recommended_jax_variant'] = 'jax[cuda12]'
-            print(f"Detected NVIDIA GPU as primary - will install jax[cuda12]")
-
-        # AMD ROCm GPU - Linux only
-        elif primary_gpu == 'amd_rocm' and config['system'] == 'linux':
-            config['recommended_jax_variant'] = 'jax[rocm]'
-            print("Detected ROCm-compatible AMD GPU as primary - will install jax[rocm]")
-            print("(!) AMD ROCm support in JAX is experimental - feedback appreciated!")
-
-        # AMD ROCm GPU on Windows - not supported by JAX
-        elif primary_gpu == 'amd_rocm' and config['system'] == 'windows':
-            print("(!) AMD ROCm-compatible GPU detected on Windows: unfortunately "
-                "JAX does not yet support ROCm on Windows. Falling back to CPU-only.")
+        if install['backend'] == 'cpu':
             config['recommended_jax_variant'] = 'jax[cpu]'
-
-        # Intel Arc GPU (has dependency conflicts currently)
-        elif primary_gpu == 'intel_arc':
-            print("(!) Intel Arc GPU detected as primary: unfortunately the experimental "
-                "jax plugin for Intel GPUs has dependency clashes and "
-                "still requires numpy 1.x therefore only the CPU variant "
-                "can be installed. Hopefully this will change in the "
-                "future.")
-            config['recommended_jax_variant'] = 'jax[cpu]'
-
-        # Apple Silicon
-        elif primary_gpu == 'apple_silicon':
-            config['recommended_jax_variant'] = 'jax-metal'
-            print("Detected Apple Silicon - will install jax-metal")
-            print("(!) jax Metal support on macOS is still experimental")
-
-        # Fallback cases for when priority system isn't used
-        elif config['has_nvidia_gpu'] and config['system'] == 'linux':
-            config['recommended_jax_variant'] = 'jax[cuda12]'
-            print(f"Detected NVIDIA GPU - will install jax[cuda12]")
-
-        elif config['amd_rocm_compatible'] and config['system'] == 'linux':
-            config['recommended_jax_variant'] = 'jax[rocm]'
-            print("Detected ROCm-compatible AMD GPU - will install jax[rocm]")
-            print("(!) AMD ROCm support in JAX is experimental - feedback appreciated!")
-
-        elif config['intel_is_arc']:
-            print("(!) Intel Arc GPU detected: unfortunately the experimental "
-                "jax plugin for Intel GPUs has dependency clashes and "
-                "still requires numpy 1.x therefore only the CPU variant "
-                "can be installed. Hopefully this will change in the "
-                "future.")
-            config['recommended_jax_variant'] = 'jax[cpu]'
-
-        elif config['apple_silicon']:
-            config['recommended_jax_variant'] = 'jax-metal'
-            print("Detected Apple Silicon - will install jax-metal")
-            print("(!) jax Metal support on macOS is still experimental")
-
-        # AMD or Intel iGPU - fall back to CPU
-        elif config['has_amd_gpu'] or config['has_intel_gpu']:
-            print(f"(!) GPU detected but not suitable for JAX acceleration - falling back to CPU")
-            config['recommended_jax_variant'] = 'jax[cpu]'
-
-        # Default to CPU
+            config['extra_index_url'] = None
+            print(cpu_warning)
         else:
-            config['recommended_jax_variant'] = 'jax[cpu]'
-
-        # Warn about CPU-only performance
-        if config['recommended_jax_variant'] in ['jax[cpu]', 'jax']:
-            print("(!) Warning: performance of the CPU-only jax variant "
-                "is slow and is intended for development use only. It "
-                "is generally recommended that you do NOT enable jax "
-                "optimisation in scripts that offer it!")
+            config['recommended_jax_variant'] = install['package']
+            config['extra_index_url'] = install['extra_index_url']
+            print(f"Detected {config.get('primary_gpu')} GPU as primary - will install "
+                  f"{install['package']}")
+            if install['backend'] == 'rocm':
+                print("(!) AMD ROCm support in JAX is experimental - feedback appreciated!")
 
         return config
 
@@ -2801,9 +2839,9 @@ class JaxHelper:
         Returns:
             bool: True if installation succeeded, False otherwise
         """
-        if self.is_jax_installed():
+        if self.is_jax_installed() and not force_reinstall:
             print("Jax is already installed.")
-            return
+            return True
 
         if not self.detected_config:
             self._detect_hardware_config()
@@ -2819,7 +2857,10 @@ class JaxHelper:
                 version_constraint=version_constraint,
                 from_url=self.detected_config.get('install_url'),
                 index_url=self.detected_config.get('index_url'),
-                reinstall = force_reinstall
+                reinstall=force_reinstall,
+                # A forced variant other than the detected one may not need it, but
+                # the extra index never hides a package from PyPI
+                extra_index_url=self.detected_config.get('extra_index_url')
             )
 
             self.jax_installed = self.is_jax_installed()
@@ -2896,8 +2937,9 @@ class JaxHelper:
                 raise RuntimeError(f"JAX result {jax_result} does not match numpy result {numpy_result} within tolerance")
             print("(OK) Accuracy cross-check between jax.numpy and numpy succeeded")
 
-            # Check the platform of the device that was actually used
-            if default_device.platform.lower() == 'gpu':
+            # Check the platform of the device that was actually used ('gpu', or
+            # 'cuda' / 'rocm' in some JAX versions)
+            if default_device.platform.lower() != 'cpu':
                 return True, "gpu"
             return True, "cpu"
 
@@ -2925,7 +2967,7 @@ class JaxHelper:
                 return True, "cpu"
             except Exception:
                 # If even CPU fails, something is seriously wrong
-                print("Jax test failed: {e}")
+                print(f"Jax test failed: {e}")
                 return False, None
 
     def _get_jax_info(self) -> Dict[str, Any]:
@@ -2937,11 +2979,18 @@ class JaxHelper:
         """
         try:
             import jax
+            available_backends = []
+            for backend in ('cpu', 'gpu', 'tpu'):
+                try:
+                    if jax.devices(backend):
+                        available_backends.append(backend)
+                except RuntimeError:
+                    pass
             return {
                 'version': jax.__version__,
                 'devices': [str(device) for device in jax.devices()],
                 'default_backend': jax.default_backend(),
-                'available_backends': list(jax.lib.xla_bridge.get_backend_names())
+                'available_backends': available_backends
             }
         except ImportError:
             return {'error': 'JAX not installed'}
