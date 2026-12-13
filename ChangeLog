@@ -22,6 +22,7 @@ siril-1.4.6
 * Fixed headless Siril exiting while the Python environment check was still running, leaving an orphaned python process (crash reports on macOS): the check is now only started by the first `pyscript`, and `pyscript -async`, silently ignored in scripts, is now rejected in scripts and in headless mode (#2021)
 * Fixed Ha-OIII extraction of 16-bit images with a GBRG pattern (including RGGB frames read bottom-up) producing a wrong OIII image: the blue-to-green balancing was applied to a green pixel instead of the blue one, which was left empty, also darkening the OIII values interpolated at the Ha sites
 * Fixed cached image statistics of a sequence being lost (and leaked) when several images saved their first statistics at the same time
+* Fixed planetary DFT registration starting as many FFT threads per image as the machine has processors, while already processing images in parallel
 
 **Improvements**
 * Added support for the Gaia DR4 astrometric and photometric catalogues (the Gaia DR3 ones remain supported). (!1129)
