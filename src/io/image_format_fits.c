@@ -1942,7 +1942,7 @@ int save_opened_fits(fits *f) {
 
 	save_fits_header(f);
 
-	pixel_count = f->naxes[0] * f->naxes[1] * f->naxes[2];
+	pixel_count = (size_t)f->naxes[0] * f->naxes[1] * f->naxes[2];
 
 	status = 0;
 	switch (f->bitpix) {
@@ -1972,12 +1972,12 @@ int save_opened_fits(fits *f) {
 		break;
 	case SHORT_IMG:
 		if (f->type == DATA_FLOAT) {
-			data = float_buffer_to_short(f->fdata, f->naxes[0] * f->naxes[1] * f->naxes[2]);
+			data = float_buffer_to_short(f->fdata, pixel_count);
 		} else {
 			if (f->orig_bitpix == BYTE_IMG) {
 				conv_8_to_16(f->data, pixel_count);
 			}
-			data = ushort_buffer_to_short(f->data, f->naxes[0] * f->naxes[1] * f->naxes[2]);
+			data = ushort_buffer_to_short(f->data, pixel_count);
 		}
 		if (fits_write_pix(f->fptr, TSHORT, orig, pixel_count, data, &status)) {
 			report_fits_error(status);
@@ -1988,7 +1988,7 @@ int save_opened_fits(fits *f) {
 		break;
 	case USHORT_IMG:
 		if (f->type == DATA_FLOAT) {
-			WORD *datau = float_buffer_to_ushort(f->fdata, f->naxes[0] * f->naxes[1] * f->naxes[2]);
+			WORD *datau = float_buffer_to_ushort(f->fdata, pixel_count);
 			if (fits_write_pix(f->fptr, TUSHORT, orig, pixel_count, datau, &status)) {
 				report_fits_error(status);
 				g_free(datau);
@@ -2062,7 +2062,7 @@ int save_opened_fits(fits *f) {
  */
 int copyfits(fits *from, fits *to, unsigned char oper, int layer) {
 	int depth, i;
-	size_t nbdata = from->naxes[0] * from->naxes[1];
+	size_t nbdata = (size_t)from->naxes[0] * from->naxes[1];
 
 	if ((oper & CP_EXPAND))
 		depth = 3;
@@ -2713,7 +2713,7 @@ int new_fit_image_with_data(fits **fit, int width, int height, int nblayer, data
 void fit_replace_buffer(fits *fit, void *newbuf, data_type newtype) {
 	fit->type = newtype;
 	invalidate_stats_from_fit(fit);
-	size_t nbdata = fit->naxes[0] * fit->naxes[1];
+	size_t nbdata = (size_t)fit->naxes[0] * fit->naxes[1];
 	if (newtype == DATA_USHORT) {
 		fit->bitpix = USHORT_IMG;
 		fit->orig_bitpix = USHORT_IMG;
@@ -3729,6 +3729,8 @@ int read_mask_fits_area(const gchar *name, rectangle *area, int ry, float *mask)
 	fits_get_img_size(fptr, naxis, naxes, &status);
 	if (status) {
 		report_fits_error(status);
+		int cstatus = 0;
+		fits_close_file(fptr, &cstatus);
 		return 1;
 	}
 	if (naxes[0] < area->w) {
@@ -3744,6 +3746,8 @@ int read_mask_fits_area(const gchar *name, rectangle *area, int ry, float *mask)
 	fits_read_subset(fptr, TFLOAT, fpixel, lpixel, inc, NULL, mask,	NULL, &status);
 	if (status) {
 		report_fits_error(status);
+		int cstatus = 0;
+		fits_close_file(fptr, &cstatus);
 		return 1;
 	}
 	fits_close_file(fptr, &status);
@@ -3764,7 +3768,7 @@ int read_drizz_fits_area(const gchar *name, int layer, rectangle *area, int ry, 
 	if (layer < 0)
 		return read_mask_fits_area(name, area, ry, drizz);
 	int status = 0;
-	fitsfile *fptr;
+	fitsfile *fptr = NULL;
 	int naxis = 3;
 	long fpixel[3], lpixel[3], inc[3] = { 1L, 1L , 1L};
 	long naxes[3] = { 1L, 1L, 1L};
@@ -3787,6 +3791,8 @@ int read_drizz_fits_area(const gchar *name, int layer, rectangle *area, int ry, 
 	fits_get_img_size(fptr, naxis, naxes, &status);
 	if (status) {
 		report_fits_error(status);
+		int cstatus = 0;
+		fits_close_file(fptr, &cstatus);
 		return 1;
 	}
 	if (naxes[0] < area->w) {
@@ -3805,9 +3811,10 @@ int read_drizz_fits_area(const gchar *name, int layer, rectangle *area, int ry, 
 	} else {
 		fits_read_subset(fptr, TFLOAT, fpixel, lpixel, inc, NULL, drizz, NULL, &status);
 	}
-	
 	if (status) {
 		report_fits_error(status);
+		int cstatus = 0;
+		fits_close_file(fptr, &cstatus);
 		return 1;
 	}
 	fits_close_file(fptr, &status);
