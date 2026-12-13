@@ -469,7 +469,7 @@ int apply_reg_image_hook(struct generic_seq_args *args, int out_index, int in_in
 				return 1;
 			}
 			if (cfadim != driz->cfadim || !compare_compiled_pattern(driz->cfa, p->cfa, driz->cfadim)) {
-				siril_log_color_message(_("Drizzle: CFA pattern mismatch between reference image and image #%d, using this frame's pattern.\n"), "salmon", in_index + 1);
+				siril_debug_print("Drizzle: CFA pattern mismatch between reference image and image #%d, using this frame's pattern.\n", in_index + 1);
 			}
 			p->cfadim = cfadim;
 		}
@@ -537,6 +537,8 @@ int apply_reg_image_hook(struct generic_seq_args *args, int out_index, int in_in
 		out.fdata = siril_calloc(out.naxes[2] * chansize, sizeof(float));
 		if (!out.fdata) {
 			PRINT_ALLOC_ERR;
+			clearfits(&out);
+			fit->keywords.wcslib = wcs_out; // freed with fit by the caller
 			free(p->error);
 			siril_free(p->pixmap->xmap);
 			free(p->pixmap);
@@ -554,6 +556,12 @@ int apply_reg_image_hook(struct generic_seq_args *args, int out_index, int in_in
 		output_counts->fdata = siril_calloc(output_counts->rx * output_counts->ry * output_counts->naxes[2], sizeof(float));
 		if (!output_counts->fdata) {
 			PRINT_ALLOC_ERR;
+			clearfits(output_counts);
+			free(output_counts);
+			siril_free(out.fdata);
+			out.fdata = NULL;
+			clearfits(&out);
+			fit->keywords.wcslib = wcs_out; // freed with fit by the caller
 			free(p->error);
 			siril_free(p->pixmap->xmap);
 			free(p->pixmap);
@@ -568,7 +576,19 @@ int apply_reg_image_hook(struct generic_seq_args *args, int out_index, int in_in
 		p->weights = driz->flat;
 
 		if (dobox(p)) { // Do the drizzle
-			siril_log_color_message("s\n", p->error->last_message);
+			siril_log_color_message("%s\n", "red", p->error->last_message);
+			siril_free(output_counts->fdata);
+			output_counts->fdata = NULL;
+			clearfits(output_counts);
+			free(output_counts);
+			siril_free(out.fdata);
+			out.fdata = NULL;
+			clearfits(&out);
+			fit->keywords.wcslib = wcs_out; // freed with fit by the caller
+			free(p->error);
+			siril_free(p->pixmap->xmap);
+			free(p->pixmap);
+			free(p);
 			return 1;
 		}
 		clearfits(fit);

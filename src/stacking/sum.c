@@ -114,7 +114,7 @@ static int sum_stacking_image_hook(struct generic_seq_args *args, int o, int i, 
 	float **weights = NULL;
 	float *dweights = NULL;
 	if (is_drizzle) {
-		const gchar *drizzfile = get_sequence_cache_filename(args->seq, i, "drizztmp", "fit", NULL);
+		g_autofree gchar *drizzfile = get_sequence_cache_filename(args->seq, i, "drizztmp", "fit", NULL);
 		int rx = (args->seq->is_variable) ? args->seq->imgparam[i].rx : args->seq->rx;
 		int ry = (args->seq->is_variable) ? args->seq->imgparam[i].ry : args->seq->ry;
 		rectangle drizz_area = { 0, 0, rx, ry};
@@ -123,6 +123,7 @@ static int sum_stacking_image_hook(struct generic_seq_args *args, int o, int i, 
 		if (read_drizz_fits_area(drizzfile, layer, &drizz_area, ry, dweights)) {
 			siril_log_color_message(_("Error reading one of the drizzle weights areas (%d: %d %d %d %d)\n"), "red", i + 1,
 			drizz_area.x, drizz_area.y, drizz_area.w, drizz_area.h);
+			free(dweights);
 			return ST_SEQUENCE_ERROR;
 		}
 		weights = malloc(sizeof(float *) * args->seq->nb_layers);
