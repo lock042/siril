@@ -29,6 +29,10 @@ siril-1.4.6
 * Fixed drizzle registration continuing after it failed to read the reference frame's metadata
 * Fixed square-kernel drizzle using the wrong interpolation path for pixel fractions greater than one
 * Fixed opening FITS sequences from another directory by resolving relative data paths from the .seq file's directory
+* Fixed memory leaks on drizzle registration and stacking error paths and for drizzle and mask cache file names
+* Fixed drizzle registration errors being logged as a lone "s" instead of the error message
+* Fixed a race condition when collecting frame dates in sum stacking
+* Fixed a double free and dangling image data when processing of an internal sequence (e.g. RGB composition alignment) failed for a frame
 
 **Improvements**
 * Added support for the Gaia DR4 astrometric and photometric catalogues (the Gaia DR3 ones remain supported). (!1129)
