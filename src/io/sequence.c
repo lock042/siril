@@ -1561,7 +1561,7 @@ void remove_prefixed_sequence_files(sequence *seq, const char *prefix) {
 
 void remove_prefixed_star_files(sequence *seq, const char *prefix) {
 	for (int i = 0; i < seq->number; i++) {
-		const gchar *star_filename = get_sequence_cache_filename(seq, i, "cache", "lst", prefix);
+		g_autofree gchar *star_filename = get_sequence_cache_filename(seq, i, "cache", "lst", prefix);
 		siril_log_debug("Removing %s\n", star_filename);
 		if (g_unlink(star_filename))
 			siril_log_debug("g_unlink() failed\n");
@@ -1570,7 +1570,7 @@ void remove_prefixed_star_files(sequence *seq, const char *prefix) {
 
 void remove_prefixed_drizzle_files(sequence *seq, const char *prefix) {
 	for (int i = 0; i < seq->number; i++) {
-		const gchar *drizzle_filename = get_sequence_cache_filename(seq, i, "drizztmp", "fit", prefix);
+		g_autofree gchar *drizzle_filename = get_sequence_cache_filename(seq, i, "drizztmp", "fit", prefix);
 		siril_log_debug("Removing %s\n", drizzle_filename);
 		if (g_unlink(drizzle_filename))
 			siril_log_debug("g_unlink() failed\n");

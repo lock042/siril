@@ -339,8 +339,14 @@ gpointer generic_sequence_worker(gpointer p) {
 				gui_iface.set_progress((float)progress / nb_framesf, NULL);
 			}
 			if (args->seq->type == SEQ_INTERNAL) {
-				fit->data = NULL;
-				fit->fdata = NULL;
+				/* Only detach the buffers still shared with the internal
+				 * sequence: one the hook allocated in their place belongs
+				 * to fit and is freed by clearfits(). */
+				fits *src = args->seq->internal_fits[input_idx];
+				if (fit->data == src->data)
+					fit->data = NULL;
+				if (fit->fdata == src->fdata)
+					fit->fdata = NULL;
 			}
 			clearfits(fit);
 			free(fit);
