@@ -41,7 +41,7 @@ siril-1.4.6
 **Improvements**
 * Added support for the Gaia DR4 astrometric and photometric catalogues (the Gaia DR3 ones remain supported). (!1129)
 * Added a choice of mirror servers for SIMBAD and VizieR queries in the preferences, for when the CDS in Strasbourg is unavailable
-* sirilpy TorchHelper now installs PyTorch for AMD GPUs from AMD's ROCm package index on both Linux and Windows, built for the GPU's architecture, supporting RDNA1 (RX 5000) and later GPUs including RX 9000 and recent integrated GPUs, and adds check_prerequisites() and list_install_options() for GPU management scripts
+* sirilpy TorchHelper now installs PyTorch for AMD GPUs from AMD's ROCm package index on both Linux and Windows, built for the GPU's architecture, supporting RDNA1 (RX 5000) and later GPUs including RX 9000 and recent integrated GPUs, and adds check_prerequisites() and list_install_options() for GPU management scripts; if the ROCm build cannot use the GPU, CPU-only PyTorch is installed instead
 
 siril-1.4.5
 10/28/26

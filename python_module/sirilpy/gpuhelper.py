@@ -1840,6 +1840,7 @@ class TorchHelper:
             backend_info['cuda_version'] = cuda_version
             backend_info['extra_index_url'] = f'https://download.pytorch.org/whl/{cuda_version}'
 
+        is_rocm = backend_info['backend'] == 'rocm'
         prereqs = self.check_prerequisites(backend_info)
         for warning in prereqs['warnings']:
             print(f"Warning: {warning}")
@@ -1848,7 +1849,8 @@ class TorchHelper:
                 print(f"Error: {error}")
             print(f"The {backend_info['backend']} backend cannot be installed: falling back to "
                   "CPU-only PyTorch")
-            backend_info = self._cpu_backend()
+            backend_info = self._cpu_backend(cpu_only_build=is_rocm)
+            is_rocm = False
 
         print(f"Installing PyTorch with backend: {backend_info['backend']}")
         if backend_info['cuda_version']:
@@ -1860,10 +1862,75 @@ class TorchHelper:
                 extra_index_url=backend_info['extra_index_url'],
                 packages=backend_info['packages']
             )
-            return True
         except Exception as e:
             print(f"Error installing Torch: {e}")
+            if not is_rocm:
+                return False
+            reason = "the ROCm build of PyTorch could not be installed"
+        else:
+            if not is_rocm:
+                return True
+            # ROCm support depends on the GPU driver and, on Windows, the OS
+            # version, which cannot all be checked beforehand: make sure torch
+            # actually works with the GPU, rather than leave a script with a
+            # torch that cannot even be imported
+            ok, detail = self._check_installed_torch_gpu()
+            if ok:
+                print("OK: PyTorch can use the AMD GPU")
+                return True
+            reason = f"the ROCm build of PyTorch cannot use the GPU ({detail})"
+
+        print(f"Warning: {reason}: replacing it with CPU-only PyTorch")
+        try:
+            self.uninstall_torch()
+            cpu_backend = self._cpu_backend(cpu_only_build=True)
+            self.install_torch(
+                extra_index_url=cpu_backend['extra_index_url'],
+                packages=cpu_backend['packages']
+            )
+            return True
+        except Exception as e:
+            print(f"Error installing CPU-only Torch: {e}")
             return False
+
+    def _check_installed_torch_gpu(self, timeout: int = 300) -> Tuple[bool, str]:
+        """
+        Run test_torch() in a new Python process to check that the installed torch
+        can be imported and computes correctly on the GPU. It must not be run in
+        this process: if importing torch fails partway, the broken module stays
+        loaded here, and on Windows its DLLs stay locked so that it cannot be
+        uninstalled and replaced.
+
+        Returns:
+            (True, '') if the GPU works, otherwise (False, a short reason)
+        """
+        code = ("import sys\n"
+                "from sirilpy.gpuhelper import TorchHelper\n"
+                "sys.exit(0 if TorchHelper().test_torch() else 1)\n")
+        # Make the new process import this sirilpy, not another installed copy
+        env = os.environ.copy()
+        sirilpy_parent = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env['PYTHONPATH'] = os.pathsep.join(
+            p for p in [sirilpy_parent, env.get('PYTHONPATH')] if p)
+        try:
+            result = subprocess.run([sys.executable, '-c', code], capture_output=True,
+                                    text=True, timeout=timeout, check=False, env=env)
+        except subprocess.TimeoutExpired:
+            return False, f"the test did not finish within {timeout}s"
+        except OSError as e:
+            return False, f"the test could not be run: {e}"
+
+        if result.returncode == 0:
+            return True, ''
+        # Report the exception that ended the test, or else its last finding
+        stderr = result.stderr.strip().splitlines()
+        if 'Traceback (most recent call last):' in stderr:
+            return False, stderr[-1]
+        findings = [line.strip() for line in result.stdout.splitlines()
+                    if line.strip().startswith(('(x)', '(!)'))]
+        if findings:
+            return False, findings[-1]
+        return False, stderr[-1] if stderr else f"exit code {result.returncode}"
 
     def _rocm_backend(self, gfx_target: Optional[str]) -> Dict[str, Any]:
         """
@@ -1887,12 +1954,20 @@ class TorchHelper:
             'gfx_target': gfx_target
         }
 
-    def _cpu_backend(self) -> Dict[str, Any]:
-        """Installation parameters for CPU-only PyTorch."""
+    def _cpu_backend(self, cpu_only_build: bool = False) -> Dict[str, Any]:
+        """
+        Installation parameters for CPU-only PyTorch.
+
+        Args:
+            cpu_only_build: Install from PyTorch's CPU-only index. Otherwise the
+                            default PyPI package is installed, which on Linux is
+                            the much larger CUDA build.
+        """
         return {
             'backend': 'cpu',
             'cuda_version': None,
-            'extra_index_url': None,
+            'extra_index_url': ('https://download.pytorch.org/whl/cpu'
+                                if cpu_only_build and self.system != 'darwin' else None),
             'packages': ['torch', 'torchvision']
         }
 
