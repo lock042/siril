@@ -453,8 +453,15 @@ sequence * readseqfile(const char *name){
 					static const char *fitseq_ext[] = { ".fit", ".fits", ".fts", ".fit.fz", ".fits.fz", ".fts.fz", NULL };
 					// We only look for lowercase extensions as FITSEQ will only have been created by Siril, and should
 					// have used a lowercase extensions set in com.pref.ext
+					g_autofree gchar *dir = g_path_get_dirname(seqfilename);
+					g_autofree gchar *base = g_path_get_basename(filename);
+					g_autofree gchar *descriptor = g_path_get_basename(seqfilename);
+					g_autofree gchar *expected = g_strconcat(base, ".seq", NULL);
+					// writeseqfile() can include the descriptor's directory in the stored sequence name.
+					g_autofree gchar *prefix = g_path_is_absolute(filename) ? g_strdup(filename) :
+							g_build_filename(dir, !strcmp(descriptor, expected) ? base : filename, NULL);
 					while (fitseq_ext[i]) {
-						GString *fileString = g_string_new(filename);
+						GString *fileString = g_string_new(prefix);
 						g_string_append(fileString, fitseq_ext[i++]);
 						gchar *test_filename = g_string_free(fileString, FALSE);
 						if (g_file_test(test_filename, G_FILE_TEST_EXISTS) && !fitseq_open(test_filename, seq->fitseq_file, READONLY)) {
