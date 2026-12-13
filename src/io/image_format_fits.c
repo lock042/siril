@@ -3729,6 +3729,8 @@ int read_mask_fits_area(const gchar *name, rectangle *area, int ry, float *mask)
 	fits_get_img_size(fptr, naxis, naxes, &status);
 	if (status) {
 		report_fits_error(status);
+		int cstatus = 0;
+		fits_close_file(fptr, &cstatus);
 		return 1;
 	}
 	if (naxes[0] < area->w) {
@@ -3744,6 +3746,8 @@ int read_mask_fits_area(const gchar *name, rectangle *area, int ry, float *mask)
 	fits_read_subset(fptr, TFLOAT, fpixel, lpixel, inc, NULL, mask,	NULL, &status);
 	if (status) {
 		report_fits_error(status);
+		int cstatus = 0;
+		fits_close_file(fptr, &cstatus);
 		return 1;
 	}
 	fits_close_file(fptr, &status);
@@ -3764,7 +3768,7 @@ int read_drizz_fits_area(const gchar *name, int layer, rectangle *area, int ry, 
 	if (layer < 0)
 		return read_mask_fits_area(name, area, ry, drizz);
 	int status = 0;
-	fitsfile *fptr;
+	fitsfile *fptr = NULL;
 	int naxis = 3;
 	long fpixel[3], lpixel[3], inc[3] = { 1L, 1L , 1L};
 	long naxes[3] = { 1L, 1L, 1L};
@@ -3787,6 +3791,8 @@ int read_drizz_fits_area(const gchar *name, int layer, rectangle *area, int ry, 
 	fits_get_img_size(fptr, naxis, naxes, &status);
 	if (status) {
 		report_fits_error(status);
+		int cstatus = 0;
+		fits_close_file(fptr, &cstatus);
 		return 1;
 	}
 	if (naxes[0] < area->w) {
@@ -3805,9 +3811,10 @@ int read_drizz_fits_area(const gchar *name, int layer, rectangle *area, int ry, 
 	} else {
 		fits_read_subset(fptr, TFLOAT, fpixel, lpixel, inc, NULL, drizz, NULL, &status);
 	}
-	
 	if (status) {
 		report_fits_error(status);
+		int cstatus = 0;
+		fits_close_file(fptr, &cstatus);
 		return 1;
 	}
 	fits_close_file(fptr, &status);

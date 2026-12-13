@@ -323,8 +323,14 @@ gpointer generic_sequence_worker(gpointer p) {
 				set_progress_bar_data(NULL, (float)progress / nb_framesf);
 			}
 			if (args->seq->type == SEQ_INTERNAL) {
-				fit->data = NULL;
-				fit->fdata = NULL;
+				/* Only detach the buffers still shared with the internal
+				 * sequence: one the hook allocated in their place belongs
+				 * to fit and is freed by clearfits(). */
+				fits *src = args->seq->internal_fits[input_idx];
+				if (fit->data == src->data)
+					fit->data = NULL;
+				if (fit->fdata == src->fdata)
+					fit->fdata = NULL;
 			}
 			clearfits(fit);
 			free(fit);
