@@ -2199,7 +2199,7 @@ int save_opened_fits(fits *f) {
 
 	save_fits_header(f);
 
-	pixel_count = f->naxes[0] * f->naxes[1] * f->naxes[2];
+	pixel_count = (size_t)f->naxes[0] * f->naxes[1] * f->naxes[2];
 
 	status = 0;
 	gui_iface.set_progress(PROGRESS_RESET, _("Saving FITS"));
@@ -2230,12 +2230,12 @@ int save_opened_fits(fits *f) {
 		break;
 	case SHORT_IMG:
 		if (f->type == DATA_FLOAT) {
-			data = float_buffer_to_short(f->fdata, f->naxes[0] * f->naxes[1] * f->naxes[2]);
+			data = float_buffer_to_short(f->fdata, pixel_count);
 		} else {
 			if (f->orig_bitpix == BYTE_IMG) {
 				conv_8_to_16(f->data, pixel_count);
 			}
-			data = ushort_buffer_to_short(f->data, f->naxes[0] * f->naxes[1] * f->naxes[2]);
+			data = ushort_buffer_to_short(f->data, pixel_count);
 		}
 		if (write_pix_chunked(f->fptr, TSHORT, data, sizeof(signed short), pixel_count, f->naxes[0], &status)) {
 			report_fits_error(status);
@@ -2246,7 +2246,7 @@ int save_opened_fits(fits *f) {
 		break;
 	case USHORT_IMG:
 		if (f->type == DATA_FLOAT) {
-			WORD *datau = float_buffer_to_ushort(f->fdata, f->naxes[0] * f->naxes[1] * f->naxes[2]);
+			WORD *datau = float_buffer_to_ushort(f->fdata, pixel_count);
 			if (write_pix_chunked(f->fptr, TUSHORT, datau, sizeof(WORD), pixel_count, f->naxes[0], &status)) {
 				report_fits_error(status);
 				g_free(datau);
@@ -2332,7 +2332,7 @@ static inline void ffit_clone_without_lock(fits *dst, const fits *src) {
 
 int copyfits(fits *from, fits *to, unsigned int oper, int layer) {
 	int depth, i;
-	size_t nbdata = from->naxes[0] * from->naxes[1];
+	size_t nbdata = (size_t)from->naxes[0] * from->naxes[1];
 
 	if ((oper & CP_EXPAND))
 		depth = 3;
@@ -3050,7 +3050,7 @@ int new_fit_image_with_data(fits **fit, int width, int height, int nblayer, data
 void fit_replace_buffer(fits *fit, void *newbuf, data_type newtype) {
 	fit->type = newtype;
 	invalidate_stats_from_fit(fit);
-	size_t nbdata = fit->naxes[0] * fit->naxes[1];
+	size_t nbdata = (size_t)fit->naxes[0] * fit->naxes[1];
 	if (newtype == DATA_USHORT) {
 		fit->bitpix = USHORT_IMG;
 		fit->orig_bitpix = USHORT_IMG;

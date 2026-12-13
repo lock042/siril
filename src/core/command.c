@@ -11055,7 +11055,8 @@ int process_register(int nb) {
 			sensor_pattern pattern = get_cfa_pattern_index_from_string(preffit->keywords.bayer_pattern);
 			if (pattern < BAYER_FILTER_MIN || pattern > BAYER_FILTER_MAX) {
 				siril_log_error(_("Cannot use drizzle on non-bayer sensors, aborting.\n"));
-				clearfits(preffit);
+				if (preffit != gfit)
+					clearfits(preffit);
 				goto terminate_register_on_error;
 			}
 			driz->is_bayer = TRUE;
@@ -11519,12 +11520,14 @@ int process_seq_applyreg(int nb) {
 			sensor_pattern pattern = get_cfa_pattern_index_from_string(preffit->keywords.bayer_pattern);
 			if (pattern < BAYER_FILTER_MIN || pattern > BAYER_FILTER_MAX) {
 				siril_log_error(_("Cannot use drizzle on non-bayer sensors, aborting.\n"));
-				clearfits(preffit);
+				if (preffit != gfit)
+					clearfits(preffit);
 				goto terminate_register_on_error;
 			}
 			driz->is_bayer = TRUE;
 		}
-		clearfits(preffit);
+		if (preffit != gfit)
+			clearfits(preffit);
 	} else {
 		free(driz);
 		driz = NULL;
