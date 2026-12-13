@@ -27,6 +27,7 @@ siril-1.5.0
 * Fixed drizzle registration continuing after it failed to read the reference frame's metadata
 * Fixed square-kernel drizzle using the wrong interpolation path for pixel fractions greater than one
 * Fixed opening FITS sequences from another directory by resolving relative data paths from the .seq file's directory
+* Fixed Ha-OIII extraction of 16-bit images with a GBRG pattern (including RGGB frames read bottom-up) producing a wrong OIII image: the blue-to-green balancing was applied to a green pixel instead of the blue one, which was left empty, also darkening the OIII values interpolated at the Ha sites
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
