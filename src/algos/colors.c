@@ -1312,10 +1312,10 @@ int pos_to_neg(fits *fit) {
 	return 0;
 }
 
-void ccm_float(fits *fit, ccm matrix, float power) {
+static void ccm_float(fits *fit, ccm matrix, float power, int threads) {
 	size_t npixels = fit->rx * fit->ry;
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 	for (size_t i = 0 ; i < npixels ; i++) {
 		float r = fit->fpdata[RLAYER][i] * matrix[0][0] + fit->fpdata[GLAYER][i] * matrix[0][1] + fit->fpdata[BLAYER][i] * matrix[0][2];
@@ -1327,12 +1327,12 @@ void ccm_float(fits *fit, ccm matrix, float power) {
 	}
 }
 
-void ccm_ushort(fits *fit, ccm matrix, float power) {
+static void ccm_ushort(fits *fit, ccm matrix, float power, int threads) {
 	size_t npixels = fit->rx * fit->ry;
 	float norm = USHRT_MAX_SINGLE;
 	float invnorm = 1.f / norm;
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 	for (size_t i = 0 ; i < npixels ; i++) {
 		float r = (float) fit->pdata[RLAYER][i] * matrix[0][0] + (float) fit->pdata[GLAYER][i] * matrix[0][1] + (float) fit->pdata[BLAYER][i] * matrix[0][2];
@@ -1370,12 +1370,12 @@ void free_ccm_data(void *ptr) {
 }
 
 /* Main CCM calculation function */
-int ccm_calc(fits *fit, ccm matrix, float power) {
+int ccm_calc(fits *fit, ccm matrix, float power, int threads) {
 	// We require a 3-channel FITS
 	if (!isrgb(fit))
 		return 1;
 
-	fit->type == DATA_FLOAT ? ccm_float(fit, matrix, power) : ccm_ushort(fit, matrix, power);
+	fit->type == DATA_FLOAT ? ccm_float(fit, matrix, power, threads) : ccm_ushort(fit, matrix, power, threads);
 	return 0;
 }
 
@@ -1399,8 +1399,8 @@ gchar *ccm_log_hook(gpointer p, log_hook_detail detail) {
 }
 
 /* CCM processing function with logging */
-static int ccm_process(struct ccm_data *args, fits *fit) {
-	return ccm_calc(fit, args->matrix, args->power);
+static int ccm_process(struct ccm_data *args, fits *fit, int threads) {
+	return ccm_calc(fit, args->matrix, args->power, threads);
 }
 
 /* The actual CCM processing hook for generic_image_worker */
@@ -1408,7 +1408,7 @@ int ccm_single_image_hook(struct generic_img_args *args, fits *fit, int nb_threa
 	struct ccm_data *params = (struct ccm_data *)args->user;
 	if (!params)
 		return 1;
-	return ccm_process(params, fit);
+	return ccm_process(params, fit, nb_threads);
 }
 
 /* Create and launch CCM processing */
@@ -1465,7 +1465,7 @@ int ccm_process_with_worker(ccm matrix, float power) {
 int ccm_image_hook(struct generic_seq_args *args, int o, int i, fits *fit,
 		rectangle *_, int threads) {
 	struct ccm_data *c_args = (struct ccm_data*) args->user;
-	int ret = ccm_calc(fit, c_args->matrix, c_args->power);
+	int ret = ccm_calc(fit, c_args->matrix, c_args->power, threads);
 	if (ret) {
 		siril_log_error(_("Color Conversion Matrices can only be applied to 3-channel images.\n"));
 	}

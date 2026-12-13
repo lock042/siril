@@ -295,6 +295,11 @@ gpointer generic_sequence_worker(gpointer p) {
 			}
 		}
 		nb_subthreads = threads_per_image[thread_id];
+		/* Parallel regions without a num_threads clause, such as the
+		 * demosaicing in librtprocess (debayer on read or in hooks), would
+		 * otherwise each use all processors. Set inside the frame's task, this
+		 * does not affect the calling thread. */
+		omp_set_num_threads(nb_subthreads);
 #endif
 
 		gboolean read_image = args->image_read_hook ? args->image_read_hook(args, input_idx) : TRUE;

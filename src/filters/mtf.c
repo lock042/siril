@@ -58,7 +58,7 @@ void apply_linked_mtf_to_fits(fits *from, fits *to, struct mtf_params params, gb
 	const size_t layersize = from->naxes[0] * from->naxes[1];
 	g_assert(from->type == to->type);
 #ifdef _OPENMP
-	int threads = min(com.max_thread, 2); // not worth using many threads here
+	int threads = multithreaded ? min(com.max_thread, 2) : 1; // not worth using many threads here
 #endif
 	if (from->type == DATA_USHORT) {
 		float norm = (float)get_normalized_value(from);
@@ -147,7 +147,7 @@ void apply_linked_pseudoinverse_mtf_to_fits(fits *from, fits *to, struct mtf_par
 
 	const gboolean do_channel[3] = { params.do_red, params.do_green, params.do_blue };
 #ifdef _OPENMP
-	int threads = min(com.max_thread, 2); // not worth using many threads here
+	int threads = multithreaded ? min(com.max_thread, 2) : 1; // not worth using many threads here
 #endif
 	siril_log_message(_("Applying inverse MTF with values %f, %f, %f\n"),
 			params.shadows, params.midtones, params.highlights);
@@ -205,7 +205,7 @@ void apply_unlinked_pseudoinverse_mtf_to_fits(fits *from, fits *to, struct mtf_p
 	const size_t layersize = from->naxes[0] * from->naxes[1];
 	g_assert(from->type == to->type);
 #ifdef _OPENMP
-	int threads = min(com.max_thread, 2); // not worth using many threads here
+	int threads = multithreaded ? min(com.max_thread, 2) : 1; // not worth using many threads here
 #endif
 
 	// Log the parameters for each channel
@@ -370,7 +370,11 @@ int find_linked_midtones_balance_default(fits *fit, struct mtf_params *result) {
 }
 
 void apply_unlinked_mtf_to_fits(fits *from, fits *to, struct mtf_params *params) {
-	int threads = com.max_thread;
+	apply_unlinked_mtf_to_fits_threads(from, to, params, com.max_thread);
+}
+
+/* same, with a given number of threads, for use in sequence image hooks */
+void apply_unlinked_mtf_to_fits_threads(fits *from, fits *to, struct mtf_params *params, int threads) {
 	g_assert(from->naxes[2] == 1 || from->naxes[2] == 3);
 	const size_t ndata = from->naxes[0] * from->naxes[1];
 	g_assert(from->type == to->type);
@@ -389,7 +393,7 @@ void apply_unlinked_mtf_to_fits(fits *from, fits *to, struct mtf_params *params)
 				lut[i] = roundf_to_WORD(USHRT_MAX_SINGLE * MTFp(i * invnorm, params[chan]));
 			}
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 			for (size_t i = 0; i < ndata; i++) {
 				to->pdata[chan][i] = lut[from->pdata[chan][i]];
@@ -404,7 +408,7 @@ void apply_unlinked_mtf_to_fits(fits *from, fits *to, struct mtf_params *params)
 			float m_minus_1 = m - 1.f;
 			float two_m_minus_1 = 2.f * m - 1.f;
 #ifdef _OPENMP
-#pragma omp parallel for simd num_threads(com.max_thread) schedule(static) if (threads > 1)
+#pragma omp parallel for simd num_threads(threads) schedule(static) if (threads > 1)
 #endif
 			for (size_t i = 0; i < ndata; i++) {
 				float xp = fmaxf(0.f, fminf((from->fpdata[chan][i] - lo) * inv_range, 1.f));
@@ -417,13 +421,18 @@ void apply_unlinked_mtf_to_fits(fits *from, fits *to, struct mtf_params *params)
 }
 
 int find_unlinked_midtones_balance(fits *fit, float shadows_clipping, float target_bg, struct mtf_params *results) {
+	return find_unlinked_midtones_balance_threads(fit, shadows_clipping, target_bg, results, MULTI_THREADED);
+}
+
+/* same, with a given threading, for use in sequence image hooks */
+int find_unlinked_midtones_balance_threads(fits *fit, float shadows_clipping, float target_bg, struct mtf_params *results, threading_type threads) {
 	int i, invertedChannels = 0;
 	imstats *stat[3];
 
 	int nb_channels = (int)fit->naxes[2];
 
 	int retval = compute_all_channels_statistics_single_image(fit,
-			STATS_BASIC | STATS_MAD, MULTI_THREADED, stat);
+			STATS_BASIC | STATS_MAD, threads, stat);
 	for (i = 0; i < nb_channels; ++i) {
 		if (retval) {
 			results[i].shadows = 0.0f;
@@ -482,6 +491,11 @@ int find_unlinked_midtones_balance(fits *fit, float shadows_clipping, float targ
 int find_unlinked_midtones_balance_default(fits *fit, struct mtf_params *results) {
 	return find_unlinked_midtones_balance(fit,
 			AS_DEFAULT_SHADOWS_CLIPPING, AS_DEFAULT_TARGET_BACKGROUND, results);
+}
+
+int find_unlinked_midtones_balance_default_threads(fits *fit, struct mtf_params *results, threading_type threads) {
+	return find_unlinked_midtones_balance_threads(fit,
+			AS_DEFAULT_SHADOWS_CLIPPING, AS_DEFAULT_TARGET_BACKGROUND, results, threads);
 }
 
 /* ── MTF data lifecycle (moved from gui/histogram.c) ───────────────────── */

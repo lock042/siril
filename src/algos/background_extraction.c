@@ -712,8 +712,9 @@ static GSList *generate_samples_random(fits *fit, int nb_samples, int size,
 	fits *tmp = NULL;
 	new_fit_image_with_data(&tmp, fit->rx, fit->ry, 1, DATA_FLOAT, (void*) image);
 	struct mtf_params params;
-	find_unlinked_midtones_balance_default(tmp, &params);
-	apply_unlinked_mtf_to_fits(tmp, tmp, &params);
+	find_unlinked_midtones_balance_default_threads(tmp, &params, threads);
+	threading_type mtf_threads = threads;
+	apply_unlinked_mtf_to_fits_threads(tmp, tmp, &params, check_threading(&mtf_threads));
 	tmp->fdata = NULL;
 	clearfits(tmp);
 	free(tmp);

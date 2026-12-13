@@ -452,7 +452,7 @@ int star_align_image_hook(struct generic_seq_args *args, int out_index, int in_i
 
 		// peaking or using cached list in lst(if no selection is made)
 		// For now selection is using com.selection
-		struct starfinder_data *sf_data = findstar_image_worker(regargs->sfargs, -1, in_index, fit, NULL, com.max_thread);
+		struct starfinder_data *sf_data = findstar_image_worker(regargs->sfargs, -1, in_index, fit, NULL, threads);
 		if (sf_data) {
 			stars = *sf_data->stars;
 			nb_stars = *sf_data->nb_stars;

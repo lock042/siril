@@ -23,8 +23,11 @@ int find_linked_midtones_balance(fits *fit, float shadows_clipping, float target
 int find_linked_midtones_balance_default(fits *fit, struct mtf_params *result); // with default args
 
 void apply_unlinked_mtf_to_fits(fits *from, fits *to, struct mtf_params *params);
+void apply_unlinked_mtf_to_fits_threads(fits *from, fits *to, struct mtf_params *params, int threads);
 int find_unlinked_midtones_balance(fits *fit, float shadows_clipping, float target_bg, struct mtf_params *results);
+int find_unlinked_midtones_balance_threads(fits *fit, float shadows_clipping, float target_bg, struct mtf_params *results, threading_type threads);
 int find_unlinked_midtones_balance_default(fits *fit, struct mtf_params *results);
+int find_unlinked_midtones_balance_default_threads(fits *fit, struct mtf_params *results, threading_type threads);
 
 /* Forward declaration so the parameter tag has file scope. */
 struct mtf_data;

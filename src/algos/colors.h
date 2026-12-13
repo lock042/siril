@@ -85,7 +85,7 @@ void background_neutralize(fits* fit, rectangle black_selection);
 void get_coeff_for_wb(fits *fit, rectangle white, rectangle black,
 		double kw[], double bg[], double norm, double low, double high);
 int calibrate(fits *fit, int layer, double kw, double bg, double norm);
-int ccm_calc(fits *fit, ccm matrix, float power);
+int ccm_calc(fits *fit, ccm matrix, float power, int threads);
 void apply_ccm_to_sequence(struct ccm_data *ccm_args);
 void free_ccm_data(void *ptr);
 struct ccm_data *new_ccm_data();

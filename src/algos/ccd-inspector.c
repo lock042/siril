@@ -180,11 +180,11 @@ int draw_sensor_tilt(fits *fit) {
 	return 0;
 }
 
-static int compute_tilt_to_image(image *im, struct tilt_data *t_args) {
+static int compute_tilt_to_image(image *im, struct tilt_data *t_args, int threads) {
 	int nbstars = 0;
 	int layer = im->fit->naxes[2] > 1 ? GLAYER : RLAYER;
 
-	psf_star **stars = peaker(im, layer, &com.pref.starfinder_conf, &nbstars, NULL, FALSE, FALSE, MAX_STARS_FITTED, com.pref.starfinder_conf.profile, com.max_thread);
+	psf_star **stars = peaker(im, layer, &com.pref.starfinder_conf, &nbstars, NULL, FALSE, FALSE, MAX_STARS_FITTED, com.pref.starfinder_conf.profile, threads);
 
 	float m = 0;
 	float m1 = 0;
@@ -254,7 +254,7 @@ static int tilt_image_hook(struct generic_seq_args *args, int o, int i, fits *fi
 	struct tilt_data *t_args = (struct tilt_data*) args->user;
 
 	image im = { .fit = fit, .from_seq = args->seq, .index_in_seq = i };
-	return compute_tilt_to_image(&im, t_args);
+	return compute_tilt_to_image(&im, t_args, threads);
 }
 
 void apply_tilt_to_sequence(struct tilt_data *tilt_args) {

@@ -390,7 +390,7 @@ float curve_lab_chroma_norm(float r, float g, float b) {
 // LUT GENERATION
 // ------------------------------------------------------------------------
 
-static void generate_lut(GList *points, enum curve_algorithm algo, float *lut_out) {
+static void generate_lut(GList *points, enum curve_algorithm algo, float *lut_out, gboolean multithreaded) {
 	cubic_spline_data cubic;
 	akima_spline_data akima;
 	double slopes[MAX_POINTS];
@@ -400,7 +400,7 @@ static void generate_lut(GList *points, enum curve_algorithm algo, float *lut_ou
 	else linear_fit(points, slopes);
 
 	#ifdef _OPENMP
-	#pragma omp parallel for schedule(static)
+	#pragma omp parallel for num_threads(com.max_thread) schedule(static) if(multithreaded)
 	#endif
 	for (int i = 0; i < LUT_SIZE; i++) {
 		float x = (float)i / (float)(LUT_SIZE - 1);
@@ -473,7 +473,7 @@ void apply_curve(fits *from, fits *to, struct curve_params *params, gboolean mul
 
 		caches[c].active = !is_identity;
 		if (caches[c].active)
-			generate_lut(cfg->points, params->algorithm, caches[c].lut);
+			generate_lut(cfg->points, params->algorithm, caches[c].lut, multithreaded);
 	}
 
 	#define MIX(orig, new_val, mask_val) ((orig) * (1.0f - (mask_val)) + (new_val) * (mask_val))
