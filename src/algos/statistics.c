@@ -1027,11 +1027,16 @@ int compute_all_channels_statistics_seqimage(sequence *seq, int image_index, fit
 		int threads = check_threading(&threading);
 		int channels_per_thread = required_computations;
 		int *threads_per_thread = NULL;
+		int saved_max_levels = omp_get_max_active_levels();
 		if (threads > 1) {
 			if (threads >= required_computations) {
 				channels_per_thread = 1;
 				threads_per_thread = compute_thread_distribution(required_computations, threading);
-				omp_set_max_active_levels(INT_MAX);	// to be done at each level
+				/* channels, then the statistics within each channel: two
+				 * levels below the current one. Restored below, so that
+				 * this does not leak into the calling thread. */
+				if (saved_max_levels < omp_get_active_level() + 2)
+					omp_set_max_active_levels(omp_get_active_level() + 2);
 				if ((omp_get_max_active_levels() < 2) && threads_per_thread[0] > 1)
 					siril_log_message(_("Threading statistics computation per channel, but enabling threading in channels too is not supported.\n"));
 				else siril_log_debug("threading statistics computation per channel (at most %d threads each)\n", threads_per_thread[0]);
@@ -1064,6 +1069,7 @@ int compute_all_channels_statistics_seqimage(sequence *seq, int image_index, fit
 
 #ifdef _OPENMP
 		free(threads_per_thread);
+		omp_set_max_active_levels(saved_max_levels);
 #endif
 
 		if (seq->type != SEQ_INTERNAL && fit == &local_fit)
@@ -1097,11 +1103,16 @@ int compute_all_channels_statistics_single_image(fits *fit, int option,
 	int threads = check_threading(&threading);
 	int channels_per_thread = required_computations;
 	int *threads_per_thread = NULL;
+	int saved_max_levels = omp_get_max_active_levels();
 	if (threads > 1) {
 		if (threads >= required_computations) {
 			channels_per_thread = 1;
 			threads_per_thread = compute_thread_distribution(required_computations, threading);
-			omp_set_max_active_levels(INT_MAX);	// to be done at each level
+			/* channels, then the statistics within each channel: two
+			 * levels below the current one. Restored below, so that
+			 * this does not leak into the calling thread. */
+			if (saved_max_levels < omp_get_active_level() + 2)
+				omp_set_max_active_levels(omp_get_active_level() + 2);
 			if ((omp_get_max_active_levels() < 2) && threads_per_thread[0] > 1)
 				siril_log_message(_("Threading statistics computation per channel, but enabling threading in channels too is not supported.\n"));
 			else siril_log_debug("threading statistics computation per channel (at most %d threads each)\n", threads_per_thread[0]);
@@ -1132,6 +1143,7 @@ int compute_all_channels_statistics_single_image(fits *fit, int option,
 
 #ifdef _OPENMP
 	free(threads_per_thread);
+	omp_set_max_active_levels(saved_max_levels);
 #endif
 
 	return retval;
