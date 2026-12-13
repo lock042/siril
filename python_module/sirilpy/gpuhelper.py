@@ -19,7 +19,7 @@ import platform
 import tempfile
 import importlib
 import subprocess
-from typing import Tuple, Optional, Dict, Any
+from typing import Tuple, Optional, Dict, Any, List
 from packaging import version as pkg_version
 import requests
 import numpy as np
@@ -83,15 +83,16 @@ def _try_torch_cuda_version():
         print("Unable to confirm CUDA availability")
         return "0.0"
 
-def _get_windows_gpu_info(vendor_filter: str) -> Optional[str]:
+def _get_windows_gpu_names(vendor_filter: str) -> List[str]:
     """
-    Helper function to get GPU name from Windows using PowerShell.
+    Helper function to get the names of all GPUs matching a vendor from Windows
+    using PowerShell.
 
     Args:
         vendor_filter: Vendor name to filter for (e.g., 'NVIDIA', 'AMD', 'Intel')
 
     Returns:
-        GPU name string if found, None otherwise
+        List of GPU name strings, empty if none found
     """
     try:
         # More reliable PowerShell command that returns just the Name property
@@ -102,16 +103,25 @@ def _get_windows_gpu_info(vendor_filter: str) -> Optional[str]:
 
         output = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL)
 
-        if output.strip():
-            # Split by newlines and filter out empty lines
-            gpu_names = [line.strip() for line in output.strip().split('\n') if line.strip()]
-            if gpu_names:
-                # Return the first GPU found
-                return gpu_names[0]
+        # Split by newlines and filter out empty lines
+        return [line.strip() for line in output.strip().split('\n') if line.strip()]
     except (subprocess.SubprocessError, FileNotFoundError, Exception):
         pass
 
-    return None
+    return []
+
+def _get_windows_gpu_info(vendor_filter: str) -> Optional[str]:
+    """
+    Helper function to get GPU name from Windows using PowerShell.
+
+    Args:
+        vendor_filter: Vendor name to filter for (e.g., 'NVIDIA', 'AMD', 'Intel')
+
+    Returns:
+        GPU name string if found (the first one if there are several), None otherwise
+    """
+    gpu_names = _get_windows_gpu_names(vendor_filter)
+    return gpu_names[0] if gpu_names else None
 
 def _detect_nvidia_gpu(system):
     """
@@ -336,30 +346,47 @@ def _determine_cuda_version_for_gpu(gpu_name: str, compute_cap: Optional[str] = 
     return 'cu126'
 
 
+_AMD_VENDOR_RE = re.compile(r'\b(amd|ati|radeon)\b', re.IGNORECASE)
+
+
 def _get_amd_gpu_info() -> Optional[Dict[str, Any]]:
     """
     Detect AMD GPU and determine if it supports ROCm.
 
     Returns:
-        Dict with 'detected', 'gpu_name', 'rocm_compatible', 'is_igpu' keys,
-        or None if no AMD GPU detected.
+        Dict with 'detected', 'gpu_name', 'rocm_compatible', 'is_igpu',
+        'gfx_target' and 'gfx_targets_detected' keys, or None if no AMD GPU
+        detected.
 
         Note: rocm_compatible indicates hardware ROCm support regardless of OS.
               Individual frameworks decide whether to use ROCm based on their own
               platform support (e.g., ONNX doesn't support ROCm on Windows, but PyTorch does).
+              gfx_target is the GPU architecture (e.g. 'gfx1100') for which AMD's
+              ROCm PyTorch builds are available, or None. gfx_targets_detected
+              lists every architecture identified, supported or not, so that an
+              unsupported GPU can be told apart from one that could not be identified.
     """
     system = platform.system().lower()
 
     # Windows detection
     if system == 'windows':
-        # Try multiple AMD/ATI vendor identifiers
-        gpu_name = None
+        # Try multiple AMD/ATI vendor identifiers, keeping every adapter found:
+        # desktop Ryzen 7000+ CPUs have an iGPU that may be listed before a
+        # discrete Radeon card
+        gpu_names = []
         for vendor in ['AMD', 'Radeon', 'ATI']:
-            gpu_name = _get_windows_gpu_info(vendor)
-            if gpu_name:
-                break
+            for name in _get_windows_gpu_names(vendor):
+                # The WMI filter matches substrings, so check for whole words
+                if name not in gpu_names and _AMD_VENDOR_RE.search(name):
+                    gpu_names.append(name)
 
-        if gpu_name:
+        if gpu_names:
+            named_targets = [(name, _amd_gfx_target_from_name(name)) for name in gpu_names]
+            gfx_targets_detected = [t for _, t in named_targets if t]
+            gfx_target = _select_amd_torch_target(gfx_targets_detected)
+            # Report the adapter that will be used, if one was identified
+            gpu_name = next((name for name, t in named_targets if gfx_target and t == gfx_target),
+                            gpu_names[0])
             is_igpu = _is_amd_igpu(gpu_name)
             # Check if GPU is ROCm-compatible (discrete GPUs with RDNA2/3 or newer)
             rocm_compat = _is_rocm_compatible_gpu(gpu_name) and not is_igpu
@@ -368,12 +395,18 @@ def _get_amd_gpu_info() -> Optional[Dict[str, Any]]:
                 'detected': True,
                 'gpu_name': gpu_name,
                 'rocm_compatible': rocm_compat,
-                'is_igpu': is_igpu
+                'is_igpu': is_igpu,
+                'gfx_target': gfx_target,
+                'gfx_targets_detected': gfx_targets_detected
             }
         return None
 
     # Linux - check for ROCm compatibility
     if system == 'linux':
+        # The amdgpu kernel driver reports the exact architecture of each GPU,
+        # with or without a ROCm installation
+        kfd_targets = _get_kfd_gfx_targets()
+
         try:
             # Try rocm-smi first
             result = subprocess.run(
@@ -387,12 +420,16 @@ def _get_amd_gpu_info() -> Optional[Dict[str, Any]]:
                 gpu_name = result.stdout.strip()
                 is_igpu = _is_amd_igpu(gpu_name)
                 rocm_compat = not is_igpu  # iGPUs generally don't support ROCm well
+                gfx_targets_detected = kfd_targets or [
+                    t for t in [_amd_gfx_target_from_name(gpu_name)] if t]
 
                 return {
                     'detected': True,
                     'gpu_name': gpu_name,
                     'rocm_compatible': rocm_compat,
-                    'is_igpu': is_igpu
+                    'is_igpu': is_igpu,
+                    'gfx_target': _select_amd_torch_target(gfx_targets_detected),
+                    'gfx_targets_detected': gfx_targets_detected
                 }
         except (subprocess.SubprocessError, FileNotFoundError):
             pass
@@ -400,11 +437,20 @@ def _get_amd_gpu_info() -> Optional[Dict[str, Any]]:
         # Fallback to lspci
         try:
             output = subprocess.check_output(['lspci'], text=True)
+            # Only display controllers (AMD CPUs also list host bridges etc.),
+            # matching whole words ("compatible" contains "ati")
             amd_lines = [line for line in output.split('\n')
-                         if any(x in line.lower() for x in ['amd', 'ati', 'radeon'])]
+                         if _AMD_VENDOR_RE.search(line) and
+                         any(x in line.lower() for x in ['vga', 'display', '3d'])]
 
             if amd_lines:
-                gpu_name = amd_lines[0].split(':')[-1].strip()
+                named_targets = [(line, _amd_gfx_target_from_name(line)) for line in amd_lines]
+                gfx_targets_detected = kfd_targets or [t for _, t in named_targets if t]
+                gfx_target = _select_amd_torch_target(gfx_targets_detected)
+                # Report the adapter that will be used, if one was identified
+                line = next((l for l, t in named_targets if gfx_target and t == gfx_target),
+                            amd_lines[0])
+                gpu_name = line.split(':')[-1].strip()
                 is_igpu = _is_amd_igpu(gpu_name)
 
                 # Check if this is a ROCm-compatible discrete GPU
@@ -414,10 +460,27 @@ def _get_amd_gpu_info() -> Optional[Dict[str, Any]]:
                     'detected': True,
                     'gpu_name': gpu_name,
                     'rocm_compatible': rocm_compat,
-                    'is_igpu': is_igpu
+                    'is_igpu': is_igpu,
+                    'gfx_target': gfx_target,
+                    'gfx_targets_detected': gfx_targets_detected
                 }
         except (subprocess.SubprocessError, FileNotFoundError):
             pass
+
+        # Neither tool is available (e.g. inside a flatpak), but the kernel
+        # driver has reported an AMD GPU
+        if kfd_targets:
+            gfx_target = _select_amd_torch_target(kfd_targets)
+            reported = gfx_target or kfd_targets[0]
+            is_igpu = reported in _AMD_IGPU_GFX_TARGETS
+            return {
+                'detected': True,
+                'gpu_name': f'AMD GPU ({reported})',
+                'rocm_compatible': gfx_target is not None and not is_igpu,
+                'is_igpu': is_igpu,
+                'gfx_target': gfx_target,
+                'gfx_targets_detected': kfd_targets
+            }
 
     return None
 
@@ -449,6 +512,158 @@ def _is_rocm_compatible_gpu(gpu_name: str) -> bool:
     ]
 
     return any(indicator in gpu_lower for indicator in rocm_compatible)
+
+
+# AMD's ROCm PyTorch builds for both Linux and Windows are published on a single
+# multi-architecture package index. It is a complete index (it mirrors torch's
+# dependencies such as numpy and sympy), so it is used with --index-url. The GPU
+# architecture is selected with a "device-gfxNNNN" extra on torch and
+# torchvision, e.g. torch[device-gfx1201], which pulls in the matching kernels.
+# Packages are not pinned: pip chooses the newest build available for the
+# venv's Python version, and torchvision pins the torch version it needs.
+AMD_ROCM_TORCH_INDEX_URL = "https://stable.repo.amd.com/rocm/whl-next/"
+
+# Architectures with a device-gfxNNNN extra on the AMD index, as of
+# torch 2.15.0+rocm10.2.0
+_AMD_TORCH_GFX_TARGETS = frozenset({
+    'gfx1010', 'gfx1011', 'gfx1012',                        # RDNA1
+    'gfx1030', 'gfx1031', 'gfx1032', 'gfx1033', 'gfx1034',  # RDNA2
+    'gfx1035', 'gfx1036',
+    'gfx1100', 'gfx1101', 'gfx1102', 'gfx1103',             # RDNA3
+    'gfx1150', 'gfx1151', 'gfx1152', 'gfx1153',             # RDNA3.5
+    'gfx1200', 'gfx1201',                                   # RDNA4
+    'gfx908', 'gfx90a',                                     # Instinct MI100, MI200
+})
+# Architectures that are only built for Linux
+_AMD_TORCH_GFX_TARGETS_LINUX_ONLY = frozenset({'gfx942', 'gfx950', 'gfx1250'})
+
+# Architectures that are integrated GPUs
+_AMD_IGPU_GFX_TARGETS = frozenset({
+    'gfx1035', 'gfx1036', 'gfx1103', 'gfx1150', 'gfx1151', 'gfx1152', 'gfx1153'
+})
+
+# Map GPU names, as reported by Windows or lspci, to architectures. lspci reports
+# the chip code name followed by the product names that use it, e.g.
+# "Navi 31 [Radeon RX 7900 XT/7900 XTX/7900M]". Patterns are tried in order, so
+# mobile parts that share a number with a desktop part on another chip come first.
+_AMD_GFX_NAME_PATTERNS = [(re.compile(p, re.IGNORECASE), t) for p, t in [
+    # RDNA4
+    (r'\bnavi\s*48\b|\brx\s*9070|\bai\s*pro\s*r9[67]00', 'gfx1201'),
+    (r'\bnavi\s*44\b|\brx\s*9060', 'gfx1200'),
+    # RDNA3.5 (integrated)
+    (r'\bstrix\s*halo\b|\bradeon\s*80[456]0s\b', 'gfx1151'),
+    (r'\bkrackan\b|\bradeon\s*8[46]0m\b', 'gfx1152'),
+    (r'\bradeon\s*820m\b', 'gfx1153'),
+    (r'\bstrix\b|\bradeon\s*8[89]0m\b', 'gfx1150'),
+    # RDNA3
+    (r'\bphoenix|\bhawk\s*point\b|\bradeon\s*7[468]0m\b', 'gfx1103'),
+    (r'\bnavi\s*33\b|\brx\s*7[67]00s|\brx\s*76[05]0m', 'gfx1102'),
+    (r'\brx\s*7900m', 'gfx1100'),
+    (r'\brx\s*7800m', 'gfx1101'),
+    (r'\bnavi\s*31\b|\brx\s*7900|\bpro\s*w7[89]00', 'gfx1100'),
+    (r'\bnavi\s*32\b|\brx\s*7[78]00|\bpro\s*w7700', 'gfx1101'),
+    (r'\brx\s*76[05]0|\bpro\s*w7[56]00', 'gfx1102'),
+    # RDNA2
+    (r'\brembrandt\b|\bradeon\s*6[68]0m\b', 'gfx1035'),
+    (r'\braphael\b|\bgranite\s*ridge\b|\bdragon\s*range\b', 'gfx1036'),
+    (r'\brx\s*6[78][05]0m', 'gfx1031'),
+    (r'\brx\s*6[678]00s|\brx\s*66[05]0m', 'gfx1032'),
+    (r'\brx\s*6[345][05]0m', 'gfx1034'),
+    (r'\bnavi\s*21\b|\brx\s*6[89][05]0|\bpro\s*w6800|\bpro\s*v620', 'gfx1030'),
+    (r'\bnavi\s*22\b|\brx\s*67[05]0', 'gfx1031'),
+    (r'\bnavi\s*23\b|\brx\s*66[05]0|\bpro\s*w6600', 'gfx1032'),
+    (r'\bnavi\s*24\b|\brx\s*6[45]00|\bpro\s*w6400', 'gfx1034'),
+    # RDNA1
+    (r'\brx\s*5[35]00m', 'gfx1012'),
+    (r'\brx\s*5[67]00m', 'gfx1010'),
+    (r'\bnavi\s*10\b|\brx\s*5[67]00|\bpro\s*w5700', 'gfx1010'),
+    (r'\bnavi\s*12\b', 'gfx1011'),
+    (r'\bnavi\s*14\b|\brx\s*5[35]00|\bpro\s*w5500', 'gfx1012'),
+]]
+
+
+def _amd_gfx_target_from_name(gpu_name: str) -> Optional[str]:
+    """
+    Identify the architecture of an AMD GPU from its name.
+
+    Args:
+        gpu_name: GPU name as reported by Windows, or an lspci line
+
+    Returns:
+        The architecture (e.g. 'gfx1100'), or None if the name is not recognised.
+        Generic names such as "AMD Radeon(TM) Graphics", used for several
+        integrated GPUs, cannot be identified.
+    """
+    # Windows may report e.g. "AMD Radeon(TM) 8060S Graphics"
+    name = re.sub(r'\((tm|r)\)|[™®]', ' ', gpu_name, flags=re.IGNORECASE)
+    for pattern, target in _AMD_GFX_NAME_PATTERNS:
+        if pattern.search(name):
+            return target
+    return None
+
+
+def _get_kfd_gfx_targets() -> List[str]:
+    """
+    Read the architecture of each AMD GPU from the amdgpu kernel driver's KFD
+    topology (Linux only). This needs no ROCm installation.
+
+    Returns:
+        List of architectures (e.g. ['gfx1100', 'gfx1036']), largest GPU first,
+        or an empty list if the topology is not available.
+    """
+    nodes_dir = '/sys/class/kfd/kfd/topology/nodes'
+    try:
+        nodes = os.listdir(nodes_dir)
+    except OSError:
+        return []
+
+    found = []
+    for node in nodes:
+        props = {}
+        try:
+            with open(os.path.join(nodes_dir, node, 'properties'), encoding='ascii') as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) == 2:
+                        props[parts[0]] = parts[1]
+            version = int(props.get('gfx_target_version', '0'))
+            simd_count = int(props.get('simd_count', '0'))
+        except (OSError, ValueError):
+            continue
+        if version <= 0:
+            continue  # CPU node
+        # Encoded as major * 10000 + minor * 100 + stepping; the minor version
+        # and stepping are written as hex digits in the target name (gfx90a)
+        major, minor, stepping = version // 10000, (version // 100) % 100, version % 100
+        found.append((simd_count, f'gfx{major}{minor:x}{stepping:x}'))
+
+    found.sort(key=lambda entry: entry[0], reverse=True)
+    return [target for _, target in found]
+
+
+def _amd_torch_gfx_targets() -> frozenset:
+    """Architectures for which AMD publishes ROCm PyTorch builds on this OS."""
+    if platform.system().lower() == 'linux':
+        return _AMD_TORCH_GFX_TARGETS | _AMD_TORCH_GFX_TARGETS_LINUX_ONLY
+    return _AMD_TORCH_GFX_TARGETS
+
+
+def _select_amd_torch_target(targets: List[str]) -> Optional[str]:
+    """
+    Choose the architecture to install ROCm PyTorch for: the first supported
+    discrete GPU, otherwise the first supported integrated GPU.
+
+    Args:
+        targets: Detected architectures, most preferred first
+
+    Returns:
+        The chosen architecture, or None if none of them is supported
+    """
+    supported = [t for t in targets if t in _amd_torch_gfx_targets()]
+    discrete = [t for t in supported if t not in _AMD_IGPU_GFX_TARGETS]
+    if discrete:
+        return discrete[0]
+    return supported[0] if supported else None
 
 
 def _get_intel_gpu_info() -> Optional[Dict[str, Any]]:
@@ -1440,6 +1655,54 @@ class ONNXHelper:
 
         return uninstalled
 
+def _canonical_package_name(name: str) -> str:
+    """Normalize a Python package name as pip does (PEP 503)."""
+    return re.sub(r'[-_.]+', '-', name).lower()
+
+
+def _unrequired_packages(candidates: set, removing: set) -> set:
+    """
+    Of the candidate packages, return those that no installed package other than
+    the ones being removed requires.
+
+    Args:
+        candidates: Canonical names of packages that may be removed
+        removing: Canonical names of packages that are being removed anyway
+
+    Returns:
+        The subset of candidates that can be removed without breaking a
+        requirement of another installed package. Requirements that apply only
+        with an extra are counted, so that nothing that may be in use is removed.
+    """
+    from importlib import metadata as importlib_metadata
+    from packaging.requirements import Requirement, InvalidRequirement
+
+    requirements = {}  # package -> canonical names of the packages it requires
+    for dist in importlib_metadata.distributions():
+        name = dist.metadata.get('Name')
+        if not name:
+            continue
+        required = set()
+        for req in dist.requires or []:
+            try:
+                required.add(_canonical_package_name(Requirement(req).name))
+            except InvalidRequirement:
+                continue
+        requirements[_canonical_package_name(name)] = required
+
+    removable = {_canonical_package_name(c) for c in candidates}
+    removing = {_canonical_package_name(r) for r in removing}
+    changed = True
+    while changed:
+        # A candidate that a package staying installed requires must stay too,
+        # and then so must whatever it requires
+        staying = set(requirements) - removing - removable
+        needed = set().union(*(requirements[p] for p in staying)) if staying else set()
+        changed = bool(removable & needed)
+        removable -= needed
+    return removable
+
+
 class TorchHelper:
     """Helper class for PyTorch detection, installation and testing."""
 
@@ -1469,16 +1732,17 @@ class TorchHelper:
         available, hopefully it will improve in the future.
         """
         print(f"TorchHelper status as of sirilpy version {__version__}")
-        if self.system == 'windows':
-            print("Windows: TorchHelper will install Torch. A version may be specified but by default "
-                "autodetection will take place. The recommended CUDA version will be installed for NVidia GPUs "
-                "but other CUDA versions may be specified manually. For AMD and Intel GPUs the ROCm or XPU "
-                "version will be installed.")
-        elif self.system == 'linux':
-            print("Linux: TorchHelper will install Torch. A version may be specified but by default "
-                "autodetection will take place. The recommended CUDA version will be installed for NVidia GPUs "
-                "but other CUDA versions may be specified manually. For AMD and Intel GPUs the ROCm or XPU "
-                "version will be installed.")
+        if self.system in ('windows', 'linux'):
+            print(f"{self.system.capitalize()}: TorchHelper will install Torch. A version may be "
+                "specified but by default autodetection will take place. The recommended CUDA version "
+                "will be installed for NVidia GPUs but other CUDA versions may be specified manually. "
+                "For Intel GPUs the XPU version will be installed. For AMD GPUs the ROCm version is "
+                "installed from AMD's package index, built for the detected GPU architecture: RDNA1 "
+                "(RX 5000) and later discrete GPUs, and the Radeon 680M, 780M, 8x0M and 8060S "
+                "integrated GPUs, are supported.")
+            if self.system == 'windows':
+                print("AMD on Windows requires a recent AMD Software: Adrenalin Edition driver; AMD "
+                    "documents ROCm on Windows for Windows 11.")
         elif self.system == 'darwin':
             print("MacOS: TorchHelper will install the standard Torch module on MacOS. This is targeted "
                 "at all Apple Macs regardless of CPU architecture: any issues with Torch on MacOS "
@@ -1498,12 +1762,18 @@ class TorchHelper:
 
         PyTorch has good cross-platform support:
         - NVIDIA: CUDA on all platforms
-        - AMD ROCm-compatible: ROCm on Linux AND Windows
+        - AMD: ROCm on Linux AND Windows, from AMD's package index, for the
+          detected GPU architecture (integrated GPUs included where AMD builds
+          for them)
         - Intel Arc: XPU backend
         - Apple Silicon: MPS backend
 
         Returns:
-            Dict with 'backend', 'cuda_version', 'extra_index_url', 'packages' keys
+            Dict with 'backend', 'cuda_version', 'extra_index_url', 'packages' keys.
+            'extra_index_url' is passed to pip as ``--index-url``. For the 'rocm'
+            backend the dict also has a 'gfx_target' key: the GPU architecture the
+            packages are built for, or None if it could not be identified, in
+            which case support for all architectures is installed.
         """
         priority = _get_gpu_priority()
         primary_gpu = priority['primary_gpu']
@@ -1519,14 +1789,14 @@ class TorchHelper:
                 'packages': ['torch', 'torchvision']
             }
 
-        # AMD ROCm-compatible GPUs - ROCm backend on Linux and Windows
-        if primary_gpu == 'amd_rocm':
-            return {
-                'backend': 'rocm',
-                'cuda_version': None,
-                'extra_index_url': 'https://download.pytorch.org/whl/rocm7.1',
-                'packages': ['torch', 'torchvision']
-            }
+        # AMD GPUs - ROCm backend on Linux and Windows. A GPU whose architecture
+        # has been identified is used whether discrete or integrated; one that
+        # looks ROCm-capable but could not be identified gets every architecture.
+        amd = caps.get('amd') or {}
+        if primary_gpu in ('amd_rocm', 'amd_other', 'amd_igpu') and amd.get('gfx_target'):
+            return self._rocm_backend(amd['gfx_target'])
+        if primary_gpu == 'amd_rocm' and not amd.get('gfx_targets_detected'):
+            return self._rocm_backend(None)
 
         # Intel Arc GPUs
         if primary_gpu == 'intel_arc':
@@ -1546,13 +1816,8 @@ class TorchHelper:
                 'packages': ['torch', 'torchvision']
             }
 
-        # All other cases (AMD non-ROCm, iGPUs, CPU) - use CPU
-        return {
-            'backend': 'cpu',
-            'cuda_version': None,
-            'extra_index_url': None,
-            'packages': ['torch', 'torchvision']
-        }
+        # All other cases (unsupported AMD GPUs, Intel iGPUs, CPU) - use CPU
+        return self._cpu_backend()
 
     def ensure_torch(self, cuda_version: Optional[str] = None) -> bool:
         """
@@ -1575,6 +1840,16 @@ class TorchHelper:
             backend_info['cuda_version'] = cuda_version
             backend_info['extra_index_url'] = f'https://download.pytorch.org/whl/{cuda_version}'
 
+        prereqs = self.check_prerequisites(backend_info)
+        for warning in prereqs['warnings']:
+            print(f"Warning: {warning}")
+        if not prereqs['ok']:
+            for error in prereqs['errors']:
+                print(f"Error: {error}")
+            print(f"The {backend_info['backend']} backend cannot be installed: falling back to "
+                  "CPU-only PyTorch")
+            backend_info = self._cpu_backend()
+
         print(f"Installing PyTorch with backend: {backend_info['backend']}")
         if backend_info['cuda_version']:
             print(f"Using CUDA version: {backend_info['cuda_version']}")
@@ -1590,6 +1865,143 @@ class TorchHelper:
             print(f"Error installing Torch: {e}")
             return False
 
+    def _rocm_backend(self, gfx_target: Optional[str]) -> Dict[str, Any]:
+        """
+        Installation parameters for AMD ROCm PyTorch.
+
+        Args:
+            gfx_target: GPU architecture (e.g. 'gfx1100'), or None to install
+                        support for every architecture (a much larger download)
+        """
+        extra = f'device-{gfx_target}' if gfx_target else 'device-all'
+        return {
+            'backend': 'rocm',
+            'cuda_version': None,
+            'extra_index_url': AMD_ROCM_TORCH_INDEX_URL,
+            # torchvision first: each torchvision build pins its torch version,
+            # and the newest torch may have no torchvision yet. pip breaks ties
+            # in the order requested, so this lets it settle the torch version
+            # before downloading one it would have to discard (the index has no
+            # separate metadata files, so pip downloads wheels to resolve).
+            'packages': [f'torchvision[{extra}]', f'torch[{extra}]'],
+            'gfx_target': gfx_target
+        }
+
+    def _cpu_backend(self) -> Dict[str, Any]:
+        """Installation parameters for CPU-only PyTorch."""
+        return {
+            'backend': 'cpu',
+            'cuda_version': None,
+            'extra_index_url': None,
+            'packages': ['torch', 'torchvision']
+        }
+
+    def check_prerequisites(self, backend_info: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """
+        Check whether the system meets the requirements of a PyTorch backend
+        before installing it. Scripts offering a choice of backends can use
+        this to explain why one cannot be installed.
+
+        Args:
+            backend_info: Installation parameters as returned by
+                          get_recommended_backend() or list_install_options().
+                          If None, the recommended backend is checked.
+
+        Returns:
+            Dict with keys 'ok' (False if the backend cannot be installed),
+            'errors' (list of reasons it cannot be installed) and 'warnings'
+            (list of things that may stop it working), the messages being
+            suitable for display to the user.
+
+        This method is available since sirilpy 1.0.27
+        """
+        if backend_info is None:
+            backend_info = self.get_recommended_backend()
+        errors = []
+        warnings = []
+
+        if backend_info.get('backend') == 'rocm':
+            if sys.version_info < (3, 10):
+                errors.append(
+                    "AMD's ROCm builds of PyTorch require Python 3.10 or newer, and the latest "
+                    f"releases Python 3.11 or newer: this is Python {sys.version_info[0]}."
+                    f"{sys.version_info[1]}.")
+            elif sys.version_info < (3, 11):
+                warnings.append(
+                    "Recent ROCm builds of PyTorch require Python 3.11 or newer: an older "
+                    "release will be installed for this Python 3.10.")
+            if self.system == 'windows':
+                try:
+                    if sys.getwindowsversion().build < 22000:
+                        warnings.append(
+                            "AMD documents ROCm on Windows for Windows 11: it may not work on this "
+                            "version of Windows.")
+                except AttributeError:
+                    pass
+                warnings.append(
+                    "ROCm on Windows requires a recent AMD Software: Adrenalin Edition driver.")
+            if backend_info.get('gfx_target') is None and any(
+                    'device-all' in p for p in backend_info.get('packages', [])):
+                warnings.append(
+                    "The GPU architecture could not be identified, so support for every AMD "
+                    "architecture will be installed: this is a much larger download.")
+
+        return {'ok': not errors, 'errors': errors, 'warnings': warnings}
+
+    def list_install_options(self) -> List[Dict[str, Any]]:
+        """
+        List the PyTorch builds that can be installed on this system, for
+        scripts that let the user choose one manually.
+
+        Returns:
+            List of dicts with keys 'label' (a description for display),
+            'backend', 'cuda_version', 'extra_index_url' and 'packages'. The
+            last three can be passed to install_torch(); each dict can be passed
+            to check_prerequisites().
+
+        This method is available since sirilpy 1.0.27
+        """
+        if self.system == 'darwin':
+            return [{
+                'label': "torch (MPS on Apple Silicon, CPU on Intel)",
+                'backend': 'mps' if platform.machine() == 'arm64' else 'cpu',
+                'cuda_version': None,
+                'extra_index_url': None,
+                'packages': ['torch', 'torchvision']
+            }]
+
+        def option(label, backend, index_url, packages=None, cuda_version=None):
+            return {
+                'label': label,
+                'backend': backend,
+                'cuda_version': cuda_version,
+                'extra_index_url': index_url,
+                'packages': packages or ['torch', 'torchvision']
+            }
+
+        options = [option("torch (CPU only)", 'cpu', 'https://download.pytorch.org/whl/cpu')]
+        for cuda_version, label in [
+                ('cu118', "CUDA 11.8 - GTX 9xx-RTX 40xx"),
+                ('cu126', "CUDA 12.6 - GTX 10xx-RTX 40xx"),
+                ('cu128', "CUDA 12.8 - GTX 16xx-RTX 50xx"),
+                ('cu130', "CUDA 13.0 - GTX 16xx-RTX 50xx")]:
+            options.append(option(f"torch+{cuda_version} ({label})", 'cuda',
+                                  f'https://download.pytorch.org/whl/{cuda_version}',
+                                  cuda_version=cuda_version))
+
+        amd = _get_amd_gpu_info() or {}
+        if amd.get('gfx_target'):
+            rocm = self._rocm_backend(amd['gfx_target'])
+            rocm['label'] = f"torch+rocm (AMD ROCm - {amd.get('gpu_name')}, {amd['gfx_target']})"
+            options.append(rocm)
+        rocm_all = self._rocm_backend(None)
+        rocm_all['label'] = "torch+rocm (AMD ROCm - all architectures, large download)"
+        options.append(rocm_all)
+
+        options.append(option("torch+xpu (Intel Arc GPUs / Xe-core iGPUs)", 'intel',
+                              'https://download.pytorch.org/whl/xpu'))
+        return options
+
     def install_torch(self, cuda_version: Optional[str] = None,
                         extra_index_url: Optional[str] = None,
                         packages: Optional[list] = None):
@@ -1597,12 +2009,18 @@ class TorchHelper:
         Install PyTorch with specified configuration.
 
         Args:
-            cuda_version: CUDA version (e.g., 'cu118', 'cu126', 'cu128')
-            extra_index_url: PyTorch wheel repository URL
+            cuda_version: CUDA version (e.g., 'cu118', 'cu126', 'cu128'). If
+                          extra_index_url is not given, the PyTorch wheel
+                          repository for this CUDA version is used.
+            extra_index_url: PyTorch wheel repository URL, passed to pip as
+                             ``--index-url``
             packages: List of packages to install
         """
         if packages is None:
             packages = ['torch', 'torchvision', 'torchaudio']
+
+        if extra_index_url is None and cuda_version:
+            extra_index_url = f'https://download.pytorch.org/whl/{cuda_version}'
 
         install_cmd = [sys.executable, '-m', 'pip', 'install'] + packages
 
@@ -1611,6 +2029,8 @@ class TorchHelper:
 
         try:
             print(f"Installing: {' '.join(packages)}")
+            if extra_index_url:
+                print(f"From: {extra_index_url}")
             subprocess.run(install_cmd, check=True)
             self.torch_installed = self.is_torch_installed()
             print("PyTorch installation completed successfully")
@@ -1675,6 +2095,8 @@ class TorchHelper:
             'pytorch_version': torch.__version__,
             'cuda_available': torch.cuda.is_available(),
             'cuda_version': torch.version.cuda if torch.cuda.is_available() else None,
+            # Set on ROCm builds, which expose AMD GPUs through torch.cuda
+            'hip_version': getattr(torch.version, 'hip', None) if torch.cuda.is_available() else None,
             'gpu_count': torch.cuda.device_count() if torch.cuda.is_available() else 0,
             'gpu_names': []
         }
@@ -1762,7 +2184,10 @@ class TorchHelper:
         print(f"CUDA available: {self.device_info['cuda_available']}")
 
         if self.device_info['cuda_available']:
-            print(f"CUDA version: {self.device_info['cuda_version']}")
+            if self.device_info.get('hip_version'):
+                print(f"ROCm (HIP) version: {self.device_info['hip_version']}")
+            else:
+                print(f"CUDA version: {self.device_info['cuda_version']}")
             print(f"GPU count: {self.device_info['gpu_count']}")
             for i, name in enumerate(self.device_info['gpu_names']):
                 print(f"  GPU {i}: {name}")
@@ -1986,13 +2411,27 @@ class TorchHelper:
         for line in installed_packages:
             parts = line.split()
             if parts:
-                installed_package_names.add(parts[0].lower())
+                installed_package_names.add(_canonical_package_name(parts[0]))
 
         # Find torch packages that are actually installed
         torch_packages = []
         for package in torch_ecosystem_packages:
             if package.lower() in installed_package_names:
                 torch_packages.append(package)
+
+        # AMD ROCm builds install the kernels for each GPU architecture as
+        # separate packages, used only by torch and torchvision
+        torch_packages += sorted(
+            name for name in installed_package_names
+            if name.startswith(('amd-torch-device-', 'amd-torchvision-device-')))
+
+        # ...and pull in the ROCm runtime and triton, which are removed only
+        # if nothing else that remains installed requires them
+        runtime_packages = {
+            name for name in installed_package_names
+            if name in ('rocm', 'rocm-bootstrap', 'triton', 'triton-rocm', 'pytorch-triton-rocm')
+            or name.startswith('rocm-sdk-')}
+        torch_packages += sorted(_unrequired_packages(runtime_packages, set(torch_packages)))
 
         # Uninstall found packages
         if not torch_packages:

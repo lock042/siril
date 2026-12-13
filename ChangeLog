@@ -3,6 +3,7 @@ siril-1.4.6
 
 **Fixes**
 * Fixed crash after converting a film (e.g. AVI) to SER (#2026)
+* Fixed sirilpy TorchHelper.install_torch() ignoring its cuda_version argument unless an index URL was also given
 * Fixed the linked channels button not following the state set from Python with `set_siril_stf_linked()` (#2028)
 * Fixed snapshots including the empty canvas area around the image when the image is smaller than the display area
 * Fixed PSF fitting converging on wrong solutions when the width parameter became negative (sign error in the Jacobian) (#2015)
@@ -40,6 +41,7 @@ siril-1.4.6
 **Improvements**
 * Added support for the Gaia DR4 astrometric and photometric catalogues (the Gaia DR3 ones remain supported). (!1129)
 * Added a choice of mirror servers for SIMBAD and VizieR queries in the preferences, for when the CDS in Strasbourg is unavailable
+* sirilpy TorchHelper now installs PyTorch for AMD GPUs from AMD's ROCm package index on both Linux and Windows, built for the GPU's architecture, supporting RDNA1 (RX 5000) and later GPUs including RX 9000 and recent integrated GPUs, and adds check_prerequisites() and list_install_options() for GPU management scripts
 
 siril-1.4.5
 10/28/26
