@@ -20,6 +20,19 @@ siril-1.4.6
 * Fixed stacking a sequence again giving slightly different results from the first stack: image statistics, reused for normalization, were saved in the seq file with only 6 significant digits
 * Fixed crash when HD AutoStretch was enabled while a non-float image was loaded (#2043)
 * Fixed headless Siril exiting while the Python environment check was still running, leaving an orphaned python process (crash reports on macOS): the check is now only started by the first `pyscript`, and `pyscript -async`, silently ignored in scripts, is now rejected in scripts and in headless mode (#2021)
+* Fixed drizzle registration producing empty frames when available memory allowed only one image to be processed at a time on a multi-core machine
+* Fixed drizzle registration leaving distortion settings with pointers to a completed frame's coordinate map
+* Fixed a memory leak that grew with each successfully drizzled frame
+* Fixed incorrect drizzle colours when a frame's CFA pattern differs from the reference frame's pattern
+* Fixed `register` and `seqapplyreg` clearing the currently loaded image when checking its CFA pattern for drizzle
+* Fixed integer overflow in drizzle pixel indexing and FITS buffer sizing for large images
+* Fixed drizzle registration continuing after it failed to read the reference frame's metadata
+* Fixed square-kernel drizzle using the wrong interpolation path for pixel fractions greater than one
+* Fixed opening FITS sequences from another directory by resolving relative data paths from the .seq file's directory
+* Fixed memory leaks on drizzle registration and stacking error paths and for drizzle and mask cache file names
+* Fixed drizzle registration errors being logged as a lone "s" instead of the error message
+* Fixed a race condition when collecting frame dates in sum stacking
+* Fixed a double free and dangling image data when processing of an internal sequence (e.g. RGB composition alignment) failed for a frame
 
 **Improvements**
 * Added support for the Gaia DR4 astrometric and photometric catalogues (the Gaia DR3 ones remain supported). (!1129)

@@ -66,6 +66,53 @@ static int skip_frame_in_writer(struct generic_seq_args *args, int out_index, in
 	return generic_save(args, out_index, in_index, NULL);
 }
 
+/* Frames of an internal sequence are read without copying: seq_read_frame()
+ * points fit's pixel buffer at the one in seq->internal_fits[index]. */
+static gboolean frame_shares_internal_buffer(sequence *seq, int index, fits *fit) {
+	if (seq->type != SEQ_INTERNAL)
+		return FALSE;
+	fits *src = seq->internal_fits[index];
+	return (fit->data && fit->data == src->data) || (fit->fdata && fit->fdata == src->fdata);
+}
+
+/* Moves fit's format and pixel buffers into the internal sequence frame dst.
+ * Both buffer pointers are taken, so that neither is dropped if fit holds a
+ * buffer of each type. */
+static void internal_frame_adopt(fits *dst, fits *fit) {
+	clearfits_header(dst);
+	copyfits(fit, dst, CP_FORMAT, -1);
+	copy_fits_metadata(fit, dst);
+	dst->data = fit->data;
+	dst->fdata = fit->fdata;
+	for (int i = 0; i < 3; i++) {
+		dst->pdata[i] = fit->data ? fit->pdata[i] : NULL;
+		dst->fpdata[i] = fit->fdata ? fit->fpdata[i] : NULL;
+	}
+	fit->data = NULL;
+	fit->fdata = NULL;
+}
+
+/* Frees a frame that is not being saved. shared tells whether, when it was
+ * read, its pixel buffer belonged to the internal sequence frame. */
+static void release_frame(struct generic_seq_args *args, int index, fits *fit, gboolean shared) {
+	if (shared) {
+		fits *src = args->seq->internal_fits[index];
+		if (fit->data == src->data && fit->fdata == src->fdata) {
+			// still the sequence's buffer: not ours to free
+			fit->data = NULL;
+			fit->fdata = NULL;
+		} else {
+			/* The hook replaced the shared buffer, and buffer replacement
+			 * (fit_replace_buffer(), clearfits()...) frees the old one: the
+			 * sequence frame must take the new one or it would be left
+			 * pointing at freed memory. */
+			internal_frame_adopt(src, fit);
+		}
+	}
+	clearfits(fit);
+	free(fit);
+}
+
 // called in start_in_new_thread only
 // works in parallel if the arg->parallel is TRUE for FITS or SER sequences
 gpointer generic_sequence_worker(gpointer p) {
@@ -286,8 +333,7 @@ gpointer generic_sequence_worker(gpointer p) {
 			// image is read bottom-up here, while it's top-down for partial images
 			if (read_image && seq_read_frame(args->seq, input_idx, fit, args->force_float, thread_id)) {
 				abort = 1;
-				clearfits(fit);
-				free(fit);
+				release_frame(args, input_idx, fit, frame_shares_internal_buffer(args->seq, input_idx, fit));
 				if (have_seqwriter)
 					skip_frame_in_writer(args, frame, input_idx);
 				continue;
@@ -298,8 +344,7 @@ gpointer generic_sequence_worker(gpointer p) {
 			siril_log_color_message(_("Image #%d: number of layers (%d) is not consistent with sequence (%d), aborting\n"),
 						"red", input_idx + 1, fit->naxes[2], args->seq->nb_layers);
 			abort = 1;
-			clearfits(fit);
-			free(fit);
+			release_frame(args, input_idx, fit, frame_shares_internal_buffer(args->seq, input_idx, fit));
 			if (have_seqwriter)
 				skip_frame_in_writer(args, frame, input_idx);
 			continue;
@@ -314,6 +359,9 @@ gpointer generic_sequence_worker(gpointer p) {
 			continue;
 		}
 
+		// partial reads of internal sequences get their own buffer
+		gboolean shared = read_image && frame_shares_internal_buffer(args->seq, input_idx, fit);
+
 		if (read_image && args->image_hook(args, frame, input_idx, fit, &area, nb_subthreads)) {
 			if (args->stop_on_error)
 				abort = 1;
@@ -322,12 +370,7 @@ gpointer generic_sequence_worker(gpointer p) {
 				g_atomic_int_inc(&progress);
 				set_progress_bar_data(NULL, (float)progress / nb_framesf);
 			}
-			if (args->seq->type == SEQ_INTERNAL) {
-				fit->data = NULL;
-				fit->fdata = NULL;
-			}
-			clearfits(fit);
-			free(fit);
+			release_frame(args, input_idx, fit, shared);
 			if (have_seqwriter && skip_frame_in_writer(args, frame, input_idx))
 				abort = 1;
 			continue;
@@ -340,8 +383,7 @@ gpointer generic_sequence_worker(gpointer p) {
 			else retval = generic_save(args, frame, input_idx, fit);
 			if (retval) {
 				abort = 1;
-				clearfits(fit);
-				free(fit);
+				release_frame(args, input_idx, fit, shared);
 				continue;
 			}
 		} else {
@@ -353,11 +395,14 @@ gpointer generic_sequence_worker(gpointer p) {
 		}
 
 		if (!have_seqwriter) {
-			if (!(args->seq->type == SEQ_INTERNAL)) {
-				clearfits(fit);
-				free(fit);
-			} else {
-				clearfits_header(fit);
+			if (!args->has_output)
+				release_frame(args, input_idx, fit, shared);
+			else {
+				// the save hook took what it keeps: an internal frame's buffers
+				// now belong to the sequence
+				if (args->seq->type == SEQ_INTERNAL)
+					clearfits_header(fit);
+				else clearfits(fit);
 				free(fit);
 			}
 		}
@@ -614,22 +659,7 @@ int seq_finalize_hook(struct generic_seq_args *args) {
 	*/
 
 static int generic_save_internal(struct generic_seq_args *args, int in_index, fits *fit) {
-	clearfits_header(args->seq->internal_fits[in_index]);
-	copyfits(fit, args->seq->internal_fits[in_index], CP_FORMAT, -1);
-	copy_fits_metadata(fit, args->seq->internal_fits[in_index]);
-	if (fit->type == DATA_USHORT) {
-		args->seq->internal_fits[in_index]->data = fit->data;
-		args->seq->internal_fits[in_index]->pdata[0] = fit->pdata[0];
-		args->seq->internal_fits[in_index]->pdata[1] = fit->pdata[1];
-		args->seq->internal_fits[in_index]->pdata[2] = fit->pdata[2];
-	} else if (fit->type == DATA_FLOAT) {
-		args->seq->internal_fits[in_index]->fdata = fit->fdata;
-		args->seq->internal_fits[in_index]->fpdata[0] = fit->fpdata[0];
-		args->seq->internal_fits[in_index]->fpdata[1] = fit->fpdata[1];
-		args->seq->internal_fits[in_index]->fpdata[2] = fit->fpdata[2];
-	}
-	fit->data = NULL;
-	fit->fdata = NULL;
+	internal_frame_adopt(args->seq->internal_fits[in_index], fit);
 	clearfits(fit);
 	return 0;
 }

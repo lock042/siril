@@ -459,21 +459,19 @@ int apply_reg_image_hook(struct generic_seq_args *args, int out_index, int in_in
 		p->error = malloc(sizeof(struct driz_error_t));
 		p->scale = scale;
 		p->pixel_fraction = driz->pixel_fraction;
-		BYTE cfa[36];
 		int cfadim = 0;
 		if (fit_is_cfa(fit)) {
-			if (get_compiled_pattern(fit, cfa, &cfadim, FALSE)) {
+			if (get_compiled_pattern(fit, p->cfa, &cfadim, FALSE)) {
 				siril_log_color_message(_("Drizzle: Could not get compiled CFA pattern from the image.\n"), "red");
 				free(p->error);
 				free(p->pixmap);
 				free(p);
 				return 1;
 			}
-			if (cfadim != driz->cfadim || !compare_compiled_pattern(driz->cfa, cfa, driz->cfadim)) {
-				siril_log_color_message(_("Drizzle: CFA pattern mismatch between reference image and image #%d, using reference pattern.\n"), "salmon", in_index + 1);
+			if (cfadim != driz->cfadim || !compare_compiled_pattern(driz->cfa, p->cfa, driz->cfadim)) {
+				siril_debug_print("Drizzle: CFA pattern mismatch between reference image and image #%d, using this frame's pattern.\n", in_index + 1);
 			}
-			memcpy(p->cfa, driz->cfa, 36 * sizeof(BYTE));
-			p->cfadim = driz->cfadim;
+			p->cfadim = cfadim;
 		}
 		// Set bounds equal to whole image
 		p->xmin = p->ymin = 0;
@@ -539,6 +537,8 @@ int apply_reg_image_hook(struct generic_seq_args *args, int out_index, int in_in
 		out.fdata = siril_calloc(out.naxes[2] * chansize, sizeof(float));
 		if (!out.fdata) {
 			PRINT_ALLOC_ERR;
+			clearfits(&out);
+			fit->keywords.wcslib = wcs_out; // freed with fit by the caller
 			free(p->error);
 			siril_free(p->pixmap->xmap);
 			free(p->pixmap);
@@ -556,6 +556,12 @@ int apply_reg_image_hook(struct generic_seq_args *args, int out_index, int in_in
 		output_counts->fdata = siril_calloc(output_counts->rx * output_counts->ry * output_counts->naxes[2], sizeof(float));
 		if (!output_counts->fdata) {
 			PRINT_ALLOC_ERR;
+			clearfits(output_counts);
+			free(output_counts);
+			siril_free(out.fdata);
+			out.fdata = NULL;
+			clearfits(&out);
+			fit->keywords.wcslib = wcs_out; // freed with fit by the caller
 			free(p->error);
 			siril_free(p->pixmap->xmap);
 			free(p->pixmap);
@@ -570,7 +576,19 @@ int apply_reg_image_hook(struct generic_seq_args *args, int out_index, int in_in
 		p->weights = driz->flat;
 
 		if (dobox(p)) { // Do the drizzle
-			siril_log_color_message("s\n", p->error->last_message);
+			siril_log_color_message("%s\n", "red", p->error->last_message);
+			siril_free(output_counts->fdata);
+			output_counts->fdata = NULL;
+			clearfits(output_counts);
+			free(output_counts);
+			siril_free(out.fdata);
+			out.fdata = NULL;
+			clearfits(&out);
+			fit->keywords.wcslib = wcs_out; // freed with fit by the caller
+			free(p->error);
+			siril_free(p->pixmap->xmap);
+			free(p->pixmap);
+			free(p);
 			return 1;
 		}
 		clearfits(fit);
@@ -611,9 +629,11 @@ int apply_reg_image_hook(struct generic_seq_args *args, int out_index, int in_in
 
 		siril_free(p->pixmap->xmap);
 		free(p->pixmap);
+		free(p->error);
+		free(p);
 
 		// Save drizzle weights to the drizztmp folder
-		const gchar *count_filename = get_sequence_cache_filename(args->seq, in_index, "drizztmp", "fit", args->new_seq_prefix);
+		g_autofree gchar *count_filename = get_sequence_cache_filename(args->seq, in_index, "drizztmp", "fit", args->new_seq_prefix);
 		// 8b and 16b weights are scaled to each frame's own maximum, see save_drizzle_weights()
 		int weights_bitpix = FLOAT_IMG;
 		if (!com.pref.drizz_weight_match_bitpix || fit->bitpix == BYTE_IMG) { // we save as 8b
@@ -896,7 +916,9 @@ int initialize_drizzle_params(struct generic_seq_args *args, struct registration
 
 	/* fit will now hold the reference frame */
 	if (seq_read_frame_metadata(regargs->seq, regargs->reference_image, &fit)) {
-		siril_log_message(_("Could not load reference image\n"));
+		siril_log_color_message(_("Could not load reference image\n"), "red");
+		clearfits(&fit);
+		return 1;
 	}
 	sensor_pattern pattern = get_cfa_pattern_index_from_string(fit.keywords.bayer_pattern);
 	driz->is_bayer = fit.naxes[2] == 1 && pattern >= BAYER_FILTER_MIN; // any pattern above BAYER_FILTER_MIN is a valid pattern, that includes XTrans;
