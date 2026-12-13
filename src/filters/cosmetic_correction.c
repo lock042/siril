@@ -369,7 +369,7 @@ int cosmetic_image_hook(struct generic_seq_args *args, int o, int i, fits *fit,
 	icold = ihot = 0L;
 	for (chan = 0; chan < fit->naxes[2]; chan++) {
 		int retval = autoDetect(fit, chan, c_args->sigma, &icold, &ihot,
-				c_args->amount, c_args->is_cfa, c_args->threading);
+				c_args->amount, c_args->is_cfa, (threading_type)threads);
 		if (retval)
 			return retval;
 	}

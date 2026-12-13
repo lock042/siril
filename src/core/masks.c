@@ -961,7 +961,7 @@ int mask_autostretch(fits *fit) {
 	params->do_red = params->do_green = params->do_blue = TRUE;
 
 	// Compute the autostretch
-	apply_linked_mtf_to_fits(mfit, mfit, *params, TRUE);
+	apply_linked_mtf_to_fits(mfit, mfit, *params, com.max_thread);
 	free(params);
 
 	// Update the mask

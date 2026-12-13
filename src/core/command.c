@@ -3836,7 +3836,7 @@ static int autoghs_unlinked_hook(struct generic_img_args *args, fits *fit, int t
 				.do_red = TRUE, .do_green = TRUE, .do_blue = TRUE,
 				.clip_mode = data->clip_mode
 			};
-			apply_ght_to_fits_channel(fit, fit, i, &params, TRUE);
+			apply_ght_to_fits_channel(fit, fit, i, &params, threads);
 			free_stats(stats[i]);
 		}
 	}

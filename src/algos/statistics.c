@@ -777,10 +777,10 @@ static int stat_image_hook(struct generic_seq_args *args, int o, int i, fits *fi
 	for (int layer = 0; layer < nb_image_layers; layer++) {
 		/* we first check for data in cache */
 		int super_layer = is_cfa ? -layer - 1 : layer;
-		imstats* stat = statistics(args->seq, i, NULL, super_layer, &s_args->selection, s_args->option, SINGLE_THREADED);
+		imstats* stat = statistics(args->seq, i, NULL, super_layer, &s_args->selection, s_args->option, (threading_type)threads);
 		if (!stat) {
 			/* if no cache */
-			stat = statistics(args->seq, i, fit, super_layer, &s_args->selection, s_args->option, SINGLE_THREADED);
+			stat = statistics(args->seq, i, fit, super_layer, &s_args->selection, s_args->option, (threading_type)threads);
 			if (!stat) {
 				siril_log_error(_("Error: statistics computation failed.\n"));
 				return 1;

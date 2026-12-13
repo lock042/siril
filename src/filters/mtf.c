@@ -50,7 +50,7 @@ const op_descriptor op_desc_mtf_inverse = {
 	.flags = OP_MASK_CAPABLE,
 };
 
-void apply_linked_mtf_to_fits(fits *from, fits *to, struct mtf_params params, gboolean multithreaded) {
+void apply_linked_mtf_to_fits(fits *from, fits *to, struct mtf_params params, int threads) {
 
 	const gboolean do_channel[3] = { params.do_red, params.do_green, params.do_blue };
 
@@ -58,7 +58,7 @@ void apply_linked_mtf_to_fits(fits *from, fits *to, struct mtf_params params, gb
 	const size_t layersize = from->naxes[0] * from->naxes[1];
 	g_assert(from->type == to->type);
 #ifdef _OPENMP
-	int threads = multithreaded ? min(com.max_thread, 2) : 1; // not worth using many threads here
+	int lut_threads = min(threads, 2); // not worth using many threads here
 #endif
 	if (from->type == DATA_USHORT) {
 		float norm = (float)get_normalized_value(from);
@@ -69,14 +69,14 @@ void apply_linked_mtf_to_fits(fits *from, fits *to, struct mtf_params params, gb
 		// This is only a small loop: 8 threads seems to be about as many as is worthwhile
 		// because of the thread startup cost
 #ifdef _OPENMP
-#pragma omp parallel for simd num_threads(threads) schedule(static) if (threads > 1)
+#pragma omp parallel for simd num_threads(lut_threads) schedule(static) if (lut_threads > 1)
 #endif
 		for (int i = 0 ; i <= USHRT_MAX ; i++) { // Fill LUT
 			lut[i] = roundf_to_WORD(USHRT_MAX_SINGLE * MTFp(i * invnorm, params));
 		}
 
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if(multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 		for (size_t j = 0; j < from->naxes[2] ; j++) {
 			if (do_channel[j]) {
@@ -98,7 +98,7 @@ void apply_linked_mtf_to_fits(fits *from, fits *to, struct mtf_params params, gb
 			if (do_channel[j]) {
 				float *tolayer = to->fpdata[j], *fromlayer = from->fpdata[j];
 #ifdef _OPENMP
-#pragma omp parallel for simd num_threads(com.max_thread) schedule(static) if(multithreaded)
+#pragma omp parallel for simd num_threads(threads) schedule(static) if (threads > 1)
 #endif
 				for (size_t i = 0; i < layersize; i++) {
 					float xp = fmaxf(0.f, fminf((fromlayer[i] - lo) * inv_range, 1.f));
@@ -138,7 +138,7 @@ float MTFp(float x, struct mtf_params params) {
 	return MTF(x, params.midtones, params.shadows, params.highlights);
 }
 
-void apply_linked_pseudoinverse_mtf_to_fits(fits *from, fits *to, struct mtf_params params, gboolean multithreaded) {
+void apply_linked_pseudoinverse_mtf_to_fits(fits *from, fits *to, struct mtf_params params, int threads) {
 // This is for use in reversing an MTF pre-stretch applied to linear images.
 // It does not support selected channels.
 	g_assert(from->naxes[2] == 1 || from->naxes[2] == 3);
@@ -147,7 +147,7 @@ void apply_linked_pseudoinverse_mtf_to_fits(fits *from, fits *to, struct mtf_par
 
 	const gboolean do_channel[3] = { params.do_red, params.do_green, params.do_blue };
 #ifdef _OPENMP
-	int threads = multithreaded ? min(com.max_thread, 2) : 1; // not worth using many threads here
+	int lut_threads = min(threads, 2); // not worth using many threads here
 #endif
 	siril_log_message(_("Applying inverse MTF with values %f, %f, %f\n"),
 			params.shadows, params.midtones, params.highlights);
@@ -157,13 +157,13 @@ void apply_linked_pseudoinverse_mtf_to_fits(fits *from, fits *to, struct mtf_par
 		// Set up a LUT
 		WORD *lut = malloc((USHRT_MAX + 1) * sizeof(WORD));
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(threads) schedule(static) if(multithreaded)
+#pragma omp parallel for num_threads(lut_threads) schedule(static) if (lut_threads > 1)
 #endif
 		for (int i = 0 ; i <= USHRT_MAX ; i++) { // Fill LUT
 			lut[i] = roundf_to_WORD(USHRT_MAX_SINGLE * MTF_pseudoinverse(i * invnorm, params));
 		}
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if(multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 		for (size_t j = 0; j < from->naxes[2] ; j++) {
 			if (do_channel[j]) {
@@ -183,7 +183,7 @@ void apply_linked_pseudoinverse_mtf_to_fits(fits *from, fits *to, struct mtf_par
 		for (size_t j = 0; j < from->naxes[2]; j++) {
 			if (do_channel[j]) {
 #ifdef _OPENMP
-#pragma omp parallel for simd num_threads(com.max_thread) schedule(static) if(multithreaded)
+#pragma omp parallel for simd num_threads(threads) schedule(static) if (threads > 1)
 #endif
 				for (size_t i = 0; i < layersize; i++) {
 					float y = from->fpdata[j][i];
@@ -198,14 +198,14 @@ void apply_linked_pseudoinverse_mtf_to_fits(fits *from, fits *to, struct mtf_par
 	invalidate_stats_from_fit(to);
 }
 
-void apply_unlinked_pseudoinverse_mtf_to_fits(fits *from, fits *to, struct mtf_params *params, gboolean multithreaded) {
+void apply_unlinked_pseudoinverse_mtf_to_fits(fits *from, fits *to, struct mtf_params *params, int threads) {
 	// This is for use in reversing an MTF pre-stretch applied to linear images.
 	// It does not support selected channels.
 	g_assert(from->naxes[2] == 1 || from->naxes[2] == 3);
 	const size_t layersize = from->naxes[0] * from->naxes[1];
 	g_assert(from->type == to->type);
 #ifdef _OPENMP
-	int threads = multithreaded ? min(com.max_thread, 2) : 1; // not worth using many threads here
+	int lut_threads = min(threads, 2); // not worth using many threads here
 #endif
 
 	// Log the parameters for each channel
@@ -234,7 +234,7 @@ void apply_unlinked_pseudoinverse_mtf_to_fits(fits *from, fits *to, struct mtf_p
 
 		// Fill the LUTs
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(threads) schedule(static) if(multithreaded)
+#pragma omp parallel for num_threads(lut_threads) schedule(static) if (lut_threads > 1)
 #endif
 		for (size_t j = 0; j < from->naxes[2]; j++) {
 			const gboolean do_channel = (j == 0) ? params[j].do_red :
@@ -249,7 +249,7 @@ void apply_unlinked_pseudoinverse_mtf_to_fits(fits *from, fits *to, struct mtf_p
 
 		// Apply the LUTs
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if(multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 		for (size_t j = 0; j < from->naxes[2]; j++) {
 			const gboolean do_channel = (j == 0) ? params[j].do_red :
@@ -281,7 +281,7 @@ void apply_unlinked_pseudoinverse_mtf_to_fits(fits *from, fits *to, struct mtf_p
 				float C = 2.f * params[j].midtones - 1.f;
 				float D = 1.f - params[j].midtones;
 #ifdef _OPENMP
-#pragma omp parallel for simd num_threads(com.max_thread) schedule(static) if(multithreaded)
+#pragma omp parallel for simd num_threads(threads) schedule(static) if (threads > 1)
 #endif
 				for (size_t i = 0; i < layersize; i++) {
 					float y = from->fpdata[j][i];
@@ -560,7 +560,7 @@ int mtf_single_image_hook(struct generic_img_args *args, fits *fit, int threads)
 	struct mtf_data *data = (struct mtf_data *)args->user;
 	if (!data) return 1;
 	if (data->linked)
-		apply_linked_mtf_to_fits(fit, fit, data->params, TRUE);
+		apply_linked_mtf_to_fits(fit, fit, data->params, threads);
 	else
 		apply_unlinked_mtf_to_fits(fit, fit, data->uparams);
 	if (data->auto_display_compensation)
@@ -572,14 +572,14 @@ int invmtf_single_image_hook(struct generic_img_args *args, fits *fit, int threa
 	(void)threads;
 	struct mtf_data *data = (struct mtf_data *)args->user;
 	if (!data) return 1;
-	apply_linked_pseudoinverse_mtf_to_fits(fit, fit, data->params, TRUE);
+	apply_linked_pseudoinverse_mtf_to_fits(fit, fit, data->params, threads);
 	return 0;
 }
 
 static int mtf_image_hook(struct generic_seq_args *args, int o, int i, fits *fit,
 		rectangle *_, int threads) {
 	struct mtf_data *m_args = (struct mtf_data*) args->user;
-	apply_linked_mtf_to_fits(fit, fit, m_args->params, FALSE);
+	apply_linked_mtf_to_fits(fit, fit, m_args->params, threads);
 	return 0;
 }
 

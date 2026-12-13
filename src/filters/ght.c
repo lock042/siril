@@ -434,7 +434,7 @@ static inline float ght_invasinh_eval(float x, const ght_compute_params *c) {
 	    ? ght_asinh_eval((x),(c),(LP),(SP),(HP)) \
 	    : ght_invasinh_eval((x),(c)))
 
-void apply_linked_ght_to_fbuf_lum(float* fbuf, float* out, size_t layersize, size_t nchans, ght_params *params, gboolean multithreaded) {
+void apply_linked_ght_to_fbuf_lum(float* fbuf, float* out, size_t layersize, size_t nchans, ght_params *params, int threads) {
 	const clip_mode_t clip_mode = params->clip_mode;
 	const gboolean do_channel[3] = { params->do_red, params->do_green, params->do_blue };
 	int active_channels = 3;
@@ -479,7 +479,7 @@ void apply_linked_ght_to_fbuf_lum(float* fbuf, float* out, size_t layersize, siz
 			const float *src = fpbuf[chan];
 			float *dst = outp[chan];
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 			for (size_t i = 0; i < layersize; i++)
 				dst[i] = fmaxf(0.f, fminf(1.f, src[i]));
@@ -492,7 +492,7 @@ void apply_linked_ght_to_fbuf_lum(float* fbuf, float* out, size_t layersize, siz
 	switch (clip_mode) {
 	case CLIP:
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 		for (size_t i = 0; i < layersize; i++) {
 			float f0 = fmaxf(0.f, fminf(1.f, fpbuf[0][i]));
@@ -509,7 +509,7 @@ void apply_linked_ght_to_fbuf_lum(float* fbuf, float* out, size_t layersize, siz
 
 	case RGBBLEND:
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 		for (size_t i = 0; i < layersize; i++) {
 			float f0 = fmaxf(0.f, fminf(1.f, fpbuf[0][i]));
@@ -534,7 +534,7 @@ void apply_linked_ght_to_fbuf_lum(float* fbuf, float* out, size_t layersize, siz
 
 	case RESCALE:
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 		for (size_t i = 0; i < layersize; i++) {
 			float f0 = fmaxf(0.f, fminf(1.f, fpbuf[0][i]));
@@ -563,7 +563,7 @@ void apply_linked_ght_to_fbuf_lum(float* fbuf, float* out, size_t layersize, siz
 		// Pass 1: find global maximum.
 		// reduction(max:globalmax) fixes the data race present in the original.
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) reduction(max:globalmax) if (multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) reduction(max:globalmax) if (threads > 1)
 #endif
 		for (size_t i = 0; i < layersize; i++) {
 			float f0 = fmaxf(0.f, fminf(1.f, fpbuf[0][i]));
@@ -580,7 +580,7 @@ void apply_linked_ght_to_fbuf_lum(float* fbuf, float* out, size_t layersize, siz
 		{
 			const float inv_globalmax = (globalmax > 0.f) ? 1.f / globalmax : 1.f;
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 			for (size_t i = 0; i < layersize; i++) {
 				float f0 = fmaxf(0.f, fpbuf[0][i]);
@@ -598,7 +598,7 @@ void apply_linked_ght_to_fbuf_lum(float* fbuf, float* out, size_t layersize, siz
 	}
 }
 
-void apply_linked_ght_to_fbuf_indep(float* in, float* out, size_t layersize, size_t nchans, ght_params *params, gboolean multithreaded) {
+void apply_linked_ght_to_fbuf_indep(float* in, float* out, size_t layersize, size_t nchans, ght_params *params, int threads) {
 	const gboolean do_channel[3] = { params->do_red, params->do_green, params->do_blue };
 	int active_channels = 3;
 	float *fpbuf[nchans], *fpout[nchans];
@@ -627,7 +627,7 @@ void apply_linked_ght_to_fbuf_indep(float* in, float* out, size_t layersize, siz
 			const float *src = fpbuf[chan];
 			float *dst = fpout[chan];
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 			for (size_t i = 0; i < layersize; i++)
 				dst[i] = fmaxf(0.f, fminf(1.f, src[i]));
@@ -653,7 +653,7 @@ void apply_linked_ght_to_fbuf_indep(float* in, float* out, size_t layersize, siz
 		if (stretchtype == STRETCH_PAYNE_NORMAL) {
 			if (bcat == 0) {
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 				for (size_t i = 0; i < layersize; i++) {
 					float x = fmaxf(0.f, fminf(1.f, src[i]));
@@ -661,7 +661,7 @@ void apply_linked_ght_to_fbuf_indep(float* in, float* out, size_t layersize, siz
 				}
 			} else if (bcat == 1) {
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 				for (size_t i = 0; i < layersize; i++) {
 					float x = fmaxf(0.f, fminf(1.f, src[i]));
@@ -669,7 +669,7 @@ void apply_linked_ght_to_fbuf_indep(float* in, float* out, size_t layersize, siz
 				}
 			} else {
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 				for (size_t i = 0; i < layersize; i++) {
 					float x = fmaxf(0.f, fminf(1.f, src[i]));
@@ -679,7 +679,7 @@ void apply_linked_ght_to_fbuf_indep(float* in, float* out, size_t layersize, siz
 		} else if (stretchtype == STRETCH_PAYNE_INVERSE) {
 			if (bcat == 0) {
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 				for (size_t i = 0; i < layersize; i++) {
 					float x = fmaxf(0.f, fminf(1.f, src[i]));
@@ -687,7 +687,7 @@ void apply_linked_ght_to_fbuf_indep(float* in, float* out, size_t layersize, siz
 				}
 			} else if (bcat == 1) {
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 				for (size_t i = 0; i < layersize; i++) {
 					float x = fmaxf(0.f, fminf(1.f, src[i]));
@@ -695,7 +695,7 @@ void apply_linked_ght_to_fbuf_indep(float* in, float* out, size_t layersize, siz
 				}
 			} else {
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 				for (size_t i = 0; i < layersize; i++) {
 					float x = fmaxf(0.f, fminf(1.f, src[i]));
@@ -704,7 +704,7 @@ void apply_linked_ght_to_fbuf_indep(float* in, float* out, size_t layersize, siz
 			}
 		} else if (stretchtype == STRETCH_ASINH) {
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 			for (size_t i = 0; i < layersize; i++) {
 				float x = fmaxf(0.f, fminf(1.f, src[i]));
@@ -712,7 +712,7 @@ void apply_linked_ght_to_fbuf_indep(float* in, float* out, size_t layersize, siz
 			}
 		} else if (stretchtype == STRETCH_INVASINH) {
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 			for (size_t i = 0; i < layersize; i++) {
 				float x = fmaxf(0.f, fminf(1.f, src[i]));
@@ -722,7 +722,7 @@ void apply_linked_ght_to_fbuf_indep(float* in, float* out, size_t layersize, siz
 			const float invscale = 1.0f / (1.0f - BP);
 			const float offset   = BP * invscale;
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 			for (size_t i = 0; i < layersize; i++)
 				dst[i] = fmaxf(0.f, fminf(1.f, src[i]) * invscale - offset);
@@ -730,7 +730,7 @@ void apply_linked_ght_to_fbuf_indep(float* in, float* out, size_t layersize, siz
 	}
 }
 
-void apply_linked_ght_to_Wbuf_lum(WORD* buf, WORD* out, size_t layersize, size_t nchans, ght_params *params, gboolean multithreaded) {
+void apply_linked_ght_to_Wbuf_lum(WORD* buf, WORD* out, size_t layersize, size_t nchans, ght_params *params, int threads) {
 	const clip_mode_t clip_mode = params->clip_mode;
 	const gboolean do_channel[3] = { params->do_red, params->do_green, params->do_blue };
 	const float invnorm = 1.0f / USHRT_MAX_SINGLE;
@@ -768,8 +768,8 @@ void apply_linked_ght_to_Wbuf_lum(WORD* buf, WORD* out, size_t layersize, size_t
 #ifdef _OPENMP
 	// This is only a small loop: 8 threads seems to be about as many as is worthwhile
 	// because of the thread startup cost
-	int threads = min(com.max_thread, 8);
-#pragma omp parallel for num_threads(threads) schedule(static) if (multithreaded)
+	int lut_threads = min(threads, 8);
+#pragma omp parallel for num_threads(lut_threads) schedule(static) if (lut_threads > 1)
 #endif
 	for (int i = 0 ; i <= USHRT_MAX ; i++) {
 		lut[i] = roundf_to_WORD(USHRT_MAX_SINGLE * GHTp(i * invnorm, params, &compute_params));
@@ -777,7 +777,7 @@ void apply_linked_ght_to_Wbuf_lum(WORD* buf, WORD* out, size_t layersize, size_t
 
 	// Loop over pixels
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) reduction(max:globalmax) if (multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) reduction(max:globalmax) if (threads > 1)
 #endif
 	for (size_t i = 0 ; i < layersize ; i++) {
 		float f[3];
@@ -839,7 +839,7 @@ void apply_linked_ght_to_Wbuf_lum(WORD* buf, WORD* out, size_t layersize, size_t
 	free(lut);
 	if (clip_mode == RESCALEGLOBAL) {
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 		for (size_t i = 0 ; i < layersize ; i++) {
 			float f[3];
@@ -861,7 +861,7 @@ void apply_linked_ght_to_Wbuf_lum(WORD* buf, WORD* out, size_t layersize, size_t
 	}
 }
 
-void apply_linked_ght_to_Wbuf_indep(WORD* in, WORD* out, size_t layersize, size_t nchans, ght_params *params, gboolean multithreaded) {
+void apply_linked_ght_to_Wbuf_indep(WORD* in, WORD* out, size_t layersize, size_t nchans, ght_params *params, int threads) {
 	const gboolean do_channel[3] = { params->do_red, params->do_green, params->do_blue };
 	const float invnorm = 1.0f / USHRT_MAX_SINGLE;
 	int active_channels = 3;
@@ -887,8 +887,8 @@ void apply_linked_ght_to_Wbuf_indep(WORD* in, WORD* out, size_t layersize, size_
 #ifdef _OPENMP
 	// This is only a small loop: 8 threads seems to be about as many as is worthwhile
 	// because of the thread startup cost
-	int threads = min(com.max_thread, 8);
-#pragma omp parallel for num_threads(threads) schedule(static) if (multithreaded)
+	int lut_threads = min(threads, 8);
+#pragma omp parallel for num_threads(lut_threads) schedule(static) if (lut_threads > 1)
 #endif
 	for (int i = 0 ; i <= USHRT_MAX ; i++) {
 		lut[i] = roundf_to_WORD(USHRT_MAX_SINGLE * GHTp(i * invnorm, params, &compute_params));
@@ -896,7 +896,7 @@ void apply_linked_ght_to_Wbuf_indep(WORD* in, WORD* out, size_t layersize, size_
 
 	// Loop over pixels: independent stretching of mono or RGB channels
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) collapse(2) if (multithreaded)
+#pragma omp parallel for num_threads(threads) schedule(static) collapse(2) if (threads > 1)
 #endif
 	for (size_t chan=0; chan < nchans; chan++) {
 		for (size_t i = 0; i < layersize; i++) {
@@ -906,44 +906,44 @@ void apply_linked_ght_to_Wbuf_indep(WORD* in, WORD* out, size_t layersize, size_
 	free(lut);
 }
 
-void apply_linked_ght_to_fits(fits *from, fits *to, ght_params *params, gboolean multithreaded) {
+void apply_linked_ght_to_fits(fits *from, fits *to, ght_params *params, int threads) {
 	g_assert(from);
 	g_assert(from->naxes[2] == 1 || from->naxes[2] == 3);
 	g_assert(from->type == to->type);
 	size_t npixels = from->rx * from->ry;
 	if (from->type == DATA_FLOAT) {
 		if (from->naxes[2] == 3 && params->stretchtype != STRETCH_LINEAR && params->payne_colourstretchmodel != COL_INDEP) {
-			apply_linked_ght_to_fbuf_lum(from->fdata, to->fdata, npixels, from->naxes[2], params, multithreaded);
+			apply_linked_ght_to_fbuf_lum(from->fdata, to->fdata, npixels, from->naxes[2], params, threads);
 		} else {
-			apply_linked_ght_to_fbuf_indep(from->fdata, to->fdata, npixels, from->naxes[2], params, multithreaded);
+			apply_linked_ght_to_fbuf_indep(from->fdata, to->fdata, npixels, from->naxes[2], params, threads);
 		}
 	} else if (from->type == DATA_USHORT) {
 		if (from->naxes[2] == 3 && params->stretchtype != STRETCH_LINEAR && params->payne_colourstretchmodel != COL_INDEP) {
-			apply_linked_ght_to_Wbuf_lum(from->data, to->data, npixels, from->naxes[2], params, multithreaded);
+			apply_linked_ght_to_Wbuf_lum(from->data, to->data, npixels, from->naxes[2], params, threads);
 		} else {
-			apply_linked_ght_to_Wbuf_indep(from->data, to->data, npixels, from->naxes[2], params, multithreaded);
+			apply_linked_ght_to_Wbuf_indep(from->data, to->data, npixels, from->naxes[2], params, threads);
 		}
 	}
 	invalidate_stats_from_fit(to);
 	return;
 }
 
-void apply_ght_to_fits_channel(fits *from, fits *to, int channel, ght_params *params, gboolean multithreaded) {
+void apply_ght_to_fits_channel(fits *from, fits *to, int channel, ght_params *params, int threads) {
 	g_assert(from);
 	g_assert(from->naxes[2] <= 3 && from->naxes[2] > channel);
 	g_assert(from->type == to->type);
 	size_t npixels = from->rx * from->ry;
 	if (from->type == DATA_FLOAT) {
-		apply_linked_ght_to_fbuf_indep(from->fpdata[channel], to->fpdata[channel], npixels, 1, params, multithreaded);
+		apply_linked_ght_to_fbuf_indep(from->fpdata[channel], to->fpdata[channel], npixels, 1, params, threads);
 	} else if (from->type == DATA_USHORT) {
-		apply_linked_ght_to_Wbuf_indep(from->pdata[channel], to->pdata[channel], npixels, 1, params, multithreaded);
+		apply_linked_ght_to_Wbuf_indep(from->pdata[channel], to->pdata[channel], npixels, 1, params, threads);
 	}
 	invalidate_stats_from_fit(to);
 	return;
 }
 
 /* Can't avoid creation of a full-sized float buffer here owing to the need to convert to hsl and back */
-void apply_sat_ght_to_fits(fits *fit, ght_params *params, gboolean multithreaded) {
+void apply_sat_ght_to_fits(fits *fit, ght_params *params, int threads) {
 	g_assert(fit);
 	g_assert(fit->naxes[2] == 1 || fit->naxes[2] == 3);
 	if (fit->naxes[2] == 1)
@@ -952,7 +952,7 @@ void apply_sat_ght_to_fits(fits *fit, ght_params *params, gboolean multithreaded
 
 	if (fit->type == DATA_FLOAT) {
 #ifdef _OPENMP
-#pragma omp parallel num_threads(com.max_thread) if (multithreaded)
+#pragma omp parallel num_threads(threads) if (threads > 1)
 		{
 #pragma omp for schedule(static)
 #endif
@@ -964,7 +964,7 @@ void apply_sat_ght_to_fits(fits *fit, ght_params *params, gboolean multithreaded
 #pragma omp barrier
 #pragma omp single
 #endif
-			apply_linked_ght_to_fbuf_indep(fit->fpdata[SLAYER], fit->fpdata[SLAYER], npixels, 1, params, multithreaded);
+			apply_linked_ght_to_fbuf_indep(fit->fpdata[SLAYER], fit->fpdata[SLAYER], npixels, 1, params, threads);
 
 #ifdef _OPENMP
 #pragma omp for schedule(static)
@@ -978,7 +978,7 @@ void apply_sat_ght_to_fits(fits *fit, ght_params *params, gboolean multithreaded
 	} else if (fit->type == DATA_USHORT) {
 
 #ifdef _OPENMP
-#pragma omp parallel num_threads(com.max_thread) if (multithreaded)
+#pragma omp parallel num_threads(threads) if (threads > 1)
 		{
 #pragma omp for schedule(static)
 #endif
@@ -990,7 +990,7 @@ void apply_sat_ght_to_fits(fits *fit, ght_params *params, gboolean multithreaded
 #pragma omp barrier
 #pragma omp single
 #endif
-			apply_linked_ght_to_Wbuf_indep(fit->pdata[SLAYER], fit->pdata[SLAYER], npixels, 1, params, multithreaded);
+			apply_linked_ght_to_Wbuf_indep(fit->pdata[SLAYER], fit->pdata[SLAYER], npixels, 1, params, threads);
 
 #ifdef _OPENMP
 #pragma omp for schedule(static)
@@ -1076,9 +1076,9 @@ int ght_single_image_hook(struct generic_img_args *args, fits *fit, int threads)
 	struct ght_data *data = (struct ght_data *)args->user;
 	if (!data || !data->params_ght) return 1;
 	if (data->params_ght->payne_colourstretchmodel == COL_SAT)
-		apply_sat_ght_to_fits(fit, data->params_ght, TRUE);
+		apply_sat_ght_to_fits(fit, data->params_ght, threads);
 	else
-		apply_linked_ght_to_fits(fit, fit, data->params_ght, TRUE);
+		apply_linked_ght_to_fits(fit, fit, data->params_ght, threads);
 	if (data->auto_display_compensation)
 		gui_iface.apply_display_icc_compensation((gpointer)fit);
 	return 0;
@@ -1088,9 +1088,9 @@ static int ght_image_hook(struct generic_seq_args *args, int o, int i, fits *fit
 		rectangle *_, int threads) {
 	struct ght_data *m_args = (struct ght_data*) args->user;
 	if (m_args->params_ght->payne_colourstretchmodel == COL_SAT)
-		apply_sat_ght_to_fits(fit, m_args->params_ght, FALSE);
+		apply_sat_ght_to_fits(fit, m_args->params_ght, threads);
 	else
-		apply_linked_ght_to_fits(fit, fit, m_args->params_ght, FALSE);
+		apply_linked_ght_to_fits(fit, fit, m_args->params_ght, threads);
 	return 0;
 }
 

@@ -403,7 +403,7 @@ shared_memory_info_t* handle_pixeldata_request(Connection *conn, fits *fit, rect
 			struct mtf_params params;
 			find_linked_midtones_balance_default(fit, &params);
 			params.do_red = params.do_green = params.do_blue = TRUE;
-			apply_linked_mtf_to_fits(fit, &stretched, params, TRUE);
+			apply_linked_mtf_to_fits(fit, &stretched, params, com.max_thread);
 		} else {
 			struct mtf_params params[3];
 			find_unlinked_midtones_balance_default(fit, params);

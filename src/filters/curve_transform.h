@@ -89,7 +89,7 @@ typedef struct {
 struct curve_params *new_curve_params();
 void free_curve_params(void *args);
 
-void apply_curve(fits *from, fits *to, struct curve_params *params, gboolean multithreaded);
+void apply_curve(fits *from, fits *to, struct curve_params *params, int threads);
 int curve_image_hook(struct generic_img_args *args, fits *fit, int nb_threads);
 
 gchar *curves_log_hook(gpointer p, log_hook_detail detail);

@@ -348,7 +348,7 @@ static void apply_snapshot_to_fit(fits *f, curve_state_snapshot *snap) {
 	p->algorithm = snap->algorithm;
 	p->fit = f;
 	p->verbose = FALSE;
-	apply_curve(f, f, p, TRUE);
+	apply_curve(f, f, p, com.max_thread);
 	free_curve_params(p);
 }
 
@@ -1730,7 +1730,7 @@ int curve_finalize_hook(struct generic_seq_args *args) {
 
 static int curve_image_hook_seq(struct generic_seq_args *args, int o, int i, fits *fit, rectangle *_, int threads) {
 	struct curve_data *curve_args = (struct curve_data *) args->user;
-	apply_curve(fit, fit, &curve_args->params, FALSE);
+	apply_curve(fit, fit, &curve_args->params, threads);
 	return 0;
 }
 

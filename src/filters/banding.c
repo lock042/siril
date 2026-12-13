@@ -97,7 +97,7 @@ void free_banding_data(void *ptr) {
 int banding_image_hook(struct generic_seq_args *args, int o, int i, fits *fit, rectangle *_, int threads) {
 	struct banding_data *banding_args = (struct banding_data *)args->user;
 	return BandingEngine(fit, banding_args->sigma, banding_args->amount,
-			banding_args->protect_highlights, banding_args->vertical, SINGLE_THREADED);
+			banding_args->protect_highlights, banding_args->vertical, (threading_type)threads);
 }
 
 /* Hook for single image processing - uses generic_img_args */

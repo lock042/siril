@@ -390,7 +390,7 @@ float curve_lab_chroma_norm(float r, float g, float b) {
 // LUT GENERATION
 // ------------------------------------------------------------------------
 
-static void generate_lut(GList *points, enum curve_algorithm algo, float *lut_out, gboolean multithreaded) {
+static void generate_lut(GList *points, enum curve_algorithm algo, float *lut_out, int threads) {
 	cubic_spline_data cubic;
 	akima_spline_data akima;
 	double slopes[MAX_POINTS];
@@ -400,7 +400,7 @@ static void generate_lut(GList *points, enum curve_algorithm algo, float *lut_ou
 	else linear_fit(points, slopes);
 
 	#ifdef _OPENMP
-	#pragma omp parallel for num_threads(com.max_thread) schedule(static) if(multithreaded)
+	#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 	#endif
 	for (int i = 0; i < LUT_SIZE; i++) {
 		float x = (float)i / (float)(LUT_SIZE - 1);
@@ -445,7 +445,7 @@ static inline float clamp01(float v) {
  * source (the current intermediate pixel value, not the input image) and
  * the [0,1] clamp after every color space round trip all follow the
  * reference implementation: RGB/K -> R,G,B -> L (Lab) -> S (HSV) -> C (Lab). */
-void apply_curve(fits *from, fits *to, struct curve_params *params, gboolean multithreaded) {
+void apply_curve(fits *from, fits *to, struct curve_params *params, int threads) {
 	g_assert(from->type == to->type);
 	const size_t layersize = from->naxes[0] * from->naxes[1];
 	int channels = from->naxes[2];
@@ -473,7 +473,7 @@ void apply_curve(fits *from, fits *to, struct curve_params *params, gboolean mul
 
 		caches[c].active = !is_identity;
 		if (caches[c].active)
-			generate_lut(cfg->points, params->algorithm, caches[c].lut, multithreaded);
+			generate_lut(cfg->points, params->algorithm, caches[c].lut, threads);
 	}
 
 	#define MIX(orig, new_val, mask_val) ((orig) * (1.0f - (mask_val)) + (new_val) * (mask_val))
@@ -493,7 +493,7 @@ void apply_curve(fits *from, fits *to, struct curve_params *params, gboolean mul
 	long local_clipped_high = 0;
 
 	#ifdef _OPENMP
-	#pragma omp parallel for num_threads(com.max_thread) schedule(static) if(multithreaded) reduction(+:local_clipped_low, local_clipped_high)
+	#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1) reduction(+:local_clipped_low, local_clipped_high)
 	#endif
 	for (size_t j = 0; j < layersize; j++) {
 		float r, g, b;
@@ -617,7 +617,7 @@ void apply_curve(fits *from, fits *to, struct curve_params *params, gboolean mul
 /* "Show Mask" preview: replace the image with the luminance range mask of
  * one channel, computed from the input pixels (white = full application,
  * black = excluded), as the VeraLux reference does. */
-static void render_lum_mask(fits *from, fits *to, const curve_channel_config *cfg, gboolean multithreaded) {
+static void render_lum_mask(fits *from, fits *to, const curve_channel_config *cfg, int threads) {
 	g_assert(from->type == to->type);
 	const size_t layersize = from->naxes[0] * from->naxes[1];
 	int channels = from->naxes[2];
@@ -630,7 +630,7 @@ static void render_lum_mask(fits *from, fits *to, const curve_channel_config *cf
 	}
 
 	#ifdef _OPENMP
-	#pragma omp parallel for num_threads(com.max_thread) schedule(static) if(multithreaded)
+	#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 	#endif
 	for (size_t j = 0; j < layersize; j++) {
 		float r, g, b;
@@ -665,9 +665,9 @@ int curve_image_hook(struct generic_img_args *args, fits *fit, int nb_threads) {
 	params->fit = fit;
 	if (params->show_mask && params->for_preview
 			&& params->channels[params->target_channel].range_enabled)
-		render_lum_mask(fit, fit, &params->channels[params->target_channel], TRUE);
+		render_lum_mask(fit, fit, &params->channels[params->target_channel], nb_threads);
 	else
-		apply_curve(fit, fit, params, TRUE);
+		apply_curve(fit, fit, params, nb_threads);
 	return 0;
 }
 
