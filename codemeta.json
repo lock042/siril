@@ -3,7 +3,7 @@
   "@type": "SoftwareSourceCode",
   "name": "Siril",
   "description": "Siril is an open source software package for the pre- and post-processing of astronomical images, providing tools for calibration, registration, stacking, photometry, astrometry and image enhancement. It handles a wide range of file formats, including FITS, camera RAW files and image sequences such as SER files and films. Images can be processed through its graphical user interface, through its command language and scripts, or through Python scripts using a dedicated module. Siril also performs plate solving, photometric and spectrophotometric color calibration, and many other operations on astronomical data.",
-  "version": "1.4.5",
+  "version": "1.4.6",
   "developmentStatus": "https://www.repostatus.org/#active",
   "dateCreated": "2005",
   "license": "https://spdx.org/licenses/GPL-3.0-or-later",
