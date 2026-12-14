@@ -58,6 +58,8 @@ inline DftPatch::DftPatch(int rows, int columns, int channels)
   freq_ = reinterpret_cast<std::complex<float> *>(fftwf_malloc(
       sizeof(fftwf_complex) * N_half));
   int n[] = {rows, columns};
+  // The patches are small: measuring plans for them costs more than it saves
+  // and makes no difference to the results.
 #ifdef _OPENMP
 #pragma omp critical
 #endif
@@ -65,11 +67,11 @@ inline DftPatch::DftPatch(int rows, int columns, int channels)
     plan_forward_ = fftwf_plan_many_dft_r2c(2, n, channels, space_, NULL,
                                             channels, 1,
                                             reinterpret_cast<fftwf_complex *>(freq_),
-                                            NULL, channels, 1, FFTW_MEASURE);
+                                            NULL, channels, 1, FFTW_ESTIMATE);
     plan_backward_ = fftwf_plan_many_dft_c2r(2, n, channels,
                                              reinterpret_cast<fftwf_complex *>(freq_),
                                              NULL, channels, 1, space_, NULL,
-                                             channels, 1, FFTW_MEASURE);
+                                             channels, 1, FFTW_ESTIMATE);
   }
 }
 

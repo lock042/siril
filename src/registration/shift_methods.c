@@ -52,6 +52,23 @@ static void normalizeQualityData(struct registration_args *args, double q_min, d
 	}
 }
 
+/* FFTW is fast for sizes whose only prime factors are 2, 3, 5 and 7, and
+ * plans them well without measuring. Such sizes are close together (720, 729,
+ * 735, 750, 756, 768...), so the largest one fitting in a selection is only
+ * slightly smaller: 734 gives 729, 997 gives 980, 1023 gives 1008. */
+unsigned int largest_fft_friendly_size(unsigned int n) {
+	static const unsigned int primes[] = { 2, 3, 5, 7 };
+	for (unsigned int m = n; m > 1; m--) {
+		unsigned int r = m;
+		for (int i = 0; i < 4; i++)
+			while (r % primes[i] == 0)
+				r /= primes[i];
+		if (r == 1)
+			return m;
+	}
+	return n;
+}
+
 /* Calculate shift in images to be aligned with the reference image, using
  * discrete Fourier transform on a square selected area and matching the
  * phases.
@@ -72,7 +89,15 @@ int register_shift_dft(struct registration_args *args) {
 
 	/* the selection needs to be squared for the DFT */
 	assert(args->selection.w == args->selection.h);
-	size = args->selection.w;
+	/* use the largest centred square of a size FFTW handles quickly; the
+	 * GUI's selection is already adjusted in get_the_registration_area() */
+	rectangle selection = args->selection;
+	size = largest_fft_friendly_size(selection.w);
+	selection.x += (selection.w - size) / 2;
+	selection.y += (selection.h - size) / 2;
+	selection.w = selection.h = size;
+	if (size != (unsigned int) args->selection.w)
+		siril_log_message(_("Register DFT: using the central %u x %u pixels of the selection for faster Fourier transforms\n"), size, size);
 	sqsize = size * size;
 
 	if (args->filters.filter_included)
@@ -103,7 +128,7 @@ int register_shift_dft(struct registration_args *args) {
 	ret = seq_read_frame_metadata(args->seq, ref_image, &fit_ref);
 	if (!ret)
 		ret = seq_read_frame_part(args->seq, args->layer, ref_image, &fit_ref,
-			&args->selection, FALSE, -1);
+			&selection, FALSE, -1);
 
 	if (ret || ((fit_ref.type == DATA_USHORT && !fit_ref.data) || (fit_ref.type == DATA_FLOAT && !fit_ref.fdata))) {
 		siril_log_message(
@@ -145,8 +170,8 @@ int register_shift_dft(struct registration_args *args) {
 		// test again for wisdom
 		p = fftwf_plan_dft_2d(size, size, ref, out, FFTW_FORWARD, FFTW_WISDOM_ONLY);
 		if (!p) {
-			// build plan with FFTW_MEASURE
-			p = fftwf_plan_dft_2d(size, size, ref, out, FFTW_FORWARD, FFTW_MEASURE);
+			// build plan with the planning strategy preference
+			p = fftwf_plan_dft_2d(size, size, ref, out, FFTW_FORWARD, get_fftw_planner_flags());
 			// save the wisdom
 			fftwf_export_wisdom_to_filename(wisdomFile);
 		}
@@ -159,8 +184,8 @@ int register_shift_dft(struct registration_args *args) {
 		// test again for wisdom
 		q = fftwf_plan_dft_2d(size, size, convol, out, FFTW_BACKWARD, FFTW_WISDOM_ONLY | FFTW_DESTROY_INPUT);
 		if (!q) {
-			// build plan with FFTW_MEASURE
-			q = fftwf_plan_dft_2d(size, size, convol, out, FFTW_BACKWARD, FFTW_MEASURE | FFTW_DESTROY_INPUT);
+			// build plan with the planning strategy preference
+			q = fftwf_plan_dft_2d(size, size, convol, out, FFTW_BACKWARD, get_fftw_planner_flags() | FFTW_DESTROY_INPUT);
 			// save the wisdom
 			fftwf_export_wisdom_to_filename(wisdomFile);
 		}
@@ -214,7 +239,7 @@ int register_shift_dft(struct registration_args *args) {
 		thread_id = omp_get_thread_num();
 #endif
 		if (!seq_read_frame_metadata(args->seq, frame, &fit) && !seq_read_frame_part(args->seq, args->layer, frame, &fit,
-						&args->selection, FALSE, thread_id)) {
+						&selection, FALSE, thread_id)) {
 			int x;
 			if (args->seq->nb_layers == 1)
 				interpolate_nongreen(&fit);
