@@ -145,8 +145,8 @@ int register_shift_dft(struct registration_args *args) {
 		// test again for wisdom
 		p = fftwf_plan_dft_2d(size, size, ref, out, FFTW_FORWARD, FFTW_WISDOM_ONLY);
 		if (!p) {
-			// build plan with FFTW_MEASURE
-			p = fftwf_plan_dft_2d(size, size, ref, out, FFTW_FORWARD, FFTW_MEASURE);
+			// build plan with the planning strategy preference
+			p = fftwf_plan_dft_2d(size, size, ref, out, FFTW_FORWARD, get_fftw_planner_flags());
 			// save the wisdom
 			fftwf_export_wisdom_to_filename(wisdomFile);
 		}
@@ -159,8 +159,8 @@ int register_shift_dft(struct registration_args *args) {
 		// test again for wisdom
 		q = fftwf_plan_dft_2d(size, size, convol, out, FFTW_BACKWARD, FFTW_WISDOM_ONLY | FFTW_DESTROY_INPUT);
 		if (!q) {
-			// build plan with FFTW_MEASURE
-			q = fftwf_plan_dft_2d(size, size, convol, out, FFTW_BACKWARD, FFTW_MEASURE | FFTW_DESTROY_INPUT);
+			// build plan with the planning strategy preference
+			q = fftwf_plan_dft_2d(size, size, convol, out, FFTW_BACKWARD, get_fftw_planner_flags() | FFTW_DESTROY_INPUT);
 			// save the wisdom
 			fftwf_export_wisdom_to_filename(wisdomFile);
 		}
