@@ -117,7 +117,7 @@ namespace fft {
     auto c2c(const E& o, bool fast=true) {
         using T = typename E::value_type::value_type;
         dim_t dim = {.h=o.h, .w=o.w, .d=o.d};
-        const auto plan = make_plan<T>(dim, fast ? FFTW_ESTIMATE : com.pref.fftw_conf.strategy);
+        const auto plan = make_plan<T>(dim, fast ? FFTW_ESTIMATE : get_fftw_planner_flags());
         auto tmp = to_img(o);
         plan->execute_forward(&tmp[0]);
         return tmp;
@@ -248,7 +248,7 @@ namespace ifft {
     img_t<typename E::value_type> c2c(const E& o, bool fast=true) {
         using T = typename E::value_type::value_type;
         dim_t dim = {.h=o.h, .w=o.w, .d=o.d};
-        const auto plan = make_plan<T>(dim, fast ? FFTW_ESTIMATE : com.pref.fftw_conf.strategy);
+        const auto plan = make_plan<T>(dim, fast ? FFTW_ESTIMATE : get_fftw_planner_flags());
         auto tmp = to_img(o);
         plan->execute_backward(&tmp[0]);
 

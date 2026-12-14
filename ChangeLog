@@ -45,11 +45,14 @@ siril-1.4.6
 * Fixed Ha-OIII extraction of 16-bit images with a GBRG pattern (including RGGB frames read bottom-up) producing a wrong OIII image: the blue-to-green balancing was applied to a green pixel instead of the blue one, which was left empty, also darkening the OIII values interpolated at the Ha sites
 * Fixed cached image statistics of a sequence being lost (and leaked) when several images saved their first statistics at the same time
 * Fixed planetary DFT registration starting as many FFT threads per image as the machine has processors, while already processing images in parallel
+* Fixed deconvolution taking up to two minutes to start whenever it met a new image size, kernel size or thread count: its FFTs ignored the FFTW planning strategy preference and always measured plans, and the preference itself was applied as the wrong FFTW flags. The default Estimate strategy is now used, as documented
+* Fixed planetary DFT registration ignoring the FFTW planning strategy preference and always measuring its FFT plans
 
 **Improvements**
 * Added support for the Gaia DR4 astrometric and photometric catalogues (the Gaia DR3 ones remain supported). (!1129)
 * Added a choice of mirror servers for SIMBAD and VizieR queries in the preferences, for when the CDS in Strasbourg is unavailable
 * sirilpy TorchHelper now installs PyTorch for AMD GPUs from AMD's ROCm package index on both Linux and Windows, built for the GPU's architecture, supporting RDNA1 (RX 5000) and later GPUs including RX 9000 and recent integrated GPUs, and adds check_prerequisites() and list_install_options() for GPU management scripts; if the ROCm build cannot use the GPU, CPU-only PyTorch is installed instead (!1149)
+* Planetary DFT registration is faster: it uses the largest centred square within the selection whose size suits fast Fourier transforms, shown as the adjusted selection
 
 siril-1.4.5
 10/28/26

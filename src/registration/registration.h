@@ -149,6 +149,7 @@ struct registration_args {
 struct registration_method *new_reg_method(const char *name, registration_function f,
 		selection_type s, registration_type t); // for compositing
 int register_shift_dft(struct registration_args *args); // REG_DFT
+unsigned int largest_fft_friendly_size(unsigned int n);
 int register_shift_fwhm(struct registration_args *args);
 int register_star_alignment(struct registration_args *args); // REG_GLOBAL
 int register_multi_step_global(struct registration_args *regargs); // REG_2PASS
