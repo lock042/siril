@@ -3787,6 +3787,28 @@ void execute_python_script(gchar* script_name, gboolean from_file, gboolean sync
 			} else {
 				env = g_environ_setenv(env, "PYTHONPATH", site_packages, TRUE);
 			}
+#if !defined(_WIN32) && !defined(__APPLE__)
+			/* PyTorch dlopen()s some of its own libraries (e.g. libcaffe2_nvrtc.so
+			 * in ROCm builds) by bare name, and glibc does not search the caller's
+			 * RUNPATH for those, so GPU initialisation fails unless torch/lib is on
+			 * the library search path. The loader only reads LD_LIBRARY_PATH at
+			 * process start, so it has to be set here rather than from Python. It
+			 * is appended so that it never overrides an existing search path.
+			 * If torch is installed by the script itself, glibc will already have
+			 * marked the directory as missing in that process, but subprocesses
+			 * started after the install (such as the sirilpy GPU checks) and all
+			 * later scripts pick it up. */
+			gchar *torch_lib = g_build_filename(site_packages, "torch", "lib", NULL);
+			const gchar *current_ld_path = g_environ_getenv(env, "LD_LIBRARY_PATH");
+			if (current_ld_path != NULL && *current_ld_path != '\0') {
+				gchar *new_ld_path = g_strjoin(G_SEARCHPATH_SEPARATOR_S, current_ld_path, torch_lib, NULL);
+				env = g_environ_setenv(env, "LD_LIBRARY_PATH", new_ld_path, TRUE);
+				g_free(new_ld_path);
+			} else {
+				env = g_environ_setenv(env, "LD_LIBRARY_PATH", torch_lib, TRUE);
+			}
+			g_free(torch_lib);
+#endif
 			g_free(site_packages);
 			g_free(python_version);
 		}
