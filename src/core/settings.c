@@ -23,6 +23,8 @@
 #else
 #define SIRIL_UNSTABLE 1
 #endif
+#include <fftw3.h>
+
 #include "core/settings.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
@@ -322,6 +324,17 @@ void set_wisdom_file() {
 		com.pref.fftw_conf.wisdom_file = g_build_filename(g_get_user_cache_dir(), "siril_fftw_threaded.wisdom", NULL);
 	else
 		com.pref.fftw_conf.wisdom_file = g_build_filename(g_get_user_cache_dir(), "siril_fftw.wisdom", NULL);
+}
+
+/* FFTW planner flags for the planning strategy preference, which holds the
+ * index of the Estimate / Measure / Patient / Exhaustive choice, not flags. */
+unsigned get_fftw_planner_flags(void) {
+	switch (com.pref.fftw_conf.strategy) {
+		case 1: return FFTW_MEASURE;
+		case 2: return FFTW_PATIENT;
+		case 3: return FFTW_EXHAUSTIVE;
+		default: return FFTW_ESTIMATE;
+	}
 }
 
 static void initialize_configurable_colors() {
