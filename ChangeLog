@@ -74,6 +74,7 @@ siril-1.5.0
 * Added a preference to not use the MIPS-LO/HI keywords to set the display sliders
 * Added Search box in the menus treeview (Image processing, Tools, Scripts)
 * Sequence operations now use the threads left over when fewer images than processor threads can be processed at once (e.g. limited by memory) to process each image faster
+* Planetary DFT registration is faster and starts immediately: it uses the largest centred square within the selection whose size suits fast Fourier transforms (shown as the adjusted selection), and no longer measures FFT plans
 
 siril-1.4.6
 12/17/26

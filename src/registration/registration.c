@@ -228,7 +228,7 @@ void compute_fitting_selection(rectangle *area, int hsteps, int vsteps, int pres
 }
 
 void get_the_registration_area(struct registration_args *regargs, const struct registration_method *method) {
-	int max;
+	int max, size;
 	switch (method->sel) {
 		/* even in the case of REQUIRES_NO_SELECTION selection is needed for MatchSelection of starAlignment */
 		case REQUIRES_NO_SELECTION:
@@ -248,6 +248,12 @@ void get_the_registration_area(struct registration_args *regargs, const struct r
 			regargs->selection.y = com.selection.y + com.selection.h / 2 - max / 2;
 			regargs->selection.h = max;
 			compute_fitting_selection(&regargs->selection, 2, 2, 1);
+			/* the DFT registration uses the largest centred square of a size
+			 * FFTW handles quickly: show the area it will actually use */
+			size = largest_fft_friendly_size(regargs->selection.w);
+			regargs->selection.x += (regargs->selection.w - size) / 2;
+			regargs->selection.y += (regargs->selection.h - size) / 2;
+			regargs->selection.w = regargs->selection.h = size;
 
 			/* save it back to com.selection do display it properly */
 			memcpy(&com.selection, &regargs->selection, sizeof(rectangle));
