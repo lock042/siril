@@ -166,6 +166,8 @@ struct registration_args {
 	gchar *external_ref_path;	// path to external reference image (global reg only)
 	gboolean use_external_ref;	// TRUE: all sequence images aligned to external ref
 	unsigned int external_ref_rx, external_ref_ry; // dimensions of the external reference image (for global/apply reg only)
+	float ext_ref_req_scale;	// > 0: requested output_scale, not applied as output is on the external ref grid
+	point ext_ref_pixel_size;	// XPIXSZ/YPIXSZ of the external ref, used when ext_ref_req_scale > 0
 	disto_data *disto_ext;			// undistortion information for an external reference
 };
 
@@ -245,6 +247,7 @@ int shift_fit_from_reg(fits *fit, Homography H);
 int minidx(const float *arr, const gboolean *mask, int nb, float *val);
 
 gboolean check_before_applyreg(struct registration_args *regargs);
+void snap_output_to_external_ref(struct registration_args *regargs, const fits *ext_fit);
 
 #ifdef __cplusplus
 }
