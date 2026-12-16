@@ -469,8 +469,15 @@ sequence * readseqfile(const char *name){
 					static const char *fitseq_ext[] = { ".fit", ".fits", ".fts", ".fit.fz", ".fits.fz", ".fts.fz", NULL };
 					// We only look for lowercase extensions as FITSEQ will only have been created by Siril, and should
 					// have used a lowercase extensions set in com.pref.ext
+					g_autofree gchar *dir = g_path_get_dirname(seqfilename);
+					g_autofree gchar *base = g_path_get_basename(filename);
+					g_autofree gchar *descriptor = g_path_get_basename(seqfilename);
+					g_autofree gchar *expected = g_strconcat(base, ".seq", NULL);
+					// writeseqfile() can include the descriptor's directory in the stored sequence name.
+					g_autofree gchar *prefix = g_path_is_absolute(filename) ? g_strdup(filename) :
+							g_build_filename(dir, !strcmp(descriptor, expected) ? base : filename, NULL);
 					while (fitseq_ext[i]) {
-						GString *fileString = g_string_new(filename);
+						GString *fileString = g_string_new(prefix);
 						g_string_append(fileString, fitseq_ext[i++]);
 						gchar *test_filename = g_string_free(fileString, FALSE);
 						if (g_file_test(test_filename, G_FILE_TEST_EXISTS) && !fitseq_open(test_filename, seq->fitseq_file, READONLY)) {
@@ -730,6 +737,14 @@ error:
 	return NULL;
 }
 
+/* Image statistics are reused by later operations, such as stacking
+ * normalization, instead of being computed again. They are written with 17
+ * significant digits so that they read back as the exact doubles that were
+ * computed, and a later stack gives the same result as the first one. The
+ * longest line this gives stays well within the 512-byte line buffer of
+ * readseqfile(), including in older versions. */
+#define STATS_FMT " %.17lg"
+
 /* Saves the sequence in the seqname.seq file. */
 int writeseqfile(sequence *seq){
 	char *filename;
@@ -841,7 +856,8 @@ int writeseqfile(sequence *seq){
 			for (i = 0; i < seq->number; ++i) {
 				if (!seq->stats[layer][i]) continue;
 
-				fprintf(seqfile, "M%c-%d %ld %ld %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg\n",
+				fprintf(seqfile, "M%c-%d %ld %ld" STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT
+						STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT "\n",
 						seq->cfa_opened_monochrome ? '*' : '0' + layer, i,
 						seq->stats[layer][i]->total,
 						seq->stats[layer][i]->ngoodpix,
@@ -890,7 +906,8 @@ int writeseqfile(sequence *seq){
 			for (i = 0; i < seq->number; ++i) {
 				if (!seq->stats_bkp[layer][i]) continue;
 
-				fprintf(seqfile, "M%c-%d %ld %ld %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg\n",
+				fprintf(seqfile, "M%c-%d %ld %ld" STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT
+						STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT "\n",
 						seq->cfa_opened_monochrome ? '0' + layer : '*', i,
 						seq->stats_bkp[layer][i]->total,
 						seq->stats_bkp[layer][i]->ngoodpix,

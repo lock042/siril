@@ -4,7 +4,6 @@
 #include <config.h>
 
 #include <cstdint>
-#include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -40,27 +39,33 @@ private:
 #endif
 
     explicit FluxCache(const std::string& dbPath);
-    // Keyed by "<type_tag>:<chunk_id>" so xpsamp and xpcts caches for the
-    // same chunk_id are independent shards.
+    // Keyed by "<type_tag><release_element>:<chunk_id>" so caches for each
+    // catalogue kind and Gaia release are independent shards.
     static std::map<std::string, std::weak_ptr<FluxCache>> instances;
     static std::mutex mtx;
 
 public:
     ~FluxCache();
 
-    // Static Factory: Returns the correct DB instance based on chunk_healpix
-    // and the xp catalogue kind ("xpsamp" or "xpcts"). The kind is part of the
-    // filename AND the singleton key so the two record types never share a
-    // SQLite database.
+    // Static Factory: Returns the correct DB instance based on chunk_healpix,
+    // the xp catalogue kind ("xpsamp" or "xpcts") and the release element of
+    // the catalogue file names ("" for DR3, "_dr4" for DR4...). Kind and
+    // release are part of the filename AND the singleton key, so record types
+    // and layouts from different catalogues never share a SQLite database.
     static std::shared_ptr<FluxCache> getCache(uint32_t chunk_level, uint32_t healpix_level,
-                                               uint32_t chunk_id, const char *type_tag);
+                                               uint32_t chunk_id, const char *type_tag,
+                                               const std::string& release_element);
 
     // Management function that affect all shards are static functions
     // We don't push sharding complexity to the caller
     static void closeAllCaches();
     static void purge(int days);
     static FluxCacheStats getDatabaseStats();
-    static std::filesystem::path get_or_create_cache_dir();
+    // Returns a UTF-8 path. std::filesystem::path is deliberately not used
+    // anywhere in this class: constructing one from a narrow string re-decodes
+    // the bytes in the active ANSI code page on Windows, whereas Siril builds
+    // all paths as UTF-8, so a non-ASCII user data dir would be mangled.
+    static std::string get_or_create_cache_dir();
     static std::vector<int> getCachedHealpixelIds();
 
     // Getter and Setter
@@ -68,7 +73,8 @@ public:
     bool getCacheEntry(uint32_t hp_id, std::vector<char>& out_data);
 
 private:
-    static std::vector<std::filesystem::path> getCachePaths();
+    // UTF-8 paths, see get_or_create_cache_dir()
+    static std::vector<std::string> getCachePaths();
 };
 
 #endif

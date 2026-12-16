@@ -144,6 +144,10 @@ gchar *siril_drop_down_get_active_text(GtkDropDown *dd);
 void   siril_drop_down_clear_strings  (GtkDropDown *dd);
 /* Append a string to the dropdown's GtkStringList (creates one if needed). */
 void   siril_drop_down_append_text    (GtkDropDown *dd, const gchar *text);
+/* Replace the text of entry pos of the dropdown's GtkStringList, keeping the
+ * selection and without emitting notify::selected. No-op if pos is out of
+ * range or the text is unchanged. */
+void   siril_drop_down_set_item_text  (GtkDropDown *dd, guint pos, const gchar *text);
 /* The translated label used in the sequence drop-down to mean "no sequence
  * loaded". GtkDropDown always keeps a selection (it cannot show an empty one),
  * so this entry stands in for "nothing". */

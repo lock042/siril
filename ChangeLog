@@ -9,7 +9,6 @@ siril-1.5.0
 * Fixed reading of FITS images storing floating point data as BSCALE/BZERO-scaled integers, which loaded as pure black and white: they are now read as 32-bit float and normalized to Siril's [0, 1] range, the normalization being recorded in HISTORY and the DATA* keywords describing the original physical data dropped
 * Fixed pyscript failing with "python not ready yet" in scripts run with -s: the python venv initialisation was ordered after script execution and could never be reached (#1976)
 * Fixed a crash when closing a large image: the pixel data was freed without the gfit writer lock, and the display's tile grid without the mutex guarding it, while the tile-materialisation threads were still reading both (#1975)
-* Fixed a race in the Python venv initialisation: the shared initialisation handle was read and cleared without a lock, and pyscript could launch python before the virtual environment's variables had been exported (#1977)
 * Fixed crash when using PCC in a script with siril-cli. (!1100)
 * Fixed full-resolution rendering at zoom ≥ 100% for images exceeding Cairo's 32767-pixel limit
 * Fixed blurry image display on HiDPI and Wayland fractional-scaling displays (!1052)
@@ -19,6 +18,15 @@ siril-1.5.0
 * Fixed aperture photometry and its uncertainties and the e-/ADU value of the last opened image no longer overwrites the gain set in preferences (#1211)
 * Fixed seq file corruption (#1934)
 * Fixed Pixel Math presets, functions, operators and variables always being inserted in the R expression instead of the focused G or B one (#2023)
+* Fixed drizzle registration producing empty frames when available memory allowed only one image to be processed at a time on a multi-core machine
+* Fixed drizzle registration leaving distortion settings with pointers to a completed frame's coordinate map
+* Fixed a memory leak that grew with each successfully drizzled frame
+* Fixed incorrect drizzle colours when a frame's CFA pattern differs from the reference frame's pattern
+* Fixed `register` and `seqapplyreg` clearing the currently loaded image when checking its CFA pattern for drizzle
+* Fixed integer overflow in drizzle pixel indexing and FITS buffer sizing for large images
+* Fixed drizzle registration continuing after it failed to read the reference frame's metadata
+* Fixed square-kernel drizzle using the wrong interpolation path for pixel fractions greater than one
+* Fixed opening FITS sequences from another directory by resolving relative data paths from the .seq file's directory
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
@@ -72,15 +80,41 @@ siril-1.5.0
 * Added Search box in the menus treeview (Image processing, Tools, Scripts)
 
 siril-1.4.6
---/--/--
+12/17/26
 
 **Fixes**
+* Fixed crash after converting a film (e.g. AVI) to SER (#2026)
+* Fixed sirilpy TorchHelper.install_torch() ignoring its cuda_version argument unless an index URL was also given (!1149)
+* Fixed sirilpy ONNXHelper never using its cache of working execution providers, so they were tested again every time a script started (!1149)
+* Fixed sirilpy ONNXHelper.ensure_onnxruntime() never installing ONNX Runtime (!1149)
+* Fixed sirilpy ONNXHelper on Windows with Intel Arc GPUs: the OpenVINO runtime is now installed with onnxruntime-openvino and its libraries are made available whenever ONNX Runtime is imported, not only straight after installation (!1149)
+* Fixed sirilpy ONNXHelper on Linux with NVIDIA GPUs installing a CUDA 13 build of onnxruntime-gpu that usually could not find its libraries: the CUDA and cuDNN libraries are now installed with it, for the CUDA version the driver and GPU support (CUDA 12 for drivers older than 580 or pre-Turing GPUs, or to match an installed CUDA 12 PyTorch) (!1149)
+* Fixed sirilpy TorchHelper choosing PyTorch CUDA builds that are no longer updated (CUDA 11.8 for Maxwell and Pascal GPUs, which has no Python 3.14 builds, and CUDA 12.8 for Hopper and Blackwell): the build is now chosen from the GPU and the driver version, CUDA 13 for Turing and newer GPUs with driver 580 or newer (!1149)
+* Fixed sirilpy TorchHelper.test_torch() always failing on Intel (XPU) and Apple Silicon (MPS) GPUs (!1149)
+* Fixed sirilpy GPU detection missing an Intel Arc GPU when an Intel integrated GPU was listed first (!1149)
+* Fixed sirilpy JaxHelper installing jax-metal on Apple Silicon, which does not work with current JAX, and jax[rocm] for AMD GPUs, which cannot be installed from PyPI: Apple Silicon now gets the CPU version, and AMD GPUs the ROCm 10 plugin for the detected GPU architecture with ROCm from AMD's package index (!1149)
+* Fixed the linked channels button not following the state set from Python with `set_siril_stf_linked()` (#2028)
 * Fixed snapshots including the empty canvas area around the image when the image is smaller than the display area
 * Fixed PSF fitting converging on wrong solutions when the width parameter became negative (sign error in the Jacobian) (#2015)
+* Fixed crash when cropping, mirroring or otherwise transforming a plate-solved image with OpenCV >= 5 (#1967)
 * Fixed sequence processing with SER or FITS sequence output (e.g. calibration) and `convert` hanging in some cases
 * Fixed crash when adding a FITS keyword with a value but no name (#2033)
 * Fixed build failure with OpenCV 5.1 (#2024)
 * Fixed wrong Bayer pattern when saving CFA images to SER if their row order was not given by the ROWORDER keyword (#2034)
+* Fixed the uncertainty (sigma) reported for the SPCC colour fits, which was inflated by outliers and misaligned with the inlier mask
+* Fixed siril-cli crashing when the first remote SPCC catalogue mirror fails, as the mirror list was never initialised
+* Fixed the interface language on macOS when launched from the Finder: Siril now uses the first of the system's preferred languages that it has a translation for, and the standard dialogs follow it instead of appearing in a different language (#1615)
+* Fixed Python scripts run with `pyscript` from a script file hanging when they wrote more than a few tens of kilobytes of output, and their output only being shown once they had finished
+* Fixed the `-i` (`--initfile`) option being ignored by the GUI, which loaded the default configuration and then saved it to the given file; relative paths are now also resolved before the working directory changes
+* Fixed 8-bit and 16-bit drizzle weights being clipped for frames whose footprint exceeded a grid-aligned one, and small weights being rounded to zero, which removed covered samples from stacking and could leave holes: weights are now scaled to each frame's own maximum, recorded in BSCALE, and any nonzero weight is stored as at least one step
+* Fixed stacking a sequence again giving slightly different results from the first stack: image statistics, reused for normalization, were saved in the seq file with only 6 significant digits
+* Fixed crash when HD AutoStretch was enabled while a non-float image was loaded (#2043)
+* Fixed headless Siril exiting while the Python environment check was still running, leaving an orphaned python process (crash reports on macOS): the check is now only started by the first `pyscript`, and `pyscript -async`, silently ignored in scripts, is now rejected in scripts and in headless mode (#2021)
+
+**Improvements**
+* Added support for the Gaia DR4 astrometric and photometric catalogues (the Gaia DR3 ones remain supported). (!1129)
+* Added a choice of mirror servers for SIMBAD and VizieR queries in the preferences, for when the CDS in Strasbourg is unavailable
+* sirilpy TorchHelper now installs PyTorch for AMD GPUs from AMD's ROCm package index on both Linux and Windows, built for the GPU's architecture, supporting RDNA1 (RX 5000) and later GPUs including RX 9000 and recent integrated GPUs, and adds check_prerequisites() and list_install_options() for GPU management scripts; if the ROCm build cannot use the GPU, CPU-only PyTorch is installed instead (!1149)
 
 siril-1.4.5
 10/28/26

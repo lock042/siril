@@ -31,6 +31,7 @@ typedef struct {
 
 void siril_language_parser_init();
 void language_init(const gchar *language);
+void language_report_negotiation(void);
 
 /* Helpers used by gui/preferences.c to populate/read the language combo.
  * Not for use outside gui/. */

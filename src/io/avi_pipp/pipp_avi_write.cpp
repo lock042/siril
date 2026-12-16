@@ -6,6 +6,8 @@
 #include <iostream>
 #include <memory>
 
+#include <glib/gstdio.h>  // g_fopen: UTF-8/non-ASCII path support on Windows
+
 #include "io/avi_pipp/pipp_avi_write.h"
 #include "io/avi_pipp/pipp_utf8.h"
 
@@ -529,7 +531,7 @@ bool c_pipp_avi_write::create(
                           + sizeof(m_movi_avix_list_header) - sizeof(m_movi_avix_list_header.four_cc)
                           + m_movi_avix_list_header.size;
 
-    mp_avi_file = fopen(filename, "wb+");
+    mp_avi_file = g_fopen(filename, "wb+");
 
     // Check file opened
     // Return if file did not open
@@ -586,7 +588,7 @@ void c_pipp_avi_write::split_create()
     }
 
     // Open new file
-    mp_avi_file = fopen(p_split_filename.get(), "wb+");
+    mp_avi_file = g_fopen(p_split_filename.get(), "wb+");
 
     // Check file opened
     // Return if file did not open
