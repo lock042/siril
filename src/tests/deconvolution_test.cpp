@@ -107,11 +107,14 @@ Test(deconvolution, rl_fft_asymmetric_psf) {
 }
 
 Test(deconvolution, rl_naive_matches_fft) {
-	const img_t<float> f = make_image(), K = make_psf(true);
+	const img_t<float> f = make_image();
 	// the two differ in their boundary conditions: 2 iterations of 2 convolutions spread that over 12 pixels
-	for (regtype_t reg : { REG_NONE_MULT, REG_NONE_GRAD }) {
-		const double d = max_diff(run(true, f, K, 2, reg), run(false, f, K, 2, reg), 13);
-		cr_assert(d < 1e-5, "regtype %d: naive and FFT differ by %g", reg, d);
+	for (bool symmetric : { true, false }) {
+		const img_t<float> K = make_psf(symmetric);
+		for (regtype_t reg : { REG_NONE_MULT, REG_NONE_GRAD }) {
+			const double d = max_diff(run(true, f, K, 2, reg), run(false, f, K, 2, reg), 13);
+			cr_assert(d < 1e-5, "regtype %d, symmetric %d: naive and FFT differ by %g", reg, symmetric, d);
+		}
 	}
 }
 

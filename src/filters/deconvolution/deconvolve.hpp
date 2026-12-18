@@ -199,7 +199,7 @@ namespace deconvolve {
         img_t<T> w(f.w, f.h, f.d);
         float reallambda = 1.f / lambda; // For consistency with other algorithms
 
-        // Flip K and generate OTF
+        // conv2() does not flip the kernel: it convolves when given the flipped one, and correlates with K
         img_t<T> Kf(K.w, K.h, K.d);
         Kf.flip(K);
         img_t<T> ratio(f.w, f.h, f.d);
@@ -239,11 +239,11 @@ namespace deconvolve {
             }
 
             // Richardson-Lucy iteration
-            ratio.conv2(x, K); // convolve with kernel to get denominator
+            ratio.conv2(x, Kf); // convolve with kernel to get denominator
             ratio.sanitize(); // Avoid div/0
             ratio.map(observed / ratio); // divide the observed image by denominator
             ratio.map(img::max(T(1.e-9), ratio));
-            ratio.conv2(ratio, Kf); // convolve by flipped kernel
+            ratio.conv2(ratio, K); // correlate (convolve with flip)
             if (stopcriterion_active == 1)
                 previous.map(x);
             T dt = T(stepsize);
