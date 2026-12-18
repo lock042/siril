@@ -2506,7 +2506,7 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 		data->ks = com.kernelsize;
 
 	if (type == DECONV_SB)
-		data->finaliters = 1;
+		data->finaliters = 3;
 	if (type == DECONV_WIENER)
 		data->alpha = 1.f / 500.f;
 
@@ -2537,6 +2537,7 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 			}
 			if (!error) {
 				data->alpha = 1.f / alpha;
+				data->auto_alpha = FALSE;
 			}
 		}
 		else if (g_str_has_prefix(arg, "-iters=")) {

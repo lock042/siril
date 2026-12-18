@@ -87,6 +87,7 @@ EXTERNC typedef struct estk_data {
     // Non-blind deconvoluton stage
     nonblind_t nonblindtype; // Type of final non-blind deconvolution to perform
     float alpha; // = 1/3000;
+    gboolean auto_alpha; // Split Bregman only: ignore alpha and set it from the noise of the image
     int finaliters; // Iters for iterative final methods
     float stopcriterion; // Richardson-Lucy stops when more than this percentage of the pixels around bright structures show ringing
     int stopcriterion_active;

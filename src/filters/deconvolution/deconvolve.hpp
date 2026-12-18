@@ -34,49 +34,46 @@
 #include "core/siril_log.h" // for siril_log_message()
 #include "filters/deconvolution/deconvolution.h"
 #include "filters/deconvolution/fft.hpp"
-#include "filters/deconvolution/optimization.hpp"
 #include "filters/deconvolution/regularization.hpp"
 
 namespace deconvolve {
+    // Wiener filter, for a constant ratio sigma between the power spectra of the noise and of the image.
+    // It is scaled to keep the brightness of the image: the gain is 1 at the zero frequency.
+    // Single channel. x and f can be the same image.
     template <typename T>
     void wiener_deconvolve(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T sigma) {
-        double sliceprogress = (double) f.slices_complete / f.total_slices;
-        // sigma is the noise modelling parameter. This assumes the noise is Gaussian i.e. its power spectrum is
-        // constant. To extend this to other noise models, if needed, replace T sigma by const
-        // img_t<std::complex<T>> sigma where the img_t contains the 2D noise power spectrum.
-
+        assert(f.d == 1);
         assert(K.w % 2); // kernel must be odd in both dimensions
         assert(K.h % 2);
-        x = f;
+        const double sliceprogress = (double) f.slices_complete / f.total_slices;
+        const int w = f.w, h = f.h, hw = w / 2 + 1;
 
-        // Initialize img_ts
-        img_t<std::complex<T>> H(f.w, f.h, f.d);
-        img_t<std::complex<T>> denom(f.w, f.h, f.d);
-        img_t<std::complex<T>> G(f.w, f.h, f.d);
+        img_t<T> buffer(w, h);
+        img_t<std::complex<T>> K_otf(hw, h), freq(hw, h);
+        const fft::real_plan plan(buffer, freq, get_fftw_planner_flags());
 
-        // Generate OTF of kernel
-        H.padcirc(K);
-        H.map(H * std::complex<T>(K.d) / K.sum());
-        H.fft(H);
+        buffer.padcirc(K);
+        buffer.map(buffer * (T(1) / K.sum()));
+        plan.forward(buffer, K_otf);
+        if (sequence_is_running == 0)
+            gui_iface.set_progress(std::min(1.0, sliceprogress + 0.33 / f.total_slices), _("Wiener deconvolution..."));
 
-        // Generate |H^2| = H * complex conjugate of H
-        denom.map((img::conj(H) * H) + sigma);
-        denom.sanitize(); // Avoid NaNs and zeros in the denominator
-        gui_iface.set_progress(std::min(1.0, (sliceprogress + 0.33 / f.total_slices)), _("Wiener deconvolution..."));
-        // The std::min() call is used because on completion rounding errors can take the value marginally above 1.0 and cause an assert fail in set_progress_bar_data()
-        // Similarly for other calls to this function
+        plan.forward(f, freq);
+        if (sequence_is_running == 0)
+            gui_iface.set_progress(std::min(1.0, sliceprogress + 0.67 / f.total_slices), _("Wiener deconvolution..."));
 
-        // Take the FFT of the image f, call this G
-        G.map(f);
-        G.fft(G);
-        gui_iface.set_progress(std::min(1.0, (sliceprogress + 0.67 / f.total_slices)), _("Wiener deconvolution..."));
-
-        // Apply the Wiener filter
-        G.map((G * img::conj(H)) / denom);
-        G.ifft(G);
-        gui_iface.set_progress(std::min(1.0, (sliceprogress + 1.0 / f.total_slices)), _("Wiener deconvolution..."));
-
-        x.map(img::real(G));
+        const T scale = (T(1) + sigma) / (T(w) * T(h)); // the inverse transform is unnormalised
+        regularization::for_each_band(h, [&](int start, int end) {
+            for (int i = start * hw; i < end * hw; i++) {
+                // never zero, even without noise
+                const T denom = std::max(std::norm(K_otf[i]) + sigma, std::numeric_limits<T>::min());
+                freq[i] *= std::conj(K_otf[i]) * (scale / denom);
+            }
+        });
+        x.resize(f);
+        plan.backward(freq, x);
+        if (sequence_is_running == 0)
+            gui_iface.set_progress(std::min(1.0, sliceprogress + 1.0 / f.total_slices), _("Wiener deconvolution..."));
     }
 
     // Detection of ringing for the Richardson-Lucy stopping criterion. Deconvolution artefacts
@@ -362,89 +359,92 @@ namespace deconvolve {
         }
     }
 
+    // Total variation deconvolution: minimizes |grad(u)| + lambda/2 |K*u - f|^2. The gradient is replaced by a variable w, with a penalty beta/2 |w - grad(u)|^2
+    // that increases from b_0 to max_beta. w and u alternately have a direct solution, iters times for
+    // each beta. This is the continuation scheme of split Bregman methods, without Bregman variables.
+    // Single channel. x and f can be the same image.
     template <typename T>
     void sb_deconvolve(img_t<T>& x, const img_t<T>& f, const img_t<T>& K,
                             T lambda, T b_0, T b_factor, T max_beta, const int iters) {
+        assert(f.d == 1);
         assert(K.w % 2);
         assert(K.h % 2);
-        double sliceprogress = (double) f.slices_complete / f.total_slices;
-        optimization::operators::gradient<T> gradient(f);
-        using gradtype = typename decltype(gradient)::out_type;
-        img_t<gradtype> w(f.w, f.h, f.d);
-        img_t<std::complex<T>> f_ft(f.w, f.h, f.d);
-        f_ft.map(f);
-        f_ft.fft(f_ft);
+        const double sliceprogress = (double) f.slices_complete / f.total_slices;
+        const int total_slices = f.total_slices;
+        const int w = f.w, h = f.h, hw = w / 2 + 1;
 
-        if (!processing_should_continue())
-            return;
+        img_t<T> buffer(w, h), ksq(hw, h);
+        img_t<std::complex<T>> freq(hw, h), Ktf(hw, h);
+        const fft::real_plan plan(buffer, freq, get_fftw_planner_flags());
 
-        img_t<std::complex<T>> dx_otf(f.w, f.h, f.d);
-        {
-            img_t<T> dx(3, 3, f.d);
-            for (int c = 0; c < f.d; c++) {
-                dx(0, 1, c) = 0; dx(1, 1, c) = -1; dx(2, 1, c) = 1;
+        // Terms that don't change: |F(K)|^2 and conj(F(K)).F(f)
+        buffer.padcirc(K);
+        buffer.map(buffer * (T(1) / K.sum()));
+        plan.forward(buffer, Ktf);
+        plan.forward(f, freq);
+        regularization::for_each_band(h, [&](int start, int end) {
+            for (int i = start * hw; i < end * hw; i++) {
+                ksq[i] = std::norm(Ktf[i]);
+                Ktf[i] = std::conj(Ktf[i]) * freq[i];
             }
-            dx_otf.padcirc(dx);
-        }
-        dx_otf.fft(dx_otf);
+        });
+        // and |F(grad)|^2, as the sum of a function of x and one of y
+        auto derivative = [](int size, int count) {
+            std::vector<T> power(count);
+            for (int i = 0; i < count; i++)
+                power[i] = 2.0 - 2.0 * std::cos(2.0 * M_PI * i / size);
+            return power;
+        };
+        const std::vector<T> dx2 = derivative(w, hw), dy2 = derivative(h, h);
+        const T scale = T(1) / (T(w) * T(h)); // the inverse transform is unnormalised
 
-        if (!processing_should_continue())
-            return;
-
-        img_t<std::complex<T>> dy_otf(f.w, f.h, f.d);
-        {
-            img_t<T> dy(3, 3, f.d);
-            for (int c = 0; c < f.d; c++) {
-                dy(1, 0, c) = 0; dy(1, 1, c) = -1; dy(1, 2, c) = 1;
-            }
-            dy_otf.padcirc(dy);
-        }
-        dy_otf.fft(dy_otf);
-
-        if (!processing_should_continue())
-            return;
-
-        img_t<std::complex<T>> K_otf(f.w, f.h, f.d);
-        K_otf.padcirc(K);
-        K_otf.map(K_otf * std::complex<T>(K.d) / K.sum());
-        K_otf.fft(K_otf);
-
-        if (!processing_should_continue())
-            return;
-
-        auto Kf = img::conj(K_otf) * f_ft;
-
-        img_t<T> ksq(f.w, f.h, f.d);
-        ksq.map(img::pow(img::abs(K_otf), T(2)));
-
-        auto dxdysq = (img::pow(img::abs(dx_otf), T(2)) + img::pow(img::abs(dy_otf), T(2)));
-
-        T beta = b_0;
-        x = f;
-        img_t<std::complex<T>> w1_ft(f.w, f.h, f.d);
-        img_t<std::complex<T>> x_ft(f.w, f.h, f.d);
-        while (beta < max_beta) {
-            if (!processing_should_continue())
-                break;
-            T gamma = beta / lambda;
-            auto denom = ksq + gamma * dxdysq;
-
+        if (&x != &f)
+            x = f;
+        for (T beta = b_0; beta < max_beta; beta *= b_factor) {
+            const T gamma = beta / lambda;
             for (int inner = 0; inner < iters; inner++) {
                 if (!processing_should_continue())
-                    break;
-                auto grad = gradient.direct(x);
-                w.map(grad * (T(1) - T(1) / (img::max(T(1), beta * img::hypot(grad)))));
-
-                w1_ft.map(gradient.adjoint(w));
-                w1_ft.fft(w1_ft);
-                auto num = Kf + gamma * w1_ft;
-                x_ft.map(num / denom);
-                x_ft.ifft(x_ft);
-                x.map(img::real(x_ft));
+                    return;
+                // Shrink the gradient of x by 1 / beta to get w, and put -div(w) in buffer
+                regularization::for_each_band(h, [&](int start, int end) {
+                    std::vector<T> above(w, T(0)), current(w);
+                    auto shrink_row = [&](int y, std::vector<T>& wy, T *out) {
+                        const T *row = &x[y * w];
+                        const T *next = y < h - 1 ? row + w : row;
+                        T left = T(0);
+                        for (int i = 0; i < w; i++) {
+                            const T gx = i < w - 1 ? row[i + 1] - row[i] : T(0);
+                            const T gy = next[i] - row[i];
+                            const T shrink = T(1) - T(1) / std::max(T(1), beta * std::sqrt(gx * gx + gy * gy));
+                            wy[i] = gy * shrink;
+                            if (out)
+                                out[i] = left - gx * shrink;
+                            left = gx * shrink;
+                        }
+                    };
+                    if (start > 0)
+                        shrink_row(start - 1, above, nullptr);
+                    for (int y = start; y < end; y++) {
+                        T *out = &buffer[y * w];
+                        shrink_row(y, current, out);
+                        for (int i = 0; i < w; i++)
+                            out[i] += above[i] - current[i];
+                        std::swap(above, current);
+                    }
+                });
+                plan.forward(buffer, freq);
+                regularization::for_each_band(h, [&](int start, int end) {
+                    for (int y = start; y < end; y++) {
+                        for (int i = 0; i < hw; i++) {
+                            const int k = y * hw + i;
+                            freq[k] = (Ktf[k] + gamma * freq[k]) * (scale / (ksq[k] + gamma * (dx2[i] + dy2[y])));
+                        }
+                    }
+                });
+                plan.backward(freq, x);
             }
-            beta *= b_factor;
             if (sequence_is_running == 0)
-                gui_iface.set_progress(std::min(1.0, sliceprogress + ((beta - b_0) / (max_beta - b_0))/f.total_slices), "Split Bregman deconvolution...");
+                gui_iface.set_progress(std::min(1.0, sliceprogress + std::min(T(1), (beta * b_factor - b_0) / (max_beta - b_0)) / total_slices), _("Split Bregman deconvolution..."));
         }
     }
 }

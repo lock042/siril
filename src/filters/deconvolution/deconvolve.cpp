@@ -26,8 +26,22 @@
 #include "filters/deconvolution/edgetaper.hpp"
 #include "filters/deconvolution/utils.hpp"
 
+// Multiplicative Richardson-Lucy multiplies the estimate by positive numbers: it diverges if some
+// pixels are negative, as is common after background subtraction. Returns an offset to remove from the
+// result, after adding it to the image. It is limited for outliers not to lower the contrast of
+// everything else: these are clipped. Clipping all negative pixels would make the background brighter.
+static float make_positive(img_t<float>& f) {
+    const float min = f.min();
+    if (!(min < 0.f))
+        return 0.f;
+    const float offset = std::min(-min, 5.f * (float) regularization::noise_level(f));
+    f.map(img::max(0.f, f + offset));
+    return offset;
+}
+
 extern "C" int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float sigma, int max_threads) {
-    const int num_copies_required = 8;
+    // slice, then the buffers of the edge taper: 2 images, 2 half spectra and FFTW's work buffer
+    const int num_copies_required = 6;
     img_t<float>::use_threading(max_threads);
     img_t<float> u;
     for (unsigned c = 0 ; c < nchans ; c++) {
@@ -70,6 +84,7 @@ extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsig
             return 1;
         if (max != 1.0f)
             f.map(f / max);
+        const float offset = regtype >= REG_TV_MULT ? make_positive(f) : 0.f;
         // measured on the whole image to be the same for all slices
         const float threshold = wavelet ? noise_threshold * regularization::noise_level(f) : 0.f;
         f = utils::add_padding(f, K);
@@ -79,6 +94,8 @@ extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsig
         });
 
         u = utils::remove_padding(u, K);
+        if (offset != 0.f)
+            u.map(u - offset);
         if (max != 1.0f)
             u.map(u * max);
         memcpy(fdata + c * rx * ry, u.data.data(), u.data.size() * sizeof(float));
@@ -103,6 +120,7 @@ extern "C" int naive_richardson_lucy(float *fdata, unsigned rx, unsigned ry, uns
             return 1;
         if (max != 1.0f)
             f.map(f / max);
+        const float offset = regtype >= REG_TV_MULT ? make_positive(f) : 0.f;
         f = utils::add_padding(f, 2*K.w, 2*K.w);
         // measured on the whole image to be the same for all slices
         const float threshold = wavelet ? noise_threshold * regularization::noise_level(f) : 0.f;
@@ -112,6 +130,8 @@ extern "C" int naive_richardson_lucy(float *fdata, unsigned rx, unsigned ry, uns
         });
 
         u = utils::remove_padding(u, 2*K.w, 2*K.w);
+        if (offset != 0.f)
+            u.map(u - offset);
         if (max != 1.0f)
             u.map(u * max);
         memcpy(fdata + c * rx * ry, u.data.data(), u.data.size() * sizeof(float));
@@ -121,8 +141,14 @@ extern "C" int naive_richardson_lucy(float *fdata, unsigned rx, unsigned ry, uns
     return 0;
 }
 
+// lambda is 1 / alpha, or 0 to set alpha from the noise of each channel: the best alpha is inversely
+// proportional to it, for both lunar and solar images. The limit only matters for very clean images,
+// where higher values bring little and noise may be underestimated.
 extern "C" int split_bregman(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int iters, int max_threads) {
-    const int num_copies_required = 16;
+    // slice, image, 2 half spectra, half an image for the PSF and FFTW's work buffer
+    const int num_copies_required = 6;
+    static constexpr double NOISE_FACTOR = 2.0, MAX_ALPHA = 10000.0;
+    const bool automatic = lambda <= 0.f;
     img_t<float>::use_threading(max_threads);
     img_t<float> u;
     for (unsigned c = 0 ; c < nchans ; c++) {
@@ -135,10 +161,19 @@ extern "C" int split_bregman(float *fdata, unsigned rx, unsigned ry, unsigned nc
             return 1;
         if (max != 1.0f)
             f.map(f / max);
+        float inv_alpha = lambda;
+        if (automatic) {
+            // measured on the whole image to be the same for all slices
+            const double noise = regularization::noise_level_beyond_psf(f, K);
+            const double alpha = std::min(MAX_ALPHA, std::max(1.0, NOISE_FACTOR / std::max(noise, 1e-9)));
+            if (sequence_is_running == 0)
+                siril_log_message(_("Split Bregman: noise level %.2e, using alpha = %.0f\n"), noise, alpha);
+            inv_alpha = 1.0 / alpha;
+        }
         f = utils::add_padding(f, K);
-        f.process_in_slices(get_available_memory(), num_copies_required, u, kernelsize / 2, [&K, lambda, iters](img_t<float>& slice) {
+        f.process_in_slices(get_available_memory(), num_copies_required, u, kernelsize / 2, [&K, inv_alpha, iters](img_t<float>& slice) {
             edgetaper(slice, slice, K, 3);
-            deconvolve::sb_deconvolve(slice, slice, K, 2.f / lambda, 1.f, 2.f * std::sqrt(2.f), 256.f, iters);
+            deconvolve::sb_deconvolve(slice, slice, K, 2.f / inv_alpha, 1.f, 2.f * std::sqrt(2.f), 256.f, iters);
         });
 
         u = utils::remove_padding(u, K);

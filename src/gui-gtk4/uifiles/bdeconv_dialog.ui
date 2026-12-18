@@ -1433,7 +1433,8 @@
                             </property>
                             <property name="selected">1</property>
                             <property name="tooltip-text" translatable="yes">Once the PSF is estimated or provided the image is finally deconvolved using the selected algorithm.
-    Choose Richardson-Lucy for deep space images; choose either Split Bregman or Wiener filtering for lunar and planetary images.</property>
+    Choose Richardson-Lucy for deep space images. The other methods leave dark holes or rings around the stars of linear images.
+    Choose Split Bregman for lunar, planetary and solar images. The Wiener filter is the fastest method, for a quick result on images with little noise.</property>
                             <signal name="notify::selected" handler="on_bdeconv_nonblindtype_changed"/>
                             <layout>
                               <property name="column">0</property>
@@ -1599,6 +1600,21 @@
                             <layout>
                               <property name="column">3</property>
                               <property name="row">3</property>
+                            </layout>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkCheckButton" id="bdeconv_auto_alpha">
+                            <property name="active">1</property>
+                            <property name="focusable">1</property>
+                            <property name="label" translatable="yes">Set alpha from the noise of the image</property>
+                            <property name="tooltip-text" translatable="yes">Measures the noise of the image to choose the strength of the regularization. The value used is shown in the log. If the result is too noisy, uncheck this and use a lower value.</property>
+                            <property name="visible">0</property>
+                            <signal name="toggled" handler="on_bdeconv_auto_alpha_toggled"/>
+                            <layout>
+                              <property name="column">0</property>
+                              <property name="column-span">4</property>
+                              <property name="row">5</property>
                             </layout>
                           </object>
                         </child>

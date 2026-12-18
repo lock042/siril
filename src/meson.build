@@ -160,7 +160,6 @@ src_files = [
   'filters/deconvolution/fft.hpp',
   'filters/deconvolution/gf_estimate.cpp',
   'filters/deconvolution/labeling.hpp',
-  'filters/deconvolution/optimization.hpp',
   'filters/deconvolution/options.hpp',
   'filters/deconvolution/utils.hpp',
 

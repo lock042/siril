@@ -39,12 +39,17 @@ siril-1.5.0
 * Fixed asymmetric PSFs being flipped vertically in deconvolution: when made by one command and used by another on images with a TOP-DOWN row order, and on images without a ROWORDER keyword, or every other image for sequences of these
 * Fixed Richardson-Lucy deconvolution of sequences with the multiplicative method ignoring regularization after the first image
 * Fixed strong Total Variation regularization of Richardson-Lucy deconvolution adding artefacts to smooth areas
+* Fixed Richardson-Lucy deconvolution with the multiplicative method diverging on images with negative pixels, for example after background subtraction
+* Fixed Wiener deconvolution making images darker, by 0.2% with the default alpha and more with lower ones
+* Fixed the alpha value in the log and history of deconvolution, which was inverted and shown as 0.000 or 0.001
+* Split Bregman deconvolution now sets alpha from the noise of the image and does 3 iterations by default. Scripts using sb or seqsb can get the previous results with -alpha=3000 -iters=1
 * Fixed makepsf blind -lambda= having opposite meanings for the two methods: with -l0 it now takes the same values as in the deconvolution dialog (default 3000). Scripts using -l0 with values below 1 must use the inverse
 * New defaults in the deconvolution dialog: Richardson-Lucy with the wavelet regularization, alpha 1000, 30 iterations with a step size of 0.001 and the stopping criterion active at 0.15. The defaults of the commands have not changed
 * Fixed blind PSF estimation results depending on the number of threads, or changing between runs when the l0 descent kernel had to be centered
 
 **Improvements**
 * Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster
+* Made Split Bregman deconvolution about 3 times faster and Wiener deconvolution 1.5 times faster, with about half the memory for Split Bregman
 * Added a wavelet regularization to Richardson-Lucy deconvolution (rl -wavelet -sigma=), which sharpens stars without amplifying the noise of the background
 * Made the regularization of Richardson-Lucy deconvolution several times faster, with less memory for Total Variation
 * Made blind PSF estimation about 6 to 20 times faster, and reduced its memory usage

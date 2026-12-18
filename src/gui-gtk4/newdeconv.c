@@ -65,7 +65,7 @@ static GtkGrid *bdeconv_manual_stars = NULL, *bdeconv_manual_airy = NULL;
 static GtkLabel *bdeconv_starprofile_text = NULL, *bdeconv_starfwhm_text = NULL, *bdeconv_starratio_text = NULL, *bdeconv_starangle_text = NULL, *bdeconv_starbeta_text = NULL, *bdeconv_iterlabel = NULL, *regul_label = NULL, *bdeconv_steplabel = NULL, *bdeconv_noiselabel = NULL, *algo_method_label = NULL;
 static GtkCheckButton *bdeconv_psfblind = NULL, *bdeconv_psfstars = NULL, *bdeconv_psfmanual = NULL, *bdeconv_psfprevious = NULL, *bdeconv_psfselection = NULL;
 static GtkSpinButton *bdeconv_ks = NULL, *bdeconv_psfratio = NULL, *bdeconv_psfwhm = NULL, *bdeconv_psfangle = NULL, *bdeconv_psfbeta = NULL, *airy_pixelsize = NULL, *airy_wl = NULL, *airy_fl = NULL, *airy_diameter = NULL, *airy_obstruction = NULL, *bdeconv_gflambda = NULL, *bdeconv_gamma = NULL, *bdeconv_iters = NULL, *bdeconv_lambdaratio = NULL, *bdeconv_lambdamin = NULL, *bdeconv_scalefactor = NULL, *bdeconv_upsampleblur = NULL, *bdeconv_downsampleblur = NULL, *bdeconv_kthresh = NULL, *bdeconv_kl1 = NULL, *bdeconv_ncomp = NULL, *bdeconv_ntries = NULL, *bdeconv_nouter = NULL, *bdeconv_ninner = NULL, *bdeconv_finaliters = NULL, *bdeconv_alpha = NULL, *bdeconv_stopcriterion = NULL, *bdeconv_stepsize = NULL, *bdeconv_noisethreshold = NULL;
-static GtkCheckButton *bdeconv_multiscale = NULL, *bdeconv_betterkernel = NULL, *bdeconv_symkern = NULL, *bdeconv_stopping_toggle = NULL, *bdeconv_seqapply = NULL;
+static GtkCheckButton *bdeconv_multiscale = NULL, *bdeconv_betterkernel = NULL, *bdeconv_symkern = NULL, *bdeconv_stopping_toggle = NULL, *bdeconv_auto_alpha = NULL, *bdeconv_seqapply = NULL;
 static GtkWidget *bdeconv_control_window = NULL;
 
 void bdeconv_dialog_init_statics() {
@@ -164,6 +164,7 @@ void bdeconv_dialog_init_statics() {
 		bdeconv_betterkernel = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_betterkernel"));
 		bdeconv_symkern = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_symkern"));
 		bdeconv_stopping_toggle = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_stopping_toggle"));
+		bdeconv_auto_alpha = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_auto_alpha"));
 		bdeconv_seqapply = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_seqapply"));
 		bdeconv_control_window = GTK_WIDGET(gtk_builder_get_object(gui.builder, "control_window"));
 	}
@@ -227,6 +228,7 @@ estk_data *bdeconv_fill_estk_from_gui() {
 	args->nonblindtype = gtk_drop_down_get_selected(bdeconv_nonblindtype);
 	args->finaliters = gtk_spin_button_get_value_as_int(bdeconv_finaliters);
 	args->alpha = 1.f / gtk_spin_button_get_value(bdeconv_alpha);
+	args->auto_alpha = siril_toggle_get_active(GTK_WIDGET(bdeconv_auto_alpha));
 	args->stopcriterion = gtk_spin_button_get_value(bdeconv_stopcriterion);
 	args->stopcriterion_active = siril_toggle_get_active(GTK_WIDGET(bdeconv_stopping_toggle)) ? 1 : 0;
 	args->rl_method = gtk_drop_down_get_selected(bdeconv_rl_method);
@@ -267,6 +269,7 @@ gboolean reset_conv_controls(gpointer user_data) {
 	gtk_spin_button_set_value(bdeconv_downsampleblur, args_ptr->downscaleblur);
 	gtk_spin_button_set_value(bdeconv_kl1, args_ptr->k_l1);
 	gtk_spin_button_set_value(bdeconv_alpha, 1.f / args_ptr->alpha);
+	siril_toggle_set_active(GTK_WIDGET(bdeconv_auto_alpha), args_ptr->auto_alpha);
 	gtk_spin_button_set_value(bdeconv_psfwhm, args_ptr->psf_fwhm);
 	gtk_spin_button_set_value(bdeconv_psfbeta, args_ptr->psf_beta);
 	gtk_spin_button_set_value(bdeconv_psfratio, args_ptr->psf_ratio);
@@ -403,6 +406,18 @@ static void update_noise_threshold_visibility() {
 	gtk_widget_set_visible(GTK_WIDGET(bdeconv_noisethreshold), visible);
 }
 
+// Only Split Bregman can set alpha automatically
+static void update_auto_alpha() {
+	const gboolean available = gtk_drop_down_get_selected(bdeconv_nonblindtype) == DECONV_SB;
+	gtk_widget_set_visible(GTK_WIDGET(bdeconv_auto_alpha), available);
+	gtk_widget_set_sensitive(GTK_WIDGET(bdeconv_alpha),
+			!(available && siril_toggle_get_active(GTK_WIDGET(bdeconv_auto_alpha))));
+}
+
+void on_bdeconv_auto_alpha_toggled(GtkCheckButton *button, gpointer user_data) {
+	update_auto_alpha();
+}
+
 void on_bdeconv_rl_regularization_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
 	update_noise_threshold_visibility();
 }
@@ -414,7 +429,7 @@ void on_bdeconv_nonblindtype_changed(GObject *obj, GParamSpec *pspec, gpointer u
 	int finaliters = gtk_spin_button_get_value_as_int(bdeconv_finaliters);
 	switch (nonblindtype) {
 		case DECONV_SB:
-			finaliters = 1; // Default niters for Split Bregman
+			finaliters = 3; // Default niters for Split Bregman
 			gtk_spin_button_set_value(bdeconv_finaliters, (double) finaliters);
 			gtk_spin_button_set_value(bdeconv_alpha, 3000.);
 			gtk_widget_set_visible(GTK_WIDGET(regul_label), FALSE);
@@ -459,6 +474,7 @@ void on_bdeconv_nonblindtype_changed(GObject *obj, GParamSpec *pspec, gpointer u
 			break;
 	}
 	update_noise_threshold_visibility();
+	update_auto_alpha();
 }
 
 void on_bdeconv_expander_activate(GtkExpander *expander, gpointer user_data) {

@@ -20,6 +20,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <random>
 #include <vector>
 
 #include <criterion/criterion.h>
@@ -453,6 +454,117 @@ Test(deconvolution, l0_kernel_estimation) {
 			error = std::sqrt(error / norm);
 			printf("better_kernel %d, multiscale %d: error %g\n", better_kernel, multiscale, error);
 			cr_assert(error < 0.25, "better_kernel %d, multiscale %d: error %g", better_kernel, multiscale, error);
+		}
+	}
+}
+
+// The Wiener filter solves (K'K + sigma) x = (1 + sigma) K'f, K' being the correlation with K
+Test(deconvolution, wiener) {
+	const float sigma = 0.01f;
+	for (int width : { W, W + 1 }) {
+		img_t<float> f(width, H), K = make_psf(false);
+		for (int y = 0; y < H; y++)
+			for (int x = 0; x < width; x++)
+				f(x, y) = 0.3f + 0.01f * ((x * 7 + y * 13) % 5) + (x > 20 && x < 35 && y > 12 && y < 30 ? 0.5f : 0.f);
+		img_t<float> x(f), expected = circular(f, K, -1);
+		deconvolve::wiener_deconvolve(x, x, K, sigma);
+		img_t<float> left = circular(circular(x, K, 1), K, -1);
+		left.map(left + sigma * x);
+		expected.map(expected * (1.f + sigma));
+		const double d = max_diff(left, expected);
+		cr_assert(d < 1e-5, "not the solution: %g", d);
+		cr_assert(std::fabs(x.sum() / f.sum() - 1.f) < 1e-5, "brightness changed by %g", x.sum() / f.sum());
+	}
+}
+
+// Its scheme converges to the same total variation problem as the split Bregman method with Bregman variables
+Test(deconvolution, split_bregman) {
+	const float lambda = 200.f;
+	const img_t<float> K = make_psf(false);
+	for (int width : { 64, 63 }) {
+		img_t<float> sharp(width, H);
+		for (int y = 0; y < H; y++)
+			for (int x = 0; x < width; x++)
+				sharp(x, y) = 0.2f + (x > 20 && x < 35 && y > 12 && y < 30 ? 0.5f : 0.f);
+		img_t<float> f = circular(sharp, K, 1);
+		for (int i = 0; i < f.size; i++)
+			f[i] += 0.004f * ((i * 7919) % 11 - 5);
+		img_t<float> x(f), reference(f);
+		deconvolve::sb_deconvolve(x, x, K, lambda, 1.f, 2.f * std::sqrt(2.f), 256.f, 20);
+		deconvBregman(reference, f, K, 300, lambda, 10.f);
+		auto objective = [&](const img_t<float>& u) {
+			const img_t<float> blurred = circular(u, K, 1);
+			img_t<double> v(u.w, u.h);
+			double residual = 0.0;
+			for (int i = 0; i < u.size; i++) {
+				v[i] = u[i];
+				residual += (blurred[i] - f[i]) * (blurred[i] - f[i]);
+			}
+			return total_variation_penalty(v) + lambda / 2 * residual;
+		};
+		const double best = objective(reference), found = objective(x), start = objective(f);
+		cr_assert(found < best + 0.05 * (start - best), "objective %g, should be %g, from %g", found, best, start);
+		cr_assert(std::fabs(x.sum() / f.sum() - 1.f) < 1e-5);
+		double error = 0.0, initial = 0.0;
+		for (int i = 0; i < f.size; i++) {
+			error += (x[i] - sharp[i]) * (x[i] - sharp[i]);
+			initial += (f[i] - sharp[i]) * (f[i] - sharp[i]);
+		}
+		cr_assert(error < 0.5 * initial, "squared error %g, from %g", error, initial);
+	}
+}
+
+static img_t<float> make_noise(int w, int h, float sigma) {
+	std::mt19937 generator(1);
+	std::normal_distribution<float> normal(0.f, sigma);
+	img_t<float> noise(w, h);
+	for (int i = 0; i < noise.size; i++)
+		noise[i] = normal(generator);
+	return noise;
+}
+
+// The noise must be measured accurately in images full of details, with any PSF
+Test(deconvolution, noise_level_beyond_psf) {
+	for (float fwhm : { 2.f, 3.5f, 7.f }) {
+		const int w = 600, h = 400;
+		img_t<float> f(w, h), K(21, 21);
+		makegaussian(&K[0], 21, fwhm, 1.f, 0.f, 0.f, 1.f, 0.f);
+		for (int y = 0; y < h; y++)
+			for (int x = 0; x < w; x++)
+				f(x, y) = 0.3f + 0.2f * (((x / 9) * 7 + (y / 7) * 13) % 5 > 2);
+		const float sigma = fwhm / 2.3548f;
+		gaussblur(&f[0], &f[0], w, h, sigma);
+		const img_t<float> noise = make_noise(w, h, 0.002f);
+		f.map(f + noise);
+		const double level = regularization::noise_level_beyond_psf(f, K);
+		cr_assert(level > 0.0017 && level < 0.0025, "FWHM %g: noise level %g", fwhm, level);
+	}
+	// black images and images smaller than the PSF must not be a problem
+	img_t<float> black(300, 300), small(20, 10), K(21, 21);
+	black.set_value(0.f);
+	small.set_value(0.5f);
+	K.set_value(1.f);
+	cr_assert(regularization::noise_level_beyond_psf(black, K) == 0.0);
+	cr_assert(regularization::noise_level_beyond_psf(small, K) == 0.0);
+}
+
+// Background-subtracted images have negative pixels
+Test(deconvolution, rl_negative_pixels) {
+	const int w = 80, h = 70;
+	for (int ks : { 7, 21 }) {
+		img_t<float> f(w, h), K(ks, ks);
+		makegaussian(&K[0], ks, 3.f, 1.f, 0.f, 0.f, 1.f, 0.f);
+		const img_t<float> noise = make_noise(w, h, 0.01f);
+		for (int y = 0; y < h; y++)
+			for (int x = 0; x < w; x++)
+				f(x, y) = std::exp(-((x - 40) * (x - 40) + (y - 35) * (y - 35)) / 8.f) + noise(x, y);
+		f(10, 10) = -0.5f; // an outlier
+		for (regtype_t reg : { REG_NONE_MULT, REG_TV_MULT, REG_FH_MULT, REG_WAVELET_MULT }) {
+			img_t<float> x(f);
+			auto rl = ks < 15 ? naive_richardson_lucy : fft_richardson_lucy;
+			cr_assert(rl(&x[0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 60, 0.f, 1, reg, 0.001f, 0, 2.5f) == 0);
+			cr_assert(x.min() > -0.2f && x.max() < 6.f, "kernel %d, regularization %d: from %g to %g", ks, reg, x.min(), x.max());
+			cr_assert(std::fabs(x.sum() - f.sum()) < 0.05f * f.sum() + 1.f, "kernel %d, regularization %d: sum %g instead of %g", ks, reg, x.sum(), f.sum());
 		}
 	}
 }

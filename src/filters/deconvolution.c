@@ -175,6 +175,7 @@ void reset_conv_args(estk_data* args) {
 	args->nonblindtype = DECONV_RL;
 	args->finaliters = 30;
 	args->alpha = 1.f / 1000.f;
+	args->auto_alpha = TRUE;
 	args->stopcriterion = 0.15f;
 	args->stopcriterion_active = TRUE;
 	args->rl_method = RL_GD;
@@ -498,17 +499,20 @@ gchar *makepsf_log_hook(gpointer p, log_hook_detail detail) {
 gchar *deconvolve_log_hook(gpointer p, log_hook_detail detail) {
 	estk_data *args = (estk_data *) p;
 	gchar *msg = NULL;
+	// args hold the inverse of the parameter that users know
+	gchar *alpha = args->nonblindtype == DECONV_SB && args->auto_alpha ?
+			g_strdup(_("automatic")) : g_strdup_printf("%g", 1.f / args->alpha);
 	if (detail == DETAILED) {
 		switch (args->nonblindtype) {
 			case DECONV_SB:;
-				msg = g_strdup_printf(_("Split Bregman deconvolution: alpha=%.3f, iters=%d"),
-									args->alpha, args->finaliters);
+				msg = g_strdup_printf(_("Split Bregman deconvolution: alpha=%s, iters=%d"),
+									alpha, args->finaliters);
 				break;
 			case DECONV_RL:;
 				gchar *ss_string = args->rl_method == RL_MULT ? g_strdup("") : g_strdup_printf(_(", step size=%.3e"), args->stepsize);
-				msg = g_strdup_printf(_("%s Richardson-Lucy deconvolution: alpha=%.3f, iters=%d, %s regularization%s"),
+				msg = g_strdup_printf(_("%s Richardson-Lucy deconvolution: alpha=%s, iters=%d, %s regularization%s"),
 									args->rl_method == RL_MULT ? _("Multiplicative") : _("Gradient descent"),
-									args->alpha, args->finaliters,
+									alpha, args->finaliters,
 									args->regtype == REG_TV_GRAD ? _("total variation") :
 											args->regtype == REG_FH_GRAD ? _("Frobenius of Hessian") :
 											args->regtype == REG_WAVELET_GRAD ? _("wavelet") : _("No"),
@@ -516,8 +520,8 @@ gchar *deconvolve_log_hook(gpointer p, log_hook_detail detail) {
 				g_free(ss_string);
 				break;
 			case DECONV_WIENER:;
-				msg = g_strdup_printf(_("Wiener deconvolution: alpha=%.3f"),
-									args->alpha);
+				msg = g_strdup_printf(_("Wiener deconvolution: alpha=%s"),
+									alpha);
 				break;
 			default:
 				break;
@@ -525,14 +529,14 @@ gchar *deconvolve_log_hook(gpointer p, log_hook_detail detail) {
 	} else {
 		switch (args->nonblindtype) {
 			case DECONV_SB:;
-				msg = g_strdup_printf(_("SB deconv: alpha=%.3f, iters=%d"),
-									args->alpha, args->finaliters);
+				msg = g_strdup_printf(_("SB deconv: alpha=%s, iters=%d"),
+									alpha, args->finaliters);
 				break;
 			case DECONV_RL:;
 				gchar *ss_string = args->rl_method == RL_MULT ? g_strdup("") : g_strdup_printf(_(", step size=%.2e"), args->stepsize);
-				msg = g_strdup_printf(_("%s RL deconv: alpha=%.2f, iters=%d, %s reg%s"),
+				msg = g_strdup_printf(_("%s RL deconv: alpha=%s, iters=%d, %s reg%s"),
 									args->rl_method == RL_MULT ? _("Mult.") : _("GD"),
-									args->alpha, args->finaliters,
+									alpha, args->finaliters,
 									args->regtype == REG_TV_GRAD ? _("TV") :
 											args->regtype == REG_FH_GRAD ? _("FoH") :
 											args->regtype == REG_WAVELET_GRAD ? _("wavelet") : _("no"),
@@ -540,13 +544,14 @@ gchar *deconvolve_log_hook(gpointer p, log_hook_detail detail) {
 				g_free(ss_string);
 				break;
 			case DECONV_WIENER:;
-				msg = g_strdup_printf(_("Wiener deconv: alpha=%.3f"),
-									args->alpha);
+				msg = g_strdup_printf(_("Wiener deconv: alpha=%s"),
+									alpha);
 				break;
 			default:
 				break;
 		}
 	}
+	g_free(alpha);
 	return msg;
 }
 
@@ -813,7 +818,7 @@ gpointer deconvolve(gpointer p) {
 		// Non-blind deconvolution stage
 		switch (args->nonblindtype) {
 			case DECONV_SB:
-				split_bregman(args->fdata, args->rx, args->ry, args->nchans, com.kernel, args->ks, args->kchans, args->alpha, args->finaliters, com.fftw_max_thread);
+				split_bregman(args->fdata, args->rx, args->ry, args->nchans, com.kernel, args->ks, args->kchans, args->auto_alpha ? 0.f : args->alpha, args->finaliters, com.fftw_max_thread);
 				break;
 			case DECONV_RL:;
 				// args are shared by the images of a sequence: don't change them
@@ -936,10 +941,10 @@ static int deconvolution_compute_mem_limits(struct generic_seq_args *seqargs, gb
 // Color images - allocate float whc (xyzdata) but then free fdata
 // c == 1 when passed to deconvolve.cpp
 // Allocate float wh (img_t<float> f)
-// Wiener: 8 x wh (3 x complex float buffers) + 1 x complex buffer used by fftw as the transform is not in-place
+// Wiener: 6 x wh (2 x half spectra and 3 x float buffers) + 1 x half spectrum used by fftw as the transform is not in-place
 // RL (FFT): 11 x wh (2 x half spectra and up to 8 x float buffers) + 1 x half spectrum used by fftw as the transform is not in-place
 // RL (naive): 10 x wh (up to 10 x float buffers)
-// SB: 16 x wh (!) (6 x complex float buffers + 3 x float buffers) + 1 x complex buffer used by fftw as the transform is not in-place
+// SB: 6 x wh (2 x half spectra and 3 x float buffers) + 1 x half spectrum used by fftw as the transform is not in-place
 	unsigned int MB_per_image, MB_avail;
 	int limit = compute_nb_images_fit_memory(seqargs->seq, 1.0, FALSE, &MB_per_image, NULL, &MB_avail);
 	if (limit > 0) {
@@ -949,7 +954,7 @@ static int deconvolution_compute_mem_limits(struct generic_seq_args *seqargs, gb
 		int required = MB_per_float_image * 2;
 		int MB_per_float_chan = float_multiplier * ceil((double)MB_per_image / seqargs->seq->nb_layers);
 		if (data->deconv_data->nonblindtype == DECONV_SB) {
-			required += MB_per_float_chan * 16;
+			required += MB_per_float_chan * 6;
 		} else if (data->deconv_data->nonblindtype == DECONV_RL) {
 			if (data->deconv_data->ks < com.pref.fftw_conf.fft_cutoff) {
 				required += MB_per_float_chan * 10; // Naive deconvolution
@@ -957,7 +962,7 @@ static int deconvolution_compute_mem_limits(struct generic_seq_args *seqargs, gb
 				required += MB_per_float_chan * 11; // FFT deconvolution
 			}
 		} else if (data->deconv_data->nonblindtype == DECONV_WIENER) {
-			required += MB_per_float_chan * 8;
+			required += MB_per_float_chan * 6;
 		}
 		limit = MB_avail / required;
 	}
