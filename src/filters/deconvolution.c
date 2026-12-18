@@ -568,7 +568,7 @@ gpointer estimate_only(gpointer p) {
 
 		int nb_stars;
 		int chan = args->fit->naxes[2] > 1 ? 1 : 0; // G channel for color, mono channel for mono
-		psf_star **detected = peaker(input_image, chan, &sfpar, &nb_stars, NULL, FALSE, FALSE, MAX_STARS, com.pref.starfinder_conf.profile, com.max_thread);
+		psf_star **detected = peaker(input_image, chan, &sfpar, &nb_stars, NULL, FALSE, FALSE, MAX_STARS, sfpar.profile, com.max_thread);
 		free(input_image);
 		if (!detected || nb_stars == 0) {
 			siril_log_error(_("No suitable stars detectable in this image. Aborting..."));
@@ -726,7 +726,7 @@ gpointer deconvolve(gpointer p) {
 
 		int nb_stars;
 		int chan = args->fit->naxes[2] > 1 ? 1 : 0; // G channel for color, mono channel for mono
-		psf_star **detected = peaker(input_image, chan, &sfpar, &nb_stars, NULL, FALSE, FALSE, MAX_STARS, com.pref.starfinder_conf.profile, com.max_thread);
+		psf_star **detected = peaker(input_image, chan, &sfpar, &nb_stars, NULL, FALSE, FALSE, MAX_STARS, sfpar.profile, com.max_thread);
 		free(input_image);
 		if (!detected || nb_stars == 0) {
 			siril_log_error(_("No suitable stars detectable in this image. Aborting..."));

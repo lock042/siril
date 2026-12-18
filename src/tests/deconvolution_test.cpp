@@ -20,10 +20,17 @@
 
 #include <cmath>
 #include <cstdint>
+#include <vector>
 
 #include <criterion/criterion.h>
 
 #include "filters/deconvolution/deconvolve.hpp"
+
+// from filters/synthstar.h, which can't be included from C++
+extern "C" {
+void makegaussian(float *psf, int size, float fwhm, float lum, float xoffset, float yoffset, float ratio, float angle);
+void makemoffat(float *psf, const int size, const float fwhm, const float lum, const float xoff, const float yoff, const float beta, float ratio, float angle);
+}
 
 cominfo com;
 int sequence_is_running = 1; // no progress updates
@@ -136,5 +143,25 @@ Test(deconvolution, rl_stopping_criterion) {
 		// a small gradient descent step is not convergence
 		cr_assert(max_diff(run(fft, f, K, 10, REG_NONE_GRAD, -1.f, 1e-4f),
 					run(fft, f, K, 10, REG_NONE_GRAD, 0.2f, 1e-4f)) == 0.0, "fft %d: stopped because of a small step", fft);
+	}
+}
+
+/* The profile must be at half its peak half a FWHM away from the centre, on both axes */
+static void check_fwhm(const std::vector<float>& psf, int size, const char *name, float beta) {
+	const int c = size / 2;
+	const float peak = psf[c + c * size];
+	// FWHM of 6 pixels on x, 6 / 0.75 = 8 on y
+	cr_assert_float_eq(psf[c + 3 + c * size] / peak, 0.5f, 1e-4, "%s, beta %g: wrong width on x", name, beta);
+	cr_assert_float_eq(psf[c + (c + 4) * size] / peak, 0.5f, 1e-4, "%s, beta %g: wrong width on y", name, beta);
+}
+
+Test(deconvolution, psf_fwhm) {
+	const int size = 31;
+	std::vector<float> psf(size * size);
+	makegaussian(psf.data(), size, 6.f, 1.f, 0.5f, -0.5f, 0.75f, 0.f);
+	check_fwhm(psf, size, "Gaussian", 0.f);
+	for (float beta : { 1.5f, 2.f, 3.f, 5.f, 10.f }) {
+		makemoffat(psf.data(), size, 6.f, 1.f, 0.5f, -0.5f, beta, 0.75f, 0.f);
+		check_fwhm(psf, size, "Moffat", beta);
 	}
 }
