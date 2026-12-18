@@ -55,9 +55,8 @@ extern "C" int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans
 
 extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active) {
     // slice, est, ratio, 2 half spectra and FFTW's work buffer, then the regularisation and stopping criterion buffers
-    const bool tv = regtype == REG_TV_GRAD || regtype == REG_TV_MULT;
-    const bool fh = regtype == REG_FH_GRAD || regtype == REG_FH_MULT;
-    const int num_copies_required = 6 + (tv ? 3 : fh ? 1 : 0) + (stopcriterion_active == 1 ? 2 : 0);
+    const bool regularized = regtype != REG_NONE_GRAD && regtype != REG_NONE_MULT;
+    const int num_copies_required = 6 + (regularized ? 1 : 0) + (stopcriterion_active == 1 ? 2 : 0);
     img_t<float>::use_threading(max_threads);
     img_t<float> u;
     for (unsigned c = 0 ; c < nchans ; c++) {
@@ -87,7 +86,7 @@ extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsig
 }
 
 extern "C" int naive_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active) {
-    const int num_copies_required = 8 + (stopcriterion_active == 1 ? 2 : 0);
+    const int num_copies_required = 5 + (stopcriterion_active == 1 ? 2 : 0);
     img_t<float>::use_threading(max_threads);
     img_t<float> u;
     for (unsigned c = 0 ; c < nchans ; c++) {

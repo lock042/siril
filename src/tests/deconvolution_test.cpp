@@ -27,6 +27,7 @@
 #include "filters/deconvolution/column_groups.hpp"
 #include "filters/deconvolution/deconvolve.hpp"
 #include "filters/deconvolution/deconvBregman.hpp"
+#include "filters/deconvolution/regularization.hpp"
 
 // from filters/synthstar.h, which can't be included from C++
 extern "C" {
@@ -95,12 +96,13 @@ static double max_diff(const img_t<float>& a, const img_t<float>& b, int margin 
 }
 
 // The callers pass the same image as input and output, so do the same here
+// The regularization corresponds to -alpha=50, which is strong
 static img_t<float> run(bool fft, const img_t<float>& f, const img_t<float>& psf, int iters, regtype_t reg, float stop = -1.f, float step = 0.01f) {
 	img_t<float> x(f), K(psf);
 	if (fft)
-		deconvolve::rl_deconvolve_fft(x, x, K, 0.001f, iters, stop, reg, step, stop >= 0.f);
+		deconvolve::rl_deconvolve_fft(x, x, K, 100.f, iters, stop, reg, step, stop >= 0.f);
 	else
-		deconvolve::rl_deconvolve_naive(x, x, K, 0.001f, iters, stop, reg, step, stop >= 0.f);
+		deconvolve::rl_deconvolve_naive(x, x, K, 100.f, iters, stop, reg, step, stop >= 0.f);
 	return x;
 }
 
@@ -117,12 +119,59 @@ Test(deconvolution, rl_fft_asymmetric_psf) {
 	cr_assert(d < 1e-5, "differs from direct convolution by %g", d);
 }
 
+// Penalties that the regularization terms must decrease
+static double total_variation_penalty(const img_t<double>& u) {
+	double sum = 0.0;
+	for (int y = 0; y < u.h; y++)
+		for (int x = 0; x < u.w; x++)
+			sum += std::hypot(x < u.w - 1 ? u(x + 1, y) - u(x, y) : 0.0, y < u.h - 1 ? u(x, y + 1) - u(x, y) : 0.0);
+	return sum;
+}
+
+static double hessian_penalty(const img_t<double>& u) {
+	double sum = 0.0;
+	for (int y = 0; y < u.h; y++)
+		for (int x = 0; x < u.w; x++) {
+			const bool right = x < u.w - 1, bottom = y < u.h - 1;
+			const double xx = x > 0 && right ? u(x + 1, y) - 2 * u(x, y) + u(x - 1, y) : 0.0;
+			const double yy = y > 0 && bottom ? u(x, y + 1) - 2 * u(x, y) + u(x, y - 1) : 0.0;
+			const double xy = right && bottom ? u(x + 1, y + 1) - u(x + 1, y) - u(x, y + 1) + u(x, y) : 0.0;
+			sum += std::sqrt(xx * xx + yy * yy + 2 * xy * xy);
+		}
+	return sum;
+}
+
+// A regularization term is minus the gradient of its penalty: compare it with finite differences,
+// for all pixels including borders, with several numbers of threads, hence of bands of rows
+Test(deconvolution, regularization_terms) {
+	const double step = 1e-6;
+	for (int threads : { 1, 3, 40 }) {
+		com.max_thread = threads;
+		for (int h : { 1, 2, 3, 17 }) {
+			img_t<double> u(13, h), tv(13, h), fh(13, h);
+			for (int i = 0; i < u.size; i++)
+				u[i] = 0.5 + 0.3 * std::sin(1.7 * i * i + 0.3); // irregular: no flat or straight parts
+			regularization::total_variation(tv, u);
+			regularization::hessian(fh, u);
+			for (int i = 0; i < u.size; i++) {
+				img_t<double> more(u), less(u);
+				more[i] += step;
+				less[i] -= step;
+				const double expected_tv = (total_variation_penalty(less) - total_variation_penalty(more)) / (2 * step);
+				const double expected_fh = (hessian_penalty(less) - hessian_penalty(more)) / (2 * step);
+				cr_assert(std::fabs(tv[i] - expected_tv) < 1e-4, "TV, %d rows, pixel %d: %g instead of %g", h, i, tv[i], expected_tv);
+				cr_assert(std::fabs(fh[i] - expected_fh) < 1e-4, "Hessian, %d rows, pixel %d: %g instead of %g", h, i, fh[i], expected_fh);
+			}
+		}
+	}
+}
+
 Test(deconvolution, rl_naive_matches_fft) {
 	const img_t<float> f = make_image();
 	// the two differ in their boundary conditions: 2 iterations of 2 convolutions spread that over 12 pixels
 	for (bool symmetric : { true, false }) {
 		const img_t<float> K = make_psf(symmetric);
-		for (regtype_t reg : { REG_NONE_MULT, REG_NONE_GRAD }) {
+		for (regtype_t reg : { REG_NONE_MULT, REG_NONE_GRAD, REG_TV_MULT, REG_TV_GRAD, REG_FH_MULT, REG_FH_GRAD }) {
 			const double d = max_diff(run(true, f, K, 2, reg), run(false, f, K, 2, reg), 13);
 			cr_assert(d < 1e-5, "regtype %d, symmetric %d: naive and FFT differ by %g", reg, symmetric, d);
 		}

@@ -35,6 +35,7 @@
 #include "filters/deconvolution/deconvolution.h"
 #include "filters/deconvolution/fft.hpp"
 #include "filters/deconvolution/optimization.hpp"
+#include "filters/deconvolution/regularization.hpp"
 
 namespace deconvolve {
     template <typename T>
@@ -226,13 +227,9 @@ namespace deconvolve {
 
         img_t<T> est(f.w, f.h, f.d);
         est.map(f);
-        img_t<T> w, dx, dy, previous;
+        img_t<T> w, previous;
         if (tv || fh)
             w.resize(f);
-        if (tv) {
-            dx.resize(f);
-            dy.resize(f);
-        }
         if (stopcriterion_active == 1)
             previous.resize(f);
 
@@ -240,19 +237,10 @@ namespace deconvolve {
         for (int iter = 0 ; iter < maxiter ; iter++) {
             if (!processing_should_continue())
                 break;
-            if (tv) {
-                // Calculate TV weighting
-                dx.map(gradientx(est));
-                dy.map(gradienty(est));
-                auto mag = img::hypot(dx, dy) + std::numeric_limits<T>::epsilon();
-                w.map(divergence((dx / mag), (dy / mag))); // w now holds div(grad(est) / |grad(est)|)
-            } else if (fh) {
-                // Calculate Frobenius-Hessian weighting
-                w.map(img::pow(gradientxx(est), T(2)));
-                w.map(w + img::pow(gradientyy(est), T(2)));
-                w.map(img::sqrt(w + T(2) * img::pow(gradientxy(est), T(2))));
-                w.sanitize();
-            }
+            if (tv)
+                regularization::total_variation(w, est);
+            else if (fh)
+                regularization::hessian(w, est);
             // Richardson-Lucy iteration
             plan.forward(est, ratio_ft);
             ratio_ft.map(ratio_ft * K_otf); // convolve
@@ -271,7 +259,8 @@ namespace deconvolve {
                     break;
                 case REG_FH_MULT:
                 case REG_TV_MULT:
-                    est.map(ratio * est * (T(1) / (T(1) - reallambda * w))); // Multiply old estimate by ratio and regularization factor to get new estimate
+                    // The limit keeps the estimate positive with extreme regularization
+                    est.map(ratio * est / img::max(T(0.5), T(1) - reallambda * w));
                     break;
                 case REG_NONE_GRAD:
                     est.map(est + dt * (T(-1) + ratio)); // Basic additive gradient-descent form, no regularization
@@ -305,46 +294,27 @@ namespace deconvolve {
         const img_t<T> observed(f);
         x.resize(f);
         x.map(observed);
-        img_t<T> w(f.w, f.h, f.d);
+        const bool tv = regtype == REG_TV_GRAD || regtype == REG_TV_MULT;
+        const bool fh = regtype == REG_FH_GRAD || regtype == REG_FH_MULT;
+        img_t<T> w;
+        if (tv || fh)
+            w.resize(f);
         float reallambda = 1.f / lambda; // For consistency with other algorithms
 
         // conv2() does not flip the kernel: it convolves when given the flipped one, and correlates with K
         img_t<T> Kf(K.w, K.h, K.d);
         Kf.flip(K);
         img_t<T> ratio(f.w, f.h, f.d);
-        img_t<T> gxx(f.w, f.h, f.d);
-        img_t<T> gxy(f.w, f.h, f.d);
-        img_t<T> gyy(f.w, f.h, f.d);
         img_t<T> previous;
         if (stopcriterion_active == 1)
             previous.resize(f);
         for (int iter = 0 ; iter < maxiter ; iter++) {
             if (!processing_should_continue())
                 continue;
-            // Regularization calcs
-            w.map(x);
-            if (regtype == 0 || regtype == 3) {
-                // Calculate TV regularization weighting
-                gxx.gradientx(w); // Use gxx, the name isn't quite appropriate but it
-                                 // saves having to make img_ts within the loop
-                gxx.sanitize(); // Avoid div/0
-                gyy.gradienty(w);
-                gyy.sanitize(); // Avoid div/0
-                w.map(img::hypot(gxx, gyy)); // |grad(w)|
-                gxx.map(gxx / w); // Together these 2 lines make gx, gy hold the
-                gyy.map(gyy / w); // components of grad(est)
-                w.divergence(gxx, gyy); // w now holds div(grad(est) / |grad(est)|)
-            } else if (regtype == 1 || regtype == 4) {
-                // Calculate Frobenius-Hessian weighting
-                gxx.gradientxx(w);
-                auto sanitizexxsq = img::pow(img::max(1.e-9f, gxx), T(2)); // Avoid div/0
-                gxy.gradientxy(w);
-                auto twosanitizexysq = T(2) * (img::pow(img::max(1.e-9f, gxy), T(2)));
-                gyy.gradientyy(w);
-                auto sanitizeyysq = img::pow(img::max(1.e-9f, gyy), T(2));
-                auto sumgrads = (sanitizexxsq + (twosanitizexysq + sanitizeyysq));
-                w.map(img::pow(sumgrads, T(0.5)));
-            }
+            if (tv)
+                regularization::total_variation(w, x);
+            else if (fh)
+                regularization::hessian(w, x);
 
             // Richardson-Lucy iteration
             ratio.conv2(x, Kf); // convolve with kernel to get denominator
@@ -361,7 +331,7 @@ namespace deconvolve {
                     break;
                 case REG_FH_MULT:
                 case REG_TV_MULT:
-                    x.map(ratio * x * (T(1) / (T(1) - reallambda * w))); // Multiply old estimate by ratio and regularization factor to get new estimate
+                    x.map(ratio * x / img::max(T(0.5), T(1) - reallambda * w));
                     break;
                 case REG_NONE_GRAD:
                     x.map(x + dt * (T(-1) + ratio)); // Basic additive gradient-descent form, no regularization

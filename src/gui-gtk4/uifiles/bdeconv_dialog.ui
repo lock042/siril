@@ -1500,7 +1500,8 @@
                             </property>
                             <property name="selected">0</property>
                             <property name="tooltip-text" translatable="yes">Total Variation regularization preserves sharp edges in the image well. If in doubt, stick with Total Variation. However it can have a tendency to produce a "staircase effect" in large uniform areas.
-    Frobenius norm of the Hessian uses a second order regularization term. It is more often used in regularizing denoising algorithms but can perform well when deconvolving a star mask.</property>
+    Frobenius norm of the Hessian uses a second order regularization term. It doesn't produce a staircase effect, so it can suit smooth areas such as nebulae, but it preserves sharp edges less well.
+    With the default regularization parameter of 3000 the effect is light. For noisy images try values between 300 and 1000: noise is reduced more but stars are sharpened slightly less. Much lower values add artefacts instead of reducing noise further.</property>
                             <layout>
                               <property name="column">1</property>
                               <property name="row">3</property>
