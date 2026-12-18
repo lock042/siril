@@ -125,24 +125,58 @@ Test(deconvolution, rl_naive_matches_fft) {
 	}
 }
 
+// A star on a noisy background, blurred, and a blank border as in registered images
+static img_t<float> make_star_image(const img_t<float>& K) {
+	const int w = 80, h = 72;
+	img_t<float> sharp(w, h);
+	sharp.set_value(0.05f);
+	sharp(45, 36) = 10.f;
+	img_t<float> f = circular(sharp, K, 1);
+	uint32_t state = 1;
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			float noise = 0.f;
+			for (int i = 0; i < 4; i++) {
+				state = state * 1664525u + 1013904223u;
+				noise += (state >> 8) / 16777216.f - 0.5f;
+			}
+			f(x, y) = x < 12 ? 0.f : f(x, y) + 2e-4f * noise;
+		}
+	f.map(f / f.max());
+	return f;
+}
+
+static img_t<float> make_gaussian_psf(float sigma) {
+	img_t<float> K(7, 7);
+	for (int y = 0; y < 7; y++)
+		for (int x = 0; x < 7; x++)
+			K(x, y) = std::exp(-((x - 3) * (x - 3) + (y - 3) * (y - 3)) / (2.f * sigma * sigma));
+	K.map(K / K.sum());
+	return K;
+}
+
 Test(deconvolution, rl_stopping_criterion) {
-	img_t<float> f = make_image();
-	const img_t<float> K = make_psf(true);
-	for (int y = 0; y < H; y++)
-		for (int x = 0; x < 12; x++)
-			f(x, y) = 0.f; // blank border, as in registered images
+	const img_t<float> f = make_star_image(make_gaussian_psf(1.2f));
+	const img_t<float> K = make_gaussian_psf(1.6f); // too wide: rings
+	const deconvolve::ringing_monitor<float> monitor(f, K);
+	const double limit = 0.5;
+	const int iters = 15;
+	cr_assert(monitor.percentage(f) == 0.0, "ringing found in the observed image");
 	for (bool fft : { true, false }) {
-		const img_t<float> two = run(fft, f, K, 2, REG_NONE_MULT);
-		const img_t<float> ten = run(fft, f, K, 10, REG_NONE_MULT);
-		cr_assert(std::isfinite(ten.sum()), "fft %d: blank areas are not handled", fft);
-		// updates get smaller, so a threshold of 1 stops at the first one that can be compared
-		cr_assert(max_diff(two, run(fft, f, K, 10, REG_NONE_MULT, 1.f)) == 0.0, "fft %d: did not stop", fft);
-		// no update is smaller than 0: never stop
-		cr_assert(max_diff(ten, run(fft, f, K, 10, REG_NONE_MULT, 0.f)) == 0.0, "fft %d: stopped early", fft);
-		cr_assert(max_diff(two, ten) > 1e-3);
-		// a small gradient descent step is not convergence
-		cr_assert(max_diff(run(fft, f, K, 10, REG_NONE_GRAD, -1.f, 1e-4f),
-					run(fft, f, K, 10, REG_NONE_GRAD, 0.2f, 1e-4f)) == 0.0, "fft %d: stopped because of a small step", fft);
+		// last iteration within the limit
+		int expected = 1;
+		while (expected < iters && monitor.percentage(run(fft, f, K, expected + 1, REG_NONE_MULT)) <= limit)
+			expected++;
+		cr_assert(expected < iters, "fft %d: no ringing to detect", fft);
+		const img_t<float> full = run(fft, f, K, iters, REG_NONE_MULT);
+		cr_assert(std::isfinite(full.sum()), "fft %d: blank areas are not handled", fft);
+		cr_assert(max_diff(run(fft, f, K, expected, REG_NONE_MULT), run(fft, f, K, iters, REG_NONE_MULT, limit)) == 0.0,
+				"fft %d: did not stop at iteration %d", fft, expected);
+		// cannot be above 100%: never stop
+		cr_assert(max_diff(full, run(fft, f, K, iters, REG_NONE_MULT, 100.f)) == 0.0, "fft %d: stopped early", fft);
+		// small gradient descent steps don't cause ringing
+		cr_assert(max_diff(run(fft, f, K, iters, REG_NONE_GRAD, -1.f, 1e-5f),
+					run(fft, f, K, iters, REG_NONE_GRAD, limit, 1e-5f)) == 0.0, "fft %d: stopped because of a small step", fft);
 	}
 }
 

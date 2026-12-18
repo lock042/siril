@@ -2548,8 +2548,8 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 			arg += 6;
 			float stopcriterion = (float) g_ascii_strtod(arg, &end);
 			if (arg == end) error = TRUE;
-			else if ((stopcriterion < 0.f) || (stopcriterion > 1.f)) {
-				siril_log_error(_("Error in stop parameter: must be between 0 and 1, aborting.\n"));
+			else if ((stopcriterion < 0.f) || (stopcriterion > 100.f)) {
+				siril_log_error(_("Error in stop parameter: must be between 0 and 100, aborting.\n"));
 				return CMD_ARG_ERROR;
 			}
 			if (!error) {

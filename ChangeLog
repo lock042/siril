@@ -31,7 +31,7 @@ siril-1.5.0
 * Fixed Richardson-Lucy deconvolution with PSFs smaller than the FFT cutoff (15 by default) diverging and rotating asymmetric PSFs by 180°, and using an incorrectly mirrored asymmetric PSF for larger ones
 * Fixed deconvolution PSFs made from stars being too wide: stars were modelled with the star finder's profile, Gaussian by default, instead of the intended Moffat profile
 * Fixed Moffat PSFs not having the requested FWHM, in deconvolution and star synthesis: they were too narrow for beta above 1.55, by a third for beta = 3
-* Fixed the Richardson-Lucy stopping criterion, which depended on the gradient descent step size and usually stopped after one iteration or never: it is now the fraction of the first iteration's change below which iterations stop (default 0.7). Values used with -stop= in existing scripts need to be updated
+* Fixed the Richardson-Lucy stopping criterion, which depended on the gradient descent step size and usually stopped after one iteration or never: it now detects ringing, and stops before dark rings cover more than a given percentage of the surroundings of bright structures (default 0.2). Values used with -stop= in existing scripts need to be updated
 
 **Improvements**
 * Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster

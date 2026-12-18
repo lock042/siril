@@ -172,7 +172,7 @@ void reset_conv_args(estk_data* args) {
 	args->nonblindtype = DECONV_RL;
 	args->finaliters = 10;
 	args->alpha = 1.f / 3000.f;
-	args->stopcriterion = 0.7f;
+	args->stopcriterion = 0.2f;
 	args->rl_method = RL_GD;
 	args->stepsize = 0.0003f;
 	args->regtype = REG_TV_GRAD;
@@ -931,8 +931,8 @@ static int deconvolution_compute_mem_limits(struct generic_seq_args *seqargs, gb
 // c == 1 when passed to deconvolve.cpp
 // Allocate float wh (img_t<float> f)
 // Wiener: 8 x wh (3 x complex float buffers) + 1 x complex buffer used by fftw as the transform is not in-place
-// RL (FFT): 10 x wh (2 x half spectra and up to 7 x float buffers) + 1 x half spectrum used by fftw as the transform is not in-place
-// RL (naive): 8 x wh (8 x float buffers)
+// RL (FFT): 11 x wh (2 x half spectra and up to 8 x float buffers) + 1 x half spectrum used by fftw as the transform is not in-place
+// RL (naive): 10 x wh (up to 10 x float buffers)
 // SB: 16 x wh (!) (6 x complex float buffers + 3 x float buffers) + 1 x complex buffer used by fftw as the transform is not in-place
 	unsigned int MB_per_image, MB_avail;
 	int limit = compute_nb_images_fit_memory(seqargs->seq, 1.0, FALSE, &MB_per_image, NULL, &MB_avail);
@@ -946,9 +946,9 @@ static int deconvolution_compute_mem_limits(struct generic_seq_args *seqargs, gb
 			required += MB_per_float_chan * 16;
 		} else if (data->deconv_data->nonblindtype == DECONV_RL) {
 			if (data->deconv_data->ks < com.pref.fftw_conf.fft_cutoff) {
-				required += MB_per_float_chan * 8; // Naive deconvolution
+				required += MB_per_float_chan * 10; // Naive deconvolution
 			} else {
-				required += MB_per_float_chan * 10; // FFT deconvolution
+				required += MB_per_float_chan * 11; // FFT deconvolution
 			}
 		} else if (data->deconv_data->nonblindtype == DECONV_WIENER) {
 			required += MB_per_float_chan * 8;

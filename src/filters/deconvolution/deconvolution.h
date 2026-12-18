@@ -88,7 +88,7 @@ EXTERNC typedef struct estk_data {
     nonblind_t nonblindtype; // Type of final non-blind deconvolution to perform
     float alpha; // = 1/3000;
     int finaliters; // Iters for iterative final methods
-    float stopcriterion; // Richardson-Lucy stops when an update is smaller than this fraction of the first one
+    float stopcriterion; // Richardson-Lucy stops when more than this percentage of the pixels around bright structures show ringing
     int stopcriterion_active;
     rl_method_t rl_method; // 0 for multiplicative, 1 for gradient descent
     float stepsize; // Step size for gradient descent versions of R-L

@@ -212,11 +212,11 @@
     <property name="value">0.0005</property>
   </object>
   <object class="GtkAdjustment" id="bdeconv_stopadjustment">
-    <property name="lower">0.01</property>
-    <property name="page-increment">0.1</property>
-    <property name="step-increment">0.01</property>
-    <property name="upper">1</property>
-    <property name="value">0.7</property>
+    <property name="lower">0</property>
+    <property name="page-increment">0.5</property>
+    <property name="step-increment">0.05</property>
+    <property name="upper">100</property>
+    <property name="value">0.2</property>
   </object>
   <object class="GtkWindow" id="bdeconv_dialog">
     <property name="child">
@@ -1477,9 +1477,9 @@
                             <property name="adjustment">bdeconv_stopadjustment</property>
                             <property name="digits">2</property>
                             <property name="focusable">1</property>
-                            <property name="text">0.70</property>
-                            <property name="tooltip-text" translatable="yes">Sets an early stop criterion for the Richardson-Lucy algorithm to limit noise amplification and ringing. Deconvolution will stop early when the change made by an iteration is smaller than this fraction of the change made by the first iteration. Higher values stop earlier. The default of 0.7 limits rings around bright stars. Consider a higher value if rings remain or if lunar and planetary detail looks over-sharpened, particularly if the PSF may be too wide, and a lower value for more sharpening.</property>
-                            <property name="value">0.7</property>
+                            <property name="text">0.20</property>
+                            <property name="tooltip-text" translatable="yes">Sets an early stop criterion for the Richardson-Lucy algorithm to limit ringing. Deconvolution will stop before dark rings cover more than this percentage of the surroundings of stars and other bright, sharp structures. Lower values stop earlier. The default of 0.2 suits most star fields. Consider a lower value if rings remain, and a higher value for more sharpening, for example on lunar and planetary images, unless their detail looks over-sharpened because the PSF is too wide.</property>
+                            <property name="value">0.2</property>
                             <layout>
                               <property name="column">1</property>
                               <property name="row">2</property>
@@ -1520,7 +1520,7 @@
                           <object class="GtkCheckButton" id="bdeconv_stopping_toggle">
                             <property name="focusable">1</property>
                             <property name="label" translatable="yes">Stopping criterion</property>
-                            <property name="tooltip-text" translatable="yes">Sets a stopping criterion based on difference between successive estimates. To activate the criterion the checkbox must be selected.</property>
+                            <property name="tooltip-text" translatable="yes">Stops Richardson-Lucy iterations when they start to cause ringing. To activate the criterion the checkbox must be selected.</property>
                             <layout>
                               <property name="column">0</property>
                               <property name="row">2</property>

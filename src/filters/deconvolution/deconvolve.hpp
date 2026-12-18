@@ -20,7 +20,12 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <limits>
+#include <memory>
+#include <vector>
 
 #include "algos/img_t/image.hpp"
 #include "core/gui_iface.h"
@@ -73,23 +78,127 @@ namespace deconvolve {
         x.map(img::real(G));
     }
 
-    // Size of the update between two successive Richardson-Lucy estimates, for the
-    // stopping criterion: iterations stop when it falls below a given fraction of the
-    // first update. Being relative to the first update, the criterion doesn't depend on
-    // the step size, and little on the noise or the level of the image. Being an RMS, it
-    // follows the structures being restored rather than the sky: the main ones converge
-    // first, then further iterations mostly amplify noise and ringing.
+    // Detection of ringing for the Richardson-Lucy stopping criterion. Deconvolution artefacts
+    // show as dark rings around stars and other sharp, bright structures, darker than anything
+    // the observed image has nearby. Count the pixels where an estimate has such a dip, as a
+    // percentage of the pixels that are close to high contrast structures. Pixels that were
+    // already among the darkest of their neighbourhood are left out: these are genuine dark
+    // details, for example on planets, that deconvolution is expected to deepen.
     template <typename T>
-    double rms_change(const img_t<T>& previous, const img_t<T>& current) {
-        double sum = 0.0;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(com.max_thread) reduction(+:sum) if (com.max_thread > 1)
-#endif
-        for (int i = 0; i < current.size; i++) {
-            const double change = current[i] - previous[i];
-            sum += change * change;
+    class ringing_monitor {
+        // thresholds, in units of the background noise
+        static constexpr double DIP = 3.0, CONTRAST = 40.0, HEIGHT = 20.0;
+        img_t<T> floor; // value under which a pixel is in a dip, lowest() where it is not checked
+        long nb_reference = 0;
+
+        static double noise(const img_t<T>& f) {
+            std::vector<T> diffs;
+            const int step = std::max(1, f.size / 1000000);
+            diffs.reserve(f.size / step + 1);
+            for (int i = 0; i + 2 < f.size; i += step) {
+                const T diff = std::abs(f[i + 2] - f[i]);
+                if (diff > T(0)) // ignore blank areas
+                    diffs.push_back(diff);
+            }
+            if (diffs.empty())
+                return 0.0;
+            std::nth_element(diffs.begin(), diffs.begin() + diffs.size() / 2, diffs.end());
+            return 1.4826 / std::sqrt(2.0) * diffs[diffs.size() / 2];
         }
-        return std::sqrt(sum / current.size);
+
+        // Distance up to which rings form: a bit more than twice the FWHM of the PSF
+        static int ring_radius(const img_t<T>& K) {
+            const T half = K.max() / T(2);
+            int area = 0;
+            for (int i = 0; i < K.size; i++)
+                area += K[i] > half;
+            return std::min(64, std::max(4, (int) std::lround(2.25 * 2.0 * std::sqrt(area / 3.14159265))));
+        }
+
+        // Minimum (or maximum) of the (2r+1)x(2r+1) neighbourhood of each pixel
+        template <typename Op>
+        static void local_extremum(const img_t<T>& in, img_t<T>& tmp, img_t<T>& out, int r, Op op) {
+            const int w = in.w, h = in.h;
+#ifdef _OPENMP
+#pragma omp parallel num_threads(com.max_thread) if (com.max_thread > 1)
+#endif
+            {
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+                for (int y = 0; y < h; y++) {
+                    const T *src = &in[y * w];
+                    T *dst = &tmp[y * w];
+                    std::copy(src, src + w, dst);
+                    for (int k = 1; k <= std::min(r, w - 1); k++) {
+                        for (int x = 0; x < w - k; x++)
+                            dst[x] = op(dst[x], src[x + k]);
+                        for (int x = k; x < w; x++)
+                            dst[x] = op(dst[x], src[x - k]);
+                    }
+                }
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+                for (int y = 0; y < h; y++) {
+                    T *dst = &out[y * w];
+                    std::copy(&tmp[y * w], &tmp[y * w] + w, dst);
+                    for (int j = std::max(0, y - r); j <= std::min(h - 1, y + r); j++) {
+                        const T *src = &tmp[j * w];
+                        for (int x = 0; x < w; x++)
+                            dst[x] = op(dst[x], src[x]);
+                    }
+                }
+            }
+        }
+
+    public:
+        ringing_monitor(const img_t<T>& f, const img_t<T>& K) {
+            assert(f.d == 1);
+            floor.resize(f);
+            img_t<T> tmp(f.w, f.h), high(f.w, f.h);
+            const int r = ring_radius(K);
+            local_extremum(f, tmp, floor, r, [](T a, T b) { return b < a ? b : a; });
+            local_extremum(f, tmp, high, r, [](T a, T b) { return b > a ? b : a; });
+            const double sigma = std::max(noise(f), 1e-6); // images are normalised to 1: not below rounding errors
+            const T dip = DIP * sigma, contrast = CONTRAST * sigma, height = HEIGHT * sigma;
+            long count = 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(com.max_thread) reduction(+:count) if (com.max_thread > 1)
+#endif
+            for (int i = 0; i < f.size; i++) {
+                const T low = floor[i];
+                const bool reference = high[i] - low > contrast;
+                count += reference;
+                floor[i] = reference && f[i] - low > height ? low - dip : std::numeric_limits<T>::lowest();
+            }
+            nb_reference = count;
+        }
+
+        // Percentage of the pixels close to high contrast structures that are in a dip
+        double percentage(const img_t<T>& est) const {
+            if (nb_reference == 0)
+                return 0.0;
+            long count = 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(com.max_thread) reduction(+:count) if (com.max_thread > 1)
+#endif
+            for (int i = 0; i < est.size; i++)
+                count += est[i] < floor[i];
+            return 100.0 * count / nb_reference;
+        }
+    };
+
+    // Returns true if iterations must stop because of ringing, after reverting est to the
+    // previous estimate, which was within the limit. The first iteration is always kept.
+    template <typename T>
+    bool stop_on_ringing(const ringing_monitor<T>& monitor, img_t<T>& est, const img_t<T>& previous, double limit, int iter) {
+        if (monitor.percentage(est) <= limit)
+            return false;
+        if (iter > 0)
+            est.map(previous);
+        siril_log_message("%s %d\n", _("Richardson-Lucy halted early by the stopping criterion after iteration"), std::max(iter, 1));
+        return true;
     }
 
     template <typename T>
@@ -97,6 +206,10 @@ namespace deconvolve {
         assert(K.w % 2);
         assert(K.h % 2);
         double sliceprogress = (double) f.slices_complete / f.total_slices;
+        // Created first: it needs two more temporary images, but then keeps only one
+        std::unique_ptr<const ringing_monitor<T>> monitor;
+        if (stopcriterion_active == 1)
+            monitor = std::make_unique<const ringing_monitor<T>>(f, K);
         const bool tv = regtype == REG_TV_GRAD || regtype == REG_TV_MULT;
         const bool fh = regtype == REG_FH_GRAD || regtype == REG_FH_MULT;
 
@@ -120,7 +233,6 @@ namespace deconvolve {
             dx.resize(f);
             dy.resize(f);
         }
-        double first_change = 0.0;
         if (stopcriterion_active == 1)
             previous.resize(f);
 
@@ -173,15 +285,8 @@ namespace deconvolve {
             }
             if (sequence_is_running == 0)
                 gui_iface.set_progress(std::min(1.0, sliceprogress + ((static_cast<float>(iter + 1) / static_cast<float>(maxiter))/f.total_slices)), _("Richardson-Lucy deconvolution..."));
-            if (stopcriterion_active == 1) {
-                const double change = rms_change(previous, est);
-                if (iter == 0) {
-                    first_change = change;
-                } else if (change < stopcriterion * first_change) {
-                    siril_log_message("%s %d\n", _("Richardson-Lucy halted early by the stopping criterion after iteration"), iter + 1);
-                    break;
-                }
-            }
+            if (monitor && stop_on_ringing(*monitor, est, previous, stopcriterion, iter))
+                break;
         }
         x.resize(f);
         x.map(est);
@@ -192,6 +297,10 @@ namespace deconvolve {
         assert(K.w % 2);
         assert(K.h % 2);
         double sliceprogress = (double) f.slices_complete / f.total_slices;
+        // Created first: it needs two more temporary images, but then keeps only one
+        std::unique_ptr<const ringing_monitor<T>> monitor;
+        if (stopcriterion_active == 1)
+            monitor = std::make_unique<const ringing_monitor<T>>(f, K);
         // Callers pass the same image as x and f, and x is updated in place: keep the observed image
         const img_t<T> observed(f);
         x.resize(f);
@@ -207,7 +316,6 @@ namespace deconvolve {
         img_t<T> gxy(f.w, f.h, f.d);
         img_t<T> gyy(f.w, f.h, f.d);
         img_t<T> previous;
-        double first_change = 0.0;
         if (stopcriterion_active == 1)
             previous.resize(f);
         for (int iter = 0 ; iter < maxiter ; iter++) {
@@ -267,15 +375,8 @@ namespace deconvolve {
             }
             if (sequence_is_running == 0)
                 gui_iface.set_progress(std::min(1.0, sliceprogress + ((static_cast<float>(iter + 1) / static_cast<float>(maxiter))/f.total_slices)), _("Richardson-Lucy deconvolution..."));
-            if (stopcriterion_active == 1) {
-                const double change = rms_change(previous, x);
-                if (iter == 0) {
-                    first_change = change;
-                } else if (change < stopcriterion * first_change) {
-                    siril_log_message("%s %d\n", _("Richardson-Lucy halted early by the stopping criterion after iteration"), iter + 1);
-                    break;
-                }
-            }
+            if (monitor && stop_on_ringing(*monitor, x, previous, stopcriterion, iter))
+                break;
         }
     }
 
