@@ -155,6 +155,7 @@ src_files = [
   'filters/deconvolution/deconvolve.hpp',
   'filters/deconvolution/regularization.hpp',
   'filters/deconvolution/column_groups.hpp',
+  'filters/deconvolution/boundary.hpp',
   'filters/deconvolution/edgetaper.hpp',
   'filters/deconvolution/estimate_kernel.cpp',
   'filters/deconvolution/fft.hpp',

@@ -136,14 +136,17 @@ namespace deconvolve {
         }
 
     public:
-        ringing_monitor(const img_t<T>& f, const img_t<T>& K) {
+        typedef typename img_t<T>::SliceRegion region;
+
+        // Only the pixels of the given region are counted. noise is the standard deviation of the noise
+        ringing_monitor(const img_t<T>& f, const img_t<T>& K, double noise, const region& counted) {
             assert(f.d == 1);
             floor.resize(f);
             img_t<T> tmp(f.w, f.h), high(f.w, f.h);
             const int r = ring_radius(K);
             local_extremum(f, tmp, floor, r, [](T a, T b) { return b < a ? b : a; });
             local_extremum(f, tmp, high, r, [](T a, T b) { return b > a ? b : a; });
-            const double sigma = std::max(regularization::noise_level(f), 1e-6); // images are normalised to 1: not below rounding errors
+            const double sigma = std::max(noise, 1e-6); // images are normalised to 1: not below rounding errors
             const T dip = DIP * sigma, contrast = CONTRAST * sigma, height = HEIGHT * sigma;
             long count = 0;
 #ifdef _OPENMP
@@ -151,48 +154,93 @@ namespace deconvolve {
 #endif
             for (int i = 0; i < f.size; i++) {
                 const T low = floor[i];
-                const bool reference = high[i] - low > contrast;
+                const int x = i % f.w - counted.x, y = i / f.w - counted.y;
+                const bool reference = high[i] - low > contrast && x >= 0 && x < counted.w && y >= 0 && y < counted.h;
                 count += reference;
                 floor[i] = reference && f[i] - low > height ? low - dip : std::numeric_limits<T>::lowest();
             }
             nb_reference = count;
         }
 
-        // Percentage of the pixels close to high contrast structures that are in a dip
-        double percentage(const img_t<T>& est) const {
+        // Number of pixels close to high contrast structures
+        long nb_references() const {
+            return nb_reference;
+        }
+
+        // Number of these that are in a dip
+        long nb_dips(const img_t<T>& est) const {
             if (nb_reference == 0)
-                return 0.0;
+                return 0;
             long count = 0;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(com.max_thread) reduction(+:count) if (com.max_thread > 1)
 #endif
             for (int i = 0; i < est.size; i++)
                 count += est[i] < floor[i];
-            return 100.0 * count / nb_reference;
+            return count;
+        }
+
+        // Percentage of the pixels close to high contrast structures that are in a dip
+        double percentage(const img_t<T>& est) const {
+            return nb_reference > 0 ? 100.0 * nb_dips(est) / nb_reference : 0.0;
         }
     };
+
+    // Stopping criterion of Richardson-Lucy. If the image is processed in slices, these must all do the same
+    // number of iterations, otherwise they would look different: the criterion then only records the
+    // ringing of each slice, and last_iteration() gives the result for the whole image afterwards.
+    template <typename T>
+    struct ringing_criterion {
+        double limit; // percentage
+        double noise;
+        typename img_t<T>::SliceRegion counted;
+        bool record_only = false;
+        long nb_reference = 0;
+        std::vector<long> nb_dips; // by iteration
+
+        // Number of iterations to do, 0 if the limit was not reached
+        int last_iteration() const {
+            for (size_t i = 0; i < nb_dips.size(); i++)
+                if (nb_reference > 0 && 100.0 * nb_dips[i] / nb_reference > limit)
+                    return std::max((int) i, 1);
+            return 0;
+        }
+    };
+
+    inline void log_ringing_stop(int iteration) {
+        siril_log_message("%s %d\n", _("Richardson-Lucy halted early by the stopping criterion after iteration"), iteration);
+    }
 
     // Returns true if iterations must stop because of ringing, after reverting est to the
     // previous estimate, which was within the limit. The first iteration is always kept.
     template <typename T>
-    bool stop_on_ringing(const ringing_monitor<T>& monitor, img_t<T>& est, const img_t<T>& previous, double limit, int iter) {
-        if (monitor.percentage(est) <= limit)
+    bool stop_on_ringing(const ringing_monitor<T>& monitor, img_t<T>& est, const img_t<T>& previous, ringing_criterion<T>& criterion, int iter) {
+        if (criterion.record_only) {
+            if ((int) criterion.nb_dips.size() <= iter)
+                criterion.nb_dips.resize(iter + 1);
+            criterion.nb_dips[iter] += monitor.nb_dips(est);
+            return false;
+        }
+        if (monitor.percentage(est) <= criterion.limit)
             return false;
         if (iter > 0)
             est.map(previous);
-        siril_log_message("%s %d\n", _("Richardson-Lucy halted early by the stopping criterion after iteration"), std::max(iter, 1));
+        log_ringing_stop(std::max(iter, 1));
         return true;
     }
 
     template <typename T>
-    void rl_deconvolve_fft(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, T stopcriterion, regtype_t regtype, float stepsize, int stopcriterion_active, T noise_threshold = T(0)) {
+    void rl_deconvolve_fft(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, regtype_t regtype, float stepsize, T noise_threshold = T(0), ringing_criterion<T> *ringing = nullptr) {
         assert(K.w % 2);
         assert(K.h % 2);
         double sliceprogress = (double) f.slices_complete / f.total_slices;
         // Created first: it needs two more temporary images, but then keeps only one
         std::unique_ptr<const ringing_monitor<T>> monitor;
-        if (stopcriterion_active == 1)
-            monitor = std::make_unique<const ringing_monitor<T>>(f, K);
+        if (ringing) {
+            monitor = std::make_unique<const ringing_monitor<T>>(f, K, ringing->noise, ringing->counted);
+            ringing->nb_reference += monitor->nb_references();
+        }
+        const bool keep_previous = ringing && !ringing->record_only;
         const bool tv = regtype == REG_TV_GRAD || regtype == REG_TV_MULT;
         const bool fh = regtype == REG_FH_GRAD || regtype == REG_FH_MULT;
         const bool wavelet = regtype == REG_WAVELET_GRAD || regtype == REG_WAVELET_MULT;
@@ -216,7 +264,7 @@ namespace deconvolve {
         std::unique_ptr<regularization::significant_residual<T>> significant;
         if (wavelet)
             significant = std::make_unique<regularization::significant_residual<T>>(f);
-        if (stopcriterion_active == 1)
+        if (keep_previous)
             previous.resize(f);
 
         float reallambda = 1.f / lambda; // For consistency with other algorithms
@@ -244,7 +292,7 @@ namespace deconvolve {
                 regularization::total_variation(w, est, tv_relative, tv_absolute);
             else if (fh)
                 regularization::hessian(w, est);
-            if (stopcriterion_active == 1)
+            if (keep_previous)
                 previous.map(est);
             const T dt = T(stepsize);
             switch (regtype) {
@@ -270,7 +318,7 @@ namespace deconvolve {
             }
             if (sequence_is_running == 0)
                 gui_iface.set_progress(std::min(1.0, sliceprogress + ((static_cast<float>(iter + 1) / static_cast<float>(maxiter))/f.total_slices)), _("Richardson-Lucy deconvolution..."));
-            if (monitor && stop_on_ringing(*monitor, est, previous, stopcriterion, iter))
+            if (monitor && stop_on_ringing(*monitor, est, previous, *ringing, iter))
                 break;
         }
         x.resize(f);
@@ -278,14 +326,17 @@ namespace deconvolve {
     }
 
     template <typename T>
-    void rl_deconvolve_naive(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, T stopcriterion, regtype_t regtype, float stepsize, int stopcriterion_active, T noise_threshold = T(0)) {
+    void rl_deconvolve_naive(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, regtype_t regtype, float stepsize, T noise_threshold = T(0), ringing_criterion<T> *ringing = nullptr) {
         assert(K.w % 2);
         assert(K.h % 2);
         double sliceprogress = (double) f.slices_complete / f.total_slices;
         // Created first: it needs two more temporary images, but then keeps only one
         std::unique_ptr<const ringing_monitor<T>> monitor;
-        if (stopcriterion_active == 1)
-            monitor = std::make_unique<const ringing_monitor<T>>(f, K);
+        if (ringing) {
+            monitor = std::make_unique<const ringing_monitor<T>>(f, K, ringing->noise, ringing->counted);
+            ringing->nb_reference += monitor->nb_references();
+        }
+        const bool keep_previous = ringing && !ringing->record_only;
         // Callers pass the same image as x and f, and x is updated in place: keep the observed image
         const img_t<T> observed(f);
         x.resize(f);
@@ -310,7 +361,7 @@ namespace deconvolve {
         Kf.flip(K);
         img_t<T> ratio(f.w, f.h, f.d);
         img_t<T> previous;
-        if (stopcriterion_active == 1)
+        if (keep_previous)
             previous.resize(f);
         for (int iter = 0 ; iter < maxiter ; iter++) {
             if (!processing_should_continue())
@@ -329,7 +380,7 @@ namespace deconvolve {
                 regularization::total_variation(w, x, tv_relative, tv_absolute);
             else if (fh)
                 regularization::hessian(w, x);
-            if (stopcriterion_active == 1)
+            if (keep_previous)
                 previous.map(x);
             T dt = T(stepsize);
             switch (regtype) {
@@ -354,7 +405,7 @@ namespace deconvolve {
             }
             if (sequence_is_running == 0)
                 gui_iface.set_progress(std::min(1.0, sliceprogress + ((static_cast<float>(iter + 1) / static_cast<float>(maxiter))/f.total_slices)), _("Richardson-Lucy deconvolution..."));
-            if (monitor && stop_on_ringing(*monitor, x, previous, stopcriterion, iter))
+            if (monitor && stop_on_ringing(*monitor, x, previous, *ringing, iter))
                 break;
         }
     }

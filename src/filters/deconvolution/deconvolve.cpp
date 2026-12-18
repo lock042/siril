@@ -22,12 +22,11 @@
 #include <random>
 
 #include "core/OS_utils.h"
+#include "filters/deconvolution/boundary.hpp"
 #include "filters/deconvolution/deconvolve.hpp"
-#include "filters/deconvolution/edgetaper.hpp"
-#include "filters/deconvolution/utils.hpp"
 
-// Pixels that slices share with their neighbours, on each side, for seams not to be visible. The edge
-// taper changes a band as wide as the PSF, and deconvolution spreads these changes by about as much.
+// Pixels that slices share with their neighbours, on each side, for seams not to be visible: pixels
+// beyond the borders of a slice are unknown, which deconvolution spreads by about the width of the PSF.
 // The largest scale of the wavelet regularization reaches 62 pixels away.
 static int slice_overlap(int kernelsize, bool wavelet = false) {
     return std::max(2 * kernelsize, wavelet ? 64 : 0);
@@ -46,9 +45,31 @@ static float make_positive(img_t<float>& f) {
     return offset;
 }
 
+// Deconvolves f into u, in slices if it doesn't fit in memory. solve(x, counted) deconvolves x in place: a
+// slice extended by at least margin pixels on each side, whose region counted goes to u.
+template <typename F>
+static void process_extended(img_t<float>& f, img_t<float>& u, const img_t<float>& K, const boundary::image_model& model,
+        int margin, int num_copies, int overlap, const F& solve) {
+    typedef img_t<float>::SliceRegion region;
+    f.process_in_slices(get_available_memory(), num_copies, u, overlap, [&](img_t<float>& slice, const region& output) {
+        const int w = slice.w, h = slice.h;
+        int left, top;
+        img_t<float> x = boundary::extend(slice, K, model, margin, left, top);
+        x.total_slices = slice.total_slices; // for progress
+        x.slices_complete = slice.slices_complete;
+        slice = img_t<float>(); // free its memory
+        solve(x, region{ left + output.x, top + output.y, output.w, output.h });
+        slice.resize(w, h);
+        regularization::for_each_band(h, [&](int start, int end) {
+            for (int y = start; y < end; y++)
+                std::copy(&x(left, top + y), &x(left, top + y) + w, &slice(0, y));
+        });
+    });
+}
+
 extern "C" int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float sigma, int max_threads) {
-    // slice, then the buffers of the edge taper: 2 images, 2 half spectra and FFTW's work buffer
-    const int num_copies_required = 6;
+    // slice, image, 2 half spectra and FFTW's work buffer
+    const int num_copies_required = 5;
     img_t<float>::use_threading(max_threads);
     img_t<float> u;
     for (unsigned c = 0 ; c < nchans ; c++) {
@@ -59,12 +80,64 @@ extern "C" int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans
         float max = f.max();
         if (max != 0.0f && max != 1.0f)
             f.map(f / max);
-        f = utils::add_padding(f, K);
-        f.process_in_slices(get_available_memory(), num_copies_required, u, slice_overlap(kernelsize), [&K, sigma](img_t<float>& slice) {
-            edgetaper(slice, slice, K, 3);
-            deconvolve::wiener_deconvolve(slice, slice, K, sigma);
+        process_extended(f, u, K, boundary::measure(f, K), kernelsize, num_copies_required, slice_overlap(kernelsize),
+                [&K, sigma](img_t<float>& x, const img_t<float>::SliceRegion&) {
+            deconvolve::wiener_deconvolve(x, x, K, sigma);
         });
-        u = utils::remove_padding(u, K);
+        if (max != 1.0f)
+            u.map(u * max);
+        memcpy(fdata + c * rx * ry, u.data.data(), u.data.size() * sizeof(float));
+    }
+    if (sequence_is_running == 0)
+        gui_iface.set_progress(0., "Ready.");
+    return 0;
+}
+
+static int richardson_lucy(bool naive, float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold) {
+    const bool regularized = regtype != REG_NONE_GRAD && regtype != REG_NONE_MULT;
+    const bool wavelet = regtype == REG_WAVELET_GRAD || regtype == REG_WAVELET_MULT;
+    // FFT: slice, est, ratio, 2 half spectra and FFTW's work buffer, then the regularisation and stopping criterion buffers
+    const int num_copies_required = (naive ? 5 : 6 + (regularized ? 1 : 0)) + (wavelet ? 2 : 0) + (stopcriterion_active == 1 ? 2 : 0);
+    // direct convolutions ignore what is beyond the borders instead of being periodic
+    const int margin = naive ? 2 * kernelsize : kernelsize;
+    img_t<float>::use_threading(max_threads);
+    img_t<float> u;
+    for (unsigned c = 0 ; c < nchans ; c++) {
+        img_t<float> f(rx, ry, 1, fdata + c * rx * ry);
+        unsigned kc = (c < kchans ? c : 0);
+        img_t<float> K(kernelsize, kernelsize, 1, kernel + kc * kernelsize * kernelsize);
+        K.map(K / K.sum());
+        float max = f.max();
+        if (max == 0.0f)
+            return 1;
+        if (max != 1.0f)
+            f.map(f / max);
+        const float offset = regtype >= REG_TV_MULT ? make_positive(f) : 0.f;
+        // measured on the whole image to be the same for all slices
+        const boundary::image_model model = boundary::measure(f, K);
+        const double noise = regularization::noise_level(f);
+        const float threshold = wavelet ? noise_threshold * noise : 0.f;
+
+        deconvolve::ringing_criterion<float> ringing = { stopcriterion, noise };
+        auto deconvolve_all = [&](int iterations, bool stop_early) {
+            process_extended(f, u, K, model, margin, num_copies_required, slice_overlap(kernelsize, wavelet),
+                    [&](img_t<float>& x, const img_t<float>::SliceRegion& counted) {
+                ringing.counted = counted;
+                ringing.record_only = x.total_slices > 1;
+                auto solver = naive ? deconvolve::rl_deconvolve_naive<float> : deconvolve::rl_deconvolve_fft<float>;
+                solver(x, x, K, 2.f / lambda, iterations, regtype, stepsize, threshold, stop_early ? &ringing : nullptr);
+            });
+        };
+        deconvolve_all(maxiter, stopcriterion_active == 1);
+        // Slices had to do all iterations to know when to stop: if needed, start again with the right number
+        const int last = ringing.last_iteration();
+        if (last > 0 && (sequence_is_running || processing_should_continue())) {
+            deconvolve::log_ringing_stop(last);
+            deconvolve_all(last, false);
+        }
+
+        if (offset != 0.f)
+            u.map(u - offset);
         if (max != 1.0f)
             u.map(u * max);
         memcpy(fdata + c * rx * ry, u.data.data(), u.data.size() * sizeof(float));
@@ -75,77 +148,11 @@ extern "C" int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans
 }
 
 extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold) {
-    // slice, est, ratio, 2 half spectra and FFTW's work buffer, then the regularisation and stopping criterion buffers
-    const bool regularized = regtype != REG_NONE_GRAD && regtype != REG_NONE_MULT;
-    const bool wavelet = regtype == REG_WAVELET_GRAD || regtype == REG_WAVELET_MULT;
-    const int num_copies_required = 6 + (regularized ? 1 : 0) + (wavelet ? 2 : 0) + (stopcriterion_active == 1 ? 2 : 0);
-    img_t<float>::use_threading(max_threads);
-    img_t<float> u;
-    for (unsigned c = 0 ; c < nchans ; c++) {
-        img_t<float> f(rx, ry, 1, fdata + c * rx * ry);
-        unsigned kc = (c < kchans ? c : 0);
-        img_t<float> K(kernelsize, kernelsize, 1, kernel + kc * kernelsize * kernelsize);
-        K.map(K / K.sum());
-        float max = f.max();
-        if (max == 0.0f)
-            return 1;
-        if (max != 1.0f)
-            f.map(f / max);
-        const float offset = regtype >= REG_TV_MULT ? make_positive(f) : 0.f;
-        // measured on the whole image to be the same for all slices
-        const float threshold = wavelet ? noise_threshold * regularization::noise_level(f) : 0.f;
-        f = utils::add_padding(f, K);
-        f.process_in_slices(get_available_memory(), num_copies_required, u, slice_overlap(kernelsize, wavelet), [&K, lambda, maxiter, stopcriterion, regtype, stepsize, stopcriterion_active, threshold](img_t<float>& slice) {
-            edgetaper(slice, slice, K, 3);
-            deconvolve::rl_deconvolve_fft(slice, slice, K, 2.f / lambda, maxiter, stopcriterion, regtype, stepsize, stopcriterion_active, threshold);
-        });
-
-        u = utils::remove_padding(u, K);
-        if (offset != 0.f)
-            u.map(u - offset);
-        if (max != 1.0f)
-            u.map(u * max);
-        memcpy(fdata + c * rx * ry, u.data.data(), u.data.size() * sizeof(float));
-    }
-    if (sequence_is_running == 0)
-        gui_iface.set_progress(0., "Ready.");
-    return 0;
+    return richardson_lucy(false, fdata, rx, ry, nchans, kernel, kernelsize, kchans, lambda, maxiter, stopcriterion, max_threads, regtype, stepsize, stopcriterion_active, noise_threshold);
 }
 
 extern "C" int naive_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold) {
-    const bool wavelet = regtype == REG_WAVELET_GRAD || regtype == REG_WAVELET_MULT;
-    const int num_copies_required = 5 + (wavelet ? 2 : 0) + (stopcriterion_active == 1 ? 2 : 0);
-    img_t<float>::use_threading(max_threads);
-    img_t<float> u;
-    for (unsigned c = 0 ; c < nchans ; c++) {
-        img_t<float> f(rx, ry, 1, fdata + c * rx * ry);
-        unsigned kc = (c < kchans ? c : 0);
-        img_t<float> K(kernelsize, kernelsize, 1, kernel + kc * kernelsize * kernelsize);
-        K.map(K / K.sum());
-        float max = f.max();
-        if (max == 0.0f)
-            return 1;
-        if (max != 1.0f)
-            f.map(f / max);
-        const float offset = regtype >= REG_TV_MULT ? make_positive(f) : 0.f;
-        f = utils::add_padding(f, 2*K.w, 2*K.w);
-        // measured on the whole image to be the same for all slices
-        const float threshold = wavelet ? noise_threshold * regularization::noise_level(f) : 0.f;
-        f.process_in_slices(get_available_memory(), num_copies_required, u, slice_overlap(kernelsize, wavelet), [&K, lambda, maxiter, stopcriterion, regtype, stepsize, stopcriterion_active, threshold](img_t<float>& slice) {
-            edgetaper(slice, slice, K, 3);
-            deconvolve::rl_deconvolve_naive(slice, slice, K, 2.f / lambda, maxiter, stopcriterion, regtype, stepsize, stopcriterion_active, threshold);
-        });
-
-        u = utils::remove_padding(u, 2*K.w, 2*K.w);
-        if (offset != 0.f)
-            u.map(u - offset);
-        if (max != 1.0f)
-            u.map(u * max);
-        memcpy(fdata + c * rx * ry, u.data.data(), u.data.size() * sizeof(float));
-    }
-    if (sequence_is_running == 0)
-        gui_iface.set_progress(0., "Ready.");
-    return 0;
+    return richardson_lucy(true, fdata, rx, ry, nchans, kernel, kernelsize, kchans, lambda, maxiter, stopcriterion, max_threads, regtype, stepsize, stopcriterion_active, noise_threshold);
 }
 
 // lambda is 1 / alpha, or 0 to set alpha from the noise of each channel: the best alpha is inversely
@@ -168,22 +175,19 @@ extern "C" int split_bregman(float *fdata, unsigned rx, unsigned ry, unsigned nc
             return 1;
         if (max != 1.0f)
             f.map(f / max);
+        // measured on the whole image to be the same for all slices
+        const boundary::image_model model = boundary::measure(f, K);
         float inv_alpha = lambda;
         if (automatic) {
-            // measured on the whole image to be the same for all slices
-            const double noise = regularization::noise_level_beyond_psf(f, K);
-            const double alpha = std::min(MAX_ALPHA, std::max(1.0, NOISE_FACTOR / std::max(noise, 1e-9)));
+            const double alpha = std::min(MAX_ALPHA, std::max(1.0, NOISE_FACTOR / std::max(model.noise, 1e-9)));
             if (sequence_is_running == 0)
-                siril_log_message(_("Split Bregman: noise level %.2e, using alpha = %.0f\n"), noise, alpha);
+                siril_log_message(_("Split Bregman: noise level %.2e, using alpha = %.0f\n"), model.noise, alpha);
             inv_alpha = 1.0 / alpha;
         }
-        f = utils::add_padding(f, K);
-        f.process_in_slices(get_available_memory(), num_copies_required, u, slice_overlap(kernelsize), [&K, inv_alpha, iters](img_t<float>& slice) {
-            edgetaper(slice, slice, K, 3);
-            deconvolve::sb_deconvolve(slice, slice, K, 2.f / inv_alpha, 1.f, 2.f * std::sqrt(2.f), 256.f, iters);
+        process_extended(f, u, K, model, kernelsize, num_copies_required, slice_overlap(kernelsize),
+                [&K, inv_alpha, iters](img_t<float>& x, const img_t<float>::SliceRegion&) {
+            deconvolve::sb_deconvolve(x, x, K, 2.f / inv_alpha, 1.f, 2.f * std::sqrt(2.f), 256.f, iters);
         });
-
-        u = utils::remove_padding(u, K);
         if (max != 1.0f)
             u.map(u * max);
         memcpy(fdata + c * rx * ry, u.data.data(), u.data.size() * sizeof(float));

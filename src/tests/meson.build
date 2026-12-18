@@ -210,7 +210,7 @@ if criterion_dep.found()
                                      c_args : siril_c_flag,
                                      cpp_args : siril_cpp_flag)
 
-     test('deconvolution_test', deconvolution_exec)
+     test('deconvolution_test', deconvolution_exec, timeout: 120)
 
      da3d_dft_perf_exec = executable('da3d_dft_perf',
                                      'da3d_dft_perf.cpp',

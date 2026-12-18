@@ -40,6 +40,7 @@ siril-1.5.0
 * Fixed Richardson-Lucy deconvolution of sequences with the multiplicative method ignoring regularization after the first image
 * Fixed strong Total Variation regularization of Richardson-Lucy deconvolution adding artefacts to smooth areas
 * Fixed Richardson-Lucy deconvolution with the multiplicative method diverging on images with negative pixels, for example after background subtraction
+* Fixed the stopping criterion of Richardson-Lucy deconvolution stopping at different iterations in different parts of images processed in slices
 * Fixed visible seams in deconvolved images when they are processed in slices, which happens when memory is short or with the maximum slice size preference
 * Fixed Wiener deconvolution making images darker, by 0.2% with the default alpha and more with lower ones
 * Fixed the alpha value in the log and history of deconvolution, which was inverted and shown as 0.000 or 0.001
@@ -50,6 +51,7 @@ siril-1.5.0
 
 **Improvements**
 * Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster
+* Improved deconvolution close to the borders of images, where a band half as wide as the PSF was hardly sharpened: the image is now extended with spectral pre-adaptation (Dong, Sroubek and Portilla, IPOL 2022)
 * Made Split Bregman deconvolution about 3 times faster and Wiener deconvolution 1.5 times faster, with about half the memory for Split Bregman
 * Added a wavelet regularization to Richardson-Lucy deconvolution (rl -wavelet -sigma=), which sharpens stars without amplifying the noise of the background
 * Made the regularization of Richardson-Lucy deconvolution several times faster, with less memory for Total Variation

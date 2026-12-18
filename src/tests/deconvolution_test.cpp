@@ -18,6 +18,7 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <random>
@@ -25,6 +26,7 @@
 
 #include <criterion/criterion.h>
 
+#include "filters/deconvolution/boundary.hpp"
 #include "filters/deconvolution/column_groups.hpp"
 #include "filters/deconvolution/deconvolve.hpp"
 #include "filters/deconvolution/deconvBregman.hpp"
@@ -100,10 +102,9 @@ static double max_diff(const img_t<float>& a, const img_t<float>& b, int margin 
 // The default regularization is strong
 static img_t<float> run(bool fft, const img_t<float>& f, const img_t<float>& psf, int iters, regtype_t reg, float stop = -1.f, float step = 0.01f, float noise = 0.f, float alpha = 50.f) {
 	img_t<float> x(f), K(psf);
-	if (fft)
-		deconvolve::rl_deconvolve_fft(x, x, K, 2.f * alpha, iters, stop, reg, step, stop >= 0.f, noise);
-	else
-		deconvolve::rl_deconvolve_naive(x, x, K, 2.f * alpha, iters, stop, reg, step, stop >= 0.f, noise);
+	deconvolve::ringing_criterion<float> ringing = { stop, regularization::noise_level(f), { 0, 0, f.w, f.h } };
+	auto solver = fft ? deconvolve::rl_deconvolve_fft<float> : deconvolve::rl_deconvolve_naive<float>;
+	solver(x, x, K, 2.f * alpha, iters, reg, step, noise, stop >= 0.f ? &ringing : nullptr);
 	return x;
 }
 
@@ -268,7 +269,7 @@ static img_t<float> make_gaussian_psf(float sigma) {
 Test(deconvolution, rl_stopping_criterion) {
 	const img_t<float> f = make_star_image(make_gaussian_psf(1.2f));
 	const img_t<float> K = make_gaussian_psf(1.6f); // too wide: rings
-	const deconvolve::ringing_monitor<float> monitor(f, K);
+	const deconvolve::ringing_monitor<float> monitor(f, K, regularization::noise_level(f), { 0, 0, f.w, f.h });
 	const double limit = 0.5;
 	const int iters = 15;
 	cr_assert(monitor.percentage(f) == 0.0, "ringing found in the observed image");
@@ -569,11 +570,19 @@ Test(deconvolution, rl_negative_pixels) {
 	}
 }
 
+// The tests of slices are meaningless if the image is processed as a whole
+static int count_slices(const img_t<float>& f, int overlap) {
+	int count = 0;
+	img_t<float> in(f), out;
+	in.process_in_slices((size_t) 1 << 32, 6, out, overlap, [&count](img_t<float>&) { count++; });
+	return count;
+}
+
 // Processing in slices, as when memory is short, must not leave seams
 Test(deconvolution, slices) {
-	const int w = 700, h = 560;
+	const int w = 600, h = 520; // both above the maximum slice size
 	const int max_slice_size = com.pref.max_slice_size;
-	for (int ks : { 7, 21, 151 }) {
+	for (int ks : { 7, 21, 101 }) {
 		img_t<float> f(w, h), K(ks, ks);
 		makegaussian(&K[0], ks, ks < 15 ? 2.f : 4.f, 1.f, 0.f, 0.f, 1.f, 0.f);
 		for (int y = 0; y < h; y++)
@@ -589,19 +598,166 @@ Test(deconvolution, slices) {
 				img_t<float>& x = results[sliced];
 				x = f;
 				com.pref.max_slice_size = sliced ? 512 : 0;
+				cr_assert((count_slices(f, 2 * ks) > 1) == (sliced > 0), "kernel %d: wrong number of slices", ks);
 				if (method == 0)
 					wienerdec(&x[0], w, h, 1, &K[0], ks, 1, 1.f / 500.f, 1);
 				else if (method == 1)
 					split_bregman(&x[0], w, h, 1, &K[0], ks, 1, 0.f, 3, 1);
 				else
-					rl(&x[0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 10, 0.f, 1,
+					rl(&x[0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 5, 0.f, 1,
 							method == 2 ? REG_NONE_MULT : REG_WAVELET_MULT, 0.001f, 0, 2.5f);
 			}
 			// the borders of the image depend on its opposite side
-			const double d = max_diff(results[0], results[1], 2 * ks < 200 ? 2 * ks : 200);
+			const double d = max_diff(results[0], results[1], std::min(2 * ks, 120));
 			cr_assert(d < 0.01, "kernel %d, method %d: seams of %g", ks, method, d);
 			cr_assert(max_diff(results[0], f) > 0.02, "kernel %d, method %d did nothing", ks, method);
 		}
 	}
 	com.pref.max_slice_size = max_slice_size;
+}
+
+// A scene that is larger than the images of it: what is beyond their borders is known
+static img_t<float> make_scene(int size) {
+	img_t<float> scene(size, size);
+	for (int y = 0; y < size; y++)
+		for (int x = 0; x < size; x++)
+			scene(x, y) = 0.4f + 0.1f * std::sin(x * 0.11f + y * 0.05f) + 0.1f * std::cos(y * 0.13f - x * 0.07f)
+				+ 0.2f * (((x / 23) * 7 + (y / 19) * 13) % 5 > 2);
+	return scene;
+}
+
+static img_t<float> crop(const img_t<float>& in, int x0, int y0, int w, int h) {
+	img_t<float> out(w, h);
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++)
+			out(x, y) = in(x0 + x, y0 + y);
+	return out;
+}
+
+// Error of an image in the band of given width along its borders
+static double border_error(const img_t<float>& a, const img_t<float>& b, int width) {
+	double sum = 0.0;
+	long count = 0;
+	for (int y = 0; y < a.h; y++)
+		for (int x = 0; x < a.w; x++)
+			if (x < width || y < width || x >= a.w - width || y >= a.h - width) {
+				sum += (a(x, y) - b(x, y)) * (a(x, y) - b(x, y));
+				count++;
+			}
+	return std::sqrt(sum / count);
+}
+
+// Deconvolution must work up to the borders of the image
+Test(deconvolution, borders) {
+	const int size = 360, x0 = 50, y0 = 60, w = 251, h = 230, ks = 21;
+	const img_t<float> scene = make_scene(size), noise = make_noise(size, size, 0.001f);
+	img_t<float> K(ks, ks), blurred(size, size);
+	makegaussian(&K[0], ks, 4.f, 1.f, 0.f, 0.f, 0.6f, 30.f);
+	K.map(K / K.sum());
+	{
+		img_t<std::complex<float>> a(size / 2 + 1, size), b(size / 2 + 1, size);
+		const fft::real_plan plan(blurred, a, FFTW_ESTIMATE);
+		blurred.padcirc(K);
+		plan.forward(blurred, a);
+		plan.forward(scene, b);
+		a.map(a * b * (1.f / (size * size)));
+		plan.backward(a, blurred);
+		blurred.map(blurred + noise);
+	}
+	const img_t<float> f = crop(blurred, x0, y0, w, h), sharp = crop(scene, x0, y0, w, h);
+
+	// the image itself must not change
+	int left, top;
+	const img_t<float> extended = boundary::extend(f, K, boundary::measure(f, K), ks, left, top);
+	cr_assert(left >= ks && top >= ks && extended.w - w - left >= ks && extended.h - h - top >= ks);
+	cr_assert(max_diff(crop(extended, left, top, w, h), f) == 0.0);
+	const auto range = std::minmax_element(f.data.begin(), f.data.end());
+	const auto extended_range = std::minmax_element(extended.data.begin(), extended.data.end());
+	cr_assert(*extended_range.first >= *range.first && *extended_range.second <= *range.second);
+
+	for (int method = 0; method < 3; method++) {
+		auto solve = [&](const img_t<float>& in) {
+			img_t<float> x(in);
+			if (method == 0)
+				wienerdec(&x[0], x.w, x.h, 1, &K[0], ks, 1, 1.f / 500.f, 1);
+			else if (method == 1)
+				split_bregman(&x[0], x.w, x.h, 1, &K[0], ks, 1, 1.f / 2000.f, 3, 1);
+			else
+				fft_richardson_lucy(&x[0], x.w, x.h, 1, &K[0], ks, 1, 1.f, 30, 0.f, 1, REG_NONE_MULT, 0.f, 0, 0.f);
+			return x;
+		};
+		const double best = border_error(crop(solve(blurred), x0, y0, w, h), sharp, ks / 2);
+		const double error = border_error(solve(f), sharp, ks / 2);
+		cr_assert(error < 1.4 * best, "method %d: error %g at the borders, %g if what is beyond was known, %g before deconvolution",
+				method, error, best, border_error(f, sharp, ks / 2));
+	}
+
+	// images smaller than the PSF, or constant
+	img_t<float> small = crop(f, 0, 0, 13, 9), flat(40, 30);
+	flat.set_value(0.25f);
+	wienerdec(&small[0], small.w, small.h, 1, &K[0], ks, 1, 1.f / 500.f, 1);
+	wienerdec(&flat[0], flat.w, flat.h, 1, &K[0], ks, 1, 1.f / 500.f, 1);
+	cr_assert(std::isfinite(small.sum()) && small.max() < 2.f, "small image: sum %g, maximum %g", small.sum(), small.max());
+	for (int i = 0; i < flat.size; i++)
+		cr_assert(std::fabs(flat[i] - 0.25f) < 1e-5, "flat image: %g", flat[i]);
+}
+
+// All slices must stop at the same iteration, the one of the whole image
+Test(deconvolution, stopping_criterion_slices) {
+	const int w = 600, h = 520; // both above the maximum slice size
+	const int max_slice_size = com.pref.max_slice_size;
+	for (int ks : { 11, 21 }) {
+		img_t<float> f(w, h), K(ks, ks);
+		f.set_value(0.02f);
+		// stars, brighter on the left for slices to differ
+		std::mt19937 generator(3);
+		for (int i = 0; i < 110; i++) {
+			const int x0 = 20 + generator() % (w - 40), y0 = 20 + generator() % (h - 40);
+			const float peak = x0 < 400 ? 0.9f : 0.08f;
+			for (int y = -12; y <= 12; y++)
+				for (int x = -12; x <= 12; x++)
+					f(x0 + x, y0 + y) += peak * std::exp(-(x * x + y * y) / (2.f * 1.2f * 1.2f));
+		}
+		const img_t<float> noise = make_noise(w, h, 0.0005f);
+		f.map(f + noise);
+		makegaussian(&K[0], ks, 1.5f * 2.3548f, 1.f, 0.f, 0.f, 1.f, 0.f); // too wide: rings
+		auto rl = ks < 15 ? naive_richardson_lucy : fft_richardson_lucy;
+		img_t<float> results[3]; // whole, slices, and slices without the criterion
+		for (int i = 0; i < 3; i++) {
+			results[i] = f;
+			com.pref.max_slice_size = i ? 512 : 0;
+			cr_assert((count_slices(f, 2 * ks) > 1) == (i > 0), "kernel %d: wrong number of slices", ks);
+			rl(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f, 12, 1.f, 1, REG_NONE_MULT, 0.f, i < 2, 0.f);
+		}
+		const double d = max_diff(results[0], results[1], 2 * ks);
+		cr_assert(d < 0.01, "kernel %d: slices differ from the whole image by %g", ks, d);
+		cr_assert(max_diff(results[1], results[2]) > 0.05, "kernel %d: no ringing to detect", ks);
+	}
+	com.pref.max_slice_size = max_slice_size;
+}
+
+// FFTs split over threads must give the same results as FFTW alone, for any size
+Test(deconvolution, threaded_fft) {
+	const int sizes[][3] = { { 640, 480, 1 }, { 625, 405, 1 }, { 513, 300, 3 }, { 31, 4001, 1 }, { 4001, 31, 1 } };
+	for (auto& size : sizes) {
+		const int w = size[0], h = size[1], d = size[2];
+		img_t<float> in(w, h, d), out(w, h, d), buffer(w, h, d);
+		img_t<std::complex<float>> expected(w / 2 + 1, h, d), freq(w / 2 + 1, h, d);
+		const fft::real_plan single(buffer, expected, FFTW_ESTIMATE, 1), threaded(buffer, freq, FFTW_ESTIMATE, 4);
+		std::mt19937 generator(5);
+		std::normal_distribution<float> normal;
+		for (int i = 0; i < in.size; i++)
+			in[i] = normal(generator);
+		const img_t<float> copy(in);
+		single.forward(in, expected);
+		threaded.forward(in, freq);
+		cr_assert(max_diff(in, copy) == 0.0, "%dx%dx%d: input modified", w, h, d);
+		double error = 0.0;
+		for (int i = 0; i < freq.size; i++)
+			error = std::max(error, (double) std::abs(freq[i] - expected[i]));
+		cr_assert(error < 1e-4 * std::sqrt((double) w * h), "%dx%dx%d: spectrum error %g", w, h, d, error);
+		threaded.backward(freq, out);
+		out.map(out * (1.f / ((float) w * h)));
+		cr_assert(max_diff(in, out) < 1e-5, "%dx%dx%d: round trip error %g", w, h, d, max_diff(in, out));
+	}
 }

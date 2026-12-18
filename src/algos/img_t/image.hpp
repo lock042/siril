@@ -45,6 +45,7 @@ free-astro 2022-2023.
 #include <functional>
 #include <numeric>
 #include <unordered_map>
+#include <type_traits>
 #include <vector>
 
 #include <fftw3.h>
@@ -294,6 +295,11 @@ public:
         int height;
     };
 
+    // Part of a slice that goes to the output image: the rest overlaps other slices
+    struct SliceRegion {
+        int x, y, w, h;
+    };
+
     // Updated helper method to calculate memory required for a slice
     size_t calculate_slice_memory(int width, int height, int K, int N) const {
         const size_t padded_width = width + 2 * K; // the product can exceed the range of int
@@ -480,7 +486,10 @@ public:
                 }
 
                 // Process the padded slice
-                process_func(padded_slice);
+                if constexpr (std::is_invocable_v<const F&, img_t<T>&, const SliceRegion&>)
+                    process_func(padded_slice, SliceRegion{ pad_left, pad_top, actual_width, actual_height });
+                else
+                    process_func(padded_slice);
 
                 // Copy processed data to the output image (only the non-overlapping part)
 #ifdef _OPENMP
