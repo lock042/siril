@@ -172,7 +172,7 @@ void reset_conv_args(estk_data* args) {
 	args->nonblindtype = DECONV_RL;
 	args->finaliters = 10;
 	args->alpha = 1.f / 3000.f;
-	args->stopcriterion = 0.6f;
+	args->stopcriterion = 0.7f;
 	args->rl_method = RL_GD;
 	args->stepsize = 0.0003f;
 	args->regtype = REG_TV_GRAD;
