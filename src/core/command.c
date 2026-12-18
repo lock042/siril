@@ -2583,6 +2583,9 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 		else if (!g_strcmp0(arg, "-mul")) {
 			data->rl_method = RL_MULT;
 		}
+		else if (!g_strcmp0(arg, "-dering")) {
+			data->protect_stars = TRUE;
+		}
 		else if (!g_strcmp0(arg, "-fh")) {
 			data->regtype = REG_FH_GRAD;
 		}

@@ -76,6 +76,102 @@ namespace deconvolve {
             gui_iface.set_progress(std::min(1.0, sliceprogress + 1.0 / f.total_slices), _("Wiener deconvolution..."));
     }
 
+            // Distance up to which rings form: a bit more than twice the FWHM of the PSF
+            template <typename T>
+    int ring_radius(const img_t<T>& K) {
+                const T half = K.max() / T(2);
+                int area = 0;
+                for (int i = 0; i < K.size; i++)
+                    area += K[i] > half;
+                return std::min(64, std::max(4, (int) std::lround(2.25 * 2.0 * std::sqrt(area / 3.14159265))));
+            }
+
+            // Minimum (or maximum) of the (2r+1)x(2r+1) neighbourhood of each pixel
+            template <typename T, typename Op>
+            void local_extremum(const img_t<T>& in, img_t<T>& tmp, img_t<T>& out, int r, Op op) {
+                const int w = in.w, h = in.h;
+#ifdef _OPENMP
+#pragma omp parallel num_threads(com.max_thread) if (com.max_thread > 1)
+#endif
+                {
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+                    for (int y = 0; y < h; y++) {
+                        const T *src = &in[y * w];
+                        T *dst = &tmp[y * w];
+                        std::copy(src, src + w, dst);
+                        for (int k = 1; k <= std::min(r, w - 1); k++) {
+                            for (int x = 0; x < w - k; x++)
+                                dst[x] = op(dst[x], src[x + k]);
+                            for (int x = k; x < w; x++)
+                                dst[x] = op(dst[x], src[x - k]);
+                        }
+                    }
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+                    for (int y = 0; y < h; y++) {
+                        T *dst = &out[y * w];
+                        std::copy(&tmp[y * w], &tmp[y * w] + w, dst);
+                        for (int j = std::max(0, y - r); j <= std::min(h - 1, y + r); j++) {
+                            const T *src = &tmp[j * w];
+                            for (int x = 0; x < w; x++)
+                                dst[x] = op(dst[x], src[x]);
+                        }
+                    }
+                }
+            }
+
+    // Convolution by a Gaussian. in and out can be the same image
+    template <typename T>
+    void smooth(const img_t<T>& in, img_t<T>& out, double sigma) {
+        const int w = in.w, h = in.h, r = std::max(1, (int) std::ceil(3.0 * sigma));
+        std::vector<T> weights(r + 1);
+        double sum = 0.0;
+        for (int k = 0; k <= r; k++)
+            sum += (k ? 2.0 : 1.0) * std::exp(-k * k / (2.0 * sigma * sigma));
+        for (int k = 0; k <= r; k++)
+            weights[k] = std::exp(-k * k / (2.0 * sigma * sigma)) / sum;
+        img_t<T> tmp(w, h);
+        regularization::for_each_band(h, [&](int start, int end) {
+            for (int y = start; y < end; y++) {
+                const T *src = &in[y * w];
+                T *dst = &tmp[y * w];
+                for (int x = 0; x < w; x++)
+                    dst[x] = weights[0] * src[x];
+                for (int k = 1; k <= r; k++) {
+                    const T *above = &in[std::max(0, y - k) * w], *below = &in[std::min(h - 1, y + k) * w];
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+                    for (int x = 0; x < w; x++)
+                        dst[x] += weights[k] * (above[x] + below[x]);
+                }
+            }
+        });
+        regularization::for_each_band(h, [&](int start, int end) {
+            std::vector<T> buffer(w + 2 * r);
+            T *row = buffer.data() + r;
+            for (int y = start; y < end; y++) {
+                const T *src = &tmp[y * w];
+                T *dst = &out[y * w];
+                std::copy(src, src + w, row);
+                std::fill(buffer.begin(), buffer.begin() + r, src[0]);
+                std::fill(buffer.end() - r, buffer.end(), src[w - 1]);
+                for (int x = 0; x < w; x++)
+                    dst[x] = weights[0] * row[x];
+                for (int k = 1; k <= r; k++) {
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+                    for (int x = 0; x < w; x++)
+                        dst[x] += weights[k] * (row[x - k] + row[x + k]);
+                }
+            }
+        });
+    }
+
     // Detection of ringing for the Richardson-Lucy stopping criterion. Deconvolution artefacts
     // show as dark rings around stars and other sharp, bright structures, darker than anything
     // the observed image has nearby. Count the pixels where an estimate has such a dip, as a
@@ -88,52 +184,6 @@ namespace deconvolve {
         static constexpr double DIP = 3.0, CONTRAST = 40.0, HEIGHT = 20.0;
         img_t<T> floor; // value under which a pixel is in a dip, lowest() where it is not checked
         long nb_reference = 0;
-
-        // Distance up to which rings form: a bit more than twice the FWHM of the PSF
-        static int ring_radius(const img_t<T>& K) {
-            const T half = K.max() / T(2);
-            int area = 0;
-            for (int i = 0; i < K.size; i++)
-                area += K[i] > half;
-            return std::min(64, std::max(4, (int) std::lround(2.25 * 2.0 * std::sqrt(area / 3.14159265))));
-        }
-
-        // Minimum (or maximum) of the (2r+1)x(2r+1) neighbourhood of each pixel
-        template <typename Op>
-        static void local_extremum(const img_t<T>& in, img_t<T>& tmp, img_t<T>& out, int r, Op op) {
-            const int w = in.w, h = in.h;
-#ifdef _OPENMP
-#pragma omp parallel num_threads(com.max_thread) if (com.max_thread > 1)
-#endif
-            {
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-                for (int y = 0; y < h; y++) {
-                    const T *src = &in[y * w];
-                    T *dst = &tmp[y * w];
-                    std::copy(src, src + w, dst);
-                    for (int k = 1; k <= std::min(r, w - 1); k++) {
-                        for (int x = 0; x < w - k; x++)
-                            dst[x] = op(dst[x], src[x + k]);
-                        for (int x = k; x < w; x++)
-                            dst[x] = op(dst[x], src[x - k]);
-                    }
-                }
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-                for (int y = 0; y < h; y++) {
-                    T *dst = &out[y * w];
-                    std::copy(&tmp[y * w], &tmp[y * w] + w, dst);
-                    for (int j = std::max(0, y - r); j <= std::min(h - 1, y + r); j++) {
-                        const T *src = &tmp[j * w];
-                        for (int x = 0; x < w; x++)
-                            dst[x] = op(dst[x], src[x]);
-                    }
-                }
-            }
-        }
 
     public:
         typedef typename img_t<T>::SliceRegion region;
@@ -186,6 +236,59 @@ namespace deconvolve {
         }
     };
 
+    // Prevention of dark rings around stars: close to high contrast structures, the estimate is not allowed to
+    // be darker than the local background, which is the smoothed local minimum of the observed image. Without
+    // rings, the light that they would take is not added to brighter rings around them either.
+    // Surfaces of planets have genuine details that are darker than that: it only suits star fields.
+    template <typename T>
+    class star_protection {
+        // in units of the background noise
+        static constexpr double CONTRAST = 40.0, HEIGHT = 1.0, FADE = 3.0, TEXTURE = 2.5;
+        double sigma;
+        img_t<T> background, weight;
+
+        static double background_sigma(int r) {
+            return r / 2.0;
+        }
+
+    public:
+        // Distance of the furthest pixels of the observed image that have an influence on a pixel
+        static int reach(const img_t<T>& K) {
+            const int r = ring_radius(K);
+            return r + 1 + (int) std::ceil(3.0 * background_sigma(r)) + 5;
+        }
+
+        // noise is the standard deviation of the noise
+        star_protection(const img_t<T>& f, const img_t<T>& K, double noise) :
+                sigma(std::max(noise, 1e-6)), background(f.w, f.h), weight(f.w, f.h) {
+            assert(f.d == 1);
+            const int r = ring_radius(K);
+            img_t<T> smoothed(f.w, f.h), tmp(f.w, f.h);
+            smooth(f, smoothed, 1.5);
+            local_extremum(smoothed, tmp, background, r + 1, [](T a, T b) { return b < a ? b : a; });
+            smooth(background, background, background_sigma(r));
+            local_extremum(f, tmp, weight, r, [](T a, T b) { return b > a ? b : a; });
+            const T scale = 1.0 / sigma;
+            // progressive limits, not to leave visible edges
+            weight.map(img::max(T(0), img::min(T(1), (weight - background) * T(scale / CONTRAST) - T(0.5)))
+                * img::max(T(0), img::min(T(1), ((smoothed - background) * scale - T(HEIGHT)) * T(1.0 / FADE))));
+            local_extremum(weight, tmp, smoothed, 1, [](T a, T b) { return b > a ? b : a; });
+            smooth(smoothed, weight, 1.0);
+        }
+
+        void apply(img_t<T>& est) const {
+            est.map(est + weight * img::max(T(0), background - est));
+        }
+
+        // Where the estimate is held at the local background it is perfectly smooth, which shows as discs around
+        // stars. Gives it the noise of the observed image f there. blurred is the estimate convolved by the PSF.
+        void add_texture(img_t<T>& est, const img_t<T>& f, const img_t<T>& blurred) const {
+            const T limit = TEXTURE * sigma, fade = 1.0 / (FADE * sigma);
+            est.map(est + img::max(-limit, img::min(limit, f - blurred)) * weight
+                * img::max(T(0), img::min(T(1), T(1) - (est - background) * fade)));
+        }
+    };
+
     // Stopping criterion of Richardson-Lucy: the percentage of ringing pixels in the whole image. If it is
     // processed in slices, these must all do the same number of iterations, otherwise they would look
     // different. Ringing pixels are then added up over slices for each iteration, so the number of iterations
@@ -229,11 +332,15 @@ namespace deconvolve {
     }
 
     template <typename T>
-    void rl_deconvolve_fft(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, regtype_t regtype, float stepsize, T noise_threshold = T(0), ringing_criterion<T> *ringing = nullptr) {
+    void rl_deconvolve_fft(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, regtype_t regtype, float stepsize, T noise_threshold = T(0), ringing_criterion<T> *ringing = nullptr, double protection_noise = -1.0) {
         assert(K.w % 2);
         assert(K.h % 2);
         double sliceprogress = (double) f.slices_complete / f.total_slices;
-        // Created first: it needs two more temporary images, but then keeps only one
+        // Protection of stars from ringing, unless the noise level given for it is negative
+        std::unique_ptr<const star_protection<T>> protection;
+        if (protection_noise >= 0.0)
+            protection = std::make_unique<const star_protection<T>>(f, K, protection_noise);
+        // The monitor is created before other images: it needs two more temporary images, but then keeps only one
         std::unique_ptr<const ringing_monitor<T>> monitor;
         if (ringing) {
             monitor = std::make_unique<const ringing_monitor<T>>(f, K, ringing->noise, ringing->counted);
@@ -317,21 +424,33 @@ namespace deconvolve {
                 default:
                     break;
             }
+            if (protection)
+                protection->apply(est);
             if (sequence_is_running == 0)
                 gui_iface.set_progress(std::min(1.0, sliceprogress + ((static_cast<float>(iter + 1) / static_cast<float>(maxiter))/f.total_slices)), _("Richardson-Lucy deconvolution..."));
             if (monitor && stop_on_ringing(*monitor, est, previous, *ringing, iter))
                 break;
+        }
+        if (protection) {
+            plan.forward(est, ratio_ft);
+            ratio_ft.map(ratio_ft * K_otf);
+            plan.backward(ratio_ft, ratio);
+            protection->add_texture(est, f, ratio);
         }
         x.resize(f);
         x.map(est);
     }
 
     template <typename T>
-    void rl_deconvolve_naive(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, regtype_t regtype, float stepsize, T noise_threshold = T(0), ringing_criterion<T> *ringing = nullptr) {
+    void rl_deconvolve_naive(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, regtype_t regtype, float stepsize, T noise_threshold = T(0), ringing_criterion<T> *ringing = nullptr, double protection_noise = -1.0) {
         assert(K.w % 2);
         assert(K.h % 2);
         double sliceprogress = (double) f.slices_complete / f.total_slices;
-        // Created first: it needs two more temporary images, but then keeps only one
+        // Protection of stars from ringing, unless the noise level given for it is negative
+        std::unique_ptr<const star_protection<T>> protection;
+        if (protection_noise >= 0.0)
+            protection = std::make_unique<const star_protection<T>>(f, K, protection_noise);
+        // The monitor is created before other images: it needs two more temporary images, but then keeps only one
         std::unique_ptr<const ringing_monitor<T>> monitor;
         if (ringing) {
             monitor = std::make_unique<const ringing_monitor<T>>(f, K, ringing->noise, ringing->counted);
@@ -406,10 +525,16 @@ namespace deconvolve {
                 default:
                     break;
             }
+            if (protection)
+                protection->apply(x);
             if (sequence_is_running == 0)
                 gui_iface.set_progress(std::min(1.0, sliceprogress + ((static_cast<float>(iter + 1) / static_cast<float>(maxiter))/f.total_slices)), _("Richardson-Lucy deconvolution..."));
             if (monitor && stop_on_ringing(*monitor, x, previous, *ringing, iter))
                 break;
+        }
+        if (protection) {
+            ratio.conv2(x, Kf);
+            protection->add_texture(x, observed, ratio);
         }
     }
 

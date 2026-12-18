@@ -65,7 +65,7 @@ static GtkGrid *bdeconv_manual_stars = NULL, *bdeconv_manual_airy = NULL;
 static GtkLabel *bdeconv_starprofile_text = NULL, *bdeconv_starfwhm_text = NULL, *bdeconv_starratio_text = NULL, *bdeconv_starangle_text = NULL, *bdeconv_starbeta_text = NULL, *bdeconv_iterlabel = NULL, *regul_label = NULL, *bdeconv_steplabel = NULL, *bdeconv_noiselabel = NULL, *algo_method_label = NULL;
 static GtkCheckButton *bdeconv_psfblind = NULL, *bdeconv_psfstars = NULL, *bdeconv_psfmanual = NULL, *bdeconv_psfprevious = NULL, *bdeconv_psfselection = NULL;
 static GtkSpinButton *bdeconv_ks = NULL, *bdeconv_psfratio = NULL, *bdeconv_psfwhm = NULL, *bdeconv_psfangle = NULL, *bdeconv_psfbeta = NULL, *airy_pixelsize = NULL, *airy_wl = NULL, *airy_fl = NULL, *airy_diameter = NULL, *airy_obstruction = NULL, *bdeconv_gflambda = NULL, *bdeconv_gamma = NULL, *bdeconv_iters = NULL, *bdeconv_lambdaratio = NULL, *bdeconv_lambdamin = NULL, *bdeconv_scalefactor = NULL, *bdeconv_upsampleblur = NULL, *bdeconv_downsampleblur = NULL, *bdeconv_kthresh = NULL, *bdeconv_kl1 = NULL, *bdeconv_ncomp = NULL, *bdeconv_ntries = NULL, *bdeconv_nouter = NULL, *bdeconv_ninner = NULL, *bdeconv_finaliters = NULL, *bdeconv_alpha = NULL, *bdeconv_stopcriterion = NULL, *bdeconv_stepsize = NULL, *bdeconv_noisethreshold = NULL;
-static GtkCheckButton *bdeconv_multiscale = NULL, *bdeconv_betterkernel = NULL, *bdeconv_symkern = NULL, *bdeconv_stopping_toggle = NULL, *bdeconv_auto_alpha = NULL, *bdeconv_seqapply = NULL;
+static GtkCheckButton *bdeconv_multiscale = NULL, *bdeconv_betterkernel = NULL, *bdeconv_symkern = NULL, *bdeconv_stopping_toggle = NULL, *bdeconv_auto_alpha = NULL, *bdeconv_protect_stars = NULL, *bdeconv_seqapply = NULL;
 static GtkWidget *bdeconv_control_window = NULL;
 
 void bdeconv_dialog_init_statics() {
@@ -165,6 +165,7 @@ void bdeconv_dialog_init_statics() {
 		bdeconv_symkern = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_symkern"));
 		bdeconv_stopping_toggle = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_stopping_toggle"));
 		bdeconv_auto_alpha = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_auto_alpha"));
+		bdeconv_protect_stars = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_protect_stars"));
 		bdeconv_seqapply = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_seqapply"));
 		bdeconv_control_window = GTK_WIDGET(gtk_builder_get_object(gui.builder, "control_window"));
 	}
@@ -234,6 +235,7 @@ estk_data *bdeconv_fill_estk_from_gui() {
 	args->rl_method = gtk_drop_down_get_selected(bdeconv_rl_method);
 	args->stepsize = gtk_spin_button_get_value(bdeconv_stepsize);
 	args->regtype = gtk_drop_down_get_selected(bdeconv_rl_regularization);
+	args->protect_stars = siril_toggle_get_active(GTK_WIDGET(bdeconv_protect_stars));
 	args->noise_threshold = gtk_spin_button_get_value(bdeconv_noisethreshold);
 
 	// PSF Type Logic
@@ -285,6 +287,7 @@ gboolean reset_conv_controls(gpointer user_data) {
 	gtk_spin_button_set_value(bdeconv_stopcriterion, args_ptr->stopcriterion);
 	siril_toggle_set_active(GTK_WIDGET(bdeconv_stopping_toggle), args_ptr->stopcriterion_active);
 	gtk_spin_button_set_value(bdeconv_stepsize, args_ptr->stepsize);
+	siril_toggle_set_active(GTK_WIDGET(bdeconv_protect_stars), args_ptr->protect_stars);
 	gtk_spin_button_set_value(bdeconv_noisethreshold, args_ptr->noise_threshold);
 	gtk_spin_button_set_value(bdeconv_ncomp, args_ptr->compensationfactor);
 
@@ -438,6 +441,7 @@ void on_bdeconv_nonblindtype_changed(GObject *obj, GParamSpec *pspec, gpointer u
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_rl_method), FALSE);
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_stopping_toggle), FALSE);
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_stopcriterion), FALSE);
+			gtk_widget_set_visible(GTK_WIDGET(bdeconv_protect_stars), FALSE);
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_stepsize), FALSE);
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_steplabel), FALSE);
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_finaliters), TRUE);
@@ -454,6 +458,7 @@ void on_bdeconv_nonblindtype_changed(GObject *obj, GParamSpec *pspec, gpointer u
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_rl_method), TRUE);
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_stopping_toggle), TRUE);
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_stopcriterion), TRUE);
+			gtk_widget_set_visible(GTK_WIDGET(bdeconv_protect_stars), TRUE);
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_stepsize), TRUE);
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_steplabel), TRUE);
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_finaliters), TRUE);
@@ -467,6 +472,7 @@ void on_bdeconv_nonblindtype_changed(GObject *obj, GParamSpec *pspec, gpointer u
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_rl_method), FALSE);
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_stopping_toggle), FALSE);
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_stopcriterion), FALSE);
+			gtk_widget_set_visible(GTK_WIDGET(bdeconv_protect_stars), FALSE);
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_stepsize), FALSE);
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_steplabel), FALSE);
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_finaliters), FALSE);

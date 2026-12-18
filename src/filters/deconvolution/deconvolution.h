@@ -94,6 +94,7 @@ EXTERNC typedef struct estk_data {
     rl_method_t rl_method; // 0 for multiplicative, 1 for gradient descent
     float stepsize; // Step size for gradient descent versions of R-L
     regtype_t regtype; // R-L regularization type, one of the _GRAD ones: rl_method selects the form
+    gboolean protect_stars; // Richardson-Lucy: prevent dark rings around stars
     float noise_threshold; // for the wavelet regularization: in units of the noise standard deviation
     float airy_diameter;
     float airy_fl;
@@ -139,6 +140,6 @@ EXTERNC gpointer estimate_only(gpointer p);
 EXTERNC float *estimate_kernel(estk_data *args, int max_threads);
 EXTERNC float *gf_estimate_kernel(estk_data *args, int max_threads);
 EXTERNC int split_bregman(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int iters, int max_threads);
-EXTERNC int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold);
-EXTERNC int naive_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold);
+EXTERNC int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold, int protect_stars);
+EXTERNC int naive_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold, int protect_stars);
 EXTERNC int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float sigma, int max_threads);

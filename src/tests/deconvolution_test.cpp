@@ -109,7 +109,7 @@ static img_t<float> run(bool fft, const img_t<float>& f, const img_t<float>& psf
 	deconvolve::ringing_criterion<float> ringing = { stop, regularization::noise_level(f), iters };
 	ringing.counted = { 0, 0, f.w, f.h, 0, 0 };
 	auto solver = fft ? deconvolve::rl_deconvolve_fft<float> : deconvolve::rl_deconvolve_naive<float>;
-	solver(x, x, K, 2.f * alpha, iters, reg, step, noise, stop >= 0.f ? &ringing : nullptr);
+	solver(x, x, K, 2.f * alpha, iters, reg, step, noise, stop >= 0.f ? &ringing : nullptr, -1.0);
 	return x;
 }
 
@@ -568,7 +568,7 @@ Test(deconvolution, rl_negative_pixels) {
 		for (regtype_t reg : { REG_NONE_MULT, REG_TV_MULT, REG_FH_MULT, REG_WAVELET_MULT }) {
 			img_t<float> x(f);
 			auto rl = ks < 15 ? naive_richardson_lucy : fft_richardson_lucy;
-			cr_assert(rl(&x[0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 60, 0.f, 1, reg, 0.001f, 0, 2.5f) == 0);
+			cr_assert(rl(&x[0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 60, 0.f, 1, reg, 0.001f, 0, 2.5f, 0) == 0);
 			cr_assert(x.min() > -0.2f && x.max() < 6.f, "kernel %d, regularization %d: from %g to %g", ks, reg, x.min(), x.max());
 			cr_assert(std::fabs(x.sum() - f.sum()) < 0.05f * f.sum() + 1.f, "kernel %d, regularization %d: sum %g instead of %g", ks, reg, x.sum(), f.sum());
 		}
@@ -610,7 +610,7 @@ Test(deconvolution, slices) {
 					split_bregman(&x[0], w, h, 1, &K[0], ks, 1, 0.f, 3, 1);
 				else
 					rl(&x[0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 5, 0.f, 1,
-							method == 2 ? REG_NONE_MULT : REG_WAVELET_MULT, 0.001f, 0, 2.5f);
+							method == 2 ? REG_NONE_MULT : REG_WAVELET_MULT, 0.001f, 0, 2.5f, 0);
 			}
 			// the borders of the image depend on its opposite side
 			const double d = max_diff(results[0], results[1], std::min(2 * ks, 120));
@@ -688,7 +688,7 @@ Test(deconvolution, borders) {
 			else if (method == 1)
 				split_bregman(&x[0], x.w, x.h, 1, &K[0], ks, 1, 1.f / 2000.f, 3, 1);
 			else
-				fft_richardson_lucy(&x[0], x.w, x.h, 1, &K[0], ks, 1, 1.f, 30, 0.f, 1, REG_NONE_MULT, 0.f, 0, 0.f);
+				fft_richardson_lucy(&x[0], x.w, x.h, 1, &K[0], ks, 1, 1.f, 30, 0.f, 1, REG_NONE_MULT, 0.f, 0, 0.f, 0);
 			return x;
 		};
 		const double best = border_error(crop(solve(blurred), x0, y0, w, h), sharp, ks / 2);
@@ -732,7 +732,7 @@ Test(deconvolution, stopping_criterion_slices) {
 			results[i] = f;
 			com.pref.max_slice_size = i ? 512 : 0;
 			cr_assert((count_slices(f, 2 * ks) > 1) == (i > 0), "kernel %d: wrong number of slices", ks);
-			rl(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f, 12, 1.f, 1, REG_NONE_MULT, 0.f, i < 2, 0.f);
+			rl(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f, 12, 1.f, 1, REG_NONE_MULT, 0.f, i < 2, 0.f, 0);
 		}
 		const double d = max_diff(results[0], results[1], 2 * ks);
 		cr_assert(d < 0.01, "kernel %d: slices differ from the whole image by %g", ks, d);
@@ -742,12 +742,69 @@ Test(deconvolution, stopping_criterion_slices) {
 		bool same = false;
 		for (int iterations = 1; iterations < 12 && !same; iterations++) {
 			img_t<float> x(f);
-			rl(&x[0], w, h, 1, &K[0], ks, 1, 1.f, iterations, 1.f, 1, REG_NONE_MULT, 0.f, 0, 0.f);
+			rl(&x[0], w, h, 1, &K[0], ks, 1, 1.f, iterations, 1.f, 1, REG_NONE_MULT, 0.f, 0, 0.f, 0);
 			same = max_diff(x, results[1]) == 0.0;
 		}
 		cr_assert(same, "kernel %d: slices have different numbers of iterations", ks);
 	}
 	com.pref.max_slice_size = max_slice_size;
+}
+
+// No dark rings around stars with their protection, nor seams if there are slices, and no change elsewhere
+Test(deconvolution, star_protection) {
+	const int w = 600, h = 520; // both above the maximum slice size
+	const int max_slice_size = com.pref.max_slice_size;
+	const float background = 0.02f, sigma = 0.0005f;
+	for (int ks : { 11, 21 }) {
+		img_t<float> f(w, h), K(ks, ks), distance(w, h);
+		f.set_value(background);
+		distance.set_value(1000.f);
+		std::mt19937 generator(5);
+		for (int i = 0; i < 40; i++) {
+			const int x0 = 30 + generator() % (w - 60), y0 = 30 + generator() % (h - 60);
+			for (int y = -30; y <= 30; y++)
+				for (int x = -30; x <= 30; x++) {
+					f(x0 + x, y0 + y) += 0.5f * std::exp(-(x * x + y * y) / (2.f * 1.2f * 1.2f));
+					distance(x0 + x, y0 + y) = std::min(distance(x0 + x, y0 + y), std::hypot((float) x, (float) y));
+				}
+		}
+		const img_t<float> noise = make_noise(w, h, sigma);
+		f.map(f + noise);
+		makegaussian(&K[0], ks, 1.4f * 2.3548f, 1.f, 0.f, 0.f, 1.f, 0.f); // too wide: rings
+		auto rl = ks < 15 ? naive_richardson_lucy : fft_richardson_lucy;
+		img_t<float> results[3]; // without protection, with it, and with it in slices
+		double depth[3] = { 0.0 }, flux[3] = { 0.0 };
+		for (int i = 0; i < 3; i++) {
+			results[i] = f;
+			com.pref.max_slice_size = i == 2 ? 512 : 0;
+			rl(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 15, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, i > 0);
+			long count = 0;
+			for (int j = 0; j < f.size; j++) {
+				flux[i] += results[i][j] - background;
+				if (distance[j] < 8.f) {
+					const double dip = std::max(0.f, background - results[i][j]) / sigma;
+					depth[i] += dip * dip;
+					count++;
+				}
+			}
+			depth[i] = std::sqrt(depth[i] / count);
+		}
+		com.pref.max_slice_size = max_slice_size;
+		cr_assert(depth[0] > 4.0, "kernel %d: no rings to prevent (%g)", ks, depth[0]);
+		cr_assert(depth[1] < 0.4 * depth[0], "kernel %d: rings of %g, %g without protection", ks, depth[1], depth[0]);
+		cr_assert(std::fabs(flux[1] / flux[0] - 1.0) < 0.05, "kernel %d: flux changed from %g to %g", ks, flux[0], flux[1]);
+		const double d = max_diff(results[1], results[2], 2 * ks);
+		cr_assert(d < 0.01, "kernel %d: seams of %g", ks, d);
+		const double peak = results[0].max();
+		double far = 0.0, sharpest = 0.0;
+		for (int j = 0; j < f.size; j++) {
+			if (distance[j] > 25.f)
+				far = std::max(far, (double) std::fabs(results[1][j] - results[0][j]));
+			sharpest = std::max(sharpest, (results[0][j] - results[1][j]) / peak);
+		}
+		cr_assert(far < sigma, "kernel %d: background changed by %g", ks, far);
+		cr_assert(sharpest < 0.05, "kernel %d: stars are less sharp, by %g", ks, sharpest);
+	}
 }
 
 // FFTs split over threads must give the same results as FFTW alone, for any size

@@ -1619,6 +1619,18 @@
                           </object>
                         </child>
                         <child>
+                          <object class="GtkCheckButton" id="bdeconv_protect_stars">
+                            <property name="focusable">1</property>
+                            <property name="label" translatable="yes">Protect stars from ringing</property>
+                            <property name="tooltip-text" translatable="yes">Prevents dark rings around stars: pixels around them are not allowed to become darker than the local background. The stopping criterion then allows more iterations, for more sharpening. Use it for star fields, with or without nebulae, but not for lunar and planetary images. Dark rings are also a sign that the PSF is too wide, so check it without this option first.</property>
+                            <layout>
+                              <property name="column">2</property>
+                              <property name="column-span">2</property>
+                              <property name="row">4</property>
+                            </layout>
+                          </object>
+                        </child>
+                        <child>
                           <object class="GtkLabel" id="bdeconv_noiselabel">
                             <property name="halign">start</property>
                             <property name="label" translatable="yes">Noise threshold (σ)</property>

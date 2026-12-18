@@ -55,6 +55,7 @@ siril-1.5.0
 * Improved deconvolution close to the borders of images, where a band half as wide as the PSF was hardly sharpened: the image is now extended with spectral pre-adaptation (Dong, Sroubek and Portilla, IPOL 2022)
 * Made Split Bregman deconvolution about 3 times faster and Wiener deconvolution 1.5 times faster, with about half the memory for Split Bregman
 * Added a wavelet regularization to Richardson-Lucy deconvolution (rl -wavelet -sigma=), which sharpens stars without amplifying the noise of the background
+* Added an option to protect stars from ringing to Richardson-Lucy deconvolution, in the dialog and with rl -dering: pixels around stars can no longer become darker than the local background
 * Made the regularization of Richardson-Lucy deconvolution several times faster, with less memory for Total Variation
 * Made blind PSF estimation about 6 to 20 times faster, and reduced its memory usage
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
