@@ -216,7 +216,7 @@
     <property name="page-increment">0.1</property>
     <property name="step-increment">0.01</property>
     <property name="upper">1</property>
-    <property name="value">0.2</property>
+    <property name="value">0.6</property>
   </object>
   <object class="GtkWindow" id="bdeconv_dialog">
     <property name="child">
@@ -1477,9 +1477,9 @@
                             <property name="adjustment">bdeconv_stopadjustment</property>
                             <property name="digits">2</property>
                             <property name="focusable">1</property>
-                            <property name="text">0.20</property>
-                            <property name="tooltip-text" translatable="yes">Sets an early stop criterion for the Richardson-Lucy algorithm to limit noise amplification and ringing. Deconvolution will stop early when the change made by an iteration is smaller than this fraction of the change made by the first iteration. Higher values stop earlier. The default of 0.2 suits most deep sky images. Consider a higher value for lunar and planetary images, where fine detail is more easily over-sharpened, particularly if the PSF may be too wide.</property>
-                            <property name="value">0.2</property>
+                            <property name="text">0.60</property>
+                            <property name="tooltip-text" translatable="yes">Sets an early stop criterion for the Richardson-Lucy algorithm to limit noise amplification and ringing. Deconvolution will stop early when the change made by an iteration is smaller than this fraction of the change made by the first iteration. Higher values stop earlier. The default of 0.6 avoids visible rings around bright stars in most images. Consider a higher value if rings remain or if lunar and planetary detail looks over-sharpened, particularly if the PSF may be too wide, and a lower value for more sharpening.</property>
+                            <property name="value">0.6</property>
                             <layout>
                               <property name="column">1</property>
                               <property name="row">2</property>
