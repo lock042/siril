@@ -359,9 +359,9 @@ void gf_kernel(img_t<T>& kernel, const img_t<T>& img,
 
 extern "C" float *gf_estimate_kernel(estk_data *args, int max_threads) {
     // autocorrelations are computed over a window of 4 * ks + 1 pixels, sliding along the image
-    const int min_size = 8 * args->ks;
+    const unsigned min_size = 8 * args->ks;
     if (args->rx < min_size || args->ry < min_size) {
-        siril_log_error(_("Error: the image must be at least %d x %d pixels for the spectral irregularity method with this PSF size.\n"), min_size, min_size);
+        siril_log_error(_("Error: the image must be at least %u x %u pixels for the spectral irregularity method with this PSF size.\n"), min_size, min_size);
         return NULL;
     }
     img_t<float>::use_threading(max_threads);

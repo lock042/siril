@@ -2130,11 +2130,12 @@ int process_makepsf(int nb) {
 					float lambda = (float) g_ascii_strtod(arg, &end);
 					if (arg == end)
 						goto terminate_makepsf;
-					if (error || lambda < 0.f || lambda > 100000.f) {
-						siril_log_error(_("Error in %s parameter: must be in %s, aborting.\n"), "lambda", "]0,10000[");
+					if (error || !(lambda >= 1.f && lambda <= 100000.f)) {
+						siril_log_error(_("Error in %s parameter: must be in %s, aborting.\n"), "lambda", "[1,100000]");
 						goto terminate_makepsf;
 					}
-					data->lambda = lambda;
+					// same convention as the GUI: a weight, whose inverse is the lambda of the l0 method
+					data->lambda = 1.f / lambda;
 					data->finaldeconvolutionweight = lambda;
 					data->intermediatedeconvolutionweight = lambda;
 				}

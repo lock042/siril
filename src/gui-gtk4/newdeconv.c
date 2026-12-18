@@ -379,7 +379,7 @@ void on_bdeconv_blindtype_changed(GObject *obj, GParamSpec *pspec, gpointer user
 			case BLIND_SI:
 				gtk_widget_set_visible(GTK_WIDGET(bdeconv_l0controls), FALSE);
 				gtk_widget_set_visible(GTK_WIDGET(bdeconv_gfcontrols), TRUE);
-				gtk_spin_button_set_value(bdeconv_gflambda, 15.);
+				gtk_spin_button_set_value(bdeconv_gflambda, 3000.);
 				break;
 			case BLIND_L0:
 				gtk_widget_set_visible(GTK_WIDGET(bdeconv_l0controls), TRUE);
