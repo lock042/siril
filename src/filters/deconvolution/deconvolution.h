@@ -62,7 +62,7 @@ EXTERNC typedef struct estk_data {
     float lambda_min;// = 1e-3f; // Min lambda
     float gamma;// = 20.f;
     float iterations;// = 2;
-    gboolean multiscale;// = TRUE;
+    gboolean multiscale;// = FALSE;
     float scalefactor;// = 0.5f;
     float kernel_threshold_max;// = 0.f;
     gboolean remove_isolated;// = FALSE;

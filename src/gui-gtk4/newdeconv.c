@@ -280,6 +280,7 @@ gboolean reset_conv_controls(gpointer user_data) {
 	gtk_spin_button_set_value(bdeconv_nouter, args_ptr->nouter);
 	gtk_spin_button_set_value(bdeconv_finaliters, args_ptr->finaliters);
 	gtk_spin_button_set_value(bdeconv_stopcriterion, args_ptr->stopcriterion);
+	siril_toggle_set_active(GTK_WIDGET(bdeconv_stopping_toggle), args_ptr->stopcriterion_active);
 	gtk_spin_button_set_value(bdeconv_stepsize, args_ptr->stepsize);
 	gtk_spin_button_set_value(bdeconv_noisethreshold, args_ptr->noise_threshold);
 	gtk_spin_button_set_value(bdeconv_ncomp, args_ptr->compensationfactor);
@@ -428,10 +429,10 @@ void on_bdeconv_nonblindtype_changed(GObject *obj, GParamSpec *pspec, gpointer u
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_iterlabel), TRUE);
 			break;
 		case DECONV_RL:
-			finaliters = 10; // Default niters for RL. Reduce this if using the multiplicative
+			finaliters = 30; // Default niters for RL. Reduce this if using the multiplicative
 			// algorithm in order to avoid burning holes round your stars!
 			gtk_spin_button_set_value(bdeconv_finaliters, (double) finaliters);
-			gtk_spin_button_set_value(bdeconv_alpha, 3000.);
+			gtk_spin_button_set_value(bdeconv_alpha, 1000.);
 			gtk_widget_set_visible(GTK_WIDGET(regul_label), TRUE);
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_rl_regularization), TRUE);
 			gtk_widget_set_visible(GTK_WIDGET(algo_method_label), TRUE);

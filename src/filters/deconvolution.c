@@ -140,7 +140,7 @@ void reset_conv_args(estk_data* args) {
 	args->lambda_min = 1e-3f;
 	args->gamma = 20.f;
 	args->iterations = 3;
-	args->multiscale = TRUE;
+	args->multiscale = FALSE;
 	args->scalefactor = 0.5f;
 	args->kernel_threshold_max = 0.f;
 	args->remove_isolated = FALSE;
@@ -170,15 +170,17 @@ void reset_conv_args(estk_data* args) {
 	args->airy_diameter = 1.f;
 	args->airy_obstruction = 0.f;
 
-	// Non-blind deconvolution parameters
+	// Non-blind deconvolution parameters. These are the defaults of the dialog,
+	// parse_deconvolve() has different ones for the commands
 	args->nonblindtype = DECONV_RL;
-	args->finaliters = 10;
-	args->alpha = 1.f / 3000.f;
-	args->stopcriterion = 0.2f;
+	args->finaliters = 30;
+	args->alpha = 1.f / 1000.f;
+	args->stopcriterion = 0.15f;
+	args->stopcriterion_active = TRUE;
 	args->rl_method = RL_GD;
-	args->stepsize = 0.0003f;
-	args->regtype = REG_TV_GRAD;
-	args->noise_threshold = 3.f;
+	args->stepsize = 0.001f;
+	args->regtype = REG_WAVELET_GRAD;
+	args->noise_threshold = 2.5f;
 }
 
 void reset_conv_kernel() {

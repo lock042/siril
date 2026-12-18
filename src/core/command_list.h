@@ -119,7 +119,7 @@ static command commands[] = {
 	{"makepsf", 1, "makepsf clear\n"
 				"makepsf load filename\n"
 				"makepsf save [filename]\n"
-				"makepsf blind [-l0] [-si] [-multiscale | -singlescale] [-lambda=] [-comp=] [-ks=] [-savepsf=]\n"
+				"makepsf blind [-l0] [-si] [-multiscale] [-lambda=] [-comp=] [-ks=] [-savepsf=]\n"
 				"makepsf stars [-sym] [-ks=] [-savepsf=]\n"
 				"makepsf manual { -gaussian | -moffat | -disc | -airy } [-fwhm=] [-angle=] [-ratio=] [-beta=] [-dia=] [-fl=] [-wl=] [-pixelsize=] [-obstruct=] [-ks=] [-savepsf=]", process_makepsf, STR_MAKEPSF, TRUE, REQ_CMD_NONE},
 	{"mask_autostretch", 0, "mask_autostretch", process_autostretch_mask, STR_AUTOSTRETCH_MASK, TRUE, REQ_CMD_SINGLE_IMAGE},

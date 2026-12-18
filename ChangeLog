@@ -40,7 +40,7 @@ siril-1.5.0
 * Fixed Richardson-Lucy deconvolution of sequences with the multiplicative method ignoring regularization after the first image
 * Fixed strong Total Variation regularization of Richardson-Lucy deconvolution adding artefacts to smooth areas
 * Fixed makepsf blind -lambda= having opposite meanings for the two methods: with -l0 it now takes the same values as in the deconvolution dialog (default 3000). Scripts using -l0 with values below 1 must use the inverse
-* Blind PSF estimation with the l0 method is now multi-scale by default. Use makepsf blind -singlescale, or untick Multiscale in the dialog, for the previous behaviour
+* New defaults in the deconvolution dialog: Richardson-Lucy with the wavelet regularization, alpha 1000, 30 iterations with a step size of 0.001 and the stopping criterion active at 0.15. The defaults of the commands have not changed
 * Fixed blind PSF estimation results depending on the number of threads, or changing between runs when the l0 descent kernel had to be centered
 
 **Improvements**

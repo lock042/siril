@@ -53,7 +53,7 @@
     <property name="page-increment">100</property>
     <property name="step-increment">10</property>
     <property name="upper">50000</property>
-    <property name="value">3000</property>
+    <property name="value">1000</property>
   </object>
   <object class="GtkAdjustment" id="convcompensation">
     <property name="lower">1</property>
@@ -202,28 +202,28 @@
     <property name="page-increment">10</property>
     <property name="step-increment">1</property>
     <property name="upper">10000</property>
-    <property name="value">10</property>
+    <property name="value">30</property>
   </object>
   <object class="GtkAdjustment" id="bdeconv_stepsiz">
     <property name="lower">0.0001</property>
     <property name="page-increment">0.0005</property>
     <property name="step-increment">0.0001</property>
     <property name="upper">0.10</property>
-    <property name="value">0.0005</property>
+    <property name="value">0.001</property>
   </object>
   <object class="GtkAdjustment" id="bdeconv_noiseadjustment">
     <property name="lower">0</property>
     <property name="page-increment">1</property>
     <property name="step-increment">0.1</property>
     <property name="upper">10</property>
-    <property name="value">3</property>
+    <property name="value">2.5</property>
   </object>
   <object class="GtkAdjustment" id="bdeconv_stopadjustment">
     <property name="lower">0</property>
     <property name="page-increment">0.5</property>
     <property name="step-increment">0.05</property>
     <property name="upper">100</property>
-    <property name="value">0.2</property>
+    <property name="value">0.15</property>
   </object>
   <object class="GtkWindow" id="bdeconv_dialog">
     <property name="child">
@@ -823,7 +823,6 @@
                                             <property name="spacing">6</property>
                                             <child>
                                               <object class="GtkCheckButton" id="bdeconv_multiscale">
-                                                <property name="active">1</property>
                                                 <property name="focusable">1</property>
                                                 <property name="label" translatable="yes">Multiscale</property>
                                                 <property name="margin-top">5</property>
@@ -1457,9 +1456,9 @@
                           <object class="GtkSpinButton" id="bdeconv_finaliters">
                             <property name="adjustment">bdeconv_rliters</property>
                             <property name="focusable">1</property>
-                            <property name="text">10</property>
+                            <property name="text">30</property>
                             <property name="tooltip-text" translatable="yes">Number of iterations for final deconvolution if using an iterative method</property>
-                            <property name="value">10</property>
+                            <property name="value">30</property>
                             <layout>
                               <property name="column">3</property>
                               <property name="row">1</property>
@@ -1471,9 +1470,9 @@
                             <property name="adjustment">convalpha</property>
                             <property name="digits">2</property>
                             <property name="focusable">1</property>
-                            <property name="text">3000.00</property>
+                            <property name="text">1000.00</property>
                             <property name="tooltip-text" translatable="yes">Regularization parameter for the final non-blind stage deconvolution</property>
-                            <property name="value">3000</property>
+                            <property name="value">1000</property>
                             <layout>
                               <property name="column">1</property>
                               <property name="row">1</property>
@@ -1485,9 +1484,9 @@
                             <property name="adjustment">bdeconv_stopadjustment</property>
                             <property name="digits">2</property>
                             <property name="focusable">1</property>
-                            <property name="text">0.20</property>
-                            <property name="tooltip-text" translatable="yes">Sets an early stop criterion for the Richardson-Lucy algorithm to limit ringing. Deconvolution will stop before dark rings cover more than this percentage of the surroundings of stars and other bright, sharp structures. Lower values stop earlier. The default of 0.2 suits most star fields. Consider a lower value if rings remain, and a higher value for more sharpening, for example on lunar and planetary images, unless their detail looks over-sharpened because the PSF is too wide.</property>
-                            <property name="value">0.2</property>
+                            <property name="text">0.15</property>
+                            <property name="tooltip-text" translatable="yes">Sets an early stop criterion for the Richardson-Lucy algorithm to limit ringing. Deconvolution will stop before dark rings cover more than this percentage of the surroundings of stars and other bright, sharp structures. Lower values stop earlier. The default of 0.15 suits most star fields. Consider a lower value if rings remain, and a higher value for more sharpening, for example on lunar and planetary images, unless their detail looks over-sharpened because the PSF is too wide.</property>
+                            <property name="value">0.15</property>
                             <layout>
                               <property name="column">1</property>
                               <property name="row">2</property>
@@ -1506,11 +1505,11 @@
                                 </items>
                               </object>
                             </property>
-                            <property name="selected">0</property>
-                            <property name="tooltip-text" translatable="yes">Total Variation regularization preserves sharp edges in the image well. If in doubt, stick with Total Variation. However it can have a tendency to produce a "staircase effect" in large uniform areas.
+                            <property name="selected">2</property>
+                            <property name="tooltip-text" translatable="yes">Total Variation regularization preserves sharp edges in the image well. However it can have a tendency to produce a "staircase effect" in large uniform areas.
     Frobenius norm of the Hessian uses a second order regularization term. It doesn't produce a staircase effect, so it can suit smooth areas such as nebulae, but it preserves sharp edges less well.
-    Wavelet only sharpens structures that stand out from the noise, and applies a light Total Variation to the rest. It keeps stars sharp and the background smooth in star fields, but leaves the faintest details as they are. Prefer Total Variation for lunar and planetary images.
-    With the default regularization parameter of 3000 the effect is light. For noisy images try values between 300 and 1000: noise is reduced more but stars are sharpened slightly less. Much lower values add artefacts instead of reducing noise further.</property>
+    Wavelet only sharpens structures that stand out from the noise, and applies a light Total Variation to the rest. It keeps stars sharp and the background smooth in star fields, but leaves the faintest details as they are. If in doubt, use Wavelet, but prefer Total Variation for lunar and planetary images.
+    A regularization parameter of 1000 suits most images, and 3000 has a light effect. For noisy images try values down to 300: noise is reduced more but stars are sharpened slightly less. Much lower values add artefacts instead of reducing noise further.</property>
                             <signal name="notify::selected" handler="on_bdeconv_rl_regularization_changed"/>
                             <layout>
                               <property name="column">1</property>
@@ -1530,6 +1529,7 @@
                         </child>
                         <child>
                           <object class="GtkCheckButton" id="bdeconv_stopping_toggle">
+                            <property name="active">1</property>
                             <property name="focusable">1</property>
                             <property name="label" translatable="yes">Stopping criterion</property>
                             <property name="tooltip-text" translatable="yes">Stops Richardson-Lucy iterations when they start to cause ringing. To activate the criterion the checkbox must be selected.</property>
@@ -1593,9 +1593,9 @@
                             <property name="adjustment">bdeconv_stepsiz</property>
                             <property name="digits">4</property>
                             <property name="focusable">1</property>
-                            <property name="text">0.0005</property>
+                            <property name="text">0.0010</property>
                             <property name="tooltip-text" translatable="yes">Gradient descent step size. The larger the step size, the greater the effect of each step. Large values will give quicker convergence but smaller values will offer better control over artefact formation.</property>
-                            <property name="value">0.0005</property>
+                            <property name="value">0.001</property>
                             <layout>
                               <property name="column">3</property>
                               <property name="row">3</property>
@@ -1606,7 +1606,6 @@
                           <object class="GtkLabel" id="bdeconv_noiselabel">
                             <property name="halign">start</property>
                             <property name="label" translatable="yes">Noise threshold (σ)</property>
-                            <property name="visible">0</property>
                             <layout>
                               <property name="column">0</property>
                               <property name="row">4</property>
@@ -1618,10 +1617,9 @@
                             <property name="adjustment">bdeconv_noiseadjustment</property>
                             <property name="digits">1</property>
                             <property name="focusable">1</property>
-                            <property name="text">3.0</property>
+                            <property name="text">2.5</property>
                             <property name="tooltip-text" translatable="yes">Structures are sharpened if they are above the noise by this number of standard deviations. Lower values sharpen fainter details but also more noise.</property>
-                            <property name="value">3</property>
-                            <property name="visible">0</property>
+                            <property name="value">2.5</property>
                             <layout>
                               <property name="column">1</property>
                               <property name="row">4</property>
