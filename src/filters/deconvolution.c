@@ -246,6 +246,7 @@ int load_kernel(gchar* filename, estk_data *args) {
 	}
 	com.kernelchannels = load_fit.naxes[2];
 	args->kchans = com.kernelchannels;
+	args->ks = com.kernelsize;
 	gui_function(set_kernel_size_in_gui, NULL);
 
 	int npixels = com.kernelsize * com.kernelsize;

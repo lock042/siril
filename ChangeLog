@@ -27,6 +27,7 @@ siril-1.5.0
 * Fixed drizzle registration continuing after it failed to read the reference frame's metadata
 * Fixed square-kernel drizzle using the wrong interpolation path for pixel fractions greater than one
 * Fixed opening FITS sequences from another directory by resolving relative data paths from the .seq file's directory
+* Fixed the first deconvolution of a session using -loadpsf= reading the PSF with the wrong size unless it was 15x15
 * Fixed Richardson-Lucy deconvolution with PSFs smaller than the FFT cutoff (15 by default) diverging, and using an incorrectly mirrored asymmetric PSF for larger ones
 * Fixed the Richardson-Lucy stopping criterion, which depended on the gradient descent step size and usually stopped after one iteration or never: it is now the fraction of the first iteration's change below which iterations stop (default 0.2). Values used with -stop= in existing scripts need to be updated
 
