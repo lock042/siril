@@ -1027,6 +1027,7 @@ int compute_all_channels_statistics_seqimage(sequence *seq, int image_index, fit
 		int threads = check_threading(&threading);
 		int channels_per_thread = required_computations;
 		int *threads_per_thread = NULL;
+		const int max_levels = omp_get_max_active_levels();
 		if (threads > 1) {
 			if (threads >= required_computations) {
 				channels_per_thread = 1;
@@ -1064,6 +1065,9 @@ int compute_all_channels_statistics_seqimage(sequence *seq, int image_index, fit
 
 #ifdef _OPENMP
 		free(threads_per_thread);
+		// Nested parallel regions must not stay enabled in this thread: they would then be used everywhere,
+		// and OpenMP creates new threads for each of them, which made FFTW extremely slow
+		omp_set_max_active_levels(max_levels);
 #endif
 
 		if (seq->type != SEQ_INTERNAL && fit == &local_fit)
@@ -1097,6 +1101,7 @@ int compute_all_channels_statistics_single_image(fits *fit, int option,
 	int threads = check_threading(&threading);
 	int channels_per_thread = required_computations;
 	int *threads_per_thread = NULL;
+	const int max_levels = omp_get_max_active_levels();
 	if (threads > 1) {
 		if (threads >= required_computations) {
 			channels_per_thread = 1;
@@ -1132,6 +1137,9 @@ int compute_all_channels_statistics_single_image(fits *fit, int option,
 
 #ifdef _OPENMP
 	free(threads_per_thread);
+	// Nested parallel regions must not stay enabled in this thread: they would then be used everywhere,
+	// and OpenMP creates new threads for each of them, which made FFTW extremely slow
+	omp_set_max_active_levels(max_levels);
 #endif
 
 	return retval;

@@ -32,12 +32,16 @@
 #include "filters/deconvolution/deconvBregman.hpp"
 #include "filters/deconvolution/regularization.hpp"
 
-// from filters/synthstar.h, which can't be included from C++
 extern "C" {
+#include "algos/statistics.h"
+// from filters/synthstar.h, which can't be included from C++
 void makegaussian(float *psf, int size, float fwhm, float lum, float xoffset, float yoffset, float ratio, float angle);
 void makemoffat(float *psf, const int size, const float fwhm, const float lum, const float xoff, const float yoff, const float beta, float ratio, float angle);
 // from core/arithm.h
 void gaussblur(float *y, float *x, int w, int h, float sigma);
+// from io/image_format_fits.h
+int new_fit_image(fits **fit, int width, int height, int nblayer, data_type type);
+void clearfits(fits *fit);
 }
 
 cominfo com;
@@ -102,7 +106,8 @@ static double max_diff(const img_t<float>& a, const img_t<float>& b, int margin 
 // The default regularization is strong
 static img_t<float> run(bool fft, const img_t<float>& f, const img_t<float>& psf, int iters, regtype_t reg, float stop = -1.f, float step = 0.01f, float noise = 0.f, float alpha = 50.f) {
 	img_t<float> x(f), K(psf);
-	deconvolve::ringing_criterion<float> ringing = { stop, regularization::noise_level(f), { 0, 0, f.w, f.h } };
+	deconvolve::ringing_criterion<float> ringing = { stop, regularization::noise_level(f), iters };
+	ringing.counted = { 0, 0, f.w, f.h, 0, 0 };
 	auto solver = fft ? deconvolve::rl_deconvolve_fft<float> : deconvolve::rl_deconvolve_naive<float>;
 	solver(x, x, K, 2.f * alpha, iters, reg, step, noise, stop >= 0.f ? &ringing : nullptr);
 	return x;
@@ -269,7 +274,7 @@ static img_t<float> make_gaussian_psf(float sigma) {
 Test(deconvolution, rl_stopping_criterion) {
 	const img_t<float> f = make_star_image(make_gaussian_psf(1.2f));
 	const img_t<float> K = make_gaussian_psf(1.6f); // too wide: rings
-	const deconvolve::ringing_monitor<float> monitor(f, K, regularization::noise_level(f), { 0, 0, f.w, f.h });
+	const deconvolve::ringing_monitor<float> monitor(f, K, regularization::noise_level(f), { 0, 0, f.w, f.h, 0, 0 });
 	const double limit = 0.5;
 	const int iters = 15;
 	cr_assert(monitor.percentage(f) == 0.0, "ringing found in the observed image");
@@ -732,6 +737,15 @@ Test(deconvolution, stopping_criterion_slices) {
 		const double d = max_diff(results[0], results[1], 2 * ks);
 		cr_assert(d < 0.01, "kernel %d: slices differ from the whole image by %g", ks, d);
 		cr_assert(max_diff(results[1], results[2]) > 0.05, "kernel %d: no ringing to detect", ks);
+		// exactly the result of doing the same number of iterations in all slices, whether they were
+		// stopped early, already right or processed again
+		bool same = false;
+		for (int iterations = 1; iterations < 12 && !same; iterations++) {
+			img_t<float> x(f);
+			rl(&x[0], w, h, 1, &K[0], ks, 1, 1.f, iterations, 1.f, 1, REG_NONE_MULT, 0.f, 0, 0.f);
+			same = max_diff(x, results[1]) == 0.0;
+		}
+		cr_assert(same, "kernel %d: slices have different numbers of iterations", ks);
 	}
 	com.pref.max_slice_size = max_slice_size;
 }
@@ -761,3 +775,23 @@ Test(deconvolution, threaded_fft) {
 		cr_assert(max_diff(in, out) < 1e-5, "%dx%dx%d: round trip error %g", w, h, d, max_diff(in, out));
 	}
 }
+
+#ifdef _OPENMP
+// Statistics use nested parallel regions. If these stay enabled in the thread, FFTW uses them too, and
+// deconvolution becomes extremely slow.
+Test(deconvolution, statistics_nesting) {
+	const int max_levels = omp_get_max_active_levels();
+	com.max_thread = 4;
+	fits *fit = nullptr;
+	cr_assert_eq(new_fit_image(&fit, 64, 48, 3, DATA_FLOAT), 0);
+	for (int i = 0; i < 64 * 48 * 3; i++)
+		fit->fdata[i] = (i % 101) / 101.f;
+	imstats *stats[3] = { nullptr };
+	cr_assert_eq(compute_all_channels_statistics_single_image(fit, STATS_BASIC, MULTI_THREADED, stats), 0);
+	cr_assert_eq(omp_get_max_active_levels(), max_levels, "nested parallel regions changed");
+	for (int i = 0; i < 3; i++)
+		free_stats(stats[i]);
+	clearfits(fit);
+	free(fit);
+}
+#endif

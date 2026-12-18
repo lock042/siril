@@ -186,24 +186,27 @@ namespace deconvolve {
         }
     };
 
-    // Stopping criterion of Richardson-Lucy. If the image is processed in slices, these must all do the same
-    // number of iterations, otherwise they would look different: the criterion then only records the
-    // ringing of each slice, and last_iteration() gives the result for the whole image afterwards.
+    // Stopping criterion of Richardson-Lucy: the percentage of ringing pixels in the whole image. If it is
+    // processed in slices, these must all do the same number of iterations, otherwise they would look
+    // different. Ringing pixels are then added up over slices for each iteration, so the number of iterations
+    // can only decrease from a slice to the next, down to the right one after the last slice.
     template <typename T>
     struct ringing_criterion {
         double limit; // percentage
         double noise;
+        int iterations; // number to do, as known so far
+        long nb_reference = -1; // of the whole image, set by the solver if it is processed at once
+        bool stopped = false; // the limit was exceeded
         typename img_t<T>::SliceRegion counted;
-        bool record_only = false;
-        long nb_reference = 0;
+        int done = 0; // by the last slice
         std::vector<long> nb_dips; // by iteration
 
-        // Number of iterations to do, 0 if the limit was not reached
-        int last_iteration() const {
-            for (size_t i = 0; i < nb_dips.size(); i++)
-                if (nb_reference > 0 && 100.0 * nb_dips[i] / nb_reference > limit)
-                    return std::max((int) i, 1);
-            return 0;
+        // Adds the ringing pixels of a slice. Returns true if the limit is exceeded at this iteration.
+        bool add(int iter, long count) {
+            if ((int) nb_dips.size() <= iter)
+                nb_dips.resize(iter + 1);
+            nb_dips[iter] += count;
+            return nb_reference > 0 && 100.0 * nb_dips[iter] / nb_reference > limit;
         }
     };
 
@@ -215,17 +218,13 @@ namespace deconvolve {
     // previous estimate, which was within the limit. The first iteration is always kept.
     template <typename T>
     bool stop_on_ringing(const ringing_monitor<T>& monitor, img_t<T>& est, const img_t<T>& previous, ringing_criterion<T>& criterion, int iter) {
-        if (criterion.record_only) {
-            if ((int) criterion.nb_dips.size() <= iter)
-                criterion.nb_dips.resize(iter + 1);
-            criterion.nb_dips[iter] += monitor.nb_dips(est);
-            return false;
-        }
-        if (monitor.percentage(est) <= criterion.limit)
+        criterion.done = iter + 1;
+        if (!criterion.add(iter, monitor.nb_dips(est)))
             return false;
         if (iter > 0)
             est.map(previous);
-        log_ringing_stop(std::max(iter, 1));
+        criterion.done = criterion.iterations = std::max(iter, 1);
+        criterion.stopped = true;
         return true;
     }
 
@@ -238,9 +237,11 @@ namespace deconvolve {
         std::unique_ptr<const ringing_monitor<T>> monitor;
         if (ringing) {
             monitor = std::make_unique<const ringing_monitor<T>>(f, K, ringing->noise, ringing->counted);
-            ringing->nb_reference += monitor->nb_references();
+            if (ringing->nb_reference < 0)
+                ringing->nb_reference = monitor->nb_references();
+            maxiter = std::min(maxiter, ringing->iterations);
         }
-        const bool keep_previous = ringing && !ringing->record_only;
+        const bool keep_previous = ringing != nullptr;
         const bool tv = regtype == REG_TV_GRAD || regtype == REG_TV_MULT;
         const bool fh = regtype == REG_FH_GRAD || regtype == REG_FH_MULT;
         const bool wavelet = regtype == REG_WAVELET_GRAD || regtype == REG_WAVELET_MULT;
@@ -334,9 +335,11 @@ namespace deconvolve {
         std::unique_ptr<const ringing_monitor<T>> monitor;
         if (ringing) {
             monitor = std::make_unique<const ringing_monitor<T>>(f, K, ringing->noise, ringing->counted);
-            ringing->nb_reference += monitor->nb_references();
+            if (ringing->nb_reference < 0)
+                ringing->nb_reference = monitor->nb_references();
+            maxiter = std::min(maxiter, ringing->iterations);
         }
-        const bool keep_previous = ringing && !ringing->record_only;
+        const bool keep_previous = ringing != nullptr;
         // Callers pass the same image as x and f, and x is updated in place: keep the observed image
         const img_t<T> observed(f);
         x.resize(f);

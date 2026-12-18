@@ -18,6 +18,8 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <algorithm>
+#include <functional>
 #include <iostream>
 #include <random>
 
@@ -49,16 +51,18 @@ static float make_positive(img_t<float>& f) {
 // slice extended by at least margin pixels on each side, whose region counted goes to u.
 template <typename F>
 static void process_extended(img_t<float>& f, img_t<float>& u, const img_t<float>& K, const boundary::image_model& model,
-        int margin, int num_copies, int overlap, const F& solve) {
+        int margin, int num_copies, int overlap, const F& solve, const std::function<bool(img_t<float>&, const img_t<float>::SliceRegion&)>& skip = nullptr) {
     typedef img_t<float>::SliceRegion region;
     f.process_in_slices(get_available_memory(), num_copies, u, overlap, [&](img_t<float>& slice, const region& output) {
+        if (skip && skip(slice, output))
+            return;
         const int w = slice.w, h = slice.h;
         int left, top;
         img_t<float> x = boundary::extend(slice, K, model, margin, left, top);
         x.total_slices = slice.total_slices; // for progress
         x.slices_complete = slice.slices_complete;
         slice = img_t<float>(); // free its memory
-        solve(x, region{ left + output.x, top + output.y, output.w, output.h });
+        solve(x, region{ left + output.x, top + output.y, output.w, output.h, output.image_x, output.image_y });
         slice.resize(w, h);
         regularization::for_each_band(h, [&](int start, int end) {
             for (int y = start; y < end; y++)
@@ -118,22 +122,44 @@ static int richardson_lucy(bool naive, float *fdata, unsigned rx, unsigned ry, u
         const double noise = regularization::noise_level(f);
         const float threshold = wavelet ? noise_threshold * noise : 0.f;
 
-        deconvolve::ringing_criterion<float> ringing = { stopcriterion, noise };
-        auto deconvolve_all = [&](int iterations, bool stop_early) {
-            process_extended(f, u, K, model, margin, num_copies_required, slice_overlap(kernelsize, wavelet),
-                    [&](img_t<float>& x, const img_t<float>::SliceRegion& counted) {
-                ringing.counted = counted;
-                ringing.record_only = x.total_slices > 1;
-                auto solver = naive ? deconvolve::rl_deconvolve_naive<float> : deconvolve::rl_deconvolve_fft<float>;
-                solver(x, x, K, 2.f / lambda, iterations, regtype, stepsize, threshold, stop_early ? &ringing : nullptr);
-            });
-        };
-        deconvolve_all(maxiter, stopcriterion_active == 1);
-        // Slices had to do all iterations to know when to stop: if needed, start again with the right number
-        const int last = ringing.last_iteration();
-        if (last > 0 && (sequence_is_running || processing_should_continue())) {
-            deconvolve::log_ringing_stop(last);
-            deconvolve_all(last, false);
+        typedef img_t<float>::SliceRegion region;
+        const int overlap = slice_overlap(kernelsize, wavelet);
+        auto solver = naive ? deconvolve::rl_deconvolve_naive<float> : deconvolve::rl_deconvolve_fft<float>;
+        deconvolve::ringing_criterion<float> ringing = { stopcriterion, noise, maxiter };
+        const bool stop_early = stopcriterion_active == 1;
+        if (stop_early) {
+            // The limit is relative to the whole image: if there are slices, start by measuring all of them
+            long nb_reference = 0;
+            bool sliced = false;
+            process_extended(f, u, K, model, margin, num_copies_required, overlap, [&](img_t<float>& x, const region& counted) {
+                nb_reference += deconvolve::ringing_monitor<float>(x, K, noise, counted).nb_references();
+                sliced = true;
+            }, [](img_t<float>& slice, const region&) { return slice.total_slices == 1; });
+            if (sliced)
+                ringing.nb_reference = nb_reference;
+        }
+        std::vector<int> done; // iterations of each slice
+        process_extended(f, u, K, model, margin, num_copies_required, overlap, [&](img_t<float>& x, const region& counted) {
+            ringing.counted = counted;
+            solver(x, x, K, 2.f / lambda, maxiter, regtype, stepsize, threshold, stop_early ? &ringing : nullptr);
+            done.push_back(ringing.done);
+        });
+        if (ringing.stopped && (sequence_is_running || processing_should_continue())) {
+            deconvolve::log_ringing_stop(ringing.iterations);
+            // Start again with the right number of iterations for the slices that did more
+            const int last = ringing.iterations;
+            if (std::any_of(done.begin(), done.end(), [last](int n) { return n != last; })) {
+                size_t index = 0;
+                process_extended(f, u, K, model, margin, num_copies_required, overlap, [&](img_t<float>& x, const region&) {
+                    solver(x, x, K, 2.f / lambda, last, regtype, stepsize, threshold, nullptr);
+                }, [&](img_t<float>& slice, const region& output) {
+                    if (done[index++] != last)
+                        return false;
+                    for (int y = 0; y < output.h; y++) // keep its result
+                        std::copy_n(&u(output.image_x, output.image_y + y), output.w, &slice(output.x, output.y + y));
+                    return true;
+                });
+            }
         }
 
         if (offset != 0.f)

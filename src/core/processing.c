@@ -254,6 +254,9 @@ gpointer generic_sequence_worker(gpointer p) {
 	if (have_seqwriter)
 		omp_set_schedule(omp_sched_dynamic, 1);
 	else omp_set_schedule(omp_sched_guided, 0);
+	// images are processed in parallel, and each can use several threads
+	const int max_levels = omp_get_max_active_levels();
+	omp_set_max_active_levels(2);
 #ifdef HAVE_FFMS2
 	// we don't want to enable parallel processing for films, as ffms2 is not thread-safe
 #pragma omp parallel for num_threads(args->max_parallel_images) private(input_idx) schedule(runtime) \
@@ -454,6 +457,7 @@ gpointer generic_sequence_worker(gpointer p) {
 	}
 
 #ifdef _OPENMP
+	omp_set_max_active_levels(max_levels);
 	omp_destroy_lock(&args->lock);
 #endif
 the_end:

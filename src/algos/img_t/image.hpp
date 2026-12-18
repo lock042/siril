@@ -298,6 +298,7 @@ public:
     // Part of a slice that goes to the output image: the rest overlaps other slices
     struct SliceRegion {
         int x, y, w, h;
+        int image_x, image_y; // its position in the image
     };
 
     // Updated helper method to calculate memory required for a slice
@@ -487,7 +488,7 @@ public:
 
                 // Process the padded slice
                 if constexpr (std::is_invocable_v<const F&, img_t<T>&, const SliceRegion&>)
-                    process_func(padded_slice, SliceRegion{ pad_left, pad_top, actual_width, actual_height });
+                    process_func(padded_slice, SliceRegion{ pad_left, pad_top, actual_width, actual_height, start_x, start_y });
                 else
                     process_func(padded_slice);
 
