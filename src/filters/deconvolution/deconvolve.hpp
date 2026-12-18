@@ -73,81 +73,93 @@ namespace deconvolve {
         x.map(img::real(G));
     }
 
+    // Size of the update between two successive Richardson-Lucy estimates, for the
+    // stopping criterion: iterations stop when it falls below a given fraction of the
+    // first update. Being relative to the first update, the criterion doesn't depend on
+    // the step size, and little on the noise or the level of the image. Being an RMS, it
+    // follows the structures being restored rather than the sky: the main ones converge
+    // first, then further iterations mostly amplify noise and ringing.
     template <typename T>
-    void rl_deconvolve_fft(img_t<T>& x, const img_t<T>& f, img_t<T>& K, T lambda, int maxiter, T stopcriterion, regtype_t regtype, float stepsize, int stopcriterion_active) {
+    double rms_change(const img_t<T>& previous, const img_t<T>& current) {
+        double sum = 0.0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(com.max_thread) reduction(+:sum) if (com.max_thread > 1)
+#endif
+        for (int i = 0; i < current.size; i++) {
+            const double change = current[i] - previous[i];
+            sum += change * change;
+        }
+        return std::sqrt(sum / current.size);
+    }
+
+    template <typename T>
+    void rl_deconvolve_fft(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, T stopcriterion, regtype_t regtype, float stepsize, int stopcriterion_active) {
         assert(K.w % 2);
         assert(K.h % 2);
         double sliceprogress = (double) f.slices_complete / f.total_slices;
-        x = f;
+        const bool tv = regtype == REG_TV_GRAD || regtype == REG_TV_MULT;
+        const bool fh = regtype == REG_FH_GRAD || regtype == REG_FH_MULT;
 
-        // Generate OTF of kernel
-        img_t<std::complex<T>> K_otf(f.w, f.h, f.d);
-        K_otf.padcirc(K);
-        K_otf.map(K_otf * std::complex<T>(K.d) / K.sum());
-        K_otf.fft(K_otf);
+        img_t<T> ratio(f.w, f.h, f.d);
+        img_t<std::complex<T>> ratio_ft(f.w / 2 + 1, f.h, f.d);
+        const fft::real_plan plan(ratio, ratio_ft, get_fftw_planner_flags());
 
-        // Flip K and generate OTF
-        img_t<std::complex<T>> Kflip_otf(f.w, f.h, f.d);
-        {
-            K.flip();
-            Kflip_otf.padcirc(K);
-            Kflip_otf.map(Kflip_otf * std::complex<T>(K.d) / K.sum());
-            Kflip_otf.fft(Kflip_otf);
-        }
-        img_t<std::complex<T>> est(f.w, f.h, f.d);
+        // Generate OTF of kernel. The OTF of the flipped kernel is its conjugate.
+        // It includes the normalisation of the inverse transform.
+        img_t<std::complex<T>> K_otf(f.w / 2 + 1, f.h, f.d);
+        ratio.padcirc(K);
+        ratio.map(ratio * (T(K.d) / (K.sum() * T(f.w) * T(f.h))));
+        plan.forward(ratio, K_otf);
+
+        img_t<T> est(f.w, f.h, f.d);
         est.map(f);
+        img_t<T> w, dx, dy, previous;
+        if (tv || fh)
+            w.resize(f);
+        if (tv) {
+            dx.resize(f);
+            dy.resize(f);
+        }
+        double first_change = 0.0;
+        if (stopcriterion_active == 1)
+            previous.resize(f);
+
         float reallambda = 1.f / lambda; // For consistency with other algorithms
         for (int iter = 0 ; iter < maxiter ; iter++) {
             if (!processing_should_continue())
-                continue;
-            img_t<T> w(f.w, f.h, f.d);
-            w.map(img::real(est));
-            if (regtype == 0 || regtype == 3) {
+                break;
+            if (tv) {
                 // Calculate TV weighting
-                auto dx = to_img(gradientx(w));
-                auto dy = to_img(gradienty(w));
-                auto eps = std::numeric_limits<T>::epsilon();
-                auto mag = img::hypot(dx, dy) + eps;
+                dx.map(gradientx(est));
+                dy.map(gradienty(est));
+                auto mag = img::hypot(dx, dy) + std::numeric_limits<T>::epsilon();
                 w.map(divergence((dx / mag), (dy / mag))); // w now holds div(grad(est) / |grad(est)|)
-            } else if (regtype == 1 || regtype == 4) {
+            } else if (fh) {
                 // Calculate Frobenius-Hessian weighting
-                auto gxx = gradientxx(w);
-                auto gxy = gradientxy(w);
-                auto gyy = gradientyy(w);
-                auto xxsq = img::pow(gxx, T(2)); // Avoid div/0
-                auto yysq = img::pow(gyy, T(2));
-                auto sumsq = to_img(xxsq + yysq); // We have to evaluate here or the compiler can't cope
-                                                  // with the complex unevaluated img_expr_t
-                auto sumgrads = img::fma(T(2), img::pow(gxy, T(2)), sumsq);
-                auto weight = img::sqrt(sumgrads);
-                w.map(weight);
+                w.map(img::pow(gradientxx(est), T(2)));
+                w.map(w + img::pow(gradientyy(est), T(2)));
+                w.map(img::sqrt(w + T(2) * img::pow(gradientxy(est), T(2))));
                 w.sanitize();
             }
             // Richardson-Lucy iteration
-            img_t<std::complex<T>> ratio(f.w, f.h, f.d);
-            ratio.fft(est);
-            ratio.map(ratio * K_otf); // convolve
-            ratio.ifft(ratio); // denominator
+            plan.forward(est, ratio_ft);
+            ratio_ft.map(ratio_ft * K_otf); // convolve
+            plan.backward(ratio_ft, ratio); // denominator
             ratio.sanitize();
             ratio.map(f / ratio); // divide
-            ratio.fft(ratio);
-            ratio.map(ratio * Kflip_otf); // correlate (convolve with flip)
-            ratio.ifft(ratio);
-            img_t<T> stopcrit;
-            if(stopcriterion_active == 1) {
-                stopcrit.resize(f.w, f.h, f.d);
-                stopcrit = to_img(img::real(est));
-            }
-            T dt = T(stepsize);
+            plan.forward(ratio, ratio_ft);
+            ratio_ft.map(ratio_ft * img::conj(K_otf)); // correlate (convolve with flip)
+            plan.backward(ratio_ft, ratio);
+            if (stopcriterion_active == 1)
+                previous.map(est);
+            const T dt = T(stepsize);
             switch (regtype) {
                 case REG_NONE_MULT:
                     est.map(ratio * est); // Basic multiplicative R-L: multiply old estimate by ratio and regularization factor to get new estimate
-                    dt = T(1.);
                     break;
                 case REG_FH_MULT:
                 case REG_TV_MULT:
                     est.map(ratio * est * (T(1) / (T(1) - reallambda * w))); // Multiply old estimate by ratio and regularization factor to get new estimate
-                    dt = T(1.);
                     break;
                 case REG_NONE_GRAD:
                     est.map(est + dt * (T(-1) + ratio)); // Basic additive gradient-descent form, no regularization
@@ -162,18 +174,17 @@ namespace deconvolve {
             if (sequence_is_running == 0)
                 gui_iface.set_progress(std::min(1.0, sliceprogress + ((static_cast<float>(iter + 1) / static_cast<float>(maxiter))/f.total_slices)), _("Richardson-Lucy deconvolution..."));
             if (stopcriterion_active == 1) {
-                // Stopping criterion?
-                auto stopmeasure = (img::abs(img::real(est) - stopcrit) / img::abs(stopcrit));
-                T stopping = (to_img(stopmeasure)).sum() / stopmeasure.size;
-                if (stopping < stopcriterion) {
-                    char msg[100];
-                    sprintf(msg, "%s %d\n", _("Richardson-Lucy halted early by the stopping criterion after iteration"), iter+1);
-                    siril_log_message(msg);
-                    iter = maxiter;
+                const double change = rms_change(previous, est);
+                if (iter == 0) {
+                    first_change = change;
+                } else if (change < stopcriterion * first_change) {
+                    siril_log_message("%s %d\n", _("Richardson-Lucy halted early by the stopping criterion after iteration"), iter + 1);
+                    break;
                 }
             }
         }
-        x.map(img::real(est)); // x needs to be real
+        x.resize(f);
+        x.map(est);
     }
 
     template <typename T>
@@ -181,7 +192,10 @@ namespace deconvolve {
         assert(K.w % 2);
         assert(K.h % 2);
         double sliceprogress = (double) f.slices_complete / f.total_slices;
-        x = f;
+        // Callers pass the same image as x and f, and x is updated in place: keep the observed image
+        const img_t<T> observed(f);
+        x.resize(f);
+        x.map(observed);
         img_t<T> w(f.w, f.h, f.d);
         float reallambda = 1.f / lambda; // For consistency with other algorithms
 
@@ -192,6 +206,10 @@ namespace deconvolve {
         img_t<T> gxx(f.w, f.h, f.d);
         img_t<T> gxy(f.w, f.h, f.d);
         img_t<T> gyy(f.w, f.h, f.d);
+        img_t<T> previous;
+        double first_change = 0.0;
+        if (stopcriterion_active == 1)
+            previous.resize(f);
         for (int iter = 0 ; iter < maxiter ; iter++) {
             if (!processing_should_continue())
                 continue;
@@ -222,9 +240,12 @@ namespace deconvolve {
 
             // Richardson-Lucy iteration
             ratio.conv2(x, K); // convolve with kernel to get denominator
-            ratio.map(f / ratio); // divide f by denominator
+            ratio.sanitize(); // Avoid div/0
+            ratio.map(observed / ratio); // divide the observed image by denominator
             ratio.map(img::max(T(1.e-9), ratio));
             ratio.conv2(ratio, Kf); // convolve by flipped kernel
+            if (stopcriterion_active == 1)
+                previous.map(x);
             T dt = T(stepsize);
             switch (regtype) {
                 case REG_NONE_MULT: // 5 and 4 are multiplicative RL with FH and TV reg
@@ -247,13 +268,12 @@ namespace deconvolve {
             if (sequence_is_running == 0)
                 gui_iface.set_progress(std::min(1.0, sliceprogress + ((static_cast<float>(iter + 1) / static_cast<float>(maxiter))/f.total_slices)), _("Richardson-Lucy deconvolution..."));
             if (stopcriterion_active == 1) {
-                gxy.map((img::abs(x - gxy)) / img::abs(gxy));
-                T stopping = gxy.sum() / gxy.size;
-                if (stopping < stopcriterion) {
-                    char msg[100];
-                    sprintf(msg, "%s %d\n", _("Richardson-Lucy halted early by the stopping criterion after iteration"), iter+1);
-                    siril_log_message(msg);
-                    iter = maxiter;
+                const double change = rms_change(previous, x);
+                if (iter == 0) {
+                    first_change = change;
+                } else if (change < stopcriterion * first_change) {
+                    siril_log_message("%s %d\n", _("Richardson-Lucy halted early by the stopping criterion after iteration"), iter + 1);
+                    break;
                 }
             }
         }

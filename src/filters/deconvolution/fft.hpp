@@ -113,6 +113,64 @@ inline plan_t<T>* make_plan(dim_t dim, int flags)
 
 namespace fft {
 
+    // Real <-> half-spectrum plans for images of a given size. The spectrum of a
+    // w x h x d image is (w / 2 + 1) x h x d. Buffers come from img_t so they all
+    // share FFTW's alignment, and one plan pair serves any buffers of that size.
+    class real_plan {
+    public:
+        // Planning may overwrite both buffers: create the plan before filling them.
+        // effort is the planner flag used when there is no wisdom for this size.
+        real_plan(img_t<float>& real, img_t<std::complex<float>>& freq, unsigned effort) {
+            assert(freq.w == real.w / 2 + 1 && freq.h == real.h && freq.d == real.d);
+            int n[] = {real.h, real.w};
+            float *r = &real[0];
+            fftwf_complex *c = reinterpret_cast<fftwf_complex*>(&freq[0]);
+            const int rdist = real.w * real.h, cdist = freq.w * freq.h;
+#ifdef _OPENMP
+#pragma omp critical (fftw)
+#endif
+            {
+                for (unsigned flags : { (unsigned) FFTW_WISDOM_ONLY, effort }) {
+                    if (!forward_plan)
+                        forward_plan = fftwf_plan_many_dft_r2c(2, n, real.d, r, nullptr, 1, rdist,
+                                                               c, nullptr, 1, cdist, flags);
+                    if (!backward_plan)
+                        backward_plan = fftwf_plan_many_dft_c2r(2, n, real.d, c, nullptr, 1, cdist,
+                                                                r, nullptr, 1, rdist, flags);
+                }
+            }
+        }
+
+        ~real_plan() {
+#ifdef _OPENMP
+#pragma omp critical (fftw)
+#endif
+            {
+                fftwf_destroy_plan(forward_plan);
+                fftwf_destroy_plan(backward_plan);
+            }
+        }
+
+        real_plan(const real_plan&) = delete;
+        real_plan& operator=(const real_plan&) = delete;
+
+        // Preserves real
+        void forward(const img_t<float>& real, img_t<std::complex<float>>& freq) const {
+            fftwf_execute_dft_r2c(forward_plan, const_cast<float*>(&real[0]),
+                                  reinterpret_cast<fftwf_complex*>(&freq[0]));
+        }
+
+        // Destroys freq. Unnormalised: the result is scaled by w * h.
+        void backward(img_t<std::complex<float>>& freq, img_t<float>& real) const {
+            fftwf_execute_dft_c2r(backward_plan, reinterpret_cast<fftwf_complex*>(&freq[0]),
+                                  &real[0]);
+        }
+
+    private:
+        fftwf_plan forward_plan = nullptr;
+        fftwf_plan backward_plan = nullptr;
+    };
+
     template <typename E>
     auto c2c(const E& o, bool fast=true) {
         using T = typename E::value_type::value_type;

@@ -27,6 +27,7 @@ SOFTWARE.
 #pragma once
 
 #include "algos/img_t/image.hpp"
+#include "filters/deconvolution/fft.hpp"
 #include <glib.h>
 
 #ifdef _OPENMP
@@ -61,31 +62,26 @@ void edgetaper(img_t<T>& out, const img_t<T>& in, const img_t<T>& kernel, int it
 
     // kernel's fft
     img_t<T> blurred(in.w, in.h, in.d);
-    img_t<std::complex<T>> kernel_ft(in.w, in.h, in.d);
-    kernel_ft.padcirc(kernel);
-    kernel_ft.fft(kernel_ft);
-    img_t<std::complex<T>> blurred_ft(in.w, in.h, in.d);
+    img_t<std::complex<T>> kernel_ft(in.w / 2 + 1, in.h, in.d);
+    img_t<std::complex<T>> blurred_ft(in.w / 2 + 1, in.h, in.d);
+    // too few transforms here to be worth measuring plans
+    const fft::real_plan plan(blurred, blurred_ft, FFTW_ESTIMATE);
+    blurred.padcirc(kernel);
+    blurred.map(blurred * (T(1) / (T(in.w) * in.h))); // the inverse transform is unnormalised
+    plan.forward(blurred, kernel_ft);
     out = in;
 
+    const int plane = blurred_ft.w * blurred_ft.h;
     for (int i = 0; i < iterations; i++) {
-        blurred_ft.copy(out);
-        blurred_ft.fft(blurred_ft);
-
-#ifdef _OPENMP
-        #pragma omp parallel for collapse(3)
-#endif
-        for (int y = 0; y < out.h; y++)
-            for (int x = 0; x < out.w; x++)
-                for (int l = 0; l < out.d; l++)
-                    blurred_ft(x, y, l) *= kernel_ft(x, y);
-
-        blurred_ft.ifft(blurred_ft);
+        plan.forward(out, blurred_ft);
 
 #ifdef _OPENMP
         #pragma omp parallel for
 #endif
-        for (int i = 0; i < blurred.size; i++)
-            blurred[i] = std::real(blurred_ft[i]);
+        for (int j = 0; j < blurred_ft.size; j++)
+            blurred_ft[j] *= kernel_ft[j % plane];
+
+        plan.backward(blurred_ft, blurred);
 
         // blend the images
 #ifdef _OPENMP
