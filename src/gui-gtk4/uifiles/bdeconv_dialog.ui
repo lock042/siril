@@ -211,6 +211,13 @@
     <property name="upper">0.10</property>
     <property name="value">0.0005</property>
   </object>
+  <object class="GtkAdjustment" id="bdeconv_noiseadjustment">
+    <property name="lower">0</property>
+    <property name="page-increment">1</property>
+    <property name="step-increment">0.1</property>
+    <property name="upper">10</property>
+    <property name="value">3</property>
+  </object>
   <object class="GtkAdjustment" id="bdeconv_stopadjustment">
     <property name="lower">0</property>
     <property name="page-increment">0.5</property>
@@ -1420,7 +1427,7 @@
                               <object class="GtkStringList">
                                 <items>
                                   <item translatable="yes">Split Bregman method with TV regularization</item>
-                                  <item translatable="yes">Richardson-Lucy method with TV regularization</item>
+                                  <item translatable="yes">Richardson-Lucy method</item>
                                   <item translatable="yes">Wiener filter</item>
                                 </items>
                               </object>
@@ -1494,6 +1501,7 @@
                                 <items>
                                   <item translatable="yes">Total Variation</item>
                                   <item translatable="yes">Frobenius norm of Hessian</item>
+                                  <item translatable="yes">Wavelet</item>
                                   <item translatable="yes">None</item>
                                 </items>
                               </object>
@@ -1501,7 +1509,9 @@
                             <property name="selected">0</property>
                             <property name="tooltip-text" translatable="yes">Total Variation regularization preserves sharp edges in the image well. If in doubt, stick with Total Variation. However it can have a tendency to produce a "staircase effect" in large uniform areas.
     Frobenius norm of the Hessian uses a second order regularization term. It doesn't produce a staircase effect, so it can suit smooth areas such as nebulae, but it preserves sharp edges less well.
+    Wavelet only sharpens structures that stand out from the noise, and applies a light Total Variation to the rest. It keeps stars sharp and the background smooth in star fields, but leaves the faintest details as they are. Prefer Total Variation for lunar and planetary images.
     With the default regularization parameter of 3000 the effect is light. For noisy images try values between 300 and 1000: noise is reduced more but stars are sharpened slightly less. Much lower values add artefacts instead of reducing noise further.</property>
+                            <signal name="notify::selected" handler="on_bdeconv_rl_regularization_changed"/>
                             <layout>
                               <property name="column">1</property>
                               <property name="row">3</property>
@@ -1589,6 +1599,32 @@
                             <layout>
                               <property name="column">3</property>
                               <property name="row">3</property>
+                            </layout>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkLabel" id="bdeconv_noiselabel">
+                            <property name="halign">start</property>
+                            <property name="label" translatable="yes">Noise threshold (σ)</property>
+                            <property name="visible">0</property>
+                            <layout>
+                              <property name="column">0</property>
+                              <property name="row">4</property>
+                            </layout>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkSpinButton" id="bdeconv_noisethreshold">
+                            <property name="adjustment">bdeconv_noiseadjustment</property>
+                            <property name="digits">1</property>
+                            <property name="focusable">1</property>
+                            <property name="text">3.0</property>
+                            <property name="tooltip-text" translatable="yes">Structures are sharpened if they are above the noise by this number of standard deviations. Lower values sharpen fainter details but also more noise.</property>
+                            <property name="value">3</property>
+                            <property name="visible">0</property>
+                            <layout>
+                              <property name="column">1</property>
+                              <property name="row">4</property>
                             </layout>
                           </object>
                         </child>

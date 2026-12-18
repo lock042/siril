@@ -2582,6 +2582,21 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 		}
 		else if (!g_strcmp0(arg, "-fh")) {
 			data->regtype = REG_FH_GRAD;
+		}
+		else if (!g_strcmp0(arg, "-wavelet")) {
+			data->regtype = REG_WAVELET_GRAD;
+		}
+		else if (g_str_has_prefix(arg, "-sigma=")) {
+			arg += 7;
+			float sigma = (float) g_ascii_strtod(arg, &end);
+			if (arg == end) error = TRUE;
+			else if (!(sigma >= 0.f && sigma <= 10.f)) {
+				siril_log_error(_("Error in sigma parameter: must be between 0 and 10, aborting.\n"));
+				return CMD_ARG_ERROR;
+			}
+			if (!error) {
+				data->noise_threshold = sigma;
+			}
 		} else {
 			siril_log_error(_("Unknown parameter %s, aborting.\n"), arg);
 			return CMD_ARG_ERROR;

@@ -32,7 +32,7 @@
 
 // Regularization terms for gradient based algorithms. A term is the direction that decreases a
 // penalty on the image u, i.e. minus the gradient of the penalty:
-// - total variation: sum of |grad(u)|, term div(grad(u) / |grad(u)|)
+// - total variation: sum of |grad(u)|, term div(grad(u) / |grad(u)|). It can be smoothed, see below.
 // - Hessian: sum of the Frobenius norm of the Hessian matrix H(u) = (uxx uxy, uxy uyy),
 //   term -(dxx(uxx / |H|) + dyy(uyy / |H|) + 2 dxy(uxy / |H|))
 // Derivatives across the image borders are zero, and the outer operators are the exact adjoints of
@@ -49,11 +49,16 @@ namespace regularization {
             process((int) ((long) h * band / nb_bands), (int) ((long) h * (band + 1) / nb_bands));
     }
 
+    // The term has the same strength however small the gradient is. Adding weight * step * term to u
+    // overshoots where gradients are smaller than that, and makes u oscillate instead of smoothing
+    // it. The scheme is stable if gradients are measured as sqrt(|grad(u)|^2 + s^2) with s at least
+    // 4 * weight * step. This s is given as relative * u + absolute, as the step of multiplicative
+    // algorithms is proportional to u.
     template <typename T>
-    void total_variation(img_t<T>& out, const img_t<T>& u) {
+    void total_variation(img_t<T>& out, const img_t<T>& u, T relative = T(0), T absolute = T(0)) {
         assert(u.d == 1 && out.size == u.size);
         const int w = u.w, h = u.h;
-        const T eps2 = std::numeric_limits<T>::epsilon() * std::numeric_limits<T>::epsilon();
+        absolute += std::numeric_limits<T>::epsilon();
 
         // grad(u) / |grad(u)| on a row
         auto directions = [&](int y, T *gx, T *gy) {
@@ -64,13 +69,14 @@ namespace regularization {
 #endif
             for (int x = 0; x < w - 1; x++) {
                 const T dx = row[x + 1] - row[x], dy = next[x] - row[x];
-                const T inv = T(1) / std::sqrt(dx * dx + dy * dy + eps2);
+                const T s = relative * std::max(T(0), row[x]) + absolute;
+                const T inv = T(1) / std::sqrt(dx * dx + dy * dy + s * s);
                 gx[x] = dx * inv;
                 gy[x] = dy * inv;
             }
-            const T dy = next[w - 1] - row[w - 1];
+            const T dy = next[w - 1] - row[w - 1], s = relative * std::max(T(0), row[w - 1]) + absolute;
             gx[w - 1] = T(0);
-            gy[w - 1] = dy / std::sqrt(dy * dy + eps2);
+            gy[w - 1] = dy / std::sqrt(dy * dy + s * s);
         };
 
         for_each_band(h, [&](int start, int end) {
@@ -152,4 +158,95 @@ namespace regularization {
             }
         });
     }
+
+    // Standard deviation of the noise of an image, from the differences between close pixels
+    template <typename T>
+    double noise_level(const img_t<T>& f) {
+        std::vector<T> diffs;
+        const int step = std::max(1, f.size / 1000000);
+        diffs.reserve(f.size / step + 1);
+        for (int i = 0; i + 2 < f.size; i += step) {
+            const T diff = std::abs(f[i + 2] - f[i]);
+            if (diff > T(0)) // ignore blank areas
+                diffs.push_back(diff);
+        }
+        if (diffs.empty())
+            return 0.0;
+        std::nth_element(diffs.begin(), diffs.begin() + diffs.size() / 2, diffs.end());
+        return 1.4826 / std::sqrt(2.0) * diffs[diffs.size() / 2];
+    }
+
+    // Regularization of Richardson-Lucy by the significance of the residual (Starck and Murtagh).
+    // The residual, i.e. the difference between the observed image and the blurred estimate, is
+    // split into wavelet scales, and what is below the noise at each scale is removed from it. The
+    // algorithm then doesn't fit the noise, whatever the number of iterations.
+    template <typename T>
+    class significant_residual {
+        static constexpr int SCALES = 5;
+        img_t<T> residual, smoothed;
+
+        // Convolution by the B3 spline (1 4 6 4 1) / 16 in both directions, with holes: its points
+        // are step pixels apart. Adds what it removes to sum, where that is above the threshold.
+        static void split_scale(const img_t<T>& in, img_t<T>& out, img_t<T>& sum, int step, T threshold) {
+            const int w = in.w, h = in.h, margin = 2 * step;
+            auto mirror = [](int i, int n) {
+                if (i < 0)
+                    i = -i;
+                if (i >= n)
+                    i = 2 * (n - 1) - i;
+                return std::min(std::max(i, 0), n - 1);
+            };
+            for_each_band(h, [&](int start, int end) {
+                std::vector<T> buffer(w + 2 * margin);
+                T *column = buffer.data() + margin;
+                for (int y = start; y < end; y++) {
+                    const T *row = &in[y * w];
+                    const T *up1 = &in[mirror(y - step, h) * w], *down1 = &in[mirror(y + step, h) * w];
+                    const T *up2 = &in[mirror(y - margin, h) * w], *down2 = &in[mirror(y + margin, h) * w];
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+                    for (int x = 0; x < w; x++)
+                        column[x] = T(0.375) * row[x] + T(0.25) * (up1[x] + down1[x]) + T(0.0625) * (up2[x] + down2[x]);
+                    for (int x = 1; x <= margin; x++) {
+                        column[-x] = column[mirror(-x, w)];
+                        column[w - 1 + x] = column[mirror(w - 1 + x, w)];
+                    }
+                    T *dst = &out[y * w], *acc = &sum[y * w];
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+                    for (int x = 0; x < w; x++) {
+                        dst[x] = T(0.375) * column[x] + T(0.25) * (column[x - step] + column[x + step])
+                            + T(0.0625) * (column[x - margin] + column[x + margin]);
+                        const T detail = row[x] - dst[x];
+                        acc[x] += std::abs(detail) > threshold ? detail : T(0);
+                    }
+                }
+            });
+        }
+
+    public:
+        explicit significant_residual(const img_t<T>& f) : residual(f.w, f.h), smoothed(f.w, f.h) {
+            assert(f.d == 1);
+        }
+
+        // Replaces blurred, the blurred estimate, by its ratio with the observed image f without the
+        // residuals below threshold, which is the noise level times the wanted significance.
+        // tmp is a temporary image.
+        void ratio(img_t<T>& blurred, const img_t<T>& f, img_t<T>& tmp, T threshold) {
+            // standard deviation of each scale for a noise with a standard deviation of 1
+            static constexpr double noise[SCALES] = { 0.889, 0.200, 0.0857, 0.0413, 0.0204 };
+            residual.map(f - blurred);
+            tmp.set_value(T(0));
+            img_t<T> *in = &residual, *out = &smoothed;
+            for (int scale = 0; scale < SCALES; scale++) {
+                split_scale(*in, *out, tmp, 1 << scale, T(noise[scale]) * threshold);
+                std::swap(in, out);
+            }
+            // don't amplify what is left where there is no signal
+            const T lowest = std::max(threshold, T(1.e-9));
+            blurred.map(img::max(T(0), T(1) + (tmp + *in) / img::max(lowest, blurred)));
+        }
+    };
 }

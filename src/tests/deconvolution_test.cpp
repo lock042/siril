@@ -96,13 +96,13 @@ static double max_diff(const img_t<float>& a, const img_t<float>& b, int margin 
 }
 
 // The callers pass the same image as input and output, so do the same here
-// The regularization corresponds to -alpha=50, which is strong
-static img_t<float> run(bool fft, const img_t<float>& f, const img_t<float>& psf, int iters, regtype_t reg, float stop = -1.f, float step = 0.01f) {
+// The default regularization is strong
+static img_t<float> run(bool fft, const img_t<float>& f, const img_t<float>& psf, int iters, regtype_t reg, float stop = -1.f, float step = 0.01f, float noise = 0.f, float alpha = 50.f) {
 	img_t<float> x(f), K(psf);
 	if (fft)
-		deconvolve::rl_deconvolve_fft(x, x, K, 100.f, iters, stop, reg, step, stop >= 0.f);
+		deconvolve::rl_deconvolve_fft(x, x, K, 2.f * alpha, iters, stop, reg, step, stop >= 0.f, noise);
 	else
-		deconvolve::rl_deconvolve_naive(x, x, K, 100.f, iters, stop, reg, step, stop >= 0.f);
+		deconvolve::rl_deconvolve_naive(x, x, K, 2.f * alpha, iters, stop, reg, step, stop >= 0.f, noise);
 	return x;
 }
 
@@ -164,6 +164,62 @@ Test(deconvolution, regularization_terms) {
 			}
 		}
 	}
+}
+
+// With a noise threshold of 0 the wavelet regularization keeps all the residual: same as TV
+Test(deconvolution, wavelet_keeps_everything) {
+	const img_t<float> f = make_image(), K = make_psf(false);
+	for (bool fft : { true, false }) {
+		cr_assert(max_diff(run(fft, f, K, 5, REG_WAVELET_MULT), run(fft, f, K, 5, REG_TV_MULT)) < 1e-5, "fft %d, multiplicative", fft);
+		cr_assert(max_diff(run(fft, f, K, 5, REG_WAVELET_GRAD), run(fft, f, K, 5, REG_TV_GRAD)) < 1e-5, "fft %d, gradient descent", fft);
+	}
+}
+
+// A blurred star on a noisy background, with blank borders as in registered images
+static img_t<float> make_noisy_star() {
+	img_t<float> f(128, 120);
+	unsigned seed = 1;
+	auto random = [&seed] { return (seed = seed * 1103515245u + 12345u, (seed >> 16) % 1000 / 999.f - 0.5f); };
+	for (int y = 0; y < f.h; y++)
+		for (int x = 0; x < f.w; x++)
+			f(x, y) = x < 10 || y >= 112 ? 0.f : 0.1f + 0.002f * (random() + random() + random() + random())
+				+ 0.5f * std::exp(-((x - 64) * (x - 64) + (y - 60) * (y - 60)) / 8.f);
+	return f;
+}
+
+static double background_deviation(const img_t<float>& f) {
+	double sum = 0.0, sum2 = 0.0;
+	int n = 0;
+	for (int y = 10; y < 40; y++)
+		for (int x = 20; x < 110; x++, n++) {
+			sum += f(x, y);
+			sum2 += (double) f(x, y) * f(x, y);
+		}
+	return std::sqrt(sum2 / n - sum / n * sum / n);
+}
+
+// The wavelet regularization must not amplify the noise, and sharpen stars as much as without it
+Test(deconvolution, wavelet_noise) {
+	const img_t<float> f = make_noisy_star(), K = make_psf(true);
+	const double noise = background_deviation(f);
+	const double level = regularization::noise_level(f);
+	cr_assert(std::fabs(level / noise - 1.0) < 0.15, "noise level %g instead of %g", level, noise);
+	for (bool fft : { true, false }) {
+		const img_t<float> none = run(fft, f, K, 30, REG_NONE_MULT);
+		const img_t<float> wavelet = run(fft, f, K, 30, REG_WAVELET_MULT, -1.f, 0.01f, 3.f * level, 3000.f);
+		cr_assert(background_deviation(none) > noise, "fft %d: noise not amplified without regularization", fft);
+		cr_assert(background_deviation(wavelet) < 0.7 * noise, "fft %d: noise %g, was %g", fft, background_deviation(wavelet), noise);
+		cr_assert(wavelet(64, 60) > 0.9f * none(64, 60), "fft %d: star peak %g, %g without regularization", fft, wavelet(64, 60), none(64, 60));
+		for (int i = 0; i < wavelet.size; i++)
+			cr_assert(wavelet[i] >= 0.f && wavelet[i] < 5.f, "fft %d: value %g at %d", fft, wavelet[i], i);
+	}
+}
+
+// Strong total variation must smooth the noise instead of making the image oscillate
+Test(deconvolution, total_variation_is_stable) {
+	const img_t<float> f = make_noisy_star(), K = make_psf(true);
+	const double noise = regularization::noise_level(f), result = regularization::noise_level(run(true, f, K, 30, REG_TV_MULT));
+	cr_assert(result < 0.5 * noise, "noise %g, was %g", result, noise);
 }
 
 Test(deconvolution, rl_naive_matches_fft) {

@@ -38,7 +38,8 @@ typedef enum { PSF_BLIND, PSF_SELECTION, PSF_STARS, PSF_MANUAL, PSF_PREVIOUS } p
 typedef enum { BLIND_SI, BLIND_L0 } blind_t;
 typedef enum { RL_MULT, RL_GD } rl_method_t;
 typedef enum { PROFILE_GAUSSIAN, PROFILE_MOFFAT, PROFILE_DISK, PROFILE_AIRY } profile_t;
-typedef enum { REG_TV_GRAD, REG_FH_GRAD, REG_NONE_GRAD, REG_TV_MULT, REG_FH_MULT, REG_NONE_MULT } regtype_t;
+// The first ones are in the order of the dialog's list, and the multiplicative forms are in the same order
+typedef enum { REG_TV_GRAD, REG_FH_GRAD, REG_WAVELET_GRAD, REG_NONE_GRAD, REG_TV_MULT, REG_FH_MULT, REG_WAVELET_MULT, REG_NONE_MULT } regtype_t;
 typedef enum { BOTTOM_UP, TOP_DOWN, UNDEFINED } orientation_t;
 
 EXTERNC typedef struct estk_data {
@@ -91,7 +92,8 @@ EXTERNC typedef struct estk_data {
     int stopcriterion_active;
     rl_method_t rl_method; // 0 for multiplicative, 1 for gradient descent
     float stepsize; // Step size for gradient descent versions of R-L
-    regtype_t regtype; // R-L regularization type
+    regtype_t regtype; // R-L regularization type, one of the _GRAD ones: rl_method selects the form
+    float noise_threshold; // for the wavelet regularization: in units of the noise standard deviation
     float airy_diameter;
     float airy_fl;
     float airy_wl;
@@ -136,6 +138,6 @@ EXTERNC gpointer estimate_only(gpointer p);
 EXTERNC float *estimate_kernel(estk_data *args, int max_threads);
 EXTERNC float *gf_estimate_kernel(estk_data *args, int max_threads);
 EXTERNC int split_bregman(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int iters, int max_threads);
-EXTERNC int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active);
-EXTERNC int naive_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active);
+EXTERNC int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold);
+EXTERNC int naive_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold);
 EXTERNC int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float sigma, int max_threads);

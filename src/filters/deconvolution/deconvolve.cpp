@@ -53,10 +53,11 @@ extern "C" int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans
     return 0;
 }
 
-extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active) {
+extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold) {
     // slice, est, ratio, 2 half spectra and FFTW's work buffer, then the regularisation and stopping criterion buffers
     const bool regularized = regtype != REG_NONE_GRAD && regtype != REG_NONE_MULT;
-    const int num_copies_required = 6 + (regularized ? 1 : 0) + (stopcriterion_active == 1 ? 2 : 0);
+    const bool wavelet = regtype == REG_WAVELET_GRAD || regtype == REG_WAVELET_MULT;
+    const int num_copies_required = 6 + (regularized ? 1 : 0) + (wavelet ? 2 : 0) + (stopcriterion_active == 1 ? 2 : 0);
     img_t<float>::use_threading(max_threads);
     img_t<float> u;
     for (unsigned c = 0 ; c < nchans ; c++) {
@@ -69,10 +70,12 @@ extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsig
             return 1;
         if (max != 1.0f)
             f.map(f / max);
+        // measured on the whole image to be the same for all slices
+        const float threshold = wavelet ? noise_threshold * regularization::noise_level(f) : 0.f;
         f = utils::add_padding(f, K);
-        f.process_in_slices(get_available_memory(), num_copies_required, u, kernelsize / 2, [&K, lambda, maxiter, stopcriterion, regtype, stepsize, stopcriterion_active](img_t<float>& slice) {
+        f.process_in_slices(get_available_memory(), num_copies_required, u, kernelsize / 2, [&K, lambda, maxiter, stopcriterion, regtype, stepsize, stopcriterion_active, threshold](img_t<float>& slice) {
             edgetaper(slice, slice, K, 3);
-            deconvolve::rl_deconvolve_fft(slice, slice, K, 2.f / lambda, maxiter, stopcriterion, regtype, stepsize, stopcriterion_active);
+            deconvolve::rl_deconvolve_fft(slice, slice, K, 2.f / lambda, maxiter, stopcriterion, regtype, stepsize, stopcriterion_active, threshold);
         });
 
         u = utils::remove_padding(u, K);
@@ -85,8 +88,9 @@ extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsig
     return 0;
 }
 
-extern "C" int naive_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active) {
-    const int num_copies_required = 5 + (stopcriterion_active == 1 ? 2 : 0);
+extern "C" int naive_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold) {
+    const bool wavelet = regtype == REG_WAVELET_GRAD || regtype == REG_WAVELET_MULT;
+    const int num_copies_required = 5 + (wavelet ? 2 : 0) + (stopcriterion_active == 1 ? 2 : 0);
     img_t<float>::use_threading(max_threads);
     img_t<float> u;
     for (unsigned c = 0 ; c < nchans ; c++) {
@@ -100,9 +104,11 @@ extern "C" int naive_richardson_lucy(float *fdata, unsigned rx, unsigned ry, uns
         if (max != 1.0f)
             f.map(f / max);
         f = utils::add_padding(f, 2*K.w, 2*K.w);
-        f.process_in_slices(get_available_memory(), num_copies_required, u, kernelsize / 2, [&K, lambda, maxiter, stopcriterion, regtype, stepsize, stopcriterion_active](img_t<float>& slice) {
+        // measured on the whole image to be the same for all slices
+        const float threshold = wavelet ? noise_threshold * regularization::noise_level(f) : 0.f;
+        f.process_in_slices(get_available_memory(), num_copies_required, u, kernelsize / 2, [&K, lambda, maxiter, stopcriterion, regtype, stepsize, stopcriterion_active, threshold](img_t<float>& slice) {
             edgetaper(slice, slice, K, 3);
-            deconvolve::rl_deconvolve_naive(slice, slice, K, 2.f / lambda, maxiter, stopcriterion, regtype, stepsize, stopcriterion_active);
+            deconvolve::rl_deconvolve_naive(slice, slice, K, 2.f / lambda, maxiter, stopcriterion, regtype, stepsize, stopcriterion_active, threshold);
         });
 
         u = utils::remove_padding(u, 2*K.w, 2*K.w);

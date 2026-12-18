@@ -178,6 +178,7 @@ void reset_conv_args(estk_data* args) {
 	args->rl_method = RL_GD;
 	args->stepsize = 0.0003f;
 	args->regtype = REG_TV_GRAD;
+	args->noise_threshold = 3.f;
 }
 
 void reset_conv_kernel() {
@@ -506,8 +507,9 @@ gchar *deconvolve_log_hook(gpointer p, log_hook_detail detail) {
 				msg = g_strdup_printf(_("%s Richardson-Lucy deconvolution: alpha=%.3f, iters=%d, %s regularization%s"),
 									args->rl_method == RL_MULT ? _("Multiplicative") : _("Gradient descent"),
 									args->alpha, args->finaliters,
-									(args->regtype == REG_TV_GRAD || args->regtype == REG_TV_MULT) ? _("total variation") :
-											(args->regtype == REG_FH_GRAD || args->regtype == REG_FH_MULT) ? _("Frobenius of Hessian") : _("No"),
+									args->regtype == REG_TV_GRAD ? _("total variation") :
+											args->regtype == REG_FH_GRAD ? _("Frobenius of Hessian") :
+											args->regtype == REG_WAVELET_GRAD ? _("wavelet") : _("No"),
 									  ss_string);
 				g_free(ss_string);
 				break;
@@ -529,8 +531,9 @@ gchar *deconvolve_log_hook(gpointer p, log_hook_detail detail) {
 				msg = g_strdup_printf(_("%s RL deconv: alpha=%.2f, iters=%d, %s reg%s"),
 									args->rl_method == RL_MULT ? _("Mult.") : _("GD"),
 									args->alpha, args->finaliters,
-									(args->regtype == REG_TV_GRAD || args->regtype == REG_TV_MULT) ? _("TV") :
-											(args->regtype == REG_FH_GRAD || args->regtype == REG_FH_MULT) ? _("FoH") : _("no"),
+									args->regtype == REG_TV_GRAD ? _("TV") :
+											args->regtype == REG_FH_GRAD ? _("FoH") :
+											args->regtype == REG_WAVELET_GRAD ? _("wavelet") : _("no"),
 									ss_string);
 				g_free(ss_string);
 				break;
@@ -810,18 +813,14 @@ gpointer deconvolve(gpointer p) {
 			case DECONV_SB:
 				split_bregman(args->fdata, args->rx, args->ry, args->nchans, com.kernel, args->ks, args->kchans, args->alpha, args->finaliters, com.fftw_max_thread);
 				break;
-			case DECONV_RL:
-				if (args->rl_method == RL_MULT) {
-					if (args->regtype == REG_TV_GRAD)
-						args->regtype = REG_TV_MULT;
-					else if (args->regtype == REG_FH_GRAD)
-						args->regtype = REG_FH_MULT;
-					else args->regtype = REG_NONE_MULT;
-				}
+			case DECONV_RL:;
+				// args are shared by the images of a sequence: don't change them
+				const regtype_t regtype = args->rl_method == RL_MULT && args->regtype < REG_TV_MULT ?
+						args->regtype + REG_TV_MULT : args->regtype;
 				if (args->ks < com.pref.fftw_conf.fft_cutoff)
-					naive_richardson_lucy(args->fdata, args->rx,args->ry, args->nchans, com.kernel, args->ks, args->kchans, args->alpha, args->finaliters, args->stopcriterion, com.fftw_max_thread, args->regtype, args->stepsize, args->stopcriterion_active);
+					naive_richardson_lucy(args->fdata, args->rx,args->ry, args->nchans, com.kernel, args->ks, args->kchans, args->alpha, args->finaliters, args->stopcriterion, com.fftw_max_thread, regtype, args->stepsize, args->stopcriterion_active, args->noise_threshold);
 				else
-					fft_richardson_lucy(args->fdata, args->rx,args->ry, args->nchans, com.kernel, args->ks, args->kchans, args->alpha, args->finaliters, args->stopcriterion, com.fftw_max_thread, args->regtype, args->stepsize, args->stopcriterion_active);
+					fft_richardson_lucy(args->fdata, args->rx,args->ry, args->nchans, com.kernel, args->ks, args->kchans, args->alpha, args->finaliters, args->stopcriterion, com.fftw_max_thread, regtype, args->stepsize, args->stopcriterion_active, args->noise_threshold);
 
 				break;
 			case DECONV_WIENER:

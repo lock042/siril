@@ -92,21 +92,6 @@ namespace deconvolve {
         img_t<T> floor; // value under which a pixel is in a dip, lowest() where it is not checked
         long nb_reference = 0;
 
-        static double noise(const img_t<T>& f) {
-            std::vector<T> diffs;
-            const int step = std::max(1, f.size / 1000000);
-            diffs.reserve(f.size / step + 1);
-            for (int i = 0; i + 2 < f.size; i += step) {
-                const T diff = std::abs(f[i + 2] - f[i]);
-                if (diff > T(0)) // ignore blank areas
-                    diffs.push_back(diff);
-            }
-            if (diffs.empty())
-                return 0.0;
-            std::nth_element(diffs.begin(), diffs.begin() + diffs.size() / 2, diffs.end());
-            return 1.4826 / std::sqrt(2.0) * diffs[diffs.size() / 2];
-        }
-
         // Distance up to which rings form: a bit more than twice the FWHM of the PSF
         static int ring_radius(const img_t<T>& K) {
             const T half = K.max() / T(2);
@@ -161,7 +146,7 @@ namespace deconvolve {
             const int r = ring_radius(K);
             local_extremum(f, tmp, floor, r, [](T a, T b) { return b < a ? b : a; });
             local_extremum(f, tmp, high, r, [](T a, T b) { return b > a ? b : a; });
-            const double sigma = std::max(noise(f), 1e-6); // images are normalised to 1: not below rounding errors
+            const double sigma = std::max(regularization::noise_level(f), 1e-6); // images are normalised to 1: not below rounding errors
             const T dip = DIP * sigma, contrast = CONTRAST * sigma, height = HEIGHT * sigma;
             long count = 0;
 #ifdef _OPENMP
@@ -203,7 +188,7 @@ namespace deconvolve {
     }
 
     template <typename T>
-    void rl_deconvolve_fft(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, T stopcriterion, regtype_t regtype, float stepsize, int stopcriterion_active) {
+    void rl_deconvolve_fft(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, T stopcriterion, regtype_t regtype, float stepsize, int stopcriterion_active, T noise_threshold = T(0)) {
         assert(K.w % 2);
         assert(K.h % 2);
         double sliceprogress = (double) f.slices_complete / f.total_slices;
@@ -213,6 +198,7 @@ namespace deconvolve {
             monitor = std::make_unique<const ringing_monitor<T>>(f, K);
         const bool tv = regtype == REG_TV_GRAD || regtype == REG_TV_MULT;
         const bool fh = regtype == REG_FH_GRAD || regtype == REG_FH_MULT;
+        const bool wavelet = regtype == REG_WAVELET_GRAD || regtype == REG_WAVELET_MULT;
 
         img_t<T> ratio(f.w, f.h, f.d);
         img_t<std::complex<T>> ratio_ft(f.w / 2 + 1, f.h, f.d);
@@ -228,28 +214,39 @@ namespace deconvolve {
         img_t<T> est(f.w, f.h, f.d);
         est.map(f);
         img_t<T> w, previous;
-        if (tv || fh)
+        if (tv || fh || wavelet)
             w.resize(f);
+        std::unique_ptr<regularization::significant_residual<T>> significant;
+        if (wavelet)
+            significant = std::make_unique<regularization::significant_residual<T>>(f);
         if (stopcriterion_active == 1)
             previous.resize(f);
 
         float reallambda = 1.f / lambda; // For consistency with other algorithms
+        // smoothing that makes total variation stable: the step is the estimate, or a constant
+        const bool multiplicative = regtype >= REG_TV_MULT;
+        const T tv_relative = multiplicative ? T(4) * reallambda : T(0);
+        const T tv_absolute = multiplicative ? T(0) : T(4) * reallambda * T(stepsize);
         for (int iter = 0 ; iter < maxiter ; iter++) {
             if (!processing_should_continue())
                 break;
-            if (tv)
-                regularization::total_variation(w, est);
-            else if (fh)
-                regularization::hessian(w, est);
             // Richardson-Lucy iteration
             plan.forward(est, ratio_ft);
             ratio_ft.map(ratio_ft * K_otf); // convolve
             plan.backward(ratio_ft, ratio); // denominator
-            ratio.sanitize();
-            ratio.map(f / ratio); // divide
+            if (wavelet) {
+                significant->ratio(ratio, f, w, noise_threshold);
+            } else {
+                ratio.sanitize();
+                ratio.map(f / ratio); // divide
+            }
             plan.forward(ratio, ratio_ft);
             ratio_ft.map(ratio_ft * img::conj(K_otf)); // correlate (convolve with flip)
             plan.backward(ratio_ft, ratio);
+            if (tv || wavelet)
+                regularization::total_variation(w, est, tv_relative, tv_absolute);
+            else if (fh)
+                regularization::hessian(w, est);
             if (stopcriterion_active == 1)
                 previous.map(est);
             const T dt = T(stepsize);
@@ -259,6 +256,7 @@ namespace deconvolve {
                     break;
                 case REG_FH_MULT:
                 case REG_TV_MULT:
+                case REG_WAVELET_MULT:
                     // The limit keeps the estimate positive with extreme regularization
                     est.map(ratio * est / img::max(T(0.5), T(1) - reallambda * w));
                     break;
@@ -267,6 +265,7 @@ namespace deconvolve {
                     break;
                 case REG_FH_GRAD:
                 case REG_TV_GRAD:
+                case REG_WAVELET_GRAD:
                     est.map(est + dt * (T(-1) + (reallambda * w) + ratio));
                     break;
                 default:
@@ -282,7 +281,7 @@ namespace deconvolve {
     }
 
     template <typename T>
-    void rl_deconvolve_naive(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, T stopcriterion, regtype_t regtype, float stepsize, int stopcriterion_active) {
+    void rl_deconvolve_naive(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, T stopcriterion, regtype_t regtype, float stepsize, int stopcriterion_active, T noise_threshold = T(0)) {
         assert(K.w % 2);
         assert(K.h % 2);
         double sliceprogress = (double) f.slices_complete / f.total_slices;
@@ -296,10 +295,18 @@ namespace deconvolve {
         x.map(observed);
         const bool tv = regtype == REG_TV_GRAD || regtype == REG_TV_MULT;
         const bool fh = regtype == REG_FH_GRAD || regtype == REG_FH_MULT;
+        const bool wavelet = regtype == REG_WAVELET_GRAD || regtype == REG_WAVELET_MULT;
         img_t<T> w;
-        if (tv || fh)
+        if (tv || fh || wavelet)
             w.resize(f);
+        std::unique_ptr<regularization::significant_residual<T>> significant;
+        if (wavelet)
+            significant = std::make_unique<regularization::significant_residual<T>>(f);
         float reallambda = 1.f / lambda; // For consistency with other algorithms
+        // smoothing that makes total variation stable: the step is the estimate, or a constant
+        const bool multiplicative = regtype >= REG_TV_MULT;
+        const T tv_relative = multiplicative ? T(4) * reallambda : T(0);
+        const T tv_absolute = multiplicative ? T(0) : T(4) * reallambda * T(stepsize);
 
         // conv2() does not flip the kernel: it convolves when given the flipped one, and correlates with K
         img_t<T> Kf(K.w, K.h, K.d);
@@ -311,26 +318,30 @@ namespace deconvolve {
         for (int iter = 0 ; iter < maxiter ; iter++) {
             if (!processing_should_continue())
                 continue;
-            if (tv)
-                regularization::total_variation(w, x);
-            else if (fh)
-                regularization::hessian(w, x);
-
             // Richardson-Lucy iteration
             ratio.conv2(x, Kf); // convolve with kernel to get denominator
-            ratio.sanitize(); // Avoid div/0
-            ratio.map(observed / ratio); // divide the observed image by denominator
+            if (wavelet) {
+                significant->ratio(ratio, observed, w, noise_threshold);
+            } else {
+                ratio.sanitize(); // Avoid div/0
+                ratio.map(observed / ratio); // divide the observed image by denominator
+            }
             ratio.map(img::max(T(1.e-9), ratio));
             ratio.conv2(ratio, K); // correlate (convolve with flip)
+            if (tv || wavelet)
+                regularization::total_variation(w, x, tv_relative, tv_absolute);
+            else if (fh)
+                regularization::hessian(w, x);
             if (stopcriterion_active == 1)
                 previous.map(x);
             T dt = T(stepsize);
             switch (regtype) {
-                case REG_NONE_MULT: // 5 and 4 are multiplicative RL with FH and TV reg
+                case REG_NONE_MULT:
                     x.map(ratio * x); // Basic multiplicative R-L: multiply old estimate by ratio and regularization factor to get new estimate
                     break;
                 case REG_FH_MULT:
                 case REG_TV_MULT:
+                case REG_WAVELET_MULT:
                     x.map(ratio * x / img::max(T(0.5), T(1) - reallambda * w));
                     break;
                 case REG_NONE_GRAD:
@@ -338,6 +349,7 @@ namespace deconvolve {
                     break;
                 case REG_FH_GRAD: // FH, additive gradient descent
                 case REG_TV_GRAD:
+                case REG_WAVELET_GRAD:
                     x.map(x + dt * (T(-1) + (reallambda * w) + ratio)); // TV, additive gradient-descent form
                     break;
                 default:

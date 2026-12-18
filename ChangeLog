@@ -37,12 +37,15 @@ siril-1.5.0
 * Fixed the Frobenius norm of the Hessian regularization of Richardson-Lucy deconvolution (rl -fh), which did not reduce noise at all and brightened curved areas. Results differ from previous versions
 * Fixed a crash at the end of the seqrl, seqsb and seqwiener commands
 * Fixed asymmetric PSFs being flipped vertically in deconvolution: when made by one command and used by another on images with a TOP-DOWN row order, and on images without a ROWORDER keyword, or every other image for sequences of these
+* Fixed Richardson-Lucy deconvolution of sequences with the multiplicative method ignoring regularization after the first image
+* Fixed strong Total Variation regularization of Richardson-Lucy deconvolution adding artefacts to smooth areas
 * Fixed makepsf blind -lambda= having opposite meanings for the two methods: with -l0 it now takes the same values as in the deconvolution dialog (default 3000). Scripts using -l0 with values below 1 must use the inverse
 * Blind PSF estimation with the l0 method is now multi-scale by default. Use makepsf blind -singlescale, or untick Multiscale in the dialog, for the previous behaviour
 * Fixed blind PSF estimation results depending on the number of threads, or changing between runs when the l0 descent kernel had to be centered
 
 **Improvements**
 * Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster
+* Added a wavelet regularization to Richardson-Lucy deconvolution (rl -wavelet -sigma=), which sharpens stars without amplifying the noise of the background
 * Made the regularization of Richardson-Lucy deconvolution several times faster, with less memory for Total Variation
 * Made blind PSF estimation about 6 to 20 times faster, and reduced its memory usage
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

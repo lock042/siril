@@ -62,9 +62,9 @@ static GtkExpander *bdeconv_expander = NULL;
 static GtkWidget *bdeconv_filechooser = NULL;
 static GtkFrame *bdeconv_psfcontrols = NULL, *bdeconv_blindcontrols = NULL, *bdeconv_l0controls = NULL, *bdeconv_gfcontrols = NULL, *bdeconv_starpsf_details = NULL;
 static GtkGrid *bdeconv_manual_stars = NULL, *bdeconv_manual_airy = NULL;
-static GtkLabel *bdeconv_starprofile_text = NULL, *bdeconv_starfwhm_text = NULL, *bdeconv_starratio_text = NULL, *bdeconv_starangle_text = NULL, *bdeconv_starbeta_text = NULL, *bdeconv_iterlabel = NULL, *regul_label = NULL, *bdeconv_steplabel = NULL, *algo_method_label = NULL;
+static GtkLabel *bdeconv_starprofile_text = NULL, *bdeconv_starfwhm_text = NULL, *bdeconv_starratio_text = NULL, *bdeconv_starangle_text = NULL, *bdeconv_starbeta_text = NULL, *bdeconv_iterlabel = NULL, *regul_label = NULL, *bdeconv_steplabel = NULL, *bdeconv_noiselabel = NULL, *algo_method_label = NULL;
 static GtkCheckButton *bdeconv_psfblind = NULL, *bdeconv_psfstars = NULL, *bdeconv_psfmanual = NULL, *bdeconv_psfprevious = NULL, *bdeconv_psfselection = NULL;
-static GtkSpinButton *bdeconv_ks = NULL, *bdeconv_psfratio = NULL, *bdeconv_psfwhm = NULL, *bdeconv_psfangle = NULL, *bdeconv_psfbeta = NULL, *airy_pixelsize = NULL, *airy_wl = NULL, *airy_fl = NULL, *airy_diameter = NULL, *airy_obstruction = NULL, *bdeconv_gflambda = NULL, *bdeconv_gamma = NULL, *bdeconv_iters = NULL, *bdeconv_lambdaratio = NULL, *bdeconv_lambdamin = NULL, *bdeconv_scalefactor = NULL, *bdeconv_upsampleblur = NULL, *bdeconv_downsampleblur = NULL, *bdeconv_kthresh = NULL, *bdeconv_kl1 = NULL, *bdeconv_ncomp = NULL, *bdeconv_ntries = NULL, *bdeconv_nouter = NULL, *bdeconv_ninner = NULL, *bdeconv_finaliters = NULL, *bdeconv_alpha = NULL, *bdeconv_stopcriterion = NULL, *bdeconv_stepsize = NULL;
+static GtkSpinButton *bdeconv_ks = NULL, *bdeconv_psfratio = NULL, *bdeconv_psfwhm = NULL, *bdeconv_psfangle = NULL, *bdeconv_psfbeta = NULL, *airy_pixelsize = NULL, *airy_wl = NULL, *airy_fl = NULL, *airy_diameter = NULL, *airy_obstruction = NULL, *bdeconv_gflambda = NULL, *bdeconv_gamma = NULL, *bdeconv_iters = NULL, *bdeconv_lambdaratio = NULL, *bdeconv_lambdamin = NULL, *bdeconv_scalefactor = NULL, *bdeconv_upsampleblur = NULL, *bdeconv_downsampleblur = NULL, *bdeconv_kthresh = NULL, *bdeconv_kl1 = NULL, *bdeconv_ncomp = NULL, *bdeconv_ntries = NULL, *bdeconv_nouter = NULL, *bdeconv_ninner = NULL, *bdeconv_finaliters = NULL, *bdeconv_alpha = NULL, *bdeconv_stopcriterion = NULL, *bdeconv_stepsize = NULL, *bdeconv_noisethreshold = NULL;
 static GtkCheckButton *bdeconv_multiscale = NULL, *bdeconv_betterkernel = NULL, *bdeconv_symkern = NULL, *bdeconv_stopping_toggle = NULL, *bdeconv_seqapply = NULL;
 static GtkWidget *bdeconv_control_window = NULL;
 
@@ -121,6 +121,7 @@ void bdeconv_dialog_init_statics() {
 		bdeconv_iterlabel = GTK_LABEL(gtk_builder_get_object(gui.builder, "bdeconv_iterlabel"));
 		regul_label = GTK_LABEL(gtk_builder_get_object(gui.builder, "regul_label"));
 		bdeconv_steplabel = GTK_LABEL(gtk_builder_get_object(gui.builder, "bdeconv_steplabel"));
+		bdeconv_noiselabel = GTK_LABEL(gtk_builder_get_object(gui.builder, "bdeconv_noiselabel"));
 		algo_method_label = GTK_LABEL(gtk_builder_get_object(gui.builder, "algo_method_label"));
 		// GtkRadioButton (treat these as toggle buttons)
 		bdeconv_psfblind = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_psfblind"));
@@ -157,6 +158,7 @@ void bdeconv_dialog_init_statics() {
 		bdeconv_alpha = GTK_SPIN_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_alpha"));
 		bdeconv_stopcriterion = GTK_SPIN_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_stopcriterion"));
 		bdeconv_stepsize = GTK_SPIN_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_stepsize"));
+		bdeconv_noisethreshold = GTK_SPIN_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_noisethreshold"));
 		// GtkToggleButton
 		bdeconv_multiscale = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_multiscale"));
 		bdeconv_betterkernel = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_betterkernel"));
@@ -230,6 +232,7 @@ estk_data *bdeconv_fill_estk_from_gui() {
 	args->rl_method = gtk_drop_down_get_selected(bdeconv_rl_method);
 	args->stepsize = gtk_spin_button_get_value(bdeconv_stepsize);
 	args->regtype = gtk_drop_down_get_selected(bdeconv_rl_regularization);
+	args->noise_threshold = gtk_spin_button_get_value(bdeconv_noisethreshold);
 
 	// PSF Type Logic
 	args->blindtype = gtk_drop_down_get_selected(bdeconv_blindtype);
@@ -278,6 +281,7 @@ gboolean reset_conv_controls(gpointer user_data) {
 	gtk_spin_button_set_value(bdeconv_finaliters, args_ptr->finaliters);
 	gtk_spin_button_set_value(bdeconv_stopcriterion, args_ptr->stopcriterion);
 	gtk_spin_button_set_value(bdeconv_stepsize, args_ptr->stepsize);
+	gtk_spin_button_set_value(bdeconv_noisethreshold, args_ptr->noise_threshold);
 	gtk_spin_button_set_value(bdeconv_ncomp, args_ptr->compensationfactor);
 
 	return FALSE;
@@ -390,6 +394,18 @@ void on_bdeconv_blindtype_changed(GObject *obj, GParamSpec *pspec, gpointer user
 	}
 }
 
+// The noise threshold is only used by the wavelet regularization of Richardson-Lucy
+static void update_noise_threshold_visibility() {
+	const gboolean visible = gtk_drop_down_get_selected(bdeconv_nonblindtype) == DECONV_RL &&
+			gtk_drop_down_get_selected(bdeconv_rl_regularization) == REG_WAVELET_GRAD;
+	gtk_widget_set_visible(GTK_WIDGET(bdeconv_noiselabel), visible);
+	gtk_widget_set_visible(GTK_WIDGET(bdeconv_noisethreshold), visible);
+}
+
+void on_bdeconv_rl_regularization_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
+	update_noise_threshold_visibility();
+}
+
 void on_bdeconv_nonblindtype_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
 	GtkDropDown *combo = GTK_DROP_DOWN(obj);
 	(void)pspec;
@@ -441,6 +457,7 @@ void on_bdeconv_nonblindtype_changed(GObject *obj, GParamSpec *pspec, gpointer u
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_iterlabel), FALSE);
 			break;
 	}
+	update_noise_threshold_visibility();
 }
 
 void on_bdeconv_expander_activate(GtkExpander *expander, gpointer user_data) {
