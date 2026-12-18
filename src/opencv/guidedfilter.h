@@ -17,6 +17,7 @@ private:
     GuidedFilterImpl *impl_;
 };
 
-cv::Mat guidedFilter(const cv::Mat &I, const cv::Mat &p, int r, double eps, int depth = -1);
+// out must already be allocated, with the size and type of p
+void guidedFilter(const cv::Mat &I, const cv::Mat &p, cv::Mat &out, int r, double eps, int threads);
 
 #endif

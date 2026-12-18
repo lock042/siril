@@ -25,6 +25,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include <algorithm>
+#include <exception>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 #include "opencv/guidedfilter.h"
 
 static cv::Mat boxfilter(const cv::Mat &I, int r)
@@ -233,7 +240,41 @@ cv::Mat GuidedFilter::filter(const cv::Mat &p, int depth) const
     return impl_->filter(p, depth);
 }
 
-cv::Mat guidedFilter(const cv::Mat &I, const cv::Mat &p, int r, double eps, int depth)
+/* The filter needs dozens of temporaries the size of its input. It is run on
+ * tiles so that those fit in cache and are recycled by the allocator, instead
+ * of each being mapped, faulted in and read back from main memory. Tiles are
+ * processed in parallel.
+ * An output pixel depends on two successive box filters of radius r, so each
+ * tile is computed with a margin of 2r pixels. */
+void guidedFilter(const cv::Mat &I, const cv::Mat &p, cv::Mat &out, int r, double eps, int threads)
 {
-    return GuidedFilter(I, r, eps).filter(p, depth);
+    CV_Assert(I.size() == p.size() && out.size() == p.size() && out.type() == p.type());
+
+    const int margin = 2 * r;
+    const int tile = std::max(128, 4 * margin);
+    const int nx = (p.cols + tile - 1) / tile;
+    const int ny = (p.rows + tile - 1) / tile;
+    const cv::Rect image(0, 0, p.cols, p.rows);
+    std::exception_ptr error; // exceptions must not leave the parallel region
+
+#ifdef _OPENMP
+#pragma omp parallel for num_threads(threads) schedule(dynamic) if (threads > 1)
+#endif
+    for (int i = 0; i < nx * ny; i++) {
+        try {
+            const cv::Rect dst = cv::Rect(i % nx * tile, i / nx * tile, tile, tile) & image;
+            const cv::Rect src = cv::Rect(dst.x - margin, dst.y - margin,
+                    dst.width + 2 * margin, dst.height + 2 * margin) & image;
+            const cv::Mat result = GuidedFilter(I(src), r, eps).filter(p(src));
+            cv::Mat out_tile = out(dst);
+            result(dst - src.tl()).copyTo(out_tile);
+        } catch (...) {
+#ifdef _OPENMP
+#pragma omp critical (guided_filter_error)
+#endif
+            error = std::current_exception();
+        }
+    }
+    if (error)
+        std::rethrow_exception(error);
 }
