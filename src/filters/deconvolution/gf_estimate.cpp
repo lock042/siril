@@ -87,25 +87,32 @@ static void searchBlurredPatch(img_t<T>& window, const img_t<T>& blurredImage,
 template <typename T>
 static void circularMedianFilter(img_t<T>& img, int size)
 {
-    img_t<T> copy(img);
-    std::vector<T> pixels(size);
-    for (int y = 0; y < img.h; y++) {
-        for (int x = 0; x < img.w; x++) {
-            // extract 'size' pixels of the column
-            // centered around (x,y)
-            for (int s = 0; s < size; s++) {
-                int yy = (y + s - size/2 + img.h) % img.h;
-                pixels[s] = copy(x, yy);
-            }
+    const img_t<T> copy(img);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(com.max_thread) if (com.max_thread > 1)
+#endif
+    {
+        std::vector<T> pixels(size);
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (int y = 0; y < img.h; y++) {
+            for (int x = 0; x < img.w; x++) {
+                // extract 'size' pixels of the column
+                // centered around (x,y)
+                for (int s = 0; s < size; s++) {
+                    int yy = (y + s - size/2 + img.h) % img.h;
+                    pixels[s] = copy(x, yy);
+                }
 
-            // sort the value
-            std::sort(pixels.begin(), pixels.end());
-
-            // save the median
-            if (size % 2) {
-                img(x, y) = pixels[size/2];
-            } else {
-                img(x, y) = (pixels[size/2-1] + pixels[size/2]) / 2.;
+                // save the median
+                const auto middle = pixels.begin() + size/2;
+                std::nth_element(pixels.begin(), middle, pixels.end());
+                if (size % 2) {
+                    img(x, y) = *middle;
+                } else {
+                    img(x, y) = (*std::max_element(pixels.begin(), middle) + *middle) / 2.;
+                }
             }
         }
     }

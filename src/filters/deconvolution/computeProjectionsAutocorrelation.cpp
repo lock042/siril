@@ -44,6 +44,9 @@ void computeAutocorrelation(std::vector<T>& out, const std::vector<T>& data,
     for (int i = 0; i <= windowRadius; i++) {
         T suma = 0.;
         T sumb = 0.;
+#ifdef _OPENMP
+#pragma omp simd reduction(+:suma, sumb)
+#endif
         for (int j = 0; j < len - (windowRadius*2 + 1); j++) {
             suma += data[windowRadius + j] * data[windowRadius - i + j];
             sumb += data[windowRadius + j] * data[windowRadius + i + j];
@@ -77,29 +80,55 @@ static void whitenImage(img_t<T>& imgBlurX, img_t<T>& imgBlurY,
     imgBlurY.set_value(0);
 
     // apply the filter vertically and horizontally
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(com.max_thread) if (com.max_thread > 1)
+#endif
     for (int y = filterSize/2; y < h - filterSize/2; y++) {
-        for (int x = filterSize/2; x < w - filterSize/2; x++) {
-            for (int i = 0; i < filterSize; i++) {
-                imgBlurX(x, y) += filter[filterSize-1 - i] * imgBlur(x + i - filterSize/2, y);
-                imgBlurY(x, y) += filter[filterSize-1 - i] * imgBlur(x, y + i - filterSize/2);
+        T *outX = &imgBlurX(0, y), *outY = &imgBlurY(0, y);
+        for (int i = 0; i < filterSize; i++) {
+            const T coef = filter[filterSize-1 - i];
+            const T *inX = &imgBlur(0, y) + i - filterSize/2;
+            const T *inY = &imgBlur(0, y + i - filterSize/2);
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+            for (int x = filterSize/2; x < w - filterSize/2; x++) {
+                outX[x] += coef * inX[x];
+                outY[x] += coef * inY[x];
             }
         }
     }
 }
 
 template <typename T>
+struct conv_data {
+    const std::vector<T>& filter;
+    std::vector<T> padded;
+
+    explicit conv_data(const std::vector<T>& filter) : filter(filter), padded(filter.size() * 2) {}
+};
+
+template <typename T>
 void conv(T *y, T *x, int n, void *e)
 {
-    std::vector<T>& filter = *(std::vector<T>*)e;
-    assert((int)filter.size() == n);
-    for (int i = 0; i < n; i++) {
-        y[i] = 0;
-        for (int j = -n/2; j < n/2; j++) {
-            int jj = j + n/2;
-            // repeating boundaries
-            int idx = std::max(0, std::min(n-1, i - j));
-            y[i] += filter[jj] * x[idx];
-        }
+    conv_data<T>& data = *(conv_data<T>*)e;
+    assert((int)data.filter.size() == n);
+    // repeating boundaries
+    const int half = n/2;
+    T *padded = data.padded.data();
+    std::fill_n(padded, half, x[0]);
+    std::copy_n(x, n, padded + half);
+    std::fill_n(padded + half + n, half, x[n-1]);
+
+    std::fill_n(y, n, T(0));
+    for (int jj = 0; jj < 2*half; jj++) {
+        const T coef = data.filter[jj];
+        const T *in = padded + 2*half - jj;
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+        for (int i = 0; i < n; i++)
+            y[i] += coef * in[i];
     }
 }
 
@@ -109,8 +138,9 @@ static void deconvolveAutocorrelation(std::vector<T>& acCompensatedRow,
                                       const std::vector<T>& compensationFilter)
 {
     auto deconvRow = acRow;
+    conv_data<T> data(compensationFilter);
     // solve `acRow = convolve(compensationFilter, deconvRow)` to find deconvRow
-    conjugate_gradient<T>(&deconvRow[0], conv, &acRow[0], acRow.size(), (void*)&compensationFilter);
+    conjugate_gradient<T>(&deconvRow[0], conv, &acRow[0], acRow.size(), (void*)&data);
 
     // detect negatives values in the center of the row
     bool hasNegatives = false;

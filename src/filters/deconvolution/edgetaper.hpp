@@ -40,7 +40,7 @@ void edgetaper(img_t<T>& out, const img_t<T>& in, const img_t<T>& kernel, int it
     img_t<T> weights(in.w, in.h);
     // kind of tukey window
 #ifdef _OPENMP
-    #pragma omp parallel for collapse(2)
+    #pragma omp parallel for collapse(2) if (!omp_in_parallel())
 #endif
     for (int y = 0; y < in.h; y++) {
         for (int x = 0; x < in.w; x++) {
@@ -76,7 +76,7 @@ void edgetaper(img_t<T>& out, const img_t<T>& in, const img_t<T>& kernel, int it
         plan.forward(out, blurred_ft);
 
 #ifdef _OPENMP
-        #pragma omp parallel for
+        #pragma omp parallel for if (!omp_in_parallel())
 #endif
         for (int j = 0; j < blurred_ft.size; j++)
             blurred_ft[j] *= kernel_ft[j % plane];
@@ -85,7 +85,7 @@ void edgetaper(img_t<T>& out, const img_t<T>& in, const img_t<T>& kernel, int it
 
         // blend the images
 #ifdef _OPENMP
-        #pragma omp parallel for collapse(2)
+        #pragma omp parallel for collapse(2) if (!omp_in_parallel())
 #endif
         for (int y = 0; y < out.h; y++) {
             for (int x = 0; x < out.w; x++) {

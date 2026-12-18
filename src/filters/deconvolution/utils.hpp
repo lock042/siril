@@ -28,7 +28,6 @@ SOFTWARE.
 #include "algos/img_t/image.hpp"
 #include "algos/img_t/image_expr.hpp"
 #include "labeling.hpp"
-#include "algos/img_t/vec2.hpp"
 
 namespace utils {
 
@@ -130,48 +129,6 @@ namespace utils {
         T sum = kernel.sum();
         if (!sum)
             return;
-    #ifdef _OPENMP
-        int available_threads = com.max_thread - omp_get_num_threads();
-        #pragma omp parallel num_threads(available_threads) if (available_threads > 1)
-        {
-            T local_dx = 0.f;
-            T local_dy = 0.f;
-
-            #pragma omp for schedule(static) nowait
-            for (int y = 0; y < kernel.h; y++) {
-                for (int x = 0; x < kernel.w; x++) {
-                    local_dx += kernel(x, y) * x;
-                    local_dy += kernel(x, y) * y;
-                }
-            }
-
-            #pragma omp atomic
-            dx += local_dx;
-            #pragma omp atomic
-            dy += local_dy;
-
-            #pragma omp barrier
-
-            #pragma omp single
-            {
-                dx = std::round(dx / sum);
-                dy = std::round(dy / sum);
-            }
-
-            img_t<T> copy(kernel);
-
-            #pragma omp for collapse(2) schedule(static)
-            for (int y = 0; y < kernel.h; y++) {
-                for (int x = 0; x < kernel.w; x++) {
-                    int nx = x + static_cast<int>(dx) - kernel.w / 2;
-                    int ny = y + static_cast<int>(dy) - kernel.h / 2;
-                    if (nx >= 0 && nx < kernel.w && ny >= 0 && ny < kernel.h) {
-                        kernel(x, y) = copy(nx, ny);
-                    }
-                }
-            }
-        }
-    #else
         for (int y = 0; y < kernel.h; y++) {
             for (int x = 0; x < kernel.w; x++) {
                 dx += kernel(x, y) * x;
@@ -182,7 +139,7 @@ namespace utils {
         dx = std::round(dx / sum);
         dy = std::round(dy / sum);
 
-        img_t<T> copy(kernel);
+        const img_t<T> copy(kernel);
         kernel.set_value(0);
 
         for (int y = 0; y < kernel.h; y++) {
@@ -191,87 +148,6 @@ namespace utils {
                 int ny = y + static_cast<int>(dy) - kernel.h / 2;
                 if (nx >= 0 && nx < kernel.w && ny >= 0 && ny < kernel.h) {
                     kernel(x, y) = copy(nx, ny);
-                }
-            }
-        }
-    #endif
-    }
-
-    template <typename T>
-    void circular_gradients(vec2<img_t<T>>& out, const img_t<T>& in) {
-        out[0].resize(in);
-        out[1].resize(in);
-
-        int w = in.w;
-        int h = in.h;
-        int d = in.d;
-
-        // Peel the boundary rows/columns to eliminate modulo from the inner
-        // loop, enabling SIMD vectorization of the (common) interior case.
-        for (int l = 0; l < d; l++) {
-#ifdef _OPENMP
-            int available_threads = com.max_thread - omp_get_num_threads();
-            #pragma omp parallel for schedule(static) num_threads(available_threads) if (available_threads > 1)
-#endif
-            for (int y = 0; y < h - 1; y++) {
-                // Interior columns: no wrap needed, SIMD-vectorizable
-#ifdef _OPENMP
-                #pragma omp simd
-#endif
-                for (int x = 0; x < w - 1; x++) {
-                    out[0](x, y, l) = in(x+1, y, l) - in(x, y, l);
-                    out[1](x, y, l) = in(x, y+1, l) - in(x, y, l);
-                }
-                // Right boundary: x wraps to 0
-                out[0](w-1, y, l) = in(0,   y,   l) - in(w-1, y,   l);
-                out[1](w-1, y, l) = in(w-1, y+1, l) - in(w-1, y,   l);
-            }
-            // Bottom row: y wraps to 0
-            for (int x = 0; x < w - 1; x++) {
-                out[0](x,   h-1, l) = in(x+1, h-1, l) - in(x,   h-1, l);
-                out[1](x,   h-1, l) = in(x,   0,   l) - in(x,   h-1, l);
-            }
-            // Bottom-right corner: both x and y wrap
-            out[0](w-1, h-1, l) = in(0,   h-1, l) - in(w-1, h-1, l);
-            out[1](w-1, h-1, l) = in(w-1, 0,   l) - in(w-1, h-1, l);
-        }
-    }
-
-    template <typename T>
-    void circular_divergence(img_t<T>& out, const vec2<img_t<T>>& in) {
-        out.resize(in[0]);
-
-        int w = out.w;
-        int h = out.h;
-        int d = out.d;
-
-        // Peel the boundary rows/columns to eliminate modulo from the inner
-        // loop, enabling SIMD vectorization of the (common) interior case.
-        for (int l = 0; l < d; l++) {
-            // Top row (y=0): y-1 wraps to h-1
-            // Top-left corner: both x-1 wraps to w-1 and y-1 wraps to h-1
-            out(0, 0, l) = in[0](0, 0, l) - in[0](w-1, 0,   l)
-                         + in[1](0, 0, l) - in[1](0,   h-1, l);
-            for (int x = 1; x < w; x++) {
-                out(x, 0, l) = in[0](x, 0, l) - in[0](x-1, 0,   l)
-                             + in[1](x, 0, l) - in[1](x,   h-1, l);
-            }
-            // Interior rows (y > 0): no wrap in y
-#ifdef _OPENMP
-            int available_threads = com.max_thread - omp_get_num_threads();
-            #pragma omp parallel for schedule(static) num_threads(available_threads) if (available_threads > 1)
-#endif
-            for (int y = 1; y < h; y++) {
-                // Left boundary: x-1 wraps to w-1
-                out(0, y, l) = in[0](0, y, l) - in[0](w-1, y,   l)
-                             + in[1](0, y, l) - in[1](0,   y-1, l);
-                // Interior columns: no modulo needed, SIMD-vectorizable
-#ifdef _OPENMP
-                #pragma omp simd
-#endif
-                for (int x = 1; x < w; x++) {
-                    out(x, y, l) = in[0](x, y, l) - in[0](x-1, y,   l)
-                                 + in[1](x, y, l) - in[1](x,   y-1, l);
                 }
             }
         }

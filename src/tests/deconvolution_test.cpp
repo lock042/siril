@@ -24,12 +24,15 @@
 
 #include <criterion/criterion.h>
 
+#include "filters/deconvolution/column_groups.hpp"
 #include "filters/deconvolution/deconvolve.hpp"
 
 // from filters/synthstar.h, which can't be included from C++
 extern "C" {
 void makegaussian(float *psf, int size, float fwhm, float lum, float xoffset, float yoffset, float ratio, float angle);
 void makemoffat(float *psf, const int size, const float fwhm, const float lum, const float xoff, const float yoff, const float beta, float ratio, float angle);
+// from core/arithm.h
+void gaussblur(float *y, float *x, int w, int h, float sigma);
 }
 
 cominfo com;
@@ -197,5 +200,112 @@ Test(deconvolution, psf_fwhm) {
 	for (float beta : { 1.5f, 2.f, 3.f, 5.f, 10.f }) {
 		makemoffat(psf.data(), size, 6.f, 1.f, 0.5f, -0.5f, beta, 0.75f, 0.f);
 		check_fwhm(psf, size, "Moffat", beta);
+	}
+}
+
+// The transforms done by groups of columns must do circular convolutions, for whole images and for kernels
+Test(deconvolution, column_groups) {
+	const img_t<float> f = make_image(), K = make_psf(false);
+	for (int threads : { 1, 2 }) {
+		const fft::column_groups fft(W, H, threads);
+		const float scale = 1.f / (W * H);
+		const int n = fft.GROUP * H;
+		fft::column_groups::spectrum K_ft(fft.GROUP, H, fft.nb_groups), freq;
+		img_t<float> k(K), out;
+		fft.kernel(k, false, [&](int group, const fft::column_groups::complex *c) {
+			std::copy_n(c, n, &K_ft(0, 0, group));
+		});
+		fft.rows_forward(freq, f);
+		fft.columns(freq, true, [&](int group, fft::column_groups::complex *c) {
+			for (int i = 0; i < n; i++)
+				c[i] *= K_ft[i + group * n] * scale;
+		});
+		fft.rows_backward(freq, out);
+		double d = max_diff(circular(f, K, 1), out);
+		cr_assert(d < 1e-6, "convolution differs by %g", d);
+
+		fft.kernel(k, true, [&](int, fft::column_groups::complex *c) {
+			for (int i = 0; i < n; i++)
+				c[i] *= scale;
+		});
+		d = max_diff(K, k);
+		cr_assert(d < 1e-7, "kernel differs by %g after a round trip", d);
+
+		// circular gradient, of a pixel: the power is the transform of the autocorrelation
+		img_t<float> laplacian(3, 3);
+		laplacian.set_value(0.f);
+		fft.kernel(laplacian, true, [&](int group, fft::column_groups::complex *c) {
+			for (int y = 0; y < H; y++)
+				for (int i = 0; i < fft.GROUP; i++)
+					c[i + y * fft.GROUP] = (fft.gradient_x(group)[i] + fft.gradient_y(y)) * scale;
+		});
+		cr_assert_float_eq(laplacian(1, 1), 4.f, 1e-5);
+		cr_assert_float_eq(laplacian(0, 1), -1.f, 1e-5);
+		cr_assert_float_eq(laplacian(1, 2), -1.f, 1e-5);
+		cr_assert_float_eq(laplacian(0, 0), 0.f, 1e-5);
+	}
+}
+
+Test(deconvolution, gaussblur) {
+	img_t<float> in(40, 31), out(40, 31);
+	in.set_value(0.f);
+	in(20, 15) = 1.f;
+	const float sigma = 1.6f;
+	gaussblur(&out[0], &in[0], in.w, in.h, sigma);
+	cr_assert_float_eq(out.sum(), 1.f, 1e-5);
+	const double peak = 1.0 / (3.14159265 * sigma * sigma);
+	cr_assert_float_eq(out(20, 15), peak, 1e-4);
+	cr_assert_float_eq(out(22, 14), peak * std::exp(-5.0 / (sigma * sigma)), 1e-4);
+	// circular boundaries
+	in.set_value(0.f);
+	in(0, 0) = 1.f;
+	gaussblur(&out[0], &in[0], in.w, in.h, sigma);
+	cr_assert_float_eq(out(39, 30), peak * std::exp(-2.0 / (sigma * sigma)), 1e-4);
+}
+
+// Blind estimation of the PSF of an image made of sharp edges
+Test(deconvolution, l0_kernel_estimation) {
+	const img_t<float> K = make_psf(true);
+	img_t<float> sharp(160, 144);
+	sharp.set_value(0.2f);
+	uint32_t state = 1;
+	auto random = [&state](int n) { state = state * 1664525u + 1013904223u; return (int) ((state >> 16) % n); };
+	for (int i = 0; i < 40; i++) {
+		const int x0 = random(150), y0 = random(134), rw = 6 + random(30), rh = 6 + random(30);
+		const float v = 0.1f + random(90) / 100.f;
+		for (int y = y0; y < std::min(y0 + rh, sharp.h); y++)
+			for (int x = x0; x < std::min(x0 + rw, sharp.w); x++)
+				sharp(x, y) = v;
+	}
+	img_t<float> f = circular(sharp, K, 1);
+	for (int better_kernel : { 0, 1 }) {
+		for (int multiscale : { 0, 1 }) {
+			estk_data args = {};
+			args.rx = f.w;
+			args.ry = f.h;
+			args.nchans = 1;
+			args.fdata = &f[0];
+			args.ks = 7;
+			args.lambda = 1e-2f;
+			args.lambda_ratio = 1 / 1.1f;
+			args.lambda_min = 1e-3f;
+			args.gamma = 20.f;
+			args.iterations = 5;
+			args.multiscale = multiscale;
+			args.scalefactor = 0.5f;
+			args.better_kernel = better_kernel;
+			args.downscaleblur = 1.6f;
+			args.k_l1 = 0.5f;
+			float *k = estimate_kernel(&args, 1);
+			double error = 0.0, norm = 0.0;
+			for (int i = 0; i < K.size; i++) {
+				error += (k[i] - K[i]) * (k[i] - K[i]);
+				norm += K[i] * K[i];
+			}
+			free(k);
+			error = std::sqrt(error / norm);
+			printf("better_kernel %d, multiscale %d: error %g\n", better_kernel, multiscale, error);
+			cr_assert(error < 0.25, "better_kernel %d, multiscale %d: error %g", better_kernel, multiscale, error);
+		}
 	}
 }

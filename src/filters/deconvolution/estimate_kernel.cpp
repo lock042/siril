@@ -49,7 +49,6 @@ extern "C" float *estimate_kernel(estk_data *args, int max_threads) {
     opts.upscaleblur = args->upscaleblur;
     opts.downscaleblur = args->downscaleblur;
     opts.k_l1 = args->k_l1;
-    opts.use_filters = false;
 
     img_t<float> v(args->rx, args->ry, args->nchans, args->fdata);
     preprocess_image(v, v, opts);

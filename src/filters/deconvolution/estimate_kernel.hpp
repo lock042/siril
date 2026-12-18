@@ -23,8 +23,12 @@ SOFTWARE.
 */
 #pragma once
 
+#include <algorithm>
 #include <cassert>
+#include <memory>
+#include <vector>
 #include "algos/img_t/image.hpp"
+#include "column_groups.hpp"
 #include "fft.hpp"
 #include "utils.hpp"
 #include "edgetaper.hpp"
@@ -73,375 +77,172 @@ struct estimate_kernel_options {
     float upscaleblur;
     float downscaleblur;
     float k_l1;
-    bool use_filters;
 };
 
-template <typename T>
-class ImagePredictor {
-public:
-    virtual void solve(img_t<T>& u, const img_t<T>& K, T lambda, T beta_init, T beta_rate, T beta_max,
-                       const estimate_kernel_options& opts) = 0;
-    virtual ~ImagePredictor() {}
-};
+using fft::column_groups;
 
-template <typename T>
-class L0ImagePredictor : public ImagePredictor<T> {
-    img_t<std::complex<T>> fv;
-    img_t<T> DtD;
-    img_t<T> v;
+// Spectra of the fixed part of a least squares problem: the correlation of its input with the
+// observed image, and the power spectrum of its input
+struct normal_equations {
+    column_groups::spectrum corr;
+    img_t<float> power;
 
-public:
-    L0ImagePredictor(const img_t<T>& v) : fv(fft::r2c(v)), DtD(v.w, v.h), v(v) {
-        // compute the fourier transform of \partial_x
-        // with the size of the blurry image
-        img_t<T> dx(3, 3);
-        dx(0, 1) = 0; dx(1, 1) = -1; dx(2, 1) = 1;
-        img_t<std::complex<T>> dx_otf;
-        fft::psf2otf(dx_otf, dx, v.w, v.h);
+    void resize(const column_groups& fft) {
+        corr.resize(column_groups::GROUP, fft.h, fft.nb_groups);
+        power.resize(column_groups::GROUP, fft.h, fft.nb_groups);
+    }
 
-        // same for \partial_y
-        img_t<T> dy(3, 3);
-        dy(1, 0) = 0; dy(1, 1) = -1; dy(1, 2) = 1;
-        img_t<std::complex<T>> dy_otf;
-        fft::psf2otf(dy_otf, dy, v.w, v.h);
-
-        // compute |F(\partial_x)|^2 + |F(\partial_y)|^2
+    // Set to conj(a).b and |a|^2, or add them, for a group of columns
+    void set(int group, const column_groups::complex *a, const column_groups::spectrum& b_ft, bool add = false) {
+        const int n = column_groups::GROUP * corr.h;
+        const float *af = reinterpret_cast<const float*>(a);
+        const float *bf = reinterpret_cast<const float*>(&b_ft(0, 0, group));
+        float *cf = reinterpret_cast<float*>(&corr(0, 0, group));
+        float *pf = &power(0, 0, group);
+        const float keep = add ? 1.f : 0.f;
+        if (!add) {
+            std::fill_n(cf, 2 * n, 0.f);
+            std::fill_n(pf, n, 0.f);
+        }
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(com.fftw_max_thread)
+#pragma omp simd
 #endif
-        for (int i = 0; i < DtD.size; i++) {
-            // std::norm(c) returns the squared magnitude of c
-            DtD[i] = std::norm(dx_otf[i]) + std::norm(dy_otf[i]);
+        for (int i = 0; i < n; i++) {
+            const float ar = af[2*i], ai = af[2*i+1], br = bf[2*i], bi = bf[2*i+1];
+            cf[2*i] = keep * cf[2*i] + ar * br + ai * bi;
+            cf[2*i+1] = keep * cf[2*i+1] + ar * bi - ai * br;
+            pf[i] = keep * pf[i] + ar * ar + ai * ai;
         }
     }
 
-    void solve(img_t<T>& u, const img_t<T>& K,
-               T lambda, T beta_init, T beta_rate, T beta_max, const estimate_kernel_options& opts) {
+    // Replace x by scale.(corr + a.x) / (power + b + c.|F(gradient)|^2) for a group of columns
+    void solve(const column_groups& fft, int group, column_groups::complex *x, float scale, float a, float b, float c) const {
+        constexpr int N = column_groups::GROUP;
+        const float *dx2 = fft.gradient_x(group);
+        for (int y = 0; y < fft.h; y++) {
+            float *xf = reinterpret_cast<float*>(x + y * N);
+            const float *cf = reinterpret_cast<const float*>(&corr(0, y, group));
+            const float *pf = &power(0, y, group);
+            const float dy2 = fft.gradient_y(y);
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+            for (int i = 0; i < N; i++) {
+                const float s = scale / (pf[i] + b + c * (dx2[i] + dy2));
+                xf[2*i] = (cf[2*i] + a * xf[2*i]) * s;
+                xf[2*i+1] = (cf[2*i+1] + a * xf[2*i+1]) * s;
+            }
+        }
+    }
+};
+
+// estimates the sharp image from the blurry image v and a kernel, with a L0 prior on its gradient
+class L0ImagePredictor {
+    const column_groups& fft;
+    column_groups::spectrum fv, freq;
+    normal_equations eq;
+
+    // Provides the rows of the divergence of the hard-thresholded gradient of an image, with
+    // circular boundaries. Keeps the vertical component for the next row.
+    class shrunk_divergence {
+        const img_t<float>& u;
+        const float threshold;
+        int next_y = -1;
+        std::vector<float> gx, gy, gy_above;
+
+        void gradient(int y, std::vector<float>& gx, std::vector<float>& gy) const {
+            const int w = u.w;
+            const float *row = &u(0, y), *below = &u(0, y + 1 < u.h ? y + 1 : 0);
+            const float th = threshold;
+            float *px = gx.data(), *py = gy.data();
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+            for (int x = 0; x < w - 1; x++) {
+                const float dx = row[x + 1] - row[x], dy = below[x] - row[x];
+                const bool zero = dx * dx + dy * dy < th;
+                px[x] = zero ? 0.f : dx;
+                py[x] = zero ? 0.f : dy;
+            }
+            const float dx = row[0] - row[w - 1], dy = below[w - 1] - row[w - 1];
+            const bool zero = dx * dx + dy * dy < th;
+            px[w - 1] = zero ? 0.f : dx;
+            py[w - 1] = zero ? 0.f : dy;
+        }
+
+    public:
+        shrunk_divergence(const img_t<float>& u, float threshold) : u(u), threshold(threshold),
+                gx(u.w), gy(u.w), gy_above(u.w) {
+        }
+
+        void operator()(int y, float *out) {
+            if (y != next_y)
+                gradient(y > 0 ? y - 1 : u.h - 1, gx, gy_above);
+            gradient(y, gx, gy);
+            const float *px = gx.data(), *py = gy.data(), *above = gy_above.data();
+            out[0] = px[0] - px[u.w - 1] + py[0] - above[0];
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+            for (int x = 1; x < u.w; x++)
+                out[x] = px[x] - px[x - 1] + py[x] - above[x];
+            std::swap(gy, gy_above);
+            next_y = y + 1;
+        }
+    };
+
+public:
+    L0ImagePredictor(const column_groups& fft, const img_t<float>& v) : fft(fft) {
+        fft.rows_forward(fv, v);
+        fft.columns(fv, false, [](int, column_groups::complex*) {});
+        eq.resize(fft);
+    }
+
+    void solve(img_t<float>& u, const img_t<float>& K,
+               float lambda, float beta_init, float beta_rate, float beta_max) {
         assert(K.w % 2);
         assert(K.h % 2);
 
-        // vector field g
-        vec2<img_t<T>> g;
-        g[0].resize(v.w, v.h);
-        g[1].resize(v.w, v.h);
-        img_t<T> divergence;
+        // compute conj(F(k)).F(v) and |F(k)|^2
+        img_t<float> k(K);
+        fft.kernel(k, false, [this](int group, const column_groups::complex *k_ft) {
+            eq.set(group, k_ft, fv);
+        });
 
-        // compute F(k) at the size of the blurry image
-        img_t<std::complex<T>> K_otf;
-        fft::psf2otf(K_otf, K, v.w, v.h);
-
-        // compute conj(F(k)).F(v)
-        img_t<std::complex<T>> Ktf(v.w, v.h);
-        // no simd: complex-valued body, clang can't vectorize it (would warn)
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(com.fftw_max_thread)
-#endif
-        for (int i = 0; i < Ktf.size; i++)
-            Ktf[i] = std::conj(K_otf[i]) * fv[i];
-
-        // compute |F(k)|^2
-        img_t<T> KtK(v.w, v.h);
-#ifdef _OPENMP
-#pragma omp parallel for simd schedule(static) num_threads(com.fftw_max_thread)
-#endif
-        for (int i = 0; i < KtK.size; i++)
-            // std::norm(c) returns the squared magnitude of c
-            KtK[i] = std::norm(K_otf[i]);
-
-        img_t<std::complex<T>> div(v.w, v.h);
-
-        T beta = beta_init;
-        while (beta < beta_max) {
-            // compute the gradient of u
-            utils::circular_gradients(g, u);
-
-            // hard-thresholding (solve the 'g' update)
-            {
-                T threshold = lambda / beta;
-#ifdef _OPENMP
-#pragma omp parallel for simd schedule(static) num_threads(com.fftw_max_thread)
-#endif
-                for (int i = 0; i < v.w * v.h; i++) {
-                    T gx = g[0][i], gy = g[1][i];
-                    T n = gx*gx + gy*gy;
-                    g[0][i] = (n < threshold) ? T(0) : gx;
-                    g[1][i] = (n < threshold) ? T(0) : gy;
-                }
-            }
-
-            // compute the divergence of the field
-            utils::circular_divergence(divergence, g);
-            img_t<std::complex<T>> adj = fft::r2c(divergence);
+        const float scale = 1.f / ((float) fft.w * fft.h); // the inverse transform is unnormalised
+        for (float beta = beta_init; beta < beta_max; beta *= beta_rate) {
+            // solve the 'g' update (hard-thresholding of the gradient of u), and get its divergence
+            const float threshold = lambda / beta;
+            fft.rows_forward(freq, [&u, threshold] { return shrunk_divergence(u, threshold); });
 
             // solve the 'u' update
-            // no simd: complex-valued body, clang can't vectorize it (would warn)
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(com.fftw_max_thread)
-#endif
-            for (int i = 0; i < div.size; i++) {
-                T denom = T(1) / (KtK[i] + beta * DtD[i]);
-                div[i] = (Ktf[i] - beta * adj[i]) * denom;
-            }
-
-            u = ifft::c2r(div);
-
-            // increase beta
-            beta *= beta_rate;
+            fft.columns(freq, true, [this, scale, beta](int group, column_groups::complex *div) {
+                eq.solve(fft, group, div, scale, -beta, 0.f, beta);
+            });
+            fft.rows_backward(freq, u);
         }
     }
 };
 
-template <typename T>
 class KernelEstimator {
 public:
-    virtual void solve(img_t<T>& k, const img_t<T>& u, const struct estimate_kernel_options& opts) = 0;
+    virtual void solve(img_t<float>& k, const img_t<float>& u, const estimate_kernel_options& opts) = 0;
     virtual ~KernelEstimator() {}
-};
 
-template <typename T>
-class FourierKernelEstimator : public KernelEstimator<T> {
-    int ks;
-    vec2<img_t<std::complex<T>>> fgv;
+protected:
+    const column_groups& fft;
+    const int ks;
+    const float scale; // normalisation of the inverse transform
 
-public:
-    virtual ~FourierKernelEstimator() {}
+    KernelEstimator(const column_groups& fft, int ks) : fft(fft), ks(ks), scale(1.f / ((float) fft.w * fft.h)) {}
 
-    FourierKernelEstimator(const img_t<T>& v, int ks) : ks(ks) {
-        // precomputes F(\partial_x v) and F(\partial_y v)
-        vec2<img_t<T>> gv;
-        compute_gradients(gv, v);
-        fgv[0] = fft::r2c(gv[0]);
-        fgv[1] = fft::r2c(gv[1]);
-    }
-
-    // implements Algorithm 3
-    void solve(img_t<T>& k, const img_t<T>& u, const struct estimate_kernel_options& opts) {
-        k.resize(ks, ks);
-        T sum;
-        // solves the Equation (28)
-        img_t<std::complex<T>> div(u.w, u.h);
-        {
-            vec2<img_t<T>> gu;
-            compute_gradients(gu, u);
-
-            vec2<img_t<std::complex<T>>> fgu;
-            fgu[0] = fft::r2c(gu[0]);
-            fgu[1] = fft::r2c(gu[1]);
-
-            // solve the linear system
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(com.fftw_max_thread)
-#endif
-            for (int i = 0; i < div.size; i++) {
-                // std::norm(c) returns the squared magnitude of c
-                std::complex<T> num = std::conj(fgu[0][i]) * fgv[0][i] + std::conj(fgu[1][i]) * fgv[1][i];
-                T denom = std::norm(fgu[0][i]) + std::norm(fgu[1][i]) + opts.gamma;
-                div[i] = num / denom;
-            }
-        }
-
-        // compute the inverse discrete Fourier transform
-        img_t<T> otf = fft::shift(ifft::c2r(div));
-
-        // crop the center of the otf to get the kernel
-        int left = otf.w / 2 - k.w / 2;
-        int top = otf.h / 2 - k.h / 2;
-#ifdef _OPENMP
-#pragma omp parallel num_threads(com.fftw_max_thread)
-{
-#pragma omp for schedule(static) collapse(2)
-#endif
-        for (int y = 0; y < k.h; y++) {
-            for (int x = 0; x < k.w; x++) {
-                k(x, y) = otf(left + x, top + y);
-            }
-        }
-
-        // enforce positivity of the kernel
-#ifdef _OPENMP
-#pragma omp for simd schedule(static)
-#endif
-        for (int i = 0; i < k.size; i++) {
-            k[i] = std::max(T(0), k[i]);
-        }
-
+    // Clean, center and normalize an estimated kernel
+    static void finish(img_t<float>& k, const estimate_kernel_options& opts) {
         // threshold the kernel at some percentage of the max value
         if (opts.kernel_threshold_max > 0.f) {
-            T th = k.max() * opts.kernel_threshold_max;
-#ifdef _OPENMP
-#pragma omp for simd schedule(static)
-#endif
+            float th = k.max() * opts.kernel_threshold_max;
             for (int i = 0; i < k.size; i++)
-                k[i] = k[i] < th ? T(0) : k[i];
-        }
-#ifdef _OPENMP
-#pragma omp single
-{
-#endif
-        // remove isolated connected components
-        if (opts.remove_isolated) {
-            utils::remove_isolated_cc(k);
-        }
-
-        // center the kernel
-        utils::center_kernel(k);
-
-        // normalize
-        sum = k.sum();
-#ifdef _OPENMP
-}
-#endif
-        if (sum > 0) {
-#ifdef _OPENMP
-#pragma omp for simd schedule(static)
-#endif
-            for (int i = 0; i < k.size; i++) {
-                k[i] /= sum;
-            }
-        }
-#ifdef _OPENMP
-}
-#endif
-
-    }
-
-private:
-    void compute_gradients(vec2<img_t<T>>& g, const img_t<T>& u) {
-        g[0].resize(u);
-        g[1].resize(u);
-        g[0].gradientx(u);
-        g[1].gradienty(u);
-    }
-};
-
-template <typename T>
-class IterativeFourierKernelEstimator : public KernelEstimator<T> {
-    int ks;
-    vec2<img_t<std::complex<T>>> fgv;
-    img_t<T> DtD;
-    img_t<std::complex<T>> fv;
-
-private:
-    void compute_gradients(vec2<img_t<T>>& g, const img_t<T>& u) {
-        g[0].resize(u);
-        g[1].resize(u);
-        g[0].gradientx(u);
-        g[1].gradienty(u);
-    }
-
-public:
-    virtual ~IterativeFourierKernelEstimator() {}
-
-    IterativeFourierKernelEstimator(const img_t<T>& v, int ks) : ks(ks), DtD(v.w, v.h) {
-        img_t<T> dx(3, 3);
-        dx(0, 1) = 0; dx(1, 1) = -1; dx(2, 1) = 1;
-        img_t<std::complex<T>> dx_otf;
-        fft::psf2otf(dx_otf, dx, v.w, v.h);
-        img_t<T> dy(3, 3);
-        dy(1, 0) = 0; dy(1, 1) = -1; dy(1, 2) = 1;
-        img_t<std::complex<T>> dy_otf;
-        fft::psf2otf(dy_otf, dy, v.w, v.h);
-
-        // compute |F(\partial_x)|^2 + |F(\partial_y)|^2
-#ifdef _OPENMP
-#pragma omp parallel for simd schedule(static) num_threads(com.fftw_max_thread)
-#endif
-        for (int i = 0; i < DtD.size; i++) {
-            // std::norm(c) returns the squared magnitude of c
-            DtD[i] = std::norm(dx_otf[i]) + std::norm(dy_otf[i]);
-        }
-
-        // precomputes F(\partial_x v) and F(\partial_y v)
-        vec2<img_t<T>> gv;
-        compute_gradients(gv, v);
-        fgv[0] = fft::r2c(gv[0]);
-        fgv[1] = fft::r2c(gv[1]);
-
-        fv = fft::r2c(v);
-    }
-
-    void solve(img_t<T>& k, const img_t<T>& u, const struct estimate_kernel_options& opts) {
-        if (k.w != ks || k.h != ks)
-            k.resize(ks, ks);
-
-        if (!opts.warmk) {
-            k.set_value(1./(opts.ks*opts.ks));
-        }
-
-        vec2<img_t<T>> gu;
-        compute_gradients(gu, u);
-
-        img_t<std::complex<T>> fu = fft::r2c(u);
-        vec2<img_t<std::complex<T>>> fgu;
-        fgu[0] = fft::r2c(gu[0]);
-        fgu[1] = fft::r2c(gu[1]);
-
-        img_t<std::complex<T>> div(u.w, u.h);
-
-        img_t<std::complex<T>> k_otf;
-
-        T gamma = 1e0;
-        while (gamma < 1e3) {
-            fft::psf2otf(k_otf, k, u.w, u.h);
-
-            // solve the linear system
-            // opts.use_filters is loop-invariant; branch outside for SIMD
-            if (opts.use_filters) {
-                // no simd: complex-valued body, clang can't vectorize it (would warn)
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(com.fftw_max_thread)
-#endif
-                for (int i = 0; i < div.size; i++) {
-                    std::complex<T> num = std::conj(fgu[0][i]) * fgv[0][i] + std::conj(fgu[1][i]) * fgv[1][i] + gamma * k_otf[i];
-                    T denum = std::norm(fgu[0][i]) + std::norm(fgu[1][i]) + gamma + DtD[i] * opts.gamma;
-                    div[i] = num / denum;
-                }
-            } else {
-                // no simd: complex-valued body, clang can't vectorize it (would warn)
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(com.fftw_max_thread)
-#endif
-                for (int i = 0; i < div.size; i++) {
-                    std::complex<T> num = std::conj(fu[i]) * fv[i] + gamma * k_otf[i];
-                    T denum = std::norm(fu[i]) + gamma + DtD[i] * opts.gamma;
-                    div[i] = num / denum;
-                }
-            }
-
-            // compute the inverse discrete Fourier transform
-            img_t<T> otf = fft::shift(ifft::c2r(div));
-
-            // crop the center of the otf to get the kernel
-            int left = otf.w / 2 - k.w / 2;
-            int top = otf.h / 2 - k.h / 2;
-            for (int y = 0; y < k.h; y++) {
-                for (int x = 0; x < k.w; x++) {
-                    k(x, y) = otf(left + x, top + y);
-                }
-            }
-
-            // enforce positivity of the kernel + prox l1
-            {
-                T l1_thresh = opts.k_l1 / gamma;
-#ifdef _OPENMP
-#pragma omp simd
-#endif
-                for (int i = 0; i < k.size; i++) {
-                    k[i] = std::max(T(0), k[i] - l1_thresh);
-                }
-            }
-
-            gamma = gamma * T(2);
-        }
-
-        // threshold the kernel at some percentage of the max value
-        if (opts.kernel_threshold_max > 0.f) {
-            T th = k.max() * opts.kernel_threshold_max;
-#ifdef _OPENMP
-#pragma omp simd
-#endif
-            for (int i = 0; i < k.size; i++)
-                k[i] = k[i] < th ? T(0) : k[i];
+                k[i] = k[i] < th ? 0.f : k[i];
         }
 
         // remove isolated connected components
@@ -453,41 +254,119 @@ public:
         utils::center_kernel(k);
 
         // renormalize after centering since some values can be lost
-        T sum = k.sum();
+        float sum = k.sum();
         if (sum > 1e-6) {
-#ifdef _OPENMP
-#pragma omp simd
-#endif
-            for (int i = 0; i < k.size; i++) {
+            for (int i = 0; i < k.size; i++)
                 k[i] /= sum;
-            }
         } else {
             // reset the kernel
-#ifdef _OPENMP
-#pragma omp simd
-#endif
-            for (int i = 0; i < k.size; i++) {
-                k[i] = 0;
-            }
-            k(k.w/2,k.h/2) = 1;
+            k.set_value(0.f);
+            k(k.w/2, k.h/2) = 1.f;
         }
+    }
+};
+
+class FourierKernelEstimator : public KernelEstimator {
+    column_groups::spectrum fgv[2], freq;
+    normal_equations eq;
+
+    // Transform the rows of a component of the gradient, without circular boundaries
+    void gradient_rows(column_groups::spectrum& out, const img_t<float>& u, bool vertical) const {
+        fft.rows_forward(out, [&u, vertical] {
+            return [&u, vertical](int y, float *out) {
+                const float *row = &u(0, y);
+                if (vertical) {
+                    const float *below = &u(0, std::min(y + 1, u.h - 1));
+                    for (int x = 0; x < u.w; x++)
+                        out[x] = below[x] - row[x];
+                } else {
+                    for (int x = 0; x < u.w - 1; x++)
+                        out[x] = row[x + 1] - row[x];
+                    out[u.w - 1] = 0.f;
+                }
+            };
+        });
+    }
+
+public:
+    FourierKernelEstimator(const column_groups& fft, const img_t<float>& v, int ks) : KernelEstimator(fft, ks) {
+        // precomputes F(\partial_x v) and F(\partial_y v)
+        for (int i = 0; i < 2; i++) {
+            gradient_rows(fgv[i], v, i == 1);
+            fft.columns(fgv[i], false, [](int, column_groups::complex*) {});
+        }
+        eq.resize(fft);
+    }
+
+    // implements Algorithm 3
+    void solve(img_t<float>& k, const img_t<float>& u, const estimate_kernel_options& opts) override {
+        // solves the Equation (28)
+        for (int i = 0; i < 2; i++) {
+            gradient_rows(freq, u, i == 1);
+            fft.columns(freq, false, [this, i](int group, const column_groups::complex *fgu) {
+                eq.set(group, fgu, fgv[i], i == 1);
+            });
+        }
+        k.resize(ks, ks);
+        k.set_value(0.f);
+        fft.kernel(k, true, [this, &opts](int group, column_groups::complex *k_ft) {
+            eq.solve(fft, group, k_ft, scale, 0.f, opts.gamma, 0.f);
+        });
+
+        // enforce positivity of the kernel
+        for (int i = 0; i < k.size; i++)
+            k[i] = std::max(0.f, k[i]);
+        finish(k, opts);
+    }
+};
+
+class IterativeFourierKernelEstimator : public KernelEstimator {
+    column_groups::spectrum fv, freq;
+    normal_equations eq;
+
+public:
+    IterativeFourierKernelEstimator(const column_groups& fft, const img_t<float>& v, int ks) : KernelEstimator(fft, ks) {
+        fft.rows_forward(fv, v);
+        fft.columns(fv, false, [](int, column_groups::complex*) {});
+        eq.resize(fft);
+    }
+
+    void solve(img_t<float>& k, const img_t<float>& u, const estimate_kernel_options& opts) override {
+        k.resize(ks, ks);
+        if (!opts.warmk)
+            k.set_value(1.f / (ks * ks));
+
+        fft.rows_forward(freq, u);
+        fft.columns(freq, false, [this](int group, const column_groups::complex *fu) {
+            eq.set(group, fu, fv);
+        });
+
+        for (float gamma = 1.f; gamma < 1e3f; gamma *= 2.f) {
+            // solve the linear system
+            fft.kernel(k, true, [this, gamma, &opts](int group, column_groups::complex *k_ft) {
+                eq.solve(fft, group, k_ft, scale, gamma, gamma, opts.gamma);
+            });
+
+            // enforce positivity of the kernel + prox l1
+            const float l1_thresh = opts.k_l1 / gamma;
+            for (int i = 0; i < k.size; i++)
+                k[i] = std::max(0.f, k[i] - l1_thresh);
+        }
+        finish(k, opts);
     }
 };
 
 // implements the inner loop of Algorithm 1
 // estimates the sharp image and the kernel from a blurry image and an initialization of u
-template <typename T>
-void l0_kernel_estimation(img_t<T>& k, img_t<T>& u, const img_t<T>& v,
-                          const img_t<T>& initu, struct estimate_kernel_options& opts) {
-//    static int it = 0;
-    ImagePredictor<T>* sharp_predictor = nullptr;
-    sharp_predictor = new L0ImagePredictor<T>(v);
-    KernelEstimator<T>* kernel_estimator;
-    if (opts.better_kernel) {
-        kernel_estimator = new IterativeFourierKernelEstimator<T>(v, opts.ks);
-    } else {
-        kernel_estimator = new FourierKernelEstimator<T>(v, opts.ks);
-    }
+inline void l0_kernel_estimation(img_t<float>& k, img_t<float>& u, const img_t<float>& v,
+                                 const img_t<float>& initu, estimate_kernel_options& opts) {
+    const column_groups fft(v.w, v.h, com.fftw_max_thread);
+    L0ImagePredictor sharp_predictor(fft, v);
+    std::unique_ptr<KernelEstimator> kernel_estimator;
+    if (opts.better_kernel)
+        kernel_estimator = std::make_unique<IterativeFourierKernelEstimator>(fft, v, opts.ks);
+    else
+        kernel_estimator = std::make_unique<FourierKernelEstimator>(fft, v, opts.ks);
 
     u = initu;
 
@@ -508,8 +387,8 @@ void l0_kernel_estimation(img_t<T>& k, img_t<T>& u, const img_t<T>& v,
 
         // estimate the sharp image (Algorithm 2)
         {
-            T betainit = 2*opts.lambda;
-            T betascale = 2;
+            float betainit = 2*opts.lambda;
+            float betascale = 2;
             if (i != 0 && opts.warmg) {
                 // fine tune previous estimation
                 betainit = 0.05;
@@ -517,7 +396,7 @@ void l0_kernel_estimation(img_t<T>& k, img_t<T>& u, const img_t<T>& v,
             } else {
                 u = v;
             }
-            sharp_predictor->solve(u, k, opts.lambda, betainit, betascale, T(1e5), opts);
+            sharp_predictor.solve(u, k, opts.lambda, betainit, betascale, 1e5f);
         }
 
         kernel_estimator->solve(k, u, opts);
@@ -525,9 +404,6 @@ void l0_kernel_estimation(img_t<T>& k, img_t<T>& u, const img_t<T>& v,
         // update the lambda (decay with a lower bound)
         opts.lambda = std::max(opts.lambda * opts.lambda_ratio, opts.lambda_min);
     }
-
-    delete kernel_estimator;
-    delete sharp_predictor;
 }
 
 // implements Algorithm 1
@@ -586,26 +462,26 @@ void preprocess_image(img_t<T>& out, const img_t<T>& _v, struct estimate_kernel_
     img_t<T> v(_v.w, _v.h);
 
     // convert to grayscale
-    v.set_value(0);
-    for (int i = 0; i < v.w * v.h; i++) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(com.max_thread) if (com.max_thread > 1)
+#endif
+    for (int i = 0; i < v.size; i++) {
+        T sum = 0;
         for (int d = 0; d < _v.d; d++) {
-            v[i] += _v[i + d * _v.w * _v.h];
+            sum += _v[i + d * v.size];
         }
-        v[i] /= _v.d;
+        v[i] = sum / _v.d;
     }
 
     // normalize the input between 0 and 1
-    float min = v.min();
-    for (int i = 0; i < v.size; i++)
-        v[i] -= min;
-    float max = v.max();
+    const T min = v.min();
+    const T max = v.max() - min;
     if (!max) {
         siril_log_error(_("Error: zero input maximum\n"));
         out = std::move(v);
         return;
     }
-    for (int i = 0; i < v.size; i++)
-        v[i] /= max;
+    v.map((v - min) / max);
 
     // crop the blurry image so that ffts are faster (at least for the finest scale)
     img_t<T> copy = v;
