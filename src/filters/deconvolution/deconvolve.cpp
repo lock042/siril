@@ -26,6 +26,13 @@
 #include "filters/deconvolution/edgetaper.hpp"
 #include "filters/deconvolution/utils.hpp"
 
+// Pixels that slices share with their neighbours, on each side, for seams not to be visible. The edge
+// taper changes a band as wide as the PSF, and deconvolution spreads these changes by about as much.
+// The largest scale of the wavelet regularization reaches 62 pixels away.
+static int slice_overlap(int kernelsize, bool wavelet = false) {
+    return std::max(2 * kernelsize, wavelet ? 64 : 0);
+}
+
 // Multiplicative Richardson-Lucy multiplies the estimate by positive numbers: it diverges if some
 // pixels are negative, as is common after background subtraction. Returns an offset to remove from the
 // result, after adding it to the image. It is limited for outliers not to lower the contrast of
@@ -53,7 +60,7 @@ extern "C" int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans
         if (max != 0.0f && max != 1.0f)
             f.map(f / max);
         f = utils::add_padding(f, K);
-        f.process_in_slices(get_available_memory(), num_copies_required, u, kernelsize / 2, [&K, sigma](img_t<float>& slice) {
+        f.process_in_slices(get_available_memory(), num_copies_required, u, slice_overlap(kernelsize), [&K, sigma](img_t<float>& slice) {
             edgetaper(slice, slice, K, 3);
             deconvolve::wiener_deconvolve(slice, slice, K, sigma);
         });
@@ -88,7 +95,7 @@ extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsig
         // measured on the whole image to be the same for all slices
         const float threshold = wavelet ? noise_threshold * regularization::noise_level(f) : 0.f;
         f = utils::add_padding(f, K);
-        f.process_in_slices(get_available_memory(), num_copies_required, u, kernelsize / 2, [&K, lambda, maxiter, stopcriterion, regtype, stepsize, stopcriterion_active, threshold](img_t<float>& slice) {
+        f.process_in_slices(get_available_memory(), num_copies_required, u, slice_overlap(kernelsize, wavelet), [&K, lambda, maxiter, stopcriterion, regtype, stepsize, stopcriterion_active, threshold](img_t<float>& slice) {
             edgetaper(slice, slice, K, 3);
             deconvolve::rl_deconvolve_fft(slice, slice, K, 2.f / lambda, maxiter, stopcriterion, regtype, stepsize, stopcriterion_active, threshold);
         });
@@ -124,7 +131,7 @@ extern "C" int naive_richardson_lucy(float *fdata, unsigned rx, unsigned ry, uns
         f = utils::add_padding(f, 2*K.w, 2*K.w);
         // measured on the whole image to be the same for all slices
         const float threshold = wavelet ? noise_threshold * regularization::noise_level(f) : 0.f;
-        f.process_in_slices(get_available_memory(), num_copies_required, u, kernelsize / 2, [&K, lambda, maxiter, stopcriterion, regtype, stepsize, stopcriterion_active, threshold](img_t<float>& slice) {
+        f.process_in_slices(get_available_memory(), num_copies_required, u, slice_overlap(kernelsize, wavelet), [&K, lambda, maxiter, stopcriterion, regtype, stepsize, stopcriterion_active, threshold](img_t<float>& slice) {
             edgetaper(slice, slice, K, 3);
             deconvolve::rl_deconvolve_naive(slice, slice, K, 2.f / lambda, maxiter, stopcriterion, regtype, stepsize, stopcriterion_active, threshold);
         });
@@ -171,7 +178,7 @@ extern "C" int split_bregman(float *fdata, unsigned rx, unsigned ry, unsigned nc
             inv_alpha = 1.0 / alpha;
         }
         f = utils::add_padding(f, K);
-        f.process_in_slices(get_available_memory(), num_copies_required, u, kernelsize / 2, [&K, inv_alpha, iters](img_t<float>& slice) {
+        f.process_in_slices(get_available_memory(), num_copies_required, u, slice_overlap(kernelsize), [&K, inv_alpha, iters](img_t<float>& slice) {
             edgetaper(slice, slice, K, 3);
             deconvolve::sb_deconvolve(slice, slice, K, 2.f / inv_alpha, 1.f, 2.f * std::sqrt(2.f), 256.f, iters);
         });

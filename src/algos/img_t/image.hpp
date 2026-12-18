@@ -296,8 +296,8 @@ public:
 
     // Updated helper method to calculate memory required for a slice
     size_t calculate_slice_memory(int width, int height, int K, int N) const {
-        int padded_width = width + 2 * K;
-        int padded_height = height + 2 * K;
+        const size_t padded_width = width + 2 * K; // the product can exceed the range of int
+        const size_t padded_height = height + 2 * K;
         return N * padded_width * padded_height * d * sizeof(T);
     }
 
@@ -307,7 +307,7 @@ public:
         int height = h;
 
         // Reduce the slice size until it fits in memory
-        while (calculate_slice_memory(width, height, K, N) > M) {
+        while (calculate_slice_memory(width, height, K, N) > M && std::max(width, height) > 1) {
             if (width > height) {
                 width = (width + 1) / 2;
             } else {
@@ -419,6 +419,10 @@ public:
                 break;
         }
         int adjustment = overlap << 1;
+        // The overlaps are part of the slices: if these are too small, because of the maximum size or
+        // little memory, use larger ones. At least half of each slice must be useful.
+        slice_size.width = std::max(slice_size.width, std::min(w, adjustment) + adjustment);
+        slice_size.height = std::max(slice_size.height, std::min(h, adjustment) + adjustment);
         siril_log_debug("Processing in slices (%d x %d)\n", slice_size.width, slice_size.height);
         process_in_slices(output, slice_size.width - adjustment, slice_size.height - adjustment, overlap, process_func);
     }

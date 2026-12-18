@@ -40,6 +40,7 @@ siril-1.5.0
 * Fixed Richardson-Lucy deconvolution of sequences with the multiplicative method ignoring regularization after the first image
 * Fixed strong Total Variation regularization of Richardson-Lucy deconvolution adding artefacts to smooth areas
 * Fixed Richardson-Lucy deconvolution with the multiplicative method diverging on images with negative pixels, for example after background subtraction
+* Fixed visible seams in deconvolved images when they are processed in slices, which happens when memory is short or with the maximum slice size preference
 * Fixed Wiener deconvolution making images darker, by 0.2% with the default alpha and more with lower ones
 * Fixed the alpha value in the log and history of deconvolution, which was inverted and shown as 0.000 or 0.001
 * Split Bregman deconvolution now sets alpha from the noise of the image and does 3 iterations by default. Scripts using sb or seqsb can get the previous results with -alpha=3000 -iters=1

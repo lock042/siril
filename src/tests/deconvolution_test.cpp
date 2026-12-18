@@ -568,3 +568,40 @@ Test(deconvolution, rl_negative_pixels) {
 		}
 	}
 }
+
+// Processing in slices, as when memory is short, must not leave seams
+Test(deconvolution, slices) {
+	const int w = 700, h = 560;
+	const int max_slice_size = com.pref.max_slice_size;
+	for (int ks : { 7, 21, 151 }) {
+		img_t<float> f(w, h), K(ks, ks);
+		makegaussian(&K[0], ks, ks < 15 ? 2.f : 4.f, 1.f, 0.f, 0.f, 1.f, 0.f);
+		for (int y = 0; y < h; y++)
+			for (int x = 0; x < w; x++)
+				f(x, y) = 0.3f + 0.2f * (((x / 19) * 7 + (y / 17) * 13) % 5 > 2);
+		gaussblur(&f[0], &f[0], w, h, ks < 15 ? 0.85f : 1.7f);
+		const img_t<float> noise = make_noise(w, h, 0.002f);
+		f.map(f + noise);
+		auto rl = ks < 15 ? naive_richardson_lucy : fft_richardson_lucy;
+		for (int method = 0; method < 4; method++) {
+			img_t<float> results[2];
+			for (int sliced = 0; sliced < 2; sliced++) {
+				img_t<float>& x = results[sliced];
+				x = f;
+				com.pref.max_slice_size = sliced ? 512 : 0;
+				if (method == 0)
+					wienerdec(&x[0], w, h, 1, &K[0], ks, 1, 1.f / 500.f, 1);
+				else if (method == 1)
+					split_bregman(&x[0], w, h, 1, &K[0], ks, 1, 0.f, 3, 1);
+				else
+					rl(&x[0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 10, 0.f, 1,
+							method == 2 ? REG_NONE_MULT : REG_WAVELET_MULT, 0.001f, 0, 2.5f);
+			}
+			// the borders of the image depend on its opposite side
+			const double d = max_diff(results[0], results[1], 2 * ks < 200 ? 2 * ks : 200);
+			cr_assert(d < 0.01, "kernel %d, method %d: seams of %g", ks, method, d);
+			cr_assert(max_diff(results[0], f) > 0.02, "kernel %d, method %d did nothing", ks, method);
+		}
+	}
+	com.pref.max_slice_size = max_slice_size;
+}
