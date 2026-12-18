@@ -138,7 +138,7 @@ void reset_conv_args(estk_data* args) {
 	args->lambda_min = 1e-3f;
 	args->gamma = 20.f;
 	args->iterations = 3;
-	args->multiscale = FALSE;
+	args->multiscale = TRUE;
 	args->scalefactor = 0.5f;
 	args->kernel_threshold_max = 0.f;
 	args->remove_isolated = FALSE;

@@ -2125,6 +2125,10 @@ int process_makepsf(int nb) {
 					siril_log_message(_("multiscale estimation\n"));
 					data->multiscale = TRUE;
 				}
+				else if (!g_strcmp0(arg, "-singlescale")) {
+					siril_log_message(_("single scale estimation\n"));
+					data->multiscale = FALSE;
+				}
 				else if (g_str_has_prefix(arg, "-lambda=")) {
 					arg += 8;
 					float lambda = (float) g_ascii_strtod(arg, &end);

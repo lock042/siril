@@ -816,10 +816,11 @@
                                             <property name="spacing">6</property>
                                             <child>
                                               <object class="GtkCheckButton" id="bdeconv_multiscale">
+                                                <property name="active">1</property>
                                                 <property name="focusable">1</property>
                                                 <property name="label" translatable="yes">Multiscale</property>
                                                 <property name="margin-top">5</property>
-                                                <property name="tooltip-text" translatable="yes">This improves ℓ0 PSF estimation for large PSFs. It is not required for small PSFs and takes longer to compute. Consider using it for PSF sizes above 20.</property>
+                                                <property name="tooltip-text" translatable="yes">Estimate the PSF at several scales, from coarse to fine. This usually gives a more accurate ℓ0 PSF estimate but takes longer to compute.</property>
                                               </object>
                                             </child>
                                             <child>
