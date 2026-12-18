@@ -385,10 +385,6 @@ namespace deconvolve {
                             T lambda, T b_0, T b_factor, T max_beta, const int iters) {
         assert(K.w % 2);
         assert(K.h % 2);
-        if (b_0 >= max_beta) { // nothing to iterate
-            x = f;
-            return;
-        }
         double sliceprogress = (double) f.slices_complete / f.total_slices;
         optimization::operators::gradient<T> gradient(f);
         using gradtype = typename decltype(gradient)::out_type;

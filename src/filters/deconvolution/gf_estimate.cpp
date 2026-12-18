@@ -26,6 +26,7 @@ SOFTWARE.
 #include "algos/siril_random.h"
 #include "core/arithm.h"
 #include "core/processing.h"
+#include "core/siril_log.h"
 #include "computeProjectionsAutocorrelation.hpp"
 #include "reconstructPowerspectrum.hpp"
 #include "phaseRetrieval.hpp"
@@ -151,8 +152,13 @@ static void adjustAutocorrelations(img_t<T>& acProjectionsCorrected,
         for (int x = 0; x < w; x++) {
             sum += acProjectionsCorrected(x, y);
         }
-        for (int x = 0; x < w; x++) {
-            acProjectionsCorrected(x, y) /= sum;
+        if (sum > T(0.)) {
+            for (int x = 0; x < w; x++) {
+                acProjectionsCorrected(x, y) /= sum;
+            }
+        } else {
+            // nothing left within the support: no blur in this direction
+            acProjectionsCorrected(w / 2, y) = 1.;
         }
     }
 
@@ -300,7 +306,12 @@ void gf_kernel(img_t<T>& kernel, const img_t<T>& img,
     siril_log_debug("Grey image created\n");
     // search a blurred patch which will be used for kernel evaluation
     img_t<T> blurredPatch;
-    searchBlurredPatch(blurredPatch, grey, 150, 100);
+    searchBlurredPatch(blurredPatch, grey, std::min(150, std::min(grey.w, grey.h)), 100);
+    // The weights of the deconvolution used to evaluate kernels are meant for images between 0 and 1
+    const auto range = std::minmax_element(blurredPatch.begin(), blurredPatch.end());
+    const T low = *range.first, extent = *range.second - low;
+    if (extent > T(0))
+        blurredPatch.map((blurredPatch - low) / extent);
     siril_log_debug("Blurred patch search complete\n");
 
     // compute the angle set
@@ -347,6 +358,12 @@ void gf_kernel(img_t<T>& kernel, const img_t<T>& img,
 }
 
 extern "C" float *gf_estimate_kernel(estk_data *args, int max_threads) {
+    // autocorrelations are computed over a window of 4 * ks + 1 pixels, sliding along the image
+    const int min_size = 8 * args->ks;
+    if (args->rx < min_size || args->ry < min_size) {
+        siril_log_error(_("Error: the image must be at least %d x %d pixels for the spectral irregularity method with this PSF size.\n"), min_size, min_size);
+        return NULL;
+    }
     img_t<float>::use_threading(max_threads);
     options opts;
     opts.kernelSize = args->ks;

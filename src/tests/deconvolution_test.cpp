@@ -26,6 +26,7 @@
 
 #include "filters/deconvolution/column_groups.hpp"
 #include "filters/deconvolution/deconvolve.hpp"
+#include "filters/deconvolution/deconvBregman.hpp"
 
 // from filters/synthstar.h, which can't be included from C++
 extern "C" {
@@ -263,9 +264,8 @@ Test(deconvolution, gaussblur) {
 	cr_assert_float_eq(out(39, 30), peak * std::exp(-2.0 / (sigma * sigma)), 1e-4);
 }
 
-// Blind estimation of the PSF of an image made of sharp edges
-Test(deconvolution, l0_kernel_estimation) {
-	const img_t<float> K = make_psf(true);
+// An image made of sharp edges
+static img_t<float> make_edges() {
 	img_t<float> sharp(160, 144);
 	sharp.set_value(0.2f);
 	uint32_t state = 1;
@@ -277,7 +277,49 @@ Test(deconvolution, l0_kernel_estimation) {
 			for (int x = x0; x < std::min(x0 + rw, sharp.w); x++)
 				sharp(x, y) = v;
 	}
-	img_t<float> f = circular(sharp, K, 1);
+	return sharp;
+}
+
+// Spectral irregularity: candidate kernels are compared by the sparsity of the gradients of the
+// image deconvolved with them. The right one must win against its mirror image and no deconvolution.
+Test(deconvolution, kernel_scoring) {
+	const img_t<float> sharp = make_edges();
+	img_t<float> K(7, 7), mirror(7, 7), delta(7, 7);
+	for (int y = 0; y < 7; y++)
+		for (int x = 0; x < 7; x++)
+			K(x, y) = std::exp(-((x - 2) * (x - 2) + (y - 2) * (y - 2)) / 1.5f)
+				+ 0.4f * std::exp(-((x - 5) * (x - 5) + (y - 4) * (y - 4)) / 2.f);
+	K.map(K / K.sum());
+	mirror.flip(K);
+	delta.set_value(0.f);
+	delta(3, 3) = 1.f;
+	const img_t<float> f = circular(sharp, K, 1);
+	auto score = [&f](const img_t<float>& kernel, img_t<float>& u) {
+		deconvBregman(u, f, kernel, 10, 3000.f, 400.f);
+		double l1 = 0.0, l2 = 0.0;
+		for (int y = 1; y < u.h; y++)
+			for (int x = 1; x < u.w; x++) {
+				const double norm = std::hypot(u(x, y) - u(x - 1, y), u(x, y) - u(x, y - 1));
+				l1 += norm;
+				l2 += norm * norm;
+			}
+		return l1 / std::sqrt(l2);
+	};
+	img_t<float> u, unused;
+	const double right = score(K, u), mirrored = score(mirror, unused), none = score(delta, unused);
+	cr_assert(right < 0.95 * mirrored && right < 0.95 * none, "scores: right %g, mirrored %g, none %g", right, mirrored, none);
+	double before = 0.0, after = 0.0;
+	for (int i = 0; i < f.size; i++) {
+		before += (f[i] - sharp[i]) * (f[i] - sharp[i]);
+		after += (u[i] - sharp[i]) * (u[i] - sharp[i]);
+	}
+	cr_assert(after < 0.25 * before, "deconvolution: squared error %g, was %g", after, before);
+}
+
+// Blind estimation of the PSF of an image made of sharp edges
+Test(deconvolution, l0_kernel_estimation) {
+	const img_t<float> K = make_psf(true);
+	img_t<float> f = circular(make_edges(), K, 1);
 	for (int better_kernel : { 0, 1 }) {
 		for (int multiscale : { 0, 1 }) {
 			estk_data args = {};

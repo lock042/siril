@@ -69,7 +69,8 @@ static void singlePhaseRetrieval(img_t<T>& kernel, const img_t<T>& magnitude, co
             // keep only the real part of the inverse transform: average with the conjugate of the opposite frequency
             const int i = x + y * w;
             const int opposite = (w - x) % w + (h - y) % h * w;
-            gft(x, y) = (std::polar(magnitude[i], phases[i]) + std::polar(magnitude[opposite], -phases[opposite])) * (scale / 2);
+            gft(x, y) = complex(magnitude[i] * std::cos(phases[i]) + magnitude[opposite] * std::cos(phases[opposite]),
+                                magnitude[i] * std::sin(phases[i]) - magnitude[opposite] * std::sin(phases[opposite])) * (scale / 2);
             halfMagnitude(x, y) = alpha * scale * magnitude[i];
         }
     }

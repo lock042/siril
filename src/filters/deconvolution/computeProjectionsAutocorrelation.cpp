@@ -221,9 +221,11 @@ void computeProjectionsAutocorrelation(img_t<T>& acProjections, const img_t<T>& 
                 norm += v * v;
             norm = std::sqrt(norm);
 
-            // normalize
-            for (T& v : proj1d)
-                v /= norm;
+            // normalize, unless there is no signal at all
+            if (norm > T(0.)) {
+                for (T& v : proj1d)
+                    v /= norm;
+            }
 
             // compute autocorrelation of the projection
             std::vector<T> autocorrelation;

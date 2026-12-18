@@ -33,6 +33,7 @@ siril-1.5.0
 * Fixed Moffat PSFs not having the requested FWHM, in deconvolution and star synthesis: they were too narrow for beta above 1.55, by a third for beta = 3
 * Fixed the Richardson-Lucy stopping criterion, which depended on the gradient descent step size and usually stopped after one iteration or never: it now detects ringing, and stops before dark rings cover more than a given percentage of the surroundings of bright structures (default 0.2). Values used with -stop= in existing scripts need to be updated
 * Fixed the multi-scale option of the l0 descent blind PSF estimation, whose downsampled images were blank or random
+* Fixed the spectral irregularity PSF estimation selecting its result almost at random, often mirrored: candidate PSFs were compared without deconvolving the image. It also no longer reads outside of images smaller than 150 pixels
 * Fixed blind PSF estimation results depending on the number of threads, or changing between runs when the l0 descent kernel had to be centered
 
 **Improvements**
