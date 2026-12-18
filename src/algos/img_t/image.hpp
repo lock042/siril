@@ -395,6 +395,10 @@ public:
             SliceSize nextsize = {next_good_size(w), next_good_size(h)};
             best.width = (static_cast<float>(nextsize.width) / imgsize.width < 1.1f) ? nextsize.width : imgsize.width;
             best.height = (static_cast<float>(nextsize.height) / imgsize.height < 1.1f) ? nextsize.height : imgsize.height;
+            // The caller takes the overlaps off the slice size: allow for them, otherwise a
+            // sliver of the image a few pixels wide would be processed as a separate slice
+            best.width = std::max(best.width, w + 2 * K);
+            best.height = std::max(best.height, h + 2 * K);
             return best;
         }
     }
