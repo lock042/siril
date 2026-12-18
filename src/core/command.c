@@ -2672,8 +2672,12 @@ int process_seqdeconvolve(int nb, nonblind_t type) {
 	if (!seq) {
 		return CMD_SEQUENCE_NOT_FOUND;
 	}
-	estk_data* data = calloc(1, sizeof(estk_data));
-	reset_conv_args(data);
+	estk_data* data = alloc_estk_data();
+	if (!data) {
+		if (!check_seq_is_comseq(seq))
+			free_sequence(seq, TRUE);
+		return CMD_ALLOC_ERROR;
+	}
 
 	int ret = parse_deconvolve(2, nb, data, type);
 	if (ret == CMD_OK){
@@ -2684,7 +2688,7 @@ int process_seqdeconvolve(int nb, nonblind_t type) {
 
 	if (!check_seq_is_comseq(seq))
 		free_sequence(seq, TRUE);
-	free(data);
+	data->destroy_fn(data);
 	return ret;
 }
 

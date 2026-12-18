@@ -35,6 +35,8 @@ siril-1.5.0
 * Fixed the multi-scale option of the l0 descent blind PSF estimation, whose downsampled images were blank or random
 * Fixed the spectral irregularity PSF estimation selecting its result almost at random, often mirrored: candidate PSFs were compared without deconvolving the image. The deconvolution dialog now uses a regularization of 3000 for it, like makepsf, instead of 15. It also no longer reads outside of images smaller than 150 pixels
 * Fixed the Frobenius norm of the Hessian regularization of Richardson-Lucy deconvolution (rl -fh), which did not reduce noise at all and brightened curved areas. Results differ from previous versions
+* Fixed a crash at the end of the seqrl, seqsb and seqwiener commands
+* Fixed asymmetric PSFs being flipped vertically in deconvolution: when made by one command and used by another on images with a TOP-DOWN row order, and on images without a ROWORDER keyword, or every other image for sequences of these
 * Fixed makepsf blind -lambda= having opposite meanings for the two methods: with -l0 it now takes the same values as in the deconvolution dialog (default 3000). Scripts using -l0 with values below 1 must use the inverse
 * Blind PSF estimation with the l0 method is now multi-scale by default. Use makepsf blind -singlescale, or untick Multiscale in the dialog, for the previous behaviour
 * Fixed blind PSF estimation results depending on the number of threads, or changing between runs when the l0 descent kernel had to be centered

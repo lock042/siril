@@ -43,7 +43,6 @@ typedef enum { BOTTOM_UP, TOP_DOWN, UNDEFINED } orientation_t;
 
 EXTERNC typedef struct estk_data {
     destructor destroy_fn;
-    orientation_t kernelorientation;
     float* fdata; // Reference only, the struct does not own fdata and must not free it
     fits *fit;    // Reference to the FITS image being processed
     unsigned rx;
