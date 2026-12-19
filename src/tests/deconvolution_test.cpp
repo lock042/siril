@@ -600,7 +600,7 @@ Test(deconvolution, rl_negative_pixels) {
 		f(10, 10) = -0.5f; // an outlier
 		for (regtype_t reg : { REG_NONE_MULT, REG_TV_MULT, REG_FH_MULT, REG_WAVELET_MULT }) {
 			img_t<float> x(f);
-			cr_assert(fft_richardson_lucy(&x[0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 60, 0.f, 1, reg, 0.001f, 0, 2.5f, 0) == 0);
+			cr_assert(fft_richardson_lucy(&x[0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 60, 0.f, 1, reg, 0.001f, 0, 2.5f, 0, nullptr, 0, 0) == 0);
 			cr_assert(x.min() > -0.2f && x.max() < 6.f, "kernel %d, regularization %d: from %g to %g", ks, reg, x.min(), x.max());
 			cr_assert(std::fabs(x.sum() - f.sum()) < 0.05f * f.sum() + 1.f, "kernel %d, regularization %d: sum %g instead of %g", ks, reg, x.sum(), f.sum());
 		}
@@ -641,7 +641,7 @@ Test(deconvolution, slices) {
 					split_bregman(&x[0], w, h, 1, &K[0], ks, 1, 0.f, 3, 1);
 				else
 					fft_richardson_lucy(&x[0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 5, 0.f, 1,
-							method == 2 ? REG_NONE_MULT : REG_WAVELET_MULT, 0.001f, 0, 2.5f, 0);
+							method == 2 ? REG_NONE_MULT : REG_WAVELET_MULT, 0.001f, 0, 2.5f, 0, nullptr, 0, 0);
 			}
 			// the borders of the image depend on its opposite side
 			const double d = max_diff(results[0], results[1], std::min(2 * ks, 120));
@@ -719,7 +719,7 @@ Test(deconvolution, borders) {
 			else if (method == 1)
 				split_bregman(&x[0], x.w, x.h, 1, &K[0], ks, 1, 1.f / 2000.f, 3, 1);
 			else
-				fft_richardson_lucy(&x[0], x.w, x.h, 1, &K[0], ks, 1, 1.f, 30, 0.f, 1, REG_NONE_MULT, 0.f, 0, 0.f, 0);
+				fft_richardson_lucy(&x[0], x.w, x.h, 1, &K[0], ks, 1, 1.f, 30, 0.f, 1, REG_NONE_MULT, 0.f, 0, 0.f, 0, nullptr, 0, 0);
 			return x;
 		};
 		const double best = border_error(crop(solve(blurred), x0, y0, w, h), sharp, ks / 2);
@@ -762,7 +762,7 @@ Test(deconvolution, stopping_criterion_slices) {
 			results[i] = f;
 			com.pref.max_slice_size = i ? 512 : 0;
 			cr_assert((count_slices(f, 2 * ks) > 1) == (i > 0), "kernel %d: wrong number of slices", ks);
-			fft_richardson_lucy(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f, 12, 1.f, 1, REG_NONE_MULT, 0.f, i < 2, 0.f, 0);
+			fft_richardson_lucy(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f, 12, 1.f, 1, REG_NONE_MULT, 0.f, i < 2, 0.f, 0, nullptr, 0, 0);
 		}
 		const double d = max_diff(results[0], results[1], 2 * ks);
 		cr_assert(d < 0.01, "kernel %d: slices differ from the whole image by %g", ks, d);
@@ -772,7 +772,7 @@ Test(deconvolution, stopping_criterion_slices) {
 		bool same = false;
 		for (int iterations = 1; iterations < 12 && !same; iterations++) {
 			img_t<float> x(f);
-			fft_richardson_lucy(&x[0], w, h, 1, &K[0], ks, 1, 1.f, iterations, 1.f, 1, REG_NONE_MULT, 0.f, 0, 0.f, 0);
+			fft_richardson_lucy(&x[0], w, h, 1, &K[0], ks, 1, 1.f, iterations, 1.f, 1, REG_NONE_MULT, 0.f, 0, 0.f, 0, nullptr, 0, 0);
 			same = max_diff(x, results[1]) == 0.0;
 		}
 		cr_assert(same, "kernel %d: slices have different numbers of iterations", ks);
@@ -806,7 +806,7 @@ Test(deconvolution, star_protection) {
 		for (int i = 0; i < 3; i++) {
 			results[i] = f;
 			com.pref.max_slice_size = i == 2 ? 512 : 0;
-			fft_richardson_lucy(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 15, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, i > 0);
+			fft_richardson_lucy(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 15, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, i > 0, nullptr, 0, 0);
 			long count = 0;
 			for (int j = 0; j < f.size; j++) {
 				flux[i] += results[i][j] - background;
@@ -882,7 +882,7 @@ Test(deconvolution, psf_from_stars) {
 			long dark[2] = { 0 };
 			for (int k = 0; k < 2; k++) {
 				img_t<float> x(f);
-				fft_richardson_lucy(&x[0], w, h, 1, k ? &exact[0] : &K[0], ks, 1, 1.f / 1000.f, 30, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, 0);
+				fft_richardson_lucy(&x[0], w, h, 1, k ? &exact[0] : &K[0], ks, 1, 1.f / 1000.f, 30, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, 0, nullptr, 0, 0);
 				cr_assert(x.max() > 1.2f, "stars were not sharpened");
 				for (int y = 0; y < h; y++)
 					for (int i = 0; i < w; i++) {
@@ -974,7 +974,7 @@ Test(deconvolution, channels) {
 		makegaussian(&K[c * ks * ks], ks, widths[c] * 2.3548f, 1.f, 0.f, 0.f, 1.f, 0.f);
 	}
 	auto solve = [&](std::vector<float> x, int iterations, bool stop) {
-		fft_richardson_lucy(x.data(), w, h, 3, K.data(), ks, 3, 1.f, iterations, 1.f, 1, REG_NONE_MULT, 0.f, stop, 0.f, 0);
+		fft_richardson_lucy(x.data(), w, h, 3, K.data(), ks, 3, 1.f, iterations, 1.f, 1, REG_NONE_MULT, 0.f, stop, 0.f, 0, nullptr, 0, 0);
 		return x;
 	};
 	const std::vector<float> stopped = solve(image, 15, true);
@@ -1007,7 +1007,7 @@ Test(deconvolution, saturated_stars) {
 		img_t<float> results[2];
 		for (int i = 0; i < 2; i++) {
 			results[i] = f;
-			fft_richardson_lucy(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 20, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, i);
+			fft_richardson_lucy(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 20, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, i, nullptr, 0, 0);
 		}
 		// brightness of the centre relatively to the brightest pixel of the star
 		double centre[2];
@@ -1048,6 +1048,157 @@ Test(deconvolution, threaded_fft) {
 		out.map(out * (1.f / ((float) w * h)));
 		cr_assert(max_diff(in, out) < 1e-5, "%dx%dx%d: round trip error %g", w, h, d, max_diff(in, out));
 	}
+}
+
+// Elongated kernel that depends on the position
+static void fill_kernel(float *kernel, int ks, double x, double y) {
+	const int r = ks / 2;
+	double sum = 0.0;
+	for (int j = -r, i = 0; j <= r; j++)
+		for (int k = -r; k <= r; k++, i++) {
+			const double u = k + 0.4 * j * x - 0.3 * x, v = j * (1.0 + 0.5 * y) + 0.2 * y;
+			sum += kernel[i] = std::exp(-(u * u + v * v) / (2.0 + x));
+		}
+	for (int i = 0; i < ks * ks; i++)
+		kernel[i] /= sum;
+}
+
+static void fill_test_field(psf_field& field, int w, int h, int ks, double step, bool constant) {
+	field.set_grid(w, h, 1, step);
+	field.ks = field.profile_size = ks;
+	field.kernels.resize((size_t) field.nx * field.ny * ks * ks);
+	field.profiles.resize(ks * ks);
+	fill_kernel(&field.profiles[0], ks, 0.5, 0.5);
+	for (int j = 0; j < field.ny; j++)
+		for (int i = 0; i < field.nx; i++)
+			fill_kernel(field.kernel(0, i, j), ks, constant ? 0.5 : i / (field.nx - 1.0), constant ? 0.5 : j / (field.ny - 1.0));
+}
+
+Test(deconvolution, varying_blur) {
+	const int w = 223, h = 190, ks = 9, r = ks / 2;
+	const img_t<float> f = make_noise(w, h, 1.f), g = make_noise(w, h, 2.f);
+	auto dot = [](const img_t<float>& a, const img_t<float>& b) {
+		return std::inner_product(a.data.begin(), a.data.end(), b.data.begin(), 0.0);
+	};
+	{ // the same PSF everywhere
+		psf_field field;
+		fill_test_field(field, w, h, ks, 60.0, true);
+		img_t<float> a(w, h), b(w, h);
+		const img_t<float> K = field.profile(0);
+		deconvolve::uniform_blur<float> uniform(K, a);
+		deconvolve::varying_blur<float> varying(field, 0, w, h, 0, 0);
+		uniform.convolve(f, a);
+		varying.convolve(f, b);
+		cr_assert(max_diff(a, b) < 1e-5, "convolution: %g", max_diff(a, b));
+		uniform.correlate(f, a);
+		varying.correlate(f, b);
+		cr_assert(max_diff(a, b) < 1e-5, "correlation: %g", max_diff(a, b));
+	}
+	psf_field field;
+	fill_test_field(field, w, h, ks, 60.0, false);
+	deconvolve::varying_blur<float> blur(field, 0, w, h, 0, 0);
+	img_t<float> Hf(w, h), Hg(w, h);
+	blur.convolve(f, Hf);
+	blur.correlate(g, Hg);
+	const double scale = std::sqrt(dot(f, f) * dot(g, g));
+	cr_assert(std::fabs(dot(Hf, g) - dot(f, Hg)) < 1e-6 * scale, "not the adjoint: %g", (dot(Hf, g) - dot(f, Hg)) / scale);
+
+	// points at and between nodes: sum of 1, and the shape of the nodes around them
+	for (int i : { 0, 1 }) {
+		const int x0 = i ? 82 : std::lround(field.step_x()), y0 = std::lround(field.step_y());
+		img_t<float> point(w, h), out(w, h);
+		point.set_value(0.f);
+		point(x0, y0) = 1.f;
+		blur.convolve(point, out);
+		cr_assert(std::fabs(std::accumulate(out.data.begin(), out.data.end(), 0.0) - 1.0) < 1e-5);
+		const double tx = x0 / field.step_x() - 1.0, ty = y0 / field.step_y() - 1.0;
+		for (int y = -r; y <= r; y++)
+			for (int x = -r; x <= r; x++) {
+				const int k = (y + r) * ks + x + r;
+				const double left = tx < 0 ? 0.0 : 1.0 - tx;
+				double expected = 0.0;
+				expected += left * field.kernel(0, 1, 1)[k] + (tx < 0 ? 1.0 : tx) * field.kernel(0, tx < 0 ? 1 : 2, 1)[k];
+				cr_assert(std::fabs(out(x0 + x, y0 + y) - expected) < 3e-3 + std::fabs(ty) * 0.05, "(%d, %d): %g instead of %g", x, y, out(x0 + x, y0 + y), expected);
+			}
+	}
+
+	// the result must not depend on the number of threads
+	com.max_thread = 5;
+	deconvolve::varying_blur<float> threaded(field, 0, w, h, 0, 0);
+	img_t<float> other(w, h);
+	threaded.convolve(f, other);
+	cr_assert(max_diff(Hf, other) == 0.0);
+	threaded.correlate(g, other);
+	cr_assert(max_diff(Hg, other) == 0.0);
+
+	// A part of the image, as with slices, and the same one from a flipped image, as with ROIs
+	const int x0 = 35, y0 = 48, pw = 120, ph = 95;
+	const img_t<float> part = crop(f, x0, y0, pw, ph), expected = crop(Hf, x0, y0, pw, ph);
+	img_t<float> out(pw, ph);
+	deconvolve::varying_blur<float>(field, 0, pw, ph, x0, y0).convolve(part, out);
+	cr_assert(max_diff(out, expected, ks) < 1e-5, "part: %g", max_diff(out, expected, ks));
+	auto flip = [](const img_t<float>& in) {
+		img_t<float> flipped(in.w, in.h);
+		for (int y = 0; y < in.h; y++)
+			std::copy_n(&in[(size_t) y * in.w], in.w, &flipped[(size_t) (in.h - 1 - y) * in.w]);
+		return flipped;
+	};
+	field.flip();
+	deconvolve::varying_blur<float>(field, 0, pw, ph, x0, h - y0 - ph).convolve(flip(part), out);
+	cr_assert(max_diff(flip(out), expected, ks) < 1e-5, "flipped part: %g", max_diff(flip(out), expected, ks));
+}
+
+// Stars that are larger and elongated on one side must become round and of the same size
+Test(deconvolution, varying_psf_from_stars) {
+	const int w = 900, h = 700, r = 24;
+	const float background = 0.02f, sigma = 0.0002f;
+	com.max_thread = 4;
+	img_t<float> f(w, h);
+	f.set_value(background);
+	std::mt19937 generator(11);
+	std::uniform_real_distribution<float> uniform;
+	std::vector<star_psf::position> positions;
+	auto width = [&](double x) { return 3.0 + 2.5 * x / w; }; // along x, 3 along y
+	for (int i = 0; i < 160; i++) {
+		const float x0 = uniform(generator) * w, y0 = uniform(generator) * h;
+		const float peak = 0.5f * std::pow(uniform(generator), 2.f) + 0.02f;
+		positions.push_back({ x0, y0 });
+		const float ax = width(x0) / 2.f / std::sqrt(std::pow(2.f, 1.f / 3.f) - 1.f), ay = width(0) / 2.f / std::sqrt(std::pow(2.f, 1.f / 3.f) - 1.f);
+		for (int y = std::max(0, (int) y0 - r); y < std::min(h, (int) y0 + r); y++)
+			for (int x = std::max(0, (int) x0 - r); x < std::min(w, (int) x0 + r); x++)
+				f(x, y) += peak * std::pow(1.f + std::pow((x - x0) / ax, 2.f) + std::pow((y - y0) / ay, 2.f), -3.f);
+	}
+	f.map(img::min(1.f, f + make_noise(w, h, sigma)));
+	const star_psf::profile_model model(f, positions, 3.8);
+	cr_assert(model.valid(), "%d stars", model.nb_stars());
+	cr_assert(model.get_order() >= 1 && model.get_order() <= 3, "order %d", model.get_order());
+	psf_field field;
+	field.set_grid(w, h, 1, 150.0);
+	field.ks = field.profile_size = model.get_size();
+	field.kernels.resize((size_t) field.nx * field.ny * field.ks * field.ks);
+	field.profiles.resize(field.ks * field.ks);
+	const star_psf::field_summary summary = star_psf::fill_field(field, 0, model);
+	cr_assert(std::fabs(summary.smallest - 3.0) < 0.2 && std::fabs(summary.elongation - width(w) / 3.0) < 0.2,
+			"smallest %g, elongation %g", summary.smallest, summary.elongation);
+
+	std::vector<float> average(field.ks * field.ks, 0.f);
+	for (size_t i = 0; i < field.kernels.size(); i++)
+		average[i % average.size()] += field.kernels[i] / (field.nx * field.ny);
+	img_t<float> x[2] = { f, f };
+	for (int k = 0; k < 2; k++)
+		fft_richardson_lucy(&x[k][0], w, h, 1, average.data(), field.ks, 1, 1.f / 1000.f, 40, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, 1, k ? &field : nullptr, 0, 0);
+	double elongation[3];
+	for (int k = 0; k < 3; k++) {
+		const star_psf::profile_model result(k < 2 ? x[k] : f, positions, k < 2 ? 2.5 : 3.8);
+		cr_assert(result.valid());
+		std::vector<float> profile(result.get_size() * result.get_size());
+		result.evaluate(0.9, 0.0, profile.data());
+		elongation[k] = star_psf::measure_profile(profile.data(), result.get_size()).elongation;
+	}
+	cr_assert(elongation[1] - 1.0 < 0.5 * (elongation[2] - 1.0) && elongation[0] - 1.0 > 0.8 * (elongation[2] - 1.0), "elongation of stars %g, with the same PSF everywhere %g, varying %g", elongation[2], elongation[0], elongation[1]);
+
+	const star_psf::profile_model empty(f, { { 100.0, 100.0 } }, 3.0);
+	cr_assert_not(empty.valid());
 }
 
 #ifdef _OPENMP

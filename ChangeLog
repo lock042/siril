@@ -40,6 +40,7 @@ siril-1.5.0
 * Fixed the Frobenius norm of the Hessian regularization of Richardson-Lucy deconvolution (rl -fh), which did not reduce noise at all and brightened curved areas. Results differ from previous versions
 * Fixed a crash at the end of the seqrl, seqsb and seqwiener commands
 * Fixed asymmetric PSFs being flipped vertically in deconvolution: when made by one command and used by another on images with a TOP-DOWN row order, and on images without a ROWORDER keyword, or every other image for sequences of these
+* Fixed deconvolution previews of a region using a vertically mirrored PSF, if it was made from the whole image
 * Fixed Richardson-Lucy deconvolution of sequences with the multiplicative method ignoring regularization after the first image
 * Fixed strong Total Variation regularization of Richardson-Lucy deconvolution adding artefacts to smooth areas
 * Fixed Richardson-Lucy deconvolution with the multiplicative method diverging on images with negative pixels, for example after background subtraction
@@ -66,6 +67,7 @@ siril-1.5.0
 * Added a wavelet regularization to Richardson-Lucy deconvolution (rl -wavelet -sigma=), which sharpens stars without amplifying the noise of the background
 * Added an option to process the channels of colour images separately in deconvolution, each with its own PSF, in the dialog and with -independent for makepsf, rl, sb, wiener and the sequence commands: it avoids coloured rings around bright stars
 * Improved deconvolution PSFs made from stars, which caused dark rings around them. The profile of stars is now measured on all of them together, and the PSF is narrower than it, for stars to become smaller instead of points
+* Added PSFs that vary across the image to Richardson-Lucy deconvolution, for images whose stars are larger or elongated away from the centre: stars become round and of about the same size everywhere. In the dialog with PSFs from stars, and with -varying for rl, seqrl and makepsf stars
 * Added an option to protect stars from ringing to Richardson-Lucy deconvolution, in the dialog and with rl -dering: pixels around stars can no longer become darker than the local background
 * Made the regularization of Richardson-Lucy deconvolution several times faster, with less memory for Total Variation
 * Made blind PSF estimation about 6 to 20 times faster, and reduced its memory usage

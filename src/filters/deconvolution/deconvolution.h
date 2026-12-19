@@ -43,6 +43,9 @@ typedef enum { PROFILE_GAUSSIAN, PROFILE_MOFFAT, PROFILE_DISK, PROFILE_AIRY } pr
 typedef enum { REG_TV_GRAD, REG_WAVELET_GRAD, REG_NONE_GRAD, REG_FH_GRAD, REG_TV_MULT, REG_WAVELET_MULT, REG_NONE_MULT, REG_FH_MULT } regtype_t;
 typedef enum { BOTTOM_UP, TOP_DOWN, UNDEFINED } orientation_t;
 
+// PSF that changes across the image, in varying_psf.hpp
+typedef struct psf_field psf_field;
+
 EXTERNC typedef struct estk_data {
     destructor destroy_fn;
     float* fdata; // Reference only, the struct does not own fdata and must not free it
@@ -107,6 +110,7 @@ EXTERNC typedef struct estk_data {
     char* savepsf_filename; // for the makepsf -savepsf= option
     gboolean recalc_ks; // PSF from stars: increase the size if needed
     gboolean independent_channels; // colour images: make a PSF for each channel and deconvolve them separately, instead of only the luminance
+    gboolean varying_psf; // PSF from stars, Richardson-Lucy only: the PSF changes across the image
     // Measured when making a PSF from stars
     int nb_star_psfs; // number of channels, 0 if it was not done
     float star_fwhm[3];
@@ -138,6 +142,7 @@ EXTERNC int estimate_only_image_hook(struct generic_img_args *args, fits *fit, i
 
 /* Processing functions implemented in filters/deconvolution.c */
 EXTERNC void     reset_conv_kernel(void);
+EXTERNC gboolean previous_psf_is_varying(void);
 EXTERNC void     reset_conv_args(estk_data *args);
 EXTERNC int      load_kernel(gchar *filename, estk_data *args);
 EXTERNC int      save_kernel(gchar *filename, estk_data *args);
@@ -148,5 +153,11 @@ EXTERNC float *estimate_kernel(estk_data *args, int max_threads);
 EXTERNC float *gf_estimate_kernel(estk_data *args, int max_threads);
 EXTERNC float *estimate_kernel_from_stars(estk_data *args, int channels);
 EXTERNC int split_bregman(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int iters, int max_threads);
-EXTERNC int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold, int protect_stars);
+EXTERNC int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold, int protect_stars, const psf_field *field, int field_x, int field_y);
+/* PSF that varies, from the stars of args->fit. Returns NULL if there are not enough of them. *kernel gets the average PSF, of size args->ks */
+EXTERNC psf_field *make_psf_field(estk_data *args, int channels, float **kernel);
+EXTERNC psf_field *psf_field_ref(psf_field *field);
+EXTERNC void psf_field_unref(psf_field *field);
+EXTERNC void psf_field_flip(psf_field *field);
+EXTERNC gboolean psf_field_matches(const psf_field *field, int width, int height, int channels);
 EXTERNC int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float sigma, int max_threads);

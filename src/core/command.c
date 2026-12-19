@@ -2229,6 +2229,9 @@ int process_makepsf(int nb) {
 					siril_log_message(_("symmetric kernel\n"));
 					data->symkern = TRUE;
 				}
+				else if (!g_strcmp0(arg, "-varying")) {
+					data->varying_psf = TRUE;
+				}
 				else if (!g_strcmp0(arg, "-independent")) {
 					data->independent_channels = TRUE;
 				}
@@ -2600,6 +2603,9 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 		else if (!g_strcmp0(arg, "-independent")) {
 			data->independent_channels = TRUE;
 		}
+		else if (type == DECONV_RL && !g_strcmp0(arg, "-varying")) {
+			data->varying_psf = TRUE;
+		}
 		else if (!g_strcmp0(arg, "-luminance")) {
 			data->independent_channels = FALSE;
 			luminance = TRUE;
@@ -2652,8 +2658,17 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 	gboolean has_stars = (com.stars && com.stars[0]);
 	g_rw_lock_reader_unlock(&com.stars_lock);
 
+	if (kernel_loaded && data->varying_psf) {
+		siril_log_error(_("Error: a PSF that varies across the image is made from its stars, it can't be loaded, aborting.\n"));
+		return CMD_ARG_ERROR;
+	}
+
 	if (kernel_loaded)
 		data->psftype = PSF_PREVIOUS; // use loaded (existing) kernel
+	else if (type == DECONV_RL && previous_psf_is_varying())
+		data->psftype = PSF_PREVIOUS; // made on purpose with makepsf stars -varying. It is made again if needed
+	else if (data->varying_psf)
+		data->psftype = PSF_STARS;
 	else if (has_stars)
 		data->psftype = PSF_STARS; // PSF from stars
 	else if (com.kernel && (com.kernelsize != 0))

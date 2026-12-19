@@ -46,6 +46,7 @@ extern gboolean bad_load;
 extern orientation_t imageorientation;
 extern gboolean next_psf_is_previous;
 static gboolean first_time = TRUE;
+void on_bdeconv_symkern_toggled(GtkCheckButton *button, gpointer user_data);
 static cairo_surface_t *surface = NULL;
 extern int sequence_is_running;
 
@@ -66,7 +67,7 @@ static GtkGrid *bdeconv_manual_stars = NULL, *bdeconv_manual_airy = NULL;
 static GtkLabel *bdeconv_starprofile_text = NULL, *bdeconv_starfwhm_text = NULL, *bdeconv_starratio_text = NULL, *bdeconv_starangle_text = NULL, *bdeconv_starbeta_text = NULL, *bdeconv_iterlabel = NULL, *bdeconv_noiselabel = NULL;
 static GtkCheckButton *bdeconv_psfblind = NULL, *bdeconv_psfstars = NULL, *bdeconv_psfmanual = NULL, *bdeconv_psfprevious = NULL, *bdeconv_psfselection = NULL;
 static GtkSpinButton *bdeconv_ks = NULL, *bdeconv_psfratio = NULL, *bdeconv_psfwhm = NULL, *bdeconv_psfangle = NULL, *bdeconv_psfbeta = NULL, *airy_pixelsize = NULL, *airy_wl = NULL, *airy_fl = NULL, *airy_diameter = NULL, *airy_obstruction = NULL, *bdeconv_gflambda = NULL, *bdeconv_gamma = NULL, *bdeconv_iters = NULL, *bdeconv_lambdaratio = NULL, *bdeconv_lambdamin = NULL, *bdeconv_scalefactor = NULL, *bdeconv_upsampleblur = NULL, *bdeconv_downsampleblur = NULL, *bdeconv_kthresh = NULL, *bdeconv_kl1 = NULL, *bdeconv_finaliters = NULL, *bdeconv_alpha = NULL, *bdeconv_stopcriterion = NULL, *bdeconv_stepsize = NULL, *bdeconv_noisethreshold = NULL;
-static GtkCheckButton *bdeconv_multiscale = NULL, *bdeconv_betterkernel = NULL, *bdeconv_symkern = NULL, *bdeconv_stopping_toggle = NULL, *bdeconv_auto_alpha = NULL, *bdeconv_protect_stars = NULL, *bdeconv_seqapply = NULL, *bdeconv_independent = NULL;
+static GtkCheckButton *bdeconv_multiscale = NULL, *bdeconv_betterkernel = NULL, *bdeconv_symkern = NULL, *bdeconv_varying = NULL, *bdeconv_stopping_toggle = NULL, *bdeconv_auto_alpha = NULL, *bdeconv_protect_stars = NULL, *bdeconv_seqapply = NULL, *bdeconv_independent = NULL;
 static GtkWidget *bdeconv_control_window = NULL, *bdeconv_advanced = NULL;
 
 // Types of image in the dialog, in the order of the list
@@ -159,6 +160,7 @@ void bdeconv_dialog_init_statics() {
 		bdeconv_multiscale = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_multiscale"));
 		bdeconv_betterkernel = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_betterkernel"));
 		bdeconv_symkern = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_symkern"));
+		bdeconv_varying = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_varying"));
 		bdeconv_stopping_toggle = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_stopping_toggle"));
 		bdeconv_auto_alpha = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_auto_alpha"));
 		bdeconv_protect_stars = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_protect_stars"));
@@ -217,7 +219,8 @@ estk_data *bdeconv_fill_estk_from_gui() {
 	// Flags
 	args->better_kernel = siril_toggle_get_active(GTK_WIDGET(bdeconv_betterkernel));
 	args->multiscale = siril_toggle_get_active(GTK_WIDGET(bdeconv_multiscale));
-	args->symkern = siril_toggle_get_active(GTK_WIDGET(bdeconv_symkern));
+	args->varying_psf = siril_toggle_get_active(GTK_WIDGET(bdeconv_varying));
+	args->symkern = !args->varying_psf && siril_toggle_get_active(GTK_WIDGET(bdeconv_symkern));
 	args->independent_channels = siril_toggle_get_active(GTK_WIDGET(bdeconv_independent));
 	args->recalc_ks = TRUE; // the size in the dialog is the minimum for a PSF from stars
 
@@ -245,6 +248,8 @@ estk_data *bdeconv_fill_estk_from_gui() {
 	return args;
 }
 
+static gboolean resetting = FALSE; // the PSF must not be made again
+
 gboolean reset_conv_controls(gpointer user_data) {
 	estk_data *args_ptr = (estk_data *)user_data;
 	if (!args_ptr) return FALSE;
@@ -257,6 +262,9 @@ gboolean reset_conv_controls(gpointer user_data) {
 	siril_toggle_set_active(GTK_WIDGET(bdeconv_multiscale), args_ptr->multiscale);
 	siril_toggle_set_active(GTK_WIDGET(args_ptr->psftype == PSF_STARS ? bdeconv_psfstars : bdeconv_psfblind), TRUE);
 	siril_toggle_set_active(GTK_WIDGET(bdeconv_independent), args_ptr->independent_channels);
+	resetting = TRUE;
+	siril_toggle_set_active(GTK_WIDGET(bdeconv_varying), args_ptr->varying_psf);
+	resetting = FALSE;
 	gtk_spin_button_set_value(bdeconv_gflambda, args_ptr->intermediatedeconvolutionweight);
 	gtk_spin_button_set_value(bdeconv_lambdaratio, args_ptr->lambda_ratio);
 	gtk_spin_button_set_value(bdeconv_lambdamin, args_ptr->lambda_min);
@@ -736,7 +744,7 @@ static void show_star_psf(const estk_data *data) {
 		gtk_label_set_text(labels[i], text->str);
 		g_string_free(text, TRUE);
 	}
-	gtk_label_set_text(bdeconv_starprofile_text, _("Moffat"));
+	gtk_label_set_text(bdeconv_starprofile_text, previous_psf_is_varying() ? _("Varying (average)") : _("Moffat"));
 }
 
 /* Idle function for deconvolution */
@@ -784,6 +792,12 @@ gboolean estimate_img_idle(gpointer arg) {
 	free_generic_img_args(ga);
 
 	return FALSE;
+}
+
+void on_bdeconv_varying_toggled(GtkCheckButton *button, gpointer user_data) {
+	gtk_widget_set_sensitive(GTK_WIDGET(bdeconv_symkern), !siril_toggle_get_active(GTK_WIDGET(button)));
+	if (!resetting)
+		on_bdeconv_symkern_toggled(NULL, NULL);
 }
 
 void on_bdeconv_symkern_toggled(GtkCheckButton *button, gpointer user_data) {

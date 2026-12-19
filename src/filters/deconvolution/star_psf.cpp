@@ -27,10 +27,12 @@ extern "C" {
 }
 #include "filters/deconvolution/deconvolution.h"
 #include "filters/deconvolution/star_psf.hpp"
+#include "filters/deconvolution/varying_psf.hpp"
 
 // Approximate positions and size of the stars of args->fit: the ones already detected if they
-// come from this image, or by looking for them
-static bool find_stars(const estk_data *args, std::vector<star_psf::position>& positions, double& fwhm) {
+// come from this image, or by looking for them. If everywhere, look for as many as possible, also in corners
+// where they can be elongated
+static bool find_stars(const estk_data *args, std::vector<star_psf::position>& positions, double& fwhm, bool everywhere = false) {
     const fits *fit = args->fit;
     std::vector<double> widths;
     auto add = [&](psf_star **stars) {
@@ -43,24 +45,27 @@ static bool find_stars(const estk_data *args, std::vector<star_psf::position>& p
         }
     };
     // ROIs and the images of sequences are not the one where com.stars was detected
-    if (!sequence_is_running && gfit && fit->rx == gfit->rx && fit->ry == gfit->ry) {
+    if (!everywhere && !sequence_is_running && gfit && fit->rx == gfit->rx && fit->ry == gfit->ry) {
         g_rw_lock_reader_lock(&com.stars_lock);
         add(com.stars);
         g_rw_lock_reader_unlock(&com.stars_lock);
     }
     if (positions.empty()) {
-        static constexpr int MAX_DETECTED = 2000;
-        siril_log_message(_("No stars detected. Finding suitable non-saturated stars...\n"));
+        const int max_detected = everywhere ? 5000 : 2000;
+        if (!everywhere)
+            siril_log_message(_("No stars detected. Finding suitable non-saturated stars...\n"));
         star_finder_params sfpar = com.pref.starfinder_conf;
         sfpar.min_A = sfpar.max_A = 0.0; // selected later, relatively to the noise and to the maximum of the image
         sfpar.profile = PSF_MOFFAT_BFREE;
+        if (everywhere)
+            sfpar.roundness = std::min(sfpar.roundness, 0.3);
         image input = {};
         input.fit = args->fit;
         input.from_seq = NULL;
         input.index_in_seq = -1;
         int nb_stars = 0;
         const int layer = fit->naxes[2] > 1 ? 1 : 0; // green for colour images
-        psf_star **detected = peaker(&input, layer, &sfpar, &nb_stars, NULL, FALSE, TRUE, MAX_DETECTED, sfpar.profile, com.max_thread);
+        psf_star **detected = peaker(&input, layer, &sfpar, &nb_stars, NULL, FALSE, TRUE, max_detected, sfpar.profile, com.max_thread);
         if (detected && nb_stars > 0)
             add(detected);
         free_fitted_stars(detected);
@@ -70,6 +75,24 @@ static bool find_stars(const estk_data *args, std::vector<star_psf::position>& p
     std::nth_element(widths.begin(), widths.begin() + widths.size() / 2, widths.end());
     fwhm = widths[widths.size() / 2];
     return true;
+}
+
+// A channel of args->fdata, or the luminance if there must be only one
+static img_t<float> get_channel(const estk_data *args, int channels, int c) {
+    const int size = args->rx * args->ry;
+    img_t<float> f(args->rx, args->ry);
+    const float *data = args->fdata + (size_t) c * size;
+    if (channels == (int) args->nchans) {
+        std::copy(data, data + size, f.data.begin());
+    } else {
+        for (int i = 0; i < size; i++) {
+            float sum = 0.f;
+            for (unsigned k = 0; k < args->nchans; k++)
+                sum += args->fdata[(size_t) k * size + i];
+            f[i] = sum / args->nchans;
+        }
+    }
+    return f;
 }
 
 // Makes a PSF with the given number of channels, 1 or the number of channels of the image, from its stars.
@@ -83,22 +106,10 @@ extern "C" float *estimate_kernel_from_stars(estk_data *args, int channels) {
         siril_log_error(advice);
         return NULL;
     }
-    const int w = args->rx, h = args->ry, size = w * h;
+    const int w = args->rx, h = args->ry;
     std::vector<star_psf::moffat> models;
     for (int c = 0; c < channels; c++) {
-        img_t<float> f(w, h);
-        const float *data = args->fdata + (size_t) c * size;
-        if (channels == (int) args->nchans) {
-            std::copy(data, data + size, f.data.begin());
-        } else { // luminance
-            for (int i = 0; i < size; i++) {
-                float sum = 0.f;
-                for (unsigned k = 0; k < args->nchans; k++)
-                    sum += args->fdata[(size_t) k * size + i];
-                f[i] = sum / args->nchans;
-            }
-        }
-        models.push_back(star_psf::fit(f, positions, fwhm));
+        models.push_back(star_psf::fit(get_channel(args, channels, c), positions, fwhm));
     }
     // a channel without stars gets the PSF of another one
     const auto valid = std::find_if(models.begin(), models.end(), [](const star_psf::moffat& m) { return m.nb_stars > 0; });
@@ -148,4 +159,71 @@ extern "C" float *estimate_kernel_from_stars(estk_data *args, int channels) {
     for (int c = 0; c < channels; c++)
         psfs[c].fill(kernel + (size_t) c * args->ks * args->ks, args->ks);
     return kernel;
+}
+
+extern "C" psf_field *make_psf_field(estk_data *args, int channels, float **kernel) {
+    static constexpr double STEP = 150.0; // pixels between the positions where the PSF is computed
+    std::vector<star_psf::position> positions;
+    double fwhm;
+    *kernel = NULL;
+    siril_log_message(_("Looking for stars in the whole image...\n"));
+    std::vector<star_psf::profile_model> models;
+    if (find_stars(args, positions, fwhm, true))
+        for (int c = 0; c < channels; c++)
+            models.emplace_back(get_channel(args, channels, c), positions, fwhm);
+    if (models.empty() || std::any_of(models.begin(), models.end(), [](const star_psf::profile_model& m) { return !m.valid(); })) {
+        siril_log_warning(_("Warning: there are fewer than %d suitable stars, not enough to measure how the PSF varies. Using the same PSF for the whole image.\n"), star_psf::profile_model::MIN_STARS);
+        return NULL;
+    }
+    if (args->symkern)
+        siril_log_warning(_("Warning: a PSF that varies is never made symmetric\n"));
+    psf_field *field = new psf_field;
+    field->set_grid(args->rx, args->ry, channels, STEP);
+    field->profile_size = models[0].get_size();
+    field->ks = args->recalc_ks ? field->profile_size : args->ks;
+    if (field->ks < field->profile_size)
+        siril_log_warning(_("Warning: a PSF size of %d is too small for these stars. The recommended size is %d.\n"), field->ks, field->profile_size);
+    const size_t pixels = (size_t) field->ks * field->ks, nodes = (size_t) field->nx * field->ny;
+    field->kernels.resize(pixels * nodes * channels);
+    field->profiles.resize((size_t) field->profile_size * field->profile_size * channels);
+    *kernel = (float *) calloc(pixels * channels, sizeof(float));
+    if (!*kernel) {
+        PRINT_ALLOC_ERR;
+        delete field;
+        return NULL;
+    }
+    for (int c = 0; c < channels; c++) {
+        const star_psf::field_summary s = star_psf::fill_field(*field, c, models[c]);
+        if (channels > 1)
+            siril_log_message(_("Channel #%d: PSF from %d stars, with a FWHM between %.2f and %.2f px depending on the position, elongation up to %.2f. They will be reduced to about %.2f px\n"),
+                    c, models[c].nb_stars(), s.smallest, s.largest, s.elongation, s.target);
+        else
+            siril_log_message(_("PSF from %d stars, with a FWHM between %.2f and %.2f px depending on the position, elongation up to %.2f. They will be reduced to about %.2f px\n"),
+                    models[c].nb_stars(), s.smallest, s.largest, s.elongation, s.target);
+        siril_log_debug("polynomials of order %d\n", models[c].get_order());
+        for (size_t i = 0; i < nodes * pixels; i++)
+            (*kernel)[c * pixels + i % pixels] += field->kernels[(c * nodes) * pixels + i] / nodes;
+    }
+    args->ks = field->ks;
+    return field;
+}
+
+extern "C" psf_field *psf_field_ref(psf_field *field) {
+    if (field)
+        field->references++;
+    return field;
+}
+
+extern "C" void psf_field_unref(psf_field *field) {
+    if (field && --field->references == 0)
+        delete field;
+}
+
+extern "C" void psf_field_flip(psf_field *field) {
+    if (field)
+        field->flip();
+}
+
+extern "C" gboolean psf_field_matches(const psf_field *field, int width, int height, int channels) {
+    return field && field->w == width && field->h == height && field->channels == channels;
 }

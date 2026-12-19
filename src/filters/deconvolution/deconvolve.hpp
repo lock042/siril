@@ -35,6 +35,7 @@
 #include "filters/deconvolution/deconvolution.h"
 #include "algos/img_t/image_fft.hpp"
 #include "filters/deconvolution/regularization.hpp"
+#include "filters/deconvolution/varying_psf.hpp"
 
 namespace deconvolve {
     // Wiener filter, for a constant ratio sigma between the power spectra of the noise and of the image.
@@ -380,8 +381,9 @@ namespace deconvolve {
         return true;
     }
 
+    // blur is the convolution by the PSF if it varies. Then K is only used for the size of rings
     template <typename T>
-    void rl_deconvolve_fft(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, regtype_t regtype, float stepsize, T noise_threshold = T(0), ringing_criterion<T> *ringing = nullptr, double protection_noise = -1.0) {
+    void rl_deconvolve_fft(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, regtype_t regtype, float stepsize, T noise_threshold = T(0), ringing_criterion<T> *ringing = nullptr, double protection_noise = -1.0, std::unique_ptr<blur_operator<T>> blur = nullptr) {
         assert(K.w % 2);
         assert(K.h % 2);
         double sliceprogress = (double) f.slices_complete / f.total_slices;
@@ -403,15 +405,8 @@ namespace deconvolve {
         const bool wavelet = regtype == REG_WAVELET_GRAD || regtype == REG_WAVELET_MULT;
 
         img_t<T> ratio(f.w, f.h, f.d);
-        img_t<std::complex<T>> ratio_ft(f.w / 2 + 1, f.h, f.d);
-        const fft::real_plan plan(ratio, ratio_ft, get_fftw_planner_flags());
-
-        // Generate OTF of kernel. The OTF of the flipped kernel is its conjugate.
-        // It includes the normalisation of the inverse transform.
-        img_t<std::complex<T>> K_otf(f.w / 2 + 1, f.h, f.d);
-        ratio.padcirc(K);
-        ratio.map(ratio * (T(K.d) / (K.sum() * T(f.w) * T(f.h))));
-        plan.forward(ratio, K_otf);
+        if (!blur)
+            blur = std::make_unique<uniform_blur<T>>(K, ratio);
 
         img_t<T> est(f.w, f.h, f.d);
         est.map(f);
@@ -433,9 +428,7 @@ namespace deconvolve {
             if (!processing_should_continue())
                 break;
             // Richardson-Lucy iteration
-            plan.forward(est, ratio_ft);
-            ratio_ft.map(ratio_ft * K_otf); // convolve
-            plan.backward(ratio_ft, ratio); // denominator
+            blur->convolve(est, ratio); // denominator
             if (protection)
                 protection->allow_saturation(ratio, f);
             if (wavelet) {
@@ -444,9 +437,7 @@ namespace deconvolve {
                 ratio.sanitize();
                 ratio.map(f / ratio); // divide
             }
-            plan.forward(ratio, ratio_ft);
-            ratio_ft.map(ratio_ft * img::conj(K_otf)); // correlate (convolve with flip)
-            plan.backward(ratio_ft, ratio);
+            blur->correlate(ratio, ratio); // convolve with flip
             if (tv || wavelet)
                 regularization::total_variation(w, est, tv_relative, tv_absolute);
             else if (fh)
@@ -483,9 +474,7 @@ namespace deconvolve {
                 break;
         }
         if (protection) {
-            plan.forward(est, ratio_ft);
-            ratio_ft.map(ratio_ft * K_otf);
-            plan.backward(ratio_ft, ratio);
+            blur->convolve(est, ratio);
             protection->add_texture(est, f, ratio);
         }
         x.resize(f);

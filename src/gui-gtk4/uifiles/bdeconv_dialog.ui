@@ -1169,6 +1169,20 @@
                                                 </layout>
                                               </object>
                                             </child>
+                                            <child>
+                                              <object class="GtkCheckButton" id="bdeconv_varying">
+                                                <property name="focusable">1</property>
+                                                <property name="halign">start</property>
+                                                <property name="label" translatable="yes">PSF varies across the image</property>
+                                                <property name="tooltip-text" translatable="yes">Measures how the shape of stars changes across the image, for them to become round and of about the same size everywhere. Use it if stars are larger or elongated away from the centre. Only for Richardson-Lucy. It needs many stars, and looks for them in the whole image.</property>
+                                                <signal name="toggled" handler="on_bdeconv_varying_toggled"/>
+                                                <layout>
+                                                  <property name="column">0</property>
+                                                  <property name="column-span">2</property>
+                                                  <property name="row">6</property>
+                                                </layout>
+                                              </object>
+                                            </child>
                                           </object>
                                         </child>
                                         <child type="label">

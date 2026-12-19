@@ -166,6 +166,7 @@ src_files = [
   'filters/deconvolution/star_psf.cpp',
   'filters/deconvolution/star_psf.hpp',
   'filters/deconvolution/utils.hpp',
+  'filters/deconvolution/varying_psf.hpp',
 
   'io/aavso_extended.c',
   'io/annotation_catalogues.c',
