@@ -41,6 +41,7 @@ siril-1.5.0
 * Fixed a crash at the end of the seqrl, seqsb and seqwiener commands
 * Fixed asymmetric PSFs being flipped vertically in deconvolution: when made by one command and used by another on images with a TOP-DOWN row order, and on images without a ROWORDER keyword, or every other image for sequences of these
 * Fixed deconvolution previews of a region using a vertically mirrored PSF, if it was made from the whole image
+* Fixed the preview of a region staying on screen after clearing or moving the region from the menu, in deconvolution, noise reduction and median filter
 * Fixed Richardson-Lucy deconvolution of sequences with the multiplicative method ignoring regularization after the first image
 * Fixed strong Total Variation regularization of Richardson-Lucy deconvolution adding artefacts to smooth areas
 * Fixed Richardson-Lucy deconvolution with the multiplicative method diverging on images with negative pixels, for example after background subtraction
