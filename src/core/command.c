@@ -2538,8 +2538,8 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 			arg += 7;
 			float alpha = (float) g_ascii_strtod(arg, &end);
 			if (arg == end) error = TRUE;
-			else if ((alpha < 0.f) || (alpha > 100000.f)) {
-				siril_log_error(_("Error in alpha parameter: must be between 0 and 1e5, aborting.\n"));
+			else if (!(alpha >= 0.001f && alpha <= 100000.f)) {
+				siril_log_error(_("Error in alpha parameter: must be between 0.001 and 1e5, aborting.\n"));
 				return CMD_ARG_ERROR;
 			}
 			if (!error) {

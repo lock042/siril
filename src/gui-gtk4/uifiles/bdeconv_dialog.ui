@@ -1631,6 +1631,15 @@
               </object>
             </child>
             <child>
+              <object class="GtkButton" id="bdeconv_reset">
+                <property name="focusable">1</property>
+                <property name="label" translatable="yes">Reset</property>
+                <property name="receives-default">1</property>
+                <property name="tooltip-text" translatable="yes">Reset all settings to their defaults</property>
+                <signal name="clicked" handler="on_bdeconv_reset_clicked"/>
+              </object>
+            </child>
+            <child>
               <object class="GtkButton" id="bdeconv_roi_preview">
                 <property name="focusable">1</property>
                 <property name="label" translatable="yes">ROI Preview</property>

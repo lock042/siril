@@ -18,6 +18,8 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <memory>
+
 #include "core/siril.h"
 #include "core/proto.h"
 #include "core/siril_log.h"
@@ -98,7 +100,7 @@ static img_t<float> get_channel(const estk_data *args, int channels, int c) {
 // Makes a PSF with the given number of channels, 1 or the number of channels of the image, from its stars.
 // args->fdata must hold the pixels of args->fit. args->ks is increased if it is too small for the PSF,
 // unless args->recalc_ks is FALSE. Returns NULL if there are no usable stars.
-extern "C" float *estimate_kernel_from_stars(estk_data *args, int channels) {
+extern "C" float *estimate_kernel_from_stars(estk_data *args, int channels) try {
     std::vector<star_psf::position> positions;
     double fwhm;
     const char *advice = _("No suitable stars in this image to make a PSF. Use a blind estimate or a manual PSF instead.\n");
@@ -159,9 +161,9 @@ extern "C" float *estimate_kernel_from_stars(estk_data *args, int channels) {
     for (int c = 0; c < channels; c++)
         psfs[c].fill(kernel + (size_t) c * args->ks * args->ks, args->ks);
     return kernel;
-}
+} CATCH_OUT_OF_MEMORY(NULL)
 
-extern "C" psf_field *make_psf_field(estk_data *args, int channels, float **kernel) {
+extern "C" psf_field *make_psf_field(estk_data *args, int channels, float **kernel) try {
     static constexpr double STEP = 150.0; // pixels between the positions where the PSF is computed
     std::vector<star_psf::position> positions;
     double fwhm;
@@ -177,7 +179,7 @@ extern "C" psf_field *make_psf_field(estk_data *args, int channels, float **kern
     }
     if (args->symkern)
         siril_log_warning(_("Warning: a PSF that varies is never made symmetric\n"));
-    psf_field *field = new psf_field;
+    auto field = std::make_unique<psf_field>();
     field->set_grid(args->rx, args->ry, channels, STEP);
     field->profile_size = models[0].get_size();
     field->ks = args->recalc_ks ? field->profile_size : args->ks;
@@ -189,7 +191,6 @@ extern "C" psf_field *make_psf_field(estk_data *args, int channels, float **kern
     *kernel = (float *) calloc(pixels * channels, sizeof(float));
     if (!*kernel) {
         PRINT_ALLOC_ERR;
-        delete field;
         return NULL;
     }
     for (int c = 0; c < channels; c++) {
@@ -205,7 +206,12 @@ extern "C" psf_field *make_psf_field(estk_data *args, int channels, float **kern
             (*kernel)[c * pixels + i % pixels] += field->kernels[(c * nodes) * pixels + i] / nodes;
     }
     args->ks = field->ks;
-    return field;
+    return field.release();
+} catch (const std::bad_alloc&) {
+    free(*kernel);
+    *kernel = NULL;
+    siril_log_error(_("Error: not enough memory for deconvolution.\n"));
+    return NULL;
 }
 
 extern "C" psf_field *psf_field_ref(psf_field *field) {

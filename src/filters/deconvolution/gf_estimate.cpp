@@ -357,7 +357,7 @@ void gf_kernel(img_t<T>& kernel, const img_t<T>& img,
     }
 }
 
-extern "C" float *gf_estimate_kernel(estk_data *args, int max_threads) {
+extern "C" float *gf_estimate_kernel(estk_data *args, int max_threads) try {
     // autocorrelations are computed over a window of 4 * ks + 1 pixels, sliding along the image
     const unsigned min_size = 8 * args->ks;
     if (args->rx < min_size || args->ry < min_size) {
@@ -382,9 +382,11 @@ extern "C" float *gf_estimate_kernel(estk_data *args, int max_threads) {
     gf_kernel(k, v, opts.kernelSize, opts);
 
     float *kernel = (float*) calloc(k.w * k.h, sizeof(float)); // Kernel is passed as a NULL pointer, it is the responsibility of the calling function to free kernel
+    if (!kernel)
+        throw std::bad_alloc();
     for (int i = 0; i < k.w * k.h; i++) {
 		kernel[i] = k.data[i];
 	}
 
     return kernel;
-}
+} CATCH_OUT_OF_MEMORY(NULL)

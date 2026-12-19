@@ -133,6 +133,15 @@ typedef struct deconvolution_sequence_data {
 	gboolean from_command;
 } deconvolution_sequence_data;
 
+#ifdef __cplusplus
+// To be added to the body of functions called from C: exceptions must not leave them
+#define CATCH_OUT_OF_MEMORY(result) \
+	catch (const std::bad_alloc&) { \
+		siril_log_error(_("Error: not enough memory for deconvolution.\n")); \
+		return result; \
+	}
+#endif
+
 EXTERNC void free_estk_data(void *p);
 EXTERNC estk_data *alloc_estk_data();
 EXTERNC gchar *makepsf_log_hook(gpointer p, log_hook_detail detail);

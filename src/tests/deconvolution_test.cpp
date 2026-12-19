@@ -25,6 +25,12 @@
 #include <random>
 #include <vector>
 
+#ifdef __linux__
+#include <fstream>
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
+
 #include <criterion/criterion.h>
 
 #include "algos/img_t/image_extension.hpp"
@@ -1220,3 +1226,28 @@ Test(deconvolution, statistics_nesting) {
 	free(fit);
 }
 #endif
+
+// Running out of memory must be reported as an error, not crash
+Test(deconvolution, out_of_memory) {
+	bool thrown = false;
+	try {
+		fftw_alloc<float>().allocate((size_t) 1 << 56);
+	} catch (const std::bad_alloc&) {
+		thrown = true;
+	}
+	cr_assert(thrown);
+#if defined(__linux__) && !defined(__SANITIZE_ADDRESS__)
+	com.max_thread = 1;
+	const int w = 4096, h = 4096, ks = 5;
+	std::vector<float> image((size_t) w * h, 0.5f), kernel(ks * ks, 0.04f);
+	size_t pages = 0;
+	std::ifstream("/proc/self/statm") >> pages;
+	const rlim_t limit = (rlim_t) pages * sysconf(_SC_PAGESIZE) + 100 * 1024 * 1024; // less than two images
+	const rlimit memory = { limit, limit };
+	cr_assert_eq(setrlimit(RLIMIT_AS, &memory), 0);
+	cr_assert_neq(wienerdec(image.data(), w, h, 1, kernel.data(), ks, 1, 0.01f, 1), 0);
+	cr_assert_neq(split_bregman(image.data(), w, h, 1, kernel.data(), ks, 1, 0.01f, 1, 1), 0);
+	cr_assert_neq(fft_richardson_lucy(image.data(), w, h, 1, kernel.data(), ks, 1, 0.01f, 2, 0.f, 1, REG_NONE_MULT, 0.f, 0, 0.f, 0, nullptr, 0, 0), 0);
+	cr_assert_eq(image[12345], 0.5f, "the image must not be modified");
+#endif
+}

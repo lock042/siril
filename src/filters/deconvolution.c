@@ -27,7 +27,6 @@
 #include "core/proto.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
-#include "core/undo.h"
 /* gui_calls.h removed: lock/unlock_roi_mutex now route through gui_iface */
 #include "algos/colors.h"
 #include "algos/PSF.h"
@@ -68,7 +67,6 @@ gboolean reset_conv_controls(gpointer user_data);
 
 gboolean aperture_warning_given = FALSE;
 gboolean bad_load = FALSE;
-orientation_t imageorientation;
 gboolean next_psf_is_previous = FALSE;
 // Orientation of com.kernel, kept between the commands that make the PSF and those that use it
 static orientation_t kernel_orientation = BOTTOM_UP;
@@ -131,7 +129,6 @@ void reset_conv_args(estk_data* args) {
 	args->independent_channels = TRUE;
 	args->psftype = PSF_BLIND;
 	args->fit = gui_iface.roi_is_active() ? (fits*)gui_iface.get_roi_fit() : gfit;
-	imageorientation = get_imageorientation(args->fit);
 	args->fdata = NULL;
 	args->rx = 0;
 	args->ry = 0;
@@ -213,124 +210,146 @@ gboolean previous_psf_is_varying() {
 	return result;
 }
 
-void check_orientation(estk_data *args) {
-	int npixels = com.kernelsize * com.kernelsize;
-	int ndata = npixels * com.kernelchannels;
-	if (!com.kernel)
-		return;
-	if (get_imageorientation(args->fit) != kernel_orientation) {
-		float *flip_the_kernel = (float*) malloc(ndata * sizeof(float));
-		for (int c = 0 ; c < com.kernelchannels; c++) {
-			for (int i = 0 ; i < com.kernelsize ; i++) {
-				for (int j = 0 ; j < com.kernelsize ; j++) {
-					flip_the_kernel[i + (com.kernelsize - j - 1) * com.kernelsize + npixels * c] = com.kernel[i + com.kernelsize * j + npixels *c];
-				}
+/* Flips the PSFs of all channels vertically */
+static void flip_kernel(float *kernel, int size, int channels) {
+	for (int c = 0; c < channels; c++) {
+		float *channel = kernel + (size_t) c * size * size;
+		for (int j = 0; j < size / 2; j++) {
+			for (int i = 0; i < size; i++) {
+				const float tmp = channel[j * size + i];
+				channel[j * size + i] = channel[(size - 1 - j) * size + i];
+				channel[(size - 1 - j) * size + i] = tmp;
 			}
 		}
-		free(com.kernel);
-		com.kernel = flip_the_kernel;
-		psf_field_flip(kernel_field);
-		kernel_orientation = (kernel_orientation == BOTTOM_UP) ? TOP_DOWN : BOTTOM_UP;
 	}
+}
+
+/* A PSF can only be normalized, which deconvolution needs, if its sum is positive */
+static gboolean kernel_is_valid(const float *kernel, int size, int channels) {
+	for (int c = 0; c < channels; c++) {
+		double sum = 0.0;
+		for (int i = 0; i < size * size; i++)
+			sum += kernel[(size_t) c * size * size + i];
+		if (!isfinite(sum) || sum <= 1e-9)
+			return FALSE;
+	}
+	return size > 0 && channels > 0;
+}
+
+/* Copy of the current PSF: the dialog can free or replace com.kernel at any time. NULL if there is none */
+static float *copy_current_kernel(int *size, int *channels) {
+	float *copy = NULL;
+	g_mutex_lock(&com.mutex);
+	*size = com.kernelsize;
+	*channels = com.kernelchannels;
+	if (com.kernel && com.kernelsize > 0 && com.kernelchannels > 0) {
+		const size_t bytes = (size_t) com.kernelsize * com.kernelsize * com.kernelchannels * sizeof(float);
+		copy = malloc(bytes);
+		if (copy)
+			memcpy(copy, com.kernel, bytes);
+		else
+			PRINT_ALLOC_ERR;
+	}
+	g_mutex_unlock(&com.mutex);
+	return copy;
+}
+
+void check_orientation(estk_data *args) {
+	const orientation_t orientation = get_imageorientation(args->fit);
+	g_mutex_lock(&com.mutex);
+	if (com.kernel && orientation != kernel_orientation) {
+		flip_kernel(com.kernel, com.kernelsize, com.kernelchannels);
+		psf_field_flip(kernel_field);
+		kernel_orientation = orientation;
+	}
+	g_mutex_unlock(&com.mutex);
 }
 
 int load_kernel(gchar* filename, estk_data *args) {
 	assert(args);
 	int retval = 0;
-	int orig_size;
-	kernel_orientation = BOTTOM_UP; // PSFs are always BOTTOM_UP when saved
-	gboolean original_debayer_setting = com.pref.debayer.open_debayer;
-	com.pref.debayer.open_debayer = FALSE;
+	float *kernel = NULL;
+	fits load_fit = { 0 };
 	bad_load = FALSE;
 	if (args->fit)
 		args->nchans = args->fit->naxes[2];
 	else
 		args->nchans = gfit->naxes[2]; // Fallback if fit not yet set
 
-	fits load_fit = { 0 };
-	if ((retval = read_single_image(filename, &load_fit, NULL, FALSE, NULL, FALSE, TRUE, FALSE))) {
-		bad_load = TRUE;
-		goto ENDSAVE;
-	}
+	const gboolean original_debayer_setting = com.pref.debayer.open_debayer;
+	com.pref.debayer.open_debayer = FALSE;
+	retval = read_single_image(filename, &load_fit, NULL, FALSE, NULL, FALSE, TRUE, FALSE);
+	com.pref.debayer.open_debayer = original_debayer_setting;
+	if (retval)
+		goto ENDLOAD;
+
 	if (load_fit.rx != load_fit.ry){
 		retval = 1;
 		siril_log_error(_("Error: PSF file does not contain a square PSF. Cannot load this file.\n"));
 		gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Wrong PSF size"),
 				_("PSF file does not contain a square PSF. Cannot load this file."));
-		bad_load = TRUE;
-		goto ENDSAVE;
+		goto ENDLOAD;
 	}
-	if (com.kernel)
-		reset_conv_kernel();
-	if (!(load_fit.rx % 2)) {
-		com.kernelsize = load_fit.rx - 1;
-		orig_size = load_fit.rx;
+	const int orig_size = load_fit.rx;
+	int size = orig_size, channels = load_fit.naxes[2];
+	if (!(size % 2)) {
+		size--;
 		siril_log_warning(_("Warning: PSF file is even (%d x %d). PSFs should always be odd. Cropping by 1 pixel in each direction. "
-				"This may not produce optimum results.\n"), load_fit.rx, load_fit.rx);
-	} else {
-		com.kernelsize = load_fit.rx;
-		orig_size = com.kernelsize;
+				"This may not produce optimum results.\n"), orig_size, orig_size);
 	}
-	com.kernelchannels = load_fit.naxes[2];
-	args->kchans = com.kernelchannels;
-	args->ks = com.kernelsize;
+
+	const size_t npixels = (size_t) size * size, orig_pixels = (size_t) orig_size * orig_size;
+	kernel = malloc(npixels * channels * sizeof(float));
+	if (!kernel) {
+		PRINT_ALLOC_ERR;
+		retval = 1;
+		goto ENDLOAD;
+	}
+	for (int c = 0 ; c < channels ; c++) {
+		for (int j = 0 ; j < size ; j++) {
+			for (int i = 0 ; i < size ; i++) {
+				const size_t from = i + j * orig_size + c * orig_pixels;
+				kernel[i + j * size + c * npixels] = load_fit.type == DATA_FLOAT ?
+						load_fit.fdata[from] : (float) load_fit.data[from] / USHRT_MAX_SINGLE;
+			}
+		}
+	}
+	if (!kernel_is_valid(kernel, size, channels)) {
+		siril_log_error(_("Error: the PSF is blank or has invalid values. Cannot use it.\n"));
+		retval = 1;
+		goto ENDLOAD;
+	}
+	if (channels > args->nchans) { // If we have a color kernel but the open image is mono, log a warning and desaturate the kernel
+		siril_log_message(_("The selected PSF is RGB but the loaded image is monochrome. The PSF will be converted to monochrome (luminance).\n"));
+		for (size_t i = 0 ; i < npixels ; i++) {
+			float val = 0.f;
+			for (int c = 0 ; c < channels ; c++)
+				val += kernel[i + c * npixels];
+			kernel[i] = val / channels;
+		}
+		channels = 1;
+	}
+	// PSFs are always BOTTOM_UP when saved. Handle SER orientation issues, if the image orientation is TOP_DOWN we need to match it
+	const orientation_t orientation = get_imageorientation(args->fit);
+	if (orientation == TOP_DOWN)
+		flip_kernel(kernel, size, channels);
+
+	reset_conv_kernel();
+	g_mutex_lock(&com.mutex);
+	com.kernel = kernel;
+	com.kernelsize = size;
+	com.kernelchannels = channels;
+	kernel_orientation = orientation;
+	g_mutex_unlock(&com.mutex);
+	kernel = NULL; // now owned by com
+	args->kchans = channels;
+	args->ks = size;
 	gui_function(set_kernel_size_in_gui, NULL);
 
-	int npixels = com.kernelsize * com.kernelsize;
-	int orig_pixels = orig_size * orig_size;
-	int ndata = npixels * com.kernelchannels;
-	com.kernel = (float*) malloc(ndata * sizeof(float));
-	if (load_fit.type == DATA_FLOAT) {
-		for (int c = 0 ; c < com.kernelchannels ; c++) {
-			for (int i = 0 ; i < com.kernelsize ; i++) {
-				for (int j = 0 ; j < com.kernelsize ; j++) {
-				com.kernel[i + j * com.kernelsize + c * npixels] = load_fit.fdata[i + j * orig_size + c * orig_pixels];
-				}
-			}
-		}
-	} else {
-		for (int c = 0 ; c < com.kernelchannels ; c++) {
-			for (int i = 0 ; i < com.kernelsize ; i++) {
-				for (int j = 0 ; j < com.kernelsize ; j++) {
-					com.kernel[i + j * com.kernelsize + c * npixels] = (float) load_fit.data[i + j * orig_size + c * orig_pixels] / USHRT_MAX_SINGLE;
-				}
-			}
-		}
-	}
-	// Handle SER orientation issues, if the image orientation is TOP_DOWN we need to match it
-	if (get_imageorientation(args ? args->fit : gfit) == TOP_DOWN) {
-		float *flip_the_kernel = (float*) malloc(ndata * sizeof(float));
-		for (int c = 0 ; c < com.kernelchannels ; c++) {
-			for (int i = 0 ; i < com.kernelsize ; i++) {
-				for (int j = 0 ; j < com.kernelsize ; j++) {
-					flip_the_kernel[i + (com.kernelsize - j - 1) * com.kernelsize + c * npixels] = com.kernel[i + com.kernelsize * j + c * npixels];
-				}
-			}
-		}
-		free(com.kernel);
-		com.kernel = flip_the_kernel;
-		kernel_orientation = TOP_DOWN;
-	}
-	if (args && com.kernelchannels > args->nchans) { // If we have a color kernel but the open image is mono, log a warning and desaturate the kernel
-		siril_log_message(_("The selected PSF is RGB but the loaded image is monochrome. The PSF will be converted to monochrome (luminance).\n"));
-		float* desatkernel = malloc(com.kernelsize * com.kernelsize * sizeof(float));
-		for (int i = 0 ; i < com.kernelsize ; i++) {
-			for (int j = 0 ; j < com.kernelsize ; j++) {
-				float val = 0.f;
-				for (int c = 0 ; c < com.kernelchannels ; c++) {
-					val += com.kernel[i + j * com.kernelsize + c * npixels];
-				}
-				desatkernel[i + j * com.kernelsize] = val / com.kernelchannels;
-			}
-		}
-		free(com.kernel);
-		com.kernel = desatkernel;
-		com.kernelchannels = 1;
-		args->kchans = 1;
-	}
-	com.pref.debayer.open_debayer = original_debayer_setting;
+ENDLOAD:
+	bad_load = retval != 0;
+	free(kernel);
 	clearfits(&load_fit);
-	ENDSAVE:
 	gui_function(DrawPSF, NULL);
 	return retval;
 }
@@ -338,38 +357,25 @@ int load_kernel(gchar* filename, estk_data *args) {
 int save_kernel(gchar* filename, estk_data *args) {
 	int retval = 0;
 	fits *save_fit = NULL;
+	int size, channels;
+	// The data of save_fit is freed by clearfits: it needs a copy
+	float *copy_kernel = copy_current_kernel(&size, &channels);
 	//Check there is a PSF to save
-	if (com.kernel == NULL) {
-		retval = 1;
+	if (copy_kernel == NULL) {
 		siril_log_error(_("Error: no PSF has been computed, nothing to save.\n"));
-		return retval;
+		return 1;
 	}
 	if (previous_psf_is_varying())
 		siril_log_message(_("The PSF varies across the image: only the average one is saved\n"));
-	int npixels = com.kernelsize * com.kernelsize;
-	int ndata = npixels * com.kernelchannels;
-	// Need to make a sacrificial copy of com.kernel as the save_fit data will be freed when we call clearfits
-	float* copy_kernel = malloc(ndata * sizeof(float));
-	memcpy(copy_kernel, com.kernel, ndata * sizeof(float));
 
-	// Handle SER orientation issues, if the kernel orientation is TOP_DOWN then we need to reverse it: we always save the
-	// kernel in BOTTOM_UP orientation. Note that we don't actually change kernel_orientation here as we are only flipping
-	// the sacrificial copy.
-	if (kernel_orientation == TOP_DOWN) {
-		float *flip_the_kernel = (float*) malloc(ndata * sizeof(float));
-		for (int c = 0 ; c < com.kernelchannels ; c++) {
-			for (int i = 0 ; i < com.kernelsize ; i++) {
-				for (int j = 0 ; j < com.kernelsize ; j++) {
-					flip_the_kernel[i + (com.kernelsize - j - 1) * com.kernelsize + c * npixels] = copy_kernel[i + com.kernelsize * j + c * npixels];
-				}
-			}
-		}
-		free(copy_kernel);
-		copy_kernel = flip_the_kernel;
-	}
+	// Handle SER orientation issues: we always save the kernel in BOTTOM_UP orientation. kernel_orientation
+	// does not change as only the copy is flipped.
+	if (kernel_orientation == TOP_DOWN)
+		flip_kernel(copy_kernel, size, channels);
 
-	if ((retval = new_fit_image_with_data(&save_fit, com.kernelsize, com.kernelsize, com.kernelchannels, DATA_FLOAT, copy_kernel))) {
+	if ((retval = new_fit_image_with_data(&save_fit, size, size, channels, DATA_FLOAT, copy_kernel))) {
 		siril_log_error(_("Error preparing PSF for save.\n"));
+		free(copy_kernel);
 		return retval;
 	}
 
@@ -503,7 +509,7 @@ static psf_field *get_kernel_field(const estk_data *args, int channels, int *x, 
 }
 
 int get_kernel(estk_data *args) {
-	int retval = 0;
+	float *kernel = NULL; // only goes to com.kernel when it is complete, as the dialog can draw or free that
 	psf_field *field = NULL;
 	orientation_t orientation = get_imageorientation(args->fit);
 	args->rx = args->fit->rx;
@@ -516,7 +522,7 @@ int get_kernel(estk_data *args) {
 		case PSF_BLIND: // Blind deconvolution
 			reset_conv_kernel();
 			args->kchans = channels;
-			com.kernel = blind_kernel(args);
+			kernel = blind_kernel(args);
 			if (processing_should_continue())
 				siril_log_message(_("Kernel estimation complete.\n"));
 			break;
@@ -529,83 +535,72 @@ int get_kernel(estk_data *args) {
 			if (args->varying_psf && args->nonblindtype != DECONV_RL)
 				siril_log_message(_("Only Richardson-Lucy can use a PSF that varies: using the same PSF for the whole image\n"));
 			if (args->varying_psf && args->nonblindtype == DECONV_RL)
-				com.kernel = varying_kernel_from_stars(args, channels, &field, &orientation);
+				kernel = varying_kernel_from_stars(args, channels, &field, &orientation);
 			else
-				com.kernel = estimate_kernel_from_stars(args, channels);
+				kernel = estimate_kernel_from_stars(args, channels);
 			break;
 		case PSF_MANUAL: // Kernel from provided parameters
 			reset_conv_kernel();
-			com.kernel = (float*) calloc(args->ks * args->ks * args->kchans, sizeof(float));
+			kernel = calloc(args->ks * args->ks * args->kchans, sizeof(float));
+			if (!kernel) {
+				PRINT_ALLOC_ERR;
+				break;
+			}
 			switch (args->profile) {
 				case PROFILE_GAUSSIAN:
-					makegaussian(com.kernel, args->ks, args->psf_fwhm, 1.f, +0.5f, -0.5f, args->psf_ratio, -args->psf_angle);
+					makegaussian(kernel, args->ks, args->psf_fwhm, 1.f, +0.5f, -0.5f, args->psf_ratio, -args->psf_angle);
 					break;
 				case PROFILE_MOFFAT:
-					makemoffat(com.kernel, args->ks, args->psf_fwhm, 1.f, +0.5f, -0.5f, args->psf_beta, args->psf_ratio, -args->psf_angle);
+					makemoffat(kernel, args->ks, args->psf_fwhm, 1.f, +0.5f, -0.5f, args->psf_beta, args->psf_ratio, -args->psf_angle);
 					break;
 				case PROFILE_DISK:
-					makedisc(com.kernel, args->ks, args->psf_fwhm, 1.f, +0.5f, -0.5f);
+					makedisc(kernel, args->ks, args->psf_fwhm, 1.f, +0.5f, -0.5f);
 					break;
 				case PROFILE_AIRY:
 					if (args->airy_fl == 1.f)
 						siril_log_warning(_("Warning: focal length appears likely to be incorrect. Continuing anyway...\n"));
 					if (args->airy_diameter == 1.f)
 						siril_log_warning(_("Warning: diameter appears likely to be incorrect. Continuing anyway...\n"));
-					if (args->airy_fl == 0.1f)
+					if (args->airy_pixelsize == 0.1f)
 						siril_log_warning(_("Warning: sensor pixel size appears likely to be incorrect. Continuing anyway...\n"));
 
-					makeairy(com.kernel, args->ks, 1.f, +0.5, -0.5, args->airy_wl, args->airy_diameter, args->airy_fl, args->airy_pixelsize, args->airy_obstruction);
+					makeairy(kernel, args->ks, 1.f, +0.5, -0.5, args->airy_wl, args->airy_diameter, args->airy_fl, args->airy_pixelsize, args->airy_obstruction);
 					break;
 			}
 			break;
 		case PSF_PREVIOUS:
-			if (com.kernel == NULL) {
-				siril_log_error(_("Error: no previous PSF found. A blind PSF estimator or calculation of PSF from stars or manual parameters must already have been done to use the Previous PSF option.\n"));
-				retval = 1;
-				goto END;
-			}
+			g_mutex_lock(&com.mutex);
+			const gboolean has_kernel = com.kernel != NULL;
 			args->ks = com.kernelsize;
 			args->kchans = com.kernelchannels;
-			break;
+			g_mutex_unlock(&com.mutex);
+			if (!has_kernel)
+				siril_log_error(_("Error: no previous PSF found. A blind PSF estimator or calculation of PSF from stars or manual parameters must already have been done to use the Previous PSF option.\n"));
+			return has_kernel ? 0 : 1;
 	}
-	if (com.kernel == NULL) {
-		com.kernelsize = 0;
-		com.kernelchannels = 1;
+	if (!processing_should_continue()) { // stopped by the user: it may not be complete
+		free(kernel);
+		psf_field_unref(field);
+		return 1;
+	}
+	if (!kernel || !kernel_is_valid(kernel, args->ks, args->kchans)) {
 		siril_log_error(_("Error: no PSF defined. Select blind deconvolution or define a PSF from selection or psf parameters.\n"));
-		retval = 1;
-		goto END;
+		free(kernel);
+		psf_field_unref(field);
+		return 1;
 	}
-#if DEBUG_PSF
-// Ignoring the possibility of multichannel kernels here for readability: only the first channel will be shown
-	for (int i = 0; i < args->ks; i++) {
-		for (int j = 0; j < args->ks; j++) {
-			siril_log_debug("%0.2f\t", com.kernel[i * args->ks + j]);
-		}
-		siril_log_debug("\n");
-	}
-#endif
+	siril_log_debug("PSF made in %s orientation.\n", orientation == BOTTOM_UP ? "bottom up" : "top down");
 
-	if (args->psftype != PSF_PREVIOUS)
-		kernel_orientation = orientation;
-#ifdef DEBUG
-	if (kernel_orientation == BOTTOM_UP)
-		siril_log_message(_("PSF made in bottom up orientation.\n"));
-	else
-		siril_log_message(_("PSF made in top down orientation.\n"));
-#endif
+	reset_conv_kernel(); // it may have been loaded from the dialog in the meantime
 	g_mutex_lock(&com.mutex);
-	com.kernelsize = (!com.kernel) ? 0 : args->ks;
-	com.kernelchannels = (!com.kernel) ? 0 : args->kchans;
-	if (args->psftype != PSF_PREVIOUS) {
-		psf_field_unref(kernel_field);
-		kernel_field = field;
-	}
+	com.kernel = kernel;
+	com.kernelsize = args->ks;
+	com.kernelchannels = args->kchans;
+	kernel_orientation = orientation;
+	kernel_field = field;
 	g_mutex_unlock(&com.mutex);
-	if (args->psftype != PSF_PREVIOUS) {
-		gui_function(DrawPSF, NULL);
-	}
-END:
-	return retval;
+	gui_function(DrawPSF, NULL);
+	return 0;
 }
 
 gchar *makepsf_log_hook(gpointer p, log_hook_detail detail) {
@@ -710,14 +705,10 @@ gpointer estimate_only(gpointer p) {
 		}
 	}
 	args->ndata = args->fit->rx * args->fit->ry * args->fit->naxes[2];
-	args->fdata = malloc(args->ndata * sizeof(float));
-	if (args->fit->type == DATA_FLOAT)
-		memcpy(args->fdata, args->fit->fdata, args->ndata * sizeof(float));
-	else {
-		float invnorm = 1.f / USHRT_MAX_SINGLE;
-		for (size_t i = 0 ; i < args->ndata ; i++) {
-			args->fdata[i] = (float) args->fit->data[i] * invnorm;
-		}
+	args->fdata = copy_pixels(args->fit);
+	if (!args->fdata) {
+		retval = 1;
+		goto ENDEST;
 	}
 
 	gui_iface.set_progress(PROGRESS_PULSATE, _("Starting PSF computation..."));
@@ -773,6 +764,7 @@ gpointer deconvolve(gpointer p) {
 	args->rx = args->fit->rx;
 	args->ry = args->fit->ry;
 	int retval = 0;
+	float *kernel = NULL; // copy of the PSF: the dialog can change it while this is running
 	psf_field *field = NULL; // if the PSF varies
 	int field_x = 0, field_y = 0;
 	gboolean unsuitable = FALSE;
@@ -798,14 +790,10 @@ gpointer deconvolve(gpointer p) {
 			siril_log_message(_("No FFT wisdom found to import...\n"));
 	}
 	args->ndata = args->fit->rx * args->fit->ry * args->fit->naxes[2];
-	args->fdata = malloc(args->ndata * sizeof(float));
-	if (args->fit->type == DATA_FLOAT)
-		memcpy(args->fdata, args->fit->fdata, args->ndata * sizeof(float));
-	else {
-		float invnorm = 1.f / USHRT_MAX_SINGLE;
-		for (size_t i = 0 ; i < args->ndata ; i++) {
-			args->fdata[i] = (float) args->fit->data[i] * invnorm;
-		}
+	args->fdata = copy_pixels(args->fit);
+	if (!args->fdata) {
+		retval = 1;
+		goto ENDDECONV;
 	}
 
 	const gboolean luminance_only = args->fit->naxes[2] == 3 && !args->independent_channels;
@@ -832,26 +820,20 @@ gpointer deconvolve(gpointer p) {
 		if (args->nonblindtype == DECONV_RL)
 			field = get_kernel_field(args, args->kchans, &field_x, &field_y, &unsuitable);
 	}
-	if (!com.kernel) {
-		siril_log_debug("Kernel missing!\n");
+	// The size and channels of the PSF are not always the ones that were asked for
+	kernel = copy_current_kernel(&args->ks, &args->kchans);
+	if (!kernel || !kernel_is_valid(kernel, args->ks, args->kchans)) {
+		siril_log_error(_("Error: there is no PSF, or it is blank or has invalid values. Aborting...\n"));
 		retval = 1;
 		goto ENDDECONV;
 	}
-	if (args->fit == gfit || args->fit == (fits*)gui_iface.get_roi_fit())
-		if (!com.script && !com.headless && !args->previewing)
-			undo_save_state(gfit, _("Deconvolution"));
-
 	next_psf_is_previous = (args->psftype == PSF_BLIND || args->psftype == PSF_STARS) ? TRUE : FALSE;
 
-	// The size and channels of the PSF are not always the ones that were asked for
-	args->ks = com.kernelsize;
-	args->kchans = com.kernelchannels;
-	float *kernel = com.kernel;
 	if (args->kchans > 1 && (luminance_only || args->nchans == 1)) {
 		// a single channel to deconvolve: use the average of the PSFs of the channels
 		const int kpixels = args->ks * args->ks;
-		kernel = calloc(kpixels, sizeof(float));
-		if (!kernel) {
+		float *average = calloc(kpixels, sizeof(float));
+		if (!average) {
 			PRINT_ALLOC_ERR;
 			retval = 1;
 			goto ENDDECONV;
@@ -859,10 +841,12 @@ gpointer deconvolve(gpointer p) {
 		for (int c = 0; c < args->kchans; c++) {
 			float sum = 0.f;
 			for (int i = 0; i < kpixels; i++)
-				sum += com.kernel[c * kpixels + i];
-			for (int i = 0; sum > 0.f && i < kpixels; i++)
-				kernel[i] += com.kernel[c * kpixels + i] / sum;
+				sum += kernel[c * kpixels + i];
+			for (int i = 0; i < kpixels; i++)
+				average[i] += kernel[c * kpixels + i] / sum;
 		}
+		free(kernel);
+		kernel = average;
 		args->kchans = 1;
 	}
 
@@ -872,6 +856,11 @@ gpointer deconvolve(gpointer p) {
 		// Convert the fit to YUV and only deconvolve Y
 		int npixels = args->fit->rx * args->fit->ry;
 		yuvdata = malloc(npixels * args->fit->naxes[2] * sizeof(float));
+		if (!yuvdata) {
+			PRINT_ALLOC_ERR;
+			retval = 1;
+			goto ENDDECONV;
+		}
 #ifdef _OPENMP
 		threads = sequence_is_running ? 1 : com.max_thread;
 #pragma omp parallel for num_threads(threads) schedule(static)
@@ -891,16 +880,16 @@ gpointer deconvolve(gpointer p) {
 		// Non-blind deconvolution stage
 		switch (args->nonblindtype) {
 			case DECONV_SB:
-				split_bregman(args->fdata, args->rx, args->ry, args->nchans, kernel, args->ks, args->kchans, args->auto_alpha ? 0.f : args->alpha, args->finaliters, com.fftw_max_thread);
+				retval = split_bregman(args->fdata, args->rx, args->ry, args->nchans, kernel, args->ks, args->kchans, args->auto_alpha ? 0.f : args->alpha, args->finaliters, com.fftw_max_thread);
 				break;
 			case DECONV_RL:;
 				// args are shared by the images of a sequence: don't change them
 				const regtype_t regtype = args->rl_method == RL_MULT && args->regtype < REG_TV_MULT ?
 						args->regtype + REG_TV_MULT : args->regtype;
-				fft_richardson_lucy(args->fdata, args->rx,args->ry, args->nchans, kernel, args->ks, args->kchans, args->alpha, args->finaliters, args->stopcriterion, com.fftw_max_thread, regtype, args->stepsize, args->stopcriterion_active, args->noise_threshold, args->protect_stars, field, field_x, field_y);
+				retval = fft_richardson_lucy(args->fdata, args->rx,args->ry, args->nchans, kernel, args->ks, args->kchans, args->alpha, args->finaliters, args->stopcriterion, com.fftw_max_thread, regtype, args->stepsize, args->stopcriterion_active, args->noise_threshold, args->protect_stars, field, field_x, field_y);
 				break;
 			case DECONV_WIENER:
-				wienerdec(args->fdata, args->rx, args->ry, args->nchans, kernel, args->ks, args->kchans, args->auto_alpha ? 0.f : args->alpha, com.fftw_max_thread);
+				retval = wienerdec(args->fdata, args->rx, args->ry, args->nchans, kernel, args->ks, args->kchans, args->auto_alpha ? 0.f : args->alpha, com.fftw_max_thread);
 				break;
 		}
 		gettimeofday(&t_end, NULL);
@@ -909,14 +898,23 @@ gpointer deconvolve(gpointer p) {
 		}
 	}
 
-	if (kernel != com.kernel)
-		free(kernel);
+	// Not an error, but the image must not be changed nor said to be deconvolved
+	if (!processing_should_continue())
+		retval = 1;
+	if (retval)
+		goto ENDDECONV;
 
 	if (luminance_only) {
 		// Put things back as they were
 		int npixels = args->fit->rx * args->fit->ry;
 		args->nchans = 3;
 		args->fdata = malloc(npixels * args->nchans * sizeof(float));
+		if (!args->fdata) {
+			PRINT_ALLOC_ERR;
+			free(yuvdata);
+			retval = 1;
+			goto ENDDECONV;
+		}
 #ifdef _OPENMP
 #pragma omp parallel for num_threads(threads) schedule(static)
 #endif
@@ -927,22 +925,21 @@ gpointer deconvolve(gpointer p) {
 	}
 
 	// Update the fit with the result
-	if (processing_should_continue()) {
-		if (args->fit->type == DATA_FLOAT) {
-			memcpy(args->fit->fdata, args->fdata, args->ndata * sizeof(float));
-			if (com.pref.force_16bit)
-				fit_replace_buffer(args->fit, float_buffer_to_ushort(args->fit->fdata, args->ndata), DATA_USHORT);
-			else invalidate_stats_from_fit(args->fit);
-		} else {
-			for (size_t i = 0 ; i < args->ndata ; i++) {
-				args->fit->data[i] = roundf_to_WORD(args->fdata[i] * USHRT_MAX_SINGLE);
-			}
-			invalidate_stats_from_fit(args->fit);
+	if (args->fit->type == DATA_FLOAT) {
+		memcpy(args->fit->fdata, args->fdata, args->ndata * sizeof(float));
+		if (com.pref.force_16bit)
+			fit_replace_buffer(args->fit, float_buffer_to_ushort(args->fit->fdata, args->ndata), DATA_USHORT);
+		else invalidate_stats_from_fit(args->fit);
+	} else {
+		for (size_t i = 0 ; i < args->ndata ; i++) {
+			args->fit->data[i] = roundf_to_WORD(args->fdata[i] * USHRT_MAX_SINGLE);
 		}
+		invalidate_stats_from_fit(args->fit);
 	}
 
 ENDDECONV:
-	// Do not free the PSF here as it is populated into com.kernel
+	// Only the copy of the PSF: com.kernel can be used again
+	free(kernel);
 	if (fftwf_export_wisdom_to_filename(com.pref.fftw_conf.wisdom_file) == 1) {
 		if (sequence_is_running == 0)
 			siril_log_message(_("Siril FFT wisdom updated successfully...\n"));
@@ -995,45 +992,35 @@ int estimate_only_image_hook(struct generic_img_args *args, fits *fit, int nb_th
 ///////// ****** SEQUENCE PROCESSING ****** //////////
 
 static int deconvolution_compute_mem_limits(struct generic_seq_args *seqargs, gboolean for_writer) {
-// TODO: this should probably be revisited since the change to chunked processing, as it should now never exceed available memory.
-// A factor of 2-3 is probably still a good idea to allow for a temporary copy and some working data though.
-
 // The deconvolution routines use FFTW which optimises its planning on the basis of the virtual
 // memory model and available threads. It is therefore pragmatic to allow FFTW to optimise itself
 // and run the sequence sequentially rather than in parallel. The memory hook therefore only checks
 // that at least one image can be processed.
-	deconvolution_sequence_data *data = (deconvolution_sequence_data *) seqargs->user;
-
-// Allocations table
-// Assume kernel size is small c/w image size
-// All: allocate float whc (fdata)
-// Color images - allocate float whc (xyzdata) but then free fdata
-// c == 1 when passed to deconvolve.cpp
-// Allocate float wh (img_t<float> f)
-// Wiener: 6 x wh (2 x half spectra and 3 x float buffers) + 1 x half spectrum used by fftw as the transform is not in-place
-// RL (FFT): 11 x wh (2 x half spectra and up to 8 x float buffers) + 1 x half spectrum used by fftw as the transform is not in-place
-// RL (naive): 10 x wh (up to 10 x float buffers)
-// SB: 6 x wh (2 x half spectra and 3 x float buffers) + 1 x half spectrum used by fftw as the transform is not in-place
+	const estk_data *args = ((deconvolution_sequence_data *) seqargs->user)->deconv_data;
 	unsigned int MB_per_image, MB_avail;
 	int limit = compute_nb_images_fit_memory(seqargs->seq, 1.0, FALSE, &MB_per_image, NULL, &MB_avail);
-	if (limit > 0) {
-		int is_float = get_data_type(seqargs->seq->bitpix) == DATA_FLOAT;
-		int float_multiplier = (is_float) ? 1 : 2;
-		int MB_per_float_image = MB_per_image * float_multiplier;
-		int required = MB_per_float_image * 2;
-		int MB_per_float_chan = float_multiplier * ceil((double)MB_per_image / seqargs->seq->nb_layers);
-		if (data->deconv_data->nonblindtype == DECONV_SB) {
-			required += MB_per_float_chan * 6;
-		} else if (data->deconv_data->nonblindtype == DECONV_RL) {
-			required += MB_per_float_chan * 11;
-		} else if (data->deconv_data->nonblindtype == DECONV_WIENER) {
-			required += MB_per_float_chan * 6;
-		}
-		limit = MB_avail / required;
+	if (limit <= 0)
+		return 0;
+	// Buffers that hold an image or channel of the original size as floats
+	const int layers = max(1, seqargs->seq->nb_layers);
+	const unsigned int MB_per_channel = (unsigned int) ceil((double) MB_per_image *
+			(get_data_type(seqargs->seq->bitpix) == DATA_FLOAT ? 1 : 2) / layers);
+	// Deconvolution itself processes a channel at a time, in slices if needed: it only needs this channel
+	// and its result, and as much for slices not to be tiny
+	int channels = layers + 4;
+	// the conversion to and from luminance, or the original for all channels to do the same number of iterations
+	if (layers == 3 && (!args->independent_channels || (args->nonblindtype == DECONV_RL && args->stopcriterion_active)))
+		channels += layers;
+	// Blind estimation is not sliced: about 4 copies of the luminance, and spectra that take as much as 8 others
+	if (args->psftype == PSF_BLIND)
+		channels = max(channels, layers + 12);
+	const unsigned int required = MB_per_image + channels * MB_per_channel;
+	if (required > MB_avail) {
+		siril_log_error(_("%s: not enough memory to do this operation (%u MB required per image, %u MB considered available)\n"),
+				_("Deconvolution"), required, MB_avail);
+		return 0;
 	}
-	// Limit to 1 image at a time anyway, to support FFTW planning optimizations
-	limit = (limit >= 1 ? 1 : 0);
-	return limit;
+	return 1; // one image at a time, see above
 }
 
 int deconvolution_finalize_hook(struct generic_seq_args *seqargs) {
@@ -1081,7 +1068,7 @@ int deconvolution_prepare_hook(struct generic_seq_args *seqargs) {
 	gui_iface.set_progress(0, _("Deconvolution. Processing sequence..."));
 	remove_prefixed_sequence_files(seqargs->seq, seqargs->new_seq_prefix);
 	remove_prefixed_star_files(seqargs->seq, seqargs->new_seq_prefix);
-	if (args->psftype == 4 && ((!com.kernel) || com.kernelsize == 0)) {
+	if (args->psftype == PSF_PREVIOUS && ((!com.kernel) || com.kernelsize == 0)) {
 	// Refuse to process the sequence using previous PSF if there is no previous PSF defined
 		siril_log_error(_("Error: trying to use previous PSF but no PSF has been generated. Aborting...\n"));
 		return 1;

@@ -43,7 +43,6 @@
 
 extern gboolean aperture_warning_given;
 extern gboolean bad_load;
-extern orientation_t imageorientation;
 extern gboolean next_psf_is_previous;
 static gboolean first_time = TRUE;
 void on_bdeconv_symkern_toggled(GtkCheckButton *button, gpointer user_data);
@@ -171,9 +170,6 @@ void bdeconv_dialog_init_statics() {
 	}
 }
 
-//set below flag to zero to avoid kernel printout to stdout
-#define DEBUG_PSF 0
-
 estk_data *bdeconv_fill_estk_from_gui() {
 	estk_data *args = alloc_estk_data();
 	if (!args) return NULL;
@@ -260,11 +256,13 @@ gboolean reset_conv_controls(gpointer user_data) {
 	gtk_drop_down_set_selected(bdeconv_rl_regularization, args_ptr->regtype);
 	gtk_drop_down_set_selected(bdeconv_rl_method, args_ptr->rl_method);
 	siril_toggle_set_active(GTK_WIDGET(bdeconv_multiscale), args_ptr->multiscale);
-	siril_toggle_set_active(GTK_WIDGET(args_ptr->psftype == PSF_STARS ? bdeconv_psfstars : bdeconv_psfblind), TRUE);
 	siril_toggle_set_active(GTK_WIDGET(bdeconv_independent), args_ptr->independent_channels);
 	resetting = TRUE;
 	siril_toggle_set_active(GTK_WIDGET(bdeconv_varying), args_ptr->varying_psf);
+	siril_toggle_set_active(GTK_WIDGET(bdeconv_symkern), args_ptr->symkern);
 	resetting = FALSE;
+	siril_toggle_set_active(GTK_WIDGET(args_ptr->psftype == PSF_STARS ? bdeconv_psfstars : bdeconv_psfblind), TRUE);
+	gtk_spin_button_set_value(bdeconv_ks, args_ptr->ks);
 	gtk_spin_button_set_value(bdeconv_gflambda, args_ptr->intermediatedeconvolutionweight);
 	gtk_spin_button_set_value(bdeconv_lambdaratio, args_ptr->lambda_ratio);
 	gtk_spin_button_set_value(bdeconv_lambdamin, args_ptr->lambda_min);
@@ -281,6 +279,7 @@ gboolean reset_conv_controls(gpointer user_data) {
 	gtk_spin_button_set_value(bdeconv_psfwhm, args_ptr->psf_fwhm);
 	gtk_spin_button_set_value(bdeconv_psfbeta, args_ptr->psf_beta);
 	gtk_spin_button_set_value(bdeconv_psfratio, args_ptr->psf_ratio);
+	gtk_spin_button_set_value(bdeconv_psfangle, args_ptr->psf_angle);
 	gtk_spin_button_set_value(airy_diameter, args_ptr->airy_diameter);
 	gtk_spin_button_set_value(airy_fl, args_ptr->airy_fl);
 	gtk_spin_button_set_value(airy_wl, args_ptr->airy_wl);
@@ -300,8 +299,7 @@ void reset_conv_controls_and_args() {
 	estk_data *tmp_args = alloc_estk_data();
 	if (!tmp_args) return;
 
-	if (!processing_is_job_active())
-		reset_conv_args(tmp_args);
+	reset_conv_args(tmp_args);
 	gui_function(reset_conv_controls, tmp_args);
 
 	tmp_args->destroy_fn(tmp_args);
@@ -710,7 +708,12 @@ void on_bdeconv_savekernel_clicked(GtkButton *button, gpointer user_data) {
 }
 
 gboolean set_kernel_size_in_gui(gpointer user_data) {
+	if (!bdeconv_ks) // the dialog was not opened
+		return FALSE;
+	// Changing the size clears the PSF, but this one has just been loaded
+	g_signal_handlers_block_by_func(bdeconv_ks, on_bdeconv_ks_value_changed, NULL);
 	gtk_spin_button_set_value(bdeconv_ks, com.kernelsize);
+	g_signal_handlers_unblock_by_func(bdeconv_ks, on_bdeconv_ks_value_changed, NULL);
 	return FALSE;
 }
 
@@ -796,11 +799,12 @@ gboolean estimate_img_idle(gpointer arg) {
 
 void on_bdeconv_varying_toggled(GtkCheckButton *button, gpointer user_data) {
 	gtk_widget_set_sensitive(GTK_WIDGET(bdeconv_symkern), !siril_toggle_get_active(GTK_WIDGET(button)));
-	if (!resetting)
-		on_bdeconv_symkern_toggled(NULL, NULL);
+	on_bdeconv_symkern_toggled(NULL, NULL);
 }
 
 void on_bdeconv_symkern_toggled(GtkCheckButton *button, gpointer user_data) {
+	if (resetting)
+		return;
 	// Make the PSF from stars again
 	calculate_parameters();
 	siril_toggle_set_active(GTK_WIDGET(bdeconv_psfstars), TRUE);
@@ -817,6 +821,7 @@ void on_bdeconv_roi_preview_clicked(GtkButton *button, gpointer user_data) {
 
 	if (siril_toggle_get_active(GTK_WIDGET(bdeconv_seqapply)) && sequence_is_loaded()) {
 		siril_message_dialog(GTK_MESSAGE_ERROR, _("Sequence selected"), _("Preview cannot be used with \"Apply to Sequence\" selected"));
+		set_cursor_waiting(FALSE);
 	} else {
 		copy_backup_to_gfit();
 
@@ -1029,14 +1034,6 @@ static void on_PSFkernel_draw_cb(GtkDrawingArea *area, cairo_t *cr,
 	(void) width; (void) height; (void) data;
 	gtk_widget_set_tooltip_text(GTK_WIDGET(area), "");
 	drawing_the_PSF(GTK_WIDGET(area), cr);
-}
-
-// Legacy entry point retained for any stragglers wired via builder
-gboolean on_PSFkernel_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
-	(void) data;
-	gtk_widget_set_tooltip_text(GTK_WIDGET(bdeconv_drawingarea), "");
-	drawing_the_PSF(widget, cr);
-	return FALSE;
 }
 
 // caller

@@ -88,7 +88,7 @@ static double alpha_from_noise(double noise, double factor) {
 }
 
 // sigma is 1 / alpha, or 0 to set alpha from the noise of each channel
-extern "C" int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float sigma, int max_threads) {
+extern "C" int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float sigma, int max_threads) try {
     // slice, image, 2 half spectra and FFTW's work buffer
     const int num_copies_required = 5;
     static constexpr double NOISE_FACTOR = 0.03;
@@ -119,9 +119,9 @@ extern "C" int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans
     if (sequence_is_running == 0)
         gui_iface.set_progress(0., "Ready.");
     return 0;
-}
+} CATCH_OUT_OF_MEMORY(1)
 
-extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold, int protect_stars, const psf_field *field, int field_x, int field_y) {
+extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold, int protect_stars, const psf_field *field, int field_x, int field_y) try {
     const bool varying = field && field->channels == (int) nchans;
     const bool regularized = regtype != REG_NONE_GRAD && regtype != REG_NONE_MULT;
     const bool wavelet = regtype == REG_WAVELET_GRAD || regtype == REG_WAVELET_MULT;
@@ -224,10 +224,10 @@ extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsig
     if (sequence_is_running == 0)
         gui_iface.set_progress(0., "Ready.");
     return 0;
-}
+} CATCH_OUT_OF_MEMORY(1)
 
 // lambda is 1 / alpha, or 0 to set alpha from the noise of each channel
-extern "C" int split_bregman(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int iters, int max_threads) {
+extern "C" int split_bregman(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int iters, int max_threads) try {
     // slice, image, 2 half spectra, half an image for the PSF and FFTW's work buffer
     const int num_copies_required = 6;
     static constexpr double NOISE_FACTOR = 2.0;
@@ -258,4 +258,4 @@ extern "C" int split_bregman(float *fdata, unsigned rx, unsigned ry, unsigned nc
     if (sequence_is_running == 0)
         gui_iface.set_progress(0., "Ready.");
     return 0;
-}
+} CATCH_OUT_OF_MEMORY(1)
