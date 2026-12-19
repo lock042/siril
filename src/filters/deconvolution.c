@@ -167,8 +167,8 @@ void reset_conv_args(estk_data* args) {
 	args->airy_diameter = 1.f;
 	args->airy_obstruction = 0.f;
 
-	// Non-blind deconvolution parameters. These are the defaults of the dialog,
-	// parse_deconvolve() has different ones for the commands
+	// Non-blind deconvolution parameters, for star fields. The dialog and parse_deconvolve()
+	// have others for the other methods
 	args->nonblindtype = DECONV_RL;
 	args->finaliters = 30;
 	args->alpha = 1.f / 1000.f;
@@ -506,7 +506,7 @@ gchar *deconvolve_log_hook(gpointer p, log_hook_detail detail) {
 	estk_data *args = (estk_data *) p;
 	gchar *msg = NULL;
 	// args hold the inverse of the parameter that users know
-	gchar *alpha = args->nonblindtype == DECONV_SB && args->auto_alpha ?
+	gchar *alpha = args->nonblindtype != DECONV_RL && args->auto_alpha ?
 			g_strdup(_("automatic")) : g_strdup_printf("%g", 1.f / args->alpha);
 	if (detail == DETAILED) {
 		switch (args->nonblindtype) {
@@ -762,7 +762,7 @@ gpointer deconvolve(gpointer p) {
 				fft_richardson_lucy(args->fdata, args->rx,args->ry, args->nchans, kernel, args->ks, args->kchans, args->alpha, args->finaliters, args->stopcriterion, com.fftw_max_thread, regtype, args->stepsize, args->stopcriterion_active, args->noise_threshold, args->protect_stars);
 				break;
 			case DECONV_WIENER:
-				wienerdec(args->fdata, args->rx, args->ry, args->nchans, kernel, args->ks, args->kchans, args->alpha, com.fftw_max_thread);
+				wienerdec(args->fdata, args->rx, args->ry, args->nchans, kernel, args->ks, args->kchans, args->auto_alpha ? 0.f : args->alpha, com.fftw_max_thread);
 				break;
 		}
 		gettimeofday(&t_end, NULL);

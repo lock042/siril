@@ -76,9 +76,22 @@ static void log_channel(unsigned c, unsigned nchans) {
         siril_log_message(_("Deconvolution of channel #%u...\n"), c);
 }
 
+// The best alpha for the Wiener filter and Split Bregman is inversely proportional to the noise of the
+// image, whose maximum is 1. The limit only matters for very clean images, where higher values bring
+// little and noise may be underestimated.
+static double alpha_from_noise(double noise, double factor) {
+    static constexpr double MAX_ALPHA = 10000.0;
+    const double alpha = std::min(MAX_ALPHA, std::max(1.0, factor / std::max(noise, 1e-9)));
+    if (sequence_is_running == 0)
+        siril_log_message(_("Noise level %.2e, using alpha = %.0f\n"), noise, alpha);
+    return alpha;
+}
+
+// sigma is 1 / alpha, or 0 to set alpha from the noise of each channel
 extern "C" int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float sigma, int max_threads) {
     // slice, image, 2 half spectra and FFTW's work buffer
     const int num_copies_required = 5;
+    static constexpr double NOISE_FACTOR = 0.03;
     img_t<float>::use_threading(max_threads);
     img_t<float> u;
     for (unsigned c = 0 ; c < nchans ; c++) {
@@ -92,9 +105,12 @@ extern "C" int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans
             continue; // blank channel
         if (max != 1.0f)
             f.map(f / max);
-        process_extended(f, u, K, boundary::measure(f, K), kernelsize, num_copies_required, slice_overlap(kernelsize),
-                [&K, sigma](img_t<float>& x, const img_t<float>::SliceRegion&) {
-            deconvolve::wiener_deconvolve(x, x, K, sigma);
+        // measured on the whole image to be the same for all slices
+        const boundary::image_model model = boundary::measure(f, K);
+        const float ratio = sigma > 0.f ? sigma : 1.0 / alpha_from_noise(model.noise, NOISE_FACTOR);
+        process_extended(f, u, K, model, kernelsize, num_copies_required, slice_overlap(kernelsize),
+                [&K, ratio](img_t<float>& x, const img_t<float>::SliceRegion&) {
+            deconvolve::wiener_deconvolve(x, x, K, ratio);
         });
         if (max != 1.0f)
             u.map(u * max);
@@ -200,14 +216,11 @@ extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsig
     return 0;
 }
 
-// lambda is 1 / alpha, or 0 to set alpha from the noise of each channel: the best alpha is inversely
-// proportional to it, for both lunar and solar images. The limit only matters for very clean images,
-// where higher values bring little and noise may be underestimated.
+// lambda is 1 / alpha, or 0 to set alpha from the noise of each channel
 extern "C" int split_bregman(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int iters, int max_threads) {
     // slice, image, 2 half spectra, half an image for the PSF and FFTW's work buffer
     const int num_copies_required = 6;
-    static constexpr double NOISE_FACTOR = 2.0, MAX_ALPHA = 10000.0;
-    const bool automatic = lambda <= 0.f;
+    static constexpr double NOISE_FACTOR = 2.0;
     img_t<float>::use_threading(max_threads);
     img_t<float> u;
     for (unsigned c = 0 ; c < nchans ; c++) {
@@ -223,13 +236,7 @@ extern "C" int split_bregman(float *fdata, unsigned rx, unsigned ry, unsigned nc
             f.map(f / max);
         // measured on the whole image to be the same for all slices
         const boundary::image_model model = boundary::measure(f, K);
-        float inv_alpha = lambda;
-        if (automatic) {
-            const double alpha = std::min(MAX_ALPHA, std::max(1.0, NOISE_FACTOR / std::max(model.noise, 1e-9)));
-            if (sequence_is_running == 0)
-                siril_log_message(_("Split Bregman: noise level %.2e, using alpha = %.0f\n"), model.noise, alpha);
-            inv_alpha = 1.0 / alpha;
-        }
+        const float inv_alpha = lambda > 0.f ? lambda : 1.0 / alpha_from_noise(model.noise, NOISE_FACTOR);
         process_extended(f, u, K, model, kernelsize, num_copies_required, slice_overlap(kernelsize),
                 [&K, inv_alpha, iters](img_t<float>& x, const img_t<float>::SliceRegion&) {
             deconvolve::sb_deconvolve(x, x, K, 2.f / inv_alpha, 1.f, 2.f * std::sqrt(2.f), 256.f, iters);

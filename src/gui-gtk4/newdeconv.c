@@ -51,7 +51,7 @@ extern int sequence_is_running;
 
 // Static widget pointers
 static GtkButton *bdeconv_close = NULL, *bdeconv_roi_preview = NULL, *bdeconv_apply = NULL, *bdeconv_estimate = NULL, *bdeconv_savekernel = NULL, *bdeconv_advice_button = NULL;
-static GtkDropDown *bdeconv_blindtype = NULL, *bdeconv_profile = NULL, *bdeconv_nonblindtype = NULL, *bdeconv_rl_regularization = NULL, *bdeconv_rl_method = NULL;
+static GtkDropDown *bdeconv_blindtype = NULL, *bdeconv_profile = NULL, *bdeconv_imagetype = NULL, *bdeconv_nonblindtype = NULL, *bdeconv_rl_regularization = NULL, *bdeconv_rl_method = NULL;
 static GtkWindow *bdeconv_dialog = NULL;
 static GtkDrawingArea *bdeconv_drawingarea = NULL;
 static void on_PSFkernel_draw_cb(GtkDrawingArea *area, cairo_t *cr,
@@ -63,11 +63,14 @@ static GtkWidget *bdeconv_filechooser = NULL;
 void on_bdeconv_estimate_clicked(GtkButton *button, gpointer user_data);
 static GtkFrame *bdeconv_psfcontrols = NULL, *bdeconv_blindcontrols = NULL, *bdeconv_l0controls = NULL, *bdeconv_gfcontrols = NULL, *bdeconv_starpsf_details = NULL;
 static GtkGrid *bdeconv_manual_stars = NULL, *bdeconv_manual_airy = NULL;
-static GtkLabel *bdeconv_starprofile_text = NULL, *bdeconv_starfwhm_text = NULL, *bdeconv_starratio_text = NULL, *bdeconv_starangle_text = NULL, *bdeconv_starbeta_text = NULL, *bdeconv_iterlabel = NULL, *regul_label = NULL, *bdeconv_steplabel = NULL, *bdeconv_noiselabel = NULL, *algo_method_label = NULL;
+static GtkLabel *bdeconv_starprofile_text = NULL, *bdeconv_starfwhm_text = NULL, *bdeconv_starratio_text = NULL, *bdeconv_starangle_text = NULL, *bdeconv_starbeta_text = NULL, *bdeconv_iterlabel = NULL, *bdeconv_noiselabel = NULL;
 static GtkCheckButton *bdeconv_psfblind = NULL, *bdeconv_psfstars = NULL, *bdeconv_psfmanual = NULL, *bdeconv_psfprevious = NULL, *bdeconv_psfselection = NULL;
 static GtkSpinButton *bdeconv_ks = NULL, *bdeconv_psfratio = NULL, *bdeconv_psfwhm = NULL, *bdeconv_psfangle = NULL, *bdeconv_psfbeta = NULL, *airy_pixelsize = NULL, *airy_wl = NULL, *airy_fl = NULL, *airy_diameter = NULL, *airy_obstruction = NULL, *bdeconv_gflambda = NULL, *bdeconv_gamma = NULL, *bdeconv_iters = NULL, *bdeconv_lambdaratio = NULL, *bdeconv_lambdamin = NULL, *bdeconv_scalefactor = NULL, *bdeconv_upsampleblur = NULL, *bdeconv_downsampleblur = NULL, *bdeconv_kthresh = NULL, *bdeconv_kl1 = NULL, *bdeconv_ncomp = NULL, *bdeconv_ntries = NULL, *bdeconv_nouter = NULL, *bdeconv_ninner = NULL, *bdeconv_finaliters = NULL, *bdeconv_alpha = NULL, *bdeconv_stopcriterion = NULL, *bdeconv_stepsize = NULL, *bdeconv_noisethreshold = NULL;
 static GtkCheckButton *bdeconv_multiscale = NULL, *bdeconv_betterkernel = NULL, *bdeconv_symkern = NULL, *bdeconv_stopping_toggle = NULL, *bdeconv_auto_alpha = NULL, *bdeconv_protect_stars = NULL, *bdeconv_seqapply = NULL, *bdeconv_independent = NULL;
-static GtkWidget *bdeconv_control_window = NULL;
+static GtkWidget *bdeconv_control_window = NULL, *bdeconv_advanced = NULL;
+
+// Types of image in the dialog, in the order of the list
+enum { IMAGE_STARS, IMAGE_PLANETARY };
 
 void bdeconv_dialog_init_statics() {
 	if (bdeconv_close == NULL) {
@@ -81,6 +84,7 @@ void bdeconv_dialog_init_statics() {
 		// GtkDropDown
 		bdeconv_blindtype = GTK_DROP_DOWN(gtk_builder_get_object(gui.builder, "bdeconv_blindtype"));
 		bdeconv_profile = GTK_DROP_DOWN(gtk_builder_get_object(gui.builder, "bdeconv_profile"));
+		bdeconv_imagetype = GTK_DROP_DOWN(gtk_builder_get_object(gui.builder, "bdeconv_imagetype"));
 		bdeconv_nonblindtype = GTK_DROP_DOWN(gtk_builder_get_object(gui.builder, "bdeconv_nonblindtype"));
 		bdeconv_rl_regularization = GTK_DROP_DOWN(gtk_builder_get_object(gui.builder, "bdeconv_rl_regularization"));
 		bdeconv_rl_method = GTK_DROP_DOWN(gtk_builder_get_object(gui.builder, "bdeconv_rl_method"));
@@ -120,10 +124,7 @@ void bdeconv_dialog_init_statics() {
 		bdeconv_starangle_text = GTK_LABEL(gtk_builder_get_object(gui.builder, "bdeconv_starangle_text"));
 		bdeconv_starbeta_text = GTK_LABEL(gtk_builder_get_object(gui.builder, "bdeconv_starbeta_text"));
 		bdeconv_iterlabel = GTK_LABEL(gtk_builder_get_object(gui.builder, "bdeconv_iterlabel"));
-		regul_label = GTK_LABEL(gtk_builder_get_object(gui.builder, "regul_label"));
-		bdeconv_steplabel = GTK_LABEL(gtk_builder_get_object(gui.builder, "bdeconv_steplabel"));
 		bdeconv_noiselabel = GTK_LABEL(gtk_builder_get_object(gui.builder, "bdeconv_noiselabel"));
-		algo_method_label = GTK_LABEL(gtk_builder_get_object(gui.builder, "algo_method_label"));
 		// GtkRadioButton (treat these as toggle buttons)
 		bdeconv_psfblind = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_psfblind"));
 		bdeconv_psfstars = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_psfstars"));
@@ -169,6 +170,7 @@ void bdeconv_dialog_init_statics() {
 		bdeconv_protect_stars = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_protect_stars"));
 		bdeconv_independent = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_independent"));
 		bdeconv_seqapply = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_seqapply"));
+		bdeconv_advanced = GTK_WIDGET(gtk_builder_get_object(gui.builder, "bdeconv_advanced"));
 		bdeconv_control_window = GTK_WIDGET(gtk_builder_get_object(gui.builder, "control_window"));
 	}
 }
@@ -257,6 +259,7 @@ gboolean reset_conv_controls(gpointer user_data) {
 	estk_data *args_ptr = (estk_data *)user_data;
 	if (!args_ptr) return FALSE;
 
+	gtk_drop_down_set_selected(bdeconv_imagetype, IMAGE_STARS); // first, as it changes others
 	gtk_drop_down_set_selected(bdeconv_profile, args_ptr->profile);
 	gtk_drop_down_set_selected(bdeconv_blindtype, args_ptr->blindtype);
 	gtk_drop_down_set_selected(bdeconv_nonblindtype, args_ptr->nonblindtype);
@@ -407,17 +410,16 @@ void on_bdeconv_blindtype_changed(GObject *obj, GParamSpec *pspec, gpointer user
 	}
 }
 
-// The noise threshold is only used by the wavelet regularization of Richardson-Lucy
-static void update_noise_threshold_visibility() {
-	const gboolean visible = gtk_drop_down_get_selected(bdeconv_nonblindtype) == DECONV_RL &&
-			gtk_drop_down_get_selected(bdeconv_rl_regularization) == REG_WAVELET_GRAD;
+// The noise threshold is only used by the wavelet regularization
+void on_bdeconv_rl_regularization_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
+	const gboolean visible = gtk_drop_down_get_selected(bdeconv_rl_regularization) == REG_WAVELET_GRAD;
 	gtk_widget_set_visible(GTK_WIDGET(bdeconv_noiselabel), visible);
 	gtk_widget_set_visible(GTK_WIDGET(bdeconv_noisethreshold), visible);
 }
 
-// Only Split Bregman can set alpha automatically
+// Richardson-Lucy can't set alpha automatically
 static void update_auto_alpha() {
-	const gboolean available = gtk_drop_down_get_selected(bdeconv_nonblindtype) == DECONV_SB;
+	const gboolean available = gtk_drop_down_get_selected(bdeconv_nonblindtype) != DECONV_RL;
 	gtk_widget_set_visible(GTK_WIDGET(bdeconv_auto_alpha), available);
 	gtk_widget_set_sensitive(GTK_WIDGET(bdeconv_alpha),
 			!(available && siril_toggle_get_active(GTK_WIDGET(bdeconv_auto_alpha))));
@@ -427,65 +429,44 @@ void on_bdeconv_auto_alpha_toggled(GtkCheckButton *button, gpointer user_data) {
 	update_auto_alpha();
 }
 
-void on_bdeconv_rl_regularization_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
-	update_noise_threshold_visibility();
+// Iterations and alpha depend on the method, and on the type of image for Richardson-Lucy
+static void set_method_defaults() {
+	const gboolean stars = gtk_drop_down_get_selected(bdeconv_imagetype) == IMAGE_STARS;
+	switch (gtk_drop_down_get_selected(bdeconv_nonblindtype)) {
+		case DECONV_SB:
+			gtk_spin_button_set_value(bdeconv_finaliters, 3.);
+			gtk_spin_button_set_value(bdeconv_alpha, 3000.);
+			break;
+		case DECONV_RL:
+			gtk_spin_button_set_value(bdeconv_finaliters, 30.);
+			gtk_spin_button_set_value(bdeconv_alpha, stars ? 1000. : 300.);
+			break;
+		case DECONV_WIENER:
+			gtk_spin_button_set_value(bdeconv_alpha, 30.);
+			break;
+	}
+}
+
+// Sets the method and its parameters for a type of image. The PSF is not affected
+void on_bdeconv_imagetype_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
+	(void)obj; (void)pspec;
+	const gboolean stars = gtk_drop_down_get_selected(bdeconv_imagetype) == IMAGE_STARS;
+	gtk_drop_down_set_selected(bdeconv_nonblindtype, stars ? DECONV_RL : DECONV_SB);
+	set_method_defaults(); // also needed if the method was already the right one
+	siril_toggle_set_active(GTK_WIDGET(bdeconv_auto_alpha), TRUE);
+	gtk_drop_down_set_selected(bdeconv_rl_method, RL_MULT);
+	gtk_drop_down_set_selected(bdeconv_rl_regularization, stars ? REG_WAVELET_GRAD : REG_TV_GRAD);
+	siril_toggle_set_active(GTK_WIDGET(bdeconv_protect_stars), stars);
 }
 
 void on_bdeconv_nonblindtype_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
-	GtkDropDown *combo = GTK_DROP_DOWN(obj);
-	(void)pspec;
-	int nonblindtype = gtk_drop_down_get_selected(combo);
-	int finaliters = gtk_spin_button_get_value_as_int(bdeconv_finaliters);
-	switch (nonblindtype) {
-		case DECONV_SB:
-			finaliters = 3; // Default niters for Split Bregman
-			gtk_spin_button_set_value(bdeconv_finaliters, (double) finaliters);
-			gtk_spin_button_set_value(bdeconv_alpha, 3000.);
-			gtk_widget_set_visible(GTK_WIDGET(regul_label), FALSE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_rl_regularization), FALSE);
-			gtk_widget_set_visible(GTK_WIDGET(algo_method_label), FALSE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_rl_method), FALSE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_stopping_toggle), FALSE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_stopcriterion), FALSE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_protect_stars), FALSE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_stepsize), FALSE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_steplabel), FALSE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_finaliters), TRUE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_iterlabel), TRUE);
-			break;
-		case DECONV_RL:
-			finaliters = 30; // Default niters for RL. Reduce this if using the multiplicative algorithm
-			// without star protection, in order to avoid burning holes round your stars!
-			gtk_spin_button_set_value(bdeconv_finaliters, (double) finaliters);
-			gtk_spin_button_set_value(bdeconv_alpha, 1000.);
-			gtk_widget_set_visible(GTK_WIDGET(regul_label), TRUE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_rl_regularization), TRUE);
-			gtk_widget_set_visible(GTK_WIDGET(algo_method_label), TRUE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_rl_method), TRUE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_stopping_toggle), TRUE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_stopcriterion), TRUE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_protect_stars), TRUE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_stepsize), TRUE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_steplabel), TRUE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_finaliters), TRUE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_iterlabel), TRUE);
-			break;
-		case DECONV_WIENER:
-			gtk_spin_button_set_value(bdeconv_alpha, 500.);
-			gtk_widget_set_visible(GTK_WIDGET(regul_label), FALSE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_rl_regularization), FALSE);
-			gtk_widget_set_visible(GTK_WIDGET(algo_method_label), FALSE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_rl_method), FALSE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_stopping_toggle), FALSE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_stopcriterion), FALSE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_protect_stars), FALSE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_stepsize), FALSE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_steplabel), FALSE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_finaliters), FALSE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_iterlabel), FALSE);
-			break;
-	}
-	update_noise_threshold_visibility();
+	(void)obj; (void)pspec;
+	const guint method = gtk_drop_down_get_selected(bdeconv_nonblindtype);
+	set_method_defaults();
+	gtk_widget_set_visible(GTK_WIDGET(bdeconv_finaliters), method != DECONV_WIENER);
+	gtk_widget_set_visible(GTK_WIDGET(bdeconv_iterlabel), method != DECONV_WIENER);
+	gtk_widget_set_visible(GTK_WIDGET(bdeconv_protect_stars), method == DECONV_RL);
+	gtk_widget_set_visible(bdeconv_advanced, method == DECONV_RL);
 	update_auto_alpha();
 }
 

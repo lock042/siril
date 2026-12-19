@@ -2500,16 +2500,11 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 	reset_conv_args(data);
 	data->fit = gfit; // Ensure we operate on the global fit for commands
 
-	// The defaults of the commands differ from those of the dialog: regularization, the stopping
-	// criterion and star protection are only used when requested, and existing scripts rely on the others
-	data->rl_method = RL_GD;
-	data->regtype = REG_NONE_GRAD;
-	data->protect_stars = FALSE;
-	data->independent_channels = FALSE;
-	data->stopcriterion_active = FALSE;
-	data->finaliters = 10;
-	data->alpha = 1.f / 3000.f;
-	data->stepsize = 0.0003f;
+	// Richardson-Lucy has the same defaults as in the dialog, for star fields. The other methods
+	// set alpha from the noise and only process the luminance, unless the PSF has three channels
+	gboolean multiplicative = FALSE, gradient_descent = FALSE, luminance = FALSE;
+	if (type != DECONV_RL)
+		data->independent_channels = FALSE;
 
 	// If a kernel already exists globally, sync the kernel size to the struct
 	if (com.kernel && com.kernelsize > 0)
@@ -2517,8 +2512,6 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 
 	if (type == DECONV_SB)
 		data->finaliters = 3;
-	if (type == DECONV_WIENER)
-		data->alpha = 1.f / 500.f;
 
 	for (int i = first_arg; i < nb; i++) {
 		char *arg = word[i], *end;
@@ -2585,19 +2578,33 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 			}
 			if (!error) {
 				data->stepsize = stepsize;
+				gradient_descent = TRUE;
 			}
 		}
 		else if (!g_strcmp0(arg, "-tv")) {
 			data->regtype = REG_TV_GRAD;
 		}
 		else if (!g_strcmp0(arg, "-mul")) {
-			data->rl_method = RL_MULT;
+			multiplicative = TRUE;
 		}
 		else if (!g_strcmp0(arg, "-dering")) {
 			data->protect_stars = TRUE;
 		}
+		else if (!g_strcmp0(arg, "-nodering")) {
+			data->protect_stars = FALSE;
+		}
+		else if (!g_strcmp0(arg, "-nostop")) {
+			data->stopcriterion_active = FALSE;
+		}
 		else if (!g_strcmp0(arg, "-independent")) {
 			data->independent_channels = TRUE;
+		}
+		else if (!g_strcmp0(arg, "-luminance")) {
+			data->independent_channels = FALSE;
+			luminance = TRUE;
+		}
+		else if (!g_strcmp0(arg, "-noreg")) {
+			data->regtype = REG_NONE_GRAD;
 		}
 		else if (!g_strcmp0(arg, "-fh")) {
 			data->regtype = REG_FH_GRAD;
@@ -2626,6 +2633,9 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 		return CMD_ARG_ERROR;
 	}
 
+	// A step size is only used by gradient descent
+	data->rl_method = gradient_descent && !multiplicative ? RL_GD : RL_MULT;
+
 	// Guess the user's intentions for a kernel:
 	// Order of preference is: if a PSF has specifically been loaded, use that, else
 	// if com.stars is populated, assume the user wants to make a PSF from stars and
@@ -2648,7 +2658,7 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 		data->psftype = PSF_BLIND; // blind deconvolve
 
 	// A PSF with a channel for each one of the image is meant for deconvolving them separately
-	if (data->psftype == PSF_PREVIOUS && com.kernelchannels > 1)
+	if (data->psftype == PSF_PREVIOUS && com.kernelchannels > 1 && !luminance)
 		data->independent_channels = TRUE;
 
 	data->nonblindtype = type;
