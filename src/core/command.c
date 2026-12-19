@@ -2116,11 +2116,12 @@ int process_makepsf(int nb) {
 					break;
 				if (!g_strcmp0(arg, "-l0")) {
 					siril_log_message(_("ℓ0 descent prior method\n"));
-					data->blindtype = 1;
+					data->blindtype = BLIND_L0;
 				}
 				else if (!g_strcmp0(arg, "-si")) {
 					siril_log_message(_("spectral irregularity method\n"));
-					data->blindtype = 0;
+					PRINT_DEPRECATED_OPTION_WARNING("-si", "-l0");
+					data->blindtype = BLIND_SI;
 				}
 				else if (!g_strcmp0(arg, "-independent")) {
 					data->independent_channels = TRUE;
@@ -2607,6 +2608,7 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 			data->regtype = REG_NONE_GRAD;
 		}
 		else if (!g_strcmp0(arg, "-fh")) {
+			PRINT_DEPRECATED_OPTION_WARNING("-fh", "-wavelet / -tv");
 			data->regtype = REG_FH_GRAD;
 		}
 		else if (!g_strcmp0(arg, "-wavelet")) {
@@ -2635,6 +2637,8 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 
 	// A step size is only used by gradient descent
 	data->rl_method = gradient_descent && !multiplicative ? RL_GD : RL_MULT;
+	if (data->rl_method == RL_GD)
+		PRINT_DEPRECATED_OPTION_WARNING("-gdstep=", "-mul");
 
 	// Guess the user's intentions for a kernel:
 	// Order of preference is: if a PSF has specifically been loaded, use that, else

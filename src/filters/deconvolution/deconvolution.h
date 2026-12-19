@@ -35,11 +35,12 @@
 
 typedef enum { DECONV_SB, DECONV_RL, DECONV_WIENER } nonblind_t;
 typedef enum { PSF_BLIND, PSF_SELECTION, PSF_STARS, PSF_MANUAL, PSF_PREVIOUS } psftype_t;
-typedef enum { BLIND_SI, BLIND_L0 } blind_t;
-typedef enum { RL_MULT, RL_GD } rl_method_t;
+typedef enum { BLIND_SI, BLIND_L0 } blind_t; // spectral irregularity (SI) is deprecated
+typedef enum { RL_MULT, RL_GD } rl_method_t; // gradient descent (GD) is deprecated
 typedef enum { PROFILE_GAUSSIAN, PROFILE_MOFFAT, PROFILE_DISK, PROFILE_AIRY } profile_t;
-// The first ones are in the order of the dialog's list, and the multiplicative forms are in the same order
-typedef enum { REG_TV_GRAD, REG_FH_GRAD, REG_WAVELET_GRAD, REG_NONE_GRAD, REG_TV_MULT, REG_FH_MULT, REG_WAVELET_MULT, REG_NONE_MULT } regtype_t;
+// The first ones are in the order of the dialog's list, which doesn't have the deprecated Frobenius norm
+// of the Hessian (FH), and the multiplicative forms are in the same order
+typedef enum { REG_TV_GRAD, REG_WAVELET_GRAD, REG_NONE_GRAD, REG_FH_GRAD, REG_TV_MULT, REG_WAVELET_MULT, REG_NONE_MULT, REG_FH_MULT } regtype_t;
 typedef enum { BOTTOM_UP, TOP_DOWN, UNDEFINED } orientation_t;
 
 EXTERNC typedef struct estk_data {

@@ -51,7 +51,7 @@ extern int sequence_is_running;
 
 // Static widget pointers
 static GtkButton *bdeconv_close = NULL, *bdeconv_roi_preview = NULL, *bdeconv_apply = NULL, *bdeconv_estimate = NULL, *bdeconv_savekernel = NULL, *bdeconv_advice_button = NULL;
-static GtkDropDown *bdeconv_blindtype = NULL, *bdeconv_profile = NULL, *bdeconv_imagetype = NULL, *bdeconv_nonblindtype = NULL, *bdeconv_rl_regularization = NULL, *bdeconv_rl_method = NULL;
+static GtkDropDown *bdeconv_profile = NULL, *bdeconv_imagetype = NULL, *bdeconv_nonblindtype = NULL, *bdeconv_rl_regularization = NULL, *bdeconv_rl_method = NULL;
 static GtkWindow *bdeconv_dialog = NULL;
 static GtkDrawingArea *bdeconv_drawingarea = NULL;
 static void on_PSFkernel_draw_cb(GtkDrawingArea *area, cairo_t *cr,
@@ -61,11 +61,11 @@ static GtkEntry *bdeconv_seq_prefix = NULL;
 static GtkExpander *bdeconv_expander = NULL;
 static GtkWidget *bdeconv_filechooser = NULL;
 void on_bdeconv_estimate_clicked(GtkButton *button, gpointer user_data);
-static GtkFrame *bdeconv_psfcontrols = NULL, *bdeconv_blindcontrols = NULL, *bdeconv_l0controls = NULL, *bdeconv_gfcontrols = NULL, *bdeconv_starpsf_details = NULL;
+static GtkFrame *bdeconv_psfcontrols = NULL, *bdeconv_blindcontrols = NULL, *bdeconv_l0controls = NULL, *bdeconv_starpsf_details = NULL;
 static GtkGrid *bdeconv_manual_stars = NULL, *bdeconv_manual_airy = NULL;
 static GtkLabel *bdeconv_starprofile_text = NULL, *bdeconv_starfwhm_text = NULL, *bdeconv_starratio_text = NULL, *bdeconv_starangle_text = NULL, *bdeconv_starbeta_text = NULL, *bdeconv_iterlabel = NULL, *bdeconv_noiselabel = NULL;
 static GtkCheckButton *bdeconv_psfblind = NULL, *bdeconv_psfstars = NULL, *bdeconv_psfmanual = NULL, *bdeconv_psfprevious = NULL, *bdeconv_psfselection = NULL;
-static GtkSpinButton *bdeconv_ks = NULL, *bdeconv_psfratio = NULL, *bdeconv_psfwhm = NULL, *bdeconv_psfangle = NULL, *bdeconv_psfbeta = NULL, *airy_pixelsize = NULL, *airy_wl = NULL, *airy_fl = NULL, *airy_diameter = NULL, *airy_obstruction = NULL, *bdeconv_gflambda = NULL, *bdeconv_gamma = NULL, *bdeconv_iters = NULL, *bdeconv_lambdaratio = NULL, *bdeconv_lambdamin = NULL, *bdeconv_scalefactor = NULL, *bdeconv_upsampleblur = NULL, *bdeconv_downsampleblur = NULL, *bdeconv_kthresh = NULL, *bdeconv_kl1 = NULL, *bdeconv_ncomp = NULL, *bdeconv_ntries = NULL, *bdeconv_nouter = NULL, *bdeconv_ninner = NULL, *bdeconv_finaliters = NULL, *bdeconv_alpha = NULL, *bdeconv_stopcriterion = NULL, *bdeconv_stepsize = NULL, *bdeconv_noisethreshold = NULL;
+static GtkSpinButton *bdeconv_ks = NULL, *bdeconv_psfratio = NULL, *bdeconv_psfwhm = NULL, *bdeconv_psfangle = NULL, *bdeconv_psfbeta = NULL, *airy_pixelsize = NULL, *airy_wl = NULL, *airy_fl = NULL, *airy_diameter = NULL, *airy_obstruction = NULL, *bdeconv_gflambda = NULL, *bdeconv_gamma = NULL, *bdeconv_iters = NULL, *bdeconv_lambdaratio = NULL, *bdeconv_lambdamin = NULL, *bdeconv_scalefactor = NULL, *bdeconv_upsampleblur = NULL, *bdeconv_downsampleblur = NULL, *bdeconv_kthresh = NULL, *bdeconv_kl1 = NULL, *bdeconv_finaliters = NULL, *bdeconv_alpha = NULL, *bdeconv_stopcriterion = NULL, *bdeconv_stepsize = NULL, *bdeconv_noisethreshold = NULL;
 static GtkCheckButton *bdeconv_multiscale = NULL, *bdeconv_betterkernel = NULL, *bdeconv_symkern = NULL, *bdeconv_stopping_toggle = NULL, *bdeconv_auto_alpha = NULL, *bdeconv_protect_stars = NULL, *bdeconv_seqapply = NULL, *bdeconv_independent = NULL;
 static GtkWidget *bdeconv_control_window = NULL, *bdeconv_advanced = NULL;
 
@@ -82,7 +82,6 @@ void bdeconv_dialog_init_statics() {
 		bdeconv_savekernel = GTK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_savekernel"));
 		bdeconv_advice_button = GTK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_advice_button"));
 		// GtkDropDown
-		bdeconv_blindtype = GTK_DROP_DOWN(gtk_builder_get_object(gui.builder, "bdeconv_blindtype"));
 		bdeconv_profile = GTK_DROP_DOWN(gtk_builder_get_object(gui.builder, "bdeconv_profile"));
 		bdeconv_imagetype = GTK_DROP_DOWN(gtk_builder_get_object(gui.builder, "bdeconv_imagetype"));
 		bdeconv_nonblindtype = GTK_DROP_DOWN(gtk_builder_get_object(gui.builder, "bdeconv_nonblindtype"));
@@ -112,7 +111,6 @@ void bdeconv_dialog_init_statics() {
 		bdeconv_psfcontrols = GTK_FRAME(gtk_builder_get_object(gui.builder, "bdeconv_psfcontrols"));
 		bdeconv_blindcontrols = GTK_FRAME(gtk_builder_get_object(gui.builder, "bdeconv_blindcontrols"));
 		bdeconv_l0controls = GTK_FRAME(gtk_builder_get_object(gui.builder, "bdeconv_l0controls"));
-		bdeconv_gfcontrols = GTK_FRAME(gtk_builder_get_object(gui.builder, "bdeconv_gfcontrols"));
 		bdeconv_starpsf_details = GTK_FRAME(gtk_builder_get_object(gui.builder, "bdeconv_starpsf_details"));
 		// GtkGrid
 		bdeconv_manual_stars = GTK_GRID(gtk_builder_get_object(gui.builder, "bdeconv_manual_stars"));
@@ -152,10 +150,6 @@ void bdeconv_dialog_init_statics() {
 		bdeconv_downsampleblur = GTK_SPIN_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_downsampleblur"));
 		bdeconv_kthresh = GTK_SPIN_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_kthresh"));
 		bdeconv_kl1 = GTK_SPIN_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_kl1"));
-		bdeconv_ncomp = GTK_SPIN_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_ncomp"));
-		bdeconv_ntries = GTK_SPIN_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_ntries"));
-		bdeconv_nouter = GTK_SPIN_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_nouter"));
-		bdeconv_ninner = GTK_SPIN_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_ninner"));
 		bdeconv_finaliters = GTK_SPIN_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_finaliters"));
 		bdeconv_alpha = GTK_SPIN_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_alpha"));
 		bdeconv_stopcriterion = GTK_SPIN_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_stopcriterion"));
@@ -200,11 +194,7 @@ estk_data *bdeconv_fill_estk_from_gui() {
 	args->kernel_threshold_max = gtk_spin_button_get_value(bdeconv_kthresh);
 	args->k_l1 = gtk_spin_button_get_value(bdeconv_kl1);
 
-	// Spectral Irregularity Parameters
-	args->ninner = gtk_spin_button_get_value_as_int(bdeconv_ninner);
-	args->ntries = gtk_spin_button_get_value_as_int(bdeconv_ntries);
-	args->nouter = gtk_spin_button_get_value_as_int(bdeconv_nouter);
-	args->compensationfactor = gtk_spin_button_get_value(bdeconv_ncomp);
+	// Regularization of the PSF estimation
 	args->intermediatedeconvolutionweight = gtk_spin_button_get_value(bdeconv_gflambda);
 	args->finaldeconvolutionweight = args->intermediatedeconvolutionweight;
 	// Recalculate lambda from weight for consistency
@@ -245,7 +235,7 @@ estk_data *bdeconv_fill_estk_from_gui() {
 	args->noise_threshold = gtk_spin_button_get_value(bdeconv_noisethreshold);
 
 	// PSF Type Logic
-	args->blindtype = gtk_drop_down_get_selected(bdeconv_blindtype);
+	args->blindtype = BLIND_L0;
 	if (siril_toggle_get_active(GTK_WIDGET(bdeconv_psfblind))) args->psftype = PSF_BLIND;
 	else if (siril_toggle_get_active(GTK_WIDGET(bdeconv_psfstars))) args->psftype = PSF_STARS;
 	else if (siril_toggle_get_active(GTK_WIDGET(bdeconv_psfmanual))) args->psftype = PSF_MANUAL;
@@ -261,7 +251,6 @@ gboolean reset_conv_controls(gpointer user_data) {
 
 	gtk_drop_down_set_selected(bdeconv_imagetype, IMAGE_STARS); // first, as it changes others
 	gtk_drop_down_set_selected(bdeconv_profile, args_ptr->profile);
-	gtk_drop_down_set_selected(bdeconv_blindtype, args_ptr->blindtype);
 	gtk_drop_down_set_selected(bdeconv_nonblindtype, args_ptr->nonblindtype);
 	gtk_drop_down_set_selected(bdeconv_rl_regularization, args_ptr->regtype);
 	gtk_drop_down_set_selected(bdeconv_rl_method, args_ptr->rl_method);
@@ -289,16 +278,12 @@ gboolean reset_conv_controls(gpointer user_data) {
 	gtk_spin_button_set_value(airy_wl, args_ptr->airy_wl);
 	gtk_spin_button_set_value(airy_pixelsize, args_ptr->airy_pixelsize);
 	gtk_spin_button_set_value(airy_obstruction, args_ptr->airy_obstruction);
-	gtk_spin_button_set_value(bdeconv_ninner, args_ptr->ninner);
-	gtk_spin_button_set_value(bdeconv_ntries, args_ptr->ntries);
-	gtk_spin_button_set_value(bdeconv_nouter, args_ptr->nouter);
 	gtk_spin_button_set_value(bdeconv_finaliters, args_ptr->finaliters);
 	gtk_spin_button_set_value(bdeconv_stopcriterion, args_ptr->stopcriterion);
 	siril_toggle_set_active(GTK_WIDGET(bdeconv_stopping_toggle), args_ptr->stopcriterion_active);
 	gtk_spin_button_set_value(bdeconv_stepsize, args_ptr->stepsize);
 	siril_toggle_set_active(GTK_WIDGET(bdeconv_protect_stars), args_ptr->protect_stars);
 	gtk_spin_button_set_value(bdeconv_noisethreshold, args_ptr->noise_threshold);
-	gtk_spin_button_set_value(bdeconv_ncomp, args_ptr->compensationfactor);
 
 	return FALSE;
 }
@@ -315,19 +300,11 @@ void reset_conv_controls_and_args() {
 }
 
 void on_bdeconv_psfblind_toggled(GtkCheckButton *button, gpointer user_data) {
-	gboolean active = siril_toggle_get_active(GTK_WIDGET(button));
-	if (active) {
-		int blindtype = gtk_drop_down_get_selected(bdeconv_blindtype);
+	if (siril_toggle_get_active(GTK_WIDGET(button))) {
 		gtk_widget_set_visible(GTK_WIDGET(bdeconv_blindcontrols), TRUE);
+		gtk_widget_set_visible(GTK_WIDGET(bdeconv_l0controls), TRUE);
 		gtk_widget_set_visible(GTK_WIDGET(bdeconv_psfcontrols), FALSE);
 		gtk_widget_set_visible(GTK_WIDGET(bdeconv_starpsf_details), FALSE);
-		if (blindtype == BLIND_SI) {
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_gfcontrols), TRUE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_l0controls), FALSE);
-		} else if (blindtype == BLIND_L0) {
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_gfcontrols), FALSE);
-			gtk_widget_set_visible(GTK_WIDGET(bdeconv_l0controls), TRUE);
-		}
 	}
 }
 
@@ -387,27 +364,6 @@ void on_bdeconv_advice_button_clicked(GtkButton *button, gpointer user_data) {
 	g_object_unref(launcher);
 	g_free(url);
 	g_free(lang);
-}
-
-void on_bdeconv_blindtype_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
-	GtkDropDown *combo = GTK_DROP_DOWN(obj);
-	(void)pspec;
-	int blindtype = gtk_drop_down_get_selected(combo);
-	if (siril_toggle_get_active(GTK_WIDGET(bdeconv_psfblind))) {
-		gtk_widget_set_visible(GTK_WIDGET(bdeconv_psfcontrols), FALSE);
-		switch (blindtype) {
-			case BLIND_SI:
-				gtk_widget_set_visible(GTK_WIDGET(bdeconv_l0controls), FALSE);
-				gtk_widget_set_visible(GTK_WIDGET(bdeconv_gfcontrols), TRUE);
-				gtk_spin_button_set_value(bdeconv_gflambda, 1000.);
-				break;
-			case BLIND_L0:
-				gtk_widget_set_visible(GTK_WIDGET(bdeconv_l0controls), TRUE);
-				gtk_widget_set_visible(GTK_WIDGET(bdeconv_gfcontrols), FALSE);
-				gtk_spin_button_set_value(bdeconv_gflambda, 1000.);
-				break;
-		}
-	}
 }
 
 // The noise threshold is only used by the wavelet regularization
@@ -518,7 +474,6 @@ void on_bdeconv_psfmanual_toggled(GtkCheckButton *button, gpointer user_data) {
 	if (siril_toggle_get_active(GTK_WIDGET(button))) {
 		gtk_widget_set_visible(GTK_WIDGET(bdeconv_psfcontrols), TRUE);
 		gtk_widget_set_visible(GTK_WIDGET(bdeconv_l0controls), FALSE);
-		gtk_widget_set_visible(GTK_WIDGET(bdeconv_gfcontrols), FALSE);
 		gtk_widget_set_visible(GTK_WIDGET(bdeconv_blindcontrols), FALSE);
 		gtk_widget_set_visible(GTK_WIDGET(bdeconv_starpsf_details), FALSE);
 	}
@@ -659,7 +614,6 @@ void on_bdeconv_psfstars_toggled(GtkCheckButton *button, gpointer user_data) {
 		calculate_parameters();
 		gtk_widget_set_visible(GTK_WIDGET(bdeconv_psfcontrols), FALSE);
 		gtk_widget_set_visible(GTK_WIDGET(bdeconv_l0controls), FALSE);
-		gtk_widget_set_visible(GTK_WIDGET(bdeconv_gfcontrols), FALSE);
 		gtk_widget_set_visible(GTK_WIDGET(bdeconv_blindcontrols), FALSE);
 		gtk_widget_set_visible(GTK_WIDGET(bdeconv_starpsf_details), TRUE);
 	}
