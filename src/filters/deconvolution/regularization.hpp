@@ -29,8 +29,8 @@
 #include <vector>
 
 #include "algos/img_t/image.hpp"
+#include "algos/img_t/image_ops.hpp"
 #include "core/siril.h"
-#include "filters/deconvolution/fft.hpp"
 
 // Regularization terms for gradient based algorithms. A term is the direction that decreases a
 // penalty on the image u, i.e. minus the gradient of the penalty:
@@ -40,17 +40,6 @@
 // Derivatives across the image borders are zero, and the outer operators are the exact adjoints of
 // the inner ones. Each term is computed in a single pass, holding a few rows of derivatives.
 namespace regularization {
-    // Calls process(first row, last row + 1) on bands of rows, in parallel
-    template <typename F>
-    void for_each_band(int h, F process) {
-        const int nb_bands = std::min(h, std::max(1, com.max_thread));
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nb_bands) if (nb_bands > 1)
-#endif
-        for (int band = 0; band < nb_bands; band++)
-            process((int) ((long) h * band / nb_bands), (int) ((long) h * (band + 1) / nb_bands));
-    }
-
     // The term has the same strength however small the gradient is. Adding weight * step * term to u
     // overshoots where gradients are smaller than that, and makes u oscillate instead of smoothing
     // it. The scheme is stable if gradients are measured as sqrt(|grad(u)|^2 + s^2) with s at least
@@ -81,7 +70,7 @@ namespace regularization {
             gy[w - 1] = dy / std::sqrt(dy * dy + s * s);
         };
 
-        for_each_band(h, [&](int start, int end) {
+        imgops::for_each_band(h, [&](int start, int end) {
             std::vector<T> gx(w), gy(w), gy_above(w, T(0));
             if (start > 0)
                 directions(start - 1, gx.data(), gy_above.data());
@@ -139,7 +128,7 @@ namespace regularization {
             set(w - 1, T(0), dyy(w - 1), T(0));
         };
 
-        for_each_band(h, [&](int start, int end) {
+        imgops::for_each_band(h, [&](int start, int end) {
             row_t above(w), current(w), below(w);
             directions(start - 1, above);
             directions(start, current);
@@ -159,112 +148,6 @@ namespace regularization {
                 std::swap(current, below);
             }
         });
-    }
-
-    // Standard deviation of the noise of an image, from the differences between close pixels
-    template <typename T>
-    double noise_level(const img_t<T>& f) {
-        std::vector<T> diffs;
-        const int step = std::max(1, f.size / 1000000);
-        diffs.reserve(f.size / step + 1);
-        for (int i = 0; i + 2 < f.size; i += step) {
-            const T diff = std::abs(f[i + 2] - f[i]);
-            if (diff > T(0)) // ignore blank areas
-                diffs.push_back(diff);
-        }
-        if (diffs.empty())
-            return 0.0;
-        std::nth_element(diffs.begin(), diffs.begin() + diffs.size() / 2, diffs.end());
-        return 1.4826 / std::sqrt(2.0) * diffs[diffs.size() / 2];
-    }
-
-    // Standard deviation of the noise of an image blurred by K. Unlike noise_level(), details of the image
-    // don't count as noise: it is measured in the power spectrum of tiles, at frequencies that the PSF
-    // has removed from the image. The lowest of these are used, as the noise of registered and stacked
-    // images is correlated: the highest frequencies would underestimate it. With very sharp PSFs that
-    // remove nothing, only the highest frequencies are left.
-    // Returns the median of the tiles, weighted by their brightness to represent the subject.
-    inline double noise_level_beyond_psf(const img_t<float>& f, const img_t<float>& K) {
-        assert(f.d == 1);
-        static constexpr int TILE = 256, MAX_TILES = 8; // at most, in each direction
-        static constexpr double REMOVED = 1e-4; // on the power spectrum
-        static constexpr double LN2 = 0.6931471805599453; // median of the power of unit noise
-        const int n = std::min(TILE, std::min(f.w, f.h) / 2 * 2);
-        if (n < 32 || K.w > n || K.h > n)
-            return noise_level(f);
-        const int hn = n / 2 + 1;
-        img_t<float> tile(n, n);
-        img_t<std::complex<float>> freq(hn, n);
-        const fft::real_plan plan(tile, freq, FFTW_ESTIMATE, 1);
-
-        // Frequencies to use. The axes are contaminated by sharp image borders
-        struct bin { int index; double radius, response; };
-        std::vector<bin> bins;
-        tile.padcirc(K);
-        plan.forward(tile, freq);
-        const double Ksum = K.sum();
-        for (int y = 0; y < n; y++) {
-            const double fy = (y <= n / 2 ? y : n - y) / (double) n;
-            for (int x = 0; x < hn; x++) {
-                const double fx = x / (double) n;
-                if (fx > 0.02 && fy > 0.02 && fx < 0.49)
-                    bins.push_back({ y * hn + x, std::hypot(fx, fy), std::norm(freq(x, y)) / (Ksum * Ksum) });
-            }
-        }
-        const size_t total = bins.size(), fewest = total / 20;
-        const auto removed = std::partition(bins.begin(), bins.end(),
-                [](const bin& b) { return b.response < REMOVED && b.radius < 0.5; });
-        if ((size_t) (removed - bins.begin()) >= fewest) {
-            bins.erase(removed, bins.end());
-            std::sort(bins.begin(), bins.end(), [](const bin& a, const bin& b) { return a.radius < b.radius; });
-            bins.resize(std::min(bins.size(), total / 10));
-        } else {
-            std::sort(bins.begin(), bins.end(), [](const bin& a, const bin& b) { return a.response < b.response; });
-            bins.resize(fewest);
-        }
-
-        std::vector<float> window(n);
-        double power = 0.0;
-        for (int i = 0; i < n; i++) {
-            window[i] = 0.5 - 0.5 * std::cos(2.0 * M_PI * i / n);
-            power += window[i] * window[i];
-        }
-
-        const int nx = std::min(MAX_TILES, std::max(1, (f.w + n / 2) / n));
-        const int ny = std::min(MAX_TILES, std::max(1, (f.h + n / 2) / n));
-        std::vector<std::pair<double, double>> levels; // level and weight
-        std::vector<float> values(bins.size());
-        for (int t = 0; t < nx * ny; t++) {
-            const int x0 = nx > 1 ? (long) (f.w - n) * (t % nx) / (nx - 1) : (f.w - n) / 2;
-            const int y0 = ny > 1 ? (long) (f.h - n) * (t / nx) / (ny - 1) : (f.h - n) / 2;
-            double mean = 0.0;
-            for (int y = 0; y < n; y++)
-                for (int x = 0; x < n; x++)
-                    mean += f(x0 + x, y0 + y);
-            mean /= n * n;
-            for (int y = 0; y < n; y++)
-                for (int x = 0; x < n; x++)
-                    tile(x, y) = (f(x0 + x, y0 + y) - mean) * window[x] * window[y];
-            plan.forward(tile, freq);
-            for (size_t i = 0; i < bins.size(); i++)
-                values[i] = std::norm(freq[bins[i].index]);
-            std::nth_element(values.begin(), values.begin() + values.size() / 2, values.end());
-            const double level = std::sqrt(values[values.size() / 2] / LN2) / power;
-            if (level > 1e-7) // ignore blank areas, which only have rounding errors
-                levels.emplace_back(level, std::max(mean, 1e-6));
-        }
-        if (levels.empty())
-            return 0.0;
-        std::sort(levels.begin(), levels.end());
-        double sum = 0.0, cumulated = 0.0;
-        for (const auto& l : levels)
-            sum += l.second;
-        for (const auto& l : levels) {
-            cumulated += l.second;
-            if (cumulated >= sum / 2)
-                return l.first;
-        }
-        return levels.back().first;
     }
 
     // Regularization of Richardson-Lucy by the significance of the residual (Starck and Murtagh).
@@ -287,7 +170,7 @@ namespace regularization {
                     i = 2 * (n - 1) - i;
                 return std::min(std::max(i, 0), n - 1);
             };
-            for_each_band(h, [&](int start, int end) {
+            imgops::for_each_band(h, [&](int start, int end) {
                 std::vector<T> buffer(w + 2 * margin);
                 T *column = buffer.data() + margin;
                 for (int y = start; y < end; y++) {

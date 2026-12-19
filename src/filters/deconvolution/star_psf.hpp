@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "algos/img_t/image.hpp"
+#include "algos/img_t/image_noise.hpp"
 #include "filters/deconvolution/regularization.hpp"
 
 // PSF for the deconvolution of star fields, from the profile of the stars of an image.
@@ -274,7 +275,7 @@ namespace star_psf {
         assert(f.d == 1);
         fwhm = std::min(15.0, std::max(1.5, fwhm));
         const int radius = std::max(8, (int) std::ceil(5.0 * fwhm));
-        const double noise = std::max(regularization::noise_level(f), 1e-7), maximum = f.max();
+        const double noise = std::max(imgops::noise_level(f), 1e-7), maximum = f.max();
 
         std::vector<candidate> stars;
         for (const position& p : positions) {

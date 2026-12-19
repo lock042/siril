@@ -38,6 +38,7 @@ SOFTWARE.
 #include <omp.h>
 #endif
 
+// Fourier transforms of images
 namespace fft {
 
     // Number of threads used by the plans created from now on. To be called in the fftw critical section.
@@ -215,13 +216,4 @@ namespace fft {
             size--;
         return size;
     }
-
-    template <typename T>
-    void psf2otf(img_t<std::complex<T>>& out, const img_t<T>& k, int w, int h, int d=1)
-    {
-        out.resize(w, h, d);
-        out.padcirc(k);
-        out = c2c(out);
-    }
-
 }

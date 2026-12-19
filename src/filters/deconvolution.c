@@ -759,11 +759,7 @@ gpointer deconvolve(gpointer p) {
 				// args are shared by the images of a sequence: don't change them
 				const regtype_t regtype = args->rl_method == RL_MULT && args->regtype < REG_TV_MULT ?
 						args->regtype + REG_TV_MULT : args->regtype;
-				if (args->ks < com.pref.fftw_conf.fft_cutoff)
-					naive_richardson_lucy(args->fdata, args->rx,args->ry, args->nchans, kernel, args->ks, args->kchans, args->alpha, args->finaliters, args->stopcriterion, com.fftw_max_thread, regtype, args->stepsize, args->stopcriterion_active, args->noise_threshold, args->protect_stars);
-				else
-					fft_richardson_lucy(args->fdata, args->rx,args->ry, args->nchans, kernel, args->ks, args->kchans, args->alpha, args->finaliters, args->stopcriterion, com.fftw_max_thread, regtype, args->stepsize, args->stopcriterion_active, args->noise_threshold, args->protect_stars);
-
+				fft_richardson_lucy(args->fdata, args->rx,args->ry, args->nchans, kernel, args->ks, args->kchans, args->alpha, args->finaliters, args->stopcriterion, com.fftw_max_thread, regtype, args->stepsize, args->stopcriterion_active, args->noise_threshold, args->protect_stars);
 				break;
 			case DECONV_WIENER:
 				wienerdec(args->fdata, args->rx, args->ry, args->nchans, kernel, args->ks, args->kchans, args->alpha, com.fftw_max_thread);
@@ -889,11 +885,7 @@ static int deconvolution_compute_mem_limits(struct generic_seq_args *seqargs, gb
 		if (data->deconv_data->nonblindtype == DECONV_SB) {
 			required += MB_per_float_chan * 6;
 		} else if (data->deconv_data->nonblindtype == DECONV_RL) {
-			if (data->deconv_data->ks < com.pref.fftw_conf.fft_cutoff) {
-				required += MB_per_float_chan * 10; // Naive deconvolution
-			} else {
-				required += MB_per_float_chan * 11; // FFT deconvolution
-			}
+			required += MB_per_float_chan * 11;
 		} else if (data->deconv_data->nonblindtype == DECONV_WIENER) {
 			required += MB_per_float_chan * 6;
 		}

@@ -27,10 +27,11 @@
 #include <vector>
 
 #include "algos/img_t/image.hpp"
-#include "filters/deconvolution/fft.hpp"
-#include "filters/deconvolution/regularization.hpp"
+#include "algos/img_t/image_fft.hpp"
+#include "algos/img_t/image_noise.hpp"
+#include "algos/img_t/image_ops.hpp"
 
-// Extension of images for deconvolution with FFTs, which see the image as periodic: without a transition
+// Extension of images for filters that use FFTs, like deconvolution. These see the image as periodic: without a transition
 // between opposite borders, these cause strong artefacts. Pixels are added around the image, and given
 // the values that are the most likely for an image blurred by the PSF, with the spectral
 // pre-adaptation of C. Dong, F. Sroubek and J. Portilla, "Spectral Pre-Adaptation for Restoring Real-World
@@ -47,7 +48,7 @@ namespace boundary {
 
     inline image_model measure(const img_t<float>& f, const img_t<float>& K) {
         std::vector<double> sums(f.h), squares(f.h);
-        regularization::for_each_band(f.h, [&](int start, int end) {
+        imgops::for_each_band(f.h, [&](int start, int end) {
             for (int y = start; y < end; y++) {
                 for (int x = 0; x < f.w; x++) {
                     const double v = f(x, y);
@@ -62,7 +63,7 @@ namespace boundary {
             square += squares[y];
         }
         const double mean = sum / f.size;
-        return { regularization::noise_level_beyond_psf(f, K), std::sqrt(std::max(0.0, square / f.size - mean * mean)) };
+        return { imgops::noise_level_beyond_psf(f, K), std::sqrt(std::max(0.0, square / f.size - mean * mean)) };
     }
 
     // Smallest size with at least gap more pixels for which FFTs are fast
@@ -274,7 +275,7 @@ namespace boundary {
         const int x0 = left = (w - f.w) / 2, y0 = top = (h - f.h) / 2;
         img_t<float> out(w, h);
         std::vector<float> lowest(f.h), highest(f.h);
-        regularization::for_each_band(f.h, [&](int start, int end) {
+        imgops::for_each_band(f.h, [&](int start, int end) {
             for (int y = start; y < end; y++) {
                 const float *row = &f[y * f.w];
                 std::copy(row, row + f.w, &out(x0, y0 + y));

@@ -33,7 +33,7 @@
 #include "core/siril.h"
 #include "core/siril_log.h" // for siril_log_message()
 #include "filters/deconvolution/deconvolution.h"
-#include "filters/deconvolution/fft.hpp"
+#include "algos/img_t/image_fft.hpp"
 #include "filters/deconvolution/regularization.hpp"
 
 namespace deconvolve {
@@ -63,7 +63,7 @@ namespace deconvolve {
             gui_iface.set_progress(std::min(1.0, sliceprogress + 0.67 / f.total_slices), _("Wiener deconvolution..."));
 
         const T scale = (T(1) + sigma) / (T(w) * T(h)); // the inverse transform is unnormalised
-        regularization::for_each_band(h, [&](int start, int end) {
+        imgops::for_each_band(h, [&](int start, int end) {
             for (int i = start * hw; i < end * hw; i++) {
                 // never zero, even without noise
                 const T denom = std::max(std::norm(K_otf[i]) + sigma, std::numeric_limits<T>::min());
@@ -140,7 +140,7 @@ namespace deconvolve {
         for (int k = 0; k <= r; k++)
             weights[k] = std::exp(-k * k / (2.0 * sigma * sigma)) / sum;
         img_t<T> tmp(w, h);
-        regularization::for_each_band(h, [&](int start, int end) {
+        imgops::for_each_band(h, [&](int start, int end) {
             for (int y = start; y < end; y++) {
                 const T *src = &in[y * w];
                 T *dst = &tmp[y * w];
@@ -156,7 +156,7 @@ namespace deconvolve {
                 }
             }
         });
-        regularization::for_each_band(h, [&](int start, int end) {
+        imgops::for_each_band(h, [&](int start, int end) {
             std::vector<T> buffer(w + 2 * r);
             T *row = buffer.data() + r;
             for (int y = start; y < end; y++) {
@@ -492,105 +492,6 @@ namespace deconvolve {
         x.map(est);
     }
 
-    template <typename T>
-    void rl_deconvolve_naive(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, regtype_t regtype, float stepsize, T noise_threshold = T(0), ringing_criterion<T> *ringing = nullptr, double protection_noise = -1.0) {
-        assert(K.w % 2);
-        assert(K.h % 2);
-        double sliceprogress = (double) f.slices_complete / f.total_slices;
-        // Protection of stars from ringing, unless the noise level given for it is negative
-        std::unique_ptr<const star_protection<T>> protection;
-        if (protection_noise >= 0.0)
-            protection = std::make_unique<const star_protection<T>>(f, K, protection_noise);
-        // The monitor is created before other images: it needs two more temporary images, but then keeps only one
-        std::unique_ptr<const ringing_monitor<T>> monitor;
-        if (ringing) {
-            monitor = std::make_unique<const ringing_monitor<T>>(f, K, ringing->noise, ringing->counted);
-            if (ringing->nb_reference < 0)
-                ringing->nb_reference = monitor->nb_references();
-            maxiter = std::min(maxiter, ringing->iterations);
-        }
-        const bool keep_previous = ringing != nullptr;
-        // Callers pass the same image as x and f, and x is updated in place: keep the observed image
-        const img_t<T> observed(f);
-        x.resize(f);
-        x.map(observed);
-        const bool tv = regtype == REG_TV_GRAD || regtype == REG_TV_MULT;
-        const bool fh = regtype == REG_FH_GRAD || regtype == REG_FH_MULT;
-        const bool wavelet = regtype == REG_WAVELET_GRAD || regtype == REG_WAVELET_MULT;
-        img_t<T> w;
-        if (tv || fh || wavelet)
-            w.resize(f);
-        std::unique_ptr<regularization::significant_residual<T>> significant;
-        if (wavelet)
-            significant = std::make_unique<regularization::significant_residual<T>>(f);
-        float reallambda = 1.f / lambda; // For consistency with other algorithms
-        // smoothing that makes total variation stable: the step is the estimate, or a constant
-        const bool multiplicative = regtype >= REG_TV_MULT;
-        const T tv_relative = multiplicative ? T(4) * reallambda : T(0);
-        const T tv_absolute = multiplicative ? T(0) : T(4) * reallambda * T(stepsize);
-
-        // conv2() does not flip the kernel: it convolves when given the flipped one, and correlates with K
-        img_t<T> Kf(K.w, K.h, K.d);
-        Kf.flip(K);
-        img_t<T> ratio(f.w, f.h, f.d);
-        img_t<T> previous;
-        if (keep_previous)
-            previous.resize(f);
-        for (int iter = 0 ; iter < maxiter ; iter++) {
-            if (!processing_should_continue())
-                continue;
-            // Richardson-Lucy iteration
-            ratio.conv2(x, Kf); // convolve with kernel to get denominator
-            if (protection)
-                protection->allow_saturation(ratio, observed);
-            if (wavelet) {
-                significant->ratio(ratio, observed, w, noise_threshold);
-            } else {
-                ratio.sanitize(); // Avoid div/0
-                ratio.map(observed / ratio); // divide the observed image by denominator
-            }
-            ratio.map(img::max(T(1.e-9), ratio));
-            ratio.conv2(ratio, K); // correlate (convolve with flip)
-            if (tv || wavelet)
-                regularization::total_variation(w, x, tv_relative, tv_absolute);
-            else if (fh)
-                regularization::hessian(w, x);
-            if (keep_previous)
-                previous.map(x);
-            T dt = T(stepsize);
-            switch (regtype) {
-                case REG_NONE_MULT:
-                    x.map(ratio * x); // Basic multiplicative R-L: multiply old estimate by ratio and regularization factor to get new estimate
-                    break;
-                case REG_FH_MULT:
-                case REG_TV_MULT:
-                case REG_WAVELET_MULT:
-                    x.map(ratio * x / img::max(T(0.5), T(1) - reallambda * w));
-                    break;
-                case REG_NONE_GRAD:
-                    x.map(x + dt * (T(-1) + ratio)); // Basic additive gradient-descent form, no regularization
-                    break;
-                case REG_FH_GRAD: // FH, additive gradient descent
-                case REG_TV_GRAD:
-                case REG_WAVELET_GRAD:
-                    x.map(x + dt * (T(-1) + (reallambda * w) + ratio)); // TV, additive gradient-descent form
-                    break;
-                default:
-                    break;
-            }
-            if (protection)
-                protection->apply(x);
-            if (sequence_is_running == 0)
-                gui_iface.set_progress(std::min(1.0, sliceprogress + ((static_cast<float>(iter + 1) / static_cast<float>(maxiter))/f.total_slices)), _("Richardson-Lucy deconvolution..."));
-            if (monitor && stop_on_ringing(*monitor, x, previous, *ringing, iter))
-                break;
-        }
-        if (protection) {
-            ratio.conv2(x, Kf);
-            protection->add_texture(x, observed, ratio);
-        }
-    }
-
     // Total variation deconvolution: minimizes |grad(u)| + lambda/2 |K*u - f|^2. The gradient is replaced by a variable w, with a penalty beta/2 |w - grad(u)|^2
     // that increases from b_0 to max_beta. w and u alternately have a direct solution, iters times for
     // each beta. This is the continuation scheme of split Bregman methods, without Bregman variables.
@@ -614,7 +515,7 @@ namespace deconvolve {
         buffer.map(buffer * (T(1) / K.sum()));
         plan.forward(buffer, Ktf);
         plan.forward(f, freq);
-        regularization::for_each_band(h, [&](int start, int end) {
+        imgops::for_each_band(h, [&](int start, int end) {
             for (int i = start * hw; i < end * hw; i++) {
                 ksq[i] = std::norm(Ktf[i]);
                 Ktf[i] = std::conj(Ktf[i]) * freq[i];
@@ -638,7 +539,7 @@ namespace deconvolve {
                 if (!processing_should_continue())
                     return;
                 // Shrink the gradient of x by 1 / beta to get w, and put -div(w) in buffer
-                regularization::for_each_band(h, [&](int start, int end) {
+                imgops::for_each_band(h, [&](int start, int end) {
                     std::vector<T> above(w, T(0)), current(w);
                     auto shrink_row = [&](int y, std::vector<T>& wy, T *out) {
                         const T *row = &x[y * w];
@@ -665,7 +566,7 @@ namespace deconvolve {
                     }
                 });
                 plan.forward(buffer, freq);
-                regularization::for_each_band(h, [&](int start, int end) {
+                imgops::for_each_band(h, [&](int start, int end) {
                     for (int y = start; y < end; y++) {
                         for (int i = 0; i < hw; i++) {
                             const int k = y * hw + i;

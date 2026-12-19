@@ -27,7 +27,7 @@ SOFTWARE.
 #include <complex>
 
 #include "algos/img_t/image.hpp"
-#include "fft.hpp"
+#include "algos/img_t/image_fft.hpp"
 
 /// Total variation deconvolution with the split Bregman method of Goldstein and Osher:
 /// minimizes |grad(u)| + lambda/2 |K*u - f|^2, beta being the weight of the constraint d = grad(u).

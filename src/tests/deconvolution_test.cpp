@@ -27,7 +27,7 @@
 
 #include <criterion/criterion.h>
 
-#include "filters/deconvolution/boundary.hpp"
+#include "algos/img_t/image_extension.hpp"
 #include "filters/deconvolution/column_groups.hpp"
 #include "filters/deconvolution/deconvolve.hpp"
 #include "filters/deconvolution/deconvBregman.hpp"
@@ -107,26 +107,40 @@ static double max_diff(const img_t<float>& a, const img_t<float>& b, int margin 
 
 // The callers pass the same image as input and output, so do the same here
 // The default regularization is strong
-static img_t<float> run(bool fft, const img_t<float>& f, const img_t<float>& psf, int iters, regtype_t reg, float stop = -1.f, float step = 0.01f, float noise = 0.f, float alpha = 50.f) {
+static img_t<float> run(const img_t<float>& f, const img_t<float>& psf, int iters, regtype_t reg, float stop = -1.f, float step = 0.01f, float noise = 0.f, float alpha = 50.f) {
 	img_t<float> x(f), K(psf);
-	deconvolve::ringing_criterion<float> ringing = { stop, regularization::noise_level(f), iters };
+	deconvolve::ringing_criterion<float> ringing = { stop, imgops::noise_level(f), iters };
 	ringing.counted = { 0, 0, f.w, f.h, 0, 0 };
-	auto solver = fft ? deconvolve::rl_deconvolve_fft<float> : deconvolve::rl_deconvolve_naive<float>;
-	solver(x, x, K, 2.f * alpha, iters, reg, step, noise, stop >= 0.f ? &ringing : nullptr, -1.0);
+	deconvolve::rl_deconvolve_fft<float>(x, x, K, 2.f * alpha, iters, reg, step, noise, stop >= 0.f ? &ringing : nullptr, -1.0);
 	return x;
 }
 
-Test(deconvolution, rl_fft_asymmetric_psf) {
-	const img_t<float> f = make_image(), K = make_psf(false);
-	img_t<float> est(f);
-	for (int i = 0; i < 5; i++) {
-		img_t<float> ratio = circular(est, K, 1);
-		ratio.map(f / ratio);
-		ratio = circular(ratio, K, -1);
-		est.map(est * ratio);
+// The solver must give the same results as direct convolutions, also with an asymmetric PSF
+Test(deconvolution, rl_matches_direct_convolution) {
+	const img_t<float> f = make_image();
+	const float step = 0.01f, weight = 0.01f; // the ones of run() by default
+	for (bool symmetric : { true, false }) {
+		const img_t<float> K = make_psf(symmetric);
+		for (regtype_t reg : { REG_NONE_MULT, REG_NONE_GRAD, REG_TV_MULT, REG_TV_GRAD, REG_FH_MULT, REG_FH_GRAD }) {
+			const bool multiplicative = reg >= REG_TV_MULT;
+			img_t<float> est(f), term(W, H);
+			for (int i = 0; i < 5; i++) {
+				img_t<float> ratio = circular(est, K, 1);
+				ratio.map(f / ratio);
+				ratio = circular(ratio, K, -1);
+				if (reg == REG_TV_MULT || reg == REG_TV_GRAD)
+					regularization::total_variation(term, est, multiplicative ? 4.f * weight : 0.f, multiplicative ? 0.f : 4.f * weight * step);
+				else if (reg == REG_FH_MULT || reg == REG_FH_GRAD)
+					regularization::hessian(term, est);
+				if (multiplicative)
+					est.map(est * ratio / img::max(0.5f, 1.f - weight * term));
+				else
+					est.map(est + step * (ratio - 1.f + weight * term));
+			}
+			const double d = max_diff(est, run(f, K, 5, reg));
+			cr_assert(d < 1e-5, "regtype %d, symmetric %d: differs from direct convolution by %g", reg, symmetric, d);
+		}
 	}
-	const double d = max_diff(est, run(true, f, K, 5, REG_NONE_MULT));
-	cr_assert(d < 1e-5, "differs from direct convolution by %g", d);
 }
 
 // Penalties that the regularization terms must decrease
@@ -179,10 +193,8 @@ Test(deconvolution, regularization_terms) {
 // With a noise threshold of 0 the wavelet regularization keeps all the residual: same as TV
 Test(deconvolution, wavelet_keeps_everything) {
 	const img_t<float> f = make_image(), K = make_psf(false);
-	for (bool fft : { true, false }) {
-		cr_assert(max_diff(run(fft, f, K, 5, REG_WAVELET_MULT), run(fft, f, K, 5, REG_TV_MULT)) < 1e-5, "fft %d, multiplicative", fft);
-		cr_assert(max_diff(run(fft, f, K, 5, REG_WAVELET_GRAD), run(fft, f, K, 5, REG_TV_GRAD)) < 1e-5, "fft %d, gradient descent", fft);
-	}
+	cr_assert(max_diff(run(f, K, 5, REG_WAVELET_MULT), run(f, K, 5, REG_TV_MULT)) < 1e-5, "multiplicative");
+	cr_assert(max_diff(run(f, K, 5, REG_WAVELET_GRAD), run(f, K, 5, REG_TV_GRAD)) < 1e-5, "gradient descent");
 }
 
 // A blurred star on a noisy background, with blank borders as in registered images
@@ -212,36 +224,22 @@ static double background_deviation(const img_t<float>& f) {
 Test(deconvolution, wavelet_noise) {
 	const img_t<float> f = make_noisy_star(), K = make_psf(true);
 	const double noise = background_deviation(f);
-	const double level = regularization::noise_level(f);
+	const double level = imgops::noise_level(f);
 	cr_assert(std::fabs(level / noise - 1.0) < 0.15, "noise level %g instead of %g", level, noise);
-	for (bool fft : { true, false }) {
-		const img_t<float> none = run(fft, f, K, 30, REG_NONE_MULT);
-		const img_t<float> wavelet = run(fft, f, K, 30, REG_WAVELET_MULT, -1.f, 0.01f, 3.f * level, 3000.f);
-		cr_assert(background_deviation(none) > noise, "fft %d: noise not amplified without regularization", fft);
-		cr_assert(background_deviation(wavelet) < 0.7 * noise, "fft %d: noise %g, was %g", fft, background_deviation(wavelet), noise);
-		cr_assert(wavelet(64, 60) > 0.9f * none(64, 60), "fft %d: star peak %g, %g without regularization", fft, wavelet(64, 60), none(64, 60));
-		for (int i = 0; i < wavelet.size; i++)
-			cr_assert(wavelet[i] >= 0.f && wavelet[i] < 5.f, "fft %d: value %g at %d", fft, wavelet[i], i);
-	}
+	const img_t<float> none = run(f, K, 30, REG_NONE_MULT);
+	const img_t<float> wavelet = run(f, K, 30, REG_WAVELET_MULT, -1.f, 0.01f, 3.f * level, 3000.f);
+	cr_assert(background_deviation(none) > noise, "noise not amplified without regularization");
+	cr_assert(background_deviation(wavelet) < 0.7 * noise, "noise %g, was %g", background_deviation(wavelet), noise);
+	cr_assert(wavelet(64, 60) > 0.9f * none(64, 60), "star peak %g, %g without regularization", wavelet(64, 60), none(64, 60));
+	for (int i = 0; i < wavelet.size; i++)
+		cr_assert(wavelet[i] >= 0.f && wavelet[i] < 5.f, "value %g at %d", wavelet[i], i);
 }
 
 // Strong total variation must smooth the noise instead of making the image oscillate
 Test(deconvolution, total_variation_is_stable) {
 	const img_t<float> f = make_noisy_star(), K = make_psf(true);
-	const double noise = regularization::noise_level(f), result = regularization::noise_level(run(true, f, K, 30, REG_TV_MULT));
+	const double noise = imgops::noise_level(f), result = imgops::noise_level(run(f, K, 30, REG_TV_MULT));
 	cr_assert(result < 0.5 * noise, "noise %g, was %g", result, noise);
-}
-
-Test(deconvolution, rl_naive_matches_fft) {
-	const img_t<float> f = make_image();
-	// the two differ in their boundary conditions: 2 iterations of 2 convolutions spread that over 12 pixels
-	for (bool symmetric : { true, false }) {
-		const img_t<float> K = make_psf(symmetric);
-		for (regtype_t reg : { REG_NONE_MULT, REG_NONE_GRAD, REG_TV_MULT, REG_TV_GRAD, REG_FH_MULT, REG_FH_GRAD }) {
-			const double d = max_diff(run(true, f, K, 2, reg), run(false, f, K, 2, reg), 13);
-			cr_assert(d < 1e-5, "regtype %d, symmetric %d: naive and FFT differ by %g", reg, symmetric, d);
-		}
-	}
 }
 
 // A star on a noisy background, blurred, and a blank border as in registered images
@@ -277,26 +275,24 @@ static img_t<float> make_gaussian_psf(float sigma) {
 Test(deconvolution, rl_stopping_criterion) {
 	const img_t<float> f = make_star_image(make_gaussian_psf(1.2f));
 	const img_t<float> K = make_gaussian_psf(1.6f); // too wide: rings
-	const deconvolve::ringing_monitor<float> monitor(f, K, regularization::noise_level(f), { 0, 0, f.w, f.h, 0, 0 });
+	const deconvolve::ringing_monitor<float> monitor(f, K, imgops::noise_level(f), { 0, 0, f.w, f.h, 0, 0 });
 	const double limit = 0.5;
 	const int iters = 15;
 	cr_assert(monitor.percentage(f) == 0.0, "ringing found in the observed image");
-	for (bool fft : { true, false }) {
-		// last iteration within the limit
-		int expected = 1;
-		while (expected < iters && monitor.percentage(run(fft, f, K, expected + 1, REG_NONE_MULT)) <= limit)
-			expected++;
-		cr_assert(expected < iters, "fft %d: no ringing to detect", fft);
-		const img_t<float> full = run(fft, f, K, iters, REG_NONE_MULT);
-		cr_assert(std::isfinite(full.sum()), "fft %d: blank areas are not handled", fft);
-		cr_assert(max_diff(run(fft, f, K, expected, REG_NONE_MULT), run(fft, f, K, iters, REG_NONE_MULT, limit)) == 0.0,
-				"fft %d: did not stop at iteration %d", fft, expected);
-		// cannot be above 100%: never stop
-		cr_assert(max_diff(full, run(fft, f, K, iters, REG_NONE_MULT, 100.f)) == 0.0, "fft %d: stopped early", fft);
-		// small gradient descent steps don't cause ringing
-		cr_assert(max_diff(run(fft, f, K, iters, REG_NONE_GRAD, -1.f, 1e-5f),
-					run(fft, f, K, iters, REG_NONE_GRAD, limit, 1e-5f)) == 0.0, "fft %d: stopped because of a small step", fft);
-	}
+	// last iteration within the limit
+	int expected = 1;
+	while (expected < iters && monitor.percentage(run(f, K, expected + 1, REG_NONE_MULT)) <= limit)
+		expected++;
+	cr_assert(expected < iters, "no ringing to detect");
+	const img_t<float> full = run(f, K, iters, REG_NONE_MULT);
+	cr_assert(std::isfinite(full.sum()), "blank areas are not handled");
+	cr_assert(max_diff(run(f, K, expected, REG_NONE_MULT), run(f, K, iters, REG_NONE_MULT, limit)) == 0.0,
+			"did not stop at iteration %d", expected);
+	// cannot be above 100%: never stop
+	cr_assert(max_diff(full, run(f, K, iters, REG_NONE_MULT, 100.f)) == 0.0, "stopped early");
+	// small gradient descent steps don't cause ringing
+	cr_assert(max_diff(run(f, K, iters, REG_NONE_GRAD, -1.f, 1e-5f),
+				run(f, K, iters, REG_NONE_GRAD, limit, 1e-5f)) == 0.0, "stopped because of a small step");
 }
 
 /* The profile must be at half its peak half a FWHM away from the centre, on both axes */
@@ -545,7 +541,7 @@ Test(deconvolution, noise_level_beyond_psf) {
 		gaussblur(&f[0], &f[0], w, h, sigma);
 		const img_t<float> noise = make_noise(w, h, 0.002f);
 		f.map(f + noise);
-		const double level = regularization::noise_level_beyond_psf(f, K);
+		const double level = imgops::noise_level_beyond_psf(f, K);
 		cr_assert(level > 0.0017 && level < 0.0025, "FWHM %g: noise level %g", fwhm, level);
 	}
 	// black images and images smaller than the PSF must not be a problem
@@ -553,8 +549,8 @@ Test(deconvolution, noise_level_beyond_psf) {
 	black.set_value(0.f);
 	small.set_value(0.5f);
 	K.set_value(1.f);
-	cr_assert(regularization::noise_level_beyond_psf(black, K) == 0.0);
-	cr_assert(regularization::noise_level_beyond_psf(small, K) == 0.0);
+	cr_assert(imgops::noise_level_beyond_psf(black, K) == 0.0);
+	cr_assert(imgops::noise_level_beyond_psf(small, K) == 0.0);
 }
 
 // Background-subtracted images have negative pixels
@@ -570,8 +566,7 @@ Test(deconvolution, rl_negative_pixels) {
 		f(10, 10) = -0.5f; // an outlier
 		for (regtype_t reg : { REG_NONE_MULT, REG_TV_MULT, REG_FH_MULT, REG_WAVELET_MULT }) {
 			img_t<float> x(f);
-			auto rl = ks < 15 ? naive_richardson_lucy : fft_richardson_lucy;
-			cr_assert(rl(&x[0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 60, 0.f, 1, reg, 0.001f, 0, 2.5f, 0) == 0);
+			cr_assert(fft_richardson_lucy(&x[0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 60, 0.f, 1, reg, 0.001f, 0, 2.5f, 0) == 0);
 			cr_assert(x.min() > -0.2f && x.max() < 6.f, "kernel %d, regularization %d: from %g to %g", ks, reg, x.min(), x.max());
 			cr_assert(std::fabs(x.sum() - f.sum()) < 0.05f * f.sum() + 1.f, "kernel %d, regularization %d: sum %g instead of %g", ks, reg, x.sum(), f.sum());
 		}
@@ -599,7 +594,6 @@ Test(deconvolution, slices) {
 		gaussblur(&f[0], &f[0], w, h, ks < 15 ? 0.85f : 1.7f);
 		const img_t<float> noise = make_noise(w, h, 0.002f);
 		f.map(f + noise);
-		auto rl = ks < 15 ? naive_richardson_lucy : fft_richardson_lucy;
 		for (int method = 0; method < 4; method++) {
 			img_t<float> results[2];
 			for (int sliced = 0; sliced < 2; sliced++) {
@@ -612,7 +606,7 @@ Test(deconvolution, slices) {
 				else if (method == 1)
 					split_bregman(&x[0], w, h, 1, &K[0], ks, 1, 0.f, 3, 1);
 				else
-					rl(&x[0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 5, 0.f, 1,
+					fft_richardson_lucy(&x[0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 5, 0.f, 1,
 							method == 2 ? REG_NONE_MULT : REG_WAVELET_MULT, 0.001f, 0, 2.5f, 0);
 			}
 			// the borders of the image depend on its opposite side
@@ -729,13 +723,12 @@ Test(deconvolution, stopping_criterion_slices) {
 		const img_t<float> noise = make_noise(w, h, 0.0005f);
 		f.map(f + noise);
 		makegaussian(&K[0], ks, 1.5f * 2.3548f, 1.f, 0.f, 0.f, 1.f, 0.f); // too wide: rings
-		auto rl = ks < 15 ? naive_richardson_lucy : fft_richardson_lucy;
 		img_t<float> results[3]; // whole, slices, and slices without the criterion
 		for (int i = 0; i < 3; i++) {
 			results[i] = f;
 			com.pref.max_slice_size = i ? 512 : 0;
 			cr_assert((count_slices(f, 2 * ks) > 1) == (i > 0), "kernel %d: wrong number of slices", ks);
-			rl(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f, 12, 1.f, 1, REG_NONE_MULT, 0.f, i < 2, 0.f, 0);
+			fft_richardson_lucy(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f, 12, 1.f, 1, REG_NONE_MULT, 0.f, i < 2, 0.f, 0);
 		}
 		const double d = max_diff(results[0], results[1], 2 * ks);
 		cr_assert(d < 0.01, "kernel %d: slices differ from the whole image by %g", ks, d);
@@ -745,7 +738,7 @@ Test(deconvolution, stopping_criterion_slices) {
 		bool same = false;
 		for (int iterations = 1; iterations < 12 && !same; iterations++) {
 			img_t<float> x(f);
-			rl(&x[0], w, h, 1, &K[0], ks, 1, 1.f, iterations, 1.f, 1, REG_NONE_MULT, 0.f, 0, 0.f, 0);
+			fft_richardson_lucy(&x[0], w, h, 1, &K[0], ks, 1, 1.f, iterations, 1.f, 1, REG_NONE_MULT, 0.f, 0, 0.f, 0);
 			same = max_diff(x, results[1]) == 0.0;
 		}
 		cr_assert(same, "kernel %d: slices have different numbers of iterations", ks);
@@ -774,13 +767,12 @@ Test(deconvolution, star_protection) {
 		const img_t<float> noise = make_noise(w, h, sigma);
 		f.map(f + noise);
 		makegaussian(&K[0], ks, 1.4f * 2.3548f, 1.f, 0.f, 0.f, 1.f, 0.f); // too wide: rings
-		auto rl = ks < 15 ? naive_richardson_lucy : fft_richardson_lucy;
 		img_t<float> results[3]; // without protection, with it, and with it in slices
 		double depth[3] = { 0.0 }, flux[3] = { 0.0 };
 		for (int i = 0; i < 3; i++) {
 			results[i] = f;
 			com.pref.max_slice_size = i == 2 ? 512 : 0;
-			rl(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 15, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, i > 0);
+			fft_richardson_lucy(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 15, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, i > 0);
 			long count = 0;
 			for (int j = 0; j < f.size; j++) {
 				flux[i] += results[i][j] - background;
@@ -978,11 +970,10 @@ Test(deconvolution, saturated_stars) {
 		const img_t<float> noise = make_noise(w, h, 0.0005f);
 		f.map(img::min(1.f, f + noise));
 		makegaussian(&K[0], ks, 1.4f * 2.3548f, 1.f, 0.f, 0.f, 1.f, 0.f);
-		auto rl = ks < 15 ? naive_richardson_lucy : fft_richardson_lucy;
 		img_t<float> results[2];
 		for (int i = 0; i < 2; i++) {
 			results[i] = f;
-			rl(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 20, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, i);
+			fft_richardson_lucy(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 20, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, i);
 		}
 		// brightness of the centre relatively to the brightest pixel of the star
 		double centre[2];

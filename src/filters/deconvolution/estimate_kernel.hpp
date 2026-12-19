@@ -29,7 +29,7 @@ SOFTWARE.
 #include <vector>
 #include "algos/img_t/image.hpp"
 #include "column_groups.hpp"
-#include "fft.hpp"
+#include "algos/img_t/image_fft.hpp"
 #include "utils.hpp"
 #include "edgetaper.hpp"
 #include "core/processing.h"
@@ -474,7 +474,7 @@ void preprocess_image(img_t<T>& out, const img_t<T>& _v, struct estimate_kernel_
     }
 
     // normalize the input between 0 and 1
-    const T min = v.min();
+    const T min = std::min(T(0), v.min()); // the strength of the priors depends on it: keep a positive background
     const T max = v.max() - min;
     if (!max) {
         siril_log_error(_("Error: zero input maximum\n"));

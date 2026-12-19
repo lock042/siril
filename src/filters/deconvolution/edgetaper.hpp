@@ -27,7 +27,7 @@ SOFTWARE.
 #pragma once
 
 #include "algos/img_t/image.hpp"
-#include "filters/deconvolution/fft.hpp"
+#include "algos/img_t/image_fft.hpp"
 #include <glib.h>
 
 #ifdef _OPENMP

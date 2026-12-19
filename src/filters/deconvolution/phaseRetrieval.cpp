@@ -38,7 +38,7 @@ SOFTWARE.
 #include "deconvBregman.hpp"
 #include "utils.hpp"
 #include "edgetaper.hpp"
-#include "fft.hpp"
+#include "algos/img_t/image_fft.hpp"
 
 /// Algorithm 6
 /// The magnitude is symmetric, so all the spectra are those of real images and only half of

@@ -30,7 +30,7 @@ SOFTWARE.
 #include <memory>
 #include "algos/img_t/image.hpp"
 #include "core/settings.h"
-#include "fft.hpp"
+#include "algos/img_t/image_fft.hpp"
 #include "angleSet.hpp"
 
 /// reconstruct the power spectrum from a set of autocorrelations of projections

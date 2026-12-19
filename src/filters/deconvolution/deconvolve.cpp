@@ -24,7 +24,7 @@
 #include <random>
 
 #include "core/OS_utils.h"
-#include "filters/deconvolution/boundary.hpp"
+#include "algos/img_t/image_extension.hpp"
 #include "filters/deconvolution/deconvolve.hpp"
 
 // Pixels that slices share with their neighbours, on each side, for seams not to be visible: pixels
@@ -42,7 +42,7 @@ static float make_positive(img_t<float>& f) {
     const float min = f.min();
     if (!(min < 0.f))
         return 0.f;
-    const float offset = std::min(-min, 5.f * (float) regularization::noise_level(f));
+    const float offset = std::min(-min, 5.f * (float) imgops::noise_level(f));
     f.map(img::max(0.f, f + offset));
     return offset;
 }
@@ -64,7 +64,7 @@ static void process_extended(img_t<float>& f, img_t<float>& u, const img_t<float
         slice = img_t<float>(); // free its memory
         solve(x, region{ left + output.x, top + output.y, output.w, output.h, output.image_x, output.image_y });
         slice.resize(w, h);
-        regularization::for_each_band(h, [&](int start, int end) {
+        imgops::for_each_band(h, [&](int start, int end) {
             for (int y = start; y < end; y++)
                 std::copy(&x(left, top + y), &x(left, top + y) + w, &slice(0, y));
         });
@@ -88,7 +88,9 @@ extern "C" int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans
         img_t<float> K(kernelsize, kernelsize, 1, kernel + kc * kernelsize * kernelsize);
         K.map(K / K.sum());
         float max = f.max();
-        if (max != 0.0f && max != 1.0f)
+        if (max <= 0.f)
+            continue; // blank channel
+        if (max != 1.0f)
             f.map(f / max);
         process_extended(f, u, K, boundary::measure(f, K), kernelsize, num_copies_required, slice_overlap(kernelsize),
                 [&K, sigma](img_t<float>& x, const img_t<float>::SliceRegion&) {
@@ -103,13 +105,11 @@ extern "C" int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans
     return 0;
 }
 
-static int richardson_lucy(bool naive, float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold, int protect_stars) {
+extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold, int protect_stars) {
     const bool regularized = regtype != REG_NONE_GRAD && regtype != REG_NONE_MULT;
     const bool wavelet = regtype == REG_WAVELET_GRAD || regtype == REG_WAVELET_MULT;
-    // FFT: slice, est, ratio, 2 half spectra and FFTW's work buffer, then the buffers of the regularisation, stopping criterion and protection of stars
-    const int num_copies_required = (naive ? 5 : 6 + (regularized ? 1 : 0)) + (wavelet ? 2 : 0) + (stopcriterion_active == 1 ? 2 : 0) + (protect_stars ? 2 : 0);
-    // direct convolutions ignore what is beyond the borders instead of being periodic
-    const int margin = naive ? 2 * kernelsize : kernelsize;
+    // slice, est, ratio, 2 half spectra and FFTW's work buffer, then the buffers of the regularisation, stopping criterion and protection of stars
+    const int num_copies_required = 6 + (regularized ? 1 : 0) + (wavelet ? 2 : 0) + (stopcriterion_active == 1 ? 2 : 0) + (protect_stars ? 2 : 0);
     img_t<float>::use_threading(max_threads);
     img_t<float> u;
     const size_t npixels = (size_t) rx * ry;
@@ -121,26 +121,25 @@ static int richardson_lucy(bool naive, float *fdata, unsigned rx, unsigned ry, u
         img_t<float> K(kernelsize, kernelsize, 1, kernel + kc * kernelsize * kernelsize);
         K.map(K / K.sum());
         float max = f.max();
-        if (max == 0.0f)
+        if (max <= 0.f)
             return max_iterations; // blank channel
         if (max != 1.0f)
             f.map(f / max);
         const float offset = regtype >= REG_TV_MULT ? make_positive(f) : 0.f;
         // measured on the whole image to be the same for all slices
         const boundary::image_model model = boundary::measure(f, K);
-        const double noise = regularization::noise_level(f);
+        const double noise = imgops::noise_level(f);
         const float threshold = wavelet ? noise_threshold * noise : 0.f;
 
         typedef img_t<float>::SliceRegion region;
         const double protection_noise = protect_stars ? noise : -1.0;
         const int overlap = std::max(slice_overlap(kernelsize, wavelet), protect_stars ? deconvolve::star_protection<float>::reach(K) : 0);
-        auto solver = naive ? deconvolve::rl_deconvolve_naive<float> : deconvolve::rl_deconvolve_fft<float>;
         deconvolve::ringing_criterion<float> ringing = { stopcriterion, noise, max_iterations };
         if (stop_early) {
             // The limit is relative to the whole image: if there are slices, start by measuring all of them
             long nb_reference = 0;
             bool sliced = false;
-            process_extended(f, u, K, model, margin, num_copies_required, overlap, [&](img_t<float>& x, const region& counted) {
+            process_extended(f, u, K, model, kernelsize, num_copies_required, overlap, [&](img_t<float>& x, const region& counted) {
                 nb_reference += deconvolve::ringing_monitor<float>(x, K, noise, counted).nb_references();
                 sliced = true;
             }, [](img_t<float>& slice, const region&) { return slice.total_slices == 1; });
@@ -148,9 +147,9 @@ static int richardson_lucy(bool naive, float *fdata, unsigned rx, unsigned ry, u
                 ringing.nb_reference = nb_reference;
         }
         std::vector<int> done; // iterations of each slice
-        process_extended(f, u, K, model, margin, num_copies_required, overlap, [&](img_t<float>& x, const region& counted) {
+        process_extended(f, u, K, model, kernelsize, num_copies_required, overlap, [&](img_t<float>& x, const region& counted) {
             ringing.counted = counted;
-            solver(x, x, K, 2.f / lambda, max_iterations, regtype, stepsize, threshold, stop_early ? &ringing : nullptr, protection_noise);
+            deconvolve::rl_deconvolve_fft<float>(x, x, K, 2.f / lambda, max_iterations, regtype, stepsize, threshold, stop_early ? &ringing : nullptr, protection_noise);
             done.push_back(ringing.done);
         });
         if (ringing.stopped && (sequence_is_running || processing_should_continue())) {
@@ -159,8 +158,8 @@ static int richardson_lucy(bool naive, float *fdata, unsigned rx, unsigned ry, u
             const int last = ringing.iterations;
             if (std::any_of(done.begin(), done.end(), [last](int n) { return n != last; })) {
                 size_t index = 0;
-                process_extended(f, u, K, model, margin, num_copies_required, overlap, [&](img_t<float>& x, const region&) {
-                    solver(x, x, K, 2.f / lambda, last, regtype, stepsize, threshold, nullptr, protection_noise);
+                process_extended(f, u, K, model, kernelsize, num_copies_required, overlap, [&](img_t<float>& x, const region&) {
+                    deconvolve::rl_deconvolve_fft<float>(x, x, K, 2.f / lambda, last, regtype, stepsize, threshold, nullptr, protection_noise);
                 }, [&](img_t<float>& slice, const region& output) {
                     if (done[index++] != last)
                         return false;
@@ -201,14 +200,6 @@ static int richardson_lucy(bool naive, float *fdata, unsigned rx, unsigned ry, u
     return 0;
 }
 
-extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold, int protect_stars) {
-    return richardson_lucy(false, fdata, rx, ry, nchans, kernel, kernelsize, kchans, lambda, maxiter, stopcriterion, max_threads, regtype, stepsize, stopcriterion_active, noise_threshold, protect_stars);
-}
-
-extern "C" int naive_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold, int protect_stars) {
-    return richardson_lucy(true, fdata, rx, ry, nchans, kernel, kernelsize, kchans, lambda, maxiter, stopcriterion, max_threads, regtype, stepsize, stopcriterion_active, noise_threshold, protect_stars);
-}
-
 // lambda is 1 / alpha, or 0 to set alpha from the noise of each channel: the best alpha is inversely
 // proportional to it, for both lunar and solar images. The limit only matters for very clean images,
 // where higher values bring little and noise may be underestimated.
@@ -226,7 +217,7 @@ extern "C" int split_bregman(float *fdata, unsigned rx, unsigned ry, unsigned nc
         img_t<float> K(kernelsize, kernelsize, 1, kernel + kc * kernelsize * kernelsize);
         K.map(K / K.sum());
         float max = f.max();
-        if (max == 0.0f)
+        if (max <= 0.f)
             continue; // blank channel
         if (max != 1.0f)
             f.map(f / max);

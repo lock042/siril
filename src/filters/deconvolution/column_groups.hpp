@@ -32,7 +32,7 @@ SOFTWARE.
 #include <fftw3.h>
 
 #include "algos/img_t/image.hpp"
-#include "fft.hpp"
+#include "algos/img_t/image_fft.hpp"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846  /* pi */
