@@ -49,6 +49,7 @@ siril-1.5.0
 * Fixed automatic debayering being disabled after failing to load a deconvolution PSF
 * Fixed sequences being refused for deconvolution when there was enough memory to process images in slices
 * Added a button to reset the settings of the deconvolution dialog
+* Fixed siril-cli continuing scripts and reporting success after a command failed during processing
 * Fixed Richardson-Lucy deconvolution of sequences with the multiplicative method ignoring regularization after the first image
 * Fixed strong Total Variation regularization of Richardson-Lucy deconvolution adding artefacts to smooth areas
 * Fixed Richardson-Lucy deconvolution with the multiplicative method diverging on images with negative pixels, for example after background subtraction
