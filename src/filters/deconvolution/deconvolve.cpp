@@ -71,12 +71,18 @@ static void process_extended(img_t<float>& f, img_t<float>& u, const img_t<float
     });
 }
 
+static void log_channel(unsigned c, unsigned nchans) {
+    if (nchans > 1 && sequence_is_running == 0)
+        siril_log_message(_("Deconvolution of channel #%u...\n"), c);
+}
+
 extern "C" int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float sigma, int max_threads) {
     // slice, image, 2 half spectra and FFTW's work buffer
     const int num_copies_required = 5;
     img_t<float>::use_threading(max_threads);
     img_t<float> u;
     for (unsigned c = 0 ; c < nchans ; c++) {
+        log_channel(c, nchans);
         img_t<float> f(rx, ry, 1, fdata + c * rx * ry);
         unsigned kc = (c < kchans ? c : 0);
         img_t<float> K(kernelsize, kernelsize, 1, kernel + kc * kernelsize * kernelsize);
@@ -106,14 +112,17 @@ static int richardson_lucy(bool naive, float *fdata, unsigned rx, unsigned ry, u
     const int margin = naive ? 2 * kernelsize : kernelsize;
     img_t<float>::use_threading(max_threads);
     img_t<float> u;
-    for (unsigned c = 0 ; c < nchans ; c++) {
-        img_t<float> f(rx, ry, 1, fdata + c * rx * ry);
+    const size_t npixels = (size_t) rx * ry;
+    // Deconvolves a channel of the observed image, with the stopping criterion if stop_early. Returns the number of iterations
+    auto process_channel = [&](unsigned c, const float *observed, int max_iterations, bool stop_early) {
+        img_t<float> f(rx, ry);
+        std::copy_n(observed, npixels, f.data.begin());
         unsigned kc = (c < kchans ? c : 0);
         img_t<float> K(kernelsize, kernelsize, 1, kernel + kc * kernelsize * kernelsize);
         K.map(K / K.sum());
         float max = f.max();
         if (max == 0.0f)
-            return 1;
+            return max_iterations; // blank channel
         if (max != 1.0f)
             f.map(f / max);
         const float offset = regtype >= REG_TV_MULT ? make_positive(f) : 0.f;
@@ -126,8 +135,7 @@ static int richardson_lucy(bool naive, float *fdata, unsigned rx, unsigned ry, u
         const double protection_noise = protect_stars ? noise : -1.0;
         const int overlap = std::max(slice_overlap(kernelsize, wavelet), protect_stars ? deconvolve::star_protection<float>::reach(K) : 0);
         auto solver = naive ? deconvolve::rl_deconvolve_naive<float> : deconvolve::rl_deconvolve_fft<float>;
-        deconvolve::ringing_criterion<float> ringing = { stopcriterion, noise, maxiter };
-        const bool stop_early = stopcriterion_active == 1;
+        deconvolve::ringing_criterion<float> ringing = { stopcriterion, noise, max_iterations };
         if (stop_early) {
             // The limit is relative to the whole image: if there are slices, start by measuring all of them
             long nb_reference = 0;
@@ -142,7 +150,7 @@ static int richardson_lucy(bool naive, float *fdata, unsigned rx, unsigned ry, u
         std::vector<int> done; // iterations of each slice
         process_extended(f, u, K, model, margin, num_copies_required, overlap, [&](img_t<float>& x, const region& counted) {
             ringing.counted = counted;
-            solver(x, x, K, 2.f / lambda, maxiter, regtype, stepsize, threshold, stop_early ? &ringing : nullptr, protection_noise);
+            solver(x, x, K, 2.f / lambda, max_iterations, regtype, stepsize, threshold, stop_early ? &ringing : nullptr, protection_noise);
             done.push_back(ringing.done);
         });
         if (ringing.stopped && (sequence_is_running || processing_should_continue())) {
@@ -167,7 +175,26 @@ static int richardson_lucy(bool naive, float *fdata, unsigned rx, unsigned ry, u
             u.map(u - offset);
         if (max != 1.0f)
             u.map(u * max);
-        memcpy(fdata + c * rx * ry, u.data.data(), u.data.size() * sizeof(float));
+        std::copy(u.data.begin(), u.data.end(), fdata + c * npixels);
+        return ringing.iterations;
+    };
+    const bool stop_early = stopcriterion_active == 1;
+    // All channels must do the same number of iterations, otherwise stars would have coloured edges
+    std::vector<float> original;
+    if (stop_early && nchans > 1)
+        original.assign(fdata, fdata + nchans * npixels);
+    std::vector<int> iterations(nchans, maxiter);
+    int fewest = maxiter;
+    for (unsigned c = 0; c < nchans; c++) {
+        log_channel(c, nchans);
+        iterations[c] = process_channel(c, original.empty() ? fdata + c * npixels : &original[c * npixels], fewest, stop_early);
+        fewest = std::min(fewest, iterations[c]);
+    }
+    for (unsigned c = 0; c < nchans; c++) {
+        if (iterations[c] > fewest && (sequence_is_running || processing_should_continue())) {
+            siril_log_message(_("Channel #%u: going back to iteration %d, for all channels to have the same number\n"), c, fewest);
+            process_channel(c, &original[c * npixels], fewest, false);
+        }
     }
     if (sequence_is_running == 0)
         gui_iface.set_progress(0., "Ready.");
@@ -193,13 +220,14 @@ extern "C" int split_bregman(float *fdata, unsigned rx, unsigned ry, unsigned nc
     img_t<float>::use_threading(max_threads);
     img_t<float> u;
     for (unsigned c = 0 ; c < nchans ; c++) {
+        log_channel(c, nchans);
         unsigned kc = (c < kchans ? c : 0);
         img_t<float> f(rx, ry, 1, fdata + c * rx * ry);
         img_t<float> K(kernelsize, kernelsize, 1, kernel + kc * kernelsize * kernelsize);
         K.map(K / K.sum());
         float max = f.max();
         if (max == 0.0f)
-            return 1;
+            continue; // blank channel
         if (max != 1.0f)
             f.map(f / max);
         // measured on the whole image to be the same for all slices

@@ -60,12 +60,13 @@ static void on_bdeconv_kernel_picked(GtkWidget *button, const gchar *path, gpoin
 static GtkEntry *bdeconv_seq_prefix = NULL;
 static GtkExpander *bdeconv_expander = NULL;
 static GtkWidget *bdeconv_filechooser = NULL;
+void on_bdeconv_estimate_clicked(GtkButton *button, gpointer user_data);
 static GtkFrame *bdeconv_psfcontrols = NULL, *bdeconv_blindcontrols = NULL, *bdeconv_l0controls = NULL, *bdeconv_gfcontrols = NULL, *bdeconv_starpsf_details = NULL;
 static GtkGrid *bdeconv_manual_stars = NULL, *bdeconv_manual_airy = NULL;
 static GtkLabel *bdeconv_starprofile_text = NULL, *bdeconv_starfwhm_text = NULL, *bdeconv_starratio_text = NULL, *bdeconv_starangle_text = NULL, *bdeconv_starbeta_text = NULL, *bdeconv_iterlabel = NULL, *regul_label = NULL, *bdeconv_steplabel = NULL, *bdeconv_noiselabel = NULL, *algo_method_label = NULL;
 static GtkCheckButton *bdeconv_psfblind = NULL, *bdeconv_psfstars = NULL, *bdeconv_psfmanual = NULL, *bdeconv_psfprevious = NULL, *bdeconv_psfselection = NULL;
 static GtkSpinButton *bdeconv_ks = NULL, *bdeconv_psfratio = NULL, *bdeconv_psfwhm = NULL, *bdeconv_psfangle = NULL, *bdeconv_psfbeta = NULL, *airy_pixelsize = NULL, *airy_wl = NULL, *airy_fl = NULL, *airy_diameter = NULL, *airy_obstruction = NULL, *bdeconv_gflambda = NULL, *bdeconv_gamma = NULL, *bdeconv_iters = NULL, *bdeconv_lambdaratio = NULL, *bdeconv_lambdamin = NULL, *bdeconv_scalefactor = NULL, *bdeconv_upsampleblur = NULL, *bdeconv_downsampleblur = NULL, *bdeconv_kthresh = NULL, *bdeconv_kl1 = NULL, *bdeconv_ncomp = NULL, *bdeconv_ntries = NULL, *bdeconv_nouter = NULL, *bdeconv_ninner = NULL, *bdeconv_finaliters = NULL, *bdeconv_alpha = NULL, *bdeconv_stopcriterion = NULL, *bdeconv_stepsize = NULL, *bdeconv_noisethreshold = NULL;
-static GtkCheckButton *bdeconv_multiscale = NULL, *bdeconv_betterkernel = NULL, *bdeconv_symkern = NULL, *bdeconv_stopping_toggle = NULL, *bdeconv_auto_alpha = NULL, *bdeconv_protect_stars = NULL, *bdeconv_seqapply = NULL;
+static GtkCheckButton *bdeconv_multiscale = NULL, *bdeconv_betterkernel = NULL, *bdeconv_symkern = NULL, *bdeconv_stopping_toggle = NULL, *bdeconv_auto_alpha = NULL, *bdeconv_protect_stars = NULL, *bdeconv_seqapply = NULL, *bdeconv_independent = NULL;
 static GtkWidget *bdeconv_control_window = NULL;
 
 void bdeconv_dialog_init_statics() {
@@ -166,6 +167,7 @@ void bdeconv_dialog_init_statics() {
 		bdeconv_stopping_toggle = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_stopping_toggle"));
 		bdeconv_auto_alpha = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_auto_alpha"));
 		bdeconv_protect_stars = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_protect_stars"));
+		bdeconv_independent = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_independent"));
 		bdeconv_seqapply = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_seqapply"));
 		bdeconv_control_window = GTK_WIDGET(gtk_builder_get_object(gui.builder, "control_window"));
 	}
@@ -224,6 +226,8 @@ estk_data *bdeconv_fill_estk_from_gui() {
 	args->better_kernel = siril_toggle_get_active(GTK_WIDGET(bdeconv_betterkernel));
 	args->multiscale = siril_toggle_get_active(GTK_WIDGET(bdeconv_multiscale));
 	args->symkern = siril_toggle_get_active(GTK_WIDGET(bdeconv_symkern));
+	args->independent_channels = siril_toggle_get_active(GTK_WIDGET(bdeconv_independent));
+	args->recalc_ks = TRUE; // the size in the dialog is the minimum for a PSF from stars
 
 	// Deconvolution Stage Parameters
 	args->nonblindtype = gtk_drop_down_get_selected(bdeconv_nonblindtype);
@@ -259,7 +263,9 @@ gboolean reset_conv_controls(gpointer user_data) {
 	gtk_drop_down_set_selected(bdeconv_rl_regularization, args_ptr->regtype);
 	gtk_drop_down_set_selected(bdeconv_rl_method, args_ptr->rl_method);
 	siril_toggle_set_active(GTK_WIDGET(bdeconv_multiscale), args_ptr->multiscale);
-	siril_toggle_set_active(GTK_WIDGET(bdeconv_psfblind), TRUE);
+	siril_toggle_set_active(GTK_WIDGET(args_ptr->psftype == PSF_STARS ? bdeconv_psfstars : bdeconv_psfblind), TRUE);
+	siril_toggle_set_active(GTK_WIDGET(bdeconv_independent), args_ptr->independent_channels);
+	gtk_spin_button_set_value(bdeconv_gflambda, args_ptr->intermediatedeconvolutionweight);
 	gtk_spin_button_set_value(bdeconv_lambdaratio, args_ptr->lambda_ratio);
 	gtk_spin_button_set_value(bdeconv_lambdamin, args_ptr->lambda_min);
 	gtk_spin_button_set_value(bdeconv_gamma, args_ptr->gamma);
@@ -390,12 +396,12 @@ void on_bdeconv_blindtype_changed(GObject *obj, GParamSpec *pspec, gpointer user
 			case BLIND_SI:
 				gtk_widget_set_visible(GTK_WIDGET(bdeconv_l0controls), FALSE);
 				gtk_widget_set_visible(GTK_WIDGET(bdeconv_gfcontrols), TRUE);
-				gtk_spin_button_set_value(bdeconv_gflambda, 3000.);
+				gtk_spin_button_set_value(bdeconv_gflambda, 1000.);
 				break;
 			case BLIND_L0:
 				gtk_widget_set_visible(GTK_WIDGET(bdeconv_l0controls), TRUE);
 				gtk_widget_set_visible(GTK_WIDGET(bdeconv_gfcontrols), FALSE);
-				gtk_spin_button_set_value(bdeconv_gflambda, 3000.);
+				gtk_spin_button_set_value(bdeconv_gflambda, 1000.);
 				break;
 		}
 	}
@@ -448,8 +454,8 @@ void on_bdeconv_nonblindtype_changed(GObject *obj, GParamSpec *pspec, gpointer u
 			gtk_widget_set_visible(GTK_WIDGET(bdeconv_iterlabel), TRUE);
 			break;
 		case DECONV_RL:
-			finaliters = 30; // Default niters for RL. Reduce this if using the multiplicative
-			// algorithm in order to avoid burning holes round your stars!
+			finaliters = 30; // Default niters for RL. Reduce this if using the multiplicative algorithm
+			// without star protection, in order to avoid burning holes round your stars!
 			gtk_spin_button_set_value(bdeconv_finaliters, (double) finaliters);
 			gtk_spin_button_set_value(bdeconv_alpha, 1000.);
 			gtk_widget_set_visible(GTK_WIDGET(regul_label), TRUE);
@@ -782,6 +788,22 @@ static void on_bdeconv_kernel_picked(GtkWidget *button, const gchar *path, gpoin
 	}
 }
 
+// Shows the PSF that was measured on stars, if any: one value for each channel
+static void show_star_psf(const estk_data *data) {
+	if (data->nb_star_psfs <= 0 || !bdeconv_starprofile_text)
+		return;
+	const float *values[] = { data->star_fwhm, data->star_ratio, data->star_angle, data->star_beta };
+	GtkLabel *labels[] = { bdeconv_starfwhm_text, bdeconv_starratio_text, bdeconv_starangle_text, bdeconv_starbeta_text };
+	for (int i = 0; i < 4; i++) {
+		GString *text = g_string_new(NULL);
+		for (int c = 0; c < data->nb_star_psfs; c++)
+			g_string_append_printf(text, i == 2 ? "%s%.0f" : "%s%.2f", c ? " / " : "", values[i][c]);
+		gtk_label_set_text(labels[i], text->str);
+		g_string_free(text, TRUE);
+	}
+	gtk_label_set_text(bdeconv_starprofile_text, _("Moffat"));
+}
+
 /* Idle function for deconvolution */
 gboolean deconvolve_img_idle(gpointer arg) {
 	struct generic_img_args *ga = (struct generic_img_args *)arg;
@@ -794,7 +816,8 @@ gboolean deconvolve_img_idle(gpointer arg) {
 	}
 	gfit_modified_update_gui();
 
-	if (bdeconv_psfprevious) {
+	show_star_psf(data);
+	if (bdeconv_psfprevious && com.kernel) {
 		siril_toggle_set_active(GTK_WIDGET(bdeconv_psfprevious), TRUE);
 	}
 	siril_log_debug("Deconvolve idle stopping processing thread\n");
@@ -817,7 +840,8 @@ gboolean estimate_img_idle(gpointer arg) {
 	DrawPSF(NULL);
 
 	// Check flag and update radio button
-	if (bdeconv_psfprevious) {
+	show_star_psf((estk_data *) ga->user);
+	if (bdeconv_psfprevious && com.kernel) {
 		siril_toggle_set_active(GTK_WIDGET(bdeconv_psfprevious), TRUE);
 	}
 
@@ -828,10 +852,10 @@ gboolean estimate_img_idle(gpointer arg) {
 }
 
 void on_bdeconv_symkern_toggled(GtkCheckButton *button, gpointer user_data) {
-	// Recalculate parameters might update ratio based on this toggle
+	// Make the PSF from stars again
 	calculate_parameters();
-	estk_data *args = bdeconv_fill_estk_from_gui();
-	start_in_new_thread(estimate_only, args);
+	siril_toggle_set_active(GTK_WIDGET(bdeconv_psfstars), TRUE);
+	on_bdeconv_estimate_clicked(NULL, NULL);
 }
 
 void on_bdeconv_roi_preview_clicked(GtkButton *button, gpointer user_data) {

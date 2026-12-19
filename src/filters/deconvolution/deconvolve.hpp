@@ -76,15 +76,21 @@ namespace deconvolve {
             gui_iface.set_progress(std::min(1.0, sliceprogress + 1.0 / f.total_slices), _("Wiener deconvolution..."));
     }
 
-            // Distance up to which rings form: a bit more than twice the FWHM of the PSF
-            template <typename T>
+    // Number of pixels of the PSF above half of its maximum
+    template <typename T>
+    int half_maximum_area(const img_t<T>& K) {
+        const T half = K.max() / T(2);
+        int area = 0;
+        for (int i = 0; i < K.size; i++)
+            area += K[i] > half;
+        return area;
+    }
+
+    // Distance up to which rings form: a bit more than twice the FWHM of the PSF
+    template <typename T>
     int ring_radius(const img_t<T>& K) {
-                const T half = K.max() / T(2);
-                int area = 0;
-                for (int i = 0; i < K.size; i++)
-                    area += K[i] > half;
-                return std::min(64, std::max(4, (int) std::lround(2.25 * 2.0 * std::sqrt(area / 3.14159265))));
-            }
+        return std::min(64, std::max(4, (int) std::lround(2.25 * 2.0 * std::sqrt(half_maximum_area(K) / 3.14159265))));
+    }
 
             // Minimum (or maximum) of the (2r+1)x(2r+1) neighbourhood of each pixel
             template <typename T, typename Op>
@@ -246,6 +252,41 @@ namespace deconvolve {
         static constexpr double CONTRAST = 40.0, HEIGHT = 1.0, FADE = 3.0, TEXTURE = 2.5;
         double sigma;
         img_t<T> background, weight;
+        std::vector<int> saturated; // indices of the pixels
+
+        // Finds the cores of saturated stars: areas close to the maximum of the image, 1, that are too large to be
+        // the top of an unsaturated star, but not too large to be a star. With a margin of one pixel, whose value
+        // is also wrong in stacked images.
+        void find_saturated(const img_t<T>& f, const img_t<T>& K) {
+            static constexpr double CLOSE = 0.8;
+            const int w = f.w, h = f.h, r = 4 * ring_radius(K);
+            const size_t smallest = std::max(6, half_maximum_area(K)), largest = 3 * r * r;
+            std::vector<char> visited(f.size, 0);
+            std::vector<int> area;
+            for (int start = 0; start < f.size; start++) {
+                if (visited[start] || !(f[start] > T(CLOSE)))
+                    continue;
+                area.assign(1, start);
+                visited[start] = 1;
+                for (size_t i = 0; i < area.size(); i++) {
+                    const int x = area[i] % w, y = area[i] / w;
+                    for (int v = std::max(0, y - 1); v <= std::min(h - 1, y + 1); v++)
+                        for (int u = std::max(0, x - 1); u <= std::min(w - 1, x + 1); u++) {
+                            const int j = v * w + u;
+                            if (!visited[j] && f[j] > T(CLOSE)) {
+                                visited[j] = 1;
+                                area.push_back(j);
+                            }
+                        }
+                }
+                if (area.size() >= smallest && area.size() <= largest) {
+                    for (int i : area)
+                        for (int v = std::max(0, i / w - 1); v <= std::min(h - 1, i / w + 1); v++)
+                            for (int u = std::max(0, i % w - 1); u <= std::min(w - 1, i % w + 1); u++)
+                                saturated.push_back(v * w + u);
+                }
+            }
+        }
 
         static double background_sigma(int r) {
             return r / 2.0;
@@ -274,6 +315,14 @@ namespace deconvolve {
                 * img::max(T(0), img::min(T(1), ((smoothed - background) * scale - T(HEIGHT)) * T(1.0 / FADE))));
             local_extremum(weight, tmp, smoothed, 1, [](T a, T b) { return b > a ? b : a; });
             smooth(smoothed, weight, 1.0);
+            find_saturated(f, K);
+        }
+
+        // The real brightness of saturated pixels is at least the observed one: the estimate convolved by the PSF
+        // is not wrong if it is brighter. Otherwise dark rings form in and around the core of these stars.
+        void allow_saturation(img_t<T>& blurred, const img_t<T>& f) const {
+            for (int i : saturated)
+                blurred[i] = std::min(blurred[i], f[i]);
         }
 
         void apply(img_t<T>& est) const {
@@ -387,6 +436,8 @@ namespace deconvolve {
             plan.forward(est, ratio_ft);
             ratio_ft.map(ratio_ft * K_otf); // convolve
             plan.backward(ratio_ft, ratio); // denominator
+            if (protection)
+                protection->allow_saturation(ratio, f);
             if (wavelet) {
                 significant->ratio(ratio, f, w, noise_threshold);
             } else {
@@ -490,6 +541,8 @@ namespace deconvolve {
                 continue;
             // Richardson-Lucy iteration
             ratio.conv2(x, Kf); // convolve with kernel to get denominator
+            if (protection)
+                protection->allow_saturation(ratio, observed);
             if (wavelet) {
                 significant->ratio(ratio, observed, w, noise_threshold);
             } else {

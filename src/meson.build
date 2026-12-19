@@ -162,6 +162,8 @@ src_files = [
   'filters/deconvolution/gf_estimate.cpp',
   'filters/deconvolution/labeling.hpp',
   'filters/deconvolution/options.hpp',
+  'filters/deconvolution/star_psf.cpp',
+  'filters/deconvolution/star_psf.hpp',
   'filters/deconvolution/utils.hpp',
 
   'io/aavso_extended.c',

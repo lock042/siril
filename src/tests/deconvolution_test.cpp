@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <numeric>
 #include <random>
 #include <vector>
 
@@ -31,9 +32,11 @@
 #include "filters/deconvolution/deconvolve.hpp"
 #include "filters/deconvolution/deconvBregman.hpp"
 #include "filters/deconvolution/regularization.hpp"
+#include "filters/deconvolution/star_psf.hpp"
 
 extern "C" {
 #include "algos/statistics.h"
+#include "algos/PSF.h"
 // from filters/synthstar.h, which can't be included from C++
 void makegaussian(float *psf, int size, float fwhm, float lum, float xoffset, float yoffset, float ratio, float angle);
 void makemoffat(float *psf, const int size, const float fwhm, const float lum, const float xoff, const float yoff, const float beta, float ratio, float angle);
@@ -804,6 +807,195 @@ Test(deconvolution, star_protection) {
 		}
 		cr_assert(far < sigma, "kernel %d: background changed by %g", ks, far);
 		cr_assert(sharpest < 0.05, "kernel %d: stars are less sharp, by %g", ks, sharpest);
+	}
+}
+
+// The profile of stars must be measured with saturated stars, close neighbours and approximate positions, and the
+// PSF made from it must make stars smaller without dark rings, for any size and profile
+Test(deconvolution, psf_from_stars) {
+	const int w = 500, h = 460, r = 45, ks = 21;
+	const float angle = 30.f * M_PI / 180.f, background = 0.02f, sigma = 0.0003f;
+	for (float beta : { 2.2f, 4.5f }) {
+		for (float fwhm : { 2.6f, 5.f }) {
+			const float alpha = 0.5f * fwhm / std::sqrt(std::pow(2.f, 1.f / beta) - 1.f);
+			img_t<float> f(w, h);
+			f.set_value(background);
+			std::mt19937 generator(7);
+			std::uniform_real_distribution<float> uniform;
+			std::vector<star_psf::position> positions, centres;
+			for (int i = 0; i < 40; i++) {
+				const float x0 = uniform(generator) * w, y0 = uniform(generator) * h;
+				const float peak = i < 3 ? 4.f : 0.6f * std::pow(uniform(generator), 2.f) + 0.005f;
+				centres.push_back({ x0, y0 });
+				positions.push_back({ x0 + uniform(generator) * 2.f - 1.f, y0 + uniform(generator) * 2.f - 1.f });
+				for (int y = std::max(0, (int) y0 - r); y < std::min(h, (int) y0 + r); y++)
+					for (int x = std::max(0, (int) x0 - r); x < std::min(w, (int) x0 + r); x++) {
+						const float dx = x - x0, dy = y - y0;
+						const float u = (dx * std::cos(angle) + dy * std::sin(angle)) / 1.1f, v = (dy * std::cos(angle) - dx * std::sin(angle)) * 1.1f;
+						f(x, y) += peak * std::pow(1.f + (u * u + v * v) / (alpha * alpha), -beta);
+					}
+			}
+			const img_t<float> noise = make_noise(w, h, sigma);
+			f.map(img::min(1.f, f + noise));
+			star_psf::moffat found = star_psf::fit(f, positions, fwhm * 1.15);
+			cr_assert(found.nb_stars > 10, "%d stars", found.nb_stars);
+			cr_assert(std::fabs(found.fwhm_max() / (1.1 * fwhm) - 1.0) < 0.05 && std::fabs(found.fwhm_min() / (fwhm / 1.1) - 1.0) < 0.05,
+					"FWHM %g x %g instead of %g x %g", found.fwhm_max(), found.fwhm_min(), 1.1 * fwhm, fwhm / 1.1);
+			cr_assert(std::fabs(found.beta / beta - 1.0) < 0.15, "beta %g instead of %g", found.beta, beta);
+
+			const star_psf::gaussian psf(found);
+			cr_assert(psf.kernel_size() % 2 == 1 && psf.kernel_size() <= ks, "size %d", psf.kernel_size());
+			cr_assert(psf.longest > psf.shortest && psf.longest < 0.85 * found.fwhm_max());
+			img_t<float> K(ks, ks), exact(ks, ks);
+			psf.fill(&K[0], ks);
+			for (int i = 0; i < exact.size; i++)
+				exact[i] = found(i % ks - ks / 2, i / ks - ks / 2);
+			// longest along the same direction as stars
+			cr_assert(K(ks / 2 + 2, ks / 2 + 1) > K(ks / 2 + 2, ks / 2 - 1), "wrong orientation");
+			// pixels darker than the background, except around saturated stars, with the PSF and with the exact profile
+			long dark[2] = { 0 };
+			for (int k = 0; k < 2; k++) {
+				img_t<float> x(f);
+				fft_richardson_lucy(&x[0], w, h, 1, k ? &exact[0] : &K[0], ks, 1, 1.f / 1000.f, 30, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, 0);
+				cr_assert(x.max() > 1.2f, "stars were not sharpened");
+				for (int y = 0; y < h; y++)
+					for (int i = 0; i < w; i++) {
+						bool saturated = false;
+						for (int s = 0; s < 3; s++)
+							saturated |= std::hypot(centres[s].x - i, centres[s].y - y) < 25.0;
+						dark[k] += !saturated && x(i, y) < background - 6.f * sigma;
+					}
+			}
+			cr_assert(dark[1] > 200, "beta %g, FWHM %g: no rings to avoid (%ld pixels)", beta, fwhm, dark[1]);
+			cr_assert(dark[0] < 0.1 * dark[1], "beta %g, FWHM %g: %ld pixels in dark rings, %ld with the exact profile", beta, fwhm, dark[0], dark[1]);
+
+			found.make_symmetric();
+			cr_assert(std::fabs(found.fwhm_max() / found.fwhm_min() - 1.0) < 1e-6);
+			cr_assert(std::fabs(found.fwhm_max() / fwhm - 1.0) < 0.05, "FWHM %g instead of %g", found.fwhm_max(), fwhm);
+		}
+	}
+	const img_t<float> empty = make_noise(200, 200, 0.001f);
+	cr_assert_eq(star_psf::fit(empty, { { 100.0, 100.0 } }, 3.0).nb_stars, 0);
+}
+
+// Stars that are already detected have positions from the top of the image, and each channel gets its own PSF
+Test(deconvolution, psf_from_detected_stars) {
+	const int w = 300, h = 240, size = w * h;
+	const float fwhm[3] = { 2.5f, 3.f, 4.f };
+	fits *fit = nullptr;
+	cr_assert_eq(new_fit_image(&fit, w, h, 3, DATA_FLOAT), 0);
+	const int x0[4] = { 60, 200, 110, 240 }, y0[4] = { 50, 60, 130, 150 }; // rows of the data, not symmetric
+	for (int c = 0; c < 3; c++) {
+		const img_t<float> noise = make_noise(w, h, 0.0003f);
+		const float alpha = 0.5f * fwhm[c] / std::sqrt(std::pow(2.f, 1.f / 3.f) - 1.f);
+		for (int i = 0; i < size; i++) {
+			fit->fdata[c * size + i] = 0.02f + noise[i];
+			for (int s = 0; s < 4; s++) {
+				const float x = i % w - x0[s], y = i / w - y0[s];
+				fit->fdata[c * size + i] += 0.1f * (s + 1) * std::pow(1.f + (x * x + y * y) / (alpha * alpha), -3.f);
+			}
+		}
+	}
+	psf_star stars[4] = {}, *list[5] = { nullptr };
+	for (int s = 0; s < 4; s++) {
+		stars[s].xpos = x0[s];
+		stars[s].ypos = h - 1 - y0[s];
+		stars[s].fwhmx = stars[s].fwhmy = 3.2;
+		list[s] = &stars[s];
+	}
+	estk_data args = {};
+	args.fit = fit;
+	args.fdata = fit->fdata;
+	args.rx = w;
+	args.ry = h;
+	args.nchans = 3;
+	args.ks = 5;
+	args.recalc_ks = TRUE;
+	gfit = fit;
+	com.stars = list;
+	sequence_is_running = 0;
+	float *kernel = estimate_kernel_from_stars(&args, 3);
+	sequence_is_running = 1;
+	com.stars = nullptr;
+	gfit = nullptr;
+	cr_assert(kernel != nullptr, "stars not found");
+	cr_assert(args.ks > 5 && args.ks % 2 == 1, "size %d", args.ks);
+	const int npixels = args.ks * args.ks;
+	for (int c = 0; c < 3; c++) {
+		cr_assert(std::fabs(args.star_fwhm[c] / fwhm[c] - 1.f) < 0.04f, "channel %d: FWHM %g instead of %g", c, args.star_fwhm[c], fwhm[c]);
+		const double sum = std::accumulate(kernel + c * npixels, kernel + (c + 1) * npixels, 0.0);
+		cr_assert(std::fabs(sum - 1.0) < 1e-4, "channel %d: sum %g", c, sum);
+	}
+	free(kernel);
+	clearfits(fit);
+	free(fit);
+}
+
+// The stopping criterion must not give different numbers of iterations to the channels of an image, and blank
+// channels must not prevent the processing of others
+Test(deconvolution, channels) {
+	const int w = 160, h = 140, size = w * h, ks = 21;
+	std::vector<float> image(3 * size), K(3 * ks * ks);
+	const float widths[3] = { 1.5f, 1.2f, 1.6f }; // of the PSFs, for stars with a sigma of 1.2: some make rings
+	for (int c = 0; c < 3; c++) {
+		const img_t<float> noise = make_noise(w, h, 0.0005f);
+		for (int i = 0; i < size; i++)
+			image[c * size + i] = 0.02f + noise[i];
+		for (int s = 0; s < 12; s++)
+			for (int y = -12; y <= 12; y++)
+				for (int x = -12; x <= 12; x++)
+					image[c * size + (25 + 40 * (s / 4) + y) * w + 20 + 35 * (s % 4) + x] += 0.5f * std::exp(-(x * x + y * y) / (2.f * 1.2f * 1.2f));
+		makegaussian(&K[c * ks * ks], ks, widths[c] * 2.3548f, 1.f, 0.f, 0.f, 1.f, 0.f);
+	}
+	auto solve = [&](std::vector<float> x, int iterations, bool stop) {
+		fft_richardson_lucy(x.data(), w, h, 3, K.data(), ks, 3, 1.f, iterations, 1.f, 1, REG_NONE_MULT, 0.f, stop, 0.f, 0);
+		return x;
+	};
+	const std::vector<float> stopped = solve(image, 15, true);
+	bool same = false;
+	for (int iterations = 1; iterations < 15 && !same; iterations++)
+		same = solve(image, iterations, false) == stopped;
+	cr_assert(same, "channels have different numbers of iterations, or were not stopped");
+
+	std::vector<float> blank(image);
+	std::fill_n(blank.begin(), size, 0.f);
+	const std::vector<float> result = solve(blank, 5, false), expected = solve(image, 5, false);
+	cr_assert(std::all_of(result.begin(), result.begin() + size, [](float v) { return v == 0.f; }));
+	cr_assert(std::equal(result.begin() + size, result.end(), expected.begin() + size), "channels after a blank one were not processed");
+}
+
+// With the protection of stars, saturated cores must not cause dark dips inside stars
+Test(deconvolution, saturated_stars) {
+	const int w = 160, h = 140;
+	for (int ks : { 11, 21 }) {
+		img_t<float> f(w, h), K(ks, ks);
+		f.set_value(0.02f);
+		for (int y = 0; y < h; y++)
+			for (int x = 0; x < w; x++) {
+				f(x, y) += 12.f * std::exp(-(std::pow(x - 50.f, 2.f) + std::pow(y - 70.f, 2.f)) / (2.f * 1.4f * 1.4f));
+				f(x, y) += 0.6f * std::exp(-(std::pow(x - 110.f, 2.f) + std::pow(y - 70.f, 2.f)) / (2.f * 1.4f * 1.4f));
+			}
+		const img_t<float> noise = make_noise(w, h, 0.0005f);
+		f.map(img::min(1.f, f + noise));
+		makegaussian(&K[0], ks, 1.4f * 2.3548f, 1.f, 0.f, 0.f, 1.f, 0.f);
+		auto rl = ks < 15 ? naive_richardson_lucy : fft_richardson_lucy;
+		img_t<float> results[2];
+		for (int i = 0; i < 2; i++) {
+			results[i] = f;
+			rl(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 20, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, i);
+		}
+		// brightness of the centre relatively to the brightest pixel of the star
+		double centre[2];
+		for (int i = 0; i < 2; i++) {
+			double brightest = 0.0;
+			for (int y = 62; y <= 78; y++)
+				for (int x = 42; x <= 58; x++)
+					brightest = std::max(brightest, (double) results[i](x, y));
+			centre[i] = results[i](50, 70) / brightest;
+		}
+		cr_assert(centre[0] < 0.9, "kernel %d: no dip to prevent (%g, %g)", ks, centre[0], centre[1]);
+		cr_assert(centre[1] > 0.75 && centre[1] > centre[0] + 0.1, "kernel %d: centre %g, %g without protection", ks, centre[1], centre[0]);
+		cr_assert(std::fabs(results[1](110, 70) / results[0](110, 70) - 1.f) < 0.05f, "kernel %d: the other star changed from %g to %g", ks, results[0](110, 70), results[1](110, 70));
 	}
 }
 

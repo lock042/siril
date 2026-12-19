@@ -77,7 +77,7 @@
     <property name="page-increment">100</property>
     <property name="step-increment">10</property>
     <property name="upper">5000</property>
-    <property name="value">3000</property>
+    <property name="value">1000</property>
   </object>
   <object class="GtkAdjustment" id="conviter">
     <property name="lower">1</property>
@@ -268,7 +268,7 @@
                                             <property name="active">1</property>
                                             <property name="halign">start</property>
                                             <property name="label" translatable="yes">Blind deconvolution</property>
-                                            <property name="tooltip-markup" translatable="yes">Estimates a PSF from the image</property>
+                                            <property name="tooltip-markup" translatable="yes">Estimates a PSF from the image, whatever it shows. This is the best choice in most cases.</property>
                                             <signal name="toggled" handler="on_bdeconv_psfblind_toggled"/>
                                             <layout>
                                               <property name="column">0</property>
@@ -281,7 +281,7 @@
                                             <property name="group">bdeconv_psfblind</property>
                                             <property name="halign">start</property>
                                             <property name="label" translatable="yes">PSF from stars</property>
-                                            <property name="tooltip-text" translatable="yes">Models a PSF based on the average PSF parameters of the identified stars. If no stars have been detected, an attempt will be made to detect stars in the image within a suitable range of peak brightness.</property>
+                                            <property name="tooltip-text" translatable="yes">Makes a PSF from the size and shape of the stars of the image. It uses the stars that have already been detected, or detects them if there are none, and ignores saturated ones. The PSF is narrower than the stars: aiming for smaller stars, instead of points, avoids rings around them.</property>
                                             <signal name="toggled" handler="on_bdeconv_psfstars_toggled"/>
                                             <layout>
                                               <property name="column">0</property>
@@ -449,11 +449,21 @@
                                                 <property name="adjustment">bdeconv_kernelsize</property>
                                                 <property name="focusable">1</property>
                                                 <property name="text">15</property>
-                                                <property name="tooltip-text" translatable="yes">Make sure the size is big enough not to crop off any significant parts of the PSF.</property>
+                                                <property name="tooltip-text" translatable="yes">Make sure the size is big enough not to crop off any significant parts of the PSF. For a PSF from stars this is the minimum size: it is increased if needed.</property>
                                                 <property name="value">15</property>
                                                 <signal name="value-changed" handler="on_bdeconv_ks_value_changed"/>
                                               </object>
                                             </child>
+                                          </object>
+                                        </child>
+                                        <child>
+                                          <object class="GtkCheckButton" id="bdeconv_independent">
+                                            <property name="active">1</property>
+                                            <property name="focusable">1</property>
+                                            <property name="halign">start</property>
+                                            <property name="margin-top">5</property>
+                                            <property name="label" translatable="yes">Independent channels</property>
+                                            <property name="tooltip-text" translatable="yes">For colour images: make a PSF for each channel, and deconvolve the channels separately. If unchecked, only the luminance is deconvolved, with a single PSF: this is about three times faster, but leaves coloured rings around bright stars as these rarely have the same size in all channels. This has no effect on monochrome images.</property>
                                           </object>
                                         </child>
                                       </object>
@@ -554,7 +564,7 @@
                                                 <child>
                                                   <object class="GtkLabel">
                                                     <property name="halign">start</property>
-                                                    <property name="label" translatable="yes">fwhm / "</property>
+                                                    <property name="label" translatable="yes">FWHM / px</property>
                                                     <layout>
                                                       <property name="column">0</property>
                                                       <property name="row">0</property>
@@ -782,9 +792,9 @@
                                               <object class="GtkSpinButton" id="bdeconv_gflambda">
                                                 <property name="adjustment">convgflambda</property>
                                                 <property name="focusable">1</property>
-                                                <property name="text">3000</property>
+                                                <property name="text">1000</property>
                                                 <property name="tooltip-text" translatable="yes">Regularization parameter for PSF estimation. Try decreasing this value for noisy images.</property>
-                                                <property name="value">3000</property>
+                                                <property name="value">1000</property>
                                                 <layout>
                                                   <property name="column">1</property>
                                                   <property name="row">0</property>
@@ -1245,7 +1255,7 @@
                                             <child>
                                               <object class="GtkLabel">
                                                 <property name="halign">start</property>
-                                                <property name="label" translatable="yes">fwhm / "</property>
+                                                <property name="label" translatable="yes">FWHM / px</property>
                                                 <layout>
                                                   <property name="column">0</property>
                                                   <property name="row">1</property>
@@ -1580,8 +1590,8 @@
                                 </items>
                               </object>
                             </property>
-                            <property name="selected">1</property>
-                            <property name="tooltip-text" translatable="yes">If in doubt, use Gradient Descent. It is more gradual and has a controllable step size that can help to avoid ringing artefacts around stars. For stretched images Mulitiplicative may give good results and require fewer iterations.</property>
+                            <property name="selected">0</property>
+                            <property name="tooltip-text" translatable="yes">If in doubt, use Multiplicative, with the protection of stars from ringing for star fields. It sharpens more in fewer iterations and preserves the brightness of stars. Gradient Descent is more gradual and has a controllable step size, but it makes stars fainter, bright ones the most, until it has done many iterations: avoid it before photometry.</property>
                             <signal name="notify::selected" handler="on_bdeconv_rl_method_changed"/>
                             <layout>
                               <property name="column">3</property>
@@ -1594,6 +1604,7 @@
                             <property name="adjustment">bdeconv_stepsiz</property>
                             <property name="digits">4</property>
                             <property name="focusable">1</property>
+                            <property name="sensitive">0</property>
                             <property name="text">0.0010</property>
                             <property name="tooltip-text" translatable="yes">Gradient descent step size. The larger the step size, the greater the effect of each step. Large values will give quicker convergence but smaller values will offer better control over artefact formation.</property>
                             <property name="value">0.001</property>
@@ -1620,6 +1631,7 @@
                         </child>
                         <child>
                           <object class="GtkCheckButton" id="bdeconv_protect_stars">
+                            <property name="active">1</property>
                             <property name="focusable">1</property>
                             <property name="label" translatable="yes">Protect stars from ringing</property>
                             <property name="tooltip-text" translatable="yes">Prevents dark rings around stars: pixels around them are not allowed to become darker than the local background. The stopping criterion then allows more iterations, for more sharpening. Use it for star fields, with or without nebulae, but not for lunar and planetary images. Dark rings are also a sign that the PSF is too wide, so check it without this option first.</property>

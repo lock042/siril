@@ -2060,6 +2060,7 @@ int process_makepsf(int nb) {
 	}
 
 	reset_conv_args(data);
+	data->independent_channels = FALSE; // unlike the dialog
 	data->fit = gfit; // Explicitly enforce gfit per instructions
 
 	cmd_errors status = CMD_OK;
@@ -2120,6 +2121,9 @@ int process_makepsf(int nb) {
 				else if (!g_strcmp0(arg, "-si")) {
 					siril_log_message(_("spectral irregularity method\n"));
 					data->blindtype = 0;
+				}
+				else if (!g_strcmp0(arg, "-independent")) {
+					data->independent_channels = TRUE;
 				}
 				else if (!g_strcmp0(arg, "-multiscale")) {
 					siril_log_message(_("multiscale estimation\n"));
@@ -2223,6 +2227,9 @@ int process_makepsf(int nb) {
 				if (!g_strcmp0(arg, "-sym")) {
 					siril_log_message(_("symmetric kernel\n"));
 					data->symkern = TRUE;
+				}
+				else if (!g_strcmp0(arg, "-independent")) {
+					data->independent_channels = TRUE;
 				}
 				else if (g_str_has_prefix(arg, "-ks=")) {
 					arg += 4;
@@ -2493,9 +2500,12 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 	reset_conv_args(data);
 	data->fit = gfit; // Ensure we operate on the global fit for commands
 
-	// The defaults of the commands differ from those of the dialog: regularization and the
-	// stopping criterion are only used when requested, and existing scripts rely on the others
+	// The defaults of the commands differ from those of the dialog: regularization, the stopping
+	// criterion and star protection are only used when requested, and existing scripts rely on the others
+	data->rl_method = RL_GD;
 	data->regtype = REG_NONE_GRAD;
+	data->protect_stars = FALSE;
+	data->independent_channels = FALSE;
 	data->stopcriterion_active = FALSE;
 	data->finaliters = 10;
 	data->alpha = 1.f / 3000.f;
@@ -2586,6 +2596,9 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 		else if (!g_strcmp0(arg, "-dering")) {
 			data->protect_stars = TRUE;
 		}
+		else if (!g_strcmp0(arg, "-independent")) {
+			data->independent_channels = TRUE;
+		}
 		else if (!g_strcmp0(arg, "-fh")) {
 			data->regtype = REG_FH_GRAD;
 		}
@@ -2633,6 +2646,10 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 		data->psftype = PSF_PREVIOUS; // use existing kernel
 	else
 		data->psftype = PSF_BLIND; // blind deconvolve
+
+	// A PSF with a channel for each one of the image is meant for deconvolving them separately
+	if (data->psftype == PSF_PREVIOUS && com.kernelchannels > 1)
+		data->independent_channels = TRUE;
 
 	data->nonblindtype = type;
 	return CMD_OK;

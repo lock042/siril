@@ -66,9 +66,6 @@ gboolean DrawPSF(gpointer user_data);
 gboolean set_kernel_size_in_gui(gpointer user_data);
 gboolean reset_conv_controls(gpointer user_data);
 
-/* Forward declaration for star-list GUI callback */
-void clear_stars_list(gboolean refresh_GUI);
-
 gboolean aperture_warning_given = FALSE;
 gboolean bad_load = FALSE;
 orientation_t imageorientation;
@@ -119,8 +116,8 @@ void reset_conv_args(estk_data* args) {
 	// Basic image and kernel parameters
 	args->savepsf_filename = NULL;
 	args->save_after = FALSE;
-	args->stars_need_clearing = FALSE;
-	args->recalc_ks = FALSE;
+	args->recalc_ks = TRUE;
+	args->independent_channels = TRUE;
 	args->psftype = PSF_BLIND;
 	args->fit = gui_iface.roi_is_active() ? (fits*)gui_iface.get_roi_fit() : gfit;
 	imageorientation = get_imageorientation(args->fit);
@@ -135,7 +132,7 @@ void reset_conv_args(estk_data* args) {
 	args->blindtype = BLIND_L0;
 
 	// l0 Descent Kernel Estimation parameters
-	args->lambda = 1.f / 3000.f;
+	args->lambda = 1.f / 1000.f;
 	args->lambda_ratio = 1/1.1f;
 	args->lambda_min = 1e-3f;
 	args->gamma = 20.f;
@@ -155,8 +152,8 @@ void reset_conv_args(estk_data* args) {
 	args->nouter = 3;
 	args->compensationfactor = 2.1f;
 	args->medianfilter = 1.f; // check
-	args->intermediatedeconvolutionweight = 3000.f;
-	args->finaldeconvolutionweight = 3000.f;
+	args->intermediatedeconvolutionweight = 1000.f;
+	args->finaldeconvolutionweight = 1000.f;
 
 	// Synthetic kernel parameters
 	args->profile = PROFILE_GAUSSIAN;
@@ -178,11 +175,11 @@ void reset_conv_args(estk_data* args) {
 	args->auto_alpha = TRUE;
 	args->stopcriterion = 0.15f;
 	args->stopcriterion_active = TRUE;
-	args->rl_method = RL_GD;
+	args->rl_method = RL_MULT;
 	args->stepsize = 0.001f;
 	args->regtype = REG_WAVELET_GRAD;
 	args->noise_threshold = 2.5f;
-	args->protect_stars = FALSE;
+	args->protect_stars = TRUE;
 }
 
 void reset_conv_kernel() {
@@ -329,8 +326,8 @@ int save_kernel(gchar* filename, estk_data *args) {
 	int npixels = com.kernelsize * com.kernelsize;
 	int ndata = npixels * com.kernelchannels;
 	// Need to make a sacrificial copy of com.kernel as the save_fit data will be freed when we call clearfits
-	float* copy_kernel = malloc(ndata * com.kernelchannels * sizeof(float));
-	memcpy(copy_kernel, com.kernel, ndata * com.kernelchannels * sizeof(float));
+	float* copy_kernel = malloc(ndata * sizeof(float));
+	memcpy(copy_kernel, com.kernel, ndata * sizeof(float));
 
 	// Handle SER orientation issues, if the kernel orientation is TOP_DOWN then we need to reverse it: we always save the
 	// kernel in BOTTOM_UP orientation. Note that we don't actually change kernel_orientation here as we are only flipping
@@ -369,55 +366,61 @@ int save_kernel(gchar* filename, estk_data *args) {
 	return retval;
 }
 
+/* Blind estimate of the PSF: of the luminance of the image, or of each channel. args->fdata holds the image */
+static float *blind_kernel(estk_data *args) {
+	const int channels = args->kchans, npixels = args->ks * args->ks;
+	float *kernel = NULL;
+	for (int c = 0; c < channels; c++) {
+		estk_data channel = *args; // a channel of the same image. Nothing is owned by the copy
+		if (channels > 1) {
+			siril_log_message(_("Estimating the PSF of channel #%d...\n"), c);
+			channel.nchans = 1;
+			channel.fdata = args->fdata + (size_t) c * args->rx * args->ry;
+		}
+		float *estimate = args->blindtype == BLIND_SI ?
+				gf_estimate_kernel(&channel, com.fftw_max_thread) : estimate_kernel(&channel, com.fftw_max_thread);
+		if (channels == 1)
+			return estimate;
+		if (!kernel)
+			kernel = malloc((size_t) npixels * channels * sizeof(float));
+		float sum = 0.f;
+		for (int i = 0; estimate && i < npixels; i++)
+			sum += estimate[i];
+		if (!estimate || !kernel || sum <= 0.f || (sequence_is_running == 0 && !processing_should_continue())) {
+			free(estimate);
+			free(kernel);
+			return NULL;
+		}
+		for (int i = 0; i < npixels; i++)
+			kernel[c * npixels + i] = estimate[i] / sum;
+		free(estimate);
+	}
+	return kernel;
+}
+
 int get_kernel(estk_data *args) {
 	int retval = 0;
 	args->rx = args->fit->rx;
 	args->ry = args->fit->ry;
 	args->nchans = args->fit->naxes[2];
 	args->kchans = 1;
-	com.kernelchannels = 1;
 	com.fftw_max_thread = com.pref.fftw_conf.multithreaded ? com.max_thread : 1;
+	const int channels = args->independent_channels && args->nchans == 3 ? 3 : 1;
 	switch (args->psftype) {
 		case PSF_BLIND: // Blind deconvolution
 			reset_conv_kernel();
-			switch(args->blindtype) {
-				case BLIND_SI:
-					com.kernel = gf_estimate_kernel(args, com.fftw_max_thread);
-					break;
-				case BLIND_L0:
-					com.kernel = estimate_kernel(args, com.fftw_max_thread);
-					break;
-			}
+			args->kchans = channels;
+			com.kernel = blind_kernel(args);
 			if (processing_should_continue())
 				siril_log_message(_("Kernel estimation complete.\n"));
 			break;
 		case PSF_SELECTION: // Kernel from selection
 			// Not implemented yet (maybe never)
 			break;
-		case PSF_STARS: // Kernel from com.stars
-			if (com.kernel && sequence_is_running == 1) {
-// We don't want to recompute stars on a running sequence, if we are using a kernel from stars
-// detected in the first image then the only sensible approach for subsequent images is to reuse
-// the kernel, as there is no way of automatically re-detecting the same stars in subsequent images.
-				retval = 0;
-				goto END;
-			}
-			g_rw_lock_reader_lock(&com.stars_lock);
-			if (!(com.stars && com.stars[0])) {
-				g_rw_lock_reader_unlock(&com.stars_lock);
-				siril_log_error(_("Error: no stars detected. Run findstar or select stars using Dynamic PSF dialog first.\n"));
-				retval = 1;
-				goto END;
-			}
+		case PSF_STARS: // Kernel from com.stars, or from stars detected in the image
 			reset_conv_kernel();
-
-			com.kernel = (float*) calloc(args->ks * args->ks * args->kchans, sizeof(float));
-			if (com.stars[0]->profile == PSF_GAUSSIAN)
-				makegaussian(com.kernel, args->ks, args->psf_fwhm, 1.f, +0.5f, -0.5f,args->psf_ratio, -args->psf_angle);
-			else
-				makemoffat(com.kernel, args->ks, args->psf_fwhm, 1.f, +0.5f, -0.5f, args->psf_beta, args->psf_ratio, -args->psf_angle);
-			g_rw_lock_reader_unlock(&com.stars_lock);
-
+			args->kchans = channels;
+			com.kernel = estimate_kernel_from_stars(args, channels);
 			break;
 		case PSF_MANUAL: // Kernel from provided parameters
 			reset_conv_kernel();
@@ -450,6 +453,8 @@ int get_kernel(estk_data *args) {
 				retval = 1;
 				goto END;
 			}
+			args->ks = com.kernelsize;
+			args->kchans = com.kernelchannels;
 			break;
 	}
 	if (com.kernel == NULL) {
@@ -555,6 +560,11 @@ gchar *deconvolve_log_hook(gpointer p, log_hook_detail detail) {
 		}
 	}
 	g_free(alpha);
+	if (msg && args->fit && args->fit->naxes[2] == 3) {
+		gchar *full = g_strdup_printf("%s, %s", msg, args->independent_channels ? _("independent channels") : _("luminance"));
+		g_free(msg);
+		msg = full;
+	}
 	return msg;
 }
 
@@ -565,78 +575,6 @@ gpointer estimate_only(gpointer p) {
 	if (!args) {
 		retval = 1;
 		goto ENDEST;
-	}
-
-	g_rw_lock_reader_lock(&com.stars_lock);
-	gboolean have_stars_est = (com.stars && com.stars[0]);
-	g_rw_lock_reader_unlock(&com.stars_lock);
-
-	if (args->psftype == PSF_STARS && !have_stars_est) {
-		// User wants PSF from stars but has not selected any stars
-		siril_log_message(_("No stars detected. Finding suitable non-saturated stars...\n"));
-		star_finder_params sfpar;
-		memcpy(&sfpar, &com.pref.starfinder_conf, sizeof(star_finder_params));
-		sfpar.min_A = 0.07;
-		sfpar.max_A = 0.7;
-		sfpar.profile = PSF_MOFFAT_BFREE;
-		image *input_image = calloc(1, sizeof(image));
-		input_image->fit = args->fit;
-		input_image->from_seq = NULL;
-		input_image->index_in_seq = -1;
-
-		int nb_stars;
-		int chan = args->fit->naxes[2] > 1 ? 1 : 0; // G channel for color, mono channel for mono
-		psf_star **detected = peaker(input_image, chan, &sfpar, &nb_stars, NULL, FALSE, FALSE, MAX_STARS, sfpar.profile, com.max_thread);
-		free(input_image);
-		if (!detected || nb_stars == 0) {
-			siril_log_error(_("No suitable stars detectable in this image. Aborting..."));
-			free_fitted_stars(detected);   // no-op on NULL; frees an empty array
-			retval = 1;
-			goto ENDEST;
-		}
-		replace_com_stars(detected);       // installs + frees any prior list, atomically
-		args->stars_need_clearing = TRUE;
-		siril_log_message(_("Found %d suitably bright, non-saturated stars.\n"), nb_stars);
-
-		// Calculate parameters for struct
-		int i = 0;
-		double FWHMx = 0.0, FWHMy = 0.0, beta = 0.0, angle = 0.0;
-		int n = 0;
-		g_rw_lock_reader_lock(&com.stars_lock);
-		while (com.stars[i]) {
-			double fwhmx, fwhmy;
-			char *unit;
-			get_fwhm_as_arcsec_if_possible(com.stars[i], &fwhmx, &fwhmy, &unit);
-			if (!com.stars[i]->has_saturated) {
-				FWHMx += fwhmx;
-				beta += com.stars[i]->beta;
-				FWHMy += fwhmy;
-				angle += com.stars[i]->angle;
-				n++;
-			}
-			i++;
-		}
-		g_rw_lock_reader_unlock(&com.stars_lock);
-		if (n > 0) {
-			args->psf_fwhm = (float) FWHMx / (float) n;
-			FWHMy = (float) FWHMy / (float) n;
-			args->psf_beta = (float) beta / (float) n;
-			args->psf_ratio = args->symkern ? 1.f : args->psf_fwhm / FWHMy;
-			args->psf_angle = (float) angle / (float) n;
-		}
-
-		if (args->recalc_ks && args->ks < (int)(args->psf_fwhm * 4.f)) {
-			int newks = (int)(args->psf_fwhm * 4.f);
-			if (!(newks%2))
-				newks++;
-			args->ks = newks;
-			siril_log_message(_("Kernel size not large enough to fit PSF generated from detected stars. Increasing kernel size to %d. To override, specify kernel size using the -ks= option.\n"), newks);
-		} else if (args->ks < (int)(args->psf_fwhm * 4.f)) {
-			int recc_ks = (int)(args->psf_fwhm * 4.f);
-				if (!(recc_ks%2))
-					recc_ks++;
-			siril_log_warning(_("Warning: PSF generated from the stars detected in this image appears to be too big for the specified kernel size. Recommend increasing kernel size to %d.\n"), recc_ks);
-		}
 	}
 
 	args->nchans = args->fit->naxes[2];
@@ -664,7 +602,7 @@ gpointer estimate_only(gpointer p) {
 
 	gui_iface.set_progress(PROGRESS_PULSATE, _("Starting PSF computation..."));
 	START_TIMER;
-	get_kernel(args);
+	retval = get_kernel(args);
 	END_TIMER;
 	if (args->psftype == PSF_BLIND) {
 		if (fftwf_export_wisdom_to_filename(com.pref.fftw_conf.wisdom_file) == 1) {
@@ -673,12 +611,9 @@ gpointer estimate_only(gpointer p) {
 			siril_log_warning(_("Siril FFT wisdom update failed...\n"));
 		}
 	}
-	siril_log_info(_("Deconvolution PSF generated.\n"));
+	if (!retval)
+		siril_log_info(_("Deconvolution PSF generated.\n"));
 ENDEST:
-	if (args && args->stars_need_clearing) {
-		clear_stars_list(FALSE);
-		args->stars_need_clearing = FALSE;
-	}
 	if(!retval && args && args->save_after) {
 		save_kernel(args->savepsf_filename, args);
 		free(args->savepsf_filename);
@@ -711,7 +646,6 @@ gpointer deconvolve(gpointer p) {
 	}
 
 	struct timeval t_start, t_end;
-	gboolean stars_need_clearing = FALSE;
 	check_orientation(args);
 	if (sequence_is_running == 0)
 		gui_function(DrawPSF, NULL);
@@ -724,35 +658,6 @@ gpointer deconvolve(gpointer p) {
 		siril_log_error(_("Error: trying to use previous PSF but no PSF has been generated. Aborting...\n"));
 		retval = 1;
 		goto ENDDECONV;
-	}
-	g_rw_lock_reader_lock(&com.stars_lock);
-	gboolean have_stars_deconv = (com.stars && com.stars[0]);
-	g_rw_lock_reader_unlock(&com.stars_lock);
-
-	if (args->psftype == PSF_STARS && !have_stars_deconv) {
-		// User wants PSF from stars but has not selected any stars
-		siril_log_message(_("No stars detected. Finding suitable non-saturated stars...\n"));
-		star_finder_params sfpar;
-		memcpy(&sfpar, &com.pref.starfinder_conf, sizeof(star_finder_params));
-		sfpar.min_A = 0.07;
-		sfpar.max_A = 0.7;
-		sfpar.profile = PSF_MOFFAT_BFREE;
-		image *input_image = calloc(1, sizeof(image));
-		input_image->fit = args->fit;
-		input_image->from_seq = NULL;
-		input_image->index_in_seq = -1;
-
-		int nb_stars;
-		int chan = args->fit->naxes[2] > 1 ? 1 : 0; // G channel for color, mono channel for mono
-		psf_star **detected = peaker(input_image, chan, &sfpar, &nb_stars, NULL, FALSE, FALSE, MAX_STARS, sfpar.profile, com.max_thread);
-		free(input_image);
-		if (!detected || nb_stars == 0) {
-			siril_log_error(_("No suitable stars detectable in this image. Aborting..."));
-			free_fitted_stars(detected);   // no-op on NULL; frees an empty array
-			goto ENDDECONV;
-		}
-		replace_com_stars(detected);       // installs + frees any prior list, atomically
-		stars_need_clearing = TRUE;
 	}
 	com.fftw_max_thread = com.pref.fftw_conf.multithreaded ? com.max_thread : 1;
 
@@ -768,9 +673,6 @@ gpointer deconvolve(gpointer p) {
 		if (sequence_is_running == 0)
 			siril_log_message(_("No FFT wisdom found to import...\n"));
 	}
-	if (args->fit == gfit || args->fit == (fits*)gui_iface.get_roi_fit())
-		if (!com.script && !com.headless && !args->previewing)
-			undo_save_state(gfit, _("Deconvolution"));
 	args->ndata = args->fit->rx * args->fit->ry * args->fit->naxes[2];
 	args->fdata = malloc(args->ndata * sizeof(float));
 	if (args->fit->type == DATA_FLOAT)
@@ -786,20 +688,50 @@ gpointer deconvolve(gpointer p) {
 	if (args->psftype != PSF_PREVIOUS) {
 		if (sequence_is_running == 0)
 			gui_iface.set_progress(PROGRESS_PULSATE, _("Starting PSF estimation..."));
-		get_kernel(args);
-}
+		if (get_kernel(args)) {
+			retval = 1;
+			goto ENDDECONV;
+		}
+	}
 	if (!com.kernel) {
 		siril_log_debug("Kernel missing!\n");
 		retval = 1;
 		goto ENDDECONV;
 	}
+	if (args->fit == gfit || args->fit == (fits*)gui_iface.get_roi_fit())
+		if (!com.script && !com.headless && !args->previewing)
+			undo_save_state(gfit, _("Deconvolution"));
 
 	next_psf_is_previous = (args->psftype == PSF_BLIND || args->psftype == PSF_STARS) ? TRUE : FALSE;
 
+	// The size and channels of the PSF are not always the ones that were asked for
+	args->ks = com.kernelsize;
+	args->kchans = com.kernelchannels;
+	const gboolean luminance_only = args->fit->naxes[2] == 3 && !args->independent_channels;
+	float *kernel = com.kernel;
+	if (args->kchans > 1 && (luminance_only || args->nchans == 1)) {
+		// a single channel to deconvolve: use the average of the PSFs of the channels
+		const int kpixels = args->ks * args->ks;
+		kernel = calloc(kpixels, sizeof(float));
+		if (!kernel) {
+			PRINT_ALLOC_ERR;
+			retval = 1;
+			goto ENDDECONV;
+		}
+		for (int c = 0; c < args->kchans; c++) {
+			float sum = 0.f;
+			for (int i = 0; i < kpixels; i++)
+				sum += com.kernel[c * kpixels + i];
+			for (int i = 0; sum > 0.f && i < kpixels; i++)
+				kernel[i] += com.kernel[c * kpixels + i] / sum;
+		}
+		args->kchans = 1;
+	}
+
 	float *yuvdata = NULL;
 	int threads = 1;
-	if (args->fit->naxes[2] == 3 && com.kernelchannels == 1) {
-		// Convert the fit to XYZ and only deconvolve Y
+	if (luminance_only) {
+		// Convert the fit to YUV and only deconvolve Y
 		int npixels = args->fit->rx * args->fit->ry;
 		yuvdata = malloc(npixels * args->fit->naxes[2] * sizeof(float));
 #ifdef _OPENMP
@@ -821,20 +753,20 @@ gpointer deconvolve(gpointer p) {
 		// Non-blind deconvolution stage
 		switch (args->nonblindtype) {
 			case DECONV_SB:
-				split_bregman(args->fdata, args->rx, args->ry, args->nchans, com.kernel, args->ks, args->kchans, args->auto_alpha ? 0.f : args->alpha, args->finaliters, com.fftw_max_thread);
+				split_bregman(args->fdata, args->rx, args->ry, args->nchans, kernel, args->ks, args->kchans, args->auto_alpha ? 0.f : args->alpha, args->finaliters, com.fftw_max_thread);
 				break;
 			case DECONV_RL:;
 				// args are shared by the images of a sequence: don't change them
 				const regtype_t regtype = args->rl_method == RL_MULT && args->regtype < REG_TV_MULT ?
 						args->regtype + REG_TV_MULT : args->regtype;
 				if (args->ks < com.pref.fftw_conf.fft_cutoff)
-					naive_richardson_lucy(args->fdata, args->rx,args->ry, args->nchans, com.kernel, args->ks, args->kchans, args->alpha, args->finaliters, args->stopcriterion, com.fftw_max_thread, regtype, args->stepsize, args->stopcriterion_active, args->noise_threshold, args->protect_stars);
+					naive_richardson_lucy(args->fdata, args->rx,args->ry, args->nchans, kernel, args->ks, args->kchans, args->alpha, args->finaliters, args->stopcriterion, com.fftw_max_thread, regtype, args->stepsize, args->stopcriterion_active, args->noise_threshold, args->protect_stars);
 				else
-					fft_richardson_lucy(args->fdata, args->rx,args->ry, args->nchans, com.kernel, args->ks, args->kchans, args->alpha, args->finaliters, args->stopcriterion, com.fftw_max_thread, regtype, args->stepsize, args->stopcriterion_active, args->noise_threshold, args->protect_stars);
+					fft_richardson_lucy(args->fdata, args->rx,args->ry, args->nchans, kernel, args->ks, args->kchans, args->alpha, args->finaliters, args->stopcriterion, com.fftw_max_thread, regtype, args->stepsize, args->stopcriterion_active, args->noise_threshold, args->protect_stars);
 
 				break;
 			case DECONV_WIENER:
-				wienerdec(args->fdata, args->rx, args->ry, args->nchans, com.kernel, args->ks, args->kchans, args->alpha, com.fftw_max_thread);
+				wienerdec(args->fdata, args->rx, args->ry, args->nchans, kernel, args->ks, args->kchans, args->alpha, com.fftw_max_thread);
 				break;
 		}
 		gettimeofday(&t_end, NULL);
@@ -843,7 +775,10 @@ gpointer deconvolve(gpointer p) {
 		}
 	}
 
-	if (args->fit->naxes[2] == 3 && com.kernelchannels == 1) {
+	if (kernel != com.kernel)
+		free(kernel);
+
+	if (luminance_only) {
 		// Put things back as they were
 		int npixels = args->fit->rx * args->fit->ry;
 		args->nchans = 3;
@@ -881,11 +816,6 @@ ENDDECONV:
 		if (sequence_is_running == 0)
 			siril_log_warning(_("Siril FFT wisdom update failed...\n"));
 	}
-	if (stars_need_clearing) {
-		clear_stars_list(TRUE);
-		stars_need_clearing = FALSE;
-	}
-
 	// Free fdata as it was allocated locally for the operation
 	if (args && args->fdata) {
 		free(args->fdata);

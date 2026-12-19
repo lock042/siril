@@ -104,8 +104,14 @@ EXTERNC typedef struct estk_data {
     float airy_obstruction;
     gboolean save_after; // for the makepsf -savepsf= option
     char* savepsf_filename; // for the makepsf -savepsf= option
-    gboolean recalc_ks; // for the makepsf stars option
-    gboolean stars_need_clearing; // for the makepsf stars option
+    gboolean recalc_ks; // PSF from stars: increase the size if needed
+    gboolean independent_channels; // colour images: make a PSF for each channel and deconvolve them separately, instead of only the luminance
+    // Measured when making a PSF from stars
+    int nb_star_psfs; // number of channels, 0 if it was not done
+    float star_fwhm[3];
+    float star_beta[3];
+    float star_ratio[3];
+    float star_angle[3];
     gboolean previewing; // Added field
     gboolean mask_aware; // Added for mask operations
 } estk_data;
@@ -139,6 +145,7 @@ EXTERNC gpointer estimate_only(gpointer p);
 
 EXTERNC float *estimate_kernel(estk_data *args, int max_threads);
 EXTERNC float *gf_estimate_kernel(estk_data *args, int max_threads);
+EXTERNC float *estimate_kernel_from_stars(estk_data *args, int channels);
 EXTERNC int split_bregman(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int iters, int max_threads);
 EXTERNC int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold, int protect_stars);
 EXTERNC int naive_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold, int protect_stars);
