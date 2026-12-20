@@ -156,6 +156,34 @@ Test(stretch, asinh_matches_scalar_formula) {
 		for (int c = 0; c < 3; c++)
 			cr_assert_float_eq(buf[c * N + i], fminf(1.f, p[c] * k), 2e-6f);
 	}
+
+	/* RGBBLEND: the same where nothing is clipped, otherwise a mix of the
+	 * stretches of the luminance and of the channels that reaches 1 */
+	int blended = 0;
+	memcpy(buf, in, 3 * N * sizeof(float));
+	cr_assert_eq(asinhlut(&f, beta, offset, TRUE, RGBBLEND), 0);
+	for (int i = 0; i < N; i++) {
+		float p[3], sf[3], tf[3], sfmax = 0.f, tfmax = 0.f, outmax = 0.f;
+		for (int c = 0; c < 3; c++)
+			p[c] = fmaxf(0.f, (in[c * N + i] - offset) / (1.f - offset));
+		const float x = 0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2];
+		const float k = x == 0.f ? 0.f : asinhf(beta * x) / (x * asinhf(beta));
+		for (int c = 0; c < 3; c++) {
+			sf[c] = p[c] * k;
+			tf[c] = asinhf(beta * p[c]) / asinhf(beta);
+			sfmax = fmaxf(sfmax, sf[c]);
+			tfmax = fmaxf(tfmax, tf[c]);
+			outmax = fmaxf(outmax, buf[c * N + i]);
+		}
+		const float mix = sfmax > 1.f ? (1.f - tfmax) / (sfmax - tfmax) : 1.f;
+		for (int c = 0; c < 3; c++)
+			cr_assert_float_eq(buf[c * N + i], mix * sf[c] + (1.f - mix) * tf[c], 4e-6f);
+		if (sfmax > 1.f) {
+			cr_assert_float_eq(outmax, 1.f, 1e-6f);
+			blended++;
+		}
+	}
+	cr_assert_gt(blended, N / 20);
 	free(in);
 	free(buf);
 }

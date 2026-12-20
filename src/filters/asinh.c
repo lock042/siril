@@ -102,6 +102,9 @@ int asinhlut(fits *fit, float beta, float offset, gboolean human_luminance, clip
 	const size_t npixels = fit->naxes[0] * fit->naxes[1];
 	const int nchans = fit->naxes[2] > 1 ? 3 : 1;
 
+	const gboolean do_channel[3] = { TRUE, TRUE, TRUE };
+	const gboolean blend = clip_mode == RGBBLEND && nchans == 3;
+
 	// The global rescaling needs a first pass to find the maximum
 	const int passes = (clip_mode == RESCALEGLOBAL && nchans == 3) ? 2 : 1;
 	float globalmax = -FLT_MAX;
@@ -117,6 +120,14 @@ int asinhlut(fits *fit, float beta, float offset, gboolean human_luminance, clip
 			float prime[3][ASINH_BLOCK], x[ASINH_BLOCK], k[ASINH_BLOCK];
 			for (int chan = 0; chan < nchans; chan++)
 				asinh_load_block(fit, chan, start, prime[chan], n, invnorm, offset, inv_1moffset);
+			if (blend) {
+				/* the blend needs channels that stretch to 1 at most */
+				for (int chan = 0; chan < 3; chan++) {
+#pragma omp simd
+					for (int i = 0; i < n; i++)
+						prime[chan][i] = fast_minf(prime[chan][i], 1.f);
+				}
+			}
 			if (nchans == 3) {
 #pragma omp simd
 				for (int i = 0; i < n; i++)
@@ -144,8 +155,28 @@ int asinhlut(fits *fit, float beta, float offset, gboolean human_luminance, clip
 					k[i] = m > 1.f ? k[i] / m : k[i];
 				}
 			}
-			/* RGBBLEND is the same as CLIP here: the blend only acts on
-			 * stretched values above 1 and they are clipped first. */
+			if (blend) {
+				/* Where the stretch of the luminance takes a channel above 1,
+				 * mix it with the stretch of the separate channels so that the
+				 * largest one is 1. */
+				float tf[3][ASINH_BLOCK];
+				for (int chan = 0; chan < 3; chan++) {
+					asinh_gain_block(prime[chan], tf[chan], n, beta, asinh_beta);
+#pragma omp simd
+					for (int i = 0; i < n; i++)
+						tf[chan][i] *= prime[chan][i];
+				}
+#pragma omp simd
+				for (int i = 0; i < n; i++) {
+					const blend_data data = {
+						.sf = { prime[0][i] * k[i], prime[1][i] * k[i], prime[2][i] * k[i] },
+						.tf = { tf[0][i], tf[1][i], tf[2][i] },
+						.do_channel = do_channel
+					};
+					rgbblend(&data, &prime[0][i], &prime[1][i], &prime[2][i], 1.f);
+					k[i] = 1.f;
+				}
+			}
 			for (int chan = 0; chan < nchans; chan++) {
 #pragma omp simd
 				for (int i = 0; i < n; i++)
