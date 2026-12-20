@@ -186,7 +186,7 @@ void reset_conv_args(estk_data* args) {
 	args->rl_method = RL_MULT;
 	args->stepsize = 0.001f;
 	args->regtype = REG_WAVELET_GRAD;
-	args->noise_threshold = 2.5f;
+	args->noise_threshold = 3.5f;
 	args->protect_stars = TRUE;
 }
 

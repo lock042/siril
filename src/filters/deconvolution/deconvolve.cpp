@@ -29,9 +29,9 @@
 
 // Pixels that slices share with their neighbours, on each side, for seams not to be visible: pixels
 // beyond the borders of a slice are unknown, which deconvolution spreads by about the width of the PSF.
-// The largest scale of the wavelet regularization reaches 62 pixels away.
+// The largest scale of the wavelet regularization reaches 156 pixels away: it smooths twice, 62 pixels each, and looks for significant details 32 pixels away.
 static int slice_overlap(int kernelsize, bool wavelet = false) {
-    return std::max(2 * kernelsize, wavelet ? 64 : 0);
+    return std::max(2 * kernelsize, wavelet ? 160 : 0);
 }
 
 // Multiplicative Richardson-Lucy multiplies the estimate by positive numbers: it diverges if some
@@ -127,7 +127,7 @@ extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsig
     const bool wavelet = regtype == REG_WAVELET_GRAD || regtype == REG_WAVELET_MULT;
     // slice, est, ratio, 2 half spectra and FFTW's work buffer, then the buffers of the regularisation, stopping criterion and protection of stars
     // A PSF that varies needs the spectra of blocks and temporary images
-    const int num_copies_required = 6 + (varying ? 3 : 0) + (regularized ? 1 : 0) + (wavelet ? 2 : 0) + (stopcriterion_active == 1 ? 2 : 0) + (protect_stars ? 2 : 0);
+    const int num_copies_required = 6 + (varying ? 3 : 0) + (regularized ? 1 : 0) + (wavelet ? 4 : 0) + (stopcriterion_active == 1 ? 2 : 0) + (protect_stars ? 2 : 0);
     img_t<float>::use_threading(max_threads);
     img_t<float> u;
     const size_t npixels = (size_t) rx * ry;

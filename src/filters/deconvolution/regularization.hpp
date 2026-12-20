@@ -24,6 +24,7 @@
 #include <cassert>
 #include <cmath>
 #include <complex>
+#include <cstdint>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -154,14 +155,19 @@ namespace regularization {
     // The residual, i.e. the difference between the observed image and the blurred estimate, is
     // split into wavelet scales, and what is below the noise at each scale is removed from it. The
     // algorithm then doesn't fit the noise, whatever the number of iterations.
+    // The detail of a star is a bright core with a negative surround, which is weaker. Keeping only the
+    // core would add light to faint stars at each iteration. So details are also kept close to a
+    // significant one, unless they are very weak, and the light of what is removed goes to the next scale.
     template <typename T>
     class significant_residual {
         static constexpr int SCALES = 5;
-        img_t<T> residual, smoothed;
+        img_t<T> residual, smoothed, removed;
+        std::vector<uint8_t> significant; // for each pixel: is there a significant detail close to it on its row?
 
         // Convolution by the B3 spline (1 4 6 4 1) / 16 in both directions, with holes: its points
-        // are step pixels apart. Adds what it removes to sum, where that is above the threshold.
-        static void split_scale(const img_t<T>& in, img_t<T>& out, img_t<T>& sum, int step, T threshold) {
+        // are step pixels apart. Calls use_row(y, row) with the rows of the result.
+        template <typename F>
+        static void smooth(const img_t<T>& in, int step, F use_row) {
             const int w = in.w, h = in.h, margin = 2 * step;
             auto mirror = [](int i, int n) {
                 if (i < 0)
@@ -171,8 +177,8 @@ namespace regularization {
                 return std::min(std::max(i, 0), n - 1);
             };
             imgops::for_each_band(h, [&](int start, int end) {
-                std::vector<T> buffer(w + 2 * margin);
-                T *column = buffer.data() + margin;
+                std::vector<T> buffer(w + 2 * margin), result(w);
+                T *column = buffer.data() + margin, *dst = result.data();
                 for (int y = start; y < end; y++) {
                     const T *row = &in[y * w];
                     const T *up1 = &in[mirror(y - step, h) * w], *down1 = &in[mirror(y + step, h) * w];
@@ -186,22 +192,83 @@ namespace regularization {
                         column[-x] = column[mirror(-x, w)];
                         column[w - 1 + x] = column[mirror(w - 1 + x, w)];
                     }
-                    T *dst = &out[y * w], *acc = &sum[y * w];
 #ifdef _OPENMP
 #pragma omp simd
 #endif
-                    for (int x = 0; x < w; x++) {
+                    for (int x = 0; x < w; x++)
                         dst[x] = T(0.375) * column[x] + T(0.25) * (column[x - step] + column[x + step])
                             + T(0.0625) * (column[x - margin] + column[x + margin]);
-                        const T detail = row[x] - dst[x];
-                        acc[x] += std::abs(detail) > threshold ? detail : T(0);
-                    }
+                    use_row(y, dst);
                 }
             });
         }
 
+        // Splits in into out, which is smoother, and details. Adds what is significant in them to sum, and the light of the rest to out.
+        void split_scale(const img_t<T>& in, img_t<T>& out, img_t<T>& sum, int step, T threshold) {
+            const int w = in.w, h = in.h, margin = 2 * step;
+            smooth(in, step, [&](int y, const T *smooth_row) {
+                const T *row = &in[y * w];
+                T *dst = &out[y * w], *detail = &removed[y * w];
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+                for (int x = 0; x < w; x++) {
+                    dst[x] = smooth_row[x];
+                    detail[x] = row[x] - smooth_row[x];
+                }
+                uint8_t *near = &significant[(size_t) y * w];
+                std::fill(near, near + w, 0);
+                for (int x = 0, done = 0; x < w; x++) {
+                    if (std::abs(detail[x]) > threshold) {
+                        const int end = std::min(w, x + margin + 1);
+                        for (int i = std::max(done, x - margin); i < end; i++)
+                            near[i] = 1;
+                        done = end;
+                    }
+                }
+            });
+            const T weak = threshold / T(3.5); // the noise level with the default threshold
+            imgops::for_each_band(h, [&](int start, int end) {
+                // for each column: the number of rows with something significant, from y - margin to y + margin
+                std::vector<int> count(w, 0);
+                auto add_row = [&](int y, int sign) {
+                    if (y < 0 || y >= h)
+                        return;
+                    const uint8_t *near = &significant[(size_t) y * w];
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+                    for (int x = 0; x < w; x++)
+                        count[x] += sign * near[x];
+                };
+                for (int y = start - margin; y < start + margin; y++)
+                    add_row(y, 1);
+                for (int y = start; y < end; y++) {
+                    add_row(y + margin, 1);
+                    T *detail = &removed[y * w], *acc = &sum[y * w];
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+                    for (int x = 0; x < w; x++) {
+                        const T kept = (count[x] > 0) & (std::abs(detail[x]) > weak) ? detail[x] : T(0);
+                        acc[x] += kept;
+                        detail[x] -= kept;
+                    }
+                    add_row(y - margin, -1);
+                }
+            });
+            smooth(removed, step, [&](int y, const T *light) {
+                T *dst = &out[y * w];
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+                for (int x = 0; x < w; x++)
+                    dst[x] += light[x];
+            });
+        }
+
     public:
-        explicit significant_residual(const img_t<T>& f) : residual(f.w, f.h), smoothed(f.w, f.h) {
+        explicit significant_residual(const img_t<T>& f) : residual(f.w, f.h), smoothed(f.w, f.h), removed(f.w, f.h), significant(f.size) {
             assert(f.d == 1);
         }
 

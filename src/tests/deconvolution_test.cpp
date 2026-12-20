@@ -278,6 +278,43 @@ static img_t<float> make_gaussian_psf(float sigma) {
 	return K;
 }
 
+// The wavelet regularization must keep the flux of stars that are not much brighter than the noise
+Test(deconvolution, wavelet_flux) {
+	const int size = 256, spacing = 32;
+	img_t<float> K(15, 15);
+	for (int y = 0; y < 15; y++)
+		for (int x = 0; x < 15; x++)
+			K(x, y) = std::exp(-((x - 7) * (x - 7) + (y - 7) * (y - 7)) / (2.f * 1.7f * 1.7f));
+	const img_t<float> star = K;
+	// like the PSFs that Siril makes, narrower than stars
+	for (int i = 0; i < K.size; i++)
+		K[i] = std::pow(star[i], 1.f / (0.8f * 0.8f));
+	K.map(K / K.sum());
+	const float level = 0.001f, peak = 10.f * level;
+	std::mt19937 generator(5);
+	std::normal_distribution<float> gaussian(0.f, level);
+	img_t<float> f(size, size);
+	for (int i = 0; i < f.size; i++)
+		f[i] = 0.05f + gaussian(generator);
+	double flux = 0.0;
+	for (int y = spacing / 2; y < size; y += spacing)
+		for (int x = spacing / 2; x < size; x += spacing)
+			for (int j = -7; j <= 7; j++)
+				for (int i = -7; i <= 7; i++) {
+					const float v = peak * star(i + 7, j + 7);
+					f(x + i, y + j) += v;
+					flux += v;
+				}
+	const img_t<float> result = run(f, K, 30, REG_WAVELET_MULT, -1.f, 0.01f, 3.5f * level, 1000.f);
+	double change = 0.0;
+	for (int y = spacing / 2; y < size; y += spacing)
+		for (int x = spacing / 2; x < size; x += spacing)
+			for (int j = -5; j <= 5; j++)
+				for (int i = -5; i <= 5; i++)
+					change += result(x + i, y + j) - f(x + i, y + j);
+	cr_assert(std::abs(change / flux) < 0.1, "flux of stars changed by %g%%", 100.0 * change / flux);
+}
+
 Test(deconvolution, rl_stopping_criterion) {
 	const img_t<float> f = make_star_image(make_gaussian_psf(1.2f));
 	const img_t<float> K = make_gaussian_psf(1.6f); // too wide: rings
