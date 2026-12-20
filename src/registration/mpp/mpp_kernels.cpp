@@ -50,6 +50,8 @@ const LanczosTable &lanczos_table() {
 }  // namespace
 
 void lanczos4_weights(double f, float w[8]) {
+	// pi is not standard C++ and MinGW leaves it out with -std=c++17
+	constexpr double pi = 3.14159265358979323846;
 	double v[8], sum = 0.0;
 	for (int k = 0; k < 8; ++k) {
 		const double d = f + 3.0 - k;
@@ -58,8 +60,8 @@ void lanczos4_weights(double f, float w[8]) {
 		else if (std::abs(d) >= 4.0)
 			v[k] = 0.0;
 		else
-			v[k] = 4.0 * std::sin(M_PI * d) * std::sin(M_PI * d / 4.0)
-			     / (M_PI * M_PI * d * d);
+			v[k] = 4.0 * std::sin(pi * d) * std::sin(pi * d / 4.0)
+			     / (pi * pi * d * d);
 		sum += v[k];
 	}
 	for (int k = 0; k < 8; ++k)
