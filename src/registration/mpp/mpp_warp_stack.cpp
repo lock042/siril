@@ -344,7 +344,10 @@ WarpStackResult stack_warp_apply_streamed(const FrameProvider &provider,
 			const int f = work[wi];
 			try {
 
-			const cv::Mat frame_raw = provider(f);
+			const bool in_bg = holes && top_for_bg.find(f) != top_for_bg.end();
+			const cv::Mat frame_raw = apq.used_alignment_points[f].empty() && !in_bg
+			    ? cv::Mat()   /* not selected anywhere: don't read it */
+			    : provider(f);
 			if (frame_raw.empty()) {
 				gui_iface.set_progress((double) (g_atomic_int_add(&cur_nb, 1) + 1)
 				                       / (double) n_included, NULL);
@@ -565,7 +568,6 @@ WarpStackResult stack_warp_apply_streamed(const FrameProvider &provider,
 			 * halo against the locally aligned accumulation, and the
 			 * cancellation of the two effects only happens near one
 			 * particular stack percentage.) */
-			const bool in_bg = holes && top_for_bg.find(f) != top_for_bg.end();
 			const float off_y = (float) (offsets[f].dy * S);
 			const float off_x = (float) (offsets[f].dx * S);
 			const float Sf = (float) S;

@@ -346,6 +346,60 @@ void stack_remap_subpixel(const cv::Mat &frame, cv::Mat &buffer,
 	                   weight);
 }
 
+std::vector<double> stack_unbiased_shifts(const mpp_shifts_t &shifts,
+                                          const APQualities &apq,
+                                          const std::vector<FrameOffset> &offsets,
+                                          const int *included) {
+	const int N = shifts.num_frames, M = shifts.num_aps;
+	std::vector<double> out(shifts.shifts, shifts.shifts + (size_t) N * M * 2);
+
+	/* Stage B stores the sub-pixel residual of the global offset when a
+	 * search gives nothing; the patch engine recognises it. */
+	auto unmeasured = [&](int f, int a) {
+		const size_t k = (size_t) f * M + a;
+		return !shifts.success[k]
+		    && shifts.shifts[2 * k] == offsets[f].dy - (double) std::lround(offsets[f].dy)
+		    && shifts.shifts[2 * k + 1] == offsets[f].dx - (double) std::lround(offsets[f].dx);
+	};
+
+	struct Sums { double w = 0, ww = 0, y = 0, x = 0, sq = 0; };
+	std::vector<Sums> sums(M);
+	for (int f = 0; f < N; ++f) {
+		if (included && !included[f]) continue;
+		for (const auto &u : apq.used_alignment_points[f]) {
+			if (unmeasured(f, u.ap)) continue;
+			const double *s = shifts.shifts + ((size_t) f * M + u.ap) * 2;
+			const double w = u.weight;
+			Sums &t = sums[u.ap];
+			t.w += w;
+			t.ww += w * w;
+			t.y += w * s[0];
+			t.x += w * s[1];
+			t.sq += w * (s[0] * s[0] + s[1] * s[1]);
+		}
+	}
+	std::vector<cv::Vec2d> bias(M, cv::Vec2d(0.0, 0.0));
+	for (int a = 0; a < M; ++a) {
+		const Sums &t = sums[a];
+		if (t.w <= 0.0) continue;
+		const double my = t.y / t.w, mx = t.x / t.w, m2 = my * my + mx * mx;
+		const double n = t.w * t.w / t.ww;   /* effective number of frames */
+		if (n <= 1.5 || m2 <= 0.0) continue;
+		const double chance = std::max(0.0, t.sq / t.w - m2) / (n - 1.0);
+		const double keep = std::max(0.0, 1.0 - chance / m2);
+		bias[a] = cv::Vec2d(my * keep, mx * keep);
+	}
+	for (int f = 0; f < N; ++f) {
+		for (const auto &u : apq.used_alignment_points[f]) {
+			if (unmeasured(f, u.ap)) continue;
+			double *s = &out[((size_t) f * M + u.ap) * 2];
+			s[0] -= bias[u.ap][0];
+			s[1] -= bias[u.ap][1];
+		}
+	}
+	return out;
+}
+
 APQualities ap_compute_frame_qualities_streamed(const FrameProvider &provider,
                                                 int N,
                                                 const std::vector<double> &frame_brightness,
@@ -1219,7 +1273,10 @@ StackLoopOutput stack_apply_shifts_streamed(const FrameProvider &provider,
 			const int f = work[wi];
 			try {
 
-			const cv::Mat frame_raw = provider(f);
+			const bool in_bg = holes && top_for_bg.find(f) != top_for_bg.end();
+			const cv::Mat frame_raw = apq.used_alignment_points[f].empty() && !in_bg
+			    ? cv::Mat()   /* not selected anywhere: don't read it */
+			    : provider(f);
 			if (frame_raw.empty()) {
 				gui_iface.set_progress((double) g_atomic_int_add(&cur_nb, 1)
 				                       / (double) n_included, NULL);
@@ -1285,7 +1342,7 @@ StackLoopOutput stack_apply_shifts_streamed(const FrameProvider &provider,
 				lb.x_high = std::max(lb.x_high, pb.x_high - e[3]);
 			}
 
-			if (holes && top_for_bg.find(f) != top_for_bg.end()) {
+			if (in_bg) {
 				if (!out.state.background_patches.empty()) {
 					for (const auto &bp : out.state.background_patches) {
 						cv::Mat dst = lbg(cv::Range(bp.y_low, bp.y_high),

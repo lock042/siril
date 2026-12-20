@@ -212,6 +212,25 @@ StackState stack_prepare_for_blending(const mpp_aps_t &aps,
                                       const mpp_config_t &cfg,
                                       const std::vector<float> *ap_effective_counts = nullptr);
 
+/* Copy of the shifts with the systematic part of each AP's displacement
+ * removed, laid out like mpp_shifts_t.shifts.
+ *
+ * A correlation peak is displaced when the frame isn't exactly as sharp or
+ * as bright as the reference and the box contains a brightness gradient: next
+ * to a planet's limb or Saturn's rings, by up to several pixels and always in
+ * the same direction. Stacking at these shifts bends the outline of the
+ * planet. The displacements caused by the atmosphere average out to zero over
+ * many frames, relative to the globally aligned average, so whatever mean
+ * displacement is left in the frames stacked at an AP is such an error.
+ *
+ * With few frames the mean of genuine displacements isn't zero: only the part
+ * of it that exceeds what is expected by chance is removed. Pairs without any
+ * measurement are left as they are. */
+std::vector<double> stack_unbiased_shifts(const mpp_shifts_t &shifts,
+                                          const APQualities &apq,
+                                          const std::vector<FrameOffset> &offsets,
+                                          const int *included);
+
 /* Stage B: per-AP per-frame shift compute.
  *
  * Stage B is split out from the main stacking loop so the GUI workflow can

@@ -977,6 +977,67 @@ Test(mpp_stack, warp_engine_recovers_smooth_warp) {
 /* Both resampling kernels against a plain 8x8 sum in double precision,
  * including positions next to the edges, where the samples outside of the
  * image repeat its border, and widths that are not multiples of 8. */
+/* The systematic part of the displacements goes, the frame-to-frame part
+ * stays; pairs without a measurement and frames outside the selection don't
+ * change; a few frames with scattered shifts aren't taken for a bias. */
+Test(mpp_stack, unbiased_shifts_remove_only_the_systematic_part) {
+	const int N = 400, M = 2;
+	std::vector<double> s(2 * N * M);
+	std::vector<uint8_t> ok(N * M, 1);
+	std::vector<mpp::FrameOffset> offsets(N);
+	std::vector<int> included(N, 1);
+	mpp::APQualities apq;
+	apq.stack_size = N - 1;
+	apq.used_alignment_points.assign(N, {});
+	for (int f = 0; f < N; ++f) {
+		offsets[f].dy = 3.25;
+		offsets[f].dx = -2.25;
+		const double sign = f % 2 ? 1.0 : -1.0;
+		s[(f * M + 0) * 2] = 2.0 + sign;
+		s[(f * M + 0) * 2 + 1] = -1.5 - 0.5 * sign;
+		s[(f * M + 1) * 2] = sign;          /* no bias */
+		s[(f * M + 1) * 2 + 1] = 0.0;
+		if (f < N - 1)
+			for (int a = 0; a < M; ++a)
+				apq.used_alignment_points[f].push_back({a, 1.0f});
+	}
+	/* frame 10: nothing measured at AP 0 */
+	ok[10 * M] = 0;
+	s[10 * M * 2] = 0.25;
+	s[10 * M * 2 + 1] = -0.25;
+	/* frame 11: excluded, must not influence the estimate */
+	included[11] = 0;
+	s[11 * M * 2] = 1e4;
+	mpp_shifts_t shifts = {N, M, s.data(), ok.data(), 1};
+
+	const auto u = mpp::stack_unbiased_shifts(shifts, apq, offsets, included.data());
+	double my = 0, mx = 0;
+	int n = 0;
+	for (int f = 0; f < N - 1; ++f) {
+		if (f == 10 || f == 11) continue;
+		my += u[f * M * 2];
+		mx += u[f * M * 2 + 1];
+		++n;
+		cr_assert_float_eq(u[f * M * 2] - u[0], s[f * M * 2] - s[0], 1e-9);
+	}
+	cr_assert_float_eq(my / n, 0.0, 0.01);
+	cr_assert_float_eq(mx / n, 0.0, 0.01);
+	cr_assert_float_eq(u[10 * M * 2], 0.25, 1e-12);
+	cr_assert_float_eq(u[(N - 1) * M * 2], s[(N - 1) * M * 2], 1e-12);
+	cr_assert_float_eq(u[(5 * M + 1) * 2], s[(5 * M + 1) * 2], 0.01);
+
+	/* three frames whose mean isn't zero by chance */
+	std::vector<double> few = {1.0, 0.0, -0.8, 0.0, 0.4, 0.0};
+	std::vector<uint8_t> few_ok(3, 1);
+	mpp::APQualities q;
+	q.stack_size = 3;
+	q.used_alignment_points.assign(3, {{0, 1.0f}});
+	mpp_shifts_t t = {3, 1, few.data(), few_ok.data(), 0};
+	const auto v = mpp::stack_unbiased_shifts(t, q, std::vector<mpp::FrameOffset>(3), nullptr);
+	for (int k = 0; k < 6; ++k)
+		cr_assert_float_eq(v[k], few[k], 1e-12);
+}
+
 Test(mpp_stack, lanczos_kernels_match_direct_sum) {
 	const int H = 40, W = 53;
 	for (const int C : {1, 3}) {

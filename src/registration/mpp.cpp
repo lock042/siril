@@ -1391,8 +1391,14 @@ static mpp_status_t build_refined_reference(sequence *seq, const mpp_config_t *c
 		budget = (size_t) ((long double) budget_b * 0.8L);
 	}
 
+	/* Otherwise pass 2 would be measured against a distorted reference. */
+	std::vector<double> unbiased = mpp::stack_unbiased_shifts(*pass1, apq_ref,
+	                                                          offsets, nullptr);
+	mpp_shifts_t pass1_unbiased = *pass1;
+	pass1_unbiased.shifts = unbiased.data();
+
 	const auto loop = mpp::stack_apply_shifts_streamed(
-	    raw_provider, N, /*num_layers=*/1, *run->aps, apq_ref, pass1,
+	    raw_provider, N, /*num_layers=*/1, *run->aps, apq_ref, &pass1_unbiased,
 	    offsets, brightness, sorted_idx, intersection, cfg_ref,
 	    included_ref.data(), threads, provider_safe, budget);
 	if (loop.oom) return MPP_ENOMEM;
@@ -1827,6 +1833,15 @@ static mpp_status_t mpp_stack_apply_impl(sequence *seq, const mpp_config_t *cfg,
 		}
 		stack_mem_budget = (size_t) ((long double) budget_b * 0.8L);
 	}
+	std::vector<double> unbiased;
+	mpp_shifts_t unbiased_shifts = {};
+	const mpp_shifts_t *shifts = run->shifts;
+	if (shifts) {
+		unbiased = mpp::stack_unbiased_shifts(*shifts, apq, offsets, run->included);
+		unbiased_shifts = *shifts;
+		unbiased_shifts.shifts = unbiased.data();
+		shifts = &unbiased_shifts;
+	}
 	/* Stage C engine: the warp-field engine (-engine=warp) warps each
 	 * frame once through a dense displacement field interpolated from the
 	 * per-AP shifts; the default is the PSS per-AP patch-blend engine. */
@@ -1834,7 +1849,7 @@ static mpp_status_t mpp_stack_apply_impl(sequence *seq, const mpp_config_t *cfg,
 	if (cfg->stack_method == MPP_STACK_WARP) {
 		const mpp::WarpStackResult wr = mpp::stack_warp_apply_streamed(
 		    provider, run->num_frames, num_layers, *run->aps, apq,
-		    run->shifts, offsets, frame_brightness, sorted_idx,
+		    shifts, offsets, frame_brightness, sorted_idx,
 		    intersection, *cfg, run->included, stack_threads,
 		    stack_provider_safe, stack_mem_budget);
 		if (wr.oom) {
@@ -1847,7 +1862,7 @@ static mpp_status_t mpp_stack_apply_impl(sequence *seq, const mpp_config_t *cfg,
 	} else {
 		const auto loop = mpp::stack_apply_shifts_streamed(
 		    provider, run->num_frames, num_layers, *run->aps, apq,
-		    run->shifts, offsets, frame_brightness, sorted_idx,
+		    shifts, offsets, frame_brightness, sorted_idx,
 		    intersection, *cfg, run->included, stack_threads, stack_provider_safe,
 		    stack_mem_budget);
 		if (loop.oom) {
