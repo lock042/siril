@@ -28,6 +28,7 @@ void destroy_ght_data(void *args); /* forward decl */
 #include "algos/colors.h"
 #include "algos/statistics.h"
 #include "core/arithm.h"
+#include "core/fast_math.h"
 #include "core/op_descriptors.h"
 #include "core/siril_log.h"
 
@@ -349,90 +350,79 @@ float GHTp(float in, const ght_params *params, const ght_compute_params *compute
 	return GHT(in, params->B, params->D, params->LP, params->SP, params->HP, params->BP, params->stretchtype, compute_params);
 }
 
-/* ── Variant-specific inline evaluators ────────────────────────────────────
- * stretchtype and B sign are resolved once at the call site so the compiler
- * sees a clean, branch-free inner loop for each pixel. All take an input x
- * that has already been clamped to [0,1] and BP-normalised.
- * ─────────────────────────────────────────────────────────────────────────*/
+/* Pixels are processed in blocks that fit in the L1 cache: a block is run
+ * through simple loops that the compiler can vectorize, the choice between the
+ * kinds of stretch being made once per block. */
+#define GHT_BLOCK 1024
 
-/* Returns 0 for B==-1 (log formula), 1 for B==0 (exp formula),
- * 2 for any other B (pow formula).  Matches the branch structure in GHT(). */
-static int b_category(float B) {
-	if (B == -1.0f) return 0;
-	if (B ==  0.0f) return 1;
-	return 2;
+/* Evaluate the stretch on n values already clamped to [0, 1]. in and out may be
+ * the same buffer. Same results as GHTp() within rounding.
+ *
+ * Between the two linear parts the stretch is the same function on either side
+ * of SP with different coefficients, so these are selected first and the
+ * expensive function is evaluated once. */
+static void ght_eval_block(const float *in, float *out, int n, const ght_params *params, const ght_compute_params *c) {
+	const int type = params->stretchtype;
+	const gboolean inverse = type == STRETCH_PAYNE_INVERSE || type == STRETCH_INVASINH;
+	const float T1 = inverse ? c->LPT : params->LP;
+	const float T2 = inverse ? c->SPT : params->SP;
+	const float T3 = inverse ? c->HPT : params->HP;
+	const float B = params->B;
+	const float a1 = c->a1, b1 = c->b1, a4 = c->a4, b4 = c->b4;
+	const float a2 = c->a2, b2 = c->b2, c2 = c->c2, d2 = c->d2, e2 = c->e2;
+	const float a3 = c->a3, b3 = c->b3, c3 = c->c3, d3 = c->d3;
+
+#define GHT_LOOP(low_part, middle_part, high_part) \
+	_Pragma("omp simd") \
+	for (int i = 0; i < n; i++) { \
+		const float x = in[i]; \
+		const float a = x < T2 ? a2 : a3, b = x < T2 ? b2 : b3; \
+		const float cc = x < T2 ? c2 : c3, d = x < T2 ? d2 : d3; \
+		const float low = low_part, middle = middle_part, high = high_part; \
+		float y = x < T3 ? middle : high; \
+		y = x < T1 ? low : y; \
+		out[i] = y; \
+	}
+
+	if (type == STRETCH_LINEAR) {
+		const float invscale = 1.0f / (1.0f - params->BP);
+		const float offset = params->BP * invscale;
+#pragma omp simd
+		for (int i = 0; i < n; i++)
+			out[i] = fast_maxf(in[i] * invscale - offset, 0.f);
+	} else if (type == STRETCH_ASINH) {
+		/* d2 == d3 and e2 == e3 */
+		GHT_LOOP(a1 + b1 * x,
+		         a + b * fast_logf(cc * (x - e2) + sqrtf(d * (x - e2) * (x - e2) + 1.0f)),
+		         a4 + b4 * x)
+	} else if (type == STRETCH_INVASINH) {
+		const float inv_b1 = 1.f / b1, inv_b4 = 1.f / b4;
+#pragma omp simd
+		for (int i = 0; i < n; i++) {
+			const float x = in[i];
+			const float a = x < T2 ? a2 : a3, b = x < T2 ? b2 : b3, cc = x < T2 ? c2 : c3;
+			const float ex = fast_expf((a - x) / b);
+			const float middle = e2 - (ex - 1.0f / ex) / (2.0f * cc);
+			float y = x < T3 ? middle : (x - a4) * inv_b4;
+			y = x < T1 ? (x - a1) * inv_b1 : y;
+			out[i] = y;
+		}
+	} else if (B != 0.0f && B != -1.0f) {
+		/* e2 == e3 */
+		GHT_LOOP(b1 * x, a + b * fast_powf(cc + d * x, e2), a4 + b4 * x)
+	} else if ((B == -1.0f) == (type == STRETCH_PAYNE_NORMAL)) {
+		GHT_LOOP(b1 * x, a + b * fast_logf(cc + d * x), a4 + b4 * x)
+	} else {
+		GHT_LOOP(b1 * x, a + b * fast_expf(cc + d * x), a4 + b4 * x)
+	}
+#undef GHT_LOOP
 }
 
-static inline float ght_payne_normal_log(float x, const ght_compute_params *c,
-                                          float LP, float SP, float HP) {
-	float res1 = c->a2 + c->b2 * logf(c->c2 + c->d2 * x);
-	float res2 = c->a3 + c->b3 * logf(c->c3 + c->d3 * x);
-	return (x < LP) ? c->b1 * x : (x < SP) ? res1 : (x < HP) ? res2 : c->a4 + c->b4 * x;
+static void clamp01_block(const float *in, float *out, int n) {
+#pragma omp simd
+	for (int i = 0; i < n; i++)
+		out[i] = clamp01f(in[i]);
 }
-
-static inline float ght_payne_normal_exp(float x, const ght_compute_params *c,
-                                          float LP, float SP, float HP) {
-	float res1 = c->a2 + c->b2 * expf(c->c2 + c->d2 * x);
-	float res2 = c->a3 + c->b3 * expf(c->c3 + c->d3 * x);
-	return (x < LP) ? c->b1 * x : (x < SP) ? res1 : (x < HP) ? res2 : c->a4 + c->b4 * x;
-}
-
-static inline float ght_payne_normal_pow(float x, const ght_compute_params *c,
-                                          float LP, float SP, float HP) {
-	float res1 = c->a2 + c->b2 * powf(c->c2 + c->d2 * x, c->e2);
-	float res2 = c->a3 + c->b3 * powf(c->c3 + c->d3 * x, c->e3);
-	return (x < LP) ? c->b1 * x : (x < SP) ? res1 : (x < HP) ? res2 : c->a4 + c->b4 * x;
-}
-
-static inline float ght_payne_inverse_exp(float x, const ght_compute_params *c) {
-	float res1 = c->a2 + c->b2 * expf(c->c2 + c->d2 * x);
-	float res2 = c->a3 + c->b3 * expf(c->c3 + c->d3 * x);
-	return (x < c->LPT) ? c->b1 * x : (x < c->SPT) ? res1 : (x < c->HPT) ? res2 : c->a4 + c->b4 * x;
-}
-
-static inline float ght_payne_inverse_log(float x, const ght_compute_params *c) {
-	float res1 = c->a2 + c->b2 * logf(c->c2 + c->d2 * x);
-	float res2 = c->a3 + c->b3 * logf(c->c3 + c->d3 * x);
-	return (x < c->LPT) ? c->b1 * x : (x < c->SPT) ? res1 : (x < c->HPT) ? res2 : c->a4 + c->b4 * x;
-}
-
-static inline float ght_payne_inverse_pow(float x, const ght_compute_params *c) {
-	float res1 = c->a2 + c->b2 * powf(c->c2 + c->d2 * x, c->e2);
-	float res2 = c->a3 + c->b3 * powf(c->c3 + c->d3 * x, c->e3);
-	return (x < c->LPT) ? c->b1 * x : (x < c->SPT) ? res1 : (x < c->HPT) ? res2 : c->a4 + c->b4 * x;
-}
-
-static inline float ght_asinh_eval(float x, const ght_compute_params *c,
-                                    float LP, float SP, float HP) {
-	float dx2 = x - c->e2;
-	float res1 = c->a2 + c->b2 * logf(c->c2 * dx2 + sqrtf(c->d2 * dx2 * dx2 + 1.0f));
-	float dx3 = x - c->e3;
-	float res2 = c->a3 + c->b3 * logf(c->c3 * dx3 + sqrtf(c->d3 * dx3 * dx3 + 1.0f));
-	return (x < LP) ? c->a1 + c->b1 * x : (x < SP) ? res1 : (x < HP) ? res2 : c->a4 + c->b4 * x;
-}
-
-static inline float ght_invasinh_eval(float x, const ght_compute_params *c) {
-	float ex1 = expf((c->a2 - x) / c->b2);
-	float res1 = c->e2 - (ex1 - 1.0f / ex1) / (2.0f * c->c2);
-	float ex2 = expf((c->a3 - x) / c->b3);
-	float res2 = c->e3 - (ex2 - 1.0f / ex2) / (2.0f * c->c3);
-	return (x < c->LPT) ? (x - c->a1) / c->b1 : (x < c->SPT) ? res1 : (x < c->HPT) ? res2 : (x - c->a4) / c->b4;
-}
-
-/* Dispatch GHT evaluation using an already-resolved variant.
- * Avoids branching on stretchtype/B inside the per-pixel hot path. */
-#define GHT_DISPATCH(x, c, stretchtype, bcat, LP, SP, HP) \
-	((stretchtype) == STRETCH_PAYNE_NORMAL \
-	    ? ((bcat) == 0 ? ght_payne_normal_log((x),(c),(LP),(SP),(HP)) \
-	                   : (bcat) == 1 ? ght_payne_normal_exp((x),(c),(LP),(SP),(HP)) \
-	                                 : ght_payne_normal_pow((x),(c),(LP),(SP),(HP))) \
-	: (stretchtype) == STRETCH_PAYNE_INVERSE \
-	    ? ((bcat) == 0 ? ght_payne_inverse_exp((x),(c)) \
-	                   : (bcat) == 1 ? ght_payne_inverse_log((x),(c)) \
-	                                 : ght_payne_inverse_pow((x),(c))) \
-	: (stretchtype) == STRETCH_ASINH \
-	    ? ght_asinh_eval((x),(c),(LP),(SP),(HP)) \
-	    : ght_invasinh_eval((x),(c)))
 
 void apply_linked_ght_to_fbuf_lum(float* fbuf, float* out, size_t layersize, size_t nchans, ght_params *params, gboolean multithreaded) {
 	const clip_mode_t clip_mode = params->clip_mode;
@@ -459,153 +449,130 @@ void apply_linked_ght_to_fbuf_lum(float* fbuf, float* out, size_t layersize, siz
 	if (!(do_channel[0] && do_channel[1] && do_channel[2]))
 		if (params->payne_colourstretchmodel == COL_HUMANLUM)
 			params->payne_colourstretchmodel = COL_EVENLUM;
-	const float factor_red   = params->payne_colourstretchmodel == COL_EVENLUM ? invchans : 0.2126f;
-	const float factor_green = params->payne_colourstretchmodel == COL_EVENLUM ? invchans : 0.7152f;
-	const float factor_blue  = params->payne_colourstretchmodel == COL_EVENLUM ? invchans : 0.0722f;
+	const gboolean even = params->payne_colourstretchmodel == COL_EVENLUM;
+	const float factor_red   = do_channel[0] ? (even ? invchans : 0.2126f) : 0.f;
+	const float factor_green = do_channel[1] ? (even ? invchans : 0.7152f) : 0.f;
+	const float factor_blue  = do_channel[2] ? (even ? invchans : 0.0722f) : 0.f;
 	GHTsetup(&compute_params, params->B, params->D, params->LP, params->SP, params->HP, params->stretchtype);
 
-	// Resolve the transform variant once; stretchtype and bcat never change
-	// within a call, so the compiler can eliminate dead branches from each loop.
-	const int stretchtype = params->stretchtype;
-	const int bcat = b_category(params->B);
-	const float LP = params->LP, SP = params->SP, HP = params->HP;
-	float globalmax = -FLT_MAX;
-
 	// D == 0 for non-linear stretches: identity (just clamp to [0,1]).
-	// GHTsetup zeros all compute params when D==0, which causes GHT_DISPATCH
-	// to return 0 for every pixel and collapse the image to black.
-	if (params->D == 0.f && stretchtype != STRETCH_LINEAR) {
-		for (size_t chan = 0; chan < nchans; chan++) {
-			const float *src = fpbuf[chan];
-			float *dst = outp[chan];
-#ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
-#endif
-			for (size_t i = 0; i < layersize; i++)
-				dst[i] = fmaxf(0.f, fminf(1.f, src[i]));
-		}
-		return;
-	}
+	// GHTsetup zeros all compute params when D==0, which would collapse the
+	// image to black.
+	const gboolean identity = params->D == 0.f && params->stretchtype != STRETCH_LINEAR;
 
-	// Hoist clip_mode outside the pixel loop: each mode gets its own tight
-	// parallel loop with no per-pixel switch overhead.
-	switch (clip_mode) {
-	case CLIP:
-#ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
-#endif
-		for (size_t i = 0; i < layersize; i++) {
-			float f0 = fmaxf(0.f, fminf(1.f, fpbuf[0][i]));
-			float f1 = fmaxf(0.f, fminf(1.f, fpbuf[1][i]));
-			float f2 = fmaxf(0.f, fminf(1.f, fpbuf[2][i]));
-			float fbar = do_channel[0] * factor_red * f0 + do_channel[1] * factor_green * f1 + do_channel[2] * factor_blue * f2;
-			float sfbar = GHT_DISPATCH(fbar, &compute_params, stretchtype, bcat, LP, SP, HP);
-			float stretch_factor = sfbar / fmaxf(fbar, FLT_MIN);
-			outp[0][i] = do_channel[0] ? fmaxf(0.f, fminf(1.f, f0 * stretch_factor)) : f0;
-			outp[1][i] = do_channel[1] ? fmaxf(0.f, fminf(1.f, f1 * stretch_factor)) : f1;
-			outp[2][i] = do_channel[2] ? fmaxf(0.f, fminf(1.f, f2 * stretch_factor)) : f2;
-		}
-		break;
+	// The global rescaling needs a first pass to find the maximum
+	const int passes = (clip_mode == RESCALEGLOBAL && !identity) ? 2 : 1;
+	float globalmax = -FLT_MAX;
+	float inv_globalmax = 1.f;
 
-	case RGBBLEND:
-#ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
-#endif
-		for (size_t i = 0; i < layersize; i++) {
-			float f0 = fmaxf(0.f, fminf(1.f, fpbuf[0][i]));
-			float f1 = fmaxf(0.f, fminf(1.f, fpbuf[1][i]));
-			float f2 = fmaxf(0.f, fminf(1.f, fpbuf[2][i]));
-			float fbar = do_channel[0] * factor_red * f0 + do_channel[1] * factor_green * f1 + do_channel[2] * factor_blue * f2;
-			float sfbar = GHT_DISPATCH(fbar, &compute_params, stretchtype, bcat, LP, SP, HP);
-			float stretch_factor = sfbar / fmaxf(fbar, FLT_MIN);
-			blend_data data = { .do_channel = do_channel };
-			data.sf[0] = f0 * stretch_factor;
-			data.sf[1] = f1 * stretch_factor;
-			data.sf[2] = f2 * stretch_factor;
-			data.tf[0] = do_channel[0] ? GHT_DISPATCH(f0, &compute_params, stretchtype, bcat, LP, SP, HP) : 0.f;
-			data.tf[1] = do_channel[1] ? GHT_DISPATCH(f1, &compute_params, stretchtype, bcat, LP, SP, HP) : 0.f;
-			data.tf[2] = do_channel[2] ? GHT_DISPATCH(f2, &compute_params, stretchtype, bcat, LP, SP, HP) : 0.f;
-			rgbblend(&data, &data.sf[0], &data.sf[1], &data.sf[2], m_CB);
-			outp[0][i] = do_channel[0] ? data.sf[0] : f0;
-			outp[1][i] = do_channel[1] ? data.sf[1] : f1;
-			outp[2][i] = do_channel[2] ? data.sf[2] : f2;
-		}
-		break;
-
-	case RESCALE:
-#ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
-#endif
-		for (size_t i = 0; i < layersize; i++) {
-			float f0 = fmaxf(0.f, fminf(1.f, fpbuf[0][i]));
-			float f1 = fmaxf(0.f, fminf(1.f, fpbuf[1][i]));
-			float f2 = fmaxf(0.f, fminf(1.f, fpbuf[2][i]));
-			float fbar = do_channel[0] * factor_red * f0 + do_channel[1] * factor_green * f1 + do_channel[2] * factor_blue * f2;
-			float sfbar = GHT_DISPATCH(fbar, &compute_params, stretchtype, bcat, LP, SP, HP);
-			float stretch_factor = sfbar / fmaxf(fbar, FLT_MIN);
-			float sf0 = f0 * stretch_factor;
-			float sf1 = f1 * stretch_factor;
-			float sf2 = f2 * stretch_factor;
-			float maxval = fmaxf(sf0, fmaxf(sf1, sf2));
-			if (maxval > 1.f) {
-				float invmaxval = 1.f / maxval;
-				sf0 *= invmaxval;
-				sf1 *= invmaxval;
-				sf2 *= invmaxval;
-			}
-			outp[0][i] = do_channel[0] ? sf0 : f0;
-			outp[1][i] = do_channel[1] ? sf1 : f1;
-			outp[2][i] = do_channel[2] ? sf2 : f2;
-		}
-		break;
-
-	case RESCALEGLOBAL:
-		// Pass 1: find global maximum.
-		// reduction(max:globalmax) fixes the data race present in the original.
+	for (int pass = 0; pass < passes; pass++) {
+		const gboolean find_max = passes == 2 && pass == 0;
 #ifdef _OPENMP
 #pragma omp parallel for num_threads(com.max_thread) schedule(static) reduction(max:globalmax) if (multithreaded)
 #endif
-		for (size_t i = 0; i < layersize; i++) {
-			float f0 = fmaxf(0.f, fminf(1.f, fpbuf[0][i]));
-			float f1 = fmaxf(0.f, fminf(1.f, fpbuf[1][i]));
-			float f2 = fmaxf(0.f, fminf(1.f, fpbuf[2][i]));
-			float fbar = do_channel[0] * factor_red * f0 + do_channel[1] * factor_green * f1 + do_channel[2] * factor_blue * f2;
-			float sfbar = GHT_DISPATCH(fbar, &compute_params, stretchtype, bcat, LP, SP, HP);
-			float stretch_factor = sfbar / fmaxf(fbar, FLT_MIN);
-			float maxval = fmaxf(f0 * stretch_factor, fmaxf(f1 * stretch_factor, f2 * stretch_factor));
-			if (maxval > globalmax)
-				globalmax = maxval;
-		}
-		// Pass 2: apply with global normalisation.
-		{
-			const float inv_globalmax = (globalmax > 0.f) ? 1.f / globalmax : 1.f;
-#ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
-#endif
-			for (size_t i = 0; i < layersize; i++) {
-				float f0 = fmaxf(0.f, fpbuf[0][i]);
-				float f1 = fmaxf(0.f, fpbuf[1][i]);
-				float f2 = fmaxf(0.f, fpbuf[2][i]);
-				float fbar = do_channel[0] * factor_red * f0 + do_channel[1] * factor_green * f1 + do_channel[2] * factor_blue * f2;
-				float sfbar = GHT_DISPATCH(fbar, &compute_params, stretchtype, bcat, LP, SP, HP);
-				float stretch_factor = sfbar / fmaxf(fbar, FLT_MIN) * inv_globalmax;
-				outp[0][i] = do_channel[0] ? f0 * stretch_factor : f0;
-				outp[1][i] = do_channel[1] ? f1 * stretch_factor : f1;
-				outp[2][i] = do_channel[2] ? f2 * stretch_factor : f2;
+		for (size_t start = 0; start < layersize; start += GHT_BLOCK) {
+			const int n = (int) min((size_t) GHT_BLOCK, layersize - start);
+			float f[3][GHT_BLOCK], fbar[GHT_BLOCK], k[GHT_BLOCK];
+			for (int chan = 0; chan < 3; chan++) {
+				const float *src = fpbuf[chan] + start;
+				if (passes == 2 && pass == 1) {
+					// the maximum is already accounted for by inv_globalmax
+#pragma omp simd
+					for (int i = 0; i < n; i++)
+						f[chan][i] = fast_maxf(src[i], 0.f);
+				} else {
+					clamp01_block(src, f[chan], n);
+				}
 			}
+			if (identity) {
+				for (int chan = 0; chan < 3; chan++)
+					memcpy(outp[chan] + start, f[chan], n * sizeof(float));
+				continue;
+			}
+
+			// k: stretch factor of the luminance
+#pragma omp simd
+			for (int i = 0; i < n; i++)
+				fbar[i] = factor_red * f[0][i] + factor_green * f[1][i] + factor_blue * f[2][i];
+			ght_eval_block(fbar, k, n, params, &compute_params);
+#pragma omp simd
+			for (int i = 0; i < n; i++)
+				k[i] /= fast_maxf(fbar[i], FLT_MIN);
+
+			if (find_max) {
+#pragma omp simd
+				for (int i = 0; i < n; i++)
+					fbar[i] = fast_maxf(f[0][i] * k[i], fast_maxf(f[1][i] * k[i], f[2][i] * k[i]));
+				for (int i = 0; i < n; i++)
+					globalmax = fast_maxf(fbar[i], globalmax);
+				continue;
+			}
+
+			switch (clip_mode) {
+			case CLIP:
+				for (int chan = 0; chan < 3; chan++) {
+					if (!do_channel[chan]) continue;
+#pragma omp simd
+					for (int i = 0; i < n; i++)
+						f[chan][i] = clamp01f(f[chan][i] * k[i]);
+				}
+				break;
+
+			case RGBBLEND: {
+				float tf[3][GHT_BLOCK];
+				for (int chan = 0; chan < 3; chan++) {
+					if (do_channel[chan])
+						ght_eval_block(f[chan], tf[chan], n, params, &compute_params);
+					else
+						memset(tf[chan], 0, n * sizeof(float));
+				}
+#pragma omp simd
+				for (int i = 0; i < n; i++) {
+					const blend_data data = {
+						.sf = { f[0][i] * k[i], f[1][i] * k[i], f[2][i] * k[i] },
+						.tf = { tf[0][i], tf[1][i], tf[2][i] },
+						.do_channel = do_channel
+					};
+					rgbblend(&data, &f[0][i], &f[1][i], &f[2][i], m_CB);
+				}
+				break;
+			}
+
+			case RESCALE:
+#pragma omp simd
+				for (int i = 0; i < n; i++) {
+					const float m = fast_maxf(f[0][i] * k[i], fast_maxf(f[1][i] * k[i], f[2][i] * k[i]));
+					k[i] = m > 1.f ? k[i] / m : k[i];
+				}
+				for (int chan = 0; chan < 3; chan++) {
+					if (!do_channel[chan]) continue;
+#pragma omp simd
+					for (int i = 0; i < n; i++)
+						f[chan][i] *= k[i];
+				}
+				break;
+
+			case RESCALEGLOBAL:
+				for (int chan = 0; chan < 3; chan++) {
+					if (!do_channel[chan]) continue;
+#pragma omp simd
+					for (int i = 0; i < n; i++)
+						f[chan][i] *= k[i] * inv_globalmax;
+				}
+				break;
+			}
+			for (int chan = 0; chan < 3; chan++)
+				memcpy(outp[chan] + start, f[chan], n * sizeof(float));
 		}
-		break;
+		if (find_max && globalmax > 0.f)
+			inv_globalmax = 1.f / globalmax;
 	}
 }
 
 void apply_linked_ght_to_fbuf_indep(float* in, float* out, size_t layersize, size_t nchans, ght_params *params, gboolean multithreaded) {
 	const gboolean do_channel[3] = { params->do_red, params->do_green, params->do_blue };
 	int active_channels = 3;
-	float *fpbuf[nchans], *fpout[nchans];
 	for (size_t chan = 0; chan < nchans; chan++) {
-		size_t ndata = chan * layersize;
-		fpbuf[chan] = in + ndata;
-		fpout[chan] = out + ndata;
 		if (!do_channel[chan])
 			active_channels--;
 	}
@@ -613,119 +580,24 @@ void apply_linked_ght_to_fbuf_indep(float* in, float* out, size_t layersize, siz
 		siril_log_error(_("Error: no channels selected. Doing nothing.\n"));
 		return;
 	}
-	struct ght_compute_params compute_params;
+	struct ght_compute_params compute_params = { 0 };
 	GHTsetup(&compute_params, params->B, params->D, params->LP, params->SP, params->HP, params->stretchtype);
 
-	const int stretchtype = params->stretchtype;
-	const int bcat = b_category(params->B);
-	const float LP = params->LP, SP = params->SP, HP = params->HP;
-	const float BP = params->BP;
-
 	// D == 0 for non-linear stretches: identity (just clamp to [0,1]).
-	if (params->D == 0.f && stretchtype != STRETCH_LINEAR) {
-		for (size_t chan = 0; chan < nchans; chan++) {
-			const float *src = fpbuf[chan];
-			float *dst = fpout[chan];
-#ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
-#endif
-			for (size_t i = 0; i < layersize; i++)
-				dst[i] = fmaxf(0.f, fminf(1.f, src[i]));
-		}
-		return;
-	}
+	const gboolean identity = params->D == 0.f && params->stretchtype != STRETCH_LINEAR;
 
-	// do_channel[chan] is constant within the inner loop: hoist it to the
-	// channel level so inactive channels skip the transform entirely.
-	// The dispatch on stretchtype × bcat is also resolved once per channel,
-	// giving the compiler a branch-free inner loop to vectorise.
 	for (size_t chan = 0; chan < nchans; chan++) {
-		const float *src = fpbuf[chan];
-		float *dst = fpout[chan];
-
-		if (!do_channel[chan]) {
-			// Inactive channel: copy with clamping to match original behaviour.
-			for (size_t i = 0; i < layersize; i++)
-				dst[i] = fmaxf(0.f, fminf(1.f, src[i]));
-			continue;
-		}
-
-		if (stretchtype == STRETCH_PAYNE_NORMAL) {
-			if (bcat == 0) {
+		const float *src = in + chan * layersize;
+		float *dst = out + chan * layersize;
+		const gboolean stretch = do_channel[chan] && !identity;
 #ifdef _OPENMP
 #pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
 #endif
-				for (size_t i = 0; i < layersize; i++) {
-					float x = fmaxf(0.f, fminf(1.f, src[i]));
-					dst[i] = ght_payne_normal_log(x, &compute_params, LP, SP, HP);
-				}
-			} else if (bcat == 1) {
-#ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
-#endif
-				for (size_t i = 0; i < layersize; i++) {
-					float x = fmaxf(0.f, fminf(1.f, src[i]));
-					dst[i] = ght_payne_normal_exp(x, &compute_params, LP, SP, HP);
-				}
-			} else {
-#ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
-#endif
-				for (size_t i = 0; i < layersize; i++) {
-					float x = fmaxf(0.f, fminf(1.f, src[i]));
-					dst[i] = ght_payne_normal_pow(x, &compute_params, LP, SP, HP);
-				}
-			}
-		} else if (stretchtype == STRETCH_PAYNE_INVERSE) {
-			if (bcat == 0) {
-#ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
-#endif
-				for (size_t i = 0; i < layersize; i++) {
-					float x = fmaxf(0.f, fminf(1.f, src[i]));
-					dst[i] = ght_payne_inverse_exp(x, &compute_params);
-				}
-			} else if (bcat == 1) {
-#ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
-#endif
-				for (size_t i = 0; i < layersize; i++) {
-					float x = fmaxf(0.f, fminf(1.f, src[i]));
-					dst[i] = ght_payne_inverse_log(x, &compute_params);
-				}
-			} else {
-#ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
-#endif
-				for (size_t i = 0; i < layersize; i++) {
-					float x = fmaxf(0.f, fminf(1.f, src[i]));
-					dst[i] = ght_payne_inverse_pow(x, &compute_params);
-				}
-			}
-		} else if (stretchtype == STRETCH_ASINH) {
-#ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
-#endif
-			for (size_t i = 0; i < layersize; i++) {
-				float x = fmaxf(0.f, fminf(1.f, src[i]));
-				dst[i] = ght_asinh_eval(x, &compute_params, LP, SP, HP);
-			}
-		} else if (stretchtype == STRETCH_INVASINH) {
-#ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
-#endif
-			for (size_t i = 0; i < layersize; i++) {
-				float x = fmaxf(0.f, fminf(1.f, src[i]));
-				dst[i] = ght_invasinh_eval(x, &compute_params);
-			}
-		} else { // STRETCH_LINEAR
-			const float invscale = 1.0f / (1.0f - BP);
-			const float offset   = BP * invscale;
-#ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
-#endif
-			for (size_t i = 0; i < layersize; i++)
-				dst[i] = fmaxf(0.f, fminf(1.f, src[i]) * invscale - offset);
+		for (size_t start = 0; start < layersize; start += GHT_BLOCK) {
+			const int n = (int) min((size_t) GHT_BLOCK, layersize - start);
+			clamp01_block(src + start, dst + start, n);
+			if (stretch)
+				ght_eval_block(dst + start, dst + start, n, params, &compute_params);
 		}
 	}
 }
@@ -783,7 +655,7 @@ void apply_linked_ght_to_Wbuf_lum(WORD* buf, WORD* out, size_t layersize, size_t
 		float f[3];
 		if (clip_mode == RGBBLEND) {
 			for (size_t chan = 0; chan < 3 ; chan++)
-				f[chan] = fmaxf(0.f, fminf(1.f, Wpbuf[chan][i] * invnorm));
+				f[chan] = clamp01f(Wpbuf[chan][i] * invnorm);
 		} else {
 			for (size_t chan = 0; chan < 3 ; chan++)
 				f[chan] = Wpbuf[chan][i] * invnorm;
@@ -818,7 +690,7 @@ void apply_linked_ght_to_Wbuf_lum(WORD* buf, WORD* out, size_t layersize, size_t
 				}
 				break;
 			case RESCALE:
-				maxval = fmaxf(data.sf[0], fmaxf(data.sf[1], data.sf[2]));
+				maxval = fast_maxf(data.sf[0], fast_maxf(data.sf[1], data.sf[2]));
 				float invmaxval = 1.f / maxval;
 				if (maxval > 1.f) {
 					data.sf[0] *= invmaxval;
@@ -830,7 +702,7 @@ void apply_linked_ght_to_Wbuf_lum(WORD* buf, WORD* out, size_t layersize, size_t
 				}
 				break;
 			case RESCALEGLOBAL:
-				maxval = fmaxf(data.sf[0], fmaxf(data.sf[1], data.sf[2]));
+				maxval = fast_maxf(data.sf[0], fast_maxf(data.sf[1], data.sf[2]));
 				if (maxval > globalmax)
 					globalmax = maxval;
 				break;

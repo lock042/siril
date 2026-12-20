@@ -20,6 +20,7 @@
 
 #include <glib.h>
 
+#include "core/fast_math.h"
 #include "core/gui_iface.h"
 #include "core/processing.h"
 #include "core/proto.h"
@@ -101,7 +102,7 @@ void apply_linked_mtf_to_fits(fits *from, fits *to, struct mtf_params params, gb
 #pragma omp parallel for simd num_threads(com.max_thread) schedule(static) if(multithreaded)
 #endif
 				for (size_t i = 0; i < layersize; i++) {
-					float xp = fmaxf(0.f, fminf((fromlayer[i] - lo) * inv_range, 1.f));
+					float xp = clamp01f((fromlayer[i] - lo) * inv_range);
 					tolayer[i] = (m_minus_1 * xp) / (two_m_minus_1 * xp - m);
 				}
 			} else
@@ -407,7 +408,7 @@ void apply_unlinked_mtf_to_fits(fits *from, fits *to, struct mtf_params *params)
 #pragma omp parallel for simd num_threads(com.max_thread) schedule(static) if (threads > 1)
 #endif
 			for (size_t i = 0; i < ndata; i++) {
-				float xp = fmaxf(0.f, fminf((from->fpdata[chan][i] - lo) * inv_range, 1.f));
+				float xp = clamp01f((from->fpdata[chan][i] - lo) * inv_range);
 				to->fpdata[chan][i] = (m_minus_1 * xp) / (two_m_minus_1 * xp - m);
 			}
 		}
