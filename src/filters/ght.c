@@ -824,56 +824,37 @@ void apply_sat_ght_to_fits(fits *fit, ght_params *params, gboolean multithreaded
 
 	if (fit->type == DATA_FLOAT) {
 #ifdef _OPENMP
-#pragma omp parallel num_threads(com.max_thread) if (multithreaded)
-		{
-#pragma omp for schedule(static)
+#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
 #endif
-			for (long i = 0; i < npixels; i++) {
-				rgb_to_hslf(fit->fpdata[RLAYER][i], fit->fpdata[GLAYER][i], fit->fpdata[BLAYER][i], &fit->fpdata[HLAYER][i], &fit->fpdata[SLAYER][i], &fit->fpdata[LLAYER][i]);
-			}
-
-#ifdef _OPENMP
-#pragma omp barrier
-#pragma omp single
-#endif
-			apply_linked_ght_to_fbuf_indep(fit->fpdata[SLAYER], fit->fpdata[SLAYER], npixels, 1, params, multithreaded);
-
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-			for (long i = 0; i < npixels; i++) {
-				hsl_to_rgbf(fit->fpdata[HLAYER][i], fit->fpdata[SLAYER][i], fit->fpdata[LLAYER][i], &fit->fpdata[RLAYER][i], &fit->fpdata[GLAYER][i], &fit->fpdata[BLAYER][i]);
-			}
-#ifdef _OPENMP
+		for (long i = 0; i < npixels; i++) {
+			rgb_to_hslf(fit->fpdata[RLAYER][i], fit->fpdata[GLAYER][i], fit->fpdata[BLAYER][i], &fit->fpdata[HLAYER][i], &fit->fpdata[SLAYER][i], &fit->fpdata[LLAYER][i]);
 		}
+
+		apply_linked_ght_to_fbuf_indep(fit->fpdata[SLAYER], fit->fpdata[SLAYER], npixels, 1, params, multithreaded);
+
+#ifdef _OPENMP
+#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
 #endif
+		for (long i = 0; i < npixels; i++) {
+			hsl_to_rgbf(fit->fpdata[HLAYER][i], fit->fpdata[SLAYER][i], fit->fpdata[LLAYER][i], &fit->fpdata[RLAYER][i], &fit->fpdata[GLAYER][i], &fit->fpdata[BLAYER][i]);
+		}
 	} else if (fit->type == DATA_USHORT) {
 
 #ifdef _OPENMP
-#pragma omp parallel num_threads(com.max_thread) if (multithreaded)
-		{
-#pragma omp for schedule(static)
+#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
 #endif
-			for (long i = 0; i < npixels; i++) {
-				rgbw_to_hslw(fit->pdata[RLAYER][i], fit->pdata[GLAYER][i], fit->pdata[BLAYER][i], &fit->pdata[HLAYER][i], &fit->pdata[SLAYER][i], &fit->pdata[LLAYER][i]);
-			}
-
-#ifdef _OPENMP
-#pragma omp barrier
-#pragma omp single
-#endif
-			apply_linked_ght_to_Wbuf_indep(fit->pdata[SLAYER], fit->pdata[SLAYER], npixels, 1, params, multithreaded);
-
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-			for (long i = 0; i < npixels; i++) {
-				hslw_to_rgbw(fit->pdata[HLAYER][i], fit->pdata[SLAYER][i], fit->pdata[LLAYER][i], &fit->pdata[RLAYER][i], &fit->pdata[GLAYER][i], &fit->pdata[BLAYER][i]);
-			}
-
-#ifdef _OPENMP
+		for (long i = 0; i < npixels; i++) {
+			rgbw_to_hslw(fit->pdata[RLAYER][i], fit->pdata[GLAYER][i], fit->pdata[BLAYER][i], &fit->pdata[HLAYER][i], &fit->pdata[SLAYER][i], &fit->pdata[LLAYER][i]);
 		}
+
+		apply_linked_ght_to_Wbuf_indep(fit->pdata[SLAYER], fit->pdata[SLAYER], npixels, 1, params, multithreaded);
+
+#ifdef _OPENMP
+#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (multithreaded)
 #endif
+		for (long i = 0; i < npixels; i++) {
+			hslw_to_rgbw(fit->pdata[HLAYER][i], fit->pdata[SLAYER][i], fit->pdata[LLAYER][i], &fit->pdata[RLAYER][i], &fit->pdata[GLAYER][i], &fit->pdata[BLAYER][i]);
+		}
 	}
 	invalidate_stats_from_fit(fit);
 	return;
