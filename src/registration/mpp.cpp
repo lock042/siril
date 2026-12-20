@@ -317,7 +317,7 @@ cv::Mat read_full_frame(sequence *seq, int idx, int avi_pattern) {
 	for (int l = 0; l < n; ++l) {
 		cv::Mat view = wrap_fits_layer(&buf.f, l);
 		if (view.empty()) return cv::Mat();
-		planes.push_back(view.clone());
+		planes.push_back(view);   /* cv::merge copies it */
 	}
 	cv::Mat out;
 	cv::merge(planes, out);

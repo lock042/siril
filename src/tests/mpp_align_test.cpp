@@ -702,7 +702,7 @@ Test(mpp_align, flat_peak_keeps_sub_pixel_shift) {
 		    56, 104, 56, 104, cfg.frames_gauss_width,
 		    cfg.alignment_points_search_width, true, cv::Mat(), zero_mean);
 		cr_assert(r.success);
-		cr_assert_float_eq(r.dy, -dy_true, 0.25, "zero_mean %d: dy is %g", zero_mean, r.dy);
-		cr_assert_float_eq(r.dx, -dx_true, 0.25, "zero_mean %d: dx is %g", zero_mean, r.dx);
+		cr_assert_float_eq(r.dy, -dy_true, 0.05, "zero_mean %d: dy is %g", zero_mean, r.dy);
+		cr_assert_float_eq(r.dx, -dx_true, 0.05, "zero_mean %d: dx is %g", zero_mean, r.dx);
 	}
 }

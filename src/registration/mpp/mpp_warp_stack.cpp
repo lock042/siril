@@ -31,7 +31,7 @@
  * up organised on the AP lattice. This engine removes the lattice from the
  * architecture: per frame it interpolates the per-AP shifts into a smooth dense
  * displacement field D and the per-(frame,AP) selection weights into a dense
- * weight field W, warps the frame once with cv::remap through
+ * weight field W, warps the frame once (Lanczos) through
  *     map = derot_base + global_offset*S - D*S
  * and accumulates acc += (W*mu) (.) warped, wsum += W*mu.
  *
@@ -48,6 +48,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <set>
 #include <vector>
 
@@ -56,6 +57,7 @@
 #include "core/gui_iface.h"
 #include "core/processing.h"
 #include "registration/mpp.h"
+#include "registration/mpp/mpp_kernels_priv.hpp"
 #include "registration/mpp/mpp_stack_priv.hpp"
 
 namespace mpp {
@@ -64,6 +66,52 @@ namespace mpp {
  * keeps at least this fraction of weight so the limb is not starved to noise,
  * while off-disk points (mu = 0) are hard-zeroed. */
 static constexpr float DEROT_MU_FLOOR = 0.2f;
+
+static constexpr int MAX_CHANNELS = 3;
+
+/* Bicubic weights of the samples at -1..+2, the same as cv::INTER_CUBIC. */
+static void cubic_weights(float f, float w[4]) {
+	const float A = -0.75f;
+	const float g = 1.f - f;
+	w[0] = ((A * (f + 1.f) - 5.f * A) * (f + 1.f) + 8.f * A) * (f + 1.f) - 4.f * A;
+	w[1] = ((A + 2.f) * f - (A + 3.f)) * f * f + 1.f;
+	w[2] = ((A + 2.f) * g - (A + 3.f)) * g * g + 1.f;
+	w[3] = 1.f - w[0] - w[1] - w[2];
+}
+
+/* Copies one channel of `src`, times `scale`, to a float plane with its edges
+ * repeated over LANCZOS4_PAD pixels on every side. */
+template <typename T>
+static void fill_plane(const cv::Mat &src, int channel, float scale, cv::Mat &plane) {
+	const int P = LANCZOS4_PAD, W = src.cols, H = src.rows, C = src.channels();
+	plane.create(H + 2 * P, W + 2 * P, CV_32F);
+	for (int y = 0; y < H; ++y) {
+		const T *in = src.ptr<T>(y) + channel;
+		float *out = plane.ptr<float>(y + P) + P;
+		if (C == 1) {
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+			for (int x = 0; x < W; ++x)
+				out[x] = (float) in[x] * scale;
+		} else {
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+			for (int x = 0; x < W; ++x)
+				out[x] = (float) in[x * C] * scale;
+		}
+		for (int x = 1; x <= P; ++x) {
+			out[-x] = out[0];
+			out[W - 1 + x] = out[W - 1];
+		}
+	}
+	const size_t row_bytes = plane.cols * sizeof(float);
+	for (int y = 0; y < P; ++y) {
+		std::memcpy(plane.ptr(y), plane.ptr(P), row_bytes);
+		std::memcpy(plane.ptr(P + H + y), plane.ptr(P + H - 1), row_bytes);
+	}
+}
 
 cv::Mat stack_float_to_uint16(const cv::Mat &buf, int num_layers, int bitdepth) {
 	const int C = num_layers;
@@ -114,7 +162,7 @@ WarpStackResult stack_warp_apply_streamed(const FrameProvider &provider,
 	const int DY = (int) std::lround(dim_y * S);
 	const int DX = (int) std::lround(dim_x * S);
 	if (M <= 0 || N <= 0 || dim_y <= 0 || dim_x <= 0
-	 || (int) offsets.size() != N)
+	 || (int) offsets.size() != N || C < 1 || C > MAX_CHANNELS)
 		return out;
 
 	/* ---- static geometry: coarse interpolation grid ---- */
@@ -214,14 +262,10 @@ WarpStackResult stack_warp_apply_streamed(const FrameProvider &provider,
 		    : 0.5 * (sorted_b[n / 2 - 1] + sorted_b[n / 2]);
 	}
 
-	/* Shared read-only identity maps (used as the remap base when there is no
-	 * derotation, and to recover the residual map otherwise). */
-	cv::Mat rowIdx(DY, DX, CV_32F), colIdx(DY, DX, CV_32F);
-	for (int y = 0; y < DY; ++y) {
-		float *ry = rowIdx.ptr<float>(y);
-		float *cx = colIdx.ptr<float>(y);
-		for (int x = 0; x < DX; ++x) { ry[x] = (float) y; cx[x] = (float) x; }
-	}
+	/* Shared read-only column positions, the base of the map when there is no
+	 * derotation. */
+	std::vector<float> colIdx(DX);
+	for (int x = 0; x < DX; ++x) colIdx[x] = (float) x;
 
 	std::vector<int> work;
 	work.reserve(N);
@@ -235,8 +279,11 @@ WarpStackResult stack_warp_apply_streamed(const FrameProvider &provider,
 	int n_threads = par ? nt : 1;
 	if (par && mem_budget_bytes > 0) {
 		const size_t canvas = (size_t) DY * DX * sizeof(float);
-		const size_t per_thread = canvas * ((size_t) (holes ? 3 : 2) * C
-		                                    + (holes ? 11 : 10));
+		/* Accumulators (and background), then per channel the frame as
+		 * read, as float, scaled and as separate planes, plus the three
+		 * derotation maps. */
+		const size_t per_thread = canvas * ((size_t) (holes ? 2 : 1) * (C + 1)
+		                                    + (size_t) 4 * C + (derot ? 3 : 0));
 		int fit = (int) (mem_budget_bytes / std::max<size_t>(1, per_thread));
 		if (fit < 1) fit = 1;
 		if (fit < n_threads) n_threads = fit;
@@ -272,6 +319,21 @@ WarpStackResult stack_warp_apply_streamed(const FrameProvider &provider,
 		std::vector<uint8_t> okA(M, 0);
 		cv::Mat Wc(Gy, Gx, CV_32F), Dyc(Gy, Gx, CV_32F), Dxc(Gy, Gx, CV_32F);
 		std::vector<uint8_t> sup((size_t) Gy * Gx), supn((size_t) Gy * Gx);
+		/* Scratch reused from frame to frame. */
+		cv::Mat frame_f32, frame_resized, Wx, Dyx, Dxx;
+		std::vector<cv::Mat> planes(C);
+		std::vector<float> rmapy, rmapx, rw, rvalid, rpix;
+		float *rout[MAX_CHANNELS] = {};
+		try {
+			for (auto *v : {&rmapy, &rmapx, &rw, &rvalid})
+				v->resize(DX);
+			rpix.resize((size_t) DX * C);
+			for (int c = 0; c < C; ++c)
+				rout[c] = rpix.data() + (size_t) c * DX;
+		} catch (const std::exception &) {
+			local_ok = false;
+			g_atomic_int_set(&oom, 1);
+		}
 
 #ifdef _OPENMP
 #pragma omp for schedule(dynamic) nowait
@@ -288,21 +350,25 @@ WarpStackResult stack_warp_apply_streamed(const FrameProvider &provider,
 				                       / (double) n_included, NULL);
 				continue;
 			}
-			cv::Mat frame_f32;
-			if (cfg.frames_normalization) {
-				const double sc = median_brightness / (frame_brightness[f] + 1e-7);
+			const double sc = cfg.frames_normalization
+			    ? median_brightness / (frame_brightness[f] + 1e-7) : 1.0;
+			/* With all threads busy, the speed is limited by the memory
+			 * bandwidth, so avoid copies of the frame: without upscaling,
+			 * the planes below are filled straight from the 16-bit data. */
+			const bool direct = S == 1.0 && frame_raw.depth() == CV_16U;
+			cv::Mat frame_scaled = frame_raw;
+			if (!direct) {
 				frame_raw.convertTo(frame_f32, CV_32F, sc);
-			} else {
-				frame_raw.convertTo(frame_f32, CV_32F);
+				if (S != 1.0) {
+					cv::resize(frame_f32, frame_resized,
+					           cv::Size((int) std::lround(frame_f32.cols * S),
+					                    (int) std::lround(frame_f32.rows * S)),
+					           0, 0, cv::INTER_LINEAR);
+					frame_scaled = frame_resized;
+				} else {
+					frame_scaled = frame_f32;
+				}
 			}
-			cv::Mat frame_scaled;
-			if (S != 1.0)
-				cv::resize(frame_f32, frame_scaled,
-				           cv::Size((int) std::lround(frame_f32.cols * S),
-				                    (int) std::lround(frame_f32.rows * S)),
-				           0, 0, cv::INTER_LINEAR);
-			else
-				frame_scaled = frame_f32;
 			const int Hd = frame_scaled.rows;
 			const int Wd_f = frame_scaled.cols;
 
@@ -459,11 +525,14 @@ WarpStackResult stack_warp_apply_streamed(const FrameProvider &provider,
 			 * differ (visible in a stretched solar halo). The displacement
 			 * keeps the smoother cubic — it is measurement data, not a
 			 * support envelope, and post-extrapolation it has no step to
-			 * ring on. */
-			cv::Mat Wd, Dyd, Dxd;
-			cv::resize(Wc, Wd, cv::Size(DX, DY), 0, 0, cv::INTER_LINEAR);
-			cv::resize(Dyc, Dyd, cv::Size(DX, DY), 0, 0, cv::INTER_CUBIC);
-			cv::resize(Dxc, Dxd, cv::Size(DX, DY), 0, 0, cv::INTER_CUBIC);
+			 * ring on.
+			 *
+			 * Only the horizontal half of the upsample is done here. The
+			 * rest of the work goes row by row, so that the fields, the maps
+			 * and the warped pixels never leave the processor's cache. */
+			cv::resize(Wc, Wx, cv::Size(DX, Gy), 0, 0, cv::INTER_LINEAR);
+			cv::resize(Dyc, Dyx, cv::Size(DX, Gy), 0, 0, cv::INTER_CUBIC);
+			cv::resize(Dxc, Dxx, cv::Size(DX, Gy), 0, 0, cv::INTER_CUBIC);
 
 			/* Optional per-frame derotation base. dmx/dmy give, for each
 			 * epoch-canvas pixel, the source position in the MPP-aligned frame
@@ -472,39 +541,19 @@ WarpStackResult stack_warp_apply_streamed(const FrameProvider &provider,
 			cv::Mat dmx, dmy, dmu;
 			const bool have_derot = derot && (*derot)(f, DY, DX, dmx, dmy, dmu);
 
-			cv::Mat mapy, mapx;
-			cv::add(have_derot ? dmy : rowIdx, cv::Scalar(offsets[f].dy * S), mapy);
-			cv::add(have_derot ? dmx : colIdx, cv::Scalar(offsets[f].dx * S), mapx);
-			cv::scaleAdd(Dyd, -S, mapy, mapy);
-			cv::scaleAdd(Dxd, -S, mapx, mapx);
-
-			/* Zero the weight where the sample leaves the source frame. */
-			cv::Mat vy8, vx8, v8, vf;
-			cv::inRange(mapy, 0.0, (double) (Hd - 1), vy8);
-			cv::inRange(mapx, 0.0, (double) (Wd_f - 1), vx8);
-			cv::bitwise_and(vy8, vx8, v8);
-			v8.convertTo(vf, CV_32F, 1.0 / 255.0);
-			cv::multiply(Wd, vf, Wd);
-
-			/* Fold the derotation foreshortening weight: max(mu, floor) on the
-			 * visible disk, hard zero off-disk. This also prevents the -1
-			 * off-disk map sentinel (now offset into range) from contributing. */
-			if (have_derot) {
-				cv::Mat wmu, onmask, onf;
-				cv::max(dmu, DEROT_MU_FLOOR, wmu);
-				cv::compare(dmu, 0.0f, onmask, cv::CMP_GT);
-				onmask.convertTo(onf, CV_32F, 1.0 / 255.0);
-				cv::multiply(wmu, onf, wmu);
-				cv::multiply(Wd, wmu, Wd);
+			const float *plane_px[MAX_CHANNELS];
+			for (int c = 0; c < C; ++c) {
+				if (direct)
+					fill_plane<uint16_t>(frame_scaled, c, (float) sc, planes[c]);
+				else
+					fill_plane<float>(frame_scaled, c, 1.f, planes[c]);
+				plane_px[c] = planes[c].ptr<float>(LANCZOS4_PAD) + LANCZOS4_PAD;
 			}
-
-			cv::Mat warped;
-			cv::remap(frame_scaled, warped, mapx, mapy,
-			          cv::INTER_LANCZOS4, cv::BORDER_REPLICATE);
+			const size_t plane_step = planes[0].step1();
 
 			/* The background composite is accumulated from the SAME warped
-			 * pixels as the accumulation (masked by vf so remap's
-			 * replicated border rows stay out on drifting tight-ROI
+			 * pixels as the accumulation (masked by rvalid so the
+			 * replicated border stays out on drifting tight-ROI
 			 * captures, normalised by the per-pixel valid count). Sharing
 			 * the alignment is what keeps the fg/bg hand-off seamless at
 			 * every stack level: at 100 % the two are the same frames
@@ -516,29 +565,89 @@ WarpStackResult stack_warp_apply_streamed(const FrameProvider &provider,
 			 * halo against the locally aligned accumulation, and the
 			 * cancellation of the two effects only happens near one
 			 * particular stack percentage.) */
-			cv::Mat tmp;
 			const bool in_bg = holes && top_for_bg.find(f) != top_for_bg.end();
-			if (C == 1) {
-				cv::multiply(warped, Wd, tmp);
-				lacc[0] += tmp;
-				if (in_bg) {
-					cv::multiply(warped, vf, tmp);
-					lbg[0] += tmp;
+			const float off_y = (float) (offsets[f].dy * S);
+			const float off_x = (float) (offsets[f].dx * S);
+			const float Sf = (float) S;
+			const float ymax = (float) (Hd - 1), xmax = (float) (Wd_f - 1);
+
+			for (int y = 0; y < DY; ++y) {
+				/* Vertical half of the upsample, as cv::resize does it. */
+				float fy = (float) (((double) y + 0.5) * Gy / DY - 0.5);
+				const int gy = (int) std::floor(fy);
+				fy -= (float) gy;
+				float kc[4];
+				cubic_weights(fy, kc);
+				const float *dyr[4], *dxr[4];
+				for (int k = 0; k < 4; ++k) {
+					const int g = std::clamp(gy - 1 + k, 0, Gy - 1);
+					dyr[k] = Dyx.ptr<float>(g);
+					dxr[k] = Dxx.ptr<float>(g);
 				}
-			} else {
-				std::vector<cv::Mat> chans;
-				cv::split(warped, chans);
+				const float *w0 = Wx.ptr<float>(std::clamp(gy, 0, Gy - 1));
+				const float *w1 = Wx.ptr<float>(std::clamp(gy + 1, 0, Gy - 1));
+				const float *base_y = have_derot ? dmy.ptr<float>(y) : nullptr;
+				const float *base_x = have_derot ? dmx.ptr<float>(y) : colIdx.data();
+
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+				for (int x = 0; x < DX; ++x) {
+					const float dy = kc[0] * dyr[0][x] + kc[1] * dyr[1][x]
+					               + kc[2] * dyr[2][x] + kc[3] * dyr[3][x];
+					const float dx = kc[0] * dxr[0][x] + kc[1] * dxr[1][x]
+					               + kc[2] * dxr[2][x] + kc[3] * dxr[3][x];
+					rmapy[x] = off_y - dy * Sf;
+					rmapx[x] = base_x[x] + off_x - dx * Sf;
+					rw[x] = w0[x] * (1.f - fy) + w1[x] * fy;
+				}
+				if (have_derot) {
+					for (int x = 0; x < DX; ++x)
+						rmapy[x] += base_y[x];
+				} else {
+					for (int x = 0; x < DX; ++x)
+						rmapy[x] += (float) y;
+				}
+				/* Zero the weight where the sample leaves the source frame. */
+				for (int x = 0; x < DX; ++x) {
+					const bool in = (rmapy[x] >= 0.f) & (rmapy[x] <= ymax)
+					              & (rmapx[x] >= 0.f) & (rmapx[x] <= xmax);
+					rvalid[x] = in ? 1.f : 0.f;
+					rw[x] *= rvalid[x];
+				}
+				/* Fold the derotation foreshortening weight: max(mu, floor) on
+				 * the visible disk, hard zero off-disk. This also prevents the
+				 * -1 off-disk map sentinel (now offset into range) from
+				 * contributing. */
+				if (have_derot) {
+					const float *mu = dmu.ptr<float>(y);
+					for (int x = 0; x < DX; ++x)
+						rw[x] *= mu[x] > 0.f ? std::max(mu[x], DEROT_MU_FLOOR) : 0.f;
+				}
+
+				lanczos4_sample_row(plane_px, C, plane_step, Hd, Wd_f,
+				                    rmapx.data(), rmapy.data(), rout, DX);
+
 				for (int c = 0; c < C; ++c) {
-					cv::multiply(chans[c], Wd, tmp);
-					lacc[c] += tmp;
+					const float *px = rout[c];
+					float *a = lacc[c].ptr<float>(y);
+					for (int x = 0; x < DX; ++x)
+						a[x] += px[x] * rw[x];
 					if (in_bg) {
-						cv::multiply(chans[c], vf, tmp);
-						lbg[c] += tmp;
+						float *b = lbg[c].ptr<float>(y);
+						for (int x = 0; x < DX; ++x)
+							b[x] += px[x] * rvalid[x];
 					}
 				}
+				float *ws = lwsum.ptr<float>(y);
+				for (int x = 0; x < DX; ++x)
+					ws[x] += rw[x];
+				if (in_bg) {
+					float *bw = lbgw.ptr<float>(y);
+					for (int x = 0; x < DX; ++x)
+						bw[x] += rvalid[x];
+				}
 			}
-			if (in_bg) lbgw += vf;
-			lwsum += Wd;
 
 			gui_iface.set_progress((double) (g_atomic_int_add(&cur_nb, 1) + 1)
 			                       / (double) n_included, NULL);

@@ -26,6 +26,7 @@
 #include "registration/mpp/mpp_rank_priv.hpp"
 #include "registration/mpp/mpp_shift_priv.hpp"
 #include "registration/mpp/mpp_stack_priv.hpp"
+#include "registration/mpp/mpp_kernels_priv.hpp"
 
 extern "C" {
 #include "registration/mpp.h"
@@ -971,4 +972,65 @@ Test(mpp_stack, warp_engine_recovers_smooth_warp) {
 	             "warp engine should recover truth at least as well as the "
 	             "patch engine (warp %.1f vs patch %.1f ADU)",
 	             warp_mad, patch_mad);
+}
+
+/* Both resampling kernels against a plain 8x8 sum in double precision,
+ * including positions next to the edges, where the samples outside of the
+ * image repeat its border, and widths that are not multiples of 8. */
+Test(mpp_stack, lanczos_kernels_match_direct_sum) {
+	const int H = 40, W = 53;
+	for (const int C : {1, 3}) {
+		cv::Mat img(H, W, CV_32FC(C));
+		cv::RNG rng(5);
+		rng.fill(img, cv::RNG::UNIFORM, 0.0, 60000.0);
+		auto direct = [&](double y, double x, int c) {
+			const int yi = (int) std::floor(y), xi = (int) std::floor(x);
+			float ky[8], kx[8];
+			mpp::lanczos4_weights(y - yi, ky);
+			mpp::lanczos4_weights(x - xi, kx);
+			double s = 0.0;
+			for (int j = 0; j < 8; ++j)
+				for (int i = 0; i < 8; ++i)
+					s += (double) ky[j] * kx[i]
+					   * img.ptr<float>(std::clamp(yi - 3 + j, 0, H - 1))
+					         [std::clamp(xi - 3 + i, 0, W - 1) * C + c];
+			return s;
+		};
+
+		const double starts[][2] = {{0.0, 0.25}, {12.5, 9.75}, {20.3, 30.6}, {5.0, 33.0}};
+		for (const auto &p : starts) {
+			const int w = 19, h = 18;
+			cv::Mat dst(h, w, CV_32FC(C), cv::Scalar::all(10.0));
+			mpp::lanczos4_shift_add(img.ptr<float>(), img.step1(), H, W, C, p[1], p[0],
+			                        dst.ptr<float>(), dst.step1(), w, h, 0.5f);
+			for (int y = 0; y < h; ++y)
+				for (int x = 0; x < w; ++x)
+					for (int c = 0; c < C; ++c)
+						cr_assert_float_eq(dst.ptr<float>(y)[x * C + c],
+						                   10.0 + 0.5 * direct(p[0] + y, p[1] + x, c), 0.1);
+		}
+
+		std::vector<cv::Mat> planes(C);
+		std::vector<float> mapx, mapy, res(C * 200);
+		const float *pp[3];
+		float *out[3];
+		for (int c = 0; c < C; ++c) {
+			cv::Mat one;
+			cv::extractChannel(img, one, c);
+			cv::copyMakeBorder(one, planes[c], mpp::LANCZOS4_PAD, mpp::LANCZOS4_PAD,
+			                   mpp::LANCZOS4_PAD, mpp::LANCZOS4_PAD, cv::BORDER_REPLICATE);
+			pp[c] = planes[c].ptr<float>(mpp::LANCZOS4_PAD) + mpp::LANCZOS4_PAD;
+			out[c] = &res[c * 200];
+		}
+		for (int i = 0; i < 200; ++i) {
+			/* Positions on the kernel's 1/1024 grid; the first ones are corners. */
+			mapx.push_back(i < 4 ? (i & 1) * (W - 1.f) : rng.uniform(0, (W - 1) * 1024) / 1024.f);
+			mapy.push_back(i < 4 ? (i >> 1) * (H - 1.f) : rng.uniform(0, (H - 1) * 1024) / 1024.f);
+		}
+		mpp::lanczos4_sample_row(pp, C, planes[0].step1(), H, W, mapx.data(), mapy.data(),
+		                         out, 200);
+		for (int i = 0; i < 200; ++i)
+			for (int c = 0; c < C; ++c)
+				cr_assert_float_eq(out[c][i], direct(mapy[i], mapx[i], c), 0.2);
+	}
 }

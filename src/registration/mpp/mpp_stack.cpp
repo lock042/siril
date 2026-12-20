@@ -56,6 +56,7 @@
 #include "core/siril_log.h"
 #include "registration/mpp.h"
 #include "registration/mpp/mpp_align_priv.hpp"     /* multilevel_correlation */
+#include "registration/mpp/mpp_kernels_priv.hpp"
 #include "registration/mpp/mpp_rank_priv.hpp"
 #include "registration/mpp/mpp_shift_priv.hpp"     /* shift_prepare_ref_boxes */
 #include "registration/mpp/mpp_stack_priv.hpp"
@@ -330,26 +331,19 @@ void stack_remap_subpixel(const cv::Mat &frame, cv::Mat &buffer,
 	if (y_high_dst <= y_low_dst || x_high_dst <= x_low_dst)
 		return;
 
-	/* Inverse-map translation: dst(x', y') samples frame at
+	/* dst(x', y') samples frame at
 	 * (x' + x_low + x_low_dst + shift_x, y' + y_low + y_low_dst + shift_y).
 	 * Lanczos support pixels that fall just outside the frame (≤3 px,
 	 * only at frame edges) are replicated — the affected ring is inside
-	 * the border trim. warpAffine's cost scales with the dst patch, not
-	 * the frame, so passing the whole frame as src costs nothing. */
-	const cv::Mat M = cv::Mat_<double>({2, 3},
-	    {1.0, 0.0, (double) (x_low + x_low_dst) + shift_x,
-	     0.0, 1.0, (double) (y_low + y_low_dst) + shift_y});
-	cv::Mat patch;
-	cv::warpAffine(frame, patch, M,
-	               cv::Size(x_high_dst - x_low_dst, y_high_dst - y_low_dst),
-	               cv::INTER_LANCZOS4 | cv::WARP_INVERSE_MAP,
-	               cv::BORDER_REPLICATE);
-	cv::Mat dst = buffer(cv::Range(y_low_dst, y_high_dst),
-	                     cv::Range(x_low_dst, x_high_dst));
-	if (weight == 1.0f)
-		dst += patch;
-	else
-		cv::scaleAdd(patch, weight, dst, dst);
+	 * the border trim. */
+	CV_Assert(frame.depth() == CV_32F && buffer.type() == frame.type());
+	lanczos4_shift_add(frame.ptr<float>(), frame.step1(), frame.rows, frame.cols,
+	                   frame.channels(),
+	                   (double) (x_low + x_low_dst) + shift_x,
+	                   (double) (y_low + y_low_dst) + shift_y,
+	                   buffer.ptr<float>(y_low_dst) + (size_t) x_low_dst * frame.channels(),
+	                   buffer.step1(), x_high_dst - x_low_dst, y_high_dst - y_low_dst,
+	                   weight);
 }
 
 APQualities ap_compute_frame_qualities_streamed(const FrameProvider &provider,

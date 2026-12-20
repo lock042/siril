@@ -65,7 +65,7 @@ void stack_remap_rigid(const cv::Mat &frame_f32, cv::Mat &buffer_f32,
 
 /* Fractional-shift variant: same accumulate-into-buffer contract, with the
  * fractional part of (shift_y, shift_x) resolved by Lanczos interpolation
- * (cv::warpAffine, translation-only). Shifts within 1e-3 of an integer take
+ * (lanczos4_shift_add). Shifts within 1e-3 of an integer take
  * the exact stack_remap_rigid blit. Destination rows/columns whose sample
  * position would fall outside the frame are clipped and recorded in
  * `border`, like the integer path. `weight` scales the contribution
