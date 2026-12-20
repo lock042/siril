@@ -177,6 +177,24 @@ if enable_arch_native
   siril_cpp_flag += ['-march=native', '-O3', '-mtune=native']
 endif
 
+# Level of the x86-64 instruction set. v1 adds no flag, so that the compiler's
+# default, or the level set by a distribution in CFLAGS, is kept.
+x86_level = get_option('x86_level')
+x86_level_flag = []
+if x86_level != 'v1'
+  if host_cpu_family != 'x86_64'
+    error('x86_level is only for x86-64, not ' + host_cpu_family)
+  elif enable_arch_native
+    error('x86_level and arch_native can\'t be used together')
+  endif
+  x86_level_flag = ['-march=x86-64-' + x86_level]
+  if not (cc.has_argument(x86_level_flag) and cpp.has_argument(x86_level_flag))
+    error('x86_level needs at least GCC 11 or clang 12')
+  endif
+  siril_c_flag += x86_level_flag
+  siril_cpp_flag += x86_level_flag
+endif
+
 if platform_linux
   siril_link_arg += ['-rdynamic']
   siril_link_arg += '-lrt' # for shm_open()
@@ -322,6 +340,9 @@ if not rtprocess_dep.found()
   opt_var.set_install(false)
   if get_option('buildtype').startswith('debug')
     opt_var.add_cmake_defines({'CMAKE_BUILD_TYPE': 'debug'})
+  endif
+  if x86_level_flag.length() > 0
+    opt_var.append_compile_args('cpp', x86_level_flag)
   endif
   sub_proj = cmake.subproject('librtprocess', options: opt_var)
 
@@ -844,6 +865,7 @@ summary(
     'gtk (GUI)' : enable_gtk,
     'openmp'    : get_option('openmp'),
     'arch_native' : get_option('arch_native'),
+    'x86_level'   : x86_level,
   }, section: 'Optional features'
 )
 
