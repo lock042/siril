@@ -278,8 +278,8 @@ static const double SUB_PIXEL_SOLVE[6][9] = {
 namespace {
 
 /* Fit a quadratic surface to a 3×3 patch of correlation values and return
- * the (y_corr, x_corr) offset to the peak. Returns false on a near-singular
- * solve. */
+ * the (y_corr, x_corr) offset to the peak. Returns false if the surface has no
+ * maximum. */
 bool sub_pixel_solve(const float vals[9], double *y_corr, double *x_corr) {
 	double coeffs[6] = {0, 0, 0, 0, 0, 0};
 	for (int i = 0; i < 6; ++i)
@@ -287,20 +287,16 @@ bool sub_pixel_solve(const float vals[9], double *y_corr, double *x_corr) {
 			coeffs[i] += SUB_PIXEL_SOLVE[i][j] * (double) vals[j];
 	const double a_f = coeffs[0], b_f = coeffs[1], c_f = coeffs[2];
 	const double d_f = coeffs[3], e_f = coeffs[4];
+	/* A correlation peak has no natural scale: on real planetary data it is
+	 * often so flat that a_f and b_f are around 1e-5 and their product around
+	 * 1e-10. Only relative sizes can tell whether the fit is usable, i.e.
+	 * whether the surface has a maximum. */
 	const double denom_y = c_f * c_f - 4.0 * a_f * b_f;
-	if (std::abs(denom_y) > 1e-10 && std::abs(a_f) > 1e-10) {
-		const double yc = (2.0 * a_f * e_f - c_f * d_f) / denom_y;
-		*y_corr = yc;
-		*x_corr = (-c_f * yc - d_f) / (2.0 * a_f);
-		return true;
-	}
-	if (std::abs(denom_y) > 1e-10 && std::abs(c_f) > 1e-10) {
-		const double yc = (2.0 * a_f * e_f - c_f * d_f) / denom_y;
-		*y_corr = yc;
-		*x_corr = (-2.0 * b_f * yc - e_f) / c_f;
-		return true;
-	}
-	return false;
+	if (!(a_f < 0.0 && b_f < 0.0 && denom_y < -1e-6 * a_f * b_f))
+		return false;
+	*y_corr = (2.0 * a_f * e_f - c_f * d_f) / denom_y;
+	*x_corr = (-c_f * *y_corr - d_f) / (2.0 * a_f);
+	return true;
 }
 
 }  // namespace

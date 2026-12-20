@@ -672,3 +672,37 @@ Test(mpp_align, zero_mean_recovers_shift_under_gradient) {
 	             "plain NCC should be gradient-biased on this fixture "
 	             "(got dy=%g dx=%g)", r_ccorr.dy, r_ccorr.dx);
 }
+
+/* A faint, smooth texture on a bright background: the correlation values
+ * around the peak only differ by about 1e-6. The shift must still be measured
+ * to a fraction of a pixel, not rounded to the nearest one. */
+Test(mpp_align, flat_peak_keeps_sub_pixel_shift) {
+	mpp_config_t cfg;
+	mpp_config_defaults(&cfg);
+	const double dy_true = 1.4, dx_true = -2.3;
+	auto scene = [](double dy, double dx) {
+		cv::Mat m(160, 160, CV_16U);
+		for (int y = 0; y < m.rows; ++y)
+			for (int x = 0; x < m.cols; ++x) {
+				const double v = y - dy, u = x - dx;
+				const double s = std::sin(0.21 * v + 0.07 * u) + std::cos(0.19 * u - 0.05 * v)
+				               + std::sin(0.11 * (u + v));
+				m.at<uint16_t>(y, x) = (uint16_t) std::lround(40000.0 + 150.0 * s);
+			}
+		return m;
+	};
+	cv::Mat ref;
+	scene(0.0, 0.0)(cv::Range(56, 104), cv::Range(56, 104)).convertTo(ref, CV_32F);
+	cv::Mat ref_first(24, 24, CV_32F);
+	for (int y = 0; y < 24; ++y)
+		for (int x = 0; x < 24; ++x)
+			ref_first.at<float>(y, x) = ref.at<float>(2 * y, 2 * x);
+	for (const bool zero_mean : {false, true}) {
+		const auto r = mpp::multilevel_correlation(ref, ref_first, scene(dy_true, dx_true),
+		    56, 104, 56, 104, cfg.frames_gauss_width,
+		    cfg.alignment_points_search_width, true, cv::Mat(), zero_mean);
+		cr_assert(r.success);
+		cr_assert_float_eq(r.dy, -dy_true, 0.25, "zero_mean %d: dy is %g", zero_mean, r.dy);
+		cr_assert_float_eq(r.dx, -dx_true, 0.25, "zero_mean %d: dx is %g", zero_mean, r.dx);
+	}
+}
