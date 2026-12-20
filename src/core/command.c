@@ -2603,6 +2603,9 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 		else if (!g_strcmp0(arg, "-independent")) {
 			data->independent_channels = TRUE;
 		}
+		else if (type == DECONV_RL && !g_strcmp0(arg, "-keepflux")) {
+			data->keep_flux = TRUE;
+		}
 		else if (type == DECONV_RL && !g_strcmp0(arg, "-varying")) {
 			data->varying_psf = TRUE;
 		}
@@ -2640,6 +2643,9 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 	if (error) {
 		return CMD_ARG_ERROR;
 	}
+
+	if (data->keep_flux && data->regtype != REG_WAVELET_GRAD)
+		siril_log_warning(_("-keepflux is only used by the wavelet regularization, ignoring it.\n"));
 
 	// A step size is only used by gradient descent
 	data->rl_method = gradient_descent && !multiplicative ? RL_GD : RL_MULT;

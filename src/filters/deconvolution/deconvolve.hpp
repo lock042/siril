@@ -383,7 +383,7 @@ namespace deconvolve {
 
     // blur is the convolution by the PSF if it varies. Then K is only used for the size of rings
     template <typename T>
-    void rl_deconvolve_fft(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, regtype_t regtype, float stepsize, T noise_threshold = T(0), ringing_criterion<T> *ringing = nullptr, double protection_noise = -1.0, std::unique_ptr<blur_operator<T>> blur = nullptr) {
+    void rl_deconvolve_fft(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, regtype_t regtype, float stepsize, T noise_threshold = T(0), ringing_criterion<T> *ringing = nullptr, double protection_noise = -1.0, std::unique_ptr<blur_operator<T>> blur = nullptr, bool keep_flux = false) {
         assert(K.w % 2);
         assert(K.h % 2);
         double sliceprogress = (double) f.slices_complete / f.total_slices;
@@ -415,7 +415,7 @@ namespace deconvolve {
             w.resize(f);
         std::unique_ptr<regularization::significant_residual<T>> significant;
         if (wavelet)
-            significant = std::make_unique<regularization::significant_residual<T>>(f);
+            significant = std::make_unique<regularization::significant_residual<T>>(f, keep_flux);
         if (keep_previous)
             previous.resize(f);
 

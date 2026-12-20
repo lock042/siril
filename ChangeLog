@@ -73,7 +73,7 @@ siril-1.5.0
 * Improved deconvolution close to the borders of images, where a band half as wide as the PSF was hardly sharpened: the image is now extended with spectral pre-adaptation (Dong, Sroubek and Portilla, IPOL 2022)
 * Made Split Bregman deconvolution about 3 times faster and Wiener deconvolution 1.5 times faster, with about half the memory for Split Bregman
 * Removed the preference for the minimum PSF size to use FFT convolutions (core.fftw_conv_fft_cutoff), which are now always used by Richardson-Lucy deconvolution: the direct method was slower even with small PSFs
-* Added a wavelet regularization to Richardson-Lucy deconvolution (rl -wavelet -sigma=), which sharpens stars without amplifying the noise of the background or changing the flux of faint stars
+* Added a wavelet regularization to Richardson-Lucy deconvolution (rl -wavelet -sigma=), which sharpens stars without amplifying the noise of the background, with an option to preserve the flux of faint stars (-keepflux)
 * Added an option to process the channels of colour images separately in deconvolution, each with its own PSF, in the dialog and with -independent for makepsf, rl, sb, wiener and the sequence commands: it avoids coloured rings around bright stars
 * Improved deconvolution PSFs made from stars, which caused dark rings around them. The profile of stars is now measured on all of them together, and the PSF is narrower than it, for stars to become smaller instead of points
 * Added PSFs that vary across the image to Richardson-Lucy deconvolution, for images whose stars are larger or elongated away from the centre: stars become round and of about the same size everywhere. In the dialog with PSFs from stars, and with -varying for rl, seqrl and makepsf stars

@@ -156,12 +156,14 @@ namespace regularization {
     // split into wavelet scales, and what is below the noise at each scale is removed from it. The
     // algorithm then doesn't fit the noise, whatever the number of iterations.
     // The detail of a star is a bright core with a negative surround, which is weaker. Keeping only the
-    // core would add light to faint stars at each iteration. So details are also kept close to a
+    // core adds light to faint stars at each iteration. With keep_flux, details are also kept close to a
     // significant one, unless they are very weak, and the light of what is removed goes to the next scale.
+    // This leaves more noise and slight dark marks around stars.
     template <typename T>
     class significant_residual {
         static constexpr int SCALES = 5;
-        img_t<T> residual, smoothed, removed;
+        const bool keep_flux;
+        img_t<T> residual, smoothed, removed; // the last one is only used by keep_flux, like the next line
         std::vector<uint8_t> significant; // for each pixel: is there a significant detail close to it on its row?
 
         // Convolution by the B3 spline (1 4 6 4 1) / 16 in both directions, with holes: its points
@@ -203,8 +205,25 @@ namespace regularization {
             });
         }
 
-        // Splits in into out, which is smoother, and details. Adds what is significant in them to sum, and the light of the rest to out.
-        void split_scale(const img_t<T>& in, img_t<T>& out, img_t<T>& sum, int step, T threshold) {
+        // Splits in into out, which is smoother, and details. Adds what is significant in them to sum.
+        static void split_scale(const img_t<T>& in, img_t<T>& out, img_t<T>& sum, int step, T threshold) {
+            const int w = in.w;
+            smooth(in, step, [&](int y, const T *smooth_row) {
+                const T *row = &in[y * w];
+                T *dst = &out[y * w], *acc = &sum[y * w];
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+                for (int x = 0; x < w; x++) {
+                    const T detail = row[x] - smooth_row[x];
+                    dst[x] = smooth_row[x];
+                    acc[x] += std::abs(detail) > threshold ? detail : T(0);
+                }
+            });
+        }
+
+        // The same with keep_flux. Also adds the light of the other details to out.
+        void split_scale_keep_flux(const img_t<T>& in, img_t<T>& out, img_t<T>& sum, int step, T threshold) {
             const int w = in.w, h = in.h, margin = 2 * step;
             smooth(in, step, [&](int y, const T *smooth_row) {
                 const T *row = &in[y * w];
@@ -227,7 +246,7 @@ namespace regularization {
                     }
                 }
             });
-            const T weak = threshold / T(3.5); // the noise level with the default threshold
+            const T weak = threshold / (T(2.5) * KEEP_FLUX_FACTOR); // the noise level with the default threshold
             imgops::for_each_band(h, [&](int start, int end) {
                 // for each column: the number of rows with something significant, from y - margin to y + margin
                 std::vector<int> count(w, 0);
@@ -268,8 +287,15 @@ namespace regularization {
         }
 
     public:
-        explicit significant_residual(const img_t<T>& f) : residual(f.w, f.h), smoothed(f.w, f.h), removed(f.w, f.h), significant(f.size) {
+        // keep_flux needs a higher threshold for the same noise in the background
+        static constexpr T KEEP_FLUX_FACTOR = T(1.4);
+
+        significant_residual(const img_t<T>& f, bool keep_flux) : keep_flux(keep_flux), residual(f.w, f.h), smoothed(f.w, f.h) {
             assert(f.d == 1);
+            if (keep_flux) {
+                removed.resize(f.w, f.h);
+                significant.resize(f.size);
+            }
         }
 
         // Replaces blurred, the blurred estimate, by its ratio with the observed image f without the
@@ -282,11 +308,14 @@ namespace regularization {
             tmp.set_value(T(0));
             img_t<T> *in = &residual, *out = &smoothed;
             for (int scale = 0; scale < SCALES; scale++) {
-                split_scale(*in, *out, tmp, 1 << scale, T(noise[scale]) * threshold);
+                if (keep_flux)
+                    split_scale_keep_flux(*in, *out, tmp, 1 << scale, T(noise[scale]) * threshold * KEEP_FLUX_FACTOR);
+                else
+                    split_scale(*in, *out, tmp, 1 << scale, T(noise[scale]) * threshold);
                 std::swap(in, out);
             }
             // don't amplify what is left where there is no signal
-            const T lowest = std::max(threshold, T(1.e-9));
+            const T lowest = std::max(keep_flux ? threshold * KEEP_FLUX_FACTOR : threshold, T(1.e-9));
             blurred.map(img::max(T(0), T(1) + (tmp + *in) / img::max(lowest, blurred)));
         }
     };

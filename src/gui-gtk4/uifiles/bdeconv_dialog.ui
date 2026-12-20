@@ -188,7 +188,7 @@
     <property name="page-increment">1</property>
     <property name="step-increment">0.1</property>
     <property name="upper">10</property>
-    <property name="value">3.5</property>
+    <property name="value">2.5</property>
   </object>
   <object class="GtkAdjustment" id="bdeconv_stopadjustment">
     <property name="lower">0</property>
@@ -1543,11 +1543,23 @@
                                     <property name="adjustment">bdeconv_noiseadjustment</property>
                                     <property name="digits">1</property>
                                     <property name="focusable">1</property>
-                                    <property name="text">3.5</property>
+                                    <property name="text">2.5</property>
                                     <property name="tooltip-text" translatable="yes">Structures are sharpened if they are above the noise by this number of standard deviations. Lower values sharpen fainter details but also more noise.</property>
-                                    <property name="value">3.5</property>
+                                    <property name="value">2.5</property>
                                     <layout>
                                       <property name="column">1</property>
+                                      <property name="row">2</property>
+                                    </layout>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkCheckButton" id="bdeconv_keepflux">
+                                    <property name="focusable">1</property>
+                                    <property name="label" translatable="yes">Preserve the flux of faint stars</property>
+                                    <property name="tooltip-text" translatable="yes">The wavelet regularization makes the faintest stars up to about 20% too bright. Check this to avoid it if you need to measure stars. Leave it unchecked for the best looking image: with it the background is less clean, and some stars get slight dark marks around them, which noise reduction can make more visible.</property>
+                                    <layout>
+                                      <property name="column">2</property>
+                                      <property name="column-span">2</property>
                                       <property name="row">2</property>
                                     </layout>
                                   </object>

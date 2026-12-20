@@ -100,6 +100,7 @@ EXTERNC typedef struct estk_data {
     regtype_t regtype; // R-L regularization type, one of the _GRAD ones: rl_method selects the form
     gboolean protect_stars; // Richardson-Lucy: prevent dark rings around stars
     float noise_threshold; // for the wavelet regularization: in units of the noise standard deviation
+    gboolean keep_flux; // for the wavelet regularization: do not make faint stars brighter, at the cost of a less clean background
     float airy_diameter;
     float airy_fl;
     float airy_wl;
@@ -162,7 +163,7 @@ EXTERNC float *estimate_kernel(estk_data *args, int max_threads);
 EXTERNC float *gf_estimate_kernel(estk_data *args, int max_threads);
 EXTERNC float *estimate_kernel_from_stars(estk_data *args, int channels);
 EXTERNC int split_bregman(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int iters, int max_threads);
-EXTERNC int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold, int protect_stars, const psf_field *field, int field_x, int field_y);
+EXTERNC int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold, int keep_flux, int protect_stars, const psf_field *field, int field_x, int field_y);
 /* PSF that varies, from the stars of args->fit. Returns NULL if there are not enough of them. *kernel gets the average PSF, of size args->ks */
 EXTERNC psf_field *make_psf_field(estk_data *args, int channels, float **kernel);
 EXTERNC psf_field *psf_field_ref(psf_field *field);

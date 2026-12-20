@@ -29,9 +29,10 @@
 
 // Pixels that slices share with their neighbours, on each side, for seams not to be visible: pixels
 // beyond the borders of a slice are unknown, which deconvolution spreads by about the width of the PSF.
-// The largest scale of the wavelet regularization reaches 156 pixels away: it smooths twice, 62 pixels each, and looks for significant details 32 pixels away.
-static int slice_overlap(int kernelsize, bool wavelet = false) {
-    return std::max(2 * kernelsize, wavelet ? 160 : 0);
+// The largest scale of the wavelet regularization reaches 62 pixels away. To keep the flux it smooths twice
+// and looks for significant details 32 pixels away, which makes 156.
+static int slice_overlap(int kernelsize, bool wavelet = false, bool keep_flux = false) {
+    return std::max(2 * kernelsize, wavelet ? (keep_flux ? 160 : 64) : 0);
 }
 
 // Multiplicative Richardson-Lucy multiplies the estimate by positive numbers: it diverges if some
@@ -121,13 +122,13 @@ extern "C" int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans
     return 0;
 } CATCH_OUT_OF_MEMORY(1)
 
-extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold, int protect_stars, const psf_field *field, int field_x, int field_y) try {
+extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold, int keep_flux, int protect_stars, const psf_field *field, int field_x, int field_y) try {
     const bool varying = field && field->channels == (int) nchans;
     const bool regularized = regtype != REG_NONE_GRAD && regtype != REG_NONE_MULT;
     const bool wavelet = regtype == REG_WAVELET_GRAD || regtype == REG_WAVELET_MULT;
     // slice, est, ratio, 2 half spectra and FFTW's work buffer, then the buffers of the regularisation, stopping criterion and protection of stars
     // A PSF that varies needs the spectra of blocks and temporary images
-    const int num_copies_required = 6 + (varying ? 3 : 0) + (regularized ? 1 : 0) + (wavelet ? 4 : 0) + (stopcriterion_active == 1 ? 2 : 0) + (protect_stars ? 2 : 0);
+    const int num_copies_required = 6 + (varying ? 3 : 0) + (regularized ? 1 : 0) + (wavelet ? (keep_flux ? 4 : 2) : 0) + (stopcriterion_active == 1 ? 2 : 0) + (protect_stars ? 2 : 0);
     img_t<float>::use_threading(max_threads);
     img_t<float> u;
     const size_t npixels = (size_t) rx * ry;
@@ -152,14 +153,14 @@ extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsig
 
         typedef img_t<float>::SliceRegion region;
         const double protection_noise = protect_stars ? noise : -1.0;
-        const int overlap = std::max(slice_overlap(kernelsize, wavelet), protect_stars ? deconvolve::star_protection<float>::reach(ring_psf) : 0);
+        const int overlap = std::max(slice_overlap(kernelsize, wavelet, keep_flux), protect_stars ? deconvolve::star_protection<float>::reach(ring_psf) : 0);
         deconvolve::ringing_criterion<float> ringing = { stopcriterion, noise, max_iterations };
         auto solve = [&](img_t<float>& x, const region& counted, int iterations, deconvolve::ringing_criterion<float> *criterion) {
             std::unique_ptr<deconvolve::blur_operator<float>> blur;
             if (varying)
                 blur = std::make_unique<deconvolve::varying_blur<float>>(*field, c, x.w, x.h,
                         field_x + counted.image_x - counted.x, field_y + counted.image_y - counted.y);
-            deconvolve::rl_deconvolve_fft<float>(x, x, ring_psf, 2.f / lambda, iterations, regtype, stepsize, threshold, criterion, protection_noise, std::move(blur));
+            deconvolve::rl_deconvolve_fft<float>(x, x, ring_psf, 2.f / lambda, iterations, regtype, stepsize, threshold, criterion, protection_noise, std::move(blur), keep_flux);
         };
         if (stop_early) {
             // The limit is relative to the whole image: if there are slices, start by measuring all of them

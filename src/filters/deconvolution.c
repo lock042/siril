@@ -186,7 +186,8 @@ void reset_conv_args(estk_data* args) {
 	args->rl_method = RL_MULT;
 	args->stepsize = 0.001f;
 	args->regtype = REG_WAVELET_GRAD;
-	args->noise_threshold = 3.5f;
+	args->noise_threshold = 2.5f;
+	args->keep_flux = FALSE;
 	args->protect_stars = TRUE;
 }
 
@@ -631,7 +632,7 @@ gchar *deconvolve_log_hook(gpointer p, log_hook_detail detail) {
 									alpha, args->finaliters,
 									args->regtype == REG_TV_GRAD ? _("total variation") :
 											args->regtype == REG_FH_GRAD ? _("Frobenius of Hessian") :
-											args->regtype == REG_WAVELET_GRAD ? _("wavelet") : _("No"),
+											args->regtype == REG_WAVELET_GRAD ? (args->keep_flux ? _("flux-preserving wavelet") : _("wavelet")) : _("No"),
 									  ss_string,
 									  args->protect_stars ? _(", stars protected from ringing") : "");
 				g_free(ss_string);
@@ -656,7 +657,7 @@ gchar *deconvolve_log_hook(gpointer p, log_hook_detail detail) {
 									alpha, args->finaliters,
 									args->regtype == REG_TV_GRAD ? _("TV") :
 											args->regtype == REG_FH_GRAD ? _("FoH") :
-											args->regtype == REG_WAVELET_GRAD ? _("wavelet") : _("no"),
+											args->regtype == REG_WAVELET_GRAD ? (args->keep_flux ? _("flux-preserving wavelet") : _("wavelet")) : _("no"),
 									ss_string,
 									args->protect_stars ? _(", stars protected from ringing") : "");
 				g_free(ss_string);
@@ -886,7 +887,7 @@ gpointer deconvolve(gpointer p) {
 				// args are shared by the images of a sequence: don't change them
 				const regtype_t regtype = args->rl_method == RL_MULT && args->regtype < REG_TV_MULT ?
 						args->regtype + REG_TV_MULT : args->regtype;
-				retval = fft_richardson_lucy(args->fdata, args->rx,args->ry, args->nchans, kernel, args->ks, args->kchans, args->alpha, args->finaliters, args->stopcriterion, com.fftw_max_thread, regtype, args->stepsize, args->stopcriterion_active, args->noise_threshold, args->protect_stars, field, field_x, field_y);
+				retval = fft_richardson_lucy(args->fdata, args->rx,args->ry, args->nchans, kernel, args->ks, args->kchans, args->alpha, args->finaliters, args->stopcriterion, com.fftw_max_thread, regtype, args->stepsize, args->stopcriterion_active, args->noise_threshold, args->keep_flux, args->protect_stars, field, field_x, field_y);
 				break;
 			case DECONV_WIENER:
 				retval = wienerdec(args->fdata, args->rx, args->ry, args->nchans, kernel, args->ks, args->kchans, args->auto_alpha ? 0.f : args->alpha, com.fftw_max_thread);
