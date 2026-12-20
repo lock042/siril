@@ -77,22 +77,125 @@ static void log_channel(unsigned c, unsigned nchans) {
         siril_log_message(_("Deconvolution of channel #%u...\n"), c);
 }
 
-// The best alpha for the Wiener filter and Split Bregman is inversely proportional to the noise of the
-// image, whose maximum is 1. The limit only matters for very clean images, where higher values bring
-// little and noise may be underestimated.
-static double alpha_from_noise(double noise, double factor) {
-    static constexpr double MAX_ALPHA = 10000.0;
-    const double alpha = std::min(MAX_ALPHA, std::max(1.0, factor / std::max(noise, 1e-9)));
+static double log_alpha(double noise, double alpha) {
     if (sequence_is_running == 0)
         siril_log_message(_("Noise level %.2e, using alpha = %.0f\n"), noise, alpha);
     return alpha;
+}
+
+// The best alpha for Split Bregman is inversely proportional to the noise of the image, whose maximum
+// is 1. The limit only matters for very clean images, where higher values bring little and noise may be
+// underestimated.
+static double split_bregman_alpha(double noise) {
+    static constexpr double NOISE_FACTOR = 2.0, MAX_ALPHA = 10000.0;
+    return log_alpha(noise, std::min(MAX_ALPHA, std::max(1.0, NOISE_FACTOR / std::max(noise, 1e-9))));
+}
+
+// The best alpha for the Wiener filter depends a lot on the PSF too. The error of the result is estimated
+// from the power spectrum of the image: the details that are lost, plus the noise that is amplified.
+// Where the spectrum of the image is below the noise, it is extrapolated with a power law.
+// This is only right if the PSF is exact. It never is, and high values then cover the image in ripples,
+// even without noise: the limit prefers a slightly soft result.
+static double wiener_alpha(const img_t<float>& f, const img_t<float>& K, double noise) {
+    static constexpr double MAX_ALPHA = 100.0;
+    static constexpr int TILE = 256, MAX_TILES = 8; // at most, in each direction
+    const int n = std::min(TILE, std::min(f.w, f.h) / 2 * 2);
+    if (n < 32 || K.w > n || K.h > n)
+        return log_alpha(noise, std::min(MAX_ALPHA, std::max(1.0, 0.03 / std::max(noise, 1e-9))));
+    const int hn = n / 2 + 1, nb_radii = n / 2;
+    img_t<float> tile(n, n);
+    img_t<std::complex<float>> freq(hn, n);
+    const fft::real_plan plan(tile, freq, FFTW_ESTIMATE, 1);
+
+    // Averages at each distance from the zero frequency
+    std::vector<double> count(nb_radii), image(nb_radii), response(nb_radii);
+    auto accumulate = [&](std::vector<double>& sums, double scale) {
+        for (int y = 0; y < n; y++) {
+            for (int x = 0; x < hn; x++) {
+                const int radius = std::lround(std::hypot(x, std::min(y, n - y)));
+                if (radius < nb_radii)
+                    sums[radius] += scale * std::norm(freq(x, y));
+            }
+        }
+    };
+    for (int y = 0; y < n; y++)
+        for (int x = 0; x < hn; x++)
+            freq(x, y) = 1.f;
+    accumulate(count, 1.0);
+    tile.padcirc(K);
+    const double Ksum = K.sum();
+    plan.forward(tile, freq);
+    accumulate(response, 1.0 / (Ksum * Ksum));
+
+    std::vector<float> window(n);
+    double power = 0.0;
+    for (int i = 0; i < n; i++) {
+        window[i] = 0.5 - 0.5 * std::cos(2.0 * M_PI * i / n);
+        power += window[i] * window[i];
+    }
+    const int nx = std::min(MAX_TILES, std::max(1, (f.w + n / 2) / n));
+    const int ny = std::min(MAX_TILES, std::max(1, (f.h + n / 2) / n));
+    for (int t = 0; t < nx * ny; t++) {
+        const int x0 = nx > 1 ? (long) (f.w - n) * (t % nx) / (nx - 1) : (f.w - n) / 2;
+        const int y0 = ny > 1 ? (long) (f.h - n) * (t / nx) / (ny - 1) : (f.h - n) / 2;
+        double mean = 0.0;
+        for (int y = 0; y < n; y++)
+            for (int x = 0; x < n; x++)
+                mean += f(x0 + x, y0 + y);
+        mean /= (double) n * n;
+        for (int y = 0; y < n; y++)
+            for (int x = 0; x < n; x++)
+                tile(x, y) = (f(x0 + x, y0 + y) - mean) * window[x] * window[y];
+        plan.forward(tile, freq);
+        accumulate(image, 1.0 / (power * power * nx * ny)); // noise^2 for white noise
+    }
+
+    // Power of the sharp image, up to the radius where the noise dominates
+    const double variance = noise * noise;
+    std::vector<double> sharp(nb_radii);
+    int end = 0;
+    for (int r = 0; r < nb_radii; r++) {
+        image[r] /= count[r];
+        response[r] = std::max(response[r] / count[r], 1e-12);
+        sharp[r] = std::max(image[r] - variance, 0.0) / response[r];
+        if (end == 0 && r >= 5 && image[r] < 2.0 * variance)
+            end = r;
+    }
+    if (end == 0)
+        end = nb_radii;
+    double s = 0.0, sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
+    for (int r = std::max(2, end / 3); r < end; r++) {
+        const double x = std::log(r), y = std::log(std::max(sharp[r], 1e-30));
+        s += count[r];
+        sx += count[r] * x;
+        sy += count[r] * y;
+        sxx += count[r] * x * x;
+        sxy += count[r] * x * y;
+    }
+    const double slope = (s * sxy - sx * sy) / (s * sxx - sx * sx), level = (sy - slope * sx) / s;
+    for (int r = end; r < nb_radii; r++)
+        sharp[r] = std::exp(level + slope * std::log(r));
+
+    double best = 1.0, least = std::numeric_limits<double>::max();
+    for (int i = 0; i <= 40; i++) {
+        const double alpha = std::pow(MAX_ALPHA, i / 40.0), ratio = 1.0 / alpha;
+        double error = 0.0;
+        for (int r = 1; r < nb_radii; r++) {
+            const double gain = (1.0 + ratio) / (response[r] + ratio), lost = 1.0 - response[r] * gain;
+            error += count[r] * (lost * lost * sharp[r] + response[r] * gain * gain * variance);
+        }
+        if (error < least) {
+            least = error;
+            best = alpha;
+        }
+    }
+    return log_alpha(noise, best);
 }
 
 // sigma is 1 / alpha, or 0 to set alpha from the noise of each channel
 extern "C" int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float sigma, int max_threads) try {
     // slice, image, 2 half spectra and FFTW's work buffer
     const int num_copies_required = 5;
-    static constexpr double NOISE_FACTOR = 0.03;
     img_t<float>::use_threading(max_threads);
     img_t<float> u;
     for (unsigned c = 0 ; c < nchans ; c++) {
@@ -108,7 +211,7 @@ extern "C" int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans
             f.map(f / max);
         // measured on the whole image to be the same for all slices
         const boundary::image_model model = boundary::measure(f, K);
-        const float ratio = sigma > 0.f ? sigma : 1.0 / alpha_from_noise(model.noise, NOISE_FACTOR);
+        const float ratio = sigma > 0.f ? sigma : 1.0 / wiener_alpha(f, K, model.noise);
         process_extended(f, u, K, model, kernelsize, num_copies_required, slice_overlap(kernelsize),
                 [&K, ratio](img_t<float>& x, const img_t<float>::SliceRegion&) {
             deconvolve::wiener_deconvolve(x, x, K, ratio);
@@ -231,7 +334,6 @@ extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsig
 extern "C" int split_bregman(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int iters, int max_threads) try {
     // slice, image, 2 half spectra, half an image for the PSF and FFTW's work buffer
     const int num_copies_required = 6;
-    static constexpr double NOISE_FACTOR = 2.0;
     img_t<float>::use_threading(max_threads);
     img_t<float> u;
     for (unsigned c = 0 ; c < nchans ; c++) {
@@ -247,7 +349,7 @@ extern "C" int split_bregman(float *fdata, unsigned rx, unsigned ry, unsigned nc
             f.map(f / max);
         // measured on the whole image to be the same for all slices
         const boundary::image_model model = boundary::measure(f, K);
-        const float inv_alpha = lambda > 0.f ? lambda : 1.0 / alpha_from_noise(model.noise, NOISE_FACTOR);
+        const float inv_alpha = lambda > 0.f ? lambda : 1.0 / split_bregman_alpha(model.noise);
         process_extended(f, u, K, model, kernelsize, num_copies_required, slice_overlap(kernelsize),
                 [&K, inv_alpha, iters](img_t<float>& x, const img_t<float>::SliceRegion&) {
             deconvolve::sb_deconvolve(x, x, K, 2.f / inv_alpha, 1.f, 2.f * std::sqrt(2.f), 256.f, iters);

@@ -572,7 +572,7 @@ static img_t<float> make_noise(int w, int h, float sigma) {
 	return noise;
 }
 
-// Without alpha, the Wiener filter must sharpen the image according to its noise
+// Without alpha, the Wiener filter must be close to its best result up to the limit of 100, whatever the noise
 Test(deconvolution, wiener_automatic_alpha) {
 	const int w = 192, h = 160, ks = 11;
 	img_t<float> sharp(w, h), K(ks, ks);
@@ -585,7 +585,7 @@ Test(deconvolution, wiener_automatic_alpha) {
 			K(x, y) = std::exp(-((x - 5) * (x - 5) + (y - 5) * (y - 5)) / 4.f);
 	K.map(K / K.sum());
 	const img_t<float> blurred = circular(sharp, K, 1);
-	for (float sigma : { 0.0005f, 0.003f }) {
+	for (float sigma : { 0.0005f, 0.015f }) {
 		const img_t<float> noise = make_noise(w, h, sigma);
 		auto error = [&](float inv_alpha) {
 			img_t<float> x(w, h);
@@ -599,6 +599,10 @@ Test(deconvolution, wiener_automatic_alpha) {
 			return std::sqrt(sum);
 		};
 		const double initial = error(-1.f), found = error(0.f); // not deconvolved, and with the automatic alpha
+		double best = initial;
+		for (float alpha : { 1.f, 3.f, 10.f, 30.f, 100.f })
+			best = std::min(best, error(1.f / alpha));
+		cr_assert(found < 1.1 * best, "noise %g: error %g, best %g", sigma, found, best);
 		cr_assert(found < initial, "noise %g: error %g, from %g", sigma, found, initial);
 	}
 }
