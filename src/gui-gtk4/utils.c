@@ -1143,6 +1143,17 @@ void siril_drop_down_append_text(GtkDropDown *dd, const gchar *text) {
 	gtk_string_list_append(sl, text);
 }
 
+gchar *siril_menu_escape_underscores(const gchar *label) {
+	if (!label) return NULL;
+	GString *out = g_string_new(NULL);
+	for (const gchar *c = label; *c; c++) {
+		if (*c == '_')
+			g_string_append_c(out, '_');
+		g_string_append_c(out, *c);
+	}
+	return g_string_free(out, FALSE);
+}
+
 const gchar *siril_seqlist_none_text(void) {
 	return _("(None)");
 }

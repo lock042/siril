@@ -635,7 +635,9 @@ static void append_script_entries(const gchar *display_name, const gchar *full_p
 
 	add_to_script_search_list(display_name, full_path);
 
-	GMenuItem *run = g_menu_item_new(display_name, NULL);
+	gchar *menu_label = siril_menu_escape_underscores(display_name);
+	GMenuItem *run = g_menu_item_new(menu_label, NULL);
+	g_free(menu_label);
 	g_menu_item_set_action_and_target_value(run, "win.script-execute",
 	                                        g_variant_new_string(full_path));
 	if (match_ssf) {
@@ -697,7 +699,9 @@ static void finalize_py_submenu_order(GMenu *menu_py, GHashTable *py_submenus) {
 		for (guint i = 0; i < rest->len; i++) {
 			const gchar *label = g_ptr_array_index(rest, i);
 			GMenu *sub = (GMenu *)g_hash_table_lookup(py_submenus, label);
-			g_menu_append_submenu(alpha, label, G_MENU_MODEL(sub));
+			gchar *menu_label = siril_menu_escape_underscores(label);
+			g_menu_append_submenu(alpha, menu_label, G_MENU_MODEL(sub));
+			g_free(menu_label);
 		}
 		g_menu_append_section(menu_py, NULL, G_MENU_MODEL(alpha));
 		g_object_unref(alpha);
