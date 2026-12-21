@@ -155,7 +155,19 @@ int asinhlut(fits *fit, float beta, float offset, gboolean human_luminance, clip
 					k[i] = m > 1.f ? k[i] / m : k[i];
 				}
 			}
+			gboolean blend_block = blend;
 			if (blend) {
+				/* the blend only changes pixels with a stretched channel
+				 * above 1: without any, it is the same as clipping */
+#pragma omp simd
+				for (int i = 0; i < n; i++)
+					x[i] = fast_maxf(prime[0][i] * k[i], fast_maxf(prime[1][i] * k[i], prime[2][i] * k[i]));
+				float m = 0.f;
+				for (int i = 0; i < n; i++)
+					m = fast_maxf(x[i], m);
+				blend_block = m > 1.f;
+			}
+			if (blend_block) {
 				/* Where the stretch of the luminance takes a channel above 1,
 				 * mix it with the stretch of the separate channels so that the
 				 * largest one is 1. */

@@ -54,7 +54,7 @@ Test(stretch, fast_math_accuracy) {
 	for (float x = 1e-20f; x < 1e15f; x *= 1.0137f)
 		cr_assert(fabsf(fast_asinhf(x) / asinhf(x) - 1.f) < 5e-7f, "asinh(%g)", x);
 	cr_assert_eq(fast_asinhf(0.f), 0.f);
-	cr_assert(isfinite(fast_logf(0.f)) && isfinite(fast_logf(-1.f)));
+	cr_assert(isfinite(fast_logf(0.f)) && isfinite(fast_logf(-1.f)) && isfinite(fast_logf(1e-44f)));
 	cr_assert(isfinite(fast_expf(1e30f)) && isfinite(fast_expf(-1e30f)));
 }
 
@@ -123,6 +123,127 @@ Test(stretch, ght_matches_scalar_formula) {
 				}
 }
 
+/* fast_logf() and fast_powf() need normal arguments: check that the stretches
+ * never give them anything smaller, whatever the pixel values and parameters. */
+Test(stretch, ght_log_arguments_are_normal) {
+	const float Bs[] = { -5.f, -1.5f, -0.5f, 0.5f, 5.f, 15.f }, Ds[] = { 0.01f, 0.5f, 5.f, 50.f };
+	const float LPs[] = { 0.f, 0.05f, 0.3f }, SPs[] = { 0.f, 0.001f, 0.2f, 0.5f, 0.99f }, HPs[] = { 0.8f, 1.f };
+	for (int type = STRETCH_PAYNE_NORMAL; type <= STRETCH_PAYNE_INVERSE; type++)
+	for (int b = 0; b < 6; b++) for (int d = 0; d < 4; d++)
+	for (int l = 0; l < 3; l++) for (int s = 0; s < 5; s++) for (int h = 0; h < 2; h++) {
+		const float LP = LPs[l], SP = SPs[s], HP = HPs[h];
+		if (LP > SP || SP > HP)
+			continue;
+		ght_compute_params c = { 0 };
+		GHTsetup(&c, Bs[b], Ds[d], LP, SP, HP, type);
+		const float T1 = type ? c.LPT : LP, T2 = type ? c.SPT : SP, T3 = type ? c.HPT : HP;
+		for (int i = 0; i <= 10000; i++) {
+			const float x = i / 10000.f;
+			if (x < T1 || x >= T3)
+				continue;
+			const float arg = x < T2 ? c.c2 + c.d2 * x : c.c3 + c.d3 * x;
+			cr_assert(arg >= 1e-3f, "type %d B %g D %g LP %g SP %g HP %g x %g: %g",
+			          type, Bs[b], Ds[d], LP, SP, HP, x, arg);
+		}
+	}
+}
+
+/* Blocks of values all below the start or all above the end of the stretched
+ * part take a shortcut: check them. */
+Test(stretch, ght_linear_parts) {
+	com.max_thread = 1;
+	float *in = malloc(3 * 1024 * sizeof(float)), *out = malloc(3 * 1024 * sizeof(float));
+	for (int type = STRETCH_PAYNE_NORMAL; type <= STRETCH_INVASINH; type++) {
+		ght_params p = { .B = 5.f, .D = 5.f, .LP = 0.1f, .SP = 0.2f, .HP = 0.7f, .stretchtype = type,
+			.do_red = TRUE, .do_green = TRUE, .do_blue = TRUE, .payne_colourstretchmodel = COL_INDEP };
+		ght_compute_params c = { 0 };
+		GHTsetup(&c, p.B, p.D, p.LP, p.SP, p.HP, p.stretchtype);
+		const gboolean inverse = type == STRETCH_PAYNE_INVERSE || type == STRETCH_INVASINH;
+		const float T1 = inverse ? c.LPT : p.LP, T3 = inverse ? c.HPT : p.HP;
+		for (int i = 0; i < 1024; i++) {
+			in[i] = T1 * i / 1024.f;		/* all below */
+			in[1024 + i] = T3 + (1.f - T3) * i / 1023.f;	/* all above */
+			in[2048 + i] = (float) i / 1023.f;	/* all */
+		}
+		apply_linked_ght_to_fbuf_indep(in, out, 1024, 3, &p, FALSE);
+		for (int i = 0; i < 3 * 1024; i++) {
+			const float ref = GHTp(in[i], &p, &c);
+			cr_assert(fabsf(out[i] - ref) < 2e-6f + 2e-6f * fabsf(ref),
+			          "type %d: f(%g) = %.8g, expected %.8g", type, in[i], out[i], ref);
+		}
+	}
+	free(in);
+	free(out);
+}
+
+/* With a channel left alone, it must not limit the stretch of the others, and
+ * black must stay black. */
+Test(stretch, ght_luminance_ignores_channels_left_alone) {
+	com.max_thread = 1;
+	float *in = make_ramp(3), *out = malloc(3 * N * sizeof(float));
+	/* black in the selected channels, white in the other one */
+	in[0] = in[2 * N] = 0.f;
+	in[N] = 1.f;
+	for (int mode = CLIP; mode <= RESCALEGLOBAL; mode++) {
+		ght_params p = { .B = 5.f, .D = 5.f, .SP = 0.1f, .HP = 1.f, .stretchtype = STRETCH_PAYNE_NORMAL,
+			.do_red = TRUE, .do_green = FALSE, .do_blue = TRUE,
+			.payne_colourstretchmodel = COL_EVENLUM, .clip_mode = mode };
+		ght_compute_params c = { 0 };
+		GHTsetup(&c, p.B, p.D, p.LP, p.SP, p.HP, p.stretchtype);
+		fits fi = { 0 }, fo = { 0 };
+		fi.type = fo.type = DATA_FLOAT;
+		fi.rx = fo.rx = fi.naxes[0] = fo.naxes[0] = N;
+		fi.ry = fo.ry = fi.naxes[1] = fo.naxes[1] = 1;
+		fi.naxes[2] = fo.naxes[2] = 3;
+		fi.fdata = in;
+		fo.fdata = out;
+		apply_linked_ght_to_fits(&fi, &fo, &p, FALSE);
+		float outmax = 0.f;
+		for (int i = 0; i < N; i++) {
+			const float lum = 0.5f * in[i] + 0.5f * in[2 * N + i];
+			const float k = lum > 0.f ? GHTp(lum, &p, &c) / lum : 0.f;
+			cr_assert_eq(out[N + i], in[N + i]);
+			outmax = fmaxf(outmax, fmaxf(out[i], out[2 * N + i]));
+			if (mode == RESCALEGLOBAL)
+				continue;
+			const float m = fmaxf(in[i] * k, in[2 * N + i] * k);
+			const float scale = mode == RESCALE && m > 1.f ? 1.f / m : 1.f;
+			for (int ch = 0; ch < 3; ch += 2) {
+				const float ref = mode == RGBBLEND && m > 1.f ? out[ch * N + i] : fminf(1.f, in[ch * N + i] * k * scale);
+				cr_assert(fabsf(out[ch * N + i] - ref) < 4e-6f, "mode %d: %.8g, expected %.8g", mode, out[ch * N + i], ref);
+			}
+		}
+		cr_assert_eq(out[0], 0.f, "mode %d", mode);
+		cr_assert_eq(out[2 * N], 0.f, "mode %d", mode);
+		cr_assert(outmax > 0.999f && outmax < 1.000001f, "mode %d: largest value %g", mode, outmax);
+
+		/* the same in 16 bits */
+		WORD *win = malloc(3 * N * sizeof(WORD)), *wout = malloc(3 * N * sizeof(WORD));
+		for (int i = 0; i < 3 * N; i++)
+			win[i] = (WORD) (in[i] * USHRT_MAX_SINGLE + 0.5f);
+		fi.type = fo.type = DATA_USHORT;
+		fi.data = win;
+		fo.data = wout;
+		for (int ch = 0; ch < 3; ch++) {
+			fi.pdata[ch] = win + ch * N;
+			fo.pdata[ch] = wout + ch * N;
+		}
+		apply_linked_ght_to_fits(&fi, &fo, &p, FALSE);
+		WORD wmax = 0;
+		for (int i = 0; i < N; i++) {
+			cr_assert_eq(wout[N + i], win[N + i]);
+			wmax = max(wmax, max(wout[i], wout[2 * N + i]));
+		}
+		cr_assert_eq(wout[0], 0, "mode %d", mode);
+		cr_assert_eq(wout[2 * N], 0, "mode %d", mode);
+		cr_assert(wmax >= 65500, "mode %d: largest value %d", mode, wmax);
+		free(win);
+		free(wout);
+	}
+	free(in);
+	free(out);
+}
+
 Test(stretch, ght_without_stretch_is_identity) {
 	com.max_thread = 1;
 	float *in = make_ramp(3), *out = malloc(3 * N * sizeof(float));
@@ -158,8 +279,12 @@ Test(stretch, asinh_matches_scalar_formula) {
 	}
 
 	/* RGBBLEND: the same where nothing is clipped, otherwise a mix of the
-	 * stretches of the luminance and of the channels that reaches 1 */
+	 * stretches of the luminance and of the channels that reaches 1. The
+	 * first two blocks are dark, to check the blocks that have no clipping. */
 	int blended = 0;
+	for (int c = 0; c < 3; c++)
+		for (int i = 0; i < 2048; i++)
+			in[c * N + i] = offset + 0.01f * in[c * N + i];
 	memcpy(buf, in, 3 * N * sizeof(float));
 	cr_assert_eq(asinhlut(&f, beta, offset, TRUE, RGBBLEND), 0);
 	for (int i = 0; i < N; i++) {

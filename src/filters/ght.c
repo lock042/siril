@@ -372,16 +372,40 @@ static void ght_eval_block(const float *in, float *out, int n, const ght_params 
 	const float a2 = c->a2, b2 = c->b2, c2 = c->c2, d2 = c->d2, e2 = c->e2;
 	const float a3 = c->a3, b3 = c->b3, c3 = c->c3, d3 = c->d3;
 
+	/* Blocks entirely in one of the linear parts, such as dark background
+	 * below LP, only need that part. */
+	int nlow = 0, nhigh = 0;
+#pragma omp simd reduction(+:nlow, nhigh)
+	for (int i = 0; i < n; i++) {
+		nlow += in[i] < T1;
+		nhigh += in[i] >= T3;
+	}
+
 #define GHT_LOOP(low_part, middle_part, high_part) \
-	_Pragma("omp simd") \
-	for (int i = 0; i < n; i++) { \
-		const float x = in[i]; \
-		const float a = x < T2 ? a2 : a3, b = x < T2 ? b2 : b3; \
-		const float cc = x < T2 ? c2 : c3, d = x < T2 ? d2 : d3; \
-		const float low = low_part, middle = middle_part, high = high_part; \
-		float y = x < T3 ? middle : high; \
-		y = x < T1 ? low : y; \
-		out[i] = y; \
+	if (nlow == n) { \
+		_Pragma("omp simd") \
+		for (int i = 0; i < n; i++) { \
+			const float x = in[i]; \
+			out[i] = low_part; \
+		} \
+	} else if (nhigh == n) { \
+		_Pragma("omp simd") \
+		for (int i = 0; i < n; i++) { \
+			const float x = in[i]; \
+			out[i] = high_part; \
+		} \
+	} else { \
+		_Pragma("omp simd") \
+		for (int i = 0; i < n; i++) { \
+			const float x = in[i]; \
+			const float a = x < T2 ? a2 : a3, b = x < T2 ? b2 : b3; \
+			const float cc = x < T2 ? c2 : c3, d = x < T2 ? d2 : d3; \
+			(void) d; \
+			const float low = low_part, middle = middle_part, high = high_part; \
+			float y = x < T3 ? middle : high; \
+			y = x < T1 ? low : y; \
+			out[i] = y; \
+		} \
 	}
 
 	if (type == STRETCH_LINEAR) {
@@ -397,16 +421,9 @@ static void ght_eval_block(const float *in, float *out, int n, const ght_params 
 		         a4 + b4 * x)
 	} else if (type == STRETCH_INVASINH) {
 		const float inv_b1 = 1.f / b1, inv_b4 = 1.f / b4;
-#pragma omp simd
-		for (int i = 0; i < n; i++) {
-			const float x = in[i];
-			const float a = x < T2 ? a2 : a3, b = x < T2 ? b2 : b3, cc = x < T2 ? c2 : c3;
-			const float ex = fast_expf((a - x) / b);
-			const float middle = e2 - (ex - 1.0f / ex) / (2.0f * cc);
-			float y = x < T3 ? middle : (x - a4) * inv_b4;
-			y = x < T1 ? (x - a1) * inv_b1 : y;
-			out[i] = y;
-		}
+		GHT_LOOP((x - a1) * inv_b1,
+		         ({ const float ex = fast_expf((a - x) / b); e2 - (ex - 1.0f / ex) / (2.0f * cc); }),
+		         (x - a4) * inv_b4)
 	} else if (B != 0.0f && B != -1.0f) {
 		/* e2 == e3 */
 		GHT_LOOP(b1 * x, a + b * fast_powf(cc + d * x, e2), a4 + b4 * x)
@@ -422,6 +439,22 @@ static void clamp01_block(const float *in, float *out, int n) {
 #pragma omp simd
 	for (int i = 0; i < n; i++)
 		out[i] = clamp01f(in[i]);
+}
+
+/* m: largest stretched value of the selected channels. The others are left
+ * as they are, so they must not limit the stretch. */
+static void stretched_max_block(float f[3][GHT_BLOCK], const float *k, const gboolean *do_channel, float *m, int n) {
+	const float w0 = do_channel[0] ? 1.f : 0.f, w1 = do_channel[1] ? 1.f : 0.f, w2 = do_channel[2] ? 1.f : 0.f;
+#pragma omp simd
+	for (int i = 0; i < n; i++)
+		m[i] = fast_maxf(w0 * f[0][i], fast_maxf(w1 * f[1][i], w2 * f[2][i])) * k[i];
+}
+
+static float max_block(const float *m, int n) {
+	float max = 0.f;
+	for (int i = 0; i < n; i++)
+		max = fast_maxf(m[i], max);
+	return max;
 }
 
 void apply_linked_ght_to_fbuf_lum(float* fbuf, float* out, size_t layersize, size_t nchans, ght_params *params, gboolean multithreaded) {
@@ -495,20 +528,29 @@ void apply_linked_ght_to_fbuf_lum(float* fbuf, float* out, size_t layersize, siz
 			for (int i = 0; i < n; i++)
 				fbar[i] = factor_red * f[0][i] + factor_green * f[1][i] + factor_blue * f[2][i];
 			ght_eval_block(fbar, k, n, params, &compute_params);
+			/* black stays black, whatever the rounding of the stretch at 0 */
 #pragma omp simd
-			for (int i = 0; i < n; i++)
-				k[i] /= fast_maxf(fbar[i], FLT_MIN);
+			for (int i = 0; i < n; i++) {
+				const float gain = k[i] / fast_maxf(fbar[i], FLT_MIN);
+				k[i] = fbar[i] > 0.f ? gain : 0.f;
+			}
 
 			if (find_max) {
-#pragma omp simd
-				for (int i = 0; i < n; i++)
-					fbar[i] = fast_maxf(f[0][i] * k[i], fast_maxf(f[1][i] * k[i], f[2][i] * k[i]));
-				for (int i = 0; i < n; i++)
-					globalmax = fast_maxf(fbar[i], globalmax);
+				stretched_max_block(f, k, do_channel, fbar, n);
+				globalmax = fast_maxf(max_block(fbar, n), globalmax);
 				continue;
 			}
 
-			switch (clip_mode) {
+			clip_mode_t mode = clip_mode;
+			if (mode == RGBBLEND) {
+				/* the blend only changes pixels with a stretched channel
+				 * above 1: without any, it is the same as clipping */
+				stretched_max_block(f, k, do_channel, fbar, n);
+				if (max_block(fbar, n) <= 1.f)
+					mode = CLIP;
+			}
+
+			switch (mode) {
 			case CLIP:
 				for (int chan = 0; chan < 3; chan++) {
 					if (!do_channel[chan]) continue;
@@ -519,6 +561,7 @@ void apply_linked_ght_to_fbuf_lum(float* fbuf, float* out, size_t layersize, siz
 				break;
 
 			case RGBBLEND: {
+				const float w[3] = { do_channel[0] ? 1.f : 0.f, do_channel[1] ? 1.f : 0.f, do_channel[2] ? 1.f : 0.f };
 				float tf[3][GHT_BLOCK];
 				for (int chan = 0; chan < 3; chan++) {
 					if (do_channel[chan])
@@ -529,7 +572,7 @@ void apply_linked_ght_to_fbuf_lum(float* fbuf, float* out, size_t layersize, siz
 #pragma omp simd
 				for (int i = 0; i < n; i++) {
 					const blend_data data = {
-						.sf = { f[0][i] * k[i], f[1][i] * k[i], f[2][i] * k[i] },
+						.sf = { w[0] * f[0][i] * k[i], w[1] * f[1][i] * k[i], w[2] * f[2][i] * k[i] },
 						.tf = { tf[0][i], tf[1][i], tf[2][i] },
 						.do_channel = do_channel
 					};
@@ -539,11 +582,10 @@ void apply_linked_ght_to_fbuf_lum(float* fbuf, float* out, size_t layersize, siz
 			}
 
 			case RESCALE:
+				stretched_max_block(f, k, do_channel, fbar, n);
 #pragma omp simd
-				for (int i = 0; i < n; i++) {
-					const float m = fast_maxf(f[0][i] * k[i], fast_maxf(f[1][i] * k[i], f[2][i] * k[i]));
-					k[i] = m > 1.f ? k[i] / m : k[i];
-				}
+				for (int i = 0; i < n; i++)
+					k[i] = fbar[i] > 1.f ? k[i] / fbar[i] : k[i];
 				for (int chan = 0; chan < 3; chan++) {
 					if (!do_channel[chan]) continue;
 #pragma omp simd
@@ -634,6 +676,7 @@ void apply_linked_ght_to_Wbuf_lum(WORD* buf, WORD* out, size_t layersize, size_t
 	// Do calcs that can be done prior to the loop
 	GHTsetup(&compute_params, params->B, params->D, params->LP, params->SP, params->HP, params->stretchtype);
 	float globalmax = -FLT_MAX;
+	const float weight[3] = { do_channel[0] ? invnorm : 0.f, do_channel[1] ? invnorm : 0.f, do_channel[2] ? invnorm : 0.f };
 
 	// Set up a LUT
 	WORD *lut = malloc((USHRT_MAX + 1) * sizeof(WORD));
@@ -652,13 +695,15 @@ void apply_linked_ght_to_Wbuf_lum(WORD* buf, WORD* out, size_t layersize, size_t
 #pragma omp parallel for num_threads(com.max_thread) schedule(static) reduction(max:globalmax) if (multithreaded)
 #endif
 	for (size_t i = 0 ; i < layersize ; i++) {
+		// the channels left alone are 0 here, so that they don't limit the
+		// stretch of the others
 		float f[3];
 		if (clip_mode == RGBBLEND) {
 			for (size_t chan = 0; chan < 3 ; chan++)
-				f[chan] = clamp01f(Wpbuf[chan][i] * invnorm);
+				f[chan] = clamp01f(Wpbuf[chan][i] * weight[chan]);
 		} else {
 			for (size_t chan = 0; chan < 3 ; chan++)
-				f[chan] = Wpbuf[chan][i] * invnorm;
+				f[chan] = Wpbuf[chan][i] * weight[chan];
 		}
 		WORD fbar = roundf_to_WORD(USHRT_MAX_SINGLE * (do_channel[0] * factor_red * f[0] + do_channel[1] * factor_green * f[1] + do_channel[2] * factor_blue * f[2]));
 		WORD sfbar = lut[fbar];
@@ -668,6 +713,7 @@ void apply_linked_ght_to_Wbuf_lum(WORD* buf, WORD* out, size_t layersize, size_t
 		for (size_t chan = 0; chan < 3 ; chan++) {
 			data.sf[chan] = f[chan] * stretch_factor;
 		}
+
 		if (clip_mode == RGBBLEND) {
 			for (size_t chan = 0; chan < 3 ; chan++) {
 				if (do_channel[chan]) {
@@ -685,8 +731,7 @@ void apply_linked_ght_to_Wbuf_lum(WORD* buf, WORD* out, size_t layersize, size_t
 			case RGBBLEND:
 				rgbblend(&data, &data.sf[0], &data.sf[1], &data.sf[2], m_CB);
 				for (size_t chan = 0 ; chan < 3 ; chan++) {
-					f[chan] = (do_channel[chan]) ? data.sf[chan] : f[chan];
-					outp[chan][i] = roundf_to_WORD(USHRT_MAX_SINGLE * f[chan]);
+					outp[chan][i] = (do_channel[chan]) ? roundf_to_WORD(USHRT_MAX_SINGLE * data.sf[chan]) : Wpbuf[chan][i];
 				}
 				break;
 			case RESCALE:

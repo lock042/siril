@@ -61,8 +61,11 @@ static inline int32_t fast_float_to_bits(float f) {
 	return i;
 }
 
-/* Natural logarithm of a positive, finite number, to about 1 ulp. For other
- * arguments the result is meaningless but not a trap. Cephes polynomial. */
+/* Natural logarithm of a normal, positive, finite number (at least FLT_MIN), to
+ * about 1 ulp. For other arguments, subnormal ones included, the result is
+ * meaningless but not a trap. Cephes polynomial.
+ * Handling subnormal numbers would slow the stretches by 6-8%, and they never
+ * need it: their arguments are at least 1e-3, whatever the pixel values. */
 static inline float fast_logf(float x) {
 	/* x = m * 2^e with m in [sqrt(1/2), sqrt(2)[ */
 	const int32_t ix = (int32_t) ((uint32_t) fast_float_to_bits(x) - 0x3f3504f3u);
