@@ -91,8 +91,11 @@ static inline float fast_logf(float x) {
 static inline float fast_expf(float x) {
 	x = x > -87.f ? x : -87.f;
 	x = x < 88.f ? x : 88.f;
-	const int32_t k = (int32_t) (x * 1.44269504088896341f + (x < 0.f ? -0.5f : 0.5f));
-	const float n = (float) k;
+	/* k = round(x / log(2)): adding 1.5 * 2^23 rounds to an integer, which
+	 * is then in the low bits. Cheaper than converting to an integer. */
+	const float kf = x * 1.44269504088896341f + 12582912.f;
+	const int32_t k = fast_float_to_bits(kf) - 0x4B400000;
+	const float n = kf - 12582912.f;
 	const float r = x - n * 0.693359375f + n * 2.12194440e-4f;
 	float p = 1.9875691500e-4f;
 	p = p * r + 1.3981999507e-3f;
