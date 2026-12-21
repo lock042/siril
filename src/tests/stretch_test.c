@@ -124,28 +124,81 @@ Test(stretch, ght_matches_scalar_formula) {
 }
 
 /* fast_logf() and fast_powf() need normal arguments: check that the stretches
- * never give them anything smaller, whatever the pixel values and parameters. */
+ * never give them anything smaller, whatever the pixel values, over the whole
+ * range of D (up to e^10 - 1). The inverse stretch with B = 0, whose arguments
+ * can be far smaller, works in logarithms instead. */
 Test(stretch, ght_log_arguments_are_normal) {
-	const float Bs[] = { -5.f, -1.5f, -0.5f, 0.5f, 5.f, 15.f }, Ds[] = { 0.01f, 0.5f, 5.f, 50.f };
-	const float LPs[] = { 0.f, 0.05f, 0.3f }, SPs[] = { 0.f, 0.001f, 0.2f, 0.5f, 0.99f }, HPs[] = { 0.8f, 1.f };
+	const float Bs[] = { -5.f, -1.5f, -1.f, -0.5f, 0.5f, 1.f, 5.f, 15.f }, lnDs[] = { 0.01f, 0.5f, 3.f, 6.f, 8.f, 10.f };
+	const float LPs[] = { 0.f, 0.05f, 0.3f }, SPs[] = { 0.f, 0.001f, 0.2f, 0.5f, 0.99f, 1.f }, HPs[] = { 0.8f, 1.f };
 	for (int type = STRETCH_PAYNE_NORMAL; type <= STRETCH_PAYNE_INVERSE; type++)
-	for (int b = 0; b < 6; b++) for (int d = 0; d < 4; d++)
-	for (int l = 0; l < 3; l++) for (int s = 0; s < 5; s++) for (int h = 0; h < 2; h++) {
-		const float LP = LPs[l], SP = SPs[s], HP = HPs[h];
-		if (LP > SP || SP > HP)
-			continue;
+	for (int b = 0; b < 8; b++) for (int d = 0; d < 6; d++)
+	for (int l = 0; l < 3; l++) for (int s = 0; s < 6; s++) for (int h = 0; h < 2; h++) {
+		const float B = Bs[b], D = expm1f(lnDs[d]), LP = LPs[l], SP = SPs[s], HP = HPs[h];
+		if (LP > SP || SP > HP || (type == STRETCH_PAYNE_INVERSE && B == -1.f))
+			continue;	/* the last one uses exp */
 		ght_compute_params c = { 0 };
-		GHTsetup(&c, Bs[b], Ds[d], LP, SP, HP, type);
+		GHTsetup(&c, B, D, LP, SP, HP, type);
 		const float T1 = type ? c.LPT : LP, T2 = type ? c.SPT : SP, T3 = type ? c.HPT : HP;
 		for (int i = 0; i <= 10000; i++) {
 			const float x = i / 10000.f;
 			if (x < T1 || x >= T3)
 				continue;
 			const float arg = x < T2 ? c.c2 + c.d2 * x : c.c3 + c.d3 * x;
-			cr_assert(arg >= 1e-3f, "type %d B %g D %g LP %g SP %g HP %g x %g: %g",
-			          type, Bs[b], Ds[d], LP, SP, HP, x, arg);
+			cr_assert(arg >= FLT_MIN, "type %d B %g D %g LP %g SP %g HP %g x %g: %g",
+			          type, B, D, LP, SP, HP, x, arg);
 		}
 	}
+}
+
+/* The inverse stretch undoes the stretch with the same parameters, within
+ * the precision of floats, over the whole range of D. Where the stretch is
+ * nearly flat, x can't be found from the stretched value: there it must only
+ * give the same stretched value back. Black and white stay as they are. */
+Test(stretch, ght_inverse_undoes_stretch) {
+	com.max_thread = 1;
+	enum { M = 2001 };
+	float *x = malloc(M * sizeof(float)), *y = malloc(M * sizeof(float)), *z = malloc(M * sizeof(float));
+	for (int i = 0; i < M; i++)
+		x[i] = (float) i / (M - 1);
+	const float Bs[] = { -5.f, -1.f, -0.5f, 0.f, 0.5f, 1.f, 5.f, 15.f }, lnDs[] = { 0.5f, 3.f, 6.f, 9.f, 10.f };
+	const float LPs[] = { 0.f, 0.02f, 0.2f }, SPs[] = { 0.f, 0.1f, 0.5f, 0.99f, 1.f }, HPs[] = { 0.7f, 1.f };
+	for (int b = 0; b < 8; b++) for (int d = 0; d < 5; d++)
+	for (int l = 0; l < 3; l++) for (int s = 0; s < 5; s++) for (int h = 0; h < 2; h++) {
+		ght_params p = { .B = Bs[b], .D = expm1f(lnDs[d]), .LP = LPs[l], .SP = SPs[s], .HP = HPs[h],
+			.stretchtype = STRETCH_PAYNE_NORMAL, .do_red = TRUE, .do_green = TRUE, .do_blue = TRUE,
+			.payne_colourstretchmodel = COL_INDEP };
+		if (p.LP > p.SP || p.SP > p.HP)
+			continue;
+		ght_params q = p;
+		q.stretchtype = STRETCH_PAYNE_INVERSE;
+		ght_compute_params cp = { 0 }, cq = { 0 };
+		GHTsetup(&cp, p.B, p.D, p.LP, p.SP, p.HP, p.stretchtype);
+		GHTsetup(&cq, q.B, q.D, q.LP, q.SP, q.HP, q.stretchtype);
+		apply_linked_ght_to_fbuf_indep(x, y, M, 1, &p, FALSE);
+		apply_linked_ght_to_fbuf_indep(y, z, M, 1, &q, FALSE);
+		for (int i = 0; i < M; i++) {
+			const float slope = (i + 1 < M ? y[i + 1] - y[i] : y[i] - y[i - 1]) * (M - 1);
+			const float again = GHTp(z[i], &p, &cp);
+			const float scalar = GHTp(fminf(1.f, y[i]), &q, &cq);
+			cr_assert(isfinite(z[i]) && z[i] >= 0.f && z[i] <= 1.f, "B %g D %g LP %g SP %g HP %g: x %g -> %g",
+			          p.B, p.D, p.LP, p.SP, p.HP, x[i], z[i]);
+			cr_assert(fabsf(z[i] - x[i]) <= 1e-5f + 3e-7f / fmaxf(slope, 1e-30f) ||
+			          fabsf(again - y[i]) <= 4e-7f * y[i] + 5e-7f * slope + 1e-12f,
+			          "B %g D %g LP %g SP %g HP %g: x %.8g -> %.8g -> %.8g", p.B, p.D, p.LP, p.SP, p.HP, x[i], y[i], z[i]);
+			cr_assert(fabsf(scalar - z[i]) <= 2e-6f + 2e-6f * z[i] + 3e-7f / fmaxf(slope, 1e-30f),
+			          "B %g D %g LP %g SP %g HP %g: inverse of %.8g: %.8g, scalar %.8g", p.B, p.D, p.LP, p.SP, p.HP, y[i], z[i], scalar);
+		}
+		float ends[2] = { 0.f, 1.f }, ends_out[2], ends_back[2];
+		apply_linked_ght_to_fbuf_indep(ends, ends_out, 2, 1, &p, FALSE);
+		apply_linked_ght_to_fbuf_indep(ends, ends_back, 2, 1, &q, FALSE);
+		cr_assert(ends_out[0] == 0.f && ends_back[0] == 0.f, "B %g D %g LP %g SP %g HP %g: black gives %g and %g",
+		          p.B, p.D, p.LP, p.SP, p.HP, ends_out[0], ends_back[0]);
+		cr_assert(fabsf(ends_out[1] - 1.f) < 2e-6f && fabsf(ends_back[1] - 1.f) < 2e-6f, "B %g D %g LP %g SP %g HP %g: white gives %.8g and %.8g",
+		          p.B, p.D, p.LP, p.SP, p.HP, ends_out[1], ends_back[1]);
+	}
+	free(x);
+	free(y);
+	free(z);
 }
 
 /* Blocks of values all below the start or all above the end of the stretched

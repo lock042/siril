@@ -27,6 +27,7 @@ siril-1.5.0
 * Fixed drizzle registration continuing after it failed to read the reference frame's metadata
 * Fixed square-kernel drizzle using the wrong interpolation path for pixel fractions greater than one
 * Fixed opening FITS sequences from another directory by resolving relative data paths from the .seq file's directory
+* Fixed GHT stretches: the inverse with B = 0 gave infinite or undefined values for black and white at large D, the inverse with B = -1 used the wrong side of SP, and the stretch with B = -1 jumped at LP
 * Fixed the luminance modes of GHT with some channels unselected: the unselected channels could limit the stretch of the others
 * Fixed the RGB blend clip mode of the asinh stretch, which clipped bright coloured pixels instead of blending them
 

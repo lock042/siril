@@ -71,7 +71,7 @@ int GHTsetup(ght_compute_params *c, float B, float D, float LP, float SP, float 
 			c->qwp = log1p(D * (HP - SP));
 			c->q1 = c->qwp + D * (1.0f - HP) / (1.0f + D * (HP - SP));
 			c->q = 1.0f / (c->q1 - c->q0);
-			c->b1 = (1.0f + D * (SP - LP)) / (D * c->q);
+			c->b1 = D * c->q / (1.0f + D * (SP - LP));
 			c->a2 = (-c->q0) * c->q;
 			c->b2 = -c->q;
 			c->c2 = 1.0f + D * SP;
@@ -149,7 +149,7 @@ int GHTsetup(ght_compute_params *c, float B, float D, float LP, float SP, float 
 			c->q1 = c->qwp + D * (1.0f - HP) / (1.0f + D * (HP - SP));
 			c->q = 1.0f / (c->q1 - c->q0);
 			c->LPT = (c->qlp-c->q0)*c->q;
-			c->SPT = c->q0*c->q;
+			c->SPT = -c->q0*c->q;
 			c->HPT = (c->qwp-c->q0)*c->q;
 			c->b1 = (1.0f + D * (SP - LP)) / (D * c->q);
 			c->a2 = (1.0f + D * SP) / D;
@@ -277,6 +277,22 @@ int GHTsetup(ght_compute_params *c, float B, float D, float LP, float SP, float 
 	return 0;
 }
 
+/* Every stretch maps 0 to 0 and 1 to 1, but the formulas can round to a value
+ * near them. So 0 always takes the lower linear part, where it is exact, by
+ * the lower threshold being at least FLT_MIN. For the inverse stretch, whose
+ * upper linear part is written as an interpolation, 1 takes it by the upper
+ * threshold being below 1. */
+#define GHT_MAX_HPT 0.99999994f
+
+/* log(exp(L) + t) for t >= 0, without forming exp(L), which may be far below
+ * the float range */
+static double ght_log_exp_plus(double L, double t) {
+	if (t <= 0.0)
+		return L;
+	const double lt = log(t), m = fmax(L, lt);
+	return m + log1p(exp(fmin(L, lt) - m));
+}
+
 float GHT(float in, float B, float D, float LP, float SP, float HP, float BP, int stretchtype, const ght_compute_params *c) {
     float out;
     float ex, val, res1, res2;
@@ -301,7 +317,7 @@ float GHT(float in, float B, float D, float LP, float SP, float HP, float BP, in
                 res1 = c->a2 + c->b2 * expf(c->c2 + c->d2 * in);
                 res2 = c->a3 + c->b3 * expf(c->c3 + c->d3 * in);
             }
-            out = (in < LP) ? c->b1 * in : (in < SP) ? res1 : (in < HP) ? res2 : c->a4 + c->b4 * in;
+            out = (in < fmaxf(LP, FLT_MIN)) ? c->b1 * in : (in < SP) ? res1 : (in < HP) ? res2 : c->a4 + c->b4 * in;
         } else {
             if (B == -1.0f) {
                 res1 = c->a2 + c->b2 * expf(c->c2 + c->d2 * in);
@@ -310,10 +326,14 @@ float GHT(float in, float B, float D, float LP, float SP, float HP, float BP, in
                 res1 = c->a2 + c->b2 * powf(c->c2 + c->d2 * in, c->e2);
                 res2 = c->a3 + c->b3 * powf(c->c3 + c->d3 * in, c->e3);
             } else {
-                res1 = c->a2 + c->b2 * logf(c->c2 + c->d2 * in);
-                res2 = c->a3 + c->b3 * logf(c->c3 + c->d3 * in);
+                // See ght_eval_block()
+                res1 = SP + ght_log_exp_plus(-D * (SP - LP), (in - c->LPT) / c->q) / D;
+                res2 = SP - ght_log_exp_plus(-D * (HP - SP), (c->HPT - in) / c->q) / D;
             }
-            out = (in < c->LPT) ? c->b1 * in : (in < c->SPT) ? res1 : (in < c->HPT) ? res2 : c->a4 + c->b4 * in;
+            // the linear parts as interpolations: their slopes can overflow
+            const float HPT = fminf(c->HPT, GHT_MAX_HPT);
+            out = (in < fmaxf(c->LPT, FLT_MIN)) ? in * LP / fmaxf(c->LPT, FLT_MIN) : (in < c->SPT) ? res1 : (in < HPT) ? res2 :
+                HP + (1.0f - HP) * (in - HPT) / (1.0f - HPT);
         }
     } else if (stretchtype == STRETCH_LINEAR) {
         out = fmaxf(0.0f, (in - BP) / (1.0f - BP));
@@ -328,7 +348,7 @@ float GHT(float in, float B, float D, float LP, float SP, float HP, float BP, in
             val = c->c3 * (in - c->e3) + sqrtf(c->d3 * (in - c->e3) * (in - c->e3) + 1.0f);
             res2 = c->a3 + c->b3 * logf(val);
 
-            out = (in < LP) ? c->a1 + c->b1 * in : (in < SP) ? res1 : (in < HP) ? res2 : c->a4 + c->b4 * in;
+            out = (in < fmaxf(LP, FLT_MIN)) ? c->a1 + c->b1 * in : (in < SP) ? res1 : (in < HP) ? res2 : c->a4 + c->b4 * in;
         }
     } else {
         if (D == 0.0f) {
@@ -339,7 +359,7 @@ float GHT(float in, float B, float D, float LP, float SP, float HP, float BP, in
             ex = expf((c->a3 - in) / c->b3);
             res2 = c->e3 - (ex - (1.0f / ex)) / (2.0f * c->c3);
 
-            out = (in < c->LPT) ? (in - c->a1) / c->b1 : (in < c->SPT) ? res1 : (in < c->HPT) ? res2 : (in - c->a4) / c->b4;
+            out = (in < fmaxf(c->LPT, FLT_MIN)) ? (in - c->a1) / c->b1 : (in < c->SPT) ? res1 : (in < c->HPT) ? res2 : (in - c->a4) / c->b4;
         }
     }
 
@@ -361,12 +381,25 @@ float GHTp(float in, const ght_params *params, const ght_compute_params *compute
  * Between the two linear parts the stretch is the same function on either side
  * of SP with different coefficients, so these are selected first and the
  * expensive function is evaluated once. */
+/* ght_log_exp_plus() in float, for vectorization, given Q = exp(L) in float,
+ * which may be 0. Both terms are positive, so Q + t has no cancellation. Below
+ * 1e-30, which only black or nearly black pixels reach, the logarithm comes
+ * from the exponent of t, within log(2). */
+static inline float ght_log_exp_plusf(float L, float Q, float t) {
+	const float sum = Q + t;
+	const float large = fast_logf(fast_maxf(sum, 1e-30f));
+	/* t * 2^64 is normal */
+	const float exponent = (float) ((fast_float_to_bits(t * 18446744073709551616.f) >> 23) - 127 - 64);
+	const float small = t > 0.f ? fast_maxf(L, exponent * 0.693147181f) : L;
+	return sum >= 1e-30f ? large : small;
+}
+
 static void ght_eval_block(const float *in, float *out, int n, const ght_params *params, const ght_compute_params *c) {
 	const int type = params->stretchtype;
 	const gboolean inverse = type == STRETCH_PAYNE_INVERSE || type == STRETCH_INVASINH;
-	const float T1 = inverse ? c->LPT : params->LP;
+	const float T1 = fast_maxf(inverse ? c->LPT : params->LP, FLT_MIN);
 	const float T2 = inverse ? c->SPT : params->SP;
-	const float T3 = inverse ? c->HPT : params->HP;
+	const float T3 = type == STRETCH_PAYNE_INVERSE ? fast_minf(c->HPT, GHT_MAX_HPT) : inverse ? c->HPT : params->HP;
 	const float B = params->B;
 	const float a1 = c->a1, b1 = c->b1, a4 = c->a4, b4 = c->b4;
 	const float a2 = c->a2, b2 = c->b2, c2 = c->c2, d2 = c->d2, e2 = c->e2;
@@ -400,7 +433,7 @@ static void ght_eval_block(const float *in, float *out, int n, const ght_params 
 			const float x = in[i]; \
 			const float a = x < T2 ? a2 : a3, b = x < T2 ? b2 : b3; \
 			const float cc = x < T2 ? c2 : c3, d = x < T2 ? d2 : d3; \
-			(void) d; \
+			(void) a; (void) b; (void) cc; (void) d; \
 			const float low = low_part, middle = middle_part, high = high_part; \
 			float y = x < T3 ? middle : high; \
 			y = x < T1 ? low : y; \
@@ -424,12 +457,37 @@ static void ght_eval_block(const float *in, float *out, int n, const ght_params 
 		GHT_LOOP((x - a1) * inv_b1,
 		         ({ const float ex = fast_expf((a - x) / b); e2 - (ex - 1.0f / ex) / (2.0f * cc); }),
 		         (x - a4) * inv_b4)
+	} else if (type == STRETCH_PAYNE_INVERSE && B != 0.0f) {
+		/* The linear parts are written as interpolations: for large D, the
+		 * slope of the upper one overflows. */
+		const float LP = params->LP, HP = params->HP;
+		const float inv_1mT3 = 1.f / (1.f - T3), LP_T1 = LP / T1;
+		if (B == -1.0f) {
+			GHT_LOOP(x * LP_T1, a + b * fast_expf(cc + d * x), HP + (1.f - HP) * (x - T3) * inv_1mT3)
+		} else {
+			GHT_LOOP(x * LP_T1, a + b * fast_powf(cc + d * x, e2), HP + (1.f - HP) * (x - T3) * inv_1mT3)
+		}
 	} else if (B != 0.0f && B != -1.0f) {
 		/* e2 == e3 */
 		GHT_LOOP(b1 * x, a + b * fast_powf(cc + d * x, e2), a4 + b4 * x)
-	} else if ((B == -1.0f) == (type == STRETCH_PAYNE_NORMAL)) {
+	} else if (B == -1.0f && type == STRETCH_PAYNE_NORMAL) {
 		GHT_LOOP(b1 * x, a + b * fast_logf(cc + d * x), a4 + b4 * x)
-	} else {
+	} else if (B == 0.0f && type == STRETCH_PAYNE_INVERSE) {
+		/* The arguments of the logarithms, q0 + x / q and 2 - q0 - x / q, go
+		 * down to exp(-D (SP - LP)) at LPT and exp(-D (HP - SP)) at HPT, far
+		 * below the float range for large D. So they are written as these
+		 * values plus the distance to LPT or HPT, and added in logarithms.
+		 * The linear parts are written as interpolations, as their slopes
+		 * overflow too. */
+		const float LP = params->LP, SP = params->SP, HP = params->HP, D = params->D;
+		const float L1 = -D * (SP - LP), L3 = -D * (HP - SP), invq = 1.f / c->q, invD = 1.f / D;
+		const float Q1 = (float) exp(L1), Q3 = (float) exp(L3);
+		const float LPT = c->LPT, HPT = c->HPT, inv_1mT3 = 1.f / (1.f - T3), LP_T1 = LP / T1;
+		GHT_LOOP(x * LP_T1,
+		         SP + (x < T2 ? invD : -invD) *
+		              ght_log_exp_plusf(x < T2 ? L1 : L3, x < T2 ? Q1 : Q3, (x < T2 ? x - LPT : HPT - x) * invq),
+		         HP + (1.f - HP) * (x - T3) * inv_1mT3)
+	} else if (B == 0.0f || B == -1.0f) {
 		GHT_LOOP(b1 * x, a + b * fast_expf(cc + d * x), a4 + b4 * x)
 	}
 #undef GHT_LOOP
