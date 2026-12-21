@@ -394,6 +394,17 @@ static inline float ght_log_exp_plusf(float L, float Q, float t) {
 	return sum >= 1e-30f ? large : small;
 }
 
+/* x^-n for 0 < n < 32, by squaring: much cheaper than fast_powf(). n is the
+ * same for all pixels, so the tests on it don't depend on the data. */
+static inline float ght_powi_inv(float x, int n) {
+	float p = x, r = (n & 1) ? x : 1.f;
+	p *= p; r = (n & 2) ? r * p : r;
+	p *= p; r = (n & 4) ? r * p : r;
+	p *= p; r = (n & 8) ? r * p : r;
+	p *= p; r = (n & 16) ? r * p : r;
+	return 1.f / r;
+}
+
 static void ght_eval_block(const float *in, float *out, int n, const ght_params *params, const ght_compute_params *c) {
 	const int type = params->stretchtype;
 	const gboolean inverse = type == STRETCH_PAYNE_INVERSE || type == STRETCH_INVASINH;
@@ -464,6 +475,10 @@ static void ght_eval_block(const float *in, float *out, int n, const ght_params 
 		const float inv_1mT3 = 1.f / (1.f - T3), LP_T1 = LP / T1;
 		if (B == -1.0f) {
 			GHT_LOOP(x * LP_T1, a + b * fast_expf(cc + d * x), HP + (1.f - HP) * (x - T3) * inv_1mT3)
+		} else if (B > 0.f && B < 32.f && B == (float) (int) B) {
+			/* the exponent e2 is -B */
+			const int nB = (int) B;
+			GHT_LOOP(x * LP_T1, a + b * ght_powi_inv(cc + d * x, nB), HP + (1.f - HP) * (x - T3) * inv_1mT3)
 		} else {
 			GHT_LOOP(x * LP_T1, a + b * fast_powf(cc + d * x, e2), HP + (1.f - HP) * (x - T3) * inv_1mT3)
 		}
