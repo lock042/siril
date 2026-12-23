@@ -26,6 +26,7 @@ siril-1.5.0
 * Fixed integer overflow in drizzle pixel indexing and FITS buffer sizing for large images
 * Fixed drizzle registration continuing after it failed to read the reference frame's metadata
 * Fixed square-kernel drizzle using the wrong interpolation path for pixel fractions greater than one
+* Fixed the `-quality=` option of the `savejxl` command being ignored: images were always saved at the default quality of 94
 * Fixed opening FITS sequences from another directory by resolving relative data paths from the .seq file's directory
 
 **Improvements**
