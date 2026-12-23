@@ -113,23 +113,30 @@ Test(wavelet_denoise, mad_sigma_recovers_gaussian) {
 	free(band);
 }
 
+/* Median by sorting, the plainest exact definition. quickmedian_float() gives
+ * the same value but takes quadratic time on the many ties of the test data. */
+static double median_reference(float *buf, size_t n) {
+	quicksort_f(buf, n);
+	return n % 2 ? buf[n / 2] : ((double) buf[n / 2 - 1] + buf[n / 2]) / 2.0;
+}
+
 /* What wavelet_mad_sigma_float did before it selected on the float bit
- * pattern: copy, destructive quickselect, rewrite as |x - median|, select
+ * pattern: copy, take the median, rewrite as |x - median|, take the median
  * again. The replacement must agree with this exactly, whatever the thread
  * count, or it would silently move everyone's denoising threshold. */
 static double mad_sigma_reference(const float *band, size_t n) {
 	float *buf = malloc(n * sizeof(float));
 	cr_assert_not_null(buf);
 	memcpy(buf, band, n * sizeof(float));
-	const float med = (float) quickmedian_float(buf, n);
+	const float med = (float) median_reference(buf, n);
 	for (size_t i = 0; i < n; i++)
 		buf[i] = fabsf(band[i] - med);
-	const double mad = quickmedian_float(buf, n);
+	const double mad = median_reference(buf, n);
 	free(buf);
 	return mad * 1.482602218505602;
 }
 
-Test(wavelet_denoise, mad_sigma_matches_quickselect) {
+Test(wavelet_denoise, mad_sigma_matches_reference) {
 	/* odd and even lengths, either side of the small-n sorting network, and
 	 * data carrying signed zeroes, exact ties and denormals -- the selection
 	 * works on the float bit pattern, so those are where it could diverge */

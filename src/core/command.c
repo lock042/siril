@@ -902,7 +902,7 @@ int process_savejxl(int nb){
 		}
 		else if (g_str_has_prefix(arg, "-quality=")) {
 			arg += 9;
-			double quality = g_ascii_strtod(arg, &end);
+			quality = g_ascii_strtod(arg, &end);
 			if (quality <= 0.0 || quality > 100.0) {
 				siril_log_error(_("Error: quality must be >= 0.0 and <= 100.0.\n"));
 				return CMD_ARG_ERROR;
