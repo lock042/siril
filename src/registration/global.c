@@ -1243,6 +1243,11 @@ int register_multi_step_global(struct registration_args *regargs) {
 		best_index = minidx(scores, included, regargs->seq->number, NULL);
 	}
 
+	if (best_index < 0) {
+		siril_log_error(_("No usable stars were found in any image, aborting\n"));
+		retval = 1;
+		goto free_all;
+	}
 	regargs->seq->reference_image = best_index;
 	int reffilenum = regargs->seq->imgparam[best_index].filenum;	// for display purposes
 
@@ -1319,7 +1324,12 @@ int register_multi_step_global(struct registration_args *regargs) {
 		if (nb_aligned[trials] < nb_meaningful / 2) {
 			scores[best_index] = FLT_MAX;
 			siril_log_message(_("Trial #%d: After sequence alignment, image #%d could not align more than half of the frames, recomputing\n"), trials + 1, reffilenum);
-			best_index = minidx(scores, included, regargs->seq->number, NULL);
+			int next_index = minidx(scores, included, regargs->seq->number, NULL);
+			if (next_index < 0) {	// no other candidate
+				max_trials = ++trials;
+				break;
+			}
+			best_index = next_index;
 			regargs->seq->reference_image = best_index;
 			reffilenum = regargs->seq->imgparam[best_index].filenum;	// for display purposes
 			trials++;
