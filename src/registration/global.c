@@ -806,6 +806,7 @@ int register_star_alignment(struct registration_args *regargs) {
 		regargs->seq->ext_ref_path = g_strdup(regargs->external_ref_path);
 		regargs->seq->ext_ref_rx = ext_fit.rx;
 		regargs->seq->ext_ref_ry = ext_fit.ry;
+		snap_output_to_external_ref(regargs, &ext_fit);
 		clearfits(&ext_fit);
 	}
 

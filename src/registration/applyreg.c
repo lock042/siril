@@ -425,6 +425,8 @@ int apply_reg_image_hook(struct generic_seq_args *args, int out_index, int in_in
 	else {
 		compute_Hmax(&Himg, &regargs->framingd.Htransf, fit->rx, fit->ry, scale, &H, &Hs, &dst_rx, &dst_ry);
 	}
+	// actual input to output pixel ratio, H includes it when snapped to an external ref
+	float px_scale = (regargs->ext_ref_req_scale > 0.f) ? (float)sqrt(fabs(H.h00 * H.h11 - H.h01 * H.h10)) : scale;
 
 	if (regargs->undistort) {
 		if (regargs->disto->dtype == DISTO_MAP_D2S || regargs->disto->dtype == DISTO_MAP_S2D) {
@@ -477,7 +479,7 @@ int apply_reg_image_hook(struct generic_seq_args *args, int out_index, int in_in
 		p->kernel = driz->kernel;
 		p->driz = driz;
 		p->error = malloc(sizeof(struct driz_error_t));
-		p->scale = scale;
+		p->scale = px_scale;
 		p->pixel_fraction = driz->pixel_fraction;
 		int cfadim = 0;
 		if (fit_is_cfa(fit)) {
@@ -697,11 +699,16 @@ int apply_reg_image_hook(struct generic_seq_args *args, int out_index, int in_in
 	regargs->regparam[out_index].psf_mean_flux = sadata->current_regdata[in_index].psf_mean_flux;
 	regargs->regparam[out_index].H = Hs;
 
-	if (scale != 1.f) {
-		fit->keywords.pixel_size_x /= scale;
-		fit->keywords.pixel_size_y /= scale;
-		regargs->regparam[out_index].fwhm *= scale;
-		regargs->regparam[out_index].weighted_fwhm *= scale;
+	if (regargs->ext_ref_req_scale > 0.f && regargs->ext_ref_pixel_size.x > 0.) {
+		fit->keywords.pixel_size_x = regargs->ext_ref_pixel_size.x;
+		fit->keywords.pixel_size_y = regargs->ext_ref_pixel_size.y;
+	} else if (px_scale != 1.f) {
+		fit->keywords.pixel_size_x /= px_scale;
+		fit->keywords.pixel_size_y /= px_scale;
+	}
+	if (px_scale != 1.f) {
+		regargs->regparam[out_index].fwhm *= px_scale;
+		regargs->regparam[out_index].weighted_fwhm *= px_scale;
 	}
 	if (has_wcs(fit))
 		update_wcsdata_from_wcs(fit); // we need to do it when image dimensions have been changed
@@ -861,9 +868,9 @@ int apply_reg_compute_mem_consumption(struct generic_seq_args *args, unsigned in
 
 	// interpolation specifics
 	if (!regargs->driz && regargs->seq->nb_layers == 3) {
-		if (regargs->output_scale < 1.f)
+		if ((float)args->upscale_ratio < 1.f)
 			required += MB_per_orig_image - MB_per_scaled_image; // we had orig + dest, now we have 2 * orig
-		else if (regargs->output_scale > (float)SQRT2)
+		else if ((float)args->upscale_ratio > (float)SQRT2)
 			required += MB_per_scaled_image - 2 * MB_per_orig_image; // we had orig + dest, now we have 2 * dest - orig
 	}
 	if (!regargs->driz && regargs->clamp && (regargs->interpolation == OPENCV_CUBIC ||
@@ -1024,6 +1031,7 @@ int register_apply_reg(struct registration_args *regargs) {
 				regargs->external_ref_path = g_strdup(regargs->seq->ext_ref_path);
 				// H matrices are absolute (relative to external ref): use identity so they are applied as-is
 				cvGetEye(&regargs->framingd.Htransf);
+				snap_output_to_external_ref(regargs, &ext_fit);
 				clearfits(&ext_fit);
 			} else {
 				siril_log_error(_("Could not load external reference from %s, ignoring\n"), regargs->seq->ext_ref_path);
@@ -1052,7 +1060,7 @@ int register_apply_reg(struct registration_args *regargs) {
 
 	}
 
-	args->upscale_ratio = regargs->output_scale;
+	args->upscale_ratio = regargs->ext_ref_req_scale > 0.f ? regargs->ext_ref_req_scale : regargs->output_scale;
 	args->compute_size_hook = compute_registration_size_hook;
 	args->prepare_hook = apply_reg_prepare_hook;
 	args->compute_mem_limits_hook = apply_reg_compute_mem_limits;
@@ -1214,6 +1222,18 @@ static gboolean check_applyreg_output(struct registration_args *regargs) {
 	}
 
 	return TRUE;
+}
+
+/* With an external reference, H already maps to the reference grid (which may be
+ * drizzled): the output keeps its size and the drizzle scale is measured from H */
+void snap_output_to_external_ref(struct registration_args *regargs, const fits *ext_fit) {
+	if (!regargs->use_external_ref || regargs->output_scale == 1.f)
+		return;
+	siril_log_message(_("Output images use the external reference grid (%ux%u), scaling factor %.2f is not applied\n"),
+			ext_fit->rx, ext_fit->ry, regargs->output_scale);
+	regargs->ext_ref_req_scale = regargs->output_scale;
+	regargs->ext_ref_pixel_size = (point){ ext_fit->keywords.pixel_size_x, ext_fit->keywords.pixel_size_y };
+	regargs->output_scale = 1.f;
 }
 
 gboolean check_before_applyreg(struct registration_args *regargs) {

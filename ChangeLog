@@ -90,6 +90,7 @@ siril-1.4.6
 * Fixed sirilpy ONNXHelper on Windows with Intel Arc GPUs: the OpenVINO runtime is now installed with onnxruntime-openvino and its libraries are made available whenever ONNX Runtime is imported, not only straight after installation (!1149)
 * Fixed sirilpy ONNXHelper on Linux with NVIDIA GPUs installing a CUDA 13 build of onnxruntime-gpu that usually could not find its libraries: the CUDA and cuDNN libraries are now installed with it, for the CUDA version the driver and GPU support (CUDA 12 for drivers older than 580 or pre-Turing GPUs, or to match an installed CUDA 12 PyTorch) (!1149)
 * Fixed sirilpy TorchHelper choosing PyTorch CUDA builds that are no longer updated (CUDA 11.8 for Maxwell and Pascal GPUs, which has no Python 3.14 builds, and CUDA 12.8 for Hopper and Blackwell): the build is now chosen from the GPU and the driver version, CUDA 13 for Turing and newer GPUs with driver 580 or newer (!1149)
+* Fixed PyTorch ROCm builds on Linux failing to use AMD GPUs because torch could not find its own libcaffe2_nvrtc.so: Python scripts are now started with the venv's torch/lib directory on the library search path
 * Fixed sirilpy TorchHelper.test_torch() always failing on Intel (XPU) and Apple Silicon (MPS) GPUs (!1149)
 * Fixed sirilpy GPU detection missing an Intel Arc GPU when an Intel integrated GPU was listed first (!1149)
 * Fixed sirilpy JaxHelper installing jax-metal on Apple Silicon, which does not work with current JAX, and jax[rocm] for AMD GPUs, which cannot be installed from PyPI: Apple Silicon now gets the CPU version, and AMD GPUs the ROCm 10 plugin for the detected GPU architecture with ROCm from AMD's package index (!1149)
@@ -110,11 +111,30 @@ siril-1.4.6
 * Fixed stacking a sequence again giving slightly different results from the first stack: image statistics, reused for normalization, were saved in the seq file with only 6 significant digits
 * Fixed crash when HD AutoStretch was enabled while a non-float image was loaded (#2043)
 * Fixed headless Siril exiting while the Python environment check was still running, leaving an orphaned python process (crash reports on macOS): the check is now only started by the first `pyscript`, and `pyscript -async`, silently ignored in scripts, is now rejected in scripts and in headless mode (#2021)
+* Fixed drizzle registration producing empty frames when available memory allowed only one image to be processed at a time on a multi-core machine
+* Fixed drizzle registration leaving distortion settings with pointers to a completed frame's coordinate map
+* Fixed a memory leak that grew with each successfully drizzled frame
+* Fixed incorrect drizzle colours when a frame's CFA pattern differs from the reference frame's pattern
+* Fixed `register` and `seqapplyreg` clearing the currently loaded image when checking its CFA pattern for drizzle
+* Fixed integer overflow in drizzle pixel indexing and FITS buffer sizing for large images
+* Fixed drizzle registration continuing after it failed to read the reference frame's metadata
+* Fixed square-kernel drizzle using the wrong interpolation path for pixel fractions greater than one
+* Fixed opening FITS sequences from another directory by resolving relative data paths from the .seq file's directory
+* Fixed memory leaks on drizzle registration and stacking error paths and for drizzle and mask cache file names
+* Fixed drizzle registration errors being logged as a lone "s" instead of the error message
+* Fixed a race condition when collecting frame dates in sum stacking
+* Fixed a double free and dangling image data when processing of an internal sequence (e.g. RGB composition alignment) failed for a frame
+* Fixed Ha-OIII extraction of 16-bit images with a GBRG pattern (including RGGB frames read bottom-up) producing a wrong OIII image: the blue-to-green balancing was applied to a green pixel instead of the blue one, which was left empty, also darkening the OIII values interpolated at the Ha sites
+* Fixed cached image statistics of a sequence being lost (and leaked) when several images saved their first statistics at the same time
+* Fixed planetary DFT registration starting as many FFT threads per image as the machine has processors, while already processing images in parallel
+* Fixed deconvolution taking up to two minutes to start whenever it met a new image size, kernel size or thread count: its FFTs ignored the FFTW planning strategy preference and always measured plans, and the preference itself was applied as the wrong FFTW flags. The default Estimate strategy is now used, as documented
+* Fixed planetary DFT registration ignoring the FFTW planning strategy preference and always measuring its FFT plans
 
 **Improvements**
 * Added support for the Gaia DR4 astrometric and photometric catalogues (the Gaia DR3 ones remain supported). (!1129)
 * Added a choice of mirror servers for SIMBAD and VizieR queries in the preferences, for when the CDS in Strasbourg is unavailable
 * sirilpy TorchHelper now installs PyTorch for AMD GPUs from AMD's ROCm package index on both Linux and Windows, built for the GPU's architecture, supporting RDNA1 (RX 5000) and later GPUs including RX 9000 and recent integrated GPUs, and adds check_prerequisites() and list_install_options() for GPU management scripts; if the ROCm build cannot use the GPU, CPU-only PyTorch is installed instead (!1149)
+* Planetary DFT registration is faster: it uses the largest centred square within the selection whose size suits fast Fourier transforms, shown as the adjusted selection
 
 siril-1.4.5
 10/28/26

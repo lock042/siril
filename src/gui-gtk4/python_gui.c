@@ -2821,7 +2821,9 @@ static void populate_pyeditor_recent_menu(void) {
 			continue;
 		}
 		gchar *basename = g_path_get_basename(path);
-		GMenuItem *mi = g_menu_item_new(basename, NULL);
+		gchar *menu_label = siril_menu_escape_underscores(basename);
+		GMenuItem *mi = g_menu_item_new(menu_label, NULL);
+		g_free(menu_label);
 		g_menu_item_set_action_and_target_value(mi, "editor.open_recent",
 			g_variant_new_string(path));
 		g_menu_append_item(pyeditor_recent_menu_model, mi);

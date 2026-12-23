@@ -68,7 +68,7 @@ struct MultilevelShiftResult {
 /* Generic two-phase multilevel correlation. `ref_full_f32` is the
  * full-resolution float32 reference patch; `ref_first_phase_f32` is its
  * stride-2 view. The frame is whatever dtype the source produces;
- * converted to f32 internally where matchTemplate needs it. `gauss_width`
+ * converted to f32 internally for the correlation. `gauss_width`
  * is the kernel size of the extra blur applied to the frame's phase-1
  * window (default 7). `search_width` is the search half-width — total
  * search range is split between phases (phase 2 fixed at ±4, phase 1 gets
