@@ -54,7 +54,10 @@ gboolean flis_gpu_compose_compatible(GSList *layers);
  * stamp and rebuild lazily on the next render. */
 void flis_gpu_compose_bump_lut_stamp(void);
 
-/* Render @layers into @snapshot inside the rectangle @dst_rect (in
+/* Returns FALSE, having drawn nothing, if the layers could not be rendered
+ * this way (out of memory or of cache slots): use the CPU composite.
+ *
+ * Render @layers into @snapshot inside the rectangle @dst_rect (in
  * widget-space pixels).  The canvas-to-widget transform must already
  * be on @snapshot's stack (caller does gtk_snapshot_save /
  * push_transform around this call).
@@ -68,7 +71,7 @@ void flis_gpu_compose_bump_lut_stamp(void);
  * must check before invoking.  Builds and caches textures lazily.
  * Stretch lo/hi are read from gui.lo / gui.hi at call time and
  * trigger a cache rebuild when they change. */
-void flis_gpu_compose_render(GtkSnapshot *snapshot,
+gboolean flis_gpu_compose_render(GtkSnapshot *snapshot,
                               GSList *layers,
                               guint canvas_w, guint canvas_h,
                               const graphene_rect_t *dst_rect,

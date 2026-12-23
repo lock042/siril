@@ -51,6 +51,7 @@ void adjust_cutoff_from_updated_gfit();		// was level_adjust(), deprecated too
 gboolean end_gfit_operation(gpointer data);
 void gfit_modified_update_gui();		// to be called after all gfit modifications
 void notify_gfit_data_modified();
+void notify_active_layer_modified();
 
 gboolean enforce_area_in_fits(fits *fit, rectangle *area);
 

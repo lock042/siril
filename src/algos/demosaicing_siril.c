@@ -873,7 +873,7 @@ static int debayer_ushort(fits *fit, interpolation_method interpolation, sensor_
 	 * available, and the user can then assign a profile as they choose.
 	 */
 	/* Debayered image is considered raw; no profile. */
-	if (fit == gfit) current_image_clear_icc_profile();
+	if (fit_is_current_image(fit)) current_image_clear_icc_profile();
 	color_manage(fit, FALSE);
 	return 0;
 }
@@ -908,7 +908,7 @@ static int debayer_float(fits* fit, interpolation_method interpolation, sensor_p
 	 * available, and the user can then assign a profile as they choose.
 	 */
 	/* Debayered image is considered raw; no profile. */
-	if (fit == gfit) current_image_clear_icc_profile();
+	if (fit_is_current_image(fit)) current_image_clear_icc_profile();
 	color_manage(fit, FALSE);
 
 	return 0;

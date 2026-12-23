@@ -52,6 +52,12 @@ int undo_save_state_with_icc(fits *fit, cmsHPROFILE pre_icc,
  * plain (non-FLIS) image. */
 int undo_save_state_for_layer(fits *fit, gint flis_layer_id,
                               const char *message, ...);
+/* Record in the newest undo entry the colour profile the document had before
+ * the operation, so that undoing it puts the profile back too.  For callers
+ * that saved a private copy of the image: undo_save_state() can only record
+ * the profile by itself when it is given the live image.  @profile is copied;
+ * NULL means the document had none. */
+void undo_set_top_icc(cmsHPROFILE profile, gboolean managed);
 int	undo_flush();
 gboolean undo_in_thread(gpointer user_data);
 gboolean redo_in_thread(gpointer user_data);

@@ -345,7 +345,7 @@ void siril_preview_hide() {
 		return;
 	copy_backup_to_gfit();
 	clear_backup();
-	notify_gfit_data_modified();  // remap Cairo buffers to the restored image
+	notify_active_layer_modified();  // remap Cairo buffers to the restored image
 	gfit_modified_update_gui();
 }
 

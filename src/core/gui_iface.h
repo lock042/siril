@@ -276,7 +276,7 @@ typedef struct {
 	 * it, or NULL when there is nothing to composite (non-FLIS image, or
 	 * the build failed).  Pass the result to whatever must measure or
 	 * render the multi-layer image; do not assign it to gfit. */
-	void    *(*flis_get_composite)(void);
+	void    *(*flis_get_composite)(void);   /* flis_composite_unref() the result */
 	/* Release the cached FLIS display composite.  Called when an image
 	 * is closed (free_image_data) so the per-image composite memory is
 	 * released promptly rather than waiting for the next FLIS open.

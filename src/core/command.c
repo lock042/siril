@@ -497,7 +497,9 @@ int process_savebmp(int nb){
 		retval = CMD_GENERIC_ERROR;
 	} else {
 		gui_iface.set_busy(TRUE);
-		retval = savebmp(savename, gfit) ? CMD_GENERIC_ERROR : CMD_OK;
+		fits *image = flis_export_image_new();
+		retval = !image || savebmp(savename, image) ? CMD_GENERIC_ERROR : CMD_OK;
+		flis_export_image_free(image);
 		gui_iface.set_busy(FALSE);
 	}
 	g_free(filename);
@@ -875,7 +877,9 @@ int process_savejpg(int nb){
 		retval = CMD_GENERIC_ERROR;
 	} else {
 		gui_iface.set_busy(TRUE);
-		retval = savejpg(savename, gfit, quality, TRUE) ? CMD_GENERIC_ERROR : CMD_OK;
+		fits *image = flis_export_image_new();
+		retval = !image || savejpg(savename, image, quality, TRUE) ? CMD_GENERIC_ERROR : CMD_OK;
+		flis_export_image_free(image);
 		gui_iface.set_busy(FALSE);
 	}
 	g_free(filename);
@@ -921,7 +925,9 @@ int process_savejxl(int nb){
 		retval = CMD_GENERIC_ERROR;
 	} else {
 		gui_iface.set_busy(TRUE);
-		retval = savejxl(savename, gfit, effort, quality, force_8bit) ? CMD_GENERIC_ERROR : CMD_OK;
+		fits *image = flis_export_image_new();
+		retval = !image || savejxl(savename, image, effort, quality, force_8bit) ? CMD_GENERIC_ERROR : CMD_OK;
+		flis_export_image_free(image);
 		gui_iface.set_busy(FALSE);
 	}
 	g_free(filename);
@@ -940,7 +946,9 @@ int process_savepng(int nb){
 	} else {
 		gui_iface.set_busy(TRUE);
 		uint32_t bytes_per_sample = gfit->orig_bitpix != BYTE_IMG ? 2 : 1;
-		retval = savepng(savename, gfit, bytes_per_sample, gfit->naxes[2] == 3) ? CMD_GENERIC_ERROR : CMD_OK;
+		fits *image = flis_export_image_new();
+		retval = !image || savepng(savename, image, bytes_per_sample, image->naxes[2] == 3) ? CMD_GENERIC_ERROR : CMD_OK;
+		flis_export_image_free(image);
 		gui_iface.set_busy(FALSE);
 	}
 	g_free(filename);
@@ -982,7 +990,9 @@ int process_savetif(int nb){
 		retval = CMD_GENERIC_ERROR;
 	} else {
 		gui_iface.set_busy(TRUE);
-		retval = savetif(savename, gfit, bitspersample, astro_tiff, com.pref.copyright, tiff_compression, TRUE, TRUE) ? CMD_GENERIC_ERROR : CMD_OK;
+		fits *image = flis_export_image_new();
+		retval = !image || savetif(savename, image, bitspersample, astro_tiff, com.pref.copyright, tiff_compression, TRUE, TRUE) ? CMD_GENERIC_ERROR : CMD_OK;
+		flis_export_image_free(image);
 		gui_iface.set_busy(FALSE);
 	}
 	free(astro_tiff);
@@ -1000,7 +1010,9 @@ int process_savepnm(int nb){
 		retval = CMD_GENERIC_ERROR;
 	} else {
 		gui_iface.set_busy(TRUE);
-		retval = saveNetPBM(savename, gfit) ? CMD_GENERIC_ERROR : CMD_OK;
+		fits *image = flis_export_image_new();
+		retval = !image || saveNetPBM(savename, image) ? CMD_GENERIC_ERROR : CMD_OK;
+		flis_export_image_free(image);
 		gui_iface.set_busy(FALSE);
 	}
 	g_free(filename);

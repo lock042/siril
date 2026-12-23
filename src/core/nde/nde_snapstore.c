@@ -41,6 +41,7 @@
 #include "core/nde/nde_state.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
+#include "core/swap_io.h"
 #include "io/image_format_fits.h"
 
 typedef struct wcsprm wcsprm_t;
@@ -158,10 +159,8 @@ nde_snap *nde_snap_create(const nde_state *st) {
 
 	size_t n = (size_t)src->naxes[0] * src->naxes[1] * src->naxes[2];
 	size_t bytes = n * (src->type == DATA_USHORT ? sizeof(WORD) : sizeof(float));
-	errno = 0;
-	ssize_t written = (src->type == DATA_USHORT) ?
-			write(fd, src->data, bytes) : write(fd, src->fdata, bytes);
-	if (written < (ssize_t)bytes) {
+	if (!swap_write_all(fd, src->type == DATA_USHORT ?
+	                    (const void *)src->data : (const void *)src->fdata, bytes)) {
 		siril_log_error(_("File I/O Error: Unable to write snapshot swap file: [%s]\n"),
 		                strerror(errno));
 		g_close(fd, NULL);
@@ -209,9 +208,14 @@ nde_snap *nde_snap_ref(nde_snap *s) {
 void nde_snap_unref(nde_snap *s) {
 	if (!s)
 		return;
-	if (!g_atomic_int_dec_and_test(&s->refcount))
-		return;
+	/* The last reference is dropped under the store lock.  The registry holds
+	 * no reference of its own, so between a count reaching zero and the entry
+	 * being removed a lookup could still find the snapshot and revive it. */
 	g_mutex_lock(&store_mutex);
+	if (!g_atomic_int_dec_and_test(&s->refcount)) {
+		g_mutex_unlock(&store_mutex);
+		return;
+	}
 	deregister_locked(s);
 	live_bytes -= s->bytes;
 	g_mutex_unlock(&store_mutex);
@@ -234,14 +238,7 @@ nde_state *nde_snap_read(const nde_snap *s) {
 	out->orig_bitpix = s->orig_bitpix;
 
 	void *dst = (s->type == DATA_USHORT) ? (void *)out->data : (void *)out->fdata;
-	if (lseek(s->fd, 0, SEEK_SET) == (off_t)-1) {
-		siril_log_error(_("nde snapstore: error seeking swap file: [%s]\n"), strerror(errno));
-		clearfits(out);
-		free(out);
-		return NULL;
-	}
-	errno = 0;
-	if (read(s->fd, dst, s->bytes) < (ssize_t)s->bytes) {
+	if (!swap_read_all(s->fd, dst, (size_t)s->bytes)) {
 		siril_log_error(_("nde snapstore: read failed with error [%s]\n"), strerror(errno));
 		clearfits(out);
 		free(out);
@@ -266,10 +263,9 @@ nde_state *nde_snap_read(const nde_snap *s) {
 int nde_snap_read_into(const nde_snap *s, fits *dst) {
 	if (!s || !dst)
 		return 1;
-	if (lseek(s->fd, 0, SEEK_SET) == (off_t)-1) {
-		siril_log_error(_("nde snapstore: error seeking swap file: [%s]\n"), strerror(errno));
-		return 1;
-	}
+	/* One stats entry per channel: free them while naxes[2] is still the
+	 * count they were allocated for. */
+	full_stats_invalidation_from_fit(dst);
 	size_t n = (size_t)s->rx * s->ry;
 	dst->rx = dst->naxes[0] = s->rx;
 	dst->ry = dst->naxes[1] = s->ry;
@@ -278,7 +274,6 @@ int nde_snap_read_into(const nde_snap *s, fits *dst) {
 	dst->type = s->type;
 	dst->orig_bitpix = s->orig_bitpix;
 
-	errno = 0;
 	if (s->type == DATA_USHORT) {
 		WORD *newdata = realloc(dst->data, s->bytes);
 		if (!newdata) {
@@ -286,7 +281,7 @@ int nde_snap_read_into(const nde_snap *s, fits *dst) {
 			return 1;
 		}
 		dst->data = newdata;
-		if (read(s->fd, dst->data, s->bytes) < (ssize_t)s->bytes) {
+		if (!swap_read_all(s->fd, dst->data, (size_t)s->bytes)) {
 			siril_log_error(_("nde snapstore: read failed with error [%s]\n"), strerror(errno));
 			return 1;
 		}
@@ -304,7 +299,7 @@ int nde_snap_read_into(const nde_snap *s, fits *dst) {
 			return 1;
 		}
 		dst->fdata = newdata;
-		if (read(s->fd, dst->fdata, s->bytes) < (ssize_t)s->bytes) {
+		if (!swap_read_all(s->fd, dst->fdata, (size_t)s->bytes)) {
 			siril_log_error(_("nde snapstore: read failed with error [%s]\n"), strerror(errno));
 			return 1;
 		}
@@ -316,7 +311,6 @@ int nde_snap_read_into(const nde_snap *s, fits *dst) {
 			dst->fpdata[GLAYER] = dst->fpdata[BLAYER] = dst->fpdata[RLAYER];
 		}
 	}
-	full_stats_invalidation_from_fit(dst);
 	return 0;
 }
 

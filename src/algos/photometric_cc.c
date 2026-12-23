@@ -874,7 +874,7 @@ static int get_pcc_white_balance_coeffs(struct photometric_cc_data *args, float 
 		}
 	} else {
 		profile = siril_color_profile_linear_from_color_profile(com.icc.working_standard);
-		if (fit == gfit) {
+		if (fit_is_current_image(fit)) {
 			current_image_set_icc_profile(copyICCProfile(profile));
 			current_image_color_manage(profile != NULL);
 		}

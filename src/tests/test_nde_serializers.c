@@ -2522,3 +2522,41 @@ Test(nde_serializers, group_calibration_keeps_its_nested_pcc_blob) {
 	g_free(blob);
 	nde_joint_group_calib_data_free(in);
 }
+
+/* A count or size read from a file indexes fixed arrays and sizes buffers. */
+Test(nde_serializers, out_of_range_sizes_are_refused) {
+	const op_descriptor *op = op_descriptor_by_id("wavelets.atrous");
+	struct atrous_data d = { 0 };
+	d.nbr_plan = 7;
+	gchar *good = op->serialize(&d);
+	gpointer p = op->deserialize(good, op->version);
+	cr_assert_not_null(p, "seven planes are the most there are");
+	free(p);
+	const char *bad_plans[] = { "nbr_plan=0;", "nbr_plan=8;", "nbr_plan=100000;" };
+	cr_assert_not_null(strstr(good, "nbr_plan=7;"), "fixture: %s", good);
+	for (guint i = 0; i < G_N_ELEMENTS(bad_plans); i++) {
+		GString *bad = g_string_new(good);
+		g_string_replace(bad, "nbr_plan=7;", bad_plans[i], 1);
+		cr_assert_null(op->deserialize(bad->str, op->version), "%s", bad_plans[i]);
+		g_string_free(bad, TRUE);
+	}
+	g_free(good);
+
+	op = op_descriptor_by_id("filters.deconvolve");
+	estk_data e = { 0 };
+	float kernel[9] = { 0.f, 0.f, 0.f, 0.f, 1.f };
+	e.eff_kernel = kernel;
+	e.eff_ks = 3;
+	e.eff_kchans = 1;
+	good = op->serialize(&e);
+	cr_assert_not_null(strstr(good, "kernel_ks=3"), "fixture: %s", good);
+	/* 2^31 squared, times 4 bytes, wraps to 0 in 64 bits */
+	const char *bad_sizes[] = { "kernel_ks=2147483648", "kernel_ks=0", "kernel_ks=-3" };
+	for (guint i = 0; i < G_N_ELEMENTS(bad_sizes); i++) {
+		GString *bad = g_string_new(good);
+		g_string_replace(bad, "kernel_ks=3", bad_sizes[i], 1);
+		cr_assert_null(op->deserialize(bad->str, op->version), "%s", bad_sizes[i]);
+		g_string_free(bad, TRUE);
+	}
+	g_free(good);
+}

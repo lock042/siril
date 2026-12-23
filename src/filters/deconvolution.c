@@ -107,6 +107,9 @@ static gchar *deconvolve_serialize(gconstpointer user) {
 	return nde_kv_end(kv);
 }
 
+/* Far beyond any PSF; keeps ks * ks * kc from overflowing for a bad record. */
+#define MAX_RECORDED_KERNEL 16384
+
 static gpointer deconvolve_deserialize(const gchar *blob, int version) {
 	if (version > op_desc_deconvolve.version)
 		return NULL;
@@ -117,8 +120,8 @@ static gpointer deconvolve_deserialize(const gchar *blob, int version) {
 	                   *b64 &&
 	                   nde_kv_get_int(kv, "kernel_ks", &ks) &&
 	                   nde_kv_get_int(kv, "kernel_kchans", &kc) &&
-	                   ks >= 1 &&
-	                   kc >= 1);
+	                   ks >= 1 && ks <= MAX_RECORDED_KERNEL &&
+	                   (kc == 1 || kc == 3));
 	nde_kv_get_int(kv, "kernel_orientation", &orient);
 	gsize len = 0;
 	guchar *bytes = g_base64_decode(b64, &len);

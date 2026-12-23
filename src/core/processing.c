@@ -33,6 +33,7 @@
 #include "algos/siril_wcs.h"
 #include "algos/statistics.h"
 #include "core/fits_region.h"
+#include "core/icc_profile.h"
 #include "core/gui_iface.h"
 #include "core/masks.h"
 #include "core/nde/nde_checkpoint.h"
@@ -105,8 +106,18 @@ static gboolean frame_shares_internal_buffer(sequence *seq, int index, fits *fit
  * Both buffer pointers are taken, so that neither is dropped if fit holds a
  * buffer of each type. */
 static void internal_frame_adopt(fits *dst, fits *fit) {
+	/* Clearing the header of the current image (a layer being registered) also
+	 * clears the document's colour profile, which this does not change. */
+	const gboolean current = dst == gfit;
+	cmsHPROFILE icc = current && current_icc_profile() ?
+			copyICCProfile(current_icc_profile()) : NULL;
+	const gboolean managed = current && current_image_color_managed();
 	clearfits_header(dst);
 	copyfits(fit, dst, CP_FORMAT | CP_WCS | CP_UNKNOWNKEYS | CP_DATES, -1);
+	if (icc)
+		current_image_set_icc_profile(icc);
+	if (managed)
+		current_image_color_manage(TRUE);
 	dst->data = fit->data;
 	dst->fdata = fit->fdata;
 	for (int i = 0; i < 3; i++) {
@@ -1612,6 +1623,28 @@ void blend_fits_with_mask(fits* fit, fits* orig) {
 }
 FAST_MATH_POP
 
+/* Hand @args to its completion, which frees it and releases the processing
+ * thread.  Every exit of generic_image_worker that owns its args must come
+ * through here: siril_add_idle() does nothing when a script is running, so
+ * using it directly for a command would leave the thread marked busy. */
+static void img_worker_complete(struct generic_img_args *args) {
+	if (args->command) {
+		if (com.headless) {
+			stop_processing_thread();
+			free_generic_img_args(args);
+		} else if (args->command_updates_gfit) {
+			// commands do not use custom idles and the generic ones must run synchronously
+			gui_iface.execute_idle_sync(end_generic_image_update_gfit, args);
+		} else {
+			gui_iface.execute_idle_sync(end_generic_image, args);
+		}
+	} else if (args->idle_function) {
+		siril_add_idle(args->idle_function, args);
+	} else {
+		siril_add_idle(end_generic_image_update_gfit, args);
+	}
+}
+
 /* The exit shared by generic_image_worker's pre-flight guards.  They all run
  * before any lock is taken and before the hook, the undo save and the NDE
  * capture, so refusing here leaves the image and its history untouched;
@@ -1623,10 +1656,7 @@ static gpointer img_worker_refuse(struct generic_img_args *args,
 	if (!com.script && !com.python_command && use_swap)
 		gui_iface.set_suppress_redraws(FALSE);
 	gui_iface.set_progress(PROGRESS_RESET, NULL);
-	if (args->idle_function)
-		siril_add_idle(args->idle_function, args);
-	else
-		siril_add_idle(end_generic_image_update_gfit, args);
+	img_worker_complete(args);
 	g_free(desc);
 	return GINT_TO_POINTER(1);
 }
@@ -1712,6 +1742,35 @@ gpointer generic_image_worker(gpointer p) {
 	flis_layer_t      *geom_active     = NULL;
 	flis_layer_props_t geom_pre_props  = { 0 };
 	layermask_t       *geom_pre_lmask  = NULL;
+
+	/* The layer geometry the hook evolves along with the pixels (see
+	 * processing.h).  Private copies, installed at the swap: the display keeps
+	 * reading the live layer while the hook runs, and a mask or position that
+	 * changed before the pixels did would not fit them. */
+	gboolean     geom_carried = FALSE;
+	gint         geom_old_x = 0, geom_old_y = 0;
+	gint         geom_new_x = 0, geom_new_y = 0;
+	layermask_t *geom_lmask = NULL;
+	if (args->geometry_changing && argfit == gfit && !args->for_preview
+	    && !args->nde_replay && is_current_image_flis()) {
+		flis_stack_reader_lock();
+		const flis_layer_t *lay = flis_layer_get_by_fit(argfit);
+		if (lay) {
+			geom_carried = TRUE;
+			geom_old_x = geom_new_x = lay->position_x;
+			geom_old_y = geom_new_y = lay->position_y;
+			geom_lmask = layermask_clone(lay->lmask);
+			args->layer_pos_x = &geom_new_x;
+			args->layer_pos_y = &geom_new_y;
+			args->layer_lmask = &geom_lmask;
+		}
+		flis_stack_reader_unlock();
+	}
+
+	/* The document's colour profile before the op, for the undo entry: a hook
+	 * may change it, and the undo entry is only written after the swap. */
+	cmsHPROFILE pre_icc = NULL;
+	gboolean pre_icc_managed = FALSE;
 
 	/* Where the layer is standing BEFORE the hook runs — half of the pre-op
 	 * state the NDE baseline is seeded from (nde_state.h).  Captured here
@@ -1902,6 +1961,13 @@ gpointer generic_image_worker(gpointer p) {
 			goto the_end;
 		}
 		hook_fit = orig;
+		/* The copy IS the current image as far as the hook is concerned, so
+		 * the document's colour profile must be found from it. */
+		icc_profile_add_stand_in(orig);
+		if (!args->for_preview && !args->skip_generic_undo && !com.script) {
+			pre_icc = copyICCProfile(current_icc_profile());
+			pre_icc_managed = current_image_color_managed();
+		}
 	} else if (for_roi) {
 		/* Region path: crop the region out of the pre-op image.  The
 		 * source is get_preop_gfit(), not gfit, and that is what makes a
@@ -2149,9 +2215,35 @@ the_end:;
 			/* Swap into argfit, not gfit: the check just proved them equal,
 			 * and argfit is a local the switch path cannot repoint between
 			 * the check and the swap. */
-			if (!retargeted)
+			layermask_t *old_lmask = NULL;
+			if (!retargeted) {
 				fits_swap_all_except_rwlock(argfit, orig);
+				if (geom_carried) {
+					/* Lock order: fits, then stack. */
+					flis_stack_writer_lock();
+					flis_layer_t *lay = flis_layer_get_by_fit(argfit);
+					if (lay) {
+						/* As a move, so that the layer being dragged
+						 * during the job is not undone. */
+						lay->position_x += geom_new_x - geom_old_x;
+						lay->position_y += geom_new_y - geom_old_y;
+						old_lmask = lay->lmask;
+						lay->lmask = geom_lmask;
+						if (!lay->lmask)
+							lay->lmask_item_id = 0;
+						geom_lmask = NULL;
+					}
+					flis_stack_writer_unlock();
+				} else if (is_current_image_flis() && !args->for_preview) {
+					/* Not a geometry operation, so it should not have
+					 * resized the layer. */
+					flis_stack_writer_lock();
+					flis_layer_drop_unfitting_lmask(flis_layer_get_by_fit(argfit));
+					flis_stack_writer_unlock();
+				}
+			}
 			g_rw_lock_writer_unlock(&argfit->rwlock);
+			layermask_free_deferred(old_lmask);
 			gui_iface.set_suppress_redraws(FALSE);
 			/* A whole-image result: gfit may now differ from the preview
 			 * backup everywhere, so drop any region it was holding. */
@@ -2285,7 +2377,7 @@ the_end:;
 	gboolean still_current = (!use_swap && !for_roi)
 			|| (gfit == argfit && !flis_gfit_retarget_in_progress());
 	if (!retval && still_current) {
-		notify_gfit_data_modified();
+		notify_active_layer_modified();
 	}
 
 	/* NDE provenance capture (nde sketch §13.1).  Same gate as undo below
@@ -2365,21 +2457,7 @@ the_end:;
 		gui_iface.set_suppress_redraws(FALSE);
 
 	// Cleanup / idles
-	if (args->command) {
-		if (com.headless) {
-			stop_processing_thread();
-			free_generic_img_args(args);
-		} else if (args->command_updates_gfit) {
-			// commands do not use custom idles and the generic ones must run synchronously
-			gui_iface.execute_idle_sync(end_generic_image_update_gfit, args);
-		} else {
-			gui_iface.execute_idle_sync(end_generic_image, args);
-		}
-	} else if (args->idle_function) {
-		siril_add_idle(args->idle_function, args);
-	} else {
-		siril_add_idle(end_generic_image_update_gfit, args);
-	}
+	img_worker_complete(args);
 
 	// Everything below here must avoid using args as it will be cleared in the idle function
 	// (or headless path).
@@ -2418,13 +2496,18 @@ the_end:;
 		}
 		/* Couple the fresh undo entry to the provenance record so
 		 * undo/redo of this op moves live_count (nde sketch §13.3). */
-		if (!undo_err)
+		if (!undo_err) {
+			undo_set_top_icc(pre_icc, pre_icc_managed);
 			undo_tag_top_nde_record(nde_rec_id);
+		}
 	}
 	if (geom_pre_lmask) {
 		layermask_free(geom_pre_lmask);
 		geom_pre_lmask = NULL;
 	}
+	layermask_free(geom_lmask);	/* only if it was not installed */
+	if (pre_icc)
+		cmsCloseProfile(pre_icc);
 	if (verbose) {
 		siril_log_info(_("%s %s.\n"), desc, retval ? _("failed") : _("succeeded"));
 		gettimeofday(&t_end, NULL);
@@ -2434,6 +2517,7 @@ the_end:;
 	g_free(summary); // free the message
 	g_free(history);
 	g_free(desc);
+	icc_profile_remove_stand_in(orig);
 	if (orig)
 		clearfits(orig);
 	free(orig);

@@ -1842,8 +1842,8 @@ static void impl_apply_display_icc_compensation(gpointer p) {
 		}
 	}
 	/* Only the current image has profile state to compensate against
-	 * the monitor.  For non-current fits this operation is a no-op. */
-	if (fit == gfit) {
+	 * the monitor.  For anything else this operation is a no-op. */
+	if (fit_is_current_image(fit) && current_image_color_managed() && current_icc_profile()) {
 		cmsHPROFILE temp = copyICCProfile(current_icc_profile());
 		current_image_set_icc_profile(copyICCProfile(com.gui_icc.monitor));
 		siril_colorspace_transform(fit, temp);

@@ -5669,6 +5669,26 @@ static int op_merge_group_hook(struct generic_layer_args *args) {
 		flis_group_remove(grp);
 		return 0;
 	}
+	/* Each merge consumes a layer for good, so find out beforehand whether
+	 * one of them would be refused half-way, or would take in a layer that
+	 * is not a member. */
+	GSList *at = g_slist_find(com.uniq->layers, members->data);
+	for (GSList *l = members; l; l = l->next, at = at ? at->next : NULL) {
+		const flis_layer_t *lay = (const flis_layer_t *)l->data;
+		const char *why = NULL;
+		if (!at || at->data != lay)
+			why = _("the members are not next to each other in the stack");
+		else if (lay->locked)
+			why = _("a member is locked");
+		else if (!lay->visible)
+			why = _("a member is hidden");
+		if (why) {
+			siril_log_warning(_("FLIS: cannot merge group '%s': %s\n"),
+			                  grp->name ? grp->name : "?", why);
+			g_slist_free(members);
+			return 1;
+		}
+	}
 	/* Process from topmost member down to (and excluding) the bottom-
 	 * most.  Reverse the list so we iterate top-first. */
 	GSList *rev = g_slist_reverse(g_slist_copy(members));
@@ -7093,8 +7113,8 @@ static int canvas_dialog_rotate_layers_pixels(double pivot_x, double pivot_y,
 		rectangle area = { 0, 0, (int)lay->fit->rx, (int)lay->fit->ry };
 		/* uncropped (= 0) so the layer expands to the rotated bbox;
 		 * clamp on so float layers don't wrap on overshoot. */
-		if (verbose_rotate_image(lay->fit, area, rot_angle_deg,
-		                         OPENCV_LANCZOS4, 0, TRUE) != 0) {
+		if (rotate_image_with_lmask(lay->fit, &lay->lmask, area, rot_angle_deg,
+		                            OPENCV_LANCZOS4, 0, TRUE) != 0) {
 			siril_log_error(_("Canvas rotate: failed to rotate layer pixels.\n"));
 			return 1;
 		}

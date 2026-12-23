@@ -29,8 +29,12 @@
 
 #include "core/nde/nde_history.h"
 #include "core/op_descriptor.h"
+#include "core/op_descriptors.h"
 #include "core/processing.h"
 #include "core/undo.h"
+#include "algos/geometry.h"
+#include "core/gui_iface.h"
+#include "core/icc_profile.h"
 #include "tests/flis_test_helpers.h"
 
 cominfo com;
@@ -277,4 +281,151 @@ Test(flis_worker, descriptor_layer_op_failure_no_record) {
 	args->command = TRUE;
 	cr_assert_eq(GPOINTER_TO_INT(generic_layer_worker(args)), 1);
 	cr_assert_eq(nde_history_live_count(), 0, "no record on failure");
+}
+
+/* ---- geometry ops take the layer mask and position along ------------- */
+
+/* Run a geometry op through the worker on a layer whose mask repeats its
+ * pixels, and check that it still does afterwards. */
+static flis_layer_t *run_geometry(const op_descriptor *op, void *user, float tolerance) {
+	const int w = 48, h = 32;
+	fits *f = flis_test_make_mono_fits(w, h, 0.f);
+	layermask_t *lm = flis_test_make_const_lmask(w, h, 32, 0.0);
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++)
+			f->fdata[y * w + x] = ((float *)lm->data)[y * w + x] =
+				0.1f + 0.8f * (float)(x + 2 * y) / (w + 2 * h);
+	flis_test_add_layer(flis_test_make_mono_fits(w, h, 0.5f), "base");
+	flis_layer_t *lay = flis_test_add_layer(f, "layer");
+	cr_assert_eq(flis_layer_set_lmask(lay, lm), 0);
+	lay->position_x = 5;
+	lay->position_y = 7;
+	uniq_set_active_layer(com.uniq, 1);
+	gfit = flis_active_layer_fit();
+
+	struct generic_img_args *args = calloc(1, sizeof(*args));
+	args->fit = gfit;
+	args->op = op;
+	args->user = user;
+	args->command = TRUE;
+	args->command_updates_gfit = TRUE;
+	args->max_threads = 1;
+	args->mem_ratio = -1.0f;
+	com.headless = TRUE;
+	cr_assert_eq(GPOINTER_TO_INT(generic_image_worker(args)), 0);
+	com.headless = FALSE;
+
+	cr_assert_not_null(lay->lmask);
+	cr_assert_eq(lay->lmask->w, (size_t)lay->fit->rx);
+	cr_assert_eq(lay->lmask->h, (size_t)lay->fit->ry);
+	const float *m = lay->lmask->data;
+	/* The outermost pixels are interpolated against the outside. */
+	for (int y = 2; y < (int)lay->fit->ry - 2; y++)
+		for (int x = 2; x < (int)lay->fit->rx - 2; x++) {
+			const size_t i = (size_t)y * lay->fit->rx + x;
+			cr_assert(fabsf(m[i] - lay->fit->fdata[i]) <= tolerance,
+			          "mask and pixels part at (%d,%d): %f %f", x, y, m[i], lay->fit->fdata[i]);
+		}
+	return lay;
+}
+
+Test(flis_worker, crop_takes_the_layer_mask_along) {
+	struct crop_args *p = calloc(1, sizeof(*p));
+	p->destroy_fn = free;
+	p->area = (rectangle){ 8, 4, 20, 12 };
+	flis_layer_t *lay = run_geometry(&op_desc_crop, p, 0.f);
+	cr_assert_eq(lay->fit->rx, 20);
+	cr_assert_eq(lay->position_x, 5 + 8, "got %d", lay->position_x);
+	cr_assert_eq(lay->position_y, 7 + 4, "got %d", lay->position_y);
+}
+
+Test(flis_worker, resample_takes_the_layer_mask_along) {
+	struct resample_args *p = calloc(1, sizeof(*p));
+	p->destroy_fn = free;
+	p->toX = 96; p->toY = 64;
+	p->interpolation = OPENCV_LINEAR;
+	flis_layer_t *lay = run_geometry(&op_desc_resample, p, 1e-3f);
+	cr_assert_eq(lay->fit->rx, 96);
+}
+
+Test(flis_worker, binning_takes_the_layer_mask_along) {
+	struct binning_args *p = calloc(1, sizeof(*p));
+	p->destroy_fn = free;
+	p->factor = 2;
+	p->mean = TRUE;
+	flis_layer_t *lay = run_geometry(&op_desc_binning, p, 1e-5f);
+	cr_assert_eq(lay->fit->rx, 24);
+}
+
+Test(flis_worker, mirrors_take_the_layer_mask_along) {
+	run_geometry(&op_desc_mirrorx, calloc(1, sizeof(struct mirror_args)), 0.f);
+}
+
+Test(flis_worker, mirrory_takes_the_layer_mask_along) {
+	run_geometry(&op_desc_mirrory, calloc(1, sizeof(struct mirror_args)), 0.f);
+}
+
+Test(flis_worker, quarter_turn_takes_the_layer_mask_along) {
+	struct rotation_args *p = calloc(1, sizeof(*p));
+	p->destroy_fn = free;
+	p->area = (rectangle){ 0, 0, 48, 32 };
+	p->angle = 90.0;
+	flis_layer_t *lay = run_geometry(&op_desc_rotation, p, 1e-5f);
+	cr_assert_eq(lay->fit->rx, 32);
+}
+
+/* ---- the hook's private copy has the document's colour profile -------- */
+
+static gboolean hook_saw_profile;
+static int profile_hook(struct generic_img_args *args, fits *fit, int nb) {
+	(void)args; (void)nb;
+	hook_saw_profile = fit != gfit && fit_get_icc_profile(fit) != NULL;
+	current_image_set_icc_profile(cmsCreateLab4Profile(NULL));
+	return 0;
+}
+static const op_descriptor op_desc_profile = {
+	.id = "test.profile", .version = 1,
+	.image_hook = profile_hook,
+	.description = N_("Profile"),
+};
+
+Test(flis_worker, the_hook_and_undo_see_the_document_profile) {
+	flis_test_add_layer(flis_test_make_rgb_fits(4, 4, .5f, .5f, .5f), "rgb");
+	gfit = flis_active_layer_fit();
+	com.script = FALSE;
+	current_image_set_icc_profile(cmsCreate_sRGBProfile());
+	com.uniq->color_managed = TRUE;
+	cr_assert_eq(run_image_op(&op_desc_profile), 0);
+	cr_assert(hook_saw_profile, "hooks run on a copy and must still find the profile");
+	cr_assert_eq(cmsGetColorSpace(current_icc_profile()), cmsSigLabData);
+	cr_assert_not_null(com.undo_stack);
+	const historic *h = com.undo_stack->data;
+	cr_assert(h->icc_recorded);
+	cr_assert_eq(cmsGetColorSpace(h->icc_profile), cmsSigRgbData,
+	             "undo must hold the profile from before the operation");
+}
+
+/* A refusal must complete the job also when idles do not run (scripts). */
+static int completions;
+static int count_completion(gboolean (*idle)(gpointer), gpointer arg) {
+	completions++;
+	idle(arg);
+	return 0;
+}
+
+Test(flis_worker, a_refused_command_completes_in_a_script) {
+	flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "mono");
+	gfit = flis_active_layer_fit();
+	com.script = TRUE;
+	void *saved = (void *)gui_iface.execute_idle_sync;
+	gui_iface.execute_idle_sync = (void *)count_completion;
+	struct generic_img_args *args = calloc(1, sizeof(*args));
+	args->fit = gfit;
+	args->op = &op_desc_needs_rgb;
+	args->command = TRUE;
+	args->max_threads = 1;
+	args->mem_ratio = -1.0f;
+	cr_assert_neq(GPOINTER_TO_INT(generic_image_worker(args)), 0);
+	gui_iface.execute_idle_sync = saved;
+	cr_assert_eq(completions, 1);
 }

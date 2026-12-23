@@ -221,17 +221,23 @@ struct generic_img_args {
 	 * a FLIS is loaded the worker routes the undo entry through
 	 * undo_save_flis_layer_full (which captures pixels + pmask + lmask + props
 	 * for the active layer together) instead of the plain undo_save_state.
-	 * Each geometry image_hook is responsible for calling the corresponding
-	 * flis_update_layer_offset_after_* helper itself. */
+	 * Each geometry image_hook is responsible for evolving the layer's
+	 * position and mask through the pointers below. */
 	gboolean geometry_changing;
-	/* NDE replay of a FLIS layer (graph step 5): the offset the geometry
-	 * hooks should evolve, INSTEAD of the live active layer's.  A layer's
-	 * replay value is pixels plus its position on the canvas, so the driver
-	 * carries the position alongside the scratch fits and hands it here.
-	 * NULL everywhere else, including plain-image replays, which have no
-	 * offset to evolve. */
+	/* The rest of a FLIS layer's geometry: a geometry hook changes the pixels
+	 * of a private fits, and these are the private position and layer mask
+	 * that must change with them, INSTEAD of the live layer's.
+	 *  - generic_image_worker points them at copies taken when the job starts
+	 *    and installs the result together with the pixels.
+	 *  - The NDE replay driver (graph step 5) carries the position alongside
+	 *    its scratch fits, because a layer's replay value is pixels plus its
+	 *    position on the canvas.  It has no mask to evolve: layer masks are
+	 *    items with a history of their own.
+	 * NULL when there is no layer.  *layer_lmask may become NULL if the mask
+	 * could not be transformed. */
 	gint *layer_pos_x;
 	gint *layer_pos_y;
+	struct _layermask_t **layer_lmask;
 	/* NDE replay invocation (nde-phase2-3-plan.md P2.A).  The replay driver
 	 * calls generic_image_worker() DIRECTLY from inside its own processing
 	 * job, applying one record to a PRIVATE fits (never gfit — asserted).

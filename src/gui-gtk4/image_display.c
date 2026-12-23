@@ -176,23 +176,22 @@ static int flis_composite_ensure_built(void) {
 	flis_layer_t *pass = flis_compose_passthrough_layer(com.uniq->layers, NULL);
 	if (pass && pass->fit == gfit) {
 		flis_stack_reader_unlock();
-		if (flis_display_composite) {
-			clearfits(flis_display_composite);
-			free(flis_display_composite);
-			flis_display_composite = NULL;
-		}
+		flis_composite_unref(flis_display_composite);
+		flis_display_composite = NULL;
 		flis_composite_dirty = TRUE;
 		return 1;
 	}
-	fits *fresh = flis_render_layers(com.uniq->layers);
+	/* Cleared before reading the layers: a change made while we render must
+	 * leave the composite dirty. */
+	flis_composite_dirty = FALSE;
+	fits *fresh = flis_composite_share(flis_render_layers(com.uniq->layers));
 	flis_stack_reader_unlock();
-	if (!fresh) return 1;
-	if (flis_display_composite) {
-		clearfits(flis_display_composite);
-		free(flis_display_composite);
+	if (!fresh) {
+		flis_composite_dirty = TRUE;
+		return 1;
 	}
+	flis_composite_unref(flis_display_composite);
 	flis_display_composite = fresh;
-	flis_composite_dirty   = FALSE;
 	return 0;
 }
 
@@ -222,11 +221,8 @@ static void flis_composite_invalidate(void) {
  * should be reclaimed promptly when an image closes. */
 static void flis_composite_release(void) {
 	g_mutex_lock(&gui.cairo_mutex);
-	if (flis_display_composite) {
-		clearfits(flis_display_composite);
-		free(flis_display_composite);
-		flis_display_composite = NULL;
-	}
+	flis_composite_unref(flis_display_composite);
+	flis_display_composite = NULL;
 	flis_composite_dirty = TRUE;
 	flis_gpu_compose_free_all();
 	g_mutex_unlock(&gui.cairo_mutex);
@@ -243,7 +239,7 @@ void flis_display_composite_free(void) {
 	flis_composite_release();
 }
 
-/* Build the composite if it is stale and hand back a borrowed pointer to it,
+/* Build the composite if it is stale and hand back a reference to it,
  * or NULL when there is nothing to composite (no FLIS document open, or the
  * build failed).  Callers pass this to whatever has to measure or render the
  * multi-layer image, rather than pointing gfit at it for the duration: gfit is
@@ -251,15 +247,13 @@ void flis_display_composite_free(void) {
  * which takes a lock on whichever fits it finds there — so aliasing it even
  * briefly hands every one of those readers a different image mid-flight.
  *
- * Borrowed, not owned.  The composite lives until flis_composite_release() or
- * the next rebuild, both of which run under cairo_mutex from the close and
- * invalidate paths; that is exactly the lifetime the swap pair below offered
- * its callers. */
+ * The caller must flis_composite_unref() the result: a rebuild or a close can
+ * replace the cached composite at any time after this returns. */
 fits *flis_display_get_composite(void) {
 	if (!is_current_image_flis()) return NULL;
 	g_mutex_lock(&gui.cairo_mutex);
-	fits *composite = (flis_composite_ensure_built() == 0) ? flis_display_composite
-	                                                       : NULL;
+	fits *composite = (flis_composite_ensure_built() == 0)
+			? flis_composite_ref(flis_display_composite) : NULL;
 	g_mutex_unlock(&gui.cairo_mutex);
 	return composite;
 }
@@ -614,6 +608,7 @@ static int allocate_full_surface(struct image_view *view, fits *fit) {
 		g_mutex_unlock(&gui.cairo_mutex);
 		return 1;
 	}
+	view->from_composite = (fit != gfit);
 
 	const int stride   = cairo_format_stride_for_width(CAIRO_FORMAT_RGB24, img_w);
 	const int tile_dim = SIRIL_TILE_DIM;
@@ -711,6 +706,23 @@ static int allocate_full_surface(struct image_view *view, fits *fit) {
 
 static void materialise_tile_evict_until(struct image_view *view, gsize headroom,
                                          gboolean keep_visible);
+
+/* TRUE if @fit has the pixels @view's tile grid was laid out for.  The active
+ * layer of a FLIS can change size, or a layer switch can put another fits in
+ * gfit, before the remap that re-lays the grid. */
+static gboolean fit_matches_grid(const struct image_view *view, int vport, const fits *fit) {
+	return fit && fit->type != DATA_UNSUPPORTED
+		&& (int)fit->rx == view->buf_stride / 4 && (int)fit->ry == view->buf_height
+		&& (vport == RGB_VPORT ? fit->naxes[2] == 3 : vport < fit->naxes[2]);
+}
+
+/* The image @view's tiles show: the composite for a layered document, gfit
+ * otherwise.  NULL if there is none that fits the grid.  Call with cairo_mutex
+ * held; the result is good for as long as the mutex is. */
+static const fits *tile_source(const struct image_view *view, int vport) {
+	const fits *fit = view->from_composite ? flis_display_composite : gfit;
+	return fit_matches_grid(view, vport, fit) ? fit : NULL;
+}
 static int make_index_for_rainbow(BYTE index[][3]);
 
 /* Colormap a finished BGRX buffer in place: gray tiles have R=G=B so each
@@ -738,7 +750,7 @@ static void apply_rainbow(guchar *data, gsize npix) {
  * tile's previous data buffer — GSK may still be reading it for an
  * in-flight frame, and writing into it in-place would corrupt that
  * upload (the assertion that fires inside gdk_memory_convert). */
-static gboolean materialise_tile_gray(struct image_view *view, int vport,
+static gboolean materialise_tile_gray(struct image_view *view, const fits *fit, int vport,
                                        int tx, int ty, int mip,
                                        const BYTE *lut, gboolean hd_mode,
                                        gboolean inverted, gboolean cut_over,
@@ -773,8 +785,8 @@ static gboolean materialise_tile_gray(struct image_view *view, int vport,
 
 	const int img_w = view->buf_stride / 4;
 	const int img_h = view->buf_height;
-	const WORD *src   = gfit->pdata[vport];
-	const float *fsrc = gfit->fpdata[vport];
+	const WORD *src   = fit->pdata[vport];
+	const float *fsrc = fit->fpdata[vport];
 	const guint hd_max = gui.hd_remap_max;
 
 	if (mip == 0) {
@@ -791,7 +803,7 @@ static gboolean materialise_tile_gray(struct image_view *view, int vport,
 				const int ix = x0 + dx;
 				const size_t si = (size_t)iy * img_w + ix;
 				BYTE val;
-				if (gfit->type == DATA_USHORT) {
+				if (fit->type == DATA_USHORT) {
 					const WORD sv = src[si];
 					val = hd_mode ? lut[(guint)sv * hd_max / USHRT_MAX] : lut[sv];
 				} else {
@@ -823,7 +835,7 @@ static gboolean materialise_tile_gray(struct image_view *view, int vport,
 						const int ix = x0 + dx;
 						const size_t si = (size_t)iy * img_w + ix;
 						BYTE val;
-						if (gfit->type == DATA_USHORT) {
+						if (fit->type == DATA_USHORT) {
 							const WORD sv = src[si];
 							val = hd_mode ? lut[(guint)sv * hd_max / USHRT_MAX] : lut[sv];
 						} else {
@@ -870,7 +882,7 @@ static gboolean materialise_tile_gray(struct image_view *view, int vport,
  * is the LUT slot to use for channel c (the dispatcher mirrors remap()'s
  * target_index logic so HISTEQ / linked-STF / linear modes correctly
  * read slot 0 instead of stale per-channel slots). */
-static gboolean materialise_tile_rgb(struct image_view *view,
+static gboolean materialise_tile_rgb(struct image_view *view, const fits *fit,
                                       int tx, int ty, int mip,
                                       const BYTE * const idx[3],
                                       gboolean hd_mode,
@@ -936,13 +948,13 @@ static gboolean materialise_tile_rgb(struct image_view *view,
 						 * up directly.  No remap_lo subtraction; no
 						 * cut_over branch. */
 						BYTE val;
-						if (gfit->type == DATA_USHORT) {
-							const WORD sv = gfit->pdata[c][si];
+						if (fit->type == DATA_USHORT) {
+							const WORD sv = fit->pdata[c][si];
 							val = hd_mode
 								? idx[c][(guint)sv * hd_max / USHRT_MAX]
 								: idx[c][sv];
 						} else {
-							const float fv = gfit->fpdata[c][si];
+							const float fv = fit->fpdata[c][si];
 							val = hd_mode
 								? idx[c][float_to_max_range(fv, hd_max)]
 								: idx[c][roundf_to_WORD(fv * USHRT_MAX_SINGLE)];
@@ -1066,9 +1078,13 @@ static gboolean materialise_tile(struct image_view *view, int vport,
 		return TRUE;
 	}
 
+	const fits *fit = tile_source(view, vport);
+	if (!fit)
+		return FALSE;
+
 	const int target_index = lut_slot_for_channel(vport);
 	const gboolean hd_mode = (gui.rendering_mode == STF_DISPLAY
-		&& gui.use_hd_remap && gfit->type == DATA_FLOAT);
+		&& gui.use_hd_remap && fit->type == DATA_FLOAT);
 
 	WORD remap_lo, remap_hi;
 	g_mutex_lock(&com.mutex);
@@ -1112,7 +1128,7 @@ static gboolean materialise_tile(struct image_view *view, int vport,
 			tf_locked = TRUE;
 			icc_tf = display_pixel_transform();
 		}
-		gboolean ok = materialise_tile_rgb(view, tx, ty, mip, idx, hd_mode, neg, icc_tf);
+		gboolean ok = materialise_tile_rgb(view, fit, tx, ty, mip, idx, hd_mode, neg, icc_tf);
 		if (tf_locked)
 			unlock_display_transform();
 		return ok;
@@ -1122,7 +1138,7 @@ static gboolean materialise_tile(struct image_view *view, int vport,
 		const BYTE *lut = hd_mode
 			? gui.hd_remap_index[target_index]
 			: gui.remap_index[target_index];
-		return materialise_tile_gray(view, vport, tx, ty, mip, lut, hd_mode,
+		return materialise_tile_gray(view, fit, vport, tx, ty, mip, lut, hd_mode,
 			neg, gui.cut_over, remap_lo, remap_hi);
 	}
 
@@ -1146,13 +1162,13 @@ static gboolean materialise_tile(struct image_view *view, int vport,
  * tiles, making the image jump as tiles replace it.
  * The same bottom-up y-flip as the tile materialisers is applied so the proxy
  * lines up with the tiles and the display_matrix. */
-static void fill_proxy_gray(struct image_view *view, int vport,
+static void fill_proxy_gray(struct image_view *view, const fits *fit, int vport,
                             const BYTE *lut, gboolean hd_mode, gboolean inverted,
                             guchar *data, int out_w, int out_h, int step) {
 	const int img_w = view->buf_stride / 4;
 	const int img_h = view->buf_height;
-	const WORD *src   = gfit->pdata[vport];
-	const float *fsrc = gfit->fpdata[vport];
+	const WORD *src   = fit->pdata[vport];
+	const float *fsrc = fit->fpdata[vport];
 	const guint hd_max = gui.hd_remap_max;
 	for (int oy = 0; oy < out_h; oy++) {
 		const int iy = img_h - 1 - MIN(oy * step + step / 2, img_h - 1);  /* y-flip */
@@ -1161,7 +1177,7 @@ static void fill_proxy_gray(struct image_view *view, int vport,
 			const int ix = MIN(ox * step + step / 2, img_w - 1);
 			const size_t si = (size_t)iy * img_w + ix;
 			BYTE val;
-			if (gfit->type == DATA_USHORT) {
+			if (fit->type == DATA_USHORT) {
 				const WORD sv = src[si];
 				val = hd_mode ? lut[(guint)sv * hd_max / USHRT_MAX] : lut[sv];
 			} else {
@@ -1175,7 +1191,7 @@ static void fill_proxy_gray(struct image_view *view, int vport,
 	}
 }
 
-static void fill_proxy_rgb(struct image_view *view, const BYTE * const idx[3],
+static void fill_proxy_rgb(struct image_view *view, const fits *fit, const BYTE * const idx[3],
                            gboolean hd_mode, gboolean inverted, cmsHTRANSFORM icc_tf,
                            guchar *data, int out_w, int out_h, int step) {
 	const int img_w = view->buf_stride / 4;
@@ -1196,12 +1212,12 @@ static void fill_proxy_rgb(struct image_view *view, const BYTE * const idx[3],
 			BYTE v[3];
 			for (int c = 0; c < 3; c++) {
 				BYTE val;
-				if (gfit->type == DATA_USHORT) {
-					const WORD sv = gfit->pdata[c][si];
+				if (fit->type == DATA_USHORT) {
+					const WORD sv = fit->pdata[c][si];
 					val = hd_mode ? idx[c][(guint)sv * hd_max / USHRT_MAX]
 					              : idx[c][sv];
 				} else {
-					const float fv = gfit->fpdata[c][si];
+					const float fv = fit->fpdata[c][si];
 					val = hd_mode ? idx[c][float_to_max_range(fv, hd_max)]
 					              : idx[c][roundf_to_WORD(fv * USHRT_MAX_SINGLE)];
 				}
@@ -1235,6 +1251,8 @@ static void ensure_proxy(struct image_view *view, int vport) {
 	const int img_w = view->buf_stride / 4;
 	const int img_h = view->buf_height;
 	if (img_w <= 0 || img_h <= 0) return;
+	const fits *fit = tile_source(view, vport);
+	if (!fit) return;
 
 	int m = 0;
 	while ((img_w >> m) > SIRIL_PROXY_MAX || (img_h >> m) > SIRIL_PROXY_MAX)
@@ -1247,7 +1265,7 @@ static void ensure_proxy(struct image_view *view, int vport) {
 	if (!data) return;
 
 	const gboolean hd_mode = (gui.rendering_mode == STF_DISPLAY
-		&& gui.use_hd_remap && gfit->type == DATA_FLOAT);
+		&& gui.use_hd_remap && fit->type == DATA_FLOAT);
 	gboolean neg = FALSE;
 	GAction *action_neg = g_action_map_lookup_action(G_ACTION_MAP(imgdisp_app_win),
 	                                                  "negative-view");
@@ -1273,14 +1291,14 @@ static void ensure_proxy(struct image_view *view, int vport) {
 			tf_locked = TRUE;
 			icc_tf = display_pixel_transform();
 		}
-		fill_proxy_rgb(view, idx, hd_mode, neg, icc_tf, data, pw, ph, step);
+		fill_proxy_rgb(view, fit, idx, hd_mode, neg, icc_tf, data, pw, ph, step);
 		if (tf_locked)
 			unlock_display_transform();
 	} else if (vport >= 0 && vport <= 2) {
 		const int target_index = lut_slot_for_channel(vport);
 		const BYTE *lut = hd_mode ? gui.hd_remap_index[target_index]
 		                          : gui.remap_index[target_index];
-		fill_proxy_gray(view, vport, lut, hd_mode, neg, data, pw, ph, step);
+		fill_proxy_gray(view, fit, vport, lut, hd_mode, neg, data, pw, ph, step);
 	} else {
 		free(data);
 		return;
@@ -1416,8 +1434,8 @@ static GThreadPool *materialise_pool = NULL;
 
 /* Select the LUT pointer(s) for a viewport, mirroring the materialise_tile
  * dispatcher's slot logic exactly.  idx[0..2] for the RGB composite; idx[0]
- * only for a gray channel.  Returns hd_mode and sets *out_icc_tf.  Reads gui.*
- * / gfit->* and so must be called with gui.cairo_mutex held.
+ * only for a gray channel.  @type is the sample type of the image shown.
+ * Returns hd_mode and sets *out_icc_tf.  Reads gui.* and so must be called with gui.cairo_mutex held.
  *
  * When *out_icc_tf is set non-NULL this returns with the display transform
  * lock HELD, and the caller must call unlock_display_transform() after the
@@ -1425,10 +1443,10 @@ static GThreadPool *materialise_pool = NULL;
  * clear_proofing_transforms() from deleting it mid-fill).  Taking it here,
  * under cairo_mutex, follows the cairo → display-transform order; the caller
  * must release it before re-acquiring cairo_mutex. */
-static gboolean pick_render_luts(int vport, const BYTE *idx[3],
+static gboolean pick_render_luts(int vport, data_type type, const BYTE *idx[3],
                                  cmsHTRANSFORM *out_icc_tf) {
 	const gboolean hd_mode = (gui.rendering_mode == STF_DISPLAY
-		&& gui.use_hd_remap && gfit->type == DATA_FLOAT);
+		&& gui.use_hd_remap && type == DATA_FLOAT);
 	idx[0] = idx[1] = idx[2] = NULL;
 	if (vport == RGB_VPORT) {
 		for (int c = 0; c < 3; c++) {
@@ -1613,6 +1631,14 @@ static gboolean wk_queue_draw_idle(gpointer p) {
 	return G_SOURCE_REMOVE;
 }
 
+/* Let go of a tile job's image. */
+static void tile_job_release(fits *fit, gboolean composite) {
+	if (composite)
+		flis_composite_unref(fit);
+	else
+		g_rw_lock_reader_unlock(&fit->rwlock);
+}
+
 static void materialise_worker(gpointer data, gpointer user) {
 	(void) user;
 	/* The job payload is vport BIASED BY ONE — see the push in
@@ -1634,8 +1660,16 @@ static void materialise_worker(gpointer data, gpointer user) {
 		 * every later writer, close included, would then block on it.  Filling
 		 * from the fits we locked is also the only self-consistent choice: a
 		 * retarget mid-fill costs one stale tile, which the generation and
-		 * invalidate_seq checks in phase 3 already discard. */
-		fits *fit = g_atomic_pointer_get(&gfit);
+		 * invalidate_seq checks in phase 3 already discard.
+		 *
+		 * A layered document's tiles come from the composite instead.  Nobody
+		 * writes to a finished composite, so a reference stands in for the
+		 * reader lock. */
+		g_mutex_lock(&gui.cairo_mutex);
+		const gboolean composite = gui.view[vport].from_composite;
+		fits *fit = !composite ? g_atomic_pointer_get(&gfit)
+			: flis_display_composite ? flis_composite_ref(flis_display_composite) : NULL;
+		g_mutex_unlock(&gui.cairo_mutex);
 		if (!fit) {
 			g_mutex_lock(&gui.cairo_mutex);
 			gui.view[vport].workers_active--;
@@ -1643,15 +1677,17 @@ static void materialise_worker(gpointer data, gpointer user) {
 			return;
 		}
 
-		g_rw_lock_reader_lock(&fit->rwlock);
+		if (!composite)
+			g_rw_lock_reader_lock(&fit->rwlock);
 		g_mutex_lock(&gui.cairo_mutex);
 		struct image_view *view = &gui.view[vport];
 
-		if (!view->lazy || !view->tiles
+		if (!view->lazy || !view->tiles || view->from_composite != composite
+		    || !fit_matches_grid(view, vport, fit)
 		    || g_atomic_int_get(&gui.suppress_drawarea_redraw)) {
 			view->workers_active--;
 			g_mutex_unlock(&gui.cairo_mutex);
-			g_rw_lock_reader_unlock(&fit->rwlock);
+			tile_job_release(fit, composite);
 			return;
 		}
 
@@ -1721,7 +1757,7 @@ static void materialise_worker(gpointer data, gpointer user) {
 		if (!found) {
 			view->workers_active--;
 			g_mutex_unlock(&gui.cairo_mutex);
-			g_rw_lock_reader_unlock(&fit->rwlock);
+			tile_job_release(fit, composite);
 			return;
 		}
 
@@ -1747,7 +1783,7 @@ static void materialise_worker(gpointer data, gpointer user) {
 		const guint hd_max = gui.hd_remap_max;
 		const BYTE *idx[3];
 		cmsHTRANSFORM icc_tf = NULL;
-		const gboolean hd_mode = pick_render_luts(vport, idx, &icc_tf);
+		const gboolean hd_mode = pick_render_luts(vport, fit->type, idx, &icc_tf);
 		const WORD *psrc[3] = { fit->pdata[0], fit->pdata[1], fit->pdata[2] };
 		const float *fpsrc[3] = { fit->fpdata[0], fit->fpdata[1], fit->fpdata[2] };
 
@@ -1761,7 +1797,7 @@ static void materialise_worker(gpointer data, gpointer user) {
 		if (!buf) {
 			if (icc_tf)
 				unlock_display_transform();
-			g_rw_lock_reader_unlock(&fit->rwlock);
+			tile_job_release(fit, composite);
 			g_mutex_lock(&gui.cairo_mutex);
 			if (view->generation == gen && view->tiles
 			    && view->tile_cols == cols && view->tile_rows == rows)
@@ -1812,7 +1848,7 @@ static void materialise_worker(gpointer data, gpointer user) {
 			}
 		}
 		g_mutex_unlock(&gui.cairo_mutex);
-		g_rw_lock_reader_unlock(&fit->rwlock);
+		tile_job_release(fit, composite);
 
 		if (!assigned)
 			g_object_unref(tex);   /* discard; frees buf via the GBytes free func */
@@ -3422,12 +3458,13 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 		/* Display modes the GPU bake cannot express — negative view,
 		 * per-channel (unlinked) LUTs, HD remap, and an active soft-proof
 		 * transform — fall back to the CPU composite + tile path, which
-		 * applies them per-pixel. */
+		 * applies them per-pixel.  So do the colour map and histogram
+		 * equalisation (which has one LUT per channel). */
 		gboolean gpu_display_state_ok = TRUE;
-		if (gui.rendering_mode == STF_DISPLAY && gui.unlink_channels)
+		if (lut_slot_for_channel(1) != 0)
 			gpu_display_state_ok = FALSE;
-		if (gui.rendering_mode == STF_DISPLAY && gui.use_hd_remap
-		    && gfit->type == DATA_FLOAT)
+		/* The composite is float whatever the layers are. */
+		if (gui.rendering_mode == STF_DISPLAY && gui.use_hd_remap)
 			gpu_display_state_ok = FALSE;
 		/* Mirror the tile path's per-pixel ICC gate (see materialise_tile):
 		 * whenever the tile path may apply a display transform, the GPU bake
@@ -3443,6 +3480,14 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 					G_ACTION_MAP(imgdisp_app_win), "negative-view");
 			if (action_neg) {
 				GVariant *st = g_action_get_state(action_neg);
+				if (g_variant_get_boolean(st))
+					gpu_display_state_ok = FALSE;
+				g_variant_unref(st);
+			}
+			GAction *action_map = g_action_map_lookup_action(
+					G_ACTION_MAP(imgdisp_app_win), "color-map");
+			if (action_map) {
+				GVariant *st = g_action_get_state(action_map);
 				if (g_variant_get_boolean(st))
 					gpu_display_state_ok = FALSE;
 				g_variant_unref(st);
@@ -3473,9 +3518,9 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 					(float)vis_xmin, (float)vis_ymin,
 					(float)(vis_xmax - vis_xmin),
 					(float)(vis_ymax - vis_ymin));
-				flis_gpu_compose_render(snapshot, com.uniq->layers,
-					canvas_w, canvas_h, &dst, &vis_canvas, filter);
-				used_gpu_compose = TRUE;
+				used_gpu_compose = flis_gpu_compose_render(snapshot,
+					com.uniq->layers, canvas_w, canvas_h, &dst,
+					&vis_canvas, filter);
 			}
 			flis_stack_reader_unlock();
 		}
@@ -5390,16 +5435,13 @@ void remap_all() {
 	 * it acquired.  Passing the fits down the call chain costs nothing and has
 	 * neither problem.
 	 *
-	 * The pointer is borrowed for the duration of the call: the composite is
-	 * only released or rebuilt under cairo_mutex, on the close and invalidate
-	 * paths.
+	 * We hold a reference to the composite for the duration of the call.
 	 *
 	 * Future stages 3.2/3.3 replace this with a per-layer GdkTexture cache and
 	 * per-tile materialisation; the composite cache here remains the CPU
 	 * fallback and the correctness oracle. */
-	fits *fit = flis_display_get_composite();
-	if (!fit)
-		fit = gfit;
+	fits *composite = flis_display_get_composite();
+	fits *fit = composite ? composite : gfit;
 	if (!fit)
 		return;
 
@@ -5417,6 +5459,7 @@ void remap_all() {
 	}
 	if (fit->naxis == 3)
 		remaprgb(fit);
+	flis_composite_unref(composite);
 }
 
 void redraw(remap_type doremap) {

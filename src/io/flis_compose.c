@@ -81,20 +81,6 @@ static flis_group_t *ctx_group_by_id(const flis_render_ctx *ctx, gint id) {
     return NULL;
 }
 
-/* Members of @grp among @layers, in the order they appear there.  The document
- * helper (flis_group_get_layers) scans com.uniq instead, which is the same set
- * in the same order for the full-document call and the wrong one for a
- * caller-supplied list. */
-static GSList *ctx_group_layers(GSList *layers, gint group_id) {
-    GSList *out = NULL;
-    for (GSList *l = layers; l; l = l->next) {
-        flis_layer_t *lay = (flis_layer_t *)l->data;
-        if (lay && lay->group_id == group_id)
-            out = g_slist_append(out, lay);
-    }
-    return out;
-}
-
 fits *flis_render_layers(GSList *layers) {
     flis_render_ctx ctx = ctx_from_document();
     return flis_render_layers_internal(layers, &ctx, FALSE, FALSE);
@@ -228,6 +214,22 @@ gboolean flis_compose_bake_tile_bgra8(const flis_layer_t *lay,
             if (layer_x >= layer_w) layer_x = layer_w - 1;
             const size_t src_i  = src_row_base + (size_t)layer_x;
             const size_t dst_i  = dst_row + (size_t)out_x * 4;
+            /* No data: transparent, whatever the display curve makes of 0.  The
+             * tint cannot make a pixel with data invisible here, unless it is
+             * black, which the compositor treats as no data too. */
+            const float v0 = fit->type == DATA_USHORT ? (float)fit->pdata[0][src_i]
+                                                      : fit->fpdata[0][src_i];
+            float sum;
+            if (is_rgb)
+                sum = fit->type == DATA_USHORT
+                    ? v0 + (float)fit->pdata[1][src_i] + (float)fit->pdata[2][src_i]
+                    : v0 + fit->fpdata[1][src_i] + fit->fpdata[2][src_i];
+            else
+                sum = v0 * tr + v0 * tg + v0 * tb;
+            if (!(sum > 0.f)) {
+                memset(out_bgra + dst_i, 0, 4);
+                continue;
+            }
             BYTE r_b, g_b, b_b;
             if (is_rgb) {
                 if (fit->type == DATA_USHORT) {
@@ -268,9 +270,9 @@ gboolean flis_compose_bake_tile_bgra8(const flis_layer_t *lay,
     return TRUE;
 }
 
-gboolean flis_compose_bake_lmask_bgra8(const flis_layer_t *lay,
-                                        uint8_t *out_bgra) {
-    if (!lay || !lay->lmask || !lay->lmask->data || !out_bgra) return FALSE;
+gboolean flis_compose_bake_lmask_g8(const flis_layer_t *lay,
+                                        uint8_t *out) {
+    if (!lay || !lay->lmask || !lay->lmask->data || !out) return FALSE;
 
     const guint w = lay->lmask->w;
     const guint h = lay->lmask->h;
@@ -282,10 +284,9 @@ gboolean flis_compose_bake_lmask_bgra8(const flis_layer_t *lay,
 #endif
     for (guint y = 0; y < h; y++) {
         const size_t src_row = (size_t)(h - 1 - y) * w;
-        const size_t dst_row = (size_t)y * w * 4;
+        const size_t dst_row = (size_t)y * w;
         for (guint x = 0; x < w; x++) {
             const size_t src_i = src_row + x;
-            const size_t dst_i = dst_row + (size_t)x * 4;
             BYTE v;
             switch (bp) {
                 case 8:  v = ((const uint8_t  *)src)[src_i]; break;
@@ -297,10 +298,7 @@ gboolean flis_compose_bake_lmask_bgra8(const flis_layer_t *lay,
                 }
                 default: v = 0; break;
             }
-            out_bgra[dst_i + 0] = v;
-            out_bgra[dst_i + 1] = v;
-            out_bgra[dst_i + 2] = v;
-            out_bgra[dst_i + 3] = 255;
+            out[dst_row + x] = v;
         }
     }
     return TRUE;
@@ -332,17 +330,12 @@ gboolean flis_compose_bake_lmask_bgra8(const flis_layer_t *lay,
  * pre_r[_i]*1.f compiles to a plain load.
  * ========================================================================= */
 
-/* OMP pragma helpers -- emit nothing when OpenMP is not compiled in */
+/* OMP pragma helper -- emits nothing when OpenMP is not compiled in.  Only
+ * SIMD here: threading is over row bands, one level up (render_band). */
 #ifdef _OPENMP
-#  define FLIS_OMP_PAR_FOR \
-     _Pragma("omp parallel for num_threads(com.max_thread) schedule(static)")
 #  define FLIS_OMP_SIMD          _Pragma("omp simd")
-#  define FLIS_OMP_PAR_FOR_SIMD \
-     _Pragma("omp parallel for simd num_threads(com.max_thread) schedule(static)")
 #else
-#  define FLIS_OMP_PAR_FOR
 #  define FLIS_OMP_SIMD
-#  define FLIS_OMP_PAR_FOR_SIMD
 #endif
 
 /* Clamp to [0,1] via fminf/fmaxf -- these map to VMINPS/VMAXPS on AVX */
@@ -370,27 +363,32 @@ gboolean flis_compose_bake_lmask_bgra8(const flis_layer_t *lay,
 /* -------------------------------------------------------------------------
  * Unified blend loop macros — work for both full-canvas and sparse layers.
  *
- * Variables from the surrounding scope of flis_composite_build:
- *   y0, y1  — intersection row range  (0..H for full-canvas)
- *   x0, x1  — intersection col range  (0..W for full-canvas)
- *   oy, ox  — layer origin on canvas  (0,0 for full-canvas)
- *   lW      — layer pixel width       (= W for full-canvas)
+ * Variables from the surrounding scope (blend_source / render_band):
+ *   y0, y1      — canvas rows to draw: layer ∩ canvas ∩ band
+ *   x0, x1      — canvas columns to draw: layer ∩ canvas
+ *   b0, W       — first canvas row held by out_*, and its row stride
+ *   pre_r/g/b   — source planes, already pointing at (x0, y0)
+ *   src_stride  — source row stride
+ *   mask_data   — alpha in [0,1], already pointing at (x0, y0), or NULL
+ *   mask_stride — mask row stride
+ *   valid_min   — see below
  *
  * Zero-pixel convention: source pixels where all channels are 0 are "no
  * data" (rotation/undistortion borders).  _valid zeroes the alpha
- * branchlessly for such pixels, leaving the destination unchanged.
- * FLIS_BASE_LOOP is exempt — zero base pixels initialise the canvas.
+ * branchlessly for such pixels, leaving the destination unchanged.  It
+ * applies to LAYERS (valid_min = 0).  A group composite carries a real alpha
+ * plane, so there black is a colour and valid_min is negative.
+ * FLIS_BASE_LOOP is exempt — it paints the raw base of a merge-down.
  * ------------------------------------------------------------------------- */
 #define FLIS_BASE_LOOP(TR, TG, TB) \
 do { \
-    FLIS_OMP_PAR_FOR \
     for (gint _y = y0; _y < y1; _y++) { \
-        const size_t _lrow = (size_t)(_y - oy) * lW + (size_t)(x0 - ox); \
-        const size_t _crow = (size_t)_y * W    + (size_t)x0; \
+        const size_t _srow = (size_t)(_y - y0) * src_stride; \
+        const size_t _drow = (size_t)(_y - b0) * W + (size_t)x0; \
         FLIS_OMP_SIMD \
         for (gint _dx = 0; _dx < (x1 - x0); _dx++) { \
-            const size_t _li = _lrow + (size_t)_dx; \
-            const size_t _i  = _crow + (size_t)_dx; \
+            const size_t _li = _srow + (size_t)_dx; \
+            const size_t _i  = _drow + (size_t)_dx; \
             out_r[_i] = FLIS_C01(pre_r[_li] * (TR)); \
             out_g[_i] = FLIS_C01(pre_g[_li] * (TG)); \
             out_b[_i] = FLIS_C01(pre_b[_li] * (TB)); \
@@ -400,44 +398,43 @@ do { \
 
 #define FLIS_BLEND_LOOP(TR, TG, TB, BR, BG, BB) \
 do { \
-    FLIS_OMP_PAR_FOR \
     for (gint _y = y0; _y < y1; _y++) { \
-        const size_t _lrow = (size_t)(_y - oy) * lW + (size_t)(x0 - ox); \
-        const size_t _crow = (size_t)_y * W    + (size_t)x0; \
+        const size_t _srow = (size_t)(_y - y0) * src_stride; \
+        const size_t _drow = (size_t)(_y - b0) * W + (size_t)x0; \
         FLIS_OMP_SIMD \
         for (gint _dx = 0; _dx < (x1 - x0); _dx++) { \
-            const size_t _li = _lrow + (size_t)_dx; \
-            const size_t _i  = _crow + (size_t)_dx; \
+            const size_t _li = _srow + (size_t)_dx; \
+            const size_t _i  = _drow + (size_t)_dx; \
             const float sr = pre_r[_li] * (TR); \
             const float sg = pre_g[_li] * (TG); \
             const float sb = pre_b[_li] * (TB); \
-            const float _valid = (float)((sr + sg + sb) > 0.f); \
+            const float _valid = (float)((sr + sg + sb) > valid_min); \
+            const float _alpha = global_opacity * _valid; \
             const float dr = out_r[_i]; \
             const float dg = out_g[_i]; \
             const float db = out_b[_i]; \
-            out_r[_i] = FLIS_OVER((BR), dr, global_opacity * _valid); \
-            out_g[_i] = FLIS_OVER((BG), dg, global_opacity * _valid); \
-            out_b[_i] = FLIS_OVER((BB), db, global_opacity * _valid); \
+            out_r[_i] = FLIS_OVER((BR), dr, _alpha); \
+            out_g[_i] = FLIS_OVER((BG), dg, _alpha); \
+            out_b[_i] = FLIS_OVER((BB), db, _alpha); \
         } \
     } \
 } while (0)
 
 #define FLIS_BLEND_LOOP_MASKED(TR, TG, TB, BR, BG, BB) \
 do { \
-    FLIS_OMP_PAR_FOR \
     for (gint _y = y0; _y < y1; _y++) { \
-        const size_t _lrow = (size_t)(_y - oy) * lW + (size_t)(x0 - ox); \
-        const size_t _crow = (size_t)_y * W    + (size_t)x0; \
+        const size_t _srow = (size_t)(_y - y0) * src_stride; \
+        const size_t _drow = (size_t)(_y - b0) * W + (size_t)x0; \
+        const size_t _mrow = (size_t)(_y - y0) * mask_stride; \
         FLIS_OMP_SIMD \
         for (gint _dx = 0; _dx < (x1 - x0); _dx++) { \
-            const size_t _li   = _lrow + (size_t)_dx; \
-            const size_t _i    = _crow + (size_t)_dx; \
+            const size_t _li = _srow + (size_t)_dx; \
+            const size_t _i  = _drow + (size_t)_dx; \
             const float sr = pre_r[_li] * (TR); \
             const float sg = pre_g[_li] * (TG); \
             const float sb = pre_b[_li] * (TB); \
-            const float _valid = (float)((sr + sg + sb) > 0.f); \
-            const float _alpha = global_opacity \
-                                 * (mask_data[_li] * INV_UCHAR_MAX_SINGLE) \
+            const float _valid = (float)((sr + sg + sb) > valid_min); \
+            const float _alpha = global_opacity * mask_data[_mrow + (size_t)_dx] \
                                  * _valid; \
             const float dr = out_r[_i]; \
             const float dg = out_g[_i]; \
@@ -453,21 +450,21 @@ do { \
  * (component-space interpolation).  No outer FLIS_OVER is applied. */
 #define FLIS_HSL_LOOP(TR, TG, TB) \
 do { \
-    FLIS_OMP_PAR_FOR \
     for (gint _y = y0; _y < y1; _y++) { \
-        const size_t _lrow = (size_t)(_y - oy) * lW + (size_t)(x0 - ox); \
-        const size_t _crow = (size_t)_y * W    + (size_t)x0; \
+        const size_t _srow = (size_t)(_y - y0) * src_stride; \
+        const size_t _drow = (size_t)(_y - b0) * W + (size_t)x0; \
         for (gint _dx = 0; _dx < (x1 - x0); _dx++) { \
-            const size_t _li = _lrow + (size_t)_dx; \
-            const size_t _i  = _crow + (size_t)_dx; \
+            const size_t _li = _srow + (size_t)_dx; \
+            const size_t _i  = _drow + (size_t)_dx; \
             const float sr = pre_r[_li] * (TR); \
             const float sg = pre_g[_li] * (TG); \
             const float sb = pre_b[_li] * (TB); \
-            const float _valid = (float)((sr + sg + sb) > 0.f); \
+            const float _valid = (float)((sr + sg + sb) > valid_min); \
+            const float _alpha = global_opacity * _valid; \
             const float dr = out_r[_i]; \
             const float dg = out_g[_i]; \
             const float db = out_b[_i]; \
-            flis_blend_hsl_pixel(mode, global_opacity * _valid, \
+            flis_blend_hsl_pixel(mode, _alpha, \
                                  sr, sg, sb, dr, dg, db, \
                                  &out_r[_i], &out_g[_i], &out_b[_i]); \
         } \
@@ -476,19 +473,18 @@ do { \
 
 #define FLIS_HSL_LOOP_MASKED(TR, TG, TB) \
 do { \
-    FLIS_OMP_PAR_FOR \
     for (gint _y = y0; _y < y1; _y++) { \
-        const size_t _lrow = (size_t)(_y - oy) * lW + (size_t)(x0 - ox); \
-        const size_t _crow = (size_t)_y * W    + (size_t)x0; \
+        const size_t _srow = (size_t)(_y - y0) * src_stride; \
+        const size_t _drow = (size_t)(_y - b0) * W + (size_t)x0; \
+        const size_t _mrow = (size_t)(_y - y0) * mask_stride; \
         for (gint _dx = 0; _dx < (x1 - x0); _dx++) { \
-            const size_t _li   = _lrow + (size_t)_dx; \
-            const size_t _i    = _crow + (size_t)_dx; \
+            const size_t _li = _srow + (size_t)_dx; \
+            const size_t _i  = _drow + (size_t)_dx; \
             const float sr = pre_r[_li] * (TR); \
             const float sg = pre_g[_li] * (TG); \
             const float sb = pre_b[_li] * (TB); \
-            const float _valid = (float)((sr + sg + sb) > 0.f); \
-            const float _alpha = global_opacity \
-                                 * (mask_data[_li] * INV_UCHAR_MAX_SINGLE) \
+            const float _valid = (float)((sr + sg + sb) > valid_min); \
+            const float _alpha = global_opacity * mask_data[_mrow + (size_t)_dx] \
                                  * _valid; \
             const float dr = out_r[_i]; \
             const float dg = out_g[_i]; \
@@ -504,21 +500,21 @@ do { \
  * via FLIS_OVER internally. */
 #define FLIS_CHROMA_LOOP(TR, TG, TB) \
 do { \
-    FLIS_OMP_PAR_FOR \
     for (gint _y = y0; _y < y1; _y++) { \
-        const size_t _lrow = (size_t)(_y - oy) * lW + (size_t)(x0 - ox); \
-        const size_t _crow = (size_t)_y * W    + (size_t)x0; \
+        const size_t _srow = (size_t)(_y - y0) * src_stride; \
+        const size_t _drow = (size_t)(_y - b0) * W + (size_t)x0; \
         for (gint _dx = 0; _dx < (x1 - x0); _dx++) { \
-            const size_t _li = _lrow + (size_t)_dx; \
-            const size_t _i  = _crow + (size_t)_dx; \
+            const size_t _li = _srow + (size_t)_dx; \
+            const size_t _i  = _drow + (size_t)_dx; \
             const float sr = pre_r[_li] * (TR); \
             const float sg = pre_g[_li] * (TG); \
             const float sb = pre_b[_li] * (TB); \
-            const float _valid = (float)((sr + sg + sb) > 0.f); \
+            const float _valid = (float)((sr + sg + sb) > valid_min); \
+            const float _alpha = global_opacity * _valid; \
             const float dr = out_r[_i]; \
             const float dg = out_g[_i]; \
             const float db = out_b[_i]; \
-            flis_blend_chroma_pixel(global_opacity * _valid, \
+            flis_blend_chroma_pixel(_alpha, \
                                     sr, sg, sb, dr, dg, db, \
                                     &out_r[_i], &out_g[_i], &out_b[_i]); \
         } \
@@ -527,19 +523,18 @@ do { \
 
 #define FLIS_CHROMA_LOOP_MASKED(TR, TG, TB) \
 do { \
-    FLIS_OMP_PAR_FOR \
     for (gint _y = y0; _y < y1; _y++) { \
-        const size_t _lrow = (size_t)(_y - oy) * lW + (size_t)(x0 - ox); \
-        const size_t _crow = (size_t)_y * W    + (size_t)x0; \
+        const size_t _srow = (size_t)(_y - y0) * src_stride; \
+        const size_t _drow = (size_t)(_y - b0) * W + (size_t)x0; \
+        const size_t _mrow = (size_t)(_y - y0) * mask_stride; \
         for (gint _dx = 0; _dx < (x1 - x0); _dx++) { \
-            const size_t _li   = _lrow + (size_t)_dx; \
-            const size_t _i    = _crow + (size_t)_dx; \
+            const size_t _li = _srow + (size_t)_dx; \
+            const size_t _i  = _drow + (size_t)_dx; \
             const float sr = pre_r[_li] * (TR); \
             const float sg = pre_g[_li] * (TG); \
             const float sb = pre_b[_li] * (TB); \
-            const float _valid = (float)((sr + sg + sb) > 0.f); \
-            const float _alpha = global_opacity \
-                                 * (mask_data[_li] * INV_UCHAR_MAX_SINGLE) \
+            const float _valid = (float)((sr + sg + sb) > valid_min); \
+            const float _alpha = global_opacity * mask_data[_mrow + (size_t)_dx] \
                                  * _valid; \
             const float dr = out_r[_i]; \
             const float dg = out_g[_i]; \
@@ -816,26 +811,337 @@ static void flis_blend_chroma_pixel(float opacity,
 }
 
 /* -------------------------------------------------------------------------
- * flis_render_layers  (public) / flis_composite_build  (private wrapper)
+ * The renderer
  *
- * flis_render_layers: composites a caller-supplied list of FLIS layers into
- * a newly allocated float-RGB fits*.  This is the shared rendering kernel
- * used by the display pipeline, merge-down, flatten, and the flat-FITS save
- * path.  The caller owns the returned fits and must clearfits()+free() it.
+ * flis_render_layers composites a list of FLIS layers into a newly allocated
+ * float-RGB fits*.  It is the shared rendering kernel used by the display
+ * pipeline, merge-down, flatten, and the flat-FITS save path.  The caller owns
+ * the returned fits and must clearfits()+free() it.
  *
- * flis_composite_build: thin wrapper that calls flis_render_layers on the
- * full com.uniq->layers list and installs the result as flis_display_composite.
+ * Output: float RGB [0,1] at the canvas dimensions.  Layer data may be float
+ * or USHORT, mono or RGB; layer masks 8-, 16- or 32-bit.
  *
- * Output: float RGB [0,1], same dimensions as the base layer (canvas).
- * Layer data may be float or USHORT, mono or RGB.
- * Layer masks are 8-bit greyscale (LMASK type).
- * All blending is performed in linear [0,1] float.
+ * The canvas is rendered in bands of a few rows, and every layer is applied
+ * to a band before moving to the next one.  Compositing is limited by memory
+ * bandwidth, not arithmetic: going over the whole canvas once per layer
+ * fetches the composite from RAM every time, while a band stays in cache.  It
+ * also means conversions (USHORT to float, masks to float) and group
+ * composites need a band of scratch space rather than whole planes.
  *
- * The blend mode switch is hoisted above pixel loops (Option B).
- * Masked and unmasked paths are separately compiled (Option C).
- * USHORT sources are converted to float once per layer, not per pixel.
- * The inner loops are tagged with omp simd for auto-vectorisation.
+ * Groups.  A non-PASS_THROUGH group is composited on its own and then blended
+ * as if it were one layer.  Its buffer starts out transparent, so it needs an
+ * alpha plane (out_a): without one, transparency can only be expressed as
+ * "mixed with black", and a semi-transparent or masked bottom member darkens
+ * whatever is under the group.  Inside a group the colour planes are NOT
+ * premultiplied.  This is the W3C compositing model, which is also what the
+ * GPU display path (GSK) implements.
  * ------------------------------------------------------------------------- */
+
+/* Per-thread working memory, each buffer one band in size. */
+typedef struct {
+    float *src;          /* 3 planes: USHORT source converted to float */
+    float *mask;         /* layer mask converted to [0,1] float */
+    float *group;        /* 4 planes: group composite, colour + alpha */
+} band_scratch;
+
+/* Everything that stays the same from one band to the next. */
+typedef struct {
+    const flis_render_ctx *ctx;
+    guint W, H;
+    size_t band_px;      /* plane size of the scratch buffers */
+} render_job;
+
+/* One thing to blend: a layer or a finished group composite, clipped to the
+ * band.  The names are the ones the loop macros expect. */
+typedef struct {
+    gint x0, x1, y0, y1;
+    const float *pre_r, *pre_g, *pre_b;
+    size_t src_stride;
+    const float *mask_data;
+    size_t mask_stride;
+    float tr, tg, tb;
+    float global_opacity;
+    float valid_min;
+    flis_blend_mode_t mode;
+} blend_src;
+
+/* Blend @src onto the band.  @out_a is the band's alpha plane, or NULL when
+ * the band is opaque (the main composite, merge-down). */
+static void blend_source(const blend_src *src, guint W, gint b0,
+                         float * restrict out_r, float * restrict out_g,
+                         float * restrict out_b, float * restrict out_a) {
+    const gint x0 = src->x0, x1 = src->x1, y0 = src->y0, y1 = src->y1;
+    const float *pre_r = src->pre_r, *pre_g = src->pre_g, *pre_b = src->pre_b;
+    const size_t src_stride = src->src_stride, mask_stride = src->mask_stride;
+    const float *mask_data = src->mask_data;
+    const float tr = src->tr, tg = src->tg, tb = src->tb;
+    const float global_opacity = src->global_opacity;
+    const float valid_min = src->valid_min;
+    const flis_blend_mode_t mode = src->mode;
+
+    switch (mode) {
+        case FLIS_BLEND_HUE:
+        case FLIS_BLEND_SATURATION:
+        case FLIS_BLEND_COLOR:
+        case FLIS_BLEND_LUMINOSITY:
+            if (mask_data)
+                FLIS_HSL_LOOP_MASKED(tr, tg, tb);
+            else
+                FLIS_HSL_LOOP(tr, tg, tb);
+            break;
+        case FLIS_BLEND_CHROMA:
+            if (mask_data)
+                FLIS_CHROMA_LOOP_MASKED(tr, tg, tb);
+            else
+                FLIS_CHROMA_LOOP(tr, tg, tb);
+            break;
+        default:
+            FLIS_DISPATCH(tr, tg, tb);
+            break;
+    }
+
+    if (!out_a)
+        return;
+
+    /* The loops above treat what they draw on as opaque.  Correct for the
+     * backdrop's alpha ab: with F the opaque result, Cs the source colour and
+     * as its alpha,
+     *     ao = as + ab·(1 − as)
+     *     Co = (ab·F + as·(1 − ab)·Cs) / ao
+     * so an opaque backdrop gives F and an empty one gives Cs, whatever the
+     * blend mode. */
+    for (gint y = y0; y < y1; y++) {
+        const size_t srow = (size_t)(y - y0) * src_stride;
+        const size_t mrow = (size_t)(y - y0) * mask_stride;
+        const size_t drow = (size_t)(y - b0) * W + (size_t)x0;
+        for (gint dx = 0; dx < x1 - x0; dx++) {
+            const size_t i = drow + (size_t)dx;
+            const float ab = out_a[i];
+            if (ab >= 1.f)
+                continue;
+            const size_t li = srow + (size_t)dx;
+            const float sr = pre_r[li] * tr, sg = pre_g[li] * tg, sb = pre_b[li] * tb;
+            float as = (sr + sg + sb) > valid_min ? global_opacity : 0.f;
+            if (mask_data)
+                as *= mask_data[mrow + (size_t)dx];
+            const float ao = as + ab * (1.f - as);
+            if (ao > 0.f) {
+                const float kf = ab / ao, ks = as * (1.f - ab) / ao;
+                out_r[i] = FLIS_C01(kf * out_r[i] + ks * sr);
+                out_g[i] = FLIS_C01(kf * out_g[i] + ks * sg);
+                out_b[i] = FLIS_C01(kf * out_b[i] + ks * sb);
+            }
+            out_a[i] = ao;
+        }
+    }
+}
+
+/* The mask @lay is to be composited with, or NULL.  The loops index the mask
+ * with the layer's own geometry, so one of any other size must never reach
+ * them: it would be read out of bounds or come out skewed.  A layer never
+ * keeps such a mask (flis_layer_drop_unfitting_lmask); it is only met while a
+ * history step is being previewed, when the layer holds earlier pixels. */
+static const layermask_t *usable_lmask(const flis_layer_t *lay) {
+    const layermask_t *lm = lay->lmask;
+    if (!lm || !lay->lmask_active || !lm->data)
+        return NULL;
+    if (lm->w != (size_t)lay->fit->rx || lm->h != (size_t)lay->fit->ry)
+        return NULL;
+    return lm;
+}
+
+/* Clip @lay to canvas rows [b0, b1) and fill in @src, converting to float
+ * into @scratch where needed.  FALSE when nothing of it is in the band. */
+static gboolean layer_source(const render_job *job, const flis_layer_t *lay,
+                             gint b0, gint b1, band_scratch *scratch,
+                             blend_src *src) {
+    const fits *lfit = lay->fit;
+    const gboolean mono = (lfit->naxes[2] == 1);
+
+    /* Intersection of the layer rectangle with the canvas and the band.
+     * position_y is in DISPLAY convention (0 = top of canvas, like
+     * position_x's 0 = left); the composite buffer is FITS bottom-up,
+     * so convert to the buffer's row origin: oy = H - position_y - lH. */
+    const gint  ox = lay->position_x;
+    const guint lW = (guint)lfit->rx;
+    const guint lH = (guint)lfit->ry;
+    const gint  oy = (gint)job->H - lay->position_y - (gint)lH;
+    const gint  x0 = MAX(0, ox);
+    const gint  x1 = MIN((gint)job->W, ox + (gint)lW);
+    const gint  y0 = MAX(b0, oy);
+    const gint  y1 = MIN(b1, oy + (gint)lH);
+    if (x0 >= x1 || y0 >= y1)
+        return FALSE;
+
+    const size_t w = (size_t)(x1 - x0), h = (size_t)(y1 - y0);
+    const size_t first = (size_t)(y0 - oy) * lW + (size_t)(x0 - ox);
+
+    src->x0 = x0; src->x1 = x1; src->y0 = y0; src->y1 = y1;
+    if (lfit->type == DATA_FLOAT) {
+        src->pre_r = lfit->fpdata[RLAYER] + first;
+        src->pre_g = mono ? src->pre_r : lfit->fpdata[GLAYER] + first;
+        src->pre_b = mono ? src->pre_r : lfit->fpdata[BLAYER] + first;
+        src->src_stride = lW;
+    } else {
+        const int n_planes = mono ? 1 : 3;
+        for (int c = 0; c < n_planes; c++) {
+            for (size_t y = 0; y < h; y++) {
+                const WORD *from = lfit->pdata[c] + first + y * lW;
+                float *to = scratch->src + (size_t)c * job->band_px + y * w;
+                FLIS_OMP_SIMD
+                for (size_t x = 0; x < w; x++)
+                    to[x] = from[x] * INV_USHRT_MAX_SINGLE;
+            }
+        }
+        src->pre_r = scratch->src;
+        src->pre_g = mono ? src->pre_r : scratch->src + job->band_px;
+        src->pre_b = mono ? src->pre_r : scratch->src + 2 * job->band_px;
+        src->src_stride = w;
+    }
+
+    src->mask_data = NULL;
+    src->mask_stride = w;
+    const layermask_t *lm = usable_lmask(lay);
+    if (lm) {
+        for (size_t y = 0; y < h; y++) {
+            const size_t from = first + y * lW;
+            float *to = scratch->mask + y * w;
+            if (lm->bitpix == 32) {
+                const float *m = (const float *)lm->data + from;
+                FLIS_OMP_SIMD
+                for (size_t x = 0; x < w; x++)
+                    to[x] = FLIS_C01(m[x]);
+            } else if (lm->bitpix == 16) {
+                const uint16_t *m = (const uint16_t *)lm->data + from;
+                FLIS_OMP_SIMD
+                for (size_t x = 0; x < w; x++)
+                    to[x] = m[x] * INV_USHRT_MAX_SINGLE;
+            } else {
+                const uint8_t *m = (const uint8_t *)lm->data + from;
+                FLIS_OMP_SIMD
+                for (size_t x = 0; x < w; x++)
+                    to[x] = m[x] * INV_UCHAR_MAX_SINGLE;
+            }
+        }
+        src->mask_data = scratch->mask;
+    }
+
+    const gboolean tinted = mono && lay->has_tint;
+    src->tr = tinted ? (float)lay->layer_tint.r : 1.f;
+    src->tg = tinted ? (float)lay->layer_tint.g : 1.f;
+    src->tb = tinted ? (float)lay->layer_tint.b : 1.f;
+    src->global_opacity = lay->opacity;
+    src->valid_min = 0.f;
+    src->mode = lay->blend_mode;
+    return TRUE;
+}
+
+/* Composite the members of @group_id in @layers (every layer when @group_id
+ * is 0) onto a cleared band with an alpha plane. */
+static void render_group_band(const render_job *job, GSList *layers,
+                              gint group_id, gint b0, gint b1,
+                              band_scratch *scratch, float *out_r, float *out_g,
+                              float *out_b, float *out_a) {
+    for (GSList *l = layers; l; l = l->next) {
+        const flis_layer_t *lay = (const flis_layer_t *)l->data;
+        if (!lay || !lay->fit || !lay->visible) continue;
+        if (group_id && lay->group_id != group_id) continue;
+        blend_src src;
+        if (layer_source(job, lay, b0, b1, scratch, &src))
+            blend_source(&src, job->W, b0, out_r, out_g, out_b, out_a);
+    }
+}
+
+/* TRUE when a visible layer before @node belongs to @group_id, i.e. the group
+ * has been drawn already: it goes where its first VISIBLE member is, so hiding
+ * the bottom member cannot take the rest of the group with it. */
+static gboolean group_already_drawn(GSList *layers, const GSList *node, gint group_id) {
+    for (const GSList *l = layers; l != node; l = l->next) {
+        const flis_layer_t *lay = (const flis_layer_t *)l->data;
+        if (lay && lay->fit && lay->visible && lay->group_id == group_id)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* The main composite: §7, every layer (including the bottom one) blends with
+ * its own mode onto the canvas background already in the band. */
+static void render_main_band(const render_job *job, GSList *layers,
+                             gint b0, gint b1, band_scratch *scratch,
+                             float *out_r, float *out_g, float *out_b) {
+    for (GSList *l = layers; l; l = l->next) {
+        const flis_layer_t *lay = (const flis_layer_t *)l->data;
+        if (!lay || !lay->fit || !lay->visible) continue;
+
+        const flis_group_t *grp = lay->group_id ?
+                ctx_group_by_id(job->ctx, lay->group_id) : NULL;
+        if (grp && !grp->visible) continue;
+
+        blend_src src;
+        if (grp && grp->blend_mode != FLIS_BLEND_PASS_THROUGH) {
+            if (group_already_drawn(layers, l, lay->group_id)) continue;
+            float *g = scratch->group;
+            const size_t px = job->band_px;
+            memset(g, 0, 4 * px * sizeof(float));
+            render_group_band(job, layers, lay->group_id, b0, b1, scratch,
+                              g, g + px, g + 2 * px, g + 3 * px);
+            src = (blend_src) {
+                .x0 = 0, .x1 = (gint)job->W, .y0 = b0, .y1 = b1,
+                .pre_r = g, .pre_g = g + px, .pre_b = g + 2 * px,
+                .src_stride = job->W,
+                .mask_data = g + 3 * px, .mask_stride = job->W,
+                .tr = 1.f, .tg = 1.f, .tb = 1.f,
+                .global_opacity = grp->opacity,
+                .valid_min = -1.f,
+                .mode = grp->blend_mode,
+            };
+        } else {
+            if (!layer_source(job, lay, b0, b1, scratch, &src)) continue;
+            /* PASS_THROUGH: the members blend straight onto the document,
+             * each scaled by the group's opacity. */
+            if (grp)
+                src.global_opacity *= grp->opacity;
+        }
+        blend_source(&src, job->W, b0, out_r, out_g, out_b, NULL);
+    }
+}
+
+/* Merge-down: the bottom layer painted raw (its layer mask apart, which does
+ * not survive the merge), the others over it. */
+static void render_merge_band(const render_job *job, GSList *layers,
+                              gint b0, gint b1, band_scratch *scratch,
+                              float *out_r, float *out_g, float *out_b) {
+    const guint W = job->W;
+    gboolean first = TRUE;
+    for (GSList *l = layers; l; l = l->next) {
+        const flis_layer_t *lay = (const flis_layer_t *)l->data;
+        if (!lay || !lay->fit || !lay->visible) continue;
+        blend_src src;
+        const gboolean inside = layer_source(job, lay, b0, b1, scratch, &src);
+        if (inside && first) {
+            const gint x0 = src.x0, x1 = src.x1, y0 = src.y0, y1 = src.y1;
+            const float *pre_r = src.pre_r, *pre_g = src.pre_g, *pre_b = src.pre_b;
+            const size_t src_stride = src.src_stride;
+            FLIS_BASE_LOOP(src.tr, src.tg, src.tb);
+            if (src.mask_data) {
+                for (gint y = y0; y < y1; y++) {
+                    const float *m = src.mask_data + (size_t)(y - y0) * src.mask_stride;
+                    const size_t row = (size_t)(y - b0) * W + (size_t)x0;
+                    FLIS_OMP_SIMD
+                    for (gint x = 0; x < x1 - x0; x++) {
+                        out_r[row + x] *= m[x];
+                        out_g[row + x] *= m[x];
+                        out_b[row + x] *= m[x];
+                    }
+                }
+            }
+        } else if (inside) {
+            blend_source(&src, W, b0, out_r, out_g, out_b, NULL);
+        }
+        first = FALSE;
+    }
+}
+
 static fits *flis_render_layers_internal(GSList *layers,
                                          const flis_render_ctx *ctx,
                                          gboolean sub_composite,
@@ -847,17 +1153,27 @@ static fits *flis_render_layers_internal(GSList *layers,
      * group members' position_x/y resolve in the same coordinate frame as the
      * rest of the composite.  Defensive fallback to the first layer's dims for
      * hand-built layer lists with no canvas (used by some unit tests). */
-    guint W, H;
+    render_job job = { .ctx = ctx };
     if (ctx->canvas_w && ctx->canvas_h) {
-        W = ctx->canvas_w;
-        H = ctx->canvas_h;
+        job.W = ctx->canvas_w;
+        job.H = ctx->canvas_h;
     } else {
         flis_layer_t *first = (flis_layer_t *)layers->data;
         if (!first || !first->fit) return NULL;
-        W = first->fit->rx;
-        H = first->fit->ry;
+        job.W = first->fit->rx;
+        job.H = first->fit->ry;
     }
+    const guint W = job.W, H = job.H;
+    if (!W || !H) return NULL;
     const size_t N = (size_t)W * H;
+
+    for (GSList *l = layers; l; l = l->next) {
+        const flis_layer_t *lay = (const flis_layer_t *)l->data;
+        if (lay && lay->fit && lay->visible && lay->lmask && lay->lmask_active
+            && lay->lmask->data && !usable_lmask(lay))
+            siril_log_debug("FLIS: the mask of layer '%s' does not match the layer's size and is ignored\n",
+                            lay->layer_name ? lay->layer_name : "?");
+    }
 
     fits *out = calloc(1, sizeof(fits));
     if (!out) { PRINT_ALLOC_ERR; return NULL; }
@@ -876,324 +1192,119 @@ static fits *flis_render_layers_internal(GSList *layers,
     out->naxes[2]    = 3;
     out->rx          = W;
     out->ry          = H;
-
-    /* §7: fill main composite with canvas_bg (transparent black for the
-     * common case).  Sub-composites stay zero — they accumulate group
-     * members on top of a transparent baseline that BASE_LOOP / the
-     * first_layer special-case below establishes. */
-    if (!sub_composite
-        && (ctx->bg_r != 0.0 || ctx->bg_g != 0.0 || ctx->bg_b != 0.0)) {
-        const float bgr = (float)ctx->bg_r;
-        const float bgg = (float)ctx->bg_g;
-        const float bgb = (float)ctx->bg_b;
-        for (size_t i = 0; i < N; i++) {
-            out->fpdata[RLAYER][i] = bgr;
-            out->fpdata[GLAYER][i] = bgg;
-            out->fpdata[BLAYER][i] = bgb;
-        }
-    } else {
-        memset(out->fdata, 0, N * 3 * sizeof(float));
-    }
-
     /* Composite carries no per-fits ICC state — the display path sources
      * the profile directly from com.uniq.  The composite is a transient
      * buffer used during remap. */
 
-    float *out_r = out->fpdata[RLAYER];
-    float *out_g = out->fpdata[GLAYER];
-    float *out_b = out->fpdata[BLAYER];
+    /* §7: the main composite starts from canvas_bg.  Sub-composites have no
+     * background. */
+    const float bg[3] = {
+        sub_composite ? 0.f : (float)ctx->bg_r,
+        sub_composite ? 0.f : (float)ctx->bg_g,
+        sub_composite ? 0.f : (float)ctx->bg_b
+    };
 
-    /* §7: for the main composite, every layer (including the bottom one)
-     * dispatches through the regular blend path — the canvas_bg fill above
-     * is what each layer blends onto.  For sub-composites the bottom
-     * member is still painted with FLIS_BASE_LOOP so the group baseline
-     * is the bottom member's pixels (matching the pre-§7 semantics that
-     * downstream group-blend code depends on). */
-    gboolean first_layer = sub_composite;
+    /* About 32k pixels: the band's three planes then fit in a typical L2
+     * cache along with the rows of the layer being blended. */
+    const gint band_rows = CLAMP(32768 / (gint)MIN(W, 32768), 1, 64);
+    const gint n_bands = (gint)((H + band_rows - 1) / band_rows);
+    job.band_px = (size_t)W * band_rows;
+    const gboolean isolated = sub_composite && !first_raw;
+    gboolean failed = FALSE;
 
-    /* Pre-pass: build sub-composites for non-PASS_THROUGH groups.
-     * These are composited separately and then blended using the group blend mode. */
-    GHashTable *grp_composites = NULL;
-    GHashTable *grp_trigger    = NULL;
-    GHashTable *skip_in_main   = NULL;
-
-    if (!sub_composite && ctx->groups) {
-        for (GSList *_gg = ctx->groups; _gg; _gg = _gg->next) {
-            flis_group_t *_grp = (flis_group_t *)_gg->data;
-            if (!_grp || _grp->blend_mode == FLIS_BLEND_PASS_THROUGH) continue;
-            if (!_grp->visible) {
-                if (!skip_in_main)
-                    skip_in_main = g_hash_table_new(g_direct_hash, g_direct_equal);
-                GSList *_ms = ctx_group_layers(layers, _grp->item_id);
-                for (GSList *_m = _ms; _m; _m = _m->next)
-                    g_hash_table_insert(skip_in_main, _m->data, GINT_TO_POINTER(1));
-                g_slist_free(_ms);
-                continue;
-            }
-
-            GSList *_ms = ctx_group_layers(layers, _grp->item_id);
-            fits *_sub = flis_render_layers_internal(_ms, ctx, TRUE, FALSE);
-            g_slist_free(_ms);
-            if (!_sub) continue;
-
-            if (!grp_composites) grp_composites = g_hash_table_new(g_direct_hash, g_direct_equal);
-            if (!grp_trigger)    grp_trigger    = g_hash_table_new(g_direct_hash, g_direct_equal);
-            if (!skip_in_main)   skip_in_main   = g_hash_table_new(g_direct_hash, g_direct_equal);
-
-            /* Defensive: a duplicated group (same item_id appearing twice in
-             * ctx->groups) would replace the first sub-composite in the hash
-             * without freeing it, since the table has no value-destroy. Skip
-             * and free the redundant one here — same ownership as cleanup. */
-            if (g_hash_table_contains(grp_composites, GINT_TO_POINTER(_grp->item_id))) {
-                free(_sub->fdata);
-                free(_sub);
-                continue;
-            }
-            g_hash_table_insert(grp_composites, GINT_TO_POINTER(_grp->item_id), _sub);
-
-            /* Find first member in the sorted layers list to use as trigger */
-            for (GSList *_nl = layers; _nl; _nl = _nl->next) {
-                flis_layer_t *_tl = (flis_layer_t *)_nl->data;
-                if (_tl && _tl->group_id == _grp->item_id) {
-                    g_hash_table_insert(grp_trigger, _tl, GINT_TO_POINTER(_grp->item_id));
-                    break;
-                }
-            }
-
-            /* Mark all members for skipping */
-            GSList *_ms2 = ctx_group_layers(layers, _grp->item_id);
-            for (GSList *_m = _ms2; _m; _m = _m->next)
-                g_hash_table_insert(skip_in_main, _m->data, GINT_TO_POINTER(1));
-            g_slist_free(_ms2);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(com.max_thread)
+#endif
+    {
+        band_scratch scratch;
+        float *mem = malloc(8 * job.band_px * sizeof(float));
+        scratch.src   = mem;
+        scratch.mask  = mem ? mem + 3 * job.band_px : NULL;
+        scratch.group = mem ? mem + 4 * job.band_px : NULL;
+        if (!mem) {
+#ifdef _OPENMP
+#pragma omp atomic write
+#endif
+            failed = TRUE;
         }
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (gint b = 0; b < n_bands; b++) {
+            if (!mem) continue;
+            const gint b0 = b * band_rows;
+            const gint b1 = MIN((gint)H, b0 + band_rows);
+            const size_t n = (size_t)(b1 - b0) * W;
+            float *plane[3];
+            for (int c = 0; c < 3; c++) {
+                plane[c] = out->fpdata[c] + (size_t)b0 * W;
+                FLIS_OMP_SIMD
+                for (size_t i = 0; i < n; i++)
+                    plane[c][i] = bg[c];
+            }
+            if (isolated) {
+                /* A group on its own.  The caller gets a plain image, so
+                 * flatten the transparency onto black. */
+                float *alpha = scratch.group;
+                memset(alpha, 0, n * sizeof(float));
+                render_group_band(&job, layers, 0, b0, b1, &scratch,
+                                  plane[0], plane[1], plane[2], alpha);
+                for (int c = 0; c < 3; c++) {
+                    FLIS_OMP_SIMD
+                    for (size_t i = 0; i < n; i++)
+                        plane[c][i] *= alpha[i];
+                }
+            } else if (sub_composite) {
+                render_merge_band(&job, layers, b0, b1, &scratch,
+                                  plane[0], plane[1], plane[2]);
+            } else {
+                render_main_band(&job, layers, b0, b1, &scratch,
+                                 plane[0], plane[1], plane[2]);
+            }
+        }
+        free(mem);
     }
 
-    for (GSList *node = layers; node; node = node->next) {
-        flis_layer_t *lay = (flis_layer_t *)node->data;
-        if (!lay || !lay->fit || !lay->visible) continue;
-
-        fits              *lfit          = lay->fit;
-        layermask_t       *lmask         = lay->lmask;
-        const gboolean     mono          = (lfit->naxes[2] == 1);
-        const gboolean     is_float      = (lfit->type == DATA_FLOAT);
-        const gboolean     hsl_mode      = (lay->blend_mode == FLIS_BLEND_HUE        ||
-                                            lay->blend_mode == FLIS_BLEND_SATURATION  ||
-                                            lay->blend_mode == FLIS_BLEND_COLOR       ||
-                                            lay->blend_mode == FLIS_BLEND_LUMINOSITY);
-        const gboolean     chroma_mode   = (lay->blend_mode == FLIS_BLEND_CHROMA);
-        flis_blend_mode_t  mode          = lay->blend_mode;
-        /* Group compositing: skip layers that belong to a non-PASS_THROUGH group
-         * (they are handled via the group sub-composite). */
-        if (!sub_composite && skip_in_main &&
-                g_hash_table_contains(skip_in_main, lay)) {
-            /* Check if this layer is the trigger point for a group composite */
-            if (grp_trigger) {
-                gpointer _gid_ptr = g_hash_table_lookup(grp_trigger, lay);
-                if (_gid_ptr) {
-                    gint _gid = GPOINTER_TO_INT(_gid_ptr);
-                    fits *_gsub = grp_composites
-                                  ? (fits *)g_hash_table_lookup(grp_composites, GINT_TO_POINTER(_gid))
-                                  : NULL;
-                    flis_group_t *_gobj = ctx_group_by_id(ctx, _gid);
-                    if (_gsub && _gobj) {
-                        /* Blend group sub-composite using the group's blend mode and opacity.
-                         * Re-use the standard dispatch macros by shadowing local variables. */
-                        const float *pre_r        = _gsub->fpdata[RLAYER];
-                        const float *pre_g        = _gsub->fpdata[GLAYER];
-                        const float *pre_b        = _gsub->fpdata[BLAYER];
-                        const float  global_opacity = _gobj->opacity;
-                        const flis_blend_mode_t mode = _gobj->blend_mode;
-                        const gboolean hsl_mode2   = (mode == FLIS_BLEND_HUE ||
-                                                      mode == FLIS_BLEND_SATURATION ||
-                                                      mode == FLIS_BLEND_COLOR ||
-                                                      mode == FLIS_BLEND_LUMINOSITY);
-                        const gboolean chroma_mode2 = (mode == FLIS_BLEND_CHROMA);
-                        const uint8_t *mask_data   = NULL;
-                        const gint    ox = 0, oy = 0;
-                        const gint    x0 = 0, x1 = (gint)W;
-                        const gint    y0 = 0, y1 = (gint)H;
-                        const guint   lW = W, lH = H;
-                        (void)lH;  /* kept for symmetry with sparse-layer paths */
-                        const float   tr = 1.f, tg = 1.f, tb = 1.f;
-                        if (first_layer) {
-                            FLIS_BASE_LOOP(tr, tg, tb);
-                            first_layer = FALSE;
-                        } else if (hsl_mode2) {
-                            FLIS_HSL_LOOP(tr, tg, tb);
-                        } else if (chroma_mode2) {
-                            FLIS_CHROMA_LOOP(tr, tg, tb);
-                        } else {
-                            FLIS_DISPATCH(tr, tg, tb);
-                        }
-                    }
-                }
-            }
-            continue;
-        }
-
-        /* Group modifiers: if this layer belongs to a hidden group, skip it;
-         * if the group has reduced opacity, scale the effective opacity. */
-        gfloat effective_opacity = lay->opacity;
-        if (!sub_composite && lay->group_id != 0) {
-            flis_group_t *grp = ctx_group_by_id(ctx, lay->group_id);
-            if (grp) {
-                if (!grp->visible) continue;
-                effective_opacity *= grp->opacity;
-            }
-        }
-        const float        global_opacity = effective_opacity;
-
-        /* Pre-compute source float pointers.
-         *
-         * For float source: use fpdata directly (zero allocation, zero copy).
-         * For USHORT source: convert once to a temporary float buffer using a
-         * vectorised parallel pass, then blend from that buffer.
-         *
-         * Mono sources use a single plane; all three pre_* pointers are set to
-         * the same array.  Tint (tr/tg/tb) then differentiates the channels
-         * during the blend loop via a scalar broadcast multiply.              */
-        float        *float_buf = NULL;
-        const float  *pre_r, *pre_g, *pre_b;
-
-        if (is_float) {
-            pre_r = lfit->fpdata[RLAYER];
-            pre_g = mono ? lfit->fpdata[RLAYER] : lfit->fpdata[GLAYER];
-            pre_b = mono ? lfit->fpdata[RLAYER] : lfit->fpdata[BLAYER];
-        } else {
-            const size_t n_planes = mono ? 1 : 3;
-            /* Layer-local pixel count: the source planes and the blend loops'
-             * layer-local indices span lfit->rx * lfit->ry, which for sparse
-             * layers differs from the canvas pixel count N. */
-            const size_t lN = (size_t)lfit->rx * lfit->ry;
-            float_buf = malloc(lN * n_planes * sizeof(float));
-            if (!float_buf) { PRINT_ALLOC_ERR; continue; }
-
-            const WORD *sw[3] = {
-                lfit->pdata[RLAYER],
-                mono ? lfit->pdata[RLAYER] : lfit->pdata[GLAYER],
-                mono ? lfit->pdata[RLAYER] : lfit->pdata[BLAYER]
-            };
-            for (size_t _c = 0; _c < n_planes; _c++) {
-                float      *fw  = float_buf + _c * lN;
-                const WORD *src = sw[_c];
-                FLIS_OMP_PAR_FOR_SIMD
-                for (size_t _k = 0; _k < lN; _k++)
-                    fw[_k] = src[_k] * INV_USHRT_MAX_SINGLE;
-            }
-
-            pre_r = float_buf;
-            pre_g = mono ? float_buf : float_buf + lN;
-            pre_b = mono ? float_buf : float_buf + lN * 2;
-        }
-
-        const float tr = (mono && lay->has_tint) ? (float)lay->layer_tint.r : 1.f;
-        const float tg = (mono && lay->has_tint) ? (float)lay->layer_tint.g : 1.f;
-        const float tb = (mono && lay->has_tint) ? (float)lay->layer_tint.b : 1.f;
-
-        /* The blend kernels consume 8-bit alpha.  8-bit masks are used
-         * in place; 16-/32-bit masks are quantised once per composite
-         * into a temporary buffer (the stored mask keeps full depth).
-         * Reading a float mask as uint8_t bytes would be garbage. */
-        uint8_t       *mask_tmp  = NULL;
-        const uint8_t *mask_data = NULL;
-        if (lmask && lay->lmask_active && lmask->data) {
-            if (lmask->bitpix == 8) {
-                mask_data = (const uint8_t *)lmask->data;
-            } else {
-                const size_t mN = lmask->w * lmask->h;
-                mask_tmp = malloc(mN);
-                if (mask_tmp) {
-                    if (lmask->bitpix == 32) {
-                        const float *mf = (const float *)lmask->data;
-                        FLIS_OMP_PAR_FOR_SIMD
-                        for (size_t _k = 0; _k < mN; _k++) {
-                            float v = mf[_k];
-                            v = v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
-                            mask_tmp[_k] = (uint8_t)(v * 255.f + 0.5f);
-                        }
-                    } else {    /* 16-bit */
-                        const uint16_t *mw = (const uint16_t *)lmask->data;
-                        FLIS_OMP_PAR_FOR_SIMD
-                        for (size_t _k = 0; _k < mN; _k++)
-                            mask_tmp[_k] = (uint8_t)(mw[_k] >> 8);
-                    }
-                    mask_data = mask_tmp;
-                }
-                /* malloc failure: composite proceeds without the mask */
-            }
-        }
-
-        /* Intersection of the layer rectangle with the canvas.
-         * position_y is in DISPLAY convention (0 = top of canvas, like
-         * position_x's 0 = left); the composite buffer is FITS bottom-up,
-         * so convert to the buffer's row origin: oy = H - position_y - lH.
-         * For full-canvas: ox=0, oy=0, lW=W, lH=H → x0=0,x1=W,y0=0,y1=H. */
-        const gint  ox  = lay->position_x;
-        const guint lW  = (guint)lfit->rx;
-        const guint lH  = (guint)lfit->ry;
-        const gint  oy  = (gint)H - lay->position_y - (gint)lH;
-        const gint  x0  = MAX(0,      ox);
-        const gint  x1  = MIN((gint)W, ox + (gint)lW);
-        const gint  y0  = MAX(0,      oy);
-        const gint  y1  = MIN((gint)H, oy + (gint)lH);
-
-        if (x0 >= x1 || y0 >= y1) {
-            /* Layer entirely outside the canvas */
-            if (first_layer) first_layer = FALSE;
-            free(float_buf);
-            free(mask_tmp);
-            continue;
-        }
-
-        if (first_layer) {
-            /* Bottom member of an isolated (NORMAL) group sub-composite:
-             * its blend mode is ignored — there is nothing beneath it in
-             * the group buffer — but its opacity and layer mask must still
-             * apply.  Blend NORMAL over the zero-initialised buffer
-             * (src·alpha) rather than the tint-only base copy, which
-             * dropped both.  Merge-down (first_raw) is the exception: the
-             * surviving layer retains its parameters, so paint raw. */
-            if (!first_raw && mask_data) {
-                FLIS_BLEND_LOOP_MASKED(tr, tg, tb, sr, sg, sb);
-            } else if (!first_raw && global_opacity < 1.f) {
-                FLIS_BLEND_LOOP(tr, tg, tb, sr, sg, sb);
-            } else {
-                FLIS_BASE_LOOP(tr, tg, tb);
-            }
-            first_layer = FALSE;
-        } else if (hsl_mode) {
-            if (mask_data) {
-                FLIS_HSL_LOOP_MASKED(tr, tg, tb);
-            } else {
-                FLIS_HSL_LOOP(tr, tg, tb);
-            }
-        } else if (chroma_mode) {
-            if (mask_data) {
-                FLIS_CHROMA_LOOP_MASKED(tr, tg, tb);
-            } else {
-                FLIS_CHROMA_LOOP(tr, tg, tb);
-            }
-        } else {
-            FLIS_DISPATCH(tr, tg, tb);
-        }
-
-        free(float_buf);  /* no-op for float sources (float_buf == NULL) */
-        free(mask_tmp);   /* no-op for 8-bit masks (mask_tmp == NULL) */
+    /* Never return a composite with bands missing: this is what flatten and
+     * save write out. */
+    if (failed) {
+        PRINT_ALLOC_ERR;
+        free(out->fdata);
+        free(out);
+        return NULL;
     }
-
-    /* Cleanup group compositing tables */
-    if (grp_composites) {
-        GHashTableIter _it;
-        gpointer _k, _v;
-        g_hash_table_iter_init(&_it, grp_composites);
-        while (g_hash_table_iter_next(&_it, &_k, &_v)) {
-            fits *_gsub = (fits *)_v;
-            if (_gsub) { free(_gsub->fdata); free(_gsub); }
-        }
-        g_hash_table_destroy(grp_composites);
-    }
-    if (grp_trigger)  g_hash_table_destroy(grp_trigger);
-    if (skip_in_main) g_hash_table_destroy(skip_in_main);
-
     return out;
+}
+
+/* The fits must stay the first member: callers only see a fits pointer. */
+typedef struct {
+    fits image;
+    gint refs;
+} shared_composite;
+
+fits *flis_composite_share(fits *fresh) {
+    if (!fresh) return NULL;
+    shared_composite *sc = calloc(1, sizeof(*sc));
+    if (!sc) {
+        PRINT_ALLOC_ERR;
+        clearfits(fresh);
+        free(fresh);
+        return NULL;
+    }
+    sc->image = *fresh;
+    sc->refs = 1;
+    free(fresh);
+    return &sc->image;
+}
+
+fits *flis_composite_ref(fits *composite) {
+    g_atomic_int_inc(&((shared_composite *)composite)->refs);
+    return composite;
+}
+
+void flis_composite_unref(fits *composite) {
+    if (!composite || !g_atomic_int_dec_and_test(&((shared_composite *)composite)->refs))
+        return;
+    clearfits(composite);
+    free(composite);
 }

@@ -135,6 +135,10 @@ static gboolean commit_mask_value(gint item_id, fits *built, gchar **err) {
 			*err = g_strdup(_("the mask's image no longer exists"));
 			return FALSE;
 		}
+		if (built->rx != host->rx || built->ry != host->ry) {
+			*err = g_strdup(_("the rebuilt mask does not fit its image"));
+			return FALSE;
+		}
 		if (host->mask)
 			free_mask(host->mask);
 		host->mask = built->mask;    /* moved */
@@ -218,6 +222,7 @@ static gboolean recompute_item(gint item_id, gchar **err) {
 	gboolean quiesced = nde_commit_lock(target);
 	nde_commit_pixels(target, result->pix);
 	nde_commit_unlock(target, quiesced);
+	nde_commit_drop_masks(item_id, target, result->pix);
 	nde_commit_restore_metadata(target, result->pix);
 	nde_commit_layer_position(item_id, result);
 	nde_state_free(result);
@@ -496,6 +501,13 @@ static gint log_position_of(const GPtrArray *live, gint item_id, gint64 record_i
 /* The record just BEFORE @record_id in @item_id's log, or 0 when it is the
  * first — "the last step of this item an edit at @record_id leaves alone".
  * Call it BEFORE the mutation for anything that moves records about. */
+gint64 nde_chain_invalidation_floor(const nde_chain *chain, guint from, gint64 record_id) {
+	gint64 floor = record_id;
+	for (guint i = from; i < chain->records->len; i++)
+		floor = MIN(floor, ((const nde_record *)g_ptr_array_index(chain->records, i))->record_id);
+	return floor;
+}
+
 gint64 nde_log_predecessor(gint item_id, gint64 record_id) {
 	GPtrArray *live = nde_history_snapshot(NULL);
 	gint64 prev = 0;
@@ -804,6 +816,7 @@ gboolean nde_commit_replayed(nde_commit_ctx *c,
 		g_clear_pointer(&c->result, nde_state_free);
 		return FALSE;
 	}
+	nde_commit_drop_masks(c->item_id, c->target, c->result->pix);
 	nde_commit_restore_metadata(c->target, c->result->pix);
 	nde_commit_layer_position(c->item_id, c->result);
 	g_clear_pointer(&c->result, nde_state_free);   /* pre-edit pixels — superseded */
@@ -1222,14 +1235,15 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 	 * Joint factors likewise: the trial replays against a log that is not
 	 * yet committed, so factors cached before it must not leak in — and the
 	 * ones the trial caches must not survive a failed commit (below). */
-	nde_snapstore_invalidate_from(item_id, record_id);
+	if (!new_params)
+		boundary = (guint)pos_idx;   /* the deleted member's former index */
+	const gint64 inval_min = nde_chain_invalidation_floor(chain, boundary, record_id);
+	nde_snapstore_invalidate_from(item_id, inval_min);
 	nde_joint_cache_invalidate();
 	/* Restart from the LATEST cached state at-or-before the edit (undo/redo
 	 * entries, prior deposits, barrier checkpoints) rather than always the
 	 * tail start — the frozen prefix's effect is embodied in the restart
 	 * pixels either way. */
-	if (!new_params)
-		boundary = (guint)pos_idx;   /* the deleted member's former index */
 	guint start_idx = 0;
 	nde_state *start = nde_edit_restart_state(chain, boundary, record_id, &start_idx, err);
 	nde_replay_arm_position(start, chain);
@@ -1245,7 +1259,7 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 		/* Deposits made by a failed replay describe an uncommitted chain —
 		 * drop them along with anything else at-or-after the edit.  Factors
 		 * the trial cached describe the uncommitted params — same fate. */
-		nde_snapstore_invalidate_from(item_id, record_id);
+		nde_snapstore_invalidate_from(item_id, inval_min);
 		nde_joint_cache_invalidate();
 		gui_iface.set_progress(PROGRESS_RESET, _("Edit failed — nothing was changed"));
 		return FALSE;
@@ -1759,12 +1773,7 @@ gboolean nde_reorder_execute(gint64 record_id, gint64 anchor_id, gboolean after,
 	 * members (over-eviction is safe — the pool is cache). */
 	gint64 boundary_pre_id =
 			((const nde_record *)g_ptr_array_index(chain->records, min_idx))->record_id;
-	gint64 inval_min = boundary_pre_id;
-	for (guint i = min_idx; i < chain->records->len; i++) {
-		const nde_record *rec = g_ptr_array_index(chain->records, i);
-		if (rec->record_id < inval_min)
-			inval_min = rec->record_id;
-	}
+	const gint64 inval_min = nde_chain_invalidation_floor(chain, min_idx, boundary_pre_id);
 
 	/* Log-side target: a GLOBAL before-id for nde_history_reorder — the
 	 * live record right after the anchor for an 'after' move (0 = end). */

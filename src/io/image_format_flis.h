@@ -861,6 +861,20 @@ gboolean flis_save_default_is_flis(void);
  */
 int flis_save_document(const gchar *filename, gboolean as_flis);
 
+/**
+ * flis_export_image_new:
+ *
+ * The image to write when the current one is exported to a format that has no
+ * layers: what the user sees.  That is gfit for a plain image, and a flattened
+ * copy with the document's metadata and colour profile when there are layers
+ * (gfit is then only the active layer).
+ *
+ * Returns: the image, NULL on failure.  Release it with
+ *          flis_export_image_free(), which leaves gfit alone.
+ */
+fits *flis_export_image_new(void);
+void flis_export_image_free(fits *image);
+
 /* -----------------------------------------------------------------------
  * Group management
  * ----------------------------------------------------------------------- */
@@ -1418,6 +1432,21 @@ int flis_layer_set_lmask(flis_layer_t *layer, layermask_t *lmask);
  * Returns: 0 on success, non-zero if @layer is locked.
  */
 int flis_layer_remove_lmask(flis_layer_t *layer);
+
+/**
+ * flis_layer_drop_unfitting_lmask:
+ * @layer: a layer whose pixels have just been replaced.
+ *
+ * Every operation that resizes a layer takes the layer mask along.  Where new
+ * pixels arrive from somewhere that knows nothing about the mask (a history
+ * edit, a script, a failed undo), this removes a mask that no longer has the
+ * layer's dimensions, locked or not, and tells the user.  A mask that fits is
+ * left alone.  Not for pixels installed temporarily, such as a preview.
+ * Off the main thread, call it with the stack writer lock held.
+ *
+ * Returns: TRUE if a mask was removed.
+ */
+gboolean flis_layer_drop_unfitting_lmask(flis_layer_t *layer);
 
 /**
  * flis_layer_move_lmask:

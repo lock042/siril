@@ -756,10 +756,27 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 	fit->type = info->data_type ? DATA_FLOAT : DATA_USHORT;
 	if (info->data_type)
 		fit->bitpix = FLOAT_IMG;
+	const gboolean resized = fit->rx != info->width || fit->ry != info->height;
 	fit->rx = fit->naxes[0] = info->width;
 	fit->ry = fit->naxes[1] = info->height;
 	fit->naxis = (info->channels == 3) ? 3 : 2;
 	fit->naxes[2] = info->channels;
+	/* The masks describe the replaced pixels.  A processing mask does not even
+	 * carry its dimensions: kept, it would be read past its end. */
+	if (resized && fit->mask) {
+		siril_log_warning(_("The image was replaced by one of a different size: its mask has been removed\n"));
+		free_mask(fit->mask);
+		fit->mask = NULL;
+		set_mask_active(fit, FALSE);
+	}
+	/* A replay runs the script on pixels lent to the image; what it does to
+	 * the layer is settled when its result is committed. */
+	if (resized && fit == gfit && is_current_image_flis() &&
+	    !processing_is_reserved_for_replay()) {
+		flis_stack_writer_lock();
+		flis_layer_drop_unfitting_lmask(flis_layer_get_by_fit(fit));
+		flis_stack_writer_unlock();
+	}
 	// Cleanup shared memory
 	#ifdef _WIN32
 		UnmapViewOfFile(shm_ptr);

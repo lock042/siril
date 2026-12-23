@@ -2173,8 +2173,9 @@ int savefits(const char *name, fits *f) {
 		return 1;
 	}
 
-	if (com.pref.fits_save_icc && f == gfit) {
-		/* Only the current image has an ICC profile to embed.  Sequence
+	if (com.pref.fits_save_icc && fit_is_current_image(f)) {
+		/* Only the current image (or its flattened copy) has an ICC
+		 * profile to embed.  Sequence
 		 * frames and intermediate buffers don't carry profile state. */
 		cmsHPROFILE save_prof = current_icc_profile();
 		if (current_image_color_managed() && save_prof) {
@@ -2573,6 +2574,10 @@ int copyfits(fits *from, fits *to, unsigned int oper, int layer) {
 int fits_change_depth(fits *fit, int layers) {
 	if (layers == fit->naxes[2]) return 0;
 	g_assert (layers == 1 || layers == 3); // Can only change depth to mono or 3-channel
+
+	/* The stats array has one entry per channel: free it while naxes[2] is
+	 * still the count it was allocated for. */
+	full_stats_invalidation_from_fit(fit);
 
 	size_t nbdata = fit->naxes[0] * fit->naxes[1];
 	if (fit->type == DATA_USHORT) {

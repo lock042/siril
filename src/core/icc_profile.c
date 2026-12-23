@@ -268,10 +268,40 @@ void current_image_color_manage(gboolean active) {
 		gui_iface.update_icc_status_icon(NULL, active);
 }
 
-/* Returns TRUE iff @fit is the fits that holds the current-image state.
- * The canonical ICC state lives on com.uniq; only gfit stands in for it. */
-static gboolean fit_is_current_image(const fits *fit) {
-	return fit && fit == gfit;
+/* Buffers that hold the current image without being gfit: the private copy the
+ * image worker runs its hook on, the flattened composite an export writes.  A
+ * handful at most (one job, one save), so a small fixed table is enough. */
+#define ICC_STAND_INS 8
+static const fits *_icc_stand_ins[ICC_STAND_INS];
+
+void icc_profile_add_stand_in(const fits *fit) {
+	if (!fit)
+		return;
+	for (int i = 0; i < ICC_STAND_INS; i++)
+		if (g_atomic_pointer_compare_and_exchange(&_icc_stand_ins[i], NULL, fit))
+			return;
+	siril_log_debug("no free colour profile stand-in slot\n");
+}
+
+void icc_profile_remove_stand_in(const fits *fit) {
+	if (!fit)
+		return;
+	for (int i = 0; i < ICC_STAND_INS; i++)
+		if (g_atomic_pointer_compare_and_exchange(&_icc_stand_ins[i], fit, NULL))
+			return;
+}
+
+/* Returns TRUE iff @fit holds the current image, so that the profile state on
+ * com.uniq is its state: gfit, or a registered stand-in for it. */
+gboolean fit_is_current_image(const fits *fit) {
+	if (!fit)
+		return FALSE;
+	if (fit == gfit)
+		return TRUE;
+	for (int i = 0; i < ICC_STAND_INS; i++)
+		if (g_atomic_pointer_get(&_icc_stand_ins[i]) == fit)
+			return TRUE;
+	return FALSE;
 }
 
 /* TRUE when @fit is the registered destination of an in-progress threaded
@@ -325,6 +355,14 @@ void color_manage(fits *fit, gboolean active) {
 	}
 	/* Intermediate buffers and sequence frames are not colour-managed —
 	 * the fits struct no longer carries the flag. */
+}
+
+static void clear_fit_icc_profile(fits *fit) {
+	/* With no com.uniq yet (synchronous load) gfit's state is staged as well. */
+	if (fit_is_pending_image(fit) || (fit_is_current_image(fit) && !com.uniq))
+		stage_icc_profile_for_pending_image(NULL, FALSE);
+	else if (fit_is_current_image(fit))
+		current_image_clear_icc_profile();
 }
 
 static gchar *siril_color_profile_get_info (cmsHPROFILE profile, cmsInfoType info) {
@@ -1111,8 +1149,8 @@ cmsHTRANSFORM initialize_export8_transform(fits* fit, gboolean threaded) {
 	cmsHTRANSFORM transform = NULL;
 	/* Only the current image has a profile; without one we can't build
 	 * the transform.  Sequence-export paths don't go through here. */
-	cmsHPROFILE src = (fit == gfit) ? current_icc_profile() : NULL;
-	if (src == NULL || (fit == gfit && !current_image_color_managed()))
+	cmsHPROFILE src = fit_get_icc_profile(fit);
+	if (src == NULL || !fit_get_color_managed(fit))
 		return NULL;
 	cmsUInt32Number fit_signature = cmsGetColorSpace(src);
 	cmsUInt32Number srctype = get_planar_formatter_type(fit_signature, fit->type, TRUE);
@@ -1414,39 +1452,39 @@ cmsHPROFILE siril_color_profile_linear_from_color_profile (cmsHPROFILE profile) 
  */
 
 void check_profile_correct(fits* fit) {
-	/* Profile state lives on com.uniq for the current image; intermediate
-	 * fits buffers (and sequence frames) carry no profile.  This helper
-	 * is meaningful only for the gfit load path. */
-	if (fit != gfit) return;
+	/* Only an image being loaded has profile state to check: gfit, or the
+	 * private buffer of a threaded open, whose state is staged until the new
+	 * image is installed.  Sequence frames and intermediate buffers have none. */
+	if (!icc_fit_is_load_target(fit)) return;
 
-	cmsHPROFILE prof = current_icc_profile();
+	cmsHPROFILE prof = fit_get_icc_profile(fit);
 	if (!prof) {
 		if (com.icc.srgb_hint) {
 			if (profile_check_verbose)
 				siril_log_message(_("FITS did not contain an ICC profile but is declared to be stretched. Assigning a sRGB color profile.\n"));
 			// sRGB because this is the implicit assumption made in older versions
-			current_image_set_icc_profile(fit->naxes[2] == 1 ? gray_srgbtrc() : srgb_trc());
-			current_image_color_manage(TRUE);
+			set_fit_icc_profile(fit, fit->naxes[2] == 1 ? gray_srgbtrc() : srgb_trc());
+			color_manage(fit, TRUE);
 			com.icc.srgb_hint = FALSE;
 		} else if (fit_appears_stretched(fit)) {
 			if (profile_check_verbose)
 				siril_log_message(_("FITS did not contain an ICC profile. It appears to have been stretched using an older version of Siril. Assigning a sRGB color profile.\n"));
-			current_image_set_icc_profile(fit->naxes[2] == 1 ? gray_srgbtrc() : srgb_trc());
-			current_image_color_manage(TRUE);
+			set_fit_icc_profile(fit, fit->naxes[2] == 1 ? gray_srgbtrc() : srgb_trc());
+			color_manage(fit, TRUE);
 		} else {
 			siril_log_debug("FITS did not contain an ICC profile and no hints were available in the HISTORY header.\n");
-			current_image_clear_icc_profile();
+			clear_fit_icc_profile(fit);
 		}
 	} else {
 		cmsColorSpaceSignature sig = cmsGetColorSpace(prof);
 		cmsUInt32Number chans = cmsChannelsOf(sig);
 		if (chans != fit->naxes[2]) {
-			current_image_clear_icc_profile();
+			clear_fit_icc_profile(fit);
 			siril_log_warning(_("Warning: embedded ICC profile channel count does not match image channel count. Color management is disabled for this image. To re-enable it, an ICC profile must be assigned using the Color Management menu item.\n"));
 		}
 	}
-	if (current_image_color_managed() && !current_icc_profile()) {
-		current_image_color_manage(FALSE);
+	if (fit_get_color_managed(fit) && !fit_get_icc_profile(fit)) {
+		color_manage(fit, FALSE);
 		siril_log_debug("color_managed inconsistent with missing profile");
 	}
 }
@@ -1503,7 +1541,7 @@ void fits_initialize_icc(fits *fit, cmsUInt8Number* EmbedBuffer, cmsUInt32Number
 		p = copyICCProfile((fit->naxes[2] == 1) ? com.icc.mono_standard : com.icc.srgb_profile);
 	icc_profile_attach_from_load(fit, p);
 	if (EmbedBuffer)
-		check_profile_correct(fit);	/* self-gates on fit == gfit */
+		check_profile_correct(fit);	/* self-gates on the load target */
 }
 
 cmsUInt8Number *siril_icc_profile_to_buffer(cmsHPROFILE profile, cmsUInt32Number *length) {
@@ -2315,8 +2353,10 @@ int icc_convert_flis_layer_hook(struct generic_layer_args *largs) {
 	/* Multi-layer undo: pixels + tints of every layer in one entry
 	 * (gated on com.script internally).  Task 20 may replace this with
 	 * an ICC-only flavour that re-runs the transform on undo. */
-	undo_save_flis_multi_layer(com.uniq->layers,
-			_("Converted to ICC profile: %s"), prof_desc ? prof_desc : "?");
+	if (!undo_save_flis_multi_layer(com.uniq->layers,
+			_("Converted to ICC profile: %s"), prof_desc ? prof_desc : "?")
+	    && !com.script)
+		undo_set_top_icc(cur, TRUE);	/* undone together with the pixels */
 
 	cmsUInt32Number temp_intent = com.pref.icc.processing_intent;
 	com.pref.icc.processing_intent = args->intent;

@@ -215,18 +215,24 @@ static int remove_gradient_replay_pre(gpointer user, GHashTable *kv, fits *targe
 	const char *samples = nde_kv_get_str(kv, "samples");
 	if (!samples || !*samples)
 		return 0;   /* no recorded samples (auto model): param-only replay */
+	/* All at once: adding them one by one would convert the image to luminance
+	 * and re-measure every earlier sample for each. */
+	GSList *points = NULL;
 	gchar **pairs = g_strsplit(samples, ":", -1);
 	for (gchar **p = pairs; *p; p++) {
 		gchar **xy = g_strsplit(*p, ",", 2);
 		if (xy[0] && xy[1]) {
-			point pt = { g_ascii_strtod(xy[0], NULL),
-			             g_ascii_strtod(xy[1], NULL) };
-			com.grad_samples = add_background_sample(com.grad_samples,
-			                                         target, pt, FALSE);
+			point *pt = g_new(point, 1);
+			pt->x = g_ascii_strtod(xy[0], NULL);
+			pt->y = g_ascii_strtod(xy[1], NULL);
+			points = g_slist_prepend(points, pt);
 		}
 		g_strfreev(xy);
 	}
 	g_strfreev(pairs);
+	points = g_slist_reverse(points);
+	com.grad_samples = add_background_samples(NULL, target, points);
+	g_slist_free_full(points, g_free);
 	return 0;
 }
 
@@ -1290,7 +1296,8 @@ GSList *add_background_sample(GSList *orig, fits *fit, point pt, gboolean grad_d
 	}
 
 	background_sample *sample = get_sample(image, pt.x, pt.y, nx, ny);
-	list = g_slist_append(list, sample);
+	if (sample)	/* NULL too close to the border */
+		list = g_slist_append(list, sample);
 
 	if (fit->naxes[2] > 1) {
 		list = update_median_samples(list, fit);

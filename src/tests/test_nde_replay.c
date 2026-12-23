@@ -3576,3 +3576,170 @@ Test(nde_replay, losing_the_baseline_blocks_the_chain_not_a_member) {
 	golden_teardown(NULL, f);
 }
 
+/* ---------- cached states of later steps with lower record ids ---------- */
+
+/* The pool is ordered by record id, the log is not once a step was moved or
+ * inserted.  With the cache budget at 0 an edit deposits nothing, so what it
+ * fails to invalidate is still there when the budget is restored, and the next
+ * edit restarts from it. */
+static void amend_beta(gint64 id, float beta) {
+	gchar *err = NULL;
+	gchar *params = g_strdup_printf("beta=%d;offset=0;human=0;clip_mode=1", (int)beta);
+	cr_assert(reserve_thread());
+	cr_assert(nde_amend_execute(id, params, &err), "amend failed: %s", err ? err : "?");
+	unreserve_thread();
+	g_free(params);
+}
+
+static void assert_betas(const float *betas, int n, const char *ctx) {
+	fits *expected = nde_state_release(nde_checkpoint_baseline_get(-1));
+	cr_assert_not_null(expected);
+	for (int i = 0; i < n; i++)
+		apply_direct(&op_desc_asinh, asinh_beta(betas[i]), expected);
+	assert_pixels_bit_exact(gfit, expected, ctx);
+	clearfits(expected); free(expected);
+}
+
+static fits *three_asinh_fixture(void) {
+	com.pref.nde_cache_mb = 256;
+	fits *f = flis_test_make_mono_fits(16, 12, 0.f);
+	fill_mono_gradient(f);
+	gfit = f;
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(20.f)), 0);
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(30.f)), 0);
+	return f;
+}
+
+Test(nde_replay, an_amend_after_a_reorder_drops_every_later_state) {
+	fits *f = three_asinh_fixture();
+	gchar *err = NULL;
+	cr_assert(reserve_thread());
+	cr_assert(nde_reorder_execute(2, 1, FALSE, &err));   /* 2, 1, 3 */
+	unreserve_thread();
+	com.pref.nde_cache_mb = 0;
+	amend_beta(2, 50.f);
+	cr_assert(!nde_snapstore_has(-1, 1, TRUE), "record 1 now follows the amended one");
+	com.pref.nde_cache_mb = 256;
+	amend_beta(3, 40.f);
+	assert_betas((float[]){ 50.f, 10.f, 40.f }, 3, "amend-after-reorder");
+	golden_teardown(NULL, f);
+}
+
+Test(nde_replay, an_insertion_drops_every_later_state) {
+	fits *f = three_asinh_fixture();
+	amend_beta(1, 11.f);   /* fills the pool */
+	cr_assert(nde_snapstore_has(-1, 2, TRUE));
+	gchar *err = NULL;
+	cr_assert(reserve_thread());
+	cr_assert(nde_edit_at_begin_execute(2, &err), "begin failed: %s", err ? err : "?");
+	unreserve_thread();
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(5.f)), 0);
+	com.pref.nde_cache_mb = 0;
+	cr_assert(reserve_thread());
+	cr_assert(nde_edit_at_end_execute(TRUE, &err), "finish failed: %s", err ? err : "?");
+	unreserve_thread();
+	cr_assert(!nde_snapstore_has(-1, 2, TRUE), "record 2 now follows the inserted one");
+	com.pref.nde_cache_mb = 256;
+	amend_beta(3, 40.f);
+	assert_betas((float[]){ 11.f, 5.f, 20.f, 40.f }, 4, "amend-after-insertion");
+	golden_teardown(NULL, f);
+}
+
+/* A recorded position too close to the border of the replay target gives no
+ * sample; it used to become a NULL entry in the list. */
+Test(nde_replay, gradient_samples_outside_the_image_are_skipped) {
+	fits *f = flis_test_make_rgb_fits(64, 64, 0.2f, 0.3f, 0.4f);
+	GHashTable *kv = nde_kv_parse("samples=20,20:2,2:40,40");
+	cr_assert_eq(op_desc_remove_gradient.replay_pre(NULL, kv, f), 0);
+	g_hash_table_unref(kv);
+	cr_assert_eq(g_slist_length(com.grad_samples), 2);
+	const background_sample *s = com.grad_samples->data;
+	cr_assert_eq(s->position.x, 20.0);
+	cr_assert_float_eq(s->median[1], 0.3, 1e-6);
+	com.grad_samples = add_background_sample(com.grad_samples, f, (point){ 1, 1 }, FALSE);
+	cr_assert_eq(g_slist_length(com.grad_samples), 2);
+	free_background_sample_list(com.grad_samples);
+	com.grad_samples = NULL;
+	clearfits(f); free(f);
+}
+
+/* ---- masks and edits that change the size of the image ------------------- */
+
+static struct crop_args *crop_to(int x, int y, int w, int h) {
+	struct crop_args *ca = calloc(1, sizeof(*ca));
+	ca->area = (rectangle){ .x = x, .y = y, .w = w, .h = h };
+	return ca;
+}
+
+/* A mask was cropped with the image; it cannot follow when that crop is
+ * amended, and must not stay behind at a size nothing checks. */
+Test(nde_replay, amending_a_crop_removes_the_masks_it_outgrows) {
+	com.pref.nde_cache_mb = 256;
+	flis_layer_t *lay = flis_test_add_layer(flis_test_make_mono_fits(64, 48, 0.f), "base");
+	uniq_set_active_layer(com.uniq, 0);
+	gfit = flis_active_layer_fit();
+	fill_mono_gradient(gfit);
+	attach_gradient_mask(gfit);
+	cr_assert_eq(flis_layer_set_lmask(lay, flis_test_make_const_lmask(64, 48, 8, 0.5)), 0);
+	cr_assert_eq(apply_op_real(&op_desc_crop, crop_to(8, 6, 32, 24)), 0);
+	cr_assert_not_null(gfit->mask);
+	cr_assert_eq(lay->lmask->w, 32u);
+
+	/* the step's own dialog shows the uncropped pixels; closing it changes nothing */
+	const void *mask = gfit->mask->data, *lmask = lay->lmask->data;
+	gchar *err = NULL;
+	cr_assert(reserve_thread());
+	cr_assert(nde_amend_preview_begin_execute(1, &err), "%s", err ? err : "?");
+	cr_assert_eq(gfit->rx, 64u);
+	cr_assert_null(gfit->mask, "a 32x24 mask on 64x48 pixels");
+	cr_assert(nde_amend_preview_end_execute(FALSE, NULL, &err));
+	cr_assert_eq(gfit->rx, 32u);
+	cr_assert_not_null(gfit->mask);
+	cr_assert_eq(gfit->mask->data, mask);
+	cr_assert(gfit->mask_active);
+	cr_assert_eq(lay->lmask->data, lmask);
+
+	cr_assert(nde_amend_execute(1, "x=4;y=2;w=40;h=30", &err), "%s", err ? err : "?");
+	unreserve_thread();
+	cr_assert_eq(gfit->rx, 40u);
+	cr_assert_null(gfit->mask);
+	cr_assert_null(lay->lmask);
+	nde_history_attach(NULL);
+	gfit = NULL;
+}
+
+/* A geometry step inserted into the history transforms the mask as it runs.
+ * Finishing keeps that mask with the new image, cancelling the original one. */
+static void insert_crop_under_a_mask(gboolean finish) {
+	com.pref.nde_cache_mb = 256;
+	fits *f = flis_test_make_mono_fits(16, 12, 0.f);
+	fill_mono_gradient(f);
+	gfit = f;
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(20.f)), 0);
+	attach_gradient_mask(gfit);
+
+	gchar *err = NULL;
+	cr_assert(reserve_thread());
+	cr_assert(nde_edit_at_begin_execute(2, &err), "begin failed: %s", err ? err : "?");
+	unreserve_thread();
+	cr_assert_eq(apply_op_real(&op_desc_crop, crop_to(4, 0, 8, 12)), 0);
+	cr_assert(reserve_thread());
+	cr_assert(nde_edit_at_end_execute(finish, &err), "end failed: %s", err ? err : "?");
+	unreserve_thread();
+
+	cr_assert_eq(gfit->rx, finish ? 8u : 16u);
+	cr_assert_not_null(gfit->mask);
+	cr_assert(gfit->mask_active);
+	const float *m = gfit->mask->data;
+	for (guint y = 0; y < 12; y++)
+		for (guint x = 0; x < gfit->rx; x++) {
+			const guint ox = finish ? x + 4 : x;
+			cr_assert_float_eq(m[y * gfit->rx + x], (y * 16 + ox) / 192.f, 1e-6,
+			                   "(%u,%u)", x, y);
+		}
+	golden_teardown(NULL, f);
+}
+Test(nde_replay, an_inserted_crop_keeps_the_mask_it_cropped) { insert_crop_under_a_mask(TRUE); }
+Test(nde_replay, cancelling_an_inserted_crop_restores_the_mask) { insert_crop_under_a_mask(FALSE); }

@@ -57,6 +57,7 @@
  */
 
 #include <math.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -65,7 +66,7 @@
 #include "core/siril_log.h"
 #include "gui-gtk4/flis_gpu_compose.h"
 #include "gui-gtk4/gui_state.h"   /* gui.lo / gui.hi / gui.remap_index */
-#include "io/flis_compose.h"       /* flis_compose_bake_tile_bgra8 / _lmask_bgra8 */
+#include "io/flis_compose.h"       /* flis_compose_bake_tile_bgra8 / _lmask_g8 */
 #include "io/image_format_flis.h"
 
 /* Tile side length, layer-local.  Sized to fit comfortably inside every
@@ -170,6 +171,11 @@ void flis_gpu_compose_bump_lut_stamp(void) {
 	g_atomic_int_inc(&g_lut_stamp);
 }
 static guint64           g_epoch;       /* monotonic counter for tile last_used */
+/* g_epoch when the current (or last) render started: a tile used since then is
+ * part of the frame on screen and must not be evicted.  Evicting it would only
+ * have it baked again for the next frame, at the expense of another visible
+ * tile, and so on for as long as redraws keep coming. */
+static guint64           g_frame_epoch;
 static gsize             g_cache_bytes; /* total tile + lmask bytes resident */
 
 /* Guards g_cache[] / g_cache_bytes / g_epoch / g_prefetch.  The render and
@@ -252,11 +258,10 @@ static void slot_drop_textures(struct cache_slot *s) {
 	s->lmask_w = s->lmask_h = 0;
 }
 
-/* LRU eviction: find the oldest non-NULL tile across all slots and
- * release it.  Returns the bytes freed, or 0 if nothing was evictable
- * (which happens when the cache is empty — meaning we're already
- * under budget and the caller's about-to-bake tile just can't fit
- * alone, an unrecoverable condition the caller treats as a soft fail). */
+/* LRU eviction: find the oldest tile across all slots that the current frame
+ * does not use, and release it.  Returns the bytes freed, or 0 if nothing was
+ * evictable: what is on screen then exceeds the budget by itself, and the
+ * cache is allowed to grow to hold it. */
 static gsize cache_evict_one(void) {
 	struct cache_slot *victim_slot = NULL;
 	int                victim_idx  = -1;
@@ -267,6 +272,7 @@ static gsize cache_evict_one(void) {
 		const int n = cs->tile_cols * cs->tile_rows;
 		for (int i = 0; i < n; i++) {
 			if (!cs->tiles[i]) continue;
+			if (cs->last_used[i] > g_frame_epoch) continue;
 			if (cs->last_used[i] < oldest) {
 				oldest = cs->last_used[i];
 				victim_slot = cs;
@@ -337,26 +343,24 @@ static GdkTexture *materialise_layer_tile(flis_layer_t *lay,
 	return tex;
 }
 
-/* Build a BGRA8 texture from a layer's lmask at the lmask's own
- * dimensions.  Delegates the byte bake to flis_compose_bake_lmask_bgra8
+/* Build an 8-bit grey texture from a layer's lmask at the lmask's own
+ * dimensions.  Delegates the byte bake to flis_compose_bake_lmask_g8
  * in flis_compose.c and wraps in a GdkTexture. */
 static GdkTexture *build_lmask_texture(flis_layer_t *lay) {
 	if (!lay || !lay->lmask || !lay->lmask->data) return NULL;
 	const guint w = lay->lmask->w;
 	const guint h = lay->lmask->h;
-	if (w == 0 || h == 0 || (size_t)w > SIZE_MAX / 4 / h)
+	if (w == 0 || h == 0 || (size_t)w > SIZE_MAX / h)
 		return NULL;
 	const size_t n = (size_t)w * h;
-	uint8_t *bgra = malloc(n * 4);
-	if (!bgra) return NULL;
-	if (!flis_compose_bake_lmask_bgra8(lay, bgra)) {
-		free(bgra);
+	uint8_t *grey = g_try_malloc(n);
+	if (!grey) return NULL;
+	if (!flis_compose_bake_lmask_g8(lay, grey)) {
+		g_free(grey);
 		return NULL;
 	}
-	GBytes *bytes = g_bytes_new_take(bgra, n * 4);
-	GdkTexture *tex = gdk_memory_texture_new(w, h,
-	                                          GDK_MEMORY_B8G8R8A8,
-	                                          bytes, w * 4);
+	GBytes *bytes = g_bytes_new_take(grey, n);
+	GdkTexture *tex = gdk_memory_texture_new(w, h, GDK_MEMORY_G8, bytes, w);
 	g_bytes_unref(bytes);
 	return tex;
 }
@@ -382,6 +386,75 @@ static inline void tile_dim_for(guint lw, guint lh, int tx, int ty,
 	*out_h = th;
 }
 
+static gboolean layer_has_usable_lmask(const flis_layer_t *lay) {
+	return lay->lmask && lay->lmask_active && lay->lmask->data
+		&& lay->lmask->w == (size_t)lay->fit->rx
+		&& lay->lmask->h == (size_t)lay->fit->ry;
+}
+
+/* Is the canvas rectangle (x, y, w, h) at least partly in @visible?  NULL means
+ * that everything is. */
+static gboolean rect_is_visible(float x, float y, float w, float h,
+                                const graphene_rect_t *visible) {
+	return !visible
+		|| (x + w >= visible->origin.x && y + h >= visible->origin.y
+		    && x <= visible->origin.x + visible->size.width
+		    && y <= visible->origin.y + visible->size.height);
+}
+
+/* Texture bytes of the tiles of @lay that can be on screen at once, baked at
+ * @mip.  The worst case over all pan positions, not the current one, so that
+ * panning does not make the choice of stride flip back and forth. */
+static gsize visible_tile_bytes(const flis_layer_t *lay, int mip,
+                                const graphene_rect_t *visible) {
+	const guint lw = (guint)lay->fit->rx, lh = (guint)lay->fit->ry;
+	gsize cols = (lw + FLIS_TILE_DIM - 1) / FLIS_TILE_DIM;
+	gsize rows = (lh + FLIS_TILE_DIM - 1) / FLIS_TILE_DIM;
+	if (visible) {
+		cols = MIN(cols, (gsize)ceilf(MAX(visible->size.width, 0.f) / FLIS_TILE_DIM) + 1);
+		rows = MIN(rows, (gsize)ceilf(MAX(visible->size.height, 0.f) / FLIS_TILE_DIM) + 1);
+	}
+	const gsize guard = 2 * (gsize)flis_tile_guard_out(mip);
+	const gsize w = MIN(cols * FLIS_TILE_DIM, lw) / mip + cols * guard;
+	const gsize h = MIN(rows * FLIS_TILE_DIM, lh) / mip + rows * guard;
+	return w * h * 4;
+}
+
+/* Settle the bake stride for a frame at @zoom (screen pixels per canvas pixel)
+ * so that everything on screen fits the cache together.  Returns the stride for
+ * new grids, never coarser than the screen can show; *@keep_finer says whether
+ * grids baked finer than that, for an earlier zoom, may stay. */
+static int choose_mip(GSList *layers, float zoom, const graphene_rect_t *visible,
+                      gboolean *keep_finer) {
+	int mip = 1;
+	while (mip < FLIS_TILE_GUARD && zoom < 0.5f / (float)mip)
+		mip *= 2;
+	/* Coarser than 8 only pays off in memory, so not without need. */
+	int wanted = MIN(mip, 8);
+	const gsize budget = flis_cache_budget_bytes();
+	gsize as_cached;
+	for (;;) {
+		gsize fresh = 0;
+		as_cached = 0;
+		for (GSList *l = layers; l; l = l->next) {
+			const flis_layer_t *lay = (const flis_layer_t *)l->data;
+			if (!lay || !lay->fit || !lay->visible) continue;
+			const struct cache_slot *s = find_slot(lay->item_id);
+			const gsize mask = layer_has_usable_lmask(lay)
+				? lay->lmask->w * lay->lmask->h : 0;
+			const gsize bytes = mask + visible_tile_bytes(lay, wanted, visible);
+			fresh += bytes;
+			as_cached += (s && s->tiles && s->mip_stride < wanted)
+				? mask + visible_tile_bytes(lay, s->mip_stride, visible) : bytes;
+		}
+		if (fresh <= budget || wanted >= mip)
+			break;
+		wanted *= 2;
+	}
+	*keep_finer = as_cached <= budget;
+	return wanted;
+}
+
 /* Look up the slot for @lay and (re)allocate its tile grid + bake
  * parameters if any of stretch/tint/extent/mip has changed.  Returns the
  * slot on success or NULL on alloc failure.  Does NOT materialise any
@@ -391,11 +464,13 @@ static inline void tile_dim_for(guint lw, guint lh, int tx, int ty,
  * @desired_mip is the smallest (finest) mip the render path currently
  * needs.  If the cached grid is at a coarser mip (mip_stride > desired)
  * we drop and rebuild so subsequent ensure_tile gets pixel-perfect
- * textures.  If cached is finer (mip_stride < desired) we keep it —
- * GSK downsamples on the GPU without extra CPU cost. */
+ * textures.  If cached is finer (mip_stride < desired) we keep it when
+ * @keep_finer says there is room — GSK downsamples on the GPU without extra
+ * CPU cost — and otherwise rebuild it at the size the zoom calls for. */
 static struct cache_slot *ensure_layer_cache_ready(flis_layer_t *lay,
                                                     WORD lo, WORD hi,
-                                                    int desired_mip) {
+                                                    int desired_mip,
+                                                    gboolean keep_finer) {
 	struct cache_slot *s = find_or_alloc_slot(lay->item_id);
 	if (!s) return NULL;
 	if (!lay->fit) return NULL;
@@ -411,10 +486,11 @@ static struct cache_slot *ensure_layer_cache_ready(flis_layer_t *lay,
 	                            s->tint_g != lay->layer_tint.g ||
 	                            s->tint_b != lay->layer_tint.b));
 	gboolean extent_changed = (s->layer_w != cur_w || s->layer_h != cur_h);
-	gboolean mip_too_coarse = (s->tiles && s->mip_stride > desired_mip);
+	gboolean mip_unsuitable = s->tiles && (s->mip_stride > desired_mip
+	                          || (s->mip_stride < desired_mip && !keep_finer));
 
 	if (!s->tiles || stretch_changed || tint_changed || extent_changed
-	    || mip_too_coarse) {
+	    || mip_unsuitable) {
 		slot_drop_tiles(s);
 		s->layer_w = cur_w;
 		s->layer_h = cur_h;
@@ -438,9 +514,10 @@ static struct cache_slot *ensure_layer_cache_ready(flis_layer_t *lay,
 		s->mip_stride = desired_mip;
 	}
 
-	/* Lmask texture — single layer-sized BGRA, rebuilt only when the
+	/* Lmask texture — single, layer-sized, 8-bit grey, rebuilt only when the
 	 * mask data or extent changes (caller invalidates externally). */
-	gboolean want_lmask = (lay->lmask && lay->lmask_active);
+	/* Same rule as the compositor: a mask of another size is ignored. */
+	gboolean want_lmask = layer_has_usable_lmask(lay);
 	if (want_lmask) {
 		const guint mw = lay->lmask->w;
 		const guint mh = lay->lmask->h;
@@ -452,7 +529,7 @@ static struct cache_slot *ensure_layer_cache_ready(flis_layer_t *lay,
 				s->lmask_tex = NULL;
 				s->lmask_bytes = 0;
 			}
-			const gsize lm_bytes = (gsize)mw * mh * 4;
+			const gsize lm_bytes = (gsize)mw * mh;
 			cache_make_room_for(lm_bytes);
 			s->lmask_tex = build_lmask_texture(lay);
 			if (s->lmask_tex) {
@@ -578,7 +655,7 @@ struct render_item {
 	struct cache_slot    *slot;
 	/* GROUP: flat array of member layers + their slots.  Group opacity
 	 * lives in `opacity` above; each member's own opacity is applied
-	 * by emit_group_member. */
+	 * by emit_layer. */
 	int                   member_count;
 	flis_layer_t        **member_layers;
 	struct cache_slot   **member_slots;
@@ -660,14 +737,7 @@ static void emit_layer_tiles(GtkSnapshot *snap,
 			/* Visibility cull: skip tiles entirely outside the
 			 * caller's visible rect (when one was supplied — NULL
 			 * means "draw everything"). */
-			if (visible_canvas) {
-				if (cx + cw < visible_canvas->origin.x) continue;
-				if (cy + ch < visible_canvas->origin.y) continue;
-				if (cx > visible_canvas->origin.x + visible_canvas->size.width)
-					continue;
-				if (cy > visible_canvas->origin.y + visible_canvas->size.height)
-					continue;
-			}
+			if (!rect_is_visible(cx, cy, cw, ch, visible_canvas)) continue;
 
 			GdkTexture *tex = ensure_tile(slot, lay, tx, ty);
 			if (!tex) continue;
@@ -690,61 +760,33 @@ static void emit_layer_tiles(GtkSnapshot *snap,
 	gtk_snapshot_pop(snap);   /* layer_clip */
 }
 
-/* Emit a SINGLE item: wrap any visible tiles of the layer in
- * push_opacity / push_mask as needed. */
-static void emit_single(GtkSnapshot *snap, const struct render_item *it,
-                         guint canvas_w, guint canvas_h,
-                         const graphene_rect_t *canvas_dst,
-                         const graphene_rect_t *visible_canvas,
-                         GskScalingFilter filter) {
-	gboolean wrap_opacity = (it->opacity < 0.999f);
+/* Emit one layer's visible tiles, wrapped in its @opacity and layer mask as
+ * needed. */
+static void emit_layer(GtkSnapshot *snap,
+                        flis_layer_t *lay, struct cache_slot *slot, float opacity,
+                        guint canvas_w, guint canvas_h,
+                        const graphene_rect_t *canvas_dst,
+                        const graphene_rect_t *visible_canvas,
+                        GskScalingFilter filter) {
+	const gboolean wrap_opacity = (opacity < 0.999f);
 	if (wrap_opacity)
-		gtk_snapshot_push_opacity(snap, (double)it->opacity);
-	gboolean wrap_mask = (it->slot->lmask_tex != NULL);
-	if (wrap_mask)
-		gtk_snapshot_push_mask(snap, GSK_MASK_MODE_LUMINANCE);
-
-	emit_layer_tiles(snap, it->layer, it->slot,
-	                 canvas_w, canvas_h, canvas_dst, visible_canvas, filter);
-
+		gtk_snapshot_push_opacity(snap, (double)opacity);
+	const gboolean wrap_mask = (slot->lmask_tex != NULL);
 	if (wrap_mask) {
-		gtk_snapshot_pop(snap);  /* close source subtree */
-		/* Lmask spans the layer's full rect. */
+		/* push_mask() records the MASK up to the first pop, then the source.
+		 * The mask spans the layer's full rect. */
 		graphene_rect_t lr;
-		layer_dst_rect(it->layer, canvas_w, canvas_h, canvas_dst, &lr);
-		gtk_snapshot_append_scaled_texture(snap, it->slot->lmask_tex, filter, &lr);
-		gtk_snapshot_pop(snap);  /* close mask node */
-	}
-	if (wrap_opacity)
-		gtk_snapshot_pop(snap);
-}
-
-/* Append a member layer inside a GROUP sub-tree (its own tiles +
- * opacity/mask).  No group-opacity multiplication here — the group
- * opacity wraps the entire sub-tree at the caller. */
-static void emit_group_member(GtkSnapshot *snap,
-                               flis_layer_t *lay, struct cache_slot *slot,
-                               guint canvas_w, guint canvas_h,
-                               const graphene_rect_t *canvas_dst,
-                               const graphene_rect_t *visible_canvas,
-                               GskScalingFilter filter) {
-	gboolean wrap_opacity = (lay->opacity < 0.999f);
-	if (wrap_opacity)
-		gtk_snapshot_push_opacity(snap, (double)lay->opacity);
-	gboolean wrap_mask = (slot->lmask_tex != NULL);
-	if (wrap_mask)
+		layer_dst_rect(lay, canvas_w, canvas_h, canvas_dst, &lr);
 		gtk_snapshot_push_mask(snap, GSK_MASK_MODE_LUMINANCE);
+		gtk_snapshot_append_scaled_texture(snap, slot->lmask_tex, filter, &lr);
+		gtk_snapshot_pop(snap);
+	}
 
 	emit_layer_tiles(snap, lay, slot,
 	                 canvas_w, canvas_h, canvas_dst, visible_canvas, filter);
 
-	if (wrap_mask) {
+	if (wrap_mask)
 		gtk_snapshot_pop(snap);
-		graphene_rect_t lr;
-		layer_dst_rect(lay, canvas_w, canvas_h, canvas_dst, &lr);
-		gtk_snapshot_append_scaled_texture(snap, slot->lmask_tex, filter, &lr);
-		gtk_snapshot_pop(snap);
-	}
 	if (wrap_opacity)
 		gtk_snapshot_pop(snap);
 }
@@ -768,12 +810,15 @@ static void emit_group_subtree(GtkSnapshot *snap, const struct render_item *it,
 		translate_blend_mode(top->blend_mode, &mode);
 		gtk_snapshot_push_blend(snap, mode);
 	}
-	emit_group_member(snap, it->member_layers[0], it->member_slots[0],
-	                  canvas_w, canvas_h, canvas_dst, visible_canvas, filter);
+	/* Members carry their own opacity; the group's wraps the whole sub-tree. */
+	emit_layer(snap, it->member_layers[0], it->member_slots[0],
+	           it->member_layers[0]->opacity,
+	           canvas_w, canvas_h, canvas_dst, visible_canvas, filter);
 	for (int i = 1; i < m; i++) {
 		gtk_snapshot_pop(snap);
-		emit_group_member(snap, it->member_layers[i], it->member_slots[i],
-		                  canvas_w, canvas_h, canvas_dst, visible_canvas, filter);
+		emit_layer(snap, it->member_layers[i], it->member_slots[i],
+		           it->member_layers[i]->opacity,
+		           canvas_w, canvas_h, canvas_dst, visible_canvas, filter);
 		gtk_snapshot_pop(snap);
 	}
 
@@ -873,10 +918,7 @@ static gboolean prefetch_idle_cb(gpointer user_data) {
 				const float ch = (float)th;
 
 				/* Skip if outside extended rect (we only want the ring). */
-				if (cx + cw < extended.origin.x) continue;
-				if (cy + ch < extended.origin.y) continue;
-				if (cx > extended.origin.x + extended.size.width) continue;
-				if (cy > extended.origin.y + extended.size.height) continue;
+				if (!rect_is_visible(cx, cy, cw, ch, &extended)) continue;
 				/* Skip if inside the strictly-visible rect — already
 				 * baked by the render call. */
 				if (cx >= g_prefetch.visible.origin.x &&
@@ -904,37 +946,41 @@ out:
  * Main render entry
  * ===================================================================== */
 
-void flis_gpu_compose_render(GtkSnapshot *snapshot,
+gboolean flis_gpu_compose_render(GtkSnapshot *snapshot,
                               GSList *layers,
                               guint canvas_w, guint canvas_h,
                               const graphene_rect_t *dst_rect,
                               const graphene_rect_t *visible_canvas,
                               GskScalingFilter filter) {
-	if (!layers) return;
+	if (!layers) return FALSE;
 
 	const WORD lo = gui.lo;
 	const WORD hi = gui.hi;
 
-	/* Pick the smallest mip the GPU sampler still benefits from at the
-	 * current zoom.  zoom = widget pixels per canvas pixel; below 0.5
-	 * we're sampling fewer than half the source pixels per output, so
-	 * baking at half-res is lossless from the screen's POV.  Capped at
-	 * 8× so we don't degrade quality beyond mip3 even at extreme
-	 * fit-to-window.  Powers-of-two only — the bake function asserts. */
-	int desired_mip = 1;
-	if (dst_rect && canvas_w > 0 && canvas_h > 0) {
-		const float zoom_x = dst_rect->size.width  / (float)canvas_w;
-		const float zoom_y = dst_rect->size.height / (float)canvas_h;
-		const float zoom = MIN(zoom_x, zoom_y);
-		if      (zoom < 0.125f) desired_mip = 8;
-		else if (zoom < 0.25f)  desired_mip = 4;
-		else if (zoom < 0.5f)   desired_mip = 2;
-	}
+	float zoom = 1.f;
+	if (dst_rect && canvas_w > 0 && canvas_h > 0)
+		zoom = MIN(dst_rect->size.width  / (float)canvas_w,
+		           dst_rect->size.height / (float)canvas_h);
 
 	/* The cache mutex spans both phases AND the emit loop: emit reads
 	 * slot->tiles lazily via ensure_tile, so a worker-thread invalidation
 	 * must not drop tile arrays anywhere within the render. */
 	g_mutex_lock(&g_cache_mutex);
+	g_frame_epoch = g_epoch;
+
+	/* Slots of layers that no longer exist (deleted, merged, flattened). */
+	for (int i = 0; i < FLIS_CACHE_MAX; i++) {
+		gboolean alive = FALSE;
+		for (GSList *l = layers; l && !alive; l = l->next)
+			alive = l->data && ((flis_layer_t *)l->data)->item_id == g_cache[i].item_id;
+		if (!alive && g_cache[i].item_id != 0)
+			slot_clear(&g_cache[i]);
+	}
+
+	/* Below 0.5 screen pixels per canvas pixel, full-resolution tiles hold more
+	 * than the screen can show. */
+	gboolean keep_finer = TRUE;
+	const int desired_mip = choose_mip(layers, zoom, visible_canvas, &keep_finer);
 
 	/* ---- Phase 1: assemble render items in z-order. ---- */
 	GArray *items = g_array_new(FALSE, TRUE, sizeof(struct render_item));
@@ -959,7 +1005,7 @@ void flis_gpu_compose_render(GtkSnapshot *snapshot,
 			for (GSList *m = members; m; m = m->next) {
 				flis_layer_t *mlay = (flis_layer_t *)m->data;
 				if (!mlay || !mlay->fit || !mlay->visible) continue;
-				struct cache_slot *mslot = ensure_layer_cache_ready(mlay, lo, hi, desired_mip);
+				struct cache_slot *mslot = ensure_layer_cache_ready(mlay, lo, hi, desired_mip, keep_finer);
 				if (!mslot) { ok = FALSE; break; }
 				g_array_append_val(mem_layers, mlay);
 				g_array_append_val(mem_slots,  mslot);
@@ -982,7 +1028,7 @@ void flis_gpu_compose_render(GtkSnapshot *snapshot,
 			g_hash_table_insert(consumed_groups,
 				GINT_TO_POINTER(grp->item_id), GINT_TO_POINTER(1));
 		} else {
-			struct cache_slot *slot = ensure_layer_cache_ready(lay, lo, hi, desired_mip);
+			struct cache_slot *slot = ensure_layer_cache_ready(lay, lo, hi, desired_mip, keep_finer);
 			if (!slot) goto bail;
 			struct render_item it = { 0 };
 			it.kind        = RENDER_ITEM_SINGLE;
@@ -994,12 +1040,8 @@ void flis_gpu_compose_render(GtkSnapshot *snapshot,
 		}
 	}
 
-	if (items->len == 0) {
-		g_array_free(items, TRUE);
-		g_hash_table_destroy(consumed_groups);
-		g_mutex_unlock(&g_cache_mutex);
-		return;
-	}
+	/* With no item left (every layer hidden) this draws the background alone,
+	 * like the compositor. */
 
 	/* ---- Phase 2: emit the nested push_blend chain over items.
 	 *
@@ -1044,8 +1086,8 @@ void flis_gpu_compose_render(GtkSnapshot *snapshot,
 		gtk_snapshot_pop(snapshot);
 		struct render_item *cur = &g_array_index(items, struct render_item, i);
 		if (cur->kind == RENDER_ITEM_SINGLE)
-			emit_single(snapshot, cur, canvas_w, canvas_h,
-			            dst_rect, visible_canvas, filter);
+			emit_layer(snapshot, cur->layer, cur->slot, cur->opacity,
+			           canvas_w, canvas_h, dst_rect, visible_canvas, filter);
 		else
 			emit_group_subtree(snapshot, cur, canvas_w, canvas_h,
 			                   dst_rect, visible_canvas, filter);
@@ -1064,7 +1106,7 @@ void flis_gpu_compose_render(GtkSnapshot *snapshot,
 	if (visible_canvas)
 		schedule_prefetch_idle(canvas_w, canvas_h, visible_canvas, desired_mip);
 	g_mutex_unlock(&g_cache_mutex);
-	return;
+	return TRUE;
 
 bail:
 	for (guint i = 0; i < items->len; i++)
@@ -1072,6 +1114,7 @@ bail:
 	g_array_free(items, TRUE);
 	g_hash_table_destroy(consumed_groups);
 	g_mutex_unlock(&g_cache_mutex);
+	return FALSE;	/* nothing was emitted */
 }
 
 /* =====================================================================

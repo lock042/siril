@@ -86,6 +86,13 @@ void mirrory(fits *fit, gboolean verbose);
 int verbose_resize_gaussian(fits *image, int toX, int toY, opencv_interpolation interpolation, gboolean clamp, gboolean update_wcs);
 int verbose_rotate_fast(fits *image, int angle);
 int verbose_rotate_image(fits *image, rectangle area, double angle, int interpolation, int cropped, gboolean clamp);
+/* Same, taking the FLIS layer mask *@lmask (may be NULL) through the rotation
+ * too.  It becomes NULL if it could not be transformed. */
+int rotate_image_with_lmask(fits *image, layermask_t **lmask, rectangle area, double angle, int interpolation, int cropped, gboolean clamp);
+/* Take the masks of an image that cvTransformImage() has just warped through the
+ * same transform @Hocv: its processing mask, and the layer mask *@lmask (either
+ * may be missing).  A mask that cannot be warped is removed. */
+void warp_masks(fits *image, layermask_t **lmask, int old_rx, int old_ry, Homography Hocv);
 
 /* crop sequence data from GUI */
 struct crop_sequence_data {

@@ -42,6 +42,7 @@
 #include "core/proto.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
+#include "core/swap_io.h"
 #include "core/undo.h"
 #include "io/annotation_catalogues.h"
 #include "io/image_format_fits.h"
@@ -106,8 +107,7 @@ static int undo_build_mask_swapfile(fits *fit) {
 			return -2;
 	}
 
-	errno = 0;
-	if (-1 == write(fd, fit->mask->data, n_pixels * elem_size)) {
+	if (!swap_write_all(fd, fit->mask->data, n_pixels * elem_size)) {
 		siril_log_error(_("File I/O Error: Unable to write mask swap file: [%s]\n"), strerror(errno));
 		g_close(fd, NULL);
 		return -2;
@@ -145,16 +145,19 @@ static int undo_build_swapfile_named(fits *fit, char **out_filename) {
 	}
 
 	size_t size = fit->naxes[0] * fit->naxes[1] * fit->naxes[2];
-	errno = 0;
-	ssize_t written = -1;
-	if (fit->type == DATA_USHORT)
-		written = write(fd, fit->data, size * sizeof(WORD));
-	else if (fit->type == DATA_FLOAT)
-		written = write(fd, fit->fdata, size * sizeof(float));
+	gboolean written = FALSE;
+	int write_errno = EINVAL;	/* neither type: nothing to write */
+	if (fit->type == DATA_USHORT) {
+		written = swap_write_all(fd, fit->data, size * sizeof(WORD));
+		write_errno = errno;
+	} else if (fit->type == DATA_FLOAT) {
+		written = swap_write_all(fd, fit->fdata, size * sizeof(float));
+		write_errno = errno;
+	}
 
 	g_close(fd, NULL);
-	if (written < 0) {
-		siril_log_error(_("File I/O Error: Unable to write swap file: [%s]\n"), strerror(errno));
+	if (!written) {
+		siril_log_error(_("File I/O Error: Unable to write swap file: [%s]\n"), strerror(write_errno));
 		g_unlink(nameBuff);
 		g_free(nameBuff);
 		return 1;
@@ -194,11 +197,11 @@ static int undo_build_mask_swapfile_named(fits *fit, char **out_filename) {
 			return 1;
 	}
 
-	errno = 0;
-	ssize_t written = write(fd, fit->mask->data, n_pixels * elem_size);
+	gboolean written = swap_write_all(fd, fit->mask->data, n_pixels * elem_size);
+	int write_errno = errno;
 	g_close(fd, NULL);
-	if (written < 0) {
-		siril_log_error(_("File I/O Error: Unable to write mask swap file: [%s]\n"), strerror(errno));
+	if (!written) {
+		siril_log_error(_("File I/O Error: Unable to write mask swap file: [%s]\n"), strerror(write_errno));
 		g_unlink(nameBuff);
 		g_free(nameBuff);
 		return 1;
@@ -244,12 +247,12 @@ static int undo_build_lmask_swapfile(layermask_t *lm,
 	}
 
 	size_t total = lm->w * lm->h * elem_size;
-	errno = 0;
-	ssize_t written = write(fd, lm->data, total);
+	gboolean written = swap_write_all(fd, lm->data, total);
+	int write_errno = errno;
 	g_close(fd, NULL);
-	if (written < 0) {
+	if (!written) {
 		siril_log_error(_("File I/O Error: Unable to write lmask swap file: [%s]\n"),
-		                strerror(errno));
+		                strerror(write_errno));
 		g_unlink(nameBuff);
 		g_free(nameBuff);
 		return 1;
@@ -273,9 +276,9 @@ static void *read_swap_file(const char *filename, size_t expected) {
 	}
 	void *buf = malloc(expected);
 	if (!buf) { PRINT_ALLOC_ERR; g_close(fd, NULL); return NULL; }
-	ssize_t got = read(fd, buf, expected);
+	gboolean ok = swap_read_all(fd, buf, expected);
 	g_close(fd, NULL);
-	if (got < (ssize_t)expected) {
+	if (!ok) {
 		siril_log_error(_("Undo: short read on swap file %s\n"), filename);
 		free(buf);
 		return NULL;
@@ -364,6 +367,21 @@ static int build_layer_entry(flis_layer_t *lay, historic_layer_entry_t *e) {
 	return 0;
 }
 
+static void apply_layer_props(flis_layer_t *layer, const flis_layer_props_t *p);
+
+/* Put @lm (NULL for none) on @lay.  The lock guards a layer against editing,
+ * not against being given back the state it had: refusing here would leave the
+ * restored pixels with the mask of the undone ones. */
+static int restore_lmask(flis_layer_t *lay, layermask_t *lm) {
+	const gboolean locked = lay->locked;
+	lay->locked = FALSE;
+	const int retval = flis_layer_set_lmask(lay, lm);
+	lay->locked = locked;
+	if (retval)
+		layermask_free(lm);
+	return retval;
+}
+
 /* Restore a layer from a compound-entry snapshot.  Returns 0 on success,
  * 1 on failure (partial restore possible). */
 static int restore_layer_entry(flis_layer_t *lay, const historic_layer_entry_t *e) {
@@ -372,18 +390,7 @@ static int restore_layer_entry(flis_layer_t *lay, const historic_layer_entry_t *
 
 	/* Props-only entry: skip pixel/mask restore */
 	if (e->props_only && e->layer_props) {
-		const flis_layer_props_t *p = e->layer_props;
-		lay->blend_mode   = p->blend_mode;
-		lay->opacity      = p->opacity;
-		lay->visible      = p->visible;
-		lay->locked       = p->locked;
-		lay->has_tint     = p->has_tint;
-		lay->layer_tint   = p->tint;
-		lay->lmask_active = p->lmask_active;
-		lay->position_x   = p->position_x;
-		lay->position_y   = p->position_y;
-		g_free(lay->layer_name);
-		lay->layer_name = g_strdup(p->name);
+		apply_layer_props(lay, e->layer_props);
 		return 0;
 	}
 
@@ -496,27 +503,17 @@ static int restore_layer_entry(flis_layer_t *lay, const historic_layer_entry_t *
 				lm->h = e->lmask_h;
 				lm->bitpix = e->lmask_bitpix;
 				lm->data = lbuf;
-				flis_layer_set_lmask(lay, lm);
+				restore_lmask(lay, lm);
 			}
 		}
 	} else {
-		flis_layer_remove_lmask(lay);
+		restore_lmask(lay, NULL);
 	}
+	flis_layer_drop_unfitting_lmask(lay);	/* if its own could not be read back */
 
 	/* Props */
 	if (e->layer_props) {
-		const flis_layer_props_t *p = e->layer_props;
-		lay->blend_mode   = p->blend_mode;
-		lay->opacity      = p->opacity;
-		lay->visible      = p->visible;
-		lay->locked       = p->locked;
-		lay->has_tint     = p->has_tint;
-		lay->layer_tint   = p->tint;
-		lay->lmask_active = p->lmask_active;
-		lay->position_x   = p->position_x;
-		lay->position_y   = p->position_y;
-		g_free(lay->layer_name);
-		lay->layer_name = g_strdup(p->name);
+		apply_layer_props(lay, e->layer_props);
 	}
 
 	full_stats_invalidation_from_fit(fit);
@@ -560,6 +557,28 @@ static void undo_free_item(historic *h) {
  * FLIS_UNDO_LAYER_NONE (-1), which explicitly records "plain image". */
 #define FLIS_UNDO_LAYER_AUTO (-2)
 
+/* Record the document's profile state in @h.  @profile is copied; NULL records
+ * that the document had none, which is not the same as recording nothing. */
+static void historic_record_icc(historic *h, cmsHPROFILE profile, gboolean managed) {
+	if (h->icc_profile)
+		cmsCloseProfile(h->icc_profile);
+	h->icc_profile     = copyICCProfile(profile);
+	h->icc_was_managed = managed && h->icc_profile;
+	h->icc_recorded    = TRUE;
+}
+
+/* Put back the profile state @hist recorded, if it recorded any. */
+static void restore_recorded_icc(const historic *hist) {
+	if (!hist->icc_recorded)
+		return;
+	if (hist->icc_profile) {
+		current_image_set_icc_profile(copyICCProfile(hist->icc_profile));
+		current_image_color_manage(hist->icc_was_managed);
+	} else {
+		current_image_clear_icc_profile();
+	}
+}
+
 /* Save current gfit pixels to a new swap file and push the resulting historic
  * entry to *stack. label is the operation name (may be empty, not NULL).
  * @layer_id: FLIS_UNDO_LAYER_AUTO to resolve the layer attribution from
@@ -594,9 +613,12 @@ static int undo_push_to(GList **stack, fits *fit, const char *label,
 	if (status)
 		siril_log_debug("could not copy wcslib struct\n");
 	h->focal_length = fit->keywords.focal_length;
-	/* Plain undo entries capture pixel state of the current image.  ICC
-	 * state is restored separately via the icc-only undo flavour. */
-	h->icc_profile = (fit == gfit) ? copyICCProfile(current_icc_profile()) : NULL;
+	/* The colour profile belongs to the document, so it can only be recorded
+	 * here when @fit is the live image.  A caller that pushes a private copy
+	 * supplies it through undo_set_top_icc(); without that the entry says
+	 * nothing about the profile and restoring it leaves the profile alone. */
+	if (fit == gfit)
+		historic_record_icc(h, current_icc_profile(), current_image_color_managed());
 	snprintf(h->history, FLEN_VALUE, "%s", label ? label : "");
 
 	/* g_new0 leaves the layer-id fields at 0, which is not the sentinel —
@@ -675,11 +697,6 @@ static int undo_get_mask_data(fits *fit, historic *hist) {
 		return 0;
 	}
 
-	if (lseek(hist->mask_fd, 0, SEEK_SET) == (off_t)-1) {
-		printf("Error seeking mask swap file: [%s]\n", strerror(errno));
-		return 1;
-	}
-
 	/* Allocate or reallocate mask structure */
 	if (!fit->mask) {
 		fit->mask = calloc(1, sizeof(mask_t));
@@ -709,9 +726,8 @@ static int undo_get_mask_data(fits *fit, historic *hist) {
 		return 1;
 	}
 
-	errno = 0;
-	if (read(hist->mask_fd, buf, size) < (ssize_t)size) {
-		printf("Undo Read of mask failed with error [%s]\n", strerror(errno));
+	if (!swap_read_all(hist->mask_fd, buf, size)) {
+		siril_log_error(_("Undo: could not read the mask swap file: [%s]\n"), strerror(errno));
 		free(buf);
 		return 1;
 	}
@@ -735,14 +751,7 @@ static int undo_get_mask_data(fits *fit, historic *hist) {
  * that backs undo_save_state.  Split out of undo_restore so the dispatcher
  * (added below) can call it for plain-FITS entries. */
 static int undo_restore_plain(fits *fit, historic *hist) {
-	/* Restore the image-level ICC profile if the entry captured one and
-	 * we're restoring to the current image. */
-	if (fit == gfit && hist->icc_profile) {
-		current_image_set_icc_profile(copyICCProfile(hist->icc_profile));
-		current_image_color_manage(TRUE);
-	} else if (fit == gfit) {
-		current_image_clear_icc_profile();
-	}
+	restore_recorded_icc(hist);
 	fits_change_depth(fit, hist->nchans);
 
 	int retval = 0;
@@ -801,7 +810,7 @@ static int restore_lmask_for_layer(flis_layer_t *layer,
                                    const char *filename,
                                    size_t w, size_t h, guint8 bitpix) {
 	if (!filename) {
-		flis_layer_remove_lmask(layer);
+		restore_lmask(layer, NULL);
 		return 0;
 	}
 	size_t elem;
@@ -819,11 +828,7 @@ static int restore_lmask_for_layer(flis_layer_t *layer,
 	layermask_t *lm = calloc(1, sizeof(layermask_t));
 	if (!lm) { PRINT_ALLOC_ERR; free(buf); return 1; }
 	lm->w = w; lm->h = h; lm->bitpix = bitpix; lm->data = buf;
-	if (flis_layer_set_lmask(layer, lm)) {
-		layermask_free(lm);
-		return 1;
-	}
-	return 0;
+	return restore_lmask(layer, lm);
 }
 
 /* Dispatch a historic entry to the right restore path based on its
@@ -856,6 +861,10 @@ static int undo_restore(fits *fit, historic *hist) {
 		if (hist->flis_canvas_w && hist->flis_canvas_h && com.uniq) {
 			com.uniq->canvas_w = hist->flis_canvas_w;
 			com.uniq->canvas_h = hist->flis_canvas_h;
+		}
+		if (hist->icc_recorded) {
+			restore_recorded_icc(hist);
+			refresh_icc_transforms();
 		}
 		return 0;
 	}
@@ -906,8 +915,10 @@ static int undo_restore(fits *fit, historic *hist) {
 		/* Layer mask */
 		if (restore_lmask_for_layer(lay, hist->lmask_filename,
 		                            hist->lmask_w, hist->lmask_h,
-		                            hist->lmask_bitpix))
+		                            hist->lmask_bitpix)) {
+			flis_layer_drop_unfitting_lmask(lay);
 			return 1;
+		}
 		/* Props */
 		if (hist->layer_props) {
 			apply_layer_props(lay, hist->layer_props);
@@ -943,7 +954,11 @@ static int undo_restore(fits *fit, historic *hist) {
 			return 1;
 		}
 		/* dest currently holds the mask; move it back to src */
+		const gboolean src_locked = src->locked, dest_locked = dest->locked;
+		src->locked = dest->locked = FALSE;	/* see restore_lmask() */
 		flis_layer_move_lmask(dest, src);
+		src->locked = src_locked;
+		dest->locked = dest_locked;
 		return 0;
 	}
 
@@ -1000,6 +1015,7 @@ static int undo_restore(fits *fit, historic *hist) {
 	if (rv == 0 && lay) {
 		lay->position_x = hist->flis_position_x;
 		lay->position_y = hist->flis_position_y;
+		flis_layer_drop_unfitting_lmask(lay);
 	}
 	return rv;
 }
@@ -1079,6 +1095,11 @@ int undo_save_state_for_layer(fits *fit, gint flis_layer_id,
 	return 0;
 }
 
+void undo_set_top_icc(cmsHPROFILE profile, gboolean managed) {
+	if (com.undo_stack)
+		historic_record_icc((historic *)com.undo_stack->data, profile, managed);
+}
+
 int undo_save_state_with_icc(fits *fit, cmsHPROFILE pre_icc,
                              const char *message, ...) {
 	if (!single_image_is_loaded())
@@ -1102,10 +1123,7 @@ int undo_save_state_with_icc(fits *fit, cmsHPROFILE pre_icc,
 	 * profile.  @fit is typically a pixel backup rather than gfit, so
 	 * undo_push_to captured no profile — and by the time the stretch
 	 * tools save undo, the live profile is already the post-op one. */
-	historic *h = (historic *)com.undo_stack->data;
-	if (h->icc_profile)
-		cmsCloseProfile(h->icc_profile);
-	h->icc_profile = pre_icc ? copyICCProfile(pre_icc) : NULL;
+	undo_set_top_icc(pre_icc, pre_icc != NULL);
 
 	gui_iface.update_menu_state();
 	return 0;
@@ -1429,6 +1447,8 @@ static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *to
 			idx++;
 		}
 		h->n_multi_entries = idx;
+		if (top->icc_recorded)
+			historic_record_icc(h, current_icc_profile(), current_image_color_managed());
 		*stack = g_list_prepend(*stack, h);
 		return 0;
 	}
@@ -1484,7 +1504,8 @@ static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *to
 		int s = -1;
 		h->wcslib = wcs_deepcopy(lay->fit->keywords.wcslib, &s);
 		h->focal_length = lay->fit->keywords.focal_length;
-		h->icc_profile  = NULL;
+		if (top->icc_recorded)
+			historic_record_icc(h, current_icc_profile(), current_image_color_managed());
 		h->mask_bitpix  = (lay->fit->mask && lay->fit->mask->data)
 		                  ? lay->fit->mask->bitpix : 0;
 		nde_state pixels = { .pix = lay->fit };
@@ -1576,7 +1597,13 @@ static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *to
 		if (!lay || !lay->fit) return 1;
 		src_fit = lay->fit;
 	}
-	return undo_push_to(stack, src_fit, top->history, FLIS_UNDO_LAYER_AUTO);
+	if (undo_push_to(stack, src_fit, top->history, FLIS_UNDO_LAYER_AUTO))
+		return 1;
+	/* Also when the entry's layer is no longer the active one. */
+	if (top->icc_recorded)
+		historic_record_icc((historic *)(*stack)->data, current_icc_profile(),
+		                    current_image_color_managed());
+	return 0;
 }
 
 /* Format a printf-style varargs message into msg_var, identically to
@@ -1815,10 +1842,6 @@ int undo_save_flis_layer_full(fits *fit_snapshot,
 	int s = -1;
 	h->wcslib = wcs_deepcopy(fit_snapshot->keywords.wcslib, &s);
 	h->focal_length = fit_snapshot->keywords.focal_length;
-	/* fit_snapshot is a layer snapshot — never carries a profile.  ICC
-	 * state for the FLIS lives on com.uniq and is preserved unchanged
-	 * across geometry operations that this entry type backs. */
-	h->icc_profile  = NULL;
 	h->mask_bitpix  = (fit_snapshot->mask && fit_snapshot->mask->data)
 	                  ? fit_snapshot->mask->bitpix : 0;
 

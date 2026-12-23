@@ -1343,9 +1343,13 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 				 * (writer-starvation protocol, gui_iface_impl.c). */
 				gui_iface.set_suppress_redraws(TRUE);
 				g_rw_lock_writer_lock(&gfit->rwlock);
+				const guint old_rx = gfit->rx, old_ry = gfit->ry;
 				success = handle_set_pixeldata_request(conn, gfit, payload, payload_length);
+				const gboolean resized = gfit->rx != old_rx || gfit->ry != old_ry;
 				g_rw_lock_writer_unlock(&gfit->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
+				if (resized)	/* it may have lost its masks */
+					gui_iface.on_mask_state_changed();
 				// Writer lock must be released before dispatching the idle:
 				// update_single_image_from_gfit acquires the reader lock, which
 				// would deadlock if we still held the writer lock here.

@@ -1039,3 +1039,45 @@ Test(nde_persist, a_position_cannot_outlive_its_baseline) {
 	          "dropping the pixels must drop the position with them");
 	clearfits(seed); free(seed);
 }
+
+/* cfitsio formats a numeric cell read as text to its display width, however
+ * small the column's repeat count: a file whose SUMMARY column is numeric must
+ * not overflow a buffer sized from that count. */
+Test(nde_persist, a_numeric_column_where_text_belongs_is_safe) {
+	flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "base");
+	append_full("stretch.mtf", 1, "lo=0.1", "mtf", NDE_TIER_A,
+	            NDE_SCOPE_LAYER, 1, FALSE);
+	cr_assert_eq(save_flis(tmppath), 0);
+
+	int status = 0, nhdus = 0;
+	fitsfile *fptr = NULL;
+	fits_open_diskfile(&fptr, tmppath, READWRITE, &status);
+	fits_get_num_hdus(fptr, &nhdus, &status);
+	cr_assert_eq(status, 0);
+	gboolean crafted = FALSE;
+	for (int h = 2; h <= nhdus && !crafted; h++) {
+		char extname[FLEN_VALUE] = { 0 };
+		fits_movabs_hdu(fptr, h, NULL, &status); status = 0;
+		fits_read_key(fptr, TSTRING, "EXTNAME", extname, NULL, &status); status = 0;
+		if (g_ascii_strcasecmp(extname, "FLIS_HIST"))
+			continue;
+		int col = 0;
+		fits_get_colnum(fptr, CASEINSEN, "SUMMARY", &col, &status);
+		fits_delete_col(fptr, col, &status);
+		fits_insert_col(fptr, col, "SUMMARY", "1D", &status);
+		double v = -1.2345678901234e-200;
+		fits_write_col(fptr, TDOUBLE, col, 1, 1, 1, &v, &status);
+		cr_assert_eq(status, 0, "fixture: %d", status);
+		crafted = TRUE;
+	}
+	fits_close_file(fptr, &status);
+	cr_assert(crafted);
+
+	flis_free_layers(com.uniq);
+	nde_history_attach(NULL);
+	cr_assert_eq(load_flis(tmppath), 0);
+	GPtrArray *snap = nde_history_snapshot(NULL);
+	cr_assert_not_null(snap);
+	cr_assert_null(((nde_record *)g_ptr_array_index(snap, 0))->summary);
+	g_ptr_array_unref(snap);
+}

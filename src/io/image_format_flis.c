@@ -63,8 +63,10 @@
  * intact and can be promoted to a real logger later. */
 #define siril_debug_print(...) ((void)0)
 
+#include "algos/astrometry_solver.h"
 #include "algos/colors.h"
 #include "algos/photometric_cc.h"
+#include "algos/siril_wcs.h"
 #include "algos/statistics.h"
 #include "core/gui_iface.h"
 #include "core/icc_profile.h"
@@ -83,6 +85,7 @@
 #include "io/flis_compose.h"
 #include "io/image_format_fits.h"
 #include "io/image_format_flis.h"
+#include "opencv/opencv.h"
 
 /* =====================================================================
  * FLIS stack lock (M-F12).
@@ -1434,14 +1437,13 @@ static void flis_release_retired(void) {
     g_mutex_unlock(&flis_retired_mutex);
     if (!batch) return;
 
-    const gboolean prev_suppress = gui_iface.get_suppress_redraws();
     gui_iface.set_suppress_redraws(TRUE);
     gui_iface.drain_tile_workers();
     for (GSList *l = batch; l; l = l->next) {
         clearfits((fits *)l->data);
         free(l->data);
     }
-    gui_iface.set_suppress_redraws(prev_suppress);
+    gui_iface.set_suppress_redraws(FALSE);
     g_slist_free(batch);
 }
 
@@ -2187,6 +2189,10 @@ static void nde_cat_load_free(gpointer p) {
     g_free(c);
 }
 
+static long str_column_width(fitsfile *fptr, int col);
+static gchar *hist_read_str_cell(fitsfile *fptr, int col, long row, long width,
+                                 int *status);
+
 static GPtrArray *read_flis_nde_cat_hdus(fitsfile *fptr, int nhdus,
                                          nde_history *hist) {
     if (!hist || !hist->records || hist->records->len == 0)
@@ -2283,21 +2289,11 @@ static GPtrArray *read_flis_nde_cat_hdus(fitsfile *fptr, int nhdus,
                     cat->cat_items[i].gaiasourceid = (uint64_t)lcol[i];
             status = 0;
             if (ok) {
-                int ntype = 0;
-                long nwidth = 0;
-                fits_get_coltype(fptr, 11, &ntype, &nwidth, NULL, &status);
-                status = 0;
-                for (long i = 0; ok && nwidth > 0 && i < nrows; i++) {
-                    gchar *buf = g_malloc0(nwidth + 1);
-                    char *ptr = buf;
-                    if (!fits_read_col(fptr, TSTRING, 11, i + 1, 1, 1,
-                                       (char *)"", &ptr, &anynul, &status)) {
-                        g_strchomp(buf);
-                        cat->cat_items[i].name = buf[0] ? buf : (g_free(buf), NULL);
-                    } else {
-                        g_free(buf);
-                        status = 0;
-                    }
+                const long nwidth = str_column_width(fptr, 11);
+                for (long i = 0; nwidth > 0 && i < nrows; i++) {
+                    cat->cat_items[i].name = hist_read_str_cell(fptr, 11, i + 1,
+                                                                nwidth, &status);
+                    status = 0;
                 }
             }
             if (ok && xp_col &&
@@ -2340,6 +2336,19 @@ static GPtrArray *read_flis_nde_cat_hdus(fitsfile *fptr, int nhdus,
     return out;
 }
 
+/* Width of column @col if it is a fixed-width ASCII column, else 0.  The file
+ * may come from anywhere: cfitsio formats a NUMERIC cell read as a string to
+ * its display width, which has nothing to do with the column's repeat count,
+ * and a buffer sized from that count would overflow. */
+static long str_column_width(fitsfile *fptr, int col) {
+    int typecode = 0, status = 0;
+    long repeat = 0, width = 0;
+    if (col <= 0 || fits_get_coltype(fptr, col, &typecode, &repeat, &width, &status)
+        || typecode != TSTRING)
+        return 0;
+    return MAX(repeat, width);
+}
+
 /* Read one cell of a fixed-width ASCII column as a heap string; NULL for an
  * empty cell (which is how NULL record fields were written).  Trailing
  * blanks are trimmed — fixed-width A columns are space-padded on disk, so
@@ -2349,7 +2358,11 @@ static gchar *hist_read_str_cell(fitsfile *fptr, int col, long row, long width,
                                  int *status) {
     if (*status || width <= 0)
         return NULL;
-    gchar *buf = g_malloc0(width + 1);
+    gchar *buf = g_try_malloc0((gsize)width + 1);
+    if (!buf) {
+        *status = MEMORY_ALLOCATION;
+        return NULL;
+    }
     char *ptr = buf;
     int anynul = 0;
     if (fits_read_col(fptr, TSTRING, col, row, 1, 1, (char *)"", &ptr,
@@ -2419,10 +2432,7 @@ static nde_history *read_flis_hist(fitsfile *fptr, int nhdus) {
             status = cstatus;
             break;
         }
-        int typecode = 0;
-        long repeat = 0, w = 0;
-        fits_get_coltype(fptr, cols[c], &typecode, &repeat, &w, &status);
-        widths[c] = repeat;
+        widths[c] = str_column_width(fptr, cols[c]);
     }
     if (status) {
         report_fits_error(status);
@@ -3499,6 +3509,18 @@ void flis_sort_layer_stack(void) {
     flis_resort_layers(active);
 }
 
+/* Free the slot @order: walk the sorted list and shift the run of layers
+ * occupying consecutive orders from there up by one. */
+static void flis_make_room_above(gint order) {
+    for (GSList *l = com.uniq->layers; l; l = l->next) {
+        flis_layer_t *lay = (flis_layer_t *)l->data;
+        if (!lay || lay->layer_order < order) continue;
+        if (lay->layer_order > order) break;
+        lay->layer_order++;
+        order++;
+    }
+}
+
 /*
  * Return the maximum layer_order value currently in the stack, or 0 if
  * the stack is empty.  Used when appending a new layer at the top.
@@ -4440,6 +4462,55 @@ gboolean flis_save_default_is_flis(void) {
     return flis_layer_count() > 1 || flis_document_has_mask();
 }
 
+fits *flis_export_image_new(void) {
+    if (!gfit || !is_current_image_flis())
+        return gfit;
+
+    /* A flattened COPY: the in-memory layer stack must survive.  Reader lock:
+     * this may run on a save worker thread (M-F12). */
+    gint x = 0, y = 0;
+    flis_stack_reader_lock();
+    const flis_layer_t *plain = flis_compose_passthrough_layer(com.uniq->layers, NULL);
+    const gboolean is_gfit = plain && plain->fit == gfit;
+    fits *flat = is_gfit ? NULL : flis_render_layers(com.uniq->layers);
+    const flis_layer_t *active = flis_layer_get_by_fit(gfit);
+    if (flat && active) {
+        x = active->position_x;
+        y = (gint)flat->ry - active->position_y - (gint)gfit->ry;
+    }
+    flis_stack_reader_unlock();
+    if (is_gfit)
+        return gfit;    /* the layer is the composite: keep its sample type */
+    if (!flat) {
+        siril_log_error(_("Save: flatten failed.\n"));
+        return NULL;
+    }
+
+    copy_fits_metadata(gfit, flat);
+    flat->bitpix      = gfit->bitpix;
+    flat->orig_bitpix = gfit->orig_bitpix;
+    flat->checksum    = gfit->checksum;
+    /* The metadata is the active layer's.  Its plate solution is relative to
+     * that layer's corner, which need not be the canvas's. */
+    if ((x || y) && has_wcs(flat)) {
+        Homography H = { 0 };
+        cvGetEye(&H);
+        H.h02 = x;
+        H.h12 = y;
+        reframe_astrometry_data(flat, &H);
+    }
+    icc_profile_add_stand_in(flat);
+    return flat;
+}
+
+void flis_export_image_free(fits *image) {
+    if (!image || image == gfit)
+        return;
+    icc_profile_remove_stand_in(image);
+    clearfits(image);
+    free(image);
+}
+
 int flis_save_document(const gchar *filename, gboolean as_flis) {
     if (!filename || !*filename || !gfit)
         return 1;
@@ -4461,24 +4532,13 @@ int flis_save_document(const gchar *filename, gboolean as_flis) {
         }
         ret = save_flis(name);
     } else if (is_current_image_flis()) {
-        /* A flattened COPY: render the composite and save that.  The
-         * in-memory layer stack must survive — flattening the live
-         * document here would destroy the user's layers.  Reader lock:
-         * this may run on a save worker thread (M-F12). */
-        flis_stack_reader_lock();
-        fits *flat = flis_render_layers(com.uniq->layers);
-        flis_stack_reader_unlock();
+        fits *flat = flis_export_image_new();
         if (!flat) {
-            siril_log_error(_("Save: flatten failed.\n"));
             g_free(name);
             return 1;
         }
-        copy_fits_metadata(gfit, flat);
-        flat->bitpix   = gfit->bitpix;
-        flat->checksum = gfit->checksum;
         ret = savefits(name, flat);
-        clearfits(flat);
-        free(flat);
+        flis_export_image_free(flat);
         if (!ret && flis_save_default_is_flis())
             siril_log_message(_("Saved a flattened standard FITS image; layers, "
                                 "masks and the edit history were not written.\n"));
@@ -4862,18 +4922,9 @@ int flis_reorder_hook(struct generic_layer_args *args) {
     /* Detach src first so the bump pass doesn't include it. */
     com.uniq->layers = g_slist_remove(com.uniq->layers, src);
 
-    /* Bump any layer whose layer_order collides.  Simple sweep: walk
-     * the sorted list and shift contiguous-order layers along. */
+    /* Bump any layer whose layer_order collides. */
     if (a->place_above) {
-        gint sweep = new_order;
-        for (GSList *l = com.uniq->layers; l; l = l->next) {
-            flis_layer_t *lay = (flis_layer_t *)l->data;
-            if (!lay) continue;
-            if (lay->layer_order < sweep) continue;
-            if (lay->layer_order > sweep) break;
-            lay->layer_order += 1;
-            sweep += 1;
-        }
+        flis_make_room_above(new_order);
     } else {
         gint sweep = new_order;
         /* Walk in descending order: g_slist_sort + reverse, or just
@@ -5172,6 +5223,10 @@ int flis_layer_remove(flis_layer_t *layer) {
 static void flis_layer_install_render(flis_layer_t *lay, fits *rendered) {
     fits *f = lay->fit;
 
+    /* The stats array has one entry per channel, so it must go while naxes[2]
+     * still says how many there are: a mono layer is about to become RGB. */
+    full_stats_invalidation_from_fit(f);
+
     /* Free existing pixel buffers */
     if (f->fdata) { free(f->fdata); f->fdata = NULL; }
     if (f->data)  { free(f->data);  f->data  = NULL; }
@@ -5205,8 +5260,6 @@ static void flis_layer_install_render(flis_layer_t *lay, fits *rendered) {
      * post-flatten image's ICC state continues to live on com.uniq
      * unchanged. */
 
-    invalidate_stats_from_fit(f);
-
     /* Null rendered's pointers before freeing to prevent double-free */
     rendered->fdata = NULL;
     rendered->fpdata[0] = rendered->fpdata[1] = rendered->fpdata[2] = NULL;
@@ -5219,7 +5272,7 @@ static void flis_layer_install_render(flis_layer_t *lay, fits *rendered) {
  * Merges @top onto the layer directly below it in the stack.  The top
  * layer's compositing parameters (blend mode, opacity, layer mask) are
  * applied during rendering and then the layer is deleted.  The target
- * layer retains its own blend mode, opacity, and masks.
+ * layer retains its own blend mode and opacity; its layer mask is applied.
  *
  * This operation is destructive and purges the undo history for both layers.
  * Returns 0 on success, 1 on failure.
@@ -5243,12 +5296,23 @@ int flis_merge_down_layer(flis_layer_t *top) {
         siril_log_warning(_("Merge Down: no layer below the current layer.\n"));
         return 1;
     }
+    if (flis_check_locked(bottom, _("merge down"))) return 1;
+    /* The render leaves hidden layers out, and both layers are replaced by it:
+     * a hidden one would be destroyed without contributing anything. */
+    if (!top->visible || !bottom->visible) {
+        const flis_layer_t *hidden = top->visible ? bottom : top;
+        siril_log_warning(_("Merge Down: layer '%s' is hidden; show it first.\n"),
+                          hidden->layer_name ? hidden->layer_name : "?");
+        return 1;
+    }
 
     /* Render [bottom, top] as a 2-layer composite.  The merge variant
-     * paints the bottom layer raw (tint baked, but no blend mode /
-     * opacity / mask) — those parameters are RETAINED on the surviving
-     * layer, so rendering them here would apply them twice (and a
-     * MULTIPLY bottom would merge against the background to black). */
+     * paints the bottom layer raw (tint baked, but no blend mode or
+     * opacity) — those parameters are RETAINED on the surviving layer, so
+     * rendering them here would apply them twice (and a MULTIPLY bottom
+     * would merge against the background to black).  Its layer mask IS
+     * applied: the mask cannot survive, since it would then hide parts of
+     * the top layer, and without it what it hid would come back. */
     GSList *tmp = g_slist_append(NULL, bottom);
     tmp = g_slist_append(tmp, top);
     fits *merged = flis_render_layers_merge(tmp);
@@ -5398,6 +5462,8 @@ int flis_flatten_all(void) {
     base->opacity    = 1.0f;
     base->has_tint   = FALSE;
     base->visible    = TRUE;
+    /* The group's opacity, blend mode and visibility are in the pixels now. */
+    base->group_id   = 0;
 
     /* Install the flattened pixels */
     flis_layer_install_render(base, flat);
@@ -5466,6 +5532,7 @@ flis_layer_t *flis_layer_duplicate(const flis_layer_t *src) {
     dup->position_y  = src->position_y;
     dup->locked      = FALSE; /* duplicates start unlocked */
     dup->group_id    = src->group_id;
+    dup->lmask_active = src->lmask_active;
 
     /* Deep-copy the layer mask if present */
     if (src->lmask) {
@@ -5489,7 +5556,8 @@ flis_layer_t *flis_layer_duplicate(const flis_layer_t *src) {
 
     /* Assign identity and position above the source layer */
     dup->item_id     = com.uniq->next_item_id++;
-    dup->layer_order = src->layer_order + FLIS_ORDER_STEP;
+    dup->layer_order = src->layer_order + 1;
+    flis_make_room_above(dup->layer_order);
     dup->created     = flis_now_iso8601();
     dup->modified    = g_strdup(dup->created);
 
@@ -5777,6 +5845,22 @@ int flis_layer_remove_lmask(flis_layer_t *layer) {
     return flis_layer_set_lmask(layer, NULL);
 }
 
+gboolean flis_layer_drop_unfitting_lmask(flis_layer_t *layer) {
+    if (!layer || !layer->fit || !layer->lmask) return FALSE;
+    layermask_t *lm = layer->lmask;
+    if (lm->w == (size_t)layer->fit->rx && lm->h == (size_t)layer->fit->ry)
+        return FALSE;
+    siril_log_warning(_("FLIS: the mask of layer '%s' (%zux%zu) no longer matches "
+                        "the layer's size (%ux%u) and has been removed\n"),
+                      layer->layer_name ? layer->layer_name : "?",
+                      lm->w, lm->h, layer->fit->rx, layer->fit->ry);
+    layer->lmask = NULL;
+    layer->lmask_item_id = 0;
+    layermask_free_deferred(lm);
+    flis_layer_touch_modified(layer);
+    return TRUE;
+}
+
 int flis_layer_move_lmask(flis_layer_t *from, flis_layer_t *to) {
     if (!from || !to) return 1;
 
@@ -5803,7 +5887,7 @@ int flis_layer_move_lmask(flis_layer_t *from, flis_layer_t *to) {
     }
 
     /* Transfer ownership */
-    layermask_free(to->lmask);
+    layermask_free_deferred(to->lmask);
     to->lmask   = from->lmask;
     from->lmask = NULL;
     /* The same mask, on a different layer: its item id travels with it. */

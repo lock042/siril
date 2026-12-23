@@ -19,9 +19,16 @@
 
 #include <string.h>
 
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/resource.h>
+#include <unistd.h>
+
 #include <criterion/criterion.h>
 
 #include "core/nde/nde_snapstore.h"
+#include "core/swap_io.h"
 #include "tests/flis_test_helpers.h"
 
 cominfo com;
@@ -283,4 +290,31 @@ Test(nde_snapstore, same_tag_deposit_replaces) {
 	nde_snapstore_stats(&st);
 	cr_assert_eq(st.evictions, 1, "the replaced entry counts as one eviction");
 	clearfits(f); free(f);
+}
+
+/* A disk that fills up accepts part of a write and reports success for it.  A
+ * file size limit does the same. */
+Test(nde_snapstore, a_partly_written_buffer_is_a_failure) {
+	char path[] = "/tmp/siril-swap-io-XXXXXX";
+	int fd = g_mkstemp(path);
+	cr_assert_geq(fd, 0);
+	unlink(path);
+	char out[4096], in[4096] = { 0 };
+	for (size_t i = 0; i < sizeof out; i++)
+		out[i] = (char)(i * 7);
+	cr_assert(swap_write_all(fd, out, sizeof out));
+	cr_assert(swap_read_all(fd, in, sizeof in));
+	cr_assert_eq(memcmp(in, out, sizeof in), 0);
+	cr_assert(!swap_read_all(fd, (char[8192]){ 0 }, 8192), "the file is shorter than that");
+
+	signal(SIGXFSZ, SIG_IGN);
+	struct rlimit old, lim;
+	getrlimit(RLIMIT_FSIZE, &old);
+	lim = old;
+	lim.rlim_cur = 6000;
+	cr_assert_eq(setrlimit(RLIMIT_FSIZE, &lim), 0);
+	const gboolean written = swap_write_all(fd, out, sizeof out);
+	setrlimit(RLIMIT_FSIZE, &old);
+	cr_assert(!written);
+	close(fd);
 }

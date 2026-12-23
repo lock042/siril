@@ -32,6 +32,7 @@
 
 #include "algos/geometry.h"
 #include "core/command.h"
+#include "core/icc_profile.h"
 #include "core/command_line_processor.h"
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_graph.h"
@@ -1007,4 +1008,129 @@ Test(flis_register_nde, an_empty_selection_cannot_reach_matchtemplate) {
 
 	clearfits(a); free(a);
 	clearfits(b); free(b);
+}
+
+/* ---- masks --------------------------------------------------------------- */
+
+/* A mask holding the very pixels of its layer: after any warp the two must
+ * still be the same picture. */
+static void mask_with_own_pixels(flis_layer_t *lay) {
+	const size_t n = (size_t)lay->fit->rx * lay->fit->ry;
+	layermask_t *lm = flis_test_make_const_lmask(lay->fit->rx, lay->fit->ry, 32, 0.0);
+	memcpy(lm->data, lay->fit->fdata, n * sizeof(float));
+	cr_assert_eq(flis_layer_set_lmask(lay, lm), 0);
+	mask_t *m = calloc(1, sizeof(mask_t));
+	m->bitpix = 32;
+	m->data = malloc(n * sizeof(float));
+	memcpy(m->data, lay->fit->fdata, n * sizeof(float));
+	lay->fit->mask = m;
+	lay->fit->mask_active = TRUE;
+}
+
+static void assert_masks_follow(const flis_layer_t *lay) {
+	const size_t n = (size_t)lay->fit->rx * lay->fit->ry;
+	cr_assert_not_null(lay->lmask);
+	cr_assert_not_null(lay->fit->mask);
+	cr_assert_eq(lay->lmask->w, lay->fit->rx);
+	cr_assert_eq(lay->lmask->h, lay->fit->ry);
+	const float *lm = lay->lmask->data, *pm = lay->fit->mask->data;
+	double worst = 0.0;
+	for (size_t i = 0; i < n; i++) {
+		worst = MAX(worst, fabs((double)lm[i] - lay->fit->fdata[i]));
+		worst = MAX(worst, fabs((double)pm[i] - lay->fit->fdata[i]));
+	}
+	cr_assert(worst <= 1e-6, "layer '%s': mask off by %g", lay->layer_name, worst);
+}
+
+/* Registration warps the pixels through the sequence machinery, which has never
+ * heard of masks: they used to stay behind, at the old size and place. */
+Test(flis_register_nde, masks_are_registered_with_a_shifted_layer) {
+	make_shifted_pair();
+	mask_with_own_pixels(layer_nth(0));
+	mask_with_own_pixels(layer_nth(1));
+	cr_assert_eq(run_register(), 0);
+	assert_masks_follow(layer_nth(0));
+	assert_masks_follow(layer_nth(1));
+}
+
+static void set_up_star_finder(void) {
+	com.pref.starfinder_conf.radius = 10;
+	com.pref.starfinder_conf.sigma = 1.0;
+	com.pref.starfinder_conf.roundness = 0.5;
+	com.pref.starfinder_conf.convergence = 1;
+	com.pref.starfinder_conf.profile = PSF_GAUSSIAN;
+	com.pref.starfinder_conf.min_beta = 1.5;
+	com.pref.starfinder_conf.max_r = 1.0;
+	com.max_thread = 2;
+	if (!com.wd) com.wd = g_strdup(g_get_tmp_dir());
+}
+
+/* A star field turned by @deg about its centre. */
+static fits *make_rotated_field(double deg) {
+	fits *f = flis_test_make_mono_fits(FIX_W, FIX_H, 0.02f);
+	const double c = cos(deg * M_PI / 180.), sn = sin(deg * M_PI / 180.);
+	guint32 lcg = 42;
+	for (int s = 0; s < 40; s++) {
+		lcg = lcg * 1103515245u + 12345u;
+		double cx = 30.0 + (lcg >> 8) % (FIX_W - 60) - FIX_W / 2.;
+		lcg = lcg * 1103515245u + 12345u;
+		double cy = 30.0 + (lcg >> 8) % (FIX_H - 60) - FIX_H / 2.;
+		lcg = lcg * 1103515245u + 12345u;
+		double amp = 0.3 + 0.6 * ((lcg >> 8) % 1000) / 1000.0;
+		double rx = c * cx - sn * cy + FIX_W / 2., ry = sn * cx + c * cy + FIX_H / 2.;
+		for (int y = MAX(0, (int)ry - 6); y <= MIN(FIX_H - 1, (int)ry + 6); y++)
+			for (int x = MAX(0, (int)rx - 6); x <= MIN(FIX_W - 1, (int)rx + 6); x++) {
+				double d2 = (x - rx) * (x - rx) + (y - ry) * (y - ry);
+				float *v = &f->fdata[(size_t)y * FIX_W + x];
+				*v = MIN(1.f, *v + (float)(amp * exp(-d2 / 8.0)));
+			}
+	}
+	return f;
+}
+
+/* The same with a rotation, which also changes the size of the layer; then the
+ * registration is deleted from the history, and masks made for the registered
+ * pixels do not stay on the smaller original ones. */
+Test(flis_register_nde, masks_are_registered_with_a_rotated_layer) {
+	flis_test_add_layer(make_rotated_field(0.), "base");
+	flis_layer_t *top = flis_test_add_layer(make_rotated_field(4.), "rotated");
+	uniq_set_active_layer(com.uniq, 0);
+	gfit = flis_active_layer_fit();
+	com.uniq->canvas_w = FIX_W;
+	com.uniq->canvas_h = FIX_H;
+	com.pref.mem_mode = RATIO;
+	com.pref.memory_ratio = 0.9;
+	set_up_star_finder();
+	mask_with_own_pixels(layer_nth(0));
+	mask_with_own_pixels(top);
+
+	selection_type sel;
+	transformation_type tx;
+	registration_function method =
+	    flis_register_resolve_method(FLIS_REG_GLOBAL, &sel, &tx);
+	cr_assert_eq(flis_register_layers(NULL, NULL, method, sel, tx,
+	                                  OPENCV_CUBIC, FALSE, FLIS_REG_GLOBAL), 0);
+	/* the method picks its own reference: either layer may be the one warped */
+	flis_layer_t *changed = top->fit->rx > FIX_W ? top : layer_nth(0);
+	assert_masks_follow(changed == top ? layer_nth(0) : top);
+	cr_assert_gt(changed->fit->rx, (guint)FIX_W, "the fixture must resize the layer");
+	assert_masks_follow(changed);
+
+	gchar *err = NULL;
+	cr_assert(nde_delete_execute(find_register_record(), &err), "%s", err ? err : "?");
+	cr_assert_eq(changed->fit->rx, (guint)FIX_W);
+	cr_assert_null(changed->lmask);
+	cr_assert_null(changed->fit->mask);
+}
+
+/* The colour profile belongs to the document; registering its layers, the
+ * active one among them, is no reason to lose it. */
+Test(flis_register_nde, registration_keeps_the_colour_profile) {
+	com.headless = TRUE;
+	make_shifted_pair();
+	current_image_set_icc_profile(cmsCreate_sRGBProfile());
+	com.uniq->color_managed = TRUE;
+	cr_assert_eq(run_register(), 0);
+	cr_assert_not_null(current_icc_profile());
+	cr_assert(com.uniq->color_managed);
 }

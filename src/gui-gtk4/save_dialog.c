@@ -509,7 +509,10 @@ static long calculate_jpeg_size(struct savedial_data *args) {
     close(fd);
 
     /* Save JPEG */
-    if (savejpg(tmp_template, gfit, args->quality, FALSE)) {
+    fits *image = flis_export_image_new();
+    const int failed = !image || savejpg(tmp_template, image, args->quality, FALSE);
+    flis_export_image_free(image);
+    if (failed) {
         siril_log_debug("Failed to save JPEG to temporary file");
         goto cleanup;
     }
@@ -589,29 +592,37 @@ static gpointer mini_save_dialog(gpointer p) {
 	args->retval = 0;
 
 	if (args->filename[0] != '\0') {
+		/* The formats without layers get what is on screen; the FITS case
+		 * below has its own rules (flis_save_document). */
+		fits *image = type_of_image == TYPEFITS ? gfit : flis_export_image_new();
+		if (!image) {
+			args->retval = 1;
+			siril_add_idle(end_save, args);
+			return NULL;
+		}
 		switch (type_of_image) {
 		case TYPEBMP:
-			args->retval = savebmp(args->filename, gfit);
+			args->retval = savebmp(args->filename, image);
 			break;
 #ifdef HAVE_LIBJPEG
 		case TYPEJPG:;
-			args->retval = savejpg(args->filename, gfit, args->quality, TRUE);
+			args->retval = savejpg(args->filename, image, args->quality, TRUE);
 			break;
 #endif
 #ifdef HAVE_LIBJXL
 		case TYPEJXL:
-			args->retval = savejxl(args->filename, gfit, args->jxl_effort, args->jxl_quality, args->jxl_force_8bit);
+			args->retval = savejxl(args->filename, image, args->jxl_effort, args->jxl_quality, args->jxl_force_8bit);
 			break;
 #endif
 #ifdef HAVE_LIBTIFF
 		case TYPETIFF:
-			args->retval = savetif(args->filename, gfit, args->bitspersamples, args->description, args->copyright, args->tiff_compression, TRUE, TRUE);
+			args->retval = savetif(args->filename, image, args->bitspersamples, args->description, args->copyright, args->tiff_compression, TRUE, TRUE);
 			break;
 #endif
 #ifdef HAVE_LIBPNG
 		case TYPEPNG:
 			bytes_per_sample = gfit->orig_bitpix != BYTE_IMG ? 2 : 1;
-			args->retval = savepng(args->filename, gfit, bytes_per_sample, gfit->naxes[2] == 3);
+			args->retval = savepng(args->filename, image, bytes_per_sample, image->naxes[2] == 3);
 			break;
 #endif
 		default:
@@ -655,9 +666,10 @@ static gpointer mini_save_dialog(gpointer p) {
 				args->retval = savefits(args->filename, gfit);
 			break;
 		case TYPEPNM:
-			args->retval = saveNetPBM(args->filename, gfit);
+			args->retval = saveNetPBM(args->filename, image);
 			break;
 		}
+		flis_export_image_free(image);
 	}
 	siril_add_idle(end_save, args);
 	return NULL;

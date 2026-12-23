@@ -955,8 +955,10 @@ struct historic_struct {
 	                          only — no swap files; restore is a single
 	                          current_image_set_icc_profile + color_manage
 	                          call.  icc_profile (above) holds the snapshot. */
-	gboolean icc_was_managed;  /* snapshot of color_managed at save time
-	                              (icc_only entries only) */
+	gboolean icc_was_managed;  /* snapshot of color_managed at save time */
+	gboolean icc_recorded;     /* icc_profile / icc_was_managed hold the document's
+	                              state (a NULL profile then means "it had none").
+	                              FALSE: the entry says nothing about the profile. */
 
 	/* ---- Canvas dimensions (compound FLIS entries) -------------------- */
 	/* Captured by the multi-layer save paths; canvas ops (resize / fit /

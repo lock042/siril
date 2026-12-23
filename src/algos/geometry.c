@@ -569,9 +569,9 @@ static int mirrorx_mask(mask_t *mask, int rx, int ry) {
 	return 0;
 }
 
-// Helper function to transform mask with homography
+// Helper function to transform mask with homography, given as cvTransformImage wants it
 static int transform_mask(mask_t *mask, int old_rx, int old_ry, int new_rx, int new_ry,
-                         Homography H, opencv_interpolation interpolation) {
+                         Homography Hocv, opencv_interpolation interpolation) {
 	if (!mask || !mask->data) {
 		return 0;
 	}
@@ -627,10 +627,6 @@ static int transform_mask(mask_t *mask, int old_rx, int old_ry, int new_rx, int 
 		temp_in.pdata[2] = temp_in.data;
 	}
 
-	// Convert H to OpenCV convention
-	Homography Hocv = H;
-	cvdisplay2ocv(&Hocv);
-
 	// cvTransformImage will free the old data and allocate new data
 	if (cvTransformImage(&temp_in, new_rx, new_ry, Hocv, 1.f, interpolation, FALSE, NULL)) {
 		if (input_ushort) free(input_ushort);
@@ -641,6 +637,7 @@ static int transform_mask(mask_t *mask, int old_rx, int old_ry, int new_rx, int 
 	// cvTransformImage has replaced the data pointer with transformed data
 	// Now convert back to original format if needed
 	free(mask->data);
+	mask->data = NULL;	// the caller frees the mask on error
 
 	if (mask->bitpix == 32) {
 		mask->data = temp_in.fdata;
@@ -727,6 +724,32 @@ static int crop_mask(mask_t *mask, rectangle *bounds, int rx, int ry) {
 
 	return 0;
 }
+
+/* Layer masks.  A FLIS layer's mask has to go through the same geometry as the
+ * layer's pixels: the compositor indexes it with the layer's dimensions.  The
+ * functions below take a pointer to the mask to transform, which the caller
+ * owns (see generic_img_args.layer_lmask) and which may be NULL. */
+
+static gboolean lmask_present(layermask_t **lmask) {
+	return lmask && *lmask && (*lmask)->data;
+}
+
+/* Store the outcome of transforming *@lmask through its mask_t view @m.  On
+ * failure the mask is dropped: at the wrong size it would be useless. */
+static void lmask_finish(layermask_t **lmask, const mask_t *m, int failed, int w, int h) {
+	if (failed) {
+		siril_log_error(_("Error transforming the layer mask, it is removed\n"));
+		(*lmask)->data = m->data;
+		layermask_free_deferred(*lmask);
+		*lmask = NULL;
+		return;
+	}
+	(*lmask)->data = m->data;
+	(*lmask)->w = w;
+	(*lmask)->h = h;
+}
+
+#define LMASK_AS_MASK(lm) { .bitpix = (*(lm))->bitpix, .data = (*(lm))->data }
 
 /* Image geometry functions */
 
@@ -949,7 +972,7 @@ static void fits_binning_ushort(fits *fit, int bin_factor, gboolean mean) {
 	fit_update_buffer(fit, newbuf, new_width, new_height, bin_factor);
 }
 
-int fits_binning(fits *fit, int factor, gboolean mean) {
+static int fits_binning_lmask(fits *fit, int factor, gboolean mean, layermask_t **lmask) {
 	gui_iface.on_geometry_changed(); // ROI is cleared on geometry-altering operations
 	gboolean tmp_mask_active = fit->mask_active;
 	set_mask_active(fit, FALSE);
@@ -977,27 +1000,12 @@ int fits_binning(fits *fit, int factor, gboolean mean) {
 		}
 	}
 
-	/* FLIS: keep the layer mask (lmask) in step with the pixel data —
-	 * a stale-size lmask corrupts compositing.  Wrapped as a mask_t so
-	 * the shared geometry helpers apply.  This hook runs under
-	 * generic_image_worker (no stack lock), so take the stack writer
-	 * lock around the lmask lifetime mutation — M-F12 rule 2 allows
-	 * fits→stack nesting; the free is deferred to the main thread. */
-	flis_stack_writer_lock();
-	flis_layer_t *_lay_bin = flis_layer_get_by_fit(fit);
-	if (_lay_bin && _lay_bin->lmask && _lay_bin->lmask->data) {
-		mask_t _tmp = { .bitpix = _lay_bin->lmask->bitpix, .data = _lay_bin->lmask->data };
-		if (bin_mask(&_tmp, old_rx, old_ry, factor, mean)) {
-			siril_log_error(_("Error binning layer mask\n"));
-			layermask_free_deferred(_lay_bin->lmask);
-			_lay_bin->lmask = NULL;
-		} else {
-			_lay_bin->lmask->data = _tmp.data;
-			_lay_bin->lmask->w = old_rx / factor;
-			_lay_bin->lmask->h = old_ry / factor;
-		}
+	if (lmask_present(lmask)) {
+		mask_t m = LMASK_AS_MASK(lmask);
+		/* always the average: summing opacities would only saturate them */
+		int failed = bin_mask(&m, old_rx, old_ry, factor, TRUE);
+		lmask_finish(lmask, &m, failed, fit->rx, fit->ry);
 	}
-	flis_stack_writer_unlock();
 
 	if (has_wcs(fit)) {
 		Homography H = { 0 };
@@ -1010,6 +1018,10 @@ int fits_binning(fits *fit, int factor, gboolean mean) {
 	}
 
 	return 0;
+}
+
+int fits_binning(fits *fit, int factor, gboolean mean) {
+	return fits_binning_lmask(fit, factor, mean, NULL);
 }
 
 const char* interp_to_str(int interpolation) {
@@ -1042,7 +1054,8 @@ const char* interp_to_str(int interpolation) {
 /* These functions do not more than resize_gaussian and rotate_image
  * except for console outputs.
  * Indeed, siril_log_message seems not working in a cpp file */
-int verbose_resize_gaussian(fits *image, int toX, int toY, opencv_interpolation interpolation, gboolean clamp, gboolean update_wcs) {
+static int resize_gaussian_lmask(fits *image, int toX, int toY, opencv_interpolation interpolation,
+		gboolean clamp, gboolean update_wcs, layermask_t **lmask) {
 	int retvalue;
 	float factor_X = (float)image->rx / (float)toX;
 	float factor_Y = (float)image->ry / (float)toY;
@@ -1069,24 +1082,10 @@ int verbose_resize_gaussian(fits *image, int toX, int toY, opencv_interpolation 
 		}
 	}
 
-	if (retvalue == 0) {
-		/* Stack writer lock: see the matching comment in the binning
-		 * hook (M-F12 — lmask lifetime mutation from the image worker). */
-		flis_stack_writer_lock();
-		flis_layer_t *_lay_res = flis_layer_get_by_fit(image);
-		if (_lay_res && _lay_res->lmask && _lay_res->lmask->data) {
-			mask_t _tmp = { .bitpix = _lay_res->lmask->bitpix, .data = _lay_res->lmask->data };
-			if (resize_mask(&_tmp, old_rx, old_ry, toX, toY, interpolation)) {
-				siril_log_error(_("Error resizing layer mask\n"));
-				layermask_free_deferred(_lay_res->lmask);
-				_lay_res->lmask = NULL;
-			} else {
-				_lay_res->lmask->data = _tmp.data;
-				_lay_res->lmask->w = toX;
-				_lay_res->lmask->h = toY;
-			}
-		}
-		flis_stack_writer_unlock();
+	if (retvalue == 0 && lmask_present(lmask)) {
+		mask_t m = LMASK_AS_MASK(lmask);
+		int failed = resize_mask(&m, old_rx, old_ry, toX, toY, interpolation);
+		lmask_finish(lmask, &m, failed, toX, toY);
 	}
 
 	if (image->keywords.pixel_size_x > 0) image->keywords.pixel_size_x *= factor_X;
@@ -1110,6 +1109,10 @@ int verbose_resize_gaussian(fits *image, int toX, int toY, opencv_interpolation 
 	return retvalue;
 }
 
+int verbose_resize_gaussian(fits *image, int toX, int toY, opencv_interpolation interpolation, gboolean clamp, gboolean update_wcs) {
+	return resize_gaussian_lmask(image, toX, toY, interpolation, clamp, update_wcs, NULL);
+}
+
 // computes H matrix for rotation and crop
 static void GetMatrixReframe(fits *image, rectangle area, double angle, int cropped, int *target_rx, int *target_ry, Homography *H) {
 	*target_rx = area.w;
@@ -1126,7 +1129,7 @@ static void GetMatrixReframe(fits *image, rectangle area, double angle, int crop
 }
 
 // wraps cvRotateImage to update WCS data as well
-int verbose_rotate_fast(fits *image, int angle) {
+static int rotate_fast_lmask(fits *image, int angle, layermask_t **lmask) {
 	if (angle % 90 != 0) return 1; // only for multiples of 90 \deg
 	/* 0° (and any multiple of 360°) is a no-op.  cvRotateImage() does not
 	 * handle angle==0 correctly (falls into the 270° branch), so bail out
@@ -1148,9 +1151,11 @@ int verbose_rotate_fast(fits *image, int angle) {
 
 	if (cvRotateImage(image, angle)) return 1;
 
+	Homography Hocv = H;
+	cvdisplay2ocv(&Hocv);
 	if (image->mask) {
 		// OPENCV_NEAREST is fine because we are rotating by a multiple of 90 \deg
-		if (transform_mask(image->mask, orig_rx, orig_ry, target_rx, target_ry, H, OPENCV_NEAREST)) {
+		if (transform_mask(image->mask, orig_rx, orig_ry, target_rx, target_ry, Hocv, OPENCV_NEAREST)) {
 			siril_log_error(_("Error rotating mask\n"));
 			free_mask(image->mask);
 			image->mask = NULL;
@@ -1161,23 +1166,11 @@ int verbose_rotate_fast(fits *image, int angle) {
 		}
 	}
 
-	/* Stack writer lock: see the matching comment in the binning hook
-	 * (M-F12 — lmask lifetime mutation from the image worker). */
-	flis_stack_writer_lock();
-	flis_layer_t *_lay_rf = flis_layer_get_by_fit(image);
-	if (_lay_rf && _lay_rf->lmask && _lay_rf->lmask->data) {
-		mask_t _tmp = { .bitpix = _lay_rf->lmask->bitpix, .data = _lay_rf->lmask->data };
-		if (transform_mask(&_tmp, orig_rx, orig_ry, target_rx, target_ry, H, OPENCV_NEAREST)) {
-			siril_log_error(_("Error rotating layer mask\n"));
-			layermask_free_deferred(_lay_rf->lmask);
-			_lay_rf->lmask = NULL;
-		} else {
-			_lay_rf->lmask->data = _tmp.data;
-			_lay_rf->lmask->w = target_rx;
-			_lay_rf->lmask->h = target_ry;
-		}
+	if (lmask_present(lmask)) {
+		mask_t m = LMASK_AS_MASK(lmask);
+		int failed = transform_mask(&m, orig_rx, orig_ry, target_rx, target_ry, Hocv, OPENCV_NEAREST);
+		lmask_finish(lmask, &m, failed, target_rx, target_ry);
 	}
-	flis_stack_writer_unlock();
 
 	if (has_wcs(image)) {
 		cvApplyFlips(&H, orig_ry, target_ry);
@@ -1188,8 +1181,29 @@ int verbose_rotate_fast(fits *image, int angle) {
 	return 0;
 }
 
-int verbose_rotate_image(fits *image, rectangle area, double angle, int interpolation,
-		int cropped, gboolean clamp) {
+int verbose_rotate_fast(fits *image, int angle) {
+	return rotate_fast_lmask(image, angle, NULL);
+}
+
+void warp_masks(fits *image, layermask_t **lmask, int old_rx, int old_ry, Homography Hocv) {
+	if (image->mask) {
+		if (transform_mask(image->mask, old_rx, old_ry, image->rx, image->ry, Hocv, OPENCV_CUBIC)) {
+			siril_log_error(_("Error transforming the mask, it is removed\n"));
+			free_mask(image->mask);
+			image->mask = NULL;
+			gui_iface.on_mask_state_changed();
+			set_mask_active(image, FALSE);
+		}
+	}
+	if (lmask_present(lmask)) {
+		mask_t m = LMASK_AS_MASK(lmask);
+		int failed = transform_mask(&m, old_rx, old_ry, image->rx, image->ry, Hocv, OPENCV_CUBIC);
+		lmask_finish(lmask, &m, failed, image->rx, image->ry);
+	}
+}
+
+int rotate_image_with_lmask(fits *image, layermask_t **lmask, rectangle area, double angle,
+		int interpolation, int cropped, gboolean clamp) {
 	gui_iface.on_geometry_changed(); // ROI is cleared on geometry-altering operations
 	gboolean tmp_mask_active = FALSE;
 	if (image->mask) {
@@ -1207,17 +1221,9 @@ int verbose_rotate_image(fits *image, rectangle area, double angle, int interpol
 	cvdisplay2ocv(&Hocv);
 	if (cvTransformImage(image, target_rx, target_ry, Hocv, 1.f, interpolation, clamp, NULL)) return 1;
 
-	if (image->mask) {
-		if (transform_mask(image->mask, orig_rx, orig_ry, target_rx, target_ry, H, OPENCV_CUBIC)) {
-			siril_log_error(_("Error rotating mask\n"));
-			free_mask(image->mask);
-			image->mask = NULL;
-			gui_iface.on_mask_state_changed();
-			set_mask_active(image, FALSE);
-		} else {
-			set_mask_active(image, tmp_mask_active);
-		}
-	}
+	warp_masks(image, lmask, orig_rx, orig_ry, Hocv);
+	if (image->mask)
+		set_mask_active(image, tmp_mask_active);
 
 	if (has_wcs(image)) {
 		cvApplyFlips(&H, orig_ry, target_ry);
@@ -1226,6 +1232,11 @@ int verbose_rotate_image(fits *image, rectangle area, double angle, int interpol
 		update_fits_header(image);
 	}
 	return 0;
+}
+
+int verbose_rotate_image(fits *image, rectangle area, double angle, int interpolation,
+		int cropped, gboolean clamp) {
+	return rotate_image_with_lmask(image, NULL, area, angle, interpolation, cropped, clamp);
 }
 
 void mirrorx(fits *fit, gboolean verbose) {
@@ -1901,11 +1912,10 @@ static inline gboolean op_is_active_layer_in_flis(const struct generic_img_args 
 	return is_current_image_flis() && args->fit == gfit;
 }
 
-/* TRUE when the worker handed us a carried layer offset to evolve — the NDE
- * replay, which runs on a private fits and so can never be "the active layer
- * in a FLIS", but whose result still has to land at the right position
- * (processing.h).  Checked BEFORE op_is_active_layer_in_flis: during a replay
- * the live layer must not move. */
+/* TRUE when we were handed a private layer offset to evolve (processing.h): by
+ * the worker, which installs it with the pixels, or by the NDE replay.  Checked
+ * BEFORE op_is_active_layer_in_flis: the live layer must not move while its
+ * pixels are still the old ones, and in a replay it must not move at all. */
 static inline gboolean op_has_carried_offset(const struct generic_img_args *args) {
 	return args->layer_pos_x != NULL && args->layer_pos_y != NULL;
 }
@@ -1916,7 +1926,7 @@ int binning_image_hook(struct generic_img_args *args, fits *fit, int nb_threads)
 		return 1;
 
 	int old_rx = (int)fit->rx, old_ry = (int)fit->ry;
-	int retval = fits_binning(fit, params->factor, params->mean);
+	int retval = fits_binning_lmask(fit, params->factor, params->mean, args->layer_lmask);
 	if (!retval) {
 		if (op_has_carried_offset(args))
 			flis_layer_offset_recentre(args->layer_pos_x, args->layer_pos_y,
@@ -1932,27 +1942,27 @@ int crop_image_hook_single(struct generic_img_args *args, fits *fit, int nb_thre
 	struct crop_args *params = (struct crop_args *)args->user;
 	if (!params)
 		return 1;
-	gint canvas_sel_x = params->area.x;
-	gint canvas_sel_y = params->area.y;
-	/* params->area is in layer fit coords; convert to canvas coords for the
-	 * offset helper.  Base layer sits at (0,0) so this is a no-op there. */
-	if (op_has_carried_offset(args)) {
-		canvas_sel_x += *args->layer_pos_x;
-		canvas_sel_y += *args->layer_pos_y;
-	} else if (op_is_active_layer_in_flis(args)) {
-		flis_layer_t *active = flis_active_layer();
-		if (active) {
-			canvas_sel_x += active->position_x;
-			canvas_sel_y += active->position_y;
-		}
-	}
+	const int old_rx = (int)fit->rx, old_ry = (int)fit->ry;
 	int retval = crop(fit, &params->area);
 	if (!retval) {
-		if (op_has_carried_offset(args))
+		if (lmask_present(args->layer_lmask)) {
+			mask_t m = LMASK_AS_MASK(args->layer_lmask);
+			int failed = crop_mask(&m, &params->area, old_rx, old_ry);
+			lmask_finish(args->layer_lmask, &m, failed, (int)fit->rx, (int)fit->ry);
+		}
+		/* params->area is in layer fit coords; convert to canvas coords for
+		 * the offset helper.  After crop(), which rounds the area to the CFA
+		 * pattern. */
+		if (op_has_carried_offset(args)) {
 			flis_layer_offset_after_crop(args->layer_pos_x, args->layer_pos_y,
-			                             canvas_sel_x, canvas_sel_y);
-		else if (op_is_active_layer_in_flis(args))
-			flis_update_layer_offset_after_crop(canvas_sel_x, canvas_sel_y);
+			                             *args->layer_pos_x + params->area.x,
+			                             *args->layer_pos_y + params->area.y);
+		} else if (op_is_active_layer_in_flis(args)) {
+			flis_layer_t *active = flis_active_layer();
+			if (active)
+				flis_update_layer_offset_after_crop(active->position_x + params->area.x,
+				                                    active->position_y + params->area.y);
+		}
 	}
 	gui_iface.on_crop_complete();
 	return retval;
@@ -1960,6 +1970,11 @@ int crop_image_hook_single(struct generic_img_args *args, fits *fit, int nb_thre
 
 int mirrorx_image_hook(struct generic_img_args *args, fits *fit, int nb_threads) {
 	mirrorx(fit, FALSE);
+	if (lmask_present(args->layer_lmask)) {
+		mask_t m = LMASK_AS_MASK(args->layer_lmask);
+		int failed = mirrorx_mask(&m, fit->rx, fit->ry);
+		lmask_finish(args->layer_lmask, &m, failed, fit->rx, fit->ry);
+	}
 	if (op_is_active_layer_in_flis(args))
 		flis_update_layer_offset_after_mirrorx();
 	return 0;
@@ -1967,6 +1982,12 @@ int mirrorx_image_hook(struct generic_img_args *args, fits *fit, int nb_threads)
 
 int mirrory_image_hook(struct generic_img_args *args, fits *fit, int nb_threads) {
 	mirrory(fit, FALSE);
+	if (lmask_present(args->layer_lmask)) {
+		mask_t m = LMASK_AS_MASK(args->layer_lmask);
+		int failed = mirrorx_mask(&m, fit->rx, fit->ry) ||
+				rotate_mask_pi(&m, fit->rx, fit->ry);
+		lmask_finish(args->layer_lmask, &m, failed, fit->rx, fit->ry);
+	}
 	if (op_is_active_layer_in_flis(args))
 		flis_update_layer_offset_after_mirrory();
 	return 0;
@@ -1978,8 +1999,9 @@ int resample_image_hook(struct generic_img_args *args, fits *fit, int nb_threads
 		return 1;
 
 	int old_rx = (int)fit->rx, old_ry = (int)fit->ry;
-	int retval = verbose_resize_gaussian(fit, params->toX, params->toY,
-	                                params->interpolation, params->clamp, params->update_wcs);
+	int retval = resize_gaussian_lmask(fit, params->toX, params->toY,
+	                                params->interpolation, params->clamp, params->update_wcs,
+	                                args->layer_lmask);
 	if (!retval) {
 		if (op_has_carried_offset(args))
 			flis_layer_offset_recentre(args->layer_pos_x, args->layer_pos_y,
@@ -2004,11 +2026,11 @@ int rotation_image_hook(struct generic_img_args *args, fits *fit, int nb_threads
 	if (params->angle == angle_int && angle_int % 90 == 0 &&
 	    params->area.x == 0 && params->area.y == 0 &&
 	    params->area.w == fit->rx && params->area.h == fit->ry) {
-		retval = verbose_rotate_fast(fit, angle_int);
+		retval = rotate_fast_lmask(fit, angle_int, args->layer_lmask);
 	} else {
-		retval = verbose_rotate_image(fit, params->area, params->angle,
-	                             params->interpolation, params->cropped,
-	                             params->clamp);
+		retval = rotate_image_with_lmask(fit, args->layer_lmask, params->area,
+	                             params->angle, params->interpolation,
+	                             params->cropped, params->clamp);
 	}
 
 	if (!retval) {

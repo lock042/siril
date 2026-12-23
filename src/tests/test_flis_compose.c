@@ -325,10 +325,11 @@ Test(flis_compose, group_bottom_member_opacity_applies) {
 	fits *out = flis_render_layers(sorted);
 	g_slist_free(sorted);
 	cr_assert_not_null(out);
-	/* sub-composite = white x 0.5 = 0.5; group paints it NORMAL over the
-	 * base at group opacity 1.0 → 0.5.  The old path rendered the member
-	 * fully opaque (1.0). */
-	cr_assert_float_eq(out->fpdata[0][0], 0.5f, 1e-4,
+	/* The group holds white at alpha 0.5, so half the base shows through:
+	 * 0.5 * 1.0 + 0.5 * 0.2 = 0.6, the same as the layer without a group.
+	 * Treating the group composite as opaque gave 0.5: the member faded to
+	 * black instead of to what is below the group. */
+	cr_assert_float_eq(out->fpdata[0][0], 0.6f, 1e-4,
 	                   "bottom group member's opacity must apply inside the group");
 	free(out->fdata); free(out);
 }
@@ -520,4 +521,31 @@ Test(flis_compose, passthrough_group) {
 	grp->opacity = 1.f;
 	grp->visible = FALSE;
 	cr_assert_null(flis_compose_passthrough_layer(com.uniq->layers, NULL));
+}
+
+/* A hidden bottom member must not take the rest of its group with it. */
+Test(flis_compose, group_with_hidden_bottom_member_still_shows) {
+	flis_test_add_layer(flis_test_make_rgb_fits(2, 2, 0.2f, 0.2f, 0.2f), "base");
+	flis_layer_t *lo = flis_test_add_layer(flis_test_make_rgb_fits(2, 2, 1.f, 1.f, 1.f), "lo");
+	flis_layer_t *up = flis_test_add_layer(flis_test_make_rgb_fits(2, 2, 0.7f, 0.7f, 0.7f), "up");
+	flis_group_t *g = flis_group_add("g");
+	g->blend_mode = FLIS_BLEND_NORMAL;
+	lo->group_id = up->group_id = g->item_id;
+	lo->visible = FALSE;
+	fits *out = flis_render_layers(com.uniq->layers);
+	cr_assert_not_null(out);
+	cr_assert_float_eq(out->fpdata[0][0], 0.7f, 1e-4);
+	clearfits(out); free(out);
+}
+
+/* The mask buffer is indexed with the layer's dimensions: one of another size
+ * is left out instead of being read out of bounds. */
+Test(flis_compose, layer_mask_of_another_size_is_ignored) {
+	flis_layer_t *l = flis_test_add_layer(flis_test_make_rgb_fits(32, 32, 0.5f, 0.5f, 0.5f), "l");
+	l->lmask = flis_test_make_const_lmask(4, 4, 8, 0.0);
+	l->lmask_active = TRUE;
+	fits *out = flis_render_layers(com.uniq->layers);
+	cr_assert_not_null(out);
+	cr_assert_float_eq(out->fpdata[0][32 * 32 - 1], 0.5f, 1e-4);
+	clearfits(out); free(out);
 }

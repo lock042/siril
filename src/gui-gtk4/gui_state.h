@@ -148,6 +148,10 @@ struct image_view {
 	gboolean          render_neg;
 	gboolean          render_rainbow;
 
+	/* The grid shows the FLIS composite, not gfit: set by the remap that sized
+	 * it, so that tiles are filled from the image the grid was made for. */
+	gboolean          from_composite;
+
 	/* Lazy mode: tile bytes are allocated on demand by materialise_tile and
 	 * may be freed by LRU eviction once lazy_bytes_used exceeds the budget. */
 	gboolean          lazy;

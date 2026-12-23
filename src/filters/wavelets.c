@@ -120,7 +120,8 @@ static gpointer atrous_deserialize(const gchar *blob, int version) {
 		g_snprintf(key, sizeof key, "dn_f%d", i);
 		ok = nde_kv_get_float(kv, key, &dn_f[i]);
 	}
-	NDE_KV_REQUIRE(kv, ok);
+	/* The recorded plan count indexes coef[] and sizes the transform. */
+	NDE_KV_REQUIRE(kv, ok && nbr_plan >= 1 && nbr_plan <= (gint64)G_N_ELEMENTS(coef));
 	struct atrous_data *d = calloc(1, sizeof(*d));
 	if (d) {
 		d->destroy_fn = free;

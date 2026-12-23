@@ -80,6 +80,9 @@ gboolean nde_commit_lock(fits *fit);
 void nde_commit_pixels(fits *target, fits *result);
 void nde_commit_unlock(fits *fit, gboolean quiesced);
 
+/* Once a commit is final: remove the masks the new pixels have outgrown. */
+void nde_commit_drop_masks(gint item_id, const fits *target, const fits *old);
+
 /* Move @item_id's layer to where the replay left it.  A result with no
  * position leaves it alone. */
 void nde_commit_layer_position(gint item_id, const nde_state *result);
@@ -132,6 +135,13 @@ GArray *nde_edit_joint_targets(gint item_id, gint64 from_record_id,
 /* The record before @record_id among @item_id's own, or 0.  Measured before
  * the log is touched, because a delete removes the anchor. */
 gint64 nde_log_predecessor(gint item_id, gint64 record_id);
+
+/* Smallest record id among @chain's members from position @from on, or
+ * @record_id if that is smaller: the floor to hand nde_snapstore_invalidate_from
+ * for an edit at position @from.  The store compares ids, and once a step has
+ * been moved or inserted a later step can have a SMALLER id than the edited
+ * one. */
+gint64 nde_chain_invalidation_floor(const nde_chain *chain, guint from, gint64 record_id);
 
 /* ---- nde_preview.c ------------------------------------------------------ */
 

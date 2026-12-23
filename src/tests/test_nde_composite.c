@@ -1476,9 +1476,9 @@ Test(nde_composite, undoing_a_flatten_does_not_duplicate_the_group) {
 	done();
 }
 
-/* Merge-down paints its bottom input raw, so that mask never participates in
- * the render — but it existed on the pre-merge document, so the undo must put
- * it back too.  Its item id rides in the params with was_masked FALSE. */
+/* Merge-down applies the bottom layer's mask and drops it from the merged
+ * layer; it existed on the pre-merge document, so the undo must put it back
+ * too.  Its item id rides in the params. */
 Test(nde_composite, undoing_a_merge_down_restores_the_bottom_raw_mask) {
 	com.pref.nde_cache_mb = 256;
 	flis_layer_t *bottom = flis_test_add_layer(
@@ -1499,7 +1499,7 @@ Test(nde_composite, undoing_a_merge_down_restores_the_bottom_raw_mask) {
 	cr_assert_not_null(st);
 	const nde_composite_input *base_in =
 	    &g_array_index(st->inputs, nde_composite_input, 0);
-	cr_assert(!base_in->was_masked, "raw base: the mask is not applied");
+	cr_assert(base_in->was_masked, "the bottom mask is applied by the merge");
 	cr_assert_neq(base_in->mask_item_id, 0, "but it is recorded for the undo");
 	nde_composite_state_free(st);
 

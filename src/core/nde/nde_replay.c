@@ -223,6 +223,11 @@ void nde_mask_pin_clear(fits *scratch) {
  * below puts them back, and the value @result then holds is the replay's own
  * (usually none), freed with it.
  *
+ * Unless the two differ in size.  A mask has no dimensions of its own, it is
+ * read with the image's, so one left on pixels of another size is read past its
+ * end.  It then stays with the pixels it belongs to: swapping back returns it,
+ * and a commit loses it (nde_commit_drop_masks says so).
+ *
  * Caller holds @target's writer lock, as it did for the bare swap. */
 /* Tail refresh for every history edit that changed pixels: notify rebuilds
  * the remap/tile buffers, but queues NO paint — without the explicit redraw
@@ -236,13 +241,33 @@ static void edit_refresh_display(void) {
 }
 
 void nde_commit_pixels(fits *target, fits *result) {
-	mask_t *m = target->mask;
-	target->mask = result->mask;
-	result->mask = m;
-	gboolean active = target->mask_active;
-	target->mask_active = result->mask_active;
-	result->mask_active = active;
+	if (target->rx == result->rx && target->ry == result->ry) {
+		mask_t *m = target->mask;
+		target->mask = result->mask;
+		result->mask = m;
+		gboolean active = target->mask_active;
+		target->mask_active = result->mask_active;
+		result->mask_active = active;
+	}
 	fits_swap_all_except_rwlock(target, result);
+}
+
+/* The commit of @item_id's new pixels is final and @old holds the superseded
+ * ones: settle the masks if the edit changed the size of the image.  They were
+ * carried through the old geometry step and cannot be taken back out of it. */
+void nde_commit_drop_masks(gint item_id, const fits *target, const fits *old) {
+	if (old->mask && (old->rx != target->rx || old->ry != target->ry)) {
+		siril_log_warning(_("The history edit changed the size of the image: "
+		                    "its mask no longer matches and has been removed\n"));
+		gui_iface.on_mask_state_changed();
+		if (target == gfit)
+			gui_iface.update_mask_enable(FALSE);
+	}
+	if (item_id >= 0) {
+		flis_stack_writer_lock();
+		flis_layer_drop_unfitting_lmask(flis_layer_get_by_id(item_id));
+		flis_stack_writer_unlock();
+	}
 }
 
 /* Writer-lock @fit for a short commit window, quiescing the lazy-tile

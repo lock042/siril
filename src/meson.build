@@ -131,6 +131,7 @@ src_files = [
   'core/siril_spawn.c',
   'core/siril_update.c',
   'core/siril_world_cs.c',
+  'core/swap_io.c',
   'core/undo.c',
   'core/utils.c',
   'core/cut.c',
