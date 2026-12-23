@@ -1123,6 +1123,21 @@ Test(flis_register_nde, masks_are_registered_with_a_rotated_layer) {
 	cr_assert_null(changed->fit->mask);
 }
 
+/* Layers with nothing to align on: an error, not a read before the array. */
+Test(flis_register_nde, layers_without_stars_are_refused) {
+	make_shifted_pair();
+	for (guint n = 0; n < 2; n++)
+		for (size_t i = 0; i < FIX_W * FIX_H; i++)
+			layer_nth(n)->fit->fdata[i] = 0.1f;
+	set_up_star_finder();
+	selection_type sel;
+	transformation_type tx;
+	registration_function method =
+	    flis_register_resolve_method(FLIS_REG_GLOBAL, &sel, &tx);
+	cr_assert_neq(flis_register_layers(NULL, NULL, method, sel, tx,
+	                                   OPENCV_CUBIC, FALSE, FLIS_REG_GLOBAL), 0);
+}
+
 /* The colour profile belongs to the document; registering its layers, the
  * active one among them, is no reason to lose it. */
 Test(flis_register_nde, registration_keeps_the_colour_profile) {
