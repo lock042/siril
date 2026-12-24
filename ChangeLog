@@ -118,6 +118,7 @@ siril-1.5.0
 * Fixed only the first channel of a color PSF being used when it was loaded by makepsf
 * Fixed some corrupt or unsupported BMP, JPEG XL and TIFF files being opened as empty or meaningless images
 * Fixed the export of sequences with unsupported registration data being reported as successful
+* Fixed 8-bit images being scaled again when saved several times with 16 or 32 bits
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

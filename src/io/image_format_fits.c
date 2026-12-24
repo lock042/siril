@@ -2274,6 +2274,7 @@ int save_opened_fits(fits *f) {
 		} else {
 			if (f->orig_bitpix == BYTE_IMG) {
 				conv_8_to_16(f->data, pixel_count);
+				f->orig_bitpix = USHORT_IMG;	// don't do it again the next time
 			}
 			data = ushort_buffer_to_short(f->data, pixel_count);
 		}
@@ -2296,6 +2297,7 @@ int save_opened_fits(fits *f) {
 		} else {
 			if (f->orig_bitpix == BYTE_IMG) {
 				conv_8_to_16(f->data, pixel_count);
+				f->orig_bitpix = USHORT_IMG;	// don't do it again the next time
 			}
 			if (write_pix_chunked(f->fptr, TUSHORT, f->data, sizeof(WORD), pixel_count, f->naxes[0], &status)) {
 				report_fits_error(status);
@@ -2307,6 +2309,7 @@ int save_opened_fits(fits *f) {
 		if (f->type == DATA_USHORT) {
 			if (f->orig_bitpix == BYTE_IMG) {
 				conv_8_to_16(f->data, pixel_count);
+				f->orig_bitpix = USHORT_IMG;	// don't do it again the next time
 			}
 			f->fdata = malloc(pixel_count * sizeof(float));
 			conv_16_to_32(f->data, f->fdata, pixel_count);
