@@ -105,10 +105,10 @@ static int readtifstrip(TIFF* tif, uint32_t width, uint32_t height, uint16_t nsa
 		return OPEN_IMAGE_ERROR;
 	}
 	WORD *gbuf[3] = {*data, *data, *data};
-	if (nsamples == 4) {
+	if (nsamples == 2 || nsamples >= 4) {
 		siril_log_message(_("Alpha channel is ignored.\n"));
 	}
-	if ((nsamples == 3) || (nsamples == 4)) {
+	if (nsamples >= 3) {
 		gbuf[GLAYER] = *data + npixels;
 		gbuf[BLAYER] = *data + npixels * 2;
 	}
@@ -137,7 +137,7 @@ static int readtifstrip(TIFF* tif, uint32_t width, uint32_t height, uint16_t nsa
 					*gbuf[RLAYER]++ = buf[i * nsamples + 0];
 				}
 
-				if ((nsamples == 3) || (nsamples == 4)) {
+				if (nsamples >= 3) {
 					if (color == PHOTOMETRIC_MINISWHITE) {
 						*gbuf[GLAYER]++ = USHRT_MAX - buf[i * nsamples + 1];
 						*gbuf[BLAYER]++ = USHRT_MAX - buf[i * nsamples + 2];
@@ -149,8 +149,7 @@ static int readtifstrip(TIFF* tif, uint32_t width, uint32_t height, uint16_t nsa
 			}
 			break;
 		case PLANARCONFIG_SEPARATE:
-			if (nsamples >= 3)		//don't need to read the alpha
-				nsamples = 3;
+			nsamples = nsamples >= 3 ? 3 : 1;	//don't need to read the alpha
 			for (int j = 0; j < nsamples; j++) {	//loop on the layer
 				if (TIFFReadEncodedStrip(tif, TIFFComputeStrip(tif, row, j), buf, nrow * scanline) < 0) {
 					siril_log_error(_("An unexpected error was encountered while trying to read the file.\n"));
@@ -190,10 +189,10 @@ static int readtifstrip32(TIFF* tif, uint32_t width, uint32_t height, uint16_t n
 		return OPEN_IMAGE_ERROR;
 	}
 	float *gbuf[3] = { *data, *data, *data };
-	if (nsamples == 4) {
+	if (nsamples == 2 || nsamples >= 4) {
 		siril_log_message(_("Alpha channel is ignored.\n"));
 	}
-	if ((nsamples == 3) || (nsamples == 4)) {
+	if (nsamples >= 3) {
 		gbuf[1] = *data + npixels;
 		gbuf[2] = *data + npixels * 2;
 	}
@@ -217,14 +216,14 @@ static int readtifstrip32(TIFF* tif, uint32_t width, uint32_t height, uint16_t n
 			}
 			for (size_t i = 0; i < width * nrow; i++) {
 				if (color == PHOTOMETRIC_MINISWHITE) {
-					*gbuf[RLAYER]++ = USHRT_MAX_SINGLE - buf[i * nsamples + 0];
+					*gbuf[RLAYER]++ = 1.f - buf[i * nsamples + 0];
 				} else {
 					*gbuf[RLAYER]++ = buf[i * nsamples + 0];
 				}
-				if ((nsamples == 3) || (nsamples == 4)) {
+				if (nsamples >= 3) {
 					if (color == PHOTOMETRIC_MINISWHITE) {
-						*gbuf[GLAYER]++ = USHRT_MAX_SINGLE - buf[i * nsamples + 1];
-						*gbuf[BLAYER]++ = USHRT_MAX_SINGLE - buf[i * nsamples + 2];
+						*gbuf[GLAYER]++ = 1.f - buf[i * nsamples + 1];
+						*gbuf[BLAYER]++ = 1.f - buf[i * nsamples + 2];
 					} else {
 						*gbuf[GLAYER]++ = buf[i * nsamples + 1];
 						*gbuf[BLAYER]++ = buf[i * nsamples + 2];
@@ -233,8 +232,7 @@ static int readtifstrip32(TIFF* tif, uint32_t width, uint32_t height, uint16_t n
 			}
 			break;
 		case PLANARCONFIG_SEPARATE:
-			if (nsamples >= 3)		//don't need to read the alpha
-				nsamples = 3;
+			nsamples = nsamples >= 3 ? 3 : 1;	//don't need to read the alpha
 			for (int j = 0; j < nsamples; j++) {	//loop on the layer
 				if (TIFFReadEncodedStrip(tif, TIFFComputeStrip(tif, row, j),
 						buf, nrow * scanline) < 0) {
@@ -244,7 +242,7 @@ static int readtifstrip32(TIFF* tif, uint32_t width, uint32_t height, uint16_t n
 				}
 				for (size_t i = 0; i < width * nrow; i++) {
 					if (color == PHOTOMETRIC_MINISWHITE) {
-						*gbuf[j]++ = USHRT_MAX_SINGLE - buf[i];
+						*gbuf[j]++ = 1.f - buf[i];
 					} else {
 						*gbuf[j]++ = buf[i];
 					}
@@ -275,10 +273,10 @@ static int readtifstrip32uint(TIFF* tif, uint32_t width, uint32_t height, uint16
 		return OPEN_IMAGE_ERROR;
 	}
 	float *gbuf[3] = { *data, *data, *data };
-	if (nsamples == 4) {
+	if (nsamples == 2 || nsamples >= 4) {
 		siril_log_message(_("Alpha channel is ignored.\n"));
 	}
-	if ((nsamples == 3) || (nsamples == 4)) {
+	if (nsamples >= 3) {
 		gbuf[1] = *data + npixels;
 		gbuf[2] = *data + npixels * 2;
 	}
@@ -302,14 +300,14 @@ static int readtifstrip32uint(TIFF* tif, uint32_t width, uint32_t height, uint16
 			}
 			for (size_t i = 0; i < width * nrow; i++) {
 				if (color == PHOTOMETRIC_MINISWHITE) {
-					*gbuf[RLAYER]++ = USHRT_MAX_SINGLE - (buf[i * nsamples + 0] / (float) UINT32_MAX);
+					*gbuf[RLAYER]++ = 1.f - (buf[i * nsamples + 0] / (float) UINT32_MAX);
 				} else {
 					*gbuf[RLAYER]++ = buf[i * nsamples + 0] / (float) UINT32_MAX;
 				}
-				if ((nsamples == 3) || (nsamples == 4)) {
+				if (nsamples >= 3) {
 					if (color == PHOTOMETRIC_MINISWHITE) {
-						*gbuf[GLAYER]++ = USHRT_MAX_SINGLE - (buf[i * nsamples + 1] / (float) UINT32_MAX);
-						*gbuf[BLAYER]++ = USHRT_MAX_SINGLE - (buf[i * nsamples + 2] / (float) UINT32_MAX);
+						*gbuf[GLAYER]++ = 1.f - (buf[i * nsamples + 1] / (float) UINT32_MAX);
+						*gbuf[BLAYER]++ = 1.f - (buf[i * nsamples + 2] / (float) UINT32_MAX);
 					} else {
 						*gbuf[GLAYER]++ = buf[i * nsamples + 1] / (float) UINT32_MAX;
 						*gbuf[BLAYER]++ = buf[i * nsamples + 2] / (float) UINT32_MAX;
@@ -318,8 +316,7 @@ static int readtifstrip32uint(TIFF* tif, uint32_t width, uint32_t height, uint16
 			}
 			break;
 		case PLANARCONFIG_SEPARATE:
-			if (nsamples >= 3)		//don't need to read the alpha
-				nsamples = 3;
+			nsamples = nsamples >= 3 ? 3 : 1;	//don't need to read the alpha
 			for (int j = 0; j < nsamples; j++) {	//loop on the layer
 				if (TIFFReadEncodedStrip(tif, TIFFComputeStrip(tif, row, j),
 						buf, nrow * scanline) < 0) {
@@ -329,7 +326,7 @@ static int readtifstrip32uint(TIFF* tif, uint32_t width, uint32_t height, uint16
 				}
 				for (size_t i = 0; i < width * nrow; i++) {
 					if (color == PHOTOMETRIC_MINISWHITE) {
-						*gbuf[j]++ = USHRT_MAX_SINGLE - (buf[i] / (float) UINT32_MAX);
+						*gbuf[j]++ = 1.f - (buf[i] / (float) UINT32_MAX);
 					} else {
 						*gbuf[j]++ = buf[i] / (float) UINT32_MAX;
 					}
@@ -345,7 +342,7 @@ static int readtifstrip32uint(TIFF* tif, uint32_t width, uint32_t height, uint16
 	return retval;
 }
 
-static int readtif8bits(TIFF* tif, uint32_t width, uint32_t height, uint16_t nsamples, uint16_t color, WORD **data) {
+static int readtif8bits(TIFF* tif, uint32_t width, uint32_t height, uint16_t nsamples, WORD **data) {
 	int retval = nsamples;
 
 	size_t npixels = (size_t)width * height;
@@ -355,10 +352,10 @@ static int readtif8bits(TIFF* tif, uint32_t width, uint32_t height, uint16_t nsa
 		return OPEN_IMAGE_ERROR;
 	}
 	WORD *gbuf[3] = { *data, *data, *data };
-	if (nsamples == 4) {
+	if (nsamples == 2 || nsamples >= 4) {
 		siril_log_message(_("Alpha channel is ignored.\n"));
 	}
-	if ((nsamples == 3) || (nsamples == 4)) {
+	if (nsamples >= 3) {
 		gbuf[1] = *data + npixels;
 		gbuf[2] = *data + npixels * 2;
 	}
@@ -370,19 +367,10 @@ static int readtif8bits(TIFF* tif, uint32_t width, uint32_t height, uint16_t nsa
 			for (int j = 0; j < height; j++) {
 				int istart = j * width;
 				for (int i = 0; i < width; i++) {
-					if (color == PHOTOMETRIC_MINISWHITE) {
-						*gbuf[RLAYER]++ = UCHAR_MAX - (WORD)TIFFGetR(raster[istart + i]);
-					} else {
-						*gbuf[RLAYER]++ = (WORD)TIFFGetR(raster[istart + i]);
-					}
-					if ((nsamples == 3) || (nsamples == 4)) {
-						if (color == PHOTOMETRIC_MINISWHITE) {
-							*gbuf[GLAYER]++ = UCHAR_MAX - (WORD)TIFFGetG(raster[istart + i]);
-							*gbuf[BLAYER]++ = UCHAR_MAX - (WORD)TIFFGetB(raster[istart + i]);
-						} else {
-							*gbuf[GLAYER]++ = (WORD)TIFFGetG(raster[istart + i]);
-							*gbuf[BLAYER]++ = (WORD)TIFFGetB(raster[istart + i]);
-						}
+					*gbuf[RLAYER]++ = (WORD)TIFFGetR(raster[istart + i]);
+					if (nsamples >= 3) {
+						*gbuf[GLAYER]++ = (WORD)TIFFGetG(raster[istart + i]);
+						*gbuf[BLAYER]++ = (WORD)TIFFGetB(raster[istart + i]);
 					}
 				}
 			}
@@ -493,7 +481,7 @@ int readtif(const char *name, fits *fit, gboolean force_float, gboolean verbose)
 	switch(nbits){
 		case 8:
 			/* High level functions in readtif8bits: should read every 8-bit TIFF file */
-			retval = readtif8bits(tif, width, height, nsamples, color, &data);
+			retval = readtif8bits(tif, width, height, nsamples, &data);
 			break;
 
 		case 16:
