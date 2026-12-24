@@ -16348,16 +16348,10 @@ int process_mask_threshold(int nb) {
 
 	mask_thresh_data *data = calloc(1, sizeof(mask_thresh_data));
 
-	// Adjust parameter ranges if necessary ([0-1] will always work)
-	if (maxrange > 1.f) {
-		data->min_val = lo >= 1.f ? lo : lo * maxrange;
-		data->max_val = hi >= 1.f ? hi : hi * maxrange;
-		data->range = fr >= 1.f ? fr : fr * maxrange;
-	} else {
-		data->min_val = lo;
-		data->max_val = hi;
-		data->range = fr;
-	}
+	// mask_threshold() scales the limits if they are in [0, 1]
+	data->min_val = lo;
+	data->max_val = hi;
+	data->range = fr >= 1.f ? fr : fr * maxrange;
 
 	struct generic_mask_args *args = calloc(1, sizeof(struct generic_mask_args));
 	args->fit =  gfit;

@@ -1140,13 +1140,14 @@ int mask_threshold(fits *fit, float min_val, float max_val, float feather_width)
 	float actual_feather = feather_width;
 
 	// Scale range and feather values if normalized but mask is 8 or 16 bit
+	const gboolean max_is_normalized = max_val < 1.f || (max_val == 1.f && min_val < 1.f);
 	if (fit->mask->bitpix == 8) {
 		if (actual_min < 1.f) actual_min = min_val * UCHAR_MAX;
-		if (actual_max < 1.f) actual_max = max_val * UCHAR_MAX;
+		if (max_is_normalized) actual_max = max_val * UCHAR_MAX;
 		actual_feather = feather_width * UCHAR_MAX;
 	} else if (fit->mask->bitpix == 16) {
 		if (actual_min < 1.f) actual_min = min_val * USHRT_MAX;
-		if (actual_max < 1.f) actual_max = max_val * USHRT_MAX;
+		if (max_is_normalized) actual_max = max_val * USHRT_MAX;
 		actual_feather = feather_width * USHRT_MAX;
 	}
 	// bitpix == 32: all values already in [0,1], no scaling needed
