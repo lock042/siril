@@ -711,6 +711,19 @@ int flis_canvas_fit_to_layers(gboolean include_invisible);
 int flis_canvas_crop(const rectangle *area, gboolean crop_layers);
 
 /**
+ * flis_canvas_rotate_layers:
+ * @angle: degrees, clockwise.
+ * @first: (out): first history record of the operation, 0 if none.
+ * @last: (out): last one.
+ *
+ * Rotate the pixels and the position of all layers around the centre of the
+ * canvas, whose size does not change.  The caller saves the undo entry, with
+ * pixels, and holds the stack writer lock.  On failure some layers may already
+ * be rotated.
+ */
+int flis_canvas_rotate_layers(double angle, gint64 *first, gint64 *last);
+
+/**
  * flis_canvas_couple_undo:
  *
  * Tie the undo entry the caller saved for one of the operations above, except

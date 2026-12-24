@@ -4316,6 +4316,101 @@ int flis_canvas_rotate(double angle) {
     return 0;
 }
 
+/* One layer of flis_canvas_rotate_layers(), done with the hook of the rotation
+ * of a single layer so that the history replays exactly this.  That rotation
+ * is around the centre of the layer: the rest of the move goes in @moves. */
+static int rotate_layer_around(flis_layer_t *lay, double angle, double pivot_x,
+                               double pivot_y, GString *moves, gint64 *record) {
+    int ret = 1;
+    fits *pix = calloc(1, sizeof(fits));
+    struct rotation_args *op = new_rotation_args();
+    layermask_t *lmask = lay->lmask ? layermask_clone(lay->lmask) : NULL;
+    if (!pix || !op || (lay->lmask && !lmask)) {
+        PRINT_ALLOC_ERR;
+        goto end;
+    }
+    if (copyfits(lay->fit, pix, CP_DEEPCOPY | CP_ALLOC, -1))
+        goto end;
+    op->area = (rectangle){ 0, 0, (int)pix->rx, (int)pix->ry };
+    op->angle = angle;
+    op->interpolation = OPENCV_LANCZOS4;
+    op->cropped = 0;    /* expand to the bounding box */
+    op->clamp = TRUE;
+    gint x = lay->position_x, y = lay->position_y;
+    const double rad = angle * M_PI / 180.0;
+    const double dx = x + 0.5 * pix->rx - pivot_x;
+    const double dy = y + 0.5 * pix->ry - pivot_y;
+    struct generic_img_args args = {
+        .fit = pix, .user = op, .max_threads = com.max_thread,
+        .layer_pos_x = &x, .layer_pos_y = &y, .layer_lmask = &lmask,
+    };
+    if (rotation_image_hook(&args, pix, com.max_thread))
+        goto end;
+
+    const gint new_x = (gint)lround(pivot_x + dx * cos(rad) - dy * sin(rad) - 0.5 * pix->rx);
+    const gint new_y = (gint)lround(pivot_y + dx * sin(rad) + dy * cos(rad) - 0.5 * pix->ry);
+    nde_state pre = { .pix = pix, .pos_x = lay->position_x,
+                      .pos_y = lay->position_y, .has_pos = TRUE };
+    fits_swap_all_except_rwlock(lay->fit, pix);
+    layermask_t *old = lay->lmask;
+    lay->lmask = lmask;
+    lmask = old;
+    lay->position_x = new_x;
+    lay->position_y = new_y;
+    flis_layer_touch_modified(lay);
+
+    gchar *summary = rotation_log_hook(op, SUMMARY);
+    nde_capture_req req = {
+        .op          = &op_desc_rotation,
+        .user        = op,
+        .summary     = summary,
+        .tier        = NDE_DERIVE,
+        .scope       = NDE_DERIVE,
+        .target_item = lay->item_id,
+        .pre         = &pre,
+    };
+    *record = nde_capture(&req);
+    g_free(summary);
+    flis_moves_add(moves, lay, new_x - x, new_y - y);
+    ret = 0;
+end:
+    layermask_free(lmask);
+    if (op)
+        free_rotation_args(op);
+    if (pix) {
+        clearfits(pix);
+        free(pix);
+    }
+    return ret;
+}
+
+int flis_canvas_rotate_layers(double angle, gint64 *first, gint64 *last) {
+    *first = *last = 0;
+    if (nde_edit_at_refuses_op(_("Rotating the canvas"))) return 1;
+    if (!is_current_image_flis() || !com.uniq || !com.uniq->layers) return 1;
+    const double pivot_x = 0.5 * flis_canvas_rx();
+    const double pivot_y = 0.5 * flis_canvas_ry();
+    const rectangle selection = com.selection;  /* changed by the hook */
+    GString *moves = g_string_new(NULL);
+    int ret = 0;
+    for (GSList *l = com.uniq->layers; l && !ret; l = l->next) {
+        flis_layer_t *lay = (flis_layer_t *)l->data;
+        if (!lay || !lay->fit) continue;
+        gint64 id = 0;
+        ret = rotate_layer_around(lay, angle, pivot_x, pivot_y, moves, &id);
+        if (!*first)
+            *first = id;
+    }
+    if (ret)
+        siril_log_error(_("Canvas rotate: failed to rotate layer pixels.\n"));
+    com.selection = selection;
+    *last = flis_moves_record("canvas.rotate", moves, _("Rotate canvas"));
+    if (!*first)
+        *first = *last;
+    gui_iface.flis_invalidate_composite();
+    return ret;
+}
+
 static int flis_canvas_mirror_axis(gboolean vertical, gboolean horizontal) {
     if (nde_edit_at_refuses_op(_("Mirroring the canvas"))) return 1;
     if (!is_current_image_flis() || !com.uniq || !com.uniq->layers) return 1;

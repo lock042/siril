@@ -2827,6 +2827,34 @@ Test(nde_replay, a_moved_layer_stays_in_place) {
 	gfit = NULL;
 }
 
+/* The pixels of all the layers rotated around the centre of the canvas, as the
+ * canvas dialog does. */
+Test(nde_replay, rotating_the_layers_with_the_canvas_replays) {
+	flis_layer_t *lay = canvas_fixture();                               /* (20,30) */
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);
+	const gint64 stretch = last_record_of(op_desc_asinh.id);
+	gint64 first = 0, last = 0;
+	cr_assert_eq(flis_canvas_rotate_layers(90., &first, &last), 0);
+	cr_assert_eq(lay->fit->rx, 48u);
+	cr_assert_eq(lay->fit->ry, 64u);
+	/* centre at (2,4) from that of the canvas, so (-4,2) or (4,-2) now */
+	cr_assert(lay->position_x == 22 || lay->position_x == 30, "got %d", lay->position_x);
+	const gint x = lay->position_x, y = lay->position_y;
+	cr_assert_eq(first, last_record_of("geometry.rotation"));
+	cr_assert_eq(last, last_record_of("canvas.rotate"));
+	fits expected = { 0 };
+	copyfits(lay->fit, &expected, CP_DEEPCOPY | CP_ALLOC, -1);
+	amend_ok(stretch, "beta=25;offset=0;human=0;clip_mode=1");
+	cr_assert_eq(lay->fit->rx, 48u);
+	amend_ok(stretch, "beta=10;offset=0;human=0;clip_mode=1");
+	cr_assert_eq(lay->position_x, x, "got %d, not %d", lay->position_x, x);
+	cr_assert_eq(lay->position_y, y, "got %d, not %d", lay->position_y, y);
+	assert_pixels_bit_exact(lay->fit, &expected, "rotation with the canvas");
+	clearfits(&expected);
+	nde_history_attach(NULL);
+	gfit = NULL;
+}
+
 /* A canvas change is repeated only for the layers whose history had begun. */
 Test(nde_replay, a_canvas_change_before_the_first_step_is_not_repeated) {
 	flis_layer_t *lay = canvas_fixture();

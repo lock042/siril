@@ -7095,59 +7095,6 @@ static void canvas_dialog_reset_pending(struct canvas_dialog *cd) {
 	cd->drag_mode = CDRAG_NONE;
 }
 
-/* For every layer: resample its pixel data by -pending_angle around the
- * layer's own centre, then reposition the (now larger) layer so its
- * centre sits at the original-centre rotated around the canvas centre
- * by -pending_angle.  Net effect: each layer is rigidly rotated by
- * -pending_angle around the canvas centre — pixel content and position
- * stay in sync, so layers that previously tiled still tile after the
- * rotation.
- *
- * Sign convention: pending_angle (canvas rotate, +CW visually as the
- * handle traces) means layers must move and re-render at -pending_angle
- * visually (i.e. CCW for +pending_angle).  In both Siril's
- * verbose_rotate_image API (+ = CW visually, matching the menu's
- * "Rotate 90° clockwise" wired to angle = 90) AND our standard y-down
- * rotation matrix (+ = CW visually), the value we want to pass for the
- * direction "CCW visually" is therefore -pending_angle.  Both pixel
- * and position rotation use the same -pending_angle, keeping them in
- * lock-step.
- *
- * Returns 0 on success, non-zero (with an error logged) on any pixel-
- * rotation failure (e.g. OOM); the caller's undo step lets the user
- * revert. */
-static int canvas_dialog_rotate_layers_pixels(double pivot_x, double pivot_y,
-                                                double pending_angle_deg) {
-	if (fabs(pending_angle_deg) < 1e-9 || !com.uniq || !com.uniq->layers)
-		return 0;
-	double rot_angle_deg = -pending_angle_deg;
-	double rot_rad = rot_angle_deg * M_PI / 180.0;
-	double c = cos(rot_rad), s = sin(rot_rad);
-	for (GSList *l = com.uniq->layers; l; l = l->next) {
-		flis_layer_t *lay = (flis_layer_t *)l->data;
-		if (!lay || !lay->fit) continue;
-		double old_lcx = (double)lay->position_x + 0.5 * (double)lay->fit->rx;
-		double old_lcy = (double)lay->position_y + 0.5 * (double)lay->fit->ry;
-		rectangle area = { 0, 0, (int)lay->fit->rx, (int)lay->fit->ry };
-		/* uncropped (= 0) so the layer expands to the rotated bbox;
-		 * clamp on so float layers don't wrap on overshoot. */
-		if (rotate_image_with_lmask(lay->fit, &lay->lmask, area, rot_angle_deg,
-		                            OPENCV_LANCZOS4, 0, TRUE) != 0) {
-			siril_log_error(_("Canvas rotate: failed to rotate layer pixels.\n"));
-			return 1;
-		}
-		double dx = old_lcx - pivot_x;
-		double dy = old_lcy - pivot_y;
-		double new_lcx = pivot_x + dx * c - dy * s;
-		double new_lcy = pivot_y + dx * s + dy * c;
-		lay->position_x = (gint)lround(new_lcx - 0.5 * (double)lay->fit->rx);
-		lay->position_y = (gint)lround(new_lcy - 0.5 * (double)lay->fit->ry);
-		flis_layer_touch_modified(lay);
-	}
-	gui_iface.flis_invalidate_composite();
-	return 0;
-}
-
 /* Combined apply: resize (move + dim change) then resample each layer's
  * pixel data + reposition it around the NEW canvas centre, all under
  * one full-pixel undo entry so the user can undo back to the pre-Apply
@@ -7186,6 +7133,7 @@ static int canvas_apply_hook(struct generic_layer_args *args) {
 		? undo_save_flis_multi_layer(com.uniq->layers, _("Adjust canvas"))
 		: undo_save_flis_multi_layer_props(com.uniq->layers, _("Adjust canvas"));
 
+	gint64 resize_id = 0;
 	if (want_resize) {
 		/* Canvas-moves-by-(cx,cy) ⇒ layer-shifts-by-the-opposite, so
 		 * layers visually stay put.  flis_canvas_resize adds its dx/dy
@@ -7195,12 +7143,15 @@ static int canvas_apply_hook(struct generic_layer_args *args) {
 			return 1;
 		if (!undo_ret)
 			flis_canvas_couple_undo();
+		resize_id = nde_history_last_record_for_item(-1);
 	}
 	if (want_rotate) {
-		double pivot_x = 0.5 * (double)flis_canvas_rx();
-		double pivot_y = 0.5 * (double)flis_canvas_ry();
-		if (canvas_dialog_rotate_layers_pixels(pivot_x, pivot_y,
-		                                        a->angle) != 0) {
+		/* A canvas turning by the angle sees the layers turn the other way. */
+		gint64 first = 0, last = 0;
+		int rotate_ret = flis_canvas_rotate_layers(-a->angle, &first, &last);
+		if (!undo_ret)
+			undo_tag_top_nde_record_range(resize_id ? resize_id : first, last);
+		if (rotate_ret) {
 			/* A mid-loop failure leaves some layers already rotated —
 			 * refresh the display anyway so it doesn't show stale
 			 * pixels (the end idle skips invalidation on failure). */

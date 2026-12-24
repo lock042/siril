@@ -40,6 +40,7 @@ siril-1.5.0
 * Fixed the region preview of the unpurple filter using the wrong part of the star mask
 * Fixed undo, redo and opening another image not being handled while a history step is being edited
 * Fixed layers jumping back to an earlier position when editing their history after moving them or rotating or mirroring the canvas
+* Fixed the rotation done in the canvas dialog being lost when editing an earlier step of the history
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
