@@ -570,6 +570,7 @@ static gpointer export_sequence(gpointer ptr) {
 #endif
 			default:
 				fprintf(stderr, "Case not handled, should not happen.\n");
+				retval = -1;
 				seqwriter_release_memory();
 				goto free_and_reset_progress_bar;
 		}
@@ -593,7 +594,8 @@ free_and_reset_progress_bar:
 	switch (args->output) {
 		case EXPORT_FITSEQ:
 			if (fitseq_file) {
-				fitseq_close_file(fitseq_file);
+				if (fitseq_close_file(fitseq_file) && !retval)
+					retval = -1;
 				free(fitseq_file);
 			}
 			break;
@@ -601,7 +603,8 @@ free_and_reset_progress_bar:
 			if (ser_file) {
 				if (timestamp)
 					ser_convertTimeStamp(ser_file, timestamp);
-				ser_write_and_close(ser_file);
+				if (ser_write_and_close(ser_file) && !retval)
+					retval = -1;
 				free(ser_file);
 			}
 			g_slist_free_full(timestamp, (GDestroyNotify) g_date_time_unref);
@@ -614,7 +617,8 @@ free_and_reset_progress_bar:
 		case EXPORT_WEBM_VP9:
 #ifdef HAVE_FFMPEG
 			if (mp4_file) {
-				mp4_close(mp4_file, aborted);
+				if (mp4_close(mp4_file, aborted) && !retval && !aborted)
+					retval = -1;
 				free(mp4_file);
 			}
 #endif
