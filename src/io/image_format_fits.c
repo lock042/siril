@@ -1598,7 +1598,7 @@ int readfits_partial(const char *filename, int layer, fits *fit,
 		report_fits_error(status);
 		status = 0;
 		fits_close_file(fit->fptr, &status);
-		return status;
+		return 1;
 	}
 
 	manage_bitpix(fit->fptr, &(fit->bitpix), &(fit->orig_bitpix));
@@ -1742,8 +1742,10 @@ int readfits_partial_all_layers(const char *filename, fits *fit, const rectangle
 		report_fits_error(status);
 		status = 0;
 		fits_close_file(fit->fptr, &status);
-		return status;
+		return 1;
 	}
+
+	manage_bitpix(fit->fptr, &(fit->bitpix), &(fit->orig_bitpix));
 
 	if (fit->naxis == 3 && fit->naxes[2] == 1)
 		fit->naxis = 2;
@@ -1787,8 +1789,8 @@ int readfits_partial_all_layers(const char *filename, fits *fit, const rectangle
 					fit->bitpix, fit->pdata[layer], layer, area);
 			if (status) {
 				report_fits_error(status);
-				status = 0;
-				fits_close_file(fit->fptr, &status);
+				int close_status = 0;
+				fits_close_file(fit->fptr, &close_status);
 				/* realloc succeeded: olddata was already freed by realloc.
 				 * fit->data holds the live buffer, freed by the caller's
 				 * clearfits() on error. */
@@ -1815,8 +1817,8 @@ int readfits_partial_all_layers(const char *filename, fits *fit, const rectangle
 				fit->bitpix, fit->fpdata[layer], layer, area);
 			if (status) {
 				report_fits_error(status);
-				status = 0;
-				fits_close_file(fit->fptr, &status);
+				int close_status = 0;
+				fits_close_file(fit->fptr, &close_status);
 				/* realloc succeeded: olddata was already freed by realloc.
 				 * fit->fdata holds the live buffer, freed by the caller's
 				 * clearfits() on error. */
