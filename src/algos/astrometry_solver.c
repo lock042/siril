@@ -35,10 +35,12 @@
 #endif
 
 #include "algos/astrometry_solver.h"
+#include "algos/geometry.h"
 #include "algos/PSF.h"
 #include "algos/siril_wcs.h"
 #include "algos/star_finder.h"
 #include "core/gui_iface.h"
+#include "core/masks.h"
 #include "core/processing.h"
 #include "core/proto.h"
 #include "core/siril_log.h"
@@ -1087,6 +1089,12 @@ gpointer plate_solver(gpointer p) {
 		if (args->verbose)
 			siril_log_warning(_("Flipping image and updating astrometry data.\n"));
 		fits_flip_top_to_bottom(args->fit);
+		if (args->fit->mask && mirrorx_mask(args->fit->mask, args->fit->rx, args->fit->ry)) {
+			siril_log_error(_("Error mirroring mask\n"));
+			set_mask_active(args->fit, FALSE);
+			free_mask(args->fit->mask);
+			args->fit->mask = NULL;
+		}
 		// code also run in mirrorx:
 		if (!strcmp(args->fit->keywords.row_order, "BOTTOM-UP"))
 			sprintf(args->fit->keywords.row_order, "TOP-DOWN");

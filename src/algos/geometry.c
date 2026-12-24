@@ -358,7 +358,7 @@ static int rotate_mask_pi(mask_t *mask, int rx, int ry) {
 }
 
 // Helper function to mirror mask horizontally
-static int mirrorx_mask(mask_t *mask, int rx, int ry) {
+int mirrorx_mask(mask_t *mask, int rx, int ry) {
 	if (!mask || !mask->data) {
 		return 0;
 	}

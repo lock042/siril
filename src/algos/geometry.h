@@ -61,6 +61,7 @@ int crop_mask_hook(struct generic_img_args *args);
 int resample_mask_hook(struct generic_img_args *args);
 int rotation_mask_hook(struct generic_img_args *args);
 int mirrorx_mask_hook(struct generic_img_args *args);
+int mirrorx_mask(mask_t *mask, int rx, int ry);
 int mirrory_mask_hook(struct generic_img_args *args);
 
 /* Log hooks for generic_image_worker */

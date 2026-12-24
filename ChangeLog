@@ -110,6 +110,7 @@ siril-1.5.0
 * Fixed reading TIFF files that are min-is-white, grey with alpha, or have more than 4 channels
 * Fixed HEIF/AVIF images being skewed or corrupted when loaded
 * Fixed eqcrop not being undoable
+* Fixed the mask not being flipped along with the image after plate solving
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
