@@ -35,6 +35,7 @@
 #include "core/nde/nde_snapstore.h"
 #include "core/op_descriptor.h"
 #include "core/processing_thread.h"   /* processing_is_reserved_for_replay() */
+#include "core/proto.h"               /* stat_file() */
 #include "core/siril.h"
 #include "core/siril_log.h"
 #include "io/image_format_flis.h"
@@ -1742,6 +1743,11 @@ gboolean nde_operand_verify(const char *path, gint64 expect_size,
 }
 
 void nde_kv_add_operand(GString *kv, const char *path) {
+	/* Commands take names without extension: record the file that is read. */
+	image_type type;
+	char *real = NULL;
+	if (path && *path && !stat_file(path, &type, &real) && real && *real)
+		path = real;
 	nde_kv_add_str(kv, "operand_path", path ? path : "");
 	gint64 size = 0;
 	gchar *sha = nde_file_sha256(path, &size);
@@ -1750,6 +1756,7 @@ void nde_kv_add_operand(GString *kv, const char *path) {
 		nde_kv_add_int(kv, "operand_size", size);
 		g_free(sha);
 	}
+	free(real);
 }
 
 const char *nde_operand_get(GHashTable *kv) {
