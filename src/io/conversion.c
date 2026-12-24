@@ -770,13 +770,14 @@ gpointer convert_thread_worker(gpointer p) {
 	// sometimes we do create the file and sometimes the error is caught and we get convert.fatal_error to 1...
 	free(convert.output_fitseq);
 	free(convert.output_ser);
+	int retval = convert.fatal_error || args->nb_converted_files == 0;
 	args->update_GUI = TRUE;
 	if (!siril_add_idle(end_convert, args)) {
 		args->update_GUI = FALSE;
 		end_convert(args);
 	}
 
-	return NULL;
+	return GINT_TO_POINTER(retval);
 }
 
 static struct reader_seq_counter *get_new_read_counter() {
