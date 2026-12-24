@@ -640,6 +640,7 @@ static gboolean free_image_data_gui(gpointer p) {
 			view->buf_gbytes = NULL;
 		}
 		view->buf = NULL;
+		g_clear_pointer(&view->mask_pixels, g_bytes_unref);
 		view->buf_stride = 0;
 		view->buf_height = 0;
 		view->view_width = -1;
