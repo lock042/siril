@@ -47,12 +47,11 @@ static float evaluateNoiseOfCalibratedImage(fits *fit, fits *dark,
 	fits dark_tmp = { 0 }, fit_tmp = { 0 };
 	rectangle area = { 0 };
 
-	/* square of 512x512 in the center of the image */
-	int size = SQUARE_SIZE;
-	area.x = (fit->rx - size) / 2;
-	area.y = (fit->ry - size) / 2;
-	area.w = size;
-	area.h = size;
+	/* square of 512x512, or less if the image is smaller, in the center of the image */
+	area.w = min(SQUARE_SIZE, fit->rx);
+	area.h = min(SQUARE_SIZE, fit->ry);
+	area.x = (fit->rx - area.w) / 2;
+	area.y = (fit->ry - area.h) / 2;
 
 	ret = copyfits(dark, &dark_tmp, CP_ALLOC | CP_COPYA | CP_FORMAT, -1);
 	if (!ret) ret = copyfits(fit, &fit_tmp, CP_ALLOC | CP_COPYA | CP_FORMAT, -1);
