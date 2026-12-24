@@ -258,9 +258,10 @@ sequence * readseqfile(const char *name){
 				}
 				int index;
 				char buf0[256], buf1[256], buf2[256];
-				nb_tokens = sscanf(line + 3, "%d %255s %255s %255s\n",
-							&index,
-							buf0, buf1, buf2);
+				int pos_file = -1, pos_comet_file = -1;
+				nb_tokens = sscanf(line + 3, "%d %n%255s %255s %n%255s\n",
+							&index, &pos_file, buf0, buf1, &pos_comet_file, buf2);
+				g_strchomp(line);	// file names can contain spaces
 				if (nb_tokens < 1 || nb_tokens > 4) {
 					fprintf(stderr, "readseqfile: sequence file bad distortion param: %s\n", line);
 					goto error;
@@ -273,7 +274,7 @@ sequence * readseqfile(const char *name){
 						fprintf(stderr, "readseqfile: sequence file bad distortion param: %s\n", line);
 						goto error;
 					}
-					seq->distoparam[current_layer].filename = g_strdup(buf0);
+					seq->distoparam[current_layer].filename = g_strdup(line + 3 + pos_file);
 				}
 				if (index == DISTO_FILE_COMET) {
 					if (nb_tokens < 3) {
@@ -283,7 +284,7 @@ sequence * readseqfile(const char *name){
 					seq->distoparam[current_layer].velocity.x = (float)g_strtod(buf0, NULL);
 					seq->distoparam[current_layer].velocity.y = (float)g_strtod(buf1, NULL);
 					if (nb_tokens > 3) {
-						seq->distoparam[current_layer].filename = g_strdup(buf2);
+						seq->distoparam[current_layer].filename = g_strdup(line + 3 + pos_comet_file);
 					}
 				}
 				++i;
