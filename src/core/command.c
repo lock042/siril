@@ -5111,7 +5111,6 @@ int process_crop(int nb) {
 
 int process_rotate(int nb) {
 	gchar *end;
-	gui_iface.set_busy(TRUE);
 	int crop = 1;
 	gboolean has_selection = FALSE;
 	rectangle area = { 0, 0, gfit->rx, gfit->ry };
@@ -5184,7 +5183,6 @@ int process_rotate(int nb) {
 	struct rotation_args *params = new_rotation_args();
 	if (!params) {
 		PRINT_ALLOC_ERR;
-		gui_iface.set_busy(FALSE);
 		return CMD_ALLOC_ERROR;
 	}
 
@@ -5199,7 +5197,6 @@ int process_rotate(int nb) {
 	if (!args) {
 		PRINT_ALLOC_ERR;
 		free_rotation_args(params);
-		gui_iface.set_busy(FALSE);
 		return CMD_ALLOC_ERROR;
 	}
 
@@ -5212,6 +5209,7 @@ int process_rotate(int nb) {
 	args->command_updates_gfit = TRUE;
 	args->command = TRUE;
 
+	gui_iface.set_busy(TRUE);
 	if (!start_in_new_thread(generic_image_worker, args)) {
 		free_generic_img_args(args);
 		gui_iface.set_busy(FALSE);
