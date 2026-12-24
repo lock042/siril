@@ -71,6 +71,7 @@ siril-1.5.0
 * Fixed mask_threshold giving an empty mask with -hi=1
 * Fixed split -lab ignoring the color profile of the image
 * Fixed sequences with an apostrophe in their name not being loaded
+* Fixed denoise crashing on tiny images and never ending with -da3d on images without noise
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
