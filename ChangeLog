@@ -45,6 +45,7 @@ siril-1.5.0
 * Fixed a crash when using a mask with an operation that changes a 16-bit image to 32 bits, like fmul
 * Fixed operations with a mask decreasing 16-bit pixels by 1, even fully protected ones
 * Fixed the median filter leaving a black border around the image
+* Fixed the mask_from_lum command, which ran mask_from_channel instead
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

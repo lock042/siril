@@ -129,7 +129,7 @@ static command commands[] = {
 	{"mask_fmul", 1, "mask_fmul factor", process_mask_fmul, STR_FMUL_MASK, TRUE, REQ_CMD_SINGLE_IMAGE},
 	{"mask_from_channel", 1, "mask_from_channel -channel= {-bitdepth=} {-invert} {-autostretch} {\"-filename=\"}", process_mask_from_channel, STR_MASK_FROM_CHANNEL, TRUE, REQ_CMD_SINGLE_IMAGE},
 	{"mask_from_color", 4, "mask_from_color -cr= -cg= -cb= -tol=  {-lum_min} {-lum_max} {-fr} {-invert} {-bitdepth=}", process_mask_from_color, STR_MASK_FROM_COLOR, TRUE, REQ_CMD_SINGLE_IMAGE},
-	{"mask_from_lum", 1, "mask_from_lum {-even} {-human} {-rw=} {-gw=} {-bw=} {-invert} {-autostretch} {\"-filename=\"} {-bitdepth=}", process_mask_from_channel, STR_MASK_FROM_LUM, TRUE, REQ_CMD_SINGLE_IMAGE},
+	{"mask_from_lum", 0, "mask_from_lum {-even} {-human} {-rw=} {-gw=} {-bw=} {-invert} {-autostretch} {\"-filename=\"} {-bitdepth=}", process_mask_from_lum, STR_MASK_FROM_LUM, TRUE, REQ_CMD_SINGLE_IMAGE},
 	{"mask_from_stars", 1, "mask_from_stars channel -r= {-invert} {-feather=} {-bitdepth=}", process_mask_from_stars, STR_MASK_FROM_STARS, TRUE, REQ_CMD_SINGLE_IMAGE},
 	{"mask_invert", 0, "mask_invert", process_invert_mask, STR_INVERT_MASK, TRUE, REQ_CMD_SINGLE_IMAGE},
 	{"mask_threshold", 1, "mask_threshold {-lo=} {-hi=} {-fr=}", process_mask_threshold, STR_MASK_THRESHOLD, TRUE, REQ_CMD_SINGLE_IMAGE},
