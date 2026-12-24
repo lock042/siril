@@ -1313,6 +1313,13 @@ int pos_to_neg(fits *fit) {
 	return 0;
 }
 
+/* negative values can only be kept without gamma */
+static inline float ccm_power(float x, float power) {
+	if (power == 1.f)
+		return x;
+	return x > 0.f ? powf(x, 1.f / power) : 0.f;
+}
+
 void ccm_float(fits *fit, ccm matrix, float power) {
 	size_t npixels = fit->rx * fit->ry;
 #ifdef _OPENMP
@@ -1322,9 +1329,9 @@ void ccm_float(fits *fit, ccm matrix, float power) {
 		float r = fit->fpdata[RLAYER][i] * matrix[0][0] + fit->fpdata[GLAYER][i] * matrix[0][1] + fit->fpdata[BLAYER][i] * matrix[0][2];
 		float g = fit->fpdata[RLAYER][i] * matrix[1][0] + fit->fpdata[GLAYER][i] * matrix[1][1] + fit->fpdata[BLAYER][i] * matrix[1][2];
 		float b = fit->fpdata[RLAYER][i] * matrix[2][0] + fit->fpdata[GLAYER][i] * matrix[2][1] + fit->fpdata[BLAYER][i] * matrix[2][2];
-		fit->fpdata[RLAYER][i] = powf(r, 1.f / power);
-		fit->fpdata[GLAYER][i] = powf(g, 1.f / power);
-		fit->fpdata[BLAYER][i] = powf(b, 1.f / power);
+		fit->fpdata[RLAYER][i] = ccm_power(r, power);
+		fit->fpdata[GLAYER][i] = ccm_power(g, power);
+		fit->fpdata[BLAYER][i] = ccm_power(b, power);
 	}
 }
 
@@ -1339,9 +1346,9 @@ void ccm_ushort(fits *fit, ccm matrix, float power) {
 		float r = (float) fit->pdata[RLAYER][i] * matrix[0][0] + (float) fit->pdata[GLAYER][i] * matrix[0][1] + (float) fit->pdata[BLAYER][i] * matrix[0][2];
 		float g = (float) fit->pdata[RLAYER][i] * matrix[1][0] + (float) fit->pdata[GLAYER][i] * matrix[1][1] + (float) fit->pdata[BLAYER][i] * matrix[1][2];
 		float b = (float) fit->pdata[RLAYER][i] * matrix[2][0] + (float) fit->pdata[GLAYER][i] * matrix[2][1] + (float) fit->pdata[BLAYER][i] * matrix[2][2];
-		fit->pdata[RLAYER][i] = roundf_to_WORD(norm * powf(r * invnorm, 1.f / power));
-		fit->pdata[GLAYER][i] = roundf_to_WORD(norm * powf(g * invnorm, 1.f/ power));
-		fit->pdata[BLAYER][i] = roundf_to_WORD(norm * powf(b * invnorm, 1.f / power));
+		fit->pdata[RLAYER][i] = roundf_to_WORD(norm * ccm_power(r * invnorm, power));
+		fit->pdata[GLAYER][i] = roundf_to_WORD(norm * ccm_power(g * invnorm, power));
+		fit->pdata[BLAYER][i] = roundf_to_WORD(norm * ccm_power(b * invnorm, power));
 	}
 }
 

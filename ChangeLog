@@ -54,6 +54,7 @@ siril-1.5.0
 * Fixed the global registration without interpolation, which gave an unusable sequence
 * Fixed the log command giving a much darker result for 16-bit images than for 32-bit images
 * Fixed autoghs giving black or invalid images when the computed symmetry point is out of range
+* Fixed ccm giving invalid pixels with a power, and seqccm refusing -prefix= without a power
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

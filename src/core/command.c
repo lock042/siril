@@ -2963,10 +2963,10 @@ int process_ccm(int nb) {
 	}
 
 	// Parse power parameter (optional)
-	if (word[10 + offset]) {
+	if (nb > 10 + offset && !g_str_has_prefix(word[10 + offset], "-prefix=")) {
 		args->power = g_ascii_strtod(word[10 + offset], &end);
-		if (end == word[10 + offset] || args->power < 0.f || args->power > 10.f) {
-			siril_log_error(_("Invalid power %s, must be between 0.0 and 10.0: aborting.\n"), word[10 + offset]);
+		if (end == word[10 + offset] || !(args->power > 0.f) || args->power > 10.f) {
+			siril_log_error(_("Invalid power %s, must be greater than 0.0 and at most 10.0: aborting.\n"), word[10 + offset]);
 			free(prefix);
 			free_ccm_data(args);
 			return CMD_ARG_ERROR;
