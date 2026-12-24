@@ -202,6 +202,17 @@ if criterion_dep.found()
 
      test('undo_test', undo_exec)
 
+     if host_machine.system() != 'windows'
+          python_protocol_exec = executable('python_protocol_test',
+                           'python_protocol_test.c',
+                           dependencies : [siril_dep, criterion_dep],
+                           link_args : siril_link_arg,
+                           c_args : siril_c_flag,
+                           cpp_args : siril_cpp_flag)
+
+          test('python_protocol_test', python_protocol_exec)
+     endif
+
      streaks_exec = executable('streaks_test',
                            ['streaks_test.c', 'download_files.c'],
                            dependencies : [siril_dep, criterion_dep],

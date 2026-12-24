@@ -684,6 +684,12 @@ unpack_fail:
 #undef READ_STR
 }
 
+/* Answer with the shared memory made by handle_pixeldata_request() or
+ * handle_rawdata_request().  Without it they have already sent an error. */
+static gboolean send_shm_info(Connection *conn, const shared_memory_info_t *info) {
+	return !info || send_response(conn, STATUS_OK, (const char *)info, sizeof(*info));
+}
+
 /**
 * Process the received connection data
 */
@@ -843,10 +849,11 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 				shared_memory_info_t *info = handle_pixeldata_request(conn, gfit, region, as_preview, linked);
 				g_rw_lock_reader_unlock(&gfit->rwlock);
 				// Send shared memory info to Python
-				success = send_response(conn, STATUS_OK, (const char*)info, sizeof(*info));
+				success = send_shm_info(conn, info);
 				free(info);
 			} else {
-				siril_log_debug(_("Unexpected payload length %u received for GET_PIXELDATA\n"), payload_length);
+				const char* error_msg = _("Incorrect payload");
+				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 			}
 			break;
 		}
@@ -1096,10 +1103,11 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 				g_rw_lock_reader_lock(&gfit->rwlock);
 				shared_memory_info_t *info = handle_pixeldata_request(conn, gfit, region, as_preview, linked);
 				g_rw_lock_reader_unlock(&gfit->rwlock);
-				success = send_response(conn, STATUS_OK, (const char*)info, sizeof(*info));
+				success = send_shm_info(conn, info);
 				free(info);
 			} else {
-				siril_log_debug(_("Unexpected payload length %u received for GET_PIXELDATA_REGION\n"), payload_length);
+				const char* error_msg = _("Incorrect payload");
+				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 			}
 			break;
 		}
@@ -1764,7 +1772,6 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 				break;
 			}
-			printf("payload length: %d\n", payload_length);
 			if (payload_length != 22 && payload_length != 6) {
 				const char* error_msg = _("Incorrect payload");
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
@@ -1817,7 +1824,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 				}
 			}
 			shared_memory_info_t *info = handle_pixeldata_request(conn, fit, region, as_preview, linked);
-			success = send_response(conn, STATUS_OK, (const char*)info, sizeof(*info));
+			success = send_shm_info(conn, info);
 			free(info);
 			clearfits(fit);
 			free(fit);
@@ -1902,11 +1909,8 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 			if (with_pixels) {
 				rectangle region = (rectangle) {0, 0, fit->rx, fit->ry};
 				shared_memory_info_t *pixel_info = handle_pixeldata_request(conn, fit, region, as_preview, linked);
-				if (!pixel_info) {
-					const char* error_message = _("Pixel shared memory allocation error");
-					success = send_response(conn, STATUS_ERROR, error_message, strlen(error_message));
+				if (!pixel_info) // the error has already been sent
 					goto CLEANUP;
-				}
 				// Convert the values to BE
 				TO_BE64_INTO(pixel_info->size, pixel_info->size, size_t);
 				pixel_info->data_type = GUINT32_TO_BE(pixel_info->data_type);
@@ -1926,6 +1930,8 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 			}
 			if (header_size > 0) {
 				header_info = handle_rawdata_request(conn, fit->header, header_size);
+				if (!header_info)
+					goto CLEANUP;
 			}
 			if (header_info) {
 				// Convert the values to BE
@@ -1949,6 +1955,8 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 				unsigned char* profile_data = get_icc_profile_data(fit->icc_profile, &profile_size);
 				if (profile_data && profile_size > 0) {
 					icc_info = handle_rawdata_request(conn, profile_data, profile_size);
+					if (!icc_info)
+						goto CLEANUP;
 				}
 			}
 			if (icc_info) {
@@ -2129,7 +2137,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 				free_fitted_stars(stars);
 			if (!error_occurred) {
 				shared_memory_info_t *info = handle_rawdata_request(conn, allstars, total_size);
-				success = send_response(conn, STATUS_OK, (const char*)info, sizeof(*info));
+				success = send_shm_info(conn, info);
 				free(info);
 			}
 			g_free(allstars);
@@ -2191,7 +2199,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 
 			if (!error_occurred) {
 				shared_memory_info_t *info = handle_rawdata_request(conn, allsamples, total_size);
-				success = send_response(conn, STATUS_OK, (const char*)info, sizeof(*info));
+				success = send_shm_info(conn, info);
 				free(info);
 			}
 
@@ -2244,7 +2252,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 			g_rw_lock_reader_unlock(&gfit->rwlock);
 
 			shared_memory_info_t *info = handle_rawdata_request(conn, profile_data, profile_size);
-			success = send_response(conn, STATUS_OK, (const char*)info, sizeof(*info));
+			success = send_shm_info(conn, info);
 			free(info);
 			break;
 		}
@@ -2261,7 +2269,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 			unsigned char* profile_data = get_icc_profile_data(com.gui_icc.monitor, &profile_size);
 
 			shared_memory_info_t *info = handle_rawdata_request(conn, profile_data, profile_size);
-			success = send_response(conn, STATUS_OK, (const char*)info, sizeof(*info));
+			success = send_shm_info(conn, info);
 			free(info);
 			break;
 		}
@@ -2288,7 +2296,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 			guint32 length = strlen(fit->header) + 1;
 			shared_memory_info_t *info = handle_rawdata_request(conn, fit->header, length);
 			g_rw_lock_reader_unlock(&gfit->rwlock);
-			success = send_response(conn, STATUS_OK, (const char*)info, sizeof(*info));
+			success = send_shm_info(conn, info);
 			free(info);
 			break;
 		}
@@ -2341,7 +2349,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 			}
 			g_rw_lock_reader_unlock(&gfit->rwlock);
 			shared_memory_info_t *info = handle_rawdata_request(conn, buffer, total_length * sizeof(char));
-			success = send_response(conn, STATUS_OK, (const char*)info, sizeof(*info));
+			success = send_shm_info(conn, info);
 			free(info);
 			g_free(buffer);
 			break;
@@ -2366,7 +2374,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 
 			shared_memory_info_t *info = handle_rawdata_request(conn, fit->unknown_keys, length * sizeof(char));
 			g_rw_lock_reader_unlock(&gfit->rwlock);
-			success = send_response(conn, STATUS_OK, (const char*)info, sizeof(*info));
+			success = send_shm_info(conn, info);
 			free(info);
 			break;
 		}
@@ -2562,7 +2570,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 			if (payload_length == 8) {
 				total_size = GUINT64_FROM_BE(*(uint64_t*) payload);
 				shared_memory_info_t *info = handle_rawdata_request(conn, NULL, total_size);
-				success = send_response(conn, STATUS_OK, (const char*)info, sizeof(*info));
+				success = send_shm_info(conn, info);
 				free(info);
 
 			} else {
@@ -2750,7 +2758,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 					break;
 				}
 				shared_memory_info_t *info = handle_rawdata_request(conn, serialized, polygon_size);
-				success = send_response(conn, STATUS_OK, (const char*)info, sizeof(*info));
+				success = send_shm_info(conn, info);
 				g_free(serialized);
 				free(info);
 			} else {
@@ -2776,7 +2784,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 					success = send_response(conn, STATUS_NONE, error_msg, strlen(error_msg));
 				} else {
 					shared_memory_info_t *info = handle_rawdata_request(conn, serialized, polygon_list_size);
-					success = send_response(conn, STATUS_OK, (const char*)info, sizeof(*info));
+					success = send_shm_info(conn, info);
 					g_free(serialized);
 					free(info);
 				}
@@ -2841,7 +2849,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 			// Prepare data
 			guint32 length = strlen(fit->header) + 1;
 			shared_memory_info_t *info = handle_rawdata_request(conn, fit->header, length);
-			success = send_response(conn, STATUS_OK, (const char*)info, sizeof(*info));
+			success = send_shm_info(conn, info);
 			free(info);
 			clearfits(fit);
 			free(fit);
@@ -2992,11 +3000,8 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 			if (with_pixels) { // Add pixeldata as a shm region (if requested)
 				rectangle region = (rectangle) {0, 0, fit->rx, fit->ry};
 				shared_memory_info_t *info = handle_pixeldata_request(conn, fit, region, as_preview, linked);
-				if (!info) {
-					const char* error_message = _("Shared memory allocation error");
-					success = send_response(conn, STATUS_ERROR, error_message, strlen(error_message));
+				if (!info) // the error has already been sent
 					goto CLEANUP_FILE;
-				}
 				// Convert the values to BE
 				TO_BE64_INTO(info->size, info->size, size_t);
 				info->data_type = GUINT32_TO_BE(info->data_type);
@@ -3011,11 +3016,8 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 			// Add header here as another shm region (always)
 			guint32 headerlength = strlen(fit->header) + 1;
 			shared_memory_info_t *headerinfo = handle_rawdata_request(conn, fit->header, headerlength);
-			if (!headerinfo) {
-				const char* error_message = _("Shared memory allocation error");
-				success = send_response(conn, STATUS_ERROR, error_message, strlen(error_message));
+			if (!headerinfo) // the error has already been sent
 				goto CLEANUP_FILE;
-			}
 			// Convert the values to BE
 			TO_BE64_INTO(headerinfo->size, headerinfo->size, size_t);
 			headerinfo->data_type = GUINT32_TO_BE(headerinfo->data_type);
@@ -3031,11 +3033,8 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 				guint32 profile_size;
 				unsigned char* profile_data = get_icc_profile_data(fit->icc_profile, &profile_size);
 				shared_memory_info_t *info = handle_rawdata_request(conn, profile_data, profile_size);
-				if (!info) {
-					const char* error_message = _("Shared memory allocation error");
-					success = send_response(conn, STATUS_ERROR, error_message, strlen(error_message));
+				if (!info) // the error has already been sent
 					goto CLEANUP_FILE;
-				}
 				// Convert the values to BE
 				TO_BE64_INTO(info->size, info->size, size_t);
 				info->data_type = GUINT32_TO_BE(info->data_type);
@@ -3517,7 +3516,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 			guint32 length = strlen(log) + 1;
 			shared_memory_info_t *info = handle_rawdata_request(conn, log, length);
 			// Send data
-			success = send_response(conn, STATUS_OK, (const char*)info, sizeof(*info));
+			success = send_shm_info(conn, info);
 			// Clean up
 			free(info);
 			g_free(log);
@@ -3552,11 +3551,13 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 			guint32 profile_size = gfit->rx * gfit->ry * (gfit->mask->bitpix / 8);
 
 			shared_memory_info_t *info = handle_rawdata_request(conn, gfit->mask->data, profile_size);
-			info->width = (guint32) gfit->rx;
-			info->height = (guint32) gfit->ry;
-			info->data_type = (guint32) gfit->mask->bitpix; // "misuse" the data_type field for bitpix, this is a bit different to its use for image data
+			if (info) {
+				info->width = (guint32) gfit->rx;
+				info->height = (guint32) gfit->ry;
+				info->data_type = (guint32) gfit->mask->bitpix; // "misuse" the data_type field for bitpix, this is a bit different to its use for image data
+			}
 			g_rw_lock_reader_unlock(&gfit->rwlock);
-			success = send_response(conn, STATUS_OK, (const char*)info, sizeof(*info));
+			success = send_shm_info(conn, info);
 			free(info);
 			break;
 		}
