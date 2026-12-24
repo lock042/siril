@@ -1343,16 +1343,39 @@ int readxisf(const char* name, fits *fit, gboolean force_float) {
 /********************* JPEG IMPORT AND EXPORT *********************/
 
 #ifdef HAVE_LIBJPEG
+/* the default error handler of libjpeg calls exit() */
+struct siril_jpeg_error {
+	struct jpeg_error_mgr mgr;	// must be the first
+	jmp_buf jump;
+};
+
+static void siril_jpeg_error_exit(j_common_ptr cinfo) {
+	struct siril_jpeg_error *err = (struct siril_jpeg_error *)cinfo->err;
+	char message[JMSG_LENGTH_MAX];
+	(*cinfo->err->format_message)(cinfo, message);
+	siril_log_error(_("JPEG error: %s\n"), message);
+	longjmp(err->jump, 1);
+}
+
 int readjpg(const char* name, fits *fit){
 	struct jpeg_decompress_struct cinfo;
-	struct jpeg_error_mgr jerr;
+	struct siril_jpeg_error jerr;
+	WORD *volatile data = NULL;
 
 	FILE *f = g_fopen(name, "rb");
 	if (f == NULL) {
 		siril_log_error(_("Sorry but Siril cannot open the file: %s.\n"), name);
 		return OPEN_IMAGE_ERROR;
 	}
-	cinfo.err = jpeg_std_error(&jerr);
+	cinfo.err = jpeg_std_error(&jerr.mgr);
+	jerr.mgr.error_exit = siril_jpeg_error_exit;
+	cinfo.mem = NULL;
+	if (setjmp(jerr.jump)) {
+		jpeg_destroy_decompress(&cinfo);
+		free(data);
+		fclose(f);
+		return OPEN_IMAGE_ERROR;
+	}
 	jpeg_create_decompress(&cinfo);
 	jpeg_stdio_src(&cinfo, f);
 
@@ -1365,9 +1388,10 @@ int readjpg(const char* name, fits *fit){
 	jpeg_start_decompress(&cinfo);
 
 	size_t npixels = (size_t)cinfo.output_width * cinfo.output_height;
-	WORD *data = malloc(npixels * sizeof(WORD) * 3);
+	data = malloc(npixels * sizeof(WORD) * 3);
 	if (!data) {
 		PRINT_ALLOC_ERR;
+		jpeg_destroy_decompress(&cinfo);
 		fclose(f);
 		return OPEN_IMAGE_ERROR;
 	}
@@ -1428,9 +1452,9 @@ int readjpg(const char* name, fits *fit){
 		EmbedLen = 0;
 	}
 
-	fclose(f);
 	jpeg_finish_decompress(&cinfo);
 	jpeg_destroy_decompress(&cinfo);
+	fclose(f);
 
 	clearfits(fit);
 
@@ -1470,10 +1494,13 @@ int readjpg(const char* name, fits *fit){
 
 int savejpg(const char *name, fits *fit, int quality, gboolean verbose) {
 	struct jpeg_compress_struct cinfo;    // Basic info for JPEG properties.
-	struct jpeg_error_mgr jerr;           // In case of error.
+	struct siril_jpeg_error jerr;         // In case of error.
 
 	//## ALLOCATE AND INITIALIZE JPEG COMPRESSION OBJECT
-	cinfo.err = jpeg_std_error(&jerr);
+	cinfo.err = jpeg_std_error(&jerr.mgr);
+	jerr.mgr.error_exit = siril_jpeg_error_exit;
+	if (setjmp(jerr.jump))	// until the file is opened
+		return 1;
 	jpeg_create_compress(&cinfo);
 
 	char *filename = strdup(name);
@@ -1485,6 +1512,7 @@ int savejpg(const char *name, fits *fit, int quality, gboolean verbose) {
 	FILE *f = g_fopen(filename, "wb");
 	if (f == NULL) {
 		siril_log_error(_("Siril cannot create JPG file.\n"));
+		jpeg_destroy_compress(&cinfo);
 		free(filename);
 		return 1;
 	}
@@ -1503,6 +1531,7 @@ int savejpg(const char *name, fits *fit, int quality, gboolean verbose) {
 	void *dest = NULL;
 	JOCTET *profile = NULL;
 	unsigned int profile_len = 0;
+	int retval = 0;
 	cmsHTRANSFORM save_transform = NULL;
 	if (fit->color_managed && fit->icc_profile) {
 		void *buf = NULL;
@@ -1627,6 +1656,19 @@ int savejpg(const char *name, fits *fit, int quality, gboolean verbose) {
 		}
 	}
 	//## START COMPRESSION:
+	if (setjmp(jerr.jump)) {	// write errors for example
+		gui_iface.set_progress(PROGRESS_RESET, NULL);
+		siril_log_error(_("Could not save the file %s\n"), filename);
+		jpeg_destroy_compress(&cinfo);
+		fclose(f);
+		if (g_unlink(filename))
+			siril_log_debug("g_unlink() failed\n");
+		free(image_buffer);
+		free(filename);
+		free(profile);
+		free(dest);
+		return 1;
+	}
 	jpeg_start_compress(&cinfo, TRUE);
 
 	// Write the ICC profile, if the image is color managed
@@ -1655,17 +1697,19 @@ int savejpg(const char *name, fits *fit, int quality, gboolean verbose) {
 
 	//## FINISH COMPRESSION AND CLOSE FILE:
 	jpeg_finish_compress(&cinfo);
-
-	fclose(f);
+	if (fclose(f)) {
+		siril_log_error(_("Could not save the file %s\n"), filename);
+		retval = 1;
+	}
 	jpeg_destroy_compress(&cinfo);
 	free(image_buffer);
-	if (verbose)
+	if (verbose && !retval)
 		siril_log_message(_("Saving JPG: file %s, quality=%d%%, %ld layer(s), %ux%u pixels\n"),
 						filename, quality, fit->naxes[2], fit->rx, fit->ry);
 	free(filename);
 	free(profile);
 	free(dest);
-	return OPEN_IMAGE_OK;
+	return retval;
 }
 
 #endif	// HAVE_LIBJPEG
