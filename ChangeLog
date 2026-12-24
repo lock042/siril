@@ -122,6 +122,7 @@ siril-1.5.0
 * Fixed Python scripts not being told that an image could not be saved, and a crash when the shared memory is full
 * Fixed fixbanding, ddp and fdiv failing on 32-bit images when the output is set to 16 bits
 * Fixed BMP files with a color palette being opened as dark gray images
+* Fixed the 2-pass registration being reported as successful when the external reference can't be used
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

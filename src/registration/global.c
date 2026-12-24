@@ -1086,6 +1086,7 @@ int register_multi_step_global(struct registration_args *regargs) {
 		if (!nb_ref_stars || !ref_stars || nb_ref_stars < get_min_requires_stars(regargs->type)) {
 			siril_log_error(_("Not enough stars found in external reference image, aborting\n"));
 			clearfits(&ext_fit);
+			retval = 1;
 			goto free_all;
 		}
 		int status = 0;
@@ -1095,6 +1096,7 @@ int register_multi_step_global(struct registration_args *regargs) {
 				if (status) {
 				siril_log_error(_("Could not correct the external reference stars position with SIP coeffients\n"));
 				clearfits(&ext_fit);
+				retval = 1;
 				goto free_all;
 			}
 		}
@@ -1111,6 +1113,8 @@ int register_multi_step_global(struct registration_args *regargs) {
 		regargs->disto = init_disto_data(&regargs->distoparam, regargs->seq, NULL, regargs->driz != NULL, &status);
 		if (status) {
 			siril_log_error(_("Could not initialize distortion data, aborting\n"));
+			retval = 1;
+			goto free_all;
 		}
 		if (!regargs->disto) {
 			regargs->undistort = DISTO_UNDEF;
