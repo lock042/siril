@@ -122,3 +122,50 @@ Test(Sorting, MadUshort)
 		}
 	}
 }
+
+/* Areas are given from the top of the image, but rows are stored from the
+ * bottom.  The robust median has to look at the same pixels as statistics(). */
+#define AREA_RX 12
+#define AREA_RY 16
+Test(Statistics, RobustMedianArea) {
+	WORD wdata[AREA_RX * AREA_RY];
+	float fdata[AREA_RX * AREA_RY];
+	rectangle area = { .x = 3, .y = 2, .w = 5, .h = 4 };
+	for (int y = 0; y < AREA_RY; y++) {
+		for (int x = 0; x < AREA_RX; x++) {
+			int from_top = AREA_RY - 1 - y;
+			gboolean inside = x >= area.x && x < area.x + area.w &&
+				from_top >= area.y && from_top < area.y + area.h;
+			wdata[y * AREA_RX + x] = inside ? 1000 : 5000;
+			fdata[y * AREA_RX + x] = inside ? 0.1f : 0.5f;
+		}
+	}
+	com.max_thread = 1;
+
+	fits fit = { 0 };
+	fit.rx = fit.naxes[0] = AREA_RX;
+	fit.ry = fit.naxes[1] = AREA_RY;
+	fit.naxes[2] = 1;
+	fit.naxis = 2;
+	gfit = &fit;
+
+	fit.type = DATA_USHORT;
+	fit.bitpix = fit.orig_bitpix = USHORT_IMG;
+	fit.data = fit.pdata[0] = fit.pdata[1] = fit.pdata[2] = wdata;
+	imstats *stat = statistics(NULL, -1, &fit, 0, &area, STATS_BASIC, SINGLE_THREADED);
+	cr_assert(stat);
+	cr_expect_float_eq(stat->median, 1000., 1e-6);
+	free_stats(stat);
+	cr_expect_float_eq(robust_median_w(&fit, &area, 0, 0.f, 65535.f), 1000., 1.,
+			"16-bit: the median is not that of the area");
+
+	fit.type = DATA_FLOAT;
+	fit.bitpix = fit.orig_bitpix = FLOAT_IMG;
+	fit.fdata = fit.fpdata[0] = fit.fpdata[1] = fit.fpdata[2] = fdata;
+	stat = statistics(NULL, -1, &fit, 0, &area, STATS_BASIC, SINGLE_THREADED);
+	cr_assert(stat);
+	cr_expect_float_eq(stat->median, 0.1, 1e-4);
+	free_stats(stat);
+	cr_expect_float_eq(robust_median_f(&fit, &area, 0, 0.f, 1.f), 0.1, 1e-3,
+			"32-bit: the median is not that of the area");
+}

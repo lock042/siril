@@ -29,6 +29,7 @@ siril-1.5.0
 * Fixed the `-quality=` option of the `savejxl` command being ignored: images were always saved at the default quality of 94
 * Fixed an out-of-bounds read in two-pass global registration when no usable stars are found in any image
 * Fixed opening FITS sequences from another directory by resolving relative data paths from the .seq file's directory
+* Fixed the background reference of PCC and SPCC with a manual background area: it was partly measured in the vertically mirrored area
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

@@ -1198,9 +1198,10 @@ double robust_median_w(fits *fit, rectangle *area, int chan, float lower, float 
 	uint32_t x0, y0, x1,y1;
 	if (area) {
 		x0 = area->x;
-		y0 = area->y;
+		// areas are given from the top, rows are stored from the bottom
+		y0 = fit->ry - area->y - area->h;
 		x1 = area->x + area->w;
-		y1 = area->y + area->h;
+		y1 = y0 + area->h;
 	} else {
 		x0 = y0 = 0;
 		x1 = fit->rx;
