@@ -141,7 +141,7 @@ int mask_create_test(fits *fit, uint8_t bitpix) {
 		return 1;
 	}
 	fit->mask->bitpix = bitpix;
-	fit->mask->data = malloc(fit->rx * fit->ry * bitpix);
+	fit->mask->data = malloc((size_t)fit->rx * fit->ry * (bitpix / 8));
 	if (!fit->mask->data) {
 		PRINT_ALLOC_ERR;
 		return 1;
@@ -201,7 +201,7 @@ int mask_create_ones_like(fits *fit, uint8_t bitpix) {
 		return 1;
 	}
 	fit->mask->bitpix = bitpix;
-	fit->mask->data = malloc(fit->rx * fit->ry * bitpix);
+	fit->mask->data = malloc((size_t)fit->rx * fit->ry * (bitpix / 8));
 	if (!fit->mask->data) {
 		PRINT_ALLOC_ERR;
 		return 1;
@@ -254,7 +254,7 @@ int mask_create_zeroes_like(fits *fit, uint8_t bitpix) {
 		return 1;
 	}
 	fit->mask->bitpix = bitpix;
-	fit->mask->data = calloc(fit->rx * fit->ry, bitpix);
+	fit->mask->data = calloc((size_t)fit->rx * fit->ry, bitpix / 8);
 	if (!fit->mask->data) {
 		PRINT_ALLOC_ERR;
 		return 1;
@@ -283,7 +283,7 @@ int mask_create_from_channel(fits *fit, fits *source, int chan, uint8_t bitpix) 
 		return 1;
 	}
 	fit->mask->bitpix = bitpix;
-	fit->mask->data = malloc(fit->rx * fit->ry * bitpix);
+	fit->mask->data = malloc((size_t)fit->rx * fit->ry * (bitpix / 8));
 	if (!fit->mask->data) {
 		PRINT_ALLOC_ERR;
 		return 1;
@@ -878,7 +878,7 @@ int mask_create_from_stars(fits *fit, float n_fwhm, uint8_t bitpix) {
 
 	fit->mask->bitpix = bitpix;
 	size_t npixels = fit->rx * fit->ry;
-	fit->mask->data = calloc(npixels, bitpix);
+	fit->mask->data = calloc(npixels, bitpix / 8);
 	if (!fit->mask->data) {
 		PRINT_ALLOC_ERR;
 		free(fit->mask);
