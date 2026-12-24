@@ -6723,7 +6723,7 @@ int process_seq_resample(int nb) {
 				free(args->prefix);
 				args->prefix = strdup(value);
 			}
-			else if (g_str_has_prefix(word[1], "-height=")) {
+			else if (g_str_has_prefix(word[i], "-height=")) {
 				char *current = word[i] + 8, *end;
 				double toY = g_ascii_strtod(current, &end);
 				if (toY < 10) {
@@ -6735,7 +6735,7 @@ int process_seq_resample(int nb) {
 				}
 				args->scale = toY / (double) seq->ry;
 			}
-			else if (g_str_has_prefix(word[1], "-width=")) {
+			else if (g_str_has_prefix(word[i], "-width=")) {
 				char *current = word[i] + 7, *end;
 				double toX = g_ascii_strtod(current, &end);
 				if (toX < 10) {
@@ -6746,7 +6746,7 @@ int process_seq_resample(int nb) {
 					return CMD_ARG_ERROR;
 				}
 				args->scale = toX / (double) seq->rx;
-			} else if (g_str_has_prefix(word[1], "-maxdim=")) {
+			} else if (g_str_has_prefix(word[i], "-maxdim=")) {
 				char *current = word[i] + 8, *end;
 				double maxdim = g_ascii_strtoull(current, &end, 10);
 				if (maxdim < 10) {
@@ -6756,7 +6756,7 @@ int process_seq_resample(int nb) {
 						free(args->prefix);
 					return CMD_ARG_ERROR;
 				}
-				if (gfit->rx > gfit->ry) {
+				if (seq->rx > seq->ry) {
 					args->scale = maxdim / (double) seq->rx;
 				} else {
 					args->scale = maxdim / (double) seq->ry;
