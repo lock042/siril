@@ -154,9 +154,9 @@ static void compute_factors_from_estimators(struct stacking_args *args, int ref_
 #ifdef DEBUG_NORM
 	siril_log_debug("Normalization coeeficients\n");
 #endif
-	int reglayer = (args->reglayer > -1) ? args->reglayer : 1;
+	int reglayer = (args->reglayer > -1 && args->reglayer < nb_layers) ? args->reglayer : 1;
 	for (int layer = 0; layer < nb_layers; ++layer) {
-		int reflayer = (args->equalizeRGB) ? reglayer : layer;
+		int reflayer = (args->equalizeRGB && nb_layers == 3) ? reglayer : layer;
 		for (int i = 0; i < args->nb_images_to_stack; ++i) {
 			switch (args->normalize) {
 				default:
