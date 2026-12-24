@@ -381,12 +381,6 @@ int process_satu(int nb) {
 		return CMD_GENERIC_ERROR;
 	}
 
-	char log[90];
-	sprintf(log, "Color saturation %d%%, threshold %.2f",
-		round_to_int(coeff * 100.0), background_factor);
-	gfit->history = g_slist_append(gfit->history, g_strdup(log));
-	siril_log_message(_("%s\n"), log);
-
 	return CMD_OK;
 }
 
@@ -1556,11 +1550,6 @@ static int gauss_image_hook(struct generic_img_args *args, fits *fit, int thread
 	// Perform the Gaussian blur
 	int retval = unsharp(fit, data->sigma, 0.0, TRUE);
 
-	// Add to history
-	char log[90];
-	sprintf(log, "Gaussian filtering, sigma: %.2f", data->sigma);
-	fit->history = g_slist_append(fit->history, g_strdup(log));
-
 	return retval;
 }
 
@@ -1959,14 +1948,6 @@ int process_epf(int nb) {
 	args->max_threads = com.max_thread;
 	args->for_preview = FALSE;
 	args->for_roi = FALSE;
-
-	char log[90];
-	if (filter == EP_BILATERAL) {
-		sprintf(log, "Bilateral filtering, d: %.2f, sigma(color): %.2f, sigma(spatial): %.2f, modulation: %.2f", d, sigma_col, sigma_space, mod);
-	} else {
-		sprintf(log, "Guided filtering, d: %.2f, sigma: %.2f, modulation: %.2f", d, sigma_col, mod);
-	}
-	gfit->history = g_slist_append(gfit->history, g_strdup(log));
 
 	if (!start_in_new_thread(generic_image_worker, args)) {
 		free_generic_img_args(args);
@@ -2724,11 +2705,6 @@ static int unsharp_cmd_image_hook(struct generic_img_args *args, fits *fit, int 
 
 	// Perform the unsharp mask operation
 	int retval = unsharp(fit, data->sigma, data->multi, TRUE);
-
-	// Add to history
-	char log[90];
-	sprintf(log, "Unsharp filtering, sigma: %.2f, coefficient: %.2f", data->sigma, data->multi);
-	fit->history = g_slist_append(fit->history, g_strdup(log));
 
 	return retval;
 }
@@ -3705,13 +3681,6 @@ int process_mtf(int nb) {
 	siril_log_message(_("Applying MTF with values %f, %f, %f\n"),
 		params.shadows, params.midtones, params.highlights);
 
-	// Add to history
-	char log[90];
-	sprintf(log, "%s transfer (%.3f, %.4f, %.3f)",
-			inverse ? "Inverse midtones" : "Midtones",
-			params.shadows, params.midtones, params.highlights);
-	gfit->history = g_slist_append(gfit->history, g_strdup(log));
-
 	return CMD_OK;
 }
 
@@ -4348,11 +4317,6 @@ int process_asinh(int nb) {
 		siril_log_error(_("Asinh stretch failed\n"));
 		return CMD_GENERIC_ERROR;
 	}
-
-	char log[90];
-	sprintf(log, "Asinh stretch (amount: %.1f, offset: %.1f, human: %s)", beta, offset, human_luminance ? "yes" : "no");
-	gfit->history = g_slist_append(gfit->history, g_strdup(log));
-	siril_log_message(log);
 
 	return CMD_OK;
 }
@@ -7149,17 +7113,6 @@ static int thresh_image_hook(struct generic_img_args *args, fits *fit, int threa
 	if (data->type == THRESH_BOTH || data->type == THRESH_HI) {
 		threshhi(fit, data->hi);
 	}
-
-	// Add to history
-	char log[90];
-	if (data->type == THRESH_BOTH) {
-		sprintf(log, "Image clamped to [%d, %d]", data->lo, data->hi);
-	} else if (data->type == THRESH_LO) {
-		sprintf(log, "Image clamped to [%d, max]", data->lo);
-	} else {
-		sprintf(log, "Image clamped to [min, %d]", data->hi);
-	}
-	fit->history = g_slist_append(fit->history, g_strdup(log));
 
 	return 0;
 }

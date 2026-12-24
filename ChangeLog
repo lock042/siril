@@ -41,6 +41,7 @@ siril-1.5.0
 * Fixed scripts continuing and reporting a success after a failed operation when run with siril-cli
 * Fixed a possible crash and wrong values in HISTORY with the ght, invght, modasinh, invmodasinh and linstretch commands
 * Fixed the asinh and satu commands sometimes reporting a failure after a success
+* Fixed the epf command aborting Siril with its default parameters, and duplicate lines in HISTORY after some commands
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
