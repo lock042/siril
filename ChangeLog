@@ -49,6 +49,7 @@ siril-1.5.0
 * Fixed masks being rebuilt from the wrong state of the image when editing the history
 * Fixed editing the history of 8-bit images giving different results, and their history and 8-bit masks being damaged when saved
 * Fixed star masks changing when editing the history after another star detection
+* Fixed an ICC profile being assigned to the image by a failed photometric color calibration
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

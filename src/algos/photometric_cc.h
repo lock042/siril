@@ -58,6 +58,7 @@ struct photometric_cc_data {
 	gboolean have_effective;
 	float eff_kw[3];
 	float eff_bg[3];
+	cmsHPROFILE new_profile;	// for an image without profile, set if the calibration succeeds
 	/* v2 replay: eff_kw/eff_bg were present in the record and may be applied
 	 * as a FALLBACK when the recompute cannot run (no embedded catalogue, no
 	 * network).  Distinct from have_effective, which short-circuits the whole

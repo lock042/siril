@@ -874,10 +874,8 @@ static int get_pcc_white_balance_coeffs(struct photometric_cc_data *args, float 
 		}
 	} else {
 		profile = siril_color_profile_linear_from_color_profile(com.icc.working_standard);
-		if (fit_is_current_image(fit)) {
-			current_image_set_icc_profile(copyICCProfile(profile));
-			current_image_color_manage(profile != NULL);
-		}
+		// assigned to the image if the calibration succeeds
+		args->new_profile = copyICCProfile(profile);
 	}
 	if (xyzprofile && profile) {
 		transform = cmsCreateTransformTHR(com.icc.context_single,
@@ -1162,6 +1160,11 @@ int photometric_cc(struct photometric_cc_data *args) {
 			}
 */
 			invalidate_stats_from_fit(args->fit);
+			if (args->new_profile && fit_is_current_image(args->fit)) {
+				current_image_set_icc_profile(args->new_profile);
+				current_image_color_manage(TRUE);
+				args->new_profile = NULL;
+			}
 		}
 	} else {
 		gui_iface.set_progress(PROGRESS_DONE, _("Photometric Color Calibration failed"));
@@ -1174,6 +1177,8 @@ int photometric_cc(struct photometric_cc_data *args) {
 void free_photometric_cc_data(void *p) {
 	struct photometric_cc_data *data = (struct photometric_cc_data *)p;
 	g_free(data->datalink_path);
+	if (data->new_profile)
+		cmsCloseProfile(data->new_profile);
 	free(data);
 }
 
