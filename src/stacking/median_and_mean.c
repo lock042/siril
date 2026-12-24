@@ -1616,8 +1616,12 @@ static int stack_mean_or_median(struct stacking_args *args, gboolean is_mean) {
 		data = &data_pool[data_idx];
 
 		/**** Step 2: load image data for the corresponding image block ****/
-		retval = stack_read_block_data(args, my_block, data, naxes, itype, data_idx);
-		if (retval) continue;
+		// not directly in retval, it would erase the error of another thread
+		int read_retval = stack_read_block_data(args, my_block, data, naxes, itype, data_idx);
+		if (read_retval) {
+			retval = read_retval;
+			continue;
+		}
 
 #if defined _OPENMP && defined STACK_DEBUG
 		{
