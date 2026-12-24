@@ -648,7 +648,7 @@ gboolean check_for_cosme_file_sanity(GFile *file) {
 	GDataInputStream *data_input = g_data_input_stream_new(input_stream);
 	while ((line = g_data_input_stream_read_line_utf8(data_input, NULL,
 				NULL, NULL))) {
-		if (!g_str_has_prefix(line, "P ") && !g_str_has_prefix(line, "C ")
+		if (!g_str_has_prefix(line, "P ") && !g_str_has_prefix(line, "L ")
 				&& !g_str_has_prefix(line, "C ")
 				&& !g_str_has_prefix(line, "#")) {
 			g_free(line);
