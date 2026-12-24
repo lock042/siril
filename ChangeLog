@@ -56,6 +56,7 @@ siril-1.5.0
 * Fixed autoghs giving black or invalid images when the computed symmetry point is out of range
 * Fixed ccm giving invalid pixels with a power, and seqccm refusing -prefix= without a power
 * Fixed the conversion of masks from 32 to 16 bits, which gave a wrong mask
+* Fixed mask_from_channel not inverting the mask with -autostretch
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

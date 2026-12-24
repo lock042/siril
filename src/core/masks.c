@@ -1545,7 +1545,7 @@ int mask_from_channel_hook(struct generic_mask_args *args) {
 		retval = mask_create_from_channel(fit, fit, data->channel, data->bitpix);
 
 		if (!retval && data->invert) {
-			retval = mask_invert(args->fit);
+			retval = mask_invert(fit);
 		}
 		if (fit != args->fit) {
 			if (args->fit->mask)
