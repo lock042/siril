@@ -5042,6 +5042,13 @@ int process_resample(int nb) {
 	return CMD_OK;
 }
 
+/* tells if an area read from arguments, in display coordinates, is in the image */
+static gboolean area_is_in_image(const rectangle *area, const fits *fit) {
+	return area->x >= 0 && area->y >= 0 && area->w > 0 && area->h > 0 &&
+		area->x < fit->rx && area->w <= (int)fit->rx - area->x &&
+		area->y < fit->ry && area->h <= (int)fit->ry - area->y;
+}
+
 int process_crop(int nb) {
 	if (gui_iface.is_preview_active()) {
 		siril_log_message(_("It is impossible to crop the image when a filter with preview session is active. "
@@ -5067,7 +5074,7 @@ int process_crop(int nb) {
 				siril_log_message(_("Crop: width and height must be greater than 0.\n"));
 				return CMD_ARG_ERROR;
 			}
-			if (area.x + area.w > gfit->rx || area.y + area.h > gfit->ry) {
+			if (!area_is_in_image(&area, gfit)) {
 				siril_log_message(_("Crop: width and height, respectively, must be less than %d and %d.\n"), gfit->rx, gfit->ry);
 				return CMD_ARG_ERROR;
 			}
@@ -7609,8 +7616,7 @@ int process_ffill(int nb) {
 			area.w = g_ascii_strtoull(word[4], &endw, 10);
 			area.h = g_ascii_strtoull(word[5], &endh, 10);
 			if (endx == word[2] || endy == word[3] || endw == word[4]
-				|| endh == word[5] || (area.w + area.x > gfit->rx)
-				|| (area.h + area.y > gfit->ry)) {
+				|| endh == word[5] || !area_is_in_image(&area, gfit)) {
 				siril_log_message(_("Wrong parameters.\n"));
 				return CMD_ARG_ERROR;
 			}
@@ -8249,8 +8255,7 @@ int process_fill(int nb) {
 			area.w = g_ascii_strtoull(word[4], &endw, 10);
 			area.h = g_ascii_strtoull(word[5], &endh, 10);
 			if (endx == word[2] || endy == word[3] || endw == word[4]
-				|| endh == word[5] || (area.w + area.x > gfit->rx)
-				|| (area.h + area.y > gfit->ry)) {
+				|| endh == word[5] || !area_is_in_image(&area, gfit)) {
 				siril_log_message(_("Wrong parameters.\n"));
 				return CMD_ARG_ERROR;
 			}
@@ -12784,7 +12789,8 @@ int process_boxselect(int nb){
 		siril_log_error(_("Please specify x, y, w and h, aborting\n"));
 		return CMD_ARG_ERROR;
 	}
-	if (x+w > gfit->rx || y+h > gfit->ry) {
+	const rectangle area = { x, y, w, h };
+	if (!area_is_in_image(&area, gfit)) {
 		siril_log_message(_("The provided coordinates are outside the dimension of the currently loaded image (%d x %d).\n"), gfit->rx, gfit->ry);
 		return CMD_ARG_ERROR;
 	}
