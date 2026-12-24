@@ -740,7 +740,6 @@ int mask_create_from_image(fits *fit, gchar *filename, int chan, uint8_t bitpix,
 		if (result) {
 			gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Mask creation failed"),
 								_("Failed to create mask."));
-			destroy_mtf_data(gi_data);
 			clearfits(source);
 			free(source);
 			return 1;
@@ -1536,7 +1535,6 @@ int mask_from_channel_hook(struct generic_mask_args *args) {
 			if (result) {
 				gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Mask creation failed"),
 									_("Failed to create mask."));
-				destroy_mtf_data(gi_data);
 				clearfits(ffit);
 				free(ffit);
 				return 1;
@@ -1615,7 +1613,6 @@ int mask_from_lum_hook(struct generic_mask_args *args) {
 			if (result) {
 				gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Mask creation failed"),
 									_("Failed to create mask."));
-				destroy_mtf_data(gi_data);
 				clearfits(ffit);
 				free(ffit);
 				return 1;
