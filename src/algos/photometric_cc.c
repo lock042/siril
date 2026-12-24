@@ -1027,6 +1027,11 @@ static int get_pcc_white_balance_coeffs(struct photometric_cc_data *args, float 
 Gets bg, min and max values per channel and sets the chennel with middle bg value
 */
 int get_stats_coefficients(fits *fit, rectangle *area, float *bg, float t0, float t1) {
+	if (area && (area->x < 0 || area->y < 0 ||
+			area->x + area->w > fit->rx || area->y + area->h > fit->ry)) {
+		siril_log_error(_("Error: the background area is not entirely inside the image.\n"));
+		return 1;
+	}
 	// we cannot use compute_all_channels_statistics_single_image because of the area
 	siril_log_message(_("Computing background reference with tolerance +%.2fσ / -%.2fσ.\n"), t1, -t0);
 	for (int chan = 0; chan < 3; chan++) {
