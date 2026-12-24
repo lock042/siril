@@ -108,6 +108,13 @@ option('arch_native',
  description : 'Enable -march=native optimization'
 )
 
+option('x86_level',
+ type : 'combo',
+ choices : ['v1', 'v2', 'v3'],
+ value : 'v1',
+ description : 'Oldest x86-64 processors supported: v1 = all (compiler default), v2 = SSE4.2 (2008-2011), v3 = AVX2 and FMA (2013-2015)'
+)
+
 option('flatpak-id',
  type : 'string',
  value : '',

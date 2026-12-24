@@ -21,6 +21,7 @@
 #include "algos/PSF.h"
 #include "algos/star_finder.h"
 #include "algos/statistics.h"
+#include "core/fast_math.h"
 #include "core/gui_iface.h"
 #include "core/masks.h"
 #include "core/processing.h"
@@ -1175,8 +1176,8 @@ int mask_threshold(fits *fit, float min_val, float max_val, float feather_width)
 					float t_lo = (v - feather_lo) * inv_feather;
 					float t_hi = (feather_hi - v) * inv_feather;
 
-					t_lo = fminf(fmaxf(t_lo, 0.f), 1.f);
-					t_hi = fminf(fmaxf(t_hi, 0.f), 1.f);
+					t_lo = clamp01f(t_lo);
+					t_hi = clamp01f(t_hi);
 
 					t_lo = t_lo * t_lo * (3.f - 2.f * t_lo);
 					t_hi = t_hi * t_hi * (3.f - 2.f * t_hi);

@@ -63,7 +63,7 @@ int round_down_to_multiple(int value, int multiple);
 
 // Static inline functions
 // RGB clipping modes
-static inline void rgbblend(blend_data *data, float* r, float* g, float* b, float m_CB) {
+static inline void rgbblend(const blend_data *data, float* r, float* g, float* b, float m_CB) {
     // load channel components
     float sf0 = data->sf[0], sf1 = data->sf[1], sf2 = data->sf[2];
     float tf0 = data->tf[0], tf1 = data->tf[1], tf2 = data->tf[2];
@@ -92,7 +92,7 @@ static inline void rgbblend(blend_data *data, float* r, float* g, float* b, floa
 
     // candidate and limited value
     float candidate = (1.0f - tfmax) / safe_d;       // safe even when original d==0 due to safe_d
-    float limited   = fminf(m_CB, candidate);
+    float limited   = candidate < m_CB ? candidate : m_CB;
 
     // final k = full_mask ? limited : m_CB  (blend)
     float k = full_mask * limited + (1.0f - full_mask) * m_CB;
