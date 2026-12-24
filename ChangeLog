@@ -64,6 +64,7 @@ siril-1.5.0
 * Added multipoint registration (for planetary, lunar and solar use) (!1034)
 * Removed original Starnet C interface (now covered by the new python script) (!tbc)
 * Added static autostretch mode to keep display stretch parameters fixed across images
+* The display is refreshed 1.3 to 4 times as fast, the most with the autostretch (!tbc)
 * Improve speed of extract_thumbnail_from_fits (!1066)
 * Improved à trous wavelets tool: better strength control, per-scale denoising, faster (!1049, !1085)
 * Improved the Curves tool with the VeraLux engine: R, G, B, L*, chroma and saturation curves, Akima splines, luminance range masking and non-destructive stages (!983)

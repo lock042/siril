@@ -30,6 +30,7 @@
 #include "core/fits_region.h"
 #include "core/gui_iface.h"
 #include "core/icc_profile.h"
+#include "core/display_remap.h"
 #include "core/processing.h"
 #include "core/proto.h"
 #include "core/siril.h"
@@ -72,6 +73,8 @@ static cmsBool identical = FALSE;
 /* remap index data, an index for each layer */
 static float last_pente;
 static display_mode last_mode;
+static WORD last_lo, last_hi;
+static gboolean last_cut_over;
 
 /* STF (auto-stretch) data */
 static gboolean stf_computed = FALSE; // Flag to know if STF parameters are available
@@ -748,6 +751,54 @@ static void apply_rainbow(guchar *data, gsize npix) {
 	}
 }
 
+/* Pixels of a tile: the w × h pixels of @fit from column x0 and display row y0,
+ * reduced by 2^mip, i.e. each output pixel is the average of a block of source
+ * pixels.  The curve is applied to the source pixels, so that averaging is done
+ * on what would be displayed and preserves the stretch.
+ *
+ * Used by the main thread and by the worker.  They hold no lock and touch no
+ * view/tile/gui state: everything comes in as parameters. */
+static void fill_tile_gray(const fits *fit, int vport, int x0, int y0, int w, int h,
+                           int mip, const display_curve *curve,
+                           guchar *data, int out_w, int out_h) {
+	BYTE *line = malloc(DISPLAY_BLOCK_SCRATCH(w) + out_w);
+	if (!line) {
+		memset(data, 0, (size_t)out_w * out_h * 4);
+		return;
+	}
+	/* the scratch space goes first, it needs the alignment */
+	BYTE *v = line + DISPLAY_BLOCK_SCRATCH(w);
+	for (int oy = 0; oy < out_h; oy++) {
+		display_remap_block_row(fit, vport, x0, y0, w, h, oy, mip, curve, line, v);
+		display_pack_grey(v, (guint32 *)data + (size_t)oy * out_w, out_w);
+	}
+	free(line);
+}
+
+/* The optional ICC transform is applied to the reduced picture: averaging first
+ * is a small approximation, but the error is far smaller than that of the
+ * downsampling itself and it saves 4^mip × the transforms. */
+static void fill_tile_rgb(const fits *fit, int x0, int y0, int w, int h,
+                          int mip, const display_curve *curve, cmsHTRANSFORM icc_tf,
+                          guchar *data, int out_w, int out_h) {
+	BYTE *line = malloc(DISPLAY_BLOCK_SCRATCH(w) + (size_t)out_w * 3);
+	if (!line) {
+		memset(data, 0, (size_t)out_w * out_h * 4);
+		return;
+	}
+	BYTE *lb = line + DISPLAY_BLOCK_SCRATCH(w);
+	for (int oy = 0; oy < out_h; oy++) {
+		for (int c = 0; c < 3; c++)
+			display_remap_block_row(fit, c, x0, y0, w, h, oy, mip, curve, line, lb + c * out_w);
+		if (icc_tf)
+			cmsDoTransformLineStride(icc_tf,
+				lb, lb, out_w, 1, out_w * 3, out_w * 3, out_w, out_w);
+		display_pack_rgb(lb, lb + out_w, lb + 2 * out_w,
+				(guint32 *)data + (size_t)oy * out_w, out_w);
+	}
+	free(line);
+}
+
 /* Apply the LUT + flags to a tile rect of a gray (R/G/B) viewport and
  * build a fresh texture from a freshly-malloc'd byte buffer.  The
  * texture's GBytes owns the bytes via a free function, so when the
@@ -758,10 +809,7 @@ static void apply_rainbow(guchar *data, gsize npix) {
  * upload (the assertion that fires inside gdk_memory_convert). */
 static gboolean materialise_tile_gray(struct image_view *view, const fits *fit, int vport,
                                        int tx, int ty, int mip,
-                                       const BYTE *lut, gboolean hd_mode,
-                                       gboolean inverted, gboolean cut_over,
-                                       WORD remap_lo, WORD remap_hi) {
-	(void) remap_hi; (void) cut_over; (void) remap_lo;
+                                       const display_curve *curve) {
 	int x0, y0, tw, th, tex_w, tex_h;
 	tile_dims_padded(view, tx, ty, &x0, &y0, &tw, &th, &tex_w, &tex_h);
 	if (tex_w <= 0 || tex_h <= 0) return TRUE;  /* empty edge tile */
@@ -773,7 +821,6 @@ static gboolean materialise_tile_gray(struct image_view *view, const fits *fit, 
 	 * texture is handed to GSK at this reduced size; the snapshot rect stays
 	 * in image-space coords so the existing display_matrix transform works
 	 * unchanged and GSK upscales the small texture into the image-space rect. */
-	const int step = 1 << mip;
 	const int out_w = MAX(1, tex_w >> mip);
 	const int out_h = MAX(1, tex_h >> mip);
 	const gsize tile_bytes = (gsize)out_w * out_h * 4;
@@ -789,76 +836,7 @@ static gboolean materialise_tile_gray(struct image_view *view, const fits *fit, 
 	guchar *data = malloc(tile_bytes);
 	if (!data) return FALSE;
 
-	const int img_w = view->buf_stride / 4;
-	const int img_h = view->buf_height;
-	const WORD *src   = fit->pdata[vport];
-	const float *fsrc = fit->fpdata[vport];
-	const guint hd_max = gui.hd_remap_max;
-
-	if (mip == 0) {
-		for (int dy = 0; dy < tex_h; dy++) {
-			/* display row (y0+dy) → image row (img_h-1-(y0+dy)).  This
-			 * is the y-flip the legacy remap performs at fill time.
-			 * Guard rows (dy in [th, tex_h)) sample from the next
-			 * tile's image rows — same source data the neighbour would
-			 * render, so the per-tile mipmap pyramids agree at the
-			 * boundary. */
-			const int iy = img_h - 1 - (y0 + dy);
-			guint32 *row_out = (guint32 *)(data + (size_t)dy * out_w * 4);
-			for (int dx = 0; dx < tex_w; dx++) {
-				const int ix = x0 + dx;
-				const size_t si = (size_t)iy * img_w + ix;
-				BYTE val;
-				if (fit->type == DATA_USHORT) {
-					const WORD sv = src[si];
-					val = hd_mode ? lut[(guint)sv * hd_max / USHRT_MAX] : lut[sv];
-				} else {
-					val = hd_mode
-						? lut[float_to_max_range(fsrc[si], hd_max)]
-						: lut[roundf_to_WORD(fsrc[si] * USHRT_MAX_SINGLE)];
-				}
-				if (inverted) val = UCHAR_MAX - val;
-				row_out[dx] = ((guint32)val << 16) | ((guint32)val << 8) | val;
-			}
-		}
-	} else {
-		/* Box-average path.  Each output pixel sums up to step*step
-		 * LUT-applied source values, then divides by the actual count
-		 * (smaller at the right/bottom edge when tex_w/h isn't a
-		 * multiple of step). */
-		for (int oy = 0; oy < out_h; oy++) {
-			guint32 *row_out = (guint32 *)(data + (size_t)oy * out_w * 4);
-			for (int ox = 0; ox < out_w; ox++) {
-				unsigned sum = 0;
-				int count = 0;
-				for (int sy = 0; sy < step; sy++) {
-					const int dy = oy * step + sy;
-					if (dy >= tex_h) break;
-					const int iy = img_h - 1 - (y0 + dy);
-					for (int sx = 0; sx < step; sx++) {
-						const int dx = ox * step + sx;
-						if (dx >= tex_w) break;
-						const int ix = x0 + dx;
-						const size_t si = (size_t)iy * img_w + ix;
-						BYTE val;
-						if (fit->type == DATA_USHORT) {
-							const WORD sv = src[si];
-							val = hd_mode ? lut[(guint)sv * hd_max / USHRT_MAX] : lut[sv];
-						} else {
-							val = hd_mode
-								? lut[float_to_max_range(fsrc[si], hd_max)]
-								: lut[roundf_to_WORD(fsrc[si] * USHRT_MAX_SINGLE)];
-						}
-						if (inverted) val = UCHAR_MAX - val;
-						sum += val;
-						count++;
-					}
-				}
-				const BYTE avg = count > 0 ? (BYTE)(sum / count) : 0;
-				row_out[ox] = ((guint32)avg << 16) | ((guint32)avg << 8) | avg;
-			}
-		}
-	}
+	fill_tile_gray(fit, vport, x0, y0, tex_w, tex_h, mip, curve, data, out_w, out_h);
 
 	/* The new GBytes owns `data` — when the texture's last reference
 	 * drops (anywhere from this scope to many frames later, once GSK is
@@ -884,22 +862,16 @@ static gboolean materialise_tile_gray(struct image_view *view, const fits *fit, 
 
 /* Apply the per-channel LUTs and optional ICC transform to a tile rect of
  * the RGB composite viewport.  Same fresh-buffer-each-call pattern as
- * materialise_tile_gray — see that function for the rationale.  idx[c]
- * is the LUT slot to use for channel c (the dispatcher mirrors remap()'s
- * target_index logic so HISTEQ / linked-STF / linear modes correctly
- * read slot 0 instead of stale per-channel slots). */
+ * materialise_tile_gray — see that function for the rationale. */
 static gboolean materialise_tile_rgb(struct image_view *view, const fits *fit,
                                       int tx, int ty, int mip,
-                                      const BYTE * const idx[3],
-                                      gboolean hd_mode,
-                                      gboolean inverted,
+                                      const display_curve *curve,
                                       cmsHTRANSFORM icc_tf) {
 	int x0, y0, tw, th, tex_w, tex_h;
 	tile_dims_padded(view, tx, ty, &x0, &y0, &tw, &th, &tex_w, &tex_h);
 	if (tex_w <= 0 || tex_h <= 0) return TRUE;
 
 	struct image_tile *tile = &view->tiles[ty * view->tile_cols + tx];
-	const int step = 1 << mip;
 	const int out_w = MAX(1, tex_w >> mip);
 	const int out_h = MAX(1, tex_h >> mip);
 	const gsize tile_bytes = (gsize)out_w * out_h * 4;
@@ -912,86 +884,7 @@ static gboolean materialise_tile_rgb(struct image_view *view, const fits *fit,
 	guchar *data = malloc(tile_bytes);
 	if (!data) return FALSE;
 
-	/* Per-row scratch for the three byte channels (optionally ICC-
-	 * transformed in-place).  Sized to the OUTPUT width so the ICC
-	 * transform at mip>0 runs once per averaged pixel rather than once per
-	 * source pixel — averaging-then-ICC is a small approximation vs ICC-
-	 * then-averaging, but the perceptual error is far smaller than the
-	 * downsampling itself and saves 4^mip× ICC calls.  At mip=0 it
-	 * matches the legacy semantics exactly. */
-	BYTE *lb = malloc((size_t)out_w * 3);
-	if (!lb) {
-		free(data);
-		return FALSE;
-	}
-	BYTE *lb_r = lb;
-	BYTE *lb_g = lb + out_w;
-	BYTE *lb_b = lb + 2 * out_w;
-
-	const int img_w = view->buf_stride / 4;
-	const int img_h = view->buf_height;
-	const guint hd_max = gui.hd_remap_max;
-
-	for (int oy = 0; oy < out_h; oy++) {
-		guint32 *row_out = (guint32 *)(data + (size_t)oy * out_w * 4);
-
-		for (int ox = 0; ox < out_w; ox++) {
-			unsigned sum[3] = { 0, 0, 0 };
-			int count = 0;
-			for (int sy = 0; sy < step; sy++) {
-				const int dy = oy * step + sy;
-				if (dy >= tex_h) break;
-				const int iy = img_h - 1 - (y0 + dy);
-				for (int sx = 0; sx < step; sx++) {
-					const int dx = ox * step + sx;
-					if (dx >= tex_w) break;
-					const int ix = x0 + dx;
-					const size_t si = (size_t)iy * img_w + ix;
-					for (int c = 0; c < 3; c++) {
-						/* Mirror remap()'s indexing exactly — the LUT
-						 * already encodes lo/hi, cut_over, and the
-						 * display curve, so just look the source pixel
-						 * up directly.  No remap_lo subtraction; no
-						 * cut_over branch. */
-						BYTE val;
-						if (fit->type == DATA_USHORT) {
-							const WORD sv = fit->pdata[c][si];
-							val = hd_mode
-								? idx[c][(guint)sv * hd_max / USHRT_MAX]
-								: idx[c][sv];
-						} else {
-							const float fv = fit->fpdata[c][si];
-							val = hd_mode
-								? idx[c][float_to_max_range(fv, hd_max)]
-								: idx[c][roundf_to_WORD(fv * USHRT_MAX_SINGLE)];
-						}
-						if (inverted) val = UCHAR_MAX - val;
-						sum[c] += val;
-					}
-					count++;
-				}
-			}
-			if (count > 0) {
-				lb_r[ox] = (BYTE)(sum[0] / count);
-				lb_g[ox] = (BYTE)(sum[1] / count);
-				lb_b[ox] = (BYTE)(sum[2] / count);
-			} else {
-				lb_r[ox] = lb_g[ox] = lb_b[ox] = 0;
-			}
-		}
-
-		if (icc_tf)
-			cmsDoTransformLineStride(icc_tf,
-				lb, lb, out_w, 1, out_w * 3, out_w * 3, out_w, out_w);
-
-		for (int ox = 0; ox < out_w; ox++) {
-			row_out[ox] = ((guint32)lb_r[ox] << 16)
-				| ((guint32)lb_g[ox] << 8)
-				|  (guint32)lb_b[ox];
-		}
-	}
-
-	free(lb);
+	fill_tile_rgb(fit, x0, y0, tex_w, tex_h, mip, curve, icc_tf, data, out_w, out_h);
 
 	if (view->render_rainbow)
 		apply_rainbow(data, (gsize)out_w * out_h);
@@ -1012,19 +905,34 @@ static gboolean materialise_tile_rgb(struct image_view *view, const fits *fit,
 	return TRUE;
 }
 
-/* Which gui.remap_index[] slot holds channel c's LUT.
- *
- * Most modes build one shared curve in slot 0 and all three channels read it.
- * The exceptions are the modes whose curve is derived per channel: unlinked STF
- * (a separate midtones balance per channel) and HISTEQ (each channel equalised
- * against its own histogram).  Those must read the slot matching the channel.
- *
- * HISTEQ used to be missing from this test while remap() wrote each channel's
- * curve into slot 0 in turn, so the composite read whichever channel happened
- * to be written last.  Keep this as the single definition of the rule. */
-static inline int lut_slot_for_channel(int c) {
-	return ((gui.rendering_mode == HISTEQ_DISPLAY)
-			|| (gui.rendering_mode == STF_DISPLAY && gui.unlink_channels)) ? c : 0;
+/* Modes whose curve is derived from each channel: an unlinked STF has a midtones
+ * balance per channel and HISTEQ equalises each of them. */
+static inline gboolean curves_differ_per_channel(void) {
+	return gui.rendering_mode == HISTEQ_DISPLAY
+		|| (gui.rendering_mode == STF_DISPLAY && gui.unlink_channels);
+}
+
+/* Which slot of gui.remap_index[] or gui.hd_remap_index[] holds channel c's LUT.
+ * The one of the channel: STF and HISTEQ fill it for each channel, the other
+ * modes for all of them (the curve is the same, but not always what the display
+ * transform makes of it).  Except that a linked STF in high definition only
+ * builds one of the large tables.  Keep this as the single definition of the
+ * rule. */
+static inline int lut_slot_for_channel(int c, gboolean hd_mode) {
+	return hd_mode && !gui.unlink_channels ? 0 : c;
+}
+
+/* The curve to display @fit with.  Does not hold the tables themselves. */
+static display_curve current_display_curve(const fits *fit, gboolean negative) {
+	const gboolean hd_mode = (gui.rendering_mode == STF_DISPLAY
+		&& gui.use_hd_remap && fit->type == DATA_FLOAT);
+	display_curve curve = { .lut_max = hd_mode ? gui.hd_remap_max : USHRT_MAX,
+	                        .negative = negative };
+	for (int c = 0; c < 3; c++) {
+		const int slot = lut_slot_for_channel(c, hd_mode);
+		curve.lut[c] = hd_mode ? gui.hd_remap_index[slot] : gui.remap_index[slot];
+	}
+	return curve;
 }
 
 /* The transform the per-pixel RGB display path should apply, or NULL for none.
@@ -1088,16 +996,6 @@ static gboolean materialise_tile(struct image_view *view, int vport,
 	if (!fit)
 		return FALSE;
 
-	const int target_index = lut_slot_for_channel(vport);
-	const gboolean hd_mode = (gui.rendering_mode == STF_DISPLAY
-		&& gui.use_hd_remap && fit->type == DATA_FLOAT);
-
-	WORD remap_lo, remap_hi;
-	g_mutex_lock(&com.mutex);
-	remap_lo = gui.lo;
-	remap_hi = gui.hi;
-	g_mutex_unlock(&com.mutex);
-
 	/* Negative-view flag — sample the action state once per tile. */
 	gboolean neg = FALSE;
 	GAction *action_neg = g_action_map_lookup_action(G_ACTION_MAP(imgdisp_app_win),
@@ -1108,19 +1006,9 @@ static gboolean materialise_tile(struct image_view *view, int vport,
 		g_variant_unref(st);
 	}
 
+	const display_curve curve = current_display_curve(fit, neg);
+
 	if (vport == RGB_VPORT) {
-		/* Pick the LUT slot for each channel the same way remap() picks
-		 * its target_index: STF unlinked → per-channel slot; everything
-		 * else (HISTEQ, linked STF, LINEAR/LOG/SQRT/SQUARED/ASINH) →
-		 * slot 0.  Reading gui.remap_index[c] unconditionally was the
-		 * autostretch / histogram bug: slots 1 and 2 contain stale
-		 * data for non-unlinked modes. */
-		const BYTE *idx[3];
-		for (int c = 0; c < 3; c++) {
-			const int slot = lut_slot_for_channel(c);
-			idx[c] = hd_mode ? gui.hd_remap_index[slot]
-			                 : gui.remap_index[slot];
-		}
 		/* The display transform lock must span both the lookup and the fill
 		 * that uses the handle (see display_pixel_transform); cairo_mutex is
 		 * already held here, matching the cairo → display-transform order
@@ -1134,19 +1022,14 @@ static gboolean materialise_tile(struct image_view *view, int vport,
 			tf_locked = TRUE;
 			icc_tf = display_pixel_transform();
 		}
-		gboolean ok = materialise_tile_rgb(view, fit, tx, ty, mip, idx, hd_mode, neg, icc_tf);
+		gboolean ok = materialise_tile_rgb(view, fit, tx, ty, mip, &curve, icc_tf);
 		if (tf_locked)
 			unlock_display_transform();
 		return ok;
 	}
 
-	if (vport >= 0 && vport <= 2) {
-		const BYTE *lut = hd_mode
-			? gui.hd_remap_index[target_index]
-			: gui.remap_index[target_index];
-		return materialise_tile_gray(view, fit, vport, tx, ty, mip, lut, hd_mode,
-			neg, gui.cut_over, remap_lo, remap_hi);
-	}
+	if (vport >= 0 && vport <= 2)
+		return materialise_tile_gray(view, fit, vport, tx, ty, mip, &curve);
 
 	/* Mask vport doesn't yet have a lazy materialiser; fall back to a
 	 * cleared tile so the renderer just shows transparent in lazy mode.
@@ -1156,7 +1039,7 @@ static gboolean materialise_tile(struct image_view *view, int vport,
 
 /* ── Full-image proxy (lazy mode) ─────────────────────────────────────────
  *
- * fill_proxy_{gray,rgb} write a point-sampled downscale of the *whole* image
+ * fill_proxy writes a point-sampled downscale of the *whole* image
  * into a caller-provided BGRX buffer (out_w × out_h), taking one source pixel
  * per output pixel at stride `step`.  This mirrors the LUT / HD / inverted /
  * ICC handling of materialise_tile_{gray,rgb} (kept in sync with those
@@ -1168,84 +1051,38 @@ static gboolean materialise_tile(struct image_view *view, int vport,
  * tiles, making the image jump as tiles replace it.
  * The same bottom-up y-flip as the tile materialisers is applied so the proxy
  * lines up with the tiles and the display_matrix. */
-static void fill_proxy_gray(struct image_view *view, const fits *fit, int vport,
-                            const BYTE *lut, gboolean hd_mode, gboolean inverted,
-                            guchar *data, int out_w, int out_h, int step) {
-	const int img_w = view->buf_stride / 4;
-	const int img_h = view->buf_height;
-	const WORD *src   = fit->pdata[vport];
-	const float *fsrc = fit->fpdata[vport];
-	const guint hd_max = gui.hd_remap_max;
-	for (int oy = 0; oy < out_h; oy++) {
-		const int iy = img_h - 1 - MIN(oy * step + step / 2, img_h - 1);  /* y-flip */
-		guint32 *row_out = (guint32 *)(data + (size_t)oy * out_w * 4);
-		for (int ox = 0; ox < out_w; ox++) {
-			const int ix = MIN(ox * step + step / 2, img_w - 1);
-			const size_t si = (size_t)iy * img_w + ix;
-			BYTE val;
-			if (fit->type == DATA_USHORT) {
-				const WORD sv = src[si];
-				val = hd_mode ? lut[(guint)sv * hd_max / USHRT_MAX] : lut[sv];
-			} else {
-				val = hd_mode
-					? lut[float_to_max_range(fsrc[si], hd_max)]
-					: lut[roundf_to_WORD(fsrc[si] * USHRT_MAX_SINGLE)];
-			}
-			if (inverted) val = UCHAR_MAX - val;
-			row_out[ox] = ((guint32)val << 16) | ((guint32)val << 8) | val;
-		}
-	}
-}
-
-static void fill_proxy_rgb(struct image_view *view, const fits *fit, const BYTE * const idx[3],
-                           gboolean hd_mode, gboolean inverted, cmsHTRANSFORM icc_tf,
-                           guchar *data, int out_w, int out_h, int step) {
-	const int img_w = view->buf_stride / 4;
-	const int img_h = view->buf_height;
-	const guint hd_max = gui.hd_remap_max;
+static void fill_proxy(const fits *fit, int vport, const display_curve *curve,
+                       cmsHTRANSFORM icc_tf, guchar *data, int out_w, int out_h, int step) {
+	const int img_w = fit->rx, img_h = fit->ry;
+	const gboolean rgb = vport == RGB_VPORT;
+	const int nchan = rgb ? 3 : 1;
 	BYTE *lb = malloc((size_t)out_w * 3);
 	if (!lb) {                          /* extremely unlikely; show black proxy */
 		memset(data, 0, (size_t)out_w * out_h * 4);
 		return;
 	}
-	BYTE *lb_r = lb, *lb_g = lb + out_w, *lb_b = lb + 2 * out_w;
 	for (int oy = 0; oy < out_h; oy++) {
 		const int iy = img_h - 1 - MIN(oy * step + step / 2, img_h - 1);  /* y-flip */
-		guint32 *row_out = (guint32 *)(data + (size_t)oy * out_w * 4);
-		for (int ox = 0; ox < out_w; ox++) {
-			const int ix = MIN(ox * step + step / 2, img_w - 1);
-			const size_t si = (size_t)iy * img_w + ix;
-			BYTE v[3];
-			for (int c = 0; c < 3; c++) {
-				BYTE val;
-				if (fit->type == DATA_USHORT) {
-					const WORD sv = fit->pdata[c][si];
-					val = hd_mode ? idx[c][(guint)sv * hd_max / USHRT_MAX]
-					              : idx[c][sv];
-				} else {
-					const float fv = fit->fpdata[c][si];
-					val = hd_mode ? idx[c][float_to_max_range(fv, hd_max)]
-					              : idx[c][roundf_to_WORD(fv * USHRT_MAX_SINGLE)];
-				}
-				if (inverted) val = UCHAR_MAX - val;
-				v[c] = val;
-			}
-			lb_r[ox] = v[0]; lb_g[ox] = v[1]; lb_b[ox] = v[2];
+		guint32 *row_out = (guint32 *)data + (size_t)oy * out_w;
+		for (int c = 0; c < nchan; c++)
+			for (int ox = 0; ox < out_w; ox++)
+				display_remap_row(fit, rgb ? c : vport,
+						(size_t)iy * img_w + MIN(ox * step + step / 2, img_w - 1),
+						1, curve, lb + c * out_w + ox);
+		if (!rgb) {
+			display_pack_grey(lb, row_out, out_w);
+			continue;
 		}
 		if (icc_tf)
 			cmsDoTransformLineStride(icc_tf,
 				lb, lb, out_w, 1, out_w * 3, out_w * 3, out_w, out_w);
-		for (int ox = 0; ox < out_w; ox++)
-			row_out[ox] = ((guint32)lb_r[ox] << 16)
-				| ((guint32)lb_g[ox] << 8) | (guint32)lb_b[ox];
+		display_pack_rgb(lb, lb + out_w, lb + 2 * out_w, row_out, out_w);
 	}
 	free(lb);
 }
 
 /* (Re)build the lazy-mode proxy for `view` from the current LUTs if it's dirty
- * or missing.  No-op (and frees any stale proxy) in eager mode.  The LUT-slot
- * selection mirrors the materialise_tile dispatcher exactly so the proxy and
- * the real tiles agree on which remap_index slot each channel reads.  Must be
+ * or missing.  No-op (and frees any stale proxy) in eager mode.  Must be
  * called with gui.cairo_mutex held. */
 static void ensure_proxy(struct image_view *view, int vport) {
 	if (!view->lazy) {
@@ -1270,8 +1107,6 @@ static void ensure_proxy(struct image_view *view, int vport) {
 	guchar *data = malloc(bytes_len);
 	if (!data) return;
 
-	const gboolean hd_mode = (gui.rendering_mode == STF_DISPLAY
-		&& gui.use_hd_remap && fit->type == DATA_FLOAT);
 	gboolean neg = FALSE;
 	GAction *action_neg = g_action_map_lookup_action(G_ACTION_MAP(imgdisp_app_win),
 	                                                  "negative-view");
@@ -1281,12 +1116,8 @@ static void ensure_proxy(struct image_view *view, int vport) {
 		g_variant_unref(st);
 	}
 
+	const display_curve curve = current_display_curve(fit, neg);
 	if (vport == RGB_VPORT) {
-		const BYTE *idx[3];
-		for (int c = 0; c < 3; c++) {
-			const int slot = lut_slot_for_channel(c);
-			idx[c] = hd_mode ? gui.hd_remap_index[slot] : gui.remap_index[slot];
-		}
 		/* Lock spans lookup + use, cairo_mutex already held — see
 		 * materialise_tile for the ordering argument. */
 		cmsHTRANSFORM icc_tf = NULL;
@@ -1297,14 +1128,11 @@ static void ensure_proxy(struct image_view *view, int vport) {
 			tf_locked = TRUE;
 			icc_tf = display_pixel_transform();
 		}
-		fill_proxy_rgb(view, fit, idx, hd_mode, neg, icc_tf, data, pw, ph, step);
+		fill_proxy(fit, vport, &curve, icc_tf, data, pw, ph, step);
 		if (tf_locked)
 			unlock_display_transform();
 	} else if (vport >= 0 && vport <= 2) {
-		const int target_index = lut_slot_for_channel(vport);
-		const BYTE *lut = hd_mode ? gui.hd_remap_index[target_index]
-		                          : gui.remap_index[target_index];
-		fill_proxy_gray(view, fit, vport, lut, hd_mode, neg, data, pw, ph, step);
+		fill_proxy(fit, vport, &curve, NULL, data, pw, ph, step);
 	} else {
 		free(data);
 		return;
@@ -1438,168 +1266,24 @@ static void materialise_tile_evict_until(struct image_view *view, gsize headroom
 
 static GThreadPool *materialise_pool = NULL;
 
-/* Select the LUT pointer(s) for a viewport, mirroring the materialise_tile
- * dispatcher's slot logic exactly.  idx[0..2] for the RGB composite; idx[0]
- * only for a gray channel.  @type is the sample type of the image shown.
- * Returns hd_mode and sets *out_icc_tf.  Reads gui.* and so must be called with gui.cairo_mutex held.
+/* The transform to apply to the pixels of a viewport, if any.
+ * Reads gui.* and so must be called with gui.cairo_mutex held.
  *
- * When *out_icc_tf is set non-NULL this returns with the display transform
+ * When it is not NULL this returns with the display transform
  * lock HELD, and the caller must call unlock_display_transform() after the
  * last use of the handle (see display_pixel_transform: the lock keeps
  * clear_proofing_transforms() from deleting it mid-fill).  Taking it here,
  * under cairo_mutex, follows the cairo → display-transform order; the caller
  * must release it before re-acquiring cairo_mutex. */
-static gboolean pick_render_luts(int vport, data_type type, const BYTE *idx[3],
-                                 cmsHTRANSFORM *out_icc_tf) {
-	const gboolean hd_mode = (gui.rendering_mode == STF_DISPLAY
-		&& gui.use_hd_remap && type == DATA_FLOAT);
-	idx[0] = idx[1] = idx[2] = NULL;
-	if (vport == RGB_VPORT) {
-		for (int c = 0; c < 3; c++) {
-			const int slot = lut_slot_for_channel(c);
-			idx[c] = hd_mode ? gui.hd_remap_index[slot] : gui.remap_index[slot];
-		}
-		*out_icc_tf = NULL;
-		if (current_image_color_managed() && !identical
-				&& !com.gui_icc.same_primaries) {
-			lock_display_transform();
-			*out_icc_tf = display_pixel_transform();
-			if (!*out_icc_tf)
-				unlock_display_transform();
-		}
-	} else {
-		const int ti = lut_slot_for_channel(vport);
-		idx[0] = hd_mode ? gui.hd_remap_index[ti] : gui.remap_index[ti];
-		*out_icc_tf = NULL;
-	}
-	return hd_mode;
-}
-
-/* Pure pixel producers used by the worker's phase 2.  These hold no lock and
- * touch no view/tile/gui state — everything comes in as parameters.  They MUST
- * stay byte-for-byte equivalent to materialise_tile_gray / materialise_tile_rgb
- * (the inline path) so a tile looks identical whether the main thread or the
- * worker built it. */
-static void wk_fill_gray(int gfit_type, const WORD *src, const float *fsrc,
-                         int img_w, int img_h, int x0, int y0,
-                         int tex_w, int tex_h, int mip, const BYTE *lut,
-                         guint hd_max, gboolean hd_mode, gboolean inverted,
-                         guchar *data, int out_w, int out_h) {
-	const int step = 1 << mip;
-	if (mip == 0) {
-		for (int dy = 0; dy < tex_h; dy++) {
-			const int iy = img_h - 1 - (y0 + dy);
-			guint32 *row_out = (guint32 *)(data + (size_t)dy * out_w * 4);
-			for (int dx = 0; dx < tex_w; dx++) {
-				const int ix = x0 + dx;
-				const size_t si = (size_t)iy * img_w + ix;
-				BYTE val;
-				if (gfit_type == DATA_USHORT) {
-					const WORD sv = src[si];
-					val = hd_mode ? lut[(guint)sv * hd_max / USHRT_MAX] : lut[sv];
-				} else {
-					val = hd_mode ? lut[float_to_max_range(fsrc[si], hd_max)]
-					              : lut[roundf_to_WORD(fsrc[si] * USHRT_MAX_SINGLE)];
-				}
-				if (inverted) val = UCHAR_MAX - val;
-				row_out[dx] = ((guint32)val << 16) | ((guint32)val << 8) | val;
-			}
-		}
-	} else {
-		for (int oy = 0; oy < out_h; oy++) {
-			guint32 *row_out = (guint32 *)(data + (size_t)oy * out_w * 4);
-			for (int ox = 0; ox < out_w; ox++) {
-				unsigned sum = 0;
-				int count = 0;
-				for (int sy = 0; sy < step; sy++) {
-					const int dy = oy * step + sy;
-					if (dy >= tex_h) break;
-					const int iy = img_h - 1 - (y0 + dy);
-					for (int sx = 0; sx < step; sx++) {
-						const int dx = ox * step + sx;
-						if (dx >= tex_w) break;
-						const int ix = x0 + dx;
-						const size_t si = (size_t)iy * img_w + ix;
-						BYTE val;
-						if (gfit_type == DATA_USHORT) {
-							const WORD sv = src[si];
-							val = hd_mode ? lut[(guint)sv * hd_max / USHRT_MAX] : lut[sv];
-						} else {
-							val = hd_mode ? lut[float_to_max_range(fsrc[si], hd_max)]
-							              : lut[roundf_to_WORD(fsrc[si] * USHRT_MAX_SINGLE)];
-						}
-						if (inverted) val = UCHAR_MAX - val;
-						sum += val;
-						count++;
-					}
-				}
-				const BYTE avg = count > 0 ? (BYTE)(sum / count) : 0;
-				row_out[ox] = ((guint32)avg << 16) | ((guint32)avg << 8) | avg;
-			}
-		}
-	}
-}
-
-static void wk_fill_rgb(int gfit_type, const WORD *const psrc[3],
-                        const float *const fpsrc[3], int img_w, int img_h,
-                        int x0, int y0, int tex_w, int tex_h, int mip,
-                        const BYTE *const idx[3], guint hd_max, gboolean hd_mode,
-                        gboolean inverted, cmsHTRANSFORM icc_tf,
-                        guchar *data, int out_w, int out_h) {
-	const int step = 1 << mip;
-	BYTE *lb = malloc((size_t)out_w * 3);
-	if (!lb) {
-		memset(data, 0, (size_t)out_w * out_h * 4);
-		return;
-	}
-	BYTE *lb_r = lb, *lb_g = lb + out_w, *lb_b = lb + 2 * out_w;
-	for (int oy = 0; oy < out_h; oy++) {
-		guint32 *row_out = (guint32 *)(data + (size_t)oy * out_w * 4);
-		for (int ox = 0; ox < out_w; ox++) {
-			unsigned sum[3] = { 0, 0, 0 };
-			int count = 0;
-			for (int sy = 0; sy < step; sy++) {
-				const int dy = oy * step + sy;
-				if (dy >= tex_h) break;
-				const int iy = img_h - 1 - (y0 + dy);
-				for (int sx = 0; sx < step; sx++) {
-					const int dx = ox * step + sx;
-					if (dx >= tex_w) break;
-					const int ix = x0 + dx;
-					const size_t si = (size_t)iy * img_w + ix;
-					for (int c = 0; c < 3; c++) {
-						BYTE val;
-						if (gfit_type == DATA_USHORT) {
-							const WORD sv = psrc[c][si];
-							val = hd_mode ? idx[c][(guint)sv * hd_max / USHRT_MAX]
-							              : idx[c][sv];
-						} else {
-							const float fv = fpsrc[c][si];
-							val = hd_mode ? idx[c][float_to_max_range(fv, hd_max)]
-							              : idx[c][roundf_to_WORD(fv * USHRT_MAX_SINGLE)];
-						}
-						if (inverted) val = UCHAR_MAX - val;
-						sum[c] += val;
-					}
-					count++;
-				}
-			}
-			if (count > 0) {
-				lb_r[ox] = (BYTE)(sum[0] / count);
-				lb_g[ox] = (BYTE)(sum[1] / count);
-				lb_b[ox] = (BYTE)(sum[2] / count);
-			} else {
-				lb_r[ox] = lb_g[ox] = lb_b[ox] = 0;
-			}
-		}
-		if (icc_tf)
-			cmsDoTransformLineStride(icc_tf,
-				lb, lb, out_w, 1, out_w * 3, out_w * 3, out_w, out_w);
-		for (int ox = 0; ox < out_w; ox++)
-			row_out[ox] = ((guint32)lb_r[ox] << 16)
-				| ((guint32)lb_g[ox] << 8) | (guint32)lb_b[ox];
-	}
-	free(lb);
+static cmsHTRANSFORM lock_viewport_transform(int vport) {
+	if (vport != RGB_VPORT || !current_image_color_managed() || identical
+			|| com.gui_icc.same_primaries)
+		return NULL;
+	lock_display_transform();
+	cmsHTRANSFORM icc_tf = display_pixel_transform();
+	if (!icc_tf)
+		unlock_display_transform();
+	return icc_tf;
 }
 
 /* Assign a worker-built texture to a tile and update the LRU budget — the
@@ -1778,25 +1462,18 @@ static void materialise_worker(gpointer data, gpointer user) {
 		const guint seq = view->invalidate_seq;
 		int gx0, gy0, gtw, gth, gtex_w, gtex_h;
 		tile_dims_padded(view, jtx, jty, &gx0, &gy0, &gtw, &gth, &gtex_w, &gtex_h);
-		const int img_w = view->buf_stride / 4;
-		const int img_h = view->buf_height;
 		const int out_w = MAX(1, gtex_w >> jmip);
 		const int out_h = MAX(1, gtex_h >> jmip);
 		const gsize tile_bytes = (gsize)out_w * out_h * 4;
 		const gboolean neg = view->render_neg;
 		const gboolean rainbow = view->render_rainbow;
-		const int gtype = fit->type;
-		const guint hd_max = gui.hd_remap_max;
-		const BYTE *idx[3];
-		cmsHTRANSFORM icc_tf = NULL;
-		const gboolean hd_mode = pick_render_luts(vport, fit->type, idx, &icc_tf);
-		const WORD *psrc[3] = { fit->pdata[0], fit->pdata[1], fit->pdata[2] };
-		const float *fpsrc[3] = { fit->fpdata[0], fit->fpdata[1], fit->fpdata[2] };
+		const display_curve curve = current_display_curve(fit, neg);
+		cmsHTRANSFORM icc_tf = lock_viewport_transform(vport);
 
 		g_mutex_unlock(&gui.cairo_mutex);   /* keep the reader lock for the fill */
 
-		/* Phase 2 — heavy fill, NO cairo_mutex held.  If pick_render_luts
-		 * returned a transform it also returned holding the display transform
+		/* Phase 2 — heavy fill, NO cairo_mutex held.  If
+		 * lock_viewport_transform returned one it also returned holding the display transform
 		 * lock, which we keep across the fill (the handle must stay alive) and
 		 * release before re-acquiring cairo_mutex — never the reverse order. */
 		guchar *buf = malloc(tile_bytes);
@@ -1813,12 +1490,10 @@ static void materialise_worker(gpointer data, gpointer user) {
 			return;
 		}
 		if (vport == RGB_VPORT)
-			wk_fill_rgb(gtype, psrc, fpsrc, img_w, img_h, gx0, gy0,
-				gtex_w, gtex_h, jmip, idx, hd_max, hd_mode, neg, icc_tf,
+			fill_tile_rgb(fit, gx0, gy0, gtex_w, gtex_h, jmip, &curve, icc_tf,
 				buf, out_w, out_h);
 		else
-			wk_fill_gray(gtype, psrc[vport], fpsrc[vport], img_w, img_h,
-				gx0, gy0, gtex_w, gtex_h, jmip, idx[0], hd_max, hd_mode, neg,
+			fill_tile_gray(fit, vport, gx0, gy0, gtex_w, gtex_h, jmip, &curve,
 				buf, out_w, out_h);
 		if (icc_tf)
 			unlock_display_transform();   /* last use of the handle was the fill */
@@ -1894,7 +1569,7 @@ static void schedule_view_worker(struct image_view *view, int vport,
 	 * tiles) the leftover threads sit idle.  Each tile's fill is row-parallel,
 	 * so a future optimisation could hand those spare threads to the active
 	 * tiles (workers = min(want, n_work), threads_per_tile = want / workers,
-	 * OMP-splitting wk_fill_{gray,rgb} over output rows — note wk_fill_rgb's
+	 * OMP-splitting fill_tile_{gray,rgb} over output rows — note the
 	 * per-row ICC scratch would have to become per-thread).  Skipped for now:
 	 * the benefit is confined to the zoomed-in regime and adds nested
 	 * GThread+OpenMP complexity. */
@@ -2029,123 +1704,6 @@ void check_gfit_profile_identical_to_monitor() {
 	if (!com.headless && prof && current_image_color_managed())
 		identical = profiles_identical(prof, com.gui_icc.monitor);
 	siril_log_debug("current image profile identical to monitor profile: %d\n", identical);
-}
-
-static void remaprgb(fits *fit) {
-	guint32 *dst;
-	const guint32 *bufr, *bufg, *bufb;
-	gint i;
-	int nbdata;
-
-	siril_log_debug("remaprgb\n");
-	if (!isrgb(fit))
-		return;
-
-	struct image_view *rgbview = &gui.view[RGB_VPORT];
-	if (allocate_full_surface(rgbview, fit))
-		return;
-
-	g_mutex_lock(&gui.cairo_mutex);
-
-	/* Lazy mode: no gray bufs to composite from.  materialise_tile_rgb
-	 * reads fit + the per-channel LUTs directly when it fills each
-	 * RGB tile, so we just invalidate here. */
-	if (rgbview->lazy) {
-		view_refresh_tile_textures(rgbview);
-		g_mutex_unlock(&gui.cairo_mutex);
-		invalidate_image_render_cache(RGB_VPORT);
-		return;
-	}
-
-	bufr = (const guint32*) gui.view[RED_VPORT].buf;
-	bufg = (const guint32*) gui.view[GREEN_VPORT].buf;
-	bufb = (const guint32*) gui.view[BLUE_VPORT].buf;
-	if (bufr == NULL || bufg == NULL || bufb == NULL) {
-		siril_log_debug("remaprgb: gray buffers not allocated for display\n");
-		g_mutex_unlock(&gui.cairo_mutex);
-		return;
-	}
-	dst = (guint32*) rgbview->buf;	// index is j
-	nbdata = (rgbview->buf_stride / 4) * rgbview->buf_height;
-
-	/* remap_all_vports() transforms its own buffers, so only the STF/HISTEQ
-	 * path has anything left to do here: it is rendered by remap(), one gray
-	 * vport at a time, and a colour transform needs all three channels at once
-	 * - this composite is the first point at which they exist together.
-	 * display_pixel_transform() then yields the primaries-only transform for
-	 * linked STF, and nothing for unlinked STF or HISTEQ. */
-	cmsHTRANSFORM icc_tf = NULL;
-	gboolean tf_locked = FALSE;
-	if ((gui.rendering_mode == STF_DISPLAY || gui.rendering_mode == HISTEQ_DISPLAY)
-			&& current_image_color_managed() && !identical && !com.gui_icc.same_primaries) {
-		/* cairo_mutex is already held; taking the display transform lock second
-		 * matches the order remap_all_vports() uses.  It is taken BEFORE the
-		 * lookup and held until after the last use: display_pixel_transform()
-		 * requires it, and it keeps clear_proofing_transforms() from deleting
-		 * the handle between lookup and use. */
-		lock_display_transform();
-		tf_locked = TRUE;
-		icc_tf = display_pixel_transform();
-	}
-
-	BYTE *scratch = NULL;
-	const int chunk = 4096;
-	int nthreads = 1;
-	if (icc_tf) {
-#ifdef _OPENMP
-		nthreads = com.max_thread > 0 ? com.max_thread : 1;
-#endif
-		scratch = malloc((size_t) nthreads * 3 * chunk);
-		if (!scratch) {
-			PRINT_ALLOC_ERR;
-			icc_tf = NULL;	/* composite uncorrected rather than not at all */
-		}
-	}
-	if (!icc_tf && tf_locked) {
-		unlock_display_transform();
-		tf_locked = FALSE;
-	}
-
-	if (icc_tf) {
-#ifdef _OPENMP
-#pragma omp parallel for num_threads(nthreads) schedule(static)
-#endif
-		for (int base = 0; base < nbdata; base += chunk) {
-			const int n = min(chunk, nbdata - base);
-#ifdef _OPENMP
-			BYTE *plane = scratch + (size_t) omp_get_thread_num() * 3 * chunk;
-#else
-			BYTE *plane = scratch;
-#endif
-			for (int k = 0; k < n; k++) {
-				plane[k]             = (bufr[base + k] >> 16) & 0xFF;
-				plane[chunk + k]     = (bufg[base + k] >> 8) & 0xFF;
-				plane[2 * chunk + k] =  bufb[base + k] & 0xFF;
-			}
-			cmsDoTransformLineStride(icc_tf, plane, plane, n, 1,
-					chunk * 3, chunk * 3, chunk, chunk);
-			for (int k = 0; k < n; k++)
-				dst[base + k] = (guint32) plane[k] << 16
-				              | (guint32) plane[chunk + k] << 8
-				              | (guint32) plane[2 * chunk + k];
-		}
-		unlock_display_transform();
-		tf_locked = FALSE;
-	} else {
-#ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static)
-#endif
-		for (i = 0; i < nbdata; ++i) {
-			dst[i] = (bufr[i] & 0xFF0000) | (bufg[i] & 0xFF00) | (bufb[i] & 0xFF);
-		}
-	}
-	free(scratch);
-
-	view_refresh_tile_textures(rgbview);
-	g_mutex_unlock(&gui.cairo_mutex);
-
-	// invalidate_image_render_cache is self-locking; must be called after our unlock
-	invalidate_image_render_cache(RGB_VPORT);
 }
 
 void allocate_hd_remap_indices() {
@@ -2310,45 +1868,9 @@ static gboolean viewer_mode_sensitive_idle(gpointer data) {
 	return G_SOURCE_REMOVE;
 }
 
-// remapping one vport at a time is used for DISPLAY_STF and DISPLAY_HISTEQ
-static void remap(int vport, fits *fit) {
-	// This function maps fit data with a linear LUT between lo and hi levels
-	// to the buffer to be displayed; display only is modified
-	BYTE *dst, *index, rainbow_index[UCHAR_MAX + 1][3];
-	WORD *src;
-	float *fsrc;
-	gboolean inverted;
+/* Set up the curve of one channel for STF_DISPLAY and HISTEQ_DISPLAY */
+static gboolean build_channel_curve(int vport, fits *fit) {
 	siril_log_debug("HISTEQ / STF remap %d\n", vport);
-	if (vport == RGB_VPORT) {
-		remaprgb(fit);
-		return;
-	}
-	if (fit->type == DATA_UNSUPPORTED) {
-		siril_log_debug("data is not loaded yet\n");
-		return;
-	}
-
-	struct image_view *view = &gui.view[vport];
-	if (allocate_full_surface(view, fit))
-		return;
-
-	/* Cache the two GAction pointers on first call.
-	 * g_action_map_lookup_action() is not thread-safe; caching here (initialised
-	 * from the GTK main thread on first image display) avoids calling it from
-	 * worker threads.  g_action_get_state() on a GSimpleAction is thread-safe
-	 * (atomic pointer read) and is therefore safe to call from any thread. */
-	static GAction *action_neg_cached = NULL;
-	static GAction *action_color_cached = NULL;
-	if (action_neg_cached == NULL) {
-		image_display_init_statics();
-		action_neg_cached   = g_action_map_lookup_action(G_ACTION_MAP(imgdisp_app_win), "negative-view");
-		action_color_cached = g_action_map_lookup_action(G_ACTION_MAP(imgdisp_app_win), "color-map");
-	}
-	GVariant *neg_state = g_action_get_state(action_neg_cached);
-	inverted = g_variant_get_boolean(neg_state);
-	g_variant_unref(neg_state);
-	neg_state = NULL;
-
 	if (gui.rendering_mode == HISTEQ_DISPLAY) {
 		double hist_sum, nb_pixels;
 		size_t i, hist_nb_bins;
@@ -2361,13 +1883,13 @@ static void remap(int vport, fits *fit) {
 		histo = com.layers_hist[vport];
 		if (!histo) {
 			g_mutex_unlock(&com.histogram_mutex);
-			return;
+			return FALSE;
 		}
 		hist_nb_bins = gsl_histogram_bins(histo);
 		nb_pixels = (double)(fit->rx * fit->ry);
 		// build the remap_index; HISTEQ derives a curve per channel, so it
 		// belongs in this channel's slot (see lut_slot_for_channel)
-		index = gui.remap_index[vport];
+		BYTE *index = gui.remap_index[vport];
 		index[0] = 0;
 		hist_sum = gsl_histogram_get(histo, 0);
 		for (i = 1; i < hist_nb_bins; i++) {
@@ -2381,9 +1903,8 @@ static void remap(int vport, fits *fit) {
 		siril_add_idle(viewer_mode_sensitive_idle, GINT_TO_POINTER(FALSE));
 	} else {
 		if (gui.rendering_mode == STF_DISPLAY && !stf_computed) {
-			if (gui.unlink_channels)
-				find_unlinked_midtones_balance(fit, AS_DEFAULT_SHADOWS_CLIPPING, gui.autostretch_target_bg, stf);
-			else find_linked_midtones_balance(fit, AS_DEFAULT_SHADOWS_CLIPPING, gui.autostretch_target_bg, stf);
+			find_midtones_balance_for_display(fit, !gui.unlink_channels,
+					AS_DEFAULT_SHADOWS_CLIPPING, gui.autostretch_target_bg, stf);
 			stf_computed = TRUE;
 		}
 		if (!(gui.rendering_mode == STF_DISPLAY && gui.use_hd_remap && fit->type == DATA_FLOAT
@@ -2392,206 +1913,12 @@ static void remap(int vport, fits *fit) {
 		siril_add_idle(viewer_mode_sensitive_idle,
 		               GINT_TO_POINTER(gui.rendering_mode != STF_DISPLAY));
 	}
-
-	src = fit->pdata[vport];
-	fsrc = fit->fpdata[vport];
-
-	g_mutex_lock(&gui.cairo_mutex);
-
-	/* Lazy mode: gui.remap_index[vport] is now populated for the new
-	 * display state; mark all tiles dirty and let snapshot materialise
-	 * the visible ones on demand. */
-	if (view->lazy) {
-		view_refresh_tile_textures(view);
-		g_mutex_unlock(&gui.cairo_mutex);
-		invalidate_image_render_cache(vport);
-		test_and_allocate_reference_image(vport);
-		return;
-	}
-
-	dst = view->buf;
-
-	GVariant *rainbow_state = g_action_get_state(action_color_cached);
-	color_map color = g_variant_get_boolean(rainbow_state);
-	g_variant_unref(rainbow_state);
-	rainbow_state = NULL;
-
-	if (color == RAINBOW_COLOR)
-		make_index_for_rainbow(rainbow_index);
-	int target_index = lut_slot_for_channel(vport);
-
-	gboolean hd_mode = (gui.rendering_mode == STF_DISPLAY && gui.use_hd_remap && fit->type == DATA_FLOAT);
-	if (hd_mode) {
-		index = gui.hd_remap_index[target_index];
-	}
-	else
-		index = gui.remap_index[target_index];
-
-	// Check if mask overlay is active
-	mask_t overlay_mask = { 0 };
-	gboolean apply_mask =
-	    (fit->mask_active && com.pref.gui.mask_tints_vports
-	     && flis_get_displayed_mask(&overlay_mask));
-	uint8_t *mask_u8 = NULL;
-	uint16_t *mask_u16 = NULL;
-	float *mask_f32 = NULL;
-	int mask_bitpix = 0;
-
-	if (apply_mask) {
-		mask_bitpix = overlay_mask.bitpix;
-		switch (mask_bitpix) {
-			case 8:
-				mask_u8 = (uint8_t *)overlay_mask.data;
-				break;
-			case 16:
-				mask_u16 = (uint16_t *)overlay_mask.data;
-				break;
-			case 32:
-				mask_f32 = (float *)overlay_mask.data;
-				break;
-			default:
-				apply_mask = FALSE; // Invalid bitpix, disable mask
-				break;
-		}
-	}
-
-	const guint width = fit->rx;
-	const guint height = fit->ry;
-
-/* Macro to compute a pixel from source index src_i and write it to dst+dst_i */
-#define REMAP_WRITE_PIXEL(src_i, dst_i) \
-	do { \
-		BYTE dpv; \
-		if (fit->type == DATA_USHORT) { \
-			const WORD sv = src[(src_i)]; \
-			dpv = hd_mode ? index[sv * gui.hd_remap_max / USHRT_MAX] : index[sv]; \
-		} else { \
-			dpv = hd_mode ? index[float_to_max_range(fsrc[(src_i)], gui.hd_remap_max)] \
-			              : index[roundf_to_WORD(fsrc[(src_i)] * USHRT_MAX_SINGLE)]; \
-		} \
-		if (inverted) dpv = UCHAR_MAX - dpv; \
-		if (apply_mask) { \
-			BYTE mv; \
-			if (mask_bitpix == 8) mv = mask_u8[(src_i)]; \
-			else if (mask_bitpix == 16) mv = mask_u16[(src_i)] >> 8; \
-			else mv = (BYTE)(mask_f32[(src_i)] * UCHAR_MAX); \
-			const uint16_t imv = UCHAR_MAX - mv; \
-			if (color == RAINBOW_COLOR) { \
-				const uint16_t rs = imv + rainbow_index[dpv][0]; \
-				*(guint32*)(dst + (dst_i)) = \
-					((rs > UCHAR_MAX ? UCHAR_MAX : (BYTE)rs) << 16) | \
-					((rainbow_index[dpv][1] * mv) >> 8) << 8 | \
-					((rainbow_index[dpv][2] * mv) >> 8); \
-			} else { \
-				const uint16_t rs = imv + dpv; \
-				*(guint32*)(dst + (dst_i)) = \
-					((rs > UCHAR_MAX ? UCHAR_MAX : (BYTE)rs) << 16) | \
-					((dpv * mv) >> 8) << 8 | ((dpv * mv) >> 8); \
-			} \
-		} else { \
-			if (color == RAINBOW_COLOR) \
-				*(guint32*)(dst + (dst_i)) = rainbow_index[dpv][0] << 16 | \
-				                             rainbow_index[dpv][1] << 8 | \
-				                             rainbow_index[dpv][2]; \
-			else \
-				*(guint32*)(dst + (dst_i)) = dpv << 16 | dpv << 8 | dpv; \
-		} \
-	} while (0)
-
-#ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static)
-#endif
-	for (guint y = 0; y < height; y++) {
-		const guint src_row_start = y * width;
-		const guint dst_row_start = (height - 1 - y) * width * 4;
-		for (guint x = 0; x < width; ++x) {
-			REMAP_WRITE_PIXEL(src_row_start + x, dst_row_start + x * 4);
-		}
-	}
-#undef REMAP_WRITE_PIXEL
-
-	view_refresh_tile_textures(view);
-	g_mutex_unlock(&gui.cairo_mutex);
-
-	// invalidate_image_render_cache is self-locking; must be called after our unlock
-	invalidate_image_render_cache(vport);
-	test_and_allocate_reference_image(vport);
+	return TRUE;
 }
 
-static void remap_all_vports(fits *fit) {
-	gboolean inverted;
-	/* Snapshot gui.hi/gui.lo: init_layers_hi_and_lo_values() may write them
-	 * from the worker thread concurrently while this path runs from
-	 * remap_all() called directly on the worker (via notify_gfit_data_modified). */
-	g_mutex_lock(&com.mutex);
-	WORD remap_hi = gui.hi;
-	WORD remap_lo = gui.lo;
-	g_mutex_unlock(&com.mutex);
-
-	/* Cache GAction pointers on first call — same reasoning as in remap() above. */
-	static GAction *action_neg_cached = NULL;
-	static GAction *action_color_cached = NULL;
-	if (action_neg_cached == NULL) {
-		image_display_init_statics();
-		action_neg_cached   = g_action_map_lookup_action(G_ACTION_MAP(imgdisp_app_win), "negative-view");
-		action_color_cached = g_action_map_lookup_action(G_ACTION_MAP(imgdisp_app_win), "color-map");
-	}
-	struct image_view *view[3] = { &gui.view[0], &gui.view[1], &gui.view[2] };
-	GVariant *state_neg = g_action_get_state(action_neg_cached);
-	inverted = g_variant_get_boolean(state_neg);
-	g_variant_unref(state_neg);
-	state_neg = NULL;
-	// We are now dealing with a 3-channel image
-
-	// Check if we need a rainbow color map
-	BYTE rainbow_index[UCHAR_MAX + 1][3];
-	GVariant* rainbow_state = g_action_get_state(action_color_cached);
-	color_map color = g_variant_get_boolean(rainbow_state);
-	g_variant_unref(rainbow_state);
-	rainbow_state = NULL;
-	if (color == RAINBOW_COLOR)
-		make_index_for_rainbow(rainbow_index);
-
-	// Check if mask overlay is active (§4.2 — honours the panel's
-	// mask-view radio via flis_get_displayed_mask).
-	mask_t overlay_mask = { 0 };
-	gboolean apply_mask =
-	    (fit->mask_active && com.pref.gui.mask_tints_vports
-	     && flis_get_displayed_mask(&overlay_mask));
-	uint8_t *mask_u8 = NULL;
-	uint16_t *mask_u16 = NULL;
-	float *mask_f32 = NULL;
-	int mask_bitpix = 0;
-
-	if (apply_mask) {
-		mask_bitpix = overlay_mask.bitpix;
-		switch (mask_bitpix) {
-			case 8:
-				mask_u8 = (uint8_t *)overlay_mask.data;
-				break;
-			case 16:
-				mask_u16 = (uint16_t *)overlay_mask.data;
-				break;
-			case 32:
-				mask_f32 = (float *)overlay_mask.data;
-				break;
-			default:
-				apply_mask = FALSE; // Invalid bitpix, disable mask
-				break;
-		}
-	}
-
-	// This function maps fit data with a linear LUT between lo and hi levels
-	// to the buffer to be displayed; display only is modified
-	BYTE *dst[3], *index[3];
-	WORD *src[3];
-	float *fsrc[3];
-
-	if (fit->type == DATA_UNSUPPORTED) {
-		siril_log_debug("data is not loaded yet\n");
-		return;
-	}
-
+/* Set up the curves for the other modes, with the display transform composed in
+ * when it can be. */
+static void build_curves(fits *fit) {
 	gboolean managed = current_image_color_managed();
 	lock_display_transform();
 	if (managed) {
@@ -2634,13 +1961,11 @@ static void remap_all_vports(fits *fit) {
 			PRINT_ALLOC_ERR;
 	}
 
+	BYTE *index[3] = { gui.remap_index[0], gui.remap_index[1], gui.remap_index[2] };
 	int status = make_index_for_current_display(0, fidx, fit);
-	index[0] = gui.remap_index[0];
-	if (managed) {
-		for (int i = 1 ; i < 3 ; i++) {
-			make_index_for_current_display(i, NULL, fit);
-			index[i] = gui.remap_index[i];
-		}
+	if (status == INDEX_BUILT) {
+		memcpy(index[1], index[0], USHRT_MAX + 1);
+		memcpy(index[2], index[0], USHRT_MAX + 1);
 	}
 	/* One transform for all three channels: they are built from identical
 	 * inputs here, as per-channel LUTs differ only in unlinked STF, which is
@@ -2648,6 +1973,10 @@ static void remap_all_vports(fits *fit) {
 	 * have the transform composed in from the rebuild that built them. */
 	if (compose && status == INDEX_BUILT)
 		display_index_transform(fidx, index);
+	/* What is over the high level is black, whatever the transform makes of it */
+	if (status == INDEX_BUILT && last_cut_over && last_hi < USHRT_MAX)
+		for (int i = 0; i < 3; i++)
+			memset(index[i] + last_hi + 1, 0, USHRT_MAX - last_hi);
 	free(fidx);
 	unlock_display_transform();
 
@@ -2656,283 +1985,232 @@ static void remap_all_vports(fits *fit) {
 	siril_add_idle(viewer_mode_sensitive_idle, GINT_TO_POINTER(TRUE));
 
 	last_mode = gui.rendering_mode;
+}
 
-	// Allocate surfaces and capture src/fsrc outside the lock.
-	// dst[] pointers are captured below, inside the lock, to prevent a stale-
-	// pointer race: a concurrent allocate_full_surface() could realloc view->buf
-	// between its internal unlock and the cairo_mutex acquisition below.
-	for (int i = 0 ; i < 3 ; i++) {
-		src[i] = fit->pdata[i];
-		fsrc[i] = fit->fpdata[i];
+/* State of a toggle of the main window.
+ * g_action_map_lookup_action() is not thread-safe, so the actions are looked up
+ * on the first call, which is made from the GTK main thread at the first image
+ * display.  g_action_get_state() on a GSimpleAction is thread-safe (atomic
+ * pointer read). */
+static void get_view_toggles(gboolean *negative, gboolean *rainbow) {
+	static GAction *action_neg_cached = NULL;
+	static GAction *action_color_cached = NULL;
+	if (action_neg_cached == NULL) {
+		image_display_init_statics();
+		action_neg_cached   = g_action_map_lookup_action(G_ACTION_MAP(imgdisp_app_win), "negative-view");
+		action_color_cached = g_action_map_lookup_action(G_ACTION_MAP(imgdisp_app_win), "color-map");
+	}
+	GVariant *state = g_action_get_state(action_neg_cached);
+	*negative = g_variant_get_boolean(state);
+	g_variant_unref(state);
+	state = g_action_get_state(action_color_cached);
+	*rainbow = g_variant_get_boolean(state);
+	g_variant_unref(state);
+}
+
+/* Tint the pixels that the mask excludes in red */
+static void tint_row(guint32 *restrict px, const BYTE *restrict mask, guint n) {
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+	for (guint x = 0; x < n; x++) {
+		const guint32 m = mask[x], p = px[x];
+		const guint32 r = (p >> 16) + (UCHAR_MAX - m);
+		const guint32 g = (((p >> 8) & 0xFF) * m) >> 8;
+		const guint32 b = ((p & 0xFF) * m) >> 8;
+		px[x] = (r > UCHAR_MAX ? UCHAR_MAX : r) << 16 | g << 8 | b;
+	}
+}
+
+/* Fill the buffers of all viewports of @fit, whose curves have been set up:
+ * each channel and, for a colour image, the composite.  They are filled together
+ * row by row: these are large buffers, and going over them again to make the
+ * composite is what takes time.
+ *
+ * In lazy mode only mark the tiles dirty, the snapshot makes those it needs. */
+static void fill_viewports(fits *fit) {
+	const int nchan = isrgb(fit) ? 3 : 1;
+	const int nviews = nchan == 3 ? 4 : 1;
+	static const int vports[4] = { RED_VPORT, GREEN_VPORT, BLUE_VPORT, RGB_VPORT };
+	struct image_view *view[4];
+
+	gboolean negative, rainbow;
+	get_view_toggles(&negative, &rainbow);
+
+	/* Nothing of the views is kept from before the lock below: another
+	 * allocation could replace their buffers in between. */
+	for (int i = 0; i < nviews; i++) {
+		view[i] = &gui.view[vports[i]];
 		if (allocate_full_surface(view[i], fit))
 			return;
 	}
-	g_mutex_lock(&gui.cairo_mutex);
 
-	/* Lazy mode: per-channel LUTs (gui.remap_index[0..2]) are now valid.
-	 * Mark all gray tiles dirty so the snapshot path can materialise
-	 * the visible ones; skip the eager pixel pass entirely. */
-	if (view[0]->lazy) {
-		for (int i = 0; i < 3; i++)
-			view_refresh_tile_textures(view[i]);
-		g_mutex_unlock(&gui.cairo_mutex);
-		for (int vport = 0; vport < 3; vport++) {
-			invalidate_image_render_cache(vport);
-			test_and_allocate_reference_image(vport);
-		}
-		return;
+	g_mutex_lock(&gui.cairo_mutex);
+	gboolean failed = FALSE;
+	guint32 *dst[4] = { NULL };
+	for (int i = 0; i < nviews; i++) {
+		dst[i] = view[i]->lazy ? NULL : (guint32 *)view[i]->buf;
+		failed |= !view[i]->lazy && !dst[i];
+	}
+	/* All views have the size of the image, so they are lazy together, unless a
+	 * concurrent allocation has changed some; its own remap will follow. */
+	if (!failed && dst[0]) {
+		for (int i = 1; i < nviews; i++)
+			failed |= !dst[i];
 	}
 
-	for (int i = 0 ; i < 3 ; i++)
-		dst[i] = view[i]->buf;
+	if (!failed && dst[0]) {
+		// Mask overlay, which honours the panel's mask-view radio (§4.2)
+		mask_t overlay_mask = { 0 };
+		gboolean apply_mask =
+		    (fit->mask_active && com.pref.gui.mask_tints_vports
+		     && flis_get_displayed_mask(&overlay_mask));
+		uint8_t *mask_u8 = NULL;
+		uint16_t *mask_u16 = NULL;
+		float *mask_f32 = NULL;
+		int mask_bitpix = 0;
 
-	int norm = (int) get_normalized_value(fit);
-	const guint width = fit->rx;
-	const guint height = fit->ry;
+		if (apply_mask) {
+			mask_bitpix = overlay_mask.bitpix;
+			switch (mask_bitpix) {
+				case 8:
+					mask_u8 = (uint8_t *)overlay_mask.data;
+					break;
+				case 16:
+					mask_u16 = (uint16_t *)overlay_mask.data;
+					break;
+				case 32:
+					mask_f32 = (float *)overlay_mask.data;
+					break;
+				default:
+					apply_mask = FALSE; // Invalid bitpix, disable mask
+					break;
+			}
+		}
 
-	/* Render is always at the image's natural resolution now — the
-	 * downscaled path that worked around the Cairo 32767-px limit has
-	 * been retired by the tile-grid texture wrapping. */
-	const int loop_max = (int)height;
-	const int sw = (int)width;
+		BYTE rainbow_index[UCHAR_MAX + 1][3];
+		if (rainbow)
+			make_index_for_rainbow(rainbow_index);
 
-	// Shared flag for per-thread allocation failures; checked after the parallel block.
-	gboolean alloc_error = FALSE;
-
-	{
-		/* Only reached for the linear-referred modes, so display_pixel_transform()
-		 * yields the full transform here; routed through it anyway to keep one
-		 * definition of the rule. (The old condition also tested profile_changed,
-		 * which is cleared above before this point and so was always FALSE.)
+		/* When the primaries of the image and the monitor match, the transform is
+		 * in the curves already, otherwise it needs the three channels.  After a
+		 * stretch that replaces the encoding curve it only makes sense for the
+		 * composite (see display_pixel_transform()).
 		 *
-		 * The display transform lock is taken BEFORE the lookup and held across
-		 * the whole transform loop: display_pixel_transform() requires it, and
-		 * looking the handle up outside the lock left a window in which
-		 * clear_proofing_transforms() (another thread) could delete it before
-		 * the loop dereferenced it.  cairo_mutex is already held, so this
-		 * follows the cairo → display-transform order used everywhere. */
+		 * The display transform lock is taken BEFORE the lookup and held until
+		 * after the last use: display_pixel_transform() requires it, and it keeps
+		 * clear_proofing_transforms() from deleting the handle in between.
+		 * cairo_mutex is already held, which is the order used everywhere. */
 		cmsHTRANSFORM icc_tf = NULL;
-		if (!identical && !com.gui_icc.same_primaries) {
+		if (current_image_color_managed() && !identical && !com.gui_icc.same_primaries) {
 			lock_display_transform();
 			icc_tf = display_pixel_transform();
 			if (!icc_tf)
 				unlock_display_transform();
 		}
-		siril_log_debug(icc_tf ? "Non-identical primaries: doing expensive color transform\n" : "");
-		const gboolean do_transform = (icc_tf != NULL);
+		const gboolean composite_only = gui.rendering_mode == STF_DISPLAY
+			|| gui.rendering_mode == HISTEQ_DISPLAY;
+		cmsHTRANSFORM channels_tf = composite_only ? NULL : icc_tf;
+		cmsHTRANSFORM composite_tf = composite_only && nchan == 3 ? icc_tf : NULL;
+
+		const display_curve curve = current_display_curve(fit, negative);
+		const guint width = fit->rx, height = fit->ry;
 
 #ifdef _OPENMP
-#pragma omp parallel num_threads(com.max_thread) shared(alloc_error)
-{
-		// Thread-local buffers - allocated once per thread
-		WORD *pixelbuf = malloc(width * 3 * sizeof(WORD));
-		WORD *linebuf[3] = { pixelbuf, (pixelbuf + width), (pixelbuf + 2 * width) };
-		BYTE *pixelbuf_byte = malloc(width * 3);
-		BYTE *linebuf_byte[3] = { pixelbuf_byte, (pixelbuf_byte + width), (pixelbuf_byte + 2 * width) };
-		BYTE *mask_row = apply_mask ? malloc(width * sizeof(BYTE)) : NULL;
-
-		if (!pixelbuf || !pixelbuf_byte || (apply_mask && !mask_row)) {
-			PRINT_ALLOC_ERR;
+#pragma omp parallel num_threads(com.max_thread)
+#endif
+		{
+			BYTE *bytes = malloc((size_t)width * 4);
+			BYTE *mask_row = bytes ? bytes + 3 * (size_t)width : NULL;
+			if (!bytes) {
+				PRINT_ALLOC_ERR;
+#ifdef _OPENMP
 #pragma omp atomic write
-			alloc_error = TRUE;
-		} else {
-#pragma omp for schedule(static)
-#else
-		// Single-threaded: allocate once
-		WORD *pixelbuf = malloc(width * 3 * sizeof(WORD));
-		WORD *linebuf[3] = { pixelbuf, (pixelbuf + width), (pixelbuf + 2 * width) };
-		BYTE *pixelbuf_byte = malloc(width * 3);
-		BYTE *linebuf_byte[3] = { pixelbuf_byte, (pixelbuf_byte + width), (pixelbuf_byte + 2 * width) };
-		BYTE *mask_row = apply_mask ? malloc(width * sizeof(BYTE)) : NULL;
-
-		if (!pixelbuf || !pixelbuf_byte || (apply_mask && !mask_row)) {
-			PRINT_ALLOC_ERR;
-			free(pixelbuf);
-			free(pixelbuf_byte);
-			free(mask_row);
-			alloc_error = TRUE;
-		} else {
 #endif
-		for (int row = 0; row < loop_max; row++) {
-			guint x;
-			/* row == destination row; sy == source row (1:1 mapping). */
-			const guint sy = (guint)row;
-			const guint src_i = sy * width;
-
-			// Precompute mask values for entire source row if mask is active
-			if (apply_mask) {
-				if (mask_bitpix == 8) {
-#pragma omp simd
-					for (x = 0; x < width; ++x) {
-						mask_row[x] = mask_u8[src_i + x];
-					}
-				} else if (mask_bitpix == 16) {
-#pragma omp simd
-					for (x = 0; x < width; ++x) {
-						mask_row[x] = mask_u16[src_i + x] >> 8;
-					}
-				} else { // 32
-#pragma omp simd
-					for (x = 0; x < width; ++x) {
-						mask_row[x] = (BYTE)(mask_f32[src_i + x] * UCHAR_MAX);
-					}
-				}
+				failed = TRUE;
 			}
-
-			if (fit->type == DATA_FLOAT) {
-				for (int c = 0 ; c < 3 ; c++) {
-					WORD *line = linebuf[c];
-					float *source = fsrc[c];
-#pragma omp simd
-					for (x = 0 ; x < width ; x++)
-						line[x] = roundf_to_WORD(source[src_i + x] * USHRT_MAX_SINGLE);
-				}
-			} else if (norm == UCHAR_MAX) {
-				for (int c = 0 ; c < 3 ; c++) {
-					WORD *line = linebuf[c];
-					const WORD *source = src[c];
-#pragma omp simd
-					for (x = 0 ; x < width ; x++)
-						line[x] = source[src_i + x] << 8;
-				}
-			} else {
-				for (int c = 0 ; c < 3 ; c++)
-// No omp simd here as memcpy should already be highly optimized
-					memcpy(linebuf[c], src[c] + src_i, width * sizeof(WORD));
-			}
-			if (fit->type == DATA_USHORT && norm == UCHAR_MAX) {
-				for (int c = 0 ; c < 3 ; c++) {
-					WORD *line = linebuf[c];
-#pragma omp simd
-					for (x = 0 ; x < width ; x++)
-						line[x] = line[x] >> 8;
-				}
-			}
-			for (int c = 0 ; c < 3 ; c++) {
-				const int cc = managed ? c : 0;
-				for (x = 0; x < width; ++x) {
-					WORD val = linebuf[c][x];
-					if (gui.cut_over && val > remap_hi) {	// cut
-						linebuf_byte[c][x] = 0;
-					} else {
-						linebuf_byte[c][x] = index[cc][val - remap_lo < 0 ? 0 : val - remap_lo];
-					}
-					if (inverted)
-						linebuf_byte[c][x] = UCHAR_MAX - linebuf_byte[c][x];
-				}
-			}
-			if (do_transform) {
-				cmsDoTransformLineStride(icc_tf, pixelbuf_byte, pixelbuf_byte, width, 1, width * 3, width * 3, width, width);
-			}
-
-			const guint dst_row_start = (height - 1 - sy) * (guint)width * 4;
-			const int out_w = sw;  /* number of destination pixels to write */
-
-			if (color == RAINBOW_COLOR) {
-				if (apply_mask) {
-					// Rainbow with mask
-					for (int c = 0 ; c < 3 ; c++) {
-						const BYTE *line_byte = linebuf_byte[c];
-						for (int dx = 0 ; dx < out_w ; dx++) {
-							const guint dst_index = dst_row_start + (guint)dx * 4;
-							const BYTE pixel_val = line_byte[dx];
-							const BYTE mask_val = mask_row[dx];
-
-							const BYTE rainbow_r = rainbow_index[pixel_val][0];
-							const BYTE rainbow_g = rainbow_index[pixel_val][1];
-							const BYTE rainbow_b = rainbow_index[pixel_val][2];
-
-							const uint16_t inv_mask = UCHAR_MAX - mask_val;
-							const uint16_t r_sum = inv_mask + rainbow_r;
-							const BYTE r_val = (r_sum > UCHAR_MAX) ? UCHAR_MAX : (BYTE)r_sum;
-							const BYTE g_val = (rainbow_g * mask_val) >> 8;
-							const BYTE b_val = (rainbow_b * mask_val) >> 8;
-
-							*(guint32*)(dst[c] + dst_index) = r_val << 16 | g_val << 8 | b_val;
-						}
-					}
-				} else {
-					// Rainbow without mask
-					for (int c = 0 ; c < 3 ; c++) {
-						const BYTE *line_byte = linebuf_byte[c];
-						for (int dx = 0 ; dx < out_w ; dx++) {
-							const guint dst_index = dst_row_start + (guint)dx * 4;
-							const BYTE pixel_val = line_byte[dx];
-							*(guint32*)(dst[c] + dst_index) = rainbow_index[pixel_val][0] << 16 |
-							                                   rainbow_index[pixel_val][1] << 8 |
-							                                   rainbow_index[pixel_val][2];
-						}
-					}
-				}
-			} else {
-				// NORMAL_COLOR
-				if (apply_mask) {
-					// Normal with mask
-					for (int c = 0 ; c < 3 ; c++) {
-						const BYTE *line_byte = linebuf_byte[c];
-						for (int dx = 0 ; dx < out_w ; dx++) {
-							const guint dst_index = dst_row_start + (guint)dx * 4;
-							const BYTE pixel_val = line_byte[dx];
-							const BYTE mask_val = mask_row[dx];
-
-							const uint16_t inv_mask = UCHAR_MAX - mask_val;
-							const uint16_t r_sum = inv_mask + pixel_val;
-							const BYTE r_val = (r_sum > UCHAR_MAX) ? UCHAR_MAX : (BYTE)r_sum;
-							const BYTE g_val = (pixel_val * mask_val) >> 8;
-							const BYTE b_val = (pixel_val * mask_val) >> 8;
-
-							*(guint32*)(dst[c] + dst_index) = r_val << 16 | g_val << 8 | b_val;
-						}
-					}
-				} else {
-					// Normal without mask — SIMD-vectorizable unit-stride
-					for (int c = 0 ; c < 3 ; c++) {
-						const BYTE *line_byte = linebuf_byte[c];
-#pragma omp simd
-						for (x = 0 ; x < (guint)out_w ; x++) {
-							const guint dst_index = dst_row_start + x * 4;
-							const BYTE pixel_val = line_byte[x];
-							*(guint32*)(dst[c] + dst_index) = pixel_val << 16 | pixel_val << 8 | pixel_val;
-						}
-					}
-				}
-			}
-		}
-		// Close the else-branch of the allocation check, then free buffers.
-		// In the OpenMP path free() is called by every thread for its own
-		// allocations; free(NULL) is safe for the error path where some
-		// allocations may have failed.
-		}
 #ifdef _OPENMP
-		free(pixelbuf);
-		free(pixelbuf_byte);
-		free(mask_row);
-}
-#else
-		free(pixelbuf);
-		free(pixelbuf_byte);
-		free(mask_row);
+#pragma omp for schedule(static)
 #endif
-		if (do_transform)
+			for (guint y = 0; y < height; y++) {
+				if (!bytes)
+					continue;
+				const size_t from = (size_t)y * width;
+				const size_t to = (size_t)(height - 1 - y) * width;
+				BYTE *plane[3] = { bytes, bytes + width, bytes + 2 * (size_t)width };
+
+				for (int c = 0; c < nchan; c++)
+					display_remap_row(fit, c, from, width, &curve, plane[c]);
+				if (channels_tf) {
+					for (int c = nchan; c < 3; c++)
+						memcpy(plane[c], plane[0], width);
+					cmsDoTransformLineStride(channels_tf, bytes, bytes, width, 1,
+							width * 3, width * 3, width, width);
+				}
+				if (apply_mask) {
+					if (mask_u8)
+						memcpy(mask_row, mask_u8 + from, width);
+					else if (mask_u16)
+						for (guint x = 0; x < width; x++)
+							mask_row[x] = mask_u16[from + x] >> 8;
+					else
+						for (guint x = 0; x < width; x++)
+							mask_row[x] = (BYTE)(mask_f32[from + x] * UCHAR_MAX);
+				}
+
+				for (int c = 0; c < nchan; c++) {
+					guint32 *row = dst[c] + to;
+					if (rainbow) {
+						for (guint x = 0; x < width; x++) {
+							const BYTE *rgb = rainbow_index[plane[c][x]];
+							row[x] = rgb[0] << 16 | rgb[1] << 8 | rgb[2];
+						}
+					} else display_pack_grey(plane[c], row, width);
+					if (apply_mask)
+						tint_row(row, mask_row, width);
+				}
+				if (nchan < 3)
+					continue;
+
+				/* The composite takes a channel from each of the others, which
+				 * are still in the cache. */
+				const guint32 *r = dst[0] + to, *g = dst[1] + to, *b = dst[2] + to;
+				guint32 *rgb = dst[3] + to;
+				if (composite_tf) {
+					for (guint x = 0; x < width; x++) {
+						plane[0][x] = (r[x] >> 16) & 0xFF;
+						plane[1][x] = (g[x] >> 8) & 0xFF;
+						plane[2][x] = b[x] & 0xFF;
+					}
+					cmsDoTransformLineStride(composite_tf, bytes, bytes, width, 1,
+							width * 3, width * 3, width, width);
+					display_pack_rgb(plane[0], plane[1], plane[2], rgb, width);
+				} else {
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+					for (guint x = 0; x < width; x++)
+						rgb[x] = (r[x] & 0xFF0000) | (g[x] & 0xFF00) | (b[x] & 0xFF);
+				}
+			}
+			free(bytes);
+		}
+		if (icc_tf)
 			unlock_display_transform();
 	}
 
-	// Bail out cleanly if any thread's allocation failed
-	if (alloc_error) {
-		g_mutex_unlock(&gui.cairo_mutex);
-		return;
-	}
-
-	for (int vport = 0 ; vport < 3 ; vport++) {
-		view_refresh_tile_textures(view[vport]);
-	}
+	if (!failed)
+		for (int i = 0; i < nviews; i++)
+			view_refresh_tile_textures(view[i]);
 	g_mutex_unlock(&gui.cairo_mutex);
+	if (failed)
+		return;
 
-	// invalidate_image_render_cache is self-locking; both it and
-	// test_and_allocate_reference_image must be called after our unlock
-	for (int vport = 0 ; vport < 3 ; vport++) {
-		invalidate_image_render_cache(vport);
-		test_and_allocate_reference_image(vport);
+	// both are self-locking and must be called after our unlock
+	for (int i = 0; i < nviews; i++) {
+		invalidate_image_render_cache(vports[i]);
+		if (vports[i] != RGB_VPORT)
+			test_and_allocate_reference_image(vports[i]);
 	}
 }
 
@@ -3018,7 +2296,10 @@ static int make_index_for_current_display(int vport, float *fidx, fits *fit) {
 		default:
 			return INDEX_UNSUPPORTED;
 	}
-	if(!(slope == last_pente && gui.rendering_mode == last_mode))
+	/* The STF ignores the levels */
+	const gboolean same_levels = gui.rendering_mode == STF_DISPLAY
+		|| (lo == last_lo && hi == last_hi && gui.cut_over == last_cut_over);
+	if (!(slope == last_pente && same_levels && gui.rendering_mode == last_mode))
 		com.gui_icc.profile_changed = TRUE;
 
 	if ((gui.rendering_mode != HISTEQ_DISPLAY && gui.rendering_mode != STF_DISPLAY) &&
@@ -3035,7 +2316,10 @@ static int make_index_for_current_display(int vport, float *fidx, fits *fit) {
 	int target_index = gui.rendering_mode == STF_DISPLAY && gui.unlink_channels ? vport : 0;
 	index = gui.remap_index[vport];
 
-	for (i = 0; i <= USHRT_MAX; i++) {
+	/* The low level is part of the curve: the index is the value of the pixel */
+	const int offset = gui.rendering_mode == STF_DISPLAY ? 0 : lo;
+	for (int pixel = 0; pixel <= USHRT_MAX; pixel++) {
+		i = pixel > offset ? pixel - offset : 0;
 		float val;
 		switch (gui.rendering_mode) {
 			case LOG_DISPLAY:
@@ -3067,19 +2351,16 @@ static int make_index_for_current_display(int vport, float *fidx, fits *fit) {
 			default:
 				return INDEX_UNSUPPORTED;
 		}
-		index[i] = roundf_to_BYTE(val);
+		index[pixel] = roundf_to_BYTE(val);
 		if (fidx)
-			fidx[i] = set_float_in_interval(val * (1.f / UCHAR_MAX_SINGLE), 0.f, 1.f);
-		// check for maximum overflow, given that df/di > 0. Should not happen with round_to_BYTE
-		if (index[i] == UCHAR_MAX)
-			break;
-	}
-	if (i != USHRT_MAX + 1) {
-		/* no more computation needed, just fill with max value */
-		for (++i; i <= USHRT_MAX; i++) {
-			index[i] = UCHAR_MAX;
-			if (fidx)
-				fidx[i] = 1.f;
+			fidx[pixel] = set_float_in_interval(val * (1.f / UCHAR_MAX_SINGLE), 0.f, 1.f);
+		if (index[pixel] == UCHAR_MAX) {
+			/* the curve only goes up: no more computation needed */
+			for (++pixel; pixel <= USHRT_MAX; pixel++) {
+				index[pixel] = UCHAR_MAX;
+				if (fidx)
+					fidx[pixel] = 1.f;
+			}
 		}
 	}
 	/* The display transform is no longer composed in here: it is applied by
@@ -3094,6 +2375,9 @@ static int make_index_for_current_display(int vport, float *fidx, fits *fit) {
 
 	last_pente = slope;
 	last_mode = gui.rendering_mode;
+	last_lo = lo;
+	last_hi = hi;
+	last_cut_over = gui.cut_over;
 	return INDEX_BUILT;
 }
 
@@ -3490,7 +2774,7 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 		 * applies them per-pixel.  So do the colour map and histogram
 		 * equalisation (which has one LUT per channel). */
 		gboolean gpu_display_state_ok = TRUE;
-		if (lut_slot_for_channel(1) != 0)
+		if (curves_differ_per_channel())
 			gpu_display_state_ok = FALSE;
 		/* The composite is float whatever the layers are. */
 		if (gui.rendering_mode == STF_DISPLAY && gui.use_hd_remap)
@@ -5487,15 +4771,17 @@ void remap_all() {
 	 * stays frozen as the pixels change. */
 	if (gui.autostretch_auto_refresh)
 		stf_computed = FALSE;
-	if (gui.rendering_mode == HISTEQ_DISPLAY || gui.rendering_mode == STF_DISPLAY) {
-		for (int i = 0; i < fit->naxes[2]; i++) {
-			remap(i, fit);
-		}
+	gboolean ready = fit->type != DATA_UNSUPPORTED && fit->naxes[2] > 0;
+	if (!ready) {
+		siril_log_debug("data is not loaded yet\n");
+	} else if (gui.rendering_mode == HISTEQ_DISPLAY || gui.rendering_mode == STF_DISPLAY) {
+		for (int i = 0; ready && i < fit->naxes[2]; i++)
+			ready = build_channel_curve(i, fit);
 	} else {
-		remap_all_vports(fit);
+		build_curves(fit);
 	}
-	if (fit->naxis == 3)
-		remaprgb(fit);
+	if (ready)
+		fill_viewports(fit);
 	flis_composite_unref(composite);
 }
 

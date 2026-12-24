@@ -354,6 +354,14 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_flis_stress', test_flis_stress_exec, suite: 'flis')
 
+     test_display_remap_exec = executable('test_display_remap',
+                                'test_display_remap.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_display_remap', test_display_remap_exec, suite: 'flis')
+
      test_flis_compose_exec = executable('test_flis_compose',
                                 'test_flis_compose.c',
                                 dependencies : [siril_dep, criterion_dep],

@@ -21,6 +21,7 @@
 #include <glib.h>
 
 #include "algos/statistics.h"
+#include "core/display_remap.h"
 #include "core/gui_iface.h"
 #include "core/nde/nde_history.h"
 #include "core/op_descriptors.h"
@@ -390,41 +391,24 @@ void apply_unlinked_pseudoinverse_mtf_to_fits(fits *from, fits *to, struct mtf_p
 	invalidate_stats_from_fit(to);
 }
 
-int find_linked_midtones_balance(fits *fit, float shadows_clipping, float target_bg, struct mtf_params *result) {
-	float c0 = 0.0, c1 = 0.0;
-	float m = 0.0;
-	int i, invertedChannels = 0;
-	imstats *stat[3];
+/* Autostretch parameters from the median and MAD of each channel, both relative
+ * to the range of the data.  Linked: one result for all channels. */
+static void linked_midtones_balance(int nb_channels, const float *median, const float *mad_in,
+		float shadows_clipping, float target_bg, struct mtf_params *result) {
+	float c0 = 0.f, c1 = 0.f, m = 0.f;
+	int invertedChannels = 0;
+	for (int i = 0; i < nb_channels; i++)
+		if (median[i] > 0.5f)
+			++invertedChannels;
 
-	int nb_channels = (int)fit->naxes[2];
-	int retval = compute_all_channels_statistics_single_image(fit,
-			STATS_BASIC | STATS_MAD, MULTI_THREADED, stat);
-	for (i = 0; i < nb_channels; i++) {
-		if (stat[i]) {
-			if (retval)
-				free_stats(stat[i]);
-			else if (stat[i]->median / stat[i]->normValue > 0.5)
-				++invertedChannels;
-		}
+	for (int i = 0; i < nb_channels; ++i) {
+		/* this is a guard to avoid breakdown point */
+		const float mad = mad_in[i] == 0.f ? 0.001f : mad_in[i] * (float)MAD_NORM;
+		m += median[i];
+		c0 += median[i] + shadows_clipping * mad;
+		c1 += median[i] - shadows_clipping * mad;
 	}
-	if (retval) {
-		result->shadows = 0.0f;
-		result->midtones = 0.2f;
-		result->highlights = 1.0f;
-		return -1;
-	}
-
 	if (invertedChannels < nb_channels) {
-		for (i = 0; i < nb_channels; ++i) {
-			float normValue = (float)stat[i]->normValue;
-			float median = (float) stat[i]->median / normValue;
-			float mad = (float) stat[i]->mad / normValue * (float)MAD_NORM;
-			/* this is a guard to avoid breakdown point */
-			if (mad == 0.f) mad = 0.001f;
-
-			c0 += median + shadows_clipping * mad;
-			m += median;
-		}
 		c0 /= (float) nb_channels;
 		if (c0 < 0.f) c0 = 0.f;
 		float m2 = m / (float) nb_channels - c0;
@@ -435,26 +419,96 @@ int find_linked_midtones_balance(fits *fit, float shadows_clipping, float target
 		siril_log_debug("autostretch: (%f, %f, %f)\n",
 				result->shadows, result->midtones, result->highlights);
 	} else {
-		for (i = 0; i < nb_channels; ++i) {
-			float normValue = (float)stat[i]->normValue;
-			float median = (float) stat[i]->median / normValue;
-			float mad = (float) stat[i]->mad / normValue * (float)MAD_NORM;
-			/* this is a guard to avoid breakdown point */
-			if (mad == 0.f) mad = 0.001f;
-
-			m += median;
-			c1 += median - shadows_clipping * mad;
-		}
 		c1 /= (float) nb_channels;
 		if (c1 > 1.f) c1 = 1.f;
 		float m2 = c1 - m / (float) nb_channels;
 		result->midtones = 1.f - MTF(m2, target_bg, 0.f, 1.f);
 		result->shadows = 0.f;
 		result->highlights = c1;
-
 	}
-	for (i = 0; i < nb_channels; i++)
+}
+
+static void unlinked_midtones_balance(int nb_channels, const float *median, const float *mad_in,
+		float shadows_clipping, float target_bg, struct mtf_params *results) {
+	int invertedChannels = 0;
+	for (int i = 0; i < nb_channels; i++)
+		if (median[i] > 0.5f)
+			++invertedChannels;
+
+	for (int i = 0; i < nb_channels; ++i) {
+		/* this is a guard to avoid breakdown point */
+		const float mad = mad_in[i] == 0.f ? 0.001f : mad_in[i] * (float)MAD_NORM;
+		if (invertedChannels < nb_channels) {
+			float c0 = median[i] + shadows_clipping * mad;
+			if (c0 < 0.f) c0 = 0.f;
+			float m2 = median[i] - c0;
+			results[i].midtones = MTF(m2, target_bg, 0.f, 1.f);
+			results[i].shadows = c0;
+			results[i].highlights = 1.0;
+		} else {
+			float c1 = median[i] - shadows_clipping * mad;
+			if (c1 > 1.f) c1 = 1.f;
+			float m2 = c1 - median[i];
+			results[i].midtones = 1.f - MTF(m2, target_bg, 0.f, 1.f);
+			results[i].shadows = 0.f;
+			results[i].highlights = c1;
+		}
+		siril_log_debug("autostretch for channel %d: (%f, %f, %f)\n", i,
+				results[i].shadows, results[i].midtones, results[i].highlights);
+	}
+}
+
+/* Median and MAD of all channels from the statistics of the image, which are
+ * computed if they are not known yet.  Returns non-zero on failure. */
+static int medians_from_stats(fits *fit, float *median, float *mad) {
+	imstats *stat[3];
+	const int nb_channels = (int)fit->naxes[2];
+	int retval = compute_all_channels_statistics_single_image(fit,
+			STATS_BASIC | STATS_MAD, MULTI_THREADED, stat);
+	for (int i = 0; i < nb_channels; i++) {
+		if (!stat[i])
+			continue;
+		if (!retval) {
+			const float normValue = (float)stat[i]->normValue;
+			median[i] = (float) stat[i]->median / normValue;
+			mad[i] = (float) stat[i]->mad / normValue;
+		}
 		free_stats(stat[i]);
+	}
+	return retval;
+}
+
+static void default_mtf_params(struct mtf_params *result) {
+	result->shadows = 0.0f;
+	result->midtones = 0.2f;
+	result->highlights = 1.0f;
+}
+
+int find_linked_midtones_balance(fits *fit, float shadows_clipping, float target_bg, struct mtf_params *result) {
+	float median[3], mad[3];
+	if (medians_from_stats(fit, median, mad)) {
+		default_mtf_params(result);
+		return -1;
+	}
+	linked_midtones_balance((int)fit->naxes[2], median, mad, shadows_clipping, target_bg, result);
+	return 0;
+}
+
+int find_midtones_balance_for_display(fits *fit, gboolean linked, float shadows_clipping,
+		float target_bg, struct mtf_params *results) {
+	const int nb_channels = (int)fit->naxes[2];
+	float median[3], mad[3];
+	for (int i = 0; i < nb_channels; i++) {
+		const imstats *known = fit->stats ? fit->stats[i] : NULL;
+		if ((known && known->median != NULL_STATS && known->mad != NULL_STATS)
+				|| !display_median_and_mad(fit, i, com.max_thread, &median[i], &mad[i]))
+			return linked
+				? find_linked_midtones_balance(fit, shadows_clipping, target_bg, results)
+				: find_unlinked_midtones_balance(fit, shadows_clipping, target_bg, results);
+	}
+	if (linked)
+		linked_midtones_balance(nb_channels, median, mad, shadows_clipping, target_bg, results);
+	else unlinked_midtones_balance(nb_channels, median, mad, shadows_clipping, target_bg, results);
 	return 0;
 }
 
@@ -511,65 +565,13 @@ void apply_unlinked_mtf_to_fits(fits *from, fits *to, struct mtf_params *params)
 }
 
 int find_unlinked_midtones_balance(fits *fit, float shadows_clipping, float target_bg, struct mtf_params *results) {
-	int i, invertedChannels = 0;
-	imstats *stat[3];
-
-	int nb_channels = (int)fit->naxes[2];
-
-	int retval = compute_all_channels_statistics_single_image(fit,
-			STATS_BASIC | STATS_MAD, MULTI_THREADED, stat);
-	for (i = 0; i < nb_channels; ++i) {
-		if (retval) {
-			results[i].shadows = 0.0f;
-			results[i].midtones = 0.2f;
-			results[i].highlights = 1.0f;
-			if (stat[i])
-				free_stats(stat[i]);
-		}
-		else if (stat[i]->median / stat[i]->normValue > 0.5)
-				++invertedChannels;
-	}
-	if (retval)
+	float median[3], mad[3];
+	if (medians_from_stats(fit, median, mad)) {
+		for (int i = 0; i < fit->naxes[2]; ++i)
+			default_mtf_params(&results[i]);
 		return -1;
-
-	if (invertedChannels < nb_channels) {
-		for (i = 0; i < nb_channels; ++i) {
-			float normValue = (float)stat[i]->normValue;
-			float median = (float) stat[i]->median / normValue;
-			float mad = (float) stat[i]->mad / normValue * (float)MAD_NORM;
-			/* this is a guard to avoid breakdown point */
-			if (mad == 0.f) mad = 0.001f;
-
-			float c0 = median + shadows_clipping * mad;
-			if (c0 < 0.f) c0 = 0.f;
-			float m2 = median - c0;
-			results[i].midtones = MTF(m2, target_bg, 0.f, 1.f);
-			results[i].shadows = c0;
-			results[i].highlights = 1.0;
-			siril_log_debug("autostretch for channel %d: (%f, %f, %f)\n", i,
-					results[i].shadows, results[i].midtones, results[i].highlights);
-		}
-	} else {
-		for (i = 0; i < nb_channels; ++i) {
-			float normValue = (float) stat[i]->normValue;
-			float median = (float) stat[i]->median / normValue;
-			float mad = (float) stat[i]->mad / normValue * (float)MAD_NORM;
-			/* this is a guard to avoid breakdown point */
-			if (mad == 0.f) mad = 0.001f;
-
-			float c1 = median - shadows_clipping * mad;
-			if (c1 > 1.f) c1 = 1.f;
-			float m2 = c1 - median;
-			results[i].midtones = 1.f - MTF(m2, target_bg, 0.f, 1.f);
-			results[i].shadows = 0.f;
-			results[i].highlights = c1;
-			siril_log_debug("autostretch for channel %d: (%f, %f, %f)\n", i,
-					results[i].shadows, results[i].midtones, results[i].highlights);
-		}
-
 	}
-	for (i = 0; i < nb_channels; ++i)
-		free_stats(stat[i]);
+	unlinked_midtones_balance((int)fit->naxes[2], median, mad, shadows_clipping, target_bg, results);
 	return 0;
 }
 

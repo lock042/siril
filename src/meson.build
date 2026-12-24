@@ -135,6 +135,7 @@ src_files = [
   'core/undo.c',
   'core/utils.c',
   'core/cut.c',
+  'core/display_remap.c',
 
   'drizzle/cdrizzlebox.c',
   'drizzle/cdrizzlemap.c',
