@@ -1489,7 +1489,7 @@ static inline void blend_fits_with_mask(fits* fit, fits* orig) {
 					uint32_t temp =
 						fcdata[i] * m[i] +
 						ocdata[i] * (255 - m[i]);
-					fcdata[i] = (temp * 257) >> 16;
+					fcdata[i] = (temp + 127) / 255;
 				}
 				break;
 			}
@@ -1504,7 +1504,7 @@ static inline void blend_fits_with_mask(fits* fit, fits* orig) {
 					uint32_t temp =
 						fcdata[i] * alpha +
 						ocdata[i] * (65535 - alpha);
-					fcdata[i] = temp >> 16;         // exact /65535
+					fcdata[i] = (temp + 32767) / 65535; // no overflow
 				}
 				break;
 			}
