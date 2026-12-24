@@ -125,7 +125,18 @@ Test(nde_snapstore, orig_bitpix_survives_the_round_trip) {
 	fits *into = flis_test_make_mono_fits(2, 2, 0.f);
 	cr_assert_eq(nde_snap_read_into(s, into), 0);
 	cr_assert_eq(into->orig_bitpix, BYTE_IMG, "read_into must carry it too");
+	cr_assert_eq(into->bitpix, USHORT_IMG);
 	clearfits(into); free(into);
+	nde_snap_unref(s);
+
+	/* an 8-bit image, as opposed to widened values */
+	f->bitpix = BYTE_IMG;
+	s = nde_snap_create(&(nde_state){ .pix = f });
+	cr_assert_not_null(s);
+	back = nde_state_release(nde_snap_read(s));
+	cr_assert_not_null(back);
+	cr_assert_eq(back->bitpix, BYTE_IMG);
+	clearfits(back); free(back);
 
 	nde_snap_unref(s);
 	clearfits(f); free(f);

@@ -677,6 +677,8 @@ Test(nde_persist, an_eight_bit_checkpoint_reloads_as_eight_bit) {
 	cr_assert_not_null(got);
 	cr_assert_eq(got->orig_bitpix, BYTE_IMG,
 	             "an 8-bit mask must not come back as a 16-bit one");
+	cr_assert_eq(memcmp(got->data, post->data, 64 * sizeof(WORD)), 0,
+	             "its values must not be scaled again");
 	clearfits(got); free(got);
 	clearfits(post); free(post);
 }

@@ -1854,6 +1854,20 @@ static void write_orig_bitpix_key(fitsfile *fptr, const fits *f, int *status) {
     fits_write_key(fptr, TINT, "FLIS_OBPX", &obp, "Original bit depth of the content", status);
 }
 
+/* Write the pixels of a state as they are: the values of an 8-bit image would
+ * otherwise be scaled to 16 bits because of its orig_bitpix, and those of an
+ * 8-bit mask, which already are, a second time. */
+static int save_nde_pixels(fitsfile *fptr, fits *f) {
+    fitsfile *saved_fptr = f->fptr;
+    int saved_obp = f->orig_bitpix;
+    f->fptr = fptr;
+    f->orig_bitpix = f->bitpix;
+    int ret = save_opened_fits(f);
+    f->fptr = saved_fptr;
+    f->orig_bitpix = saved_obp;
+    return ret;
+}
+
 /* Restore what write_orig_bitpix_key stored, leaving @f alone when absent. */
 static void read_orig_bitpix_key(fitsfile *fptr, fits *f) {
     int obp = 0, status = 0;
@@ -1894,11 +1908,7 @@ static int write_nde_base_hdu(fitsfile *fptr, fits *f, gint item_id,
         status = 0;
     }
 
-    fitsfile *saved_fptr = f->fptr;
-    f->fptr = fptr;
-    int ret = save_opened_fits(f);
-    f->fptr = saved_fptr;
-    if (ret) return 1;
+    if (save_nde_pixels(fptr, f)) return 1;
 
     int id = item_id;
     fits_write_key(fptr, TINT,    "FLIS_ID",   &id,           "FLIS item ID",   &status);
@@ -2005,11 +2015,7 @@ static int write_nde_ckpt_hdu(fitsfile *fptr, const nde_state *st, gint64 record
         status = 0;
     }
 
-    fitsfile *saved_fptr = f->fptr;
-    f->fptr = fptr;
-    int ret = save_opened_fits(f);
-    f->fptr = saved_fptr;
-    if (ret) return 1;
+    if (save_nde_pixels(fptr, f)) return 1;
 
     LONGLONG rid = record_id;
     int id = item_id;

@@ -59,6 +59,7 @@ struct nde_snap {
 	guint      nchans;
 	data_type  type;
 	int        orig_bitpix;   /* the SOURCE depth, not the buffer's */
+	gboolean   is_8bit;       /* WORDs holding 8-bit values (bitpix is BYTE_IMG) */
 	gint64     bytes;         /* pixel payload size on disk */
 	wcs_info   wcsdata;
 	wcsprm_t  *wcslib;        /* deep copy; freed with the snapshot */
@@ -181,6 +182,7 @@ nde_snap *nde_snap_create(const nde_state *st) {
 	 * drives 8-bit export normalisation.  Losing it turns a restored 8-bit
 	 * mask into a 16-bit one. */
 	s->orig_bitpix  = src->orig_bitpix;
+	s->is_8bit      = src->type == DATA_USHORT && src->bitpix == BYTE_IMG;
 	s->bytes        = (gint64)bytes;
 	s->wcsdata      = src->keywords.wcsdata;
 	if (src->keywords.wcslib) {
@@ -230,6 +232,14 @@ void nde_snap_unref(nde_snap *s) {
 	g_free(s);
 }
 
+/* The statistics, the saturation and other operations take the range of the
+ * values from it. */
+static int snap_bitpix(const nde_snap *s) {
+	if (s->type == DATA_FLOAT)
+		return FLOAT_IMG;
+	return s->is_8bit ? BYTE_IMG : USHORT_IMG;
+}
+
 nde_state *nde_snap_read(const nde_snap *s) {
 	if (!s)
 		return NULL;
@@ -238,6 +248,7 @@ nde_state *nde_snap_read(const nde_snap *s) {
 		return NULL;
 
 	out->orig_bitpix = s->orig_bitpix;
+	out->bitpix = snap_bitpix(s);
 
 	void *dst = (s->type == DATA_USHORT) ? (void *)out->data : (void *)out->fdata;
 	if (!swap_read_all(s->fd, dst, (size_t)s->bytes)) {
@@ -276,6 +287,7 @@ int nde_snap_read_into(const nde_snap *s, fits *dst) {
 	dst->naxis = s->nchans == 1 ? 2 : 3;
 	dst->type = s->type;
 	dst->orig_bitpix = s->orig_bitpix;
+	dst->bitpix = snap_bitpix(s);
 	nde_keywords_set(&s->keys, dst);
 
 	if (s->type == DATA_USHORT) {
