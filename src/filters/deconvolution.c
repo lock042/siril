@@ -167,12 +167,18 @@ static gpointer deconvolve_deserialize(const gchar *blob, int version) {
 	return p;
 }
 
+orientation_t get_imageorientation(fits *fit);
+
 /* replay_pre: install the recorded PSF where the hook looks for one.  It stays
  * live afterwards, exactly as a makepsf run would have left it — the same
  * bargain synthstar strikes with com.stars. */
 static int deconvolve_replay_pre(gpointer user, GHashTable *kv, fits *target) {
-	(void)kv; (void)target;
+	(void)kv;
 	estk_data *p = user;
+	/* The recorded PSF has the orientation the image had. Unless the image
+	 * says that this changed, it must not be flipped. */
+	if (target && get_imageorientation(target) == UNDEFINED)
+		p->kernelorientation = UNDEFINED;
 	if (!p->eff_kernel || p->eff_ks < 1 || p->eff_kchans < 1)
 		return 1;
 	const size_t n = (size_t)p->eff_ks * p->eff_ks * p->eff_kchans;
