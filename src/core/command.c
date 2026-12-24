@@ -3477,8 +3477,8 @@ int process_ght_args(int nb, gboolean ght_seq, gboolean *mask_aware, int stretch
 		}
 
 		if (stretchtype == STRETCH_PAYNE_NORMAL || stretchtype == STRETCH_PAYNE_INVERSE) {
-			if (B < 0. || B > 15.) {
-				siril_log_error(_("Error: B must be >= 0.0 and <= 15.0.\n"));
+			if (B < -5. || B > 15.) {
+				siril_log_error(_("Error: B must be >= -5.0 and <= 15.0.\n"));
 				return CMD_ARG_ERROR;
 			}
 		} else {
