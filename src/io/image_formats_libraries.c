@@ -3054,6 +3054,17 @@ int savejxl(const char *name, fits *fit, int effort, double quality, gboolean fo
 	int bitdepth;
 	if (interleave(fit, max_bitdepth, &buffer, &bitdepth, FALSE)) {
 		siril_log_error(_("Error interleaving image\n"));
+		free(filename);
+		return 1;
+	}
+	if (bitdepth == 32) {
+		// libjxl can crash with those
+		float *fbuffer = (float *)buffer;
+		size_t nbdata = (size_t)fit->rx * fit->ry * fit->naxes[2];
+		for (size_t i = 0; i < nbdata; i++) {
+			if (!isfinite(fbuffer[i]))
+				fbuffer[i] = 0.f;
+		}
 	}
 
 	uint32_t profile_len = 0;
@@ -3160,7 +3171,7 @@ int savejxl(const char *name, fits *fit, int effort, double quality, gboolean fo
 		cmsDeleteTransform(save_transform);
 	}
 	uint8_t *compressed = NULL;
-	size_t compressed_length;
+	size_t compressed_length = 0;
 
 	if (quality == 100.0)
 		siril_log_message(_("Saving JPEG XL: file %s, lossless, effort=%d %ld layer(s), %ux%u pixels, bit depth: %d\n"),
@@ -3173,20 +3184,26 @@ int savejxl(const char *name, fits *fit, int effort, double quality, gboolean fo
 	 * report a real fraction: mark the bar pulsating for the duration of the
 	 * blocking encode. */
 	gui_iface.set_progress(PROGRESS_PULSATE, _("Encoding JPEG XL"));
-	EncodeJpegXlOneshotWrapper(buffer, fit->rx,
+	int retval = EncodeJpegXlOneshotWrapper(buffer, fit->rx,
 					fit->ry, fit->naxes[2], bitdepth,
 					&compressed, &compressed_length, effort,
 					quality, profile, profile_len);
 	gui_iface.set_progress(PROGRESS_DONE, NULL);
 
-	siril_log_info(_("Save complete.\n"));
 	GError *error = NULL;
-	g_file_set_contents(name, (const gchar *) compressed, compressed_length, &error);
+	if (retval)
+		siril_log_error(_("JPEG XL encoding failed\n"));
+	else if (!g_file_set_contents(filename, (const gchar *) compressed, compressed_length, &error)) {
+		siril_log_error(_("Could not save the file %s: %s\n"), filename, error->message);
+		g_error_free(error);
+		retval = 1;
+	}
+	else siril_log_info(_("Save complete.\n"));
 	free(buffer);
 	free(compressed);
+	free(profile);
 	free(filename);
-	g_error_free(error);
-	return OPEN_IMAGE_OK;
+	return retval;
 }
 
 #endif
