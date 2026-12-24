@@ -120,6 +120,7 @@ siril-1.5.0
 * Fixed the export of sequences with unsupported registration data being reported as successful
 * Fixed 8-bit images being scaled again when saved several times with 16 or 32 bits
 * Fixed Python scripts not being told that an image could not be saved, and a crash when the shared memory is full
+* Fixed fixbanding, ddp and fdiv failing on 32-bit images when the output is set to 16 bits
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
