@@ -94,6 +94,7 @@ siril-1.5.0
 * Fixed overlap normalization failing with 16-bit images having pixels above 32767
 * Fixed uneven brightness that could happen with synthstar on color images
 * Fixed values of the tri-profile divided by 3 for a single channel
+* Fixed the reference image of registered sequences when some images failed
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
