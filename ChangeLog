@@ -75,6 +75,7 @@ siril-1.5.0
 * Fixed findstar and other star commands crashing on images of one or two pixels in width or height
 * Fixed deconvolution crashing when the PSF is larger than the image, and scripts going on when it failed
 * Fixed ssr and detect_streaks crashing on black images
+* Fixed subsky never ending on very narrow images
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
