@@ -1145,19 +1145,30 @@ static void impl_activate_annotation_display(void) {
 
 /* ── U: ICC status icon ──────────────────────────────────────────────────── */
 
-/* cm_struct and cm_worker moved here from core/icc_profile.c */
-struct cm_struct {
-	fits *fit;
+struct icc_status {
 	gboolean active;
+	gchar *tooltip;
 };
 
-static gboolean cm_worker(gpointer user_data) {
-	struct cm_struct *data = (struct cm_struct *) user_data;
-	(void)data->fit;
-	gboolean active = data->active;
+static gboolean icc_status_idle(gpointer user_data) {
+	struct icc_status *status = (struct icc_status *) user_data;
+	GtkWidget *image = GTK_WIDGET(gtk_builder_get_object(gui.builder, "color_managed_icon"));
+	GtkWidget *button = GTK_WIDGET(gtk_builder_get_object(gui.builder, "icc_main_window_button"));
+	gtk_image_set_from_resource((GtkImage *) image, status->active ?
+			"/org/siril/ui/pixmaps/color_management.svg" :
+			"/org/siril/ui/pixmaps/color_management_off.svg");
+	gtk_widget_set_tooltip_text(button, status->tooltip);
+	g_free(status->tooltip);
+	g_free(status);
+	return G_SOURCE_REMOVE;
+}
+
+/* Never waits for the GTK main thread: this is called by jobs that hold gfit's
+ * writer lock, for which the main thread may be waiting.  The text is made here,
+ * as the caller may replace the profile next, and the widgets are updated from an
+ * idle even on the main thread, so that the last call is the last applied. */
+static void impl_update_icc_status_icon(gpointer p G_GNUC_UNUSED, gboolean active) {
 	gchar *buffer = NULL, *monitor = NULL, *proof = NULL;
-	gchar *name = g_build_filename("/org/siril/ui/", "pixmaps",
-		active ? "color_management.svg" : "color_management_off.svg", NULL);
 	gchar *tooltip = NULL;
 	if (active) {
 		/* Read the current image's profile from com.uniq (the fit
@@ -1178,26 +1189,14 @@ static gboolean cm_worker(gpointer user_data) {
 	} else {
 		tooltip = g_strdup(_("Image is not color managed\n\nLeft click: Color management dialog\nRight click: toggle ISO12646 color assessment mode"));
 	}
-	GtkWidget *image = GTK_WIDGET(gtk_builder_get_object(gui.builder, "color_managed_icon"));
-	GtkWidget *button = GTK_WIDGET(gtk_builder_get_object(gui.builder, "icc_main_window_button"));
-	gtk_image_set_from_resource((GtkImage *) image, name);
-	gtk_widget_set_tooltip_text(button, tooltip);
-	g_free(name);
 	g_free(buffer);
 	g_free(monitor);
 	g_free(proof);
-	g_free(tooltip);
-	return FALSE;
-}
 
-static void impl_update_icc_status_icon(gpointer p, gboolean active) {
-	fits *fit = (fits *) p;
-	struct cm_struct data = { fit, active };
-	if (g_main_context_is_owner(g_main_context_default())) {
-		cm_worker(&data);
-	} else {
-		execute_idle_and_wait_for_it(cm_worker, &data);
-	}
+	struct icc_status *status = g_new(struct icc_status, 1);
+	status->active = active;
+	status->tooltip = tooltip;
+	g_idle_add(icc_status_idle, status);
 }
 
 /* ── V: Registration panel status ────────────────────────────────────────── */

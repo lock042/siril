@@ -194,11 +194,16 @@ void copy_gfit_to_backup() {
 		return;
 	}
 	// We need the backup to have the mask state copied to it, because image operations start from the backup if a preview is active
+	/* A job may be running on gfit: generic_image_worker swaps its buffers under
+	 * the writer lock, then frees the old ones.  Callers must not hold the lock. */
+	g_rw_lock_reader_lock(&gfit->rwlock);
 	if (copyfits(gfit, &preview_gfit_backup, CP_ALLOC | CP_COPYA | CP_COPYMASK | CP_FORMAT, -1)) {
+		g_rw_lock_reader_unlock(&gfit->rwlock);
 		siril_log_debug("Image copy error in previews\n");
 		return;
 	}
 	copy_fits_metadata(gfit, &preview_gfit_backup);
+	g_rw_lock_reader_unlock(&gfit->rwlock);
 	if (!com.script)
 		copy_gfit_icc_to_backup();
 	preview_backup_owner = gfit;

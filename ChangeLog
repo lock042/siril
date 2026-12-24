@@ -28,6 +28,7 @@ siril-1.5.0
 * Fixed square-kernel drizzle using the wrong interpolation path for pixel fractions greater than one
 * Fixed the `-quality=` option of the `savejxl` command being ignored: images were always saved at the default quality of 94
 * Fixed an out-of-bounds read in two-pass global registration when no usable stars are found in any image
+* Fixed a crash when opening the histogram or GHT tool on a large image, and a possible freeze when opening a tool with a preview while Pixel Math or a stacking was running (!tbc)
 * Fixed opening FITS sequences from another directory by resolving relative data paths from the .seq file's directory
 
 **Improvements**

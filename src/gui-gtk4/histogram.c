@@ -241,6 +241,7 @@ static void histo_startup() {
 	 * honest if that ever stops being true for one of them. */
 	roi_declare_op(invocation == GHT_STRETCH ? &op_desc_ghs : &op_desc_mtf);
 	copy_gfit_to_backup();
+	fit = roi_stats_source(&roi_stats_cache);
 	if (fit->naxes[2] == 3 && _payne_colourstretchmodel == COL_SAT)
 		setup_hsl();
 
@@ -878,6 +879,9 @@ void on_histoZoom100_clicked(GtkButton *button, gpointer user_data) {
 }
 
 static void reset_cursors_and_values(gboolean full_reset) {
+	/* With these values a preview would show the image as it is, and the job
+	 * would run on gfit while the dialog is being set up from it. */
+	set_notify_block(TRUE);
 	siril_toggle_set_active(GTK_WIDGET(toggleGrid), TRUE);
 	siril_toggle_set_active(GTK_WIDGET(toggleCurve), TRUE);
 	siril_toggle_set_active(GTK_WIDGET(toggleOrig), BOOL_TRUE);
@@ -918,6 +922,7 @@ static void reset_cursors_and_values(gboolean full_reset) {
 	_initialize_clip_text();
 	_update_entry_text();
 	update_gfit_histogram_if_needed();
+	set_notify_block(FALSE);
 }
 
 static void queue_window_redraw() {

@@ -1625,6 +1625,7 @@ void curves_reset_after_undo() {
 
 	fit = gfit;
 	copy_gfit_to_backup();
+	g_rw_lock_reader_lock(&gfit->rwlock);
 
 	/* The undone / redone image becomes the new reference: otherwise the next
 	 * Apply or stage rebuild would restore the pre-undo pixels and ICC profile. */
@@ -1647,6 +1648,8 @@ void curves_reset_after_undo() {
 		if (curves_lumbuf) { free(curves_lumbuf); curves_lumbuf = NULL; }
 		curves_compute_special_histograms();
 	}
+
+	g_rw_lock_reader_unlock(&gfit->rwlock);
 
 	init_all_curves_and_reset_channel();
 	switch_channel_view(CHAN_RGB_K);

@@ -1873,8 +1873,13 @@ void icc_auto_assign(fits *fit, icc_assign_type occasion) {
 	if (called_with_gfit) {
 		gui_iface.set_source_information();
 		refresh_icc_transforms();
-		notify_gfit_data_modified();
-		gfit_modified_update_gui();
+		/* Jobs call this with gfit's writer lock, under which they must neither
+		 * remap the image nor wait for the GTK main thread: they refresh the
+		 * display themselves after releasing it. */
+		if (!processing_in_worker_thread()) {
+			notify_gfit_data_modified();
+			gfit_modified_update_gui();
+		}
 	}
 	gui_iface.set_busy(FALSE);
 }

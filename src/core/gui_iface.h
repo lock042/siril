@@ -419,7 +419,8 @@ typedef struct {
 	gboolean (*is_preview_active)(void);
 	/* Cancel the active preview and restore gfit from the backup buffer. */
 	void     (*hide_preview)(void);
-	/* Copy gfit pixel data into the preview backup buffer. */
+	/* Copy gfit pixel data into the preview backup buffer.  Takes gfit's
+	 * reader lock. */
 	void     (*copy_gfit_to_backup)(void);
 	/* Copy the gfit ICC profile into the preview backup (after ICC ops). */
 	void     (*copy_gfit_icc_to_backup)(void);

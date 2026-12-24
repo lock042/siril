@@ -1212,9 +1212,9 @@ int undo_display_data(int dir) {
 			gui_iface.set_suppress_redraws(FALSE);
 			g_rw_lock_reader_lock(&gfit->rwlock);   // But still need reader lock
 			gui_iface.update_histogram();
-			gui_iface.curves_reset_after_undo();
 			gui_iface.on_channel_count_changed(); // These 2 lines account for possible change from mono to RGB
 			g_rw_lock_reader_unlock(&gfit->rwlock);
+			gui_iface.curves_reset_after_undo();    // takes the reader lock
 			gui_iface.update_menu_state();
 			gui_iface.reset_display_transform();
 			refresh_annotations(TRUE);
@@ -1227,9 +1227,7 @@ int undo_display_data(int dir) {
 			 * mask vport buffer needs refreshing. */
 			gui_iface.redraw_mask_idle(FALSE);
 			if (preview_was_active) {
-				g_rw_lock_reader_lock(&gfit->rwlock);
-				gui_iface.copy_gfit_to_backup();
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				gui_iface.copy_gfit_to_backup(); // takes the reader lock
 				// TODO: To be perfect, we would need a register of preview functions
 				// look up the correct one for the open dialog and re-apply the preview
 				siril_log_message(_("Following undo / redo with a preview active you may need "
@@ -1310,8 +1308,8 @@ int undo_display_data(int dir) {
 			gui_iface.set_suppress_redraws(FALSE);
 			g_rw_lock_reader_lock(&gfit->rwlock);   // But still need reader lock
 			gui_iface.update_histogram();
-			gui_iface.curves_reset_after_undo();
 			g_rw_lock_reader_unlock(&gfit->rwlock);
+			gui_iface.curves_reset_after_undo();    // takes the reader lock
 			gui_iface.update_menu_state();
 			refresh_annotations(TRUE);
 			gui_iface.reset_display_transform();
@@ -1325,9 +1323,7 @@ int undo_display_data(int dir) {
 			 * mask vport buffer needs refreshing. */
 			gui_iface.redraw_mask_idle(FALSE);
 			if (preview_was_active) {
-				g_rw_lock_reader_lock(&gfit->rwlock);
-				gui_iface.copy_gfit_to_backup();
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				gui_iface.copy_gfit_to_backup(); // takes the reader lock
 			}
 			g_rw_lock_reader_lock(&gfit->rwlock);
 			update_fits_header(gfit);
