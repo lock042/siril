@@ -776,19 +776,18 @@ void reframe_wcs(struct wcsprm *wcslib, Homography *H) {
 		return;
 	double pc1_1, pc1_2, pc2_1, pc2_2;
 	point refpointout;
-	pc1_1 = H->h00 * wcslib->pc[0] + H->h01 * wcslib->pc[1];
-	pc1_2 = H->h10 * wcslib->pc[0] + H->h11 * wcslib->pc[1];
-	pc2_1 = H->h00 * wcslib->pc[2] + H->h01 * wcslib->pc[3];
-	pc2_2 = H->h10 * wcslib->pc[2] + H->h11 * wcslib->pc[3];
+	// multiply by the inverse of the linear part of H
+	double det = H->h00 * H->h11 - H->h10 * H->h01;
+	pc1_1 = (H->h11 * wcslib->pc[0] - H->h10 * wcslib->pc[1]) / det;
+	pc1_2 = (H->h00 * wcslib->pc[1] - H->h01 * wcslib->pc[0]) / det;
+	pc2_1 = (H->h11 * wcslib->pc[2] - H->h10 * wcslib->pc[3]) / det;
+	pc2_2 = (H->h00 * wcslib->pc[3] - H->h01 * wcslib->pc[2]) / det;
 	// we go back to cd formulation just to separate back again cdelt and pc
 	double cd[2][2], pc[2][2];
-	double scale_2 = fabs(H->h00 * H->h11 - H->h10 * H->h01);
 	pc[0][0] = pc1_1;
 	pc[0][1] = pc1_2;
 	pc[1][0] = pc2_1;
 	pc[1][1] = pc2_2;
-	wcslib->cdelt[0] /= scale_2;
-	wcslib->cdelt[1] /= scale_2;
 	// we recombine pc and cdelt, and decompose it
 	wcs_pc_to_cd(pc, wcslib->cdelt, cd);
 	wcs_decompose_cd(wcslib, cd);
