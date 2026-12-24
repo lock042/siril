@@ -33,6 +33,7 @@ siril-1.5.0
 * Fixed the Mask tab being blank for images too large for the display's tile cache setting (above 33 megapixels by default)
 * Fixed a crash when applying the rotational gradient filter
 * Fixed cosmetic correction having no effect on the loaded image, and its undo applying the correction instead
+* Fixed the star recomposition and RGB composition tools writing into another image opened while they are in use, and a possible crash in star recomposition of 16-bit images
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

@@ -57,6 +57,7 @@
 #include "gui-gtk4/PSF_list.h"
 #include "gui-gtk4/registration.h"
 #include "gui-gtk4/registration_preview.h"
+#include "gui-gtk4/remixer.h"
 #include "gui-gtk4/script_console.h"
 #include "gui-gtk4/script_menu.h"
 #include "gui-gtk4/sequence_list.h"
@@ -548,13 +549,22 @@ static void impl_populate_seq_combo(const char *realname) {
 	gui_function(populate_seqcombo, (gpointer)realname);
 }
 
+/* Changes each time an image is closed */
+static guint document_serial = 0;
+
+guint get_document_serial(void) {
+	return document_serial;
+}
+
 /* GTK idle: free_image_data_gui — moved from io/single_image.c */
 static gboolean free_image_data_gui(gpointer p) {
 	disable_iso12646_conditions(TRUE, FALSE, FALSE);
 	clear_user_polygons();
 	delete_selected_area();
 	reset_plot();
+	document_serial++;
 	siril_close_preview_dialogs();
+	remixer_image_closed();
 	display_filename();
 	update_zoom_label();
 	update_display_fwhm();
