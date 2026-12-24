@@ -101,6 +101,7 @@ siril-1.5.0
 * Fixed Siril closing when opening damaged JPEG files or if saving a JPEG file fails
 * Fixed savejpg saving garbage when set to export with the profile of the image
 * Fixed sequence export reporting a success if the end of the file couldn't be written
+* Fixed crashes when Python scripts request data of images or channels that don't exist in the sequence
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

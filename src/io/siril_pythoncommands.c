@@ -1605,7 +1605,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 				index = GUINT32_FROM_BE(*(int*) payload);
 				chan = GUINT32_FROM_BE(*((int*) payload + 1));
 			}
-			if (payload_length != 8 || index >= com.seq.number || chan < 0 || chan > com.seq.nb_layers) {
+			if (payload_length != 8 || index < 0 || index >= com.seq.number || chan < 0 || chan >= com.seq.nb_layers) {
 				const char* error_msg = _("Incorrect command arguments");
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 				break;
@@ -1620,7 +1620,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 				break;
 			}
-			if (!com.seq.regparam[chan]) {
+			if (!com.seq.regparam || !com.seq.regparam[chan]) {
 				const char* error_message = _("No regdata available");
 				success = send_response(conn, STATUS_NONE, error_message, strlen(error_message));
 				g_free(response_buffer);
@@ -1690,7 +1690,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 				index = GUINT32_FROM_BE(*(int*) payload);
 				chan = GUINT32_FROM_BE(*((int*) payload + 1));
 			}
-			if (payload_length != 8 || index >= com.seq.number || chan < 0 || chan > com.seq.nb_layers) {
+			if (payload_length != 8 || index < 0 || index >= com.seq.number || chan < 0 || chan >= com.seq.nb_layers) {
 				const char* error_msg = _("Incorrect command arguments");
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 				break;
@@ -1701,7 +1701,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 			unsigned char *response_buffer = g_try_malloc0(total_size);
 			unsigned char *ptr = response_buffer;
 
-			if (!com.seq.stats) {
+			if (!com.seq.stats || !com.seq.stats[chan]) {
 				g_free(response_buffer);
 				const char* error_message = _("No stats for this sequence");
 				success = send_response(conn, STATUS_NONE, error_message, strlen(error_message));
@@ -1736,7 +1736,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 			if (payload_length == 4) {
 				index = GUINT32_FROM_BE(*(int*) payload);
 			}
-			if (payload_length != 4 || index >= com.seq.number) {
+			if (payload_length != 4 || index < 0 || index >= com.seq.number) {
 				const char* error_msg = _("Incorrect command argument");
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 				break;
@@ -1774,6 +1774,11 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 			gboolean linked = (uint8_t) payload[1] ? TRUE : FALSE;
 			const char *indexptr = payload + 2;
 			int index = GUINT32_FROM_BE(*(int*) indexptr);
+			if (index < 0 || index >= com.seq.number) {
+				const char* error_msg = _("Incorrect command arguments");
+				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
+				break;
+			}
 			rectangle region = com.seq.is_variable ?
 						(rectangle) {0, 0, com.seq.imgparam[index].rx, com.seq.imgparam[index].ry} :
 						(rectangle) {0, 0, com.seq.rx, com.seq.ry};
@@ -1838,7 +1843,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 				as_preview = BOOL_FROM_BYTE(*previewbool);
 				linked = BOOL_FROM_BYTE(*linkedbool);
 			}
-			if (payload_length != 7 || index >= com.seq.number) {
+			if (payload_length != 7 || index < 0 || index >= com.seq.number) {
 				const char* error_msg = _("Incorrect command argument");
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 				break;
@@ -2605,7 +2610,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 				uint32_t index;
 				memcpy(&index, payload + 4 + (i * sizeof(uint32_t)), sizeof(uint32_t));
 				index = GUINT32_FROM_BE(index);
-				if (index >= com.seq.number) {
+				if (index < 0 || index >= com.seq.number) {
 					const char* error_msg = _("Index is out of range");
 					success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 					index_error = TRUE;
@@ -2813,7 +2818,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 			if (payload_length == 4) {
 				index = GUINT32_FROM_BE(*(int*) payload);
 			}
-			if (payload_length != 4 || index >= com.seq.number) {
+			if (payload_length != 4 || index < 0 || index >= com.seq.number) {
 				const char* error_msg = _("Incorrect command argument");
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 				break;
