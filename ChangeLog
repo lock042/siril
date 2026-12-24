@@ -44,6 +44,7 @@ siril-1.5.0
 * Fixed history steps that use another image failing to replay if its name was given without extension
 * Fixed the history of CFA images failing to replay, and keywords not following when a mirror or a binning is deleted from it
 * Fixed deconvolution being replayed with a mirrored PSF
+* Fixed the rotation of a selection using the wrong area and moving the layer if it isn't at the origin of the canvas
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

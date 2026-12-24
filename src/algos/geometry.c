@@ -2034,13 +2034,24 @@ int rotation_image_hook(struct generic_img_args *args, fits *fit, int nb_threads
 	}
 
 	if (!retval) {
-		if (op_has_carried_offset(args))
+		/* The centre of the area stays in place, not that of the layer. */
+		const rectangle *a = &params->area;
+		const int dx = a->x + (a->w - old_rx) / 2, dy = a->y + (a->h - old_ry) / 2;
+		if (op_has_carried_offset(args)) {
 			flis_layer_offset_recentre(args->layer_pos_x, args->layer_pos_y,
 			                           old_rx, old_ry, (int)fit->rx, (int)fit->ry);
-		else if (op_is_active_layer_in_flis(args))
+			*args->layer_pos_x += dx;
+			*args->layer_pos_y += dy;
+		} else if (op_is_active_layer_in_flis(args)) {
 			flis_update_layer_offset_after_rotate(old_rx, old_ry,
 			                                      (int)fit->rx, (int)fit->ry,
 			                                      params->angle);
+			flis_layer_t *active = flis_active_layer();
+			if (active) {
+				active->position_x += dx;
+				active->position_y += dy;
+			}
+		}
 	}
 
 	// If a selection is set, expand it to cover the entire (rotated) image.

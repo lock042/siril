@@ -374,6 +374,21 @@ Test(flis_worker, quarter_turn_takes_the_layer_mask_along) {
 	cr_assert_eq(lay->fit->rx, 32);
 }
 
+/* Rotating a part of the layer keeps the centre of that part in place. */
+Test(flis_worker, rotating_an_area_keeps_its_place) {
+	struct rotation_args *p = calloc(1, sizeof(*p));
+	p->destroy_fn = free;
+	p->area = (rectangle){ 10, 4, 12, 20 };
+	p->angle = 180.0;
+	p->interpolation = OPENCV_LINEAR;
+	p->cropped = 1;
+	flis_layer_t *lay = run_geometry(&op_desc_rotation, p, 1e-3f);
+	cr_assert_eq(lay->fit->rx, 12);
+	cr_assert_eq(lay->fit->ry, 20);
+	cr_assert_eq(lay->position_x, 5 + 10, "got %d", lay->position_x);
+	cr_assert_eq(lay->position_y, 7 + 4, "got %d", lay->position_y);
+}
+
 /* ---- the hook's private copy has the document's colour profile -------- */
 
 static gboolean hook_saw_profile;

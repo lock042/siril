@@ -5570,7 +5570,12 @@ int process_rotate(int nb) {
 	rectangle area = { 0, 0, gfit->rx, gfit->ry };
 	if (com.selection.w > 0 && com.selection.h > 0) {
 		siril_log_warning(_("Rotation will apply only to current selection, the resulting image will be cropped.\n"));
-		area = com.selection;
+		/* the selection is on the canvas, the rotation is of the active layer */
+		if (!flis_display_to_active_layer_rect(&com.selection, &area, TRUE)) {
+			siril_log_error(_("The selection does not cover any part of the active layer\n"));
+			gui_iface.set_busy(FALSE);
+			return CMD_ARG_ERROR;
+		}
 		has_selection = TRUE;
 	}
 

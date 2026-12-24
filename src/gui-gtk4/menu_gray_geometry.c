@@ -134,6 +134,12 @@ static void rotate_gui(fits *fit) {
 	if (!check_ok_if_cfa())
 		return;
 	if (com.selection.w == 0 || com.selection.h == 0) return;
+	/* the selection is on the canvas, the rotation is of the active layer */
+	rectangle area;
+	if (!flis_display_to_active_layer_rect(&com.selection, &area, TRUE)) {
+		siril_log_error(_("The selection does not cover any part of the active layer\n"));
+		return;
+	}
 
 	menu_gray_geometry_init_statics();
 	double angle = gtk_spin_button_get_value(mgm_rotation_spin);
@@ -141,7 +147,7 @@ static void rotate_gui(fits *fit) {
 	int cropped;
 
 	cropped = siril_toggle_get_active(GTK_WIDGET(mgm_rotation_crop_btn));
-	if ((!cropped) & (com.selection.w < gfit->rx || com.selection.h < gfit->ry)) {
+	if ((!cropped) & (area.w < gfit->rx || area.h < gfit->ry)) {
 		cropped = siril_confirm_dialog(_("Crop confirmation"),
 			("A selection is active and its size is smaller than the original image. Do you want to crop to current selection?"),
 			_("Crop"));
@@ -164,7 +170,7 @@ static void rotate_gui(fits *fit) {
 		return;
 	}
 
-	params->area = com.selection;
+	params->area = area;
 	params->angle = angle;
 	params->interpolation = interpolation;
 	params->cropped = cropped;
