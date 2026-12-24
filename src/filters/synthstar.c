@@ -587,12 +587,12 @@ int generate_synthstars(fits *fit) {
  * the peak of the brightest star down to the noise of a dark sky with a long
  * integration. With a peak at 5,600 times the white level and a noise of 1e-5
  * of it, the noise is at 2e-9 of the peak:
- *  - 16 bits are nowhere near enough: only about 12 levels are left below the
- *    former white level;
  *  - 32-bit floats can store it, their precision being relative to each value,
  *    but with little margin: their step is 6e-8 near 1, so the noise is lost in
- *    any computation that brings the faint values near 1 (1 - x for example).
- * 64-bit floats have a step of 1e-16 near 1, which removes the limit.
+ *    any computation that brings the faint values near 1 (1 - x for example);
+ *  - 64-bit floats have a step of 1e-16 near 1, which removes the limit.
+ * 16 bits are nowhere near enough, even with the compression: 16-bit images are
+ * always converted to 32 bits, see reprofile_saturated_stars().
  *
  * The autostretch adapts to such images, but it is displayed through a table
  * with evenly spaced entries: 2^16, or 2^17 to 2^24 with HD AutoStretch. With
@@ -611,8 +611,8 @@ int generate_synthstars(fits *fit) {
 #define UNCLIP_MAX 10.f		// and never higher than this one
 
 /* The peak of a very bright star can be thousands of times above the white
- * level. Dividing the image by this would leave nothing of its faint parts in
- * 16 bits, or even on screen. The highest values are compressed instead, all of
+ * level. Dividing the image by this would leave too little precision for its
+ * faint parts, see above. The highest values are compressed instead, all of
  * them being in the core of rebuilt stars. They keep their order in each channel.
  * Scaling the channels together to keep the colour would make rings, because the
  * width of a star is not the same in all of them.
@@ -643,8 +643,9 @@ static float compress_rebuilt_cores(float *buf[3], int nb_channels, size_t count
 }
 /********************** end of UNCLIP_COMPRESSION ****************************/
 
-// Fix up saturated stars only
-
+/* Fix up saturated stars only.
+ * The result is always a 32-bit image, even if the preferences ask for 16 bits:
+ * the range from the rebuilt cores to the faint parts does not fit in 16 bits. */
 int reprofile_saturated_stars(fits *fit) {
 	struct timeval t_start, t_end;
 	gettimeofday(&t_start, NULL);
@@ -771,8 +772,6 @@ int reprofile_saturated_stars(fits *fit) {
 			bufmax = compress_rebuilt_cores(buf, nb_channels, count, bufmax);
 			float invbufmax = 1.f / bufmax;
 			siril_log_message(_("Remapping output to floating point range 0.0 to 1.0: the image is divided by %.2f\n"), bufmax);
-			if (!is_32bit && bufmax > 2.f)
-				siril_log_warning(_("The faint parts of a 16-bit image lose precision with this division, it is better to use 32-bit images\n"));
 			for (size_t chan = 0; chan < fit->naxes[2]; chan++)
 				for (size_t i = 0; i < count; i++)
 					buf[chan][i] *= invbufmax;
@@ -787,15 +786,17 @@ int reprofile_saturated_stars(fits *fit) {
 				memcpy(fit->fdata, buf[RLAYER], fit->rx * fit->ry * sizeof(float));
 			}
 		} else {
-			for (size_t n = 0; n < count; n++) {
-				if (is_RGB) {
-					fit->pdata[RLAYER][n] = roundf_to_WORD(buf[RLAYER][n] * norm);
-					fit->pdata[GLAYER][n] = roundf_to_WORD(buf[GLAYER][n] * norm);
-					fit->pdata[BLAYER][n] = roundf_to_WORD(buf[BLAYER][n] * norm);
-				}
-				else {
-					fit->data[n] = roundf_to_WORD(buf[RLAYER][n] * norm);
-				}
+			float *newbuf = malloc((size_t) count * nb_channels * sizeof(float));
+			if (newbuf) {
+				for (int chan = 0; chan < nb_channels; chan++)
+					memcpy(newbuf + (size_t) count * chan, buf[chan], count * sizeof(float));
+				fit_replace_buffer(fit, newbuf, DATA_FLOAT);
+				if (com.pref.force_16bit)
+					siril_log_warning(_("The image has been converted to 32 bits despite the 16-bit setting of the preferences: 16 bits cannot hold the range of the rebuilt stars\n"));
+				else siril_log_message(_("The image has been converted to 32 bits, to hold the range of the rebuilt stars\n"));
+			} else {
+				PRINT_ALLOC_ERR;
+				retval = 1;
 			}
 		}
 	}

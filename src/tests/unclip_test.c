@@ -38,7 +38,7 @@ typedef struct {
 	double beta;			// 0 for a gaussian
 	double clip;
 	int nb_channels;
-	gboolean ushort;
+	gboolean ushort;	// the input is a 16-bit image
 } field;
 
 static void no_progress(double fraction, const char *msg) { }
@@ -125,11 +125,14 @@ static void check_field(const field *f) {
 		else fit.fdata[i] = v;
 	}
 	cr_assert_eq(unclip_image_hook(NULL, &fit, 2), 0);
+	cr_assert_eq(fit.type, DATA_FLOAT);
+	cr_assert_eq(fit.bitpix, FLOAT_IMG);
+	cr_assert_null(fit.data);
 
 	// the result is divided by its maximum, use the background to undo it
 	double sum = 0., sumref = 0.;
 	for (size_t i = 0; i < ndata; i++) {
-		result[i] = f->ushort ? fit.data[i] / USHRT_MAX_SINGLE : fit.fdata[i];
+		result[i] = fit.fdata[i];
 		if (truth[i] < 0.1 * f->clip + BACKGROUND) {
 			sum += result[i];
 			sumref += truth[i];
@@ -195,6 +198,13 @@ Test(unclip, colour) {
 
 Test(unclip, ushort) {
 	check_field(&(field) { 4., 1.1, 0.3, 3.5, 1., 1, TRUE });
+}
+
+/* a 16-bit image becomes a 32-bit one even if the preferences ask for 16 bits */
+Test(unclip, ushort_colour_forced) {
+	com.pref.force_16bit = TRUE;
+	check_field(&(field) { 4., 1.1, 0.3, 3.5, 1., 3, TRUE });
+	com.pref.force_16bit = FALSE;
 }
 
 /* adds an object of profile (1 + (r / r0)²)^-beta at the centre of the image */

@@ -32,7 +32,7 @@ siril-1.5.0
 * Fixed GHT stretches: the inverse with B = 0 gave infinite or undefined values for black and white at large D, the inverse with B = -1 used the wrong side of SP, and the stretch with B = -1 jumped at LP
 * Fixed the luminance modes of GHT with some channels unselected: the unselected channels could limit the stretch of the others
 * Fixed the RGB blend clip mode of the asinh stretch, which clipped bright coloured pixels instead of blending them
-* Fixed unclipstars, which barely changed the core of the clipped stars: it is now rebuilt from the wings of the star and from the profile measured on the unclipped stars of the image, including for very bright stars of which only the far wings are visible
+* Fixed unclipstars, which barely changed the core of the clipped stars: it is now rebuilt from the wings of the star and from the profile measured on the unclipped stars of the image, including for very bright stars of which only the far wings are visible. 16-bit images are converted to 32 bits, even if the preferences ask for 16 bits
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
