@@ -189,10 +189,20 @@ void reset_conv_kernel() {
 	g_mutex_unlock(&com.mutex);
 }
 
+/* orientation of com.kernel, which is kept from one operation to the next */
+static orientation_t com_kernel_orientation = BOTTOM_UP;
+
+static orientation_t get_kernel_orientation_for(fits *fit) {
+	return get_imageorientation(fit) == TOP_DOWN ? TOP_DOWN : BOTTOM_UP;
+}
+
 void check_orientation(estk_data *args) {
+	args->kernelorientation = com_kernel_orientation;
+	if (!com.kernel)
+		return;
 	int npixels = com.kernelsize * com.kernelsize;
 	int ndata = npixels * com.kernelchannels;
-	if (get_imageorientation(args->fit) != args->kernelorientation) {
+	if (get_kernel_orientation_for(args->fit) != args->kernelorientation) {
 		float *flip_the_kernel = (float*) malloc(ndata * sizeof(float));
 		for (int c = 0 ; c < com.kernelchannels; c++) {
 			for (int i = 0 ; i < com.kernelsize ; i++) {
@@ -204,6 +214,7 @@ void check_orientation(estk_data *args) {
 		free(com.kernel);
 		com.kernel = flip_the_kernel;
 		args->kernelorientation = (args->kernelorientation == BOTTOM_UP) ? TOP_DOWN : BOTTOM_UP;
+		com_kernel_orientation = args->kernelorientation;
 	}
 }
 
@@ -252,6 +263,7 @@ int load_kernel(gchar* filename, estk_data *args) {
 	int orig_pixels = orig_size * orig_size;
 	int ndata = npixels * com.kernelchannels;
 	com.kernel = (float*) malloc(ndata * sizeof(float));
+	com_kernel_orientation = BOTTOM_UP;
 	if (load_fit.type == DATA_FLOAT) {
 		for (int c = 0 ; c < com.kernelchannels ; c++) {
 			for (int i = 0 ; i < com.kernelsize ; i++) {
@@ -282,6 +294,7 @@ int load_kernel(gchar* filename, estk_data *args) {
 		free(com.kernel);
 		com.kernel = flip_the_kernel;
 		if (args) args->kernelorientation = (args->kernelorientation == BOTTOM_UP) ? TOP_DOWN : BOTTOM_UP;
+		com_kernel_orientation = TOP_DOWN;
 	}
 	if (args && com.kernelchannels > args->nchans) { // If we have a color kernel but the open image is mono, log a warning and desaturate the kernel
 		siril_log_message(_("The selected PSF is RGB but the loaded image is monochrome. The PSF will be converted to monochrome (luminance).\n"));
@@ -325,7 +338,7 @@ int save_kernel(gchar* filename, estk_data *args) {
 	// Handle SER orientation issues, if the kernel orientation is TOP_DOWN then we need to reverse it: we always save the
 	// kernel in BOTTOM_UP orientation. Note that we don't actually change args->kernelorientation here as we are only flipping
 	// the sacrificial copy.
-	if (get_imageorientation(args ? args->fit : gfit) == TOP_DOWN) {
+	if (com_kernel_orientation == TOP_DOWN) {
 		float *flip_the_kernel = (float*) malloc(ndata * sizeof(float));
 		for (int c = 0 ; c < com.kernelchannels ; c++) {
 			for (int i = 0 ; i < com.kernelsize ; i++) {
@@ -460,6 +473,8 @@ int get_kernel(estk_data *args) {
 #endif
 
 	args->kernelorientation = get_imageorientation(args->fit);
+	if (args->psftype != PSF_PREVIOUS)
+		com_kernel_orientation = get_kernel_orientation_for(args->fit);
 #ifdef DEBUG
 	if (args->kernelorientation == BOTTOM_UP)
 		siril_log_message(_("PSF made in bottom up orientation.\n"));
