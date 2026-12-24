@@ -578,6 +578,41 @@ int generate_synthstars(fits *fit) {
 	return 0;
 }
 
+#define UNCLIP_LINEAR 5.f	// rebuilt values are linear up to this multiple of the white level
+#define UNCLIP_MAX 10.f		// and never higher than this one
+
+/* The peak of a very bright star can be thousands of times above the white
+ * level. Dividing the image by this would leave nothing of its faint parts in
+ * 16 bits, or even on screen. The highest values are compressed instead, all of
+ * them being in the core of rebuilt stars. They keep their order in each channel.
+ * Scaling the channels together to keep the colour would make rings, because the
+ * width of a star is not the same in all of them.
+ * Returns the new maximum. */
+static float compress_rebuilt_cores(float *buf[3], int nb_channels, size_t count, float maximum) {
+	if (maximum <= UNCLIP_MAX)
+		return maximum;
+	// y = L + s.ln(1 + (x - L) / s), a line of slope 1 at L, with s such as y(maximum) = UNCLIP_MAX
+	const double range = UNCLIP_MAX - UNCLIP_LINEAR, excess = maximum - UNCLIP_LINEAR;
+	double low = 0., high = 1.e6;
+	for (int i = 0; i < 100; i++) {
+		double s = 0.5 * (low + high);
+		if (s * log1p(excess / s) < range)
+			low = s;
+		else high = s;
+	}
+	const double s = high;
+	for (int k = 0; k < nb_channels; k++) {
+#ifdef _OPENMP
+#pragma omp parallel for num_threads(com.max_thread) schedule(static)
+#endif
+		for (size_t i = 0; i < count; i++)
+			if (buf[k][i] > UNCLIP_LINEAR)
+				buf[k][i] = (float) (UNCLIP_LINEAR + s * log1p((buf[k][i] - UNCLIP_LINEAR) / s));
+	}
+	siril_log_message(_("The brightest rebuilt core is %.0f times above the white level, values above %.0f times are compressed\n"), maximum, UNCLIP_LINEAR);
+	return UNCLIP_MAX;
+}
+
 // Fix up saturated stars only
 
 int reprofile_saturated_stars(fits *fit) {
@@ -702,6 +737,7 @@ int reprofile_saturated_stars(fits *fit) {
 				if (buf[chan][i] > bufmax)
 					bufmax = buf[chan][i];
 		if (bufmax > 1.f) {
+			bufmax = compress_rebuilt_cores(buf, nb_channels, count, bufmax);
 			float invbufmax = 1.f / bufmax;
 			siril_log_message(_("Remapping output to floating point range 0.0 to 1.0: the image is divided by %.2f\n"), bufmax);
 			if (!is_32bit && bufmax > 2.f)

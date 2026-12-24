@@ -30,6 +30,10 @@
  * The profile is a function of the elliptical radius, expressed in units of
  * the local FWHM: a Moffat function, which also gives the far wings, plus a
  * tabulated correction for what the Moffat function does not reproduce.
+ *
+ * The unclipped stars are too faint to show the far wings, which are all that
+ * remains visible of a very bright star. They are measured in a second step on
+ * the stars that were rebuilt with the first profile, see measure_far_wings().
  */
 
 #include <math.h>
@@ -44,6 +48,7 @@
 #include "filters/unclip.h"
 
 #define MAX_PROFILE_STARS 150	// number of stars used to measure the profile
+#define MAX_POOL 600		// number of stars among which they are chosen
 #define MIN_PROFILE_STARS 3		// below this number the profile is not measured
 #define NB_NEIGHBOURS 15	// number of stars giving the local shape
 #define WIDTH_CONSTRAINT 10.	// weight of the expected width in the fit
@@ -52,10 +57,21 @@
 #define TABLE_STEP 0.1		// step of the correction table, in FWHM
 #define TABLE_SIZE 41		// REF_RADIUS / TABLE_STEP + 1
 #define MAX_CLIPPED_RADIUS 200	// in pixels
-#define MAX_RATIO 100.		// highest amplitude, relative to the clipping level
+#define MAX_RATIO 100.		// highest amplitude, relative to the clipping level, without the checks below
 #define MAX_MISFIT 0.4		// highest relative difference to the profile
 #define MAX_COMMON_WIDTH 1.25	// a median correction of the width above this number of
 				// standard deviations is applied to all the stars
+#define FAR_START 2.0		// the measured far wings start here, in FWHM
+#define FAR_SIZE 15		// number of radii, up to 10 * FAR_START
+#define MAX_FAR_STARS 60	// number of stars used to measure the far wings
+#define MIN_FAR_STARS 3
+#define LARGE_RADIUS 2.5	// clipped radius of the very bright stars, in FWHM
+// limits for the stars that exceed the previous ones or LARGE_RADIUS:
+#define MAX_RATIO_LARGE 1.e5
+#define MAX_MISFIT_LARGE 0.3	// on the median of rings
+#define MAX_AREA_LARGE 1.4	// clipped area expected from the profile, relative to the real one
+#define MAX_SKY_EXCESS 0.05	// background above the one of the other stars, relative to the clipping level
+#define DOUBTFUL 1.5		// a star is doubtful up to this number of times these limits
 #define MAX_ITER 50
 #define NB_PARAMS 5		// amplitude, background, position (2), width
 
@@ -72,6 +88,8 @@ typedef struct {
 typedef struct {
 	double alpha2, beta;	// Moffat function, radius in FWHM
 	double corr[TABLE_SIZE];
+	gboolean has_far;
+	double far[FAR_SIZE];	// log of the profile at far_radius()
 } star_profile;
 
 typedef struct {
@@ -82,6 +100,7 @@ typedef struct {
 typedef enum {
 	STAR_FAILED,
 	STAR_NOT_CLIPPED,
+	STAR_DOUBTFUL,		// repaired only if it is a star in the other channels
 	STAR_REPAIRED
 } repair_status;
 
@@ -91,6 +110,7 @@ typedef struct {
 	unsigned char *mask;	// 0: usable, 1: next to the clipped area, 2: clipped
 	double x, y, A, B;
 	double width;		// log of the ratio to the expected FWHM
+	double radius;		// mean radius of the clipped area, in FWHM
 	star_metric metric;
 } clipped_star;
 
@@ -130,13 +150,27 @@ static inline double sq_radius(const star_metric *m, double dx, double dy) {
 	return m->cxx * dx * dx + 2. * m->cxy * dx * dy + m->cyy * dy * dy;
 }
 
-static inline double profile_value(const star_profile *p, double r2) {
+static inline double far_radius(int i) {
+	return FAR_START * pow(10., (double) i / (FAR_SIZE - 1));
+}
+
+static double profile_value(const star_profile *p, double r2) {
+	double far = 0., blend = 0.;
+	if (p->has_far && r2 > FAR_START * FAR_START) {
+		// linear in log-log, which continues as a power law after the last point
+		double t = 0.5 * log10(r2 / (FAR_START * FAR_START)) * (FAR_SIZE - 1);
+		int i = min((int) t, FAR_SIZE - 2);
+		far = exp(p->far[i] + (t - i) * (p->far[i + 1] - p->far[i]));
+		blend = sqrt(r2) - FAR_START;
+		if (blend >= 1.)
+			return far;
+	}
 	double v = pow(1. + r2 / p->alpha2, -p->beta);
 	double r = sqrt(r2) / TABLE_STEP;
 	int i = (int) r;
 	if (i < TABLE_SIZE - 1)
 		v += p->corr[i] + (r - i) * (p->corr[i + 1] - p->corr[i]);
-	return v;
+	return v + blend * (far - v);
 }
 
 static void set_moffat(star_profile *p, double fwhm, double beta) {
@@ -221,12 +255,14 @@ static double width_dispersion(const ref_star *refs, int nb) {
 	return 1.4826 * quickmedian_double(dev, nb);
 }
 
-static int compare_amplitudes(const void *a, const void *b) {
-	double A1 = ((const ref_star *) a)->A, A2 = ((const ref_star *) b)->A;
+static int compare_psf_amplitudes(const void *a, const void *b) {
+	double A1 = (*(const psf_star **) a)->A, A2 = (*(const psf_star **) b)->A;
 	return (A1 < A2) - (A1 > A2);
 }
 
-/* Selects isolated and unclipped stars, sorted by decreasing amplitude */
+/* Selects isolated and unclipped stars, sorted by decreasing amplitude.
+ * They must not be chosen by their flux: as their peak is limited by the
+ * clipping level, those with the highest flux are the widest, often blends. */
 static int select_ref_stars(const channel *c, psf_star **stars, int nb_stars,
 		double scale, double norm, double noise, ref_star *refs) {
 	double minsat = norm;
@@ -234,9 +270,18 @@ static int select_ref_stars(const channel *c, psf_star **stars, int nb_stars,
 		if (stars[i]->sat < minsat)
 			minsat = stars[i]->sat;
 	int nb = 0;
-	// stars are sorted by magnitude
-	for (int i = 0; i < nb_stars && nb < MAX_PROFILE_STARS; i++) {
-		const psf_star *s = stars[i];
+	const psf_star **sorted = malloc(nb_stars * sizeof(psf_star *));
+	ref_star *pool = malloc(MAX_POOL * sizeof(ref_star));
+	if (!sorted || !pool) {
+		PRINT_ALLOC_ERR;
+		free(sorted);
+		free(pool);
+		return 0;
+	}
+	memcpy(sorted, stars, nb_stars * sizeof(psf_star *));
+	qsort(sorted, nb_stars, sizeof(psf_star *), compare_psf_amplitudes);
+	for (int i = 0; i < nb_stars && nb < MAX_POOL; i++) {
+		const psf_star *s = sorted[i];
 		if (s->sat < norm || s->A <= 0. || s->fwhmy <= 0.)
 			continue;
 		if (s->A * scale < 20. * noise || s->A < 10. * s->rmse)
@@ -255,34 +300,38 @@ static int select_ref_stars(const channel *c, psf_star **stars, int nb_stars,
 		for (int j = 0; j < nb_stars && isolated; j++) {
 			if (j == i)
 				continue;
-			double d = hypot(stars[j]->xpos - s->xpos, stars[j]->ypos - s->ypos) / s->fwhmx;
+			double d = hypot(sorted[j]->xpos - s->xpos, sorted[j]->ypos - s->ypos) / s->fwhmx;
 			// the wings of bright stars have an influence from further away
 			double d2 = max(d - 2., 0.);
-			if ((d < REF_RADIUS && stars[j]->A > 0.05 * s->A) || stars[j]->A * pow(1. + d2 * d2, -3.) > 0.005 * s->A)
+			if ((d < REF_RADIUS && sorted[j]->A > 0.05 * s->A) || sorted[j]->A * pow(1. + d2 * d2, -3.) > 0.005 * s->A)
 				isolated = FALSE;
 		}
 		if (!isolated)
 			continue;
-		refs[nb].x = s->xpos;
-		refs[nb].y = s->ypos;
-		refs[nb].A = s->A * scale;
-		refs[nb].B = s->B * scale;
-		refs[nb].shape = shape_from_star(s);
+		pool[nb].x = s->xpos;
+		pool[nb].y = s->ypos;
+		pool[nb].A = s->A * scale;
+		pool[nb].B = s->B * scale;
+		pool[nb].shape = shape_from_star(s);
 		nb++;
 	}
-	if (nb < MIN_PROFILE_STARS)
-		return nb;
+	free(sorted);
 
 	// remove the objects that don't have the size of a star
-	double w[MAX_PROFILE_STARS];
-	for (int i = 0; i < nb; i++)
-		w[i] = refs[i].shape.lw;
-	double med = quickmedian_double(w, nb);
 	int kept = 0;
-	for (int i = 0; i < nb; i++)
-		if (fabs(refs[i].shape.lw - med) < 0.25)
-			refs[kept++] = refs[i];
-	qsort(refs, kept, sizeof(ref_star), compare_amplitudes);
+	if (nb >= MIN_PROFILE_STARS) {
+		double w[MAX_POOL];
+		for (int i = 0; i < nb; i++)
+			w[i] = pool[i].shape.lw;
+		double med = quickmedian_double(w, nb);
+		for (int i = 0; i < nb; i++)
+			w[i] = fabs(pool[i].shape.lw - med);
+		double limit = max(min(3. * quickmedian_double(w, nb), 0.25), 0.05);
+		for (int i = 0; i < nb && kept < MAX_PROFILE_STARS; i++)
+			if (fabs(pool[i].shape.lw - med) <= limit)
+				refs[kept++] = pool[i];
+	}
+	free(pool);
 	return kept;
 }
 
@@ -398,11 +447,21 @@ END:
 
 /*************************** fit of a clipped star ***************************/
 
+static inline gboolean is_large(const clipped_star *s) {
+	return s->radius > LARGE_RADIUS;
+}
+
+/* Width of the wings to fit, in FWHM. For a large star, the profile decreases
+ * slowly around the clipped area, a wider range is needed to see it. */
+static double fit_width(const clipped_star *s, gboolean has_far) {
+	return has_far && is_large(s) ? max(FIT_RADIUS, 1.5 * s->radius) : FIT_RADIUS;
+}
+
 /* Finds the clipped pixels, connected to the centre of the star. The border of
  * this area is excluded from the fit too, because interpolation and stacking
  * mix clipped and valid pixels there. */
 static int find_clipped_area(const channel *c, clipped_star *s, double xc, double yc,
-		double level, double fwhm) {
+		double level, double fwhm, gboolean has_far) {
 	int xs = -1, ys = -1;
 	for (int d = 0; d <= 2 && xs < 0; d++) {
 		for (int y = (int) yc - d; y <= (int) yc + d && xs < 0; y++) {
@@ -448,7 +507,11 @@ static int find_clipped_area(const channel *c, clipped_star *s, double xc, doubl
 		}
 	}
 
-	int margin = (int) ceil(FIT_RADIUS * fwhm) + 1;
+	int n = 0;
+	for (int i = 0; i < W * W; i++)
+		n += area[i];
+	s->radius = sqrt(n / G_PI) / fwhm;
+	int margin = (int) ceil(fit_width(s, has_far) * fwhm) + 1;
 	s->x0 = max(xs - R + x1 - margin, 0);
 	s->y0 = max(ys - R + y1 - margin, 0);
 	s->w = min(xs - R + x2 + margin, c->rx - 1) - s->x0 + 1;
@@ -459,7 +522,6 @@ static int find_clipped_area(const channel *c, clipped_star *s, double xc, doubl
 		goto END;
 	}
 	double sx = 0., sy = 0.;
-	int n = 0;
 	for (int py = y1; py <= y2; py++) {
 		for (int px = x1; px <= x2; px++) {
 			if (!area[py * W + px])
@@ -472,7 +534,6 @@ static int find_clipped_area(const channel *c, clipped_star *s, double xc, doubl
 			s->mask[y * s->w + x] = 2;
 			sx += x;
 			sy += y;
-			n++;
 		}
 	}
 	s->x = s->x0 + sx / n + 0.5;
@@ -486,7 +547,10 @@ END:
 
 /* Fits amplitude, background, position and width on the wings, with weights that
  * reduce the influence of neighbours and diffraction spikes.
- * fixed_width: the FWHM of shape is used as is */
+ * fixed_width: the FWHM of shape is used as is
+ * For the large stars only the amplitude and the background are fitted: the far
+ * wings are a power law, for which a change of width is like a change of
+ * amplitude, and their spikes and halos would move the position. */
 static int fit_wings(const channel *c, clipped_star *s, const star_shape *shape, double dispersion, gboolean fixed_width,
 		const star_profile *p, double level, double noise) {
 	star_metric *m = &s->metric;
@@ -496,12 +560,15 @@ static int fit_wings(const channel *c, clipped_star *s, const star_shape *shape,
 		for (int x = 0; x < s->w; x++)
 			if (s->mask[y * s->w + x])
 				rmax = max(rmax, sq_radius(m, s->x0 + x + 0.5 - s->x, s->y0 + y + 0.5 - s->y));
-	const double limit = sqrt(rmax) + FIT_RADIUS;
+	const double limit = sqrt(rmax) + fit_width(s, p->has_far);
 	const double maxshift = 0.5 * (sqrt(rmax) + 0.5) * m->fwhm;
 	const double h = 0.05;	// for the derivatives, in pixels
 	double A = 0., B = 0., width = 0.;	// width: log of the ratio to the expected width
+	const gboolean fixed_position = is_large(s);
 	gboolean converged = FALSE;
 
+	if (fixed_position)
+		fixed_width = TRUE;
 	for (int iter = 0; iter < MAX_ITER && !converged; iter++) {
 		double M[NB_PARAMS * NB_PARAMS] = { 0. }, V[NB_PARAMS] = { 0. };
 		int n = 0;
@@ -524,8 +591,10 @@ static int fit_wings(const channel *c, clipped_star *s, const star_shape *shape,
 					double var = expected_var(A * v, level - B, noise);
 					double res = d - B - A * v;
 					w = 1. / (var * sqrt(1. + res * res / var));
-					g[2] = A * (profile_value(p, sq_radius(m, dx - h, dy)) - profile_value(p, sq_radius(m, dx + h, dy))) / (2. * h);
-					g[3] = A * (profile_value(p, sq_radius(m, dx, dy - h)) - profile_value(p, sq_radius(m, dx, dy + h))) / (2. * h);
+					if (!fixed_position) {
+						g[2] = A * (profile_value(p, sq_radius(m, dx - h, dy)) - profile_value(p, sq_radius(m, dx + h, dy))) / (2. * h);
+						g[3] = A * (profile_value(p, sq_radius(m, dx, dy - h)) - profile_value(p, sq_radius(m, dx, dy + h))) / (2. * h);
+					}
 					if (!fixed_width)
 						g[4] = A * (profile_value(p, r2 * (1. - 2. * h)) - profile_value(p, r2 * (1. + 2. * h))) / (2. * h);
 				}
@@ -623,16 +692,53 @@ static double image_vs_model(const channel *c, const clipped_star *s, const star
 	return var > 0. ? (smd - sm * sd / n) / var : 0.;
 }
 
-/* Checks that the star is really clipped and that the result is plausible */
-static repair_status check_fit(const channel *c, const clipped_star *s, const star_profile *p, double level) {
+/* Relative difference between the wings and the profile for the large stars: the
+ * median of rings is not sensitive to the diffraction spikes. */
+static double rings_misfit(const channel *c, const clipped_star *s, const star_profile *p, double level) {
+	enum { NB_RINGS = 8 };	// the model is divided by sqrt(2) in each
+	const size_t size = (size_t) s->w * s->h;
+	float *v = malloc(size * sizeof(float));
+	if (!v) {
+		PRINT_ALLOC_ERR;
+		return DBL_MAX;
+	}
+	double total = 0.;
+	int nb_rings = 0;
+	for (int k = 0; k < NB_RINGS; k++) {
+		const double high = 0.7 * (level - s->B) * pow(2., -0.5 * k), low = high * G_SQRT2 * 0.5;
+		size_t n = 0;
+		for (int y = 0; y < s->h; y++) {
+			for (int x = 0; x < s->w; x++) {
+				double m = s->A * profile_value(p, sq_radius(&s->metric, s->x0 + x + 0.5 - s->x, s->y0 + y + 0.5 - s->y));
+				// clipped pixels are kept: without them the median would be too low
+				if (m <= high && m > low)
+					v[n++] = (get_pixel(c, s->x0 + x, s->y0 + y) - s->B) / m;
+			}
+		}
+		if (n < 20)
+			continue;
+		double ratio = quickmedian_float(v, n);
+		siril_log_debug("unclip: ring %.3f: %.2f (%zu)\n", high, ratio, n);
+		total += fabs(ratio - 1.);
+		nb_rings++;
+	}
+	free(v);
+	return nb_rings >= NB_RINGS / 2 ? total / nb_rings : DBL_MAX;
+}
+
+/* Checks that the star is really clipped and that the result is plausible.
+ * sky: background around the unclipped stars */
+static repair_status check_fit(const channel *c, const clipped_star *s, const star_profile *p, double level, double sky) {
 	double misfit = 0., total = 0., top = 0., model_top = 0.;
-	int n = 0, inside = 0;
+	int n = 0, inside = 0, expected = 0;
 	for (int y = 0; y < s->h; y++) {
 		for (int x = 0; x < s->w; x++) {
 			int mask = s->mask[y * s->w + x];
 			double r2 = sq_radius(&s->metric, s->x0 + x + 0.5 - s->x, s->y0 + y + 0.5 - s->y);
 			double v = s->A * profile_value(p, r2);
 			double d = get_pixel(c, s->x0 + x, s->y0 + y) - s->B;
+			if (v + s->B > level)
+				expected++;
 			if (mask == 2) {
 				top = max(top, d);
 				model_top = max(model_top, v);
@@ -652,14 +758,29 @@ static repair_status check_fit(const channel *c, const clipped_star *s, const st
 	double slope = image_vs_model(c, s, p, 0.95 * top, &nb);
 	if (nb < 4)
 		slope = image_vs_model(c, s, p, 0., &nb);
-	siril_log_debug("unclip: %.1f %.1f A %.3f B %.3f level %.3f clipped pixels %d (%d%%) slope %.2f misfit %.3f\n",
-			s->x, s->y, s->A, s->B, level, n, 100 * inside / n, slope, total > 0. ? misfit / total : -1.);
+	siril_log_debug("unclip: expected area %.2f\n", (double) expected / n);
+	siril_log_debug("unclip: %.1f %.1f A %.3f B %.3f level %.3f clipped pixels %d (%d%%) slope %.2f misfit %.3f top %.3f\n",
+			s->x, s->y, s->A, s->B, level, n, 100 * inside / n, slope, total > 0. ? misfit / total : -1., model_top);
 	if (slope > 0.6 || model_top < 1.05 * top)
 		return STAR_NOT_CLIPPED;
-	if (s->A > MAX_RATIO * (level - s->B))
-		return STAR_FAILED;	// too little is visible to know the peak
-	if (total <= 0. || misfit > MAX_MISFIT * total)
-		return STAR_FAILED;	// not a star, or not alone
+	if (is_large(s) || s->A > MAX_RATIO * (level - s->B) || total <= 0. || misfit > MAX_MISFIT * total) {
+		// Either the peak is far above what is visible, or there are spikes, a
+		// halo or neighbours. For a star, both the wings and the size of the
+		// clipped area agree with the profile. The core of a galaxy looks like
+		// the wings of a star too bright for its clipped area.
+		if (s->A > MAX_RATIO_LARGE * (level - s->B))
+			return STAR_FAILED;
+		// Without a measure of the far wings, the light around the core of a
+		// galaxy can be mistaken for a high background
+		if (!p->has_far && s->B - sky > MAX_SKY_EXCESS * (level - sky))
+			return STAR_FAILED;
+		double excess = rings_misfit(c, s, p, level) / MAX_MISFIT_LARGE;
+		if (!is_large(s) && total > 0.)
+			excess = min(excess, misfit / total / MAX_MISFIT);
+		excess = max(excess, (double) expected / n / MAX_AREA_LARGE);
+		if (excess > 1.)
+			return excess < DOUBTFUL ? STAR_DOUBTFUL : STAR_FAILED;
+	}
 	return inside * 2 < n ? STAR_FAILED : STAR_REPAIRED;
 }
 
@@ -715,7 +836,7 @@ static int list_candidates(const channel *c, psf_star **stars, int nb_stars, dou
 
 typedef struct {
 	channel c;
-	double scale, noise;		// noise is normalized
+	double scale, noise, sky;	// noise and sky are normalized
 	candidate *todo;
 	clipped_star *clipped;		// results for todo
 	int nb;				// size of todo and clipped
@@ -749,27 +870,37 @@ static int prepare_channel(channel_data *data, psf_star **stars, int nb_stars, d
 	data->measured = data->nb_refs >= MIN_PROFILE_STARS
 		&& !measure_profile(&data->c, data->refs, data->nb_refs, data->noise, &data->profile, threads);
 	if (data->measured) {
+		double B[MAX_PROFILE_STARS];
+		for (int i = 0; i < data->nb_refs; i++)
+			B[i] = data->refs[i].B;
+		data->sky = quickmedian_double(B, data->nb_refs);
 		data->dispersion = max(width_dispersion(data->refs, data->nb_refs), 0.005);
 	} else {
 		siril_log_warning(_("Not enough unclipped stars to measure the star profile, using a standard one: the result will be less accurate\n"));
 		memset(&data->profile, 0, sizeof(star_profile));
 		set_moffat(&data->profile, 1., 4.);
 		data->dispersion = 0.1;
+		data->sky = 0.;	// not known, only the stars that are not too bright can be repaired
 	}
 	siril_log_debug("unclip: dispersion of the width %.3f\n", data->dispersion);
 	return 0;
 }
 
+typedef struct {
+	double width;	// NAN if the star doesn't have to be fitted again
+	double x, y;	// only used for the large stars
+} shared_params;
+
 /* Fits the clipped stars of a channel, without changing the image.
  * excess: difference between the width of these stars and of the ones used to
- * measure the profile, as a log. If widths is not NULL, it gives the width of
- * each star instead, NAN for the stars that don't have to be fitted again. */
-static void fit_channel(channel_data *data, double excess, const double *widths, int threads) {
+ * measure the profile, as a log. If shared is not NULL, it gives the width of
+ * each star instead. */
+static void fit_channel(channel_data *data, double excess, const shared_params *shared, int threads) {
 #ifdef _OPENMP
 #pragma omp parallel for num_threads(threads) schedule(dynamic)
 #endif
 	for (int i = 0; i < data->nb; i++) {
-		if ((widths && isnan(widths[i])) || !processing_should_continue())
+		if ((shared && isnan(shared[i].width)) || !processing_should_continue())
 			continue;
 		const candidate *cand = &data->todo[i];
 		clipped_star *s = &data->clipped[i];
@@ -779,12 +910,17 @@ static void fit_channel(channel_data *data, double excess, const double *widths,
 		s->y = cand->star->ypos;
 		s->B = cand->star->B * data->scale;
 		star_shape shape = data->measured ? local_shape(data->refs, data->nb_refs, s->x, s->y) : shape_from_star(cand->star);
-		double width = widths ? widths[i] : excess;
+		double width = shared ? shared[i].width : excess;
 		shape.lw += width;
 		s->metric = metric_from_shape(&shape);
-		if (!find_clipped_area(&data->c, s, s->x, s->y, cand->level, s->metric.fwhm)
-				&& !fit_wings(&data->c, s, &shape, data->dispersion, widths != NULL, &data->profile, cand->level, data->noise))
-			s->status = check_fit(&data->c, s, &data->profile, cand->level);
+		if (!find_clipped_area(&data->c, s, s->x, s->y, cand->level, s->metric.fwhm, data->profile.has_far)) {
+			if (shared && is_large(s)) {
+				s->x = shared[i].x;
+				s->y = shared[i].y;
+			}
+			if (!fit_wings(&data->c, s, &shape, data->dispersion, shared != NULL, &data->profile, cand->level, data->noise))
+				s->status = check_fit(&data->c, s, &data->profile, cand->level, data->sky);
+		}
 		s->width += width;
 		if (s->status != STAR_REPAIRED)
 			siril_log_debug("unclip: star at %.1f %.1f not repaired (%d)\n", cand->star->xpos, cand->star->ypos, s->status);
@@ -821,10 +957,158 @@ static double common_width(const channel_data *data, int nb_channels) {
 	return fabs(width) < 0.5 ? width : 0.;
 }
 
+static int compare_clipped(const void *a, const void *b) {
+	double A1 = (*(const clipped_star **) a)->A, A2 = (*(const clipped_star **) b)->A;
+	return (A1 < A2) - (A1 > A2);
+}
+
+/* Radius in FWHM from which the pixels are away from the clipped area */
+static inline double min_ring_radius(const clipped_star *s) {
+	return 1.3 * s->radius + 0.7;
+}
+
+/* Median of the pixels at the radii of the far wings, NAN if not available */
+static int measure_rings(const channel *c, const clipped_star *s, double *rings) {
+	const double step = pow(10., 1. / (FAR_SIZE - 1)), limit = far_radius(FAR_SIZE - 1) * sqrt(step);
+	const int R = (int) ceil(limit * s->metric.fwhm * 1.2);
+	const int xc = (int) s->x, yc = (int) s->y, W = 2 * R + 1;
+	float *v = malloc((size_t) W * W * sizeof(float));
+	unsigned char *ring = malloc((size_t) W * W);
+	float *sorted = malloc((size_t) W * W * sizeof(float));
+	int count[FAR_SIZE] = { 0 }, start[FAR_SIZE] = { 0 }, retval = 1;
+	if (!v || !ring || !sorted) {
+		PRINT_ALLOC_ERR;
+		goto END;
+	}
+	size_t i = 0;
+	for (int y = yc - R; y <= yc + R; y++) {
+		for (int x = xc - R; x <= xc + R; x++, i++) {
+			ring[i] = FAR_SIZE;
+			if (x < 0 || y < 0 || x >= c->rx || y >= c->ry)
+				continue;
+			double r2 = sq_radius(&s->metric, x + 0.5 - s->x, y + 0.5 - s->y);
+			if (r2 * step < FAR_START * FAR_START)
+				continue;
+			int k = (int) floor(0.5 * log10(r2 / (FAR_START * FAR_START)) * (FAR_SIZE - 1) + 0.5);
+			if (k >= FAR_SIZE)
+				continue;
+			ring[i] = k;
+			v[i] = get_pixel(c, x, y);
+			count[k]++;
+		}
+	}
+	for (int k = 1; k < FAR_SIZE; k++)
+		start[k] = start[k - 1] + count[k - 1];
+	int pos[FAR_SIZE];
+	memcpy(pos, start, sizeof pos);
+	for (i = 0; i < (size_t) W * W; i++)
+		if (ring[i] < FAR_SIZE)
+			sorted[pos[ring[i]]++] = v[i];
+	for (int k = 0; k < FAR_SIZE; k++) {
+		double r = far_radius(k), full = G_PI * r * r * (step - 1. / step) / sqrt(s->metric.cxx * s->metric.cyy - s->metric.cxy * s->metric.cxy);
+		// away from the clipped area, and mostly inside the image
+		rings[k] = r > min_ring_radius(s) && count[k] > 0.6 * full ? quickmedian_float(sorted + start[k], count[k]) : NAN;
+	}
+	retval = 0;
+END:
+	free(v);
+	free(ring);
+	free(sorted);
+	return retval;
+}
+
+/* Measures the profile further away, on the brightest of the rebuilt stars */
+static int measure_far_wings(channel_data *data, int threads) {
+	const clipped_star **list = malloc((data->nb + 1) * sizeof(clipped_star *));
+	double rings[MAX_FAR_STARS][FAR_SIZE], B[MAX_FAR_STARS], far[FAR_SIZE];
+	int n = 0;
+	if (!list) {
+		PRINT_ALLOC_ERR;
+		return 1;
+	}
+	for (int i = 0; i < data->nb; i++)
+		if (data->clipped[i].status == STAR_REPAIRED && !is_large(&data->clipped[i]))
+			list[n++] = &data->clipped[i];
+	qsort(list, n, sizeof(clipped_star *), compare_clipped);
+	if (n > MAX_FAR_STARS) {
+		// half of them are the brightest, half are the brightest of those that
+		// are not clipped at the first radii
+		int nb = MAX_FAR_STARS / 2;
+		for (int i = nb; i < n && nb < MAX_FAR_STARS; i++)
+			if (min_ring_radius(list[i]) < FAR_START)
+				list[nb++] = list[i];
+		n = nb;
+	}
+	int failed = 0;
+#ifdef _OPENMP
+#pragma omp parallel for num_threads(threads) schedule(dynamic) reduction(+:failed)
+#endif
+	for (int i = 0; i < n; i++)
+		failed += measure_rings(&data->c, list[i], rings[i]);
+	if (failed) {
+		free(list);
+		return 1;
+	}
+	// remove the stars without a background
+	int kept = 0;
+	for (int i = 0; i < n; i++) {
+		if (isnan(rings[i][FAR_SIZE - 1]))
+			continue;
+		if (kept != i) {
+			memcpy(rings[kept], rings[i], sizeof rings[i]);
+			list[kept] = list[i];
+		}
+		B[kept] = rings[kept][FAR_SIZE - 1];
+		kept++;
+	}
+	n = kept;
+	if (n < MIN_FAR_STARS) {
+		free(list);
+		return 0;
+	}
+
+	// the background can't be told from the last point of the profile: it is
+	// extrapolated from the previous ones
+	const int first = FAR_SIZE / 2, last = FAR_SIZE - 4;
+	double end = 0.;
+	for (int iter = 0; iter < 5; iter++) {
+		for (int k = 0; k < FAR_SIZE; k++) {
+			double v[MAX_FAR_STARS];
+			int nb = 0;
+			for (int i = 0; i < n; i++)
+				if (!isnan(rings[i][k]))
+					v[nb++] = (rings[i][k] - B[i]) / list[i]->A + end;
+			far[k] = nb >= MIN_FAR_STARS ? quickmedian_double(v, nb) : NAN;
+		}
+		if (!(far[first] > 0.) || !(far[last] > 0.) || far[first] <= far[last])
+			break;
+		double slope = log(far[last] / far[first]) / (last - first);
+		// between r^-2 and r^-4
+		const double unit = log(10.) / (FAR_SIZE - 1);
+		slope = max(min(slope, -2. * unit), -4. * unit);
+		end = far[last] * exp(slope * (FAR_SIZE - 1 - last));
+	}
+	free(list);
+	double previous = DBL_MAX;
+	for (int k = 0; k < FAR_SIZE; k++) {
+		if (!(far[k] > 0.)) {
+			siril_log_debug("unclip: the far wings can't be measured (radius %.1f)\n", far_radius(k));
+			return 0;
+		}
+		siril_log_debug("unclip: far wings %.2f: %.3e (%.3e)\n", far_radius(k), far[k], profile_value(&data->profile, far_radius(k) * far_radius(k)));
+		previous = min(previous, far[k]);
+		data->profile.far[k] = log(previous);
+	}
+	data->profile.has_far = TRUE;
+	return 0;
+}
+
 static clipped_star *find_same_star(const channel_data *data, const clipped_star *star) {
 	for (int i = 0; i < data->nb; i++) {
 		clipped_star *s = &data->clipped[i];
-		if (hypot(s->x - star->x, s->y - star->y) < 3.)
+		// the position of the large stars is not as accurate
+		double limit = is_large(s) && is_large(star) ? 0.3 * star->radius * star->metric.fwhm : 0.;
+		if (hypot(s->x - star->x, s->y - star->y) < max(limit, 3.))
 			return s;
 	}
 	return NULL;
@@ -832,23 +1116,23 @@ static clipped_star *find_same_star(const channel_data *data, const clipped_star
 
 /* The width of a star relative to the others is the same in all the channels.
  * Small differences would have a visible effect on the colour of the core, so
- * the average is used for all. */
-static int share_widths(channel_data *data, int nb_channels, int threads) {
-	double *widths[3] = { NULL };
+ * the average is used for all, and for the position of the large stars too. */
+static int share_params(channel_data *data, int nb_channels, int threads) {
+	shared_params *shared[3] = { NULL };
 	int retval = 0;
 	for (int k = 0; k < nb_channels; k++) {
-		widths[k] = malloc((data[k].nb + 1) * sizeof(double));
-		if (!widths[k]) {
+		shared[k] = malloc((data[k].nb + 1) * sizeof(shared_params));
+		if (!shared[k]) {
 			PRINT_ALLOC_ERR;
 			retval = 1;
 			goto END;
 		}
 		for (int i = 0; i < data[k].nb; i++) {
 			const clipped_star *star = &data[k].clipped[i];
-			double sw = 0., sum = 0.;
+			double sw = 0., sum = 0., sx = 0., sy = 0.;
 			int n = 0;
-			widths[k][i] = NAN;
-			if (star->status != STAR_REPAIRED)
+			shared[k][i].width = NAN;
+			if (star->status != STAR_REPAIRED && star->status != STAR_DOUBTFUL)
 				continue;
 			for (int l = 0; l < nb_channels; l++) {
 				const clipped_star *s = l == k ? star : find_same_star(&data[l], star);
@@ -856,19 +1140,43 @@ static int share_widths(channel_data *data, int nb_channels, int threads) {
 					double w = 1. / (data[l].dispersion * data[l].dispersion);
 					sum += w * s->width;
 					sw += w;
+					sx += s->x;
+					sy += s->y;
 					n++;
 				}
 			}
 			if (n > 1)
-				widths[k][i] = sum / sw;
+				shared[k][i] = (shared_params) { sum / sw, sx / n, sy / n };
 		}
 	}
 	for (int k = 0; k < nb_channels; k++)
-		fit_channel(&data[k], 0., widths[k], threads);
+		fit_channel(&data[k], 0., shared[k], threads);
 END:
 	for (int k = 0; k < nb_channels; k++)
-		free(widths[k]);
+		free(shared[k]);
 	return retval;
+}
+
+/* A doubtful star is accepted if most channels show that it is a star */
+static void resolve_doubtful_stars(channel_data *data, int nb_channels) {
+	for (int k = 0; k < nb_channels; k++) {
+		for (int i = 0; i < data[k].nb; i++) {
+			clipped_star *same[3] = { &data[k].clipped[i] };
+			int nb = 1, good = 0, doubtful = 0;
+			if (same[0]->status != STAR_DOUBTFUL)
+				continue;
+			for (int l = 0; l < nb_channels; l++)
+				if (l != k && (same[nb] = find_same_star(&data[l], same[0])))
+					nb++;
+			for (int l = 0; l < nb; l++) {
+				good += same[l]->status == STAR_REPAIRED;
+				doubtful += same[l]->status == STAR_DOUBTFUL;
+			}
+			for (int l = 0; l < nb; l++)
+				if (same[l]->status == STAR_DOUBTFUL)
+					same[l]->status = good > doubtful ? STAR_REPAIRED : STAR_FAILED;
+		}
+	}
 }
 
 /* A star repaired in some channels only would get a wrong colour */
@@ -918,17 +1226,28 @@ int unclip_stars(float *buf[3], int nb_channels, int rx, int ry, psf_star **star
 		if (!retval)
 			fit_channel(&data[k], 0., NULL, threads);
 	}
+	double excess = 0.;
 	if (!retval) {
 		// only once, otherwise the width would drift
-		double excess = common_width(data, nb_channels);
+		excess = common_width(data, nb_channels);
 		if (excess != 0.)
 			for (int k = 0; k < nb_channels; k++)
 				fit_channel(&data[k], excess, NULL, threads);
 	}
-	if (!retval && nb_channels > 1) {
-		retval = share_widths(data, nb_channels, threads);
-		discard_incomplete_stars(data, nb_channels);
+	if (!retval) {
+		for (int k = 0; k < nb_channels && !retval; k++)
+			if (data[k].measured)
+				retval = measure_far_wings(&data[k], threads);
+		for (int k = 0; k < nb_channels && !retval; k++)
+			if (data[k].profile.has_far)
+				fit_channel(&data[k], excess, NULL, threads);
 	}
+	if (!retval && nb_channels > 1)
+		retval = share_params(data, nb_channels, threads);
+	if (!retval)
+		resolve_doubtful_stars(data, nb_channels);
+	if (!retval && nb_channels > 1)
+		discard_incomplete_stars(data, nb_channels);
 	if (!processing_should_continue())
 		retval = 1;
 

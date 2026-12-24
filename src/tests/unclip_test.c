@@ -197,6 +197,74 @@ Test(unclip, ushort) {
 	check_field(&(field) { 4., 1.1, 0.3, 3.5, 1., 1, TRUE });
 }
 
+/* adds an object of profile (1 + (r / r0)²)^-beta at the centre of the image */
+static void add_object(float *t, double A, double r0, double beta) {
+	for (int y = 0; y < SIZE; y++) {
+		for (int x = 0; x < SIZE; x++) {
+			double dx = x + 0.5 - SIZE / 2, dy = y + 0.5 - SIZE / 2;
+			t[y * SIZE + x] += A * pow(1. + (dx * dx + dy * dy) / (r0 * r0), -beta);
+		}
+	}
+}
+
+/* The peak of a very bright star is thousands of times above the white level:
+ * only its far wings are visible. The image must not be divided by this. */
+Test(unclip, very_bright_star) {
+	const double A = 2000., beta = 2., r0 = 4. / (2. * sqrt(sqrt(2.) - 1.));
+	field f = { 4., 1., 0., beta, 1., 1, FALSE };
+	float *truth = malloc(SIZE * SIZE * sizeof(float));
+	make_field(&f, truth);
+	add_object(truth, A, r0, beta);
+	fits fit = { 0 };
+	fits *pfit = &fit;
+	cr_assert_eq(new_fit_image(&pfit, SIZE, SIZE, 1, DATA_FLOAT), 0);
+	for (size_t i = 0; i < SIZE * SIZE; i++)
+		fit.fdata[i] = fminf(truth[i], 1.f);
+	cr_assert_eq(unclip_image_hook(NULL, &fit, 2), 0);
+
+	const float *row = fit.fdata + SIZE / 2 * SIZE, *ref = truth + SIZE / 2 * SIZE;
+	double scale = ref[10] / row[10];
+	cr_expect_float_eq(scale, 10., 0.1, "the image is divided by %f", scale);
+	int nb = 0;
+	for (int x = SIZE / 2; x < SIZE / 2 + 60; x++) {
+		// in the clipped area, but not in the range that is compressed
+		if (ref[x] > 1.f && ref[x] < 4.f) {
+			cr_expect_float_eq(row[x] * scale / ref[x], 1., 0.15, "pixel %d: %f instead of %f", x, row[x] * scale, ref[x]);
+			nb++;
+		}
+		if (ref[x] > 1.f)
+			cr_expect(row[x] >= row[x + 1], "the profile is not decreasing at %d", x);
+	}
+	cr_expect(nb > 3);
+	float maximum = 0.f;
+	for (size_t i = 0; i < SIZE * SIZE; i++)
+		maximum = fmaxf(maximum, fit.fdata[i]);
+	cr_expect_float_eq(maximum, 1.f, 1.e-5);
+	cr_expect_float_eq(row[SIZE / 2], 1.f, 0.05, "the centre of the star is at %f", row[SIZE / 2]);
+	free(truth);
+	clearfits(&fit);
+}
+
+/* The core of a galaxy is not a star, even if it is clipped */
+Test(unclip, galaxy) {
+	field f = { 4., 1.1, 0.3, 3.5, 1., 1, FALSE };
+	float *truth = malloc(SIZE * SIZE * sizeof(float));
+	make_field(&f, truth);
+	add_object(truth, 2., 7., 1.);
+	fits fit = { 0 };
+	fits *pfit = &fit;
+	cr_assert_eq(new_fit_image(&pfit, SIZE, SIZE, 1, DATA_FLOAT), 0);
+	for (size_t i = 0; i < SIZE * SIZE; i++)
+		fit.fdata[i] = fminf(truth[i], 1.f);
+	cr_assert_eq(unclip_image_hook(NULL, &fit, 2), 0);
+	double scale = truth[SIZE + 10] / fit.fdata[SIZE + 10];
+	cr_expect(scale > 5., "the stars are not repaired");
+	double centre = fit.fdata[SIZE / 2 * SIZE + SIZE / 2] * scale;
+	cr_expect_float_eq(centre, 1., 0.05, "the centre of the galaxy is at %f", centre);
+	free(truth);
+	clearfits(&fit);
+}
+
 /* nothing to do if no star is clipped */
 Test(unclip, unclipped_image) {
 	field f = { 4., 1.1, 0.3, 3.5, 20., 1, FALSE };
