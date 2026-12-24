@@ -5047,6 +5047,41 @@ static gboolean area_is_in_image(const rectangle *area, const fits *fit) {
 		area->y < fit->ry && area->h <= (int)fit->ry - area->y;
 }
 
+static int start_crop(rectangle area) {
+	// Allocate parameters
+	struct crop_args *params = new_crop_args();
+	if (!params) {
+		PRINT_ALLOC_ERR;
+		return CMD_ALLOC_ERROR;
+	}
+
+	params->area = area;
+
+	// Allocate worker args
+	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
+	if (!args) {
+		PRINT_ALLOC_ERR;
+		free_crop_args(params);
+		return CMD_ALLOC_ERROR;
+	}
+
+	args->fit = gfit;
+	args->op = &op_desc_crop;
+	args->idle_function = NULL;
+	args->verbose = TRUE;
+	args->user = params;
+	args->max_threads = 1;
+	args->command = TRUE;
+	args->command_updates_gfit = TRUE;
+
+	if (!start_in_new_thread(generic_image_worker, args)) {
+		free_generic_img_args(args);
+		return CMD_GENERIC_ERROR;
+	}
+
+	return CMD_OK;
+}
+
 int process_crop(int nb) {
 	if (gui_iface.is_preview_active()) {
 		siril_log_message(_("It is impossible to crop the image when a filter with preview session is active. "
@@ -5083,38 +5118,7 @@ int process_crop(int nb) {
 		}
 	}
 
-	// Allocate parameters
-	struct crop_args *params = new_crop_args();
-	if (!params) {
-		PRINT_ALLOC_ERR;
-		return CMD_ALLOC_ERROR;
-	}
-
-	params->area = area;
-
-	// Allocate worker args
-	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
-	if (!args) {
-		PRINT_ALLOC_ERR;
-		free_crop_args(params);
-		return CMD_ALLOC_ERROR;
-	}
-
-	args->fit = gfit;
-	args->op = &op_desc_crop;
-	args->idle_function = NULL;
-	args->verbose = TRUE;
-	args->user = params;
-	args->max_threads = 1;
-	args->command = TRUE;
-	args->command_updates_gfit = TRUE;
-
-	if (!start_in_new_thread(generic_image_worker, args)) {
-		free_generic_img_args(args);
-		return CMD_GENERIC_ERROR;
-	}
-
-	return CMD_OK;
+	return start_crop(area);
 }
 
 int process_rotate(int nb) {
@@ -15944,14 +15948,10 @@ int process_eqcrop(int nb) {
 	siril_world_cs_unref(coords1);
 	siril_world_cs_unref(coords2);
 
-	int retval = eqcrop(ra1, dec1, ra2, dec2, margin_px, margin_asec, minsize, gfit);
-	if (retval)
-		return retval;
-
-	gfit_modified_update_gui();
-	gui_iface.on_crop_complete();
-
-	return CMD_OK;
+	rectangle area;
+	if (eqcrop_area(ra1, dec1, ra2, dec2, margin_px, margin_asec, minsize, gfit, &area))
+		return CMD_GENERIC_ERROR;
+	return start_crop(area);
 }
 
 int process_catmag_mono(int nb) {

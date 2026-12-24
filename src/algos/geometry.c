@@ -1350,7 +1350,7 @@ int crop_finalize_hook(struct generic_seq_args *args) {
 	return retval;
 }
 
-int eqcrop(double ra1, double dec1, double ra2, double dec2, int margin_px, double margin_asec, int minsize, fits *fit) {
+int eqcrop_area(double ra1, double dec1, double ra2, double dec2, int margin_px, double margin_asec, int minsize, fits *fit, rectangle *out) {
         int x1, y1, x2, y2, retval;
         double dx1, dy1, dx2, dy2;
         siril_log_debug("Requesting crop around (%.6f, %.6f) and (%.6f, %.6f), margin %.1f\" or %d pix, minsize %d\n", ra1, dec1, ra2, dec2, margin_asec, margin_px, minsize);
@@ -1420,16 +1420,7 @@ int eqcrop(double ra1, double dec1, double ra2, double dec2, int margin_px, doub
 
         siril_log_message(_("Cropping image to pixel coordinates (%d, %d), size %d x %d\n"),
                         area.x, area.y, area.w, area.h);
-
-        if (crop(fit, &area)) {
-                siril_log_error(_("Cropping failed\n"));
-                return -1;
-        }
-
-        char log[90];
-        sprintf(log, _("Crop (x=%d, y=%d, w=%d, h=%d)"),
-                        area.x, area.y, area.w, area.h);
-        fit->history = g_slist_append(fit->history, g_strdup(log));
+        *out = area;
         return 0;
 }
 

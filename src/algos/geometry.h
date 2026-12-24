@@ -106,7 +106,7 @@ struct scale_sequence_data {
 
 gpointer crop_sequence(struct crop_sequence_data *crop_sequence_data);
 gpointer scale_sequence(struct scale_sequence_data *scale_sequence_data);
-int eqcrop(double ra1, double dec1, double ra2, double dec2, int margin_px, double margin_asec, int minsize, fits *fit);
+int eqcrop_area(double ra1, double dec1, double ra2, double dec2, int margin_px, double margin_asec, int minsize, fits *fit, rectangle *out);
 
 const char *interp_to_str(int interpolation);
 
