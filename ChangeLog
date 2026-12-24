@@ -31,6 +31,7 @@ siril-1.5.0
 * Fixed opening FITS sequences from another directory by resolving relative data paths from the .seq file's directory
 * Fixed the background reference of PCC and SPCC with a manual background area: it was partly measured in the vertically mirrored area
 * Fixed the Mask tab being blank for images too large for the display's tile cache setting (above 33 megapixels by default)
+* Fixed a crash when applying the rotational gradient filter
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
