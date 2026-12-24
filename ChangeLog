@@ -29,6 +29,9 @@ siril-1.5.0
 * Fixed the `-quality=` option of the `savejxl` command being ignored: images were always saved at the default quality of 94
 * Fixed an out-of-bounds read in two-pass global registration when no usable stars are found in any image
 * Fixed opening FITS sequences from another directory by resolving relative data paths from the .seq file's directory
+* Fixed GHT stretches: the inverse with B = 0 gave infinite or undefined values for black and white at large D, the inverse with B = -1 used the wrong side of SP, and the stretch with B = -1 jumped at LP
+* Fixed the luminance modes of GHT with some channels unselected: the unselected channels could limit the stretch of the others
+* Fixed the RGB blend clip mode of the asinh stretch, which clipped bright coloured pixels instead of blending them
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
@@ -51,6 +54,7 @@ siril-1.5.0
 * Update astrometry solution when resampling or binning instead of deleting it
 * Separation of GUI and processing code (!1025)
 * Improved latency of live previews (!1011)
+* Made the histogram, GHT, asinh and curves stretches and their previews faster, with all threads now used for GHT on the saturation
 * Refactored the undo/redo mechanism. A right click displays the history list. The command line now supports undo and redo functions.
 * Added external reference image support to global star alignment, allowing multi-session alignment via the GUI or the new `-extref=` option of the `register` command
 * Adding TIFF support in Pixelmath (#1726)
