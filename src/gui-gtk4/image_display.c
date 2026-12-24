@@ -595,10 +595,10 @@ void drop_lazy_tile_textures(void) {
 
 
 /* Allocate (or reallocate) the per-viewport tile grid for the current
- * gfit dimensions.  Images that fit in a single tile (≤ SIRIL_TILE_DIM
- * on both axes) get eager mode — one contiguous buf, no LRU; anything
- * larger uses lazy mode — tile bytes materialised on demand and bounded
- * by SIRIL_LAZY_BUDGET.  Returns 0 on success. */
+ * gfit dimensions.  Images that fit in SIRIL_LAZY_BUDGET get eager mode —
+ * one contiguous buf, no LRU; larger ones and layer composites use lazy
+ * mode — tile bytes materialised on demand and bounded by the budget.
+ * Returns 0 on success. */
 static int allocate_full_surface(struct image_view *view, fits *fit) {
 	g_mutex_lock(&gui.cairo_mutex);
 
@@ -619,8 +619,14 @@ static int allocate_full_surface(struct image_view *view, fits *fit) {
 	 * resolution: a single contiguous buf, tile textures slice into it,
 	 * no LRU and no mip-driven re-materialisation — so no glitches when
 	 * zoom crosses a mip boundary.  Lazy is the fallback for pathological
-	 * outliers (huge mosaics) where holding the whole image is infeasible. */
-	const gboolean want_lazy = (total_bytes > SIRIL_LAZY_BUDGET);
+	 * outliers (huge mosaics) where holding the whole image is infeasible.
+	 *
+	 * The composite of a layered document is lazy at any size: the GPU normally
+	 * draws the layers themselves, so that filling whole buffers at each edit
+	 * would be wasted.  Not with the mask tint, which lazy tiles don't have. */
+	const gboolean mask_tint = fit->mask_active && com.pref.gui.mask_tints_vports;
+	const gboolean want_lazy = total_bytes > SIRIL_LAZY_BUDGET
+		|| (view->from_composite && !mask_tint);
 
 	if (stride != view->buf_stride
 				|| img_h != view->buf_height
