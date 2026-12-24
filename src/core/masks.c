@@ -1423,7 +1423,7 @@ int mask_change_bitpix(fits* fit, uint8_t new_bitpix) {
 			float* old_data = (float*) fit->mask->data;
 			switch (new_bitpix) {
 				case 8: {
-					uint8_t *new_data = malloc(npixels * sizeof(uint16_t));
+					uint8_t *new_data = malloc(npixels * sizeof(uint8_t));
 					if (!new_data) {
 						PRINT_ALLOC_ERR;
 						return 1;
@@ -1437,7 +1437,7 @@ int mask_change_bitpix(fits* fit, uint8_t new_bitpix) {
 					break;
 				}
 				case 16: {
-					float *new_data = malloc(npixels * sizeof(float));
+					uint16_t *new_data = malloc(npixels * sizeof(uint16_t));
 					if (!new_data) {
 						PRINT_ALLOC_ERR;
 						return 1;
