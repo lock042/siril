@@ -3753,6 +3753,14 @@ int process_ghs(int nb, int stretchtype) {
 	return CMD_OK;
 }
 
+/* the symmetry point has to be between the protection limits */
+static float autoghs_limit_SP(float SP, float lp, float hp) {
+	if (SP >= lp && SP <= hp)
+		return SP;
+	siril_log_warning(_("Symmetry point %f is out of the limits, using the nearest one\n"), SP);
+	return SP >= lp ? hp : lp;	// also for NaN
+}
+
 /* Data, hook, and log_hook for the unlinked autoghs path */
 struct autoghs_unlinked_data {
 	void (*destroy_fn)(void *);  /* Must be first member */
@@ -3777,6 +3785,7 @@ static int autoghs_unlinked_hook(struct generic_img_args *args, fits *fit, int t
 			float SP = stats[i]->median + data->shadows_clipping * stats[i]->sigma;
 			if (fit->type == DATA_USHORT)
 				SP *= (fit->orig_bitpix == BYTE_IMG) ? INV_UCHAR_MAX_SINGLE : INV_USHRT_MAX_SINGLE;
+			SP = autoghs_limit_SP(SP, data->lp, data->hp);
 			siril_log_message(_("Symmetry point for channel %d: SP=%f\n"), i, SP);
 			ght_params params = {
 				.B = data->b, .D = data->amount, .LP = data->lp, .SP = SP,
@@ -3872,6 +3881,10 @@ int process_autoghs(int nb) {
 		}
 		argidx++;
 	}
+	if (lp > hp) {
+		siril_log_error(_("The shadow protection must be lower than the highlight protection, aborting.\n"));
+		return CMD_ARG_ERROR;
+	}
 
 	int nb_channels = (int)gfit->naxes[2];
 	imstats *stats[3] = { NULL };
@@ -3897,6 +3910,7 @@ int process_autoghs(int nb) {
 		float SP = median + shadows_clipping * sigma;
 		if (gfit->type == DATA_USHORT)
 			SP *= (gfit->orig_bitpix == BYTE_IMG) ? INV_UCHAR_MAX_SINGLE : INV_USHRT_MAX_SINGLE;
+		SP = autoghs_limit_SP(SP, lp, hp);
 		siril_log_message(_("Symmetry point SP=%f\n"), SP);
 
 		// Create data structure for linked processing
