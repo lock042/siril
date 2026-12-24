@@ -24,7 +24,9 @@
 #include <criterion/criterion.h>
 
 #include "algos/sorting.h"
+#include "algos/statistics.h"
 #include "core/siril.h"
+#include "core/proto.h"
 
 /* This program tests the new implementation of the quickselect from Emmanuel
  * and the old from statistics.
@@ -95,5 +97,28 @@ Test(Sorting, Median)
 
 	for (int i = 0; i < NBTRIES; i++, size++) {
 		cr_assert(compare_median_algos(size, 2) == 0, "Failed at size=%u", size);
+	}
+}
+
+/* The MAD must not depend on which median is used for the number of values */
+Test(Sorting, MadUshort)
+{
+	static const int levels[] = { 1, 3, 50, USHRT_MAX };
+	WORD data[600], sorted[600];
+	for (int size = 1; size <= 600; size++) {
+		for (int l = 0; l < 4; l++) {
+			for (int i = 0; i < size; i++)
+				sorted[i] = data[i] = (WORD)(rand() % levels[l]);
+			quicksort_s(sorted, size);
+			const double median = median_from_sorted_array(sorted, size);
+			const int centre = round_to_int(median);
+			for (int i = 0; i < size; i++)
+				sorted[i] = (WORD)abs(data[i] - centre);
+			quicksort_s(sorted, size);
+			const float expected = (float)median_from_sorted_array(sorted, size);
+			const float mad = siril_stats_ushort_mad(data, size, median, SINGLE_THREADED);
+			cr_assert(mad == expected, "size=%d levels=%d: got %g, expected %g",
+					size, levels[l], mad, expected);
+		}
 	}
 }

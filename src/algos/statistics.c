@@ -128,6 +128,9 @@ float siril_stats_ushort_sd_32(const WORD data[], const int N) {
 	return sqrtf((float) (accumulator / (N - 1)));
 }
 
+/* Up to this many values, quickmedian() is faster than histogram_median() */
+#define MAD_QUICKMEDIAN_MAX 256
+
 /* For a univariate data set X1, X2, ..., Xn, the MAD is defined as the median
  * of the absolute deviations from the data's median:
  *  MAD = median (| Xi − median(X) |)
@@ -150,7 +153,12 @@ float siril_stats_ushort_mad(const WORD* data, const size_t n, const double m,
 		tmp[i] = (WORD)abs(data[i] - median);
 	}
 
-	mad = (float) histogram_median(tmp, n, threads);
+	/* Stacking calls this for each pixel, on one value per image: that is too
+	 * few to be worth clearing and scanning a histogram of 65536 bins. */
+	if (n <= MAD_QUICKMEDIAN_MAX)
+		mad = (float) quickmedian(tmp, n);
+	else
+		mad = (float) histogram_median(tmp, n, threads);
 	free(tmp);
 	return mad;
 }
