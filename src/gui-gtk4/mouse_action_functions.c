@@ -164,6 +164,8 @@ static const MenuEntry menugray_items[] = {
 	MENU_END,
 	MENU_SUBMENU(N_("Crop")),
 		{ N_("Crop"),                                "win.crop" },
+		{ N_("Crop All Layers"),                     "win.flis-crop" },
+		{ N_("Set Canvas to Selection"),             "win.flis-canvas-crop" },
 		{ N_("Rotate & Crop"),                       "win.rotation-processing" },
 		{ N_("Crop Sequence..."),                    "win.seq-crop" },
 	MENU_END,

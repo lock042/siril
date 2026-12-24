@@ -10,6 +10,7 @@ void mirrorx_gui(fits *fit);
 void mirrory_gui(fits *fit);
 
 void siril_crop();
+void siril_flis_crop(gboolean crop_layers);
 
 #endif
 

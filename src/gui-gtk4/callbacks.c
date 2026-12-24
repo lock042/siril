@@ -1088,6 +1088,8 @@ gboolean update_MenuItem(gpointer user_data) {
 	g_simple_action_set_enabled(G_SIMPLE_ACTION(action_nina_light_curve), sequence_is_loaded() && has_wcs(gfit));
 	/* selection is needed */
 	siril_window_enable_if_selection_actions(app_win, com.selection.w && com.selection.h);
+	siril_window_enable_if_selection_flis_actions(app_win, is_current_image_flis()
+			&& com.selection.w && com.selection.h);
 	/* selection and sequence is needed */
 	siril_window_enable_if_selection_sequence_actions(app_win, com.selection.w && com.selection.h && (sequence_is_loaded() || valid_rgbcomp_seq()));
 	/* selectoin and isrgb is needed */

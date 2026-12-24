@@ -79,6 +79,8 @@ static const nde_op_class descriptorless[] = {
 	  NULL, N_("Reorder layers") },
 	{ "canvas.resize",     NDE_OPC_STRUCTURAL, NDE_OPT_CHAIN_IGNORE,
 	  NULL, N_("Resize canvas") },
+	{ "canvas.crop",       NDE_OPC_STRUCTURAL, NDE_OPT_CHAIN_IGNORE,
+	  NULL, N_("Crop canvas") },
 	{ "canvas.fit",        NDE_OPC_STRUCTURAL, NDE_OPT_CHAIN_IGNORE,
 	  NULL, N_("Fit canvas to layers") },
 	/* Says where the BASELINE came from, which is where a replay already

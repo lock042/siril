@@ -54,6 +54,7 @@ static const struct {
 	  NDE_OPT_CHAIN_IGNORE | NDE_OPT_DELETES_ITEM },
 	{ "layer.reorder",     NDE_OPC_STRUCTURAL, NDE_OPT_CHAIN_IGNORE },
 	{ "canvas.resize",     NDE_OPC_STRUCTURAL, NDE_OPT_CHAIN_IGNORE },
+	{ "canvas.crop",       NDE_OPC_STRUCTURAL, NDE_OPT_CHAIN_IGNORE },
 	{ "canvas.fit",        NDE_OPC_STRUCTURAL, NDE_OPT_CHAIN_IGNORE },
 	{ "image.origin",      NDE_OPC_STRUCTURAL, NDE_OPT_CHAIN_IGNORE },
 

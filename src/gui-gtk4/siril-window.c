@@ -97,6 +97,8 @@ static GActionEntry selection_entries[] = {
 	{ "pickstar", pick_star_activate },
 	{ "psf", psf_activate },
 	{ "crop", crop_activate },
+	{ "flis-crop", flis_crop_activate },
+	{ "flis-canvas-crop", flis_canvas_crop_activate },
 	{ "set_roi", set_roi }
 };
 
@@ -444,6 +446,15 @@ void siril_window_enable_if_selection_actions(GtkApplicationWindow *window, gboo
 		NULL,
 	};
 	_siril_window_enable_action_group(G_ACTION_MAP(window), selection_actions, enable);
+}
+
+void siril_window_enable_if_selection_flis_actions(GtkApplicationWindow *window, gboolean enable) {
+	static const gchar *selection_flis_actions[] = {
+		"flis-crop",
+		"flis-canvas-crop",
+		NULL,
+	};
+	_siril_window_enable_action_group(G_ACTION_MAP(window), selection_flis_actions, enable);
 }
 
 void siril_window_enable_if_selection_rgb_actions(GtkApplicationWindow *window, gboolean enable) {

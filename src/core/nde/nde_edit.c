@@ -205,10 +205,11 @@ static gboolean recompute_item(gint item_id, gchar **err) {
 		nde_chain_free(chain);
 		return FALSE;
 	}
-	nde_replay_arm_position(start, chain);
+	nde_replay_arm_position(start, chain, 0);
 	nde_snapstore_invalidate_from(item_id, 0);
 	nde_state *result = nde_replay_apply_records(start, chain, 0,
 	                                             chain->records->len, err);
+	nde_replay_settle_position(result, chain, chain->records->len, 0);
 	nde_chain_free(chain);
 	if (!result)
 		return FALSE;
@@ -1246,7 +1247,7 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 	 * pixels either way. */
 	guint start_idx = 0;
 	nde_state *start = nde_edit_restart_state(chain, boundary, record_id, &start_idx, err);
-	nde_replay_arm_position(start, chain);
+	nde_replay_arm_position(start, chain, start_idx);
 	/* A NULL restart state is not always a failure: an item born of a merge
 	 * restarts from no state at all, its first member rendering its own
 	 * inputs.  nde_edit_restart_state distinguishes the two by whether it set
@@ -1254,6 +1255,7 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 	nde_state *result = (!start && *err) ? NULL :
 			nde_replay_apply_records(start, chain, start_idx,
 			                         chain->records->len, err);
+	nde_replay_settle_position(result, chain, chain->records->len, 0);
 	nde_chain_free(chain);
 	if (!result) {
 		/* Deposits made by a failed replay describe an uncommitted chain —
@@ -1570,6 +1572,8 @@ gboolean nde_composite_undo_execute(gint64 record_id, gchar **err) {
 		lay->opacity     = (gfloat)in->opacity;
 		lay->position_x  = in->position_x;
 		lay->position_y  = in->position_y;
+		nde_canvas_moves(snap, -1, record_id, 0,
+		                 &lay->position_x, &lay->position_y);
 		lay->visible     = in->visible;
 		/* The tint was recorded with the rest of the input state but never
 		 * restored — an undone flatten/merge came back untinted. */
@@ -1805,6 +1809,17 @@ gboolean nde_reorder_execute(gint64 record_id, gint64 anchor_id, gboolean after,
 	guint8 fl = g_array_index(chain->member_flags, guint8, i_old);
 	g_array_remove_index(chain->member_flags, (guint)i_old);
 	g_array_insert_val(chain->member_flags, (guint)dest, fl);
+	/* ... and the log it is a view of, which says where the canvas changed. */
+	guint from_pos = 0, to_pos = chain->snapshot->len;
+	for (guint i = 0; i < chain->snapshot->len; i++) {
+		const nde_record *r = g_ptr_array_index(chain->snapshot, i);
+		if (r == moved)
+			from_pos = i;
+		if (r->record_id == log_before_id)
+			to_pos = i;
+	}
+	g_ptr_array_insert(chain->snapshot, (gint)(to_pos > from_pos ? to_pos - 1 : to_pos),
+	                   g_ptr_array_steal_index(chain->snapshot, from_pos));
 
 	gui_iface.set_progress(0.f, _("Recomputing edit history..."));
 	nde_snapstore_invalidate_from(item_id, inval_min);
@@ -1812,7 +1827,7 @@ gboolean nde_reorder_execute(gint64 record_id, gint64 anchor_id, gboolean after,
 	guint start_idx = 0;
 	nde_state *start = nde_edit_restart_state(chain, min_idx, boundary_pre_id,
 	                                          &start_idx, err);
-	nde_replay_arm_position(start, chain);
+	nde_replay_arm_position(start, chain, start_idx);
 	/* A NULL restart state is not always a failure: an item born of a merge
 	 * restarts from no state at all, its first member rendering its own
 	 * inputs.  nde_edit_restart_state distinguishes the two by whether it set
@@ -1820,6 +1835,7 @@ gboolean nde_reorder_execute(gint64 record_id, gint64 anchor_id, gboolean after,
 	nde_state *result = (!start && *err) ? NULL :
 			nde_replay_apply_records(start, chain, start_idx,
 			                         chain->records->len, err);
+	nde_replay_settle_position(result, chain, chain->records->len, 0);
 	nde_chain_free(chain);
 	if (!result) {
 		nde_snapstore_invalidate_from(item_id, inval_min);

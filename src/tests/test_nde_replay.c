@@ -2666,6 +2666,163 @@ Test(nde_replay, amending_a_crop_moves_the_layer) {
 	gfit = NULL;
 }
 
+/* ---- the canvas moving under a layer with a history ---------------------- */
+
+static flis_layer_t *canvas_fixture(void) {
+	com.pref.nde_cache_mb = 256;
+	flis_layer_t *lay = flis_test_add_layer(
+	    flis_test_make_mono_fits(64, 48, 0.f), "base");
+	lay->position_x = 20;
+	lay->position_y = 30;
+	com.uniq->canvas_w = com.uniq->canvas_h = 100;
+	uniq_set_active_layer(com.uniq, 0);
+	gfit = flis_active_layer_fit();
+	fill_mono_gradient(gfit);
+	return lay;
+}
+
+static gint64 last_record_of(const char *op_id) {
+	gint64 id = 0;
+	GPtrArray *log = nde_history_snapshot(NULL);
+	for (guint i = 0; log && i < log->len; i++) {
+		const nde_record *r = g_ptr_array_index(log, i);
+		if (!g_strcmp0(r->op_id, op_id))
+			id = r->record_id;
+	}
+	if (log)
+		g_ptr_array_unref(log);
+	return id;
+}
+
+static void amend_ok(gint64 id, const char *params) {
+	gchar *err = NULL;
+	cr_assert(reserve_thread());
+	cr_assert(nde_amend_execute(id, params, &err), "amend failed: %s", err ? err : "?");
+	unreserve_thread();
+}
+
+/* Crop the whole document, then change the step before it: the replay ends on
+ * exactly the pixels, size and place the live crop gave. */
+Test(nde_replay, a_document_crop_replays_in_place) {
+	flis_layer_t *lay = canvas_fixture();
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);   /* 1 */
+	const rectangle area = { 30, 40, 40, 30 };
+	cr_assert_eq(flis_canvas_crop(&area, TRUE), 0);                     /* 2, 3 */
+	cr_assert_eq(lay->position_x, 0);
+	cr_assert_eq(lay->position_y, 0);
+	cr_assert_eq(lay->fit->rx, 40u);
+	cr_assert_eq(lay->fit->ry, 30u);
+	cr_assert_eq(last_record_of("canvas.crop"), 3);
+	fits expected = { 0 };
+	copyfits(lay->fit, &expected, CP_DEEPCOPY | CP_ALLOC, -1);
+
+	amend_ok(1, "beta=25;offset=0;human=0;clip_mode=1");
+	cr_assert_eq(lay->position_x, 0, "got %d", lay->position_x);
+	cr_assert_eq(lay->position_y, 0, "got %d", lay->position_y);
+	amend_ok(1, "beta=10;offset=0;human=0;clip_mode=1");
+	cr_assert_eq(lay->position_x, 0, "got %d", lay->position_x);
+	assert_pixels_bit_exact(lay->fit, &expected, "document crop replay");
+	clearfits(&expected);
+
+	/* wider by 5 on the left: hangs 5 off the canvas, still in place */
+	amend_ok(2, "x=5;y=10;w=45;h=30");
+	cr_assert_eq(lay->position_x, -5, "got %d", lay->position_x);
+	cr_assert_eq(lay->position_y, 0);
+	nde_history_attach(NULL);
+	gfit = NULL;
+}
+
+/* A canvas change between two steps, before a cached restart point, after it,
+ * and after the last step. */
+Test(nde_replay, canvas_changes_move_a_replayed_layer) {
+	flis_layer_t *lay = canvas_fixture();
+	cr_assert_eq(flis_canvas_resize(110, 110, 100, 100), 0);  /* before any step */
+	lay->position_x = 20;
+	lay->position_y = 30;
+	struct crop_args *ca = calloc(1, sizeof(*ca));
+	ca->area = (rectangle){ .x = 8, .y = 6, .w = 32, .h = 24 };
+	cr_assert_eq(apply_op_real(&op_desc_crop, ca), 0);                  /* (28,36) */
+	cr_assert_eq(flis_canvas_resize(120, 120, 3, 4), 0);                /* (31,40) */
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);
+	const gint64 stretch = last_record_of(op_desc_asinh.id);
+	cr_assert_eq(flis_canvas_fit_to_layers(FALSE), 0);                  /* (0,0) */
+	cr_assert_eq(lay->position_x, 0);
+	cr_assert_eq(flis_canvas_resize(120, 120, 7, 9), 0);                /* (7,9) */
+
+	for (int i = 0; i < 2; i++) {   /* from the baseline, then from the cache */
+		amend_ok(stretch, i ? "beta=25;offset=0;human=0;clip_mode=1"
+		                    : "beta=15;offset=0;human=0;clip_mode=1");
+		cr_assert_eq(lay->position_x, 7, "pass %d: %d", i, lay->position_x);
+		cr_assert_eq(lay->position_y, 9, "pass %d: %d", i, lay->position_y);
+	}
+	amend_ok(last_record_of("geometry.crop"), "x=9;y=6;w=32;h=24");
+	cr_assert_eq(lay->position_x, 8);
+	cr_assert_eq(lay->position_y, 9);
+
+	/* moving the stretch before the crop changes nothing about where it is */
+	gchar *err = NULL;
+	cr_assert(reserve_thread());
+	cr_assert(nde_reorder_execute(stretch, last_record_of("geometry.crop"), FALSE, &err),
+	          "reorder failed: %s", err ? err : "?");
+	unreserve_thread();
+	cr_assert_eq(lay->position_x, 8, "got %d", lay->position_x);
+	cr_assert_eq(lay->position_y, 9);
+	nde_history_attach(NULL);
+	gfit = NULL;
+}
+
+/* A canvas change is repeated only for the layers whose history had begun. */
+Test(nde_replay, a_canvas_change_before_the_first_step_is_not_repeated) {
+	flis_layer_t *lay = canvas_fixture();
+	flis_layer_t *late = flis_test_add_layer(
+	    flis_test_make_mono_fits(64, 48, 0.f), "late");
+	fill_mono_gradient(late->fit);
+	uniq_set_active_layer(com.uniq, 0);
+	gfit = flis_active_layer_fit();
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);
+	cr_assert_eq(flis_canvas_resize(120, 120, 3, 4), 0);
+	uniq_set_active_layer(com.uniq, 1);
+	gfit = flis_active_layer_fit();
+	struct crop_args *ca = calloc(1, sizeof(*ca));
+	ca->area = (rectangle){ .x = 8, .y = 6, .w = 32, .h = 24 };
+	cr_assert_eq(apply_op_real(&op_desc_crop, ca), 0);
+	cr_assert_eq(late->position_x, 11);
+	amend_ok(last_record_of("geometry.crop"), "x=9;y=6;w=32;h=24");
+	cr_assert_eq(late->position_x, 12, "got %d", late->position_x);
+	cr_assert_eq(late->position_y, 10, "got %d", late->position_y);
+	cr_assert_eq(lay->position_x, 23);
+	nde_history_attach(NULL);
+	gfit = NULL;
+}
+
+/* The canvas moves between an input's last step and the merge that consumes
+ * it: re-rendering the merge finds the input where the live merge did. */
+Test(nde_replay, a_merge_after_a_document_crop_rerenders_in_place) {
+	com.pref.nde_cache_mb = 256;
+	flis_test_add_layer(flis_test_make_mono_fits(64, 48, 0.f), "bottom");
+	flis_layer_t *top = flis_test_add_layer(
+	    flis_test_make_mono_fits(64, 48, 0.f), "top");
+	com.uniq->canvas_w = 64;
+	com.uniq->canvas_h = 48;
+	uniq_set_active_layer(com.uniq, 1);
+	gfit = flis_active_layer_fit();
+	fill_mono_gradient(gfit);
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);
+	const rectangle area = { 10, 8, 40, 30 };
+	cr_assert_eq(flis_canvas_crop(&area, TRUE), 0);
+	cr_assert_eq(flis_merge_down_layer(top), 0);
+	flis_layer_t *merged = (flis_layer_t *)com.uniq->layers->data;
+	gfit = merged->fit;
+	fits live = { 0 };
+	copyfits(merged->fit, &live, CP_DEEPCOPY | CP_ALLOC, -1);
+	amend_ok(1, "beta=25;offset=0;human=0;clip_mode=1");
+	amend_ok(1, "beta=10;offset=0;human=0;clip_mode=1");
+	assert_pixels_bit_exact(merged->fit, &live, "merge after document crop");
+	clearfits(&live);
+	nde_history_attach(NULL);
+	gfit = NULL;
+}
+
 /* A chain that moves the layer can restart from a CACHED state, now that a
  * cached state is a whole value — pixels and canvas position together.  While
  * the cache held pixels alone, a geometry chain had to replay from the

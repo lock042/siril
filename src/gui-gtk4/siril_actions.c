@@ -622,6 +622,14 @@ void crop_activate(GSimpleAction *action, GVariant *parameter, gpointer user_dat
 	siril_crop();
 }
 
+void flis_crop_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
+	siril_flis_crop(TRUE);
+}
+
+void flis_canvas_crop_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
+	siril_flis_crop(FALSE);
+}
+
 void seq_crop_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
 	if (valid_rgbcomp_seq()) {
 		crop_rgbcomp_seq();

@@ -65,6 +65,8 @@
 
 #include "algos/astrometry_solver.h"
 #include "algos/colors.h"
+#include "algos/demosaicing.h"
+#include "algos/geometry.h"
 #include "algos/photometric_cc.h"
 #include "algos/siril_wcs.h"
 #include "algos/statistics.h"
@@ -81,6 +83,8 @@
 #include "core/nde/nde_script_scope.h"
 #include "core/nde/nde_snapstore.h"
 #include "core/op_descriptor.h"
+#include "core/op_descriptors.h"
+#include "core/processing_thread.h"
 #include "core/undo.h"
 #include "io/flis_compose.h"
 #include "io/image_format_fits.h"
@@ -3882,12 +3886,42 @@ void flis_update_layer_offset_after_mirrory(void) {
  * touched-modified for save bookkeeping.
  * ===================================================================== */
 
-/* Internal canvas-resize primitive.  @record gates the NDE capture so that
- * flis_canvas_fit_to_layers (which calls this internally) does not
- * double-record — it captures its own canvas.fit record instead
- * (sketch §13.2 canvas double-record resolution). */
-static int flis_canvas_resize_impl(guint new_w, guint new_h, gint dx, gint dy,
-                                   gboolean record) {
+/* NDE provenance (sketch §13.2) of a change of the canvas to @w x @h that
+ * shifted every layer by (@dx, @dy).  "placed" names the layers whose replay
+ * starts from a position on the old canvas, and so has to repeat the shift
+ * (nde_canvas_moves()). */
+static gint64 flis_canvas_record(const char *op_id, guint w, guint h,
+                                 gint dx, gint dy, const char *summary) {
+    GString *placed = g_string_new(NULL);
+    for (GSList *l = com.uniq->layers; l; l = l->next) {
+        const flis_layer_t *lay = (const flis_layer_t *)l->data;
+        if (lay && nde_checkpoint_baseline_has_position(lay->item_id))
+            g_string_append_printf(placed, "%s%d", placed->len ? "," : "",
+                                   lay->item_id);
+    }
+    GString *kv = nde_kv_start();
+    nde_kv_add_int(kv, "w", w);
+    nde_kv_add_int(kv, "h", h);
+    nde_kv_add_int(kv, "dx", dx);
+    nde_kv_add_int(kv, "dy", dy);
+    if (placed->len)
+        nde_kv_add_str(kv, "placed", placed->str);
+    g_string_free(placed, TRUE);
+    return nde_capture_structural(op_id, NDE_SCOPE_CANVAS, -1,
+                                  nde_kv_end(kv), summary);
+}
+
+/* The caller has just pushed the undo entry of the canvas operation that made
+ * the last canvas record: couple them, or undo would leave a shift in the
+ * history that the layers no longer have. */
+void flis_canvas_couple_undo(void) {
+    if (!com.script)
+        undo_tag_top_nde_record(nde_history_last_record_for_item(-1));
+}
+
+/* Internal canvas-resize primitive: records nothing, each operation built on
+ * it captures its own record. */
+static int flis_canvas_resize_impl(guint new_w, guint new_h, gint dx, gint dy) {
     if (!is_current_image_flis() || !com.uniq) return 1;
     if (new_w == 0 || new_h == 0) {
         siril_log_error(_("FLIS: canvas dimensions must be positive (got %ux%u)\n"),
@@ -3908,24 +3942,14 @@ static int flis_canvas_resize_impl(guint new_w, guint new_h, gint dx, gint dy,
     gui_iface.flis_invalidate_composite();
     siril_debug_print("FLIS: canvas resized to %ux%u (layer shift %d,%d)\n",
                       new_w, new_h, dx, dy);
-
-    /* NDE provenance (sketch §13.2): canvas geometry change (no undo entry,
-     * uncoupled record). */
-    if (record) {
-        GString *kv = nde_kv_start();
-        nde_kv_add_int(kv, "w", new_w);
-        nde_kv_add_int(kv, "h", new_h);
-        nde_kv_add_int(kv, "dx", dx);
-        nde_kv_add_int(kv, "dy", dy);
-        nde_capture_structural("canvas.resize", NDE_SCOPE_CANVAS, -1,
-                               nde_kv_end(kv), _("Resize canvas"));
-    }
     return 0;
 }
 
 int flis_canvas_resize(guint new_w, guint new_h, gint dx, gint dy) {
     if (nde_edit_at_refuses_op(_("Resizing the canvas"))) return 1;
-    return flis_canvas_resize_impl(new_w, new_h, dx, dy, TRUE);
+    if (flis_canvas_resize_impl(new_w, new_h, dx, dy)) return 1;
+    flis_canvas_record("canvas.resize", new_w, new_h, dx, dy, _("Resize canvas"));
+    return 0;
 }
 
 int flis_canvas_fit_to_layers(gboolean include_invisible) {
@@ -3961,19 +3985,265 @@ int flis_canvas_fit_to_layers(gboolean include_invisible) {
         siril_log_warning(_("FLIS: canvas_fit_to_layers — empty bounding box\n"));
         return 1;
     }
-    /* Shift every layer so the bbox sits at the new canvas origin.  Suppress
-     * the resize's own record (record=FALSE) and emit a single canvas.fit
-     * record instead, so a fit does not double-record (sketch §13.2). */
-    int rv = flis_canvas_resize_impl((guint)new_w, (guint)new_h,
-                                     -min_x, -min_y, FALSE);
-    if (rv == 0) {
-        GString *kv = nde_kv_start();
-        nde_kv_add_int(kv, "w", new_w);
-        nde_kv_add_int(kv, "h", new_h);
-        nde_capture_structural("canvas.fit", NDE_SCOPE_CANVAS, -1,
-                               nde_kv_end(kv), _("Fit canvas to layers"));
-    }
+    /* Shift every layer so the bbox sits at the new canvas origin. */
+    int rv = flis_canvas_resize_impl((guint)new_w, (guint)new_h, -min_x, -min_y);
+    if (rv == 0)
+        flis_canvas_record("canvas.fit", (guint)new_w, (guint)new_h,
+                           -min_x, -min_y, _("Fit canvas to layers"));
     return rv;
+}
+
+/* What one layer becomes in a crop of the whole document. */
+typedef struct {
+    gint              item_id;
+    fits             *pix;           /* cropped copy; after the commit, the old pixels */
+    layermask_t      *lmask;         /* same */
+    gint              old_x, old_y;
+    guint             old_rx, old_ry;
+    gint              x, y;          /* new position, on the old canvas */
+    struct crop_args *op;            /* the crop in layer coordinates */
+} crop_part;
+
+static void crop_part_free(gpointer ptr) {
+    crop_part *p = ptr;
+    if (p->pix) {
+        clearfits(p->pix);
+        free(p->pix);
+    }
+    layermask_free(p->lmask);
+    if (p->op)
+        free_crop_args(p->op);
+    g_free(p);
+}
+
+/* The part of @fit to keep for the canvas area @keep (both in layer
+ * coordinates).  crop() rounds a CFA image down to the pattern, which would
+ * lose a strip on the far side: round outwards first. */
+static rectangle crop_part_area(const fits *fit, rectangle keep) {
+    int cfa = get_cfa_pattern_index_from_string(fit->keywords.bayer_pattern);
+    if (cfa == BAYER_FILTER_NONE)
+        return keep;
+    const int step = cfa >= BAYER_FILTER_MIN && cfa <= BAYER_FILTER_MAX ? 2 : 6;
+    int x1 = keep.x + keep.w, y1 = keep.y + keep.h;
+    keep.x -= keep.x % step;
+    keep.y -= keep.y % step;
+    x1 = MIN((x1 + step - 1) / step * step, (int)fit->rx);
+    y1 = MIN((y1 + step - 1) / step * step, (int)fit->ry);
+    keep.w = x1 - keep.x;
+    keep.h = y1 - keep.y;
+    return keep;
+}
+
+/* Build the cropped copy of the layer @item_id.  *@out stays NULL when the
+ * layer needs none: it is within @area, or entirely outside.  The layer is
+ * only read here, and no lock is held while its copy is cropped. */
+static int crop_part_build(gint item_id, const rectangle *area, crop_part **out) {
+    *out = NULL;
+    crop_part *p = g_new0(crop_part, 1);
+    p->item_id = item_id;
+
+    flis_stack_reader_lock();
+    const flis_layer_t *lay = flis_layer_get_by_id(item_id);
+    if (!lay || !lay->fit) {
+        flis_stack_reader_unlock();
+        g_free(p);
+        return 0;
+    }
+    p->x = p->old_x = lay->position_x;
+    p->y = p->old_y = lay->position_y;
+    p->old_rx = lay->fit->rx;
+    p->old_ry = lay->fit->ry;
+    const int x0 = MAX(area->x, p->x), x1 = MIN(area->x + area->w, p->x + (int)p->old_rx);
+    const int y0 = MAX(area->y, p->y), y1 = MIN(area->y + area->h, p->y + (int)p->old_ry);
+    if (x1 <= x0 || y1 <= y0) {
+        siril_log_warning(_("Layer '%s' is entirely outside the cropped area: "
+                            "it is kept whole, off the canvas\n"),
+                          lay->layer_name ? lay->layer_name : "?");
+        flis_stack_reader_unlock();
+        g_free(p);
+        return 0;
+    }
+    rectangle keep = crop_part_area(lay->fit,
+        (rectangle){ x0 - p->x, y0 - p->y, x1 - x0, y1 - y0 });
+    if (keep.w == (int)p->old_rx && keep.h == (int)p->old_ry) {
+        flis_stack_reader_unlock();
+        g_free(p);
+        return 0;
+    }
+    int failed = !(p->pix = calloc(1, sizeof(fits))) ||
+                 copyfits(lay->fit, p->pix, CP_DEEPCOPY | CP_ALLOC, -1);
+    if (!failed && lay->lmask)
+        failed = !(p->lmask = layermask_clone(lay->lmask));
+    flis_stack_reader_unlock();
+
+    if (!failed && (p->op = new_crop_args())) {
+        /* The same hook as a crop of one layer, so that the history replays
+         * exactly what is done here. */
+        p->op->area = keep;
+        struct generic_img_args args = {
+            .fit = p->pix, .user = p->op, .max_threads = 1,
+            .layer_pos_x = &p->x, .layer_pos_y = &p->y, .layer_lmask = &p->lmask,
+        };
+        failed = crop_image_hook_single(&args, p->pix, 1);
+    } else {
+        PRINT_ALLOC_ERR;
+        failed = 1;
+    }
+    if (failed) {
+        crop_part_free(p);
+        return 1;
+    }
+    *out = p;
+    return 0;
+}
+
+/* The layers are still the ones the copies were made from.  Stack lock held. */
+static gboolean crop_parts_current(const GPtrArray *parts) {
+    for (guint i = 0; i < parts->len; i++) {
+        const crop_part *p = g_ptr_array_index(parts, i);
+        const flis_layer_t *lay = flis_layer_get_by_id(p->item_id);
+        if (!lay || !lay->fit || lay->fit->rx != p->old_rx || lay->fit->ry != p->old_ry
+            || lay->position_x != p->old_x || lay->position_y != p->old_y)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+int flis_canvas_crop(const rectangle *area, gboolean crop_layers) {
+    const char *what = crop_layers ? _("Crop all layers") : _("Crop canvas");
+    if (nde_edit_at_refuses_op(what)) return 1;
+    if (!is_current_image_flis() || !com.uniq || !com.uniq->layers) return 1;
+    const rectangle a = *area;
+    if (a.w <= 0 || a.h <= 0 || a.x < 0 || a.y < 0 ||
+        a.x + a.w > (int)flis_canvas_rx() || a.y + a.h > (int)flis_canvas_ry()) {
+        siril_log_error(_("%s: the area must be inside the %ux%u canvas\n"),
+                        what, flis_canvas_rx(), flis_canvas_ry());
+        return 1;
+    }
+
+    GPtrArray *parts = g_ptr_array_new_with_free_func(crop_part_free);
+    int ret = 0;
+    if (crop_layers) {
+        GArray *ids = g_array_new(FALSE, FALSE, sizeof(gint));
+        flis_stack_reader_lock();
+        for (GSList *l = com.uniq->layers; l; l = l->next)
+            g_array_append_val(ids, ((flis_layer_t *)l->data)->item_id);
+        flis_stack_reader_unlock();
+        for (guint i = 0; i < ids->len && !ret; i++) {
+            crop_part *p;
+            ret = crop_part_build(g_array_index(ids, gint, i), &a, &p);
+            if (p)
+                g_ptr_array_add(parts, p);
+        }
+        g_array_unref(ids);
+    }
+
+    /* The undo entry, before anything is touched. */
+    gboolean undo_saved = FALSE;
+    if (!ret) {
+        flis_stack_writer_lock();
+        if (crop_parts_current(parts)) {
+            GSList *cropped = NULL;
+            for (guint i = 0; i < parts->len; i++)
+                cropped = g_slist_prepend(cropped, flis_layer_get_by_id(
+                    ((crop_part *)g_ptr_array_index(parts, i))->item_id));
+            undo_saved = !undo_save_flis_multi_layer_mixed(com.uniq->layers, cropped,
+                                                           "%s", what);
+            g_slist_free(cropped);
+            if (!undo_saved)
+                siril_log_warning(_("%s: could not save undo state\n"), what);
+        } else {
+            ret = 1;
+        }
+        flis_stack_writer_unlock();
+    }
+
+    /* Commit: the pixels, the masks, the positions and the canvas together.
+     * Lock order fits -> stack; the display threads are quiesced so that they
+     * cannot starve the writer. */
+    if (!ret) {
+        GPtrArray *locked = g_ptr_array_new();
+        g_ptr_array_add(locked, gfit);
+        flis_stack_reader_lock();
+        for (guint i = 0; i < parts->len; i++) {
+            const flis_layer_t *lay = flis_layer_get_by_id(
+                ((crop_part *)g_ptr_array_index(parts, i))->item_id);
+            if (lay && lay->fit && lay->fit != gfit)
+                g_ptr_array_add(locked, lay->fit);
+        }
+        flis_stack_reader_unlock();
+        gui_iface.set_suppress_redraws(TRUE);
+        for (guint i = 0; i < locked->len; i++)
+            g_rw_lock_writer_lock(&((fits *)g_ptr_array_index(locked, i))->rwlock);
+        flis_stack_writer_lock();
+        if (crop_parts_current(parts)) {
+            for (guint i = 0; i < parts->len; i++) {
+                crop_part *p = g_ptr_array_index(parts, i);
+                flis_layer_t *lay = flis_layer_get_by_id(p->item_id);
+                if (com.script) {
+                    /* else the undo entry becomes the HISTORY card */
+                    p->pix->history = g_slist_append(p->pix->history,
+                                                     crop_log_hook(p->op, DETAILED));
+                    update_fits_header(p->pix);
+                }
+                fits_swap_all_except_rwlock(lay->fit, p->pix);
+                layermask_t *lm = lay->lmask;
+                lay->lmask = p->lmask;
+                p->lmask = lm;
+                lay->position_x = p->x;
+                lay->position_y = p->y;
+                flis_layer_touch_modified(lay);
+            }
+            ret = flis_canvas_resize_impl((guint)a.w, (guint)a.h, -a.x, -a.y);
+        } else {
+            ret = 1;
+        }
+        flis_stack_writer_unlock();
+        for (guint i = 0; i < locked->len; i++)
+            g_rw_lock_writer_unlock(&((fits *)g_ptr_array_index(locked, i))->rwlock);
+        g_ptr_array_unref(locked);
+        gui_iface.set_suppress_redraws(FALSE);
+    }
+    if (ret) {
+        siril_log_error(_("%s failed\n"), what);
+        g_ptr_array_unref(parts);
+        return ret;
+    }
+
+    /* Provenance: a crop of each layer that lost pixels, then the canvas. */
+    if (!processing_is_reserved_for_replay()) {
+        gint64 first = 0;
+        if (nde_script_scope_active() && processing_current_job_from_python()) {
+            nde_script_scope_mark_pixels_dirty();
+        } else {
+            for (guint i = 0; i < parts->len; i++) {
+                crop_part *p = g_ptr_array_index(parts, i);
+                nde_state pre = { .pix = p->pix, .pos_x = p->old_x,
+                                  .pos_y = p->old_y, .has_pos = TRUE };
+                gchar *summary = crop_log_hook(p->op, SUMMARY);
+                nde_capture_req req = {
+                    .op          = &op_desc_crop,
+                    .user        = p->op,
+                    .summary     = summary,
+                    .tier        = NDE_DERIVE,
+                    .scope       = NDE_DERIVE,
+                    .target_item = p->item_id,
+                    .pre         = &pre,
+                };
+                gint64 id = nde_capture(&req);
+                if (!first)
+                    first = id;
+                g_free(summary);
+            }
+        }
+        gint64 last = flis_canvas_record("canvas.crop", (guint)a.w, (guint)a.h,
+                                         -a.x, -a.y, _("Crop canvas"));
+        if (undo_saved && !com.script)
+            undo_tag_top_nde_record_range(first ? first : last, last);
+    }
+    siril_log_message(_("%s (x=%d, y=%d, w=%d, h=%d)\n"), what, a.x, a.y, a.w, a.h);
+    g_ptr_array_unref(parts);
+    return 0;
 }
 
 int flis_canvas_rotate(double angle) {

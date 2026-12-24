@@ -1705,44 +1705,12 @@ int undo_save_flis_layer_reorder(flis_layer_t *layer_a, flis_layer_t *layer_b,
 	return 0;
 }
 
-int undo_save_flis_multi_layer(GSList *layers, const char *message, ...) {
-	if (com.script) return 0;
-	if (!layers || !is_current_image_flis() || !single_image_is_loaded())
-		return 1;
-
-	char msg_buf[FLEN_VALUE] = { 0 };
-	FLIS_FORMAT_MESSAGE_INTO(msg_buf, message);
-
+/* One entry for all of @layers: the ones also in @pixel_layers with their
+ * pixels and masks, the others with their properties only. */
+static int undo_push_multi_layer(GSList *layers, GSList *pixel_layers,
+                                 const char *message) {
 	guint n = g_slist_length(layers);
-	historic *h = flis_alloc_historic(msg_buf);
-	h->flis_canvas_w   = com.uniq->canvas_w;
-	h->flis_canvas_h   = com.uniq->canvas_h;
-	h->multi_entries   = g_new0(historic_layer_entry_t, n);
-	h->n_multi_entries = n;
-
-	guint i = 0;
-	for (GSList *l = layers; l; l = l->next, i++) {
-		flis_layer_t *lay = (flis_layer_t *)l->data;
-		if (build_layer_entry(lay, &h->multi_entries[i])) {
-			/* On failure, clean up everything we've built so far */
-			undo_free_item(h);
-			return 1;
-		}
-	}
-	flis_push_historic(h);
-	return 0;
-}
-
-int undo_save_flis_multi_layer_props(GSList *layers, const char *message, ...) {
-	if (com.script) return 0;
-	if (!layers || !is_current_image_flis() || !single_image_is_loaded())
-		return 1;
-
-	char msg_buf[FLEN_VALUE] = { 0 };
-	FLIS_FORMAT_MESSAGE_INTO(msg_buf, message);
-
-	guint n = g_slist_length(layers);
-	historic *h = flis_alloc_historic(msg_buf);
+	historic *h = flis_alloc_historic(message);
 	h->flis_canvas_w   = com.uniq->canvas_w;
 	h->flis_canvas_h   = com.uniq->canvas_h;
 	h->multi_entries   = g_new0(historic_layer_entry_t, n);
@@ -1752,6 +1720,14 @@ int undo_save_flis_multi_layer_props(GSList *layers, const char *message, ...) {
 	for (GSList *l = layers; l; l = l->next, i++) {
 		flis_layer_t *lay = (flis_layer_t *)l->data;
 		historic_layer_entry_t *e = &h->multi_entries[i];
+		if (g_slist_find(pixel_layers, lay)) {
+			if (build_layer_entry(lay, e)) {
+				/* On failure, clean up everything we've built so far */
+				undo_free_item(h);
+				return 1;
+			}
+			continue;
+		}
 		e->flis_layer_id = lay->item_id;
 		e->props_only    = TRUE;
 		e->layer_props   = g_new0(flis_layer_props_t, 1);
@@ -1762,6 +1738,34 @@ int undo_save_flis_multi_layer_props(GSList *layers, const char *message, ...) {
 	}
 	flis_push_historic(h);
 	return 0;
+}
+
+int undo_save_flis_multi_layer(GSList *layers, const char *message, ...) {
+	if (com.script) return 0;
+	if (!layers || !is_current_image_flis() || !single_image_is_loaded())
+		return 1;
+	char msg_buf[FLEN_VALUE] = { 0 };
+	FLIS_FORMAT_MESSAGE_INTO(msg_buf, message);
+	return undo_push_multi_layer(layers, layers, msg_buf);
+}
+
+int undo_save_flis_multi_layer_props(GSList *layers, const char *message, ...) {
+	if (com.script) return 0;
+	if (!layers || !is_current_image_flis() || !single_image_is_loaded())
+		return 1;
+	char msg_buf[FLEN_VALUE] = { 0 };
+	FLIS_FORMAT_MESSAGE_INTO(msg_buf, message);
+	return undo_push_multi_layer(layers, NULL, msg_buf);
+}
+
+int undo_save_flis_multi_layer_mixed(GSList *layers, GSList *pixel_layers,
+                                     const char *message, ...) {
+	if (com.script) return 0;
+	if (!layers || !is_current_image_flis() || !single_image_is_loaded())
+		return 1;
+	char msg_buf[FLEN_VALUE] = { 0 };
+	FLIS_FORMAT_MESSAGE_INTO(msg_buf, message);
+	return undo_push_multi_layer(layers, pixel_layers, msg_buf);
 }
 
 /* Lightweight ICC-only undo entry.  Captures the current image's

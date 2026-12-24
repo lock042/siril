@@ -85,6 +85,8 @@ void pick_star_activate(GSimpleAction *action, GVariant *parameter, gpointer use
 void psf_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data);
 void seq_psf_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data);
 void crop_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data);
+void flis_crop_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data);
+void flis_canvas_crop_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data);
 void seq_crop_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data);
 void annotate_dialog_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data);
 void annotate_object_state(GSimpleAction *action, GVariant *state, gpointer user_data);

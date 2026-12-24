@@ -12,6 +12,7 @@
 
 #include "algos/astrometry_solver.h"
 #include "algos/geometry.h"
+#include "core/gui_iface.h"
 #include "core/op_descriptors.h"
 #include "core/processing.h"
 #include "core/siril.h"
@@ -26,6 +27,7 @@
 #include "gui-gtk4/registration_preview.h"
 #include "gui-gtk4/siril_preview.h"
 #include "gui-gtk4/utils.h"
+#include "io/image_format_flis.h"
 #include "io/single_image.h"
 
 static void menu_gray_geometry_init_statics(void);
@@ -737,13 +739,25 @@ static gboolean crop_idle(gpointer p) {
 	return FALSE;
 }
 
-void siril_crop() {
+static gboolean crop_refused_by_preview(void) {
 	if (is_preview_active()) {
 		siril_message_dialog(GTK_MESSAGE_INFO, _("Image backup is active"),
 				_("It is impossible to crop the image when the image backup is active. "
 				"This occurs when a filter has a live preview active or when a filter with "
 				"on-demand ROI preview is open. Please close the filter dialog before "
 				"cropping."));
+		return TRUE;
+	}
+	return FALSE;
+}
+
+void siril_crop() {
+	if (crop_refused_by_preview())
+		return;
+	/* The selection is on the canvas, the crop is of the active layer. */
+	rectangle area;
+	if (!flis_display_to_active_layer_rect(&com.selection, &area, TRUE)) {
+		siril_log_error(_("The selection does not cover any part of the active layer\n"));
 		return;
 	}
 	clear_stars_list(TRUE);
@@ -758,7 +772,7 @@ void siril_crop() {
 		return;
 	}
 
-	params->area = com.selection;
+	params->area = area;
 
 	// Allocate worker args
 	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
@@ -778,6 +792,58 @@ void siril_crop() {
 
 	if (!start_in_new_thread(generic_image_worker, args)) {
 		free_generic_img_args(args);
+		set_cursor_waiting(FALSE);
+	}
+}
+
+/* Crop of the whole layered image, or of its canvas only */
+struct flis_crop_args {
+	rectangle area;
+	gboolean crop_layers;
+	int retval;
+};
+
+static gboolean flis_crop_idle(gpointer p) {
+	struct flis_crop_args *args = p;
+	stop_processing_thread();
+	if (!args->retval) {
+		delete_selected_area();
+		reset_display_offset();
+		update_zoom_label();
+		gui_iface.flis_invalidate_composite();
+		gui_iface.flis_gui_update();
+		notify_gfit_data_modified();
+		gfit_modified_update_gui();
+		gui_function(redraw_previews, NULL);
+		gui_iface.show_or_hide_mask_tab();
+		queue_redraw_mask(FALSE);
+	}
+	set_cursor_waiting(FALSE);
+	g_free(args);
+	return FALSE;
+}
+
+static gpointer flis_crop_worker(gpointer p) {
+	struct flis_crop_args *args = p;
+	int ret = args->retval = flis_canvas_crop(&args->area, args->crop_layers);
+	siril_add_idle(flis_crop_idle, args);
+	return GINT_TO_POINTER(ret);
+}
+
+void siril_flis_crop(gboolean crop_layers) {
+	if (!is_current_image_flis()) {
+		siril_log_error(_("This operation needs a layered image\n"));
+		return;
+	}
+	if (crop_refused_by_preview())
+		return;
+	clear_stars_list(TRUE);
+	struct flis_crop_args *args = g_new0(struct flis_crop_args, 1);
+	args->area = com.selection;
+	args->crop_layers = crop_layers;
+	set_cursor_waiting(TRUE);
+	if (!start_in_new_thread(flis_crop_worker, args)) {
+		g_free(args);
 		set_cursor_waiting(FALSE);
 	}
 }

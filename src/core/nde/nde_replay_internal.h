@@ -45,9 +45,22 @@ nde_state *nde_replay_apply_records(nde_state *state, const nde_chain *chain,
 /* Decide whether @start's position is live for a replay of @chain, before
  * handing it to nde_replay_apply_records: a chain with no geometry member
  * moves nothing, so its result must not carry a position and overwrite one the
- * user chose by dragging.  NULL-safe (a composite-born chain restarts from no
- * state at all). */
-void nde_replay_arm_position(nde_state *start, const nde_chain *chain);
+ * user chose by dragging.  @from is the member the replay will start at.
+ * NULL-safe (a composite-born chain restarts from no state at all). */
+void nde_replay_arm_position(nde_state *start, const nde_chain *chain, guint from);
+
+/* Carry @state, which stands just after member @upto - 1 of @chain, across the
+ * canvas changes recorded between there and @before_id (0 = the end of the
+ * log).  Call it with 0 before committing a position to the live layer. */
+void nde_replay_settle_position(nde_state *state, const nde_chain *chain,
+                                guint upto, gint64 before_id);
+
+/* Add to (@pos_x, @pos_y) every origin shift the canvas operations of @log
+ * strictly between @after_id (0 = the start) and @before_id (0 = the end) gave
+ * @item_id.  @item_id < 0 takes every recorded shift, for a position that is
+ * known to be on the canvas as it was at @after_id. */
+void nde_canvas_moves(const GPtrArray *log, gint item_id, gint64 after_id,
+                      gint64 before_id, gint *pos_x, gint *pos_y);
 
 /* Replay a MASK item's chain up to member @upto, returning a fits carrying the
  * mask (a mask is a mono image with its own item id and its own history). */

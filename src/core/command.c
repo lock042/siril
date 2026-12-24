@@ -5497,7 +5497,11 @@ int process_crop(int nb) {
 
 	rectangle area;
 	if (com.selection.h && com.selection.w) {
-		area = com.selection;
+		/* the selection is on the canvas, the crop is of the active layer */
+		if (!flis_display_to_active_layer_rect(&com.selection, &area, TRUE)) {
+			siril_log_error(_("The selection does not cover any part of the active layer\n"));
+			return CMD_ARG_ERROR;
+		}
 	} else {
 		if (nb == 5) {
 			gchar *end1, *end2;
@@ -18853,10 +18857,12 @@ int process_flis_canvas_resize(int nb) {
 	/* M-F12: direct mutation on the calling thread — writer lock over
 	 * the undo snapshot and the canvas op together. */
 	flis_stack_writer_lock();
-	if (undo_save_flis_multi_layer_props(com.uniq->layers, _("Resize canvas"))) {
+	int undo_ret = undo_save_flis_multi_layer_props(com.uniq->layers, _("Resize canvas"));
+	if (undo_ret) {
 		siril_log_warning(_("flis_canvas_resize: could not save undo state\n"));
 	}
 	int canvas_ret = flis_canvas_resize((guint)w, (guint)h, dx, dy);
+	if (!canvas_ret && !undo_ret) flis_canvas_couple_undo();
 	flis_stack_writer_unlock();
 	if (canvas_ret) return CMD_GENERIC_ERROR;
 	gui_iface.flis_invalidate_composite();
@@ -18881,15 +18887,64 @@ int process_flis_canvas_fit(int nb) {
 	/* M-F12: direct mutation on the calling thread — writer lock over
 	 * the undo snapshot and the canvas op together. */
 	flis_stack_writer_lock();
-	if (undo_save_flis_multi_layer_props(com.uniq->layers, _("Fit canvas to layers"))) {
+	int undo_ret = undo_save_flis_multi_layer_props(com.uniq->layers, _("Fit canvas to layers"));
+	if (undo_ret) {
 		siril_log_warning(_("flis_canvas_fit: could not save undo state\n"));
 	}
 	int canvas_ret = flis_canvas_fit_to_layers(include_invisible);
+	if (!canvas_ret && !undo_ret) flis_canvas_couple_undo();
 	flis_stack_writer_unlock();
 	if (canvas_ret) return CMD_GENERIC_ERROR;
 	gui_iface.flis_invalidate_composite();
 	gui_iface.flis_gui_update();
 	return CMD_OK;
+}
+
+/* flis_crop and flis_canvas_crop: [x y width height], or the selection. */
+static int flis_crop_command(int nb, gboolean crop_layers) {
+	if (!is_current_image_flis()) {
+		siril_log_error(_("%s: requires a FLIS image\n"), word[0]);
+		return CMD_GENERIC_ERROR;
+	}
+	if (gui_iface.is_preview_active()) {
+		siril_log_message(_("It is impossible to crop the image when a filter with preview session is active. "
+						"Please consider to close the filter dialog first.\n"));
+		return CMD_GENERIC_ERROR;
+	}
+	rectangle area = com.selection;
+	if (nb == 5) {
+		int v[4];
+		for (int i = 0; i < 4; i++) {
+			gchar *end;
+			gint64 n = g_ascii_strtoll(word[i + 1], &end, 10);
+			if (end == word[i + 1] || *end || n < (i < 2 ? 0 : 1) || n > (1 << 20)) {
+				siril_log_error(_("%s: invalid value '%s'\n"), word[0], word[i + 1]);
+				return CMD_ARG_ERROR;
+			}
+			v[i] = (int)n;
+		}
+		area = (rectangle){ v[0], v[1], v[2], v[3] };
+	} else if (nb != 1) {
+		return CMD_WRONG_N_ARG;
+	} else if (area.w <= 0 || area.h <= 0) {
+		siril_log_error(_("%s: select a region or provide x, y, width, height\n"), word[0]);
+		return CMD_ARG_ERROR;
+	}
+	if (flis_canvas_crop(&area, crop_layers)) return CMD_GENERIC_ERROR;
+	gui_iface.on_crop_complete();
+	gui_iface.flis_invalidate_composite();
+	gui_iface.flis_gui_update();
+	notify_gfit_data_modified();
+	gui_iface.redraw_image(REDRAW_ALL);
+	return CMD_OK;
+}
+
+int process_flis_crop(int nb) {
+	return flis_crop_command(nb, TRUE);
+}
+
+int process_flis_canvas_crop(int nb) {
+	return flis_crop_command(nb, FALSE);
 }
 
 int process_flis_canvas_rotate(int nb) {

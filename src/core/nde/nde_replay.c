@@ -304,7 +304,69 @@ void nde_replay_set_joint_reanchor(gboolean on) {
 	joint_geometry_reanchor = on;
 }
 
-void nde_replay_arm_position(nde_state *start, const nde_chain *chain) {
+/* The canvas operations record the origin shift they gave every layer, and the
+ * items that already had a baseline at the time: those chains start from a
+ * position on the OLD canvas, so a replay has to repeat the shift where it
+ * happened.  A baseline taken later already includes it. */
+static gboolean canvas_move_of(const nde_record *rec, gint item_id,
+                               gint *dx, gint *dy) {
+	if (rec->scope != NDE_SCOPE_CANVAS || rec->target_item_id != -1 ||
+	    !rec->op_id || !g_str_has_prefix(rec->op_id, "canvas."))
+		return FALSE;
+	GHashTable *kv = nde_kv_parse(rec->params);
+	if (!kv)
+		return FALSE;
+	gint64 x = 0, y = 0;
+	gboolean found = FALSE;
+	if (nde_kv_get_int(kv, "dx", &x) && nde_kv_get_int(kv, "dy", &y)) {
+		const gchar *placed = g_hash_table_lookup(kv, "placed");
+		if (item_id < 0) {
+			found = TRUE;
+		} else if (placed) {
+			gchar **ids = g_strsplit(placed, ",", -1);
+			for (gchar **p = ids; *p && !found; p++)
+				found = g_ascii_strtoll(*p, NULL, 10) == item_id;
+			g_strfreev(ids);
+		}
+	}
+	g_hash_table_unref(kv);
+	if (found) {
+		*dx = (gint)x;
+		*dy = (gint)y;
+	}
+	return found;
+}
+
+void nde_canvas_moves(const GPtrArray *log, gint item_id, gint64 after_id,
+                      gint64 before_id, gint *pos_x, gint *pos_y) {
+	gboolean on = after_id == 0;
+	for (guint i = 0; log && i < log->len; i++) {
+		const nde_record *rec = g_ptr_array_index(log, i);
+		if (before_id && rec->record_id == before_id)
+			return;
+		gint dx, dy;
+		if (on && canvas_move_of(rec, item_id, &dx, &dy)) {
+			*pos_x += dx;
+			*pos_y += dy;
+		}
+		if (rec->record_id == after_id)
+			on = TRUE;
+	}
+}
+
+static gint64 chain_member_id(const nde_chain *chain, guint i) {
+	return ((const nde_record *)g_ptr_array_index(chain->records, i))->record_id;
+}
+
+void nde_replay_settle_position(nde_state *state, const nde_chain *chain,
+                                guint upto, gint64 before_id) {
+	if (state && state->has_pos)
+		nde_canvas_moves(chain->snapshot, chain->item_id,
+		                 upto ? chain_member_id(chain, upto - 1) : 0,
+		                 before_id, &state->pos_x, &state->pos_y);
+}
+
+void nde_replay_arm_position(nde_state *start, const nde_chain *chain, guint from) {
 	if (!start)
 		return;
 	/* A chain with no geometry member does not move the layer, so its result
@@ -323,10 +385,15 @@ void nde_replay_arm_position(nde_state *start, const nde_chain *chain) {
 	 *   - a restart state carrying none at all — one saved before positions
 	 *     were stored with pixels, or from a chain that had not moved anything
 	 *     yet. */
-	if ((joint_geometry_reanchor && !chain->has_geometry) || !start->has_pos)
+	if ((joint_geometry_reanchor && !chain->has_geometry) || !start->has_pos) {
 		start->has_pos = nde_checkpoint_baseline_position(chain->item_id,
 		                                                  &start->pos_x,
 		                                                  &start->pos_y);
+		if (start->has_pos && from > 0 && from <= chain->records->len)
+			nde_canvas_moves(chain->snapshot, chain->item_id, 0,
+			                 chain_member_id(chain, from - 1),
+			                 &start->pos_x, &start->pos_y);
+	}
 }
 
 /* Move the layer to where the replay left it.  The pixels are committed by
@@ -396,6 +463,7 @@ static nde_state *composite_apply(nde_state *base, const nde_record *rec,
 	 * not among them — it is the accumulated replay state and stays the
 	 * caller's. */
 	nde_state **resolved = g_new0(nde_state *, n);
+	GPtrArray *log = nde_history_snapshot(NULL);
 	gboolean ok = TRUE;
 	for (guint i = 0; i < n && ok; i++) {
 		nde_composite_input *in = &g_array_index(st->inputs, nde_composite_input, i);
@@ -449,6 +517,10 @@ static nde_state *composite_apply(nde_state *base, const nde_record *rec,
 			 * stays authoritative only for chains that never moved. */
 			in->position_x = resolved[i]->pos_x;
 			in->position_y = resolved[i]->pos_y;
+			/* It is where the layer was at the pinned record; the canvas may
+			 * have moved between that and the merge. */
+			nde_canvas_moves(log, pin->item_id, pin->record_id, rec->record_id,
+			                 &in->position_x, &in->position_y);
 		}
 	}
 	fits *out = ok ? nde_composite_render(st, pixels, masks, err) : NULL;
@@ -462,6 +534,8 @@ static nde_state *composite_apply(nde_state *base, const nde_record *rec,
 	g_free(pixels);
 	g_free(masks);
 	g_free(resolved);
+	if (log)
+		g_ptr_array_unref(log);
 	nde_composite_state_free(st);
 	if (!out)
 		return NULL;
@@ -501,6 +575,8 @@ nde_state *nde_replay_apply_records(nde_state *state, const nde_chain *chain,
 		gint *pos_y = (state && state->has_pos) ? &state->pos_y : NULL;
 		const nde_record *rec = g_ptr_array_index(chain->records, i);
 		replay_current_record = rec->record_id;
+		/* what the canvas did between the previous member and this one */
+		nde_replay_settle_position(state, chain, i, rec->record_id);
 		if (!processing_should_continue()) {
 			*err = g_strdup(_("cancelled"));
 			goto fail;
@@ -758,12 +834,14 @@ static nde_state *resolve_item_state_bound(gint item_id, gint64 upto_record_id,
 	 * nothing at all.  The chain's members are views into a snapshot held in
 	 * log order, so the snapshot is what says which came first. */
 	guint upto = 0;
+	gboolean anchored = FALSE;
 	if (upto_record_id) {
 		gint anchor_pos = -1;
 		for (guint i = 0; c->snapshot && i < c->snapshot->len; i++) {
 			const nde_record *r = g_ptr_array_index(c->snapshot, i);
 			if (r->record_id == upto_record_id) {
 				anchor_pos = (gint)i;
+				anchored = TRUE;
 				break;
 			}
 		}
@@ -831,8 +909,10 @@ static nde_state *resolve_item_state_bound(gint item_id, gint64 upto_record_id,
 			nde_chain_free(c);
 			return NULL;
 		}
-		nde_replay_arm_position(start, c);
+		nde_replay_arm_position(start, c, prefix_start);
 		nde_state *out = nde_replay_apply_records(start, c, prefix_start, upto, err);
+		if (anchored)
+			nde_replay_settle_position(out, c, upto, upto_record_id);
 		nde_chain_free(c);
 		return out;
 	}
@@ -877,8 +957,10 @@ static nde_state *resolve_item_state_bound(gint item_id, gint64 upto_record_id,
 		nde_chain_free(c);
 		return NULL;
 	}
-	nde_replay_arm_position(start, c);
+	nde_replay_arm_position(start, c, 0);
 	nde_state *out = nde_replay_apply_records(start, c, 0, upto, err);
+	if (anchored)
+		nde_replay_settle_position(out, c, upto, upto_record_id);
 	nde_chain_free(c);
 	return out;
 }

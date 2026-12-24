@@ -7164,10 +7164,9 @@ static int canvas_apply_hook(struct generic_layer_args *args) {
 
 	/* Full pixel undo when rotation is involved (each layer's pixel
 	 * data changes); props-only is enough for resize alone. */
-	if (want_rotate)
-		undo_save_flis_multi_layer(com.uniq->layers, _("Adjust canvas"));
-	else
-		undo_save_flis_multi_layer_props(com.uniq->layers, _("Adjust canvas"));
+	int undo_ret = want_rotate
+		? undo_save_flis_multi_layer(com.uniq->layers, _("Adjust canvas"))
+		: undo_save_flis_multi_layer_props(com.uniq->layers, _("Adjust canvas"));
 
 	if (want_resize) {
 		/* Canvas-moves-by-(cx,cy) ⇒ layer-shifts-by-the-opposite, so
@@ -7176,6 +7175,8 @@ static int canvas_apply_hook(struct generic_layer_args *args) {
 		if (flis_canvas_resize((guint)a->cw, (guint)a->ch,
 		                       -a->cx, -a->cy) != 0)
 			return 1;
+		if (!undo_ret)
+			flis_canvas_couple_undo();
 	}
 	if (want_rotate) {
 		double pivot_x = 0.5 * (double)flis_canvas_rx();
@@ -7238,8 +7239,10 @@ static void on_canvas_fit_click(GtkButton *btn, gpointer ud) {
 	/* Instant op — runs on the main thread; writer lock against a
 	 * concurrent worker walking the stack (M-F12). */
 	flis_stack_writer_lock();
-	undo_save_flis_multi_layer_props(com.uniq->layers, _("Fit canvas to layers"));
+	int undo_ret = undo_save_flis_multi_layer_props(com.uniq->layers, _("Fit canvas to layers"));
 	int fit_ret = flis_canvas_fit_to_layers(include_invisible);
+	if (!fit_ret && !undo_ret)
+		flis_canvas_couple_undo();
 	flis_stack_writer_unlock();
 	if (fit_ret == 0)
 		canvas_dialog_after_op(cd);

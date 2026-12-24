@@ -698,6 +698,28 @@ int flis_canvas_resize(guint new_w, guint new_h, gint dx, gint dy);
 int flis_canvas_fit_to_layers(gboolean include_invisible);
 
 /**
+ * flis_canvas_crop:
+ * @area:        the part of the canvas to keep, in canvas coordinates.
+ * @crop_layers: FALSE only sets the canvas to @area: pixels beyond it are
+ *               kept, off the canvas.  TRUE crops every layer to it as well,
+ *               with its masks and plate solution.  A layer entirely outside
+ *               is left whole.
+ *
+ * Unlike the operations above, this one saves its own undo entry (one for the
+ * whole document) and takes the locks it needs: call it with none held.
+ */
+int flis_canvas_crop(const rectangle *area, gboolean crop_layers);
+
+/**
+ * flis_canvas_couple_undo:
+ *
+ * Tie the undo entry the caller saved for flis_canvas_resize() or
+ * flis_canvas_fit_to_layers() to the history record the call made.  Only when
+ * both succeeded.
+ */
+void flis_canvas_couple_undo(void);
+
+/**
  * flis_canvas_rotate:
  * @angle: rotation angle in degrees (positive = CCW in Siril convention).
  *

@@ -161,6 +161,15 @@ int undo_save_flis_multi_layer(GSList *layers, const char *message, ...);
 int undo_save_flis_multi_layer_props(GSList *layers, const char *message, ...);
 
 /**
+ * undo_save_flis_multi_layer_mixed:
+ * Compound entry over @layers in which only those also in @pixel_layers get
+ * the pixel + mask snapshot; the rest are props-only.  For an operation that
+ * moves every layer but rewrites the pixels of some.
+ */
+int undo_save_flis_multi_layer_mixed(GSList *layers, GSList *pixel_layers,
+                                     const char *message, ...);
+
+/**
  * undo_save_processing_mask:
  * Save the processing mask state of @fit only (no pixel data).  Analogous
  * to undo_save_flis_lmask but for fit->mask.  Used by operations that
