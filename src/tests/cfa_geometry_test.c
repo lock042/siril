@@ -37,6 +37,12 @@ fits *gfit;	// currently loaded image
 static const char *orders[] = { "TOP-DOWN", "BOTTOM-UP" };
 
 static void init(void) {
+	// the debug messages of thousands of operations hide the other tests in the logs of the CI
+#ifdef _WIN32
+	cr_assert_not_null(freopen("NUL", "w", stdout));
+#else
+	cr_assert_not_null(freopen("/dev/null", "w", stdout));
+#endif
 	com.pref.debayer.use_bayer_header = TRUE;
 	com.pref.debayer.orientation = ROW_ORDER_HEADER_TOPDOWN;
 	com.max_thread = 1;

@@ -153,6 +153,6 @@ Test(python_protocol, a_failed_save_is_reported) {
 	gchar *filename = g_strdup_printf("%s/siril_test_%d.fit", g_get_tmp_dir(), (int)getpid());
 	cr_assert_eq(request_save(filename), STATUS_OK);
 	cr_assert_eq(unlink(filename), 0);
-	cr_assert_eq(request_save("/nonexistent/folder/file.fit"), STATUS_ERROR);
+	cr_assert_eq(request_save("/dev/null/file.fit"), STATUS_ERROR);
 	g_free(filename);
 }
