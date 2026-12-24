@@ -190,6 +190,9 @@ elif platform_windows
   siril_link_arg += '-lbcrypt'
   siril_c_flag += ['-D_WIN32_WINNT=0x0600', '-DWINVER=0x0600']
   siril_cpp_flag += ['-D_WIN32_WINNT=0x0600', '-DWINVER=0x0600']
+  # math.h does not define M_PI and the other constants with -std=c++17 otherwise.
+  # This has no value to be the same as the #define of some files.
+  siril_cpp_flag += '-D_USE_MATH_DEFINES='
 elif platform_osx
   # on OSX ObjC and C sources are mixed so adding objc to the linkflags
   siril_link_arg += ['-Wl,-framework,CoreFoundation', '-Wl,-framework,Foundation', '-Wl,-framework,AppKit', '-Wl,-framework,Security', '-ObjC']
