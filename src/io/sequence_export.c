@@ -298,7 +298,7 @@ static gpointer export_sequence(gpointer ptr) {
 			args->filtering_criterion, args->filtering_parameter);
 	filter_descr = describe_filter(args->seq, args->filtering_criterion,
 			args->filtering_parameter);
-	siril_log_message(filter_descr);
+	siril_log_message("%s", filter_descr);
 	g_free(filter_descr);
 
 	if (reglayer != -1 && args->seq->regparam[reglayer]) {

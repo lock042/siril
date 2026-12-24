@@ -242,7 +242,7 @@ gpointer generic_sequence_worker(gpointer p) {
 	/* Output print of algorithm description */
 	if (args->description) {
 		gchar *desc = g_strdup_printf(_("%s: processing...\n"), args->description);
-		siril_log_info(desc);
+		siril_log_info("%s", desc);
 		g_free(desc);
 	}
 
@@ -1979,7 +1979,7 @@ gpointer generic_mask_worker(gpointer p) {
 	// Output print of operation description
 	if (args->description && verbose) {
 		gchar *desc = g_strdup_printf(_("%s: processing mask...\n"), args->description);
-		siril_log_info(desc);
+		siril_log_info("%s", desc);
 		g_free(desc);
 	}
 

@@ -84,7 +84,7 @@ void main_stack(struct stacking_args *args) {
 		}
 	}
 
-	siril_log_message(args->description);
+	siril_log_message("%s", args->description);
 	if (args->use_32bit_output)
 		siril_log_message(_("Stacking result will be stored as a 32-bit image\n"));
 
