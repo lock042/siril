@@ -674,7 +674,7 @@ void on_mask_from_stars_apply_clicked(GtkButton *button, gpointer user_data) {
 	 * one when the worker refused the operation (e.g. routing-target
 	 * dimension mismatch). */
 
-	mask_from_stars_data *data = calloc(1, sizeof(mask_from_stars_data));
+	mask_from_stars_data *data = new_mask_from_stars_data();
 	data->r = star_radius;
 	data->feather = feather_radius;
 	data->invert = invert;

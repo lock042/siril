@@ -48,6 +48,7 @@ siril-1.5.0
 * Fixed the image being flipped back when editing its history if plate solving had flipped it
 * Fixed masks being rebuilt from the wrong state of the image when editing the history
 * Fixed editing the history of 8-bit images giving different results, and their history and 8-bit masks being damaged when saved
+* Fixed star masks changing when editing the history after another star detection
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

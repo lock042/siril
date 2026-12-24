@@ -34,6 +34,7 @@
 // (feathering, Gaussian blur and set_poly_in_mask())
 #include "core/nde/nde_history.h"
 #include "core/op_descriptors.h"
+#include "filters/synthstar.h"
 
 /* ===========================================================================
  * NDE serializers for the mask ops (flis-nde-sketch.md §11-§12)
@@ -96,6 +97,24 @@ void mask_from_lum_data_free(void *p) {
 	free(d);
 }
 
+static void free_mask_from_stars_data(void *p) {
+	mask_from_stars_data *d = p;
+	if (!d)
+		return;
+	g_free(d->stars_blob);
+	free(d);
+}
+
+mask_from_stars_data *new_mask_from_stars_data(void) {
+	mask_from_stars_data *d = calloc(1, sizeof(mask_from_stars_data));
+	if (d)
+		d->destroy_fn = free_mask_from_stars_data;
+	return d;
+}
+
+/* The stars are recorded like those of synthstar: the list if there was one,
+ * else the parameters of the detection.  Records without either replay with
+ * the current parameters. */
 static gchar *mask_from_stars_serialize(gconstpointer user) {
 	const mask_from_stars_data *d = user;
 	GString *kv = nde_kv_start();
@@ -103,6 +122,12 @@ static gchar *mask_from_stars_serialize(gconstpointer user) {
 	nde_kv_add_float(kv, "feather", d->feather);
 	nde_kv_add_bool(kv, "invert", d->invert);
 	nde_kv_add_int(kv, "bitdepth", d->bitdepth);
+	if (d->star_auto) {
+		nde_kv_add_bool(kv, "stars_auto", TRUE);
+		synthstar_conf_to_kv(kv, &d->star_conf);
+	} else if (d->stars_blob) {
+		nde_kv_add_str(kv, "stars", d->stars_blob);
+	}
 	return nde_kv_end(kv);
 }
 
@@ -117,9 +142,14 @@ static gpointer mask_from_stars_deserialize(const gchar *blob, int version) {
 	                   nde_kv_get_float(kv, "feather", &feather) &&
 	                   nde_kv_get_bool(kv, "invert", &invert) &&
 	                   nde_kv_get_int(kv, "bitdepth", &bitdepth));
-	mask_from_stars_data *d = calloc(1, sizeof(*d));
+	mask_from_stars_data *d = new_mask_from_stars_data();
 	if (d) {
-		d->destroy_fn = free;
+		nde_kv_get_bool(kv, "stars_auto", &d->star_auto);
+		if (d->star_auto && !synthstar_conf_from_kv(kv, &d->star_conf))
+			d->star_auto = FALSE;
+		const char *stars = nde_kv_get_str(kv, "stars");
+		if (stars && *stars)
+			d->stars_blob = g_strdup(stars);
 		d->r = r;
 		d->feather = feather;
 		d->invert = invert;
@@ -1185,7 +1215,7 @@ int mask_create_from_image(fits *fit, gchar *filename, int chan, uint8_t bitpix,
 	_a < _b ? _a : _b; })
 
 FAST_MATH_PUSH
-int mask_create_from_stars(fits *fit, float n_fwhm, uint8_t bitpix) {
+int mask_create_from_stars(fits *fit, float n_fwhm, uint8_t bitpix, mask_from_stars_data *prov) {
 	if (!fit) return 1;
 	if (n_fwhm <= 0.f) {
 		siril_log_debug("mask_create_from_stars: n_fwhm must be positive\n");
@@ -1202,7 +1232,12 @@ int mask_create_from_stars(fits *fit, float n_fwhm, uint8_t bitpix) {
 
 	// Take a private, reader-locked copy of com.stars so the long mask-fill
 	// loop below doesn't dereference a list another thread may free/replace.
-	stars = snapshot_com_stars(&nb_stars);
+	// A replayed step has its own list, or the parameters to detect them again.
+	const gboolean replayed = prov && (prov->star_auto || prov->stars_blob);
+	if (!replayed)
+		stars = snapshot_com_stars(&nb_stars);
+	else if (prov->stars_blob)
+		stars = synthstar_stars_from_blob(prov->stars_blob, &nb_stars);
 	int comstar_count_masks = nb_stars;
 	if (stars)
 		stars_needs_freeing = TRUE;
@@ -1239,7 +1274,17 @@ int mask_create_from_stars(fits *fit, float n_fwhm, uint8_t bitpix) {
 		sf_data->already_in_thread = FALSE;
 		sf_data->keep_stars = FALSE;
 
-		int retval = GPOINTER_TO_INT(findstar_worker(sf_data));
+		int retval = 0;
+		if (replayed) {
+			WITH_STARFINDER_CONF(&prov->star_conf,
+					retval = GPOINTER_TO_INT(findstar_worker(sf_data)));
+		} else {
+			if (prov) {
+				prov->star_auto = TRUE;
+				prov->star_conf = com.pref.starfinder_conf;
+			}
+			retval = GPOINTER_TO_INT(findstar_worker(sf_data));
+		}
 		free(sf_data);
 
 		if (retval != 0 || !stars) {
@@ -1259,6 +1304,8 @@ int mask_create_from_stars(fits *fit, float n_fwhm, uint8_t bitpix) {
 	}
 
 	siril_log_message(_("Creating mask from %d stars (n_fwhm = %.2f)...\n"), nb_stars, n_fwhm);
+	if (prov && !replayed && !prov->star_auto)
+		prov->stars_blob = synthstar_stars_to_blob(stars, nb_stars);
 
 	// Free existing mask if present
 	if (fit->mask) {
@@ -1866,7 +1913,7 @@ int mask_change_bitpix(fits* fit, uint8_t new_bitpix) {
 int mask_from_stars_hook(struct generic_mask_args *args) {
 	mask_from_stars_data *data = (mask_from_stars_data *)args->user;
 
-	int retval = mask_create_from_stars(args->fit, data->r, data->bitdepth);
+	int retval = mask_create_from_stars(args->fit, data->r, data->bitdepth, data);
 	if (!retval && data->feather > 0.f) {
 		retval = mask_feather(args->fit, data->feather, FEATHER_OUTER);
 	}

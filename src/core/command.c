@@ -16774,7 +16774,7 @@ int process_mask_from_stars(int nb) {
 		argidx++;
 	}
 
-	mask_from_stars_data *data = calloc(1, sizeof(mask_from_stars_data));
+	mask_from_stars_data *data = new_mask_from_stars_data();
 
 	data->r = r;
 	data->feather = feather;

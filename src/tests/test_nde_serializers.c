@@ -1949,8 +1949,29 @@ Test(nde_serializers, mask_from_stars_roundtrip) {
 	cr_assert(memcmp(&out->feather, &in.feather, sizeof(float)) == 0);
 	cr_assert_eq(out->invert, in.invert);
 	cr_assert_eq(out->bitdepth, in.bitdepth);
+	cr_assert(!out->star_auto && !out->stars_blob);
 	FREE_VIA_DESTRUCTOR(out);
 	CHECK_MALFORMED(&op_desc_mask_from_stars, blob);
+	g_free(blob);
+
+	/* the stars used: a list, or how they were detected */
+	in.stars_blob = "10,20,0.5,3,3,0,0,0:30,40,0.5,3,3,0,0,0";
+	blob = op_desc_mask_from_stars.serialize(&in);
+	out = op_desc_mask_from_stars.deserialize(blob, op_desc_mask_from_stars.version);
+	cr_assert_not_null(out);
+	cr_assert_str_eq(out->stars_blob, in.stars_blob);
+	FREE_VIA_DESTRUCTOR(out);
+	g_free(blob);
+	in.star_auto = TRUE;
+	in.star_conf.sigma = 1.25;
+	in.star_conf.radius = 7;
+	blob = op_desc_mask_from_stars.serialize(&in);
+	out = op_desc_mask_from_stars.deserialize(blob, op_desc_mask_from_stars.version);
+	cr_assert_not_null(out);
+	cr_assert(out->star_auto && !out->stars_blob);
+	cr_assert_float_eq(out->star_conf.sigma, 1.25, 1e-9);
+	cr_assert_eq(out->star_conf.radius, 7);
+	FREE_VIA_DESTRUCTOR(out);
 	g_free(blob);
 }
 
