@@ -127,6 +127,12 @@ static enum curve_channel current_channel = CHAN_RGB_K;
 enum curve_algorithm algorithm = AKIMA_SPLINE;
 
 static gboolean closing = FALSE;
+/* TRUE between curves_startup() and curves_close() */
+static gboolean curves_started = FALSE;
+/* TRUE when gfit holds the complete preview of the last requested curves */
+static gboolean preview_is_complete = FALSE;
+/* TRUE until curve_apply_idle() has recorded the operation */
+static gboolean curves_applying = FALSE;
 /* The image the DISPLAYED histograms are computed from: gfit, or a snapshot of
  * the ROI when one is active (roi_stats_source, callbacks.h).  A snapshot and
  * not an alias, so it has to be re-taken before pixels are read — see
@@ -1185,6 +1191,7 @@ static void refresh_stats_fit(void) {
 
 static int curves_update_preview() {
 	fit = roi_stats_source(&roi_stats_cache);
+	preview_is_complete = FALSE;
 	if (!closing) {
 		copy_backup_to_gfit();
 		curves_process_with_worker(TRUE);
@@ -1193,21 +1200,15 @@ static int curves_update_preview() {
 }
 
 static void curves_update_image() {
-	set_cursor_waiting(TRUE);
-	if (processing_is_job_active())
-		stop_processing_thread();
 	update_image *param = malloc(sizeof(update_image));
 	param->update_preview_fn = curves_update_preview;
 	param->show_preview = siril_toggle_get_active(GTK_WIDGET(curves_preview_check));
 	notify_update((gpointer) param);
-	set_cursor_waiting(FALSE);
 }
 
 /* Live preview while dragging a curve point, like the GHS sliders in
  * histogram.c: fire notify_update() on every motion event and let its
- * coalescing keep only the latest request (cancelling the in-flight job).
- * No blocking stop_processing_thread() or cursor churn here — this runs
- * at motion-event frequency. */
+ * coalescing keep only the latest request (cancelling the in-flight job). */
 static void curves_notify_preview() {
 	update_image *param = malloc(sizeof(update_image));
 	param->update_preview_fn = curves_update_preview;
@@ -1290,6 +1291,8 @@ static void clear_display_histogram() {
 }
 
 static void curves_startup() {
+	curves_started = TRUE;
+	preview_is_complete = FALSE;
 	init_all_curves();
 	add_roi_callback(curves_histogram_change_between_roi_and_image);
 	roi_declare_op(&op_desc_curves);
@@ -1313,7 +1316,10 @@ static void curves_startup() {
 	refresh_hist_input_from_fit();
 }
 
+/* No preview may be running */
 static void curves_close(gboolean update_image_if_needed, gboolean revert_icc_profile) {
+	curves_started = FALSE;
+	preview_is_complete = FALSE;
 	// Disable pipette mode if active
 	if (curves_pipette_button && siril_toggle_get_active(GTK_WIDGET(curves_pipette_button))) {
 		mouse_status = MOUSE_ACTION_SELECT_REG_AREA;
@@ -1450,7 +1456,10 @@ gboolean curve_preview_idle(gpointer p) {
 	update_clip_ui_from_stats();
 
 	stop_processing_thread();
-	if (args->retval == 0) gfit_modified_update_gui();
+	if (args->retval == 0) {
+		preview_is_complete = TRUE;
+		gfit_modified_update_gui();
+	}
 	free_generic_img_args(args);
 	return FALSE;
 }
@@ -1462,7 +1471,9 @@ gboolean curve_apply_idle(gpointer p) {
 	update_clip_ui_from_stats();
 
 	stop_processing_thread();
+	curves_applying = FALSE;
 	if (args->retval == 0) {
+		single_image_stretch_applied = TRUE;
 		gfit_modified_update_gui();
 
 		copy_gfit_to_backup();
@@ -1811,8 +1822,6 @@ static gboolean curves_amend_exit(gboolean apply, gchar *blob) {
 	if (!curves_amend_mode)
 		return FALSE;
 	closing = TRUE;
-	cancel_pending_update();
-	cancel_and_wait_for_preview();
 	curves_close(FALSE, FALSE);   /* restores display histograms, drops backup; no ICC revert */
 	nde_amend_preview_end(apply, blob);
 	curves_amend_mode = FALSE;
@@ -1821,13 +1830,7 @@ static gboolean curves_amend_exit(gboolean apply, gchar *blob) {
 }
 
 void on_curves_close_button_clicked(GtkButton *button, gpointer user_data) {
-	if (curves_amend_exit(FALSE, NULL))
-		return;
-	closing = TRUE;
-	set_cursor_waiting(TRUE);
-	curves_close(TRUE, TRUE);
-	set_cursor_waiting(FALSE);
-	siril_close_dialog("curves_dialog");
+	apply_curves_cancel();
 }
 
 void on_curves_reset_button_clicked(GtkButton *button, gpointer user_data) {
@@ -1871,6 +1874,8 @@ void on_curves_apply_button_clicked(GtkButton *button, gpointer user_data) {
 		 * and serializer the normal apply uses, then route it through the
 		 * amend path.  Staging is disabled in amend mode, so what the editor
 		 * holds IS the whole replacement record. */
+		if (!siril_preview_stop())
+			return;
 		struct curve_params *applied = build_curve_params_from_gui();
 		if (!applied) { PRINT_ALLOC_ERR; return; }
 		gchar *blob = op_desc_curves.serialize(applied);
@@ -1885,6 +1890,14 @@ void on_curves_apply_button_clicked(GtkButton *button, gpointer user_data) {
 	 * stage — do not touch the image or push a useless undo entry. */
 	if (!any_curve_active() && (seq_mode || !stage_stack)) {
 		siril_log_message(_("Curves: nothing to apply.\n"));
+		return;
+	}
+
+	/* The preview is kept as the result, so it must be the last one */
+	if (!siril_preview_finish())
+		return;
+	if (processing_is_job_active()) {
+		PRINT_ANOTHER_THREAD_RUNNING;
 		return;
 	}
 
@@ -1908,7 +1921,8 @@ void on_curves_apply_button_clicked(GtkButton *button, gpointer user_data) {
 			free(args->seq_entry);
 			args->seq_entry = strdup("curve_");
 		}
-		curves_close(FALSE, TRUE);
+		closing = TRUE;
+		curves_close(TRUE, TRUE);
 		siril_close_dialog("curves_dialog");
 		siril_toggle_set_active(GTK_WIDGET(curves_sequence_check), FALSE);
 		apply_curve_to_sequence(args);
@@ -1920,7 +1934,7 @@ void on_curves_apply_button_clicked(GtkButton *button, gpointer user_data) {
 		gboolean mask_shown = mask_preview_shown();
 		disable_mask_preview();
 
-		if (preview_active && !gui.roi.active && !mask_shown) {
+		if (preview_active && !gui.roi.active && !mask_shown && preview_is_complete) {
 			// The curve is already applied to gfit via preview; we are
 			// about to discard the backup that holds the pre-curve
 			// pixels, so push them onto the undo stack first.  Without
@@ -1970,8 +1984,8 @@ void on_curves_apply_button_clicked(GtkButton *button, gpointer user_data) {
 		 * apply is full-image regardless — the worker only region-scopes a run
 		 * whose for_preview is set, which this one's is not. */
 		copy_backup_to_gfit();
-		curves_process_with_worker(FALSE);
-		single_image_stretch_applied = TRUE;
+		preview_is_complete = FALSE;
+		curves_applying = !curves_process_with_worker(FALSE);
 		set_cursor("default");
 	}
 }
@@ -2016,8 +2030,20 @@ void apply_curve_to_sequence(struct curve_data *curve_args) {
 }
 
 void apply_curves_cancel() {
-	if (curves_amend_exit(FALSE, NULL))
+	if (!siril_preview_stop())
 		return;
+	/* The end of the operation needs the state that is freed here to save the
+	 * undo state and the history */
+	while (curves_applying) {
+		if (!g_main_context_iteration(NULL, FALSE))
+			g_usleep(1000);
+	}
+	/* This also handles the "hide" signal, that every way to close the dialog
+	 * triggers.  Closing twice would revert the ICC profile, even after the
+	 * edition of a history step, which doesn't back it up. */
+	if (!curves_started || curves_amend_exit(FALSE, NULL))
+		return;
+	closing = TRUE;
 	set_cursor_waiting(TRUE);
 	curves_close(TRUE, TRUE);
 	set_cursor_waiting(FALSE);
@@ -2054,17 +2080,15 @@ void setup_curve_dialog() {
 }
 
 void toggle_curves_window_visibility() {
-	if (gtk_widget_get_visible(GTK_WIDGET(gtk_builder_get_object(gui.builder, "histogram_dialog"))))
-	siril_close_dialog("histogram_dialog");
-
 	curves_dialog_init_statics();
 
 	if (gtk_widget_get_visible(curves_dialog)) {
-		set_cursor_waiting(TRUE);
-		curves_close(TRUE, TRUE);
-		set_cursor_waiting(FALSE);
-		siril_close_dialog("curves_dialog");
+		apply_curves_cancel();
 	} else {
+		/* Before the image is touched, it may contain the preview of the
+		 * dialog this one replaces */
+		if (!siril_prepare_dialog("curves_dialog"))
+			return;
 		single_image_stretch_applied = FALSE;
 		// When opening the dialog with a single image loaded, we cache the original ICC
 		// profile (may be NULL): it is restored on cancel and stored in the undo state.
@@ -2083,7 +2107,6 @@ void toggle_curves_window_visibility() {
 			if (original_icc) { cmsCloseProfile(original_icc); original_icc = NULL; }
 		}
 		reset_cursors_and_values(TRUE);
-		copy_gfit_to_backup();
 		setup_curve_dialog();
 		if (gui.rendering_mode == LINEAR_DISPLAY) setup_stretch_sliders();
 		siril_open_dialog("curves_dialog");
@@ -2302,14 +2325,10 @@ gboolean on_curves_y_entry_focus_out_event(GtkWidget *widget, GdkEvent *event, g
 }
 
 void on_curves_preview_toggled(GtkCheckButton *button, gpointer user_data) {
-	cancel_pending_update();
-	if (!siril_toggle_get_active(GTK_WIDGET(curves_preview_check))) {
-		cancel_and_wait_for_preview();
-		siril_preview_hide();
-	} else {
-		copy_gfit_to_backup();
+	if (siril_preview_toggled(GTK_WIDGET(curves_preview_check)))
 		curves_update_image();
-	}
+	else
+		preview_is_complete = FALSE;
 }
 
 void on_curves_log_check_toggled(GtkCheckButton *button, gpointer user_data) {
@@ -2340,6 +2359,13 @@ void on_curves_apply_stage_clicked(GtkButton *button, gpointer user_data) {
 	if (curves_amend_mode) return;
 	// Nothing to freeze if every channel is still the identity curve
 	if (!any_curve_active()) return;
+	/* The preview is kept as the new stage, so it must be the last one */
+	if (!siril_preview_finish())
+		return;
+	if (processing_is_job_active()) {
+		PRINT_ANOTHER_THREAD_RUNNING;
+		return;
+	}
 
 	set_cursor_waiting(TRUE);
 
@@ -2349,7 +2375,7 @@ void on_curves_apply_stage_clicked(GtkButton *button, gpointer user_data) {
 	gboolean mask_shown = mask_preview_shown();
 	disable_mask_preview();
 
-	if (preview_active && !gui.roi.active && !mask_shown) {
+	if (preview_active && !gui.roi.active && !mask_shown && preview_is_complete) {
 		// gfit already has backup + current curves; just freeze it
 		stage_stack = g_list_append(stage_stack, snapshot_current_state());
 		copy_gfit_to_backup();
@@ -2389,7 +2415,12 @@ void on_curves_apply_stage_clicked(GtkButton *button, gpointer user_data) {
 }
 
 void on_curves_undo_stage_clicked(GtkButton *button, gpointer user_data) {
-	if (!stage_stack) return;
+	if (!stage_stack || !siril_preview_stop())
+		return;
+	if (processing_is_job_active()) {
+		PRINT_ANOTHER_THREAD_RUNNING;
+		return;
+	}
 
 	GList *last = g_list_last(stage_stack);
 	free_snapshot((curve_state_snapshot *) last->data);

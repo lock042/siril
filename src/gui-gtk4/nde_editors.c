@@ -29,6 +29,7 @@
 #include "gui-gtk4/cosmetic_correction.h"
 #include "gui-gtk4/curves.h"
 #include "gui-gtk4/denoisegui.h"
+#include "gui-gtk4/dialogs.h"
 #include "gui-gtk4/epf.h"
 #include "gui-gtk4/histogram.h"
 #include "gui-gtk4/median.h"
@@ -96,6 +97,9 @@ gboolean nde_editor_open(const gchar *op_id, gint64 record_id) {
 	for (guint i = 0; i < G_N_ELEMENTS(editors); i++) {
 		if (g_strcmp0(editors[i].op_id, op_id))
 			continue;
+		/* Now, because opening the dialog of the step would close it again if
+		 * it was already open for something else. */
+		siril_close_other_dialog();
 		return editors[i].open(record_id);
 	}
 	return FALSE;

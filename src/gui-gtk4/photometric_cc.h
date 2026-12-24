@@ -20,5 +20,7 @@ void reset_spcc_filters();
  * nested photometric params it edits.  OK commits through the amend path;
  * closing cancels.  FALSE when the record's params cannot be read. */
 gboolean pcc_open_amend(gint64 record_id);
+/* Leave the edition of a history step, if any, without changing it */
+void pcc_end_amend(void);
 
 #endif /* SRC_GUI_PHOTOMETRIC_CC_H_ */

@@ -317,6 +317,12 @@ void on_calibration_apply_button_clicked(GtkButton *button, gpointer user_data) 
 			siril_log_error(_("Colour calibration: the selected group has no layers\n"));
 			return;
 		}
+		/* before the undo state is saved for nothing */
+		if (processing_is_job_active()) {
+			PRINT_ANOTHER_THREAD_RUNNING;
+			g_slist_free(members);
+			return;
+		}
 		if (undo_save_flis_multi_layer(members, _("Colour calibration (group)")))
 			siril_log_warning(_("Colour calibration: could not save undo state\n"));
 		g_slist_free(members);
@@ -643,6 +649,13 @@ void on_ccm_apply_clicked(GtkButton* button, gpointer user_data) {
 			return;
 		}
 
+		/* before the profile is disabled for nothing */
+		if (processing_is_job_active()) {
+			PRINT_ANOTHER_THREAD_RUNNING;
+			free_ccm_data(args);
+			return;
+		}
+
 		// Check for ICC profile warning
 		if (current_icc_profile() && current_image_color_managed()) {
 			siril_message_dialog(GTK_MESSAGE_WARNING, _("ICC Profile"),
@@ -778,21 +791,22 @@ void on_combo_ccm_preset_changed(GObject *obj, GParamSpec *pspec, gpointer user_
 	gtk_spin_button_set_value(spin_ccm_power, power);
 }
 
-void on_ccm_close_clicked(GtkButton* button, gpointer user_data) {
+/* Close does not apply — leave amend mode without committing (restore the true
+ * pixels). */
+void ccm_end_amend(void) {
 	if (ccm_amend_mode) {
-		/* Close does not apply — leave amend mode without committing (restore
-		 * the true pixels). */
 		nde_amend_preview_end(FALSE, NULL);
 		ccm_amend_mode = FALSE;
 	}
+}
+
+void on_ccm_close_clicked(GtkButton* button, gpointer user_data) {
+	ccm_end_amend();
 	siril_close_dialog("ccm_dialog");
 }
 
 gboolean ccm_hide_on_delete(GtkWidget *widget) {
-	if (ccm_amend_mode) {
-		nde_amend_preview_end(FALSE, NULL);
-		ccm_amend_mode = FALSE;
-	}
+	ccm_end_amend();
 	siril_close_dialog("ccm_dialog");
 	return TRUE;
 }

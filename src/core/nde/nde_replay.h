@@ -278,8 +278,20 @@ gboolean nde_amend_preview_start(gint64 record_id,
  * swap-back); with @apply TRUE then runs the normal amend of the edited
  * record with @new_params (the full new kv blob) as a processing job.
  * Cancelling when no preview is active is a tolerated no-op.
+ * In the GUI, a busy processing slot only delays the end: the dialog that
+ * calls this is closing and cannot try again, and the image would keep the
+ * pre-record pixels.
  */
 gboolean nde_amend_preview_end(gboolean apply, const gchar *new_params);
+
+/** TRUE from nde_amend_preview_end() until the true pixels are back. */
+gboolean nde_amend_preview_ending(void);
+
+/**
+ * Forget the amend preview or the insertion point without restoring
+ * anything: the document is being closed.
+ */
+void nde_amend_preview_discard(void);
 
 /** TRUE from a successful start until end (or a failed synthesis). */
 gboolean nde_amend_preview_active(void);

@@ -318,7 +318,7 @@ void on_satu_undo_clicked(GtkButton *button, gpointer user_data) {
 	set_notify_block(FALSE);
 
 	if (satu_previewed) {
-		copy_backup_to_gfit();
+		siril_preview_rearm();
 		notify_gfit_data_modified();
 		gfit_modified_update_gui();
 		satu_previewed = FALSE;

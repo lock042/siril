@@ -53,6 +53,11 @@ extern int sequence_is_running;
 static GtkButton *bdeconv_close = NULL, *bdeconv_roi_preview = NULL, *bdeconv_apply = NULL, *bdeconv_estimate = NULL, *bdeconv_savekernel = NULL, *bdeconv_advice_button = NULL;
 static GtkDropDown *bdeconv_blindtype = NULL, *bdeconv_profile = NULL, *bdeconv_nonblindtype = NULL, *bdeconv_rl_regularization = NULL, *bdeconv_rl_method = NULL;
 static GtkWindow *bdeconv_dialog = NULL;
+/* TRUE between on_bdeconv_dialog_show() and close_deconv().  The dialog is
+ * closed by its "hide" signal too, which every way to close it triggers. */
+static gboolean deconv_started = FALSE;
+/* TRUE while Apply runs, the dialog stays open meanwhile */
+static gboolean deconv_applying = FALSE;
 static GtkDrawingArea *bdeconv_drawingarea = NULL;
 static void on_PSFkernel_draw_cb(GtkDrawingArea *area, cairo_t *cr,
                                  int width, int height, gpointer data);
@@ -639,11 +644,20 @@ void on_bdeconv_psfstars_toggled(GtkCheckButton *button, gpointer user_data) {
 void deconv_roi_callback() {
 	gtk_widget_set_visible(GTK_WIDGET(bdeconv_roi_preview), gui.roi.active);
 	// When operations are clicked, bdeconv_fill_estk_from_gui will check gui.roi.active.
-	copy_backup_to_gfit();
-	gfit_modified_update_gui();
+	if (deconv_applying || !siril_preview_stop() || !deconv_started)
+		return;
+	if (!copy_backup_to_gfit()) {
+		notify_gfit_data_modified();
+		gfit_modified_update_gui();
+	}
 }
 
 void close_deconv() {
+	if (!siril_preview_stop())
+		return;
+	if (!deconv_started)
+		return;
+	deconv_started = FALSE;
 	roi_declare_op(NULL);
 	siril_preview_hide();
 	remove_roi_callback(deconv_roi_callback);
@@ -657,7 +671,8 @@ void on_bdeconv_close_clicked(GtkButton *button, gpointer user_data) {
 void on_bdeconv_dialog_show(GtkWidget *widget, gpointer user_data) {
 	bdeconv_dialog_init_statics();
 	roi_declare_op(&op_desc_deconvolve);
-	deconv_roi_callback();
+	gtk_widget_set_visible(GTK_WIDGET(bdeconv_roi_preview), gui.roi.active);
+	deconv_started = TRUE;
 	add_roi_callback(deconv_roi_callback);
 	copy_gfit_to_backup();
 	if (first_time) {
@@ -743,18 +758,23 @@ static void on_bdeconv_kernel_picked(GtkWidget *button, const gchar *path, gpoin
 gboolean deconvolve_img_idle(gpointer arg) {
 	struct generic_img_args *ga = (struct generic_img_args *)arg;
 	estk_data *data = (estk_data *) ga->user;
-	set_progress_bar_data(PROGRESS_TEXT_RESET, PROGRESS_RESET);
-
-	// If not previewing, apply the changes to the main image
-	if (!data->previewing) {
-		copy_gfit_to_backup();
-	}
-	gfit_modified_update_gui();
-
-	if (bdeconv_psfprevious) {
-		siril_toggle_set_active(GTK_WIDGET(bdeconv_psfprevious), TRUE);
-	}
 	siril_log_debug("Deconvolve idle stopping processing thread\n");
+	stop_processing_thread();
+	set_progress_bar_data(PROGRESS_TEXT_RESET, PROGRESS_RESET);
+	set_cursor_waiting(FALSE);
+
+	if (!data->previewing) {
+		deconv_applying = FALSE;
+		/* gfit holds the result, or the unchanged image if that failed */
+		if (deconv_started)
+			copy_gfit_to_backup();
+	}
+	if (!ga->retval) {
+		gfit_modified_update_gui();
+
+		if (bdeconv_psfprevious)
+			siril_toggle_set_active(GTK_WIDGET(bdeconv_psfprevious), TRUE);
+	}
 
 	// Clean up the generic_img_args wrapper
 	free_generic_img_args(ga);
@@ -788,8 +808,11 @@ void on_bdeconv_symkern_toggled(GtkCheckButton *button, gpointer user_data) {
 	// Recalculate parameters might update ratio based on this toggle
 	calculate_parameters();
 	estk_data *args = bdeconv_fill_estk_from_gui();
-	start_in_new_thread(estimate_only, args);
+	if (args && !start_in_new_thread(estimate_only, args))
+		args->destroy_fn(args);
 }
+
+static int deconv_update_preview(void);
 
 void on_bdeconv_roi_preview_clicked(GtkButton *button, gpointer user_data) {
 	sequence_is_running = 0;
@@ -797,43 +820,49 @@ void on_bdeconv_roi_preview_clicked(GtkButton *button, gpointer user_data) {
 
 	if (!check_ok_if_cfa())
 		return;
-	set_cursor_waiting(TRUE);
 
 	if (siril_toggle_get_active(GTK_WIDGET(bdeconv_seqapply)) && sequence_is_loaded()) {
 		siril_message_dialog(GTK_MESSAGE_ERROR, _("Sequence selected"), _("Preview cannot be used with \"Apply to Sequence\" selected"));
 	} else {
-		copy_backup_to_gfit();
-
-		estk_data *args = bdeconv_fill_estk_from_gui();
-		if (!args) {
-			clear_backup();
-			PRINT_ALLOC_ERR;
-			return;
-		}
-		args->previewing = TRUE;
-
-		// Allocate generic worker args
-		struct generic_img_args *worker_args = calloc(1, sizeof(struct generic_img_args));
-		if (!worker_args) {
-			PRINT_ALLOC_ERR;
-			clear_backup();
-			set_cursor_waiting(FALSE);
-			args->destroy_fn(args);
-			return;
-		}
-
-		worker_args->fit = gfit;
-		worker_args->op = &op_desc_deconvolve;
-		worker_args->idle_function = deconvolve_img_idle;
-		worker_args->description = _("Deconvolution Preview");  // override: variant label
-		worker_args->verbose = TRUE;
-		// worker_args->mask_aware = TRUE; // TODO: check the mask blend against a region crop
-		worker_args->user = args; // Passed to deconvolve
-		worker_args->max_threads = com.max_thread;
-		worker_args->for_preview = TRUE;
-
-		start_in_new_thread(generic_image_worker, worker_args);
+		update_image *param = malloc(sizeof(update_image));
+		param->update_preview_fn = deconv_update_preview;
+		param->show_preview = TRUE;
+		notify_update((gpointer) param);
 	}
+}
+
+/* Runs from the button only, but as the previews of the other dialogs do */
+static int deconv_update_preview(void) {
+	copy_backup_to_gfit();
+
+	estk_data *args = bdeconv_fill_estk_from_gui();
+	if (!args)
+		return 1;
+	args->previewing = TRUE;
+
+	// Allocate generic worker args
+	struct generic_img_args *worker_args = calloc(1, sizeof(struct generic_img_args));
+	if (!worker_args) {
+		PRINT_ALLOC_ERR;
+		args->destroy_fn(args);
+		return 1;
+	}
+
+	worker_args->fit = gfit;
+	worker_args->op = &op_desc_deconvolve;
+	worker_args->idle_function = deconvolve_img_idle;
+	worker_args->description = _("Deconvolution Preview");  // override: variant label
+	worker_args->verbose = TRUE;
+	// worker_args->mask_aware = TRUE; // TODO: check the mask blend against a region crop
+	worker_args->user = args; // Passed to deconvolve
+	worker_args->max_threads = com.max_thread;
+	worker_args->for_preview = TRUE;
+
+	if (!start_in_new_thread(generic_image_worker, worker_args)) {
+		free_generic_img_args(worker_args);
+		return 1;
+	}
+	return 0;
 }
 
 void on_bdeconv_apply_clicked(GtkButton *button, gpointer user_data) {
@@ -843,12 +872,21 @@ void on_bdeconv_apply_clicked(GtkButton *button, gpointer user_data) {
 
 	if (!check_ok_if_cfa())
 		return;
+	if (!siril_preview_stop())
+		return;
+	if (processing_is_job_active()) {
+		PRINT_ANOTHER_THREAD_RUNNING;
+		return;
+	}
 	set_cursor_waiting(TRUE);
 
 	if (siril_toggle_get_active(GTK_WIDGET(bdeconv_seqapply)) && sequence_is_loaded()) {
 		seqargs = calloc(1, sizeof(deconvolution_sequence_data));
-		if (!seqargs)
+		if (!seqargs) {
+			PRINT_ALLOC_ERR;
+			set_cursor_waiting(FALSE);
 			return;
+		}
 		seqargs->seq = &com.seq;
 		seqargs->from_command = FALSE;
 		// We still need estk_data for sequence processing, populated from GUI
@@ -864,6 +902,10 @@ void on_bdeconv_apply_clicked(GtkButton *button, gpointer user_data) {
 	} else {
 		copy_backup_to_gfit();
 		estk_data *args = bdeconv_fill_estk_from_gui();
+		if (!args) {
+			set_cursor_waiting(FALSE);
+			return;
+		}
 		args->previewing = FALSE;
 
 		// Allocate generic worker args
@@ -886,7 +928,15 @@ void on_bdeconv_apply_clicked(GtkButton *button, gpointer user_data) {
 		worker_args->max_threads = com.max_thread;
 		worker_args->for_preview = FALSE;
 
-		start_in_new_thread(generic_image_worker, worker_args);
+		/* Nothing may put the original image back once the result is there */
+		clear_backup();
+		if (start_in_new_thread(generic_image_worker, worker_args)) {
+			deconv_applying = TRUE;
+		} else {
+			free_generic_img_args(worker_args);
+			copy_gfit_to_backup();
+			set_cursor_waiting(FALSE);
+		}
 	}
 }
 
@@ -927,7 +977,10 @@ void on_bdeconv_estimate_clicked(GtkButton *button, gpointer user_data) {
 		worker_args->for_preview = TRUE; // not really for preview but it prevents undo_save_state being called
 		worker_args->max_threads = com.max_thread;
 
-		start_in_new_thread(generic_image_worker, worker_args);
+		if (!start_in_new_thread(generic_image_worker, worker_args)) {
+			free_generic_img_args(worker_args);
+			set_cursor_waiting(FALSE);
+		}
 	} else {
 		args->destroy_fn(args);
 	}

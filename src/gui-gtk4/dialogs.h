@@ -22,7 +22,13 @@ struct _SirilDialogEntry {
 };
 
 void siril_open_dialog(gchar *id);
+/* The first part of siril_open_dialog(), for callers that change the image or
+ * read it before opening the dialog: closes the dialog it replaces, and returns
+ * FALSE if it can't be opened now. */
+gboolean siril_prepare_dialog(gchar *id);
 void siril_close_dialog(gchar *id);
+/* Close the dialog that opening another one would replace */
+void siril_close_other_dialog(void);
 void reactivate_parent(GtkWidget *dialog);
 void siril_close_preview_dialogs();
 gboolean siril_widget_hide_on_delete(GtkWidget *widget);

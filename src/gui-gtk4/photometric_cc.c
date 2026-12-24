@@ -79,17 +79,16 @@ void reset_spcc_filters() {
 }
 
 /* Forward: the amend context lives with start_photometric_cc below. */
-static void pcc_amend_cancel(void);
 static gboolean pcc_amending(void);
 
 void on_buttonPCC_close_clicked(GtkButton *button, gpointer user_data) {
-	pcc_amend_cancel();
+	pcc_end_amend();
 	flux_cache_close_all();
 	siril_close_dialog("s_pcc_dialog");
 }
 
 gboolean s_pcc_hide_on_delete(GtkWidget *widget) {
-	pcc_amend_cancel();
+	pcc_end_amend();
 	siril_close_dialog("s_pcc_dialog");
 	return TRUE;
 }
@@ -313,7 +312,7 @@ static struct {
 
 static void pcc_amend_apply(gboolean spcc);
 
-static void pcc_amend_cancel(void) {
+void pcc_end_amend(void) {
 	pcc_amend.record_id = 0;
 }
 
@@ -352,6 +351,14 @@ static void start_photometric_cc(gboolean spcc) {
 		GSList *members = grp ? flis_group_get_layers(grp) : NULL;
 		if (!members) {
 			siril_log_error(_("%s: the selected group has no layers\n"), label);
+			free_photometric_cc_data(pcc_args);
+			set_cursor_waiting(FALSE);
+			return;
+		}
+		/* before the undo state is saved for nothing */
+		if (processing_is_job_active()) {
+			PRINT_ANOTHER_THREAD_RUNNING;
+			g_slist_free(members);
 			free_photometric_cc_data(pcc_args);
 			set_cursor_waiting(FALSE);
 			return;
@@ -841,9 +848,12 @@ static void pcc_amend_apply(gboolean spcc) {
 		nde_joint_group_calib_data_free(gd);
 	}
 	free_photometric_cc_data(pa);
-	pcc_amend.record_id = 0;
-	siril_close_dialog("s_pcc_dialog");
-	nde_amend_start(rid, blob);   /* refresh via nde_history_changed */
+	/* refresh via nde_history_changed.  If refused, the dialog stays open to try
+	 * again. */
+	if (nde_amend_start(rid, blob)) {
+		pcc_amend.record_id = 0;
+		siril_close_dialog("s_pcc_dialog");
+	}
 	g_free(blob);
 }
 

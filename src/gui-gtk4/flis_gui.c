@@ -2111,10 +2111,16 @@ static void on_hist_edit_apply(GtkButton *b, gpointer u) {
 		return;   /* keep the dialog open */
 	}
 
-	gint64 record_id = ctx->record_id;
-	gtk_window_destroy(GTK_WINDOW(ctx->window));   /* frees ctx via close */
-	nde_amend_start(record_id, blob);              /* refresh via nde_history_changed */
+	/* refresh via nde_history_changed */
+	const gboolean started = nde_amend_start(ctx->record_id, blob);
 	g_free(blob);
+	if (!started) {
+		gtk_label_set_text(GTK_LABEL(ctx->error_label),
+		                   _("Not available while processing"));
+		gtk_widget_set_visible(ctx->error_label, TRUE);
+		return;   /* keep the dialog open */
+	}
+	gtk_window_destroy(GTK_WINDOW(ctx->window));   /* frees ctx via close */
 }
 
 static void open_hist_edit_dialog(NdeHistRowItem *r) {
@@ -2303,10 +2309,16 @@ static void on_comp_edit_apply(GtkButton *b, gpointer u) {
 		return;   /* keep the dialog open */
 	}
 	g_free(why);
-	gint64 record_id = ctx->record_id;
-	gtk_window_destroy(GTK_WINDOW(ctx->window));   /* frees ctx via close */
-	nde_amend_start(record_id, blob);
+	/* refresh via nde_history_changed */
+	const gboolean started = nde_amend_start(ctx->record_id, blob);
 	g_free(blob);
+	if (!started) {
+		gtk_label_set_text(GTK_LABEL(ctx->error_label),
+		                   _("Not available while processing"));
+		gtk_widget_set_visible(ctx->error_label, TRUE);
+		return;   /* keep the dialog open */
+	}
+	gtk_window_destroy(GTK_WINDOW(ctx->window));   /* frees ctx via close */
 }
 
 /* TRUE when the dialog was opened; FALSE when there is nothing it can offer
@@ -2493,10 +2505,16 @@ static void on_prop_edit_apply(GtkButton *b, gpointer u) {
 		return;   /* keep the dialog open */
 	}
 	g_free(why);
-	gint64 record_id = ctx->record_id;
-	gtk_window_destroy(GTK_WINDOW(ctx->window));   /* frees ctx via close */
-	nde_amend_start(record_id, blob);
+	/* refresh via nde_history_changed */
+	const gboolean started = nde_amend_start(ctx->record_id, blob);
 	g_free(blob);
+	if (!started) {
+		gtk_label_set_text(GTK_LABEL(ctx->error_label),
+		                   _("Not available while processing"));
+		gtk_widget_set_visible(ctx->error_label, TRUE);
+		return;   /* keep the dialog open */
+	}
+	gtk_window_destroy(GTK_WINDOW(ctx->window));   /* frees ctx via close */
 }
 
 static gboolean open_compositing_edit_dialog(NdeHistRowItem *r) {

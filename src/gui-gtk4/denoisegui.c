@@ -53,6 +53,14 @@ static GtkWidget *denoise_amend_note = NULL;
  * shows the pre-record state until the user hits the ROI preview button. */
 static gboolean denoise_amend_mode = FALSE;
 
+/* TRUE between denoise_startup() and the end of the dialog.  It is closed by its
+ * "hide" signal too, which every way to close it triggers. */
+static gboolean denoise_started = FALSE;
+/* TRUE when gfit may hold the preview of a region */
+static gboolean denoise_previewed = FALSE;
+/* TRUE while the operation runs, the dialog stays open meanwhile */
+static gboolean denoise_applying = FALSE;
+
 // Statics init
 static void denoise_dialog_init_statics() {
 	if (denoise_modulation_adjustment == NULL) {
@@ -217,28 +225,46 @@ static int denoise_process_with_worker(gboolean for_preview) {
 	return 0;
 }
 
-void denoise_change_between_roi_and_image() {
-	gtk_widget_set_visible(GTK_WIDGET(denoise_roi_preview), gui.roi.active);
-	// Restore original image first
+/* Runs from the button only, but as the previews of the other dialogs do */
+static int denoise_update_preview(void) {
 	copy_backup_to_gfit();
+	denoise_previewed = TRUE;
+	return denoise_process_with_worker(TRUE);
+}
+
+/* No preview may be running */
+static void denoise_restore(void) {
+	if (!denoise_previewed)
+		return;
+	denoise_previewed = FALSE;
+	copy_backup_to_gfit();
+	notify_gfit_data_modified();
 	gfit_modified_update_gui();
 }
 
+void denoise_change_between_roi_and_image() {
+	gtk_widget_set_visible(GTK_WIDGET(denoise_roi_preview), gui.roi.active);
+	if (denoise_applying)
+		return;
+	// Restore original image first
+	if (siril_preview_stop())
+		denoise_restore();
+}
+
 static void denoise_startup() {
+	denoise_started = TRUE;
+	denoise_previewed = FALSE;
 	copy_gfit_to_backup();
 	add_roi_callback(denoise_change_between_roi_and_image);
 	roi_declare_op(&op_desc_denoise);
 }
 
+/* No preview may be running */
 static void denoise_close_internal(gboolean revert) {
+	denoise_started = FALSE;
 	set_cursor_waiting(TRUE);
-	if (revert) {
-		copy_backup_to_gfit();
-		notify_gfit_data_modified();
-		gfit_modified_update_gui();
-	} else {
-		invalidate_stats_from_fit(gfit);
-	}
+	if (revert)
+		denoise_restore();
 	roi_declare_op(NULL);
 	remove_roi_callback(denoise_change_between_roi_and_image);
 	clear_backup();
@@ -292,30 +318,27 @@ void on_denoise_dialog_show(GtkWidget *widget, gpointer user_data) {
 /* Common amend-mode exit: tear down the backup without touching the pixels
  * (preview_end restores the true pixels wholesale), then leave amend mode. */
 static void denoise_amend_exit(gboolean apply, gchar *blob) {
-	roi_declare_op(NULL);
-	remove_roi_callback(denoise_change_between_roi_and_image);
-	clear_backup();
+	denoise_close_internal(FALSE);
 	nde_amend_preview_end(apply, blob);
 	denoise_amend_mode = FALSE;
 	siril_close_dialog("denoise_dialog");
 }
 
 void close_denoise() {
-	if (denoise_amend_mode) {
-		denoise_amend_exit(FALSE, NULL);
+	if (!siril_preview_stop())
 		return;
-	}
-	denoise_close_internal(FALSE);
-	siril_close_dialog("denoise_dialog");
-}
-
-void on_denoise_cancel_clicked(GtkButton *button, gpointer user_data) {
+	if (!denoise_started)
+		return;
 	if (denoise_amend_mode) {
 		denoise_amend_exit(FALSE, NULL);
 		return;
 	}
 	denoise_close_internal(TRUE);
 	siril_close_dialog("denoise_dialog");
+}
+
+void on_denoise_cancel_clicked(GtkButton *button, gpointer user_data) {
+	close_denoise();
 }
 
 void update_sos(GtkCheckButton *button, gpointer user_data) {
@@ -344,13 +367,19 @@ gboolean denoise_preview_idle(gpointer p) {
 gboolean denoise_apply_idle(gpointer p) {
 	struct generic_img_args *args = (struct generic_img_args *)p;
 	stop_processing_thread();
-	if (args->retval == 0) {
-		gfit_modified_update_gui();
-	}
+	denoise_applying = FALSE;
+	const gboolean success = args->retval == 0;
 	free_generic_img_args(args);
-	// Close dialog after successful apply
-	denoise_close_internal(FALSE);
-	siril_close_dialog("denoise_dialog");
+	if (success) {
+		gfit_modified_update_gui();
+		// Close dialog after successful apply
+		if (denoise_started) {
+			denoise_close_internal(FALSE);
+			siril_close_dialog("denoise_dialog");
+		}
+	} else if (denoise_started) {
+		copy_gfit_to_backup();
+	}
 	return FALSE;
 }
 
@@ -368,6 +397,8 @@ void on_denoise_apply_clicked(GtkButton *button, gpointer user_data) {
 		 * path rather than commit the amend. */
 		struct denoise_args applied = { 0 };
 		get_denoise_values(&applied);
+		if (!siril_preview_stop())
+			return;
 		if (!validate_denoise_params(&applied))
 			return;
 		if (applied.modulation == 0.f) {
@@ -397,19 +428,25 @@ void on_denoise_apply_clicked(GtkButton *button, gpointer user_data) {
 
 	if (is_preview) {
 		// For ROI preview, just process the ROI
-		if (denoise_process_with_worker(TRUE)) {
-			return; // Error occurred
-		}
+		update_image *param = malloc(sizeof(update_image));
+		param->update_preview_fn = denoise_update_preview;
+		param->show_preview = TRUE;
+		notify_update((gpointer) param);
 	} else {
-		// For Apply, weset the undo save state
-		float mod = (float)gtk_spin_button_get_value(spin_denoise_modulation);
-		undo_save_state(get_preview_gfit_backup(),
-				_("NL-Bayes denoising: (modulation=%.2f)"), mod);
-
-		// Process the full image (not ROI, not preview)
-		if (denoise_process_with_worker(FALSE)) {
-			return; // Error occurred
+		if (!siril_preview_stop())
+			return;
+		if (processing_is_job_active()) {
+			PRINT_ANOTHER_THREAD_RUNNING;
+			return;
 		}
+		denoise_restore();
+		/* Nothing may put the original image back once the result is there */
+		clear_backup();
+		// Process the full image (not ROI, not preview).  The worker saves the
+		// undo state.
+		denoise_applying = !denoise_process_with_worker(FALSE);
+		if (!denoise_applying)
+			copy_gfit_to_backup();
 	}
 }
 

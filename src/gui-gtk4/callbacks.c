@@ -320,12 +320,14 @@ fits *roi_stats_source(fits *cache) {
 static void call_roi_callbacks() {
 	if (com.python_command)
 		return;
-	GList *current = roi_callbacks;
-	while (current != NULL) {
-		ROICallback func = (ROICallback)(current->data);
-		func();
-		current = current->next;
+	/* A callback may process events, and a dialog that closes then removes its
+	 * own callback */
+	GList *copy = g_list_copy(roi_callbacks);
+	for (GList *current = copy; current; current = current->next) {
+		if (g_list_find(roi_callbacks, current->data))
+			((ROICallback)current->data)();
 	}
+	g_list_free(copy);
 }
 
 void add_roi_callback(ROICallback func) {
@@ -385,6 +387,9 @@ gpointer on_set_roi() {
 	if (com.selection.w == 0 && com.selection.h == 0)
 		return GINT_TO_POINTER(0);
 	rectangle sel = com.selection;
+	/* Before taking the mutex, as this processes events: the result of the
+	 * running preview must not come after the original image is put back */
+	siril_preview_stop();
 	g_mutex_lock(&roi_mutex); // Wait until any thread previews are finished
 	if (com.python_command) {
 		g_mutex_unlock(&roi_mutex);
@@ -414,6 +419,7 @@ gpointer on_set_roi() {
 
 gpointer on_clear_roi() {
 	if (gui.roi.active) {
+		siril_preview_stop();
 		g_mutex_lock(&roi_mutex); // Wait until any thread previews are finished
 		cancel_pending_update();
 		copy_backup_to_gfit();

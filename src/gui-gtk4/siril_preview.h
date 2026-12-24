@@ -20,6 +20,8 @@
 #ifndef SRC_GUI_SIRIL_PREVIEW_H_
 #define SRC_GUI_SIRIL_PREVIEW_H_
 
+#include <gtk/gtk.h>
+
 #include "core/siril.h"
 
 typedef struct update_preview_struct {
@@ -60,6 +62,14 @@ gboolean siril_preview_stop(void);
 /* Same, but let the previews finish, including the queued one: for dialogs
  * that apply by keeping the preview, which must then be up to date. */
 gboolean siril_preview_finish(void);
+/* For a Reset button, after siril_preview_stop(): put the original image back,
+ * and make sure that a preview can start even if it was switched off, which
+ * discards the backup. */
+void siril_preview_rearm(void);
+/* For the handler of the preview check button: stops the previews and hides
+ * them or prepares for a new one.  Returns TRUE if a preview must be requested
+ * now. */
+gboolean siril_preview_toggled(GtkWidget *button);
 void set_notify_block(gboolean value);
 void notify_update(gpointer user_data);
 

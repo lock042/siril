@@ -33,7 +33,9 @@
 
 static double mod_b = 1.0, thresh = 0.0, old_thresh = 0.0;
 static fits starmask = {0};
-static gboolean is_roi = FALSE;
+/* TRUE between unpurple_startup() and unpurple_close().  The dialog is closed by
+ * its "hide" signal too, which every way to close it triggers. */
+static gboolean unpurple_started = FALSE;
 
 static GtkSpinButton *unpurple_spin_mod_b = NULL;
 static GtkSpinButton *unpurple_spin_thresh = NULL;
@@ -58,6 +60,39 @@ static void get_unpurple_values(double *mod_b_out, double *thresh_out, gboolean 
 		*withstarmask_out = siril_toggle_get_active(GTK_WIDGET(unpurple_stars_btn));
 }
 
+/* Detecting the stars is long, so the star mask is made in the processing thread,
+ * before the operation itself.  If it can't be made, the operation fails. */
+static gpointer unpurple_worker(gpointer p) {
+	struct generic_img_args *args = (struct generic_img_args *)p;
+	struct unpurpleargs *params = (struct unpurpleargs *)args->user;
+	if (params->withstarmask) {
+		if (args->for_preview && starmask.naxis != 0 && old_thresh == params->thresh) {
+			/* For preview, reuse existing starmask if valid */
+			params->starmask = &starmask;
+		} else {
+			params->starmask = calloc(1, sizeof(fits));
+			params->starmask_needs_freeing = TRUE;
+			if (!params->starmask) {
+				PRINT_ALLOC_ERR;
+			} else if (generate_binary_starmask(params->fit, &params->starmask, params->thresh,
+						&params->stars_blob, &params->star_auto, &params->star_conf, NULL)
+					|| (args->for_preview && !processing_should_continue())) {
+				/* (the detection stops early when a preview is cancelled) */
+				clearfits(params->starmask);
+				free(params->starmask);
+				params->starmask = NULL;
+			} else if (args->for_preview) {
+				/* Update static starmask for preview reuse */
+				clearfits(&starmask);
+				if (!copyfits(params->starmask, &starmask, CP_ALLOC | CP_COPYA | CP_FORMAT, -1))
+					old_thresh = params->thresh;
+				else clearfits(&starmask);
+			}
+		}
+	}
+	return generic_image_worker(args);
+}
+
 /* Create and launch unpurple processing */
 static int unpurple_process_with_worker(gboolean for_preview) {
 	// Allocate parameters
@@ -72,41 +107,6 @@ static int unpurple_process_with_worker(gboolean for_preview) {
 	get_unpurple_values(&params->mod_b, &params->thresh, &withstarmask);
 	params->withstarmask = withstarmask;
 	params->fit = gfit;
-
-	// Set up starmask if needed
-	params->starmask_needs_freeing = FALSE;
-	if (withstarmask) {
-		// For preview, reuse existing starmask if valid
-		if (for_preview && starmask.naxis != 0 && gui.roi.active == is_roi && old_thresh == params->thresh) {
-			params->starmask = &starmask;
-		} else {
-			// Need to create new starmask
-			params->starmask = calloc(1, sizeof(fits));
-			if (!params->starmask) {
-				PRINT_ALLOC_ERR;
-				free_unpurple_args(params);
-				return 1;
-			}
-
-			if (generate_binary_starmask(params->fit, &params->starmask, params->thresh,
-					&params->stars_blob, &params->star_auto, &params->star_conf, NULL)) {
-				free_unpurple_args(params);
-				return 1;
-			}
-			params->starmask_needs_freeing = TRUE;
-
-			// Update static starmask for preview reuse
-			if (for_preview) {
-				clearfits(&starmask);
-				copyfits(params->starmask, &starmask, CP_ALLOC | CP_COPYA | CP_FORMAT, -1);
-				is_roi = gui.roi.active;
-				old_thresh = params->thresh;
-			}
-		}
-	} else {
-		params->starmask = NULL;
-	}
-
 	params->verbose = !for_preview;
 	params->applying = !for_preview;
 
@@ -127,7 +127,7 @@ static int unpurple_process_with_worker(gboolean for_preview) {
 	args->max_threads = com.max_thread;
 	args->for_preview = for_preview;
 
-	if (!start_in_new_thread(generic_image_worker, args)) {
+	if (!start_in_new_thread(unpurple_worker, args)) {
 		free_generic_img_args(args);
 		return 1;
 	}
@@ -151,34 +151,30 @@ void unpurple_change_between_roi_and_image() {
 }
 
 static void unpurple_startup() {
+	unpurple_started = TRUE;
 	copy_gfit_to_backup();
 	add_roi_callback(unpurple_change_between_roi_and_image);
 	roi_declare_op(&op_desc_unpurple);
 }
 
+/* No preview may be running */
 static void unpurple_close(gboolean revert) {
+	unpurple_started = FALSE;
 	set_cursor_waiting(TRUE);
-	if (revert) {
-		copy_backup_to_gfit();
-		gfit_modified_update_gui();
-	} else {
-		invalidate_stats_from_fit(gfit);
-	}
 	roi_declare_op(NULL);
 	remove_roi_callback(unpurple_change_between_roi_and_image);
 	clearfits(&starmask);
+	if (revert)
+		siril_preview_hide();
 	clear_backup();
 	set_cursor_waiting(FALSE);
 }
 
-static void apply_unpurple_changes() {
-	double mod_b_val, thresh_val;
-	get_unpurple_values(&mod_b_val, &thresh_val, NULL);
-	gboolean status = (mod_b_val != 1.0) || (thresh_val != 0.0);
-	unpurple_close(!status);
-}
-
 void apply_unpurple_cancel() {
+	if (!siril_preview_stop())
+		return;
+	if (!unpurple_started)
+		return;
 	unpurple_close(TRUE);
 	siril_close_dialog("unpurple_dialog");
 }
@@ -205,6 +201,8 @@ void on_unpurple_cancel_clicked(GtkButton *button, gpointer user_data) {
 }
 
 void on_unpurple_apply_clicked(GtkButton *button, gpointer user_data) {
+	if (!siril_preview_stop())
+		return;
 	if (!check_ok_if_cfa())
 		return;
 
@@ -214,18 +212,16 @@ void on_unpurple_apply_clicked(GtkButton *button, gpointer user_data) {
 	}
 
 	// Always process full image when Apply is clicked
-	unpurple_process_with_worker(FALSE);
+	if (unpurple_process_with_worker(FALSE))
+		return;
 
-	apply_unpurple_changes();
+	unpurple_close(FALSE);	/* the worker saves the undo state itself */
 	siril_close_dialog("unpurple_dialog");
 }
 
-void on_unpurple_dialog_close(GtkWindow *dialog, gpointer user_data) {
-	(void)dialog; (void)user_data;
-	apply_unpurple_changes();
-}
-
 void on_unpurple_undo_clicked(GtkButton *button, gpointer user_data) {
+	if (!siril_preview_stop())
+		return;
 	mod_b = 1.0;
 	thresh = 0.0;
 
@@ -235,7 +231,7 @@ void on_unpurple_undo_clicked(GtkButton *button, gpointer user_data) {
 	siril_toggle_set_active(GTK_WIDGET(unpurple_preview_btn), TRUE);
 	set_notify_block(FALSE);
 
-	copy_backup_to_gfit();
+	siril_preview_rearm();
 
 	/* default parameters transform image, we need to update preview */
 	update_image *param = malloc(sizeof(update_image));
@@ -262,13 +258,7 @@ void on_spin_unpurple_thresh_value_changed(GtkSpinButton *button, gpointer user_
 }
 
 void on_unpurple_preview_toggled(GtkCheckButton *button, gpointer user_data) {
-	cancel_pending_update();
-	if (!siril_toggle_get_active(GTK_WIDGET(unpurple_preview_btn))) {
-		/* if user click very fast */
-		cancel_and_wait_for_preview();
-		siril_preview_hide();
-	} else {
-		copy_gfit_to_backup();
+	if (siril_preview_toggled(GTK_WIDGET(unpurple_preview_btn))) {
 		update_image *param = malloc(sizeof(update_image));
 		param->update_preview_fn = unpurple_update_preview;
 		param->show_preview = TRUE;

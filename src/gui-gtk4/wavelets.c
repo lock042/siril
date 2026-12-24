@@ -416,6 +416,10 @@ static void wavelet_roi_changed(void) {
 	notify_update((gpointer) param);
 }
 
+/* TRUE while the processing thread computes the decomposition or applies the
+ * operation, until the completion idle ran */
+static gboolean wavelets_job_running = FALSE;
+
 static void wavelets_startup() {
 	for (int i = 0; i < 6; i++) {
 		wavelet_value[i] = 1.f;
@@ -429,11 +433,19 @@ static void wavelets_startup() {
 static gboolean wrecons_idle(gpointer p) {
 	struct generic_img_args *args = (struct generic_img_args *)p;
 	stop_processing_thread();
-	if (!args->retval)
-		gfit_modified_update_gui();
+	wavelets_job_running = FALSE;
+	const gboolean success = !args->retval;
 	free_generic_img_args(args);
 	set_cursor_waiting(FALSE);
-	siril_close_dialog("wavelets_dialog");
+	if (success) {
+		gfit_modified_update_gui();
+		siril_close_dialog("wavelets_dialog");
+	} else {
+		/* the dialog can be used again */
+		copy_gfit_to_backup();
+		add_roi_callback(wavelet_roi_changed);
+		roi_declare_op(&op_desc_wrecons);
+	}
 	return FALSE;
 }
 
@@ -444,6 +456,7 @@ static gboolean wrecons_idle(gpointer p) {
 static gboolean wavelet_compute_idle(gpointer p) {
 	struct wavelet_transform_data *args = (struct wavelet_transform_data *)p;
 	stop_processing_thread();
+	wavelets_job_running = FALSE;
 	gtk_widget_set_sensitive(wavelets_frame, TRUE);
 	gtk_widget_set_sensitive(wavelets_reset_btn, TRUE);
 	gtk_widget_set_sensitive(denoise_frame, TRUE);
@@ -512,19 +525,25 @@ void on_wavelets_dialog_hide(GtkWidget *widget, gpointer user_data) {
 void on_button_reset_w_clicked(GtkButton *button, gpointer user_data) {
 	gtk_drop_down_set_selected(wavelets_type_combo, 1);
 	reset_scale_w();
-	update_wavelets();
+	schedule_preview_update();
 }
 
 void apply_wavelets_cancel(void) {
-	if (gtk_widget_get_sensitive(wavelets_frame) == TRUE) {
-		/* drop any pending/in-flight preview, then restore the original pixels */
-		cancel_pending_update();
-		cancel_and_wait_for_preview();
-		if (is_preview_active())
-			copy_backup_to_gfit();
-		notify_gfit_data_modified();
-		gfit_modified_update_gui();
+	/* drop any pending/in-flight preview, then restore the original pixels */
+	if (!siril_preview_stop())
+		return;
+	/* Its completion idle works on the dialog, wait for it */
+	if (wavelets_job_running)
+		processing_request_cancel();
+	while (wavelets_job_running) {
+		if (!g_main_context_iteration(NULL, FALSE))
+			g_usleep(1000);
 	}
+	/* closed meanwhile, by the end of the operation or by another call */
+	if (!gtk_widget_get_visible(lookup_widget("wavelets_dialog")))
+		return;
+	if (gtk_widget_get_sensitive(wavelets_frame) == TRUE)
+		siril_preview_hide();
 	siril_close_dialog("wavelets_dialog");
 }
 
@@ -540,13 +559,10 @@ void on_wavelets_seq_apply_toggled(GtkCheckButton *button, gpointer user_data) {
  * reconstructed fresh, so this does not depend on a decomposition of the loaded
  * image. */
 static void apply_wavelets_to_current_sequence(void) {
-	/* stop any live preview/ROI compositing and restore the loaded frame first */
-	cancel_pending_update();
-	cancel_and_wait_for_preview();
+	/* stop any ROI compositing and restore the loaded frame first */
 	roi_declare_op(NULL);
 	remove_roi_callback(wavelet_roi_changed);
-	if (is_preview_active())
-		copy_backup_to_gfit();
+	siril_preview_hide();
 
 	struct atrous_data *a = calloc(1, sizeof(struct atrous_data));
 	if (!a) {
@@ -577,6 +593,14 @@ static void apply_wavelets_to_current_sequence(void) {
 }
 
 void on_button_ok_w_clicked(GtkButton *button, gpointer user_data) {
+	/* A background preview worker may still be running; finish it before we
+	 * start the apply worker (start_in_new_thread allows only one at a time). */
+	if (!siril_preview_stop())
+		return;
+	if (processing_is_job_active()) {
+		PRINT_ANOTHER_THREAD_RUNNING;
+		return;
+	}
 	if (siril_toggle_get_active(GTK_WIDGET(wavelets_seq_apply_btn)) && sequence_is_loaded()) {
 		apply_wavelets_to_current_sequence();
 		siril_close_dialog("wavelets_dialog");
@@ -587,10 +611,6 @@ void on_button_ok_w_clicked(GtkButton *button, gpointer user_data) {
 		siril_close_dialog("wavelets_dialog");
 		return;
 	}
-	/* A background preview worker may still be running; finish it before we
-	 * start the apply worker (start_in_new_thread allows only one at a time). */
-	cancel_pending_update();
-	cancel_and_wait_for_preview();
 	/* Apply always commits the full image. Stop ROI compositing now so the
 	 * worker's notify_gfit_data_modified() does not paste the (restored,
 	 * original) ROI back over the freshly reconstructed result. */
@@ -604,6 +624,8 @@ void on_button_ok_w_clicked(GtkButton *button, gpointer user_data) {
 	 * undo "before" state before applying the full reconstruction. */
 	if (is_preview_active())
 		copy_backup_to_gfit();
+	/* Nothing may put the original image back once the result is there */
+	clear_backup();
 
 	sync_denoise_params();
 
@@ -622,8 +644,15 @@ void on_button_ok_w_clicked(GtkButton *button, gpointer user_data) {
 	args->description = _("Wavelets Transformation");  // override: variant label
 	args->verbose = TRUE;
 	args->user = wrecons_args;
-	if (!start_in_new_thread(generic_image_worker, args))
+	if (start_in_new_thread(generic_image_worker, args)) {
+		wavelets_job_running = TRUE;
+	} else {
 		free_generic_img_args(args);
+		copy_gfit_to_backup();
+		add_roi_callback(wavelet_roi_changed);
+		roi_declare_op(&op_desc_wrecons);
+		set_cursor_waiting(FALSE);
+	}
 }
 
 gboolean on_button_cancel_w_clicked(GtkButton *button, gpointer user_data) {
@@ -635,8 +664,12 @@ void on_button_compute_w_clicked(GtkButton *button, gpointer user_data) {
 	/* Drop any pending/in-flight preview first: otherwise start_in_new_thread
 	 * below could be refused as busy, or a stale preview could fire against the
 	 * transform we are about to recompute. */
-	cancel_pending_update();
-	cancel_and_wait_for_preview();
+	if (!siril_preview_stop())
+		return;
+	if (processing_is_job_active()) {
+		PRINT_ANOTHER_THREAD_RUNNING;
+		return;
+	}
 	if (is_preview_active()) {
 		copy_backup_to_gfit();
 	}
@@ -684,6 +717,7 @@ void on_button_compute_w_clicked(GtkButton *button, gpointer user_data) {
 		set_cursor_waiting(FALSE);
 		return;
 	}
+	wavelets_job_running = TRUE;
 }
 
 /****************** GUI for Wavelet Layers Extraction *****************/
@@ -777,10 +811,11 @@ void on_wavelet_scale_changed(GtkRange *range, gpointer user_data) {
 void on_wavelet_preview_toggled(GtkCheckButton *button, gpointer user_data) {
 	if (block_preview_toggle)
 		return;
-	cancel_pending_update();
+	/* Another toggle handled during the wait leaves it to this one */
+	if (!siril_preview_stop())
+		return;
 	if (!any_layer_preview_active()) {
 		/* Last previewed layer was just switched off: restore the original. */
-		cancel_and_wait_for_preview();
 		siril_preview_hide();
 	} else {
 		/* When no preview was active yet, gfit still holds the original

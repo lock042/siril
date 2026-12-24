@@ -23,6 +23,7 @@
 #include "core/gui_iface.h"
 #include "core/icc_profile.h"
 #include "core/nde/nde_history.h"
+#include "core/nde/nde_replay.h"
 #include "core/processing.h"
 #include "core/proto.h"
 #include "core/siril.h"
@@ -103,6 +104,10 @@ void free_image_data() {
 	 * the bottom of this function is not recursive. */
 	gui_iface.set_suppress_redraws(TRUE);
 	gui_iface.drain_tile_workers();
+
+	/* A history step may be open for edition, with the pixels of this image set
+	 * aside.  They must not be restored into the next image. */
+	nde_amend_preview_discard();
 
 	reset_icc_transforms();
 	if (!single_image_is_loaded() && sequence_is_loaded())
@@ -381,7 +386,8 @@ int open_single_image(const char* filename) {
 	/* Check we aren't running a processing thread otherwise it will clobber gfit
 	 * when it finishes and cause a segfault.
 	 */
-	if (processing_is_job_active()) {
+	if (processing_is_job_active() || (!com.script && !com.python_command
+			&& processing_is_reserved_for_replay())) {
 		siril_log_error(_("Cannot open another file while the processing thread is still operating on the current one!\n"));
 		gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Error opening file"),
 				_("There was an error when opening this image. "

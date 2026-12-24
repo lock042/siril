@@ -101,7 +101,10 @@ static int clahe_process_with_worker(gboolean for_preview) {
 	args->max_threads = com.max_thread;
 	args->for_preview = for_preview;
 
-	start_in_new_thread(generic_image_worker, args);
+	if (!start_in_new_thread(generic_image_worker, args)) {
+		free_generic_img_args(args);
+		return 1;
+	}
 	return 0;
 }
 
@@ -117,34 +120,21 @@ static void clahe_startup(void) {
 	copy_gfit_to_backup();
 }
 
-static void clahe_close(gboolean revert) {
-	set_cursor_waiting(TRUE);
-	if (revert) {
-		siril_preview_hide();
-	} else {
-		invalidate_stats_from_fit(gfit);
-
-		double clip;
-		int tileSize;
-		get_clahe_values(&clip, &tileSize);
-	}
-	clear_backup();
-	set_cursor_waiting(FALSE);
-}
-
 void apply_clahe_cancel(void) {
+	if (!siril_preview_stop())
+		return;
 	if (clahe_amend_mode) {
 		/* Leave amend mode: drop the pre-record backup and restore the true
 		 * pixels (nothing was committed). */
-		cancel_pending_update();
-		cancel_and_wait_for_preview();
 		clear_backup();
 		nde_amend_preview_end(FALSE, NULL);
 		clahe_amend_mode = FALSE;
 		siril_close_dialog("CLAHE_dialog");
 		return;
 	}
-	clahe_close(TRUE);
+	set_cursor_waiting(TRUE);
+	siril_preview_hide();
+	set_cursor_waiting(FALSE);
 	siril_close_dialog("CLAHE_dialog");
 }
 
@@ -162,6 +152,8 @@ gboolean on_CLAHE_dialog_close(GtkWindow *dialog, gpointer user_data) {
 }
 
 void on_clahe_undo_clicked(GtkButton *button, gpointer user_data) {
+	if (!siril_preview_stop())
+		return;
 	set_notify_block(TRUE);
 	if (clahe_amend_mode) {
 		/* Reset means "back to the record's recorded parameters" here. */
@@ -173,7 +165,7 @@ void on_clahe_undo_clicked(GtkButton *button, gpointer user_data) {
 	siril_toggle_set_active(GTK_WIDGET(clahe_preview_btn), TRUE);
 	set_notify_block(FALSE);
 
-	copy_backup_to_gfit();
+	siril_preview_rearm();
 
 	update_image *param = malloc(sizeof(update_image));
 	param->update_preview_fn = clahe_update_preview;
@@ -182,11 +174,11 @@ void on_clahe_undo_clicked(GtkButton *button, gpointer user_data) {
 }
 
 void on_clahe_Apply_clicked(GtkButton *button, gpointer user_data) {
+	if (!siril_preview_stop())
+		return;
 	if (clahe_amend_mode) {
 		/* Serialize the widget state through the SAME struct and serializer
 		 * the normal apply uses, then route it through the amend path. */
-		cancel_pending_update();
-		cancel_and_wait_for_preview();
 		clahe_params applied = { 0 };
 		get_clahe_values(&applied.clip, &applied.tileSize);
 		gchar *blob = op_desc_clahe.serialize(&applied);
@@ -205,32 +197,11 @@ void on_clahe_Apply_clicked(GtkButton *button, gpointer user_data) {
 		copy_backup_to_gfit();
 	}
 
-	clahe_params *params = calloc(1, sizeof(clahe_params));
-	if (!params) {
-		PRINT_ALLOC_ERR;
+	if (clahe_process_with_worker(FALSE))
 		return;
-	}
 
-	get_clahe_values(&params->clip, &params->tileSize);
-
-	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
-	if (!args) {
-		PRINT_ALLOC_ERR;
-		free(params);
-		return;
-	}
-
-	args->fit = gfit;
-	args->op = &op_desc_clahe;
-	args->idle_function = NULL;
-	args->verbose = TRUE;
-	args->user = params;
-	args->max_threads = com.max_thread;
-	args->for_preview = FALSE;
-
-	start_in_new_thread(generic_image_worker, args);
-
-	clahe_close(FALSE);
+	/* The worker saves the undo state itself */
+	clear_backup();
 	siril_close_dialog("CLAHE_dialog");
 }
 
@@ -287,13 +258,7 @@ void on_clahe_tiles_size_spin_value_changed(GtkSpinButton *button, gpointer user
 }
 
 void on_clahe_preview_toggled(GtkCheckButton *button, gpointer user_data) {
-	cancel_pending_update();
-	if (!siril_toggle_get_active(GTK_WIDGET(button))) {
-		waiting_for_thread();
-		siril_preview_hide();
-	} else {
-		copy_gfit_to_backup();
-
+	if (siril_preview_toggled(GTK_WIDGET(button))) {
 		update_image *param = malloc(sizeof(update_image));
 		param->update_preview_fn = clahe_update_preview;
 		param->show_preview = TRUE;

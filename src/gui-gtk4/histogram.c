@@ -1979,7 +1979,8 @@ void updateGHTcontrols() {
 }
 
 void toggle_histogram_window_visibility(int _invocation) {
-	siril_close_preview_dialogs();
+	if (!siril_prepare_dialog("histogram_dialog"))
+		return;
 	init_toggles();
 	invocation = _invocation;
 	for (int i=0;i<3;i++) {

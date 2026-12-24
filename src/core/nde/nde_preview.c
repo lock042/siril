@@ -95,12 +95,9 @@ static gpointer conductor_trampoline(gpointer p) {
  * must see the committed result, not race the replay).  A GUI panel action
  * (neither com.script nor com.python_command set) returns immediately and the
  * completion idle refreshes the display. */
-static gboolean replay_conductor_start(GThreadFunc fn, gpointer data) {
-	if (!replay_reserve_slot()) {
-		siril_log_error(_("The processing thread is busy; try again when the "
-		                  "current operation has finished\n"));
+static gboolean replay_conductor_try_start(GThreadFunc fn, gpointer data) {
+	if (!replay_reserve_slot())
 		return FALSE;
-	}
 	/* Replaying a chain re-runs every step of an item's history, which on a
 	 * long one is the slowest thing the panel can ask for and shows nothing
 	 * while it happens: the conductor runs off the worker, so the window stays
@@ -118,6 +115,14 @@ static gboolean replay_conductor_start(GThreadFunc fn, gpointer data) {
 	else
 		g_thread_unref(t);    /* async: completion handled via idle */
 	return TRUE;
+}
+
+static gboolean replay_conductor_start(GThreadFunc fn, gpointer data) {
+	if (replay_conductor_try_start(fn, data))
+		return TRUE;
+	siril_log_error(_("The processing thread is busy; try again when the "
+	                  "current operation has finished\n"));
+	return FALSE;
 }
 
 /* ---- job wrappers ------------------------------------------------------ */
@@ -329,6 +334,8 @@ static struct {
 	gboolean active;     /* start accepted, until end / failed begin */
 	gboolean installed;  /* pre-K currently swapped into the target */
 	gboolean insert;     /* edit-at mode: new steps are inserted before K */
+	gboolean ending;     /* the end was requested, and has not run yet */
+	guint    session;    /* changes when a session is over, never reset */
 	/* The item has no layer of its own — a merge or flatten consumed it — so
 	 * its pre-K state is shown on the DISPLAY instead, and captures made
 	 * while the mode is open are stamped with the borrowed item rather than
@@ -361,6 +368,13 @@ gboolean nde_amend_preview_installed(void) {
 gboolean nde_amend_preview_active(void) {
 	g_mutex_lock(&apv_mutex);
 	gboolean r = apv.active;
+	g_mutex_unlock(&apv_mutex);
+	return r;
+}
+
+gboolean nde_amend_preview_ending(void) {
+	g_mutex_lock(&apv_mutex);
+	gboolean r = apv.active && apv.ending;
 	g_mutex_unlock(&apv_mutex);
 	return r;
 }
@@ -409,6 +423,8 @@ static void apv_clear_state_locked(void) {
 	apv.active = FALSE;
 	apv.installed = FALSE;
 	apv.insert = FALSE;
+	apv.ending = FALSE;
+	apv.session++;
 	apv.borrowed = FALSE;
 	apv.tail_failed = FALSE;
 	apv.record_id = 0;
@@ -419,6 +435,23 @@ static void apv_clear_state_locked(void) {
 	apv.saved = NULL;
 	apv.mask = NULL;
 	apv.mask_active = FALSE;
+}
+
+void nde_amend_preview_discard(void) {
+	g_mutex_lock(&apv_mutex);
+	fits *saved = apv.saved;
+	mask_t *mask = apv.mask;
+	if (apv.active)
+		apv_clear_state_locked();
+	else
+		saved = NULL, mask = NULL;
+	g_mutex_unlock(&apv_mutex);
+	if (saved) {
+		clearfits(saved);
+		free(saved);
+	}
+	if (mask)
+		free_mask(mask);
 }
 
 /* An independent copy of @fit's mask, or NULL. */
@@ -1353,7 +1386,13 @@ gboolean nde_amend_preview_start(gint64 record_id,
 struct apv_end_job {
 	gboolean apply;
 	gchar *new_params;
+	guint session;   /* the one to end */
 };
+
+static void apv_end_job_free(struct apv_end_job *job) {
+	g_free(job->new_params);
+	g_free(job);
+}
 
 static gpointer apv_end_worker(gpointer p) {
 	struct apv_end_job *job = p;
@@ -1362,21 +1401,53 @@ static gpointer apv_end_worker(gpointer p) {
 	if (!ok)
 		siril_log_error(_("Edit history change failed: %s\n"), errmsg ? errmsg : "?");
 	g_free(errmsg);
-	g_free(job->new_params);
-	g_free(job);
+	apv_end_job_free(job);
 	siril_add_idle(nde_edit_done_idle, NULL);
 	return GINT_TO_POINTER(ok ? 0 : 1);
 }
 
+/* Start the end as soon as the slot is free. */
+static gboolean apv_end_retry(gpointer p) {
+	struct apv_end_job *job = p;
+	g_mutex_lock(&apv_mutex);
+	gboolean over = !apv.active || apv.session != job->session;
+	g_mutex_unlock(&apv_mutex);
+	if (over) {
+		apv_end_job_free(job);
+		return G_SOURCE_REMOVE;
+	}
+	return replay_conductor_try_start(apv_end_worker, job) ?
+			G_SOURCE_REMOVE : G_SOURCE_CONTINUE;
+}
+
 gboolean nde_amend_preview_end(gboolean apply, const gchar *new_params) {
-	if (!nde_amend_preview_active())
+	/* Without the GUI there is no main loop to wait with */
+	const gboolean can_wait = !com.script && !com.python_command && !com.headless;
+	g_mutex_lock(&apv_mutex);
+	if (!apv.active || apv.ending) {
+		g_mutex_unlock(&apv_mutex);
 		return !apply;
+	}
 	struct apv_end_job *job = g_new0(struct apv_end_job, 1);
 	job->apply = apply;
 	job->new_params = g_strdup(new_params);
+	job->session = apv.session;
+	apv.ending = TRUE;
+	g_mutex_unlock(&apv_mutex);
+
+	if (can_wait) {
+		if (!replay_conductor_try_start(apv_end_worker, job)) {
+			siril_log_message(_("The history step will be updated when the "
+			                    "current operation has finished\n"));
+			g_timeout_add(50, apv_end_retry, job);
+		}
+		return TRUE;
+	}
 	if (!replay_conductor_start(apv_end_worker, job)) {
-		g_free(job->new_params);
-		g_free(job);
+		apv_end_job_free(job);
+		g_mutex_lock(&apv_mutex);
+		apv.ending = FALSE;
+		g_mutex_unlock(&apv_mutex);
 		return FALSE;
 	}
 	return TRUE;

@@ -19,15 +19,19 @@
  */
 
 #include "algos/background_extraction.h"
+#include "core/nde/nde_replay.h"
 #include "core/processing_thread.h"
 #include "core/siril.h"
 #include "filters/epf.h"
 #include "filters/nlbayes/call_nlbayes.h"
 #include "filters/unpurple.h"
 #include "gui-gtk4/asinh.h"
+#include "gui-gtk4/banding.h"
 #include "gui-gtk4/catmag.h"
 #include "gui-gtk4/clahe.h"
+#include "gui-gtk4/colors.h"
 #include "gui-gtk4/compstars.h"
+#include "gui-gtk4/cosmetic_correction.h"
 #include "gui-gtk4/curves.h"
 #include "gui-gtk4/dialogs.h"
 #include "gui-gtk4/histogram.h"
@@ -35,12 +39,19 @@
 #include "gui-gtk4/message_dialog.h"
 #include "gui-gtk4/newdeconv.h"
 #include "gui-gtk4/nina_light_curve.h"
+#include "gui-gtk4/photometric_cc.h"
+#include "gui-gtk4/rgradient.h"
 #include "gui-gtk4/saturation.h"
+#include "gui-gtk4/scnr.h"
 #include "gui-gtk4/wavelets.h"
 
 static gboolean dialog_is_opened = FALSE;
 static gboolean processing_dialog_is_opened = FALSE;
 
+/* The function of a dialog with a preview cancels the preview and closes the
+ * dialog.  For a dialog without preview, it is called too when another dialog
+ * replaces it or when the image is closed, but it only has to end the edition
+ * of a history step, if there is one. */
 static const SirilDialogEntry entries[] =
 {
 	{"aavso_dialog", NULL, INFORMATION_DIALOG, FALSE, NULL},
@@ -50,14 +61,14 @@ static const SirilDialogEntry entries[] =
 	{"denoise_dialog", NULL, IMAGE_PROCESSING_DIALOG, TRUE, close_denoise},
 	{"background_extraction_dialog", NULL, IMAGE_PROCESSING_DIALOG, TRUE, apply_background_cancel},
 	{"binxy_dialog", NULL, IMAGE_PROCESSING_DIALOG, FALSE, NULL},
-	{"canon_fixbanding_dialog", NULL, IMAGE_PROCESSING_DIALOG, FALSE, NULL},
-	{"ccm_dialog", NULL, IMAGE_PROCESSING_DIALOG, FALSE, NULL},
+	{"canon_fixbanding_dialog", NULL, IMAGE_PROCESSING_DIALOG, FALSE, banding_end_amend},
+	{"ccm_dialog", NULL, IMAGE_PROCESSING_DIALOG, FALSE, ccm_end_amend},
 	{"CLAHE_dialog", NULL, IMAGE_PROCESSING_DIALOG, TRUE, apply_clahe_cancel},
 	{"composition_dialog", NULL, IMAGE_PROCESSING_DIALOG, FALSE, NULL},
 	{"catmag", get_catmag_dialog, OTHER_DIALOG, FALSE, NULL},
 	{"compstars", get_compstars_dialog, OTHER_DIALOG, FALSE, NULL},
 	{"color_calibration", NULL, IMAGE_PROCESSING_DIALOG, FALSE, NULL},
-	{"cosmetic_dialog", NULL, IMAGE_PROCESSING_DIALOG, FALSE, NULL},
+	{"cosmetic_dialog", NULL, IMAGE_PROCESSING_DIALOG, FALSE, cosmetic_end_amend},
 	{"crop_dialog", NULL, IMAGE_PROCESSING_DIALOG, FALSE, NULL},
 	{"curves_dialog", NULL, IMAGE_PROCESSING_DIALOG, TRUE, apply_curves_cancel},
 	{"cut_dialog", NULL, IMAGE_PROCESSING_DIALOG, FALSE, NULL},
@@ -90,11 +101,11 @@ static const SirilDialogEntry entries[] =
 	{"nina_light_curve", get_nina_lc_dialog, OTHER_DIALOG, FALSE, NULL},
 	{"pixel_math_dialog", NULL, OTHER_DIALOG, FALSE, NULL},
 	{"resample_dialog", NULL, IMAGE_PROCESSING_DIALOG, FALSE, NULL},
-	{"rgradient_dialog", NULL, IMAGE_PROCESSING_DIALOG, FALSE, NULL},
+	{"rgradient_dialog", NULL, IMAGE_PROCESSING_DIALOG, FALSE, rgradient_end_amend},
 	{"rotation_dialog", NULL, IMAGE_PROCESSING_DIALOG, FALSE, NULL},
-	{"s_pcc_dialog", NULL, IMAGE_PROCESSING_DIALOG, FALSE, NULL},
+	{"s_pcc_dialog", NULL, IMAGE_PROCESSING_DIALOG, FALSE, pcc_end_amend},
 	{"satu_dialog", NULL, IMAGE_PROCESSING_DIALOG, TRUE, apply_satu_cancel},
-	{"SCNR_dialog", NULL, IMAGE_PROCESSING_DIALOG, FALSE, NULL},
+	{"SCNR_dialog", NULL, IMAGE_PROCESSING_DIALOG, TRUE, apply_scnr_cancel},
 	{"settings_window", NULL, INFORMATION_DIALOG, FALSE, NULL},
 	{"seqlist_dialog", NULL, INFORMATION_DIALOG, FALSE, NULL},
 	{"split_cfa_dialog", NULL, OTHER_DIALOG, FALSE, NULL},
@@ -229,6 +240,70 @@ static void ensure_escape_controller(GtkWindow *win) {
 }
 
 
+void siril_close_other_dialog(void) {
+	for (int i = 0; i < G_N_ELEMENTS(entries); i++) {
+		GtkWidget *w = get_widget_by_index(i);
+		if (gtk_widget_get_visible(w) && entries[i].type != INFORMATION_DIALOG) {
+			if (entries[i].apply_function)
+				entries[i].apply_function();
+			gtk_widget_set_visible(w, FALSE);
+			break;
+		}
+	}
+}
+
+static gboolean history_step_is_open(void) {
+	return nde_amend_preview_active() && !nde_amend_preview_ending()
+		&& !nde_edit_at_active();
+}
+
+/* The dialogs with a preview copy the image when they open.  If an operation
+ * that is still running replaced it afterwards, the first preview would revert
+ * that operation.  The end of the edition of a history step, which closing the
+ * previous dialog may have triggered, concerns all of them.
+ * Waits a little, then gives up. */
+static gboolean wait_for_the_image(gboolean copies_image) {
+	static gboolean waiting = FALSE;
+	/* This is the dialog of the step, everything has been waited for */
+	if (history_step_is_open())
+		return TRUE;
+	if (waiting)
+		return FALSE;
+	waiting = TRUE;
+	const gint64 timeout = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
+	gboolean ready;
+	while (!(ready = !nde_amend_preview_ending() && !processing_is_reserved_for_replay()
+				&& !(copies_image && processing_is_job_active()))
+			&& g_get_monotonic_time() < timeout) {
+		if (!g_main_context_iteration(NULL, FALSE))
+			g_usleep(1000);
+	}
+	waiting = FALSE;
+	if (!ready) {
+		queue_error_message_dialog(_("Error"), _("This dialog cannot be opened while the image is being processed. "
+					"Wait for the current operation to finish first."));
+		return FALSE;
+	}
+	/* A step may have been opened meanwhile */
+	return !history_step_is_open();
+}
+
+gboolean siril_prepare_dialog(gchar *id) {
+	SirilDialogEntry entry = get_entry_by_id(id);
+
+	// We cannot open the dialog if a python script claims the thread, to prevent conflict over
+	// updating gfit
+	if (entry.type == IMAGE_PROCESSING_DIALOG && processing_is_reserved_for_python()) {
+		queue_error_message_dialog(_("Error"), _("Error: cannot open an image processing dialog while a Python script claims the processing thread. "
+									"Wait for the Python script to finish processing first."));
+		return FALSE;
+	}
+
+	if (entry.type != INFORMATION_DIALOG)
+		siril_close_other_dialog();
+	return entry.type != IMAGE_PROCESSING_DIALOG || wait_for_the_image(entry.has_preview);
+}
+
 void siril_open_dialog(gchar *id) {
 	(void)0; /* Phase 14: gtk_window_get_position / gtk_window_move are gone
 	          * in GTK4; window placement is now compositor-driven.  We no
@@ -236,25 +311,8 @@ void siril_open_dialog(gchar *id) {
 	SirilDialogEntry entry = get_entry_by_id(id);
 	GtkWindow *win = GTK_WINDOW(get_widget_by_id(id));
 
-	// We cannot open the dialog if a python script claims the thread, to prevent conflict over
-	// updating gfit
-	if (entry.type == IMAGE_PROCESSING_DIALOG && processing_is_reserved_for_python()) {
-		queue_error_message_dialog(_("Error"), _("Error: cannot open an image processing dialog while a Python script claims the processing thread. "
-									"Wait for the Python script to finish processing first."));
+	if (!siril_prepare_dialog(id))
 		return;
-	}
-
-	if (entry.type != INFORMATION_DIALOG) {
-		for (int i = 0; i < G_N_ELEMENTS(entries); i++) {
-			GtkWidget *w = get_widget_by_index(i);
-			if (gtk_widget_get_visible(w) && entries[i].type != INFORMATION_DIALOG) {
-				if (entries[i].has_preview)
-					entries[i].apply_function();
-				gtk_widget_set_visible(w, FALSE);
-				break;
-			}
-		}
-	}
 	/* GTK3's GtkDialog closed on Escape out of the box; restore that for
 	 * every dialog (the controller is attached once, reused on reopen). */
 	ensure_escape_controller(win);
@@ -287,10 +345,12 @@ void siril_close_preview_dialogs() {
 	gboolean closed_any = FALSE;
 	for (int i = 0; i < G_N_ELEMENTS(entries); i++) {
 		GtkWidget *w = get_widget_by_index(i);
-		if (gtk_widget_get_visible(w) && (entries[i].has_preview)) {
+		if (gtk_widget_get_visible(w) && entries[i].apply_function) {
 			entries[i].apply_function();
-			gtk_widget_set_visible(w, FALSE);
-			closed_any = TRUE;
+			if (entries[i].has_preview) {
+				gtk_widget_set_visible(w, FALSE);
+				closed_any = TRUE;
+			}
 		}
 	}
 	if (closed_any)

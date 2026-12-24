@@ -28,6 +28,7 @@
 #include "core/processing.h"
 #include "core/processing_thread.h"
 #include "core/siril.h"
+#include "core/siril_log.h"
 #include "core/undo.h"
 #include "gui-gtk4/dialogs.h"
 #include "gui-gtk4/image_display.h"
@@ -202,12 +203,46 @@ static void fill_autograd_from_ui(struct autograd_data *ag) {
 static fits bkg_processed = { 0 };
 static background_correction bkg_view_correction = BACKGROUND_CORRECTION_SUBTRACT;
 static gboolean background_computed = FALSE;
+/* TRUE while the background is computed or the samples are generated, until the
+ * completion idle ran */
+static gboolean bkg_job_running = FALSE;
 /* Parameters of the last Compute, as recorded in the history by Apply: the
  * widgets and samples may have been changed in between. */
 static gchar *bkg_computed_params = NULL;
 
 static void background_startup() {
 	copy_gfit_to_backup();
+}
+
+/* The idle of the job works on the image, the samples and the dialog */
+static void bkg_cancel_job(void) {
+	if (bkg_job_running)
+		processing_request_cancel();
+	while (bkg_job_running) {
+		if (!g_main_context_iteration(NULL, FALSE))
+			g_usleep(1000);
+	}
+}
+
+/* Back to the original image before a new computation.  FALSE if it can't start. */
+static gboolean bkg_prepare_compute(void) {
+	if (processing_is_job_active() || bkg_job_running) {
+		PRINT_ANOTHER_THREAD_RUNNING;
+		return FALSE;
+	}
+	background_computed = FALSE;
+	gtk_widget_set_sensitive(bkg_ok_button, siril_toggle_get_active(GTK_WIDGET(bkg_seq_btn)));
+	if (bkg_view_box)
+		gtk_widget_set_sensitive(bkg_view_box, FALSE);
+	copy_backup_to_gfit();
+	return TRUE;
+}
+
+/* The computation failed or could not start */
+static void bkg_compute_failed(void) {
+	notify_gfit_data_modified();
+	gfit_modified_update_gui();
+	set_cursor_waiting(FALSE);
 }
 
 /* Called on the GTK thread once a background has been computed and applied to
@@ -242,7 +277,10 @@ gboolean end_background(gpointer p) {
 static gboolean background_idle(gpointer p) {
 	struct generic_img_args *args = (struct generic_img_args *)p;
 	stop_processing_thread();
-	if (!args->retval) {
+	bkg_job_running = FALSE;
+	if (args->retval) {
+		bkg_compute_failed();
+	} else {
 		g_free(bkg_computed_params);
 		bkg_computed_params = op_desc_remove_gradient.serialize(args->user);
 		bkg_on_computed();
@@ -267,6 +305,7 @@ struct bkg_generate_args {
 static gboolean bkg_generate_idle(gpointer p) {
 	struct bkg_generate_args *args = (struct bkg_generate_args *)p;
 	stop_processing_thread();
+	bkg_job_running = FALSE;
 	if (!args) {
 		/* generation failed — log tab was already switched in the worker */
 		update_bkg_compute_button_sensitivity();
@@ -322,7 +361,9 @@ void on_background_generate_clicked(GtkButton *button, gpointer user_data) {
 	args->sel = com.selection; /* capture on GTK thread before worker starts */
 
 	set_cursor_waiting(TRUE);
-	if (!start_in_new_thread(bkg_generate_worker, args)) {
+	if (start_in_new_thread(bkg_generate_worker, args)) {
+		bkg_job_running = TRUE;
+	} else {
 		free(args);
 		set_cursor_waiting(FALSE);
 	}
@@ -437,8 +478,9 @@ void on_bkg_compute_bkg_clicked(GtkButton *button, gpointer user_data) {
 	background_method method = get_background_method();
 
 	if (method == BACKGROUND_METHOD_AUTO) {
+		if (!bkg_prepare_compute())
+			return;
 		set_cursor_waiting(TRUE);
-		copy_backup_to_gfit();
 
 		struct background_data *bkg_args = calloc(1, sizeof(struct background_data));
 		bkg_args->destroy_fn = free_background_data;
@@ -457,8 +499,11 @@ void on_bkg_compute_bkg_clicked(GtkButton *button, gpointer user_data) {
 		 * so a Close after Compute would leave a spurious undo step. */
 		args->skip_generic_undo = TRUE;
 		args->user = bkg_args;
-		if (!start_in_new_thread(generic_image_worker, args)) {
+		if (start_in_new_thread(generic_image_worker, args)) {
+			bkg_job_running = TRUE;
+		} else {
 			free_generic_img_args(args);
+			bkg_compute_failed();
 		}
 		return;
 	}
@@ -466,8 +511,9 @@ void on_bkg_compute_bkg_clicked(GtkButton *button, gpointer user_data) {
 	if (com.grad_samples == NULL) {
 		return;
 	}
+	if (!bkg_prepare_compute())
+		return;
 	set_cursor_waiting(TRUE);
-	copy_backup_to_gfit();
 
 	struct background_data *bkg_args = calloc(1, sizeof(struct background_data));
 	bkg_args->destroy_fn = free_background_data;
@@ -483,8 +529,11 @@ void on_bkg_compute_bkg_clicked(GtkButton *button, gpointer user_data) {
 	/* Compute only previews the result; the undo state is saved on Apply. */
 	args->skip_generic_undo = TRUE;
 	args->user = bkg_args;
-	if (!start_in_new_thread(generic_image_worker, args)) {
+	if (start_in_new_thread(generic_image_worker, args)) {
+		bkg_job_running = TRUE;
+	} else {
 		free_generic_img_args(args);
+		bkg_compute_failed();
 	}
 }
 
@@ -530,6 +579,11 @@ void on_background_ok_button_clicked(GtkButton *button, gpointer user_data) {
 		g_free(blob);
 		bkg_amend_mode = FALSE;
 		siril_close_dialog("background_extraction_dialog");
+		return;
+	}
+
+	if (processing_is_job_active()) {
+		PRINT_ANOTHER_THREAD_RUNNING;
 		return;
 	}
 
@@ -641,6 +695,7 @@ void on_background_ok_button_clicked(GtkButton *button, gpointer user_data) {
 }
 
 void apply_background_cancel() {
+	bkg_cancel_job();
 	if (bkg_amend_mode) {
 		/* Leave amend mode: restore the true pixels (nothing committed). */
 		nde_amend_preview_end(FALSE, NULL);
@@ -659,6 +714,7 @@ gboolean bge_hide_on_delete(GtkWidget *widget) {
 }
 
 void on_background_extraction_dialog_hide(GtkWidget *widget, gpointer user_data) {
+	bkg_cancel_job();
 	sample_mutex_lock();
 	free_background_sample_list(com.grad_samples);
 	com.grad_samples = NULL;

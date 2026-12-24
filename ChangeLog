@@ -34,7 +34,11 @@ siril-1.5.0
 * Fixed the luminance modes of GHT with some channels unselected: the unselected channels could limit the stretch of the others
 * Fixed the RGB blend clip mode of the asinh stretch, which clipped bright coloured pixels instead of blending them
 * Fixed the window freezing during the previews of the asinh, saturation and median tools and while the median filter is applied, and previews cancelling an unrelated job that was running
-* Fixed the histogram and GHT tools keeping an outdated preview when applying, cancelling or resetting right after changing a parameter
+* Fixed the tools with a preview keeping an outdated preview, or recording nothing in the history, when applying, cancelling, resetting or closing right after changing a parameter
+* Fixed the image being left modified when a tool is closed or replaced by another one while it works: background extraction, deconvolution, noise reduction and wavelets
+* Fixed curves reverting the colour profile of the image when it is closed twice
+* Fixed the region preview of the unpurple filter using the wrong part of the star mask
+* Fixed undo, redo and opening another image not being handled while a history step is being edited
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

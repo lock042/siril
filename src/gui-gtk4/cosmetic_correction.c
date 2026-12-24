@@ -102,13 +102,13 @@ void on_cosmetic_dialog_show(GtkWidget *widget, gpointer user_data) {
 	cosmetic_dialog_init_statics();
 	nde_amend_note_update(cosme_amend_note, cosme_amend_mode,
 	                      NULL);
+	gtk_widget_set_visible(GTK_WIDGET(cosme_seq), !cosme_amend_mode);
+	gtk_widget_set_visible(GTK_WIDGET(cosme_seq_entry), !cosme_amend_mode);
 	if (cosme_amend_mode) {
 		/* gfit already shows the pre-record state.  No ROI; the sequence
 		 * controls are meaningless in amend mode. */
 		if (gui.roi.active)
 			on_clear_roi();
-		gtk_widget_set_visible(GTK_WIDGET(cosme_seq), FALSE);
-		gtk_widget_set_visible(GTK_WIDGET(cosme_seq_entry), FALSE);
 		set_notify_block(TRUE);
 		siril_toggle_set_active(GTK_WIDGET(cosme_seq), FALSE);
 		cosme_prefill_from_amend();
@@ -138,21 +138,22 @@ static gboolean cosme_idle(gpointer p) {
 	return FALSE;
 }
 
-void on_button_cosmetic_close_clicked(GtkButton *button, gpointer user_data) {
+/* Close does not apply — leave amend mode without committing (restore the true
+ * pixels). */
+void cosmetic_end_amend(void) {
 	if (cosme_amend_mode) {
-		/* Close does not apply — leave amend mode without committing (restore
-		 * the true pixels). */
 		nde_amend_preview_end(FALSE, NULL);
 		cosme_amend_mode = FALSE;
 	}
+}
+
+void on_button_cosmetic_close_clicked(GtkButton *button, gpointer user_data) {
+	cosmetic_end_amend();
 	siril_close_dialog("cosmetic_dialog");
 }
 
 gboolean cosmetic_hide_on_delete(GtkWidget *widget) {
-	if (cosme_amend_mode) {
-		nde_amend_preview_end(FALSE, NULL);
-		cosme_amend_mode = FALSE;
-	}
+	cosmetic_end_amend();
 	siril_close_dialog("cosmetic_dialog");
 	return TRUE;
 }
@@ -222,6 +223,7 @@ void on_button_cosmetic_ok_clicked(GtkButton *button, gpointer user_data) {
 		if (!ga) {
 			PRINT_ALLOC_ERR;
 			free_cosmetic_data(args);
+			set_cursor_waiting(FALSE);
 			return;
 		}
 
@@ -236,6 +238,7 @@ void on_button_cosmetic_ok_clicked(GtkButton *button, gpointer user_data) {
 
 		if (!start_in_new_thread(generic_image_worker, ga)) {
 			free_generic_img_args(ga);
+			set_cursor_waiting(FALSE);
 			return;
 		}
 	}

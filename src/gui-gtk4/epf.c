@@ -61,6 +61,10 @@ static fits loaded_fit = { 0 };
 // Path of the loaded guide image, pinned into the record (phase 4.5 Convention 1)
 static gchar *loaded_fit_path = NULL;
 
+/* TRUE between epf_startup() and the end of the dialog.  The dialog is closed by
+ * its "hide" signal too, which every way to close it triggers. */
+static gboolean epf_started = FALSE;
+
 static void on_guided_filter_guideimage_picked(GtkWidget *button, const gchar *path, gpointer user_data);
 
 // Statics init
@@ -179,7 +183,22 @@ static int epf_process_with_worker(gboolean for_preview) {
 			params->guidefit = params->fit;
 		} else {
 			if (loaded_fit.rx != 0) {
-				params->guidefit = &loaded_fit;
+				if (for_preview) {
+					params->guidefit = &loaded_fit;
+				} else {
+					/* the dialog closes before the end of the operation */
+					params->guidefit = calloc(1, sizeof(fits));
+					if (!params->guidefit) {
+						PRINT_ALLOC_ERR;
+						free_epf_args(params);
+						return 1;
+					}
+					params->guide_needs_freeing = TRUE;
+					if (copyfits(&loaded_fit, params->guidefit, CP_ALLOC | CP_FORMAT | CP_COPYA, -1)) {
+						free_epf_args(params);
+						return 1;
+					}
+				}
 				/* pin the separate guide image for NDE replay (Convention 1) */
 				params->guide_path = g_strdup(loaded_fit_path);
 			} else {
@@ -236,53 +255,40 @@ void epf_change_between_roi_and_image() {
 }
 
 static void epf_startup() {
+	epf_started = TRUE;
 	copy_gfit_to_backup();
 	add_roi_callback(epf_change_between_roi_and_image);
 	roi_declare_op(&op_desc_epf);
 }
 
+/* No preview may be running */
 static void epf_close(gboolean revert) {
+	epf_started = FALSE;
 	set_cursor_waiting(TRUE);
-	if (revert) {
-		copy_backup_to_gfit();
-		gfit_modified_update_gui();
-	} else {
-		invalidate_stats_from_fit(gfit);
-		double d, sigma_col, sigma_space;
-		get_epf_values(&d, &sigma_col, &sigma_space, NULL, NULL);
-	}
-
 	roi_declare_op(NULL);
 	remove_roi_callback(epf_change_between_roi_and_image);
 	clearfits(&loaded_fit);
+	g_clear_pointer(&loaded_fit_path, g_free);
+	if (revert)
+		siril_preview_hide();
 	clear_backup();
 	set_cursor_waiting(FALSE);
 }
 
-static void apply_epf_changes() {
-	double sigma_col, sigma_space;
-	get_epf_values(NULL, &sigma_col, &sigma_space, NULL, NULL);
-	gboolean status = (sigma_col != 0.0) || (sigma_space != 0.0);
-	epf_close(!status);
-}
-
 void apply_epf_cancel() {
+	if (!siril_preview_stop())
+		return;
+	if (!epf_started)
+		return;
 	if (epf_amend_mode) {
 		/* Leave amend mode: drop the pre-record backup and restore the true
 		 * pixels (nothing was committed). */
-		cancel_pending_update();
-		cancel_and_wait_for_preview();
-		clearfits(&loaded_fit);
-		g_clear_pointer(&loaded_fit_path, g_free);
-		roi_declare_op(NULL);
-		remove_roi_callback(epf_change_between_roi_and_image);
-		clear_backup();
+		epf_close(FALSE);
 		nde_amend_preview_end(FALSE, NULL);
 		epf_amend_mode = FALSE;
-		siril_close_dialog("epf_dialog");
-		return;
+	} else {
+		epf_close(TRUE);
 	}
-	epf_close(TRUE);
 	siril_close_dialog("epf_dialog");
 }
 
@@ -340,13 +346,13 @@ void on_epf_cancel_clicked(GtkButton *button, gpointer user_data) {
 }
 
 void on_epf_apply_clicked(GtkButton *button, gpointer user_data) {
+	if (!siril_preview_stop())
+		return;
 	if (epf_amend_mode) {
 		/* Serialize the widget state through the SAME epfargs struct and
 		 * serializer the normal apply builds, then route it through the
 		 * amend path.  guidefit + fit must be set so epf_serialize emits the
 		 * guide token (self / file + pinned path) just as a capture does. */
-		cancel_pending_update();
-		cancel_and_wait_for_preview();
 		struct epfargs *applied = new_epf_args();
 		if (!applied) {
 			PRINT_ALLOC_ERR;
@@ -376,11 +382,7 @@ void on_epf_apply_clicked(GtkButton *button, gpointer user_data) {
 			applied->guidefit = NULL;
 		applied->guide_needs_freeing = FALSE;
 		free_epf_args(applied);
-		clearfits(&loaded_fit);
-		g_clear_pointer(&loaded_fit_path, g_free);
-		roi_declare_op(NULL);
-		remove_roi_callback(epf_change_between_roi_and_image);
-		clear_backup();
+		epf_close(FALSE);
 		nde_amend_preview_end(TRUE, blob);
 		g_free(blob);
 		epf_amend_mode = FALSE;
@@ -397,24 +399,23 @@ void on_epf_apply_clicked(GtkButton *button, gpointer user_data) {
 	}
 
 	// Always process full image when Apply is clicked
-	epf_process_with_worker(FALSE);
+	if (epf_process_with_worker(FALSE))
+		return;
 
-	apply_epf_changes();
+	epf_close(FALSE);	/* the worker saves the undo state itself */
 	siril_close_dialog("epf_dialog");
 }
 
-void on_epf_dialog_close(GtkWindow *dialog, gpointer user_data) {
-	apply_epf_changes();
-}
-
 void on_epf_undo_clicked(GtkButton *button, gpointer user_data) {
+	if (!siril_preview_stop())
+		return;
 	if (epf_amend_mode) {
 		/* Reset means "back to the record's recorded parameters" here. */
 		set_notify_block(TRUE);
 		epf_prefill_from_amend();
 		siril_toggle_set_active(GTK_WIDGET(epf_preview), TRUE);
 		set_notify_block(FALSE);
-		copy_backup_to_gfit();
+		siril_preview_rearm();
 		update_image *param = malloc(sizeof(update_image));
 		param->update_preview_fn = epf_update_preview;
 		param->show_preview = TRUE;
@@ -430,7 +431,7 @@ void on_epf_undo_clicked(GtkButton *button, gpointer user_data) {
 	siril_toggle_set_active(GTK_WIDGET(epf_preview), TRUE);
 	set_notify_block(FALSE);
 
-	copy_backup_to_gfit();
+	siril_preview_rearm();
 
 	/* default parameters transform image, we need to update preview */
 	update_image *param = malloc(sizeof(update_image));
@@ -455,6 +456,9 @@ void on_ep_filter_type_changed(GObject *obj, GParamSpec *pspec, gpointer user_da
 void on_guided_filter_selfguide_toggled(GtkCheckButton *button, gpointer user_data) {
 	gboolean active = siril_toggle_get_active(GTK_WIDGET(button));
 	if (active) {
+		/* a preview may be using the guide image */
+		if (!siril_preview_stop())
+			return;
 		clearfits(&loaded_fit);
 		g_clear_pointer(&loaded_fit_path, g_free);
 		/* GTK4: gtk_file_chooser_unselect_all removed */;
@@ -468,6 +472,9 @@ void on_guided_filter_selfguide_toggled(GtkCheckButton *button, gpointer user_da
 
 static void on_guided_filter_guideimage_picked(GtkWidget *button, const gchar *path, gpointer user_data) {
 	(void)button; (void)user_data;
+	/* a preview may be using the previous one */
+	if (!siril_preview_stop())
+		return;
 	clearfits(&loaded_fit);
 	g_clear_pointer(&loaded_fit_path, g_free);
 	if (!path) return;
@@ -500,13 +507,7 @@ void on_epf_parameter_changed(GtkWidget *button, gpointer user_data) {
 }
 
 void on_epf_preview_toggled(GtkCheckButton *button, gpointer user_data) {
-	cancel_pending_update();
-	if (!siril_toggle_get_active(GTK_WIDGET(epf_preview))) {
-		/* if user click very fast */
-		cancel_and_wait_for_preview();
-		siril_preview_hide();
-	} else {
-		copy_gfit_to_backup();
+	if (siril_preview_toggled(GTK_WIDGET(epf_preview))) {
 		update_image *param = malloc(sizeof(update_image));
 		param->update_preview_fn = epf_update_preview;
 		param->show_preview = TRUE;

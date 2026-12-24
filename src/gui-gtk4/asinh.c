@@ -398,7 +398,7 @@ void on_asinh_undo_clicked(GtkButton *button, gpointer user_data) {
 	siril_toggle_set_active(GTK_WIDGET(asinh_preview_btn), TRUE);
 	set_notify_block(FALSE);
 
-	copy_backup_to_gfit();
+	siril_preview_rearm();
 	update_image *param = malloc(sizeof(update_image));
 	param->update_preview_fn = asinh_update_preview;
 	param->show_preview = siril_toggle_get_active(GTK_WIDGET(asinh_preview_btn));

@@ -30,6 +30,7 @@
 #include "core/masks.h"
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
+#include "core/nde/nde_replay.h"
 #include "core/op_descriptors.h"
 #include "core/processing.h"
 #include "core/proto.h"
@@ -135,6 +136,24 @@ void script_pythondebug_change_state(GSimpleAction *action, GVariant *state, gpo
 	set_python_debug_mode(g_variant_get_boolean(state));
 }
 
+gboolean undo_redo_refused(void) {
+	/* The restore path rewrites gfit — and for a FLIS, layer payloads
+	 * without the stack lock (documented-benign case (d) in
+	 * image_format_flis.c) — so it must not race a running job. */
+	if (processing_is_job_active() || processing_is_reserved_for_replay()) {
+		siril_log_message(_("Cannot undo or redo while a processing task is running.\n"));
+		return TRUE;
+	}
+	/* The pixels shown are not those the undo states follow, and they are
+	 * replaced when the edition ends.  An insertion point is different: its own
+	 * steps can be undone. */
+	if (nde_amend_preview_active() && !nde_edit_at_active()) {
+		siril_log_message(_("Cannot undo or redo while a history step is being edited.\n"));
+		return TRUE;
+	}
+	return FALSE;
+}
+
 void undo_action_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
 	/* While the AP editor is open, Undo (Ctrl-Z / toolbar / menu) operates on
 	 * the AP grid, not the image-processing history. Always consume so the
@@ -143,13 +162,8 @@ void undo_action_activate(GSimpleAction *action, GVariant *parameter, gpointer u
 		mpp_ap_editor_undo();
 		return;
 	}
-	/* The restore path rewrites gfit — and for a FLIS, layer payloads
-	 * without the stack lock (documented-benign case (d) in
-	 * image_format_flis.c) — so it must not race a running job. */
-	if (processing_is_job_active()) {
-		siril_log_message(_("Cannot undo while a processing task is running.\n"));
+	if (undo_redo_refused())
 		return;
-	}
 	gui_iface.set_busy(TRUE);
 	undo_display_data(UNDO);
 	gui_iface.set_busy(FALSE);
@@ -160,10 +174,8 @@ void redo_action_activate(GSimpleAction *action, GVariant *parameter,gpointer us
 		mpp_ap_editor_redo();
 		return;
 	}
-	if (processing_is_job_active()) {
-		siril_log_message(_("Cannot redo while a processing task is running.\n"));
+	if (undo_redo_refused())
 		return;
-	}
 	gui_iface.set_busy(TRUE);
 	undo_display_data(REDO);
 	gui_iface.set_busy(FALSE);
@@ -795,8 +807,14 @@ void remove_green_activate(GSimpleAction *action, GVariant *parameter, gpointer 
 	siril_open_dialog("SCNR_dialog");
 }
 
+/* value_check() may rescale the image, which must not contain the preview of the
+ * dialog that this one replaces, or be in use by an operation. */
+static gboolean prepare_dialog_and_check_values(gchar *id) {
+	return siril_prepare_dialog(id) && value_check(gfit);
+}
+
 void saturation_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
-	if (value_check( gfit))
+	if (prepare_dialog_and_check_values("satu_dialog"))
 		siril_open_dialog("satu_dialog");
 }
 
@@ -806,11 +824,13 @@ void color_calib_activate(GSimpleAction *action, GVariant *parameter, gpointer u
 }
 
 void pcc_activate(GSimpleAction *action, GVariant *parameter,gpointer user_data) {
+	siril_close_other_dialog();	// it may be this one, editing a history step
 	initialize_photometric_cc_dialog();
 	siril_open_dialog("s_pcc_dialog");
 }
 
 void spcc_activate(GSimpleAction *action, GVariant *parameter,gpointer user_data) {
+	siril_close_other_dialog();
 	initialize_spectrophotometric_cc_dialog();
 	siril_open_dialog("s_pcc_dialog");
 }
@@ -820,19 +840,20 @@ void split_channel_activate(GSimpleAction *action, GVariant *parameter,gpointer 
 }
 
 void negative_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
-	if (value_check(gfit)) {
-		CHECK_FOR_OPENED_DIALOG;
+	CHECK_FOR_OPENED_DIALOG;
+	if (value_check(gfit))
 		negative_processing();
-	}
 }
 
 void histo_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
-	if (value_check(gfit))
+	if (prepare_dialog_and_check_values("histogram_dialog"))
 		toggle_histogram_window_visibility(1);
 }
 
 void curves_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
-	if (value_check(gfit))
+	/* the action closes the dialog if it is open */
+	if (gtk_widget_get_visible(lookup_widget("curves_dialog"))
+			|| prepare_dialog_and_check_values("curves_dialog"))
 		toggle_curves_window_visibility();
 }
 
@@ -864,7 +885,7 @@ void background_extr_activate(GSimpleAction *action, GVariant *parameter, gpoint
 }
 
 void asinh_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
-	if (value_check(gfit))
+	if (prepare_dialog_and_check_values("asinh_dialog"))
 		siril_open_dialog("asinh_dialog");
 }
 
@@ -881,7 +902,7 @@ void deconvolution_activate(GSimpleAction *action, GVariant *parameter, gpointer
 }
 
 void payne_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
-	if (value_check(gfit))
+	if (prepare_dialog_and_check_values("histogram_dialog"))
 		toggle_histogram_window_visibility(2);
 }
 

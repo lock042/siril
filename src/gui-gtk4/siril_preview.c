@@ -29,6 +29,7 @@
 #include "gui-gtk4/gui_state.h"
 #include "gui-gtk4/progress_and_log.h"
 #include "gui-gtk4/siril_preview.h"
+#include "gui-gtk4/utils.h"
 #include "io/image_format_fits.h"
 #include "io/single_image.h"
 
@@ -54,6 +55,10 @@ static gboolean preview_is_active;
  *                      accidentally aborting an unrelated job.
  */
 static update_image *pending_preview   = NULL;
+/* The last request that came while the thread was busy with a job that is not a
+ * preview, such as the operation of a dialog that stays open.  It is served when
+ * that job is over. */
+static update_image *deferred_preview  = NULL;
 static gboolean      preview_in_flight = FALSE;
 static gboolean      preview_job_active = FALSE;
 /* TRUE while siril_preview_stop() or siril_preview_finish() waits: no preview may be requested. */
@@ -118,8 +123,13 @@ static void on_preview_done(void) {
  * The preview_in_flight / preview_job_active guards make it a no-op when
  * an unrelated job finishes while no preview is in progress.              */
 static gboolean preview_post_job_callback(gpointer data G_GNUC_UNUSED) {
-	if (preview_in_flight && preview_job_active)
+	if (preview_in_flight && preview_job_active) {
 		on_preview_done();
+	} else if (deferred_preview && !preview_in_flight) {
+		update_image *next = deferred_preview;
+		deferred_preview = NULL;
+		notify_update(next);
+	}
 	return G_SOURCE_REMOVE;
 }
 
@@ -129,6 +139,15 @@ static void dispatch_preview(update_image *im) {
 	/* The thread refuses our job if it is busy with another one, which must
 	 * then not be mistaken for a preview: it would get cancelled. */
 	const gboolean thread_was_busy = processing_is_job_active();
+
+	/* Don't even prepare it: putting the original image back in gfit now could
+	 * revert what that job has just done. */
+	if (thread_was_busy && im->show_preview && !notify_is_blocked) {
+		free(deferred_preview);
+		deferred_preview = im;
+		preview_in_flight = FALSE;
+		return;
+	}
 
 	lock_roi_mutex();
 
@@ -344,6 +363,8 @@ void cancel_pending_update(void) {
 		free(pending_preview);
 		pending_preview = NULL;
 	}
+	free(deferred_preview);
+	deferred_preview = NULL;
 }
 
 static void wait_for_previews(void) {
@@ -372,6 +393,11 @@ gboolean siril_preview_stop(void) {
 gboolean siril_preview_finish(void) {
 	if (preview_stopping)
 		return FALSE;
+	if (deferred_preview && !processing_is_job_active()) {
+		update_image *next = deferred_preview;
+		deferred_preview = NULL;
+		notify_update(next);
+	}
 	wait_for_previews();
 	return TRUE;
 }
@@ -388,6 +414,25 @@ void siril_preview_hide() {
 	clear_backup();
 	notify_active_layer_modified();  // remap Cairo buffers to the restored image
 	gfit_modified_update_gui();
+}
+
+void siril_preview_rearm(void) {
+	if (preview_is_active)
+		copy_backup_to_gfit();
+	else
+		copy_gfit_to_backup();
+}
+
+gboolean siril_preview_toggled(GtkWidget *button) {
+	if (!siril_preview_stop())
+		return FALSE;
+	/* Read after the wait, it may have been toggled again meanwhile */
+	if (siril_toggle_get_active(button)) {
+		siril_preview_rearm();
+		return TRUE;
+	}
+	siril_preview_hide();
+	return FALSE;
 }
 
 void notify_update(gpointer user_data) {
@@ -418,6 +463,8 @@ void notify_update(gpointer user_data) {
 	}
 
 	/* No preview in flight: start immediately. */
+	free(deferred_preview);
+	deferred_preview = NULL;
 	preview_in_flight = TRUE;
 	dispatch_preview((update_image *) user_data);
 }

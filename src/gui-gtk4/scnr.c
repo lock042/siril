@@ -47,11 +47,15 @@ static GtkWidget *scnr_amend_note = NULL;
 
 /* Amend mode (convergence C5): the dialog edits an existing history record.
  * gfit holds the pre-record state installed by nde_amend_preview_start.  SCNR
- * has no preview machinery (dialogs.c has_preview=FALSE), so there is no
+ * only previews regions, which is not available in this mode, so there is no
  * backup to arm or clear: the display simply shows the installed pre-record
  * state while the form is open, and Apply/Cancel route through
  * nde_amend_preview_end. */
 static gboolean scnr_amend_mode = FALSE;
+
+/* TRUE from the opening of the dialog to its end in normal mode.  It is closed by
+ * its "hide" signal too, which every way to close it triggers. */
+static gboolean scnr_started = FALSE;
 
 static void scnr_dialog_init_statics(void) {
 	if (scnr_roi_preview) return;
@@ -131,6 +135,10 @@ static int scnr_update_preview(void) {
 }
 
 void scnr_change_between_roi_and_image(void) {
+	/* Only regions are previewed */
+	gtk_widget_set_visible(GTK_WIDGET(scnr_roi_preview), gui.roi.active);
+	if (!gui.roi.active)
+		siril_toggle_set_active(GTK_WIDGET(scnr_roi_preview), FALSE);
 	update_image *param = malloc(sizeof(update_image));
 	param->update_preview_fn = scnr_update_preview;
 	param->show_preview = siril_toggle_get_active(GTK_WIDGET(scnr_roi_preview));
@@ -159,6 +167,7 @@ void on_SCNR_dialog_show(GtkWidget *widget, gpointer user_data) {
 		return;
 	}
 
+	scnr_started = TRUE;
 	roi_declare_op(&op_desc_scnr);
 	gtk_widget_set_visible(GTK_WIDGET(scnr_roi_preview), gui.roi.active);
 
@@ -174,7 +183,20 @@ void on_SCNR_dialog_show(GtkWidget *widget, gpointer user_data) {
 		gtk_drop_down_set_selected(scnr_combo, 0);
 }
 
-void on_SCNR_cancel_clicked(GtkButton *button, gpointer user_data) {
+/* No preview may be running */
+static void scnr_close(gboolean revert) {
+	scnr_started = FALSE;
+	roi_declare_op(NULL);
+	remove_roi_callback(scnr_change_between_roi_and_image);
+	if (revert)
+		siril_preview_hide();
+	clear_backup();
+	siril_close_dialog("SCNR_dialog");
+}
+
+void apply_scnr_cancel(void) {
+	if (!siril_preview_stop())
+		return;
 	if (scnr_amend_mode) {
 		/* Leave amend mode: restore the true pixels (nothing committed).
 		 * No backup/preview machinery to tear down. */
@@ -183,16 +205,12 @@ void on_SCNR_cancel_clicked(GtkButton *button, gpointer user_data) {
 		siril_close_dialog("SCNR_dialog");
 		return;
 	}
-	roi_declare_op(NULL);
+	if (scnr_started)
+		scnr_close(TRUE);
+}
 
-	if (siril_toggle_get_active(GTK_WIDGET(scnr_roi_preview))) {
-		copy_backup_to_gfit();
-		gfit_modified_update_gui();
-	}
-
-	clear_backup();
-	remove_roi_callback(scnr_change_between_roi_and_image);
-	siril_close_dialog("SCNR_dialog");
+void on_SCNR_cancel_clicked(GtkButton *button, gpointer user_data) {
+	apply_scnr_cancel();
 }
 
 void on_SCNR_Apply_clicked(GtkButton *button, gpointer user_data) {
@@ -217,28 +235,11 @@ void on_SCNR_Apply_clicked(GtkButton *button, gpointer user_data) {
 	gboolean preserve = siril_toggle_get_active(GTK_WIDGET(scnr_preserve_light));
 	double amount = gtk_range_get_value(GTK_RANGE(scnr_scale));
 
-	if (processing_is_job_active()) {
-		PRINT_ANOTHER_THREAD_RUNNING;
-		return;
-	}
+	if (siril_toggle_get_active(GTK_WIDGET(scnr_roi_preview)))
+		copy_backup_to_gfit();
 
-	gboolean is_preview = ((GtkWidget*) button == GTK_WIDGET(scnr_roi_preview));
-
-	if (is_preview) {
-		scnr_process_with_worker(type, amount, preserve, TRUE);
-	} else {
-		if (siril_toggle_get_active(GTK_WIDGET(scnr_roi_preview))) {
-			copy_backup_to_gfit();
-		}
-
-		set_cursor_waiting(TRUE);
-		scnr_process_with_worker(type, amount, preserve, FALSE);
-
-		clear_backup();
-		remove_roi_callback(scnr_change_between_roi_and_image);
-		roi_declare_op(NULL);
-		siril_close_dialog("SCNR_dialog");
-	}
+	if (!scnr_process_with_worker(type, amount, preserve, FALSE))
+		scnr_close(FALSE);	/* the worker saves the undo state itself */
 }
 
 void on_combo_scnr_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
@@ -263,12 +264,7 @@ void on_SCNR_parameter_changed(GtkWidget *widget, gpointer user_data) {
 }
 
 void on_SCNR_roi_preview_toggled(GtkToggleButton *button, gpointer user_data) {
-	cancel_pending_update();
-	if (!siril_toggle_get_active(GTK_WIDGET(button))) {
-		cancel_and_wait_for_preview();
-		siril_preview_hide();
-	} else {
-		copy_gfit_to_backup();
+	if (siril_preview_toggled(GTK_WIDGET(button))) {
 		update_image *param = malloc(sizeof(update_image));
 		param->update_preview_fn = scnr_update_preview;
 		param->show_preview = TRUE;
