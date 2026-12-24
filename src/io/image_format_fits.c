@@ -1606,6 +1606,8 @@ int readfits_partial(const char *filename, int layer, fits *fit,
 	if (do_photometry)
 		fit_get_photometry_data(fit);
 
+	if (fit->naxis == 3 && fit->naxes[2] == 1)
+		fit->naxis = 2;
 	if (fit->naxis == 2 && fit->naxes[2] == 0)
 		fit->naxes[2] = 1;	// see readfits for the explanation
 	if (layer > fit->naxes[2] - 1) {
@@ -1743,6 +1745,8 @@ int readfits_partial_all_layers(const char *filename, fits *fit, const rectangle
 		return status;
 	}
 
+	if (fit->naxis == 3 && fit->naxes[2] == 1)
+		fit->naxis = 2;
 	if (fit->naxis == 2 && fit->naxes[2] == 0)
 		fit->naxes[2] = 1;	// see readfits for the explanation
 
@@ -1835,6 +1839,8 @@ int readfits_partial_all_layers(const char *filename, fits *fit, const rectangle
 	return 0;
 }
 
+/* reads the metadata of the current HDU of fit->fptr, which stays open in all
+ * cases: the caller closes it */
 int read_fits_metadata(fits *fit) {
 	int status = 0;
 	fit->naxes[2] = 1;
@@ -1842,8 +1848,6 @@ int read_fits_metadata(fits *fit) {
 	if (status) {
 		siril_log_message(_("FITSIO error getting image parameters.\n"));
 		report_fits_error(status);
-		status = 0;
-		fits_close_file(fit->fptr, &status);
 		return 1;
 	}
 
@@ -1851,6 +1855,16 @@ int read_fits_metadata(fits *fit) {
 
 	fit->rx = fit->naxes[0];
 	fit->ry = fit->naxes[1];
+
+	if (fit->naxis == 3 && fit->naxes[2] == 1) {
+		fit->naxis = 2;	// a monochrome image
+	}
+	if (fit->naxis > 3 || (fit->naxis == 3 && fit->naxes[2] < 3)) {
+		if (fit->naxis > 3)
+			siril_log_error(_("FITS images with %d dimensions are not supported\n"), fit->naxis);
+		else siril_log_error(_("FITS images with %ld channels are not supported\n"), fit->naxes[2]);
+		return 1;
+	}
 
 	if (fit->naxis == 3 && fit->naxes[2] != 3) {
 		siril_log_warning(_("The FITS image contains more than 3 channels (%ld). Opening only the three first.\n"), fit->naxes[2]);
@@ -1867,8 +1881,6 @@ int read_fits_metadata(fits *fit) {
 	if (fit->bitpix == LONGLONG_IMG) {
 		siril_log_message(
 				_("FITS images with 64 bits signed integer per pixel.channel are not supported.\n"));
-		status = 0;
-		fits_close_file(fit->fptr, &status);
 		return -1;
 	}
 
@@ -1890,11 +1902,11 @@ static int read_fits_metadata_from_path_internal(const char *filename, fits *fit
 		return status;
 	}
 
-	read_fits_metadata(fit);
+	int retval = read_fits_metadata(fit);
 	status = 0;
 	fits_close_file(fit->fptr, &status);
 
-	return status;
+	return retval ? retval : status;
 }
 
 // for an image
@@ -2283,7 +2295,6 @@ int save_opened_fits(fits *f) {
 	default:
 		siril_log_message(_("ERROR: trying to save a FITS image "
 				"with an unsupported format (%d).\n"), f->bitpix);
-		fits_close_file(f->fptr, &status);
 		return 1;
 	}
 
