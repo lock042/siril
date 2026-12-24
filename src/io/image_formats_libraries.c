@@ -2849,7 +2849,7 @@ int readheif(const char* name, fits *fit, gboolean interactive){
 	WORD *data = NULL;
 	unsigned int nchannels = has_alpha ? 4 : 3;
 
-	data = malloc(height * width * 3 * sizeof(WORD));
+	data = malloc(npixels * 3 * sizeof(WORD));
 	if (!data) {
 		PRINT_ALLOC_ERR;
 		heif_image_handle_release(handle);
@@ -2862,46 +2862,22 @@ int readheif(const char* name, fits *fit, gboolean interactive){
 
 	gboolean threaded = !processing_in_worker_thread();
 
-	if (bit_depth > 8) { /* high bit depth */
-		const float scale = bit_depth == 10 ? 1023.f : bit_depth == 12 ? 4095.f : 65535.f;
-		WORD *buf[3] = { data, data + npixels, data + npixels * 2 };
-		const uint16_t *src = (const uint16_t*) udata;
+	/* rows can be padded: stride is the size of a row in bytes */
+	const float scale = bit_depth > 8 ? USHRT_MAX_SINGLE / (float)((1 << bit_depth) - 1) : 1.f;
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (threaded)
+#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (threaded) reduction(&&:mono)
 #endif
-		for (int row = 0; row < height; row += stride) {
-			int nrow = (row + stride > height ? height - row : stride);
-			WORD r, g, b;
-			for (int i = 0; i < width * nrow; i++) {
-				r = (int) ( ( (float) (0x0fff & (src[i * nchannels + RLAYER]))  / scale) * 65535.0f + 0.5f);
-				g = (int) ( ( (float) (0x0fff & (src[i * nchannels + GLAYER]))  / scale) * 65535.0f + 0.5f);
-				b = (int) ( ( (float) (0x0fff & (src[i * nchannels + BLAYER]))  / scale) * 65535.0f + 0.5f);
-				*buf[RLAYER]++ = r;
-				*buf[GLAYER]++ = g;
-				*buf[BLAYER]++ = b;
-				if (mono && !(r == g && r == b && g == b))
-					mono = FALSE;
+	for (int row = 0; row < height; row++) {
+		const uint8_t *src8 = udata + (size_t)row * stride;
+		const uint16_t *src16 = (const uint16_t*) src8;
+		WORD *dst = data + (size_t)row * width;
+		for (int i = 0; i < width; i++) {
+			WORD px[3];
+			for (int c = 0; c < 3; c++) {
+				px[c] = bit_depth > 8 ? roundf_to_WORD(src16[i * nchannels + c] * scale) : src8[i * nchannels + c];
+				dst[i + c * npixels] = px[c];
 			}
-		}
-	} else {
-		WORD *buf[3] = { data, data + npixels, data + npixels * 2 };
-		unsigned int nchannels = has_alpha ? 4 : 3;
-#ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (threaded)
-#endif
-		for (int row = 0; row < height; row += stride) {
-			int nrow = (row + stride > height ? height - row : stride);
-			WORD r, g, b;
-			for (int i = 0; i < width * nrow; i++) {
-				r = udata[i * nchannels + RLAYER];
-				g = udata[i * nchannels + GLAYER];
-				b = udata[i * nchannels + BLAYER];
-				*buf[RLAYER]++ = r;
-				*buf[GLAYER]++ = g;
-				*buf[BLAYER]++ = b;
-				if (mono && !(r == g && r == b && g == b))
-					mono = FALSE;
-			}
+			mono = mono && px[0] == px[1] && px[0] == px[2];
 		}
 	}
 
