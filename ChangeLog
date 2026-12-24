@@ -34,6 +34,7 @@ siril-1.5.0
 * Fixed the luminance modes of GHT with some channels unselected: the unselected channels could limit the stretch of the others
 * Fixed the RGB blend clip mode of the asinh stretch, which clipped bright coloured pixels instead of blending them
 * Fixed the window freezing during the previews of the asinh, saturation and median tools and while the median filter is applied, and previews cancelling an unrelated job that was running
+* Fixed the histogram and GHT tools keeping an outdated preview when applying, cancelling or resetting right after changing a parameter
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

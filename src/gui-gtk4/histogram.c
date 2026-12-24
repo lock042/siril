@@ -76,6 +76,10 @@ static GtkWidget *histo_amend_note = NULL;
 static gboolean histo_amend_adc = FALSE;
 
 static gboolean closing = FALSE;
+/* TRUE between histo_startup() and histo_close() */
+static gboolean started = FALSE;
+/* TRUE when gfit holds the complete preview of the last requested stretch */
+static gboolean preview_is_complete = FALSE;
 // Parameters for use in calculations
 static float _B = 0.5f, _D = 0.0f, _BP = 0.0f, _LP = 0.0f, _SP = 0.0f, _HP = 1.0f;
 static clip_mode_t _clip_mode = RGBBLEND;
@@ -234,6 +238,7 @@ static void histo_startup() {
 	 * that does not and this is a NULL deref. */
 	init_toggles();
 
+	started = TRUE;
 	set_controls_active(TRUE);
 	add_roi_callback(histo_change_between_roi_and_image);
 	/* This dialog hosts two ops; declare the one it is currently invoked
@@ -241,6 +246,7 @@ static void histo_startup() {
 	 * honest if that ever stops being true for one of them. */
 	roi_declare_op(invocation == GHT_STRETCH ? &op_desc_ghs : &op_desc_mtf);
 	copy_gfit_to_backup();
+	preview_is_complete = FALSE;
 	fit = roi_stats_source(&roi_stats_cache);
 	if (fit->naxes[2] == 3 && _payne_colourstretchmodel == COL_SAT)
 		setup_hsl();
@@ -279,6 +285,7 @@ static void histo_startup() {
 }
 
 static void histo_close(gboolean revert, gboolean update_image_if_needed, gboolean revert_icc_profile) {
+	started = FALSE;
 	if (revert) {
 
 		/* Ownership of the backups transfers to com.layers_hist[]/sat_hist;
@@ -352,6 +359,7 @@ static void histo_recompute(gboolean for_preview) {
 	set_cursor("progress");
 	gboolean auto_comp = auto_display_compensation;
 	auto_display_compensation = FALSE;
+	preview_is_complete = FALSE;
 
 	/* Re-take the region snapshot the DISPLAYED histograms are computed
 	 * from.  This is not the image the op runs on — that is always gfit,
@@ -447,9 +455,8 @@ static void histo_recompute(gboolean for_preview) {
 		args->mask_aware = TRUE;
 	}
 
-	if (args) {
-		start_in_new_thread(generic_image_worker, args);
-	}
+	if (args && !start_in_new_thread(generic_image_worker, args))
+		free_generic_img_args(args);
 }
 
 static void _init_clipped_pixels() {
@@ -973,7 +980,8 @@ static void histo_prefill_from_amend(void) {
 		siril_toggle_set_active(GTK_WIDGET(toggles[0]), do_channel[0]);
 		if (toggles[1]) siril_toggle_set_active(GTK_WIDGET(toggles[1]), do_channel[1]);
 		if (toggles[2]) siril_toggle_set_active(GTK_WIDGET(toggles[2]), do_channel[2]);
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtD")), _D);
+		/* this widget holds ln(1 + D), see on_spin_ghtD_value_changed() */
+		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtD")), log1pf(p->D));
 		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtB")), _B);
 		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtSP")), _SP);
 		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtLP")), _LP);
@@ -983,6 +991,8 @@ static void histo_prefill_from_amend(void) {
 		gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("combo_payne_colour_stretch_model")), _payne_colourstretchmodel);
 		gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("histo_clip_mode")), _clip_mode);
 		updateGHTcontrols();
+		/* the handlers of the widgets have rounded the values */
+		_B  = p->B;  _D = p->D;  _LP = p->LP;  _SP = p->SP;  _HP = p->HP;  _BP = p->BP;
 		destroy_ght_data(d);
 	}
 }
@@ -1120,7 +1130,9 @@ gboolean mtf_single_image_idle(gpointer p) {
 		gfit_modified_update_gui();
 
 		// If this was a final apply (not preview), clear backups and reinitialize
-		if (!data->is_preview) {
+		if (data->is_preview) {
+			preview_is_complete = TRUE;
+		} else if (!closing) {	/* else histo_close() has done it */
 			clear_backup();
 			clear_hist_backup();
 
@@ -1160,7 +1172,9 @@ gboolean ght_single_image_idle(gpointer p) {
 		gfit_modified_update_gui();
 
 		// If this was a final apply (not preview), clear backups and reinitialize
-		if (!data->is_preview) {
+		if (data->is_preview) {
+			preview_is_complete = TRUE;
+		} else if (!closing) {	/* else histo_close() has done it */
 			clear_backup();
 			clear_hist_backup();
 
@@ -1366,9 +1380,16 @@ void on_histogram_window_show(GtkWidget *object, gpointer user_data) {
 }
 
 gboolean on_button_histo_close_clicked(GtkButton *button, gpointer user_data) {
+	if (!siril_preview_stop())
+		return FALSE;
 	if (histo_amend_exit(FALSE, NULL))
 		return FALSE;
 	closing = TRUE;
+	/* This also handles the "hide" signal, that every way to close the dialog
+	 * triggers.  Closing twice would revert the ICC profile even after the
+	 * edition of a history step, which doesn't back it up. */
+	if (!started)
+		return FALSE;
 	set_cursor_waiting(TRUE);
 	histo_close(TRUE, TRUE, TRUE);
 	set_cursor_waiting(FALSE);
@@ -1377,6 +1398,8 @@ gboolean on_button_histo_close_clicked(GtkButton *button, gpointer user_data) {
 }
 
 void on_button_histo_reset_clicked(GtkButton *button, gpointer user_data) {
+	if (!siril_preview_stop())
+		return;
 	set_cursor_waiting(TRUE);
 	if (histo_amend_mode) {
 		/* Reset means "back to the record's recorded parameters" here. */
@@ -1411,6 +1434,14 @@ gboolean on_scale_key_release_event(GtkWidget *widget, GdkEvent *event,
 
 
 void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
+	/* The preview is kept as the result, so it must be the last one */
+	if (!siril_preview_finish())
+		return;
+	if (processing_is_job_active()) {
+		PRINT_ANOTHER_THREAD_RUNNING;
+		return;
+	}
+
 	if (histo_amend_mode) {
 		/* Serialize the current widget state through the SAME struct and
 		 * serializer the normal apply uses, then route it through the amend
@@ -1489,7 +1520,7 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 			args->seq = &com.seq;
 
 			// Close the window for sequence processing
-			histo_close(TRUE, FALSE, FALSE);
+			histo_close(TRUE, FALSE, TRUE);
 			clear_hsl();
 			siril_close_dialog("histogram_dialog");
 
@@ -1551,7 +1582,7 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 
 		// If preview is active and no ROI, the image is already stretched in gfit
 		// We just need to save undo and finalize
-		if (preview_active && !gui.roi.active) {
+		if (preview_active && !gui.roi.active && preview_is_complete) {
 			// The stretch is already applied to gfit via preview
 			// Just need to prepare undo with the backup
 
@@ -1642,20 +1673,18 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 			return;
 		}
 
-		// If preview wasn't active or ROI is active, need to apply the stretch
-		if (!preview_active || gui.roi.active) {
-			copy_backup_to_gfit();
-			if (_payne_colourstretchmodel == COL_SAT) {
-				/* The HSL buffers are consumed by the hook, indexed by the
-				 * pixel count of the fits it is handed — so they must be
-				 * sized from THAT, not from the statistics view.  Apply is
-				 * always full-image, so point `fit` at gfit before
-				 * setup_hsl(): sized from a region snapshot instead, the
-				 * hook reads past the end of every one of them. */
-				fit = gfit;
-				clear_hsl();
-				setup_hsl();
-			}
+		// Otherwise, need to apply the stretch
+		copy_backup_to_gfit();
+		if (_payne_colourstretchmodel == COL_SAT) {
+			/* The HSL buffers are consumed by the hook, indexed by the
+			 * pixel count of the fits it is handed — so they must be
+			 * sized from THAT, not from the statistics view.  Apply is
+			 * always full-image, so point `fit` at gfit before
+			 * setup_hsl(): sized from a region snapshot instead, the
+			 * hook reads past the end of every one of them. */
+			fit = gfit;
+			clear_hsl();
+			setup_hsl();
 		}
 
 		// Prepare undo state with separate ICC snapshot BEFORE applying stretch
@@ -1808,6 +1837,8 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 }
 
 void apply_histo_cancel() {
+	if (!siril_preview_stop())
+		return;
 	if (histo_amend_exit(FALSE, NULL))
 		return;
 	set_cursor_waiting(TRUE);
@@ -2337,6 +2368,8 @@ void on_payneType_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
 void on_payne_colour_stretch_model_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
 	GtkDropDown *combo = GTK_DROP_DOWN(obj);
 	(void)pspec;
+	if (!siril_preview_stop())
+		return;
 	int tmp = gtk_drop_down_get_selected(combo);
 	if (tmp == COL_SAT) {
 		if (fit->naxes[2] != 3) {
@@ -2495,11 +2528,14 @@ void on_histoHighEntry_activate(GtkEntry *entry, gpointer user_data) {
 }
 
 void on_histo_preview_toggled(GtkCheckButton *button, gpointer user_data) {
-	cancel_pending_update();
-	if (!siril_toggle_get_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("HistoCheckPreview"))))) {
-		/* if user click very fast */
-		cancel_and_wait_for_preview();
+	const gboolean show = siril_toggle_get_active(GTK_WIDGET(button));
+	if (!siril_preview_stop())
+		return;
+	if (!show) {
 		siril_preview_hide();
+		/* toggled back during the wait */
+		if (siril_toggle_get_active(GTK_WIDGET(button)))
+			on_histo_preview_toggled(button, user_data);
 	} else {
 		copy_gfit_to_backup();
 

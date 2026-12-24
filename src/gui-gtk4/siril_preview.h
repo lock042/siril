@@ -57,6 +57,9 @@ void cancel_pending_update();
  * Events are processed during the wait, so another handler may run meanwhile:
  * it gets FALSE, and must return without doing anything. */
 gboolean siril_preview_stop(void);
+/* Same, but let the previews finish, including the queued one: for dialogs
+ * that apply by keeping the preview, which must then be up to date. */
+gboolean siril_preview_finish(void);
 void set_notify_block(gboolean value);
 void notify_update(gpointer user_data);
 

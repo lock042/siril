@@ -56,7 +56,7 @@ static gboolean preview_is_active;
 static update_image *pending_preview   = NULL;
 static gboolean      preview_in_flight = FALSE;
 static gboolean      preview_job_active = FALSE;
-/* TRUE while siril_preview_stop() waits: no preview may be requested. */
+/* TRUE while siril_preview_stop() or siril_preview_finish() waits: no preview may be requested. */
 static gboolean      preview_stopping   = FALSE;
 static cmsHPROFILE preview_icc_backup = NULL;
 static fits preview_gfit_backup = { 0 };
@@ -346,15 +346,8 @@ void cancel_pending_update(void) {
 	}
 }
 
-gboolean siril_preview_stop(void) {
-	if (preview_stopping)
-		return FALSE;
-	cancel_pending_update();
-	if (!preview_in_flight)
-		return TRUE;
+static void wait_for_previews(void) {
 	preview_stopping = TRUE;
-	if (preview_job_active)
-		processing_request_cancel();
 	/* Wait for on_preview_done() rather than for the end of the job: it is
 	 * queued after the completion idle of the job, which requests a
 	 * cancellation that would otherwise hit the next job.  The main loop has to
@@ -364,6 +357,22 @@ gboolean siril_preview_stop(void) {
 			g_usleep(1000);
 	}
 	preview_stopping = FALSE;
+}
+
+gboolean siril_preview_stop(void) {
+	if (preview_stopping)
+		return FALSE;
+	cancel_pending_update();
+	if (preview_in_flight && preview_job_active)
+		processing_request_cancel();
+	wait_for_previews();
+	return TRUE;
+}
+
+gboolean siril_preview_finish(void) {
+	if (preview_stopping)
+		return FALSE;
+	wait_for_previews();
 	return TRUE;
 }
 
