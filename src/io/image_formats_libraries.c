@@ -1809,6 +1809,7 @@ int readpng(const char *name, fits* fit) {
 	switch (color_type) {
 	case PNG_COLOR_TYPE_RGB_ALPHA:
 	case PNG_COLOR_TYPE_RGB:
+	case PNG_COLOR_TYPE_PALETTE:	// converted to RGB
 		nbplanes = 3;
 		break;
 	case PNG_COLOR_TYPE_GRAY_ALPHA:
@@ -1838,7 +1839,7 @@ int readpng(const char *name, fits* fit) {
 			fit->naxis = 2;
 		else
 			fit->naxis = 3;
-		fit->bitpix = (bit_depth == 8 ? BYTE_IMG : USHORT_IMG);
+		fit->bitpix = (bit_depth == 16 ? USHORT_IMG : BYTE_IMG); // lower depths are expanded to 8
 		fit->type = DATA_USHORT;
 		fit->orig_bitpix = fit->bitpix;
 		fit->data = data;

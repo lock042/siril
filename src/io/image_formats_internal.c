@@ -664,6 +664,7 @@ int import_pnm_to_fits(const char *filename, fits *fit) {
 		fclose(file);
 		return -1;
 	}
+	fit->orig_bitpix = fit->bitpix;
 	fit->type = DATA_USHORT;
 	g_snprintf(fit->keywords.row_order, FLEN_VALUE, "%s", "TOP-DOWN");
 

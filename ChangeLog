@@ -58,6 +58,7 @@ siril-1.5.0
 * Fixed the conversion of masks from 32 to 16 bits, which gave a wrong mask
 * Fixed mask_from_channel not inverting the mask with -autostretch
 * Fixed deconvolutions reusing the previous PSF, which was upside down every other time
+* Fixed 8-bit PNM images becoming almost black when saved to JPEG or TIFF, and the loading of PNG images with a palette or less than 8 bits
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
