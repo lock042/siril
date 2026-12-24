@@ -99,6 +99,7 @@ siril-1.5.0
 * Fixed astrometric solution shifted by binning if the height is not a multiple of the factor
 * Fixed the scale of the astrometric solution of images resized with different ratios in X and Y
 * Fixed Siril closing when opening damaged JPEG files or if saving a JPEG file fails
+* Fixed savejpg saving garbage when set to export with the profile of the image
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

@@ -1604,13 +1604,13 @@ int savejpg(const char *name, fits *fit, int quality, gboolean verbose) {
 		if (save_transform) { // save_transform will be NULL if saving in the current image colorspace
 			cmsDoTransformLineStride(save_transform, buf, dest, fit->rx, fit->ry, bytesperline, bytesperline, bytesperplane, bytesperplane);
 			cmsDeleteTransform(save_transform);
+			gbuf[0] = (WORD*) dest;
+			gbuf[1] = (WORD*) dest + npixels;
+			gbuf[2] = (WORD*) dest + 2 * npixels;
+			gbuff[0] = (float*) dest;
+			gbuff[1] = (float*) dest + npixels;
+			gbuff[2] = (float*) dest + 2 * npixels;
 		}
-		gbuf[0] = (WORD*) dest;
-		gbuf[1] = (WORD*) dest + npixels;
-		gbuf[2] = (WORD*) dest + 2 * npixels;
-		gbuff[0] = (float*) dest;
-		gbuff[1] = (float*) dest + npixels;
-		gbuff[2] = (float*) dest + 2 * npixels;
 	} else if (com.pref.icc.default_to_srgb) { // Default for non-color managed files is to assume sRGB but there is a preference for this
 		profile = get_icc_profile_data(fit->naxes[2] == 1 ? com.icc.mono_out : com.icc.srgb_out, &profile_len);
 	}
