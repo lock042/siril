@@ -1916,6 +1916,52 @@ static void schedule_view_worker(struct image_view *view, int vport,
 	}
 }
 
+/* The CPU tiles are what this frame shows: have the workers rebuild the
+ * @n_work visible ones that are not up to date.  With @any_missing, returns a
+ * reference to the proxy to draw behind the tiles (NULL if there is none) and
+ * the image area it covers.  Main thread, gui.cairo_mutex not held. */
+static GdkTexture *refresh_cpu_tiles(int vport, int n_work, gboolean any_missing,
+                                     int *proxy_img_w, int *proxy_img_h) {
+	GdkTexture *proxy = NULL;
+	struct image_view *view = &gui.view[vport];
+	g_mutex_lock(&gui.cairo_mutex);
+	if (view->lazy && view->tiles && !g_atomic_int_get(&gui.suppress_drawarea_redraw)) {
+		/* Proxy backdrop only when a visible tile has NO texture at all (a
+		 * never-materialised region just revealed by a zoom/pan).  A stale or
+		 * coarse existing texture is displayed directly instead. */
+		if (any_missing) {
+			ensure_proxy(view, vport);
+			if (view->proxy) {
+				proxy = g_object_ref(view->proxy);
+				/* Up to 2^mip - 1 pixels short of the image size, which
+				 * isn't a multiple of the proxy step in general. */
+				*proxy_img_w = view->proxy_w << view->proxy_mip;
+				*proxy_img_h = view->proxy_h << view->proxy_mip;
+			}
+		}
+		schedule_view_worker(view, vport, n_work);
+	}
+	g_mutex_unlock(&gui.cairo_mutex);
+	return proxy;
+}
+
+/* The GPU drew this frame from the layers: nobody looks at the CPU tiles.  Stop
+ * the workers that may still be at them, and let go of the outdated ones, which
+ * nothing keeps up to date meanwhile: when the tiles are next needed, the proxy
+ * stands in for them rather than an old state of the image. */
+static void release_unused_cpu_tiles(int vport) {
+	struct image_view *view = &gui.view[vport];
+	g_mutex_lock(&gui.cairo_mutex);
+	if (view->lazy && view->tiles) {
+		view->vis_valid = FALSE;
+		const int n = view->tile_cols * view->tile_rows;
+		for (int i = 0; i < n; i++)
+			if (view->tiles[i].dirty)
+				tile_release(view, &view->tiles[i]);
+	}
+	g_mutex_unlock(&gui.cairo_mutex);
+}
+
 /* Stop the tile-materialisation pool and wait for its threads to leave.
  *
  * The caller MUST have suppressed redraws first (set_suppress_redraws(TRUE))
@@ -3271,9 +3317,8 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 	}
 
 	GdkTexture **tiles_snapshot = NULL;
-	GdkTexture *proxy_ref = NULL;
-	gboolean draw_proxy = FALSE;
-	int proxy_img_w = 0, proxy_img_h = 0;  /* image area the proxy covers */
+	int n_work = 0;                /* count of visible tiles dirty / missing / too coarse */
+	gboolean any_missing = FALSE;  /* a visible tile has no texture at all */
 	if (view->tiles && tile_cols > 0 && tile_rows > 0) {
 		tiles_snapshot = g_new0(GdkTexture *, tile_cols * tile_rows);
 
@@ -3287,8 +3332,6 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 		 * proxy backdrop). */
 		gboolean have_vis = FALSE;
 		int vtx0 = 0, vty0 = 0, vtx1 = 0, vty1 = 0;
-		int n_work = 0;                /* count of visible tiles dirty / missing / too coarse */
-		gboolean any_missing = FALSE;  /* a visible tile has no texture at all */
 		for (int ty = 0; ty < tile_rows; ty++) {
 			for (int tx = 0; tx < tile_cols; tx++) {
 				const int x0 = tx * tile_dim;
@@ -3330,29 +3373,6 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 		view->vis_tx0 = vtx0; view->vis_ty0 = vty0;
 		view->vis_tx1 = vtx1; view->vis_ty1 = vty1;
 		view->vis_valid = have_vis;
-
-		/* Proxy backdrop only when a visible tile has NO texture at all (a
-		 * never-materialised region just revealed by a zoom/pan).  A stale or
-		 * coarse existing texture is displayed directly instead. */
-		if (view->lazy && !suppressed && any_missing) {
-			ensure_proxy(view, vport);
-			if (view->proxy) {
-				proxy_ref = g_object_ref(view->proxy);
-				draw_proxy = TRUE;
-				/* Up to 2^mip - 1 pixels short of the image size, which
-				 * isn't a multiple of the proxy step in general. */
-				proxy_img_w = view->proxy_w << view->proxy_mip;
-				proxy_img_h = view->proxy_h << view->proxy_mip;
-			}
-		}
-
-		/* Kick the workers to (re)materialise visible tiles that are dirty,
-		 * missing, or too coarse.  No-op if not lazy or nothing needs work — so
-		 * a settled view (e.g. an overlay-only redraw such as moving the
-		 * selection) schedules no background work.  n_work caps how many
-		 * workers we spawn (no point in more workers than tiles). */
-		if (!suppressed)
-			schedule_view_worker(view, vport, n_work);
 	}
 	g_mutex_unlock(&gui.cairo_mutex);
 
@@ -3448,7 +3468,8 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 		 * the GPU compose tree cannot produce — those keep the tile
 		 * path (whose buffers come from the CPU composite remap).  A
 		 * non-chromatic stack composes to R=G=B so the GPU tree is
-		 * valid on its single B&W vport too.
+		 * valid on its single B&W vport too.  The mask vport never
+		 * shows the composite.
 		 *
 		 * All on-screen rects use sx/sy (= xx/yy * device-scale ds):
 		 * the snapshot carries a 1/ds inverse scale (above), so rect
@@ -3503,7 +3524,8 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 			 * a long layer operation holds the writer lock throughout, and
 			 * blocking here would freeze the display for its whole duration.
 			 * On contention the tile path below draws the last composite. */
-			if ((vport == RGB_VPORT || !flis_composite_is_chromatic())
+			if ((vport == RGB_VPORT
+			     || (vport != MASK_VPORT && !flis_composite_is_chromatic()))
 			    && flis_gpu_compose_compatible(com.uniq->layers)) {
 				guint canvas_w = flis_canvas_rx();
 				guint canvas_h = flis_canvas_ry();
@@ -3525,16 +3547,25 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 			flis_stack_reader_unlock();
 		}
 
-		if (!used_gpu_compose) {
+		if (used_gpu_compose) {
+			release_unused_cpu_tiles(vport);
+		} else {
+			GdkTexture *proxy_ref = NULL;
+			int proxy_img_w = 0, proxy_img_h = 0;  /* image area the proxy covers */
+			if (n_work > 0)
+				proxy_ref = refresh_cpu_tiles(vport, n_work, any_missing,
+				                              &proxy_img_w, &proxy_img_h);
+
 			/* Proxy backdrop: a single scaled-texture node covering the whole
 			 * image, drawn *under* the real tiles.  Any visible tile that hasn't
 			 * been materialised yet (fast zoom-out) shows the low-res proxy here
 			 * instead of a hole; the refine idle then paints sharp tiles over it
 			 * frame by frame.  Same widget-space rect convention as the tiles. */
-			if (draw_proxy && proxy_ref) {
+			if (proxy_ref) {
 				gtk_snapshot_append_scaled_texture(snapshot, proxy_ref, filter,
 					&GRAPHENE_RECT_INIT(0.0f, 0.0f,
 						(float)(proxy_img_w * sx), (float)(proxy_img_h * sy)));
+				g_object_unref(proxy_ref);
 			}
 
 			for (int ty = 0; ty < tile_rows; ty++) {
@@ -3567,8 +3598,6 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 		}
 		g_free(tiles_snapshot);
 	}
-	if (proxy_ref)
-		g_object_unref(proxy_ref);
 
 	/* Overlays: open a Cairo subnode covering the full widget, apply
 	 * display_matrix so overlay drawing functions operate in image-space
