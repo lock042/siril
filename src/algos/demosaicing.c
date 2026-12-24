@@ -322,7 +322,7 @@ sensor_pattern get_validated_cfa_pattern(fits *fit, gboolean force_debayer, gboo
 		pattern = get_cfa_pattern_index_from_string(fit->keywords.bayer_pattern);
 	} else
 		pattern = get_bayer_pattern(fit, force_debayer, verbose);
-	siril_log_debug("Pattern to debayer: %s (%d)\n", filter_pattern[pattern], fit->debayer_checked);
+	siril_log_debug("Pattern to debayer: %s (%d)\n", pattern == BAYER_FILTER_NONE ? "none" : filter_pattern[pattern], fit->debayer_checked);
 	return pattern;
 }
 
