@@ -9641,9 +9641,9 @@ int process_seq_merge_cfa(int nb) {
 	if (nb > startoptargs) {
 		for (int i = startoptargs; i < nb; i++) {
 			if (word[i]) {
-				if (g_str_has_prefix(word[i], "-outprefix=")) {
+				if (g_str_has_prefix(word[i], "-prefixout=") || g_str_has_prefix(word[i], "-outprefix=")) {
 					char *current = word[i], *value;
-					value = current + 8;
+					value = current + strlen("-prefixout="); // same length
 					if (value[0] == '\0') {
 						siril_log_error(_("Missing argument to %s, aborting.\n"), word[i]);
 						if (!check_seq_is_comseq(seq0))

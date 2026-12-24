@@ -88,6 +88,7 @@ siril-1.5.0
 * Fixed Siril hanging when the disk is full while writing a SER or FITS sequence
 * Fixed scripts going on after a failed conversion
 * Fixed the previous file being lost when saving a FITS image fails, for example if the disk is full
+* Fixed the -prefixout= option of seqmerge_cfa
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
