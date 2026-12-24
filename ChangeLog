@@ -115,6 +115,7 @@ siril-1.5.0
 * Fixed the memory estimation of the calibration when the masters are larger than the available memory
 * Fixed the busy cursor staying after a wrong argument of the rotate command
 * Fixed a crash of synthstar with a monochrome 32-bit image when the output is set to 16 bits
+* Fixed only the first channel of a color PSF being used when it was loaded by makepsf
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

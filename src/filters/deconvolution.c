@@ -802,6 +802,8 @@ gpointer deconvolve(gpointer p) {
 		retval = 1;
 		goto ENDDECONV;
 	}
+	if (args->psftype == PSF_PREVIOUS)	// it may have one channel or three
+		args->kchans = com.kernelchannels;
 
 	next_psf_is_previous = (args->psftype == PSF_BLIND || args->psftype == PSF_STARS) ? TRUE : FALSE;
 
