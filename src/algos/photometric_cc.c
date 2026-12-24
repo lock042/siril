@@ -866,8 +866,12 @@ static int get_pcc_white_balance_coeffs(struct photometric_cc_data *args, float 
 	//star XYZ to RGB: the SPCC source->working transform is dealt
 	//with later.
 	xyzprofile = cmsCreateXYZProfile();
-	if (fit_get_icc_profile(fit)) {
-		profile = copyICCProfile(fit_get_icc_profile(fit));
+	// when replayed, the image is a copy that doesn't have the profile of the document
+	cmsHPROFILE image_profile = fit_get_icc_profile(fit);
+	if (!image_profile)
+		image_profile = current_icc_profile();
+	if (image_profile) {
+		profile = copyICCProfile(image_profile);
 		if (!fit_icc_is_linear(fit)) {
 			siril_log_warning(_("Image color space is nonlinear. It is recommended to "
 					"apply photometric color calibration to linear images.\n"));
