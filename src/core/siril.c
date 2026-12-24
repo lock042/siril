@@ -107,6 +107,8 @@ int gaussian_blur_RT(fits *fit, double sigma, int threads) {
 		// RawTherapee gaussianBlur (mono only)
 		int rx = (int)fit->naxes[0];
 		int ry = (int)fit->naxes[1];
+		if (rx < 3 || ry < 3)	// not supported by the recursive filter
+			return 0;
 		float **src = malloc(ry * sizeof(float *));
 		if (!src) { PRINT_ALLOC_ERR; return 1; }
 		for (int k = 0; k < ry; k++) {
