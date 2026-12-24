@@ -49,6 +49,7 @@ siril-1.5.0
 * Fixed a crash of the streak detection when the image is not plate solved or has no streak
 * Fixed wrong colours when debayering CFA images after a left-right mirror, a rotation by a multiple of 90 degrees or some crops
 * Fixed extract_HaOIII with 16-bit GBRG images and images with an odd height
+* Fixed merging CFA sequences with excluded images, which mixed different images
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

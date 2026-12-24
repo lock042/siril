@@ -720,7 +720,7 @@ gint64 mergecfa_compute_size_hook(struct generic_seq_args *args, int nb_frames) 
 
 int mergecfa_image_hook(struct generic_seq_args *args, int out_index, int in_index, fits *fit, rectangle *_, int threads) {
 	fits metadata = { 0 };
-	if (seq_read_frame_metadata(args->seq, out_index, &metadata)) {
+	if (seq_read_frame_metadata(args->seq, in_index, &metadata)) {
 		siril_log_error(_("Could not load metadata\n"));
 		return 1;
 	}
@@ -730,19 +730,19 @@ int mergecfa_image_hook(struct generic_seq_args *args, int out_index, int in_ind
 	fits cfa2 = { 0 };
 	fits cfa3 = { 0 };
 	fits *out = { 0 };
-	retval = seq_read_frame(merge_cfa_args->seq1, out_index, &cfa1, args->seq->bitpix == 16, -1);
+	retval = seq_read_frame(merge_cfa_args->seq1, in_index, &cfa1, args->seq->bitpix == 16, -1);
 	if(retval != 0) {
-		siril_log_message(_("Image %d: error opening CFA1 file\n"), args->seq->current);
+		siril_log_message(_("Image %d: error opening CFA1 file\n"), in_index + 1);
 		goto CLEANUP_MERGECFA;
 	}
-	retval = seq_read_frame(merge_cfa_args->seq2, out_index, &cfa2, args->seq->bitpix == 16, -1);
+	retval = seq_read_frame(merge_cfa_args->seq2, in_index, &cfa2, args->seq->bitpix == 16, -1);
 	if(retval != 0) {
-		siril_log_message(_("Image %d: error opening CFA2 file\n"), args->seq->current);
+		siril_log_message(_("Image %d: error opening CFA2 file\n"), in_index + 1);
 		goto CLEANUP_MERGECFA;
 	}
-	retval = seq_read_frame(merge_cfa_args->seq3, out_index, &cfa3, args->seq->bitpix == 16, -1);
+	retval = seq_read_frame(merge_cfa_args->seq3, in_index, &cfa3, args->seq->bitpix == 16, -1);
 	if(retval != 0) {
-		siril_log_message(_("Image %d: error opening CFA3 file\n"), args->seq->current);
+		siril_log_message(_("Image %d: error opening CFA3 file\n"), in_index + 1);
 		goto CLEANUP_MERGECFA;
 	}
 	out = merge_cfa(fit, &cfa1, &cfa2, &cfa3, merge_cfa_args->pattern);
