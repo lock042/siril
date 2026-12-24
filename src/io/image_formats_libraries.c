@@ -1385,8 +1385,18 @@ int readjpg(const char* name, fits *fit){
 			 * offsets +1/+2 would over-read the scanline. Replicate the single
 			 * channel into R/G/B instead. */
 			WORD r = pJpegBuffer[0][cinfo.output_components * i + 0];
+			if (cinfo.output_components == 4) {
+				/* CMYK, that libjpeg doesn't convert. Adobe files are inverted */
+				const JSAMPLE *cmyk = pJpegBuffer[0] + 4 * i;
+				const int inv = cinfo.saw_Adobe_marker ? 0 : UCHAR_MAX;
+				const int k = abs(inv - cmyk[3]);
+				*buf[RLAYER]++ = abs(inv - cmyk[0]) * k / UCHAR_MAX;
+				*buf[GLAYER]++ = abs(inv - cmyk[1]) * k / UCHAR_MAX;
+				*buf[BLAYER]++ = abs(inv - cmyk[2]) * k / UCHAR_MAX;
+				continue;
+			}
 			*buf[RLAYER]++ = r;
-			if (cinfo.output_components >= 3) {
+			if (cinfo.output_components == 3) {
 				*buf[GLAYER]++ = pJpegBuffer[0][cinfo.output_components * i + 1];
 				*buf[BLAYER]++ = pJpegBuffer[0][cinfo.output_components * i + 2];
 			} else {
@@ -1410,6 +1420,14 @@ int readjpg(const char* name, fits *fit){
 	siril_log_message(_("JPEG ICC profile support unavailable, assuming sRGB.\n"));
 #endif
 
+	const int nb_channels = cinfo.output_components >= 3 ? 3 : 1;
+	if (cinfo.output_components == 4 && EmbedBuffer) {
+		// this is the profile of the CMYK data
+		free(EmbedBuffer);
+		EmbedBuffer = NULL;
+		EmbedLen = 0;
+	}
+
 	fclose(f);
 	jpeg_finish_decompress(&cinfo);
 	jpeg_destroy_decompress(&cinfo);
@@ -1419,7 +1437,7 @@ int readjpg(const char* name, fits *fit){
 	set_all_keywords_default(fit);
 
 	fit->bitpix = fit->orig_bitpix = BYTE_IMG;
-	if (cinfo.output_components == 1)
+	if (nb_channels == 1)
 		fit->naxis = 2;
 	else
 		fit->naxis = 3;
@@ -1427,7 +1445,7 @@ int readjpg(const char* name, fits *fit){
 	fit->ry = cinfo.output_height;
 	fit->naxes[0] = cinfo.output_width;
 	fit->naxes[1] = cinfo.output_height;
-	fit->naxes[2] = cinfo.output_components;
+	fit->naxes[2] = nb_channels;
 	fit->data = data;
 	fit->pdata[RLAYER] = fit->data;
 	fit->pdata[GLAYER] = fit->data + npixels;
@@ -1447,7 +1465,7 @@ int readjpg(const char* name, fits *fit){
 			basename, fit->naxes[2], fit->rx, fit->ry);
 	g_free(basename);
 
-	return cinfo.output_components;
+	return nb_channels;
 }
 
 int savejpg(const char *name, fits *fit, int quality, gboolean verbose) {
