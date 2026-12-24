@@ -555,14 +555,14 @@ int generate_synthstars(fits *fit) {
 			R = (float*) calloc(npixels, sizeof(float));
 			G = (float*) calloc(npixels, sizeof(float));
 			B = (float*) calloc(npixels, sizeof(float));
-#ifdef _OPENMP
-#pragma omp parallel num_threads(com.max_thread) if (com.max_thread > 1)
-{
-#endif
 			float bufmaxx = 1.f;
 			for (size_t i = 0; i < npixels; i++)
 				if (Lsynth[i] > bufmaxx)
 					bufmaxx = Lsynth[i];
+#ifdef _OPENMP
+#pragma omp parallel num_threads(com.max_thread) if (com.max_thread > 1)
+{
+#endif
 #ifdef _OPENMP
 #pragma omp for simd schedule(static)
 #endif

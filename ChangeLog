@@ -92,6 +92,7 @@ siril-1.5.0
 * Fixed ght refusing negative values for -B=
 * Fixed crash with SER files without timestamps
 * Fixed overlap normalization failing with 16-bit images having pixels above 32767
+* Fixed uneven brightness that could happen with synthstar on color images
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
