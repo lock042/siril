@@ -768,8 +768,8 @@ fits *nde_edit_target_fits(gint item_id) {
 /* Shared core of amend (new_params != NULL) and delete (new_params == NULL).
  * Conductor context: the caller holds SLOT_REPLAY, so capture, undo and
  * python cannot interleave with the replay or the commit. */
-/* Checkpoint-built replay results carry pixels + WCS only (nde_snap stores
- * no header text, keywords or HISTORY).  A history edit rewrites pixel
+/* Checkpoint-built replay results carry pixels, WCS and a few keywords only
+ * (nde_snap stores no header text, other keywords or HISTORY).  A history edit rewrites pixel
  * parameters, not the document's identity: after a commit swap, move the
  * pre-edit metadata (keywords, header text, unknown keys, FITS HISTORY)
  * from the superseded fits back onto the target, keeping the REPLAYED WCS
@@ -796,6 +796,17 @@ void nde_commit_restore_metadata(fits *target, fits *old) {
 	wcs_info replay_wcsdata      = target->keywords.wcsdata;
 	struct wcsprm *replay_wcslib = target->keywords.wcslib;
 	double replay_flen           = target->keywords.focal_length;
+	/* Same for the keywords that the steps change with the pixels: deleting a
+	 * mirror or a binning has to undo its effect on them.  The pixel size can
+	 * be set by hand, so it only follows the binning. */
+	const gboolean replay_keys   = nde_keywords_known(target);
+	nde_keywords replayed, kept;
+	nde_keywords_get(&replayed, target);
+	nde_keywords_get(&kept, old);
+	if (replayed.binning_x == kept.binning_x && replayed.binning_y == kept.binning_y) {
+		replayed.pixel_size_x = kept.pixel_size_x;
+		replayed.pixel_size_y = kept.pixel_size_y;
+	}
 	fkeywords rich = old->keywords;
 	old->keywords = target->keywords;         /* replay-minimal set... */
 	/* ...plus whichever WCS is being superseded (none, when we keep @rich's). */
@@ -806,6 +817,8 @@ void nde_commit_restore_metadata(fits *target, fits *old) {
 		target->keywords.wcslib       = replay_wcslib;
 		target->keywords.focal_length = replay_flen;
 	}
+	if (replay_keys)
+		nde_keywords_set(&replayed, target);
 
 	char *h = target->header;
 	target->header = old->header;

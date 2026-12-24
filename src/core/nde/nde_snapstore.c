@@ -63,6 +63,7 @@ struct nde_snap {
 	wcs_info   wcsdata;
 	wcsprm_t  *wcslib;        /* deep copy; freed with the snapshot */
 	double     focal_length;
+	nde_keywords keys;
 	/* Where the pixels sat on the canvas.  Inside the snapshot, not beside it:
 	 * a stored value and its position have exactly one lifetime, so nothing has
 	 * to keep two tables in step (nde_state.h). */
@@ -189,6 +190,7 @@ nde_snap *nde_snap_create(const nde_state *st) {
 			siril_log_debug("nde snapstore: could not copy wcslib struct\n");
 	}
 	s->focal_length = src->keywords.focal_length;
+	nde_keywords_get(&s->keys, src);
 	s->pos_x        = st->pos_x;
 	s->pos_y        = st->pos_y;
 	s->has_pos      = st->has_pos;
@@ -256,6 +258,7 @@ nde_state *nde_snap_read(const nde_snap *s) {
 		reset_wcsdata(out);
 	}
 	out->keywords.focal_length = s->focal_length;
+	nde_keywords_set(&s->keys, out);
 	return s->has_pos ? nde_state_new_at(out, s->pos_x, s->pos_y)
 	                  : nde_state_new(out);
 }
@@ -273,6 +276,7 @@ int nde_snap_read_into(const nde_snap *s, fits *dst) {
 	dst->naxis = s->nchans == 1 ? 2 : 3;
 	dst->type = s->type;
 	dst->orig_bitpix = s->orig_bitpix;
+	nde_keywords_set(&s->keys, dst);
 
 	if (s->type == DATA_USHORT) {
 		WORD *newdata = realloc(dst->data, s->bytes);

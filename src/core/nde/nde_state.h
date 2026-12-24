@@ -76,6 +76,23 @@ nde_state *nde_state_new_at(fits *pix_taken, gint pos_x, gint pos_y);
 /** Free @s and the pixels it owns.  NULL-safe. */
 void nde_state_free(nde_state *s);
 
+/** The header keywords that some operations read or change along with the pixels:
+ *  row order, CFA pattern, camera, binning and pixel size.  They belong to the
+ *  value of an item like its WCS does. */
+typedef struct {
+	char row_order[72], bayer_pattern[72], instrume[72];
+	int bayer_xoffset, bayer_yoffset;
+	unsigned int binning_x, binning_y;
+	double pixel_size_x, pixel_size_y;
+} nde_keywords;
+
+void nde_keywords_get(nde_keywords *k, const fits *src);
+void nde_keywords_set(const nde_keywords *k, fits *dst);
+
+/** FALSE if @f says nothing about them: a state that was rendered (merge), or
+ *  one saved before they were kept. */
+gboolean nde_keywords_known(const fits *f);
+
 /** Hand the pixels out and free the wrapper — for a caller that wants only
  *  the image and has no use for the position.  NULL-safe (returns NULL). */
 fits *nde_state_release(nde_state *s);

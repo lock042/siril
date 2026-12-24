@@ -1862,6 +1862,17 @@ static void read_orig_bitpix_key(fitsfile *fptr, fits *f) {
         f->orig_bitpix = obp;
 }
 
+/* Files written before the states kept them have none of these keywords: the
+ * ones of the layer are the best available answer. */
+static void nde_seed_keywords(fits *f, gint item_id) {
+    const flis_layer_t *lay = flis_layer_get_by_id(item_id);
+    if (nde_keywords_known(f) || !lay || !lay->fit)
+        return;
+    nde_keywords keys;
+    nde_keywords_get(&keys, lay->fit);
+    nde_keywords_set(&keys, f);
+}
+
 /* Write @f as one NDE_BASE image HDU tagged with @item_id.  @f must carry a
  * valid pixel buffer.  Compression is assumed already set to lossless. */
 /* @pos_x/@pos_y (when @has_pos) are the layer's position at baseline time —
@@ -3427,6 +3438,7 @@ int load_flis(const gchar *filename) {
     if (nde_baselines) {
         for (guint i = 0; i < nde_baselines->len; i++) {
             nde_base_load_t *b = g_ptr_array_index(nde_baselines, i);
+            nde_seed_keywords(b->fit, b->item_id);
             nde_state st = { .pix = b->fit, .pos_x = b->pos_x,
                              .pos_y = b->pos_y, .has_pos = b->has_pos };
             nde_checkpoint_baseline_adopt(&st, b->item_id);
@@ -3440,6 +3452,7 @@ int load_flis(const gchar *filename) {
     if (nde_ckpts) {
         for (guint i = 0; i < nde_ckpts->len; i++) {
             nde_ckpt_load_t *c = g_ptr_array_index(nde_ckpts, i);
+            nde_seed_keywords(c->fit, c->item_id);
             nde_state st = { .pix = c->fit, .pos_x = c->pos_x,
                              .pos_y = c->pos_y, .has_pos = c->has_pos };
             nde_checkpoint_output_adopt(&st, c->record_id, c->item_id);

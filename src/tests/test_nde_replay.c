@@ -2855,6 +2855,53 @@ Test(nde_replay, rotating_the_layers_with_the_canvas_replays) {
 	gfit = NULL;
 }
 
+/* The keywords that go with the pixels follow the history: a CFA image is still
+ * one when replayed, and deleting a mirror or a binning undoes their effect. */
+Test(nde_replay, keywords_follow_the_history) {
+	flis_layer_t *lay = canvas_fixture();
+	fkeywords *kw = &lay->fit->keywords;
+	strcpy(kw->row_order, "TOP-DOWN");
+	strcpy(kw->bayer_pattern, "RGGB");
+	strcpy(kw->instrume, "camera");
+	kw->binning_x = kw->binning_y = 1;
+	kw->pixel_size_x = kw->pixel_size_y = 3.76;
+	struct mirror_args *ma = calloc(1, sizeof(*ma));
+	ma->x_axis = TRUE;
+	cr_assert_eq(apply_op_real(&op_desc_mirrorx, ma), 0);
+	cr_assert_str_eq(lay->fit->keywords.row_order, "BOTTOM-UP");
+	struct binning_args *ba = calloc(1, sizeof(*ba));
+	ba->factor = 2;
+	ba->mean = TRUE;
+	cr_assert_eq(apply_op_real(&op_desc_binning, ba), 0);
+	cr_assert_eq(lay->fit->keywords.binning_x, 2u);
+	cr_assert_float_eq(lay->fit->keywords.pixel_size_x, 7.52, 1e-6);
+
+	gchar *err = NULL;
+	fits *replayed = NULL;
+	nde_chain *chain = nde_chain_build(lay->item_id);
+	cr_assert(reserve_thread());
+	replayed = nde_chain_replay(chain, &err);
+	unreserve_thread();
+	nde_chain_free(chain);
+	cr_assert_not_null(replayed, "%s", err ? err : "?");
+	cr_assert_str_eq(replayed->keywords.row_order, "BOTTOM-UP");
+	cr_assert_str_eq(replayed->keywords.instrume, "camera");
+	cr_assert_str_neq(replayed->keywords.bayer_pattern, "");
+	clearfits(replayed);
+	free(replayed);
+
+	cr_assert(reserve_thread());
+	cr_assert(nde_delete_execute(last_record_of("geometry.binning"), &err), "%s", err ? err : "?");
+	cr_assert(nde_delete_execute(last_record_of("geometry.mirrorx"), &err), "%s", err ? err : "?");
+	unreserve_thread();
+	cr_assert_str_eq(lay->fit->keywords.row_order, "TOP-DOWN");
+	cr_assert_str_eq(lay->fit->keywords.bayer_pattern, "RGGB");
+	cr_assert_eq(lay->fit->keywords.binning_x, 1u);
+	cr_assert_float_eq(lay->fit->keywords.pixel_size_x, 3.76, 1e-6);
+	nde_history_attach(NULL);
+	gfit = NULL;
+}
+
 /* A canvas change is repeated only for the layers whose history had begun. */
 Test(nde_replay, a_canvas_change_before_the_first_step_is_not_repeated) {
 	flis_layer_t *lay = canvas_fixture();

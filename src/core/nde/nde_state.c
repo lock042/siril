@@ -59,3 +59,36 @@ fits *nde_state_release(nde_state *s) {
 	g_free(s);
 	return pix;
 }
+
+G_STATIC_ASSERT(sizeof(((nde_keywords *)0)->row_order) >= FLEN_VALUE);
+
+void nde_keywords_get(nde_keywords *k, const fits *src) {
+	const fkeywords *s = &src->keywords;
+	g_strlcpy(k->row_order, s->row_order, FLEN_VALUE);
+	g_strlcpy(k->bayer_pattern, s->bayer_pattern, FLEN_VALUE);
+	g_strlcpy(k->instrume, s->instrume, FLEN_VALUE);
+	k->bayer_xoffset = s->bayer_xoffset;
+	k->bayer_yoffset = s->bayer_yoffset;
+	k->binning_x = s->binning_x;
+	k->binning_y = s->binning_y;
+	k->pixel_size_x = s->pixel_size_x;
+	k->pixel_size_y = s->pixel_size_y;
+}
+
+void nde_keywords_set(const nde_keywords *k, fits *dst) {
+	fkeywords *d = &dst->keywords;
+	g_strlcpy(d->row_order, k->row_order, FLEN_VALUE);
+	g_strlcpy(d->bayer_pattern, k->bayer_pattern, FLEN_VALUE);
+	g_strlcpy(d->instrume, k->instrume, FLEN_VALUE);
+	d->bayer_xoffset = k->bayer_xoffset;
+	d->bayer_yoffset = k->bayer_yoffset;
+	d->binning_x = k->binning_x;
+	d->binning_y = k->binning_y;
+	d->pixel_size_x = k->pixel_size_x;
+	d->pixel_size_y = k->pixel_size_y;
+}
+
+gboolean nde_keywords_known(const fits *f) {
+	return f->keywords.row_order[0] || f->keywords.bayer_pattern[0] ||
+	       f->keywords.instrume[0];
+}
