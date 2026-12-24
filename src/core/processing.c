@@ -1588,6 +1588,45 @@ static inline void blend_fits_with_mask(fits* fit, fits* orig) {
 }
 FAST_MATH_POP
 
+/* Blend the result of an operation, in fit, with the original image according
+ * to the mask of fit.  The operation may have changed the type of the image:
+ * the original pixels are then converted, in a copy as others may be reading
+ * them. */
+static int apply_mask_to_result(fits *fit, fits *orig) {
+	if (!fit->mask || !fit->mask->data)
+		return 0;
+	if (fit->rx != orig->rx || fit->ry != orig->ry || fit->naxes[2] != orig->naxes[2]) {
+		siril_log_error(_("The operation changed the size of the image, the mask can't be applied\n"));
+		return 1;
+	}
+	if (fit->type == orig->type) {
+		blend_fits_with_mask(fit, orig);
+		return 0;
+	}
+
+	size_t npixels = orig->naxes[0] * orig->naxes[1], ndata = npixels * orig->naxes[2];
+	fits converted = { 0 };
+	converted.type = fit->type;
+	if (fit->type == DATA_FLOAT)
+		converted.fdata = orig->orig_bitpix == BYTE_IMG ?
+			ushort8_buffer_to_float(orig->data, ndata) :
+			ushort_buffer_to_float(orig->data, ndata);
+	else converted.data = float_buffer_to_ushort(orig->fdata, ndata);
+	if (!converted.fdata && !converted.data) {
+		PRINT_ALLOC_ERR;
+		return 1;
+	}
+	for (int chan = 0; chan < orig->naxes[2]; chan++) {
+		if (fit->type == DATA_FLOAT)
+			converted.fpdata[chan] = converted.fdata + chan * npixels;
+		else converted.pdata[chan] = converted.data + chan * npixels;
+	}
+	blend_fits_with_mask(fit, &converted);
+	free(converted.fdata);
+	free(converted.data);
+	return 0;
+}
+
 /** Main generic image worker function
  * Works with a single image, optionally using multiple threads for processing
  */
@@ -1745,7 +1784,8 @@ gpointer generic_image_worker(gpointer p) {
 				 * the snapshot above).  Brief reader lock just for
 				 * the blend duration. */
 				g_rw_lock_reader_lock(&gfit->rwlock);
-				blend_fits_with_mask(hook_fit, gfit);
+				if (apply_mask_to_result(hook_fit, gfit))
+					args->retval = 1;
 				g_rw_lock_reader_unlock(&gfit->rwlock);
 			} else if (orig) {
 				/* On the non-swap path orig is the pre-hook backup, allocated
@@ -1753,7 +1793,8 @@ gpointer generic_image_worker(gpointer p) {
 				 * the same condition as using_mask since hook_fit == argfit
 				 * here - so orig is non-NULL. Guard explicitly to make that
 				 * invariant safe (and silence the static-analysis null deref). */
-				blend_fits_with_mask(hook_fit, orig);
+				if (apply_mask_to_result(hook_fit, orig))
+					args->retval = 1;
 			}
 		}
 
