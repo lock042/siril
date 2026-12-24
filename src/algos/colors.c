@@ -28,6 +28,7 @@
 #include "algos/colors.h"
 #include "algos/extraction.h"
 #include "algos/statistics.h"
+#include "core/fast_math.h"
 #include "core/icc_profile.h"
 #include "core/nde/nde_history.h"
 #include "core/op_descriptors.h"
@@ -334,8 +335,8 @@ void rgb_to_hsl(double r, double g, double b, double *h, double *s, double *l) {
 }
 
 void rgb_to_hslf(float r, float g, float b, float *h, float *s, float *l) {
-    float v = fmaxf(fmaxf(r, g), b);
-    float m = fminf(fminf(r, g), b);
+    float v = fast_maxf(fast_maxf(r, g), b);
+    float m = fast_minf(fast_minf(r, g), b);
     float vm = v - m;
 
     *l = (m + v) / 2.0f;

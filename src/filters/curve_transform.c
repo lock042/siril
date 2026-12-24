@@ -24,6 +24,7 @@
 
 #include <glib.h>
 
+#include "core/fast_math.h"
 #include "core/nde/nde_history.h"
 #include "core/op_descriptors.h"
 #include "core/processing.h"
@@ -400,8 +401,8 @@ static inline float inv_f(float t) {
 }
 
 static inline void rgb_to_hsv(float r, float g, float b, float *h, float *s, float *v) {
-	float min_v = fminf(r, fminf(g, b));
-	float max_v = fmaxf(r, fmaxf(g, b));
+	float min_v = fast_minf(r, fast_minf(g, b));
+	float max_v = fast_maxf(r, fast_maxf(g, b));
 	float delta = max_v - min_v;
 
 	*v = max_v;
@@ -536,9 +537,9 @@ static inline float lum_mask_value(float lum, const curve_channel_config *cfg) {
 	float val = 1.0f;
 	const float k_smooth = 2.5f;
 	if (cfg->lum_min > 0.0f)
-		val = fminf(val, sigmoid(k_smooth * (lum - cfg->lum_min) / cfg->feather));
+		val = fast_minf(val, sigmoid(k_smooth * (lum - cfg->lum_min) / cfg->feather));
 	if (cfg->lum_max < 1.0f)
-		val = fminf(val, sigmoid(k_smooth * (cfg->lum_max - lum) / cfg->feather));
+		val = fast_minf(val, sigmoid(k_smooth * (cfg->lum_max - lum) / cfg->feather));
 	return val;
 }
 
@@ -548,14 +549,14 @@ float curve_lab_L_norm(float r, float g, float b) {
 	float L, A, B_val;
 	rgb_to_lab(r, g, b, &L, &A, &B_val);
 	L /= 100.0f;
-	return fmaxf(0.0f, fminf(1.0f, L));
+	return clamp01f(L);
 }
 
 float curve_lab_chroma_norm(float r, float g, float b) {
 	float L, A, B_val;
 	rgb_to_lab(r, g, b, &L, &A, &B_val);
 	float c = sqrtf(A * A + B_val * B_val) / 128.0f;
-	return fmaxf(0.0f, fminf(1.0f, c));
+	return clamp01f(c);
 }
 
 // ------------------------------------------------------------------------
@@ -607,10 +608,6 @@ static inline float apply_lut(float v, const float *lut) {
 	int idx = (int)pos;
 	float frac = pos - (float)idx;
 	return lut[idx] + (lut[idx + 1] - lut[idx]) * frac;
-}
-
-static inline float clamp01(float v) {
-	return fmaxf(0.0f, fminf(1.0f, v));
 }
 
 /* Applies the full VeraLux curve pipeline.  Channel order, luminance-mask
@@ -680,8 +677,8 @@ void apply_curve(fits *from, fits *to, struct curve_params *params, gboolean mul
 			b = (channels > 2) ? from->fpdata[2][j] : r;
 		}
 
-		r = clamp01(r);
-		if (channels > 1) { g = clamp01(g); b = clamp01(b); }
+		r = clamp01f(r);
+		if (channels > 1) { g = clamp01f(g); b = clamp01f(b); }
 		else { g = r; b = r; }
 
 		// RGB Master
@@ -723,9 +720,9 @@ void apply_curve(fits *from, fits *to, struct curve_params *params, gboolean mul
 			rgb_to_lab(r, g, b, &L, &A, &B_val);
 			float l_norm = L / 100.0f;
 			float l_new = MIX(l_norm, apply_lut(l_norm, caches[CHAN_L].lut), m);
-			L = clamp01(l_new) * 100.0f;
+			L = clamp01f(l_new) * 100.0f;
 			lab_to_rgb(L, A, B_val, &r, &g, &b);
-			r = clamp01(r); g = clamp01(g); b = clamp01(b);
+			r = clamp01f(r); g = clamp01f(g); b = clamp01f(b);
 		}
 
 		// S: HSV saturation
@@ -733,9 +730,9 @@ void apply_curve(fits *from, fits *to, struct curve_params *params, gboolean mul
 			float m = RANGE_MASK(CHAN_S);
 			float h, s, v;
 			rgb_to_hsv(r, g, b, &h, &s, &v);
-			s = clamp01(MIX(s, apply_lut(s, caches[CHAN_S].lut), m));
+			s = clamp01f(MIX(s, apply_lut(s, caches[CHAN_S].lut), m));
 			hsv_to_rgb(h, s, v, &r, &g, &b);
-			r = clamp01(r); g = clamp01(g); b = clamp01(b);
+			r = clamp01f(r); g = clamp01f(g); b = clamp01f(b);
 		}
 
 		// C: Lab chroma, scaled by C_new / C to preserve hue
@@ -744,13 +741,13 @@ void apply_curve(fits *from, fits *to, struct curve_params *params, gboolean mul
 			float L, A, B_val;
 			rgb_to_lab(r, g, b, &L, &A, &B_val);
 			float C = sqrtf(A * A + B_val * B_val);
-			float c_norm = fminf(C / 128.0f, 1.0f);
+			float c_norm = fast_minf(C / 128.0f, 1.0f);
 			float c_new_norm = MIX(c_norm, apply_lut(c_norm, caches[CHAN_C].lut), m);
 			float factor = (C > 1e-5f) ? (c_new_norm * 128.0f / C) : 1.0f;
 			A *= factor;
 			B_val *= factor;
 			lab_to_rgb(L, A, B_val, &r, &g, &b);
-			r = clamp01(r); g = clamp01(g); b = clamp01(b);
+			r = clamp01f(r); g = clamp01f(g); b = clamp01f(b);
 		}
 
 		if (r <= 0.0f) local_clipped_low++; else if (r >= 1.0f) local_clipped_high++;
@@ -815,7 +812,7 @@ static void render_lum_mask(fits *from, fits *to, const curve_channel_config *cf
 			g = (channels > 1) ? from->fpdata[1][j] : r;
 			b = (channels > 2) ? from->fpdata[2][j] : r;
 		}
-		float lum = (clamp01(r) + clamp01(g) + clamp01(b)) / 3.0f;
+		float lum = (clamp01f(r) + clamp01f(g) + clamp01f(b)) / 3.0f;
 		float m = lum_mask_value(lum, cfg);
 
 		if (to->type == DATA_USHORT) {
