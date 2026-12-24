@@ -104,6 +104,8 @@ static gchar *deconvolve_serialize(gconstpointer user) {
 	nde_kv_add_int(kv, "rl_method", p->rl_method);
 	nde_kv_add_float(kv, "stepsize", p->stepsize);
 	nde_kv_add_int(kv, "regtype", p->regtype);
+	if (p->out_depth)
+		nde_kv_add_int(kv, "depth", p->out_depth);
 	return nde_kv_end(kv);
 }
 
@@ -150,6 +152,8 @@ static gpointer deconvolve_deserialize(const gchar *blob, int version) {
 
 	gint64 i;
 	float f;
+	if (nde_kv_get_int(kv, "depth", &i) && (i == 16 || i == 32))
+		p->out_depth = (int)i;
 	if (nde_kv_get_int(kv, "nonblindtype", &i))         p->nonblindtype = (nonblind_t)i;
 	if (nde_kv_get_float(kv, "alpha", &f))              p->alpha = f;
 	if (nde_kv_get_int(kv, "finaliters", &i))           p->finaliters = (int)i;
@@ -1009,7 +1013,9 @@ gpointer deconvolve(gpointer p) {
 	if (processing_should_continue()) {
 		if (args->fit->type == DATA_FLOAT) {
 			memcpy(args->fit->fdata, args->fdata, args->ndata * sizeof(float));
-			if (com.pref.force_16bit)
+			if (!args->out_depth)
+				args->out_depth = com.pref.force_16bit ? 16 : 32;
+			if (args->out_depth == 16)
 				fit_replace_buffer(args->fit, float_buffer_to_ushort(args->fit->fdata, args->ndata), DATA_USHORT);
 			else invalidate_stats_from_fit(args->fit);
 		} else {

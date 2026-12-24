@@ -117,6 +117,7 @@ EXTERNC typedef struct estk_data {
     int           eff_ks;
     int           eff_kchans;
     orientation_t eff_orientation;  // the orientation eff_kernel is stored in
+    int           out_depth;        // 16 or 32: depth of the result from a 32-bit image; 0 = as in the preferences
 } estk_data;
 
 /* Forward declaration for sequence type (full definition in core/siril.h).
