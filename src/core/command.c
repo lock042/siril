@@ -3004,18 +3004,6 @@ int process_ccm(int nb) {
 		worker_args->command = TRUE;  // This is being called from a command
 		worker_args->command_updates_gfit = TRUE;  // We need gfit to be updated
 
-		// Build history log
-		char log[256];
-		snprintf(log, 255, "Color correction matrix applied:");
-		gfit->history = g_slist_append(gfit->history, g_strdup(log));
-		snprintf(log, 255, "[ [%.4f %.4f %.4f ] [%.4f %.4f %.4f] [%.4f %.4f %.4f ] ]",
-					args->matrix[0][0], args->matrix[0][1], args->matrix[0][2],
-					args->matrix[1][0], args->matrix[1][1], args->matrix[1][2],
-					args->matrix[2][0], args->matrix[2][1], args->matrix[2][2]);
-		gfit->history = g_slist_append(gfit->history, g_strdup(log));
-		snprintf(log, 255, "Power: %.4f", args->power);
-		gfit->history = g_slist_append(gfit->history, g_strdup(log));
-
 		free(prefix);
 
 		if (!start_in_new_thread(generic_image_worker, worker_args)) {
