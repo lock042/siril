@@ -924,7 +924,17 @@ int verbose_rotate_fast(fits *image, int angle) {
 	rectangle area = {0, 0, image->rx, image->ry};
 	GetMatrixReframe(image, area, (double)angle, 0, &target_rx, &target_ry, &H);
 
+	struct cfa_layout cfa;
+	get_cfa_layout(image, &cfa);
+
 	if (cvRotateImage(image, angle)) return 1;
+
+	/* same cases as in cvRotateImage */
+	if (angle == 90 || angle == -270)
+		transform_cfa_layout(image, &cfa, (int[]){ orig_rx - 1, 0, -1 }, (int[]){ 0, 1, 0 });
+	else if (angle == 180 || angle == -180)
+		transform_cfa_layout(image, &cfa, (int[]){ orig_rx - 1, -1, 0 }, (int[]){ orig_ry - 1, 0, -1 });
+	else transform_cfa_layout(image, &cfa, (int[]){ 0, 0, 1 }, (int[]){ orig_ry - 1, -1, 0 });
 
 	if (image->mask) {
 		// OPENCV_NEAREST is fine because we are rotating by a multiple of 90 \deg
@@ -1019,6 +1029,7 @@ void mirrorx(fits *fit, gboolean verbose) {
 	if (!strcmp(fit->keywords.row_order, "BOTTOM-UP"))
 		sprintf(fit->keywords.row_order, "TOP-DOWN");
 	else	sprintf(fit->keywords.row_order, "BOTTOM-UP");
+	fit->debayer_checked = FALSE; // the pattern now depends on the row order
 	apply_flip_to_gps_data(fit);
 
 	fit->history = g_slist_append(fit->history, g_strdup("Top-down mirror"));
@@ -1045,8 +1056,11 @@ void mirrory(fits *fit, gboolean verbose) {
 		gettimeofday(&t_start, NULL);
 	}
 
+	struct cfa_layout cfa;
+	get_cfa_layout(fit, &cfa);
 	fits_flip_top_to_bottom(fit);
 	fits_rotate_pi(fit);
+	transform_cfa_layout(fit, &cfa, (int[]){ fit->rx - 1, -1, 0 }, (int[]){ 0, 0, 1 });
 
 	if (fit->mask) {
 		// For vertical mirror: flip top-to-bottom then rotate 180
@@ -1257,6 +1271,9 @@ int crop(fits *fit, rectangle *bounds) {
 	if (wcs)
 		GetMatrixReframe(fit, *bounds, 0., 1, &target_rx, &target_ry, &H);
 
+	struct cfa_layout cfa_before;
+	get_cfa_layout(fit, &cfa_before);
+
 	if (fit->type == DATA_USHORT) {
 		if (crop_ushort(fit, bounds)) return -1;
 	} else if (fit->type == DATA_FLOAT) {
@@ -1264,6 +1281,12 @@ int crop(fits *fit, rectangle *bounds) {
 	} else {
 		return -1;
 	}
+
+	/* the selection is aligned with the pattern from the top of the image, but
+	 * the pattern of top-down images starts from the bottom: it can change if
+	 * the height of the image is not a multiple of the size of the pattern */
+	transform_cfa_layout(fit, &cfa_before, (int[]){ bounds->x, 1, 0 },
+			(int[]){ orig_ry - bounds->y - bounds->h, 0, 1 });
 
 	if (fit->mask) {
 		if (crop_mask(fit->mask, bounds, orig_rx, orig_ry)) {

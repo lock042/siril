@@ -184,6 +184,15 @@ if criterion_dep.found()
 
      test('qhy_gps_test', gps_exec)
 
+     cfa_geometry_exec = executable('cfa_geometry_test',
+                           'cfa_geometry_test.c',
+                           dependencies : [siril_dep, criterion_dep],
+                           link_args : siril_link_arg,
+                           c_args : siril_c_flag,
+                           cpp_args : siril_cpp_flag)
+
+     test('cfa_geometry_test', cfa_geometry_exec)
+
      streaks_exec = executable('streaks_test',
                            ['streaks_test.c', 'download_files.c'],
                            dependencies : [siril_dep, criterion_dep],

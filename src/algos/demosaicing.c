@@ -391,6 +391,67 @@ gboolean fit_is_cfa(fits *fit) {
 	return fit->naxes[2] == 1 && (t == 'R' || t == 'G' || t == 'B');
 }
 
+/* to call before changing the geometry of an image, see transform_cfa_layout */
+void get_cfa_layout(fits *fit, struct cfa_layout *layout) {
+	layout->size = 0;
+	if (com.pref.debayer.use_bayer_header && fit_is_cfa(fit) &&
+			get_compiled_pattern(fit, layout->color, &layout->size, FALSE))
+		layout->size = 0;
+}
+
+static gboolean pattern_gives_layout(fits *fit, const struct cfa_layout *wanted) {
+	struct cfa_layout layout;
+	get_cfa_layout(fit, &layout);
+	return layout.size == wanted->size &&
+		!memcmp(layout.color, wanted->color, wanted->size * wanted->size);
+}
+
+/* Update the CFA pattern of the header after the geometry of the image changed.
+ * from is the layout before the change. The pixel now at (x, y), in the order of
+ * the stored rows, was at column col[0] + col[1] * x + col[2] * y and at row
+ * row[0] + row[1] * x + row[2] * y. */
+void transform_cfa_layout(fits *fit, const struct cfa_layout *from, const int col[3], const int row[3]) {
+	const int n = from->size;
+	if (n == 0)
+		return;
+	struct cfa_layout to = { .size = n };
+	for (int y = 0; y < n; y++) {
+		for (int x = 0; x < n; x++) {
+			int c = (col[0] + col[1] * x + col[2] * y) % n;
+			int r = (row[0] + row[1] * x + row[2] * y) % n;
+			to.color[y * n + x] = from->color[(r < 0 ? r + n : r) * n + (c < 0 ? c + n : c)];
+		}
+	}
+
+	/* the image now has to be interpreted from its header and its new size */
+	fit->debayer_checked = FALSE;
+	fit->orig_ry = 0;
+
+	/* find the pattern that describes it, preferably the current one */
+	if (pattern_gives_layout(fit, &to))
+		return;
+	const sensor_pattern first = n == 2 ? BAYER_FILTER_MIN : XTRANS_FILTER_1;
+	const sensor_pattern last = n == 2 ? BAYER_FILTER_MAX : XTRANS_FILTER_4;
+	for (sensor_pattern p = first; p <= last; p++) {
+		update_bayer_pattern_information(fit, p);
+		if (pattern_gives_layout(fit, &to))
+			return;
+	}
+	/* a shifted X-Trans pattern also needs offsets */
+	for (sensor_pattern p = first; n == 6 && p <= last; p++) {
+		update_bayer_pattern_information(fit, p);
+		for (int i = 0; i < 36; i++) {
+			fit->keywords.bayer_xoffset = i % 6;
+			fit->keywords.bayer_yoffset = i / 6;
+			if (pattern_gives_layout(fit, &to))
+				return;
+		}
+	}
+	siril_log_warning(_("The CFA pattern of the transformed image can't be described, removing it\n"));
+	fit->keywords.bayer_pattern[0] = '\0';
+	fit->keywords.bayer_xoffset = fit->keywords.bayer_yoffset = DEFAULT_INT_VALUE;
+}
+
 /* From an area, get the area corresponding to the debayer data for all colors,
  * the dashed area below.
  * 0 1 2 3 4 5

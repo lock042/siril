@@ -47,6 +47,7 @@ siril-1.5.0
 * Fixed the median filter leaving a black border around the image
 * Fixed the mask_from_lum command, which ran mask_from_channel instead
 * Fixed a crash of the streak detection when the image is not plate solved or has no streak
+* Fixed wrong colours when debayering CFA images after a left-right mirror, a rotation by a multiple of 90 degrees or some crops
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
