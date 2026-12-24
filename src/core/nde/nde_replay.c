@@ -422,7 +422,10 @@ void nde_edit_finish(fits *target, const char *done_msg) {
 	undo_flush();
 	if (target)
 		invalidate_stats_from_fit(target);
+	/* the dialogs may be using the histograms in the GTK thread */
+	g_mutex_lock(&com.histogram_mutex);
 	gui_iface.invalidate_histogram();
+	g_mutex_unlock(&com.histogram_mutex);
 	if (is_current_image_flis())
 		gui_iface.flis_invalidate_composite();
 	edit_refresh_display();

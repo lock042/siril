@@ -138,7 +138,9 @@ static gboolean nde_edit_done_idle(gpointer p) {
 	 * with the pixel work finished, or the recomputed result stays
 	 * invisible until the next incidental remap (the "recompute runs but
 	 * nothing changes on screen" report). */
+	g_mutex_lock(&com.histogram_mutex);
 	gui_iface.invalidate_histogram();
+	g_mutex_unlock(&com.histogram_mutex);
 	if (is_current_image_flis())
 		gui_iface.flis_invalidate_composite();
 	gui_iface.remap_all_vports();
@@ -392,7 +394,10 @@ static void apv_swap_into_target(fits *target, fits *incoming) {
 	if (is_display)
 		gui_iface.set_suppress_redraws(FALSE);
 	invalidate_stats_from_fit(target);
+	/* the dialogs may be using the histograms in the GTK thread */
+	g_mutex_lock(&com.histogram_mutex);
 	gui_iface.invalidate_histogram();
+	g_mutex_unlock(&com.histogram_mutex);
 	if (is_current_image_flis())
 		gui_iface.flis_invalidate_composite();
 	if (is_display)

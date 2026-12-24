@@ -1650,7 +1650,10 @@ gboolean nde_composite_undo_execute(gint64 record_id, gchar **err) {
 	gui_iface.set_suppress_redraws(FALSE);
 	undo_flush();
 	gui_iface.flis_invalidate_composite();
+	/* the dialogs may be using the histograms in the GTK thread */
+	g_mutex_lock(&com.histogram_mutex);
 	gui_iface.invalidate_histogram();
+	g_mutex_unlock(&com.histogram_mutex);
 	siril_log_message(_("The merge was undone: %u layer(s) came back and "
 	                    "%u step(s) after it were discarded\n"),
 	                  n, discarded);
