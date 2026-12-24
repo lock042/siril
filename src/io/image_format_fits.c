@@ -2099,7 +2099,21 @@ gchar *set_right_extension(const char *name) {
 	return filename;
 }
 
-/* creates, saves and closes the file associated to f, overwriting previous  */
+/* closes and deletes the file being written after an error in savefits() */
+static void abort_savefits(fits *f, gchar *written_file, gchar *filename) {
+	int status = 0;
+	if (f->fptr)
+		fits_close_file(f->fptr, &status);
+	f->fptr = NULL;
+	if (g_unlink(written_file))
+		siril_log_debug("g_unlink() failed\n");
+	siril_log_error(_("Could not save the file %s\n"), filename);
+	g_free(written_file);
+	g_free(filename);
+}
+
+/* creates, saves and closes the file associated to f, overwriting previous.
+ * An existing file is only replaced when the new one is complete */
 int savefits(const char *name, fits *f) {
 	int status;
 
@@ -2114,12 +2128,16 @@ int savefits(const char *name, fits *f) {
 	gchar *filename = set_right_extension(name);
 	if (!filename) return 1;
 
-	if (g_unlink(filename))
+	gboolean replace = g_file_test(filename, G_FILE_TEST_IS_REGULAR);
+	gchar *written_file = replace ? g_strdup_printf("%s.tmp", filename) : g_strdup(filename);
+	if (g_unlink(written_file))
 		siril_log_debug("g_unlink() failed\n"); /* Delete old file if it already exists */
 
 	status = 0;
-	if (siril_fits_create_diskfile(&(f->fptr), filename, &status)) { /* create new FITS file */
+	if (siril_fits_create_diskfile(&(f->fptr), written_file, &status)) { /* create new FITS file */
 		report_fits_error(status);
+		f->fptr = NULL;
+		g_free(written_file);
 		g_free(filename);
 		return 1;
 	}
@@ -2128,22 +2146,19 @@ int savefits(const char *name, fits *f) {
 		status = siril_fits_compress(f);
 		if (status) {
 			report_fits_error(status);
-			g_free(filename);
+			abort_savefits(f, written_file, filename);
 			return 1;
 		}
 	}
 
 	if (fits_create_img(f->fptr, f->bitpix, f->naxis, f->naxes, &status)) {
 		report_fits_error(status);
-		g_free(filename);
+		abort_savefits(f, written_file, filename);
 		return 1;
 	}
 
 	if (save_opened_fits(f)) {
-		status = 0;
-		fits_close_file(f->fptr, &status);
-		f->fptr = NULL;
-		g_free(filename);
+		abort_savefits(f, written_file, filename);
 		return 1;
 	}
 
@@ -2163,17 +2178,28 @@ int savefits(const char *name, fits *f) {
 		fits_write_chksum(f->fptr, &status);
 		if (status) {
 			fits_report_error(stderr, status);
+			abort_savefits(f, written_file, filename);
 			return 1;
 		}
 	}
 
 	status = 0;
 	fits_close_file(f->fptr, &status);
-	if (!status) {
-		siril_log_message(_("Saving FITS: file %s, %ld layer(s), %ux%u pixels, %d bits\n"),
-				filename, f->naxes[2], f->rx, f->ry,
-				f->bitpix == FLOAT_IMG ? 32 : (f->bitpix == SHORT_IMG || f->bitpix == USHORT_IMG ? 16 : 8));
+	f->fptr = NULL;
+	if (status) {	// the last blocks are only written there
+		report_fits_error(status);
+		abort_savefits(f, written_file, filename);
+		return 1;
 	}
+	if (replace && g_rename(written_file, filename)) {
+		siril_log_error(_("Could not rename the file %s to %s: %s\n"), written_file, filename, g_strerror(errno));
+		abort_savefits(f, written_file, filename);
+		return 1;
+	}
+	siril_log_message(_("Saving FITS: file %s, %ld layer(s), %ux%u pixels, %d bits\n"),
+			filename, f->naxes[2], f->rx, f->ry,
+			f->bitpix == FLOAT_IMG ? 32 : (f->bitpix == SHORT_IMG || f->bitpix == USHORT_IMG ? 16 : 8));
+	g_free(written_file);
 	g_free(filename);
 	return 0;
 }
