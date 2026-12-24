@@ -578,6 +578,35 @@ int generate_synthstars(fits *fit) {
 	return 0;
 }
 
+/*****************************************************************************
+ * TODO: REVISIT IF SIRIL EVER SUPPORTS 64-BIT IMAGES (UNCLIP_COMPRESSION)
+ *
+ * This compression of the ultra-bright peaks is a compromise and not a part of
+ * the reconstruction: unclip_stars() gives the true, linear values. It is only
+ * here because of the precision needed to hold, in one image, everything from
+ * the peak of the brightest star down to the noise of a dark sky with a long
+ * integration. With a peak at 5,600 times the white level and a noise of 1e-5
+ * of it, the noise is at 2e-9 of the peak:
+ *  - 16 bits are nowhere near enough: only about 12 levels are left below the
+ *    former white level;
+ *  - 32-bit floats can store it, their precision being relative to each value,
+ *    but with little margin: their step is 6e-8 near 1, so the noise is lost in
+ *    any computation that brings the faint values near 1 (1 - x for example).
+ * 64-bit floats have a step of 1e-16 near 1, which removes the limit.
+ *
+ * The autostretch adapts to such images, but it is displayed through a table
+ * with evenly spaced entries: 2^16, or 2^17 to 2^24 with HD AutoStretch. With
+ * the same peak, a sky at 1e-3 of the white level is at entry 0.01 of 2^16, 0.2
+ * of 2^20 (HD default) and 3 of 2^24, so the table would need finer steps in
+ * the faint values.
+ *
+ * Consequence: rebuilt cores are not linear above UNCLIP_LINEAR, and should not
+ * be used for photometry.
+ *
+ * To remove it: delete this block and its only call, in
+ * reprofile_saturated_stars(), also marked UNCLIP_COMPRESSION. The image is then
+ * divided by the true peak.
+ *****************************************************************************/
 #define UNCLIP_LINEAR 5.f	// rebuilt values are linear up to this multiple of the white level
 #define UNCLIP_MAX 10.f		// and never higher than this one
 
@@ -612,6 +641,7 @@ static float compress_rebuilt_cores(float *buf[3], int nb_channels, size_t count
 	siril_log_message(_("The brightest rebuilt core is %.0f times above the white level, values above %.0f times are compressed\n"), maximum, UNCLIP_LINEAR);
 	return UNCLIP_MAX;
 }
+/********************** end of UNCLIP_COMPRESSION ****************************/
 
 // Fix up saturated stars only
 
@@ -737,6 +767,7 @@ int reprofile_saturated_stars(fits *fit) {
 				if (buf[chan][i] > bufmax)
 					bufmax = buf[chan][i];
 		if (bufmax > 1.f) {
+			// TODO: UNCLIP_COMPRESSION, to revisit with 64-bit images, see compress_rebuilt_cores()
 			bufmax = compress_rebuilt_cores(buf, nb_channels, count, bufmax);
 			float invbufmax = 1.f / bufmax;
 			siril_log_message(_("Remapping output to floating point range 0.0 to 1.0: the image is divided by %.2f\n"), bufmax);
