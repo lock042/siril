@@ -332,8 +332,8 @@ int save_kernel(gchar* filename, estk_data *args) {
 	int npixels = com.kernelsize * com.kernelsize;
 	int ndata = npixels * com.kernelchannels;
 	// Need to make a sacrificial copy of com.kernel as the save_fit data will be freed when we call clearfits
-	float* copy_kernel = malloc(ndata * com.kernelchannels * sizeof(float));
-	memcpy(copy_kernel, com.kernel, ndata * com.kernelchannels * sizeof(float));
+	float* copy_kernel = malloc(ndata * sizeof(float));
+	memcpy(copy_kernel, com.kernel, ndata * sizeof(float));
 
 	// Handle SER orientation issues, if the kernel orientation is TOP_DOWN then we need to reverse it: we always save the
 	// kernel in BOTTOM_UP orientation. Note that we don't actually change args->kernelorientation here as we are only flipping
