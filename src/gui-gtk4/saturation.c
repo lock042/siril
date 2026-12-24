@@ -61,6 +61,9 @@ static void satu_dialog_init_statics(void) {
 static double satu_amount, background_factor;
 static int satu_hue_type;
 static gboolean satu_show_preview;
+/* TRUE when gfit may hold a preview.  The amount doesn't tell: the preview of
+ * the last value may have been dropped. */
+static gboolean satu_previewed = FALSE;
 
 /* Reverse of satu_set_hues_from_types(): map a recorded (h_min,h_max) degree
  * range back to the hue-type combo index.  Falls back to Global (6) for any
@@ -100,7 +103,6 @@ static gboolean satu_apply_idle(gpointer p) {
 		gfit_modified_update_gui();
 	}
 	free_generic_img_args(args);
-	clear_backup();
 	return FALSE;
 }
 
@@ -134,10 +136,12 @@ static int satu_process_with_worker(gboolean for_preview) {
 	args->for_preview = for_preview;
 	args->mask_aware = TRUE;
 
+	if (!start_in_new_thread(generic_image_worker, args)) {
+		free_generic_img_args(args);
+		return 1;
+	}
 	if (for_preview)
-		generic_image_worker(args);
-	else
-		start_in_new_thread(generic_image_worker, args);
+		satu_previewed = TRUE;
 	return 0;
 }
 
@@ -160,6 +164,7 @@ static void satu_startup(void) {
 	roi_declare_op(&op_desc_saturation);
 	add_roi_callback(satu_change_between_roi_and_image);
 	copy_gfit_to_backup();
+	satu_previewed = FALSE;
 	satu_amount = 0.0;
 	satu_hue_type = 6;
 }
@@ -184,7 +189,7 @@ gboolean satu_open_amend(gint64 record_id) {
 static void satu_close(gboolean revert) {
 	set_cursor_waiting(TRUE);
 	if (revert) {
-		if (satu_amount != 0.0) {
+		if (satu_previewed) {
 			copy_backup_to_gfit();
 			notify_gfit_data_modified();
 			gfit_modified_update_gui();
@@ -193,12 +198,8 @@ static void satu_close(gboolean revert) {
 	roi_declare_op(NULL);
 	remove_roi_callback(satu_change_between_roi_and_image);
 	clear_backup();
+	satu_previewed = FALSE;
 	set_cursor_waiting(FALSE);
-}
-
-static void apply_satu_changes(void) {
-	gboolean status = satu_amount != 0.0;
-	satu_close(!status);
 }
 
 /* Leave amend mode: drop the backup, restore the true pixels (nothing
@@ -206,8 +207,6 @@ static void apply_satu_changes(void) {
 static gboolean satu_amend_cancel(void) {
 	if (!satu_amend_mode)
 		return FALSE;
-	cancel_pending_update();
-	cancel_and_wait_for_preview();
 	roi_declare_op(NULL);
 	remove_roi_callback(satu_change_between_roi_and_image);
 	clear_backup();
@@ -218,21 +217,18 @@ static gboolean satu_amend_cancel(void) {
 }
 
 gboolean on_satu_cancel_clicked(GtkButton *button, gpointer user_data) {
-	if (satu_amend_cancel())
-		return FALSE;
-	satu_close(TRUE);
-	siril_close_dialog("satu_dialog");
+	apply_satu_cancel();
 	return FALSE;
 }
 
 void on_satu_apply_clicked(GtkButton *button, gpointer user_data) {
+	if (!siril_preview_stop())
+		return;
 	if (satu_amend_mode) {
 		/* Serialize the widget state through the SAME struct and serializer
 		 * the normal apply uses (satu_set_hues_from_types maps the hue-type
 		 * combo to h_min/h_max exactly as satu_process_with_worker does),
 		 * then route it through the amend path. */
-		cancel_pending_update();
-		cancel_and_wait_for_preview();
 		saturation_params applied = { 0 };
 		applied.coeff = satu_amount;
 		applied.background_factor = background_factor;
@@ -251,18 +247,10 @@ void on_satu_apply_clicked(GtkButton *button, gpointer user_data) {
 	if (siril_toggle_get_active(GTK_WIDGET(satu_preview_btn)))
 		copy_backup_to_gfit();
 
-	satu_process_with_worker(FALSE);
+	if (satu_process_with_worker(FALSE))
+		return;
+	satu_close(FALSE);
 	siril_close_dialog("satu_dialog");
-}
-
-/* close-request handler: return FALSE so the window proceeds to close
- * after we've committed any pending changes. */
-gboolean on_satu_dialog_close(GtkWindow *dialog, gpointer user_data) {
-	(void)dialog; (void)user_data;
-	if (satu_amend_cancel())
-		return FALSE;
-	apply_satu_changes();
-	return FALSE;
 }
 
 void on_satu_dialog_show(GtkWidget *widget, gpointer user_data) {
@@ -318,8 +306,9 @@ void on_combo_saturation_changed(GObject *obj, GParamSpec *pspec, gpointer user_
 }
 
 void on_satu_undo_clicked(GtkButton *button, gpointer user_data) {
+	if (!siril_preview_stop())
+		return;
 	set_cursor_waiting(TRUE);
-	double prev_satu = satu_amount;
 
 	set_notify_block(TRUE);
 	gtk_range_set_value(satu_scale, 0);
@@ -328,14 +317,18 @@ void on_satu_undo_clicked(GtkButton *button, gpointer user_data) {
 	gtk_drop_down_set_selected(satu_combo, 6);
 	set_notify_block(FALSE);
 
-	if (prev_satu != 0.0) {
+	if (satu_previewed) {
 		copy_backup_to_gfit();
+		notify_gfit_data_modified();
 		gfit_modified_update_gui();
-		set_cursor_waiting(FALSE);
+		satu_previewed = FALSE;
 	}
+	set_cursor_waiting(FALSE);
 }
 
 void apply_satu_cancel(void) {
+	if (!siril_preview_stop())
+		return;
 	if (satu_amend_cancel())
 		return;
 	satu_close(TRUE);
@@ -361,13 +354,18 @@ void on_spin_satu_bkg_value_changed(GtkSpinButton *button, gpointer user_data) {
 }
 
 void on_satu_preview_toggled(GtkCheckButton *button, gpointer user_data) {
-	cancel_pending_update();
-	satu_show_preview = siril_toggle_get_active(GTK_WIDGET(button));
-	if (!satu_show_preview) {
-		cancel_and_wait_for_preview();
+	const gboolean show = siril_toggle_get_active(GTK_WIDGET(button));
+	if (!siril_preview_stop())
+		return;
+	satu_show_preview = show;
+	if (!show) {
 		copy_backup_to_gfit();
 		notify_gfit_data_modified();
 		redraw(REDRAW_ALL);
+		satu_previewed = FALSE;
+		/* toggled back during the wait */
+		if (siril_toggle_get_active(GTK_WIDGET(button)))
+			on_satu_preview_toggled(button, user_data);
 	} else {
 		copy_gfit_to_backup();
 		update_image *param = malloc(sizeof(update_image));

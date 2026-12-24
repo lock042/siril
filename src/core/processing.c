@@ -1862,6 +1862,7 @@ gpointer generic_image_worker(gpointer p) {
 	 * compiler cannot see that). */
 	gboolean using_mask = FALSE;
 	gboolean nonswap_quiesced = FALSE;
+	gboolean preview_cancelled = FALSE;
 
 	/* Suppress viewport redraws for any op that writes gfit, so partial
 	 * remap_index updates from background threads don't make it to the
@@ -2104,7 +2105,12 @@ gpointer generic_image_worker(gpointer p) {
 	/* Run the image processing hook on hook_fit (orig on the swap path,
 	 * args->fit on the non-swap path). */
 	if (args->image_hook(args, hook_fit, args->max_threads)) {
-		siril_log_error(_("%s image processing failed.\n"), args->description);
+		preview_cancelled = args->for_preview && processing_in_worker_thread()
+			&& !processing_should_continue();
+		if (preview_cancelled)
+			siril_log_debug("%s: preview cancelled\n", args->description);
+		else
+			siril_log_error(_("%s image processing failed.\n"), args->description);
 		args->retval = 1;
 	} else {
 		args->retval = 0;
@@ -2464,7 +2470,9 @@ the_end:;
 	// We do other widget updates here after the idle has been added, so that we don't get
 	// early redraws
 
-	if (retval) {
+	if (preview_cancelled) {
+		gui_iface.set_progress(PROGRESS_RESET, NULL);
+	} else if (retval) {
 		gui_iface.set_progress(PROGRESS_RESET, _("Image processing failed. Check the log."));
 	} else {
 		gui_iface.set_progress(PROGRESS_DONE, _("Image processing succeeded."));

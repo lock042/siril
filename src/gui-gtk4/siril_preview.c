@@ -56,6 +56,8 @@ static gboolean preview_is_active;
 static update_image *pending_preview   = NULL;
 static gboolean      preview_in_flight = FALSE;
 static gboolean      preview_job_active = FALSE;
+/* TRUE while siril_preview_stop() waits: no preview may be requested. */
+static gboolean      preview_stopping   = FALSE;
 static cmsHPROFILE preview_icc_backup = NULL;
 static fits preview_gfit_backup = { 0 };
 /* How gfit differs from the live backup, so a restore can be scoped to it.
@@ -124,6 +126,10 @@ static gboolean preview_post_job_callback(gpointer data G_GNUC_UNUSED) {
 /* Execute one preview update.  Always called from the GTK main thread.
  * Consumes (frees) im.                                                    */
 static void dispatch_preview(update_image *im) {
+	/* The thread refuses our job if it is busy with another one, which must
+	 * then not be mistaken for a preview: it would get cancelled. */
+	const gboolean thread_was_busy = processing_is_job_active();
+
 	lock_roi_mutex();
 
 	if (notify_is_blocked) {
@@ -156,7 +162,7 @@ static void dispatch_preview(update_image *im) {
 	unlock_roi_mutex();
 	free(im);
 
-	if (processing_is_job_active()) {
+	if (!thread_was_busy && processing_is_job_active()) {
 		/* update_preview_fn submitted an async job.  The post-job callback
 		 * will call on_preview_done() when the worker finishes.           */
 		preview_job_active = TRUE;
@@ -340,6 +346,27 @@ void cancel_pending_update(void) {
 	}
 }
 
+gboolean siril_preview_stop(void) {
+	if (preview_stopping)
+		return FALSE;
+	cancel_pending_update();
+	if (!preview_in_flight)
+		return TRUE;
+	preview_stopping = TRUE;
+	if (preview_job_active)
+		processing_request_cancel();
+	/* Wait for on_preview_done() rather than for the end of the job: it is
+	 * queued after the completion idle of the job, which requests a
+	 * cancellation that would otherwise hit the next job.  The main loop has to
+	 * run, the job may need it to refresh the display. */
+	while (preview_in_flight) {
+		if (!g_main_context_iteration(NULL, FALSE))
+			g_usleep(1000);
+	}
+	preview_stopping = FALSE;
+	return TRUE;
+}
+
 void siril_preview_hide() {
 	/* Nothing to hide when no preview is active: the backup is empty (or
 	 * stale from a failed copy), so restoring it would corrupt gfit or log
@@ -364,7 +391,7 @@ void notify_update(gpointer user_data) {
 		callback_registered = TRUE;
 	}
 
-	if (notify_is_blocked) {
+	if (notify_is_blocked || preview_stopping) {
 		free(user_data);
 		return;
 	}

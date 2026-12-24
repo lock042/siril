@@ -77,6 +77,10 @@ static void get_asinh_values(float *stretch, float *black, gboolean *rgb_space, 
 		*clipmode = (clip_mode_t)gtk_drop_down_get_selected(asinh_clipmode_combo);
 }
 
+/* TRUE when gfit may hold a preview.  The values of the widgets don't tell: the
+ * preview of the last ones may have been dropped. */
+static gboolean asinh_previewed = FALSE;
+
 /* Create and launch asinh processing */
 static int asinh_process_with_worker(gboolean for_preview) {
 	asinh_params *params = calloc(1, sizeof(asinh_params));
@@ -103,10 +107,12 @@ static int asinh_process_with_worker(gboolean for_preview) {
 	args->max_threads = com.max_thread;
 	args->for_preview = for_preview;
 
+	if (!start_in_new_thread(generic_image_worker, args)) {
+		free_generic_img_args(args);
+		return 1;
+	}
 	if (for_preview)
-		generic_image_worker(args);
-	else
-		start_in_new_thread(generic_image_worker, args);
+		asinh_previewed = TRUE;
 	return 0;
 }
 
@@ -130,16 +136,14 @@ static void asinh_startup() {
 	add_roi_callback(asinh_change_between_roi_and_image);
 	roi_declare_op(&op_desc_asinh);
 	copy_gfit_to_backup();
+	asinh_previewed = FALSE;
 }
 
 static void asinh_close(gboolean revert, gboolean revert_icc_profile) {
 	set_cursor_waiting(TRUE);
 
 	if (revert) {
-		float stretch_value, black_value;
-		get_asinh_values(&stretch_value, &black_value, NULL, NULL);
-
-		if (stretch_value != 0.0f || black_value != 0.0f) {
+		if (asinh_previewed) {
 			copy_backup_to_gfit();
 			/* Remap the Cairo display buffers from the restored gfit.
 			 * Without this the display continues to show the preview
@@ -187,25 +191,23 @@ static void asinh_close(gboolean revert, gboolean revert_icc_profile) {
 		current_image_color_manage(original_icc != NULL);
 	}
 	clear_backup();
+	asinh_previewed = FALSE;
 	set_cursor_waiting(FALSE);
 }
 
-/* Keep the existing asinhlut functions with clip_mode as parameter */
-static void apply_asinh_changes() {
+/* With both at 0 the stretch leaves the image as it is */
+static gboolean asinh_is_neutral(void) {
 	float stretch_value, black_value;
-	gboolean rgb_space;
-	get_asinh_values(&stretch_value, &black_value, &rgb_space, NULL);
-
-	gboolean changed = (stretch_value != 1.0f) || (black_value != 0.0f) || !rgb_space;
-	asinh_close(!changed, !changed);
+	get_asinh_values(&stretch_value, &black_value, NULL, NULL);
+	return stretch_value == 0.0f && black_value == 0.0f;
 }
 
 void apply_asinh_cancel() {
+	if (!siril_preview_stop())
+		return;
 	if (asinh_amend_mode) {
 		/* Leave amend mode: drop the pre-record backup and restore the
 		 * true pixels (nothing was committed). */
-		cancel_pending_update();
-		cancel_and_wait_for_preview();
 		roi_declare_op(NULL);
 		remove_roi_callback(asinh_change_between_roi_and_image);
 		clear_backup();
@@ -310,6 +312,8 @@ void on_asinh_dialog_show(GtkWidget *widget, gpointer user_data) {
 }
 
 void on_asinh_ok_clicked(GtkButton *button, gpointer user_data) {
+	if (!siril_preview_stop())
+		return;
 	if (asinh_amend_mode) {
 		/* Serialize the widget state through the SAME params struct and
 		 * serializer the normal apply uses, then route it through the
@@ -317,8 +321,6 @@ void on_asinh_ok_clicked(GtkButton *button, gpointer user_data) {
 		 * on-screen preview is discarded), then replays the edited
 		 * history — its tail replay starts from the pre-record state
 		 * this preview session deposited in the cache. */
-		cancel_pending_update();
-		cancel_and_wait_for_preview();
 		asinh_params applied = { 0 };
 		get_asinh_values(&applied.beta, &applied.offset,
 				&applied.human_luminance, &applied.clip_mode);
@@ -336,15 +338,19 @@ void on_asinh_ok_clicked(GtkButton *button, gpointer user_data) {
 	if (!check_ok_if_cfa())
 		return;
 
+	if (asinh_is_neutral()) {
+		apply_asinh_cancel();
+		return;
+	}
+
 	if (siril_toggle_get_active(GTK_WIDGET(asinh_preview_btn)))
 		copy_backup_to_gfit();
-
-	remove_roi_callback(asinh_change_between_roi_and_image);
+	else if (!is_preview_active())
+		copy_gfit_to_backup();	/* asinh_close() saves it as the undo state */
 
 	asinh_params *params = calloc(1, sizeof(asinh_params));
 	if (!params) {
 		PRINT_ALLOC_ERR;
-		add_roi_callback(asinh_change_between_roi_and_image);
 		return;
 	}
 
@@ -354,7 +360,6 @@ void on_asinh_ok_clicked(GtkButton *button, gpointer user_data) {
 	if (!args) {
 		PRINT_ALLOC_ERR;
 		free(params);
-		add_roi_callback(asinh_change_between_roi_and_image);
 		return;
 	}
 
@@ -368,19 +373,18 @@ void on_asinh_ok_clicked(GtkButton *button, gpointer user_data) {
 	args->for_preview = FALSE;
 	args->skip_generic_undo = TRUE;
 
-	start_in_new_thread(generic_image_worker, args);
+	if (!start_in_new_thread(generic_image_worker, args)) {
+		free_generic_img_args(args);
+		return;
+	}
 
-	apply_asinh_changes();
+	asinh_close(FALSE, FALSE);
 	siril_close_dialog("asinh_dialog");
 }
 
-gboolean on_asinh_dialog_close(GtkWindow *dialog, gpointer user_data) {
-	(void)dialog; (void)user_data;
-	apply_asinh_changes();
-	return FALSE;
-}
-
 void on_asinh_undo_clicked(GtkButton *button, gpointer user_data) {
+	if (!siril_preview_stop())
+		return;
 	set_notify_block(TRUE);
 	if (asinh_amend_mode) {
 		/* Reset means "back to the record's recorded parameters" here. */
@@ -409,10 +413,15 @@ void on_asinh_parameter_changed(GtkWidget *widget, gpointer user_data) {
 }
 
 void on_asinh_preview_toggled(GtkCheckButton *button, gpointer user_data) {
-	cancel_pending_update();
-	if (!siril_toggle_get_active(GTK_WIDGET(button))) {
-		cancel_and_wait_for_preview();
+	const gboolean show = siril_toggle_get_active(GTK_WIDGET(button));
+	if (!siril_preview_stop())
+		return;
+	if (!show) {
 		siril_preview_hide();
+		asinh_previewed = FALSE;
+		/* toggled back during the wait */
+		if (siril_toggle_get_active(GTK_WIDGET(button)))
+			on_asinh_preview_toggled(button, user_data);
 	} else {
 		copy_gfit_to_backup();
 

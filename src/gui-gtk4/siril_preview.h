@@ -49,6 +49,14 @@ void clear_backup();
 void siril_preview_hide();
 
 void cancel_pending_update();
+/* Drop the queued preview, cancel the one the processing thread is running for
+ * us and wait until it is over.  Jobs that are not previews are left alone.
+ * Dialogs must call this before they apply, cancel, reset or hide a preview,
+ * or it could land in gfit afterwards.  GTK main thread only.
+ *
+ * Events are processed during the wait, so another handler may run meanwhile:
+ * it gets FALSE, and must return without doing anything. */
+gboolean siril_preview_stop(void);
 void set_notify_block(gboolean value);
 void notify_update(gpointer user_data);
 
