@@ -1201,11 +1201,11 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 			// If we are headless we can't use a siril_message_dialog, so we just print the message to the log
 			if (com.headless) {
 				if (type == SIRIL_MSG_INFO)
-					siril_log_message(log_msg);
+					siril_log_message("%s", log_msg);
 				else if (type == SIRIL_MSG_WARNING)
-					siril_log_warning(log_msg);
+					siril_log_warning("%s", log_msg);
 				else if (type == SIRIL_MSG_ERROR)
-					siril_log_error(log_msg);
+					siril_log_error("%s", log_msg);
 				g_free(log_msg);
 				success = send_response(conn, STATUS_OK, NULL, 0);
 				break;
@@ -1241,7 +1241,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 				// Ensure null-terminated string for undo message
 				char* log_msg = g_strndup(payload, payload_length);
 				g_rw_lock_reader_lock(&gfit->rwlock);
-				undo_save_state(gfit, log_msg);
+				undo_save_state(gfit, "%s", log_msg);
 				g_rw_lock_reader_unlock(&gfit->rwlock);
 				g_free(log_msg);
 
