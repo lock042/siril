@@ -74,6 +74,7 @@ siril-1.5.0
 * Fixed denoise crashing on tiny images and never ending with -da3d on images without noise
 * Fixed findstar and other star commands crashing on images of one or two pixels in width or height
 * Fixed deconvolution crashing when the PSF is larger than the image, and scripts going on when it failed
+* Fixed ssr and detect_streaks crashing on black images
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

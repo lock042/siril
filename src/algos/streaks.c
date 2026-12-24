@@ -75,6 +75,10 @@ static void ssr_internal(fits *fit, int layer, double median, double bgnoise, do
 
 void simple_star_removal(fits *fit, int layer, double knoise, float *fwhm, star_finder_params *sf) {
 	imstats *stats = statistics(NULL, -1, fit, layer, NULL, STATS_BASIC, MULTI_THREADED);
+	if (!stats) {	// also for black images
+		siril_log_warning(_("No star found\n"));
+		return;
+	}
 	double median = stats->median;
 	double bgnoise = stats->bgnoise;
 	double pixvalue = stats->median + knoise * stats->bgnoise;
