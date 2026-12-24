@@ -1254,8 +1254,7 @@ static void addmax_destructor(void *p) {
 
 static int addmax_image_hook(struct generic_img_args *args, fits *fit, int threads) {
 	struct addmax_data *data = (struct addmax_data *)args->user;
-	addmax(fit, data->operand_fit);
-	return 0;
+	return addmax(fit, data->operand_fit);
 }
 
 static gchar *addmax_log_hook(gpointer p, log_hook_detail detail) {
@@ -1356,8 +1355,7 @@ static void fdiv_destructor(void *p) {
 
 static int fdiv_image_hook(struct generic_img_args *args, fits *fit, int threads) {
 	struct fdiv_data *data = (struct fdiv_data *)args->user;
-	siril_fdiv(fit, data->operand_fit, data->norm, TRUE);
-	return 0;
+	return siril_fdiv(fit, data->operand_fit, data->norm, TRUE);
 }
 
 static gchar *fdiv_log_hook(gpointer p, log_hook_detail detail) {
@@ -4918,22 +4916,22 @@ int process_resample(int nb) {
 	if (word[1][0] == '-') {
 		if (g_str_has_prefix(word[1], "-height=")) {
 			toY = g_ascii_strtoull(word[1] + 8, &end, 10);
-			if (end == word[1] + 9) {
-				siril_log_error(_("Missing argument to %s, aborting.\n"), word[1]);
+			if (end == word[1] + 8 || toY <= 0) {
+				siril_log_error(_("Invalid argument to %s, aborting.\n"), word[1]);
 				return CMD_ARG_ERROR;
 			}
 			toX = round_to_int(gfit->rx * (double)toY / gfit->ry);
 		} else if (g_str_has_prefix(word[1], "-width=")) {
 			toX = g_ascii_strtoull(word[1] + 7, &end, 10);
-			if (end == word[1]+8) {
-				siril_log_error(_("Missing argument to %s, aborting.\n"), word[1]);
+			if (end == word[1] + 7 || toX <= 0) {
+				siril_log_error(_("Invalid argument to %s, aborting.\n"), word[1]);
 				return CMD_ARG_ERROR;
 			}
 			toY = round_to_int(gfit->ry * (double)toX / gfit->rx);
 		} else if (g_str_has_prefix(word[1], "-maxdim=")) {
 			double maxdim = g_ascii_strtoull(word[1] + 8, &end, 10);
-			if (end == word[1]+9) {
-				siril_log_error(_("Missing argument to %s, aborting.\n"), word[1]);
+			if (end == word[1] + 8 || maxdim <= 0.0) {
+				siril_log_error(_("Invalid argument to %s, aborting.\n"), word[1]);
 				return CMD_ARG_ERROR;
 			}
 			if (gfit->rx > gfit->ry) {
@@ -9229,6 +9227,7 @@ int process_split(int nb){
 		free(args->channel[1]);
 		free(args->channel[2]);
 		free(args);
+		return CMD_GENERIC_ERROR;
 	}
 	return CMD_OK;
 }

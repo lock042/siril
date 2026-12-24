@@ -66,6 +66,7 @@ siril-1.5.0
 * Fixed a crash of the psf command with a channel that the image doesn't have
 * Fixed crashes when opening FITS images with 64-bit integers, more than 3 dimensions or 2 channels, and the opening of those with a single channel in 3 dimensions
 * Fixed a crash when opening CMYK JPEG images
+* Fixed failures of fdiv, addmax, split and binxy that were not reported
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

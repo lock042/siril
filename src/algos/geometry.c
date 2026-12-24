@@ -701,9 +701,7 @@ static void fit_update_buffer(fits *fit, void *newbuf, int width, int height, in
 	}
 }
 
-static void fits_binning_float(fits *fit, int bin_factor, gboolean mean) {
-	if (bin_factor == 0) // Bin 0 would be nonsensical.
-		return;
+static int fits_binning_float(fits *fit, int bin_factor, gboolean mean) {
 	int width = fit->rx;
 	int height = fit->ry;
 	int new_width = width / bin_factor;
@@ -714,7 +712,7 @@ static void fits_binning_float(fits *fit, int bin_factor, gboolean mean) {
 	float *newbuf = malloc(npixels * fit->naxes[2] * sizeof(float));
 	if (!newbuf) {
 		PRINT_ALLOC_ERR;
-		return;
+		return 1;
 	}
 
 	for (int channel = 0; channel < fit->naxes[2]; channel++) {
@@ -734,12 +732,10 @@ static void fits_binning_float(fits *fit, int bin_factor, gboolean mean) {
 		}
 	}
 	fit_update_buffer(fit, newbuf, new_width, new_height, bin_factor);
-	return;
+	return 0;
 }
 
-static void fits_binning_ushort(fits *fit, int bin_factor, gboolean mean) {
-	if (bin_factor == 0) // Bin 0 would be nonsensical.
-		return;
+static int fits_binning_ushort(fits *fit, int bin_factor, gboolean mean) {
 	int width = fit->rx;
 	int height = fit->ry;
 	int new_width = width / bin_factor;
@@ -750,7 +746,7 @@ static void fits_binning_ushort(fits *fit, int bin_factor, gboolean mean) {
 	WORD *newbuf = malloc(npixels * fit->naxes[2] * sizeof(WORD));
 	if (!newbuf) {
 		PRINT_ALLOC_ERR;
-		return;
+		return 1;
 	}
 
 	for (int channel = 0; channel < fit->naxes[2]; channel++) {
@@ -771,20 +767,30 @@ static void fits_binning_ushort(fits *fit, int bin_factor, gboolean mean) {
 		}
 	}
 	fit_update_buffer(fit, newbuf, new_width, new_height, bin_factor);
+	return 0;
 }
 
 int fits_binning(fits *fit, int factor, gboolean mean) {
+	if (factor < 1 || factor > fit->rx || factor > fit->ry) {
+		siril_log_error(_("The binning factor must be between 1 and the size of the image\n"));
+		return 1;
+	}
 	gui_iface.on_geometry_changed(); // ROI is cleared on geometry-altering operations
 	gboolean tmp_mask_active = fit->mask_active;
 	set_mask_active(fit, FALSE);
 
 	int old_rx = fit->rx;
 	int old_ry = fit->ry;
+	int retval = 1;
 
 	if (fit->type == DATA_USHORT) {
-		fits_binning_ushort(fit, factor, mean);
+		retval = fits_binning_ushort(fit, factor, mean);
 	} else if (fit->type == DATA_FLOAT) {
-		fits_binning_float(fit, factor, mean);
+		retval = fits_binning_float(fit, factor, mean);
+	}
+	if (retval) {
+		set_mask_active(fit, tmp_mask_active);
+		return retval;
 	}
 
 	apply_binning_to_gps_data(fit);

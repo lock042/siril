@@ -956,6 +956,7 @@ static gpointer extract_channels_ushort(gpointer p) {
 		args->fit->history = g_slist_append(args->fit->history, g_strdup_printf("%s", desc));
 	}
 	gboolean history_appended = FALSE;
+	int retval = 0;
 	for (int i = 0; i < 3; i++) {
 		if (args->channel[i]) {
 			update_filter_information(args->fit, add_filter_str[i], TRUE);
@@ -966,7 +967,8 @@ static gpointer extract_channels_ushort(gpointer p) {
 			args->fit->history = g_slist_append(args->fit->history, g_strdup_printf("%s %d", histstring, i));
 			history_appended = TRUE;
 			args->fit->keywords.bayer_pattern[0] = '\0'; // Mark this as no longer having a Bayer pattern
-			save1fits16(args->channel[i], args->fit, i);
+			if (save1fits16(args->channel[i], args->fit, i))
+				retval = 1;
 			update_filter_information(args->fit, fitfilter, FALSE); //reinstate original filter name
 		}
 	}
@@ -976,7 +978,7 @@ static gpointer extract_channels_ushort(gpointer p) {
 	gettimeofday(&t_end, NULL);
 	show_time(t_start, t_end);
 
-	return GINT_TO_POINTER(0);
+	return GINT_TO_POINTER(retval);
 }
 
 static gpointer extract_channels_float(gpointer p) {
@@ -1092,6 +1094,7 @@ static gpointer extract_channels_float(gpointer p) {
 		args->fit->history = g_slist_append(args->fit->history, g_strdup_printf("%s", desc));
 	}
 	gboolean history_appended = FALSE;
+	int retval = 0;
 	for (int i = 0; i < 3; i++) {
 		if (args->channel[i]) {
 			update_filter_information(args->fit, add_filter_str[i], TRUE);
@@ -1102,7 +1105,8 @@ static gpointer extract_channels_float(gpointer p) {
 			args->fit->history = g_slist_append(args->fit->history, g_strdup_printf("%s %d", histstring, i));
 			history_appended = TRUE;
 			args->fit->keywords.bayer_pattern[0] = '\0'; // Mark this as no longer having a Bayer pattern
-			save1fits32(args->channel[i], args->fit, i);
+			if (save1fits32(args->channel[i], args->fit, i))
+				retval = 1;
 			update_filter_information(args->fit, fitfilter, FALSE); //reinstate original filter name
 		}
 	}
@@ -1112,7 +1116,7 @@ static gpointer extract_channels_float(gpointer p) {
 	gettimeofday(&t_end, NULL);
 	show_time(t_start, t_end);
 
-	return GINT_TO_POINTER(0);
+	return GINT_TO_POINTER(retval);
 }
 
 // channels extraction computed in-place
