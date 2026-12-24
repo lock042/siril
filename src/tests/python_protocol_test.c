@@ -25,6 +25,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -65,7 +66,7 @@ static void setup(void) {
 
 /* Send a request and return the status of the answer, checking it's alone */
 static int request(uint8_t command, const void *payload, uint32_t length, void *data, size_t size) {
-	char buffer[256];
+	char buffer[4096];
 	CommandHeader header = { .command = command, .length = GUINT32_TO_BE(length) };
 	memcpy(buffer, &header, sizeof(header));
 	memcpy(buffer + sizeof(header), payload, length);
@@ -77,6 +78,8 @@ static int request(uint8_t command, const void *payload, uint32_t length, void *
 	ResponseHeader *response = (ResponseHeader *)answer;
 	cr_assert_eq((size_t)n, sizeof(ResponseHeader) + GUINT32_FROM_BE(response->length),
 			"%zd bytes instead of a complete answer", n);
+	if (response->status == STATUS_ERROR)
+		cr_log_info("%.*s", (int)GUINT32_FROM_BE(response->length), answer + sizeof(ResponseHeader));
 	if (data) {
 		cr_assert_eq(GUINT32_FROM_BE(response->length), size);
 		memcpy(data, answer + sizeof(ResponseHeader), size);
@@ -109,4 +112,47 @@ Test(python_protocol, a_valid_request_gets_the_pixels) {
 	cr_assert_eq(info.width, 4);
 	cr_assert_eq(info.height, 3);
 	cleanup_shm_allocation(&conn, info.shm_name);
+}
+
+/* A shared memory made by the script */
+static void share(char *name, const void *data, size_t size) {
+	snprintf(name, 256, "/siril_test_%d_%zu", (int)getpid(), size);
+	int fd = shm_open(name, O_CREAT | O_RDWR, 0600);
+	cr_assert_geq(fd, 0);
+	cr_assert_eq(ftruncate(fd, size), 0);
+	void *ptr = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	cr_assert_neq(ptr, MAP_FAILED);
+	memcpy(ptr, data, size);
+	munmap(ptr, size);
+	close(fd);
+}
+
+static int request_save(const char *filename) {
+	WORD pixels[20] = { 1, 2, 3 };
+	const char header[] = "SIMPLE  =                    T\n"
+		"BITPIX  =                   16\n"
+		"NAXIS   =                    2\n"
+		"NAXIS1  =                    5\n"
+		"NAXIS2  =                    4\n";
+	save_image_info_t info = { 0 };
+	info.width = GUINT32_TO_BE(5);
+	info.height = GUINT32_TO_BE(4);
+	info.channels = GUINT32_TO_BE(1);
+	info.image_size = GUINT64_TO_BE(sizeof(pixels));
+	info.header_size = GUINT64_TO_BE(sizeof(header));
+	share(info.image_shm_name, pixels, sizeof(pixels));
+	share(info.header_shm_name, header, sizeof(header));
+	g_strlcpy(info.filename, filename, sizeof(info.filename));
+	int status = request(CMD_SAVE_IMAGE_FILE, &info, sizeof(info), NULL, 0);
+	shm_unlink(info.image_shm_name);
+	shm_unlink(info.header_shm_name);
+	return status;
+}
+
+Test(python_protocol, a_failed_save_is_reported) {
+	gchar *filename = g_strdup_printf("%s/siril_test_%d.fit", g_get_tmp_dir(), (int)getpid());
+	cr_assert_eq(request_save(filename), STATUS_OK);
+	cr_assert_eq(unlink(filename), 0);
+	cr_assert_eq(request_save("/nonexistent/folder/file.fit"), STATUS_ERROR);
+	g_free(filename);
 }

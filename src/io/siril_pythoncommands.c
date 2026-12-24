@@ -1339,7 +1339,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 			} else {
 				g_rw_lock_writer_lock(&gfit->rwlock);
-				success = handle_set_pixeldata_request(conn, gfit, payload, payload_length);
+				success = handle_set_pixeldata_request(conn, gfit, payload, payload_length, TRUE);
 				g_rw_lock_writer_unlock(&gfit->rwlock);
 				// Writer lock must be released before dispatching the idle:
 				// update_single_image_from_gfit acquires the reader lock, which
@@ -1406,13 +1406,20 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 				break;
 			}
 			// Update the pixel data in the sequence frame fit
-			success = handle_set_pixeldata_request(conn, fit, info, sizeof(incoming_image_info_t));
+			if (!handle_set_pixeldata_request(conn, fit, info, sizeof(incoming_image_info_t), FALSE)) {
+				clearfits(fit);
+				free(fit);
+				break;
+			}
 			int writer_retval;
 			// Write the sequence frame with the provided prefix (or empty string if none)
 			char *dest = fit_sequence_get_image_filename_prefixed(&com.seq,
 					prefix, index);
 			siril_log_debug("set_seq_frame_pixeldata dest filename: %s (prefix: '%s')\n", dest, prefix);
-			fit->bitpix = fit->orig_bitpix;
+			// Keep the depth of the frame, if it's one that can be written
+			if (fit->orig_bitpix == BYTE_IMG || fit->orig_bitpix == SHORT_IMG ||
+					fit->orig_bitpix == USHORT_IMG || fit->orig_bitpix == FLOAT_IMG)
+				fit->bitpix = fit->orig_bitpix;
 			writer_retval = savefits(dest, fit);
 			free(dest);
 			if (fit->rx != com.seq.rx || fit->ry != com.seq.ry) {
@@ -1428,7 +1435,11 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 			free(fit);
 			if (writer_retval) {
 				siril_log_error(_("Error writing sequence frame %i from Python\n"), index);
+				const char* error_msg = _("Failed to write the sequence frame");
+				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
+				break;
 			}
+			success = send_response(conn, STATUS_OK, NULL, 0);
 			if (!com.headless && com.seq.current == index) {
 				gui_iface.seq_redisplay_frame(index);
 			}
@@ -2972,7 +2983,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 				int super_layer = layer;
 				if (cfa)
 					super_layer = -layer - 1;
-				imstats* stat = statistics(NULL, -1, fit, super_layer, &com.selection, STATS_MAIN, MULTI_THREADED);
+				imstats* stat = statistics(NULL, -1, fit, super_layer, NULL, STATS_MAIN, MULTI_THREADED);
 				if (!stat) {
 					siril_log_error(_("Statistics computation failed for channel %d (all nil?).\n"), layer);
 					continue;
