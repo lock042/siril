@@ -95,6 +95,7 @@ siril-1.5.0
 * Fixed uneven brightness that could happen with synthstar on color images
 * Fixed values of the tri-profile divided by 3 for a single channel
 * Fixed the reference image of registered sequences when some images failed
+* Fixed fix_xtrans crashing on cropped images and leaving the image upside down on error
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
