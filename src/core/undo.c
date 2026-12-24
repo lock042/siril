@@ -225,11 +225,32 @@ static int undo_push_to(GList **stack, fits *fit, const char *label) {
 	if (status)
 		siril_log_debug("could not copy wcslib struct\n");
 	h->focal_length = fit->keywords.focal_length;
+	h->pixel_size_x = fit->keywords.pixel_size_x;
+	h->pixel_size_y = fit->keywords.pixel_size_y;
+	h->binning_x = fit->keywords.binning_x;
+	h->binning_y = fit->keywords.binning_y;
+	h->bayer_xoffset = fit->keywords.bayer_xoffset;
+	h->bayer_yoffset = fit->keywords.bayer_yoffset;
+	g_strlcpy(h->bayer_pattern, fit->keywords.bayer_pattern, FLEN_VALUE);
+	g_strlcpy(h->row_order, fit->keywords.row_order, FLEN_VALUE);
+	h->mask_active = fit->mask_active;
 	h->icc_profile = copyICCProfile(fit->icc_profile);
 	snprintf(h->history, FLEN_VALUE, "%s", label ? label : "");
 
 	*stack = g_list_prepend(*stack, h);
 	return 0;
+}
+
+static void undo_get_keywords(fits *fit, const historic *hist) {
+	fit->keywords.focal_length = hist->focal_length;
+	fit->keywords.pixel_size_x = hist->pixel_size_x;
+	fit->keywords.pixel_size_y = hist->pixel_size_y;
+	fit->keywords.binning_x = hist->binning_x;
+	fit->keywords.binning_y = hist->binning_y;
+	fit->keywords.bayer_xoffset = hist->bayer_xoffset;
+	fit->keywords.bayer_yoffset = hist->bayer_yoffset;
+	g_strlcpy(fit->keywords.bayer_pattern, hist->bayer_pattern, FLEN_VALUE);
+	g_strlcpy(fit->keywords.row_order, hist->row_order, FLEN_VALUE);
 }
 
 static int undo_get_data_ushort(fits *fit, historic *hist) {
@@ -278,7 +299,7 @@ static int undo_get_data_ushort(fits *fit, historic *hist) {
 	} else {
 		reset_wcsdata(fit);
 	}
-	fit->keywords.focal_length = hist->focal_length;
+	undo_get_keywords(fit, hist);
 
 	full_stats_invalidation_from_fit(fit);
 	free(buf);
@@ -329,7 +350,7 @@ static int undo_get_data_float(fits *fit, historic *hist) {
 	} else {
 		reset_wcsdata(fit);
 	}
-	fit->keywords.focal_length = hist->focal_length;
+	undo_get_keywords(fit, hist);
 
 	full_stats_invalidation_from_fit(fit);
 	free(buf);
@@ -436,6 +457,8 @@ static int undo_restore(fits *fit, historic *hist) {
 	/* Restore mask data regardless of image data success/failure */
 	if (retval == 0)
 		retval = undo_get_mask_data(fit, hist);
+	if (retval == 0)
+		fit->mask_active = hist->mask_active;
 
 	return retval;
 }
@@ -531,6 +554,7 @@ int undo_display_data(int dir) {
 			/* The remap above already applied any mask tint, so only the
 			 * mask vport buffer needs refreshing. */
 			gui_iface.redraw_mask_idle(FALSE);
+			gui_iface.update_mask_enable(gfit->mask_active);
 			if (preview_was_active) {
 				g_rw_lock_reader_lock(&gfit->rwlock);
 				gui_iface.copy_gfit_to_backup();
@@ -603,6 +627,7 @@ int undo_display_data(int dir) {
 			/* The remap above already applied any mask tint, so only the
 			 * mask vport buffer needs refreshing. */
 			gui_iface.redraw_mask_idle(FALSE);
+			gui_iface.update_mask_enable(gfit->mask_active);
 			if (preview_was_active) {
 				g_rw_lock_reader_lock(&gfit->rwlock);
 				gui_iface.copy_gfit_to_backup();

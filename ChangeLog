@@ -82,6 +82,7 @@ siril-1.5.0
 * Fixed stacking ignoring some read errors
 * Fixed savejxl crashing with images containing NaN, and ignoring errors
 * Fixed undo of images larger than 2 GB
+* Fixed undo not restoring the pixel size, binning, CFA pattern and activation of the mask
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
