@@ -85,6 +85,7 @@ siril-1.5.0
 * Fixed undo not restoring the pixel size, binning, CFA pattern and activation of the mask
 * Fixed crash when stacking SER sequences with -weight=nbstack
 * Fixed registration reporting a success if the resulting sequence couldn't be written
+* Fixed Siril hanging when the disk is full while writing a SER or FITS sequence
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
