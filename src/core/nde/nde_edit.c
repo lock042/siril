@@ -1517,6 +1517,8 @@ gboolean nde_composite_undo_execute(gint64 record_id, gchar **err) {
 	}
 
 	/* The document: out with the flattened layer, back with the ones it ate. */
+	gui_iface.set_suppress_redraws(TRUE);
+	gui_iface.drain_tile_workers();
 	flis_layer_t *flat = flis_layer_get_by_id(produced);
 	if (com.uniq) {
 		com.uniq->canvas_w = st->canvas_w ? st->canvas_w : com.uniq->canvas_w;
@@ -1641,6 +1643,7 @@ gboolean nde_composite_undo_execute(gint64 record_id, gchar **err) {
 
 	uniq_set_active_layer(com.uniq, back_idx >= 0 ? back_idx : 0);
 	gfit = flis_active_layer_fit();
+	gui_iface.set_suppress_redraws(FALSE);
 	undo_flush();
 	gui_iface.flis_invalidate_composite();
 	gui_iface.invalidate_histogram();

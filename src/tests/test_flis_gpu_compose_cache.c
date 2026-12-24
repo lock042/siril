@@ -37,6 +37,7 @@ static void setup(void) {
 }
 
 static void teardown(void) {
+	flis_gpu_compose_drain();
 	flis_gpu_compose_free_all();
 	flis_test_cleanup_com();
 }
@@ -55,9 +56,29 @@ static GskRenderNode *render(guint w, guint h, float zoom) {
 	return gtk_snapshot_free_to_node(snapshot);
 }
 
+/* Wait for the bake thread to run out of work. */
+static void settle(void) {
+	for (int i = 0; i < 10000; i++) {
+		g_mutex_lock(&g_cache_mutex);
+		const gboolean running = g_bake_running;
+		g_mutex_unlock(&g_cache_mutex);
+		if (!running) return;
+		g_usleep(1000);
+	}
+	cr_assert_fail("the bake thread does not finish");
+}
+
+/* Render, let the tiles become ready, and render again: what the user ends up
+ * looking at. */
+static GskRenderNode *render_settled(guint w, guint h, float zoom) {
+	gsk_render_node_unref(render(w, h, zoom));
+	settle();
+	return render(w, h, zoom);
+}
+
 /* Largest difference, in 1/255, between the GPU tree and the CPU compositor. */
 static int difference_to_cpu(guint w, guint h) {
-	GskRenderNode *node = render(w, h, 1.f);
+	GskRenderNode *node = render_settled(w, h, 1.f);
 	cr_assert_not_null(node);
 	cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
 	cairo_t *cr = cairo_create(surface);
@@ -173,7 +194,7 @@ Test(flis_gpu_cache, visible_tiles_are_not_evicted) {
 	flis_layer_t *l[3];
 	for (int i = 0; i < 3; i++)
 		l[i] = add_word_layer(4096, 4096);
-	gsk_render_node_unref(render(4096, 4096, 1.f));
+	gsk_render_node_unref(render_settled(4096, 4096, 1.f));
 	cr_assert(g_cache_bytes > flis_cache_budget_bytes(), "fixture is too small");
 	GdkTexture *before[3][4];
 	for (int i = 0; i < 3; i++) {
@@ -181,7 +202,7 @@ Test(flis_gpu_cache, visible_tiles_are_not_evicted) {
 		for (int t = 0; t < 4; t++)
 			before[i][t] = g_object_ref(find_slot(l[i]->item_id)->tiles[t]);
 	}
-	gsk_render_node_unref(render(4096, 4096, 1.f));
+	gsk_render_node_unref(render_settled(4096, 4096, 1.f));
 	for (int i = 0; i < 3; i++)
 		for (int t = 0; t < 4; t++) {
 			cr_assert_eq(find_slot(l[i]->item_id)->tiles[t], before[i][t],
@@ -194,15 +215,152 @@ Test(flis_gpu_cache, visible_tiles_are_not_evicted) {
  * budget together, and stay while they do. */
 Test(flis_gpu_cache, zooming_out_returns_to_the_budget) {
 	flis_layer_t *a = add_word_layer(4096, 4096);
-	gsk_render_node_unref(render(4096, 4096, 1.f));
-	gsk_render_node_unref(render(4096, 4096, 0.4f));
-	cr_assert_eq(find_slot(a->item_id)->mip_stride, 1, "one layer fits: keep it");
+	gsk_render_node_unref(render_settled(4096, 4096, 1.f));
+	gsk_render_node_unref(render_settled(4096, 4096, 0.4f));
+	cr_assert_eq(slot_finest_mip(find_slot(a->item_id)), 1, "one layer fits: keep it");
 	for (int i = 0; i < 2; i++)
 		add_word_layer(4096, 4096);
-	gsk_render_node_unref(render(4096, 4096, 1.f));
-	gsk_render_node_unref(render(4096, 4096, 0.4f));
-	cr_assert_eq(find_slot(a->item_id)->mip_stride, 2);
+	gsk_render_node_unref(render_settled(4096, 4096, 1.f));
+	gsk_render_node_unref(render_settled(4096, 4096, 0.4f));
+	cr_assert_eq(slot_finest_mip(find_slot(a->item_id)), 2);
 	cr_assert(g_cache_bytes <= flis_cache_budget_bytes());
+}
+
+/* A frame does not wait for full-resolution tiles: a missing one is drawn
+ * coarse, and replaced by the bake thread. */
+Test(flis_gpu_cache, missing_tiles_are_drawn_coarse_then_refined) {
+	flis_layer_t *a = add_word_layer(4096, 4096);
+	gui.suppress_drawarea_redraw = 1;   /* hold the bake thread back */
+	gsk_render_node_unref(render(4096, 4096, 1.f));
+	const struct cache_slot *s = find_slot(a->item_id);
+	cr_assert_eq(resident_tiles(a->item_id), 4);
+	cr_assert_eq(slot_finest_mip(s), 4);
+	cr_assert_not(g_bake_running);
+	gui.suppress_drawarea_redraw = 0;
+	gsk_render_node_unref(render_settled(4096, 4096, 1.f));
+	for (int i = 0; i < 4; i++)
+		cr_assert(tile_is_current(s, i) && s->tile_mip[i] == 1, "tile %d", i);
+}
+
+/* After an edit the old tile stays until the new one is there. */
+Test(flis_gpu_cache, outdated_tiles_stay_until_replaced) {
+	flis_layer_t *a = add_word_layer(3000, 3000);
+	flis_layer_t *b = add_word_layer(3000, 3000);
+	gsk_render_node_unref(render_settled(3000, 3000, 1.f));
+	const struct cache_slot *sa = find_slot(a->item_id), *sb = find_slot(b->item_id);
+	GdkTexture *old_a = g_object_ref(sa->tiles[0]), *old_b = g_object_ref(sb->tiles[0]);
+	flis_gpu_compose_invalidate_layer(a->item_id);
+	cr_assert_eq(sa->tiles[0], old_a);
+	cr_assert_not(tile_is_current(sa, 0));
+	gui.suppress_drawarea_redraw = 1;
+	gsk_render_node_unref(render(3000, 3000, 1.f));
+	cr_assert_eq(sa->tiles[0], old_a, "replaced by a coarse tile");
+	gui.suppress_drawarea_redraw = 0;
+	gsk_render_node_unref(render_settled(3000, 3000, 1.f));
+	cr_assert(sa->tiles[0] != old_a && tile_is_current(sa, 0));
+	cr_assert_eq(sb->tiles[0], old_b, "the other layer was baked again");
+	g_object_unref(old_a);
+	g_object_unref(old_b);
+}
+
+/* The result must be the new pixels, not just a new texture. */
+Test(flis_gpu_cache, edited_pixels_reach_the_screen) {
+	flis_layer_t *a = add_word_layer(600, 600);
+	cr_assert(difference_to_cpu(600, 600) <= 1);
+	for (size_t i = 0; i < 600 * 600; i++)
+		a->fit->data[i] = 60000;
+	flis_gpu_compose_invalidate_layer(a->item_id);
+	cr_assert(difference_to_cpu(600, 600) <= 1);
+}
+
+static GskRenderNode *render_part(guint w, guint h, float zoom, float x, float y, float vw, float vh) {
+	com.uniq->canvas_w = w;
+	com.uniq->canvas_h = h;
+	const graphene_rect_t dst = GRAPHENE_RECT_INIT(0.f, 0.f, w * zoom, h * zoom);
+	const graphene_rect_t visible = GRAPHENE_RECT_INIT(x, y, vw, vh);
+	GtkSnapshot *snapshot = gtk_snapshot_new();
+	cr_assert(flis_gpu_compose_render(snapshot, com.uniq->layers, w, h, &dst,
+	                                  &visible, GSK_SCALING_FILTER_NEAREST));
+	return gtk_snapshot_free_to_node(snapshot);
+}
+
+/* Panning by a tile finds the surrounding ring ready. */
+Test(flis_gpu_cache, tiles_around_the_screen_are_prepared) {
+	com.pref.gui.flis_tile_budget_mb = 1024;
+	flis_layer_t *a = add_word_layer(8192, 4096);
+	gsk_render_node_unref(render_part(8192, 4096, 1.f, 100.f, 100.f, 1000.f, 1000.f));
+	settle();
+	const struct cache_slot *s = find_slot(a->item_id);
+	cr_assert(tile_is_current(s, 0) && tile_is_current(s, 1) && tile_is_current(s, 4) && tile_is_current(s, 5));
+	cr_assert_null(s->tiles[2]);
+	cr_assert_eq(s->tile_mip[5], 1);
+}
+
+/* With room to spare, the next zoom in finds its tiles ready, and a zoom level
+ * that has settled asks for nothing more. */
+Test(flis_gpu_cache, next_finer_mip_is_prepared_if_it_fits) {
+	com.pref.gui.flis_tile_budget_mb = 1024;
+	flis_layer_t *a = add_word_layer(4096, 4096);
+	gsk_render_node_unref(render_settled(4096, 4096, 0.2f));
+	const struct cache_slot *s = find_slot(a->item_id);
+	cr_assert_eq(s->mip_stride, 4);
+	for (int i = 0; i < 4; i++)
+		cr_assert_eq(s->tile_mip[i], 2, "tile %d", i);
+	cr_assert_not(g_bake_running, "nothing should be left to do");
+	GdkTexture *ready = s->tiles[0];
+	gsk_render_node_unref(render(4096, 4096, 0.4f));
+	cr_assert_eq(s->tiles[0], ready);
+	cr_assert(tile_is_current(s, 0));
+}
+
+/* Without room, it is not: that would only drive out visible tiles. */
+Test(flis_gpu_cache, next_finer_mip_is_not_prepared_beyond_the_budget) {
+	flis_layer_t *l[4];
+	for (int i = 0; i < 4; i++)
+		l[i] = add_word_layer(4096, 4096);
+	gsk_render_node_unref(render_settled(4096, 4096, 0.4f));
+	for (int i = 0; i < 4; i++)
+		cr_assert_eq(slot_finest_mip(find_slot(l[i]->item_id)), 2);
+	cr_assert(g_cache_bytes <= flis_cache_budget_bytes());
+}
+
+/* An image being written to is left alone, and drain() does not wait for it. */
+Test(flis_gpu_cache, bakes_do_not_wait_for_a_writer, .timeout = 20) {
+	flis_layer_t *a = add_word_layer(3000, 3000);
+	g_rw_lock_writer_lock(&a->fit->rwlock);
+	gsk_render_node_unref(render(3000, 3000, 1.f));
+	settle();
+	cr_assert_not(tile_is_current(find_slot(a->item_id), 0));
+	flis_gpu_compose_drain();
+	g_rw_lock_writer_unlock(&a->fit->rwlock);
+	gsk_render_node_unref(render_settled(3000, 3000, 1.f));
+	cr_assert(tile_is_current(find_slot(a->item_id), 0));
+}
+
+/* Layers are edited and removed while the bake thread is at work. */
+Test(flis_gpu_cache, layers_change_during_bakes) {
+	for (int i = 0; i < 40; i++) {
+		flis_layer_t *a = add_word_layer(2500, 2500);
+		flis_layer_t *b = add_word_layer(2500, 2500);
+		gsk_render_node_unref(render(2500, 2500, 1.f));
+		g_usleep(500 * (i % 8));
+		g_rw_lock_writer_lock(&a->fit->rwlock);
+		memset(a->fit->data, i, 2500 * 2500 * sizeof(WORD));
+		g_rw_lock_writer_unlock(&a->fit->rwlock);
+		flis_gpu_compose_invalidate_layer(a->item_id);
+		gsk_render_node_unref(render(2500, 2500, 1.f));
+		if (i % 2) {
+			flis_gpu_compose_drain();
+			cr_assert_not(g_bake_running);
+			flis_layer_remove(b);
+			flis_layer_remove(a);
+		} else {
+			flis_stack_writer_lock();
+			flis_layer_remove(b);
+			flis_layer_remove(a);
+			flis_stack_writer_unlock();
+		}
+	}
 }
 
 Test(flis_gpu_cache, slots_of_deleted_layers_are_released) {

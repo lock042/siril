@@ -102,7 +102,8 @@
  * Rules — violating any of these can deadlock:
  *   1. While holding the stack lock, never acquire a fits rwlock or
  *      gui.cairo_mutex, and never make a BLOCKING call into the main
- *      loop (execute_idle_sync).  Async idles (gui_function,
+ *      loop (execute_idle_sync).  A trylock is fine: the GPU tile bakes
+ *      (flis_gpu_compose.c) take the layer's fits rwlock that way.  Async idles (gui_function,
  *      siril_add_idle, g_idle_add) are fine.
  *   2. Acquiring the stack lock while holding gui.cairo_mutex
  *      (composite build) or a fits rwlock (mask worker) is allowed —
@@ -155,8 +156,9 @@
  *   d. The undo restore path (undo.c undo_display_data): rewrites layer
  *      payloads on the MAIN thread with no stack lock.  Safe because
  *      every unlocked reader is main-thread-confined (same thread,
- *      serial), worker-thread readers/writers only run inside
- *      processing jobs, and the GUI undo/redo entry points
+ *      serial), the display's threads are stopped first
+ *      (drain_tile_workers), other worker-thread readers/writers only
+ *      run inside processing jobs, and the GUI undo/redo entry points
  *      (siril_actions.c, undo_gui.c) refuse while
  *      processing_is_job_active().  The restore path cannot simply
  *      take the stack lock itself: it acquires gfit's rwlock

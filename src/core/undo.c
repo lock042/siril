@@ -1169,6 +1169,8 @@ int undo_display_data(int dir) {
 			 * their loop, so in-flight fills drain and the writer gets in
 			 * within bounded time. */
 			gui_iface.set_suppress_redraws(TRUE);
+			/* The restore changes the layers without the stack lock */
+			gui_iface.drain_tile_workers();
 			g_rw_lock_writer_lock(&gfit->rwlock);
 
 			/* save current state to redo stack before restoring — the
@@ -1269,6 +1271,8 @@ int undo_display_data(int dir) {
 			 * (writes pixels) must be atomic against the Python thread.
 			 * Quiesce the materialise pool first — see the UNDO case. */
 			gui_iface.set_suppress_redraws(TRUE);
+			/* The restore changes the layers without the stack lock */
+			gui_iface.drain_tile_workers();
 			g_rw_lock_writer_lock(&gfit->rwlock);
 
 			/* save current state to undo stack before restoring — must

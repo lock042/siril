@@ -68,9 +68,11 @@ void flis_gpu_compose_bump_lut_stamp(void);
  * appended).  Pass NULL to draw all tiles unconditionally.
  *
  * Requires flis_gpu_compose_compatible(layers) == TRUE; callers
- * must check before invoking.  Builds and caches textures lazily.
- * Stretch lo/hi are read from gui.lo / gui.hi at call time and
- * trigger a cache rebuild when they change. */
+ * must check before invoking.  The textures are built by a background
+ * thread, which queues a redraw as they become ready: this frame shows
+ * the ones there are, outdated or coarse as they may be.
+ * Stretch lo/hi are read from gui.lo / gui.hi at call time; the
+ * textures are outdated when they change. */
 gboolean flis_gpu_compose_render(GtkSnapshot *snapshot,
                               GSList *layers,
                               guint canvas_w, guint canvas_h,
@@ -78,7 +80,13 @@ gboolean flis_gpu_compose_render(GtkSnapshot *snapshot,
                               const graphene_rect_t *visible_canvas,
                               GskScalingFilter filter);
 
-/* Invalidate the cached textures belonging to one layer.  Call after
+/* Stop the background thread that builds the textures and wait for it to
+ * finish.  Call before changing or freeing the layers without the stack lock.
+ * Only the next flis_gpu_compose_render() starts it again: unless on the main
+ * thread, have redraws suppressed. */
+void flis_gpu_compose_drain(void);
+
+/* Mark the cached textures belonging to one layer outdated.  Call after
  * a layer's pixel data, tint, or lmask data changes.  No-op if the
  * layer was never cached. */
 void flis_gpu_compose_invalidate_layer(gint item_id);
@@ -88,11 +96,10 @@ void flis_gpu_compose_invalidate_layer(gint item_id);
  * if the layer was never cached or had no lmask. */
 void flis_gpu_compose_invalidate_lmask(gint item_id);
 
-/* Invalidate every cached texture.  Call when the stretch state
+/* Mark every cached texture outdated.  Call when the stretch state
  * (gui.lo / gui.hi) changes, the layer stack order changes, or the
- * display mode (HISTEQ / STF / LINEAR) changes.  Cheaper than
- * flis_gpu_compose_free_all because it keeps the cache slot structs
- * alive; only the underlying GdkTextures are released. */
+ * display mode (HISTEQ / STF / LINEAR) changes.  They stay on screen until
+ * new ones are ready. */
 void flis_gpu_compose_invalidate_all(void);
 
 /* Release every GPU resource owned by the cache.  Called on image

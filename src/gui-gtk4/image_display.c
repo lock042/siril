@@ -2000,6 +2000,8 @@ static void release_unused_cpu_tiles(int vport) {
  * while holding gfit's WRITER lock: a worker blocked on the reader lock would
  * never return, and the join would never finish. */
 void materialise_pool_drain(void) {
+	flis_gpu_compose_drain();
+
 	g_mutex_lock(&gui.cairo_mutex);
 	GThreadPool *pool = materialise_pool;
 	materialise_pool = NULL;

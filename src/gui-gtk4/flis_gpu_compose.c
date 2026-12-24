@@ -20,17 +20,18 @@
  *               tile is up to FLIS_TILE_DIM × FLIS_TILE_DIM pixels (edge
  *               tiles may be smaller).  Pixels are layer-local in display
  *               orientation (row 0 = layer's display top) with stretch
- *               and (mono+tint) baked in.  Materialised lazily by the
- *               render path based on the visible-image rect — tiles
- *               outside the viewport are never built.
+ *               and (mono+tint) baked in.  Built by a background thread,
+ *               see "Background tile bakes" below; until it is done the
+ *               render path shows the outdated tile, or a coarse one if
+ *               there is none.
  *   - lmask_tex : single layer-sized BGRA8 GdkTexture, the layer mask
  *               uploaded as a luminance-mask source for
  *               GSK_MASK_MODE_LUMINANCE.  NULL if no lmask.  (Lmasks
  *               are not currently tiled — they're typically smaller
  *               than layer pixels and the mask node spans the layer.)
  *   - stretch_lo / stretch_hi / has_tint / tint_*: the LUT + bake
- *               parameters; mismatch on any → drop the entire tile
- *               grid for that layer (cheap re-build on demand).
+ *               parameters; mismatch on any → the tiles of that layer
+ *               are outdated.
  *
  * Snapshot composition: nested gtk_snapshot_push_blend nodes form a
  * left-leaning chain — the deepest "bottom" is the base layer, each
@@ -125,15 +126,15 @@ struct cache_slot {
 
 	/* Layer pixel cache, tiled.  tiles is a tile_cols * tile_rows array
 	 * of GdkTexture *; entries are NULL until materialised by the
-	 * snapshot path (lazy).  All non-NULL entries are baked at the
-	 * stretch + tint state recorded below and at the layer extent
-	 * (layer_w, layer_h).  Any of those changing → drop the grid via
-	 * slot_drop_tiles(). */
+	 * first bake (lazy).  All are for the layer extent (layer_w,
+	 * layer_h); when that changes the grid is dropped. */
 	int         tile_cols;
 	int         tile_rows;
 	GdkTexture **tiles;      /* tile_cols * tile_rows; NULL slots OK */
 	guint64    *last_used;   /* parallel array; tile last access epoch */
 	gsize      *tile_bytes;  /* parallel array; per-tile byte size */
+	guint8     *tile_mip;    /* parallel array; mip stride it was baked at */
+	guint      *tile_version; /* parallel array; `version` it was baked at */
 	guint       layer_w;     /* layer extent the grid was sized for */
 	guint       layer_h;
 
@@ -143,19 +144,22 @@ struct cache_slot {
 	guint       lmask_w;
 	guint       lmask_h;
 
-	/* Bake parameters for the tile contents.  Mismatch → invalidate
-	 * whole grid. */
+	/* Changes with anything the tiles show: pixels, stretch, tint.  A tile
+	 * with an older version is outdated. */
+	guint       version;
+
+	/* Bake parameters for the tile contents.  Mismatch → new version. */
 	WORD        stretch_lo;
 	WORD        stretch_hi;
 	guint       lut_stamp;   /* display-LUT generation the tiles were baked with */
 	gboolean    has_tint;
 	double      tint_r, tint_g, tint_b;
-	/* Mip stride the tile grid was baked at (1, 2, 4 …).  Higher mip
-	 * = smaller, downsampled textures (used at low zoom).  When the
-	 * render path's required mip is finer (smaller integer) than the
-	 * cached mip, the grid is dropped and rebuilt — coarser is OK to
-	 * reuse because GSK downsamples on the GPU anyway. */
+	/* Mip stride the last frame called for (1, 2, 4 …).  Higher mip =
+	 * smaller, downsampled textures (used at low zoom).  A coarser tile is
+	 * to be rebuilt; a finer one too when keep_finer is FALSE, otherwise it
+	 * stays: GSK downsamples on the GPU anyway. */
 	int         mip_stride;
+	gboolean    keep_finer;
 };
 
 static struct cache_slot g_cache[FLIS_CACHE_MAX];
@@ -170,6 +174,7 @@ static gint g_lut_stamp = 1;
 void flis_gpu_compose_bump_lut_stamp(void) {
 	g_atomic_int_inc(&g_lut_stamp);
 }
+static guint             g_last_version; /* last cache_slot.version given out; never reused */
 static guint64           g_epoch;       /* monotonic counter for tile last_used */
 /* g_epoch when the current (or last) render started: a tile used since then is
  * part of the frame on screen and must not be evicted.  Evicting it would only
@@ -178,27 +183,27 @@ static guint64           g_epoch;       /* monotonic counter for tile last_used 
 static guint64           g_frame_epoch;
 static gsize             g_cache_bytes; /* total tile + lmask bytes resident */
 
-/* Guards g_cache[] / g_cache_bytes / g_epoch / g_prefetch.  The render and
- * prefetch paths run on the main thread, but the invalidation entry points
- * are reached from worker threads too (generic_image_worker ends with
- * notify_gfit_data_modified() → flis_invalidate_composite() →
- * flis_gpu_compose_invalidate_all(), and generic_mask_worker invalidates
- * directly after lmask routing).  Without this lock a worker freeing
- * s->tiles mid-snapshot crashes the main thread inside ensure_tile
- * (observed SIGSEGV, 2026-06-12). */
+/* Guards g_cache[] / g_cache_bytes / g_epoch / g_request / g_bake_*.  The
+ * render path runs on the main thread, the bakes on their own, and the
+ * invalidation entry points are reached from worker threads too
+ * (generic_image_worker ends with notify_gfit_data_modified() →
+ * flis_invalidate_composite() → flis_gpu_compose_invalidate_all(), and
+ * generic_mask_worker invalidates directly after lmask routing).  Without this
+ * lock a worker freeing s->tiles mid-snapshot crashes the main thread
+ * (observed SIGSEGV, 2026-06-12).  Never held during a bake off the main
+ * thread. */
 static GMutex            g_cache_mutex;
 
-/* Background-prefetch state.  After each render we record what we just
- * drew; an idle handler then materialises tiles in a one-ring around
- * the visible rect so smooth panning doesn't bake on the critical
- * path.  Single source ID = at most one idle queued at a time. */
-static guint  g_prefetch_idle_id;
+/* What the last frame showed, for the bake thread to work on. */
 static struct {
 	gboolean valid;
-	guint    canvas_w, canvas_h;
-	graphene_rect_t visible;
-	int      desired_mip;
-} g_prefetch;
+	graphene_rect_t visible;   /* canvas image-space */
+	gboolean finer_fits;       /* room for the visible tiles one mip finer */
+} g_request;
+
+static GThreadPool *g_bake_pool;      /* one thread */
+static gboolean     g_bake_running;   /* a job is queued or running */
+static gint         g_redraw_pending; /* atomic: at most one queued redraw */
 
 static struct cache_slot *find_slot(gint item_id) {
 	if (item_id <= 0) return NULL;
@@ -234,6 +239,22 @@ static void tile_release(struct cache_slot *s, int idx) {
 	if (s->last_used) s->last_used[idx] = 0;
 }
 
+/* Is tile @idx what the last frame called for? */
+static gboolean tile_is_current(const struct cache_slot *s, int idx) {
+	return s->tiles[idx] && s->tile_version[idx] == s->version
+		&& s->tile_mip[idx] <= s->mip_stride
+		&& (s->keep_finer || s->tile_mip[idx] == s->mip_stride);
+}
+
+/* Mip stride of the finest tile of @s, or 0 if it has none. */
+static int slot_finest_mip(const struct cache_slot *s) {
+	int finest = 0;
+	for (int i = 0; s->tiles && i < s->tile_cols * s->tile_rows; i++)
+		if (s->tiles[i] && (!finest || s->tile_mip[i] < finest))
+			finest = s->tile_mip[i];
+	return finest;
+}
+
 static void slot_drop_tiles(struct cache_slot *s) {
 	if (s->tiles) {
 		const int n = s->tile_cols * s->tile_rows;
@@ -243,12 +264,13 @@ static void slot_drop_tiles(struct cache_slot *s) {
 	}
 	g_free(s->last_used);  s->last_used  = NULL;
 	g_free(s->tile_bytes); s->tile_bytes = NULL;
+	g_free(s->tile_mip);   s->tile_mip   = NULL;
+	g_free(s->tile_version); s->tile_version = NULL;
 	s->tile_cols = s->tile_rows = 0;
 	s->layer_w = s->layer_h = 0;
 }
 
-static void slot_drop_textures(struct cache_slot *s) {
-	slot_drop_tiles(s);
+static void slot_drop_lmask(struct cache_slot *s) {
 	if (s->lmask_tex) {
 		g_object_unref(s->lmask_tex);
 		s->lmask_tex = NULL;
@@ -256,6 +278,12 @@ static void slot_drop_textures(struct cache_slot *s) {
 		s->lmask_bytes = 0;
 	}
 	s->lmask_w = s->lmask_h = 0;
+}
+
+/* The layer changed.  Its tiles stay on screen until new ones are ready. */
+static void slot_set_outdated(struct cache_slot *s) {
+	s->version = ++g_last_version;
+	slot_drop_lmask(s);
 }
 
 /* LRU eviction: find the oldest tile across all slots that the current frame
@@ -296,7 +324,9 @@ static void cache_make_room_for(gsize incoming_bytes) {
 }
 
 static void slot_clear(struct cache_slot *s) {
-	slot_drop_textures(s);
+	slot_drop_tiles(s);
+	slot_drop_lmask(s);
+	s->version = ++g_last_version;
 	s->item_id = 0;
 	s->stretch_lo = 0;
 	s->stretch_hi = 0;
@@ -422,51 +452,49 @@ static gsize visible_tile_bytes(const flis_layer_t *lay, int mip,
 
 /* Settle the bake stride for a frame at @zoom (screen pixels per canvas pixel)
  * so that everything on screen fits the cache together.  Returns the stride for
- * new grids, never coarser than the screen can show; *@keep_finer says whether
- * grids baked finer than that, for an earlier zoom, may stay. */
+ * new tiles, never coarser than the screen can show; *@keep_finer says whether
+ * tiles baked finer than that, for an earlier zoom, may stay, and *@finer_fits
+ * whether there is room to bake them one level finer ahead of a zoom in. */
 static int choose_mip(GSList *layers, float zoom, const graphene_rect_t *visible,
-                      gboolean *keep_finer) {
+                      gboolean *keep_finer, gboolean *finer_fits) {
 	int mip = 1;
 	while (mip < FLIS_TILE_GUARD && zoom < 0.5f / (float)mip)
 		mip *= 2;
 	/* Coarser than 8 only pays off in memory, so not without need. */
 	int wanted = MIN(mip, 8);
 	const gsize budget = flis_cache_budget_bytes();
-	gsize as_cached;
+	gsize as_cached, finer;
 	for (;;) {
 		gsize fresh = 0;
-		as_cached = 0;
+		as_cached = finer = 0;
 		for (GSList *l = layers; l; l = l->next) {
 			const flis_layer_t *lay = (const flis_layer_t *)l->data;
 			if (!lay || !lay->fit || !lay->visible) continue;
 			const struct cache_slot *s = find_slot(lay->item_id);
+			const int finest = s ? slot_finest_mip(s) : 0;
 			const gsize mask = layer_has_usable_lmask(lay)
 				? lay->lmask->w * lay->lmask->h : 0;
 			const gsize bytes = mask + visible_tile_bytes(lay, wanted, visible);
 			fresh += bytes;
-			as_cached += (s && s->tiles && s->mip_stride < wanted)
-				? mask + visible_tile_bytes(lay, s->mip_stride, visible) : bytes;
+			as_cached += (finest && finest < wanted)
+				? mask + visible_tile_bytes(lay, finest, visible) : bytes;
+			if (wanted > 1)
+				finer += mask + visible_tile_bytes(lay, wanted / 2, visible);
 		}
 		if (fresh <= budget || wanted >= mip)
 			break;
 		wanted *= 2;
 	}
 	*keep_finer = as_cached <= budget;
+	*finer_fits = *keep_finer && wanted > 1 && finer <= budget * 3 / 4;
 	return wanted;
 }
 
-/* Look up the slot for @lay and (re)allocate its tile grid + bake
- * parameters if any of stretch/tint/extent/mip has changed.  Returns the
- * slot on success or NULL on alloc failure.  Does NOT materialise any
- * tile pixels — that's deferred to ensure_tile() below, called by the
- * render path for each visible tile.
- *
- * @desired_mip is the smallest (finest) mip the render path currently
- * needs.  If the cached grid is at a coarser mip (mip_stride > desired)
- * we drop and rebuild so subsequent ensure_tile gets pixel-perfect
- * textures.  If cached is finer (mip_stride < desired) we keep it when
- * @keep_finer says there is room — GSK downsamples on the GPU without extra
- * CPU cost — and otherwise rebuild it at the size the zoom calls for. */
+/* Look up the slot for @lay and bring it in line with the frame being drawn:
+ * (re)allocate the tile grid if the extent changed, start a new version of the
+ * tiles if the stretch or tint did, and note the mip stride to bake at (see
+ * choose_mip).  Returns the slot on success or NULL on alloc failure.  Bakes no
+ * tile. */
 static struct cache_slot *ensure_layer_cache_ready(flis_layer_t *lay,
                                                     WORD lo, WORD hi,
                                                     int desired_mip,
@@ -486,11 +514,20 @@ static struct cache_slot *ensure_layer_cache_ready(flis_layer_t *lay,
 	                            s->tint_g != lay->layer_tint.g ||
 	                            s->tint_b != lay->layer_tint.b));
 	gboolean extent_changed = (s->layer_w != cur_w || s->layer_h != cur_h);
-	gboolean mip_unsuitable = s->tiles && (s->mip_stride > desired_mip
-	                          || (s->mip_stride < desired_mip && !keep_finer));
+	if (stretch_changed || tint_changed) {
+		s->version = ++g_last_version;
+		s->stretch_lo = lo;
+		s->stretch_hi = hi;
+		s->lut_stamp  = (guint)g_atomic_int_get(&g_lut_stamp);
+		s->has_tint = lay->has_tint;
+		s->tint_r = lay->layer_tint.r;
+		s->tint_g = lay->layer_tint.g;
+		s->tint_b = lay->layer_tint.b;
+	}
+	s->mip_stride = desired_mip;
+	s->keep_finer = keep_finer;
 
-	if (!s->tiles || stretch_changed || tint_changed || extent_changed
-	    || mip_unsuitable) {
+	if (!s->tiles || extent_changed) {
 		slot_drop_tiles(s);
 		s->layer_w = cur_w;
 		s->layer_h = cur_h;
@@ -504,14 +541,8 @@ static struct cache_slot *ensure_layer_cache_ready(flis_layer_t *lay,
 		s->tiles      = g_new0(GdkTexture *, n);
 		s->last_used  = g_new0(guint64, n);
 		s->tile_bytes = g_new0(gsize, n);
-		s->stretch_lo = lo;
-		s->stretch_hi = hi;
-		s->lut_stamp  = (guint)g_atomic_int_get(&g_lut_stamp);
-		s->has_tint = lay->has_tint;
-		s->tint_r = lay->layer_tint.r;
-		s->tint_g = lay->layer_tint.g;
-		s->tint_b = lay->layer_tint.b;
-		s->mip_stride = desired_mip;
+		s->tile_mip   = g_new0(guint8, n);
+		s->tile_version = g_new0(guint, n);
 	}
 
 	/* Lmask texture — single, layer-sized, 8-bit grey, rebuilt only when the
@@ -550,33 +581,53 @@ static struct cache_slot *ensure_layer_cache_ready(flis_layer_t *lay,
 	return s;
 }
 
-/* Ensure tile (tx, ty) of a layer is materialised in @s.  Bumps the
- * tile's last_used epoch.  Returns the texture (borrowed; do not unref)
- * or NULL on failure. */
-static GdkTexture *ensure_tile(struct cache_slot *s, flis_layer_t *lay,
-                                int tx, int ty) {
-	if (tx < 0 || ty < 0 || tx >= s->tile_cols || ty >= s->tile_rows)
-		return NULL;
+/* Texture bytes of a tile_w x tile_h tile baked at @mip. */
+static gsize tile_texture_bytes(int tile_w, int tile_h, int mip) {
+	const gsize guard = 2 * (gsize)flis_tile_guard_out(mip);
+	return (tile_w / mip + guard) * (tile_h / mip + guard) * 4;
+}
+
+/* Install a new texture for a tile, taking ownership.  @last_used: how soon it
+ * may be evicted. */
+static void tile_assign(struct cache_slot *s, int idx, GdkTexture *tex, gsize bytes,
+                        int mip, guint version, guint64 last_used) {
+	tile_release(s, idx);
+	cache_make_room_for(bytes);
+	s->tiles[idx] = tex;
+	s->tile_bytes[idx] = bytes;
+	s->tile_mip[idx] = (guint8)mip;
+	s->tile_version[idx] = version;
+	s->last_used[idx] = last_used;
+	g_cache_bytes += bytes;
+}
+
+/* A tile of up to this many texture pixels is baked while drawing. */
+#define FLIS_INLINE_BAKE_PIXELS (512 * 512)
+
+/* The texture to draw for tile (tx, ty) in this frame (borrowed; do not unref),
+ * or NULL on failure.  A tile that is not current is drawn as it is, for the
+ * bake thread to replace.  A missing one would let the layers below show, so it
+ * is baked here, no finer than can be done without delaying the frame. */
+static GdkTexture *tile_for_frame(struct cache_slot *s, flis_layer_t *lay,
+                                  int tx, int ty) {
 	const int idx = ty * s->tile_cols + tx;
 	if (!s->tiles[idx]) {
-		int tw, th;
-		tile_dim_for(s->layer_w, s->layer_h, tx, ty, s->mip_stride, &tw, &th);
+		int mip = s->mip_stride, tw, th;
+		tile_dim_for(s->layer_w, s->layer_h, tx, ty, mip, &tw, &th);
 		if (tw <= 0 || th <= 0) return NULL;
-		const int inner_w = tw / s->mip_stride;
-		const int inner_h = th / s->mip_stride;
-		const int g_out   = flis_tile_guard_out(s->mip_stride);
-		const int out_w   = inner_w + 2 * g_out;
-		const int out_h   = inner_h + 2 * g_out;
-		const gsize bytes = (gsize)out_w * out_h * 4;
-		cache_make_room_for(bytes);
-		s->tiles[idx] = materialise_layer_tile(lay, tx, ty, tw, th, s->mip_stride);
-		if (s->tiles[idx]) {
-			s->tile_bytes[idx] = bytes;
-			g_cache_bytes += bytes;
+		while (mip < FLIS_TILE_GUARD && (tw / mip) * (th / mip) > FLIS_INLINE_BAKE_PIXELS) {
+			int cw, ch;
+			tile_dim_for(s->layer_w, s->layer_h, tx, ty, mip * 2, &cw, &ch);
+			if (cw <= 0 || ch <= 0) break;
+			mip *= 2;
+			tw = cw;
+			th = ch;
 		}
+		GdkTexture *tex = materialise_layer_tile(lay, tx, ty, tw, th, mip);
+		if (!tex) return NULL;
+		tile_assign(s, idx, tex, tile_texture_bytes(tw, th, mip), mip, s->version, 0);
 	}
-	if (s->tiles[idx])
-		s->last_used[idx] = ++g_epoch;
+	s->last_used[idx] = ++g_epoch;
 	return s->tiles[idx];
 }
 
@@ -723,24 +774,24 @@ static void emit_layer_tiles(GtkSnapshot *snap,
 
 	for (int ty = 0; ty < slot->tile_rows; ty++) {
 		for (int tx = 0; tx < slot->tile_cols; tx++) {
-			int tw, th;
-			tile_dim_for(slot->layer_w, slot->layer_h, tx, ty,
-			             slot->mip_stride, &tw, &th);
-			if (tw <= 0 || th <= 0) continue;
-
 			/* Tile in canvas image-space (display top-down). */
 			const float cx = (float)(layer_disp_x0 + tx * FLIS_TILE_DIM);
 			const float cy = (float)(layer_disp_y0 + ty * FLIS_TILE_DIM);
-			const float cw = (float)tw;
-			const float ch = (float)th;
+			int tw, th;
+			tile_dim_for(slot->layer_w, slot->layer_h, tx, ty, 1, &tw, &th);
 
 			/* Visibility cull: skip tiles entirely outside the
 			 * caller's visible rect (when one was supplied — NULL
 			 * means "draw everything"). */
-			if (!rect_is_visible(cx, cy, cw, ch, visible_canvas)) continue;
+			if (!rect_is_visible(cx, cy, tw, th, visible_canvas)) continue;
 
-			GdkTexture *tex = ensure_tile(slot, lay, tx, ty);
+			GdkTexture *tex = tile_for_frame(slot, lay, tx, ty);
 			if (!tex) continue;
+			/* The part of the tile the texture has at its mip stride. */
+			tile_dim_for(slot->layer_w, slot->layer_h, tx, ty,
+			             slot->tile_mip[ty * slot->tile_cols + tx], &tw, &th);
+			const float cw = (float)tw;
+			const float ch = (float)th;
 
 			/* The texture extends by FLIS_TILE_GUARD source pixels on
 			 * each side beyond the canonical tile rect.  Draw at the
@@ -827,119 +878,196 @@ static void emit_group_subtree(GtkSnapshot *snap, const struct render_item *it,
 }
 
 /* =====================================================================
- * Background prefetch
+ * Background tile bakes
  *
- * After each render we know what was visible.  The prefetch idle then
- * walks the same layer stack and materialises tiles in a one-tile-wide
- * ring around the visible rect, so panning into adjacent area doesn't
- * stall the render thread on a cold bake.  Runs at G_PRIORITY_LOW so
- * it never preempts user input or animation, and bails immediately if
- * the cache is at budget (eviction churn would defeat the purpose).
+ * Baking a full-resolution tile takes about 10 ms, and a frame may need a dozen
+ * of them, so it is not done while drawing.  Each frame leaves a note of what it
+ * showed, and one thread (the bake itself is parallel) works on it, in order:
+ *   1. the tiles on screen that are missing, outdated or of an unsuitable mip,
+ *      the most outdated first so that all get their turn while the stretch is
+ *      being dragged;
+ *   2. the ring of tiles around the screen, so that panning finds them ready;
+ *   3. the tiles on screen one mip finer, for the next zoom in.
+ * 2 and 3 only while the cache is less than three quarters full: they must not
+ * drive out what is on screen.
+ *
+ * The thread takes the stack lock (reader) and the rwlock of the layer's image
+ * for one bake at a time.  Only ever by trylock: it runs outside the processing
+ * slot, and must neither make a writer wait for long nor wait for one that is
+ * waiting for it in flis_gpu_compose_drain().  When a lock is not available it
+ * gives up, and asks for a frame a little later, which starts it again.
  * ===================================================================== */
 
-static gboolean prefetch_idle_cb(gpointer user_data);
+static gboolean queue_frame_idle(gpointer user_data) {
+	(void)user_data;
+	g_atomic_int_set(&g_redraw_pending, 0);
+	if (gui.cvport >= 0 && gui.cvport < MAXVPORT && gui.view[gui.cvport].drawarea)
+		gtk_widget_queue_draw(gui.view[gui.cvport].drawarea);
+	return G_SOURCE_REMOVE;
+}
 
-static void schedule_prefetch_idle(guint canvas_w, guint canvas_h,
-                                    const graphene_rect_t *visible,
-                                    int desired_mip) {
-	if (!visible) return;
-	g_prefetch.valid       = TRUE;
-	g_prefetch.canvas_w    = canvas_w;
-	g_prefetch.canvas_h    = canvas_h;
-	g_prefetch.visible     = *visible;
-	g_prefetch.desired_mip = desired_mip;
-	if (g_prefetch_idle_id == 0) {
-		g_prefetch_idle_id = g_idle_add_full(G_PRIORITY_LOW,
-		                                      prefetch_idle_cb, NULL, NULL);
+static void queue_frame(guint delay_ms) {
+	if (!g_atomic_int_compare_and_exchange(&g_redraw_pending, 0, 1))
+		return;
+	if (delay_ms)
+		g_timeout_add(delay_ms, queue_frame_idle, NULL);
+	else
+		g_idle_add(queue_frame_idle, NULL);
+}
+
+enum bake_kind { BAKE_VISIBLE, BAKE_RING, BAKE_FINER, BAKE_KINDS };
+
+struct bake_job {
+	enum bake_kind  kind;
+	flis_layer_t   *lay;
+	int             tx, ty, tw, th, mip;
+	guint           version;
+};
+
+/* Find the next tile to bake.  Call with the stack lock and g_cache_mutex. */
+static gboolean next_bake_job(struct bake_job *job) {
+	if (!g_request.valid || !com.uniq)
+		return FALSE;
+	const graphene_rect_t *visible = &g_request.visible;
+	graphene_rect_t around = *visible;
+	graphene_rect_inset(&around, -(float)FLIS_TILE_DIM, -(float)FLIS_TILE_DIM);
+	const gsize spare_limit = flis_cache_budget_bytes() / 4 * 3;
+
+	for (enum bake_kind kind = BAKE_VISIBLE; kind < BAKE_KINDS; kind++) {
+		if (kind == BAKE_FINER && !g_request.finer_fits)
+			break;
+		gboolean found = FALSE;
+		guint oldest = 0;
+		for (GSList *l = com.uniq->layers; l; l = l->next) {
+			flis_layer_t *lay = (flis_layer_t *)l->data;
+			if (!lay || !lay->fit || !lay->visible) continue;
+			const flis_group_t *grp = lay->group_id ? flis_group_get_by_id(lay->group_id) : NULL;
+			if (grp && !grp->visible) continue;
+			const struct cache_slot *s = find_slot(lay->item_id);
+			if (!s || !s->tiles || s->layer_w != (guint)lay->fit->rx
+			    || s->layer_h != (guint)lay->fit->ry)
+				continue;       /* not drawn yet as it is now */
+			const int mip = kind == BAKE_FINER ? s->mip_stride / 2 : s->mip_stride;
+			for (int idx = 0; idx < s->tile_cols * s->tile_rows; idx++) {
+				const int tx = idx % s->tile_cols, ty = idx / s->tile_cols;
+				int tw, th;
+				tile_dim_for(s->layer_w, s->layer_h, tx, ty, 1, &tw, &th);
+				const float cx = (float)(lay->position_x + tx * FLIS_TILE_DIM);
+				const float cy = (float)(lay->position_y + ty * FLIS_TILE_DIM);
+				if (kind == BAKE_FINER ? s->tiles[idx] && s->tile_mip[idx] <= mip
+				                       : tile_is_current(s, idx))
+					continue;
+				if (!rect_is_visible(cx, cy, tw, th, kind == BAKE_RING ? &around : visible))
+					continue;
+				tile_dim_for(s->layer_w, s->layer_h, tx, ty, mip, &tw, &th);
+				if (tw <= 0 || th <= 0) continue;
+				if (kind != BAKE_VISIBLE && g_cache_bytes - s->tile_bytes[idx]
+				    + tile_texture_bytes(tw, th, mip) > spare_limit)
+					continue;
+				const guint age = s->tiles[idx] ? s->version - s->tile_version[idx] : G_MAXUINT;
+				if (found && age <= oldest) continue;
+				found = TRUE;
+				oldest = age;
+				*job = (struct bake_job){ kind, lay, tx, ty, tw, th, mip, s->version };
+			}
+		}
+		if (found)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static void bake_thread(gpointer data, gpointer user_data) {
+	(void)data;
+	(void)user_data;
+	gboolean settled = FALSE, finer = FALSE;
+	for (;;) {
+		struct bake_job job;
+		if (g_atomic_int_get(&gui.suppress_drawarea_redraw) || !flis_stack_reader_trylock())
+			break;
+		g_mutex_lock(&g_cache_mutex);
+		const gboolean found = next_bake_job(&job);
+		if (!found)
+			g_bake_running = FALSE;  /* under the lock: the next frame starts it again */
+		g_mutex_unlock(&g_cache_mutex);
+		if (!found) {
+			flis_stack_reader_unlock();
+			settled = TRUE;
+			break;
+		}
+		fits *fit = job.lay->fit;
+		if (!g_rw_lock_reader_trylock(&fit->rwlock)) {
+			flis_stack_reader_unlock();
+			break;
+		}
+		/* An image swapped since the frame was drawn may have another size: the
+		 * bake checks the tile against it. */
+		const gint item_id = job.lay->item_id;
+		const guint layer_w = fit->rx, layer_h = fit->ry;
+		GdkTexture *tex = materialise_layer_tile(job.lay, job.tx, job.ty, job.tw, job.th, job.mip);
+		g_rw_lock_reader_unlock(&fit->rwlock);
+		flis_stack_reader_unlock();
+		if (!tex)
+			break;
+
+		g_mutex_lock(&g_cache_mutex);
+		struct cache_slot *s = find_slot(item_id);
+		const int idx = s ? job.ty * s->tile_cols + job.tx : 0;
+		/* If the version moved on meanwhile the tile is outdated, but still
+		 * newer than the one it replaces. */
+		const gboolean fits_in = s && s->tiles && s->layer_w == layer_w && s->layer_h == layer_h
+			&& (!s->tiles[idx] || (gint)(job.version - s->tile_version[idx]) >= 0);
+		if (fits_in)
+			tile_assign(s, idx, tex, tile_texture_bytes(job.tw, job.th, job.mip), job.mip,
+			            job.version, job.kind == BAKE_RING ? g_frame_epoch : ++g_epoch);
+		g_mutex_unlock(&g_cache_mutex);
+		if (!fits_in)
+			g_object_unref(tex);
+		else if (job.kind == BAKE_VISIBLE)
+			queue_frame(0);
+		else if (job.kind == BAKE_FINER)
+			finer = TRUE;
+	}
+	if (settled) {
+		if (finer)
+			queue_frame(0);
+	} else {
+		g_mutex_lock(&g_cache_mutex);
+		g_bake_running = FALSE;
+		g_mutex_unlock(&g_cache_mutex);
+		queue_frame(200);
 	}
 }
 
-static gboolean prefetch_idle_cb(gpointer user_data) {
-	(void)user_data;
-	/* M-F12: the walk below reads the live layer list and bakes from
-	 * layer pixel buffers.  Lock order: stack (reader) BEFORE
-	 * g_cache_mutex — never the other way around.
-	 *
-	 * TRYLOCK: this runs on the main loop, so blocking on the writer lock a
-	 * long layer operation holds would freeze the UI.  Prefetch is a pure
-	 * cache warm-up — reschedule and try again once the writer releases. */
-	if (!flis_stack_reader_trylock()) {
-		g_prefetch_idle_id = g_idle_add_full(G_PRIORITY_LOW,
-		                                     prefetch_idle_cb, NULL, NULL);
-		return G_SOURCE_REMOVE;
+/* Leave the bake thread a note of what this frame shows, and start it if there
+ * is anything to do.  Call with the stack lock and g_cache_mutex. */
+static void request_bakes(const graphene_rect_t *visible, gboolean finer_fits) {
+	g_request.valid      = TRUE;
+	g_request.visible    = *visible;
+	g_request.finer_fits = finer_fits;
+	struct bake_job job;
+	if (g_bake_running || !next_bake_job(&job))
+		return;
+	if (g_atomic_int_get(&gui.suppress_drawarea_redraw)) {
+		if (job.kind == BAKE_VISIBLE)
+			queue_frame(200);
+		return;
 	}
+	if (!g_bake_pool)
+		g_bake_pool = g_thread_pool_new(bake_thread, NULL, 1, FALSE, NULL);
+	g_bake_running = TRUE;
+	g_thread_pool_push(g_bake_pool, GINT_TO_POINTER(1), NULL);
+}
+
+void flis_gpu_compose_drain(void) {
 	g_mutex_lock(&g_cache_mutex);
-	g_prefetch_idle_id = 0;
-	if (!g_prefetch.valid) goto out;
-	g_prefetch.valid = FALSE;
-
-	/* Don't prefetch when we're already near the byte budget — every
-	 * new tile would evict a currently-visible one. */
-	if (g_cache_bytes >= flis_cache_budget_bytes() * 3 / 4)
-		goto out;
-
-	/* Read live layer list — the snapshot taken at render time isn't
-	 * pointer-safe across the idle gap (a layer may have been freed). */
-	if (!com.uniq || !com.uniq->layers) goto out;
-
-	/* Extend the visible rect by one tile-side worth of canvas-pixels
-	 * (FLIS_TILE_DIM at mip=1).  This produces a one-tile ring around
-	 * what's currently on screen. */
-	const float ring = (float)FLIS_TILE_DIM;
-	const graphene_rect_t extended = GRAPHENE_RECT_INIT(
-		g_prefetch.visible.origin.x - ring,
-		g_prefetch.visible.origin.y - ring,
-		g_prefetch.visible.size.width  + 2.f * ring,
-		g_prefetch.visible.size.height + 2.f * ring);
-
-	for (GSList *l = com.uniq->layers; l; l = l->next) {
-		flis_layer_t *lay = (flis_layer_t *)l->data;
-		if (!lay || !lay->fit || !lay->visible) continue;
-
-		struct cache_slot *s = find_slot(lay->item_id);
-		if (!s || !s->tiles) continue;       /* not yet rendered */
-
-		const int layer_disp_x0 = lay->position_x;
-		const int layer_disp_y0 = lay->position_y;
-		for (int ty = 0; ty < s->tile_rows; ty++) {
-			for (int tx = 0; tx < s->tile_cols; tx++) {
-				const int idx = ty * s->tile_cols + tx;
-				if (s->tiles[idx]) continue;  /* already cached */
-
-				int tw, th;
-				tile_dim_for(s->layer_w, s->layer_h, tx, ty,
-				             s->mip_stride, &tw, &th);
-				if (tw <= 0 || th <= 0) continue;
-
-				/* Tile rect in canvas image-space. */
-				const float cx = (float)(layer_disp_x0 + tx * FLIS_TILE_DIM);
-				const float cy = (float)(layer_disp_y0 + ty * FLIS_TILE_DIM);
-				const float cw = (float)tw;
-				const float ch = (float)th;
-
-				/* Skip if outside extended rect (we only want the ring). */
-				if (!rect_is_visible(cx, cy, cw, ch, &extended)) continue;
-				/* Skip if inside the strictly-visible rect — already
-				 * baked by the render call. */
-				if (cx >= g_prefetch.visible.origin.x &&
-				    cy >= g_prefetch.visible.origin.y &&
-				    cx + cw <= g_prefetch.visible.origin.x + g_prefetch.visible.size.width &&
-				    cy + ch <= g_prefetch.visible.origin.y + g_prefetch.visible.size.height)
-					continue;
-
-				ensure_tile(s, lay, tx, ty);
-
-				/* Bail if a single ring tile pushed us up to budget;
-				 * the next render will reschedule us. */
-				if (g_cache_bytes >= flis_cache_budget_bytes() * 3 / 4)
-					goto out;
-			}
-		}
-	}
-out:
+	GThreadPool *pool = g_bake_pool;
+	g_bake_pool = NULL;
+	g_request.valid = FALSE;
 	g_mutex_unlock(&g_cache_mutex);
-	flis_stack_reader_unlock();
-	return G_SOURCE_REMOVE;
+	if (!pool)
+		return;
+	g_thread_pool_free(pool, FALSE, TRUE);
 }
 
 /* =====================================================================
@@ -963,8 +1091,8 @@ gboolean flis_gpu_compose_render(GtkSnapshot *snapshot,
 		           dst_rect->size.height / (float)canvas_h);
 
 	/* The cache mutex spans both phases AND the emit loop: emit reads
-	 * slot->tiles lazily via ensure_tile, so a worker-thread invalidation
-	 * must not drop tile arrays anywhere within the render. */
+	 * and fills slot->tiles, so another thread must not drop tile arrays
+	 * anywhere within the render. */
 	g_mutex_lock(&g_cache_mutex);
 	g_frame_epoch = g_epoch;
 
@@ -979,8 +1107,8 @@ gboolean flis_gpu_compose_render(GtkSnapshot *snapshot,
 
 	/* Below 0.5 screen pixels per canvas pixel, full-resolution tiles hold more
 	 * than the screen can show. */
-	gboolean keep_finer = TRUE;
-	const int desired_mip = choose_mip(layers, zoom, visible_canvas, &keep_finer);
+	gboolean keep_finer = TRUE, finer_fits = FALSE;
+	const int desired_mip = choose_mip(layers, zoom, visible_canvas, &keep_finer, &finer_fits);
 
 	/* ---- Phase 1: assemble render items in z-order. ---- */
 	GArray *items = g_array_new(FALSE, TRUE, sizeof(struct render_item));
@@ -1099,12 +1227,8 @@ gboolean flis_gpu_compose_render(GtkSnapshot *snapshot,
 	g_array_free(items, TRUE);
 	g_hash_table_destroy(consumed_groups);
 
-	/* Queue a background prefetch of the surrounding tile ring so the
-	 * next pan doesn't stall on a cold bake.  Skipped if the caller
-	 * passed no visibility hint (visible_canvas == NULL means "draw
-	 * everything", so there's nothing to prefetch). */
-	if (visible_canvas)
-		schedule_prefetch_idle(canvas_w, canvas_h, visible_canvas, desired_mip);
+	const graphene_rect_t whole_canvas = GRAPHENE_RECT_INIT(0.f, 0.f, canvas_w, canvas_h);
+	request_bakes(visible_canvas ? visible_canvas : &whole_canvas, finer_fits);
 	g_mutex_unlock(&g_cache_mutex);
 	return TRUE;
 
@@ -1124,37 +1248,27 @@ bail:
 void flis_gpu_compose_invalidate_layer(gint item_id) {
 	g_mutex_lock(&g_cache_mutex);
 	struct cache_slot *s = find_slot(item_id);
-	if (s) slot_drop_textures(s);
+	if (s) slot_set_outdated(s);
 	g_mutex_unlock(&g_cache_mutex);
 }
 
 void flis_gpu_compose_invalidate_lmask(gint item_id) {
 	g_mutex_lock(&g_cache_mutex);
 	struct cache_slot *s = find_slot(item_id);
-	if (s && s->lmask_tex) {
-		g_object_unref(s->lmask_tex);
-		g_cache_bytes -= s->lmask_bytes;
-		s->lmask_tex = NULL;
-		s->lmask_bytes = 0;
-		s->lmask_w = s->lmask_h = 0;
-	}
+	if (s) slot_drop_lmask(s);
 	g_mutex_unlock(&g_cache_mutex);
 }
 
 void flis_gpu_compose_invalidate_all(void) {
 	g_mutex_lock(&g_cache_mutex);
 	for (int i = 0; i < FLIS_CACHE_MAX; i++)
-		slot_drop_textures(&g_cache[i]);
+		slot_set_outdated(&g_cache[i]);
 	g_mutex_unlock(&g_cache_mutex);
 }
 
 void flis_gpu_compose_free_all(void) {
 	g_mutex_lock(&g_cache_mutex);
-	if (g_prefetch_idle_id != 0) {
-		g_source_remove(g_prefetch_idle_id);
-		g_prefetch_idle_id = 0;
-	}
-	g_prefetch.valid = FALSE;
+	g_request.valid = FALSE;
 	for (int i = 0; i < FLIS_CACHE_MAX; i++)
 		slot_clear(&g_cache[i]);
 	g_mutex_unlock(&g_cache_mutex);
