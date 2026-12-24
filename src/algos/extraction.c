@@ -422,6 +422,10 @@ int extractHaOIII_ushort(fits *in, fits *Ha, fits *OIII, sensor_pattern pattern,
 	if (do_crop) {
 		siril_log_message(_("Image dimensions must be even. Trimming by 1 pixel.\n"));
 		rectangle bounds = {0, 0, crop_x, crop_y};
+		if (in->ry % 2) {
+			/* this removes the first stored row, swapping the rows of the pattern */
+			adjust_Bayer_pattern_orientation(&pattern, 0, TRUE);
+		}
 		crop(in, &bounds);
 	}
 
@@ -504,7 +508,7 @@ int extractHaOIII_ushort(fits *in, fits *Ha, fits *OIII, sensor_pattern pattern,
 				case BAYER_FILTER_GBRG:
 					OIII->data[offset] = in->data[offset];
 					OIII->data[offset + in->rx + 1] = in->data[offset + in->rx + 1];
-					OIII->data[offset + in->rx + 1] = roundf_to_WORD(scaleb * in->data[offset + in->rx + 1] - offsetb);
+					OIII->data[offset + 1] = roundf_to_WORD(scaleb * in->data[offset + 1] - offsetb);
 					break;
 				default:
 					printf("Should not happen.\n");
@@ -637,6 +641,10 @@ int extractHaOIII_float(fits *in, fits *Ha, fits *OIII, sensor_pattern pattern, 
 	if (do_crop) {
 		siril_log_message(_("Image dimensions must be even. Trimming by 1 pixel.\n"));
 		rectangle bounds = {0, 0, crop_x, crop_y};
+		if (in->ry % 2) {
+			/* this removes the first stored row, swapping the rows of the pattern */
+			adjust_Bayer_pattern_orientation(&pattern, 0, TRUE);
+		}
 		crop(in, &bounds);
 	}
 
