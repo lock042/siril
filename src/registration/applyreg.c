@@ -736,7 +736,8 @@ int apply_reg_finalize_hook(struct generic_seq_args *args) {
 				}
 			}
 		}
-		seq_finalize_hook(args);
+		if (seq_finalize_hook(args))
+			args->retval = 1;
 	} else {
 		regargs->new_total = 0;
 
@@ -776,7 +777,7 @@ int apply_reg_finalize_hook(struct generic_seq_args *args) {
 	else {
 		siril_log_message(_("Transformation aborted.\n"));
 	}
-	return regargs->new_total == 0;
+	return args->retval || regargs->new_total == 0;
 }
 
 /* this function is called by both:

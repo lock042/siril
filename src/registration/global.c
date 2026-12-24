@@ -592,7 +592,8 @@ static int star_align_finalize_hook(struct generic_seq_args *args) {
 				}
 			}
 
-			seq_finalize_hook(args);
+			if (seq_finalize_hook(args))
+				args->retval = 1;
 		}
 	} else {
 		regargs->new_total = 0;
@@ -637,7 +638,7 @@ static int star_align_finalize_hook(struct generic_seq_args *args) {
 	free(sadata);
 	args->user = NULL;
 	gui_iface.clear_star_list();
-	return regargs->new_total == 0;
+	return args->retval || regargs->new_total == 0;
 }
 
 int star_align_compute_mem_limits(struct generic_seq_args *args, gboolean for_writer) {
