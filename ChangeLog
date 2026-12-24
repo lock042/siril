@@ -103,6 +103,7 @@ siril-1.5.0
 * Fixed sequence export reporting a success if the end of the file couldn't be written
 * Fixed crashes when Python scripts request data of images or channels that don't exist in the sequence
 * Fixed bad pixel maps with lines (L) being refused by the calibration
+* Fixed comet registration losing the distortion file of the previous registration
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
