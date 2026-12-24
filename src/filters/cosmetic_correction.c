@@ -757,7 +757,11 @@ static int autoDetect(fits *fit, int layer, const double sig[2], long *icold, lo
 /* GUI callbacks moved to src/gui/cosmetic_correction.c */
 
 int cosmetic_image_hook_generic(struct generic_img_args *args, fits *fit, int nb_threads) {
-	return GPOINTER_TO_INT(autoDetectThreaded(args->user));
+	struct cosmetic_data *params = (struct cosmetic_data *) args->user;
+	/* The caller set the image of the operation, but the pixels to modify are
+	 * those of the copy that the worker swaps with it */
+	params->fit = fit;
+	return GPOINTER_TO_INT(autoDetectThreaded(params));
 }
 
 int denoise_hook_cosmetic(fits *fit) {
