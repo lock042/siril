@@ -125,6 +125,7 @@ siril-1.5.0
 * Fixed the 2-pass registration being reported as successful when the external reference can't be used
 * Fixed a possible crash of the DFT registration when an image cannot be read
 * Fixed pixels outside of all images being white with the minimum stacking
+* Fixed meaningless normalization on overlaps when some images don't overlap with the others
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

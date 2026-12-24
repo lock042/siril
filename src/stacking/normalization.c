@@ -293,7 +293,9 @@ static int compute_normalization(struct stacking_args *args) {
 	return retval;
 }
 
-static void solve_overlap_coeffs(int nb_frames, int *index, int index_ref, size_t **Nij, double **Mij, gboolean additive, double *coeffs) {
+/* returns 1 if there is no solution, when some images are not linked to the reference by
+ * the overlaps */
+static int solve_overlap_coeffs(int nb_frames, int *index, int index_ref, size_t **Nij, double **Mij, gboolean additive, double *coeffs) {
 	int c = 0;
 	int N = nb_frames - 1;
 	double *A = calloc(N * N, sizeof(double));
@@ -343,15 +345,26 @@ static void solve_overlap_coeffs(int nb_frames, int *index, int index_ref, size_
 	int s;
 	gsl_permutation * p = gsl_permutation_alloc(N);
 	gsl_linalg_LU_decomp(&m.matrix, p, &s);
-	gsl_linalg_LU_solve(&m.matrix, p, &b.vector, x);
+	double pivot_min = DBL_MAX, pivot_max = 0.;
+	for (int i = 0; i < N; i++) {
+		double pivot = fabs(gsl_matrix_get(&m.matrix, i, i));
+		pivot_min = min(pivot_min, pivot);
+		pivot_max = max(pivot_max, pivot);
+	}
+	int retval = !(pivot_min > pivot_max * 1.e-12);
+	if (!retval)
+		gsl_linalg_LU_solve(&m.matrix, p, &b.vector, x);
 #ifdef DEBUG_NORM
 	gsl_vector_fprintf(stdout, x, "%g");
 #endif
 	gsl_permutation_free(p);
 	free(A);
 	free(B);
-	memcpy(coeffs, x->data, N * sizeof(double));
+	if (retval)
+		siril_log_error(_("Cannot normalize on overlaps: some images don't overlap with the others.\n"));
+	else memcpy(coeffs, x->data, N * sizeof(double));
 	gsl_vector_free(x);
+	return retval;
 }
 
 void free_ostats(overlap_stats_t **ostats, int nb_layers) {
@@ -874,7 +887,10 @@ static int compute_normalization_overlaps(struct stacking_args *args) {
 
 	if (args->normalize == MULTIPLICATIVE_SCALING || args->normalize == ADDITIVE_SCALING) {
 		for (int n = 0; n < nb_layers; n++) {
-			solve_overlap_coeffs(nb_frames, index, index_ref, Nij[n], Sij[n], FALSE, coeffs);
+			if (solve_overlap_coeffs(nb_frames, index, index_ref, Nij[n], Sij[n], FALSE, coeffs)) {
+				retval = ST_GENERIC_ERROR;
+				goto cleanup;
+			}
 			for (int i = 0; i < N; i ++) { // we set the coeffs for nb_frames - 1, the ref has already been init
 				coeff->pscale[n][index[i]] = coeffs[i];
 			}
@@ -889,7 +905,10 @@ static int compute_normalization_overlaps(struct stacking_args *args) {
 
 	if (args->normalize == ADDITIVE || args->normalize == ADDITIVE_SCALING) {
 		for (int n = 0; n < nb_layers; n++) {
-			solve_overlap_coeffs(nb_frames, index, index_ref, Nij[n], Mij[n], TRUE, coeffs);
+			if (solve_overlap_coeffs(nb_frames, index, index_ref, Nij[n], Mij[n], TRUE, coeffs)) {
+				retval = ST_GENERIC_ERROR;
+				goto cleanup;
+			}
 			for (int i = 0; i < N; i ++) { // we set the coeffs for nb_frames - 1, the ref has already been init
 				coeff->poffset[n][index[i]] = -coeffs[i];
 			}
@@ -898,7 +917,10 @@ static int compute_normalization_overlaps(struct stacking_args *args) {
 
 	if (args->normalize == MULTIPLICATIVE) {
 		for (int n = 0; n < nb_layers; n++) {
-			solve_overlap_coeffs(nb_frames, index, index_ref, Nij[n], Mij[n], FALSE, coeffs);
+			if (solve_overlap_coeffs(nb_frames, index, index_ref, Nij[n], Mij[n], FALSE, coeffs)) {
+				retval = ST_GENERIC_ERROR;
+				goto cleanup;
+			}
 			for (int i = 0; i < N; i ++) {
 				coeff->pmul[n][index[i]] = coeffs[i];
 			}
