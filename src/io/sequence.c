@@ -1134,7 +1134,8 @@ int seq_read_frame_date(sequence *seq, int index, GDateTime **dt, double *jdt) {
 			break;
 		case SEQ_SER:
 			assert(seq->ser_file);
-			dtread = ser_timestamp_to_date_time(seq->ser_file->ts[index]);
+			if (seq->ser_file->ts && index < seq->ser_file->ts_alloc)
+				dtread = ser_timestamp_to_date_time(seq->ser_file->ts[index]);
 			break;
 		case SEQ_FITSEQ:
 			assert(seq->fitseq_file);
