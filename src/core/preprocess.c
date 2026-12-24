@@ -242,7 +242,7 @@ static int prepro_compute_mem_hook(struct generic_seq_args *args, gboolean for_w
 	int limit = compute_nb_images_fit_memory(args->seq, 1.0, FALSE, &MB_per_input_image, NULL, &MB_avail);
 	if (!input_is_float && output_is_float)
 		MB_per_input_image *= 2;
-	MB_avail -= nb_masters * MB_per_input_image;
+	MB_avail -= min(MB_avail, nb_masters * MB_per_input_image); // it must not wrap around
 
 	unsigned int required = MB_per_input_image;
 	unsigned int MB_per_output_image = MB_per_input_image;

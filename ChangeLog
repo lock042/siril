@@ -112,6 +112,7 @@ siril-1.5.0
 * Fixed eqcrop not being undoable
 * Fixed the mask not being flipped along with the image after plate solving
 * Fixed Python scripts hanging or getting wrong answers after a failed request of pixel data
+* Fixed the memory estimation of the calibration when the masters are larger than the available memory
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
