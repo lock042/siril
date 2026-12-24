@@ -3911,6 +3911,28 @@ static gint64 flis_canvas_record(const char *op_id, guint w, guint h,
                                   nde_kv_end(kv), summary);
 }
 
+/* Note in @moves that @lay moves by (@dx, @dy), if its replay has to repeat it
+ * (see flis_canvas_record()). */
+static void flis_moves_add(GString *moves, const flis_layer_t *lay, gint dx, gint dy) {
+    if ((dx || dy) && nde_checkpoint_baseline_has_position(lay->item_id))
+        g_string_append_printf(moves, "%s%d:%d:%d", moves->len ? "," : "",
+                               lay->item_id, dx, dy);
+}
+
+/* NDE provenance of an operation that did not shift all the layers equally.
+ * Takes @moves.  The shifts are those of the layers at their current size. */
+static gint64 flis_moves_record(const char *op_id, GString *moves,
+                                const char *summary) {
+    GString *kv = nde_kv_start();
+    nde_kv_add_int(kv, "w", com.uniq->canvas_w);
+    nde_kv_add_int(kv, "h", com.uniq->canvas_h);
+    if (moves->len)
+        nde_kv_add_str(kv, "moves", moves->str);
+    g_string_free(moves, TRUE);
+    return nde_capture_structural(op_id, NDE_SCOPE_CANVAS, -1,
+                                  nde_kv_end(kv), summary);
+}
+
 /* The caller has just pushed the undo entry of the canvas operation that made
  * the last canvas record: couple them, or undo would leave a shift in the
  * history that the layers no longer have. */
@@ -4269,6 +4291,7 @@ int flis_canvas_rotate(double angle) {
     const double ncx = new_w / 2.0;
     const double ncy = new_h / 2.0;
 
+    GString *moves = g_string_new(NULL);
     for (GSList *l = com.uniq->layers; l; l = l->next) {
         flis_layer_t *lay = (flis_layer_t *)l->data;
         if (!lay || !lay->fit) continue;
@@ -4278,12 +4301,15 @@ int flis_canvas_rotate(double angle) {
         double dy = cy - ocy;
         double new_cx = ncx + dx * cos_a - dy * sin_a;
         double new_cy = ncy + dx * sin_a + dy * cos_a;
+        const gint old_x = lay->position_x, old_y = lay->position_y;
         lay->position_x = (gint)round(new_cx - lay->fit->rx / 2.0);
         lay->position_y = (gint)round(new_cy - lay->fit->ry / 2.0);
+        flis_moves_add(moves, lay, lay->position_x - old_x, lay->position_y - old_y);
         flis_layer_touch_modified(lay);
     }
     com.uniq->canvas_w = (guint)new_w;
     com.uniq->canvas_h = (guint)new_h;
+    flis_moves_record("canvas.rotate", moves, _("Rotate canvas"));
     gui_iface.flis_invalidate_composite();
     siril_debug_print("FLIS: canvas rotated %.2f° (%dx%d -> %dx%d)\n",
                       angle, old_w, old_h, new_w, new_h);
@@ -4296,15 +4322,19 @@ static int flis_canvas_mirror_axis(gboolean vertical, gboolean horizontal) {
     if (com.uniq->canvas_w == 0 || com.uniq->canvas_h == 0) return 1;
     const gint cw = (gint)com.uniq->canvas_w;
     const gint ch = (gint)com.uniq->canvas_h;
+    GString *moves = g_string_new(NULL);
     for (GSList *l = com.uniq->layers; l; l = l->next) {
         flis_layer_t *lay = (flis_layer_t *)l->data;
         if (!lay || !lay->fit) continue;
+        const gint old_x = lay->position_x, old_y = lay->position_y;
         if (vertical)
             lay->position_y = ch - lay->position_y - (gint)lay->fit->ry;
         if (horizontal)
             lay->position_x = cw - lay->position_x - (gint)lay->fit->rx;
+        flis_moves_add(moves, lay, lay->position_x - old_x, lay->position_y - old_y);
         flis_layer_touch_modified(lay);
     }
+    flis_moves_record("canvas.mirror", moves, _("Mirror canvas"));
     gui_iface.flis_invalidate_composite();
     return 0;
 }
@@ -5269,11 +5299,21 @@ int flis_setposition_hook(struct generic_layer_args *args) {
                         args->invalidate_item_id);
         return 1;
     }
+    if (nde_edit_at_refuses_op(_("Moving a layer"))) return 1;
+    if (lay->position_x == a->x && lay->position_y == a->y) return 0;
+    int undo_ret = undo_save_flis_layer_props(lay, _("Drag layer to new canvas position"));
+    GString *moves = g_string_new(NULL);
+    flis_moves_add(moves, lay, a->x - lay->position_x, a->y - lay->position_y);
     /* §7 canvas decoupling: every layer (including the base) carries its
      * own position on the canvas — no special-case for the base. */
     lay->position_x = a->x;
     lay->position_y = a->y;
     flis_layer_touch_modified(lay);
+    gchar *summary = g_strdup_printf(_("Move layer to %d, %d"), a->x, a->y);
+    flis_moves_record("canvas.move_layer", moves, summary);
+    g_free(summary);
+    if (!undo_ret)
+        flis_canvas_couple_undo();
     return 0;
 }
 

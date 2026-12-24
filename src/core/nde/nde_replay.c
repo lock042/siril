@@ -307,7 +307,8 @@ void nde_replay_set_joint_reanchor(gboolean on) {
 /* The canvas operations record the origin shift they gave every layer, and the
  * items that already had a baseline at the time: those chains start from a
  * position on the OLD canvas, so a replay has to repeat the shift where it
- * happened.  A baseline taken later already includes it. */
+ * happened.  A baseline taken later already includes it.  Moving one layer and
+ * rotating or mirroring the canvas record the shift of each layer instead. */
 static gboolean canvas_move_of(const nde_record *rec, gint item_id,
                                gint *dx, gint *dy) {
 	if (rec->scope != NDE_SCOPE_CANVAS || rec->target_item_id != -1 ||
@@ -318,7 +319,20 @@ static gboolean canvas_move_of(const nde_record *rec, gint item_id,
 		return FALSE;
 	gint64 x = 0, y = 0;
 	gboolean found = FALSE;
-	if (nde_kv_get_int(kv, "dx", &x) && nde_kv_get_int(kv, "dy", &y)) {
+	const gchar *moves = g_hash_table_lookup(kv, "moves");
+	if (moves && item_id >= 0) {
+		/* each layer has its own shift: "id:dx:dy,..." */
+		gchar **list = g_strsplit(moves, ",", -1);
+		for (gchar **p = list; *p && !found; p++) {
+			int id, mx, my;
+			if (sscanf(*p, "%d:%d:%d", &id, &mx, &my) == 3 && id == item_id) {
+				x = mx;
+				y = my;
+				found = TRUE;
+			}
+		}
+		g_strfreev(list);
+	} else if (nde_kv_get_int(kv, "dx", &x) && nde_kv_get_int(kv, "dy", &y)) {
 		const gchar *placed = g_hash_table_lookup(kv, "placed");
 		if (item_id < 0) {
 			found = TRUE;

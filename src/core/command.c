@@ -18965,10 +18965,12 @@ int process_flis_canvas_rotate(int nb) {
 	/* M-F12: direct mutation on the calling thread — writer lock over
 	 * the undo snapshot and the canvas op together. */
 	flis_stack_writer_lock();
-	if (undo_save_flis_multi_layer_props(com.uniq->layers, _("Rotate canvas"))) {
+	int undo_ret = undo_save_flis_multi_layer_props(com.uniq->layers, _("Rotate canvas"));
+	if (undo_ret) {
 		siril_log_warning(_("flis_canvas_rotate: could not save undo state\n"));
 	}
 	int canvas_ret = flis_canvas_rotate(angle);
+	if (!canvas_ret && !undo_ret) flis_canvas_couple_undo();
 	flis_stack_writer_unlock();
 	if (canvas_ret) return CMD_GENERIC_ERROR;
 	gui_iface.flis_invalidate_composite();
@@ -18985,10 +18987,12 @@ int process_flis_canvas_mirrorx(int nb) {
 	/* M-F12: direct mutation on the calling thread — writer lock over
 	 * the undo snapshot and the canvas op together. */
 	flis_stack_writer_lock();
-	if (undo_save_flis_multi_layer_props(com.uniq->layers, _("Mirror canvas X"))) {
+	int undo_ret = undo_save_flis_multi_layer_props(com.uniq->layers, _("Mirror canvas X"));
+	if (undo_ret) {
 		siril_log_warning(_("flis_canvas_mirrorx: could not save undo state\n"));
 	}
 	int canvas_ret = flis_canvas_mirrorx();
+	if (!canvas_ret && !undo_ret) flis_canvas_couple_undo();
 	flis_stack_writer_unlock();
 	if (canvas_ret) return CMD_GENERIC_ERROR;
 	gui_iface.flis_invalidate_composite();
@@ -19005,10 +19009,12 @@ int process_flis_canvas_mirrory(int nb) {
 	/* M-F12: direct mutation on the calling thread — writer lock over
 	 * the undo snapshot and the canvas op together. */
 	flis_stack_writer_lock();
-	if (undo_save_flis_multi_layer_props(com.uniq->layers, _("Mirror canvas Y"))) {
+	int undo_ret = undo_save_flis_multi_layer_props(com.uniq->layers, _("Mirror canvas Y"));
+	if (undo_ret) {
 		siril_log_warning(_("flis_canvas_mirrory: could not save undo state\n"));
 	}
 	int canvas_ret = flis_canvas_mirrory();
+	if (!canvas_ret && !undo_ret) flis_canvas_couple_undo();
 	flis_stack_writer_unlock();
 	if (canvas_ret) return CMD_GENERIC_ERROR;
 	gui_iface.flis_invalidate_composite();

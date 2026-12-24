@@ -534,7 +534,7 @@ static gboolean drag_release(mouse_data *data) {
  * flis_setposition_hook so undo metadata is recorded and the panel
  * refreshes.  The hook will overwrite the position we already set
  * directly, but with the same value — net no-op except for the
- * undo bookkeeping. */
+ * undo entry and the history record. */
 static gboolean flis_drag_layer_release(mouse_data *data) {
 	(void)data;
 	if (!gui.flis_layer_dragging) return TRUE;
@@ -551,10 +551,6 @@ static gboolean flis_drag_layer_release(mouse_data *data) {
 	 * (matches the opacity drag-end pattern in flis_gui.c). */
 	lay->position_x = gui.flis_drag_start_layer.x;
 	lay->position_y = gui.flis_drag_start_layer.y;
-	/* §C.1a: save undo BEFORE the mutation.  With the layer's position
-	 * restored to its pre-drag value, the props snapshot captures
-	 * exactly the state to revert to.  No-op when com.script is set. */
-	undo_save_flis_layer_props(lay, _("Drag layer to new canvas position"));
 	struct flis_setposition_args *payload = calloc(1, sizeof(*payload));
 	payload->destroy_fn = flis_setposition_args_free;
 	payload->x = final_x;

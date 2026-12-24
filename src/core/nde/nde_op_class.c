@@ -83,6 +83,12 @@ static const nde_op_class descriptorless[] = {
 	  NULL, N_("Crop canvas") },
 	{ "canvas.fit",        NDE_OPC_STRUCTURAL, NDE_OPT_CHAIN_IGNORE,
 	  NULL, N_("Fit canvas to layers") },
+	{ "canvas.rotate",     NDE_OPC_STRUCTURAL, NDE_OPT_CHAIN_IGNORE,
+	  NULL, N_("Rotate canvas") },
+	{ "canvas.mirror",     NDE_OPC_STRUCTURAL, NDE_OPT_CHAIN_IGNORE,
+	  NULL, N_("Mirror canvas") },
+	{ "canvas.move_layer", NDE_OPC_STRUCTURAL, NDE_OPT_CHAIN_IGNORE,
+	  NULL, N_("Move layer") },
 	/* Says where the BASELINE came from, which is where a replay already
 	 * starts; running it would mean re-opening the file. */
 	{ NDE_OP_IMAGE_ORIGIN, NDE_OPC_STRUCTURAL, NDE_OPT_CHAIN_IGNORE,

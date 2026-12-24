@@ -713,9 +713,9 @@ int flis_canvas_crop(const rectangle *area, gboolean crop_layers);
 /**
  * flis_canvas_couple_undo:
  *
- * Tie the undo entry the caller saved for flis_canvas_resize() or
- * flis_canvas_fit_to_layers() to the history record the call made.  Only when
- * both succeeded.
+ * Tie the undo entry the caller saved for one of the operations above, except
+ * flis_canvas_crop(), to the history record the call made.  Only when both
+ * succeeded.
  */
 void flis_canvas_couple_undo(void);
 

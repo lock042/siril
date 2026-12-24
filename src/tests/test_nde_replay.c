@@ -35,6 +35,7 @@
 #include "core/op_descriptor.h"
 #include "core/op_descriptors.h"
 #include "core/processing.h"
+#include "core/undo.h"
 #include "core/processing_thread.h"
 #include "filters/asinh.h"
 #include "filters/curve_transform.h"
@@ -2767,6 +2768,61 @@ Test(nde_replay, canvas_changes_move_a_replayed_layer) {
 	unreserve_thread();
 	cr_assert_eq(lay->position_x, 8, "got %d", lay->position_x);
 	cr_assert_eq(lay->position_y, 9);
+	nde_history_attach(NULL);
+	gfit = NULL;
+}
+
+static void move_layer_to(flis_layer_t *lay, gint x, gint y) {
+	struct flis_setposition_args pos = { .x = x, .y = y };
+	struct generic_layer_args args = { .user = &pos, .invalidate_item_id = lay->item_id };
+	flis_stack_writer_lock();
+	cr_assert_eq(flis_setposition_hook(&args), 0);
+	flis_stack_writer_unlock();
+}
+
+/* A layer moved by hand, or by rotating or mirroring the canvas, stays there
+ * when a step before it is changed; undo takes the record back as well. */
+Test(nde_replay, a_moved_layer_stays_in_place) {
+	flis_layer_t *lay = canvas_fixture();
+	flis_layer_t *other = flis_test_add_layer(
+	    flis_test_make_mono_fits(64, 48, 0.f), "other");
+	other->position_x = 7;
+	uniq_set_active_layer(com.uniq, 0);
+	gfit = flis_active_layer_fit();
+	struct crop_args *ca = calloc(1, sizeof(*ca));
+	ca->area = (rectangle){ .x = 8, .y = 6, .w = 32, .h = 24 };
+	cr_assert_eq(apply_op_real(&op_desc_crop, ca), 0);                  /* (28,36) */
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);
+	const gint64 crop = last_record_of("geometry.crop");
+	const gint64 stretch = last_record_of(op_desc_asinh.id);
+
+	move_layer_to(lay, 40, 10);
+	cr_assert_gt(last_record_of("canvas.move_layer"), stretch);
+	amend_ok(stretch, "beta=25;offset=0;human=0;clip_mode=1");
+	cr_assert_eq(lay->position_x, 40, "got %d", lay->position_x);
+	cr_assert_eq(lay->position_y, 10, "got %d", lay->position_y);
+	amend_ok(crop, "x=9;y=6;w=32;h=24");
+	cr_assert_eq(lay->position_x, 41, "got %d", lay->position_x);
+
+	cr_assert_eq(flis_canvas_mirrory(), 0);                             /* 100-41-32 */
+	cr_assert_eq(lay->position_x, 27);
+	cr_assert_eq(flis_canvas_rotate(90.), 0);
+	const gint x = lay->position_x, y = lay->position_y;
+	cr_assert_neq(x, 27);
+	cr_assert_neq(last_record_of("canvas.rotate"), 0);
+	amend_ok(stretch, "beta=10;offset=0;human=0;clip_mode=1");
+	cr_assert_eq(lay->position_x, x, "got %d, not %d", lay->position_x, x);
+	cr_assert_eq(lay->position_y, y, "got %d, not %d", lay->position_y, y);
+
+	com.script = FALSE;     /* for the undo entry */
+	move_layer_to(lay, 1, 2);
+	com.script = TRUE;
+	const gint64 last = last_record_of("canvas.move_layer");
+	cr_assert_eq(undo_display_data(UNDO), 0);
+	cr_assert_eq(lay->position_x, x);
+	cr_assert_lt(last_record_of("canvas.move_layer"), last);
+	amend_ok(stretch, "beta=15;offset=0;human=0;clip_mode=1");
+	cr_assert_eq(lay->position_x, x, "got %d, not %d", lay->position_x, x);
 	nde_history_attach(NULL);
 	gfit = NULL;
 }

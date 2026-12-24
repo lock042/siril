@@ -39,6 +39,7 @@ siril-1.5.0
 * Fixed curves reverting the colour profile of the image when it is closed twice
 * Fixed the region preview of the unpurple filter using the wrong part of the star mask
 * Fixed undo, redo and opening another image not being handled while a history step is being edited
+* Fixed layers jumping back to an earlier position when editing their history after moving them or rotating or mirroring the canvas
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
