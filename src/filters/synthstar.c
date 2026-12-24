@@ -23,10 +23,10 @@
 
 #include "algos/colors.h"
 #include "algos/extraction.h"
-#include "algos/median_fast.h"
 #include "algos/PSF.h"
 #include "algos/siril_random.h"
 #include "algos/star_finder.h"
+#include "algos/statistics.h"
 #include "core/gui_iface.h"
 #include "core/op_descriptors.h"
 #include "core/processing.h"
@@ -34,6 +34,7 @@
 #include "core/siril.h"
 #include "core/siril_log.h"
 #include "filters/synthstar.h"
+#include "filters/unclip.h"
 #include "io/image_format_fits.h"
 
 /* Op descriptors — single source of truth for these ops (op_descriptor.h) */
@@ -220,90 +221,6 @@ static void add_star_to_mono_buffer(const float *psfL, int size, float *Lsynth, 
 #pragma omp barrier
 #endif
 
-	return;
-}
-
-static void replace_sat_star_in_buffer(const float *psfL, int size, float *Lsynth, int x, int y, int dimx, int dimy, float sat, float bg, float noise) {
-	float* buf = calloc(1, size * size * sizeof(float));
-	float* resbuf = malloc(size * size * sizeof(float));
-	const int halfpsfdim = (size - 1) / 2;
-	int xx, yy;
-// Blend synthetic data into Lsynth and make a copy in buf for filtering the join
-#ifdef _OPENMP
-#pragma omp parallel num_threads(com.max_thread)
-{
-#pragma omp for simd schedule(static) collapse(2) private(xx, yy)
-#endif
-	for (int psfx = 0; psfx < size; psfx++) {
-		for (int psfy = 0; psfy < size; psfy++) {
-			xx = x + psfx - halfpsfdim;
-			yy = y + psfy - halfpsfdim;
-// Note the bounds, xx >= 0 and < dimx but yy > 0 and <= dimy
-// This is correct, it is because Lsynth gets indexed by xx but by dimy - yy
-// Same comment applies below in the copy back
-			if (xx >= 0 && xx < dimx && yy > 0 && yy <= dimy) {
-				float orig = Lsynth[xx + ((dimy - yy) * dimx)];
-				float synth = psfL[psfx + (psfy * size)];
-				float synthfactor = (orig < sat) ? 1.f -
-					((sat - orig) / sat) : 1.f;
-				Lsynth[xx + ((dimy - yy) * dimx)] += max(synth * synthfactor
-					+ orig * (1 - synthfactor) - sat, 0.f);
-				buf[psfx + psfy * size] = Lsynth[xx + ((dimy - yy) * dimx)];
-			}
-		}
-	}
-	memcpy(resbuf, buf, size * size * sizeof(float));
-
-// Carry out median blur of middle part, storing the result in resbuf
-// in order not to overwrite data in buf that is still needed as input
-// for remaining pixel calculations
-#ifdef _OPENMP
-#pragma omp for simd schedule(static) collapse(2)
-#endif
-	for (int i = halfpsfdim * 2/3 ; i < halfpsfdim * 4/3 ; i++) {
-		for (int j = halfpsfdim * 2/3 ; j < halfpsfdim * 4/3 ; j++) {
-			int il = i - 1;
-			int iu = i + 1;
-			int jl = (j - 1) * size;
-			int jm = j * size;
-			int ju = (j + 1) * size;
-			int offx = i - halfpsfdim;
-			int offy = j - halfpsfdim;
-			int rad = halfpsfdim * 2/3;
-			// Only blur within a circle of radius rad
-			if (offx * offx + offy * offy <= rad * rad)
-				resbuf[i + jm] = median9f(
-					buf[il + jl],
-					buf[i + jl],
-					buf[iu + jl],
-					buf[il + jm],
-					buf[i + jm],
-					buf[iu + jm],
-					buf[il + ju],
-					buf[i + ju],
-					buf[iu + ju]);
-		}
-	}
-
-// Copy resbuf back into Lsynth
-#ifdef _OPENMP
-#pragma omp for simd schedule(static) collapse(2)
-#endif
-	for (int psfx = size * 2/3; psfx < size * 2/3; psfx++) {
-		for (int psfy = size * 2/3; psfy < size * 4/3; psfy++) {
-			xx = x + psfx - halfpsfdim;
-			yy = y + psfy - halfpsfdim;
-			if (xx >= 0 && xx < dimx && yy > 0 && yy <= dimy) {
-				Lsynth[xx + ((dimy - yy) * dimx)] = resbuf[psfx + psfy * size];
-			}
-		}
-	}
-#ifdef _OPENMP
-#pragma omp barrier
-}
-#endif
-	free(buf);
-	free(resbuf);
 	return;
 }
 
@@ -702,7 +619,6 @@ int reprofile_saturated_stars(fits *fit) {
 		if (is_32bit)
 			memcpy(buf[RLAYER], fit->fdata, fit->rx * fit->ry * sizeof(float));
 		else {
-			buf[RLAYER] = malloc(count * sizeof(float));
 			for (size_t i = 0; i < count; i++)
 				buf[RLAYER][i] = (float) fit->data[i] * invnorm;
 		}
@@ -723,82 +639,63 @@ int reprofile_saturated_stars(fits *fit) {
 	sf_data.already_in_thread = TRUE;
 	sf_data.keep_stars = FALSE;
 
-	// Synthesize a PSF for each saturated star in the star array, based on its measured parameters.
+	// Rebuild the core of each saturated star from its wings and from the profile of the other stars.
 	// To fix saturated star profiles we have to do this for each color channel as we can't rely on
 	// the hue and saturation within the saturated area, whereas the profiles will be accurate.
 	gboolean stopcalled = FALSE;
-	for (size_t chan = 0; chan < fit->naxes[2]; chan++) {
-		if (stopcalled)
-			break;
-
-		psf_star **stars = NULL;
-		int nb_stars = 0;
-
+	const int nb_channels = is_RGB ? 3 : 1;
+	psf_star **stars[3] = { NULL };
+	int nb_stars[3] = { 0 }, repaired[3] = { 0 }, failed[3] = { 0 };
+	double noise[3] = { 0. };
+	for (int chan = 0; chan < nb_channels && !stopcalled; chan++) {
 		// Update only the channel-specific fields
 		sf_data.layer = chan;
-		sf_data.stars = &stars;
-		sf_data.nb_stars = &nb_stars;
+		sf_data.stars = &stars[chan];
+		sf_data.nb_stars = &nb_stars[chan];
 
 		// Call the worker function
 		int retval = GPOINTER_TO_INT(findstar_worker(&sf_data));
-
-		if (retval != 0 || !stars) {
+		if (retval != 0 || !stars[chan]) {
 			siril_log_error(_("Star detection failed for channel %u\n"), chan);
-			if (stars)
-				free_fitted_stars(stars);
-			continue; // Skip this channel but continue with others
+			// Skip this channel but continue with others
+			if (stars[chan])
+				free_fitted_stars(stars[chan]);
+			stars[chan] = NULL;
+			nb_stars[chan] = 0;
+			continue;
 		}
-
-		int sat_stars = 0;
-		siril_log_message(_("Star synthesis: desaturating stars in channel %u...\n"), chan);
-		double total = fit->naxes[2] * nb_stars;
-		for (size_t n = 0; n < nb_stars; n++) {
-			// Check if stop has been pressed
-			if (!processing_should_continue())
-				stopcalled = TRUE;
-			gui_iface.set_progress((double) (n * fit->naxes[2] + chan) / total, NULL);
-			if (stars[n]->has_saturated && !stopcalled) {
-				float lum = (float) stars[n]->A;
-				float bg = (float) stars[n]->B;
-				float sat = (float) stars[n]->sat;
-				if (lum < 0.0f)
-					lum = 0.0f;
-				if (!is_32bit) {
-					lum *= invnorm;
-					bg *= invnorm;
-					sat *= invnorm;
-				}
-				assert(lum >= 0.0f);
-				float xoff = (float) stars[n]->xpos - (int) stars[n]->xpos;
-				float yoff = (float) stars[n]->ypos - (int) stars[n]->ypos;
-				int size = 5.f * max(stars[n]->fwhmx, stars[n]->fwhmy); // This is big enough that it should cover the saturated parts of the star
-				if (!(size % 2))
-					size++;
-				if (size > 1024)
-					size = 1024; // Protection against bad star params
-				float ratio = stars[n]->fwhmx / stars[n]->fwhmy;
-				float angle = (float) stars[n]->angle;
-
-				float *psfL = (float*) calloc(size * size, sizeof(float));
-				if (!psfL)
-					continue;
-				makegaussian(psfL, size, stars[n]->fwhmx, (lum - bg), xoff, yoff, ratio, angle);
-
-				// Replace the part of the profile above the sat threshold
-				replace_sat_star_in_buffer(psfL, size, buf[chan],
-						(float) stars[n]->xpos, (float) stars[n]->ypos, dimx,
-						dimy, sat, bg, 0.f);
-				free(psfL);
-				sat_stars++;
-			}
+		// already computed for the star detection
+		imstats *stat = statistics(NULL, -1, fit, chan, NULL, STATS_BASIC, MULTI_THREADED);
+		if (stat) {
+			noise[chan] = stat->bgnoise * invnorm;
+			free_stats(stat);
 		}
-		free_fitted_stars(stars);
-		siril_log_message(_("Star synthesis: %d stars desaturated\n"), sat_stars);
+		gui_iface.set_progress((chan + 1.) / (nb_channels + 1.), NULL);
+		if (!processing_should_continue())
+			stopcalled = TRUE;
+	}
+
+	int retval = 0;
+	if (!stopcalled) {
+		retval = unclip_stars(buf, nb_channels, dimx, dimy, stars, nb_stars, norm, noise, com.max_thread, repaired, failed);
+		if (!processing_should_continue()) {
+			stopcalled = TRUE;
+			retval = 0;	// cancelled, not failed
+		}
+	}
+	for (int chan = 0; chan < nb_channels; chan++) {
+		if (stars[chan])
+			free_fitted_stars(stars[chan]);
+		if (retval || stopcalled)
+			continue;
+		siril_log_message(_("Star synthesis: %d stars desaturated in channel %d\n"), repaired[chan], chan);
+		if (failed[chan] > 0)
+			siril_log_message(_("Star synthesis: %d objects left unchanged in channel %d, their wings do not allow the core to be rebuilt\n"), failed[chan], chan);
 	}
 
 	// Desaturating stars will take their peak brightness over 1.f so we need to rescale the values
 	// of all pixels by a factor of (1 / maxbuf) where maxbuf is the maximum subpixel value across all channels
-	if (!stopcalled) {
+	if (!stopcalled && !retval) {
 		float bufmax = 1.f;
 		for (size_t chan = 0; chan < fit->naxes[2]; chan++)
 			for (size_t i = 0; i < count; i++)
@@ -806,7 +703,9 @@ int reprofile_saturated_stars(fits *fit) {
 					bufmax = buf[chan][i];
 		if (bufmax > 1.f) {
 			float invbufmax = 1.f / bufmax;
-			siril_log_message(_("Remapping output to floating point range 0.0 to 1.0\n"));
+			siril_log_message(_("Remapping output to floating point range 0.0 to 1.0: the image is divided by %.2f\n"), bufmax);
+			if (!is_32bit && bufmax > 2.f)
+				siril_log_warning(_("The faint parts of a 16-bit image lose precision with this division, it is better to use 32-bit images\n"));
 			for (size_t chan = 0; chan < fit->naxes[2]; chan++)
 				for (size_t i = 0; i < count; i++)
 					buf[chan][i] *= invbufmax;
@@ -844,5 +743,5 @@ int reprofile_saturated_stars(fits *fit) {
 	gettimeofday(&t_end, NULL);
 	show_time_msg(t_start, t_end, "Execution time");
 	gui_iface.set_progress(PROGRESS_RESET, PROGRESS_TEXT_RESET);
-	return 0;
+	return retval ? -1 : 0;
 }

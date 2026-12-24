@@ -1,0 +1,215 @@
+/*
+ * This file is part of Siril, an astronomy image processor.
+ * Copyright (C) 2005-2011 Francois Meyer (dulle at free.fr)
+ * Copyright (C) 2012-2026 team free-astro (see more in AUTHORS file)
+ * Reference site is https://siril.org
+ *
+ * Siril is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+
+/* Checks that unclipstars rebuilds the core of clipped stars: a field of stars
+ * of known profile is clipped, repaired and compared to the original. */
+
+#include <criterion/criterion.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/siril.h"
+#include "core/gui_iface.h"
+#include "algos/PSF.h"
+#include "filters/synthstar.h"
+#include "io/image_format_fits.h"
+
+cominfo com;
+fits *gfit;
+
+#define SIZE 600
+#define SPACING 50
+#define GRID (SIZE / SPACING)
+#define BACKGROUND 0.05
+#define NOISE 0.0005
+
+typedef struct {
+	double fwhm, ratio, angle;	// ratio >= 1
+	double beta;			// 0 for a gaussian
+	double clip;
+	int nb_channels;
+	gboolean ushort;
+} field;
+
+static void no_progress(double fraction, const char *msg) { }
+
+static void init(void) {
+	memset(&com, 0, sizeof com);
+	com.headless = TRUE;
+	com.max_thread = 2;
+	com.pref.starfinder_conf.radius = 5;
+	com.pref.starfinder_conf.sigma = 1.;
+	com.pref.starfinder_conf.roundness = 0.5;
+	com.pref.starfinder_conf.convergence = 1;
+	com.pref.starfinder_conf.profile = PSF_GAUSSIAN;
+	com.pref.starfinder_conf.min_beta = 1.5;
+	com.pref.starfinder_conf.max_r = 1.;
+	gui_iface.set_progress = no_progress;
+}
+
+TestSuite(unclip, .init = init);
+
+/* reproducible noise */
+static double gauss(unsigned int *seed) {
+	double s = 0.;
+	for (int i = 0; i < 12; i++) {
+		*seed = *seed * 1664525u + 1013904223u;
+		s += (*seed >> 8) / 16777216.;
+	}
+	return s - 6.;
+}
+
+/* one star out of 5 is clipped, up to 10 times above the clipping level */
+static double amplitude(int n) {
+	const double clipped[] = { 1.3, 2., 3.5, 6., 10. };
+	if (n % 5 == 2)
+		return clipped[(n / 5) % 5];
+	return 0.05 + 0.6 * ((n * 37) % 100) / 100.;
+}
+
+static double colour(int channel) {
+	return 1. - 0.15 * channel;
+}
+
+static void position(int n, double *x, double *y) {
+	*x = (n % GRID + 0.5) * SPACING + ((n * 7) % 10) / 10.;
+	*y = (n / GRID + 0.5) * SPACING + ((n * 3) % 10) / 10.;
+}
+
+static void make_field(const field *f, float *truth) {
+	double c = cos(f->angle), s = sin(f->angle);
+	double wx = f->fwhm * sqrt(f->ratio), wy = f->fwhm / sqrt(f->ratio);
+	unsigned int seed = 1234;
+	for (int k = 0; k < f->nb_channels; k++) {
+		float *t = truth + k * SIZE * SIZE;
+		for (int i = 0; i < SIZE * SIZE; i++)
+			t[i] = BACKGROUND + NOISE * gauss(&seed);
+		for (int n = 0; n < GRID * GRID; n++) {
+			double x0, y0, A = amplitude(n) * colour(k) * f->clip;
+			position(n, &x0, &y0);
+			for (int y = max(0, (int) y0 - 45); y < min(SIZE, (int) y0 + 45); y++) {
+				for (int x = max(0, (int) x0 - 45); x < min(SIZE, (int) x0 + 45); x++) {
+					double dx = x + 0.5 - x0, dy = y + 0.5 - y0;
+					double u = (dx * c + dy * s) / wx, v = (-dx * s + dy * c) / wy;
+					double r2 = u * u + v * v;
+					t[y * SIZE + x] += A * (f->beta > 0. ?
+						pow(1. + 4. * r2 * (pow(2., 1. / f->beta) - 1.), -f->beta) : exp(-4. * M_LN2 * r2));
+				}
+			}
+		}
+	}
+}
+
+static void check_field(const field *f) {
+	const size_t n = SIZE * SIZE, ndata = n * f->nb_channels;
+	float *truth = malloc(ndata * sizeof(float)), *result = malloc(ndata * sizeof(float));
+	make_field(f, truth);
+
+	fits fit = { 0 };
+	fits *pfit = &fit;
+	cr_assert_eq(new_fit_image(&pfit, SIZE, SIZE, f->nb_channels, f->ushort ? DATA_USHORT : DATA_FLOAT), 0);
+	for (size_t i = 0; i < ndata; i++) {
+		float v = fminf(truth[i], f->clip);
+		if (f->ushort)
+			fit.data[i] = (WORD) lroundf(v * USHRT_MAX_SINGLE);
+		else fit.fdata[i] = v;
+	}
+	cr_assert_eq(unclip_image_hook(NULL, &fit, 2), 0);
+
+	// the result is divided by its maximum, use the background to undo it
+	double sum = 0., sumref = 0.;
+	for (size_t i = 0; i < ndata; i++) {
+		result[i] = f->ushort ? fit.data[i] / USHRT_MAX_SINGLE : fit.fdata[i];
+		if (truth[i] < 0.1 * f->clip + BACKGROUND) {
+			sum += result[i];
+			sumref += truth[i];
+		}
+	}
+	double scale = sumref / sum;
+
+	for (int k = 0; k < f->nb_channels; k++) {
+		for (int s = 0; s < GRID * GRID; s++) {
+			double x0, y0, top = 0., ref = 0., diff = 0., total = 0.;
+			int clipped = 0;
+			position(s, &x0, &y0);
+			for (int y = (int) y0 - 8; y <= (int) y0 + 8; y++) {
+				for (int x = (int) x0 - 8; x <= (int) x0 + 8; x++) {
+					size_t i = k * n + y * SIZE + x;
+					double v = result[i] * scale - BACKGROUND, t = truth[i] - BACKGROUND;
+					top = fmax(top, v);
+					ref = fmax(ref, t);
+					diff += fabs(v - t);
+					total += t;
+					if (truth[i] > f->clip)
+						clipped++;
+				}
+			}
+			double ratio = amplitude(s) * colour(k);
+			// with less than 4 pixels it is not certain that a star is clipped
+			if (clipped >= 4) {
+				cr_expect_float_eq(top / ref, 1., 0.12, "peak of the star %d of channel %d, clipped at 1/%.1f: %f instead of %f", s, k, ratio, top, ref);
+				cr_expect(diff / total < 0.1, "star %d of channel %d, clipped at 1/%.1f: difference %f", s, k, ratio, diff / total);
+			} else if (clipped == 0 && !f->ushort) {
+				cr_expect_float_eq(top / ref, 1., 0.01, "the star %d of channel %d is not clipped: %f instead of %f", s, k, top, ref);
+			}
+		}
+	}
+	free(truth);
+	free(result);
+	clearfits(&fit);
+}
+
+Test(unclip, gaussian) {
+	check_field(&(field) { 4., 1., 0., 0., 1., 1, FALSE });
+}
+
+Test(unclip, moffat_elongated) {
+	check_field(&(field) { 4.5, 1.25, 0.6, 3., 1., 1, FALSE });
+}
+
+Test(unclip, small_stars) {
+	check_field(&(field) { 2.8, 1.1, 2., 4., 1., 1, FALSE });
+}
+
+Test(unclip, large_stars) {
+	check_field(&(field) { 6.5, 1.1, 1.2, 4., 1., 1, FALSE });
+}
+
+Test(unclip, clipped_below_white) {
+	check_field(&(field) { 4., 1.1, 0.3, 3.5, 0.7, 1, FALSE });
+}
+
+Test(unclip, colour) {
+	check_field(&(field) { 4., 1.1, 0.3, 3.5, 1., 3, FALSE });
+}
+
+Test(unclip, ushort) {
+	check_field(&(field) { 4., 1.1, 0.3, 3.5, 1., 1, TRUE });
+}
+
+/* nothing to do if no star is clipped */
+Test(unclip, unclipped_image) {
+	field f = { 4., 1.1, 0.3, 3.5, 20., 1, FALSE };
+	float *truth = malloc(SIZE * SIZE * sizeof(float));
+	make_field(&f, truth);
+	fits fit = { 0 };
+	fits *pfit = &fit;
+	cr_assert_eq(new_fit_image(&pfit, SIZE, SIZE, 1, DATA_FLOAT), 0);
+	for (size_t i = 0; i < SIZE * SIZE; i++)
+		truth[i] = fit.fdata[i] = truth[i] / 250.f;
+	cr_assert_eq(unclip_image_hook(NULL, &fit, 2), 0);
+	for (size_t i = 0; i < SIZE * SIZE; i++)
+		cr_assert_eq(fit.fdata[i], truth[i], "pixel %zu has changed", i);
+	free(truth);
+	clearfits(&fit);
+}
