@@ -304,6 +304,7 @@ static gpointer export_sequence(gpointer ptr) {
 	if (reglayer != -1 && args->seq->regparam[reglayer]) {
 		if (!test_regdata_is_valid_and_shift(args->seq, reglayer)) {
 			siril_log_error(_("Export has detected registration data with more than simple shifts, this is not supported\n"));
+			retval = -1;
 			goto free_and_reset_progress_bar;
 		}
 		translation_from_H(args->seq->regparam[reglayer][refindex].H, &dxref, &dyref);
@@ -326,8 +327,10 @@ static gpointer export_sequence(gpointer ptr) {
 		stackargs.lite_norm = FALSE;
 
 		// build image indices used by normalization
-		if (stack_fill_list_of_unfiltered_images(&stackargs))
+		if (stack_fill_list_of_unfiltered_images(&stackargs)) {
+			retval = -1;
 			goto free_and_reset_progress_bar;
+		}
 
 		do_normalization(&stackargs);
 		coeff.offset = stackargs.coeff.offset;
