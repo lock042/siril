@@ -485,7 +485,12 @@ int readtif(const char *name, fits *fit, gboolean force_float, gboolean verbose)
 			break;
 
 		case 16:
-			retval = readtifstrip(tif, width, height, nsamples, color, &data);
+			if (sampleformat == SAMPLEFORMAT_IEEEFP) {
+				siril_log_error(_("Siril cannot read TIFF files with 16-bit floating point values, convert them to 32 bits first.\n"));
+				retval = OPEN_IMAGE_ERROR;
+			} else {
+				retval = readtifstrip(tif, width, height, nsamples, color, &data);
+			}
 			break;
 
 		case 32:
@@ -2956,7 +2961,7 @@ int readjxl(const char* name, fits *fit) {
 			&icc_profile, &icc_profile_length, &internal_icc_profile,
 			&internal_icc_profile_length)) {
 		siril_log_debug("Error while decoding the jxl file\n");
-		return 1;
+		return OPEN_IMAGE_ERROR;
 	}
 	siril_log_debug("Image decoded as %d bits per pixel\n", bitdepth);
 	clearfits(fit);

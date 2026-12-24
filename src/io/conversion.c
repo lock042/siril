@@ -331,10 +331,10 @@ int any_to_fits(image_type imagetype, const char *source, fits *dest,
 			retval = (readfits(source, dest, NULL, force_float) != 0);
 			break;
 		case TYPEBMP:
-			retval = (readbmp(source, dest) < 0);
+			retval = (readbmp(source, dest) <= 0);
 			break;
 		case TYPEPIC:
-			retval = (readpic(source, dest) < 0);
+			retval = (readpic(source, dest) <= 0);
 			break;
 #ifdef HAVE_LIBTIFF
 		case TYPETIFF:
@@ -347,11 +347,11 @@ int any_to_fits(image_type imagetype, const char *source, fits *dest,
 			break;
 #endif
 		case TYPEPNM:
-			retval = (import_pnm_to_fits(source, dest) < 0);
+			retval = (import_pnm_to_fits(source, dest) <= 0);
 			break;
 #ifdef HAVE_LIBJPEG
 		case TYPEJPG:
-			retval = (readjpg(source, dest) < 0);
+			retval = (readjpg(source, dest) <= 0);
 			break;
 #endif
 #ifdef HAVE_LIBJXL
@@ -368,7 +368,7 @@ int any_to_fits(image_type imagetype, const char *source, fits *dest,
 #endif
 #ifdef HAVE_LIBPNG
 		case TYPEPNG:
-			retval = (readpng(source, dest) < 0);
+			retval = (readpng(source, dest) <= 0);
 			break;
 #endif
 #ifdef HAVE_LIBRAW
