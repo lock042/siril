@@ -3772,30 +3772,7 @@ int process_ghs(int nb, int stretchtype) {
 		return CMD_GENERIC_ERROR;
 	}
 
-	// Add to history
-	char log[100];
-	switch (stretchtype) {
-		case STRETCH_PAYNE_NORMAL:
-			sprintf(log, "GHS (pivot: %.3f, amount: %.2f, local: %.1f [%.2f, %.2f])",
-				params->SP, params->D, params->B, params->LP, params->HP);
-			break;
-		case STRETCH_PAYNE_INVERSE:
-			sprintf(log, "Inverse GHS (pivot: %.3f, amount: %.2f, local: %.1f [%.2f, %.2f])",
-				params->SP, params->D, params->B, params->LP, params->HP);
-			break;
-		case STRETCH_ASINH:
-			sprintf(log, "GHS asinh (pivot: %.3f, amount: %.2f [%.2f, %.2f])",
-				params->SP, params->D, params->LP, params->HP);
-			break;
-		case STRETCH_INVASINH:
-			sprintf(log, "GHS inverse asinh (pivot: %.3f, amount: %.2f [%.2f, %.2f])",
-				params->SP, params->D, params->LP, params->HP);
-			break;
-		case STRETCH_LINEAR:
-			sprintf(log, "GHS BP shift (new BP: %.3f)", params->BP);
-			break;
-	}
-	gfit->history = g_slist_append(gfit->history, g_strdup(log));
+	/* The worker filled HISTORY, and freed params */
 
 	if (gui_iface.roi_is_active())
 		gui_iface.populate_roi();
