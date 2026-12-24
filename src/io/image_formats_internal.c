@@ -699,6 +699,9 @@ static int saveppm(const char *name, fits *fit) {
 	void *buf = NULL;
 	void *dest = NULL;
 
+	// the file is top-down
+	fits_flip_top_to_bottom(fit);
+
 	// Colorspace transform the data
 	if (fit->color_managed && fit->icc_profile) {
 		buf = src_is_float ? (void *) fit->fdata : (void *) fit->data;
@@ -712,10 +715,10 @@ static int saveppm(const char *name, fits *fit) {
 		cmsColorSpaceSignature sig = cmsGetColorSpace(fit->icc_profile);
 		cmsUInt32Number trans_type = get_planar_formatter_type(sig, fit->type, FALSE);
 		cmsHTRANSFORM save_transform = sirilCreateTransformTHR((threaded ? com.icc.context_threaded : com.icc.context_single), fit->icc_profile, trans_type, com.icc.srgb_out, trans_type, com.pref.icc.export_intent, 0);
-		cmsUInt32Number datasize = gfit->type == DATA_FLOAT ? sizeof(float) : sizeof(WORD);
-		cmsUInt32Number bytesperline = gfit->rx * datasize;
+		cmsUInt32Number datasize = fit->type == DATA_FLOAT ? sizeof(float) : sizeof(WORD);
+		cmsUInt32Number bytesperline = fit->rx * datasize;
 		cmsUInt32Number bytesperplane = npixels * datasize;
-		cmsDoTransformLineStride(save_transform, buf, dest, gfit->rx, gfit->ry, bytesperline, bytesperline, bytesperplane, bytesperplane);
+		cmsDoTransformLineStride(save_transform, buf, dest, fit->rx, fit->ry, bytesperline, bytesperline, bytesperplane, bytesperplane);
 		cmsDeleteTransform(save_transform);
 		gbuf[0] = (WORD *) dest;
 		gbuf[1] = (WORD *) dest + (fit->rx * fit->ry);
@@ -725,7 +728,6 @@ static int saveppm(const char *name, fits *fit) {
 		gbuff[2] = (float *) dest + (fit->rx * fit->ry * 2);
 	}
 
-	fits_flip_top_to_bottom(fit);
 	norm = (fit->orig_bitpix != BYTE_IMG) ? 1.0 : USHRT_MAX_DOUBLE / UCHAR_MAX_DOUBLE;
 	if (fit->type == DATA_USHORT) {
 		for (i = 0; i < ndata; i++) {
@@ -777,6 +779,9 @@ static int savepgm(const char *name, fits *fit) {
 	void *dest = NULL;
 	gboolean src_is_float = (fit->type == DATA_FLOAT);
 
+	// the file is top-down
+	fits_flip_top_to_bottom(fit);
+
 	// Colorspace transform the data
 	if (fit->color_managed && fit->icc_profile) {
 		buf = src_is_float ? (void *) fit->fdata : (void *) fit->data;
@@ -790,10 +795,10 @@ static int savepgm(const char *name, fits *fit) {
 		cmsColorSpaceSignature sig = cmsGetColorSpace(fit->icc_profile);
 		cmsUInt32Number trans_type = get_planar_formatter_type(sig, fit->type, FALSE);
 		cmsHTRANSFORM save_transform = sirilCreateTransformTHR((threaded ? com.icc.context_threaded : com.icc.context_single), fit->icc_profile, trans_type, com.icc.mono_out, trans_type, com.pref.icc.export_intent, 0);
-		cmsUInt32Number datasize = gfit->type == DATA_FLOAT ? sizeof(float) : sizeof(WORD);
-		cmsUInt32Number bytesperline = gfit->rx * datasize;
+		cmsUInt32Number datasize = fit->type == DATA_FLOAT ? sizeof(float) : sizeof(WORD);
+		cmsUInt32Number bytesperline = fit->rx * datasize;
 		cmsUInt32Number bytesperplane = npixels * datasize;
-		cmsDoTransformLineStride(save_transform, buf, dest, gfit->rx, gfit->ry, bytesperline, bytesperline, bytesperplane, bytesperplane);
+		cmsDoTransformLineStride(save_transform, buf, dest, fit->rx, fit->ry, bytesperline, bytesperline, bytesperplane, bytesperplane);
 		cmsDeleteTransform(save_transform);
 		gbuf = (WORD *) dest;
 		gbuff = (float *) dest;
@@ -802,11 +807,13 @@ static int savepgm(const char *name, fits *fit) {
 	const char *comment = "# CREATOR : SIRIL";
 
 	fp = g_fopen(name, "wb");
-	if (!fp)
+	if (!fp) {
+		fits_flip_top_to_bottom(fit);
+		free(dest);
 		return -1;
+	}
 	fprintf(fp, "P5\n%s\n%u %u\n%u\n", comment, fit->rx, fit->ry, USHRT_MAX);
 
-	fits_flip_top_to_bottom(fit);
 	norm = (fit->orig_bitpix != BYTE_IMG) ? 1.0 : USHRT_MAX_DOUBLE / UCHAR_MAX_DOUBLE;
 	if (fit->type == DATA_USHORT) {
 		for (i = 0; i < ndata; i++) {
