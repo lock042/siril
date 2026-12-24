@@ -1583,7 +1583,7 @@ static void fdiv_destructor(void *p) {
 
 static int fdiv_image_hook(struct generic_img_args *args, fits *fit, int threads) {
 	struct fdiv_data *data = (struct fdiv_data *)args->user;
-	siril_fdiv(fit, data->operand_fit, data->norm, TRUE);
+	siril_fdiv(fit, data->operand_fit, data->norm, data->force_to_float || fit->type == DATA_FLOAT);
 	return 0;
 }
 

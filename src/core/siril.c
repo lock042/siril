@@ -282,7 +282,7 @@ int ddp(fits *a, float level, float coeff, float sigma) {
 	if (!ret) ret = unsharp(&fit, sigma, 0, FALSE);
 	if (!ret) ret = soper(&fit, l, OPER_ADD, TRUE);
 	if (!ret) ret = nozero(&fit, 1);
-	if (!ret) ret = siril_fdiv(a, &fit, l, TRUE);
+	if (!ret) ret = siril_fdiv(a, &fit, l, a->type == DATA_FLOAT || !com.pref.force_16bit);
 	if (!ret) ret = soper(a, coeff, OPER_MUL, TRUE);
 	clearfits(&fit);
 	invalidate_stats_from_fit(a);
