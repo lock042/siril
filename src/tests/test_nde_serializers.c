@@ -127,8 +127,17 @@ Test(nde_serializers, rotation_roundtrip) {
 	cr_assert_eq(out->interpolation, in.interpolation);
 	cr_assert_eq(out->cropped, in.cropped);
 	cr_assert_eq(out->clamp, in.clamp);
+	cr_assert(!out->whole);
 	FREE_VIA_DESTRUCTOR(out);
 	CHECK_MALFORMED(&op_desc_rotation, blob);
+	g_free(blob);
+
+	in.whole = TRUE;
+	blob = op_desc_rotation.serialize(&in);
+	out = op_desc_rotation.deserialize(blob, op_desc_rotation.version);
+	cr_assert_not_null(out);
+	cr_assert(out->whole);
+	FREE_VIA_DESTRUCTOR(out);
 	g_free(blob);
 }
 

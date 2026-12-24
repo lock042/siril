@@ -37,6 +37,7 @@ struct rotation_args {
 	int interpolation;
 	int cropped;
 	gboolean clamp;
+	gboolean whole;	// area is the whole image, set by the hook for the history
 };
 
 /* Allocator and destructor functions */

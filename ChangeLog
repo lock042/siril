@@ -51,6 +51,7 @@ siril-1.5.0
 * Fixed star masks changing when editing the history after another star detection
 * Fixed an ICC profile being assigned to the image by a failed photometric color calibration
 * Fixed editing the history of an image with an ICC profile changing the result of its photometric color calibration
+* Fixed the rotation of an image having the wrong size after editing an earlier crop
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

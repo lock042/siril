@@ -93,6 +93,9 @@ static gchar *rotation_serialize(gconstpointer user) {
 	nde_kv_add_int(kv, "interp", p->interpolation);
 	nde_kv_add_int(kv, "cropped", p->cropped);
 	nde_kv_add_bool(kv, "clamp", p->clamp);
+	/* the size of the image may be another one when it is replayed */
+	if (p->whole)
+		nde_kv_add_bool(kv, "whole", TRUE);
 	return nde_kv_end(kv);
 }
 
@@ -119,6 +122,7 @@ static gpointer rotation_deserialize(const gchar *blob, int version) {
 		p->interpolation = (int)interp;
 		p->cropped = (int)cropped;
 		p->clamp = clamp;
+		nde_kv_get_bool(kv, "whole", &p->whole);
 	}
 	g_hash_table_unref(kv);
 	return p;
@@ -2024,6 +2028,11 @@ int rotation_image_hook(struct generic_img_args *args, fits *fit, int nb_threads
 		return 1;
 
 	int old_rx = (int)fit->rx, old_ry = (int)fit->ry;
+	const rectangle all = { 0, 0, old_rx, old_ry };
+	if (!args->nde_replay)
+		params->whole = !memcmp(&params->area, &all, sizeof(rectangle));
+	else if (params->whole)
+		params->area = all;
 	// Check for fast rotation (90 degree increments)
 	int angle_int = (int)params->angle;
 	int retval;
