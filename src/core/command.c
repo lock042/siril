@@ -6132,7 +6132,7 @@ int process_psf(int nb){
 	if (nb == 2) {
 		gchar *next;
 		channel = g_ascii_strtoull(word[1], &next, 10);
-		if (word[1] == next || channel > (int)gfit->naxes[2]) {
+		if (word[1] == next || channel < 0 || channel >= (int)gfit->naxes[2]) {
 			siril_log_message(_("Please provide the channel number starting from 0 for red\n"));
 			return CMD_ARG_ERROR;
 		}
