@@ -51,6 +51,7 @@ siril-1.5.0
 * Fixed extract_HaOIII with 16-bit GBRG images and images with an odd height
 * Fixed merging CFA sequences with excluded images, which mixed different images
 * Fixed random normalization when stacking monochrome images with -rgb_equal
+* Fixed the global registration without interpolation, which gave an unusable sequence
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

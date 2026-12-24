@@ -512,16 +512,10 @@ int star_align_image_hook(struct generic_seq_args *args, int out_index, int in_i
 		sadata->current_regdata[in_index].psf_mean_flux = psf_mean_flux;
 
 		if (!regargs->no_output) {
-			if (regargs->driz || regargs->interpolation <= OPENCV_LANCZOS4) {
-				if (apply_reg_image_hook(args, out_index, in_index, fit, _, threads)) {
-					args->seq->imgparam[in_index].incl = !SEQUENCE_DEFAULT_INCLUDE;
-					return 1;
-				}
-			} else {
-				if (shift_fit_from_reg(fit, H)) {
-					args->seq->imgparam[in_index].incl = !SEQUENCE_DEFAULT_INCLUDE;
-					return 1;
-				}
+			// this also shifts the images without interpolation, and fills the output sequence
+			if (apply_reg_image_hook(args, out_index, in_index, fit, _, threads)) {
+				args->seq->imgparam[in_index].incl = !SEQUENCE_DEFAULT_INCLUDE;
+				return 1;
 			}
 		}
 	} else {
