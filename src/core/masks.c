@@ -910,13 +910,13 @@ int mask_create_from_stars(fits *fit, float n_fwhm, uint8_t bitpix) {
 		// Fill the disc
 		for (int yy = ymin; yy <= ymax; yy++) {
 			for (int xx = xmin; xx <= xmax; xx++) {
-				float dx = xx - stars[n]->xpos;
-				float dy = yy - stars[n]->ypos;
+				float dx = xx + 0.5 - stars[n]->xpos;
+				float dy = yy + 0.5 - stars[n]->ypos;
 				float dist_sq = dx * dx + dy * dy;
 
 				if (dist_sq <= radius_sq) {
 					// Use inverted y-coordinate like synthstar functions do
-					size_t idx = xx + (dimy - yy) * dimx;
+					size_t idx = xx + (size_t)(dimy - 1 - yy) * dimx;
 					switch (bitpix) {
 						case 8: {
 							uint8_t *m = (uint8_t*)fit->mask->data;
