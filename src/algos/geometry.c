@@ -812,7 +812,8 @@ int fits_binning(fits *fit, int factor, gboolean mean) {
 		cvGetEye(&H);
 		H.h00 = 1. / factor;
 		H.h11 = 1. / factor;
-		cvApplyFlips(&H, old_ry, fit->ry);
+		// the last rows are not used if the height is not a multiple of the factor
+		cvApplyFlips(&H, factor * (int)fit->ry, fit->ry);
 		reframe_astrometry_data(fit, &H);
 		update_fits_header(fit);
 	}
