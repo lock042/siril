@@ -46,6 +46,7 @@ siril-1.5.0
 * Fixed deconvolution being replayed with a mirrored PSF
 * Fixed the rotation of a selection using the wrong area and moving the layer if it isn't at the origin of the canvas
 * Fixed the image being flipped back when editing its history if plate solving had flipped it
+* Fixed masks being rebuilt from the wrong state of the image when editing the history
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

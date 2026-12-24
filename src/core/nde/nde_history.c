@@ -511,6 +511,18 @@ void nde_history_rebind_item(gint from_item, gint to_item) {
 	if (h) {
 		for (guint i = 0; i < h->records->len; i++) {
 			nde_record *rec = g_ptr_array_index(h->records, i);
+			/* The steps that read the item (a mask built from the image)
+			 * have to find it under its new id as well. */
+			for (guint k = 0; rec->inputs && k < rec->inputs->len; k++) {
+				nde_pin *pin = g_ptr_array_index(rec->inputs, k);
+				if (pin->item_id == from_item)
+					pin->item_id = to_item;
+			}
+			for (guint k = 0; rec->outputs && k < rec->outputs->len; k++) {
+				nde_pin *pin = g_ptr_array_index(rec->outputs, k);
+				if (pin->item_id == from_item)
+					pin->item_id = to_item;
+			}
 			if (rec->target_item_id != from_item)
 				continue;
 			rec->target_item_id = to_item;
