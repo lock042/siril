@@ -161,16 +161,16 @@ static void compute_factors_from_estimators(struct stacking_args *args, int ref_
 			switch (args->normalize) {
 				default:
 				case ADDITIVE_SCALING:
-					pscale[layer][i] = (pscale[layer][i] == 0) ? 1 : scale0[reflayer] / pscale[layer][i];
+					pscale[layer][i] = (pscale[layer][i] == 0 || scale0[reflayer] == 0) ? 1 : scale0[reflayer] / pscale[layer][i];
 					/* no break */
 				case ADDITIVE:
 					poffset[layer][i] = pscale[layer][i] * poffset[layer][i] - offset0[reflayer];
 					break;
 				case MULTIPLICATIVE_SCALING:
-					pscale[layer][i] = (pscale[layer][i] == 0) ? 1 : scale0[reflayer]  / pscale[layer][i];
+					pscale[layer][i] = (pscale[layer][i] == 0 || scale0[reflayer] == 0) ? 1 : scale0[reflayer] / pscale[layer][i];
 					/* no break */
 				case MULTIPLICATIVE:
-					pmul[layer][i] = (pmul[layer][i] == 0) ? 1 : mul0[reflayer] / pmul[layer][i];
+					pmul[layer][i] = (pmul[layer][i] == 0 || mul0[reflayer] == 0) ? 1 : mul0[reflayer] / pmul[layer][i];
 					break;
 			}
 #ifdef DEBUG_NORM

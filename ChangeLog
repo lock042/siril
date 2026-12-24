@@ -106,6 +106,7 @@ siril-1.5.0
 * Fixed comet registration losing the distortion file of the previous registration
 * Fixed sequences losing their distortion file if its path contains spaces
 * Fixed the external reference image still being used after a new registration without it
+* Fixed black result when stacking with a reference image of null median or scale
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
