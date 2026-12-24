@@ -372,6 +372,13 @@ int save_kernel(gchar* filename, estk_data *args) {
 	return retval;
 }
 
+static gboolean psf_is_too_large(estk_data *args) {
+	if (args->ks <= args->fit->rx && args->ks <= args->fit->ry)
+		return FALSE;
+	siril_log_error(_("Error: the PSF (%d pixels) is larger than the image.\n"), args->ks);
+	return TRUE;
+}
+
 int get_kernel(estk_data *args) {
 	int retval = 0;
 	args->rx = args->fit->rx;
@@ -380,6 +387,8 @@ int get_kernel(estk_data *args) {
 	args->kchans = 1;
 	com.kernelchannels = 1;
 	com.fftw_max_thread = com.pref.fftw_conf.multithreaded ? com.max_thread : 1;
+	if (args->psftype == PSF_BLIND && psf_is_too_large(args))
+		return 1;
 	switch (args->psftype) {
 		case PSF_BLIND: // Blind deconvolution
 			reset_conv_kernel();
@@ -660,7 +669,7 @@ gpointer estimate_only(gpointer p) {
 
 	gui_iface.set_progress(PROGRESS_PULSATE, _("Starting PSF computation..."));
 	START_TIMER;
-	get_kernel(args);
+	retval = get_kernel(args);
 	END_TIMER;
 	if (args->psftype == PSF_BLIND) {
 		if (fftwf_export_wisdom_to_filename(com.pref.fftw_conf.wisdom_file) == 1) {
@@ -669,7 +678,8 @@ gpointer estimate_only(gpointer p) {
 			siril_log_warning(_("Siril FFT wisdom update failed...\n"));
 		}
 	}
-	siril_log_info(_("Deconvolution PSF generated.\n"));
+	if (!retval)
+		siril_log_info(_("Deconvolution PSF generated.\n"));
 ENDEST:
 	if (args && args->stars_need_clearing) {
 		clear_stars_list(FALSE);
@@ -745,6 +755,7 @@ gpointer deconvolve(gpointer p) {
 		if (!detected || nb_stars == 0) {
 			siril_log_error(_("No suitable stars detectable in this image. Aborting..."));
 			free_fitted_stars(detected);   // no-op on NULL; frees an empty array
+			retval = 1;
 			goto ENDDECONV;
 		}
 		replace_com_stars(detected);       // installs + frees any prior list, atomically
@@ -782,10 +793,12 @@ gpointer deconvolve(gpointer p) {
 	if (args->psftype != PSF_PREVIOUS) {
 		if (sequence_is_running == 0)
 			gui_iface.set_progress(PROGRESS_PULSATE, _("Starting PSF estimation..."));
-		get_kernel(args);
-}
-	if (!com.kernel) {
-		siril_log_debug("Kernel missing!\n");
+		if (get_kernel(args)) {
+			retval = 1;
+			goto ENDDECONV;
+		}
+	}
+	if (!com.kernel || psf_is_too_large(args)) {
 		retval = 1;
 		goto ENDDECONV;
 	}
