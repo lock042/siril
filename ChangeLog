@@ -81,6 +81,7 @@ siril-1.5.0
 * Fixed crash with messages of Python scripts containing a percent sign
 * Fixed stacking ignoring some read errors
 * Fixed savejxl crashing with images containing NaN, and ignoring errors
+* Fixed undo of images larger than 2 GB
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)

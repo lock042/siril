@@ -70,6 +70,37 @@ static void swap_mark_delete_on_close(int fd, const gchar *path) {
 #endif
 }
 
+/* A single write() or read() is limited to 2 GB on Linux and can be partial */
+#define SWAP_CHUNK_SIZE ((size_t)1 << 30)
+
+static gboolean swap_write(int fd, const void *data, size_t size) {
+	const char *ptr = (const char *)data;
+	while (size > 0) {
+		ssize_t done = write(fd, ptr, min(size, SWAP_CHUNK_SIZE));
+		if (done < 0 && errno == EINTR)
+			continue;
+		if (done <= 0)
+			return FALSE;
+		ptr += done;
+		size -= done;
+	}
+	return TRUE;
+}
+
+static gboolean swap_read(int fd, void *data, size_t size) {
+	char *ptr = (char *)data;
+	while (size > 0) {
+		ssize_t done = read(fd, ptr, min(size, SWAP_CHUNK_SIZE));
+		if (done < 0 && errno == EINTR)
+			continue;
+		if (done <= 0)
+			return FALSE;
+		ptr += done;
+		size -= done;
+	}
+	return TRUE;
+}
+
 /* Returns an open fd on success, -1 on error.
  * The file is marked delete-on-close on both POSIX and Windows: it vanishes
  * automatically when the fd is closed, even if Siril is killed. */
@@ -93,13 +124,13 @@ static int undo_build_swapfile(fits *fit) {
 
 	size_t size = fit->naxes[0] * fit->naxes[1] * fit->naxes[2];
 	errno = 0;
-	ssize_t written = -1;
+	gboolean written = FALSE;
 	if (fit->type == DATA_USHORT)
-		written = write(fd, fit->data, size * sizeof(WORD));
+		written = swap_write(fd, fit->data, size * sizeof(WORD));
 	else if (fit->type == DATA_FLOAT)
-		written = write(fd, fit->fdata, size * sizeof(float));
+		written = swap_write(fd, fit->fdata, size * sizeof(float));
 
-	if (written == -1) {
+	if (!written) {
 		siril_log_error(_("File I/O Error: Unable to write swap file: [%s]\n"), strerror(errno));
 		g_close(fd, NULL);
 		return -1;
@@ -142,7 +173,7 @@ static int undo_build_mask_swapfile(fits *fit) {
 	}
 
 	errno = 0;
-	if (-1 == write(fd, fit->mask->data, n_pixels * elem_size)) {
+	if (!swap_write(fd, fit->mask->data, n_pixels * elem_size)) {
 		siril_log_error(_("File I/O Error: Unable to write mask swap file: [%s]\n"), strerror(errno));
 		g_close(fd, NULL);
 		return -2;
@@ -214,9 +245,7 @@ static int undo_get_data_ushort(fits *fit, historic *hist) {
 	size_t n = fit->naxes[0] * fit->naxes[1];
 	size_t size = n * fit->naxes[2] * sizeof(WORD);
 	WORD *buf = calloc(1, size);
-	/* Cast size to ssize_t so a -1 return from read() compares as negative,
-	 * not as SIZE_MAX after silent promotion (which would mask errors). */
-	if (read(hist->fd, buf, size) < (ssize_t)size) {
+	if (!buf || !swap_read(hist->fd, buf, size)) {
 		printf("Undo Read failed with error [%s]\n", strerror(errno));
 		free(buf);
 		return 1;
@@ -269,7 +298,7 @@ static int undo_get_data_float(fits *fit, historic *hist) {
 	size_t n = fit->naxes[0] * fit->naxes[1];
 	size_t size = n * fit->naxes[2] * sizeof(float);
 	float *buf = calloc(1, size);
-	if (read(hist->fd, buf, size) < (ssize_t)size) {
+	if (!buf || !swap_read(hist->fd, buf, size)) {
 		printf("Undo Read failed with error [%s]\n", strerror(errno));
 		free(buf);
 		return 1;
@@ -356,7 +385,7 @@ static int undo_get_mask_data(fits *fit, historic *hist) {
 	}
 
 	errno = 0;
-	if (read(hist->mask_fd, buf, size) < (ssize_t)size) {
+	if (!swap_read(hist->mask_fd, buf, size)) {
 		printf("Undo Read of mask failed with error [%s]\n", strerror(errno));
 		free(buf);
 		return 1;
