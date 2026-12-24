@@ -922,6 +922,10 @@ void apply_extractHaOIII_to_sequence(struct multi_output_data *multi_args) {
 
 int split_cfa_ushort(fits *in, fits *cfa0, fits *cfa1, fits *cfa2, fits *cfa3) {
 	int width = in->rx / 2, height = in->ry / 2;
+	if (width == 0 || height == 0) {
+		siril_log_error(_("The image is too small for this operation.\n"));
+		return 1;
+	}
 
 	if (strlen(in->keywords.bayer_pattern) > 4) {
 		siril_log_message(_("Split CFA does not work on non-Bayer filter camera images!\n"));
@@ -990,6 +994,10 @@ int split_cfa_ushort(fits *in, fits *cfa0, fits *cfa1, fits *cfa2, fits *cfa3) {
 
 int split_cfa_float(fits *in, fits *cfa0, fits *cfa1, fits *cfa2, fits *cfa3) {
 	int width = in->rx / 2, height = in->ry / 2;
+	if (width == 0 || height == 0) {
+		siril_log_error(_("The image is too small for this operation.\n"));
+		return 1;
+	}
 
 	if (strlen(in->keywords.bayer_pattern) > 4) {
 		siril_log_message(_("Split CFA does not work on non-Bayer filter camera images!\n"));
