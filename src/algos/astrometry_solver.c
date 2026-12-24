@@ -35,10 +35,15 @@
 #endif
 
 #include "algos/astrometry_solver.h"
+#include "algos/geometry.h"
 #include "algos/PSF.h"
 #include "algos/siril_wcs.h"
 #include "algos/star_finder.h"
 #include "core/gui_iface.h"
+#include "core/nde/nde_checkpoint.h"
+#include "core/nde/nde_history.h"
+#include "core/nde/nde_script_scope.h"
+#include "core/op_descriptors.h"
 #include "core/processing.h"
 #include "core/proto.h"
 #include "core/siril_log.h"
@@ -46,6 +51,7 @@
 #include "core/undo.h"
 #include "io/gps_parser.h"
 #include "io/image_format_fits.h"
+#include "io/image_format_flis.h"
 #include "io/local_catalogues.h"
 #include "io/path_parse.h"
 #include "io/sequence.h"
@@ -886,6 +892,7 @@ gpointer plate_solver(gpointer p) {
 	solve_results solution = { 0 }; // used in the clean-up, init at the beginning
 
 	gboolean rwlocked = FALSE;
+	int undo_err = 0;
 	if (!args->for_sequence) {
 		/* args->fit is the displayed image here: quiesce the lazy-tile
 		 * materialise pool before the writer lock or this starves behind
@@ -1041,7 +1048,15 @@ gpointer plate_solver(gpointer p) {
 	// saving state for undo before modifying fit structure
 	if (!com.script) {
 		const char *undo_str = _("Plate Solve");
-		undo_save_state(args->fit, undo_str);
+		flis_layer_t *lay = flis_layer_get_by_fit(args->fit);
+		if (lay && lay->lmask && args->flip_image && image_is_flipped_from_wcs(solution.wcslib)) {
+			// the mask of the layer will be flipped too
+			flis_layer_props_t props;
+			flis_layer_capture_props(lay, &props);
+			undo_err = undo_save_flis_layer_full(args->fit, lay, lay->lmask, &props, "%s", undo_str);
+		} else {
+			undo_err = undo_save_state(args->fit, undo_str);
+		}
 	}
 	// we copy the solution and update wcsdata
 	if (has_wcs(args->fit))
@@ -1092,6 +1107,11 @@ gpointer plate_solver(gpointer p) {
 	if (args->flip_image && image_is_flipped_from_wcs(args->fit->keywords.wcslib)) {
 		if (args->verbose)
 			siril_log_warning(_("Flipping image and updating astrometry data.\n"));
+		// it goes in the history of the image as a mirror
+		const gboolean record = !args->for_sequence && args->fit == gfit &&
+				!processing_is_reserved_for_replay();
+		if (record)
+			nde_checkpoint_baseline_ensure(args->fit, nde_capture_target_item());
 		fits_flip_top_to_bottom(args->fit);
 		// code also run in mirrorx:
 		if (!strcmp(args->fit->keywords.row_order, "BOTTOM-UP"))
@@ -1102,6 +1122,23 @@ gpointer plate_solver(gpointer p) {
 		flip_bottom_up_astrometry_data(args->fit);
 		update_wcsdata_after_ps(args);
 		args->image_flipped = TRUE;
+		flis_layer_t *lay = args->for_sequence ? NULL : flis_layer_get_by_fit(args->fit);
+		if (lay) {
+			flis_stack_writer_lock();
+			mirrorx_lmask(&lay->lmask, args->fit->rx, args->fit->ry);
+			flis_stack_writer_unlock();
+			flis_layer_touch_modified(lay);
+			gui_iface.flis_invalidate_composite();
+		}
+		if (record && nde_script_scope_active() && processing_current_job_from_python()) {
+			nde_script_scope_mark_pixels_dirty();
+		} else if (record) {
+			struct mirror_args mirror = { .x_axis = TRUE };
+			gint64 id = nde_capture_from_descriptor(&op_desc_mirrorx, &mirror,
+					_("Plate Solve: mirror"), NULL, FALSE);
+			if (!com.script && !undo_err)
+				undo_tag_top_nde_record(id);
+		}
 	}
 
 	/* 6. updating header */

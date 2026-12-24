@@ -1968,13 +1968,17 @@ int crop_image_hook_single(struct generic_img_args *args, fits *fit, int nb_thre
 	return retval;
 }
 
+void mirrorx_lmask(layermask_t **lmask, int rx, int ry) {
+	if (!lmask_present(lmask))
+		return;
+	mask_t m = LMASK_AS_MASK(lmask);
+	int failed = mirrorx_mask(&m, rx, ry);
+	lmask_finish(lmask, &m, failed, rx, ry);
+}
+
 int mirrorx_image_hook(struct generic_img_args *args, fits *fit, int nb_threads) {
 	mirrorx(fit, FALSE);
-	if (lmask_present(args->layer_lmask)) {
-		mask_t m = LMASK_AS_MASK(args->layer_lmask);
-		int failed = mirrorx_mask(&m, fit->rx, fit->ry);
-		lmask_finish(args->layer_lmask, &m, failed, fit->rx, fit->ry);
-	}
+	mirrorx_lmask(args->layer_lmask, fit->rx, fit->ry);
 	if (op_is_active_layer_in_flis(args))
 		flis_update_layer_offset_after_mirrorx();
 	return 0;
