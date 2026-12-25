@@ -314,7 +314,6 @@ typedef struct fftw_params {
 	int strategy;
 	gboolean multithreaded;
 	gchar* wisdom_file;
-	int fft_cutoff;
 } fftw_params;
 
 typedef enum {
@@ -498,6 +497,10 @@ int print_all_settings(gboolean with_details);
 void free_preferences(preferences *pref);	// TODO check if they're used
 void initialize_default_settings();
 void set_wisdom_file();
+#ifdef __cplusplus
+extern "C"
+#endif
+unsigned get_fftw_planner_flags(void);
 
 
 #endif

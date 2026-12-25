@@ -111,13 +111,6 @@
     <property name="upper">5</property>
     <property name="value">0.90</property>
   </object>
-  <object class="GtkAdjustment" id="adj_min_rl_fft">
-    <property name="lower">3</property>
-    <property name="page-increment">10</property>
-    <property name="step-increment">2</property>
-    <property name="upper">999</property>
-    <property name="value">11</property>
-  </object>
   <object class="GtkAdjustment" id="adj_gaia_cache_duration">
     <property name="lower">7</property>
     <property name="page-increment">10</property>
@@ -4420,36 +4413,10 @@
                                     <child>
                                       <object class="GtkLabel">
                                         <property name="halign">start</property>
-                                        <property name="label" translatable="yes">Minimum PSF size to use FFT convolutions</property>
-                                        <layout>
-                                          <property name="column">0</property>
-                                          <property name="row">3</property>
-                                        </layout>
-                                      </object>
-                                    </child>
-                                    <child>
-                                      <object class="GtkSpinButton" id="pref_conv_min_fft">
-                                        <property name="adjustment">adj_min_rl_fft</property>
-                                        <property name="focusable">1</property>
-                                        <property name="halign">start</property>
-                                        <property name="valign">center</property>
-                                        <property name="text">30</property>
-                                        <property name="tooltip-text" translatable="yes">Siril can calculate convolutions either by summing over the kernel at every pixel or by using Fourier Transforms. The former becomes very inefficient for large kernel sizes, while the latter involves some setup time. Therefore Fourier Transforms are faster for larger kernels, summing is faster for smaller kernels. The exact crossover point will depend on your hardware and is therefore configurable. This parameter sets the minimum size for which Fourier Transforms will be used.</property>
-                                        <property name="value">30</property>
-                                        <property name="width-chars">9</property>
-                                        <layout>
-                                          <property name="column">1</property>
-                                          <property name="row">3</property>
-                                        </layout>
-                                      </object>
-                                    </child>
-                                    <child>
-                                      <object class="GtkLabel">
-                                        <property name="halign">start</property>
                                         <property name="label" translatable="yes">Maximum slice size for sliced image operations</property>
                                         <layout>
                                           <property name="column">0</property>
-                                          <property name="row">4</property>
+                                          <property name="row">3</property>
                                         </layout>
                                       </object>
                                     </child>
@@ -4473,7 +4440,7 @@
                                         <property name="tooltip-text" translatable="yes">Sets the maximum slice size for image operations that can use sliced processing. The primary purpose of this is to constrain typical slices to a limited range of sizes in order to utilise a limited range of FFTW3 wisdom more effectively. It is always safe to leave this at the default setting.</property>
                                         <layout>
                                           <property name="column">1</property>
-                                          <property name="row">4</property>
+                                          <property name="row">3</property>
                                         </layout>
                                       </object>
                                     </child>

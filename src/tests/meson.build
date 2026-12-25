@@ -241,6 +241,15 @@ if criterion_dep.found()
 
      test('harmonize_img_t_test', harmonize_img_t_exec, suite: 'harmonize')
 
+     deconvolution_exec = executable('deconvolution_test',
+                                     'deconvolution_test.cpp',
+                                     dependencies : [siril_dep, criterion_dep],
+                                     link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                     c_args : siril_c_flag,
+                                     cpp_args : siril_cpp_flag)
+
+     test('deconvolution_test', deconvolution_exec, timeout: 120)
+
      da3d_dft_perf_exec = executable('da3d_dft_perf',
                                      'da3d_dft_perf.cpp',
                                      dependencies : [siril_dep, criterion_dep],

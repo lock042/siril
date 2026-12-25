@@ -25,6 +25,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <random>
 #include <vector>
 
 #include <criterion/criterion.h>
@@ -32,6 +33,9 @@
 #include "algos/img_t/image.hpp"
 #include "algos/img_t/image_dft.hpp"
 #include "algos/img_t/image_expr.hpp"
+#include "algos/img_t/image_extension.hpp"
+#include "algos/img_t/image_fft.hpp"
+#include "algos/img_t/image_noise.hpp"
 #include "algos/img_t/image_ops.hpp"
 #include "algos/img_t/img_fits.hpp"
 #include "filters/nlbayes/LibMatrix.h"
@@ -486,4 +490,238 @@ Test(imgops, dft_patch_roundtrip) {
 			for (int x = 0; x < 16; ++x)
 				cr_assert_float_eq(p.space(x, y, c), original(x, y, c), 1e-4,
 				                   "forward+inverse is identity");
+}
+
+// General purpose methods and tools, which other filters can use. Not all of them are used at the moment.
+
+static const int thread_counts[] = { 1, 4 };
+
+// A colour image of random values without symmetry
+static img_t<float> random_image(int w, int h, int d, unsigned seed, float low = -1.f) {
+	img_t<float> u(w, h, d);
+	std::mt19937 generator(seed);
+	std::uniform_real_distribution<float> uniform(low, 1.f);
+	for (float& v : u)
+		v = uniform(generator);
+	return u;
+}
+
+static double dot(const img_t<float>& a, const img_t<float>& b) {
+	double sum = 0.0;
+	for (int i = 0; i < a.size; i++)
+		sum += (double) a[i] * b[i];
+	return sum;
+}
+
+static void assert_close(const img_t<float>& a, const img_t<float>& b, float tolerance, const char *what) {
+	cr_assert(a.w == b.w && a.h == b.h && a.d == b.d && a.size == b.size, "%s: wrong size", what);
+	for (int i = 0; i < a.size; i++)
+		cr_assert(std::fabs(a[i] - b[i]) <= tolerance, "%s: %g instead of %g at %d", what, a[i], b[i], i);
+}
+
+Test(img_t_tools, assignment) {
+	const img_t<float> a = random_image(5, 4, 3, 1);
+	img_t<float> b, c(2, 2);
+	b = c = a; // returns a reference
+	assert_close(b, a, 0.f, "copy");
+	assert_close(c, a, 0.f, "copy");
+	b(0, 0) = 5.f;
+	cr_assert(c(0, 0) == a(0, 0), "copies share their data");
+	const img_t<float> moved(std::move(c));
+	assert_close(moved, a, 0.f, "move");
+	cr_assert(c.size == 0 && c.w == 0 && c.data.empty());
+}
+
+Test(img_t_tools, extrema) {
+	img_t<float> u(3, 1);
+	u[0] = 2.f; u[1] = 5.f; u[2] = 3.f;
+	cr_assert(u.min() == 2.f && u.max() == 5.f, "positive: from %g to %g", u.min(), u.max());
+	u.map(u * -1.f);
+	cr_assert(u.min() == -5.f && u.max() == -2.f, "negative: from %g to %g", u.min(), u.max());
+	for (int i = 0; i < 3; i++) {
+		img_t<float> v(u);
+		v[i] = NAN;
+		cr_assert(v.min() == (i == 1 ? -3.f : -5.f) && v.max() == (i == 0 ? -3.f : -2.f), "NaN at %d: from %g to %g", i, v.min(), v.max());
+	}
+	cr_assert(img_t<float>().min() == 0.f && img_t<float>().max() == 0.f);
+}
+
+Test(img_t_tools, gradients_and_divergence) {
+	const int w = 13, h = 9, d = 3;
+	for (int threads : thread_counts) {
+		com.max_thread = threads;
+		const img_t<float> u = random_image(w, h, d, 1), px = random_image(w, h, d, 2), py = random_image(w, h, d, 3);
+		img_t<float> gx(w, h, d), gy(w, h, d), div(w, h, d);
+		gx.gradientx(u);
+		gy.gradienty(u);
+		cr_assert_float_eq(gx(4, 5, 2), u(5, 5, 2) - u(4, 5, 2), 1e-6);
+		cr_assert_float_eq(gy(4, 5, 2), u(4, 6, 2) - u(4, 5, 2), 1e-6);
+		// the divergence is minus the adjoint of the gradient
+		div.divergence(px, py);
+		const double expected = dot(gx, px) + dot(gy, py);
+		cr_assert_float_eq(-dot(u, div), expected, 1e-4, "%d threads: not adjoint", threads);
+
+		// the same with vectors, and with periodic borders
+		img_t<vec2<float>> g(w, h, d), p(w, h, d);
+		for (int i = 0; i < p.size; i++) {
+			p[i][0] = px[i];
+			p[i][1] = py[i];
+		}
+		for (bool circular : { false, true }) {
+			img_t<float> vdiv(w, h, d);
+			if (circular) {
+				g.circular_gradients(u);
+				vdiv.circular_divergence(p);
+				cr_assert_float_eq(g(w - 1, 5, 1)[0], u(0, 5, 1) - u(w - 1, 5, 1), 1e-6);
+			} else {
+				g.gradients(u);
+				vdiv.divergence(p);
+				assert_close(vdiv, div, 1e-5f, "divergence of vectors");
+			}
+			double sum = 0.0;
+			for (int i = 0; i < g.size; i++)
+				sum += (double) g[i][0] * p[i][0] + (double) g[i][1] * p[i][1];
+			cr_assert_float_eq(-dot(u, vdiv), sum, 1e-4, "circular %d, %d threads: not adjoint", circular, threads);
+		}
+	}
+}
+
+Test(img_t_tools, second_derivatives) {
+	for (int threads : thread_counts) {
+		com.max_thread = threads;
+		img_t<float> u(11, 8, 2), xx(11, 8, 2), yy(11, 8, 2), xy(11, 8, 2);
+		for (int l = 0; l < 2; l++)
+			for (int y = 0; y < 8; y++)
+				for (int x = 0; x < 11; x++)
+					u(x, y, l) = (l + 1) * (x * x + 3.f * y * y + 5.f * x * y);
+		xx.gradientxx(u);
+		yy.gradientyy(u);
+		xy.gradientxy(u);
+		for (int l = 0; l < 2; l++)
+			for (int y = 0; y < 8; y++)
+				for (int x = 0; x < 11; x++) {
+					cr_assert_float_eq(xx(x, y, l), x > 0 && x < 10 ? 2.f * (l + 1) : 0.f, 1e-3);
+					cr_assert_float_eq(yy(x, y, l), y > 0 && y < 7 ? 6.f * (l + 1) : 0.f, 1e-3);
+					cr_assert_float_eq(xy(x, y, l), x < 10 && y < 7 ? 5.f * (l + 1) : 0.f, 1e-3);
+				}
+	}
+}
+
+Test(img_t_tools, small_convolution) {
+	for (int threads : thread_counts) {
+		com.max_thread = threads;
+		for (int w : { 2, 17 }) { // also narrower than the kernel
+			const int h = 11;
+			const img_t<float> u = random_image(w, h, 3, 1), K = random_image(5, 5, 1, 2);
+			img_t<float> expected(w, h, 3), result(u);
+			for (int l = 0; l < 3; l++)
+				for (int y = 0; y < h; y++)
+					for (int x = 0; x < w; x++)
+						for (int j = -2; j <= 2; j++)
+							for (int i = -2; i <= 2; i++)
+								if (u.inside(x + i, y + j))
+									expected(x, y, l) += K(i + 2, j + 2) * u(x + i, y + j, l);
+			result.conv2(result, K); // in place
+			assert_close(result, expected, 1e-5f, "correlation");
+		}
+	}
+}
+
+Test(img_t_tools, shifts_and_values) {
+	for (int threads : thread_counts) {
+		com.max_thread = threads;
+		for (int w : { 6, 7 }) {
+			for (int h : { 4, 5 }) {
+				const img_t<float> u = random_image(w, h, 3, 1);
+				img_t<float> v(u);
+				v.fftshift();
+				cr_assert(v(w / 2, h / 2, 2) == u(0, 0, 2), "the origin must move to the centre");
+				v.ifftshift();
+				assert_close(v, u, 0.f, "inverse shift");
+			}
+		}
+		const img_t<float> u = random_image(6, 5, 3, 1);
+		img_t<float> v(6, 5, 3);
+		v.copy(u);
+		assert_close(v, u, 0.f, "copy");
+		v.mapf([](float x) { return 2.f * x; });
+		cr_assert_float_eq(v(3, 2, 1), 2.f * u(3, 2, 1), 1e-6);
+		v = u;
+		v.desaturate();
+		cr_assert(v.d == 1 && v.size == 30 && v.data.size() == 30, "size %d", v.size);
+		for (int y = 0; y < 5; y++)
+			for (int x = 0; x < 6; x++)
+				cr_assert_float_eq(v(x, y), (u(x, y, 0) + u(x, y, 1) + u(x, y, 2)) / 3.f, 1e-6);
+		double l1 = 0.0;
+		for (int i = 0; i < u.size; i++)
+			l1 += std::fabs(u[i]);
+		cr_assert_float_eq(img::sumL1<float>(u), l1, 1e-4);
+		cr_assert_float_eq(img::sumL2<float>(u), std::sqrt(dot(u, u)), 1e-4);
+	}
+}
+
+// Transforms of colour images with one and several threads, large enough to use these
+Test(img_t_tools, fourier_transform) {
+	const int w = 210, h = 135, d = 3;
+	const img_t<float> u = random_image(w, h, d, 1);
+	for (int threads : thread_counts) {
+		com.max_thread = com.fftw_max_thread = threads;
+		img_t<float> buffer(w, h, d);
+		img_t<std::complex<float>> freq(w / 2 + 1, h, d);
+		const fft::real_plan plan(buffer, freq, FFTW_ESTIMATE);
+		plan.forward(u, freq);
+		for (int l = 0; l < d; l++) { // a frequency of each channel
+			std::complex<double> expected = 0.0;
+			for (int y = 0; y < h; y++)
+				for (int x = 0; x < w; x++)
+					expected += (double) u(x, y, l) * std::polar(1.0, -2.0 * M_PI * (7.0 * x / w + 4.0 * y / h));
+			cr_assert(std::abs(expected - std::complex<double>(freq(7, 4, l))) < 1e-2, "%d threads, channel %d", threads, l);
+		}
+		plan.backward(freq, buffer);
+		buffer.map(buffer / (float) (w * h));
+		assert_close(buffer, u, 1e-5f, "inverse transform");
+	}
+}
+
+Test(img_t_tools, noise_and_bands) {
+	for (int threads : thread_counts) {
+		com.max_thread = threads;
+		img_t<float> f(300, 280);
+		std::mt19937 generator(1);
+		std::normal_distribution<float> normal(0.f, 0.01f);
+		std::vector<int> visits(f.h);
+		for (int i = 0; i < f.size; i++)
+			f[i] = 0.3f + 0.1f * (i % f.w) / f.w + normal(generator);
+		cr_assert_float_eq(imgops::noise_level(f), 0.01, 3e-4, "noise %g", imgops::noise_level(f));
+		imgops::for_each_band(f.h, [&](int start, int end) {
+			for (int y = start; y < end; y++)
+				visits[y]++;
+		});
+		for (int count : visits)
+			cr_assert(count == 1, "row processed %d times", count);
+	}
+}
+
+// The added pixels must join the opposite borders, and leave the image as it was
+Test(img_t_tools, extension) {
+	com.max_thread = com.fftw_max_thread = 4;
+	const int w = 150, h = 140, ks = 9;
+	img_t<float> f(w, h), K(ks, ks);
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++)
+			f(x, y) = 0.2f + 0.6f * x / w;
+	for (int y = 0; y < ks; y++)
+		for (int x = 0; x < ks; x++)
+			K(x, y) = std::exp(-((x - 4) * (x - 4) + (y - 4) * (y - 4)) / 4.f);
+	K.map(K / K.sum());
+	int left, top;
+	const img_t<float> x = boundary::extend(f, K, boundary::measure(f, K), 2 * ks, left, top);
+	cr_assert(x.w >= w + 2 * ks && x.h >= h + 2 * ks);
+	for (int j = 0; j < h; j++)
+		for (int i = 0; i < w; i++)
+			cr_assert(x(left + i, top + j) == f(i, j));
+	float step = 0.f;
+	for (int i = 0; i < x.w; i++)
+		step = std::max(step, std::fabs(x((i + 1) % x.w, top + h / 2) - x(i, top + h / 2)));
+	cr_assert(step < 0.15f, "jump of %g between the borders, which differ by 0.6", step);
 }

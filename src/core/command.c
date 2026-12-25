@@ -2043,6 +2043,7 @@ int process_makepsf(int nb) {
 	}
 
 	reset_conv_args(data);
+	data->independent_channels = FALSE; // unlike the dialog
 	data->fit = gfit; // Explicitly enforce gfit per instructions
 
 	cmd_errors status = CMD_OK;
@@ -2098,11 +2099,15 @@ int process_makepsf(int nb) {
 					break;
 				if (!g_strcmp0(arg, "-l0")) {
 					siril_log_message(_("ℓ0 descent prior method\n"));
-					data->blindtype = 1;
+					data->blindtype = BLIND_L0;
 				}
 				else if (!g_strcmp0(arg, "-si")) {
 					siril_log_message(_("spectral irregularity method\n"));
-					data->blindtype = 0;
+					PRINT_DEPRECATED_OPTION_WARNING("-si", "-l0");
+					data->blindtype = BLIND_SI;
+				}
+				else if (!g_strcmp0(arg, "-independent")) {
+					data->independent_channels = TRUE;
 				}
 				else if (!g_strcmp0(arg, "-multiscale")) {
 					siril_log_message(_("multiscale estimation\n"));
@@ -2113,11 +2118,12 @@ int process_makepsf(int nb) {
 					float lambda = (float) g_ascii_strtod(arg, &end);
 					if (arg == end)
 						goto terminate_makepsf;
-					if (error || lambda < 0.f || lambda > 100000.f) {
-						siril_log_error(_("Error in %s parameter: must be in %s, aborting.\n"), "lambda", "]0,10000[");
+					if (error || !(lambda >= 1.f && lambda <= 100000.f)) {
+						siril_log_error(_("Error in %s parameter: must be in %s, aborting.\n"), "lambda", "[1,100000]");
 						goto terminate_makepsf;
 					}
-					data->lambda = lambda;
+					// same convention as the GUI: a weight, whose inverse is the lambda of the l0 method
+					data->lambda = 1.f / lambda;
 					data->finaldeconvolutionweight = lambda;
 					data->intermediatedeconvolutionweight = lambda;
 				}
@@ -2205,6 +2211,12 @@ int process_makepsf(int nb) {
 				if (!g_strcmp0(arg, "-sym")) {
 					siril_log_message(_("symmetric kernel\n"));
 					data->symkern = TRUE;
+				}
+				else if (!g_strcmp0(arg, "-varying")) {
+					data->varying_psf = TRUE;
+				}
+				else if (!g_strcmp0(arg, "-independent")) {
+					data->independent_channels = TRUE;
 				}
 				else if (g_str_has_prefix(arg, "-ks=")) {
 					arg += 4;
@@ -2475,16 +2487,18 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 	reset_conv_args(data);
 	data->fit = gfit; // Ensure we operate on the global fit for commands
 
-	data->regtype = REG_NONE_GRAD;
+	// Richardson-Lucy has the same defaults as in the dialog, for star fields. The other methods
+	// set alpha from the noise and only process the luminance, unless the PSF has three channels
+	gboolean multiplicative = FALSE, gradient_descent = FALSE, luminance = FALSE;
+	if (type != DECONV_RL)
+		data->independent_channels = FALSE;
 
 	// If a kernel already exists globally, sync the kernel size to the struct
 	if (com.kernel && com.kernelsize > 0)
 		data->ks = com.kernelsize;
 
 	if (type == DECONV_SB)
-		data->finaliters = 1;
-	if (type == DECONV_WIENER)
-		data->alpha = 1.f / 500.f;
+		data->finaliters = 3;
 
 	for (int i = first_arg; i < nb; i++) {
 		char *arg = word[i], *end;
@@ -2507,12 +2521,13 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 			arg += 7;
 			float alpha = (float) g_ascii_strtod(arg, &end);
 			if (arg == end) error = TRUE;
-			else if ((alpha < 0.f) || (alpha > 100000.f)) {
-				siril_log_error(_("Error in alpha parameter: must be between 0 and 1e5, aborting.\n"));
+			else if (!(alpha >= 0.001f && alpha <= 100000.f)) {
+				siril_log_error(_("Error in alpha parameter: must be between 0.001 and 1e5, aborting.\n"));
 				return CMD_ARG_ERROR;
 			}
 			if (!error) {
 				data->alpha = 1.f / alpha;
+				data->auto_alpha = FALSE;
 			}
 		}
 		else if (g_str_has_prefix(arg, "-iters=")) {
@@ -2531,8 +2546,8 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 			arg += 6;
 			float stopcriterion = (float) g_ascii_strtod(arg, &end);
 			if (arg == end) error = TRUE;
-			else if ((stopcriterion < 0.f) || (stopcriterion > 1.f)) {
-				siril_log_error(_("Error in stop parameter: must be between 0 and 1, aborting.\n"));
+			else if ((stopcriterion < 0.f) || (stopcriterion > 100.f)) {
+				siril_log_error(_("Error in stop parameter: must be between 0 and 100, aborting.\n"));
 				return CMD_ARG_ERROR;
 			}
 			if (!error) {
@@ -2550,16 +2565,58 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 			}
 			if (!error) {
 				data->stepsize = stepsize;
+				gradient_descent = TRUE;
 			}
 		}
 		else if (!g_strcmp0(arg, "-tv")) {
 			data->regtype = REG_TV_GRAD;
 		}
 		else if (!g_strcmp0(arg, "-mul")) {
-			data->rl_method = RL_MULT;
+			multiplicative = TRUE;
+		}
+		else if (!g_strcmp0(arg, "-dering")) {
+			data->protect_stars = TRUE;
+		}
+		else if (!g_strcmp0(arg, "-nodering")) {
+			data->protect_stars = FALSE;
+		}
+		else if (!g_strcmp0(arg, "-nostop")) {
+			data->stopcriterion_active = FALSE;
+		}
+		else if (!g_strcmp0(arg, "-independent")) {
+			data->independent_channels = TRUE;
+		}
+		else if (type == DECONV_RL && !g_strcmp0(arg, "-keepflux")) {
+			data->keep_flux = TRUE;
+		}
+		else if (type == DECONV_RL && !g_strcmp0(arg, "-varying")) {
+			data->varying_psf = TRUE;
+		}
+		else if (!g_strcmp0(arg, "-luminance")) {
+			data->independent_channels = FALSE;
+			luminance = TRUE;
+		}
+		else if (!g_strcmp0(arg, "-noreg")) {
+			data->regtype = REG_NONE_GRAD;
 		}
 		else if (!g_strcmp0(arg, "-fh")) {
+			PRINT_DEPRECATED_OPTION_WARNING("-fh", "-wavelet / -tv");
 			data->regtype = REG_FH_GRAD;
+		}
+		else if (!g_strcmp0(arg, "-wavelet")) {
+			data->regtype = REG_WAVELET_GRAD;
+		}
+		else if (g_str_has_prefix(arg, "-sigma=")) {
+			arg += 7;
+			float sigma = (float) g_ascii_strtod(arg, &end);
+			if (arg == end) error = TRUE;
+			else if (!(sigma >= 0.f && sigma <= 10.f)) {
+				siril_log_error(_("Error in sigma parameter: must be between 0 and 10, aborting.\n"));
+				return CMD_ARG_ERROR;
+			}
+			if (!error) {
+				data->noise_threshold = sigma;
+			}
 		} else {
 			siril_log_error(_("Unknown parameter %s, aborting.\n"), arg);
 			return CMD_ARG_ERROR;
@@ -2569,6 +2626,14 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 	if (error) {
 		return CMD_ARG_ERROR;
 	}
+
+	if (data->keep_flux && data->regtype != REG_WAVELET_GRAD)
+		siril_log_warning(_("-keepflux is only used by the wavelet regularization, ignoring it.\n"));
+
+	// A step size is only used by gradient descent
+	data->rl_method = gradient_descent && !multiplicative ? RL_GD : RL_MULT;
+	if (data->rl_method == RL_GD)
+		PRINT_DEPRECATED_OPTION_WARNING("-gdstep=", "-mul");
 
 	// Guess the user's intentions for a kernel:
 	// Order of preference is: if a PSF has specifically been loaded, use that, else
@@ -2582,14 +2647,27 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 	gboolean has_stars = (com.stars && com.stars[0]);
 	g_rw_lock_reader_unlock(&com.stars_lock);
 
+	if (kernel_loaded && data->varying_psf) {
+		siril_log_error(_("Error: a PSF that varies across the image is made from its stars, it can't be loaded, aborting.\n"));
+		return CMD_ARG_ERROR;
+	}
+
 	if (kernel_loaded)
 		data->psftype = PSF_PREVIOUS; // use loaded (existing) kernel
+	else if (type == DECONV_RL && previous_psf_is_varying())
+		data->psftype = PSF_PREVIOUS; // made on purpose with makepsf stars -varying. It is made again if needed
+	else if (data->varying_psf)
+		data->psftype = PSF_STARS;
 	else if (has_stars)
 		data->psftype = PSF_STARS; // PSF from stars
 	else if (com.kernel && (com.kernelsize != 0))
 		data->psftype = PSF_PREVIOUS; // use existing kernel
 	else
 		data->psftype = PSF_BLIND; // blind deconvolve
+
+	// A PSF with a channel for each one of the image is meant for deconvolving them separately
+	if (data->psftype == PSF_PREVIOUS && com.kernelchannels > 1 && !luminance)
+		data->independent_channels = TRUE;
 
 	data->nonblindtype = type;
 	return CMD_OK;
@@ -2650,8 +2728,12 @@ int process_seqdeconvolve(int nb, nonblind_t type) {
 	if (!seq) {
 		return CMD_SEQUENCE_NOT_FOUND;
 	}
-	estk_data* data = calloc(1, sizeof(estk_data));
-	reset_conv_args(data);
+	estk_data* data = alloc_estk_data();
+	if (!data) {
+		if (!check_seq_is_comseq(seq))
+			free_sequence(seq, TRUE);
+		return CMD_ALLOC_ERROR;
+	}
 
 	int ret = parse_deconvolve(2, nb, data, type);
 	if (ret == CMD_OK){
@@ -2662,7 +2744,7 @@ int process_seqdeconvolve(int nb, nonblind_t type) {
 
 	if (!check_seq_is_comseq(seq))
 		free_sequence(seq, TRUE);
-	free(data);
+	data->destroy_fn(data);
 	return ret;
 }
 
