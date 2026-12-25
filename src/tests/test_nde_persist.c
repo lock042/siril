@@ -126,6 +126,36 @@ Test(nde_persist, history_roundtrip_field_equality) {
 	                         NDE_SCOPE_LAYER, -1, FALSE), 3);
 }
 
+/* A recorded PSF is much longer than what cfitsio accepts in a fixed-width column */
+Test(nde_persist, very_long_params_round_trip) {
+	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.25f), "base");
+	const size_t lengths[] = { 20, 28799, 28800, 1500000, 16384, 16385 };
+	gchar *params[G_N_ELEMENTS(lengths)];
+	for (guint i = 0; i < G_N_ELEMENTS(lengths); i++) {
+		params[i] = g_malloc(lengths[i] + 1);
+		for (size_t k = 0; k < lengths[i]; k++)
+			params[i][k] = 'A' + (k * 7 + k / 26 + i) % 26;
+		params[i][lengths[i]] = '\0';
+		append_full("filters.deconvolve", 2, params[i], "deconvolution", NDE_TIER_A,
+		            NDE_SCOPE_LAYER, l->item_id, FALSE);
+	}
+	append_full("a.b", 1, NULL, "no parameters", NDE_TIER_B, NDE_SCOPE_LAYER, l->item_id, FALSE);
+	cr_assert_eq(save_flis(tmppath), 0);
+	flis_free_layers(com.uniq);
+	nde_history_attach(NULL);
+	cr_assert_eq(load_flis(tmppath), 0);
+	GPtrArray *snap = nde_history_snapshot(NULL);
+	cr_assert_eq(snap->len, G_N_ELEMENTS(lengths) + 1);
+	for (guint i = 0; i < G_N_ELEMENTS(lengths); i++) {
+		nde_record *rec = g_ptr_array_index(snap, i);
+		cr_expect(!g_strcmp0(rec->params, params[i]), "params of length %zu", lengths[i]);
+		cr_expect_str_eq(rec->summary, "deconvolution");
+		g_free(params[i]);
+	}
+	cr_expect_null(((nde_record *)g_ptr_array_index(snap, G_N_ELEMENTS(lengths)))->params);
+	g_ptr_array_unref(snap);
+}
+
 /* Build a small catalogue the way a PCC/SPCC run leaves one in memory. */
 static siril_catalogue *make_test_catalogue(gboolean with_spectra) {
 	siril_catalogue *cat = siril_catalog_new(CAT_LOCAL_GAIA_XPSAMP);

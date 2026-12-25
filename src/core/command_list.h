@@ -158,8 +158,8 @@ static command commands[] = {
 	{"makepsf", 1, "makepsf clear\n"
 				"makepsf load filename\n"
 				"makepsf save [filename]\n"
-				"makepsf blind [-l0] [-si] [-multiscale] [-lambda=] [-comp=] [-ks=] [-savepsf=]\n"
-				"makepsf stars [-sym] [-ks=] [-savepsf=]\n"
+				"makepsf blind [-l0] [-si] [-multiscale] [-lambda=] [-comp=] [-independent] [-ks=] [-savepsf=]\n"
+				"makepsf stars [-sym] [-varying] [-independent] [-ks=] [-savepsf=]\n"
 				"makepsf manual { -gaussian | -moffat | -disc | -airy } [-fwhm=] [-angle=] [-ratio=] [-beta=] [-dia=] [-fl=] [-wl=] [-pixelsize=] [-obstruct=] [-ks=] [-savepsf=]", process_makepsf, STR_MAKEPSF, TRUE, REQ_CMD_NONE},
 	{"mask_autostretch", 0, "mask_autostretch", process_autostretch_mask, STR_AUTOSTRETCH_MASK, TRUE, REQ_CMD_SINGLE_IMAGE},
 	{"mask_bitpix", 1, "mask_bitpix", process_mask_bitpix, STR_MASK_BITPIX, TRUE, REQ_CMD_SINGLE_IMAGE},
@@ -218,7 +218,7 @@ static command commands[] = {
 	{"rgbcomp", 2, "rgbcomp red green blue [-out=result_filename] [-nosum]\n"
 				"rgbcomp -lum=image { rgb_image | red green blue } [ { -hsl | -hsv | -lab } ] [-out=result_filename] [-nosum]", process_rgbcomp, STR_RGBCOMP, TRUE, REQ_CMD_NONE},
 	{"rgradient", 4, "rgradient xc yc dR dalpha [-mask]", process_rgradient, STR_RGRADIENT, TRUE, REQ_CMD_SINGLE_IMAGE | REQ_CMD_NO_THREAD},
-	{"rl", 0, "rl [-loadpsf=] [-alpha=] [-iters=] [-stop=] [-gdstep=] [-tv] [-fh] [-mul] [mask]", process_rl, STR_RL, TRUE, REQ_CMD_SINGLE_IMAGE},
+	{"rl", 0, "rl [-loadpsf=] [-alpha=] [-iters=] [-stop= | -nostop] [-tv | -fh | -wavelet [-sigma=] [-keepflux] | -noreg] [-mul | -gdstep=] [-nodering] [-varying] [-luminance] [-mask]", process_rl, STR_RL, TRUE, REQ_CMD_SINGLE_IMAGE},
 	{"rmgreen", 0, "rmgreen [-nopreserve] [type] [amount] [-mask]", process_scnr, STR_RMGREEN, TRUE, REQ_CMD_SINGLE_IMAGE | REQ_CMD_FOR_RGB | REQ_CMD_NO_THREAD},
 	{"rotate", 1, "rotate degree [-nocrop] [-interp=] [-noclamp]", process_rotate, STR_ROTATE, TRUE, REQ_CMD_SINGLE_IMAGE},
 	{"rotatePi", 0, "rotatePi", process_rotatepi, STR_ROTATEPI, TRUE, REQ_CMD_SINGLE_IMAGE},
@@ -241,7 +241,7 @@ static command commands[] = {
 	{"savetif32", 1, "savetif32 filename [-astro] [-deflate]", process_savetif, STR_SAVETIF32, TRUE, REQ_CMD_SINGLE_IMAGE},
 	{"savetif8", 1, "savetif8 filename [-astro] [-deflate]", process_savetif, STR_SAVETIF8, TRUE, REQ_CMD_SINGLE_IMAGE},
 #endif
-	{"sb", 0, "sb [-loadpsf=] [-alpha=] [-iters=] [-mask]", process_sb, STR_SB, TRUE, REQ_CMD_SINGLE_IMAGE},
+	{"sb", 0, "sb [-loadpsf=] [-alpha=] [-iters=] [-independent | -luminance] [-mask]", process_sb, STR_SB, TRUE, REQ_CMD_SINGLE_IMAGE},
 	{"select", 3, "select sequencename from to", process_select, STR_SELECT, TRUE, REQ_CMD_NONE},
 	{"seqapplyreg", 1, "seqapplyreg sequencename [-prefix=] [-scale=] [-layer=] [-framing=]\n"
 						"seqapplyreg sequencename ... [-interp=] [-noclamp]\n"
@@ -276,8 +276,8 @@ static command commands[] = {
 							"seqplatesolve sequencename ... [-limitmag=[+-]] [-catalog=] [-nocrop] [-nocache]\n"
 							"seqplatesolve sequencename ... [-localasnet [-blindpos] [-blindres]]", process_platesolve, STR_SEQPLATESOLVE, TRUE, REQ_CMD_NO_THREAD},
 	{"seqresample", 1, "seqresample sequencename { -scale= | -width= | -height= } [-interp=] [-prefix=]", process_seq_resample, STR_SEQRESAMPLE, TRUE, REQ_CMD_NO_THREAD},
-	{"seqrl", 1, "seqrl sequencename [-loadpsf=] [-alpha=] [-iters=] [-stop=] [-gdstep=] [-tv] [-fh] [-mul]", process_seq_rl, STR_SEQRL CMD_CAT(RL) STR_RL, TRUE, REQ_CMD_NONE},
-	{"seqsb", 1, "seqsb sequencename [-loadpsf=] [-alpha=] [-iters=]", process_seq_sb, STR_SEQSB CMD_CAT(SB) STR_SB, TRUE, REQ_CMD_NONE},
+	{"seqrl", 1, "seqrl sequencename [-loadpsf=] [-alpha=] [-iters=] [-stop= | -nostop] [-tv | -fh | -wavelet [-sigma=] [-keepflux] | -noreg] [-mul | -gdstep=] [-nodering] [-varying] [-luminance]", process_seq_rl, STR_SEQRL CMD_CAT(RL) STR_RL, TRUE, REQ_CMD_NONE},
+	{"seqsb", 1, "seqsb sequencename [-loadpsf=] [-alpha=] [-iters=] [-independent | -luminance]", process_seq_sb, STR_SEQSB CMD_CAT(SB) STR_SB, TRUE, REQ_CMD_NONE},
 	{"seqsetmag", 1, "seqsetmag magnitude", process_set_mag_seq, STR_SEQSETMAG, FALSE, REQ_CMD_SEQUENCE},
 	{"seqsplit_cfa", 1, "seqsplit_cfa sequencename [-prefix=]", process_seq_split_cfa, STR_SEQSPLIT_CFA CMD_CAT(SPLIT_CFA) STR_SPLIT_CFA, TRUE, REQ_CMD_NO_THREAD},
 #ifdef HAVE_LIBTIFF
@@ -290,7 +290,7 @@ static command commands[] = {
 			"sequpdate_key sequencename -delete key\n"
 			"sequpdate_key sequencename -modify key newkey\n"
 			"sequpdate_key sequencename -comment comment", process_seq_update_key, STR_SEQUPDATE_KEY, TRUE, REQ_CMD_NONE},
-	{"seqwiener", 1, "wiener sequencename [-loadpsf=] [-alpha=]", process_seq_wiener, STR_SEQWIENER CMD_CAT(WIENER) STR_WIENER, TRUE, REQ_CMD_NONE},
+	{"seqwiener", 1, "seqwiener sequencename [-loadpsf=] [-alpha=] [-independent | -luminance]", process_seq_wiener, STR_SEQWIENER CMD_CAT(WIENER) STR_WIENER, TRUE, REQ_CMD_NONE},
 	{"set", 1, "set { -import=inifilepath | variable=value }", process_set, STR_SET, TRUE, REQ_CMD_NONE},
 	{"set16bits", 0, "set16bits", process_set_32bits, STR_SET16, TRUE, REQ_CMD_NONE},
 	{"set32bits", 0, "set32bits", process_set_32bits, STR_SET32, TRUE, REQ_CMD_NONE},
@@ -347,7 +347,7 @@ static command commands[] = {
 
 	/* wavelet transform in nbr_plan plans */
 	{"wavelet", 2, "wavelet nbr_layers type [-anscombe]", process_wavelet, STR_WAVELET, TRUE, REQ_CMD_SINGLE_IMAGE},
-	{"wiener", 0, "wiener [-loadpsf=] [-alpha=] [-mask]", process_wiener, STR_WIENER, TRUE, REQ_CMD_SINGLE_IMAGE},
+	{"wiener", 0, "wiener [-loadpsf=] [-alpha=] [-independent | -luminance] [-mask]", process_wiener, STR_WIENER, TRUE, REQ_CMD_SINGLE_IMAGE},
 	/* reconstruct from wavelet transform and weighs plans with c1, c2, c3... */
 	{"wrecons", 2, "wrecons c1 c2 c3 ... [-denoise] [-bishrink|-threshold] [-soft|-hard] [-perband] [-anscombe] [-k=value] [-f1=value ... -f6=value]", process_wrecons, STR_WRECONS, TRUE, REQ_CMD_SINGLE_IMAGE},
 	EXTRA_COMMANDS

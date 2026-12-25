@@ -1675,6 +1675,17 @@ static gchar *build_hist_when(const nde_record *rec) {
 	return out;
 }
 
+/* Recorded data, such as the PSF of a deconvolution, can take hundreds of
+ * kilobytes of text: only its length is shown. It is also more than a GtkEntry
+ * can hold, it would be truncated. */
+#define HIST_MAX_SHOWN_VALUE 256
+
+static gchar *hist_value_to_show(const char *value) {
+	const size_t length = value ? strlen(value) : 0;
+	return length > HIST_MAX_SHOWN_VALUE ?
+			g_strdup_printf(_("(%zu characters)"), length) : g_strdup(value ? value : "");
+}
+
 /* Everything a bug report wants and a user normally does not: the record's
  * identity, the build that wrote it, the stored timestamp and the raw
  * parameter blob (keys sorted for a stable display).  Shown under the
@@ -1695,9 +1706,11 @@ static gchar *build_hist_tech(const nde_record *rec) {
 		g_string_append_c(s, '\n');
 		GHashTable *kv = nde_kv_parse(rec->params);
 		GList *keys = g_list_sort(g_hash_table_get_keys(kv), (GCompareFunc)g_strcmp0);
-		for (GList *l = keys; l; l = l->next)
-			g_string_append_printf(s, "%s: %s\n", (char *)l->data,
-			                       (char *)g_hash_table_lookup(kv, l->data));
+		for (GList *l = keys; l; l = l->next) {
+			gchar *value = hist_value_to_show(g_hash_table_lookup(kv, l->data));
+			g_string_append_printf(s, "%s: %s\n", (char *)l->data, value);
+			g_free(value);
+		}
 		g_list_free(keys);
 		g_hash_table_unref(kv);
 	}
@@ -2098,7 +2111,9 @@ static void on_hist_edit_apply(GtkButton *b, gpointer u) {
 	for (guint i = 0; i < ctx->keys->len; i++) {
 		const char *key = g_ptr_array_index(ctx->keys, i);
 		GtkWidget  *entry = g_ptr_array_index(ctx->entries, i);
-		const char *val = gtk_editable_get_text(GTK_EDITABLE(entry));
+		const char *val = g_object_get_data(G_OBJECT(entry), "hist-value");
+		if (!val)
+			val = gtk_editable_get_text(GTK_EDITABLE(entry));
 		nde_kv_add_str(kv, key, val ? val : "");
 	}
 	gchar *blob = nde_kv_end(kv);
@@ -2158,7 +2173,14 @@ static void open_hist_edit_dialog(NdeHistRowItem *r) {
 		GtkWidget *label = gtk_label_new(key);
 		gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
 		GtkWidget *entry = gtk_entry_new();
-		gtk_editable_set_text(GTK_EDITABLE(entry), val ? val : "");
+		gchar *shown = hist_value_to_show(val);
+		gtk_editable_set_text(GTK_EDITABLE(entry), shown);
+		if (g_strcmp0(shown, val ? val : "")) {
+			/* not editable: keep the value for Apply */
+			gtk_widget_set_sensitive(entry, FALSE);
+			g_object_set_data_full(G_OBJECT(entry), "hist-value", g_strdup(val), g_free);
+		}
+		g_free(shown);
 		gtk_widget_set_hexpand(entry, TRUE);
 		gtk_grid_attach(GTK_GRID(grid), label, 0, row, 1, 1);
 		gtk_grid_attach(GTK_GRID(grid), entry, 1, row, 1, 1);

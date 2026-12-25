@@ -2399,6 +2399,51 @@ Test(nde_serializers, deconvolve_carries_the_kernel_it_used) {
 	g_free(blob);
 }
 
+Test(nde_serializers, deconvolve_records_all_its_options) {
+	const op_descriptor *op = op_descriptor_by_id("filters.deconvolve");
+	float kernel[9] = { 0.f, 0.f, 0.f, 0.f, 1.f };
+	estk_data in = { .eff_kernel = kernel, .eff_ks = 3, .eff_kchans = 1,
+		.regtype = REG_WAVELET_GRAD, .independent_channels = TRUE, .auto_alpha = TRUE,
+		.noise_threshold = 1.75f, .keep_flux = TRUE, .protect_stars = TRUE,
+		.stopcriterion_active = 1, .stopcriterion = 0.25f };
+	gchar *blob = op->serialize(&in);
+	estk_data *out = op->deserialize(blob, op->version);
+	cr_assert_not_null(out);
+	cr_expect_eq(out->regtype, REG_WAVELET_GRAD);
+	cr_expect(out->independent_channels);
+	cr_expect(out->auto_alpha);
+	cr_expect(out->keep_flux);
+	cr_expect(out->protect_stars);
+	cr_expect_eq(out->noise_threshold, 1.75f);
+	cr_expect_eq(out->stopcriterion_active, 1);
+	cr_expect_eq(out->stopcriterion, 0.25f);
+	free_estk_data(out);
+
+	/* a PSF that varies must not be replaced by its average */
+	const char *bad_fields[] = { "", "AAAA", "AAAAAAAAAAAAAAAAAAAAAA==" };
+	for (guint i = 0; i < G_N_ELEMENTS(bad_fields); i++) {
+		gchar *bad = g_strdup_printf("%s;field=%s", blob, bad_fields[i]);
+		cr_expect_null(op->deserialize(bad, op->version), "field %u", i);
+		g_free(bad);
+	}
+	g_free(blob);
+}
+
+/* Records from before the overhaul: 1 was the Frobenius norm of the Hessian,
+ * and one kernel for a colour image meant its luminance */
+Test(nde_serializers, deconvolve_reads_the_first_version) {
+	const op_descriptor *op = op_descriptor_by_id("filters.deconvolve");
+	estk_data *out = op->deserialize("kernel_ks=1;kernel_kchans=1;kernel=AACAPw==;regtype=1;"
+			"stopcriterion=0.002;stopcriterion_active=1;finaliters=10", 1);
+	cr_assert_not_null(out);
+	cr_expect_eq(out->regtype, REG_FH_GRAD);
+	cr_expect_not(out->independent_channels);
+	cr_expect_not(out->protect_stars);
+	cr_expect_eq(out->stopcriterion_active, 0);
+	cr_expect_eq(out->finaliters, 10);
+	free_estk_data(out);
+}
+
 Test(nde_serializers, a_deconvolution_without_a_kernel_is_not_replayable) {
 	const op_descriptor *op = op_descriptor_by_id("filters.deconvolve");
 	cr_assert_not_null(op);

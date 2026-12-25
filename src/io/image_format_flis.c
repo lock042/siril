@@ -1707,8 +1707,28 @@ static gint layer_order_cmp(gconstpointer a, gconstpointer b) {
  * Write the FLIS_HIST binary table from a history snapshot.  Appended after
  * the data HDUs and located by EXTNAME on load, so it never disturbs the
  * FLIS_META hdu_index arithmetic.  String columns are fixed-width ASCII
- * sized to the longest value in this save (min 1 — cfitsio rejects 0A).
+ * sized to the longest value in this save (min 1 — cfitsio rejects 0A), or
+ * variable-length if that is too long: a recorded PSF can take hundreds of
+ * kilobytes. These are columns of bytes, as cfitsio refuses to read or write
+ * strings longer than 28799 characters in any kind of ASCII column.
  */
+#define FLIS_HIST_MAX_FIXED 16384
+#define FLIS_HIST_MAX_CELL (256L * 1024 * 1024)
+
+static void hist_str_format(char *format, size_t size, size_t width) {
+    if (width > FLIS_HIST_MAX_FIXED)
+        g_strlcpy(format, "1PB", size);
+    else g_snprintf(format, size, "%zuA", width);
+}
+
+static void hist_write_str_cell(fitsfile *fptr, int col, long row, const char *format,
+                                char *value, int *status) {
+    if (strcmp(format, "1PB"))
+        fits_write_col(fptr, TSTRING, col, row, 1, 1, &value, status);
+    else if (*value)
+        fits_write_col(fptr, TBYTE, col, row, 1, strlen(value), value, status);
+}
+
 static int write_flis_hist_hdu(fitsfile *fptr, GPtrArray *records, gint64 next_id) {
     int status = 0;
     size_t w_op = 1, w_par = 1, w_sum = 1, w_ts = 1, w_impl = 1, w_mref = 1,
@@ -1730,14 +1750,14 @@ static int write_flis_hist_hdu(fitsfile *fptr, GPtrArray *records, gint64 next_i
     }
     char f_op[24], f_par[24], f_sum[24], f_ts[24], f_impl[24], f_mref[24],
          f_in[24], f_out[24];
-    g_snprintf(f_op,   sizeof(f_op),   "%zuA", w_op);
-    g_snprintf(f_par,  sizeof(f_par),  "%zuA", w_par);
-    g_snprintf(f_sum,  sizeof(f_sum),  "%zuA", w_sum);
-    g_snprintf(f_ts,   sizeof(f_ts),   "%zuA", w_ts);
-    g_snprintf(f_impl, sizeof(f_impl), "%zuA", w_impl);
-    g_snprintf(f_mref, sizeof(f_mref), "%zuA", w_mref);
-    g_snprintf(f_in,   sizeof(f_in),   "%zuA", w_in);
-    g_snprintf(f_out,  sizeof(f_out),  "%zuA", w_out);
+    hist_str_format(f_op, sizeof(f_op), w_op);
+    hist_str_format(f_par, sizeof(f_par), w_par);
+    hist_str_format(f_sum, sizeof(f_sum), w_sum);
+    hist_str_format(f_ts, sizeof(f_ts), w_ts);
+    hist_str_format(f_impl, sizeof(f_impl), w_impl);
+    hist_str_format(f_mref, sizeof(f_mref), w_mref);
+    hist_str_format(f_in, sizeof(f_in), w_in);
+    hist_str_format(f_out, sizeof(f_out), w_out);
 
     const char *names[FLIS_HIST_NCOLS] = {
         "RECORD_ID", "OP_ID", "OP_VER", "SCOPE", "TARGET", "TIER",
@@ -1775,27 +1795,27 @@ static int write_flis_hist_hdu(fitsfile *fptr, GPtrArray *records, gint64 next_i
         char *s_impl = rec->impl      ? rec->impl      : (char *)"";
         char *s_mref = rec->mask_ref  ? rec->mask_ref  : (char *)"";
         fits_write_col(fptr, TLONGLONG, 1,  row, 1, 1, &rid,    &status);
-        fits_write_col(fptr, TSTRING,   2,  row, 1, 1, &s_op,   &status);
+        hist_write_str_cell(fptr, 2, row, f_op, s_op, &status);
         fits_write_col(fptr, TINT,      3,  row, 1, 1, &ver,    &status);
         fits_write_col(fptr, TINT,      4,  row, 1, 1, &scp,    &status);
         fits_write_col(fptr, TINT,      5,  row, 1, 1, &tgt,    &status);
         fits_write_col(fptr, TINT,      6,  row, 1, 1, &tier,   &status);
         fits_write_col(fptr, TLOGICAL,  7,  row, 1, 1, &act,    &status);
-        fits_write_col(fptr, TSTRING,   8,  row, 1, 1, &s_par,  &status);
-        fits_write_col(fptr, TSTRING,   9,  row, 1, 1, &s_sum,  &status);
-        fits_write_col(fptr, TSTRING,   10, row, 1, 1, &s_ts,   &status);
-        fits_write_col(fptr, TSTRING,   11, row, 1, 1, &s_impl, &status);
-        fits_write_col(fptr, TSTRING,   12, row, 1, 1, &s_mref, &status);
+        hist_write_str_cell(fptr, 8, row, f_par, s_par, &status);
+        hist_write_str_cell(fptr, 9, row, f_sum, s_sum, &status);
+        hist_write_str_cell(fptr, 10, row, f_ts, s_ts, &status);
+        hist_write_str_cell(fptr, 11, row, f_impl, s_impl, &status);
+        hist_write_str_cell(fptr, 12, row, f_mref, s_mref, &status);
         gchar *pins = nde_pins_serialize(rec->inputs);
         char *s_in = pins ? pins : (char *)"";
-        fits_write_col(fptr, TSTRING,   13, row, 1, 1, &s_in,   &status);
+        hist_write_str_cell(fptr, 13, row, f_in, s_in, &status);
         g_free(pins);
         /* Empty for the ~95% of records that write their target and nothing
          * else: an output list is only written down when it says something
          * TARGET does not (nde_history.h). */
         gchar *outs = nde_pins_serialize(rec->outputs);
         char *s_out = outs ? outs : (char *)"";
-        fits_write_col(fptr, TSTRING,   14, row, 1, 1, &s_out,  &status);
+        hist_write_str_cell(fptr, 14, row, f_out, s_out, &status);
         g_free(outs);
     }
     if (status) { report_fits_error(status); return 1; }
@@ -2359,7 +2379,10 @@ static GPtrArray *read_flis_nde_cat_hdus(fitsfile *fptr, int nhdus,
     return out;
 }
 
-/* Width of column @col if it is a fixed-width ASCII column, else 0.  The file
+#define VARIABLE_WIDTH (-1L)
+
+/* Width of column @col if it is a fixed-width ASCII column, VARIABLE_WIDTH if
+ * it is a variable-length one of bytes, else 0.  The file
  * may come from anywhere: cfitsio formats a NUMERIC cell read as a string to
  * its display width, which has nothing to do with the column's repeat count,
  * and a buffer sized from that count would overflow. */
@@ -2367,19 +2390,31 @@ static long str_column_width(fitsfile *fptr, int col) {
     int typecode = 0, status = 0;
     long repeat = 0, width = 0;
     if (col <= 0 || fits_get_coltype(fptr, col, &typecode, &repeat, &width, &status)
-        || typecode != TSTRING)
+        || (typecode != TSTRING && typecode != -TBYTE))
         return 0;
-    return MAX(repeat, width);
+    return typecode == -TBYTE ? VARIABLE_WIDTH : MAX(repeat, width);
 }
 
-/* Read one cell of a fixed-width ASCII column as a heap string; NULL for an
+/* Read one cell of such a column as a heap string; NULL for an
  * empty cell (which is how NULL record fields were written).  Trailing
  * blanks are trimmed — fixed-width A columns are space-padded on disk, so
  * they cannot round-trip anyway, and cfitsio returns a lone " " for a cell
  * that was written empty. */
 static gchar *hist_read_str_cell(fitsfile *fptr, int col, long row, long width,
                                  int *status) {
-    if (*status || width <= 0)
+    if (*status)
+        return NULL;
+    const gboolean variable = width == VARIABLE_WIDTH;
+    if (variable) {
+        long offset = 0;
+        if (fits_read_descript(fptr, col, row, &width, &offset, status))
+            return NULL;
+        if (width > FLIS_HIST_MAX_CELL) { // from the file: it can be anything
+            *status = BAD_DIMEN;
+            return NULL;
+        }
+    }
+    if (width <= 0)
         return NULL;
     gchar *buf = g_try_malloc0((gsize)width + 1);
     if (!buf) {
@@ -2388,8 +2423,8 @@ static gchar *hist_read_str_cell(fitsfile *fptr, int col, long row, long width,
     }
     char *ptr = buf;
     int anynul = 0;
-    if (fits_read_col(fptr, TSTRING, col, row, 1, 1, (char *)"", &ptr,
-                      &anynul, status)) {
+    if (variable ? fits_read_col(fptr, TBYTE, col, row, 1, width, NULL, buf, &anynul, status) :
+            fits_read_col(fptr, TSTRING, col, row, 1, 1, (char *)"", &ptr, &anynul, status)) {
         g_free(buf);
         return NULL;
     }

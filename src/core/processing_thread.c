@@ -853,8 +853,12 @@ gpointer waiting_for_thread(void) {
     * calls waiting_for_thread() for commands that modify gfit synchronously
     * (no thread), so no job is in flight and the fast-path below returns 0
     * immediately anyway.  The guard is a safety net for any future caller.
+    *
+    * It must not apply in headless mode: siril-cli runs scripts in its main
+    * thread, where there are no GTK idles to wait for, and needs the result of
+    * the job to stop the script if a command fails.
     */
-    if (g_main_context_is_owner(g_main_context_default()))
+    if (!com.headless && g_main_context_is_owner(g_main_context_default()))
         return GINT_TO_POINTER(0);
 
     g_mutex_lock(&queue_mutex);

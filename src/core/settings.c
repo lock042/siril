@@ -23,6 +23,8 @@
 #else
 #define SIRIL_UNSTABLE 1
 #endif
+#include <fftw3.h>
+
 #include "core/settings.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
@@ -257,7 +259,6 @@ preferences pref_init = {
 		.strategy = 0,
 		.multithreaded = TRUE,
 		.wisdom_file = NULL,
-		.fft_cutoff = 15,
 	},
 	.max_slice_size = 32769,
 	.fits_save_icc = TRUE,
@@ -332,6 +333,17 @@ void set_wisdom_file() {
 		com.pref.fftw_conf.wisdom_file = g_build_filename(g_get_user_cache_dir(), "siril_fftw.wisdom", NULL);
 }
 
+/* FFTW planner flags for the planning strategy preference, which holds the
+ * index of the Estimate / Measure / Patient / Exhaustive choice, not flags. */
+unsigned get_fftw_planner_flags(void) {
+	switch (com.pref.fftw_conf.strategy) {
+		case 1: return FFTW_MEASURE;
+		case 2: return FFTW_PATIENT;
+		case 3: return FFTW_EXHAUSTIVE;
+		default: return FFTW_ESTIMATE;
+	}
+}
+
 static void initialize_configurable_colors() {
 	com.pref.gui.config_colors.color_bkg_samples = g_strdup("rgba(255, 51, 26, 1.0)");
 	com.pref.gui.config_colors.color_std_annotations = g_strdup("rgba(128, 255, 77, 0.9)");
@@ -386,7 +398,6 @@ struct settings_access all_settings[] = {
 	{ "core", "asnet_dir", STYPE_STR, N_("directory containing the solve-field executable"), &com.pref.asnet_dir },
 #endif
 	{ "core", "fftw_timelimit", STYPE_DOUBLE, N_("FFTW planning timelimit"), &com.pref.fftw_conf.timelimit },
-	{ "core", "fftw_conv_fft_cutoff", STYPE_INT, N_("Convolution minimum kernel size to use FFTW"), &com.pref.fftw_conf.fft_cutoff },
 	{ "core", "fftwf_strategy", STYPE_INT, N_("FFTW planning strategy"), &com.pref.fftw_conf.strategy },
 	{ "core", "fftw_multithreaded", STYPE_BOOL, N_("multithreaded FFTW"), &com.pref.fftw_conf.multithreaded },
 	{ "core", "max_slice_size", STYPE_INT, N_("Maximum slice size for automated slice processing"), &com.pref.max_slice_size, { .range_int = { 512, 32769 } } },

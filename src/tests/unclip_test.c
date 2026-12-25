@@ -27,11 +27,13 @@
 cominfo com;
 fits *gfit;
 
-#define SIZE 600
-#define SPACING 50
-#define GRID (SIZE / SPACING)
 #define BACKGROUND 0.05
 #define NOISE 0.0005
+
+/* The time depends mostly on the number of stars, all the unclipped ones being
+ * used to measure the profile: 25 are enough to have one of each amplitude. */
+static int size = 250, spacing = 50;
+#define GRID (size / spacing)
 
 typedef struct {
 	double fwhm, ratio, angle;	// ratio >= 1
@@ -39,6 +41,7 @@ typedef struct {
 	double clip;
 	int nb_channels;
 	gboolean ushort;	// the input is a 16-bit image
+	gboolean free_centre;	// no star at the centre
 } field;
 
 static void no_progress(double fraction, const char *msg) { }
@@ -82,8 +85,8 @@ static double colour(int channel) {
 }
 
 static void position(int n, double *x, double *y) {
-	*x = (n % GRID + 0.5) * SPACING + ((n * 7) % 10) / 10.;
-	*y = (n / GRID + 0.5) * SPACING + ((n * 3) % 10) / 10.;
+	*x = (n % GRID + 0.5) * spacing + ((n * 7) % 10) / 10.;
+	*y = (n / GRID + 0.5) * spacing + ((n * 3) % 10) / 10.;
 }
 
 static void make_field(const field *f, float *truth) {
@@ -91,18 +94,20 @@ static void make_field(const field *f, float *truth) {
 	double wx = f->fwhm * sqrt(f->ratio), wy = f->fwhm / sqrt(f->ratio);
 	unsigned int seed = 1234;
 	for (int k = 0; k < f->nb_channels; k++) {
-		float *t = truth + k * SIZE * SIZE;
-		for (int i = 0; i < SIZE * SIZE; i++)
+		float *t = truth + k * size * size;
+		for (int i = 0; i < size * size; i++)
 			t[i] = BACKGROUND + NOISE * gauss(&seed);
 		for (int n = 0; n < GRID * GRID; n++) {
 			double x0, y0, A = amplitude(n) * colour(k) * f->clip;
+			if (f->free_centre && n == GRID * GRID / 2)
+				continue;
 			position(n, &x0, &y0);
-			for (int y = max(0, (int) y0 - 45); y < min(SIZE, (int) y0 + 45); y++) {
-				for (int x = max(0, (int) x0 - 45); x < min(SIZE, (int) x0 + 45); x++) {
+			for (int y = max(0, (int) y0 - 45); y < min(size, (int) y0 + 45); y++) {
+				for (int x = max(0, (int) x0 - 45); x < min(size, (int) x0 + 45); x++) {
 					double dx = x + 0.5 - x0, dy = y + 0.5 - y0;
 					double u = (dx * c + dy * s) / wx, v = (-dx * s + dy * c) / wy;
 					double r2 = u * u + v * v;
-					t[y * SIZE + x] += A * (f->beta > 0. ?
+					t[y * size + x] += A * (f->beta > 0. ?
 						pow(1. + 4. * r2 * (pow(2., 1. / f->beta) - 1.), -f->beta) : exp(-4. * M_LN2 * r2));
 				}
 			}
@@ -111,13 +116,13 @@ static void make_field(const field *f, float *truth) {
 }
 
 static void check_field(const field *f) {
-	const size_t n = SIZE * SIZE, ndata = n * f->nb_channels;
+	const size_t n = size * size, ndata = n * f->nb_channels;
 	float *truth = malloc(ndata * sizeof(float)), *result = malloc(ndata * sizeof(float));
 	make_field(f, truth);
 
 	fits fit = { 0 };
 	fits *pfit = &fit;
-	cr_assert_eq(new_fit_image(&pfit, SIZE, SIZE, f->nb_channels, f->ushort ? DATA_USHORT : DATA_FLOAT), 0);
+	cr_assert_eq(new_fit_image(&pfit, size, size, f->nb_channels, f->ushort ? DATA_USHORT : DATA_FLOAT), 0);
 	for (size_t i = 0; i < ndata; i++) {
 		float v = fminf(truth[i], f->clip);
 		if (f->ushort)
@@ -147,7 +152,7 @@ static void check_field(const field *f) {
 			position(s, &x0, &y0);
 			for (int y = (int) y0 - 8; y <= (int) y0 + 8; y++) {
 				for (int x = (int) x0 - 8; x <= (int) x0 + 8; x++) {
-					size_t i = k * n + y * SIZE + x;
+					size_t i = k * n + y * size + x;
 					double v = result[i] * scale - BACKGROUND, t = truth[i] - BACKGROUND;
 					top = fmax(top, v);
 					ref = fmax(ref, t);
@@ -207,12 +212,18 @@ Test(unclip, ushort_colour_forced) {
 	com.pref.force_16bit = FALSE;
 }
 
+/* a larger field with the same number of stars, for the wings of an object */
+static void set_object_field(void) {
+	size = 500;
+	spacing = 100;
+}
+
 /* adds an object of profile (1 + (r / r0)²)^-beta at the centre of the image */
 static void add_object(float *t, double A, double r0, double beta) {
-	for (int y = 0; y < SIZE; y++) {
-		for (int x = 0; x < SIZE; x++) {
-			double dx = x + 0.5 - SIZE / 2, dy = y + 0.5 - SIZE / 2;
-			t[y * SIZE + x] += A * pow(1. + (dx * dx + dy * dy) / (r0 * r0), -beta);
+	for (int y = 0; y < size; y++) {
+		for (int x = 0; x < size; x++) {
+			double dx = x + 0.5 - size / 2, dy = y + 0.5 - size / 2;
+			t[y * size + x] += A * pow(1. + (dx * dx + dy * dy) / (r0 * r0), -beta);
 		}
 	}
 }
@@ -220,23 +231,24 @@ static void add_object(float *t, double A, double r0, double beta) {
 /* The peak of a very bright star is thousands of times above the white level:
  * only its far wings are visible. The image must not be divided by this. */
 Test(unclip, very_bright_star) {
+	set_object_field();
 	const double A = 2000., beta = 2., r0 = 4. / (2. * sqrt(sqrt(2.) - 1.));
-	field f = { 4., 1., 0., beta, 1., 1, FALSE };
-	float *truth = malloc(SIZE * SIZE * sizeof(float));
+	field f = { 4., 1., 0., beta, 1., 1, FALSE, TRUE };
+	float *truth = malloc(size * size * sizeof(float));
 	make_field(&f, truth);
 	add_object(truth, A, r0, beta);
 	fits fit = { 0 };
 	fits *pfit = &fit;
-	cr_assert_eq(new_fit_image(&pfit, SIZE, SIZE, 1, DATA_FLOAT), 0);
-	for (size_t i = 0; i < SIZE * SIZE; i++)
+	cr_assert_eq(new_fit_image(&pfit, size, size, 1, DATA_FLOAT), 0);
+	for (size_t i = 0; i < size * size; i++)
 		fit.fdata[i] = fminf(truth[i], 1.f);
 	cr_assert_eq(unclip_image_hook(NULL, &fit, 2), 0);
 
-	const float *row = fit.fdata + SIZE / 2 * SIZE, *ref = truth + SIZE / 2 * SIZE;
+	const float *row = fit.fdata + size / 2 * size, *ref = truth + size / 2 * size;
 	double scale = ref[10] / row[10];
 	cr_expect_float_eq(scale, 10., 0.1, "the image is divided by %f", scale);
 	int nb = 0;
-	for (int x = SIZE / 2; x < SIZE / 2 + 60; x++) {
+	for (int x = size / 2; x < size / 2 + 60; x++) {
 		// in the clipped area, but not in the range that is compressed
 		if (ref[x] > 1.f && ref[x] < 4.f) {
 			cr_expect_float_eq(row[x] * scale / ref[x], 1., 0.15, "pixel %d: %f instead of %f", x, row[x] * scale, ref[x]);
@@ -247,29 +259,30 @@ Test(unclip, very_bright_star) {
 	}
 	cr_expect(nb > 3);
 	float maximum = 0.f;
-	for (size_t i = 0; i < SIZE * SIZE; i++)
+	for (size_t i = 0; i < size * size; i++)
 		maximum = fmaxf(maximum, fit.fdata[i]);
 	cr_expect_float_eq(maximum, 1.f, 1.e-5);
-	cr_expect_float_eq(row[SIZE / 2], 1.f, 0.05, "the centre of the star is at %f", row[SIZE / 2]);
+	cr_expect_float_eq(row[size / 2], 1.f, 0.05, "the centre of the star is at %f", row[size / 2]);
 	free(truth);
 	clearfits(&fit);
 }
 
 /* The core of a galaxy is not a star, even if it is clipped */
 Test(unclip, galaxy) {
-	field f = { 4., 1.1, 0.3, 3.5, 1., 1, FALSE };
-	float *truth = malloc(SIZE * SIZE * sizeof(float));
+	set_object_field();
+	field f = { 4., 1.1, 0.3, 3.5, 1., 1, FALSE, TRUE };
+	float *truth = malloc(size * size * sizeof(float));
 	make_field(&f, truth);
 	add_object(truth, 2., 7., 1.);
 	fits fit = { 0 };
 	fits *pfit = &fit;
-	cr_assert_eq(new_fit_image(&pfit, SIZE, SIZE, 1, DATA_FLOAT), 0);
-	for (size_t i = 0; i < SIZE * SIZE; i++)
+	cr_assert_eq(new_fit_image(&pfit, size, size, 1, DATA_FLOAT), 0);
+	for (size_t i = 0; i < size * size; i++)
 		fit.fdata[i] = fminf(truth[i], 1.f);
 	cr_assert_eq(unclip_image_hook(NULL, &fit, 2), 0);
-	double scale = truth[SIZE + 10] / fit.fdata[SIZE + 10];
+	double scale = truth[size + 10] / fit.fdata[size + 10];
 	cr_expect(scale > 5., "the stars are not repaired");
-	double centre = fit.fdata[SIZE / 2 * SIZE + SIZE / 2] * scale;
+	double centre = fit.fdata[size / 2 * size + size / 2] * scale;
 	cr_expect_float_eq(centre, 1., 0.05, "the centre of the galaxy is at %f", centre);
 	free(truth);
 	clearfits(&fit);
@@ -278,15 +291,15 @@ Test(unclip, galaxy) {
 /* nothing to do if no star is clipped */
 Test(unclip, unclipped_image) {
 	field f = { 4., 1.1, 0.3, 3.5, 20., 1, FALSE };
-	float *truth = malloc(SIZE * SIZE * sizeof(float));
+	float *truth = malloc(size * size * sizeof(float));
 	make_field(&f, truth);
 	fits fit = { 0 };
 	fits *pfit = &fit;
-	cr_assert_eq(new_fit_image(&pfit, SIZE, SIZE, 1, DATA_FLOAT), 0);
-	for (size_t i = 0; i < SIZE * SIZE; i++)
+	cr_assert_eq(new_fit_image(&pfit, size, size, 1, DATA_FLOAT), 0);
+	for (size_t i = 0; i < size * size; i++)
 		truth[i] = fit.fdata[i] = truth[i] / 250.f;
 	cr_assert_eq(unclip_image_hook(NULL, &fit, 2), 0);
-	for (size_t i = 0; i < SIZE * SIZE; i++)
+	for (size_t i = 0; i < size * size; i++)
 		cr_assert_eq(fit.fdata[i], truth[i], "pixel %zu has changed", i);
 	free(truth);
 	clearfits(&fit);

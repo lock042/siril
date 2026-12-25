@@ -35,17 +35,22 @@
 
 typedef enum { DECONV_SB, DECONV_RL, DECONV_WIENER } nonblind_t;
 typedef enum { PSF_BLIND, PSF_SELECTION, PSF_STARS, PSF_MANUAL, PSF_PREVIOUS } psftype_t;
-typedef enum { BLIND_SI, BLIND_L0 } blind_t;
-typedef enum { RL_MULT, RL_GD } rl_method_t;
+typedef enum { BLIND_SI, BLIND_L0 } blind_t; // spectral irregularity (SI) is deprecated
+typedef enum { RL_MULT, RL_GD } rl_method_t; // gradient descent (GD) is deprecated
 typedef enum { PROFILE_GAUSSIAN, PROFILE_MOFFAT, PROFILE_DISK, PROFILE_AIRY } profile_t;
-typedef enum { REG_TV_GRAD, REG_FH_GRAD, REG_NONE_GRAD, REG_TV_MULT, REG_FH_MULT, REG_NONE_MULT } regtype_t;
+// The first ones are in the order of the dialog's list, which doesn't have the deprecated Frobenius norm
+// of the Hessian (FH), and the multiplicative forms are in the same order
+typedef enum { REG_TV_GRAD, REG_WAVELET_GRAD, REG_NONE_GRAD, REG_FH_GRAD, REG_TV_MULT, REG_WAVELET_MULT, REG_NONE_MULT, REG_FH_MULT } regtype_t;
 typedef enum { BOTTOM_UP, TOP_DOWN, UNDEFINED } orientation_t;
+
+// PSF that changes across the image, in varying_psf.hpp
+typedef struct psf_field psf_field;
 
 EXTERNC typedef struct estk_data {
     destructor destroy_fn;
-    orientation_t kernelorientation;
     float* fdata; // Reference only, the struct does not own fdata and must not free it
     fits *fit;    // Reference to the FITS image being processed
+    const rectangle *region; // if fit is only a region of the image, for previews: where it is. The origin is at the top
     unsigned rx;
     unsigned ry;
     unsigned nchans;
@@ -87,12 +92,16 @@ EXTERNC typedef struct estk_data {
     // Non-blind deconvoluton stage
     nonblind_t nonblindtype; // Type of final non-blind deconvolution to perform
     float alpha; // = 1/3000;
+    gboolean auto_alpha; // Split Bregman only: ignore alpha and set it from the noise of the image
     int finaliters; // Iters for iterative final methods
-    float stopcriterion; // Stopping distance for Richardson-Lucy
+    float stopcriterion; // Richardson-Lucy stops when more than this percentage of the pixels around bright structures show ringing
     int stopcriterion_active;
     rl_method_t rl_method; // 0 for multiplicative, 1 for gradient descent
     float stepsize; // Step size for gradient descent versions of R-L
-    regtype_t regtype; // R-L regularization type
+    regtype_t regtype; // R-L regularization type, one of the _GRAD ones: rl_method selects the form
+    gboolean protect_stars; // Richardson-Lucy: prevent dark rings around stars
+    float noise_threshold; // for the wavelet regularization: in units of the noise standard deviation
+    gboolean keep_flux; // for the wavelet regularization: do not make faint stars brighter, at the cost of a less clean background
     float airy_diameter;
     float airy_fl;
     float airy_wl;
@@ -101,8 +110,15 @@ EXTERNC typedef struct estk_data {
     float airy_obstruction;
     gboolean save_after; // for the makepsf -savepsf= option
     char* savepsf_filename; // for the makepsf -savepsf= option
-    gboolean recalc_ks; // for the makepsf stars option
-    gboolean stars_need_clearing; // for the makepsf stars option
+    gboolean recalc_ks; // PSF from stars: increase the size if needed
+    gboolean independent_channels; // colour images: make a PSF for each channel and deconvolve them separately, instead of only the luminance
+    gboolean varying_psf; // PSF from stars, Richardson-Lucy only: the PSF changes across the image
+    // Measured when making a PSF from stars
+    int nb_star_psfs; // number of channels, 0 if it was not done
+    float star_fwhm[3];
+    float star_beta[3];
+    float star_ratio[3];
+    float star_angle[3];
     gboolean previewing; // Added field
     gboolean mask_aware; // Added for mask operations
     /* NDE Convention 2 (nde-phase45-plan.md) — the effective PSF.  The kernel
@@ -117,6 +133,8 @@ EXTERNC typedef struct estk_data {
     int           eff_ks;
     int           eff_kchans;
     orientation_t eff_orientation;  // the orientation eff_kernel is stored in
+    double       *eff_field;        // owned; if the PSF varies: from psf_field_export()
+    size_t        eff_field_size;   // number of values
     int           out_depth;        // 16 or 32: depth of the result from a 32-bit image; 0 = as in the preferences
 } estk_data;
 
@@ -132,6 +150,15 @@ typedef struct deconvolution_sequence_data {
 	gboolean from_command;
 } deconvolution_sequence_data;
 
+#ifdef __cplusplus
+// To be added to the body of functions called from C: exceptions must not leave them
+#define CATCH_OUT_OF_MEMORY(result) \
+	catch (const std::bad_alloc&) { \
+		siril_log_error(_("Error: not enough memory for deconvolution.\n")); \
+		return result; \
+	}
+#endif
+
 EXTERNC void free_estk_data(void *p);
 EXTERNC estk_data *alloc_estk_data();
 EXTERNC gchar *makepsf_log_hook(gpointer p, log_hook_detail detail);
@@ -141,6 +168,7 @@ EXTERNC int estimate_only_image_hook(struct generic_img_args *args, fits *fit, i
 
 /* Processing functions implemented in filters/deconvolution.c */
 EXTERNC void     reset_conv_kernel(void);
+EXTERNC gboolean previous_psf_is_varying(void);
 EXTERNC void     reset_conv_args(estk_data *args);
 EXTERNC int      load_kernel(gchar *filename, estk_data *args);
 EXTERNC int      save_kernel(gchar *filename, estk_data *args);
@@ -149,7 +177,17 @@ EXTERNC gpointer estimate_only(gpointer p);
 
 EXTERNC float *estimate_kernel(estk_data *args, int max_threads);
 EXTERNC float *gf_estimate_kernel(estk_data *args, int max_threads);
+EXTERNC float *estimate_kernel_from_stars(estk_data *args, int channels);
 EXTERNC int split_bregman(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int iters, int max_threads);
-EXTERNC int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active);
-EXTERNC int naive_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active);
+EXTERNC int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold, int keep_flux, int protect_stars, const psf_field *field, int field_x, int field_y);
+/* PSF that varies, from the stars of args->fit. Returns NULL if there are not enough of them. *kernel gets the average PSF, of size args->ks */
+EXTERNC psf_field *make_psf_field(estk_data *args, int channels, float **kernel);
+EXTERNC psf_field *psf_field_ref(psf_field *field);
+EXTERNC void psf_field_unref(psf_field *field);
+EXTERNC void psf_field_flip(psf_field *field);
+/* The model from which all the PSFs of a field are computed, much smaller than them, and the same field from it.
+ * The values are to be freed with free(). NULL if there is no field, or if the values are not valid */
+EXTERNC double *psf_field_export(const psf_field *field, size_t *size);
+EXTERNC psf_field *psf_field_import(const double *values, size_t size);
+EXTERNC gboolean psf_field_matches(const psf_field *field, int width, int height, int channels);
 EXTERNC int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float sigma, int max_threads);

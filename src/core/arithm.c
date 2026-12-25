@@ -17,13 +17,11 @@
  * You should have received a copy of the GNU General Public License
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
-#include <complex.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-
-#include <fftw3.h>
+#include <string.h>
 
 #include "algos/statistics.h"
 #include "core/fast_math.h"
@@ -635,122 +633,67 @@ void magnify(float *out, const float *in, int out_w, int out_h, int d, int in_w,
 	}
 }
 
+// Convolution with a kernel proportional to exp(-r^2 / sigma^2), with circular boundaries
 void gaussblur(float *y, float *x, int w, int h, float sigma) {
-	fftwf_complex *fx = fftwf_malloc(w * h * sizeof(fftwf_complex));
-	fftwf_complex *fk = fftwf_malloc(w * h * sizeof(fftwf_complex));
-	fftwf_complex *a = fftwf_malloc(w * h * sizeof(fftwf_complex));
-	fftwf_plan p = fftwf_plan_dft_2d(h, w, a, fx, FFTW_FORWARD, FFTW_ESTIMATE);
-	fftwf_plan q = fftwf_plan_dft_2d(h, w, a, fk, FFTW_FORWARD, FFTW_ESTIMATE);
-	fftwf_plan r = fftwf_plan_dft_2d(h, w, a, fk, FFTW_BACKWARD, FFTW_ESTIMATE);
-	float *k = malloc(w * h * sizeof(float));
-	float (*kk)[w] = (void *)k;
-	float invss = 1/(sigma * sigma);
-	float alpha = invss / (G_PI);
-	float scale = 1.f / (w * h);
-	float sum = 0;
+	const int radius = (int) ceilf(4.5f * sigma); // the kernel is below 2e-9 of its peak further away
+	const int len = 2 * radius + 1;
+	float *k = malloc(len * sizeof(float));
+	float *tmp = malloc((size_t) w * h * sizeof(float));
+	if (!k || !tmp) {
+		PRINT_ALLOC_ERR;
+		free(k);
+		free(tmp);
+		memmove(y, x, (size_t) w * h * sizeof(float));
+		return;
+	}
+	double sum = 0.0;
+	for (int i = 0; i < len; i++) {
+		const double d = (i - radius) / (double) sigma;
+		k[i] = exp(-d * d);
+		sum += k[i];
+	}
+	for (int i = 0; i < len; i++)
+		k[i] /= sum;
+
 #ifdef _OPENMP
 	int available_threads = com.max_thread - omp_get_num_threads();
 #pragma omp parallel num_threads(available_threads) if (available_threads > 1)
-{
-#pragma omp for schedule(static)
 #endif
-	for (int i = 0 ; i < (w * h); i++) {
-		a[i] = x[i];
-	}
+	{
 #ifdef _OPENMP
 #pragma omp for schedule(static)
 #endif
-	for (int j = 0 ; j < h ; j++) {
+		for (int j = 0; j < h; j++) {
+			float *out = tmp + (size_t) j * w;
+			memset(out, 0, w * sizeof(float));
+			for (int i = 0; i < len; i++) {
+				const int row = (((j + i - radius) % h) + h) % h;
+				const float *in = x + (size_t) row * w;
+				const float c = k[i];
+				for (int col = 0; col < w; col++)
+					out[col] += c * in[col];
+			}
+		}
 #ifdef _OPENMP
-#pragma omp simd
+#pragma omp for schedule(static)
 #endif
-		for (int i = 0 ; i < w ; i++) {
-			float dx = (i < w / 2 ? i : i - w);
-			float dy = (j < h / 2 ? j : j - h);
-			float r  = sqrtf(dx*dx + dy*dy);
-			kk[j][i] = alpha * expf(-r*r*invss);
+		for (int j = 0; j < h; j++) {
+			const float *in = tmp + (size_t) j * w;
+			float *out = y + (size_t) j * w;
+			memset(out, 0, w * sizeof(float));
+			for (int i = 0; i < len; i++) {
+				// rotation of the row: out[col] += c * in[(col + shift) % w]
+				const int shift = (((i - radius) % w) + w) % w;
+				const float c = k[i];
+				for (int col = 0; col < w - shift; col++)
+					out[col] += c * in[col + shift];
+				for (int col = w - shift; col < w; col++)
+					out[col] += c * in[col + shift - w];
+			}
 		}
 	}
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-	for (int j = 0 ; j < h ; j++) {
-#ifdef _OPENMP
-#pragma omp simd
-#endif
-		for (int i = 0 ; i < w ; i++) {
-			sum += kk[j][i];
-		}
-	}
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-	for (int j = 0 ; j < h ; j++) {
-#ifdef _OPENMP
-#pragma omp simd
-#endif
-		for (int i = 0 ; i < w ; i++) {
-			kk[j][i] /= sum;
-		}
-	}
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-	for (int i = 0 ; i < (w * h); i++) {
-		a[i] = k[i];
-	}
-#ifdef _OPENMP
-#pragma omp single
-{
-#endif
 	free(k);
-	fftwf_execute(p);
-	fftwf_destroy_plan(p);
-#ifdef _OPENMP
-}
-#pragma omp for schedule(static)
-#endif
-	for (int i = 0 ; i < w * h ; i++) {
-		fx[i] = fx[i] * fk[i];
-	}
-#ifdef _OPENMP
-#pragma omp single
-{
-#endif
-	fftwf_execute(q);
-	fftwf_destroy_plan(q);
-#ifdef _OPENMP
-}
-#pragma omp for schedule(static)
-#endif
-	for (int i = 0 ; i < w * h; i++) {
-		a[i] = fx[i];
-	}
-#ifdef _OPENMP
-#pragma omp single
-{
-#endif
-	fftwf_free(fx);
-	fftwf_execute(r); // Reuse fk here to hold the output
-	fftwf_destroy_plan(r);
-#ifdef _OPENMP
-}
-#pragma omp for simd
-#endif
-	for (int i = 0 ; i < w * h; i++) {
-		fftwf_complex z = fk[i] * scale;
-		y[i] = crealf(z);
-	}
-#ifdef _OPENMP
-#pragma omp single
-{
-#endif
-	fftwf_free(fk);
-	fftwf_free(a);
-#ifdef _OPENMP
-}
-}
-#endif
+	free(tmp);
 }
 
 // Returns a floating-point interpolated value between 4 pixels in a float* array.
