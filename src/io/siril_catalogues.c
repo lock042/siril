@@ -1393,7 +1393,7 @@ gpointer conesearch_worker(gpointer p) {
 										   siril_cat->cat_items[i].mag);
 				g_string_append_printf(msg, "\n");
 				gchar *printout = g_string_free(msg, FALSE);
-				siril_log_message(printout);
+				siril_log_message("%s", printout);
 				g_free(printout);
 			}
 			g_free(ra);

@@ -358,7 +358,7 @@ static int rotate_mask_pi(mask_t *mask, int rx, int ry) {
 }
 
 // Helper function to mirror mask horizontally
-static int mirrorx_mask(mask_t *mask, int rx, int ry) {
+int mirrorx_mask(mask_t *mask, int rx, int ry) {
 	if (!mask || !mask->data) {
 		return 0;
 	}
@@ -701,9 +701,7 @@ static void fit_update_buffer(fits *fit, void *newbuf, int width, int height, in
 	}
 }
 
-static void fits_binning_float(fits *fit, int bin_factor, gboolean mean) {
-	if (bin_factor == 0) // Bin 0 would be nonsensical.
-		return;
+static int fits_binning_float(fits *fit, int bin_factor, gboolean mean) {
 	int width = fit->rx;
 	int height = fit->ry;
 	int new_width = width / bin_factor;
@@ -714,7 +712,7 @@ static void fits_binning_float(fits *fit, int bin_factor, gboolean mean) {
 	float *newbuf = malloc(npixels * fit->naxes[2] * sizeof(float));
 	if (!newbuf) {
 		PRINT_ALLOC_ERR;
-		return;
+		return 1;
 	}
 
 	for (int channel = 0; channel < fit->naxes[2]; channel++) {
@@ -734,12 +732,10 @@ static void fits_binning_float(fits *fit, int bin_factor, gboolean mean) {
 		}
 	}
 	fit_update_buffer(fit, newbuf, new_width, new_height, bin_factor);
-	return;
+	return 0;
 }
 
-static void fits_binning_ushort(fits *fit, int bin_factor, gboolean mean) {
-	if (bin_factor == 0) // Bin 0 would be nonsensical.
-		return;
+static int fits_binning_ushort(fits *fit, int bin_factor, gboolean mean) {
 	int width = fit->rx;
 	int height = fit->ry;
 	int new_width = width / bin_factor;
@@ -750,7 +746,7 @@ static void fits_binning_ushort(fits *fit, int bin_factor, gboolean mean) {
 	WORD *newbuf = malloc(npixels * fit->naxes[2] * sizeof(WORD));
 	if (!newbuf) {
 		PRINT_ALLOC_ERR;
-		return;
+		return 1;
 	}
 
 	for (int channel = 0; channel < fit->naxes[2]; channel++) {
@@ -771,20 +767,30 @@ static void fits_binning_ushort(fits *fit, int bin_factor, gboolean mean) {
 		}
 	}
 	fit_update_buffer(fit, newbuf, new_width, new_height, bin_factor);
+	return 0;
 }
 
 int fits_binning(fits *fit, int factor, gboolean mean) {
+	if (factor < 1 || factor > fit->rx || factor > fit->ry) {
+		siril_log_error(_("The binning factor must be between 1 and the size of the image\n"));
+		return 1;
+	}
 	gui_iface.on_geometry_changed(); // ROI is cleared on geometry-altering operations
 	gboolean tmp_mask_active = fit->mask_active;
 	set_mask_active(fit, FALSE);
 
 	int old_rx = fit->rx;
 	int old_ry = fit->ry;
+	int retval = 1;
 
 	if (fit->type == DATA_USHORT) {
-		fits_binning_ushort(fit, factor, mean);
+		retval = fits_binning_ushort(fit, factor, mean);
 	} else if (fit->type == DATA_FLOAT) {
-		fits_binning_float(fit, factor, mean);
+		retval = fits_binning_float(fit, factor, mean);
+	}
+	if (retval) {
+		set_mask_active(fit, tmp_mask_active);
+		return retval;
 	}
 
 	apply_binning_to_gps_data(fit);
@@ -806,7 +812,8 @@ int fits_binning(fits *fit, int factor, gboolean mean) {
 		cvGetEye(&H);
 		H.h00 = 1. / factor;
 		H.h11 = 1. / factor;
-		cvApplyFlips(&H, old_ry, fit->ry);
+		// the last rows are not used if the height is not a multiple of the factor
+		cvApplyFlips(&H, factor * (int)fit->ry, fit->ry);
 		reframe_astrometry_data(fit, &H);
 		update_fits_header(fit);
 	}
@@ -924,7 +931,17 @@ int verbose_rotate_fast(fits *image, int angle) {
 	rectangle area = {0, 0, image->rx, image->ry};
 	GetMatrixReframe(image, area, (double)angle, 0, &target_rx, &target_ry, &H);
 
+	struct cfa_layout cfa;
+	get_cfa_layout(image, &cfa);
+
 	if (cvRotateImage(image, angle)) return 1;
+
+	/* same cases as in cvRotateImage */
+	if (angle == 90 || angle == -270)
+		transform_cfa_layout(image, &cfa, (int[]){ orig_rx - 1, 0, -1 }, (int[]){ 0, 1, 0 });
+	else if (angle == 180 || angle == -180)
+		transform_cfa_layout(image, &cfa, (int[]){ orig_rx - 1, -1, 0 }, (int[]){ orig_ry - 1, 0, -1 });
+	else transform_cfa_layout(image, &cfa, (int[]){ 0, 0, 1 }, (int[]){ orig_ry - 1, -1, 0 });
 
 	if (image->mask) {
 		// OPENCV_NEAREST is fine because we are rotating by a multiple of 90 \deg
@@ -1019,6 +1036,7 @@ void mirrorx(fits *fit, gboolean verbose) {
 	if (!strcmp(fit->keywords.row_order, "BOTTOM-UP"))
 		sprintf(fit->keywords.row_order, "TOP-DOWN");
 	else	sprintf(fit->keywords.row_order, "BOTTOM-UP");
+	fit->debayer_checked = FALSE; // the pattern now depends on the row order
 	apply_flip_to_gps_data(fit);
 
 	fit->history = g_slist_append(fit->history, g_strdup("Top-down mirror"));
@@ -1045,8 +1063,11 @@ void mirrory(fits *fit, gboolean verbose) {
 		gettimeofday(&t_start, NULL);
 	}
 
+	struct cfa_layout cfa;
+	get_cfa_layout(fit, &cfa);
 	fits_flip_top_to_bottom(fit);
 	fits_rotate_pi(fit);
+	transform_cfa_layout(fit, &cfa, (int[]){ fit->rx - 1, -1, 0 }, (int[]){ 0, 0, 1 });
 
 	if (fit->mask) {
 		// For vertical mirror: flip top-to-bottom then rotate 180
@@ -1257,6 +1278,9 @@ int crop(fits *fit, rectangle *bounds) {
 	if (wcs)
 		GetMatrixReframe(fit, *bounds, 0., 1, &target_rx, &target_ry, &H);
 
+	struct cfa_layout cfa_before;
+	get_cfa_layout(fit, &cfa_before);
+
 	if (fit->type == DATA_USHORT) {
 		if (crop_ushort(fit, bounds)) return -1;
 	} else if (fit->type == DATA_FLOAT) {
@@ -1264,6 +1288,12 @@ int crop(fits *fit, rectangle *bounds) {
 	} else {
 		return -1;
 	}
+
+	/* the selection is aligned with the pattern from the top of the image, but
+	 * the pattern of top-down images starts from the bottom: it can change if
+	 * the height of the image is not a multiple of the size of the pattern */
+	transform_cfa_layout(fit, &cfa_before, (int[]){ bounds->x, 1, 0 },
+			(int[]){ orig_ry - bounds->y - bounds->h, 0, 1 });
 
 	if (fit->mask) {
 		if (crop_mask(fit->mask, bounds, orig_rx, orig_ry)) {
@@ -1320,7 +1350,7 @@ int crop_finalize_hook(struct generic_seq_args *args) {
 	return retval;
 }
 
-int eqcrop(double ra1, double dec1, double ra2, double dec2, int margin_px, double margin_asec, int minsize, fits *fit) {
+int eqcrop_area(double ra1, double dec1, double ra2, double dec2, int margin_px, double margin_asec, int minsize, fits *fit, rectangle *out) {
         int x1, y1, x2, y2, retval;
         double dx1, dy1, dx2, dy2;
         siril_log_debug("Requesting crop around (%.6f, %.6f) and (%.6f, %.6f), margin %.1f\" or %d pix, minsize %d\n", ra1, dec1, ra2, dec2, margin_asec, margin_px, minsize);
@@ -1390,16 +1420,7 @@ int eqcrop(double ra1, double dec1, double ra2, double dec2, int margin_px, doub
 
         siril_log_message(_("Cropping image to pixel coordinates (%d, %d), size %d x %d\n"),
                         area.x, area.y, area.w, area.h);
-
-        if (crop(fit, &area)) {
-                siril_log_error(_("Cropping failed\n"));
-                return -1;
-        }
-
-        char log[90];
-        sprintf(log, _("Crop (x=%d, y=%d, w=%d, h=%d)"),
-                        area.x, area.y, area.w, area.h);
-        fit->history = g_slist_append(fit->history, g_strdup(log));
+        *out = area;
         return 0;
 }
 

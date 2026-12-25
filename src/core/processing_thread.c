@@ -624,6 +624,24 @@ gboolean start_in_reserved_thread(ProcessingFunc func, gpointer data) {
 gpointer waiting_for_thread(void) {
     gpointer result = NULL;
 
+    /* ── Fast path: result cached by a prior blocking submit ─────────── */
+    /*
+    * In script / python-command context, start_in_new_thread already blocked
+    * until the job finished.  The worker deposited the result in
+    * pending_result before signalling; we just retrieve it here.  This doesn't
+    * block, so it comes before the guard below: siril-cli runs its scripts in
+    * the main thread, and has to know that a command failed.
+    */
+    g_mutex_lock(&queue_mutex);
+    if (pending_result_valid) {
+        result               = pending_result;
+        pending_result       = NULL;
+        pending_result_valid = FALSE;
+        g_mutex_unlock(&queue_mutex);
+        goto strip_and_return;
+    }
+    g_mutex_unlock(&queue_mutex);
+
     /* ── Guard: never block the GTK main thread ──────────────────────── */
     /*
     * If called from the GTK main thread a running fire-and-forget job may
@@ -643,20 +661,6 @@ gpointer waiting_for_thread(void) {
         return GINT_TO_POINTER(0);
 
     g_mutex_lock(&queue_mutex);
-
-    /* ── Fast path: result cached by a prior blocking submit ─────────── */
-    /*
-    * In script / python-command context, start_in_new_thread already blocked
-    * until the job finished.  The worker deposited the result in
-    * pending_result before signalling; we just retrieve it here.
-    */
-    if (pending_result_valid) {
-        result               = pending_result;
-        pending_result       = NULL;
-        pending_result_valid = FALSE;
-        g_mutex_unlock(&queue_mutex);
-        goto strip_and_return;
-    }
 
     /* ── Slow path: fire-and-forget job may still be running ──────────── */
     /*

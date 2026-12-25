@@ -69,9 +69,105 @@ siril-1.5.0
 * Deprecated the spectral irregularity PSF estimation (makepsf blind -si), and the gradient descent method (-gdstep=) and Frobenius norm regularization (-fh) of Richardson-Lucy deconvolution, as other options give better results. They still work in commands, with a warning. Only gradient descent is still available in the deconvolution dialog
 * Changed the default lambda of blind PSF estimation from 3000 to 1000, in the deconvolution dialog and for makepsf blind. With the default settings this only affects the spectral irregularity method, as the l0 descent method already limited it to 1000
 * Fixed blind PSF estimation results depending on the number of threads, or changing between runs when the l0 descent kernel had to be centered
+* Fixed the background reference of PCC and SPCC with a manual background area: it was partly measured in the vertically mirrored area
+* Fixed the Mask tab being blank for images too large for the display's tile cache setting (above 33 megapixels by default)
+* Fixed a crash when applying the rotational gradient filter
+* Fixed cosmetic correction having no effect on the loaded image, and its undo applying the correction instead
+* Fixed the star recomposition and RGB composition tools writing into another image opened while they are in use, and a possible crash in star recomposition of 16-bit images
+* Fixed the running operation being cancelled when a dialog refreshes the image
 * Fixed GHT stretches: the inverse with B = 0 gave infinite or undefined values for black and white at large D, the inverse with B = -1 used the wrong side of SP, and the stretch with B = -1 jumped at LP
 * Fixed the luminance modes of GHT with some channels unselected: the unselected channels could limit the stretch of the others
 * Fixed the RGB blend clip mode of the asinh stretch, which clipped bright coloured pixels instead of blending them
+* Fixed scripts continuing and reporting a success after a failed operation when run with siril-cli
+* Fixed a possible crash and wrong values in HISTORY with the ght, invght, modasinh, invmodasinh and linstretch commands
+* Fixed the asinh and satu commands sometimes reporting a failure after a success
+* Fixed the epf command aborting Siril with its default parameters, and duplicate lines in HISTORY after some commands
+* Fixed a crash when using a mask with an operation that changes a 16-bit image to 32 bits, like fmul
+* Fixed operations with a mask decreasing 16-bit pixels by 1, even fully protected ones
+* Fixed the median filter leaving a black border around the image
+* Fixed the mask_from_lum command, which ran mask_from_channel instead
+* Fixed a crash of the streak detection when the image is not plate solved or has no streak
+* Fixed wrong colours when debayering CFA images after a left-right mirror, a rotation by a multiple of 90 degrees or some crops
+* Fixed extract_HaOIII with 16-bit GBRG images and images with an odd height
+* Fixed merging CFA sequences with excluded images, which mixed different images
+* Fixed random normalization when stacking monochrome images with -rgb_equal
+* Fixed the global registration without interpolation, which gave an unusable sequence
+* Fixed the log command giving a much darker result for 16-bit images than for 32-bit images
+* Fixed autoghs giving black or invalid images when the computed symmetry point is out of range
+* Fixed ccm giving invalid pixels with a power, and seqccm refusing -prefix= without a power
+* Fixed the conversion of masks from 32 to 16 bits, which gave a wrong mask
+* Fixed mask_from_channel not inverting the mask with -autostretch
+* Fixed deconvolutions reusing the previous PSF, which was upside down every other time
+* Fixed 8-bit PNM images becoming almost black when saved to JPEG or TIFF, and the loading of PNG images with a palette or less than 8 bits
+* Fixed color managed images being saved upside down in PNM files
+* Fixed crashes with areas or selections that are out of the image in fill, ffill, boxselect and other commands, and boxselect -clear in siril-cli
+* Fixed a crash of the cosme commands when the list has positions out of the image
+* Fixed a crash of the dark optimization with images smaller than 512 pixels
+* Fixed a crash of the psf command with a channel that the image doesn't have
+* Fixed crashes when opening FITS images with 64-bit integers, more than 3 dimensions or 2 channels, and the opening of those with a single channel in 3 dimensions
+* Fixed a crash when opening CMYK JPEG images
+* Fixed failures of fdiv, addmax, split and binxy that were not reported
+* Fixed seqresample ignoring the -width=, -height= and -maxdim= options
+* Fixed mask_threshold giving an empty mask with -hi=1
+* Fixed split -lab ignoring the color profile of the image
+* Fixed sequences with an apostrophe in their name not being loaded
+* Fixed denoise crashing on tiny images and never ending with -da3d on images without noise
+* Fixed findstar and other star commands crashing on images of one or two pixels in width or height
+* Fixed deconvolution crashing when the PSF is larger than the image, and scripts going on when it failed
+* Fixed ssr and detect_streaks crashing on black images
+* Fixed subsky never ending on very narrow images
+* Fixed masks created from stars being shifted by one pixel
+* Reduced the memory used by masks by 8
+* Fixed crash with messages of Python scripts containing a percent sign
+* Fixed stacking ignoring some read errors
+* Fixed savejxl crashing with images containing NaN, and ignoring errors
+* Fixed undo of images larger than 2 GB
+* Fixed undo not restoring the pixel size, binning, CFA pattern and activation of the mask
+* Fixed crash when stacking SER sequences with -weight=nbstack
+* Fixed registration reporting a success if the resulting sequence couldn't be written
+* Fixed Siril hanging when the disk is full while writing a SER or FITS sequence
+* Fixed scripts going on after a failed conversion
+* Fixed the previous file being lost when saving a FITS image fails, for example if the disk is full
+* Fixed the -prefixout= option of seqmerge_cfa
+* Fixed ght refusing negative values for -B=
+* Fixed crash with SER files without timestamps
+* Fixed overlap normalization failing with 16-bit images having pixels above 32767
+* Fixed uneven brightness that could happen with synthstar on color images
+* Fixed values of the tri-profile divided by 3 for a single channel
+* Fixed the reference image of registered sequences when some images failed
+* Fixed fix_xtrans crashing on cropped images and leaving the image upside down on error
+* Fixed astrometric solution shifted by binning if the height is not a multiple of the factor
+* Fixed the scale of the astrometric solution of images resized with different ratios in X and Y
+* Fixed Siril closing when opening damaged JPEG files or if saving a JPEG file fails
+* Fixed savejpg saving garbage when set to export with the profile of the image
+* Fixed sequence export reporting a success if the end of the file couldn't be written
+* Fixed crashes when Python scripts request data of images or channels that don't exist in the sequence
+* Fixed bad pixel maps with lines (L) being refused by the calibration
+* Fixed comet registration losing the distortion file of the previous registration
+* Fixed sequences losing their distortion file if its path contains spaces
+* Fixed the external reference image still being used after a new registration without it
+* Fixed black result when stacking with a reference image of null median or scale
+* Fixed reading TIFF files that are min-is-white, grey with alpha, or have more than 4 channels
+* Fixed HEIF/AVIF images being skewed or corrupted when loaded
+* Fixed eqcrop not being undoable
+* Fixed the mask not being flipped along with the image after plate solving
+* Fixed Python scripts hanging or getting wrong answers after a failed request of pixel data
+* Fixed the memory estimation of the calibration when the masters are larger than the available memory
+* Fixed the busy cursor staying after a wrong argument of the rotate command
+* Fixed a crash of synthstar with a monochrome 32-bit image when the output is set to 16 bits
+* Fixed only the first channel of a color PSF being used when it was loaded by makepsf
+* Fixed some corrupt or unsupported BMP, JPEG XL and TIFF files being opened as empty or meaningless images
+* Fixed the export of sequences with unsupported registration data being reported as successful
+* Fixed 8-bit images being scaled again when saved several times with 16 or 32 bits
+* Fixed Python scripts not being told that an image could not be saved, and a crash when the shared memory is full
+* Fixed fixbanding, ddp and fdiv failing on 32-bit images when the output is set to 16 bits
+* Fixed BMP files with a color palette being opened as dark gray images
+* Fixed the 2-pass registration being reported as successful when the external reference can't be used
+* Fixed a possible crash of the DFT registration when an image cannot be read
+* Fixed pixels outside of all images being white with the minimum stacking
+* Fixed meaningless normalization on overlaps when some images don't overlap with the others
+* Fixed possible crashes with percent signs in file names or error messages
+* Fixed unclipstars, which barely changed the core of the clipped stars: it is now rebuilt from the wings of the star and from the profile measured on the unclipped stars of the image, including for very bright stars of which only the far wings are visible. 16-bit images are converted to 32 bits, even if the preferences ask for 16 bits
 
 **Improvements**
 * Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster
@@ -120,6 +216,7 @@ siril-1.5.0
 * Removed original Starnet C interface (now covered by the new python script) (!tbc)
 * Added static autostretch mode to keep display stretch parameters fixed across images
 * Improve speed of extract_thumbnail_from_fits (!1066)
+* Faster MAD rejection when stacking 16-bit images: a 100-image stack takes about half the time
 * Improved à trous wavelets tool: better strength control, per-scale denoising, faster (!1049, !1085)
 * Improved the Curves tool with the VeraLux engine: R, G, B, L*, chroma and saturation curves, Akima splines, luminance range masking and non-destructive stages (!983)
 * Improved plot windows: SPCC fits grouped in a single window with summary tiles and key figures, y-axis log scale and whole-window PNG export

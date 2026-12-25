@@ -919,6 +919,13 @@ GSList *generate_samples(fits *fit, int nb_per_line, double tolerance, int size,
 	int boxes_width = nb_per_line * size + 2;	// leave a margin of 1 px on the sides
 	float spacing = (sel_w - boxes_width) / (float)(nb_per_line-1);
 	int radius = size / 2;
+	if (nb_per_line > 1 && size + spacing < 1.f) {
+		// there would be no end to the number of lines
+		if (error)
+			*error = "image is smaller than the sample size of the background extraction";
+		free(image);
+		return NULL;
+	}
 
 	// Calculate nb_per_column using the same spacing as x-axis
 	int nb_per_column = 1;

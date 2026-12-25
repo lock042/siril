@@ -242,6 +242,7 @@ struct generic_mask_args {
 };
 
 void free_generic_img_args(struct generic_img_args *args);
+void free_generic_mask_args(struct generic_mask_args *args);
 gpointer generic_sequence_worker(gpointer p);
 gboolean end_generic_sequence(gpointer p);
 /* default functions for some hooks */

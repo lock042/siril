@@ -322,7 +322,7 @@ sensor_pattern get_validated_cfa_pattern(fits *fit, gboolean force_debayer, gboo
 		pattern = get_cfa_pattern_index_from_string(fit->keywords.bayer_pattern);
 	} else
 		pattern = get_bayer_pattern(fit, force_debayer, verbose);
-	siril_log_debug("Pattern to debayer: %s (%d)\n", filter_pattern[pattern], fit->debayer_checked);
+	siril_log_debug("Pattern to debayer: %s (%d)\n", pattern == BAYER_FILTER_NONE ? "none" : filter_pattern[pattern], fit->debayer_checked);
 	return pattern;
 }
 
@@ -389,6 +389,67 @@ gboolean fit_is_cfa(fits *fit) {
 		return FALSE;
 	const char t = fit->keywords.bayer_pattern[0];
 	return fit->naxes[2] == 1 && (t == 'R' || t == 'G' || t == 'B');
+}
+
+/* to call before changing the geometry of an image, see transform_cfa_layout */
+void get_cfa_layout(fits *fit, struct cfa_layout *layout) {
+	layout->size = 0;
+	if (com.pref.debayer.use_bayer_header && fit_is_cfa(fit) &&
+			get_compiled_pattern(fit, layout->color, &layout->size, FALSE))
+		layout->size = 0;
+}
+
+static gboolean pattern_gives_layout(fits *fit, const struct cfa_layout *wanted) {
+	struct cfa_layout layout;
+	get_cfa_layout(fit, &layout);
+	return layout.size == wanted->size &&
+		!memcmp(layout.color, wanted->color, wanted->size * wanted->size);
+}
+
+/* Update the CFA pattern of the header after the geometry of the image changed.
+ * from is the layout before the change. The pixel now at (x, y), in the order of
+ * the stored rows, was at column col[0] + col[1] * x + col[2] * y and at row
+ * row[0] + row[1] * x + row[2] * y. */
+void transform_cfa_layout(fits *fit, const struct cfa_layout *from, const int col[3], const int row[3]) {
+	const int n = from->size;
+	if (n == 0)
+		return;
+	struct cfa_layout to = { .size = n };
+	for (int y = 0; y < n; y++) {
+		for (int x = 0; x < n; x++) {
+			int c = (col[0] + col[1] * x + col[2] * y) % n;
+			int r = (row[0] + row[1] * x + row[2] * y) % n;
+			to.color[y * n + x] = from->color[(r < 0 ? r + n : r) * n + (c < 0 ? c + n : c)];
+		}
+	}
+
+	/* the image now has to be interpreted from its header and its new size */
+	fit->debayer_checked = FALSE;
+	fit->orig_ry = 0;
+
+	/* find the pattern that describes it, preferably the current one */
+	if (pattern_gives_layout(fit, &to))
+		return;
+	const sensor_pattern first = n == 2 ? BAYER_FILTER_MIN : XTRANS_FILTER_1;
+	const sensor_pattern last = n == 2 ? BAYER_FILTER_MAX : XTRANS_FILTER_4;
+	for (sensor_pattern p = first; p <= last; p++) {
+		update_bayer_pattern_information(fit, p);
+		if (pattern_gives_layout(fit, &to))
+			return;
+	}
+	/* a shifted X-Trans pattern also needs offsets */
+	for (sensor_pattern p = first; n == 6 && p <= last; p++) {
+		update_bayer_pattern_information(fit, p);
+		for (int i = 0; i < 36; i++) {
+			fit->keywords.bayer_xoffset = i % 6;
+			fit->keywords.bayer_yoffset = i / 6;
+			if (pattern_gives_layout(fit, &to))
+				return;
+		}
+	}
+	siril_log_warning(_("The CFA pattern of the transformed image can't be described, removing it\n"));
+	fit->keywords.bayer_pattern[0] = '\0';
+	fit->keywords.bayer_xoffset = fit->keywords.bayer_yoffset = DEFAULT_INT_VALUE;
 }
 
 /* From an area, get the area corresponding to the debayer data for all colors,
@@ -659,7 +720,7 @@ gint64 mergecfa_compute_size_hook(struct generic_seq_args *args, int nb_frames) 
 
 int mergecfa_image_hook(struct generic_seq_args *args, int out_index, int in_index, fits *fit, rectangle *_, int threads) {
 	fits metadata = { 0 };
-	if (seq_read_frame_metadata(args->seq, out_index, &metadata)) {
+	if (seq_read_frame_metadata(args->seq, in_index, &metadata)) {
 		siril_log_error(_("Could not load metadata\n"));
 		return 1;
 	}
@@ -669,19 +730,19 @@ int mergecfa_image_hook(struct generic_seq_args *args, int out_index, int in_ind
 	fits cfa2 = { 0 };
 	fits cfa3 = { 0 };
 	fits *out = { 0 };
-	retval = seq_read_frame(merge_cfa_args->seq1, out_index, &cfa1, args->seq->bitpix == 16, -1);
+	retval = seq_read_frame(merge_cfa_args->seq1, in_index, &cfa1, args->seq->bitpix == 16, -1);
 	if(retval != 0) {
-		siril_log_message(_("Image %d: error opening CFA1 file\n"), args->seq->current);
+		siril_log_message(_("Image %d: error opening CFA1 file\n"), in_index + 1);
 		goto CLEANUP_MERGECFA;
 	}
-	retval = seq_read_frame(merge_cfa_args->seq2, out_index, &cfa2, args->seq->bitpix == 16, -1);
+	retval = seq_read_frame(merge_cfa_args->seq2, in_index, &cfa2, args->seq->bitpix == 16, -1);
 	if(retval != 0) {
-		siril_log_message(_("Image %d: error opening CFA2 file\n"), args->seq->current);
+		siril_log_message(_("Image %d: error opening CFA2 file\n"), in_index + 1);
 		goto CLEANUP_MERGECFA;
 	}
-	retval = seq_read_frame(merge_cfa_args->seq3, out_index, &cfa3, args->seq->bitpix == 16, -1);
+	retval = seq_read_frame(merge_cfa_args->seq3, in_index, &cfa3, args->seq->bitpix == 16, -1);
 	if(retval != 0) {
-		siril_log_message(_("Image %d: error opening CFA3 file\n"), args->seq->current);
+		siril_log_message(_("Image %d: error opening CFA3 file\n"), in_index + 1);
 		goto CLEANUP_MERGECFA;
 	}
 	out = merge_cfa(fit, &cfa1, &cfa2, &cfa3, merge_cfa_args->pattern);

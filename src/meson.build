@@ -141,6 +141,7 @@ src_files = [
   'filters/saturation.c',
   'filters/scnr.c',
   'filters/synthstar.c',
+  'filters/unclip.c',
   'filters/unpurple.c',
   'filters/wavelets.c',
 

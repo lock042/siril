@@ -509,6 +509,13 @@ static psf_field *get_kernel_field(const estk_data *args, int channels, int *x, 
 	return field;
 }
 
+static gboolean psf_is_too_large(estk_data *args) {
+	if (args->ks <= args->fit->rx && args->ks <= args->fit->ry)
+		return FALSE;
+	siril_log_error(_("Error: the PSF (%d pixels) is larger than the image.\n"), args->ks);
+	return TRUE;
+}
+
 int get_kernel(estk_data *args) {
 	float *kernel = NULL; // only goes to com.kernel when it is complete, as the dialog can draw or free that
 	psf_field *field = NULL;
@@ -518,6 +525,8 @@ int get_kernel(estk_data *args) {
 	args->nchans = args->fit->naxes[2];
 	args->kchans = 1;
 	com.fftw_max_thread = com.pref.fftw_conf.multithreaded ? com.max_thread : 1;
+	if (args->psftype == PSF_BLIND && psf_is_too_large(args))
+		return 1;
 	const int channels = args->independent_channels && args->nchans == 3 ? 3 : 1;
 	switch (args->psftype) {
 		case PSF_BLIND: // Blind deconvolution
@@ -825,6 +834,10 @@ gpointer deconvolve(gpointer p) {
 	kernel = copy_current_kernel(&args->ks, &args->kchans);
 	if (!kernel || !kernel_is_valid(kernel, args->ks, args->kchans)) {
 		siril_log_error(_("Error: there is no PSF, or it is blank or has invalid values. Aborting...\n"));
+		retval = 1;
+		goto ENDDECONV;
+	}
+	if (psf_is_too_large(args)) {
 		retval = 1;
 		goto ENDDECONV;
 	}

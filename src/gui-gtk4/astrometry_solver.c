@@ -534,7 +534,7 @@ gboolean end_plate_solver(gpointer p) {
 	} else {
 		if (args->ret) {
 			gchar *msg = platesolve_msg(args);
-			siril_log_warning(msg);
+			siril_log_warning("%s", msg);
 			g_free(msg);
 		}
 		/* update UI */

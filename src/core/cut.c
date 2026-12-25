@@ -568,7 +568,7 @@ gpointer tri_cut(gpointer p) {
 				}
 			}
 		}
-		if (arg->fit->naxes[2] == 3) {
+		if (arg->fit->naxes[2] == 3 && !single_channel) {
 			for (int i = 0 ; i < nbr_points ; i++) {
 				r[offset+1][i] /= 3.0;
 			}

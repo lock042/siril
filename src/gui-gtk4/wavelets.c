@@ -685,8 +685,10 @@ void on_button_extract_w_ok_clicked(GtkButton *button, gpointer user_data) {
 	args->Type = Type;
 	args->Nbr_Plan = Nbr_Plan;
 	args->fit = gfit;
-	if (!start_in_new_thread(extract_plans, args))
+	if (!start_in_new_thread(extract_plans, args)) {
 		free(args);
+		set_cursor_waiting(FALSE);
+	}
 }
 
 void on_button_extract_w_close_clicked(GtkButton *button, gpointer user_data) {
