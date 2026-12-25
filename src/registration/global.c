@@ -512,16 +512,10 @@ int star_align_image_hook(struct generic_seq_args *args, int out_index, int in_i
 		sadata->current_regdata[in_index].psf_mean_flux = psf_mean_flux;
 
 		if (!regargs->no_output) {
-			if (regargs->driz || regargs->interpolation <= OPENCV_LANCZOS4) {
-				if (apply_reg_image_hook(args, out_index, in_index, fit, _, threads)) {
-					args->seq->imgparam[in_index].incl = !SEQUENCE_DEFAULT_INCLUDE;
-					return 1;
-				}
-			} else {
-				if (shift_fit_from_reg(fit, H)) {
-					args->seq->imgparam[in_index].incl = !SEQUENCE_DEFAULT_INCLUDE;
-					return 1;
-				}
+			// this also shifts the images without interpolation, and fills the output sequence
+			if (apply_reg_image_hook(args, out_index, in_index, fit, _, threads)) {
+				args->seq->imgparam[in_index].incl = !SEQUENCE_DEFAULT_INCLUDE;
+				return 1;
 			}
 		}
 	} else {
@@ -598,7 +592,8 @@ static int star_align_finalize_hook(struct generic_seq_args *args) {
 				}
 			}
 
-			seq_finalize_hook(args);
+			if (seq_finalize_hook(args))
+				args->retval = 1;
 		}
 	} else {
 		regargs->new_total = 0;
@@ -643,7 +638,7 @@ static int star_align_finalize_hook(struct generic_seq_args *args) {
 	free(sadata);
 	args->user = NULL;
 	gui_iface.clear_star_list();
-	return regargs->new_total == 0;
+	return args->retval || regargs->new_total == 0;
 }
 
 int star_align_compute_mem_limits(struct generic_seq_args *args, gboolean for_writer) {
@@ -710,7 +705,7 @@ int star_align_compute_mem_limits(struct generic_seq_args *args, gboolean for_wr
 	if (regargs->driz && regargs->driz->is_bayer)
 		required_step2 += MB_per_orig_image; // the copy for interpolating nongreen pixels
 
-	limit_step3 = apply_reg_compute_mem_consumption(args, &required_step2, &MB_per_scaled_image, &MB_avail);
+	limit_step3 = apply_reg_compute_mem_consumption(args, &required_step3, &MB_per_scaled_image, &MB_avail);
 	limit_step2 = (int)(MB_avail / required_step2);
 
 	limit = min(limit_step2, limit_step3);
@@ -1091,6 +1086,7 @@ int register_multi_step_global(struct registration_args *regargs) {
 		if (!nb_ref_stars || !ref_stars || nb_ref_stars < get_min_requires_stars(regargs->type)) {
 			siril_log_error(_("Not enough stars found in external reference image, aborting\n"));
 			clearfits(&ext_fit);
+			retval = 1;
 			goto free_all;
 		}
 		int status = 0;
@@ -1100,6 +1096,7 @@ int register_multi_step_global(struct registration_args *regargs) {
 				if (status) {
 				siril_log_error(_("Could not correct the external reference stars position with SIP coeffients\n"));
 				clearfits(&ext_fit);
+				retval = 1;
 				goto free_all;
 			}
 		}
@@ -1116,6 +1113,8 @@ int register_multi_step_global(struct registration_args *regargs) {
 		regargs->disto = init_disto_data(&regargs->distoparam, regargs->seq, NULL, regargs->driz != NULL, &status);
 		if (status) {
 			siril_log_error(_("Could not initialize distortion data, aborting\n"));
+			retval = 1;
+			goto free_all;
 		}
 		if (!regargs->disto) {
 			regargs->undistort = DISTO_UNDEF;

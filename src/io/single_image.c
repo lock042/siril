@@ -521,7 +521,11 @@ gboolean end_gfit_operation(gpointer data G_GNUC_UNUSED) {
 	// of the operation because it won't be run in headless
 
 	siril_log_debug("end of gfit operation - idle function\n");
-	stop_processing_thread();
+	/* This also requests the cancellation of the running job.  If there is one
+	 * here it isn't the operation that ended, but for example one that runs
+	 * while a dialog puts the original image back. */
+	if (!processing_is_job_active())
+		stop_processing_thread();
 
 	// Check the mask tab visibility is correct
 	gui_iface.show_or_hide_mask_tab_async();

@@ -107,6 +107,8 @@ int gaussian_blur_RT(fits *fit, double sigma, int threads) {
 		// RawTherapee gaussianBlur (mono only)
 		int rx = (int)fit->naxes[0];
 		int ry = (int)fit->naxes[1];
+		if (rx < 3 || ry < 3)	// not supported by the recursive filter
+			return 0;
 		float **src = malloc(ry * sizeof(float *));
 		if (!src) { PRINT_ALLOC_ERR; return 1; }
 		for (int k = 0; k < ry; k++) {
@@ -218,12 +220,13 @@ static int loglut_ushort(fits *fit) {
 	WORD *buf[3] = { fit->pdata[RLAYER],
 			fit->pdata[GLAYER], fit->pdata[BLAYER] };
 
-	double norm = USHRT_MAX_DOUBLE / log(USHRT_MAX_DOUBLE);
+	/* log1p is scaled like for 32-bit images */
+	const double norm = USHRT_MAX_DOUBLE;
 
 	for (int layer = 0; layer < fit->naxes[2]; ++layer) {
 		imstats *stat = statistics(NULL, -1, fit, layer, NULL, STATS_MINMAX, MULTI_THREADED);
 		double min = stat->min;
-		double wd = stat->max - stat->min;
+		double wd = (stat->max > stat->min) ? stat->max - stat->min : 1.0;
 		size_t i, n = fit->naxes[0] * fit->naxes[1];
 		for (i = 0; i < n; i++) {
 			float px = (float)buf[layer][i];
@@ -243,7 +246,7 @@ static int loglut_float(fits *fit) {
 	for (int layer = 0; layer < fit->naxes[2]; ++layer) {
 		imstats *stat = statistics(NULL, -1, fit, layer, NULL, STATS_MINMAX, MULTI_THREADED);
 		double min = stat->min;
-		double wd = stat->max - stat->min;
+		double wd = (stat->max > stat->min) ? stat->max - stat->min : 1.0;
 		size_t i, n = fit->naxes[0] * fit->naxes[1];
 		for (i = 0; i < n; i++) {
 			float px = buf[layer][i];
@@ -286,11 +289,6 @@ int ddp(fits *a, float level, float coeff, float sigma) {
 	if (!ret) ret = soper(a, coeff, OPER_MUL, TRUE);
 	clearfits(&fit);
 	invalidate_stats_from_fit(a);
-	if (!ret) {
-		char log[90];
-		sprintf(log, "DDP stretch, threshold: %.2f, multiplier: %.2f, sigma: %.1f", level, coeff, sigma);
-		a->history = g_slist_append(a->history, g_strdup(log));
-	}
 	return ret;
 }
 

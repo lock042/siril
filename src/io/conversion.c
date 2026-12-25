@@ -331,10 +331,10 @@ int any_to_fits(image_type imagetype, const char *source, fits *dest,
 			retval = (readfits(source, dest, NULL, force_float) != 0);
 			break;
 		case TYPEBMP:
-			retval = (readbmp(source, dest) < 0);
+			retval = (readbmp(source, dest) <= 0);
 			break;
 		case TYPEPIC:
-			retval = (readpic(source, dest) < 0);
+			retval = (readpic(source, dest) <= 0);
 			break;
 #ifdef HAVE_LIBTIFF
 		case TYPETIFF:
@@ -347,11 +347,11 @@ int any_to_fits(image_type imagetype, const char *source, fits *dest,
 			break;
 #endif
 		case TYPEPNM:
-			retval = (import_pnm_to_fits(source, dest) < 0);
+			retval = (import_pnm_to_fits(source, dest) <= 0);
 			break;
 #ifdef HAVE_LIBJPEG
 		case TYPEJPG:
-			retval = (readjpg(source, dest) < 0);
+			retval = (readjpg(source, dest) <= 0);
 			break;
 #endif
 #ifdef HAVE_LIBJXL
@@ -368,7 +368,7 @@ int any_to_fits(image_type imagetype, const char *source, fits *dest,
 #endif
 #ifdef HAVE_LIBPNG
 		case TYPEPNG:
-			retval = (readpng(source, dest) < 0);
+			retval = (readpng(source, dest) <= 0);
 			break;
 #endif
 #ifdef HAVE_LIBRAW
@@ -770,13 +770,14 @@ gpointer convert_thread_worker(gpointer p) {
 	// sometimes we do create the file and sometimes the error is caught and we get convert.fatal_error to 1...
 	free(convert.output_fitseq);
 	free(convert.output_ser);
+	int retval = convert.fatal_error || args->nb_converted_files == 0;
 	args->update_GUI = TRUE;
 	if (!siril_add_idle(end_convert, args)) {
 		args->update_GUI = FALSE;
 		end_convert(args);
 	}
 
-	return NULL;
+	return GINT_TO_POINTER(retval);
 }
 
 static struct reader_seq_counter *get_new_read_counter() {

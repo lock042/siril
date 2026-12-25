@@ -288,6 +288,11 @@ int addBoundary(
 		o_imSym.resize(w, h, chnls);
 	}
 
+	//! Mirrored positions, limited to the image if it is smaller than the border
+	const auto mirror = [](unsigned pos, unsigned size) {
+		return pos < 2 * size ? 2 * size - pos - 1 : 0;
+	};
+
 	//! Declaration
 	for (unsigned c = 0; c < chnls; c++) {
 		const unsigned dc1 = c * width * height;
@@ -303,14 +308,14 @@ int addBoundary(
 		//! Right
 		for (unsigned i = 0; i < height; i++) {
 			for (unsigned j = width; j < w; j++) {
-				o_imSym[dc2 + i * w + j] = o_imSym[dc2 + i * w + 2 * width - j - 1];
+				o_imSym[dc2 + i * w + j] = o_imSym[dc2 + i * w + mirror(j, width)];
 			}
 		}
 
 		//! Bottom
 		for (unsigned i = height; i < h; i++) {
 			for (unsigned j = 0; j < w; j++) {
-				o_imSym[dc2 + i * w + j] = o_imSym[dc2 + (2 * height - i - 1) * w + j];
+				o_imSym[dc2 + i * w + j] = o_imSym[dc2 + mirror(i, height) * w + j];
 			}
 		}
 	}

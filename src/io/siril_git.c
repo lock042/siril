@@ -533,7 +533,7 @@ int sync_gitscripts_repository(gboolean sync) {
 						gchar *msg = g_strdup_printf(
 							_("Local siril-scripts repository folder %s is not configured with %s as its remote.\n"),
 							local_path, SCRIPT_REPOSITORY_URL);
-						siril_log_error(msg);
+						siril_log_error("%s", msg);
 						g_free(msg);
 					}
 				}
@@ -641,7 +641,7 @@ int sync_gitscripts_repository(gboolean sync) {
 			"configured with %s as its remote. You should remove the folder %s "
 			"and restart Siril to re-clone the correct repository.\n"),
 			SCRIPT_REPOSITORY_URL, local_path);
-		siril_log_error(msg);
+		siril_log_error("%s", msg);
 		gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Repository Error"), msg);
 		g_free(msg);
 		// Make scripts unavailable, as the contents of a random git repository
@@ -860,7 +860,7 @@ int auto_update_gitspcc(gboolean sync) {
 						gchar *msg = g_strdup_printf(
 							_("Local siril-spcc-database repository folder %s is not configured with %s as its remote.\n"),
 							local_path, SPCC_REPOSITORY_URL);
-						siril_log_error(msg);
+						siril_log_error("%s", msg);
 						g_free(msg);
 					}
 				}
@@ -943,7 +943,7 @@ int auto_update_gitspcc(gboolean sync) {
 			"configured with %s as its remote. You should remove the folder %s "
 			"and restart Siril to re-clone the correct repository.\n"),
 			SPCC_REPOSITORY_URL, local_path);
-		siril_log_error(msg);
+		siril_log_error("%s", msg);
 		gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Repository Error"), msg);
 		g_free(msg);
 		// Make scripts unavailable, as the contents of a random git repository

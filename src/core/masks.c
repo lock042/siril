@@ -141,7 +141,7 @@ int mask_create_test(fits *fit, uint8_t bitpix) {
 		return 1;
 	}
 	fit->mask->bitpix = bitpix;
-	fit->mask->data = malloc(fit->rx * fit->ry * bitpix);
+	fit->mask->data = malloc((size_t)fit->rx * fit->ry * (bitpix / 8));
 	if (!fit->mask->data) {
 		PRINT_ALLOC_ERR;
 		return 1;
@@ -201,7 +201,7 @@ int mask_create_ones_like(fits *fit, uint8_t bitpix) {
 		return 1;
 	}
 	fit->mask->bitpix = bitpix;
-	fit->mask->data = malloc(fit->rx * fit->ry * bitpix);
+	fit->mask->data = malloc((size_t)fit->rx * fit->ry * (bitpix / 8));
 	if (!fit->mask->data) {
 		PRINT_ALLOC_ERR;
 		return 1;
@@ -254,7 +254,7 @@ int mask_create_zeroes_like(fits *fit, uint8_t bitpix) {
 		return 1;
 	}
 	fit->mask->bitpix = bitpix;
-	fit->mask->data = calloc(fit->rx * fit->ry, bitpix);
+	fit->mask->data = calloc((size_t)fit->rx * fit->ry, bitpix / 8);
 	if (!fit->mask->data) {
 		PRINT_ALLOC_ERR;
 		return 1;
@@ -283,7 +283,7 @@ int mask_create_from_channel(fits *fit, fits *source, int chan, uint8_t bitpix) 
 		return 1;
 	}
 	fit->mask->bitpix = bitpix;
-	fit->mask->data = malloc(fit->rx * fit->ry * bitpix);
+	fit->mask->data = malloc((size_t)fit->rx * fit->ry * (bitpix / 8));
 	if (!fit->mask->data) {
 		PRINT_ALLOC_ERR;
 		return 1;
@@ -740,7 +740,6 @@ int mask_create_from_image(fits *fit, gchar *filename, int chan, uint8_t bitpix,
 		if (result) {
 			gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Mask creation failed"),
 								_("Failed to create mask."));
-			destroy_mtf_data(gi_data);
 			clearfits(source);
 			free(source);
 			return 1;
@@ -878,7 +877,7 @@ int mask_create_from_stars(fits *fit, float n_fwhm, uint8_t bitpix) {
 
 	fit->mask->bitpix = bitpix;
 	size_t npixels = fit->rx * fit->ry;
-	fit->mask->data = calloc(npixels, bitpix);
+	fit->mask->data = calloc(npixels, bitpix / 8);
 	if (!fit->mask->data) {
 		PRINT_ALLOC_ERR;
 		free(fit->mask);
@@ -910,13 +909,13 @@ int mask_create_from_stars(fits *fit, float n_fwhm, uint8_t bitpix) {
 		// Fill the disc
 		for (int yy = ymin; yy <= ymax; yy++) {
 			for (int xx = xmin; xx <= xmax; xx++) {
-				float dx = xx - stars[n]->xpos;
-				float dy = yy - stars[n]->ypos;
+				float dx = xx + 0.5 - stars[n]->xpos;
+				float dy = yy + 0.5 - stars[n]->ypos;
 				float dist_sq = dx * dx + dy * dy;
 
 				if (dist_sq <= radius_sq) {
 					// Use inverted y-coordinate like synthstar functions do
-					size_t idx = xx + (dimy - yy) * dimx;
+					size_t idx = xx + (size_t)(dimy - 1 - yy) * dimx;
 					switch (bitpix) {
 						case 8: {
 							uint8_t *m = (uint8_t*)fit->mask->data;
@@ -1140,13 +1139,14 @@ int mask_threshold(fits *fit, float min_val, float max_val, float feather_width)
 	float actual_feather = feather_width;
 
 	// Scale range and feather values if normalized but mask is 8 or 16 bit
+	const gboolean max_is_normalized = max_val < 1.f || (max_val == 1.f && min_val < 1.f);
 	if (fit->mask->bitpix == 8) {
 		if (actual_min < 1.f) actual_min = min_val * UCHAR_MAX;
-		if (actual_max < 1.f) actual_max = max_val * UCHAR_MAX;
+		if (max_is_normalized) actual_max = max_val * UCHAR_MAX;
 		actual_feather = feather_width * UCHAR_MAX;
 	} else if (fit->mask->bitpix == 16) {
 		if (actual_min < 1.f) actual_min = min_val * USHRT_MAX;
-		if (actual_max < 1.f) actual_max = max_val * USHRT_MAX;
+		if (max_is_normalized) actual_max = max_val * USHRT_MAX;
 		actual_feather = feather_width * USHRT_MAX;
 	}
 	// bitpix == 32: all values already in [0,1], no scaling needed
@@ -1423,7 +1423,7 @@ int mask_change_bitpix(fits* fit, uint8_t new_bitpix) {
 			float* old_data = (float*) fit->mask->data;
 			switch (new_bitpix) {
 				case 8: {
-					uint8_t *new_data = malloc(npixels * sizeof(uint16_t));
+					uint8_t *new_data = malloc(npixels * sizeof(uint8_t));
 					if (!new_data) {
 						PRINT_ALLOC_ERR;
 						return 1;
@@ -1437,7 +1437,7 @@ int mask_change_bitpix(fits* fit, uint8_t new_bitpix) {
 					break;
 				}
 				case 16: {
-					float *new_data = malloc(npixels * sizeof(float));
+					uint16_t *new_data = malloc(npixels * sizeof(uint16_t));
 					if (!new_data) {
 						PRINT_ALLOC_ERR;
 						return 1;
@@ -1535,7 +1535,6 @@ int mask_from_channel_hook(struct generic_mask_args *args) {
 			if (result) {
 				gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Mask creation failed"),
 									_("Failed to create mask."));
-				destroy_mtf_data(gi_data);
 				clearfits(ffit);
 				free(ffit);
 				return 1;
@@ -1545,7 +1544,7 @@ int mask_from_channel_hook(struct generic_mask_args *args) {
 		retval = mask_create_from_channel(fit, fit, data->channel, data->bitpix);
 
 		if (!retval && data->invert) {
-			retval = mask_invert(args->fit);
+			retval = mask_invert(fit);
 		}
 		if (fit != args->fit) {
 			if (args->fit->mask)
@@ -1614,7 +1613,6 @@ int mask_from_lum_hook(struct generic_mask_args *args) {
 			if (result) {
 				gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Mask creation failed"),
 									_("Failed to create mask."));
-				destroy_mtf_data(gi_data);
 				clearfits(ffit);
 				free(ffit);
 				return 1;

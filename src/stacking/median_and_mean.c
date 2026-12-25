@@ -80,12 +80,20 @@ int stack_open_all_files(struct stacking_args *args, int *bitpix, int *naxis, lo
 		g_assert(args->seq->regparam);
 		g_assert(args->seq->regparam[args->reglayer]);
 	}
+	if (args->weighting_type == NBSTACK_WEIGHT && args->seq->type != SEQ_REGULAR && args->seq->type != SEQ_FITSEQ) {
+		siril_log_error(_("Weighting by number of stacked images is only possible with FITS sequences\n"));
+		return ST_GENERIC_ERROR;
+	}
 	gui_iface.set_progress(PROGRESS_NONE, _("Opening images for stacking"));
 
 	if (args->seq->type == SEQ_REGULAR || args->seq->type == SEQ_FITSEQ) {
 		if (args->weighting_type == NBSTACK_WEIGHT) {
 			int nb_layers = args->seq->nb_layers;
 			args->weights = malloc(nb_layers * nb_frames * sizeof(double));
+			if (!args->weights) {
+				PRINT_ALLOC_ERR;
+				return ST_ALLOC_ERROR;
+			}
 		}
 		if (args->seq->type == SEQ_FITSEQ) {
 			g_assert(args->seq->fitseq_file);
@@ -1616,8 +1624,12 @@ static int stack_mean_or_median(struct stacking_args *args, gboolean is_mean) {
 		data = &data_pool[data_idx];
 
 		/**** Step 2: load image data for the corresponding image block ****/
-		retval = stack_read_block_data(args, my_block, data, naxes, itype, data_idx);
-		if (retval) continue;
+		// not directly in retval, it would erase the error of another thread
+		int read_retval = stack_read_block_data(args, my_block, data, naxes, itype, data_idx);
+		if (read_retval) {
+			retval = read_retval;
+			continue;
+		}
 
 #if defined _OPENMP && defined STACK_DEBUG
 		{

@@ -1030,7 +1030,7 @@ gchar *generate_ght_log_message(const ght_params *params) {
 			params->SP, params->D, params->LP, params->HP);
 		break;
 	default:
-		log_string = g_strdup_printf(_("GHS LINEAR: %.6f, %.6f"), params->LP, params->HP);
+		log_string = g_strdup_printf(_("GHS LINEAR: BP shift (new BP: %.6f)"), params->BP);
 		break;
 	}
 	return log_string;

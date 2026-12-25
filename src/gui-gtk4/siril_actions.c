@@ -1101,7 +1101,8 @@ void clear_mask_activate(GSimpleAction *action, GVariant *parameter, gpointer us
 	args->verbose = TRUE;
 	args->max_threads = com.max_thread;
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args))
+		free_generic_mask_args(args);
 }
 
 void autostretch_mask_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
@@ -1118,7 +1119,8 @@ void autostretch_mask_activate(GSimpleAction *action, GVariant *parameter, gpoin
 	args->verbose = TRUE;
 	args->max_threads = com.max_thread;
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args))
+		free_generic_mask_args(args);
 }
 
 void blur_mask_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
@@ -1147,7 +1149,8 @@ void invert_mask_activate(GSimpleAction *action, GVariant *parameter, gpointer u
 	args->user = NULL;
 	args->max_threads = com.max_thread;
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args))
+		free_generic_mask_args(args);
 }
 
 void mask_add_from_poly_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
@@ -1169,7 +1172,8 @@ void mask_from_gradient_activate(GSimpleAction *action, GVariant *parameter, gpo
 	args->verbose = TRUE;
 	args->max_threads = com.max_thread;
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args))
+		free_generic_mask_args(args);
 }
 
 void threshold_mask_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
