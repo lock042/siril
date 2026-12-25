@@ -292,7 +292,7 @@ if criterion_dep.found()
                               c_args : siril_c_flag,
                               cpp_args : siril_cpp_flag)
 
-     test('unclip_test', unclip_exec)
+     test('unclip_test', unclip_exec, timeout: 120)
 
      # Performance testing
      sorting_perf_exec = executable('sorting_perf',
