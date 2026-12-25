@@ -221,8 +221,11 @@ static gboolean synthstar_provenance_from_kv(GHashTable *kv, struct synthstar_da
 }
 
 static gchar *synthstar_serialize(gconstpointer user) {
+	const struct synthstar_data *d = user;
 	GString *kv = nde_kv_start();
-	synthstar_provenance_to_kv(kv, user);
+	synthstar_provenance_to_kv(kv, d);
+	if (d->out_depth)
+		nde_kv_add_int(kv, "depth", d->out_depth);
 	return nde_kv_end(kv);
 }
 
@@ -237,6 +240,9 @@ static gpointer synthstar_deserialize(const gchar *blob, int version) {
 		free_synthstar_data(d);
 		d = NULL;
 	}
+	gint64 depth = 0;
+	if (d && nde_kv_get_int(kv, "depth", &depth) && (depth == 16 || depth == 32))
+		d->out_depth = (int)depth;
 	g_hash_table_unref(kv);
 	return d;
 }
@@ -635,6 +641,11 @@ int generate_synthstars(fits *fit, struct synthstar_data *prov,
 		}
 	}
 
+	gboolean to_16bit = com.pref.force_16bit;
+	if (prov && prov->out_depth)
+		to_16bit = prov->out_depth == 16;
+	else if (prov && fit->type == DATA_FLOAT)
+		prov->out_depth = to_16bit ? 16 : 32;
 	if (fit->type == DATA_USHORT) {
 		is_32bit = FALSE;
 		norm = get_normalized_value(fit);
@@ -855,7 +866,7 @@ int generate_synthstars(fits *fit, struct synthstar_data *prov,
 			}
 #endif
 			// not in the parallel section, each thread would do it
-			if (is_32bit && com.pref.force_16bit)
+			if (is_32bit && to_16bit)
 				fit_replace_buffer(fit, float_buffer_to_ushort(fit->fdata, npixels), DATA_USHORT);
 		}
 	}

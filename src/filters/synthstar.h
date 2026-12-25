@@ -22,6 +22,7 @@ struct synthstar_data {
 	gchar *stars_blob;       /* EXPLICIT: "x,y,A,fwhmx,fwhmy,beta,sat,profile" tuples, ':'-joined */
 	gboolean star_auto;      /* DELEGATED: op auto-detected → re-detect at replay */
 	star_finder_params star_conf; /* DELEGATED: detection parameters to reproduce */
+	int out_depth;           /* 16 or 32: depth of the result from a 32-bit image; 0 = as in the preferences */
 };
 
 struct synthstar_data *new_synthstar_data(void);

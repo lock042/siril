@@ -1576,6 +1576,28 @@ Test(nde_replay, golden_synthstar_from_stashed_stars) {
 	golden_teardown(result, f);
 }
 
+/* The depth of the result follows a preference: a replay must use the one of
+ * the time, not the current one. */
+Test(nde_replay, synthstar_replays_with_the_recorded_depth) {
+	const gboolean force_16bit = com.pref.force_16bit;
+	fits *f = flis_test_make_mono_fits(24, 20, 0.f);
+	fill_mono_gradient(f);
+	gfit = f;
+	replace_com_stars(make_replay_test_stars(3, f->rx, f->ry));
+
+	com.pref.force_16bit = TRUE;
+	cr_assert_eq(apply_op_real(&op_desc_synthstar, new_synthstar_data()), 0);
+	cr_assert_eq(gfit->type, DATA_USHORT);
+
+	com.pref.force_16bit = FALSE;
+	fits *result = replay_current_chain(1);
+	cr_expect_eq(result->type, DATA_USHORT);
+	com.pref.force_16bit = force_16bit;
+
+	clear_stars_list(FALSE);
+	golden_teardown(result, f);
+}
+
 /* Stamp a round Gaussian star into a mono fits at (cx,cy). */
 static void stamp_star(fits *f, float cx, float cy, float amp, float fwhm) {
 	float sigma = fwhm / 2.3548f;
