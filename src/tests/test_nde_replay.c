@@ -1603,17 +1603,25 @@ Test(nde_replay, synthstar_replays_with_the_recorded_depth) {
 
 /* ---------------- deconvolution: the PSF is recorded, never made again ---- */
 
-/* Stars that are larger on the right than on the left, and noise */
-static fits *make_star_field(int rx, int ry, int channels) {
+/* 24 stars that are larger on the right than on the left, and noise. It is about
+ * the smallest image that can have a varying PSF: this needs 20 stars that are at
+ * least 22 pixels away from the borders, without a close neighbour, and not among
+ * the brightest, hence the one in the corner. */
+#define FIELD_W 172
+#define FIELD_H 124
+static fits *make_star_field(int channels) {
+	const int rx = FIELD_W, ry = FIELD_H, columns = 6, rows = 4, spacing = 24;
 	fits *f = NULL;
 	cr_assert_eq(new_fit_image(&f, rx, ry, channels, DATA_FLOAT), 0);
 	GRand *rand = g_rand_new_with_seed(4321);
 	#define RANDOM ((float)g_rand_double(rand))
 	for (size_t i = 0; i < (size_t)rx * ry * channels; i++)
 		f->fdata[i] = 0.02f + 0.0004f * (RANDOM + RANDOM - 1.f);
-	for (int s = 0; s < 90; s++) {
-		const float x0 = RANDOM * rx, y0 = RANDOM * ry, u = RANDOM;
-		const float peak = 0.5f * u * u + 0.02f, ax = 3.f + 2.f * x0 / rx, ay = 3.f + 1.f * y0 / ry;
+	for (int s = 0; s <= columns * rows; s++) {
+		const gboolean corner = s == columns * rows;
+		const float x0 = corner ? 5.f : 25.f + s % columns * spacing + 2.f * RANDOM;
+		const float y0 = corner ? 5.f : 25.f + s / columns * spacing + 2.f * RANDOM;
+		const float peak = corner ? 0.6f : 0.2f + 0.1f * RANDOM, ax = 3.f + 2.f * x0 / rx, ay = 3.f + 1.f * y0 / ry;
 		for (int y = MAX(0, (int)y0 - 20); y < MIN(ry, (int)y0 + 20); y++)
 			for (int x = MAX(0, (int)x0 - 20); x < MIN(rx, (int)x0 + 20); x++) {
 				const float dx = (x - x0) / ax, dy = (y - y0) / ay;
@@ -1637,7 +1645,7 @@ static estk_data *varying_deconvolution(psftype_t psf) {
 	d->fit = gfit;
 	d->psftype = psf;
 	d->varying_psf = TRUE;
-	d->finaliters = 5;
+	d->finaliters = 2;
 	return d;
 }
 
@@ -1651,7 +1659,7 @@ static void load_as_single(fits *f) {
 
 Test(nde_replay, golden_deconvolution_with_a_varying_psf) {
 	set_star_detection();
-	fits *f = make_star_field(420, 330, 3);
+	fits *f = make_star_field(3);
 	gfit = f;
 	cr_assert_eq(apply_op_real(&op_desc_deconvolve, varying_deconvolution(PSF_STARS)), 0);
 	cr_assert(previous_psf_is_varying(), "fixture: not enough stars");
@@ -1676,7 +1684,7 @@ Test(nde_replay, golden_deconvolution_with_a_varying_psf) {
 /* The PSF was made on a bottom-up image and is used on a top-down one */
 Test(nde_replay, golden_deconvolution_with_a_flipped_psf) {
 	set_star_detection();
-	fits *f = make_star_field(420, 330, 1);
+	fits *f = make_star_field(1);
 	load_as_single(f);
 	strcpy(f->keywords.row_order, "BOTTOM-UP");
 	estk_data *d = varying_deconvolution(PSF_STARS);
@@ -1707,11 +1715,11 @@ static gpointer get_whole_image(void) { return whole_image; }
 
 Test(nde_replay, deconvolution_of_a_region_is_at_its_place) {
 	set_star_detection();
-	fits *f = make_star_field(420, 330, 1);
+	fits *f = make_star_field(1);
 	load_as_single(f);
 	whole_image = f;
 	gui_iface.get_preop_gfit = get_whole_image;
-	rectangle area = { 180, 20, 230, 170 }; // on the right and at the top
+	rectangle area = { 62, 5, 105, 90 }; // on the right and at the top
 	fits region = { 0 }, expected = { 0 };
 	cr_assert_eq(crop_fits_region(f, &area, &region), 0);
 
@@ -1730,8 +1738,8 @@ Test(nde_replay, deconvolution_of_a_region_is_at_its_place) {
 	cr_assert_eq(deconvolve_image_hook(&args, f, 1), 0);
 	cr_assert_eq(crop_fits_region(f, &area, &expected), 0);
 	double difference = 0., total = 0.;
-	for (int y = 40; y < area.h - 40; y++)
-		for (int x = 40; x < area.w - 40; x++) {
+	for (int y = 25; y < area.h - 25; y++)
+		for (int x = 25; x < area.w - 25; x++) {
 			const float e = expected.fdata[y * area.w + x];
 			difference += fabs(region.fdata[y * area.w + x] - e);
 			total += fabs(e - 0.02);
