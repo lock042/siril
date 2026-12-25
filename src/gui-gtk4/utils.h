@@ -156,6 +156,10 @@ const gchar *siril_seqlist_none_text(void);
  * if it is already there. */
 void   siril_drop_down_prepend_none   (GtkDropDown *dd);
 
+/* GtkPopoverMenu always parses '_' in GMenu labels as a mnemonic: double
+ * them so file names display literally. Caller g_free. */
+gchar *siril_menu_escape_underscores(const gchar *label);
+
 /* GTK4 split GtkCheckButton out from GtkToggleButton — they are
  * unrelated types now.  Many siril call sites carry a generic
  * GtkWidget* and don't know which they have.  These shims dispatch on

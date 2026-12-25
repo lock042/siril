@@ -60,6 +60,7 @@
 #include "registration/mpp/mpp_align.h"
 #include "registration/mpp/mpp_align_priv.hpp"
 #include "registration/mpp/mpp_image_priv.hpp"
+#include "registration/mpp/mpp_kernels_priv.hpp"
 
 namespace mpp {
 
@@ -278,8 +279,8 @@ static const double SUB_PIXEL_SOLVE[6][9] = {
 namespace {
 
 /* Fit a quadratic surface to a 3×3 patch of correlation values and return
- * the (y_corr, x_corr) offset to the peak. Returns false on a near-singular
- * solve. */
+ * the (y_corr, x_corr) offset to the peak. Returns false if the surface has no
+ * maximum. */
 bool sub_pixel_solve(const float vals[9], double *y_corr, double *x_corr) {
 	double coeffs[6] = {0, 0, 0, 0, 0, 0};
 	for (int i = 0; i < 6; ++i)
@@ -287,20 +288,81 @@ bool sub_pixel_solve(const float vals[9], double *y_corr, double *x_corr) {
 			coeffs[i] += SUB_PIXEL_SOLVE[i][j] * (double) vals[j];
 	const double a_f = coeffs[0], b_f = coeffs[1], c_f = coeffs[2];
 	const double d_f = coeffs[3], e_f = coeffs[4];
+	/* A correlation peak has no natural scale: on real planetary data it is
+	 * often so flat that a_f and b_f are around 1e-5 and their product around
+	 * 1e-10. Only relative sizes can tell whether the fit is usable, i.e.
+	 * whether the surface has a maximum. */
 	const double denom_y = c_f * c_f - 4.0 * a_f * b_f;
-	if (std::abs(denom_y) > 1e-10 && std::abs(a_f) > 1e-10) {
-		const double yc = (2.0 * a_f * e_f - c_f * d_f) / denom_y;
-		*y_corr = yc;
-		*x_corr = (-c_f * yc - d_f) / (2.0 * a_f);
-		return true;
+	if (!(a_f < 0.0 && b_f < 0.0 && denom_y < -1e-6 * a_f * b_f))
+		return false;
+	*y_corr = (2.0 * a_f * e_f - c_f * d_f) / denom_y;
+	*x_corr = (-c_f * *y_corr - d_f) / (2.0 * a_f);
+	return true;
+}
+
+/* Normalised cross-correlation of `templ` with every placement inside
+ * `image` (TM_CCORR_NORMED, or TM_CCOEFF_NORMED if zero_mean), minus one.
+ *
+ * Without removing the mean, the values around the peak only differ in their
+ * last digits, e.g. 0.999991 and 0.999993, so most of the precision of a float
+ * would be lost by storing them as such. Both images are centred on the mean m
+ * of the template, and 1 - r^2 is written below in terms of the centred sums
+ * so that the large equal terms have already been cancelled.
+ *
+ * cv::matchTemplate works with Fourier transforms in double precision, which
+ * only pays off when there are many placements. `image` is modified. */
+cv::Mat correlation_minus_one(cv::Mat &image, const cv::Mat &templ, bool zero_mean) {
+	const int nx = image.cols - templ.cols + 1, ny = image.rows - templ.rows + 1;
+	cv::Mat out;
+	if (nx * ny > 400) {
+		cv::matchTemplate(image, templ, out,
+		                  zero_mean ? cv::TM_CCOEFF_NORMED : cv::TM_CCORR_NORMED);
+		out -= cv::Scalar(1.0);
+		return out;
 	}
-	if (std::abs(denom_y) > 1e-10 && std::abs(c_f) > 1e-10) {
-		const double yc = (2.0 * a_f * e_f - c_f * d_f) / denom_y;
-		*y_corr = yc;
-		*x_corr = (-2.0 * b_f * yc - e_f) / c_f;
-		return true;
+	const double m = std::round(cv::mean(templ)[0]);
+	cv::Mat t;
+	templ.convertTo(t, CV_32F, 1.0, -m);
+	image -= cv::Scalar(m);
+	double st = 0.0, tt = 0.0;
+	for (int y = 0; y < t.rows; ++y) {
+		const float *row = t.ptr<float>(y);
+		for (int x = 0; x < t.cols; ++x) {
+			st += (double) row[x];
+			tt += (double) row[x] * row[x];
+		}
 	}
-	return false;
+	std::vector<CorrSums> sums((size_t) nx * ny);
+	correlation_sums(image.ptr<float>(), image.step1(), t.ptr<float>(), t.step1(),
+	                 t.cols, t.rows, nx, ny, sums.data());
+
+	const double n = (double) t.total();
+	const double TT = zero_mean ? tt - st * st / n : tt + 2.0 * m * st + n * m * m;
+	out.create(ny, nx, CV_32F);
+	for (int y = 0; y < ny; ++y) {
+		float *row = out.ptr<float>(y);
+		for (int x = 0; x < nx; ++x) {
+			const CorrSums &s = sums[(size_t) y * nx + x];
+			const double II = zero_mean ? s.ii - s.i * s.i / n
+			                            : s.ii + 2.0 * m * s.i + n * m * m;
+			if (!(TT > 0.0 && II > 0.0)) {
+				row[x] = -1.f;   /* nothing to correlate: r = 0 */
+				continue;
+			}
+			if (zero_mean) {
+				row[x] = (float) ((s.it - s.i * st / n) / std::sqrt(TT * II) - 1.0);
+				continue;
+			}
+			const double e = (tt * s.ii - s.it * s.it
+			                + 2.0 * m * (tt * s.i + s.ii * st - s.it * (s.i + st))
+			                + n * m * m * (tt + s.ii - 2.0 * s.it)
+			                - m * m * (s.i - st) * (s.i - st)) / (TT * II);
+			const double r = std::sqrt(std::max(0.0, 1.0 - e));
+			const double IT = s.it + m * (s.i + st) + n * m * m;
+			row[x] = (float) (IT < 0.0 ? -1.0 - r : -e / (1.0 + r));
+		}
+	}
+	return out;
 }
 
 }  // namespace
@@ -315,7 +377,6 @@ MultilevelShiftResult multilevel_correlation(const cv::Mat &ref_full_f32,
                                              const cv::Mat &weight_matrix_first_phase,
                                              bool zero_mean) {
 	MultilevelShiftResult result;
-	const int method = zero_mean ? cv::TM_CCOEFF_NORMED : cv::TM_CCORR_NORMED;
 	const int sw2 = 4;
 	const int sw1 = (search_width - sw2) / 2;
 	const int index_ext = sw1 * 2;
@@ -336,12 +397,12 @@ MultilevelShiftResult multilevel_correlation(const cv::Mat &ref_full_f32,
 	cv::Mat fwin_f32;
 	fwin_blurred.convertTo(fwin_f32, CV_32F);
 
-	cv::Mat ccr1;
-	cv::matchTemplate(fwin_f32, ref_first_phase_f32, ccr1, method);
+	cv::Mat ccr1 = correlation_minus_one(fwin_f32, ref_first_phase_f32, zero_mean);
 	cv::Point max1;
 	if (!weight_matrix_first_phase.empty()) {
-		cv::Mat weighted;
-		cv::multiply(ccr1, weight_matrix_first_phase, weighted);
+		/* r * w - 1, from r - 1 */
+		cv::Mat weighted = ccr1.mul(weight_matrix_first_phase)
+		                 + (weight_matrix_first_phase - cv::Scalar(1.0));
 		cv::minMaxLoc(weighted, nullptr, nullptr, nullptr, &max1);
 	} else {
 		cv::minMaxLoc(ccr1, nullptr, nullptr, nullptr, &max1);
@@ -376,8 +437,7 @@ MultilevelShiftResult multilevel_correlation(const cv::Mat &ref_full_f32,
 	cv::Mat fwin2_f32;
 	fwin2.convertTo(fwin2_f32, CV_32F);
 
-	cv::Mat ccr2;
-	cv::matchTemplate(fwin2_f32, ref_full_f32, ccr2, method);
+	const cv::Mat ccr2 = correlation_minus_one(fwin2_f32, ref_full_f32, zero_mean);
 	cv::Point max2;
 	cv::minMaxLoc(ccr2, nullptr, nullptr, nullptr, &max2);
 	const int shift_y2 = sw2 - max2.y;

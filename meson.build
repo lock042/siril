@@ -156,8 +156,10 @@ siril_link_arg = []
 
 # -fno-math-errno is used to speedup code, this for example speeds up all sqrt() functions.
 # There is no case where we check the math errno. So it’s safe to use this flag for siril.
-siril_c_flag += ['-DHAVE_CONFIG_H', '-fcommon', '-fno-math-errno', '-D_FILE_OFFSET_BITS=64']
-siril_cpp_flag += ['-DHAVE_CONFIG_H', '-fcommon', '-fno-math-errno', '-D_FILE_OFFSET_BITS=64']
+# -fno-trapping-math lets GCC vectorize loops with conditions (it's already clang's default).
+# It only matters to programs that check or trap floating-point exceptions, which siril doesn't.
+siril_c_flag += ['-DHAVE_CONFIG_H', '-fcommon', '-fno-math-errno', '-fno-trapping-math', '-D_FILE_OFFSET_BITS=64']
+siril_cpp_flag += ['-DHAVE_CONFIG_H', '-fcommon', '-fno-math-errno', '-fno-trapping-math', '-D_FILE_OFFSET_BITS=64']
 
 
 # clang compiler flags to aid with identifying missed vectorization - uncomment to use
@@ -167,13 +169,32 @@ if enable_simd_logs and meson.get_compiler('c').get_id() == 'clang'
   siril_cpp_flag += ['-Rpass=loop-vectorize', '-Rpass-missed=loop-vectorize', '-Rpass-analysis=loop-vectorize']
 endif
 
+# Processor flags, for siril and librtprocess
+arch_flags = []
+
 # Add arch=native support if enabled
 enable_arch_native = get_option('arch_native')
 if enable_arch_native
   message('Enabling -march=native optimization')
-  siril_c_flag += ['-march=native', '-O3', '-mtune=native']
-  siril_cpp_flag += ['-march=native', '-O3', '-mtune=native']
+  arch_flags = ['-march=native', '-O3', '-mtune=native']
 endif
+
+# Level of the x86-64 instruction set. v1 adds no flag, so that the compiler's
+# default, or the level set by a distribution in CFLAGS, is kept.
+x86_level = get_option('x86_level')
+if x86_level != 'v1'
+  if host_cpu_family != 'x86_64'
+    error('x86_level is only for x86-64, not ' + host_cpu_family)
+  elif enable_arch_native
+    error('x86_level and arch_native can\'t be used together')
+  endif
+  arch_flags = ['-march=x86-64-' + x86_level]
+  if not (cc.has_argument(arch_flags) and cpp.has_argument(arch_flags))
+    error('x86_level needs at least GCC 11 or clang 12')
+  endif
+endif
+siril_c_flag += arch_flags
+siril_cpp_flag += arch_flags
 
 if platform_linux
   siril_link_arg += ['-rdynamic']
@@ -200,24 +221,6 @@ elif platform_osx
   add_project_link_arguments(siril_link_arg, language: [ 'c', 'cpp' ])
 else
   error('Unsupported OS.')
-endif
-
-# sse2 assembly
-have_sse2 = false
-if cc.has_argument('-msse2') and cpp.has_argument('-msse2')
-  message('sse2 assembly available')
-  if cc.compiles('asm ("punpckhwd %xmm0,%xmm1");')
-    have_sse2 = true
-  endif
-endif
-
-# sse4.1 assembly
-have_sse4_1 = false
-if cc.has_argument('-msse4.1') and cpp.has_argument('-msse4.1')
-  message('sse4.1 assembly available')
-  if cc.compiles('asm ("pmovzxbd %xmm0,%xmm1");')
-    have_sse4_1 = true
-  endif
 endif
 
 ################################################################################
@@ -341,6 +344,9 @@ if not rtprocess_dep.found()
   opt_var.set_install(false)
   if get_option('buildtype').startswith('debug')
     opt_var.add_cmake_defines({'CMAKE_BUILD_TYPE': 'debug'})
+  endif
+  if arch_flags.length() > 0
+    opt_var.append_compile_args('cpp', arch_flags)
   endif
   sub_proj = cmake.subproject('librtprocess', options: opt_var)
 
@@ -860,16 +866,10 @@ summary(
 
 summary(
   {
-    'sse2'      : have_sse2,
-    'sse4.1'    : have_sse4_1,
-  }, section: 'Processor extensions'
-)
-
-summary(
-  {
     'gtk (GUI)' : enable_gtk,
     'openmp'    : get_option('openmp'),
     'arch_native' : get_option('arch_native'),
+    'x86_level'   : x86_level,
   }, section: 'Optional features'
 )
 

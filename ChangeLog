@@ -26,6 +26,8 @@ siril-1.5.0
 * Fixed integer overflow in drizzle pixel indexing and FITS buffer sizing for large images
 * Fixed drizzle registration continuing after it failed to read the reference frame's metadata
 * Fixed square-kernel drizzle using the wrong interpolation path for pixel fractions greater than one
+* Fixed the `-quality=` option of the `savejxl` command being ignored: images were always saved at the default quality of 94
+* Fixed an out-of-bounds read in two-pass global registration when no usable stars are found in any image
 * Fixed opening FITS sequences from another directory by resolving relative data paths from the .seq file's directory
 * Fixed the first deconvolution of a session using -loadpsf= reading the PSF with the wrong size unless it was 15x15
 * Fixed Richardson-Lucy deconvolution with PSFs smaller than 15 pixels diverging, rotating asymmetric PSFs by 180° and using an incorrectly mirrored asymmetric PSF for larger ones
@@ -67,6 +69,9 @@ siril-1.5.0
 * Deprecated the spectral irregularity PSF estimation (makepsf blind -si), and the gradient descent method (-gdstep=) and Frobenius norm regularization (-fh) of Richardson-Lucy deconvolution, as other options give better results. They still work in commands, with a warning. Only gradient descent is still available in the deconvolution dialog
 * Changed the default lambda of blind PSF estimation from 3000 to 1000, in the deconvolution dialog and for makepsf blind. With the default settings this only affects the spectral irregularity method, as the l0 descent method already limited it to 1000
 * Fixed blind PSF estimation results depending on the number of threads, or changing between runs when the l0 descent kernel had to be centered
+* Fixed GHT stretches: the inverse with B = 0 gave infinite or undefined values for black and white at large D, the inverse with B = -1 used the wrong side of SP, and the stretch with B = -1 jumped at LP
+* Fixed the luminance modes of GHT with some channels unselected: the unselected channels could limit the stretch of the others
+* Fixed the RGB blend clip mode of the asinh stretch, which clipped bright coloured pixels instead of blending them
 
 **Improvements**
 * Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster
@@ -100,6 +105,7 @@ siril-1.5.0
 * Update astrometry solution when resampling or binning instead of deleting it
 * Separation of GUI and processing code (!1025)
 * Improved latency of live previews (!1011)
+* Made the histogram, GHT, asinh and curves stretches and their previews faster, with all threads now used for GHT on the saturation
 * Refactored the undo/redo mechanism. A right click displays the history list. The command line now supports undo and redo functions.
 * Added external reference image support to global star alignment, allowing multi-session alignment via the GUI or the new `-extref=` option of the `register` command
 * Adding TIFF support in Pixelmath (#1726)

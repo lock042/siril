@@ -187,6 +187,27 @@ static int compute_target_mip(double zoom) {
 	return target;
 }
 
+/* Give up compute_target_mip's one-level zoom-in prefetch when the tiles the
+ * viewport can show at that level would not all fit in the budget.  The level
+ * returned is never coarser than the display needs, so sharpness is
+ * unaffected.  The tile count is the worst case over all pan positions, not
+ * the current one, so that panning doesn't make the target flip.
+ * vis_w / vis_h are the viewport's extent in image pixels. */
+static int fit_target_mip_to_budget(const struct image_view *view, int target,
+                                    double zoom, double vis_w, double vis_h) {
+	if (zoom >= 1.0 || !(zoom > 0.0) || view->tile_dim <= 0) return target;
+	const int necessary = MIN((int)floor(-log2(zoom)), SIRIL_MAX_MIP);
+	const double cols = MIN(ceil(vis_w / view->tile_dim) + 1.0, view->tile_cols);
+	const double rows = MIN(ceil(vis_h / view->tile_dim) + 1.0, view->tile_rows);
+	while (target < necessary) {
+		const double side = (view->tile_dim + SIRIL_TILE_GUARD) >> target;
+		if (cols * rows * side * side * 4.0 <= (double)SIRIL_LAZY_BUDGET)
+			break;
+		target++;
+	}
+	return target;
+}
+
 /* Return the dimensions of tile (tx, ty) in image-space.  Edge tiles may
  * be smaller than tile_dim. */
 static inline void tile_dims(const struct image_view *view, int tx, int ty,
@@ -498,7 +519,8 @@ static int allocate_full_surface(struct image_view *view) {
  *
  * All functions in this block must be called with gui.cairo_mutex held. */
 
-static void materialise_tile_evict_until(struct image_view *view, gsize headroom);
+static void materialise_tile_evict_until(struct image_view *view, gsize headroom,
+                                         gboolean keep_visible);
 static int make_index_for_rainbow(BYTE index[][3]);
 
 /* Colormap a finished BGRX buffer in place: gray tiles have R=G=B so each
@@ -554,7 +576,7 @@ static gboolean materialise_tile_gray(struct image_view *view, int vport,
 	const gsize prev_bytes = (tile->data ? tile->bytes : 0);
 	if (prev_bytes && view->lazy_bytes_used >= prev_bytes)
 		view->lazy_bytes_used -= prev_bytes;
-	materialise_tile_evict_until(view, tile_bytes);
+	materialise_tile_evict_until(view, tile_bytes, FALSE);
 
 	guchar *data = malloc(tile_bytes);
 	if (!data) return FALSE;
@@ -677,7 +699,7 @@ static gboolean materialise_tile_rgb(struct image_view *view,
 	const gsize prev_bytes = (tile->data ? tile->bytes : 0);
 	if (prev_bytes && view->lazy_bytes_used >= prev_bytes)
 		view->lazy_bytes_used -= prev_bytes;
-	materialise_tile_evict_until(view, tile_bytes);
+	materialise_tile_evict_until(view, tile_bytes, FALSE);
 
 	guchar *data = malloc(tile_bytes);
 	if (!data) return FALSE;
@@ -929,6 +951,9 @@ static gboolean materialise_tile(struct image_view *view, int vport,
  * functions) but skips box-averaging: the proxy is a transient stand-in shown
  * only until real mipmapped tiles arrive, so decimation is visually adequate
  * and keeps the build cost proportional to the proxy size, not the image size.
+ * The sample is taken at the centre of each step × step block: sampling its
+ * corner would shift the proxy by half a block relative to the box-averaged
+ * tiles, making the image jump as tiles replace it.
  * The same bottom-up y-flip as the tile materialisers is applied so the proxy
  * lines up with the tiles and the display_matrix. */
 static void fill_proxy_gray(struct image_view *view, int vport,
@@ -940,10 +965,10 @@ static void fill_proxy_gray(struct image_view *view, int vport,
 	const float *fsrc = gfit->fpdata[vport];
 	const guint hd_max = gui.hd_remap_max;
 	for (int oy = 0; oy < out_h; oy++) {
-		const int iy = img_h - 1 - MIN(oy * step, img_h - 1);  /* y-flip */
+		const int iy = img_h - 1 - MIN(oy * step + step / 2, img_h - 1);  /* y-flip */
 		guint32 *row_out = (guint32 *)(data + (size_t)oy * out_w * 4);
 		for (int ox = 0; ox < out_w; ox++) {
-			const int ix = MIN(ox * step, img_w - 1);
+			const int ix = MIN(ox * step + step / 2, img_w - 1);
 			const size_t si = (size_t)iy * img_w + ix;
 			BYTE val;
 			if (gfit->type == DATA_USHORT) {
@@ -973,10 +998,10 @@ static void fill_proxy_rgb(struct image_view *view, const BYTE * const idx[3],
 	}
 	BYTE *lb_r = lb, *lb_g = lb + out_w, *lb_b = lb + 2 * out_w;
 	for (int oy = 0; oy < out_h; oy++) {
-		const int iy = img_h - 1 - MIN(oy * step, img_h - 1);  /* y-flip */
+		const int iy = img_h - 1 - MIN(oy * step + step / 2, img_h - 1);  /* y-flip */
 		guint32 *row_out = (guint32 *)(data + (size_t)oy * out_w * 4);
 		for (int ox = 0; ox < out_w; ox++) {
-			const int ix = MIN(ox * step, img_w - 1);
+			const int ix = MIN(ox * step + step / 2, img_w - 1);
 			const size_t si = (size_t)iy * img_w + ix;
 			BYTE v[3];
 			for (int c = 0; c < 3; c++) {
@@ -1125,8 +1150,17 @@ static inline gboolean tile_mip_too_fine(int mip, int target_mip) {
  * least-recently-used tile until the viewport has at least `headroom`
  * bytes of budget remaining.  The currently-being-materialised tile is
  * NOT in the LRU yet (caller hasn't bumped its last_used), so it can't
- * accidentally evict itself.  Called with gui.cairo_mutex held. */
-static void materialise_tile_evict_until(struct image_view *view, gsize headroom) {
+ * accidentally evict itself.  Called with gui.cairo_mutex held.
+ *
+ * With keep_visible, tiles in the on-screen range are never evicted and the
+ * budget is exceeded instead if they don't fit.  The worker needs this:
+ * evicting a visible tile makes the next snapshot show the proxy in its place
+ * and reschedule it, which evicts another visible tile, and so on forever.
+ * The overshoot is bounded by the viewport size, as the worker builds at the
+ * target mip.  The inline path walks the whole image at mip 0, so it must
+ * stay strictly within the budget and passes FALSE. */
+static void materialise_tile_evict_until(struct image_view *view, gsize headroom,
+                                         gboolean keep_visible) {
 	if (!view->lazy) return;
 	while (view->lazy_bytes_used + headroom > SIRIL_LAZY_BUDGET) {
 		/* Linear scan for the oldest materialised tile.  N is small
@@ -1137,6 +1171,13 @@ static void materialise_tile_evict_until(struct image_view *view, gsize headroom
 		for (int i = 0; i < n; i++) {
 			struct image_tile *t = &view->tiles[i];
 			if (!t->data) continue;
+			if (keep_visible && view->vis_valid) {
+				const int tx = i % view->tile_cols;
+				const int ty = i / view->tile_cols;
+				if (tx >= view->vis_tx0 && tx <= view->vis_tx1
+				    && ty >= view->vis_ty0 && ty <= view->vis_ty1)
+					continue;
+			}
 			if (!victim || t->last_used < victim->last_used)
 				victim = t;
 		}
@@ -1356,7 +1397,7 @@ static void wk_assign_tile(struct image_view *view, int tx, int ty, int mip,
 	const gsize prev = (t->data ? t->bytes : 0);
 	if (prev && view->lazy_bytes_used >= prev)
 		view->lazy_bytes_used -= prev;
-	materialise_tile_evict_until(view, tile_bytes);
+	materialise_tile_evict_until(view, tile_bytes, TRUE);
 	if (t->texture)
 		g_object_unref(t->texture);
 	t->texture = tex;
@@ -2889,7 +2930,10 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 		                            (double)height / img_h);
 		if (zoom_effective < zoom_fit) zoom_effective = zoom_fit;
 	}
-	const int target_mip = view->lazy ? compute_target_mip(zoom_effective) : 0;
+	const int target_mip = view->lazy
+		? fit_target_mip_to_budget(view, compute_target_mip(zoom_effective),
+			zoom_effective, vis_xmax - vis_xmin, vis_ymax - vis_ymin)
+		: 0;
 
 	/* Record the render state the materialise worker can't query itself off
 	 * the main thread: the zoom-derived target mip, and the negative-view flag
@@ -2918,6 +2962,7 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 	GdkTexture **tiles_snapshot = NULL;
 	GdkTexture *proxy_ref = NULL;
 	gboolean draw_proxy = FALSE;
+	int proxy_img_w = 0, proxy_img_h = 0;  /* image area the proxy covers */
 	if (view->tiles && tile_cols > 0 && tile_rows > 0) {
 		tiles_snapshot = g_new0(GdkTexture *, tile_cols * tile_rows);
 
@@ -2983,6 +3028,10 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 			if (view->proxy) {
 				proxy_ref = g_object_ref(view->proxy);
 				draw_proxy = TRUE;
+				/* Up to 2^mip - 1 pixels short of the image size, which
+				 * isn't a multiple of the proxy step in general. */
+				proxy_img_w = view->proxy_w << view->proxy_mip;
+				proxy_img_h = view->proxy_h << view->proxy_mip;
 			}
 		}
 
@@ -3075,7 +3124,7 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 		if (draw_proxy && proxy_ref) {
 			gtk_snapshot_append_scaled_texture(snapshot, proxy_ref, filter,
 				&GRAPHENE_RECT_INIT(0.0f, 0.0f,
-					(float)(img_w * sx), (float)(img_h * sy)));
+					(float)(proxy_img_w * sx), (float)(proxy_img_h * sy)));
 		}
 
 		for (int ty = 0; ty < tile_rows; ty++) {

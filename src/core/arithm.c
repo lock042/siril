@@ -24,6 +24,7 @@
 #include <string.h>
 
 #include "algos/statistics.h"
+#include "core/fast_math.h"
 #include "core/arithm.h"
 #include "core/proto.h"
 #include "core/siril.h"
@@ -224,7 +225,7 @@ int descreen(fits *a, fits *b, gboolean allow_32bits, int threads) {
 			float denom_safe = denom + (1.f - mask);
 			float screened = subtracted / denom_safe;
 			float result = mask * screened + (1.f - mask) * subtracted;
-			result = fmaxf(0.f, fminf(1.f, result));
+			result = clamp01f(result);
 			a->data[i] = roundf_to_WORD(result * USHRT_MAX_SINGLE);
 		}
 	} else if (a_is_ushort && !b_is_ushort) {
@@ -238,7 +239,7 @@ int descreen(fits *a, fits *b, gboolean allow_32bits, int threads) {
 			float denom_safe = denom + (1.f - mask);
 			float screened = subtracted / denom_safe;
 			float result = mask * screened + (1.f - mask) * subtracted;
-			result = fmaxf(0.f, fminf(1.f, result));
+			result = clamp01f(result);
 			a->data[i] = roundf_to_WORD(result * USHRT_MAX_SINGLE);
 		}
 	} else if (!a_is_ushort && b_is_ushort) {
