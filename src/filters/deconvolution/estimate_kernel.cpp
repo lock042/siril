@@ -29,7 +29,7 @@ SOFTWARE.
 
 #include <iostream>
 
-extern "C" float *estimate_kernel(estk_data *args, int max_threads) {
+extern "C" float *estimate_kernel(estk_data *args, int max_threads) try {
     img_t<float>::use_threading(max_threads);
     estimate_kernel_options opts;
     opts.ks = args->ks;
@@ -49,7 +49,6 @@ extern "C" float *estimate_kernel(estk_data *args, int max_threads) {
     opts.upscaleblur = args->upscaleblur;
     opts.downscaleblur = args->downscaleblur;
     opts.k_l1 = args->k_l1;
-    opts.use_filters = false;
 
     img_t<float> v(args->rx, args->ry, args->nchans, args->fdata);
     preprocess_image(v, v, opts);
@@ -67,9 +66,11 @@ extern "C" float *estimate_kernel(estk_data *args, int max_threads) {
     opts.ks = k.w; // Update ks which was formerly an upper bound for the kernel size, now it contains the actual size of k
 
     float *kernel = (float*) calloc(k.w * k.h, sizeof(float)); // Kernel is passed as a NULL pointer, it is the responsibility of the calling function to free kernel
+    if (!kernel)
+        throw std::bad_alloc();
     for (int i = 0; i < k.w * k.h; i++)
         kernel[i] = k.data[i];
 
     return kernel;
-}
+} CATCH_OUT_OF_MEMORY(NULL)
 

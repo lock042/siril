@@ -94,7 +94,7 @@ void makeairy(float *psf, const int size, const float lum, const float xoff, con
 void makemoffat(float *psf, const int size, const float fwhm, const float lum, const float xoff,
 				const float yoff, const float beta, const float ratio, const float angle) {
 	float anglerad = angle * G_PI / 180.f;
-	const float alpha = 0.6667f * fwhm;
+	const float alpha = 0.5f * fwhm / sqrtf(powf(2.f, 1.f / beta) - 1.f);
 	const float alphax = alpha;
 	const float alphay = alpha / ratio;
 	const int halfpsfdim = (size - 1) / 2;

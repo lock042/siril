@@ -21,143 +21,81 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
-#include <array>
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <complex>
 
 #include "algos/img_t/image.hpp"
-#include "deconvolve.hpp"
+#include "algos/img_t/image_fft.hpp"
 
-/// pad an image using constant boundaries
-template <typename T>
-static void padimage_replicate(img_t<T>& out, const img_t<T>& in, int padding)
-{
-    out.ensure_size(in.w + padding*2, in.h + padding*2, in.d);
-
-    for (int y = 0; y < in.h; y++) {
-        for (int x = 0; x < in.w; x++) {
-            for (int l = 0; l < in.d; l++) {
-                out(x+padding, y+padding, l) = in(x, y, l);
-            }
-        }
-    }
-
-    // pad top and bottom
-    for (int x = 0; x < out.w; x++) {
-        int xx = std::min(std::max(0, x - padding), in.w-1);
-        for (int l = 0; l < in.d; l++) {
-            T val_top = in(xx, 0, l);
-            T val_bottom = in(xx, in.h-1, l);
-            for (int y = 0; y < padding; y++) {
-                out(x, y, l) = val_top;
-                out(x, out.h-1 - y, l) = val_bottom;
-            }
-        }
-    }
-
-    // pad left and right
-    for (int y = 0; y < out.h; y++) {
-        int yy = std::min(std::max(0, y - padding), in.h-1);
-        for (int l = 0; l < in.d; l++) {
-            T val_left = in(0, yy, l);
-            T val_right = in(in.w-1, yy, l);
-            for (int x = 0; x < padding; x++) {
-                out(x, y, l) = val_left;
-                out(out.w-1 - x, y, l) = val_right;
-            }
-        }
-    }
-}
-
-/// remove the padding of an image
-template <typename T>
-static void unpadimage(img_t<T>& out, const img_t<T>& in, int padding)
-{
-    out.ensure_size(in.w - 2*padding, in.h - 2*padding, in.d);
-
-    for (int y = 0; y < out.h; y++) {
-        for (int x = 0; x < out.w; x++) {
-            for (int l = 0; l < out.d; l++) {
-                out(x, y, l) = in(x+padding, y+padding, l);
-            }
-        }
-    }
-}
-
-template <typename T>
-void pad_and_taper(img_t<T>& u, const img_t<T>& f, const img_t<T>& K)
-{
-    int padding = std::max(K.w, K.h);
-    img_t<T> padded;
-    padimage_replicate(padded, f, padding);
-
-    img_t<T> tapered;
-    edgetaper(u, padded, K, 4);
-}
-
-template <typename T>
-void unpad(img_t<T>& u, const img_t<T>& f, const img_t<T>& K)
-{
-    int padding = std::max(K.w, K.h);
-    unpadimage(u, f, padding);
-}
-
-/// deconvolve an image using Split bregman
-/// deconvolve only the luminance
-/// boundaries have to be handled elsewhere
+/// Total variation deconvolution with the split Bregman method of Goldstein and Osher:
+/// minimizes |grad(u)| + lambda/2 |K*u - f|^2, beta being the weight of the constraint d = grad(u).
+/// Single channel only, for small images: it doesn't use threads.
+/// Boundaries are circular and have to be handled elsewhere.
 template <typename T>
 void deconvBregman(img_t<T>& u, const img_t<T>& f, const img_t<T>& K,
                   int numIter, T lambda, T beta)
 {
-    if (f.d == 3) {
-        // convert to YCbCr
-        img_t<T> ycbcr;
-        img::rgb2ycbcr(ycbcr, f);
-        img_t<T> y(ycbcr.w, ycbcr.h);
-        for (int i = 0; i < y.w*y.h; i++)
-            y[i] = ycbcr[i*3];
+    assert(f.d == 1);
+    assert(K.w % 2 && K.h % 2);
+    using complex = std::complex<T>;
+    const int w = f.w;
+    const int h = f.h;
+    const int hw = w / 2 + 1;
+    const T weight = lambda / beta;
+    const T scale = T(1) / (T(w) * h); // the inverse transform is unnormalised
+    const T threshold = T(1) / beta;
 
-        // deconvolve Y
-        img_t<T> ydeconv;
-        deconvBregman(ydeconv, y, K, numIter, lambda, beta);
+    img_t<T> rhs(w, h);
+    img_t<complex> freq(hw, h), Ktf(hw, h), K_ft(hw, h);
+    const fft::real_plan plan(rhs, freq, FFTW_ESTIMATE, 1);
 
-        // convert to RGB
-        for (int i = 0; i < y.w*y.h; i++)
-            ycbcr[i*3] = ydeconv[i];
-        img::ycbcr2rgb(u, ycbcr);
-        return;
+    rhs.padcirc(K);
+    plan.forward(rhs, K_ft);
+    plan.forward(f, Ktf);
+    const T Ksum = K.sum();
+
+    // terms that don't change: weight * conj(F(K)).F(f), and the inverse of weight * |F(K)|^2 + |F(grad)|^2
+    img_t<T> inverse(hw, h);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < hw; x++) {
+            const complex k = K_ft(x, y) / Ksum;
+            const T DtD = 4. - 2. * std::cos(2. * M_PI * x / w) - 2. * std::cos(2. * M_PI * y / h);
+            Ktf(x, y) *= weight * std::conj(k);
+            inverse(x, y) = scale / std::max(weight * std::norm(k) + DtD, T(1e-12));
+        }
     }
 
-    // reorder to planar
-    img_t<T> f_planar(f.w, f.h, f.d);
-    img_t<T> deconv_planar(f.w, f.h, f.d);
-    if (f.d != 1) {
-        for (int y = 0; y < f.h; y++) {
-            for (int x = 0; x < f.w; x++) {
-                for (int l = 0; l < f.d; l++) {
-                    f_planar[x + f.w*(y + f.h*l)] = f(x, y, l);
-                    deconv_planar[x + f.w*(y + f.h*l)] = f(x, y, l);
-                }
+    // d - b, where d is the shrunk gradient and b the Bregman variable, and b
+    img_t<T> vx(w, h), vy(w, h), bx(w, h), by(w, h);
+    bx.set_value(0);
+    by.set_value(0);
+    img_t<T> result(f);
+    for (int iter = 0; iter < numIter; iter++) {
+        for (int y = 0; y < h; y++) {
+            const T *row = &result(0, y), *below = &result(0, y + 1 < h ? y + 1 : 0);
+            for (int x = 0; x < w; x++) {
+                // shrink gradient + b to get d, and what is left is the new b
+                const T gx = row[x + 1 < w ? x + 1 : 0] - row[x] + bx(x, y);
+                const T gy = below[x] - row[x] + by(x, y);
+                const T mag = std::sqrt(gx * gx + gy * gy);
+                const T shrink = mag > threshold ? T(1) - threshold / mag : T(0);
+                bx(x, y) = gx - shrink * gx;
+                by(x, y) = gy - shrink * gy;
+                vx(x, y) = shrink * gx - bx(x, y);
+                vy(x, y) = shrink * gy - by(x, y);
             }
         }
-    } else {
-        f_planar.copy(f);
-        deconv_planar.copy(f);
-    }
-
-    // deconvolve
-    deconvolve::sb_deconvolve(deconv_planar, f_planar, K, 2.f / lambda, beta, 2.f * std::sqrt(2.f), std::pow(2.f, 8.f), 1);
-
-    // reorder to interleaved
-    u.ensure_size(deconv_planar.w, deconv_planar.h, deconv_planar.d);
-    if (u.d != 1) {
-        for (int y = 0; y < u.h; y++) {
-            for (int x = 0; x < u.w; x++) {
-                for (int l = 0; l < u.d; l++) {
-                    u(x, y, l) = deconv_planar[x + u.w*(y + u.h*l)];
-                }
-            }
+        for (int y = 0; y < h; y++) {
+            const int above = y > 0 ? y - 1 : h - 1;
+            for (int x = 0; x < w; x++)
+                rhs(x, y) = vx(x > 0 ? x - 1 : w - 1, y) - vx(x, y) + vy(x, above) - vy(x, y);
         }
-    } else {
-        u.copy(deconv_planar);
+        plan.forward(rhs, freq);
+        for (int i = 0; i < freq.size; i++)
+            freq[i] = (Ktf[i] + freq[i]) * inverse[i];
+        plan.backward(freq, result);
     }
+    u = std::move(result);
 }
-
