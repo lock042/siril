@@ -809,6 +809,13 @@ struct historic_struct {
 	wcs_info wcsdata;
 	struct wcsprm *wcslib;
 	double focal_length;
+	/* keywords modified by geometry operations */
+	double pixel_size_x, pixel_size_y;
+	unsigned int binning_x, binning_y;
+	char row_order[FLEN_VALUE];
+	char bayer_pattern[FLEN_VALUE];
+	int bayer_xoffset, bayer_yoffset;
+	gboolean mask_active;
 	cmsHPROFILE icc_profile;
 	gboolean spcc_applied;
 };

@@ -1598,7 +1598,7 @@ int readfits_partial(const char *filename, int layer, fits *fit,
 		report_fits_error(status);
 		status = 0;
 		fits_close_file(fit->fptr, &status);
-		return status;
+		return 1;
 	}
 
 	manage_bitpix(fit->fptr, &(fit->bitpix), &(fit->orig_bitpix));
@@ -1606,6 +1606,8 @@ int readfits_partial(const char *filename, int layer, fits *fit,
 	if (do_photometry)
 		fit_get_photometry_data(fit);
 
+	if (fit->naxis == 3 && fit->naxes[2] == 1)
+		fit->naxis = 2;
 	if (fit->naxis == 2 && fit->naxes[2] == 0)
 		fit->naxes[2] = 1;	// see readfits for the explanation
 	if (layer > fit->naxes[2] - 1) {
@@ -1740,9 +1742,13 @@ int readfits_partial_all_layers(const char *filename, fits *fit, const rectangle
 		report_fits_error(status);
 		status = 0;
 		fits_close_file(fit->fptr, &status);
-		return status;
+		return 1;
 	}
 
+	manage_bitpix(fit->fptr, &(fit->bitpix), &(fit->orig_bitpix));
+
+	if (fit->naxis == 3 && fit->naxes[2] == 1)
+		fit->naxis = 2;
 	if (fit->naxis == 2 && fit->naxes[2] == 0)
 		fit->naxes[2] = 1;	// see readfits for the explanation
 
@@ -1783,8 +1789,8 @@ int readfits_partial_all_layers(const char *filename, fits *fit, const rectangle
 					fit->bitpix, fit->pdata[layer], layer, area);
 			if (status) {
 				report_fits_error(status);
-				status = 0;
-				fits_close_file(fit->fptr, &status);
+				int close_status = 0;
+				fits_close_file(fit->fptr, &close_status);
 				/* realloc succeeded: olddata was already freed by realloc.
 				 * fit->data holds the live buffer, freed by the caller's
 				 * clearfits() on error. */
@@ -1811,8 +1817,8 @@ int readfits_partial_all_layers(const char *filename, fits *fit, const rectangle
 				fit->bitpix, fit->fpdata[layer], layer, area);
 			if (status) {
 				report_fits_error(status);
-				status = 0;
-				fits_close_file(fit->fptr, &status);
+				int close_status = 0;
+				fits_close_file(fit->fptr, &close_status);
 				/* realloc succeeded: olddata was already freed by realloc.
 				 * fit->fdata holds the live buffer, freed by the caller's
 				 * clearfits() on error. */
@@ -1835,6 +1841,8 @@ int readfits_partial_all_layers(const char *filename, fits *fit, const rectangle
 	return 0;
 }
 
+/* reads the metadata of the current HDU of fit->fptr, which stays open in all
+ * cases: the caller closes it */
 int read_fits_metadata(fits *fit) {
 	int status = 0;
 	fit->naxes[2] = 1;
@@ -1842,8 +1850,6 @@ int read_fits_metadata(fits *fit) {
 	if (status) {
 		siril_log_message(_("FITSIO error getting image parameters.\n"));
 		report_fits_error(status);
-		status = 0;
-		fits_close_file(fit->fptr, &status);
 		return 1;
 	}
 
@@ -1851,6 +1857,16 @@ int read_fits_metadata(fits *fit) {
 
 	fit->rx = fit->naxes[0];
 	fit->ry = fit->naxes[1];
+
+	if (fit->naxis == 3 && fit->naxes[2] == 1) {
+		fit->naxis = 2;	// a monochrome image
+	}
+	if (fit->naxis > 3 || (fit->naxis == 3 && fit->naxes[2] < 3)) {
+		if (fit->naxis > 3)
+			siril_log_error(_("FITS images with %d dimensions are not supported\n"), fit->naxis);
+		else siril_log_error(_("FITS images with %ld channels are not supported\n"), fit->naxes[2]);
+		return 1;
+	}
 
 	if (fit->naxis == 3 && fit->naxes[2] != 3) {
 		siril_log_warning(_("The FITS image contains more than 3 channels (%ld). Opening only the three first.\n"), fit->naxes[2]);
@@ -1867,8 +1883,6 @@ int read_fits_metadata(fits *fit) {
 	if (fit->bitpix == LONGLONG_IMG) {
 		siril_log_message(
 				_("FITS images with 64 bits signed integer per pixel.channel are not supported.\n"));
-		status = 0;
-		fits_close_file(fit->fptr, &status);
 		return -1;
 	}
 
@@ -1890,11 +1904,11 @@ static int read_fits_metadata_from_path_internal(const char *filename, fits *fit
 		return status;
 	}
 
-	read_fits_metadata(fit);
+	int retval = read_fits_metadata(fit);
 	status = 0;
 	fits_close_file(fit->fptr, &status);
 
-	return status;
+	return retval ? retval : status;
 }
 
 // for an image
@@ -2087,7 +2101,21 @@ gchar *set_right_extension(const char *name) {
 	return filename;
 }
 
-/* creates, saves and closes the file associated to f, overwriting previous  */
+/* closes and deletes the file being written after an error in savefits() */
+static void abort_savefits(fits *f, gchar *written_file, gchar *filename) {
+	int status = 0;
+	if (f->fptr)
+		fits_close_file(f->fptr, &status);
+	f->fptr = NULL;
+	if (g_unlink(written_file))
+		siril_log_debug("g_unlink() failed\n");
+	siril_log_error(_("Could not save the file %s\n"), filename);
+	g_free(written_file);
+	g_free(filename);
+}
+
+/* creates, saves and closes the file associated to f, overwriting previous.
+ * An existing file is only replaced when the new one is complete */
 int savefits(const char *name, fits *f) {
 	int status;
 
@@ -2102,12 +2130,16 @@ int savefits(const char *name, fits *f) {
 	gchar *filename = set_right_extension(name);
 	if (!filename) return 1;
 
-	if (g_unlink(filename))
+	gboolean replace = g_file_test(filename, G_FILE_TEST_IS_REGULAR);
+	gchar *written_file = replace ? g_strdup_printf("%s.tmp", filename) : g_strdup(filename);
+	if (g_unlink(written_file))
 		siril_log_debug("g_unlink() failed\n"); /* Delete old file if it already exists */
 
 	status = 0;
-	if (siril_fits_create_diskfile(&(f->fptr), filename, &status)) { /* create new FITS file */
+	if (siril_fits_create_diskfile(&(f->fptr), written_file, &status)) { /* create new FITS file */
 		report_fits_error(status);
+		f->fptr = NULL;
+		g_free(written_file);
 		g_free(filename);
 		return 1;
 	}
@@ -2116,22 +2148,19 @@ int savefits(const char *name, fits *f) {
 		status = siril_fits_compress(f);
 		if (status) {
 			report_fits_error(status);
-			g_free(filename);
+			abort_savefits(f, written_file, filename);
 			return 1;
 		}
 	}
 
 	if (fits_create_img(f->fptr, f->bitpix, f->naxis, f->naxes, &status)) {
 		report_fits_error(status);
-		g_free(filename);
+		abort_savefits(f, written_file, filename);
 		return 1;
 	}
 
 	if (save_opened_fits(f)) {
-		status = 0;
-		fits_close_file(f->fptr, &status);
-		f->fptr = NULL;
-		g_free(filename);
+		abort_savefits(f, written_file, filename);
 		return 1;
 	}
 
@@ -2151,17 +2180,28 @@ int savefits(const char *name, fits *f) {
 		fits_write_chksum(f->fptr, &status);
 		if (status) {
 			fits_report_error(stderr, status);
+			abort_savefits(f, written_file, filename);
 			return 1;
 		}
 	}
 
 	status = 0;
 	fits_close_file(f->fptr, &status);
-	if (!status) {
-		siril_log_message(_("Saving FITS: file %s, %ld layer(s), %ux%u pixels, %d bits\n"),
-				filename, f->naxes[2], f->rx, f->ry,
-				f->bitpix == FLOAT_IMG ? 32 : (f->bitpix == SHORT_IMG || f->bitpix == USHORT_IMG ? 16 : 8));
+	f->fptr = NULL;
+	if (status) {	// the last blocks are only written there
+		report_fits_error(status);
+		abort_savefits(f, written_file, filename);
+		return 1;
 	}
+	if (replace && g_rename(written_file, filename)) {
+		siril_log_error(_("Could not rename the file %s to %s: %s\n"), written_file, filename, g_strerror(errno));
+		abort_savefits(f, written_file, filename);
+		return 1;
+	}
+	siril_log_message(_("Saving FITS: file %s, %ld layer(s), %ux%u pixels, %d bits\n"),
+			filename, f->naxes[2], f->rx, f->ry,
+			f->bitpix == FLOAT_IMG ? 32 : (f->bitpix == SHORT_IMG || f->bitpix == USHORT_IMG ? 16 : 8));
+	g_free(written_file);
 	g_free(filename);
 	return 0;
 }
@@ -2234,6 +2274,7 @@ int save_opened_fits(fits *f) {
 		} else {
 			if (f->orig_bitpix == BYTE_IMG) {
 				conv_8_to_16(f->data, pixel_count);
+				f->orig_bitpix = USHORT_IMG;	// don't do it again the next time
 			}
 			data = ushort_buffer_to_short(f->data, pixel_count);
 		}
@@ -2256,6 +2297,7 @@ int save_opened_fits(fits *f) {
 		} else {
 			if (f->orig_bitpix == BYTE_IMG) {
 				conv_8_to_16(f->data, pixel_count);
+				f->orig_bitpix = USHORT_IMG;	// don't do it again the next time
 			}
 			if (write_pix_chunked(f->fptr, TUSHORT, f->data, sizeof(WORD), pixel_count, f->naxes[0], &status)) {
 				report_fits_error(status);
@@ -2267,6 +2309,7 @@ int save_opened_fits(fits *f) {
 		if (f->type == DATA_USHORT) {
 			if (f->orig_bitpix == BYTE_IMG) {
 				conv_8_to_16(f->data, pixel_count);
+				f->orig_bitpix = USHORT_IMG;	// don't do it again the next time
 			}
 			f->fdata = malloc(pixel_count * sizeof(float));
 			conv_16_to_32(f->data, f->fdata, pixel_count);
@@ -2283,7 +2326,6 @@ int save_opened_fits(fits *f) {
 	default:
 		siril_log_message(_("ERROR: trying to save a FITS image "
 				"with an unsupported format (%d).\n"), f->bitpix);
-		fits_close_file(f->fptr, &status);
 		return 1;
 	}
 

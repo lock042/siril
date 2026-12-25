@@ -75,6 +75,10 @@ static void ssr_internal(fits *fit, int layer, double median, double bgnoise, do
 
 void simple_star_removal(fits *fit, int layer, double knoise, float *fwhm, star_finder_params *sf) {
 	imstats *stats = statistics(NULL, -1, fit, layer, NULL, STATS_BASIC, MULTI_THREADED);
+	if (!stats) {	// also for black images
+		siril_log_warning(_("No star found\n"));
+		return;
+	}
 	double median = stats->median;
 	double bgnoise = stats->bgnoise;
 	double pixvalue = stats->median + knoise * stats->bgnoise;
@@ -308,13 +312,16 @@ gpointer streak_detection_worker(gpointer ptr) {
 
 	struct streak_result_set *results = save_streak_results_to_file(streaks, nbstreaks, arg->im_idx, arg->filenum, arg->fit);
 	clear_results(streaks);
-	gchar *filename = replace_ext(arg->filename, ".streaks");
-	dump_results(results, filename);
-	g_free(filename);
+	if (results) {	// NULL without streaks or without plate solution
+		gchar *filename = replace_ext(arg->filename, ".streaks");
+		dump_results(results, filename);
+		g_free(filename);
+	}
 	if (arg->use_idle) {
 		/* from using the single-file command in the GUI */
 		siril_add_idle(end_generic, NULL);
-		free_results(results);
+		if (results)
+			free_results(results);
 		results = NULL;
 	}
 	if (arg->free_fit) {

@@ -189,10 +189,20 @@ void reset_conv_kernel() {
 	g_mutex_unlock(&com.mutex);
 }
 
+/* orientation of com.kernel, which is kept from one operation to the next */
+static orientation_t com_kernel_orientation = BOTTOM_UP;
+
+static orientation_t get_kernel_orientation_for(fits *fit) {
+	return get_imageorientation(fit) == TOP_DOWN ? TOP_DOWN : BOTTOM_UP;
+}
+
 void check_orientation(estk_data *args) {
+	args->kernelorientation = com_kernel_orientation;
+	if (!com.kernel)
+		return;
 	int npixels = com.kernelsize * com.kernelsize;
 	int ndata = npixels * com.kernelchannels;
-	if (get_imageorientation(args->fit) != args->kernelorientation) {
+	if (get_kernel_orientation_for(args->fit) != args->kernelorientation) {
 		float *flip_the_kernel = (float*) malloc(ndata * sizeof(float));
 		for (int c = 0 ; c < com.kernelchannels; c++) {
 			for (int i = 0 ; i < com.kernelsize ; i++) {
@@ -204,6 +214,7 @@ void check_orientation(estk_data *args) {
 		free(com.kernel);
 		com.kernel = flip_the_kernel;
 		args->kernelorientation = (args->kernelorientation == BOTTOM_UP) ? TOP_DOWN : BOTTOM_UP;
+		com_kernel_orientation = args->kernelorientation;
 	}
 }
 
@@ -252,6 +263,7 @@ int load_kernel(gchar* filename, estk_data *args) {
 	int orig_pixels = orig_size * orig_size;
 	int ndata = npixels * com.kernelchannels;
 	com.kernel = (float*) malloc(ndata * sizeof(float));
+	com_kernel_orientation = BOTTOM_UP;
 	if (load_fit.type == DATA_FLOAT) {
 		for (int c = 0 ; c < com.kernelchannels ; c++) {
 			for (int i = 0 ; i < com.kernelsize ; i++) {
@@ -282,6 +294,7 @@ int load_kernel(gchar* filename, estk_data *args) {
 		free(com.kernel);
 		com.kernel = flip_the_kernel;
 		if (args) args->kernelorientation = (args->kernelorientation == BOTTOM_UP) ? TOP_DOWN : BOTTOM_UP;
+		com_kernel_orientation = TOP_DOWN;
 	}
 	if (args && com.kernelchannels > args->nchans) { // If we have a color kernel but the open image is mono, log a warning and desaturate the kernel
 		siril_log_message(_("The selected PSF is RGB but the loaded image is monochrome. The PSF will be converted to monochrome (luminance).\n"));
@@ -319,13 +332,13 @@ int save_kernel(gchar* filename, estk_data *args) {
 	int npixels = com.kernelsize * com.kernelsize;
 	int ndata = npixels * com.kernelchannels;
 	// Need to make a sacrificial copy of com.kernel as the save_fit data will be freed when we call clearfits
-	float* copy_kernel = malloc(ndata * com.kernelchannels * sizeof(float));
-	memcpy(copy_kernel, com.kernel, ndata * com.kernelchannels * sizeof(float));
+	float* copy_kernel = malloc(ndata * sizeof(float));
+	memcpy(copy_kernel, com.kernel, ndata * sizeof(float));
 
 	// Handle SER orientation issues, if the kernel orientation is TOP_DOWN then we need to reverse it: we always save the
 	// kernel in BOTTOM_UP orientation. Note that we don't actually change args->kernelorientation here as we are only flipping
 	// the sacrificial copy.
-	if (get_imageorientation(args ? args->fit : gfit) == TOP_DOWN) {
+	if (com_kernel_orientation == TOP_DOWN) {
 		float *flip_the_kernel = (float*) malloc(ndata * sizeof(float));
 		for (int c = 0 ; c < com.kernelchannels ; c++) {
 			for (int i = 0 ; i < com.kernelsize ; i++) {
@@ -359,6 +372,13 @@ int save_kernel(gchar* filename, estk_data *args) {
 	return retval;
 }
 
+static gboolean psf_is_too_large(estk_data *args) {
+	if (args->ks <= args->fit->rx && args->ks <= args->fit->ry)
+		return FALSE;
+	siril_log_error(_("Error: the PSF (%d pixels) is larger than the image.\n"), args->ks);
+	return TRUE;
+}
+
 int get_kernel(estk_data *args) {
 	int retval = 0;
 	args->rx = args->fit->rx;
@@ -367,6 +387,8 @@ int get_kernel(estk_data *args) {
 	args->kchans = 1;
 	com.kernelchannels = 1;
 	com.fftw_max_thread = com.pref.fftw_conf.multithreaded ? com.max_thread : 1;
+	if (args->psftype == PSF_BLIND && psf_is_too_large(args))
+		return 1;
 	switch (args->psftype) {
 		case PSF_BLIND: // Blind deconvolution
 			reset_conv_kernel();
@@ -460,6 +482,8 @@ int get_kernel(estk_data *args) {
 #endif
 
 	args->kernelorientation = get_imageorientation(args->fit);
+	if (args->psftype != PSF_PREVIOUS)
+		com_kernel_orientation = get_kernel_orientation_for(args->fit);
 #ifdef DEBUG
 	if (args->kernelorientation == BOTTOM_UP)
 		siril_log_message(_("PSF made in bottom up orientation.\n"));
@@ -645,7 +669,7 @@ gpointer estimate_only(gpointer p) {
 
 	gui_iface.set_progress(PROGRESS_PULSATE, _("Starting PSF computation..."));
 	START_TIMER;
-	get_kernel(args);
+	retval = get_kernel(args);
 	END_TIMER;
 	if (args->psftype == PSF_BLIND) {
 		if (fftwf_export_wisdom_to_filename(com.pref.fftw_conf.wisdom_file) == 1) {
@@ -654,7 +678,8 @@ gpointer estimate_only(gpointer p) {
 			siril_log_warning(_("Siril FFT wisdom update failed...\n"));
 		}
 	}
-	siril_log_info(_("Deconvolution PSF generated.\n"));
+	if (!retval)
+		siril_log_info(_("Deconvolution PSF generated.\n"));
 ENDEST:
 	if (args && args->stars_need_clearing) {
 		clear_stars_list(FALSE);
@@ -730,6 +755,7 @@ gpointer deconvolve(gpointer p) {
 		if (!detected || nb_stars == 0) {
 			siril_log_error(_("No suitable stars detectable in this image. Aborting..."));
 			free_fitted_stars(detected);   // no-op on NULL; frees an empty array
+			retval = 1;
 			goto ENDDECONV;
 		}
 		replace_com_stars(detected);       // installs + frees any prior list, atomically
@@ -767,13 +793,17 @@ gpointer deconvolve(gpointer p) {
 	if (args->psftype != PSF_PREVIOUS) {
 		if (sequence_is_running == 0)
 			gui_iface.set_progress(PROGRESS_PULSATE, _("Starting PSF estimation..."));
-		get_kernel(args);
-}
-	if (!com.kernel) {
-		siril_log_debug("Kernel missing!\n");
+		if (get_kernel(args)) {
+			retval = 1;
+			goto ENDDECONV;
+		}
+	}
+	if (!com.kernel || psf_is_too_large(args)) {
 		retval = 1;
 		goto ENDDECONV;
 	}
+	if (args->psftype == PSF_PREVIOUS)	// it may have one channel or three
+		args->kchans = com.kernelchannels;
 
 	next_psf_is_previous = (args->psftype == PSF_BLIND || args->psftype == PSF_STARS) ? TRUE : FALSE;
 

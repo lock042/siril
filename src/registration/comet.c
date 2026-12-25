@@ -147,7 +147,7 @@ static int comet_align_prepare_hook(struct generic_seq_args *args) {
 		cadata->distoparam = calloc(args->seq->nb_layers, sizeof(disto_params));
 		if (disto_orig[regargs->layer].index != DISTO_FILES) {
 			cadata->distoparam[regargs->layer].index = disto_orig[regargs->layer].index;
-			if (cadata->distoparam[regargs->layer].filename)
+			if (disto_orig[regargs->layer].filename)
 				cadata->distoparam[regargs->layer].filename = g_strdup(disto_orig[regargs->layer].filename);
 		} else {
 		// if registration originates from astrometry, we can't keep it as is

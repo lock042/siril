@@ -880,7 +880,9 @@ static gpointer extract_channels_ushort(gpointer p) {
 	gchar *desc = NULL;
 	if(args->fit->icc_profile) {
 		desc = siril_color_profile_get_description(args->fit->icc_profile);
-		cmsCloseProfile(args->fit->icc_profile);
+		if (args->type == EXTRACT_CIELAB)
+			image_profile = args->fit->icc_profile; // needed for the conversion
+		else cmsCloseProfile(args->fit->icc_profile);
 	}
 	/* The extracted channels are considered raw data, and are not color
 		* managed. It is up to the user to ensure that future use of them is
@@ -930,9 +932,7 @@ static gpointer extract_channels_ushort(gpointer p) {
 	case EXTRACT_CIELAB:
 		histstring = g_strdup_printf(_("%s: extract LAB channel"), extractionstring);
 		cielab_profile = cmsCreateLab4Profile(NULL);
-		if (args->fit->icc_profile) {
-			image_profile = copyICCProfile(args->fit->icc_profile);
-		} else {
+		if (!image_profile) {
 			siril_log_message(_("Image is not color managed. Assuming sRGB.\n"));
 			image_profile = srgb_trc();
 		}
@@ -956,6 +956,7 @@ static gpointer extract_channels_ushort(gpointer p) {
 		args->fit->history = g_slist_append(args->fit->history, g_strdup_printf("%s", desc));
 	}
 	gboolean history_appended = FALSE;
+	int retval = 0;
 	for (int i = 0; i < 3; i++) {
 		if (args->channel[i]) {
 			update_filter_information(args->fit, add_filter_str[i], TRUE);
@@ -966,7 +967,8 @@ static gpointer extract_channels_ushort(gpointer p) {
 			args->fit->history = g_slist_append(args->fit->history, g_strdup_printf("%s %d", histstring, i));
 			history_appended = TRUE;
 			args->fit->keywords.bayer_pattern[0] = '\0'; // Mark this as no longer having a Bayer pattern
-			save1fits16(args->channel[i], args->fit, i);
+			if (save1fits16(args->channel[i], args->fit, i))
+				retval = 1;
 			update_filter_information(args->fit, fitfilter, FALSE); //reinstate original filter name
 		}
 	}
@@ -976,7 +978,7 @@ static gpointer extract_channels_ushort(gpointer p) {
 	gettimeofday(&t_end, NULL);
 	show_time(t_start, t_end);
 
-	return GINT_TO_POINTER(0);
+	return GINT_TO_POINTER(retval);
 }
 
 static gpointer extract_channels_float(gpointer p) {
@@ -1007,7 +1009,9 @@ static gpointer extract_channels_float(gpointer p) {
 	gchar *desc = NULL;
 	if(args->fit->icc_profile) {
 		desc = siril_color_profile_get_description(args->fit->icc_profile);
-		cmsCloseProfile(args->fit->icc_profile);
+		if (args->type == EXTRACT_CIELAB)
+			image_profile = args->fit->icc_profile; // needed for the conversion
+		else cmsCloseProfile(args->fit->icc_profile);
 	}
 	/* The extracted channels are considered raw data, and are not color
 		* managed. It is up to the user to ensure that future use of them is
@@ -1055,9 +1059,7 @@ static gpointer extract_channels_float(gpointer p) {
 		case EXTRACT_CIELAB:
 			histstring = g_strdup_printf(_("%s: extract LAB channel"), extractionstring);
 			cielab_profile = cmsCreateLab4Profile(NULL);
-			if (args->fit->icc_profile) {
-				image_profile = copyICCProfile(args->fit->icc_profile);
-			} else {
+			if (!image_profile) {
 				siril_log_message(_("Image is not color managed. Assuming sRGB.\n"));
 				image_profile = srgb_trc();
 			}
@@ -1092,6 +1094,7 @@ static gpointer extract_channels_float(gpointer p) {
 		args->fit->history = g_slist_append(args->fit->history, g_strdup_printf("%s", desc));
 	}
 	gboolean history_appended = FALSE;
+	int retval = 0;
 	for (int i = 0; i < 3; i++) {
 		if (args->channel[i]) {
 			update_filter_information(args->fit, add_filter_str[i], TRUE);
@@ -1102,7 +1105,8 @@ static gpointer extract_channels_float(gpointer p) {
 			args->fit->history = g_slist_append(args->fit->history, g_strdup_printf("%s %d", histstring, i));
 			history_appended = TRUE;
 			args->fit->keywords.bayer_pattern[0] = '\0'; // Mark this as no longer having a Bayer pattern
-			save1fits32(args->channel[i], args->fit, i);
+			if (save1fits32(args->channel[i], args->fit, i))
+				retval = 1;
 			update_filter_information(args->fit, fitfilter, FALSE); //reinstate original filter name
 		}
 	}
@@ -1112,7 +1116,7 @@ static gpointer extract_channels_float(gpointer p) {
 	gettimeofday(&t_end, NULL);
 	show_time(t_start, t_end);
 
-	return GINT_TO_POINTER(0);
+	return GINT_TO_POINTER(retval);
 }
 
 // channels extraction computed in-place
@@ -1313,6 +1317,13 @@ int pos_to_neg(fits *fit) {
 	return 0;
 }
 
+/* negative values can only be kept without gamma */
+static inline float ccm_power(float x, float power) {
+	if (power == 1.f)
+		return x;
+	return x > 0.f ? powf(x, 1.f / power) : 0.f;
+}
+
 void ccm_float(fits *fit, ccm matrix, float power) {
 	size_t npixels = fit->rx * fit->ry;
 #ifdef _OPENMP
@@ -1322,9 +1333,9 @@ void ccm_float(fits *fit, ccm matrix, float power) {
 		float r = fit->fpdata[RLAYER][i] * matrix[0][0] + fit->fpdata[GLAYER][i] * matrix[0][1] + fit->fpdata[BLAYER][i] * matrix[0][2];
 		float g = fit->fpdata[RLAYER][i] * matrix[1][0] + fit->fpdata[GLAYER][i] * matrix[1][1] + fit->fpdata[BLAYER][i] * matrix[1][2];
 		float b = fit->fpdata[RLAYER][i] * matrix[2][0] + fit->fpdata[GLAYER][i] * matrix[2][1] + fit->fpdata[BLAYER][i] * matrix[2][2];
-		fit->fpdata[RLAYER][i] = powf(r, 1.f / power);
-		fit->fpdata[GLAYER][i] = powf(g, 1.f / power);
-		fit->fpdata[BLAYER][i] = powf(b, 1.f / power);
+		fit->fpdata[RLAYER][i] = ccm_power(r, power);
+		fit->fpdata[GLAYER][i] = ccm_power(g, power);
+		fit->fpdata[BLAYER][i] = ccm_power(b, power);
 	}
 }
 
@@ -1339,9 +1350,9 @@ void ccm_ushort(fits *fit, ccm matrix, float power) {
 		float r = (float) fit->pdata[RLAYER][i] * matrix[0][0] + (float) fit->pdata[GLAYER][i] * matrix[0][1] + (float) fit->pdata[BLAYER][i] * matrix[0][2];
 		float g = (float) fit->pdata[RLAYER][i] * matrix[1][0] + (float) fit->pdata[GLAYER][i] * matrix[1][1] + (float) fit->pdata[BLAYER][i] * matrix[1][2];
 		float b = (float) fit->pdata[RLAYER][i] * matrix[2][0] + (float) fit->pdata[GLAYER][i] * matrix[2][1] + (float) fit->pdata[BLAYER][i] * matrix[2][2];
-		fit->pdata[RLAYER][i] = roundf_to_WORD(norm * powf(r * invnorm, 1.f / power));
-		fit->pdata[GLAYER][i] = roundf_to_WORD(norm * powf(g * invnorm, 1.f/ power));
-		fit->pdata[BLAYER][i] = roundf_to_WORD(norm * powf(b * invnorm, 1.f / power));
+		fit->pdata[RLAYER][i] = roundf_to_WORD(norm * ccm_power(r * invnorm, power));
+		fit->pdata[GLAYER][i] = roundf_to_WORD(norm * ccm_power(g * invnorm, power));
+		fit->pdata[BLAYER][i] = roundf_to_WORD(norm * ccm_power(b * invnorm, power));
 	}
 }
 

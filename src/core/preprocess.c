@@ -47,12 +47,11 @@ static float evaluateNoiseOfCalibratedImage(fits *fit, fits *dark,
 	fits dark_tmp = { 0 }, fit_tmp = { 0 };
 	rectangle area = { 0 };
 
-	/* square of 512x512 in the center of the image */
-	int size = SQUARE_SIZE;
-	area.x = (fit->rx - size) / 2;
-	area.y = (fit->ry - size) / 2;
-	area.w = size;
-	area.h = size;
+	/* square of 512x512, or less if the image is smaller, in the center of the image */
+	area.w = min(SQUARE_SIZE, fit->rx);
+	area.h = min(SQUARE_SIZE, fit->ry);
+	area.x = (fit->rx - area.w) / 2;
+	area.y = (fit->ry - area.h) / 2;
 
 	ret = copyfits(dark, &dark_tmp, CP_ALLOC | CP_COPYA | CP_FORMAT, -1);
 	if (!ret) ret = copyfits(fit, &fit_tmp, CP_ALLOC | CP_COPYA | CP_FORMAT, -1);
@@ -243,7 +242,7 @@ static int prepro_compute_mem_hook(struct generic_seq_args *args, gboolean for_w
 	int limit = compute_nb_images_fit_memory(args->seq, 1.0, FALSE, &MB_per_input_image, NULL, &MB_avail);
 	if (!input_is_float && output_is_float)
 		MB_per_input_image *= 2;
-	MB_avail -= nb_masters * MB_per_input_image;
+	MB_avail -= min(MB_avail, nb_masters * MB_per_input_image); // it must not wrap around
 
 	unsigned int required = MB_per_input_image;
 	unsigned int MB_per_output_image = MB_per_input_image;
@@ -649,7 +648,7 @@ gboolean check_for_cosme_file_sanity(GFile *file) {
 	GDataInputStream *data_input = g_data_input_stream_new(input_stream);
 	while ((line = g_data_input_stream_read_line_utf8(data_input, NULL,
 				NULL, NULL))) {
-		if (!g_str_has_prefix(line, "P ") && !g_str_has_prefix(line, "C ")
+		if (!g_str_has_prefix(line, "P ") && !g_str_has_prefix(line, "L ")
 				&& !g_str_has_prefix(line, "C ")
 				&& !g_str_has_prefix(line, "#")) {
 			g_free(line);

@@ -45,6 +45,7 @@
 struct minmax_stacking_data {
 	WORD  *final_pixel[3];		// integer accumulation buffers
 	float *ffinal_pixel[3];		// float accumulation buffers
+	guint8 *covered;		// for the minimum: pixels being in at least one image
 	GList *list_date;
 	double livetime;
 	int reglayer;
@@ -91,6 +92,14 @@ static int minmax_stacking_prepare_hook(struct generic_seq_args *args) {
 			mmdata->final_pixel[2] = mmdata->final_pixel[0] + nbdata * 2;
 		}
 		mmdata->ffinal_pixel[0] = NULL;
+	}
+
+	if (!mmdata->ismax) {
+		mmdata->covered = calloc(nbdata, 1);
+		if (!mmdata->covered) {
+			PRINT_ALLOC_ERR;
+			return ST_ALLOC_ERROR;	// the finalize hook frees the rest
+		}
 	}
 
 	mmdata->livetime = 0.0;
@@ -165,6 +174,8 @@ static int minmax_stacking_image_hook(struct generic_seq_args *args, int o, int 
 				continue;
 			size_t pixel = (size_t)y * mmdata->output_size[0] + x;
 			size_t ii = (size_t)ny * fit->rx + nx;
+			if (mmdata->covered)
+				mmdata->covered[pixel] = 1;
 			for (int layer = 0; layer < args->seq->nb_layers; ++layer) {
 				if (mmdata->input_32bits) {
 					float cur = fit->fpdata[layer][ii];
@@ -189,8 +200,25 @@ static int minmax_stacking_finalize_hook(struct generic_seq_args *args) {
 	if (args->retval) {
 		if (mmdata->final_pixel[0])  free(mmdata->final_pixel[0]);
 		if (mmdata->ffinal_pixel[0]) free(mmdata->ffinal_pixel[0]);
+		free(mmdata->covered);
 		args->user = NULL;
 		return args->retval;
+	}
+
+	if (mmdata->covered) {
+		// no image there: black like in the other stacking methods
+		size_t nbdata = (size_t)mmdata->output_size[0] * mmdata->output_size[1];
+		for (size_t k = 0; k < nbdata; k++) {
+			if (mmdata->covered[k])
+				continue;
+			for (int layer = 0; layer < args->seq->nb_layers; layer++) {
+				if (mmdata->input_32bits)
+					mmdata->ffinal_pixel[layer][k] = 0.f;
+				else mmdata->final_pixel[layer][k] = 0;
+			}
+		}
+		free(mmdata->covered);
+		mmdata->covered = NULL;
 	}
 
 	fits *result = &mmdata->result;

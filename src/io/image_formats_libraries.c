@@ -105,10 +105,10 @@ static int readtifstrip(TIFF* tif, uint32_t width, uint32_t height, uint16_t nsa
 		return OPEN_IMAGE_ERROR;
 	}
 	WORD *gbuf[3] = {*data, *data, *data};
-	if (nsamples == 4) {
+	if (nsamples == 2 || nsamples >= 4) {
 		siril_log_message(_("Alpha channel is ignored.\n"));
 	}
-	if ((nsamples == 3) || (nsamples == 4)) {
+	if (nsamples >= 3) {
 		gbuf[GLAYER] = *data + npixels;
 		gbuf[BLAYER] = *data + npixels * 2;
 	}
@@ -137,7 +137,7 @@ static int readtifstrip(TIFF* tif, uint32_t width, uint32_t height, uint16_t nsa
 					*gbuf[RLAYER]++ = buf[i * nsamples + 0];
 				}
 
-				if ((nsamples == 3) || (nsamples == 4)) {
+				if (nsamples >= 3) {
 					if (color == PHOTOMETRIC_MINISWHITE) {
 						*gbuf[GLAYER]++ = USHRT_MAX - buf[i * nsamples + 1];
 						*gbuf[BLAYER]++ = USHRT_MAX - buf[i * nsamples + 2];
@@ -149,8 +149,7 @@ static int readtifstrip(TIFF* tif, uint32_t width, uint32_t height, uint16_t nsa
 			}
 			break;
 		case PLANARCONFIG_SEPARATE:
-			if (nsamples >= 3)		//don't need to read the alpha
-				nsamples = 3;
+			nsamples = nsamples >= 3 ? 3 : 1;	//don't need to read the alpha
 			for (int j = 0; j < nsamples; j++) {	//loop on the layer
 				if (TIFFReadEncodedStrip(tif, TIFFComputeStrip(tif, row, j), buf, nrow * scanline) < 0) {
 					siril_log_error(_("An unexpected error was encountered while trying to read the file.\n"));
@@ -190,10 +189,10 @@ static int readtifstrip32(TIFF* tif, uint32_t width, uint32_t height, uint16_t n
 		return OPEN_IMAGE_ERROR;
 	}
 	float *gbuf[3] = { *data, *data, *data };
-	if (nsamples == 4) {
+	if (nsamples == 2 || nsamples >= 4) {
 		siril_log_message(_("Alpha channel is ignored.\n"));
 	}
-	if ((nsamples == 3) || (nsamples == 4)) {
+	if (nsamples >= 3) {
 		gbuf[1] = *data + npixels;
 		gbuf[2] = *data + npixels * 2;
 	}
@@ -217,14 +216,14 @@ static int readtifstrip32(TIFF* tif, uint32_t width, uint32_t height, uint16_t n
 			}
 			for (size_t i = 0; i < width * nrow; i++) {
 				if (color == PHOTOMETRIC_MINISWHITE) {
-					*gbuf[RLAYER]++ = USHRT_MAX_SINGLE - buf[i * nsamples + 0];
+					*gbuf[RLAYER]++ = 1.f - buf[i * nsamples + 0];
 				} else {
 					*gbuf[RLAYER]++ = buf[i * nsamples + 0];
 				}
-				if ((nsamples == 3) || (nsamples == 4)) {
+				if (nsamples >= 3) {
 					if (color == PHOTOMETRIC_MINISWHITE) {
-						*gbuf[GLAYER]++ = USHRT_MAX_SINGLE - buf[i * nsamples + 1];
-						*gbuf[BLAYER]++ = USHRT_MAX_SINGLE - buf[i * nsamples + 2];
+						*gbuf[GLAYER]++ = 1.f - buf[i * nsamples + 1];
+						*gbuf[BLAYER]++ = 1.f - buf[i * nsamples + 2];
 					} else {
 						*gbuf[GLAYER]++ = buf[i * nsamples + 1];
 						*gbuf[BLAYER]++ = buf[i * nsamples + 2];
@@ -233,8 +232,7 @@ static int readtifstrip32(TIFF* tif, uint32_t width, uint32_t height, uint16_t n
 			}
 			break;
 		case PLANARCONFIG_SEPARATE:
-			if (nsamples >= 3)		//don't need to read the alpha
-				nsamples = 3;
+			nsamples = nsamples >= 3 ? 3 : 1;	//don't need to read the alpha
 			for (int j = 0; j < nsamples; j++) {	//loop on the layer
 				if (TIFFReadEncodedStrip(tif, TIFFComputeStrip(tif, row, j),
 						buf, nrow * scanline) < 0) {
@@ -244,7 +242,7 @@ static int readtifstrip32(TIFF* tif, uint32_t width, uint32_t height, uint16_t n
 				}
 				for (size_t i = 0; i < width * nrow; i++) {
 					if (color == PHOTOMETRIC_MINISWHITE) {
-						*gbuf[j]++ = USHRT_MAX_SINGLE - buf[i];
+						*gbuf[j]++ = 1.f - buf[i];
 					} else {
 						*gbuf[j]++ = buf[i];
 					}
@@ -275,10 +273,10 @@ static int readtifstrip32uint(TIFF* tif, uint32_t width, uint32_t height, uint16
 		return OPEN_IMAGE_ERROR;
 	}
 	float *gbuf[3] = { *data, *data, *data };
-	if (nsamples == 4) {
+	if (nsamples == 2 || nsamples >= 4) {
 		siril_log_message(_("Alpha channel is ignored.\n"));
 	}
-	if ((nsamples == 3) || (nsamples == 4)) {
+	if (nsamples >= 3) {
 		gbuf[1] = *data + npixels;
 		gbuf[2] = *data + npixels * 2;
 	}
@@ -302,14 +300,14 @@ static int readtifstrip32uint(TIFF* tif, uint32_t width, uint32_t height, uint16
 			}
 			for (size_t i = 0; i < width * nrow; i++) {
 				if (color == PHOTOMETRIC_MINISWHITE) {
-					*gbuf[RLAYER]++ = USHRT_MAX_SINGLE - (buf[i * nsamples + 0] / (float) UINT32_MAX);
+					*gbuf[RLAYER]++ = 1.f - (buf[i * nsamples + 0] / (float) UINT32_MAX);
 				} else {
 					*gbuf[RLAYER]++ = buf[i * nsamples + 0] / (float) UINT32_MAX;
 				}
-				if ((nsamples == 3) || (nsamples == 4)) {
+				if (nsamples >= 3) {
 					if (color == PHOTOMETRIC_MINISWHITE) {
-						*gbuf[GLAYER]++ = USHRT_MAX_SINGLE - (buf[i * nsamples + 1] / (float) UINT32_MAX);
-						*gbuf[BLAYER]++ = USHRT_MAX_SINGLE - (buf[i * nsamples + 2] / (float) UINT32_MAX);
+						*gbuf[GLAYER]++ = 1.f - (buf[i * nsamples + 1] / (float) UINT32_MAX);
+						*gbuf[BLAYER]++ = 1.f - (buf[i * nsamples + 2] / (float) UINT32_MAX);
 					} else {
 						*gbuf[GLAYER]++ = buf[i * nsamples + 1] / (float) UINT32_MAX;
 						*gbuf[BLAYER]++ = buf[i * nsamples + 2] / (float) UINT32_MAX;
@@ -318,8 +316,7 @@ static int readtifstrip32uint(TIFF* tif, uint32_t width, uint32_t height, uint16
 			}
 			break;
 		case PLANARCONFIG_SEPARATE:
-			if (nsamples >= 3)		//don't need to read the alpha
-				nsamples = 3;
+			nsamples = nsamples >= 3 ? 3 : 1;	//don't need to read the alpha
 			for (int j = 0; j < nsamples; j++) {	//loop on the layer
 				if (TIFFReadEncodedStrip(tif, TIFFComputeStrip(tif, row, j),
 						buf, nrow * scanline) < 0) {
@@ -329,7 +326,7 @@ static int readtifstrip32uint(TIFF* tif, uint32_t width, uint32_t height, uint16
 				}
 				for (size_t i = 0; i < width * nrow; i++) {
 					if (color == PHOTOMETRIC_MINISWHITE) {
-						*gbuf[j]++ = USHRT_MAX_SINGLE - (buf[i] / (float) UINT32_MAX);
+						*gbuf[j]++ = 1.f - (buf[i] / (float) UINT32_MAX);
 					} else {
 						*gbuf[j]++ = buf[i] / (float) UINT32_MAX;
 					}
@@ -345,7 +342,7 @@ static int readtifstrip32uint(TIFF* tif, uint32_t width, uint32_t height, uint16
 	return retval;
 }
 
-static int readtif8bits(TIFF* tif, uint32_t width, uint32_t height, uint16_t nsamples, uint16_t color, WORD **data) {
+static int readtif8bits(TIFF* tif, uint32_t width, uint32_t height, uint16_t nsamples, WORD **data) {
 	int retval = nsamples;
 
 	size_t npixels = (size_t)width * height;
@@ -355,10 +352,10 @@ static int readtif8bits(TIFF* tif, uint32_t width, uint32_t height, uint16_t nsa
 		return OPEN_IMAGE_ERROR;
 	}
 	WORD *gbuf[3] = { *data, *data, *data };
-	if (nsamples == 4) {
+	if (nsamples == 2 || nsamples >= 4) {
 		siril_log_message(_("Alpha channel is ignored.\n"));
 	}
-	if ((nsamples == 3) || (nsamples == 4)) {
+	if (nsamples >= 3) {
 		gbuf[1] = *data + npixels;
 		gbuf[2] = *data + npixels * 2;
 	}
@@ -370,19 +367,10 @@ static int readtif8bits(TIFF* tif, uint32_t width, uint32_t height, uint16_t nsa
 			for (int j = 0; j < height; j++) {
 				int istart = j * width;
 				for (int i = 0; i < width; i++) {
-					if (color == PHOTOMETRIC_MINISWHITE) {
-						*gbuf[RLAYER]++ = UCHAR_MAX - (WORD)TIFFGetR(raster[istart + i]);
-					} else {
-						*gbuf[RLAYER]++ = (WORD)TIFFGetR(raster[istart + i]);
-					}
-					if ((nsamples == 3) || (nsamples == 4)) {
-						if (color == PHOTOMETRIC_MINISWHITE) {
-							*gbuf[GLAYER]++ = UCHAR_MAX - (WORD)TIFFGetG(raster[istart + i]);
-							*gbuf[BLAYER]++ = UCHAR_MAX - (WORD)TIFFGetB(raster[istart + i]);
-						} else {
-							*gbuf[GLAYER]++ = (WORD)TIFFGetG(raster[istart + i]);
-							*gbuf[BLAYER]++ = (WORD)TIFFGetB(raster[istart + i]);
-						}
+					*gbuf[RLAYER]++ = (WORD)TIFFGetR(raster[istart + i]);
+					if (nsamples >= 3) {
+						*gbuf[GLAYER]++ = (WORD)TIFFGetG(raster[istart + i]);
+						*gbuf[BLAYER]++ = (WORD)TIFFGetB(raster[istart + i]);
 					}
 				}
 			}
@@ -493,11 +481,16 @@ int readtif(const char *name, fits *fit, gboolean force_float, gboolean verbose)
 	switch(nbits){
 		case 8:
 			/* High level functions in readtif8bits: should read every 8-bit TIFF file */
-			retval = readtif8bits(tif, width, height, nsamples, color, &data);
+			retval = readtif8bits(tif, width, height, nsamples, &data);
 			break;
 
 		case 16:
-			retval = readtifstrip(tif, width, height, nsamples, color, &data);
+			if (sampleformat == SAMPLEFORMAT_IEEEFP) {
+				siril_log_error(_("Siril cannot read TIFF files with 16-bit floating point values, convert them to 32 bits first.\n"));
+				retval = OPEN_IMAGE_ERROR;
+			} else {
+				retval = readtifstrip(tif, width, height, nsamples, color, &data);
+			}
 			break;
 
 		case 32:
@@ -1343,16 +1336,39 @@ int readxisf(const char* name, fits *fit, gboolean force_float) {
 /********************* JPEG IMPORT AND EXPORT *********************/
 
 #ifdef HAVE_LIBJPEG
+/* the default error handler of libjpeg calls exit() */
+struct siril_jpeg_error {
+	struct jpeg_error_mgr mgr;	// must be the first
+	jmp_buf jump;
+};
+
+static void siril_jpeg_error_exit(j_common_ptr cinfo) {
+	struct siril_jpeg_error *err = (struct siril_jpeg_error *)cinfo->err;
+	char message[JMSG_LENGTH_MAX];
+	(*cinfo->err->format_message)(cinfo, message);
+	siril_log_error(_("JPEG error: %s\n"), message);
+	longjmp(err->jump, 1);
+}
+
 int readjpg(const char* name, fits *fit){
 	struct jpeg_decompress_struct cinfo;
-	struct jpeg_error_mgr jerr;
+	struct siril_jpeg_error jerr;
+	WORD *volatile data = NULL;
 
 	FILE *f = g_fopen(name, "rb");
 	if (f == NULL) {
 		siril_log_error(_("Sorry but Siril cannot open the file: %s.\n"), name);
 		return OPEN_IMAGE_ERROR;
 	}
-	cinfo.err = jpeg_std_error(&jerr);
+	cinfo.err = jpeg_std_error(&jerr.mgr);
+	jerr.mgr.error_exit = siril_jpeg_error_exit;
+	cinfo.mem = NULL;
+	if (setjmp(jerr.jump)) {
+		jpeg_destroy_decompress(&cinfo);
+		free(data);
+		fclose(f);
+		return OPEN_IMAGE_ERROR;
+	}
 	jpeg_create_decompress(&cinfo);
 	jpeg_stdio_src(&cinfo, f);
 
@@ -1365,9 +1381,10 @@ int readjpg(const char* name, fits *fit){
 	jpeg_start_decompress(&cinfo);
 
 	size_t npixels = (size_t)cinfo.output_width * cinfo.output_height;
-	WORD *data = malloc(npixels * sizeof(WORD) * 3);
+	data = malloc(npixels * sizeof(WORD) * 3);
 	if (!data) {
 		PRINT_ALLOC_ERR;
+		jpeg_destroy_decompress(&cinfo);
 		fclose(f);
 		return OPEN_IMAGE_ERROR;
 	}
@@ -1385,8 +1402,18 @@ int readjpg(const char* name, fits *fit){
 			 * offsets +1/+2 would over-read the scanline. Replicate the single
 			 * channel into R/G/B instead. */
 			WORD r = pJpegBuffer[0][cinfo.output_components * i + 0];
+			if (cinfo.output_components == 4) {
+				/* CMYK, that libjpeg doesn't convert. Adobe files are inverted */
+				const JSAMPLE *cmyk = pJpegBuffer[0] + 4 * i;
+				const int inv = cinfo.saw_Adobe_marker ? 0 : UCHAR_MAX;
+				const int k = abs(inv - cmyk[3]);
+				*buf[RLAYER]++ = abs(inv - cmyk[0]) * k / UCHAR_MAX;
+				*buf[GLAYER]++ = abs(inv - cmyk[1]) * k / UCHAR_MAX;
+				*buf[BLAYER]++ = abs(inv - cmyk[2]) * k / UCHAR_MAX;
+				continue;
+			}
 			*buf[RLAYER]++ = r;
-			if (cinfo.output_components >= 3) {
+			if (cinfo.output_components == 3) {
 				*buf[GLAYER]++ = pJpegBuffer[0][cinfo.output_components * i + 1];
 				*buf[BLAYER]++ = pJpegBuffer[0][cinfo.output_components * i + 2];
 			} else {
@@ -1410,16 +1437,24 @@ int readjpg(const char* name, fits *fit){
 	siril_log_message(_("JPEG ICC profile support unavailable, assuming sRGB.\n"));
 #endif
 
-	fclose(f);
+	const int nb_channels = cinfo.output_components >= 3 ? 3 : 1;
+	if (cinfo.output_components == 4 && EmbedBuffer) {
+		// this is the profile of the CMYK data
+		free(EmbedBuffer);
+		EmbedBuffer = NULL;
+		EmbedLen = 0;
+	}
+
 	jpeg_finish_decompress(&cinfo);
 	jpeg_destroy_decompress(&cinfo);
+	fclose(f);
 
 	clearfits(fit);
 
 	set_all_keywords_default(fit);
 
 	fit->bitpix = fit->orig_bitpix = BYTE_IMG;
-	if (cinfo.output_components == 1)
+	if (nb_channels == 1)
 		fit->naxis = 2;
 	else
 		fit->naxis = 3;
@@ -1427,7 +1462,7 @@ int readjpg(const char* name, fits *fit){
 	fit->ry = cinfo.output_height;
 	fit->naxes[0] = cinfo.output_width;
 	fit->naxes[1] = cinfo.output_height;
-	fit->naxes[2] = cinfo.output_components;
+	fit->naxes[2] = nb_channels;
 	fit->data = data;
 	fit->pdata[RLAYER] = fit->data;
 	fit->pdata[GLAYER] = fit->data + npixels;
@@ -1447,15 +1482,18 @@ int readjpg(const char* name, fits *fit){
 			basename, fit->naxes[2], fit->rx, fit->ry);
 	g_free(basename);
 
-	return cinfo.output_components;
+	return nb_channels;
 }
 
 int savejpg(const char *name, fits *fit, int quality, gboolean verbose) {
 	struct jpeg_compress_struct cinfo;    // Basic info for JPEG properties.
-	struct jpeg_error_mgr jerr;           // In case of error.
+	struct siril_jpeg_error jerr;         // In case of error.
 
 	//## ALLOCATE AND INITIALIZE JPEG COMPRESSION OBJECT
-	cinfo.err = jpeg_std_error(&jerr);
+	cinfo.err = jpeg_std_error(&jerr.mgr);
+	jerr.mgr.error_exit = siril_jpeg_error_exit;
+	if (setjmp(jerr.jump))	// until the file is opened
+		return 1;
 	jpeg_create_compress(&cinfo);
 
 	char *filename = strdup(name);
@@ -1467,6 +1505,7 @@ int savejpg(const char *name, fits *fit, int quality, gboolean verbose) {
 	FILE *f = g_fopen(filename, "wb");
 	if (f == NULL) {
 		siril_log_error(_("Siril cannot create JPG file.\n"));
+		jpeg_destroy_compress(&cinfo);
 		free(filename);
 		return 1;
 	}
@@ -1485,6 +1524,7 @@ int savejpg(const char *name, fits *fit, int quality, gboolean verbose) {
 	void *dest = NULL;
 	JOCTET *profile = NULL;
 	unsigned int profile_len = 0;
+	int retval = 0;
 	cmsHTRANSFORM save_transform = NULL;
 	if (fit->color_managed && fit->icc_profile) {
 		void *buf = NULL;
@@ -1557,13 +1597,13 @@ int savejpg(const char *name, fits *fit, int quality, gboolean verbose) {
 		if (save_transform) { // save_transform will be NULL if saving in the current image colorspace
 			cmsDoTransformLineStride(save_transform, buf, dest, fit->rx, fit->ry, bytesperline, bytesperline, bytesperplane, bytesperplane);
 			cmsDeleteTransform(save_transform);
+			gbuf[0] = (WORD*) dest;
+			gbuf[1] = (WORD*) dest + npixels;
+			gbuf[2] = (WORD*) dest + 2 * npixels;
+			gbuff[0] = (float*) dest;
+			gbuff[1] = (float*) dest + npixels;
+			gbuff[2] = (float*) dest + 2 * npixels;
 		}
-		gbuf[0] = (WORD*) dest;
-		gbuf[1] = (WORD*) dest + npixels;
-		gbuf[2] = (WORD*) dest + 2 * npixels;
-		gbuff[0] = (float*) dest;
-		gbuff[1] = (float*) dest + npixels;
-		gbuff[2] = (float*) dest + 2 * npixels;
 	} else if (com.pref.icc.default_to_srgb) { // Default for non-color managed files is to assume sRGB but there is a preference for this
 		profile = get_icc_profile_data(fit->naxes[2] == 1 ? com.icc.mono_out : com.icc.srgb_out, &profile_len);
 	}
@@ -1609,6 +1649,19 @@ int savejpg(const char *name, fits *fit, int quality, gboolean verbose) {
 		}
 	}
 	//## START COMPRESSION:
+	if (setjmp(jerr.jump)) {	// write errors for example
+		gui_iface.set_progress(PROGRESS_RESET, NULL);
+		siril_log_error(_("Could not save the file %s\n"), filename);
+		jpeg_destroy_compress(&cinfo);
+		fclose(f);
+		if (g_unlink(filename))
+			siril_log_debug("g_unlink() failed\n");
+		free(image_buffer);
+		free(filename);
+		free(profile);
+		free(dest);
+		return 1;
+	}
 	jpeg_start_compress(&cinfo, TRUE);
 
 	// Write the ICC profile, if the image is color managed
@@ -1637,17 +1690,19 @@ int savejpg(const char *name, fits *fit, int quality, gboolean verbose) {
 
 	//## FINISH COMPRESSION AND CLOSE FILE:
 	jpeg_finish_compress(&cinfo);
-
-	fclose(f);
+	if (fclose(f)) {
+		siril_log_error(_("Could not save the file %s\n"), filename);
+		retval = 1;
+	}
 	jpeg_destroy_compress(&cinfo);
 	free(image_buffer);
-	if (verbose)
+	if (verbose && !retval)
 		siril_log_message(_("Saving JPG: file %s, quality=%d%%, %ld layer(s), %ux%u pixels\n"),
 						filename, quality, fit->naxes[2], fit->rx, fit->ry);
 	free(filename);
 	free(profile);
 	free(dest);
-	return OPEN_IMAGE_OK;
+	return retval;
 }
 
 #endif	// HAVE_LIBJPEG
@@ -1809,6 +1864,7 @@ int readpng(const char *name, fits* fit) {
 	switch (color_type) {
 	case PNG_COLOR_TYPE_RGB_ALPHA:
 	case PNG_COLOR_TYPE_RGB:
+	case PNG_COLOR_TYPE_PALETTE:	// converted to RGB
 		nbplanes = 3;
 		break;
 	case PNG_COLOR_TYPE_GRAY_ALPHA:
@@ -1838,7 +1894,7 @@ int readpng(const char *name, fits* fit) {
 			fit->naxis = 2;
 		else
 			fit->naxis = 3;
-		fit->bitpix = (bit_depth == 8 ? BYTE_IMG : USHORT_IMG);
+		fit->bitpix = (bit_depth == 16 ? USHORT_IMG : BYTE_IMG); // lower depths are expanded to 8
 		fit->type = DATA_USHORT;
 		fit->orig_bitpix = fit->bitpix;
 		fit->data = data;
@@ -2798,7 +2854,7 @@ int readheif(const char* name, fits *fit, gboolean interactive){
 	WORD *data = NULL;
 	unsigned int nchannels = has_alpha ? 4 : 3;
 
-	data = malloc(height * width * 3 * sizeof(WORD));
+	data = malloc(npixels * 3 * sizeof(WORD));
 	if (!data) {
 		PRINT_ALLOC_ERR;
 		heif_image_handle_release(handle);
@@ -2811,46 +2867,22 @@ int readheif(const char* name, fits *fit, gboolean interactive){
 
 	gboolean threaded = !processing_in_worker_thread();
 
-	if (bit_depth > 8) { /* high bit depth */
-		const float scale = bit_depth == 10 ? 1023.f : bit_depth == 12 ? 4095.f : 65535.f;
-		WORD *buf[3] = { data, data + npixels, data + npixels * 2 };
-		const uint16_t *src = (const uint16_t*) udata;
+	/* rows can be padded: stride is the size of a row in bytes */
+	const float scale = bit_depth > 8 ? USHRT_MAX_SINGLE / (float)((1 << bit_depth) - 1) : 1.f;
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (threaded)
+#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (threaded) reduction(&&:mono)
 #endif
-		for (int row = 0; row < height; row += stride) {
-			int nrow = (row + stride > height ? height - row : stride);
-			WORD r, g, b;
-			for (int i = 0; i < width * nrow; i++) {
-				r = (int) ( ( (float) (0x0fff & (src[i * nchannels + RLAYER]))  / scale) * 65535.0f + 0.5f);
-				g = (int) ( ( (float) (0x0fff & (src[i * nchannels + GLAYER]))  / scale) * 65535.0f + 0.5f);
-				b = (int) ( ( (float) (0x0fff & (src[i * nchannels + BLAYER]))  / scale) * 65535.0f + 0.5f);
-				*buf[RLAYER]++ = r;
-				*buf[GLAYER]++ = g;
-				*buf[BLAYER]++ = b;
-				if (mono && !(r == g && r == b && g == b))
-					mono = FALSE;
+	for (int row = 0; row < height; row++) {
+		const uint8_t *src8 = udata + (size_t)row * stride;
+		const uint16_t *src16 = (const uint16_t*) src8;
+		WORD *dst = data + (size_t)row * width;
+		for (int i = 0; i < width; i++) {
+			WORD px[3];
+			for (int c = 0; c < 3; c++) {
+				px[c] = bit_depth > 8 ? roundf_to_WORD(src16[i * nchannels + c] * scale) : src8[i * nchannels + c];
+				dst[i + c * npixels] = px[c];
 			}
-		}
-	} else {
-		WORD *buf[3] = { data, data + npixels, data + npixels * 2 };
-		unsigned int nchannels = has_alpha ? 4 : 3;
-#ifdef _OPENMP
-#pragma omp parallel for num_threads(com.max_thread) schedule(static) if (threaded)
-#endif
-		for (int row = 0; row < height; row += stride) {
-			int nrow = (row + stride > height ? height - row : stride);
-			WORD r, g, b;
-			for (int i = 0; i < width * nrow; i++) {
-				r = udata[i * nchannels + RLAYER];
-				g = udata[i * nchannels + GLAYER];
-				b = udata[i * nchannels + BLAYER];
-				*buf[RLAYER]++ = r;
-				*buf[GLAYER]++ = g;
-				*buf[BLAYER]++ = b;
-				if (mono && !(r == g && r == b && g == b))
-					mono = FALSE;
-			}
+			mono = mono && px[0] == px[1] && px[0] == px[2];
 		}
 	}
 
@@ -2929,7 +2961,7 @@ int readjxl(const char* name, fits *fit) {
 			&icc_profile, &icc_profile_length, &internal_icc_profile,
 			&internal_icc_profile_length)) {
 		siril_log_debug("Error while decoding the jxl file\n");
-		return 1;
+		return OPEN_IMAGE_ERROR;
 	}
 	siril_log_debug("Image decoded as %d bits per pixel\n", bitdepth);
 	clearfits(fit);
@@ -3035,6 +3067,17 @@ int savejxl(const char *name, fits *fit, int effort, double quality, gboolean fo
 	int bitdepth;
 	if (interleave(fit, max_bitdepth, &buffer, &bitdepth, FALSE)) {
 		siril_log_error(_("Error interleaving image\n"));
+		free(filename);
+		return 1;
+	}
+	if (bitdepth == 32) {
+		// libjxl can crash with those
+		float *fbuffer = (float *)buffer;
+		size_t nbdata = (size_t)fit->rx * fit->ry * fit->naxes[2];
+		for (size_t i = 0; i < nbdata; i++) {
+			if (!isfinite(fbuffer[i]))
+				fbuffer[i] = 0.f;
+		}
 	}
 
 	uint32_t profile_len = 0;
@@ -3141,7 +3184,7 @@ int savejxl(const char *name, fits *fit, int effort, double quality, gboolean fo
 		cmsDeleteTransform(save_transform);
 	}
 	uint8_t *compressed = NULL;
-	size_t compressed_length;
+	size_t compressed_length = 0;
 
 	if (quality == 100.0)
 		siril_log_message(_("Saving JPEG XL: file %s, lossless, effort=%d %ld layer(s), %ux%u pixels, bit depth: %d\n"),
@@ -3154,20 +3197,26 @@ int savejxl(const char *name, fits *fit, int effort, double quality, gboolean fo
 	 * report a real fraction: mark the bar pulsating for the duration of the
 	 * blocking encode. */
 	gui_iface.set_progress(PROGRESS_PULSATE, _("Encoding JPEG XL"));
-	EncodeJpegXlOneshotWrapper(buffer, fit->rx,
+	int retval = EncodeJpegXlOneshotWrapper(buffer, fit->rx,
 					fit->ry, fit->naxes[2], bitdepth,
 					&compressed, &compressed_length, effort,
 					quality, profile, profile_len);
 	gui_iface.set_progress(PROGRESS_DONE, NULL);
 
-	siril_log_info(_("Save complete.\n"));
 	GError *error = NULL;
-	g_file_set_contents(name, (const gchar *) compressed, compressed_length, &error);
+	if (retval)
+		siril_log_error(_("JPEG XL encoding failed\n"));
+	else if (!g_file_set_contents(filename, (const gchar *) compressed, compressed_length, &error)) {
+		siril_log_error(_("Could not save the file %s: %s\n"), filename, error->message);
+		g_error_free(error);
+		retval = 1;
+	}
+	else siril_log_info(_("Save complete.\n"));
 	free(buffer);
 	free(compressed);
+	free(profile);
 	free(filename);
-	g_error_free(error);
-	return OPEN_IMAGE_OK;
+	return retval;
 }
 
 #endif

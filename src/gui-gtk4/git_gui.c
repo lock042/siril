@@ -333,7 +333,7 @@ static void on_row_activated(GtkColumnView *cv, guint position, gpointer user_da
 		g_free(contents);
 	} else {
 		gchar *msg = g_strdup_printf(_("Error loading script contents: %s\n"), tmpscriptpath);
-		siril_log_error(msg);
+		siril_log_error("%s", msg);
 		siril_message_dialog(GTK_MESSAGE_ERROR, _("Error"), msg);
 		g_free(msg);
 	}

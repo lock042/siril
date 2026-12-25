@@ -336,37 +336,25 @@ static void remix_histo_startup_right() {
 	}
 }
 
+static void clear_remix_histograms(gsl_histogram **histograms) {
+	for (int i = 0; i < RGB_VPORT; i++) {
+		if (histograms[i])
+			gsl_histogram_free(histograms[i]);
+		histograms[i] = NULL;
+	}
+}
+
 void close_histograms(gboolean clear_left, gboolean clear_right) {
 	params_histo_left = (ght_params) { 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, STRETCH_PAYNE_NORMAL, COL_INDEP, TRUE, TRUE, TRUE };
 	params_histo_right = (ght_params) { 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, STRETCH_PAYNE_NORMAL, COL_INDEP, TRUE, TRUE, TRUE };
 
 	if (clear_left) {
-		if (remix_histlayers_left[0]) {
-			for (int i = 0; i < gfit->naxes[2]; i++) {
-				gsl_histogram_free(remix_histlayers_left[i]);
-				remix_histlayers_left[i] = NULL;
-			}
-		}
-		if (remix_histlayers_backup_left[0]) {
-			for (int i = 0; i < gfit->naxes[2]; i++) {
-				gsl_histogram_free(remix_histlayers_backup_left[i]);
-				remix_histlayers_backup_left[i] = NULL;
-			}
-		}
+		clear_remix_histograms(remix_histlayers_left);
+		clear_remix_histograms(remix_histlayers_backup_left);
 	}
 	if (clear_right) {
-		if (remix_histlayers_right[0]) {
-			for (int i = 0; i < gfit->naxes[2]; i++) {
-				gsl_histogram_free(remix_histlayers_right[i]);
-				remix_histlayers_right[i] = NULL;
-			}
-		}
-		if (remix_histlayers_backup_right[0]) {
-			for (int i = 0; i < gfit->naxes[2]; i++) {
-				gsl_histogram_free(remix_histlayers_backup_right[i]);
-				remix_histlayers_backup_right[i] = NULL;
-			}
-		}
+		clear_remix_histograms(remix_histlayers_right);
+		clear_remix_histograms(remix_histlayers_backup_right);
 	}
 }
 /////////////////////////
@@ -457,6 +445,34 @@ int imoper_scaled(fits *a, fits *b, image_operator oper, float factor) {
 	return 0;
 }
 
+static void combine_mono(void) {
+	const size_t npixels = gfit->naxes[0] * gfit->naxes[1];
+	const float norm = USHRT_MAX_SINGLE;
+	const float invnorm = 1.f / norm;
+	if (gfit->type == DATA_FLOAT) {
+		for (size_t i = 0 ; i < npixels ; i++)
+			gfit->fdata[i] = fit_left_calc.fdata[i] + fit_right_calc.fdata[i] - fit_left_calc.fdata[i] * fit_right_calc.fdata[i];
+	} else {
+		for (size_t i = 0 ; i < npixels ; i++)
+			gfit->data[i] = roundf_to_WORD(norm * (1.f - (1.f - (fit_left_calc.data[i]*invnorm))*(1.f - (fit_right_calc.data[i]*invnorm))));
+	}
+}
+
+/* The result of 16-bit images is 32-bit once two of them have been combined */
+static void copy_side_to_result(const fits *side) {
+	const size_t ndata = gfit->naxes[0] * gfit->naxes[1] * gfit->naxes[2];
+	if (gfit->type == DATA_FLOAT) {
+		if (side->type == DATA_FLOAT) {
+			memcpy(gfit->fdata, side->fdata, ndata * sizeof(float));
+		} else {
+			for (size_t i = 0; i < ndata; i++)
+				gfit->fdata[i] = ushort_to_float_range(side->data[i]);
+		}
+	} else if (side->type == DATA_USHORT) {
+		memcpy(gfit->data, side->data, ndata * sizeof(WORD));
+	}
+}
+
 int remixer() {
 	// Processing chain
 	// (applies to each side)
@@ -467,7 +483,7 @@ int remixer() {
 	// Renormalize to [0,1]
 
 	// Are we allowed to proceed?
-	if(!permit_calculation)
+	if (!permit_calculation || (!left_loaded && !right_loaded))
 		return 1;
 
 	params_left = (ght_params) { leftB, leftD, leftLP, leftSP, leftHP, leftBP, type_left, colour_left, TRUE, TRUE, TRUE, clip_mode };
@@ -500,58 +516,20 @@ int remixer() {
 
 	// Combine images together
 
-	const size_t ndata = gfit->naxes[0] * gfit->naxes[1] * gfit->naxes[2];
-	if (gfit->data)
-		memset(gfit->data, 0, ndata * sizeof(WORD));
-	if (gfit->fdata)
-		memset(gfit->fdata, 0, ndata * sizeof(float));
-
-	size_t npixels = gfit->naxes[0] * gfit->naxes[1];
-	const float norm = USHRT_MAX_SINGLE;
-	const float invnorm = 1.f / norm;
-	if (gfit->naxes[2] == 1) {
-		switch (gfit->type) {
-			case DATA_FLOAT:
-				if (gfit->fdata) {
-					for (size_t i = 0 ; i < npixels ; i++) {
-						gfit->fdata[i] = fit_left_calc.fdata[i] + fit_right_calc.fdata[i] - fit_left_calc.fdata[i] * fit_right_calc.fdata[i];
-					}
-				}
-				break;
-			case DATA_USHORT:
-				if (gfit->data) {
-					for (size_t i = 0 ; i < npixels ; i++) {
-						gfit->data[i] = roundf_to_WORD(norm * (1.f - (1.f - (fit_left_calc.data[i]*invnorm))*(1.f - (fit_right_calc.data[i]*invnorm))));
-					}
-				}
-				break;
-			default:
-				break;
-		}
+	/* screen() replaces the buffer of a 16-bit result, that the display may be
+	 * reading */
+	gui_iface.set_suppress_redraws(TRUE);
+	g_rw_lock_writer_lock(&gfit->rwlock);
+	if (left_loaded && right_loaded) {
+		if (gfit->naxes[2] == 1 && gfit->type == fit_left_calc.type)
+			combine_mono();
+		else
+			screen(&fit_left_calc, &fit_right_calc, gfit, !com.pref.force_16bit, com.max_thread);
 	} else {
-		switch (gfit->type) {
-			case DATA_FLOAT:
-				if (left_loaded && !right_loaded) {
-					memcpy(gfit->fdata, fit_left_calc.fdata, npixels * 3 * sizeof(float));
-				} else if (right_loaded && !left_loaded) {
-					memcpy(gfit->fdata, fit_right_calc.fdata, npixels * 3 * sizeof(float));
-				} else {
-					screen(&fit_left_calc, &fit_right_calc, gfit, !com.pref.force_16bit, com.max_thread);
-				}
-				break;
-			case DATA_USHORT:
-				if (left_loaded && !right_loaded) {
-					memcpy(gfit->data, fit_left_calc.data, npixels * 3 * sizeof(WORD));
-				} else if (right_loaded && !left_loaded) {
-					memcpy(gfit->data, fit_right_calc.data, npixels * 3 * sizeof(WORD));
-				} else {
-					screen(&fit_left_calc, &fit_right_calc, gfit, !com.pref.force_16bit, com.max_thread);
-				}
-				break;
-			default:
-				break;
-		}
+		copy_side_to_result(left_loaded ? &fit_left_calc : &fit_right_calc);
 	}
+	g_rw_lock_writer_unlock(&gfit->rwlock);
+	gui_iface.set_suppress_redraws(FALSE);
 
 	notify_gfit_data_modified();
 	gfit_modified_update_gui();
@@ -656,6 +634,12 @@ void apply_remix_cancel() {
 		close_single_image();
 	}
 	set_cursor_waiting(FALSE);
+}
+
+/* The image that receives the result is gone, and the next one is not ours */
+void remixer_image_closed(void) {
+	if ((left_loaded || right_loaded) && gtk_widget_get_visible(lookup_widget("dialog_star_remix")))
+		remixer_close();
 }
 
 /*** callbacks **/
@@ -815,6 +799,8 @@ void on_remix_reset_right_clicked(GtkButton *button, gpointer user_data) {
 }
 
 void on_remix_apply_left_clicked(GtkButton *button, gpointer user_data) {
+	if (!left_loaded)
+		return;
 	switch (fit_left.type) {
 		case DATA_FLOAT:
 			memcpy(fit_left.fdata, fit_left_calc.fdata, fit_left.rx * fit_left.ry * fit_left.naxes[2] * sizeof(float));
@@ -836,6 +822,8 @@ void on_remix_apply_left_clicked(GtkButton *button, gpointer user_data) {
 }
 
 void on_remix_apply_right_clicked(GtkButton *button, gpointer user_data) {
+	if (!right_loaded)
+		return;
 	switch (fit_right.type) {
 		case DATA_FLOAT:
 			memcpy(fit_right.fdata, fit_right_calc.fdata, fit_right.rx * fit_right.ry * fit_right.naxes[2] * sizeof(float));
@@ -1095,7 +1083,6 @@ static void remix_apply_left_file(const gchar *filename) {
 		siril_message_dialog( GTK_MESSAGE_ERROR, _("Error: image could not be loaded"),
 			_("Image loading failed"));
 		/* GTK4: gtk_file_chooser_unselect_all removed */;
-		right_loaded = FALSE;
 		return;
 	}
 	if (right_loaded) {
@@ -1299,11 +1286,11 @@ void on_eyedropper_SP_left_clicked(GtkButton *button, gpointer user_data) {
 	leftSP = (float) ref;
 	if (leftSP < leftLP) {
 		gtk_spin_button_set_value(spin_remix_LP_left, (double) leftSP);
-		rightLP = rightSP;
+		leftLP = leftSP;
 	}
 	if (leftSP > leftHP) {
 		gtk_spin_button_set_value(spin_remix_HP_left, (double) leftSP);
-		rightHP = rightSP;
+		leftHP = leftSP;
 	}
 	gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_remix_SP_left")),leftSP);
 	left_changed = TRUE;
