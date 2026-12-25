@@ -1728,8 +1728,15 @@ Test(nde_replay_deconvolution, golden_deconvolution_with_a_flipped_psf) {
 	install_varying_psf(1, BOTTOM_UP);
 	cr_assert_eq(apply_op_real(&op_desc_deconvolve, varying_deconvolution(PSF_PREVIOUS)), 0);
 
-	/* a bottom-up PSF has replaced it since */
-	install_varying_psf(1, BOTTOM_UP);
+	/* a bottom-up PSF has replaced it since: not made by install_varying_psf(), which
+	 * uses the same function as the replay */
+	strcpy(f->keywords.row_order, "BOTTOM-UP");
+	estk_data *d = varying_deconvolution(PSF_MANUAL);
+	cr_assert(reserve_thread());	// clears the cancel flag, see replay_current_chain()
+	cr_assert_eq(GPOINTER_TO_INT(estimate_only(d)), 0);
+	unreserve_thread();
+	free_estk_data(d);
+	strcpy(f->keywords.row_order, "TOP-DOWN");
 	fits *result = replay_current_chain(1);
 	assert_pixels_bit_exact(result, gfit, "deconvolution, flipped PSF");
 	reset_conv_kernel();
