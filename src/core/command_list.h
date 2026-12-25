@@ -168,7 +168,7 @@ static command commands[] = {
 	{"mask_fmul", 1, "mask_fmul factor", process_mask_fmul, STR_FMUL_MASK, TRUE, REQ_CMD_SINGLE_IMAGE},
 	{"mask_from_channel", 1, "mask_from_channel -channel= {-bitdepth=} {-invert} {-autostretch} {\"-filename=\"} {-layermask=<id|\"name\">}", process_mask_from_channel, STR_MASK_FROM_CHANNEL, TRUE, REQ_CMD_SINGLE_IMAGE},
 	{"mask_from_color", 4, "mask_from_color -cr= -cg= -cb= -tol=  {-lum_min} {-lum_max} {-fr} {-invert} {-bitdepth=} {-layermask=<id|\"name\">}", process_mask_from_color, STR_MASK_FROM_COLOR, TRUE, REQ_CMD_SINGLE_IMAGE},
-	{"mask_from_lum", 1, "mask_from_lum {-even} {-human} {-rw=} {-gw=} {-bw=} {-invert} {-autostretch} {\"-filename=\"} {-bitdepth=} {-layermask=<id|\"name\">}", process_mask_from_channel, STR_MASK_FROM_LUM, TRUE, REQ_CMD_SINGLE_IMAGE},
+	{"mask_from_lum", 0, "mask_from_lum {-even} {-human} {-rw=} {-gw=} {-bw=} {-invert} {-autostretch} {\"-filename=\"} {-bitdepth=} {-layermask=<id|\"name\">}", process_mask_from_lum, STR_MASK_FROM_LUM, TRUE, REQ_CMD_SINGLE_IMAGE},
 	{"mask_from_stars", 1, "mask_from_stars channel -r= {-invert} {-feather=} {-bitdepth=} {-layermask=<id|\"name\">}", process_mask_from_stars, STR_MASK_FROM_STARS, TRUE, REQ_CMD_SINGLE_IMAGE},
 	{"mask_invert", 0, "mask_invert", process_invert_mask, STR_INVERT_MASK, TRUE, REQ_CMD_SINGLE_IMAGE},
 	{"mask_threshold", 1, "mask_threshold {-lo=} {-hi=} {-fr=}", process_mask_threshold, STR_MASK_THRESHOLD, TRUE, REQ_CMD_SINGLE_IMAGE},
@@ -248,7 +248,7 @@ static command commands[] = {
 						"seqapplyreg sequencename ... [-drizzle [-pixfrac=] [-kernel=] [-flat=]]\n"
 						"seqapplyreg sequencename ... [-filter-fwhm=value[%|k]] [-filter-wfwhm=value[%|k]] [-filter-round=value[%|k]] [-filter-bkg=value[%|k]] [-filter-nbstars=value[%|k]] [-filter-quality=value[%|k]] [-filter-incl[uded]]", process_seq_applyreg, STR_SEQAPPLYREG, TRUE, REQ_CMD_NO_THREAD},
 	{"seqatrous", 3, "seqatrous sequencename nbr_layers type [c1 c2 c3 ...] [-anscombe] [-denoise] [-bishrink|-threshold] [-soft|-hard] [-perband] [-k=value] [-f1=value ... -f6=value] [-prefix=]", process_seqatrous, STR_SEQATROUS CMD_CAT(ATROUS) STR_ATROUS, TRUE, REQ_CMD_NONE},
-	{"seqccm", 2, "seqccm sequencename [-prefix=]", process_ccm, STR_SEQCCM CMD_CAT(CCM) STR_CCM, TRUE, REQ_CMD_NONE},
+	{"seqccm", 10, "seqccm sequencename m00 m01 m02 m10 m11 m12 m20 m21 m22 [gamma] [-prefix=]", process_ccm, STR_SEQCCM CMD_CAT(CCM) STR_CCM, TRUE, REQ_CMD_NONE},
 	{"seqclean", 1, "seqclean sequencename [-reg] [-stat] [-sel]", process_seq_clean, STR_SEQCLEAN, TRUE, REQ_CMD_NONE},
 	{"seqcosme", 2, "seqcosme sequencename [filename].lst [-prefix=]", process_seq_cosme, STR_SEQCOSME CMD_CAT(COSME) STR_COSME, TRUE, REQ_CMD_NONE},
 	{"seqcosme_cfa", 2, "seqcosme_cfa sequencename [filename].lst [-prefix=]", process_seq_cosme, STR_SEQCOSME_CFA CMD_CAT(COSME_CFA) STR_COSME_CFA, TRUE, REQ_CMD_NONE},

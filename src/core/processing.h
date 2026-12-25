@@ -293,6 +293,7 @@ void destroy_any_args(void *obj);
  * worker (the curves stage stack) and must reproduce the same masked result.
  * No-op when @fit carries no mask data. */
 void blend_fits_with_mask(fits *fit, fits *orig);
+void free_generic_mask_args(struct generic_mask_args *args);
 gpointer generic_sequence_worker(gpointer p);
 gboolean end_generic_sequence(gpointer p);
 

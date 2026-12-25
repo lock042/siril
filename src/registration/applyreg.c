@@ -339,6 +339,7 @@ static void compute_Hmax(Homography *Himg, Homography *Href, int src_rx_in, int 
 int apply_reg_prepare_hook(struct generic_seq_args *args) {
 	struct star_align_data *sadata = args->user;
 	struct registration_args *regargs = sadata->regargs;
+	new_ref_index = -1;	// unknown until the reference is processed
 
 	fits fit = { 0 };
 
@@ -736,6 +737,12 @@ int apply_reg_finalize_hook(struct generic_seq_args *args) {
 		}
 	}
 	if (!args->retval) {
+		// the images that failed are removed below, which shifts the reference
+		int failed_before_ref = 0;
+		for (int i = 0; i < new_ref_index; i++)
+			if (!sadata->success[i])
+				failed_before_ref++;
+		new_ref_index -= failed_before_ref;
 		if (failed) {
 			// regargs->imgparam and regargs->regparam may have holes caused by images
 			// that failed to be registered - compact them
@@ -748,7 +755,8 @@ int apply_reg_finalize_hook(struct generic_seq_args *args) {
 				}
 			}
 		}
-		seq_finalize_hook(args);
+		if (seq_finalize_hook(args))
+			args->retval = 1;
 	} else {
 		regargs->new_total = 0;
 
@@ -788,7 +796,7 @@ int apply_reg_finalize_hook(struct generic_seq_args *args) {
 	else {
 		siril_log_message(_("Transformation aborted.\n"));
 	}
-	return regargs->new_total == 0;
+	return args->retval || regargs->new_total == 0;
 }
 
 /* this function is called by both:

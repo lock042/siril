@@ -209,12 +209,22 @@ gboolean siril_allocate_shm(void** shm_ptr_ptr,
 		return FALSE;
 	}
 	off_t aligned_size = (total_bytes + page_size - 1) & ~(page_size - 1);
-	printf("SHM allocation: Original size: %zu, Aligned size: %" G_GOFFSET_FORMAT ", Page size: %ld\n",
+	siril_log_debug("SHM allocation: Original size: %zu, Aligned size: %" G_GOFFSET_FORMAT ", Page size: %ld\n",
 		   total_bytes, aligned_size, page_size);
 
 	siril_log_debug("Truncating shm file to %lu bytes\n", total_bytes);
 
 	// Truncate to ensure exact size
+#ifdef __linux__
+	// really allocate it: writing to it would otherwise kill us if /dev/shm is full
+	int alloc_error = posix_fallocate(*fd, 0, aligned_size);
+	if (alloc_error) {
+		siril_log_error(_("Failed to set shared memory size (total_bytes: %ld): %s\n"), (long) aligned_size, strerror(alloc_error));
+		close(*fd);
+		shm_unlink(shm_name_ptr);
+		return FALSE;
+	}
+#endif
 	if (ftruncate(*fd, aligned_size) == -1) {
 		siril_log_error(_("Failed to set shared memory size (total_bytes: %ld): %s\n"), aligned_size, strerror(errno));
 		close(*fd);
@@ -557,7 +567,9 @@ shared_memory_info_t* handle_rawdata_request(Connection *conn, void* data, size_
 	return info;
 }
 
-gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* payload, size_t payload_length) {
+/* If answer_success is FALSE only the failures are answered, the caller has something
+ * else to do before. */
+gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* payload, size_t payload_length, gboolean answer_success) {
 	if (fit == gfit && !conn->thread_claimed) {
 		const char* error_msg = _("Processing thread is not claimed: unable to update the current image. "
 								"This is a script error: claim_thread() has either not been called or has failed, or "
@@ -815,7 +827,7 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 	// In all cases we have now finished with the shm and closed and unlinked it.
 	// On receipt of the response, python will also close and unlink the shm in its
 	// finally: block.
-	return send_response(conn, STATUS_OK, NULL, 0);
+	return !answer_success || send_response(conn, STATUS_OK, NULL, 0);
 }
 
 gboolean handle_set_image_mask_request(Connection *conn, fits *fit, incoming_image_info_t* info) {
@@ -1273,6 +1285,9 @@ gboolean handle_save_image_file_request(Connection *conn, const char* payload, s
 		close(data_fd);
 #endif
 		siril_log_debug("Error parsing FITS header in save_image_to_file()\n");
+		const char* error_msg = _("Error: could not parse FITS header string");
+		if (!send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg)))
+			siril_log_debug("Error in send_response\n");
 		return FALSE;
 	}
 
@@ -1286,8 +1301,8 @@ gboolean handle_save_image_file_request(Connection *conn, const char* payload, s
 
 
 	// Save the fit structure to disk using info->filename
-	savefits(info->filename, &fit);
 	siril_log_debug("Saving image to file: %s\n", info->filename);
+	int save_failed = savefits(info->filename, &fit);
 
 	// Cleanup shared memory
 #ifdef _WIN32
@@ -1305,6 +1320,12 @@ gboolean handle_save_image_file_request(Connection *conn, const char* payload, s
 	// Cleanup fit structure
 	clearfits(&fit);
 
+	if (save_failed) {
+		const char* error_msg = _("Error: could not save the image");
+		if (!send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg)))
+			siril_log_debug("Error in send_response\n");
+		return FALSE;
+	}
 	return send_response(conn, STATUS_OK, NULL, 0);
 }
 
@@ -1628,7 +1649,7 @@ gboolean handle_set_image_header_request(Connection* conn, const incoming_image_
 	g_free(header);
 	if (header_parse_failed) {
 		const char* error_msg = _("Error: could not parse FITS header string");
-		if (send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg)))
+		if (!send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg)))
 			siril_log_debug("Error in send_response()\n");
 		goto cleanup;
 	}
@@ -1646,7 +1667,7 @@ cleanup:
 	close(fd);
 	#endif
 
-	return send_response(conn, STATUS_OK, NULL, 0);
+	return header_parse_failed ? FALSE : send_response(conn, STATUS_OK, NULL, 0);
 }
 
 gboolean handle_set_iccprofile_request(Connection* conn, const incoming_image_info_t* info) {
@@ -3270,7 +3291,7 @@ void rebuild_venv() {
 	g_free(venv_path);
 	g_free(user_module_path);
 	if (error) {
-		siril_log_error(error->message);
+		siril_log_error("%s", error->message);
 		g_error_free(error);
 	}
 	if (error2) {

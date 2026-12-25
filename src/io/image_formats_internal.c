@@ -201,6 +201,47 @@ static void get_image_size(BYTE *header, unsigned long *width,
 	}
 }
 
+/* The pixels of 8-bit BMP files are indices in a palette. Returns the pixels as 24-bit
+ * data, or NULL with is_grey set if the palette is the usual one of grey images, with
+ * which the indices are the values. */
+static unsigned char *bmp_expand_palette(FILE *file, const BYTE *header, const unsigned char *buf,
+		size_t width, size_t height, gboolean *is_grey) {
+	guint32 info_size, colors = 0;
+	BYTE palette[256][4] = { { 0 } };
+	*is_grey = FALSE;
+	memcpy(&info_size, header + 14, 4);
+	const size_t entry = info_size == 12 ? 3 : 4;
+	if (info_size >= 40)
+		memcpy(&colors, header + 46, 4);
+	if (colors == 0 || colors > 256)
+		colors = 256;
+	if (fseek(file, 14L + info_size, SEEK_SET) == -1)
+		return NULL;
+	for (guint32 i = 0; i < colors; i++) {
+		if (fread(palette[i], 1, entry, file) != entry)
+			return NULL;
+	}
+	gboolean identity = TRUE;
+	for (guint32 i = 0; i < colors && identity; i++)
+		identity = palette[i][0] == i && palette[i][1] == i && palette[i][2] == i;
+	if (identity) {
+		*is_grey = TRUE;
+		return NULL;
+	}
+
+	const size_t in_line = (width + 3) / 4 * 4, out_line = (width * 3 + 3) / 4 * 4;
+	unsigned char *out = calloc(height, out_line);
+	if (!out) {
+		PRINT_ALLOC_ERR;
+		return NULL;
+	}
+	for (size_t y = 0; y < height; y++) {
+		for (size_t x = 0; x < width; x++)
+			memcpy(out + y * out_line + x * 3, palette[buf[y * in_line + x]], 3);
+	}
+	return out;
+}
+
 /* reads a BMP image at filename `name', and stores it into the fit argument */
 int readbmp(const char *name, fits *fit) {
 	BYTE header[256];
@@ -223,7 +264,16 @@ int readbmp(const char *name, fits *fit) {
 		return -1;
 	}
 
-	/*	memcpy(&compression, header + 30, 4);*/
+	guint32 info_size, compression = 0;
+	memcpy(&info_size, header + 14, 4);
+	if (info_size >= 40)
+		memcpy(&compression, header + 30, 4);
+	if (compression != 0 && compression != 3 && compression != 6) {	// not raw pixels
+		siril_log_error(_("Sorry but Siril cannot "
+					"open this kind of BMP. Try to convert it before.\n"));
+		fclose(file);
+		return -1;
+	}
 
 	get_image_size(header, &width, &height);
 	if (width < 1 || height < 1 || width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM) {
@@ -257,6 +307,21 @@ int readbmp(const char *name, fits *fit) {
 		free(buf);
 		fclose(file);
 		return -1;
+	}
+	if (nbplane == 1) {
+		gboolean is_grey;
+		unsigned char *rgb = bmp_expand_palette(file, header, buf, width, height, &is_grey);
+		if (!rgb && !is_grey) {
+			siril_log_error(_("readbmp: could not read the palette\n"));
+			free(buf);
+			fclose(file);
+			return -1;
+		}
+		if (rgb) {
+			free(buf);
+			buf = rgb;
+			nbplane = 3;
+		}
 	}
 	fclose(file);
 
@@ -664,6 +729,7 @@ int import_pnm_to_fits(const char *filename, fits *fit) {
 		fclose(file);
 		return -1;
 	}
+	fit->orig_bitpix = fit->bitpix;
 	fit->type = DATA_USHORT;
 	g_snprintf(fit->keywords.row_order, FLEN_VALUE, "%s", "TOP-DOWN");
 
@@ -698,6 +764,9 @@ static int saveppm(const char *name, fits *fit) {
 	void *buf = NULL;
 	void *dest = NULL;
 
+	// the file is top-down
+	fits_flip_top_to_bottom(fit);
+
 	// Colorspace transform the data
 	if (fit_get_color_managed(fit) && fit_get_icc_profile(fit)) {
 		buf = src_is_float ? (void *) fit->fdata : (void *) fit->data;
@@ -724,7 +793,6 @@ static int saveppm(const char *name, fits *fit) {
 		gbuff[2] = (float *) dest + (fit->rx * fit->ry * 2);
 	}
 
-	fits_flip_top_to_bottom(fit);
 	norm = (fit->orig_bitpix != BYTE_IMG) ? 1.0 : USHRT_MAX_DOUBLE / UCHAR_MAX_DOUBLE;
 	if (fit->type == DATA_USHORT) {
 		for (i = 0; i < ndata; i++) {
@@ -776,6 +844,9 @@ static int savepgm(const char *name, fits *fit) {
 	void *dest = NULL;
 	gboolean src_is_float = (fit->type == DATA_FLOAT);
 
+	// the file is top-down
+	fits_flip_top_to_bottom(fit);
+
 	// Colorspace transform the data
 	if (fit_get_color_managed(fit) && fit_get_icc_profile(fit)) {
 		buf = src_is_float ? (void *) fit->fdata : (void *) fit->data;
@@ -801,11 +872,13 @@ static int savepgm(const char *name, fits *fit) {
 	const char *comment = "# CREATOR : SIRIL";
 
 	fp = g_fopen(name, "wb");
-	if (!fp)
+	if (!fp) {
+		fits_flip_top_to_bottom(fit);
+		free(dest);
 		return -1;
+	}
 	fprintf(fp, "P5\n%s\n%u %u\n%u\n", comment, fit->rx, fit->ry, USHRT_MAX);
 
-	fits_flip_top_to_bottom(fit);
 	norm = (fit->orig_bitpix != BYTE_IMG) ? 1.0 : USHRT_MAX_DOUBLE / UCHAR_MAX_DOUBLE;
 	if (fit->type == DATA_USHORT) {
 		for (i = 0; i < ndata; i++) {

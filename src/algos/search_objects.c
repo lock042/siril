@@ -253,7 +253,7 @@ int parse_catalog_buffer(const gchar *buffer, sky_object_query_args *args) {
 			g_string_append_printf(msg, _(" (aka %s)"), args->item->alias);
 		g_string_append_printf(msg, _(" at coordinates: %s, %s\n"), alpha, delta);
 		gchar *printout = g_string_free(msg, FALSE);
-		siril_log_message(printout);
+		siril_log_message("%s", printout);
 		g_free(printout);
 		g_free(alpha);
 		g_free(delta);

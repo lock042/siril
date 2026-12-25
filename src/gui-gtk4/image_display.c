@@ -660,6 +660,7 @@ static int allocate_full_surface(struct image_view *view, fits *fit) {
 			view->buf_gbytes = NULL;
 		}
 		view->buf = NULL;
+		g_clear_pointer(&view->mask_pixels, g_bytes_unref);
 
 		/* The image dimensions / mode are changing — drop the proxy so it's
 		 * rebuilt at the new size (and never lingers into eager mode). */
@@ -722,7 +723,8 @@ static void materialise_tile_evict_until(struct image_view *view, gsize headroom
 static gboolean fit_matches_grid(const struct image_view *view, int vport, const fits *fit) {
 	return fit && fit->type != DATA_UNSUPPORTED
 		&& (int)fit->rx == view->buf_stride / 4 && (int)fit->ry == view->buf_height
-		&& (vport == RGB_VPORT ? fit->naxes[2] == 3 : vport < fit->naxes[2]);
+		&& (vport == RGB_VPORT ? fit->naxes[2] == 3 :
+				vport == MASK_VPORT || vport < fit->naxes[2]);
 }
 
 /* The image @view's tiles show: the composite for a layered document, gfit
@@ -977,6 +979,83 @@ static cmsHTRANSFORM display_pixel_transform(void) {
 	}
 }
 
+/* Give a finished texture to a tile and update the LRU budget.  See
+ * materialise_tile_evict_until() for @keep_visible.  Must be called with
+ * gui.cairo_mutex held. */
+static void assign_tile(struct image_view *view, int tx, int ty, int mip,
+                        GdkTexture *tex, guchar *data, gsize tile_bytes,
+                        gboolean keep_visible) {
+	struct image_tile *t = &view->tiles[ty * view->tile_cols + tx];
+	const gsize prev = (t->data ? t->bytes : 0);
+	if (prev && view->lazy_bytes_used >= prev)
+		view->lazy_bytes_used -= prev;
+	materialise_tile_evict_until(view, tile_bytes, keep_visible);
+	if (t->texture)
+		g_object_unref(t->texture);
+	t->texture = tex;
+	t->data = data;
+	t->mip = mip;
+	t->bytes = tile_bytes;
+	t->dirty = FALSE;
+	t->last_used = ++view->lazy_epoch;
+	view->lazy_bytes_used += tile_bytes;
+}
+
+/* Fill a BGRX buffer from an area of the 8-bit mask copy, reduced by @step:
+ * with box averaging for tiles, or point sampling for the proxy, as for the
+ * image viewports.  Pure function: holds no lock and touches no view state. */
+static void fill_mask(const BYTE *src, int img_w, int img_h, int x0, int y0,
+                      int tex_w, int tex_h, int step, gboolean average,
+                      guchar *data, int out_w, int out_h) {
+	for (int oy = 0; oy < out_h; oy++) {
+		guint32 *row_out = (guint32 *)(data + (size_t)oy * out_w * 4);
+		for (int ox = 0; ox < out_w; ox++) {
+			guint val;
+			if (average) {
+				const int dx1 = MIN((ox + 1) * step, tex_w);
+				const int dy1 = MIN((oy + 1) * step, tex_h);
+				guint sum = 0, count = 0;
+				for (int dy = oy * step; dy < dy1; dy++) {
+					const BYTE *row = src + (size_t)(img_h - 1 - (y0 + dy)) * img_w + x0;
+					for (int dx = ox * step; dx < dx1; dx++) {
+						sum += row[dx];
+						count++;
+					}
+				}
+				val = count > 0 ? sum / count : 0;
+			} else {
+				const int ix = MIN(x0 + ox * step + step / 2, img_w - 1);
+				const int iy = img_h - 1 - MIN(y0 + oy * step + step / 2, img_h - 1);
+				val = src[(size_t)iy * img_w + ix];
+			}
+			row_out[ox] = (val << 16) | (val << 8) | val;
+		}
+	}
+}
+
+/* materialise_tile_gray() for the mask viewport.  Masks are shown as they are:
+ * no LUT, negative view or color map. */
+static gboolean materialise_tile_mask(struct image_view *view, int tx, int ty, int mip) {
+	if (!view->mask_pixels) return FALSE;
+	int x0, y0, tw, th, tex_w, tex_h;
+	tile_dims_padded(view, tx, ty, &x0, &y0, &tw, &th, &tex_w, &tex_h);
+	if (tex_w <= 0 || tex_h <= 0) return TRUE;  /* empty edge tile */
+
+	const int out_w = MAX(1, tex_w >> mip);
+	const int out_h = MAX(1, tex_h >> mip);
+	const gsize tile_bytes = (gsize)out_w * out_h * 4;
+	guchar *data = malloc(tile_bytes);
+	if (!data) return FALSE;
+	fill_mask(g_bytes_get_data(view->mask_pixels, NULL), view->buf_stride / 4,
+		view->buf_height, x0, y0, tex_w, tex_h, 1 << mip, TRUE, data, out_w, out_h);
+	GBytes *bytes = g_bytes_new_with_free_func(data, tile_bytes, free, data);
+	GdkTexture *tex = gdk_memory_texture_new(out_w, out_h, GDK_MEMORY_B8G8R8X8,
+	                                          bytes, out_w * 4);
+	g_bytes_unref(bytes);
+	assign_tile(view, tx, ty, mip, tex, data, tile_bytes, FALSE);
+	return TRUE;
+}
+
 /* Dispatch to the right per-vport implementation.  Materialises the tile
  * if it's dirty, has no data, or its current mip differs from the one the
  * caller is asking for; no-op otherwise.  `mip` is the downsample level
@@ -991,6 +1070,9 @@ static gboolean materialise_tile(struct image_view *view, int vport,
 		tile->last_used = ++view->lazy_epoch;  /* refresh LRU position */
 		return TRUE;
 	}
+
+	if (vport == MASK_VPORT)
+		return materialise_tile_mask(view, tx, ty, mip);
 
 	const fits *fit = tile_source(view, vport);
 	if (!fit)
@@ -1031,10 +1113,7 @@ static gboolean materialise_tile(struct image_view *view, int vport,
 	if (vport >= 0 && vport <= 2)
 		return materialise_tile_gray(view, fit, vport, tx, ty, mip, &curve);
 
-	/* Mask vport doesn't yet have a lazy materialiser; fall back to a
-	 * cleared tile so the renderer just shows transparent in lazy mode.
-	 * In practice the mask viewport is small and rarely triggers lazy. */
-	return TRUE;
+	return FALSE;
 }
 
 /* ── Full-image proxy (lazy mode) ─────────────────────────────────────────
@@ -1096,6 +1175,7 @@ static void ensure_proxy(struct image_view *view, int vport) {
 	if (img_w <= 0 || img_h <= 0) return;
 	const fits *fit = tile_source(view, vport);
 	if (!fit) return;
+	if (vport == MASK_VPORT && !view->mask_pixels) return;
 
 	int m = 0;
 	while ((img_w >> m) > SIRIL_PROXY_MAX || (img_h >> m) > SIRIL_PROXY_MAX)
@@ -1133,12 +1213,15 @@ static void ensure_proxy(struct image_view *view, int vport) {
 			unlock_display_transform();
 	} else if (vport >= 0 && vport <= 2) {
 		fill_proxy(fit, vport, &curve, NULL, data, pw, ph, step);
+	} else if (vport == MASK_VPORT) {
+		fill_mask(g_bytes_get_data(view->mask_pixels, NULL), img_w, img_h, 0, 0,
+			img_w, img_h, step, FALSE, data, pw, ph);
 	} else {
 		free(data);
 		return;
 	}
 
-	if (view->render_rainbow)
+	if (view->render_rainbow && vport != MASK_VPORT)
 		apply_rainbow(data, (gsize)pw * ph);
 	GBytes *bytes = g_bytes_new_with_free_func(data, bytes_len, free, data);
 	GdkTexture *tex = gdk_memory_texture_new(pw, ph, GDK_MEMORY_B8G8R8X8,
@@ -1286,27 +1369,6 @@ static cmsHTRANSFORM lock_viewport_transform(int vport) {
 	return icc_tf;
 }
 
-/* Assign a worker-built texture to a tile and update the LRU budget — the
- * mutating tail of materialise_tile_gray/rgb, factored out for the worker's
- * phase 3.  Must be called with gui.cairo_mutex held. */
-static void wk_assign_tile(struct image_view *view, int tx, int ty, int mip,
-                           GdkTexture *tex, guchar *data, gsize tile_bytes) {
-	struct image_tile *t = &view->tiles[ty * view->tile_cols + tx];
-	const gsize prev = (t->data ? t->bytes : 0);
-	if (prev && view->lazy_bytes_used >= prev)
-		view->lazy_bytes_used -= prev;
-	materialise_tile_evict_until(view, tile_bytes, TRUE);
-	if (t->texture)
-		g_object_unref(t->texture);
-	t->texture = tex;
-	t->data = data;
-	t->mip = mip;
-	t->bytes = tile_bytes;
-	t->dirty = FALSE;
-	t->last_used = ++view->lazy_epoch;
-	view->lazy_bytes_used += tile_bytes;
-}
-
 /* Runs on the main thread (scheduled from the worker) to request a redraw of
  * the viewport whose deferred tile just landed. */
 static gboolean wk_queue_draw_idle(gpointer p) {
@@ -1335,9 +1397,7 @@ static void materialise_worker(gpointer data, gpointer user) {
 	 * schedule_view_worker(); a plain vport 0 would be a NULL pointer, which
 	 * the pool's queue refuses. */
 	const int vport = GPOINTER_TO_INT(data) - 1;
-	/* Only the gray channels (0..2) and the RGB composite have lazy
-	 * materialisers; the mask vport has none (see materialise_tile). */
-	if (vport < 0 || vport > RGB_VPORT)
+	if (vport < 0 || vport > MASK_VPORT)
 		return;
 
 	for (;;) {
@@ -1374,6 +1434,7 @@ static void materialise_worker(gpointer data, gpointer user) {
 
 		if (!view->lazy || !view->tiles || view->from_composite != composite
 		    || !fit_matches_grid(view, vport, fit)
+		    || (vport == MASK_VPORT && !view->mask_pixels)
 		    || g_atomic_int_get(&gui.suppress_drawarea_redraw)) {
 			view->workers_active--;
 			g_mutex_unlock(&gui.cairo_mutex);
@@ -1397,7 +1458,7 @@ static void materialise_worker(gpointer data, gpointer user) {
 			const int ty1 = CLAMP(view->vis_ty1, 0, rows - 1);
 			/* Pass 1 — reclaim before consume.  Coarsen an over-fine resident
 			 * tile first: rebuilding a tile that is 4^n-too-large at the target
-			 * mip FREES its excess bytes with no eviction (wk_assign_tile credits
+			 * mip FREES its excess bytes with no eviction (assign_tile credits
 			 * the old size before reserving the new).  This is what stops a
 			 * budget-full view from livelocking: building a missing tile would
 			 * otherwise have to evict, but the giant over-fine tiles hogging the
@@ -1466,9 +1527,12 @@ static void materialise_worker(gpointer data, gpointer user) {
 		const int out_h = MAX(1, gtex_h >> jmip);
 		const gsize tile_bytes = (gsize)out_w * out_h * 4;
 		const gboolean neg = view->render_neg;
-		const gboolean rainbow = view->render_rainbow;
+		const gboolean rainbow = view->render_rainbow && vport != MASK_VPORT;
 		const display_curve curve = current_display_curve(fit, neg);
 		cmsHTRANSFORM icc_tf = lock_viewport_transform(vport);
+		/* The mask is filled from its own copy, which a new mask replaces
+		 * rather than overwrites: a reference keeps it for this tile. */
+		GBytes *mask = vport == MASK_VPORT ? g_bytes_ref(view->mask_pixels) : NULL;
 
 		g_mutex_unlock(&gui.cairo_mutex);   /* keep the reader lock for the fill */
 
@@ -1480,6 +1544,7 @@ static void materialise_worker(gpointer data, gpointer user) {
 		if (!buf) {
 			if (icc_tf)
 				unlock_display_transform();
+			g_clear_pointer(&mask, g_bytes_unref);
 			tile_job_release(fit, composite);
 			g_mutex_lock(&gui.cairo_mutex);
 			if (view->generation == gen && view->tiles
@@ -1489,7 +1554,10 @@ static void materialise_worker(gpointer data, gpointer user) {
 			g_mutex_unlock(&gui.cairo_mutex);
 			return;
 		}
-		if (vport == RGB_VPORT)
+		if (mask)
+			fill_mask(g_bytes_get_data(mask, NULL), fit->rx, fit->ry, gx0, gy0,
+				gtex_w, gtex_h, 1 << jmip, TRUE, buf, out_w, out_h);
+		else if (vport == RGB_VPORT)
 			fill_tile_rgb(fit, gx0, gy0, gtex_w, gtex_h, jmip, &curve, icc_tf,
 				buf, out_w, out_h);
 		else
@@ -1497,6 +1565,7 @@ static void materialise_worker(gpointer data, gpointer user) {
 				buf, out_w, out_h);
 		if (icc_tf)
 			unlock_display_transform();   /* last use of the handle was the fill */
+		g_clear_pointer(&mask, g_bytes_unref);
 
 		if (rainbow)
 			apply_rainbow(buf, (gsize)out_w * out_h);
@@ -1521,7 +1590,7 @@ static void materialise_worker(gpointer data, gpointer user) {
 			 * LUT; clearing building lets any worker re-pick it. */
 			view->tiles[jty * cols + jtx].building = FALSE;
 			if (view->invalidate_seq == seq) {
-				wk_assign_tile(view, jtx, jty, jmip, tex, buf, tile_bytes);
+				assign_tile(view, jtx, jty, jmip, tex, buf, tile_bytes, TRUE);
 				assigned = TRUE;
 				/* Coalesce: arm at most one queued redraw per view. */
 				arm_redraw = g_atomic_int_compare_and_exchange(
@@ -1547,7 +1616,7 @@ static void materialise_worker(gpointer data, gpointer user) {
 static void schedule_view_worker(struct image_view *view, int vport,
                                  int n_work) {
 	if (!view->lazy) return;
-	if (vport < 0 || vport > RGB_VPORT) return;  /* mask vport has no materialiser */
+	if (vport < 0 || vport > MASK_VPORT) return;
 	if (n_work <= 0) return;
 
 	/* Parallel materialisation.  The heavy phase-2 fill holds only gfit's
@@ -1745,6 +1814,35 @@ static int make_hd_index_for_current_display(int vport);
 
 static int make_index_for_rainbow(BYTE index[][3]);
 
+/* A copy of @mask with the values to display, for the lazy mode's tiles: they
+ * are filled later by other threads, when the mask itself may be gone.  An
+ * invalid mask gives a black one.  NULL if out of memory. */
+static GBytes *mask_to_8bit(const mask_t *mask, size_t n) {
+	BYTE *dst = calloc(n, 1);
+	if (!dst) {
+		PRINT_ALLOC_ERR;
+		return NULL;
+	}
+	if (mask->bitpix == 8) {
+		memcpy(dst, mask->data, n);
+	} else if (mask->bitpix == 16) {
+		const uint16_t *src = mask->data;
+#ifdef _OPENMP
+#pragma omp parallel for num_threads(com.max_thread) schedule(static)
+#endif
+		for (size_t i = 0; i < n; i++)
+			dst[i] = ((uint32_t)src[i] * 255 + 32895) >> 16;
+	} else if (mask->bitpix == 32) {
+		const float *src = mask->data;
+#ifdef _OPENMP
+#pragma omp parallel for num_threads(com.max_thread) schedule(static)
+#endif
+		for (size_t i = 0; i < n; i++)
+			dst[i] = roundf_to_BYTE(src[i] * UCHAR_MAX_SINGLE);
+	}
+	return g_bytes_new_with_free_func(dst, n, free, dst);
+}
+
 static void remap_mask(mask_t *mask) {
 	siril_log_debug("mask remap\n");
 
@@ -1755,10 +1853,12 @@ static void remap_mask(mask_t *mask) {
 
 	g_mutex_lock(&gui.cairo_mutex);
 
-	/* Lazy mode: no view->buf to write into.  Mask materialisation is
-	 * stubbed out for now (see materialise_tile); just refresh textures
-	 * (which marks tiles dirty) and bail. */
+	/* Lazy mode: no view->buf to write into.  Keep a copy of the mask and
+	 * mark the tiles dirty: the visible ones are filled from it on demand. */
 	if (view->lazy) {
+		g_clear_pointer(&view->mask_pixels, g_bytes_unref);
+		view->mask_pixels = mask_to_8bit(mask,
+			(size_t)(view->buf_stride / 4) * view->buf_height);
 		view_refresh_tile_textures(view);
 		g_mutex_unlock(&gui.cairo_mutex);
 		invalidate_image_render_cache(vport);

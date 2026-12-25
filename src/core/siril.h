@@ -873,6 +873,18 @@ typedef struct _child_info {
 	GDateTime *datetime; // start time of program - distinguishes between multiple children with the same argv0
 } child_info;
 
+/* What geometry operations modify with the pixels, in all the undo entries
+ * that restore them. */
+typedef struct {
+	double focal_length;
+	double pixel_size_x, pixel_size_y;
+	unsigned int binning_x, binning_y;
+	char row_order[FLEN_VALUE];
+	char bayer_pattern[FLEN_VALUE];
+	int bayer_xoffset, bayer_yoffset;
+	gboolean mask_active;
+} undo_keywords;
+
 /* Per-layer snapshot within a compound (multi-layer) undo entry.
  * Used by undo_save_flis_multi_layer() for operations such as registration
  * or layer matching that atomically change multiple layers at once.
@@ -887,7 +899,7 @@ typedef struct {
 	data_type       type;
 	wcs_info        wcsdata;
 	struct wcsprm  *wcslib;
-	double          focal_length;
+	undo_keywords   keywords;
 	cmsHPROFILE     icc_profile;
 	gint            position_x;
 	gint            position_y;
@@ -919,7 +931,7 @@ struct historic_struct {
 	uint8_t mask_bitpix;
 	wcs_info wcsdata;
 	struct wcsprm *wcslib;
-	double focal_length;
+	undo_keywords keywords;
 	cmsHPROFILE icc_profile;
 	gboolean spcc_applied;
 

@@ -82,7 +82,7 @@
  * Returns NULL if the sequence could not be loaded.
  */
 sequence * readseqfile(const char *name){
-	char line[512], *scanformat;
+	char line[512];
 	char filename[512], *seqfilename;
 	int i, nb_tokens, allocated = 0, current_layer = -1, image;
 	int to_backup = 0, version = -1;
@@ -118,15 +118,26 @@ sequence * readseqfile(const char *name){
 				/* The double quote as sequence name is a sequence with no name.
 				 * Such sequences don't exist anymore. */
 				assert(line[2] != '"');
-				if (line[2] == '\'')	/* new format, quoted string */
-					scanformat = "'%511[^']' %d %d %d %d %d %d %d %d %d";
-				else
-					scanformat = "%511s %d %d %d %d %d %d %d %d %d";
-
-				int nbtokens = sscanf(line+2, scanformat,
-							filename, &seq->beg, &seq->number,
+				int nbtokens = 0;
+				const char *numbers = line + 2;
+				if (line[2] == '\'') {	/* new format, quoted string */
+					/* the name itself can contain quotes */
+					const char *end = strrchr(line + 3, '\'');
+					if (end && end > line + 3) {
+						g_strlcpy(filename, line + 3, min(sizeof(filename), end - line - 2));
+						numbers = end + 1;
+						nbtokens = 1;
+					}
+				} else if (sscanf(line + 2, "%511s", filename) == 1) {
+					numbers += strspn(numbers, " \t");
+					numbers += strcspn(numbers, " \t");
+					nbtokens = 1;
+				}
+				if (nbtokens == 1)
+					nbtokens += max(0, sscanf(numbers, "%d %d %d %d %d %d %d %d %d",
+							&seq->beg, &seq->number,
 							&seq->selnum, &seq->fixed,
-							&seq->reference_image, &version, &seq->is_variable, &seq->fz, &seq->is_drizzle);
+							&seq->reference_image, &version, &seq->is_variable, &seq->fz, &seq->is_drizzle));
 				if((nbtokens < 6 && version < 6) || (nbtokens < 10 && version >= 6) || allocated != 0) {
 					fprintf(stderr,"readseqfile: sequence file format error: %s\n",line);
 					goto error;
@@ -247,9 +258,10 @@ sequence * readseqfile(const char *name){
 				}
 				int index;
 				char buf0[256], buf1[256], buf2[256];
-				nb_tokens = sscanf(line + 3, "%d %255s %255s %255s\n",
-							&index,
-							buf0, buf1, buf2);
+				int pos_file = -1, pos_comet_file = -1;
+				nb_tokens = sscanf(line + 3, "%d %n%255s %255s %n%255s\n",
+							&index, &pos_file, buf0, buf1, &pos_comet_file, buf2);
+				g_strchomp(line);	// file names can contain spaces
 				if (nb_tokens < 1 || nb_tokens > 4) {
 					fprintf(stderr, "readseqfile: sequence file bad distortion param: %s\n", line);
 					goto error;
@@ -262,7 +274,7 @@ sequence * readseqfile(const char *name){
 						fprintf(stderr, "readseqfile: sequence file bad distortion param: %s\n", line);
 						goto error;
 					}
-					seq->distoparam[current_layer].filename = g_strdup(buf0);
+					seq->distoparam[current_layer].filename = g_strdup(line + 3 + pos_file);
 				}
 				if (index == DISTO_FILE_COMET) {
 					if (nb_tokens < 3) {
@@ -272,7 +284,7 @@ sequence * readseqfile(const char *name){
 					seq->distoparam[current_layer].velocity.x = (float)g_strtod(buf0, NULL);
 					seq->distoparam[current_layer].velocity.y = (float)g_strtod(buf1, NULL);
 					if (nb_tokens > 3) {
-						seq->distoparam[current_layer].filename = g_strdup(buf2);
+						seq->distoparam[current_layer].filename = g_strdup(line + 3 + pos_comet_file);
 					}
 				}
 				++i;

@@ -779,14 +779,14 @@ int generate_synthstars(fits *fit, struct synthstar_data *prov,
 			R = (float*) calloc(npixels, sizeof(float));
 			G = (float*) calloc(npixels, sizeof(float));
 			B = (float*) calloc(npixels, sizeof(float));
-#ifdef _OPENMP
-#pragma omp parallel num_threads(com.max_thread) if (com.max_thread > 1)
-{
-#endif
 			float bufmaxx = 1.f;
 			for (size_t i = 0; i < npixels; i++)
 				if (Lsynth[i] > bufmaxx)
 					bufmaxx = Lsynth[i];
+#ifdef _OPENMP
+#pragma omp parallel num_threads(com.max_thread) if (com.max_thread > 1)
+{
+#endif
 #ifdef _OPENMP
 #pragma omp for simd schedule(static)
 #endif
@@ -843,10 +843,6 @@ int generate_synthstars(fits *fit, struct synthstar_data *prov,
 					for (size_t n = 0; n < npixels; n++) {
 						fit->fdata[n] = (float) Lsynth[n];
 					}
-					if (com.pref.force_16bit) {
-						const size_t ndata = fit->naxes[0] * fit->naxes[1] * fit->naxes[2];
-						fit_replace_buffer(fit, float_buffer_to_ushort(fit->fdata, ndata), DATA_USHORT);
-					}
 				} else {
 #ifdef _OPENMP
 #pragma omp for simd schedule(static,8)
@@ -858,6 +854,9 @@ int generate_synthstars(fits *fit, struct synthstar_data *prov,
 #ifdef _OPENMP
 			}
 #endif
+			// not in the parallel section, each thread would do it
+			if (is_32bit && com.pref.force_16bit)
+				fit_replace_buffer(fit, float_buffer_to_ushort(fit->fdata, npixels), DATA_USHORT);
 		}
 	}
 	if (H != NULL)

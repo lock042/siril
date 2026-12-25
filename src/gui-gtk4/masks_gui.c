@@ -461,7 +461,8 @@ void on_mask_from_image_apply_clicked(GtkButton *button, gpointer user_data) {
 			args->target_layer_id = read_mask_target_id(
 			    combo_mask_target_image, target_ids_image);
 
-			start_in_new_thread(generic_mask_worker, args);
+			if (!start_in_new_thread(generic_mask_worker, args))
+				free_generic_mask_args(args);
 		} else {
 			/* Channel mode */
 			channel = gtk_spin_button_get_value_as_int(spin_mask_channel);
@@ -484,7 +485,8 @@ void on_mask_from_image_apply_clicked(GtkButton *button, gpointer user_data) {
 			args->target_layer_id = read_mask_target_id(
 			    combo_mask_target_image, target_ids_image);
 
-			start_in_new_thread(generic_mask_worker, args);
+			if (!start_in_new_thread(generic_mask_worker, args))
+				free_generic_mask_args(args);
 		}
 	} else {
 		/* Normal mode - create mask from current image */
@@ -517,7 +519,8 @@ void on_mask_from_image_apply_clicked(GtkButton *button, gpointer user_data) {
 			args->target_layer_id = read_mask_target_id(
 			    combo_mask_target_image, target_ids_image);
 
-			start_in_new_thread(generic_mask_worker, args);
+			if (!start_in_new_thread(generic_mask_worker, args))
+				free_generic_mask_args(args);
 		} else if (mask_type == 1) {
 			/* Channel method */
 			channel = gtk_spin_button_get_value_as_int(spin_mask_channel);
@@ -540,7 +543,8 @@ void on_mask_from_image_apply_clicked(GtkButton *button, gpointer user_data) {
 			args->target_layer_id = read_mask_target_id(
 			    combo_mask_target_image, target_ids_image);
 
-			start_in_new_thread(generic_mask_worker, args);
+			if (!start_in_new_thread(generic_mask_worker, args))
+				free_generic_mask_args(args);
 		}
 	}
 
@@ -690,7 +694,8 @@ void on_mask_from_stars_apply_clicked(GtkButton *button, gpointer user_data) {
 	args->target_layer_id = read_mask_target_id(
 	    combo_mask_target_stars, target_ids_stars);
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args))
+		free_generic_mask_args(args);
 
 	siril_close_dialog("mask_from_stars_dialog");
 }
@@ -710,7 +715,8 @@ void on_blur_mask_apply_clicked(GtkButton *button, gpointer user_data) {
 	args->user = data;
 	args->max_threads = com.max_thread;
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args))
+		free_generic_mask_args(args);
 }
 
 void on_feather_mask_apply_clicked(GtkButton *button, gpointer user_data) {
@@ -731,7 +737,8 @@ void on_feather_mask_apply_clicked(GtkButton *button, gpointer user_data) {
 	args->user = data;
 	args->max_threads = com.max_thread;
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args))
+		free_generic_mask_args(args);
 }
 
 void on_multiply_mask_apply_clicked(GtkButton *button, gpointer user_data) {
@@ -749,7 +756,8 @@ void on_multiply_mask_apply_clicked(GtkButton *button, gpointer user_data) {
 	args->user = data;
 	args->max_threads = com.max_thread;
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args))
+		free_generic_mask_args(args);
 }
 
 void on_blur_mask_close_clicked(GtkButton *button, gpointer user_data) {
@@ -920,7 +928,8 @@ void on_mask_color_apply_clicked(GtkButton *button, gpointer user_data) {
 	args->target_layer_id = read_mask_target_id(
 	    combo_mask_target_color, target_ids_color);
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args))
+		free_generic_mask_args(args);
 
 	// For now, don't close the dialog as this mask typically takes a bit of refinement.
 //	siril_close_dialog("mask_from_color_dialog");
@@ -983,5 +992,6 @@ void on_threshold_mask_apply_clicked(GtkButton *button, gpointer user_data) {
 	args->user = data;
 	args->max_threads = com.max_thread;
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args))
+		free_generic_mask_args(args);
 }

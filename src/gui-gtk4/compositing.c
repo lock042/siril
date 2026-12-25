@@ -778,13 +778,17 @@ void on_composition_use_lum_toggled(GtkCheckButton *togglebutton, gpointer user_
 }
 
 static void check_gfit_is_ours() {
+	/* another image may have the same size */
+	static guint our_document = 0;
+	const gboolean same_document = get_document_serial() == our_document;
 	if (number_of_images_loaded() < 1)
 		return;
 	gboolean update_needed = FALSE;
 	int update_from_layer = -1;
 	if (luminance_mode) {
 		if (has_fit(0) &&
-		    (layers[0]->the_fit.rx != gfit->rx ||
+		    (!same_document ||
+		     layers[0]->the_fit.rx != gfit->rx ||
 		     layers[0]->the_fit.ry != gfit->ry ||
 		     !gfit->fdata)) {
 			update_needed = TRUE;
@@ -793,7 +797,8 @@ static void check_gfit_is_ours() {
 	} else {
 		for (int i = 1; layers[i]; i++)
 			if (has_fit(i) &&
-			    (layers[i]->the_fit.rx != gfit->rx ||
+			    (!same_document ||
+			     layers[i]->the_fit.rx != gfit->rx ||
 			     layers[i]->the_fit.ry != gfit->ry ||
 			     !gfit->fdata)) {
 				update_needed = TRUE;
@@ -806,6 +811,7 @@ static void check_gfit_is_ours() {
 		return;
 	/* create the new result image if it's the first opened image */
 	close_single_image();
+	our_document = get_document_serial();
 	if (copyfits(&layers[update_from_layer]->the_fit, gfit, CP_ALLOC | CP_FORMAT | CP_INIT | CP_EXPAND, -1)) {
 		clearfits(&layers[update_from_layer]->the_fit);
 		siril_log_error(_("Could not display image, unloading it\n"));
@@ -1595,9 +1601,8 @@ static void clear_pixel(GdkRGBA *pixel) {
 
 /* recompute the layer composition and optionally refresh the displayed result image */
 static void update_result(int and_refresh) {
-	icc_auto_assign(gfit, ICC_ASSIGN_ON_COMPOSITION);
-
 	check_gfit_is_ours();
+	icc_auto_assign(gfit, ICC_ASSIGN_ON_COMPOSITION);
 	if (luminance_mode && has_fit(0)) {
 		luminance_and_colors_align_and_compose();
 	} else {

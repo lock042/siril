@@ -538,6 +538,7 @@ void on_extract_channel_button_ok_clicked(GtkButton *button, gpointer user_data)
 		free(args->channel[1]);
 		free(args->channel[2]);
 		free(args);
+		set_cursor_waiting(FALSE);
 	} else {
 		copy_fits_metadata(gfit, args->fit);
 		if (!start_in_new_thread(extract_channels, args)) {
@@ -547,6 +548,7 @@ void on_extract_channel_button_ok_clicked(GtkButton *button, gpointer user_data)
 			free(args->channel[1]);
 			free(args->channel[2]);
 			free(args);
+			set_cursor_waiting(FALSE);
 		}
 	}
 }

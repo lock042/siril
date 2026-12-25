@@ -13,6 +13,14 @@ sensor_pattern get_validated_cfa_pattern(fits *fit, gboolean force_debayer, gboo
 int FC_array(int row, int col, BYTE* bpattern, int size);
 int get_compiled_pattern(fits *fit, BYTE pattern[36], int *pattern_size, gboolean verbose);
 gboolean fit_is_cfa(fits *fit);
+
+/* the colour filters of the stored rows of an image, repeated every size pixels */
+struct cfa_layout {
+	int size;	// 2 for Bayer, 6 for X-Trans, 0 if not CFA
+	BYTE color[36];
+};
+void get_cfa_layout(fits *fit, struct cfa_layout *layout);
+void transform_cfa_layout(fits *fit, const struct cfa_layout *from, const int col[3], const int row[3]);
 gboolean cfa_is_top_down(fits *fit);
 gboolean compare_compiled_pattern(BYTE *refpattern, BYTE *pattern, int pattern_size);
 void update_bayer_pattern_information(fits *fit, sensor_pattern pattern);

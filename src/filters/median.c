@@ -253,9 +253,11 @@ static gpointer median_filter_ushort(gpointer p) {
 			WORD *dst = (iter % 2) ? args->fit->pdata[layer] : temp;
 			WORD *src = (iter % 2) ? temp : args->fit->pdata[layer];
 			for (int y = 0; y < ny; y++) {
-				if (y < radius || y >= ny - radius) {
+				/* the whole rows at the top and bottom, the ends of the others */
+				const gboolean border_row = y < radius || y >= ny - radius;
+				if (border_row || args->ksize <= 9) {
 					for (int x = 0; x < nx; x++) {
-						if (x < radius || x >= nx - radius) {
+						if (border_row || x < radius || x >= nx - radius) {
 							int pix_idx = y * nx + x;
 							float median = get_median_ushort_fast(src, x, y, nx, ny, radius);
 							dst[pix_idx] = roundf_to_WORD(intpf(amountf, median, (float) src[pix_idx]));
@@ -440,9 +442,11 @@ static gpointer median_filter_float(gpointer p) {
 			float *dst = (iter % 2) ? args->fit->fpdata[layer] : temp;
 			float *src = (iter % 2) ? temp : args->fit->fpdata[layer];
 			for (int y = 0; y < ny; y++) {
-				if (y < radius || y >= ny - radius) {
+				/* the whole rows at the top and bottom, the ends of the others */
+				const gboolean border_row = y < radius || y >= ny - radius;
+				if (border_row || args->ksize <= 9) {
 					for (int x = 0; x < nx; x++) {
-						if (x < radius || x >= nx - radius) {
+						if (border_row || x < radius || x >= nx - radius) {
 							int pix_idx = y * nx + x;
 							float median = get_median_float_fast(src, x, y, nx, ny, radius);
 							dst[pix_idx] = intpf(amountf, median, src[pix_idx]);

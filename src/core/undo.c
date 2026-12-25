@@ -286,6 +286,32 @@ static void *read_swap_file(const char *filename, size_t expected) {
 	return buf;
 }
 
+static void record_keywords(undo_keywords *to, const fits *fit) {
+	to->focal_length = fit->keywords.focal_length;
+	to->pixel_size_x = fit->keywords.pixel_size_x;
+	to->pixel_size_y = fit->keywords.pixel_size_y;
+	to->binning_x = fit->keywords.binning_x;
+	to->binning_y = fit->keywords.binning_y;
+	to->bayer_xoffset = fit->keywords.bayer_xoffset;
+	to->bayer_yoffset = fit->keywords.bayer_yoffset;
+	g_strlcpy(to->bayer_pattern, fit->keywords.bayer_pattern, FLEN_VALUE);
+	g_strlcpy(to->row_order, fit->keywords.row_order, FLEN_VALUE);
+	to->mask_active = fit->mask_active;
+}
+
+static void restore_keywords(fits *fit, const undo_keywords *from) {
+	fit->keywords.focal_length = from->focal_length;
+	fit->keywords.pixel_size_x = from->pixel_size_x;
+	fit->keywords.pixel_size_y = from->pixel_size_y;
+	fit->keywords.binning_x = from->binning_x;
+	fit->keywords.binning_y = from->binning_y;
+	fit->keywords.bayer_xoffset = from->bayer_xoffset;
+	fit->keywords.bayer_yoffset = from->bayer_yoffset;
+	g_strlcpy(fit->keywords.bayer_pattern, from->bayer_pattern, FLEN_VALUE);
+	g_strlcpy(fit->keywords.row_order, from->row_order, FLEN_VALUE);
+	fit->mask_active = from->mask_active;
+}
+
 /* =====================================================================
  * Compound-undo per-layer entry helpers
  * ===================================================================== */
@@ -333,7 +359,7 @@ static int build_layer_entry(flis_layer_t *lay, historic_layer_entry_t *e) {
 	e->wcsdata = fit->keywords.wcsdata;
 	int s = -1;
 	e->wcslib = wcs_deepcopy(fit->keywords.wcslib, &s);
-	e->focal_length = fit->keywords.focal_length;
+	record_keywords(&e->keywords, fit);
 	/* ICC profile is image-level (com.uniq); the per-layer entry no longer
 	 * needs to snapshot it.  Captured by the lightweight icc-only undo
 	 * flavour for ICC-altering operations. */
@@ -453,7 +479,7 @@ static int restore_layer_entry(flis_layer_t *lay, const historic_layer_entry_t *
 	} else {
 		reset_wcsdata(fit);
 	}
-	fit->keywords.focal_length = e->focal_length;
+	restore_keywords(fit, &e->keywords);
 
 	/* Processing mask */
 	if (e->mask_filename) {
@@ -612,7 +638,7 @@ static int undo_push_to(GList **stack, fits *fit, const char *label,
 	h->wcslib = wcs_deepcopy(fit->keywords.wcslib, &status);
 	if (status)
 		siril_log_debug("could not copy wcslib struct\n");
-	h->focal_length = fit->keywords.focal_length;
+	record_keywords(&h->keywords, fit);
 	/* The colour profile belongs to the document, so it can only be recorded
 	 * here when @fit is the live image.  A caller that pushes a private copy
 	 * supplies it through undo_set_top_icc(); without that the entry says
@@ -679,7 +705,7 @@ static int undo_get_data(fits *fit, historic *hist) {
 	} else {
 		reset_wcsdata(fit);
 	}
-	fit->keywords.focal_length = hist->focal_length;
+	restore_keywords(fit, &hist->keywords);
 	return 0;
 }
 
@@ -884,7 +910,10 @@ static int undo_restore(fits *fit, historic *hist) {
 			}
 			pmask_target = lay->fit;
 		}
-		return undo_get_mask_data(pmask_target, hist);
+		if (undo_get_mask_data(pmask_target, hist))
+			return 1;
+		pmask_target->mask_active = hist->keywords.mask_active;
+		return 0;
 	}
 
 	/* ICC-profile-only: install the snapshot via the accessor so the
@@ -1226,6 +1255,7 @@ int undo_display_data(int dir) {
 			/* The remap above already applied any mask tint, so only the
 			 * mask vport buffer needs refreshing. */
 			gui_iface.redraw_mask_idle(FALSE);
+			gui_iface.update_mask_enable(gfit->mask_active);
 			if (preview_was_active) {
 				gui_iface.copy_gfit_to_backup(); // takes the reader lock
 				// TODO: To be perfect, we would need a register of preview functions
@@ -1322,6 +1352,7 @@ int undo_display_data(int dir) {
 			/* The remap above already applied any mask tint, so only the
 			 * mask vport buffer needs refreshing. */
 			gui_iface.redraw_mask_idle(FALSE);
+			gui_iface.update_mask_enable(gfit->mask_active);
 			if (preview_was_active) {
 				gui_iface.copy_gfit_to_backup(); // takes the reader lock
 			}
@@ -1469,6 +1500,7 @@ static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *to
 		h->rx = src->rx;
 		h->ry = src->ry;
 		h->mask_bitpix = (src->mask && src->mask->data) ? src->mask->bitpix : 0;
+		record_keywords(&h->keywords, src);
 		int mfd = undo_build_mask_swapfile(src);
 		if (mfd == -2) { undo_free_item(h); return 1; }
 		h->mask_fd = mfd;
@@ -1503,7 +1535,7 @@ static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *to
 		h->wcsdata = lay->fit->keywords.wcsdata;
 		int s = -1;
 		h->wcslib = wcs_deepcopy(lay->fit->keywords.wcslib, &s);
-		h->focal_length = lay->fit->keywords.focal_length;
+		record_keywords(&h->keywords, lay->fit);
 		if (top->icc_recorded)
 			historic_record_icc(h, current_icc_profile(), current_image_color_managed());
 		h->mask_bitpix  = (lay->fit->mask && lay->fit->mask->data)
@@ -1808,6 +1840,7 @@ int undo_save_processing_mask(fits *fit, const char *message, ...) {
 	h->rx = fit->rx;
 	h->ry = fit->ry;
 	h->mask_bitpix = (fit->mask && fit->mask->data) ? fit->mask->bitpix : 0;
+	record_keywords(&h->keywords, fit);
 	/* Build the mask swap file via the fd path (same as undo_save_state).
 	 * Mask-only entries are short-lived and rare, so the fd cost is fine. */
 	int mfd = undo_build_mask_swapfile(fit);
@@ -1845,7 +1878,7 @@ int undo_save_flis_layer_full(fits *fit_snapshot,
 	h->wcsdata = fit_snapshot->keywords.wcsdata;
 	int s = -1;
 	h->wcslib = wcs_deepcopy(fit_snapshot->keywords.wcslib, &s);
-	h->focal_length = fit_snapshot->keywords.focal_length;
+	record_keywords(&h->keywords, fit_snapshot);
 	h->mask_bitpix  = (fit_snapshot->mask && fit_snapshot->mask->data)
 	                  ? fit_snapshot->mask->bitpix : 0;
 

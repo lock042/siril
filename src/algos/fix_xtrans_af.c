@@ -213,6 +213,14 @@ int fix_xtrans_ac(fits *fit) {
 		sam = supported_xtrans[model].sample;
 	}
 
+	// the sample can be out of the image if it was cropped. Its last row and
+	// column are included
+	if (sam.x < 0 || sam.y < 0 || sam.x >= fit->rx || sam.y >= fit->ry) {
+		siril_log_error(_("Sample box is out of the image.\n"));
+		return 1;
+	}
+	sam.w = min(sam.w, (int)fit->rx - sam.x - 1);
+	sam.h = min(sam.h, (int)fit->ry - sam.y - 1);
 
 	// Flip the image so the xtrans pattern makes sense.
 	// This matches logic in demosaicing.c.
@@ -258,6 +266,7 @@ int fix_xtrans_ac(fits *fit) {
 
 	if (af_matrix[0][0] == 0) {
 		siril_log_error(_("This CFA pattern cannot be handled by fix_xtrans_ac.\n"));
+		if (read_bottom_up) { fits_flip_top_to_bottom(fit); }
 		return 1;
 	}
 
@@ -340,7 +349,8 @@ int fix_xtrans_ac(fits *fit) {
 		// Make sure we have a valid sample.
 		if (af_types[f].nfcount == 0 || af_types[f].afcount == 0) {
 			siril_log_error(_("Failed to sample enough pixels for AF type %d.\n"),f);
-			return -1.f;
+			if (read_bottom_up) { fits_flip_top_to_bottom(fit); }
+			return 1;
 		}
 
 		// Compute averages and fudge amount.

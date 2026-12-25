@@ -31,8 +31,10 @@
  */
 
 #include <stdio.h>
+#include <string.h>
 
 #include "core/gui_iface.h"
+#include "core/siril.h"
 
 /* ── Stub implementations ─────────────────────────────────────────────────── */
 
@@ -91,7 +93,11 @@ static gboolean stub_is_dialog_open(void) { return FALSE; }
 static void stub_redraw_image(SirilRedrawType remap)       { (void)remap; }
 static void stub_redraw_image_async(SirilRedrawType remap) { (void)remap; }
 static void stub_redraw_image_sync(SirilRedrawType remap)  { (void)remap; }
-static void stub_delete_selection(void) {}
+static void stub_delete_selection(void) {
+	g_mutex_lock(&com.mutex);
+	memset(&com.selection, 0, sizeof(rectangle));
+	g_mutex_unlock(&com.mutex);
+}
 static void stub_queue_redraw_mask(gboolean remap_tints) { (void)remap_tints; }
 
 static void stub_on_sequence_opened(void) {}

@@ -672,7 +672,8 @@ void on_mask_clear_clicked(GtkButton *button, gpointer user_data) {
 	args->verbose = TRUE;
 	args->max_threads = com.max_thread;
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args))
+		free_generic_mask_args(args);
 }
 
 // Callback function to switch tabs when button is clicked (GTK4 GtkGestureClick)
