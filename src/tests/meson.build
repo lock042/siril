@@ -193,6 +193,15 @@ if criterion_dep.found()
 
      test('cfa_geometry_test', cfa_geometry_exec)
 
+     drizzle_exec = executable('drizzle_test',
+                           'drizzle_test.c',
+                           dependencies : [siril_dep, criterion_dep],
+                           link_args : siril_link_arg,
+                           c_args : siril_c_flag,
+                           cpp_args : siril_cpp_flag)
+
+     test('drizzle_test', drizzle_exec)
+
      undo_exec = executable('undo_test',
                            'undo_test.c',
                            dependencies : [siril_dep, criterion_dep],

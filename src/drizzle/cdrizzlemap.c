@@ -332,8 +332,11 @@ int map_image_coordinates_h(fits *fit, Homography H, imgmap_t *p, int target_rx,
 			siril_log_debug("trying to pass an invalid disto type for drizzle, aborting\n");
 			return 1;
 		}
-		size_t index = 0;
+#ifdef _OPENMP
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
+#endif
 		for (int y = 0; y < source_ry; y++) {
+			size_t index = (size_t)y * source_rx;
 			for (int x = 0; x < source_rx; x++) {
 				float x0 = p->xmap[index];
 				float y0 = p->ymap[index];
