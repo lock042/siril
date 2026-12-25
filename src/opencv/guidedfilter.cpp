@@ -32,6 +32,8 @@ SOFTWARE.
 #include <omp.h>
 #endif
 
+#include <opencv2/imgproc.hpp>   /* cv::blur */
+
 #include "opencv/guidedfilter.h"
 
 static cv::Mat boxfilter(const cv::Mat &I, int r)
