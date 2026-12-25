@@ -1071,6 +1071,37 @@ Test(deconvolution, saturated_stars) {
 	cr_assert(std::fabs(results[1](110, 70) / results[0](110, 70) - 1.f) < 0.05f, "the other star changed from %g to %g", results[0](110, 70), results[1](110, 70));
 }
 
+// Without any bright star the sky is close to the maximum of the image: it must not be taken for saturated
+// stars, whose brightness is allowed to increase
+Test(deconvolution, no_bright_star) {
+	const int size = 256, spacing = 32, ks = 15;
+	const float sky = 0.05f, sigma = 0.001f;
+	img_t<float> K(ks, ks);
+	makegaussian(&K[0], ks, 0.8f * 1.7f * 2.3548f, 1.f, 0.f, 0.f, 1.f, 0.f);
+	const img_t<float> noise = make_noise(size, size, sigma);
+	for (float peak : { 10.f, 15.f, 20.f, 30.f }) { // in units of the noise
+		img_t<float> f(size, size);
+		f.set_value(sky);
+		for (int y = 0; y < size; y++)
+			for (int x = 0; x < size; x++) {
+				const int dx = x % spacing - spacing / 2, dy = y % spacing - spacing / 2;
+				f(x, y) += peak * sigma * std::exp(-(dx * dx + dy * dy) / (2.f * 1.7f * 1.7f));
+			}
+		f.map(f + noise);
+		double flux[2] = { 0.0 };
+		for (int i = 0; i < 2; i++) { // without protection of stars, and with it
+			img_t<float> x(f);
+			fft_richardson_lucy(&x[0], size, size, 1, &K[0], ks, 1, 1.f / 1000.f, 30, 0.f, 1, REG_NONE_MULT, 0.f, 0, 0.f, 0, i, nullptr, 0, 0);
+			for (int j = 0; j < x.size; j++) {
+				const int dx = j % size % spacing - spacing / 2, dy = j / size % spacing - spacing / 2;
+				if (dx * dx + dy * dy <= 64)
+					flux[i] += x[j] - sky;
+			}
+		}
+		cr_expect(std::fabs(flux[1] / flux[0] - 1.0) < 0.03, "flux of stars of %g sigma changed by %g%%", peak, 100.0 * (flux[1] / flux[0] - 1.0));
+	}
+}
+
 // FFTs split over threads must give the same results as FFTW alone, for any size
 Test(deconvolution, threaded_fft) {
 	const int sizes[][3] = { { 640, 480, 1 }, { 625, 405, 1 }, { 513, 300, 3 }, { 31, 4001, 1 }, { 4001, 31, 1 } };

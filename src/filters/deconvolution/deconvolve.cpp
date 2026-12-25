@@ -256,6 +256,12 @@ extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsig
 
         typedef img_t<float>::SliceRegion region;
         const double protection_noise = protect_stars ? noise : -1.0;
+        double sky = 0.0;
+        if (protect_stars) {
+            std::vector<float> values(f.data.begin(), f.data.end());
+            std::nth_element(values.begin(), values.begin() + values.size() / 2, values.end());
+            sky = values[values.size() / 2];
+        }
         const int overlap = std::max(slice_overlap(kernelsize, wavelet, keep_flux), protect_stars ? deconvolve::star_protection<float>::reach(ring_psf) : 0);
         deconvolve::ringing_criterion<float> ringing = { stopcriterion, noise, max_iterations };
         auto solve = [&](img_t<float>& x, const region& counted, int iterations, deconvolve::ringing_criterion<float> *criterion) {
@@ -263,7 +269,7 @@ extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsig
             if (varying)
                 blur = std::make_unique<deconvolve::varying_blur<float>>(*field, c, x.w, x.h,
                         field_x + counted.image_x - counted.x, field_y + counted.image_y - counted.y);
-            deconvolve::rl_deconvolve_fft<float>(x, x, ring_psf, 2.f / lambda, iterations, regtype, stepsize, threshold, criterion, protection_noise, std::move(blur), keep_flux);
+            deconvolve::rl_deconvolve_fft<float>(x, x, ring_psf, 2.f / lambda, iterations, regtype, stepsize, threshold, criterion, protection_noise, std::move(blur), keep_flux, sky);
         };
         if (stop_early) {
             // The limit is relative to the whole image: if there are slices, start by measuring all of them

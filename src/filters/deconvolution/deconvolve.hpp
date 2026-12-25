@@ -257,15 +257,18 @@ namespace deconvolve {
 
         // Finds the cores of saturated stars: areas close to the maximum of the image, 1, that are too large to be
         // the top of an unsaturated star, but not too large to be a star. With a margin of one pixel, whose value
-        // is also wrong in stacked images.
-        void find_saturated(const img_t<T>& f, const img_t<T>& K) {
-            static constexpr double CLOSE = 0.8;
+        // is also wrong in stacked images. This is relative to the level of the sky, which can itself be close to
+        // the maximum if the image has no bright star.
+        void find_saturated(const img_t<T>& f, const img_t<T>& K, double sky) {
+            if (1.0 - sky < CONTRAST * sigma)
+                return;
+            const T close = sky + 0.8 * (1.0 - sky);
             const int w = f.w, h = f.h, r = 4 * ring_radius(K);
             const size_t smallest = std::max(6, half_maximum_area(K)), largest = 3 * r * r;
             std::vector<char> visited(f.size, 0);
             std::vector<int> area;
             for (int start = 0; start < f.size; start++) {
-                if (visited[start] || !(f[start] > T(CLOSE)))
+                if (visited[start] || !(f[start] > close))
                     continue;
                 area.assign(1, start);
                 visited[start] = 1;
@@ -274,7 +277,7 @@ namespace deconvolve {
                     for (int v = std::max(0, y - 1); v <= std::min(h - 1, y + 1); v++)
                         for (int u = std::max(0, x - 1); u <= std::min(w - 1, x + 1); u++) {
                             const int j = v * w + u;
-                            if (!visited[j] && f[j] > T(CLOSE)) {
+                            if (!visited[j] && f[j] > close) {
                                 visited[j] = 1;
                                 area.push_back(j);
                             }
@@ -300,8 +303,8 @@ namespace deconvolve {
             return r + 1 + (int) std::ceil(3.0 * background_sigma(r)) + 5;
         }
 
-        // noise is the standard deviation of the noise
-        star_protection(const img_t<T>& f, const img_t<T>& K, double noise) :
+        // noise is the standard deviation of the noise, and sky the median of the whole image
+        star_protection(const img_t<T>& f, const img_t<T>& K, double noise, double sky) :
                 sigma(std::max(noise, 1e-6)), background(f.w, f.h), weight(f.w, f.h) {
             assert(f.d == 1);
             const int r = ring_radius(K);
@@ -316,7 +319,7 @@ namespace deconvolve {
                 * img::max(T(0), img::min(T(1), ((smoothed - background) * scale - T(HEIGHT)) * T(1.0 / FADE))));
             local_extremum(weight, tmp, smoothed, 1, [](T a, T b) { return b > a ? b : a; });
             smooth(smoothed, weight, 1.0);
-            find_saturated(f, K);
+            find_saturated(f, K, sky);
         }
 
         // The real brightness of saturated pixels is at least the observed one: the estimate convolved by the PSF
@@ -383,14 +386,14 @@ namespace deconvolve {
 
     // blur is the convolution by the PSF if it varies. Then K is only used for the size of rings
     template <typename T>
-    void rl_deconvolve_fft(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, regtype_t regtype, float stepsize, T noise_threshold = T(0), ringing_criterion<T> *ringing = nullptr, double protection_noise = -1.0, std::unique_ptr<blur_operator<T>> blur = nullptr, bool keep_flux = false) {
+    void rl_deconvolve_fft(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, regtype_t regtype, float stepsize, T noise_threshold = T(0), ringing_criterion<T> *ringing = nullptr, double protection_noise = -1.0, std::unique_ptr<blur_operator<T>> blur = nullptr, bool keep_flux = false, double sky = 0.0) {
         assert(K.w % 2);
         assert(K.h % 2);
         double sliceprogress = (double) f.slices_complete / f.total_slices;
         // Protection of stars from ringing, unless the noise level given for it is negative
         std::unique_ptr<const star_protection<T>> protection;
         if (protection_noise >= 0.0)
-            protection = std::make_unique<const star_protection<T>>(f, K, protection_noise);
+            protection = std::make_unique<const star_protection<T>>(f, K, protection_noise, sky);
         // The monitor is created before other images: it needs two more temporary images, but then keeps only one
         std::unique_ptr<const ringing_monitor<T>> monitor;
         if (ringing) {
