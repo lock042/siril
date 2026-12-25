@@ -750,6 +750,16 @@ struct gui_icc {
 	cmsHPROFILE monitor;
 	cmsHPROFILE soft_proof;
 	cmsHTRANSFORM proofing_transform;
+	/* The same transform with a float input, used to compose the display
+	 * transform into the display LUT at full precision. Built lazily, as it
+	 * is only needed when the image and monitor primaries match. */
+	cmsHTRANSFORM proofing_lut_transform;
+	/* Primaries-only variant, for modes whose stretch has already replaced the
+	 * encoding curve but whose chromaticity survives it (linked autostretch).
+	 * gamut_transform_tried stops us retrying the build every remap when the
+	 * profiles cannot support it. */
+	cmsHTRANSFORM gamut_transform;
+	gboolean gamut_transform_tried;
 	cmsUInt32Number proofing_flags;
 	gboolean same_primaries;
 	gboolean profile_changed;
@@ -926,7 +936,8 @@ struct cominf {
 	struct common_icc icc;		// Holds common ICC color profile data
 	version_number python_version; // Holds the python version number
 	GSList *children;		// List of children; children->data is of type child_info
-	gchar *spcc_remote_catalogue;	// Which catalogue to use for SPCC
+	gchar *spcc_remote_catalogue;	// Current mirror for the remote DR3 xp_sampled catalogue (see spcc_probe_mirrors)
+	gchar *spcc_remote_catalogue_xpcts;	// Current mirror for the remote DR4 xp_continuous catalogue (NULL if no mirror serves it)
 };
 
 #ifndef MAIN

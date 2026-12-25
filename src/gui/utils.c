@@ -441,3 +441,22 @@ GdkRGBA uint32_to_gdk_rgba(uint32_t packed_rgba) {
 
     return rgba;
 }
+
+void siril_combo_box_text_set_item_text(GtkComboBoxText *combo, gint pos, const gchar *text) {
+	if (!combo || !text || pos < 0) return;
+	GtkTreeModel *model = gtk_combo_box_get_model(GTK_COMBO_BOX(combo));
+	GtkTreeIter iter;
+	if (!model || !gtk_tree_model_iter_nth_child(model, &iter, NULL, pos)) return;
+	gchar *current = NULL;
+	gtk_tree_model_get(model, &iter, gtk_combo_box_get_entry_text_column(GTK_COMBO_BOX(combo)), &current, -1);
+	gboolean same = !g_strcmp0(current, text);
+	g_free(current);
+	if (same) return;
+	guint signal_id = g_signal_lookup("changed", GTK_TYPE_COMBO_BOX);
+	gint active = gtk_combo_box_get_active(GTK_COMBO_BOX(combo));
+	g_signal_handlers_block_matched(combo, G_SIGNAL_MATCH_ID, signal_id, 0, NULL, NULL, NULL);
+	gtk_combo_box_text_remove(combo, pos);
+	gtk_combo_box_text_insert_text(combo, pos, text);
+	gtk_combo_box_set_active(GTK_COMBO_BOX(combo), active);
+	g_signal_handlers_unblock_matched(combo, G_SIGNAL_MATCH_ID, signal_id, 0, NULL, NULL, NULL);
+}

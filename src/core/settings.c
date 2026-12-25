@@ -23,11 +23,14 @@
 #else
 #define SIRIL_UNSTABLE 1
 #endif
+#include <fftw3.h>
+
 #include "core/settings.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
 #include "core/icc_profile.h"
 #include "io/local_catalogues.h"
+#include "io/remote_catalogues.h"
 #include "stacking/stacking.h"
 
 /* the settings as initialized in static.
@@ -208,6 +211,8 @@ preferences pref_init = {
 	.astrometry = {
 		.update_default_scale = TRUE,
 		.percent_scale_range = 20,
+		.simbad_mirror = 0,
+		.vizier_mirror = 0,
 		.sip_correction_order = 3,
 		.radius_degrees = 10.0,
 		.keep_xyls_files = FALSE,
@@ -321,6 +326,17 @@ void set_wisdom_file() {
 		com.pref.fftw_conf.wisdom_file = g_build_filename(g_get_user_cache_dir(), "siril_fftw.wisdom", NULL);
 }
 
+/* FFTW planner flags for the planning strategy preference, which holds the
+ * index of the Estimate / Measure / Patient / Exhaustive choice, not flags. */
+unsigned get_fftw_planner_flags(void) {
+	switch (com.pref.fftw_conf.strategy) {
+		case 1: return FFTW_MEASURE;
+		case 2: return FFTW_PATIENT;
+		case 3: return FFTW_EXHAUSTIVE;
+		default: return FFTW_ESTIMATE;
+	}
+}
+
 static void initialize_configurable_colors() {
 	com.pref.gui.config_colors.color_bkg_samples = g_strdup("rgba(255, 51, 26, 1.0)");
 	com.pref.gui.config_colors.color_std_annotations = g_strdup("rgba(128, 255, 77, 0.9)");
@@ -428,6 +444,8 @@ struct settings_access all_settings[] = {
 	{ "astrometry", "asnet_keep_wcs", STYPE_BOOL, N_("do not delete .wcs result files"), &com.pref.astrometry.keep_wcs_files },
 	{ "astrometry", "asnet_show_output", STYPE_BOOL, N_("show solve-field output in main log"), &com.pref.astrometry.show_asnet_output },
 
+	{ "astrometry", "simbad_mirror", STYPE_INT, N_("SIMBAD server (0: CDS, 1: CfA, 2: IDIA)"), &com.pref.astrometry.simbad_mirror, { .range_int = { 0, SIMBAD_MIRROR_NB - 1 } } },
+	{ "astrometry", "vizier_mirror", STYPE_INT, N_("VizieR server (0: CDS, 1: CfA, 2: IDIA, 3: NAOJ, 4: China-VO)"), &com.pref.astrometry.vizier_mirror, { .range_int = { 0, VIZIER_MIRROR_NB - 1 } } },
 	{ "astrometry", "sip_order", STYPE_INT, N_("degrees of the polynomial correction"), &com.pref.astrometry.sip_correction_order, { .range_int = { 1, 5 } } },
 	{ "astrometry", "radius", STYPE_DOUBLE, N_("radius around the target coordinates (degrees)"), &com.pref.astrometry.radius_degrees, { .range_double = { 0.01, 30.0 } } },
 	{ "astrometry", "max_seconds_run", STYPE_INT, N_("maximum seconds to try solving"), &com.pref.astrometry.max_seconds_run, { .range_int = { 0, 100000 } } },

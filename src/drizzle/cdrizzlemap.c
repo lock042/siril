@@ -305,7 +305,6 @@ interpolate_four_points(struct driz_param_t *par, int ixcen, int iycen,
 
 int map_image_coordinates_h(fits *fit, Homography H, imgmap_t *p, int target_rx, int target_ry, float scale, disto_data *disto, int threads) {
 	int source_rx, source_ry;
-	int index = 0;
 	source_rx = fit->rx;
 	source_ry = fit->ry;
 	/* Doing the calculations manually rather than using
@@ -323,9 +322,10 @@ int map_image_coordinates_h(fits *fit, Homography H, imgmap_t *p, int target_rx,
 
 	if (disto && (disto->dtype != DISTO_NONE)) {
 		if (disto->dtype == DISTO_S2D) { // no mapping, we need to create the distortion map
-			disto->xmap = p->xmap;
-			disto->ymap = p->ymap;
-			init_disto_map(source_rx, source_ry, disto);
+			disto_data local = *disto;
+			local.xmap = p->xmap;
+			local.ymap = p->ymap;
+			init_disto_map(source_rx, source_ry, &local);
 		} else if (disto->dtype == DISTO_MAP_S2D) { // mapping exists, we just copy
 			size_t sz = source_rx * source_ry;
 			memcpy(p->xmap, disto->xmap, sz * sizeof(float));
@@ -334,6 +334,7 @@ int map_image_coordinates_h(fits *fit, Homography H, imgmap_t *p, int target_rx,
 			siril_debug_print("trying to pass an invalid disto type for drizzle, aborting\n");
 			return 1;
 		}
+		size_t index = 0;
 		for (int y = 0; y < source_ry; y++) {
 			for (int x = 0; x < source_rx; x++) {
 				float x0 = p->xmap[index];
@@ -349,6 +350,7 @@ int map_image_coordinates_h(fits *fit, Homography H, imgmap_t *p, int target_rx,
 #pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1)
 #endif
 	for (int y = 0; y < source_ry; y++) {
+		size_t index = (size_t)y * source_rx;
 		float y0 = (float)y;
 		float y1 = y0 * Harr[7] + Harr[8];
 		float y2 = y0 * Harr[1] + Harr[2];

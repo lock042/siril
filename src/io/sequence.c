@@ -472,9 +472,13 @@ static sequence *check_seq_one_file(const char* name, gboolean check_for_fitseq)
 
 		/* set the configured extention to the extension of the file, otherwise reading will fail */
 		if (strcasecmp(ext, com_ext + 1)) {
+			/* ext holds the compression suffix too (like "fit.fz"), com.pref.ext must not */
+			gchar *base = g_ascii_strdown(ext, is_fz ? (gssize)strlen(ext) - 3 : -1);
+			gchar *new_ext = g_strconcat(".", base, NULL);
+			g_free(base);
 			g_free(com.pref.ext);
-			com.pref.ext = g_strdup_printf(".%s", ext);
-			if (is_fz) com.pref.ext[strlen(com.pref.ext) - 2] = '\0';
+			com.pref.ext = new_ext;
+			com_ext = get_com_ext(is_fz);	// com.pref.ext was reallocated
 		}
 
 		fitseq *fitseq_file = malloc(sizeof(fitseq));
@@ -1504,7 +1508,7 @@ void remove_prefixed_sequence_files(sequence *seq, const char *prefix) {
 
 void remove_prefixed_star_files(sequence *seq, const char *prefix) {
 	for (int i = 0; i < seq->number; i++) {
-		const gchar *star_filename = get_sequence_cache_filename(seq, i, "cache", "lst", prefix);
+		g_autofree gchar *star_filename = get_sequence_cache_filename(seq, i, "cache", "lst", prefix);
 		siril_debug_print("Removing %s\n", star_filename);
 		if (g_unlink(star_filename))
 			siril_debug_print("g_unlink() failed\n");
@@ -1513,7 +1517,7 @@ void remove_prefixed_star_files(sequence *seq, const char *prefix) {
 
 void remove_prefixed_drizzle_files(sequence *seq, const char *prefix) {
 	for (int i = 0; i < seq->number; i++) {
-		const gchar *drizzle_filename = get_sequence_cache_filename(seq, i, "drizztmp", "fit", prefix);
+		g_autofree gchar *drizzle_filename = get_sequence_cache_filename(seq, i, "drizztmp", "fit", prefix);
 		siril_debug_print("Removing %s\n", drizzle_filename);
 		if (g_unlink(drizzle_filename))
 			siril_debug_print("g_unlink() failed\n");

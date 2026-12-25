@@ -175,7 +175,6 @@ struct driz_args_t {
   float pixel_fraction;
   BYTE cfa[36];
   size_t cfadim;
-  float max_weight[3]; /* stores the max output weight per channel to renormalize the final output */
 };
 
 struct driz_param_t {
@@ -286,7 +285,7 @@ oob_pixel(fits *image, integer_t xpix, integer_t ypix) {
 
 static inline_macro float
 get_pixel(fits *image, integer_t xpix, integer_t ypix, integer_t chan) {
-  return *(float*) (image->fdata + xpix + ypix * image->rx + chan * image->rx * image->ry);
+  return image->fdata[((size_t)chan * image->ry + ypix) * image->rx + xpix];
 }
 
 static inline_macro float
@@ -298,7 +297,7 @@ get_pixel_at_pos(fits *image, integer_t pos) {
 
 static inline_macro void
 set_pixel(fits *image, integer_t xpix, integer_t ypix, integer_t chan, float value) {
-  *(float*) (image->fdata + xpix + ypix * image->rx + chan * image->rx * image->ry) = value;
+  image->fdata[((size_t)chan * image->ry + ypix) * image->rx + xpix] = value;
   return;
 }
 

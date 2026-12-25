@@ -275,11 +275,9 @@ void zoom_out_activate(GSimpleAction *action, GVariant *parameter, gpointer user
 }
 
 void zoom_one_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
+	point center = get_center_of_vport();
 	update_zoom_fit_button();
-	gui.zoom_value = ZOOM_NONE;
-	reset_display_offset();
-	update_zoom_label();
-	redraw(REDRAW_IMAGE);
+	set_zoom_at(center.x, center.y, ZOOM_NONE);
 }
 
 void negative_view_state(GSimpleAction *action, GVariant *state, gpointer user_data) {
@@ -352,8 +350,11 @@ void chain_channels_state_change(GSimpleAction *action, GVariant *state, gpointe
 }
 
 gboolean chain_channels_idle_callback(gpointer user_data) {
-	gboolean linked = GPOINTER_TO_INT(user_data);
-	update_chain_channels_ui(linked);
+	/* Go through the action so its state (and the toggle button bound to it)
+	 * follows the change; chain_channels_state_change() updates the UI. */
+	GtkApplicationWindow *app_win = GTK_APPLICATION_WINDOW(lookup_widget("control_window"));
+	GAction *action_chain = g_action_map_lookup_action(G_ACTION_MAP(app_win), "chain-chan");
+	g_action_change_state(action_chain, g_variant_new_boolean(GPOINTER_TO_INT(user_data)));
 	return G_SOURCE_REMOVE;
 }
 
@@ -645,7 +646,7 @@ void curves_activate(GSimpleAction *action, GVariant *parameter, gpointer user_d
 }
 
 void fix_banding_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
-	siril_open_dialog("canon_fixbanding_dialog");
+	siril_open_dialog("fixbanding_dialog");
 }
 
 void cosmetic_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {

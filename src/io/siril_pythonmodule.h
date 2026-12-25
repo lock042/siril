@@ -279,6 +279,7 @@ gboolean handle_save_image_file_request(Connection *conn, const char* payload, s
 void cleanup_shm_allocation(Connection *conn, const char* shm_name);
 shared_memory_info_t* handle_rawdata_request(Connection *conn, void* data, size_t total_bytes);
 void initialize_python_venv_in_thread();
+void python_init_limit_exit_wait(guint seconds);
 void shutdown_python_communication(CommunicationState *commstate);
 void rebuild_venv();
 gboolean pyc_matches_magic(const char *pyc_path, const char *expected_hex_magic);

@@ -114,20 +114,30 @@ static int sum_stacking_image_hook(struct generic_seq_args *args, int o, int i, 
 	float **weights = NULL;
 	float *dweights = NULL;
 	if (is_drizzle) {
-		const gchar *drizzfile = get_sequence_cache_filename(args->seq, i, "drizztmp", "fit", NULL);
+		g_autofree gchar *drizzfile = get_sequence_cache_filename(args->seq, i, "drizztmp", "fit", NULL);
 		int rx = (args->seq->is_variable) ? args->seq->imgparam[i].rx : args->seq->rx;
 		int ry = (args->seq->is_variable) ? args->seq->imgparam[i].ry : args->seq->ry;
 		rectangle drizz_area = { 0, 0, rx, ry};
-		dweights = calloc(rx * ry, sizeof(float) * args->seq->nb_layers);
+		dweights = calloc((size_t)rx * ry, sizeof(float) * args->seq->nb_layers);
+		if (!dweights) {
+			PRINT_ALLOC_ERR;
+			return ST_ALLOC_ERROR;
+		}
 		int layer = (args->seq->nb_layers == 1) ? 0 : 4; // 4 means all layers, 0 means only the first layer
 		if (read_drizz_fits_area(drizzfile, layer, &drizz_area, ry, dweights)) {
 			siril_log_color_message(_("Error reading one of the drizzle weights areas (%d: %d %d %d %d)\n"), "red", i + 1,
 			drizz_area.x, drizz_area.y, drizz_area.w, drizz_area.h);
+			free(dweights);
 			return ST_SEQUENCE_ERROR;
 		}
 		weights = malloc(sizeof(float *) * args->seq->nb_layers);
+		if (!weights) {
+			PRINT_ALLOC_ERR;
+			free(dweights);
+			return ST_ALLOC_ERROR;
+		}
 		for (int l = 0; l < args->seq->nb_layers; ++l) {
-			weights[l] = dweights + (l * rx * ry);
+			weights[l] = dweights + ((size_t)l * rx * ry);
 		}
 	}
 	/* we get some metadata at the same time: date, exposure ... */
@@ -139,7 +149,12 @@ static int sum_stacking_image_hook(struct generic_seq_args *args, int o, int i, 
 
 	if (fit->keywords.date_obs) {
 		GDateTime *date = g_date_time_ref(fit->keywords.date_obs);
-		ssdata->list_date = g_list_prepend(ssdata->list_date, new_date_item(date, fit->keywords.exposure));
+		DateEvent *item = new_date_item(date, fit->keywords.exposure);
+		// frames are processed concurrently
+#ifdef _OPENMP
+#pragma omp critical (sum_stacking_list_date)
+#endif
+		ssdata->list_date = g_list_prepend(ssdata->list_date, item);
 	}
 
 	if (ssdata->reglayer != -1 && args->seq->regparam[ssdata->reglayer]) {

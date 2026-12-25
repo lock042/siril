@@ -433,6 +433,17 @@ static gchar *retrieve_site_coord(fits *fit) {
 	double elev = (fit->keywords.siteelev < DEFAULT_DOUBLE_VALUE + 1.) ? 0. : fit->keywords.siteelev;
 	return g_strdup_printf("%+f,%+f,%f", fit->keywords.sitelat, fit->keywords.sitelong, elev);
 }
+
+// the URL of a name resolver query, on the mirror if there is one instead of default_url
+static GString *sesame_url(const char *default_url, const char *escaped_name) {
+	const gchar *mirror = get_vizier_mirror();
+	GString *url = g_string_new(mirror ? mirror : default_url);
+	if (mirror)
+		g_string_append(url, MIRRORSESAME);
+	g_string_append(url, "/-oI/A?");
+	g_string_append(url, escaped_name);
+	return url;
+}
 #endif
 
 // free the result with free
@@ -449,13 +460,11 @@ char *search_in_online_catalogs(sky_object_query_args *args) {
 	gchar *escaped_name = siril_url_escape(name);
 	switch(args->server) {
 	case QUERY_SERVER_CDS:
-		string_url = g_string_new(CDSSESAME "/-oI/A?");
-		g_string_append(string_url, escaped_name);
+		string_url = sesame_url(CDSSESAME, escaped_name);
 		siril_log_message(_("Searching %s in CDSESAME...\n"), name);
 		break;
 	case QUERY_SERVER_VIZIER:
-		string_url = g_string_new(VIZIERSESAME "/-oI/A?");
-		g_string_append(string_url, escaped_name);
+		string_url = sesame_url(VIZIERSESAME, escaped_name);
 		siril_log_message(_("Searching %s in VIZIER...\n"), name);
 		break;
 	default:
@@ -467,7 +476,8 @@ char *search_in_online_catalogs(sky_object_query_args *args) {
 		g_string_replace(adql, "'", "''", 0);
 		gchar *escaped_adql = siril_url_escape(adql->str);
 		g_string_free(adql, TRUE);
-		string_url = g_string_new(SIMBADSESAME);
+		string_url = g_string_new(get_simbad_server());
+		g_string_append(string_url, SIMBADSESAME);
 		g_string_append(string_url, escaped_adql);
 		g_string_append(string_url, "';");
 		g_free(escaped_adql);
@@ -504,7 +514,8 @@ char *search_in_online_catalogs(sky_object_query_args *args) {
 	}
 	case QUERY_SERVER_SIMBAD_PHOTO:
 		// SIMBAD request to get the magnitudes (BVRIJ) in addition to coordinates for a particular star/object
-		string_url = g_string_new(SIMBAD);
+		string_url = g_string_new(get_simbad_server());
+		g_string_append(string_url, SIMBAD);
 		g_string_append(string_url, escaped_name);
 		siril_log_message(_("Searching %s in SIMBAD\n"), name);
 		break;

@@ -1942,7 +1942,7 @@ int save_opened_fits(fits *f) {
 
 	save_fits_header(f);
 
-	pixel_count = f->naxes[0] * f->naxes[1] * f->naxes[2];
+	pixel_count = (size_t)f->naxes[0] * f->naxes[1] * f->naxes[2];
 
 	status = 0;
 	switch (f->bitpix) {
@@ -1972,12 +1972,12 @@ int save_opened_fits(fits *f) {
 		break;
 	case SHORT_IMG:
 		if (f->type == DATA_FLOAT) {
-			data = float_buffer_to_short(f->fdata, f->naxes[0] * f->naxes[1] * f->naxes[2]);
+			data = float_buffer_to_short(f->fdata, pixel_count);
 		} else {
 			if (f->orig_bitpix == BYTE_IMG) {
 				conv_8_to_16(f->data, pixel_count);
 			}
-			data = ushort_buffer_to_short(f->data, f->naxes[0] * f->naxes[1] * f->naxes[2]);
+			data = ushort_buffer_to_short(f->data, pixel_count);
 		}
 		if (fits_write_pix(f->fptr, TSHORT, orig, pixel_count, data, &status)) {
 			report_fits_error(status);
@@ -1988,7 +1988,7 @@ int save_opened_fits(fits *f) {
 		break;
 	case USHORT_IMG:
 		if (f->type == DATA_FLOAT) {
-			WORD *datau = float_buffer_to_ushort(f->fdata, f->naxes[0] * f->naxes[1] * f->naxes[2]);
+			WORD *datau = float_buffer_to_ushort(f->fdata, pixel_count);
 			if (fits_write_pix(f->fptr, TUSHORT, orig, pixel_count, datau, &status)) {
 				report_fits_error(status);
 				g_free(datau);
@@ -2062,7 +2062,7 @@ int save_opened_fits(fits *f) {
  */
 int copyfits(fits *from, fits *to, unsigned char oper, int layer) {
 	int depth, i;
-	size_t nbdata = from->naxes[0] * from->naxes[1];
+	size_t nbdata = (size_t)from->naxes[0] * from->naxes[1];
 
 	if ((oper & CP_EXPAND))
 		depth = 3;
@@ -2713,7 +2713,7 @@ int new_fit_image_with_data(fits **fit, int width, int height, int nblayer, data
 void fit_replace_buffer(fits *fit, void *newbuf, data_type newtype) {
 	fit->type = newtype;
 	invalidate_stats_from_fit(fit);
-	size_t nbdata = fit->naxes[0] * fit->naxes[1];
+	size_t nbdata = (size_t)fit->naxes[0] * fit->naxes[1];
 	if (newtype == DATA_USHORT) {
 		fit->bitpix = USHORT_IMG;
 		fit->orig_bitpix = USHORT_IMG;
@@ -3291,6 +3291,12 @@ int updateFITSKeyword(fits *fit, const gchar *key, const gchar *newkey, const gc
 	int status = 0;
 	fitsfile *fptr = NULL;
 
+	/* only a COMMENT card can be written without a keyword name */
+	if (!key && (newkey || value || !comment)) {
+		siril_log_color_message(_("A keyword name is required.\n"), "red");
+		return 1;
+	}
+
 	memptr = malloc(memsize);
 	if (!memptr) {
 		PRINT_ALLOC_ERR;
@@ -3354,7 +3360,8 @@ int updateFITSKeyword(fits *fit, const gchar *key, const gchar *newkey, const gc
 			/* construct template for new keyword */
 			strl_with_check(newcard, key, FLEN_CARD, g_strlcpy);
 			strl_with_check(newcard, " = ", FLEN_CARD, g_strlcat);
-			strl_with_check(newcard, value, FLEN_CARD, g_strlcat);
+			/* comment-only update: keep the current value */
+			strl_with_check(newcard, value ? value : oldvalue, FLEN_CARD, g_strlcat);
 
 			if (*oldcomment || comment) { /* Restore comment if exist, or use new one */
 				strl_with_check(newcard, " / ", FLEN_CARD, g_strlcat);
@@ -3587,6 +3594,116 @@ int save_mask_fits(int rx, int ry, float *buffer, const gchar *name) {
 	return status;
 }
 
+/* Saves the drizzle weights (pixel hit counts) of one frame.
+ * FLOAT_IMG writes the weights unchanged. BYTE_IMG and USHORT_IMG quantize
+ * them against this frame's own maximum and record the step in BSCALE (with
+ * BZERO completing the 16-bit offset), so that cfitsio returns the physical
+ * weights when they are read as float by read_drizz_fits_area(). Scaling each
+ * frame to its own maximum means no weight is ever clipped, unlike a scale
+ * shared by all frames, and every frame uses the full integer range.
+ *
+ * Weights are rounded to the nearest step, except that any nonzero weight is
+ * stored as at least one step, so that a stored weight is zero exactly when
+ * the computed one is. Stacking treats a zero weight as no coverage: the
+ * sample is removed before rejection, and a pixel left with no samples becomes
+ * a hole. Rounding small weights down to zero therefore discards real data,
+ * which costs far more than storing them one step high: the weights only
+ * balance the frames in a mean, so the mean stays unbiased and one step is
+ * small next to the other frames covering the pixel. This includes the tiny
+ * negative weights that rounding in the overlap computation leaves at frame
+ * edges, which the float weights also count as coverage.
+ *
+ * BSCALE and BZERO are written with 17 significant digits so that they read
+ * back as the exact doubles used here: for 16 bits, the stored -32768 then
+ * decodes to exactly zero. */
+int save_drizzle_weights(const char *name, fits *counts, int bitpix) {
+	if (bitpix == FLOAT_IMG) {
+		counts->bitpix = FLOAT_IMG;
+		return savefits(name, counts);
+	}
+	if (bitpix != BYTE_IMG && bitpix != USHORT_IMG)
+		return 1;
+
+	const gboolean is_byte = bitpix == BYTE_IMG;
+	const double qmax = is_byte ? (double)UCHAR_MAX : (double)USHRT_MAX;
+	const size_t nbdata = (size_t)counts->rx * counts->ry * counts->naxes[2];
+	float wmax = 0.f;
+	for (size_t i = 0; i < nbdata; i++) {
+		float w = counts->fdata[i];
+		if (isfinite(w) && w > wmax)
+			wmax = w;
+	}
+	/* the physical weight is BZERO + BSCALE * stored */
+	const double bscale = wmax > 0.f ? (double)wmax / qmax : 1.0;
+	const double bzero = is_byte ? 0.0 : 32768.0 * bscale;
+
+	void *buffer = malloc(nbdata * (is_byte ? sizeof(BYTE) : sizeof(short)));
+	if (!buffer) {
+		PRINT_ALLOC_ERR;
+		return 1;
+	}
+	for (size_t i = 0; i < nbdata; i++) {
+		float w = counts->fdata[i];
+		long q = 0;
+		if (isfinite(w) && w != 0.f) {
+			q = lround((double)w / bscale);
+			if (q < 1)
+				q = 1;
+			else if (q > (long)qmax)
+				q = (long)qmax;
+		}
+		if (is_byte)
+			((BYTE *)buffer)[i] = (BYTE)q;
+		else
+			((short *)buffer)[i] = (short)(q - 32768);
+	}
+
+	gchar *filename = set_right_extension(name);
+	if (!filename) {
+		free(buffer);
+		return 1;
+	}
+	if (g_unlink(filename))
+		siril_debug_print("g_unlink() failed\n"); /* Delete old file if it already exists */
+
+	int status = 0;
+	long naxes[3] = { counts->rx, counts->ry, counts->naxes[2] };
+	int naxis = counts->naxes[2] == 3 ? 3 : 2;
+	fits tmp = { 0 };
+	if (siril_fits_create_diskfile(&tmp.fptr, filename, &status)) {
+		report_fits_error(status);
+		g_free(filename);
+		free(buffer);
+		return 1;
+	}
+	if (com.pref.comp.fits_enabled && siril_fits_compress(&tmp))
+		status = 1;
+	/* the integer type as stored: our BZERO replaces the unsigned 16-bit convention */
+	if (!status)
+		fits_create_img(tmp.fptr, is_byte ? BYTE_IMG : SHORT_IMG, naxis, naxes, &status);
+	if (!status)
+		fits_write_key_dbl(tmp.fptr, "BSCALE", bscale, -17, "Drizzle weight per stored unit", &status);
+	if (!status)
+		fits_write_key_dbl(tmp.fptr, "BZERO", bzero, -17, "Drizzle weight offset", &status);
+	/* the buffer already holds stored values: don't let cfitsio apply the
+	 * keywords just written to them a second time */
+	if (!status)
+		fits_set_bscale(tmp.fptr, 1.0, 0.0, &status);
+	if (!status)
+		fits_write_img(tmp.fptr, is_byte ? TBYTE : TSHORT, 1, (LONGLONG)nbdata, buffer, &status);
+	if (status)
+		report_fits_error(status);
+	int close_status = 0;
+	fits_close_file(tmp.fptr, &close_status);
+	if (close_status && !status) {
+		report_fits_error(close_status);
+		status = close_status;
+	}
+	free(buffer);
+	g_free(filename);
+	return status ? 1 : 0;
+}
+
 // read an area form a 32b mask
 // we have this dedicated function to avoid the automatic rescaling
 // and dealing with all the types and headers
@@ -3612,6 +3729,8 @@ int read_mask_fits_area(const gchar *name, rectangle *area, int ry, float *mask)
 	fits_get_img_size(fptr, naxis, naxes, &status);
 	if (status) {
 		report_fits_error(status);
+		int cstatus = 0;
+		fits_close_file(fptr, &cstatus);
 		return 1;
 	}
 	if (naxes[0] < area->w) {
@@ -3627,6 +3746,8 @@ int read_mask_fits_area(const gchar *name, rectangle *area, int ry, float *mask)
 	fits_read_subset(fptr, TFLOAT, fpixel, lpixel, inc, NULL, mask,	NULL, &status);
 	if (status) {
 		report_fits_error(status);
+		int cstatus = 0;
+		fits_close_file(fptr, &cstatus);
 		return 1;
 	}
 	fits_close_file(fptr, &status);
@@ -3647,7 +3768,7 @@ int read_drizz_fits_area(const gchar *name, int layer, rectangle *area, int ry, 
 	if (layer < 0)
 		return read_mask_fits_area(name, area, ry, drizz);
 	int status = 0;
-	fitsfile *fptr;
+	fitsfile *fptr = NULL;
 	int naxis = 3;
 	long fpixel[3], lpixel[3], inc[3] = { 1L, 1L , 1L};
 	long naxes[3] = { 1L, 1L, 1L};
@@ -3670,6 +3791,8 @@ int read_drizz_fits_area(const gchar *name, int layer, rectangle *area, int ry, 
 	fits_get_img_size(fptr, naxis, naxes, &status);
 	if (status) {
 		report_fits_error(status);
+		int cstatus = 0;
+		fits_close_file(fptr, &cstatus);
 		return 1;
 	}
 	if (naxes[0] < area->w) {
@@ -3688,9 +3811,10 @@ int read_drizz_fits_area(const gchar *name, int layer, rectangle *area, int ry, 
 	} else {
 		fits_read_subset(fptr, TFLOAT, fpixel, lpixel, inc, NULL, drizz, NULL, &status);
 	}
-	
 	if (status) {
 		report_fits_error(status);
+		int cstatus = 0;
+		fits_close_file(fptr, &cstatus);
 		return 1;
 	}
 	fits_close_file(fptr, &status);

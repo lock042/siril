@@ -122,6 +122,8 @@ struct astrometry_config {
 	// common to siril and asnet solvers
 	gboolean update_default_scale;	// update default focal length and pixel size from the result
 	int percent_scale_range;	// percent below and above the expected sampling to allow
+	int simbad_mirror;		// SIMBAD server, see simbad_mirror enum
+	int vizier_mirror;		// VizieR server, see vizier_mirror enum
 	int sip_correction_order;	// degrees of the polynomial correction
 	double radius_degrees;		// radius around the target coordinates (degrees)
 	int max_seconds_run;		// maximum seconds of CPU time to try solving
@@ -487,6 +489,10 @@ int print_all_settings(gboolean with_details);
 void free_preferences(preferences *pref);	// TODO check if they're used
 void initialize_default_settings();
 void set_wisdom_file();
+#ifdef __cplusplus
+extern "C"
+#endif
+unsigned get_fftw_planner_flags(void);
 
 void update_gain_from_gfit();
 

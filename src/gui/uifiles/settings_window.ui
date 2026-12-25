@@ -1601,6 +1601,100 @@ FITS keywords CDi_j encodes the product Si*Mij. The units of xi are given by FIT
                               </packing>
                             </child>
                             <child>
+                              <object class="GtkFrame">
+                                <property name="visible">True</property>
+                                <property name="can-focus">False</property>
+                                <property name="label-xalign">0</property>
+                                <property name="shadow-type">none</property>
+                                <child>
+                                  <object class="GtkGrid">
+                                    <property name="visible">True</property>
+                                    <property name="can-focus">False</property>
+                                    <property name="margin-start">12</property>
+                                    <property name="row-spacing">6</property>
+                                    <property name="column-spacing">6</property>
+                                    <child>
+                                      <object class="GtkLabel">
+                                        <property name="visible">True</property>
+                                        <property name="can-focus">False</property>
+                                        <property name="halign">start</property>
+                                        <property name="label" translatable="yes">SIMBAD server:</property>
+                                      </object>
+                                      <packing>
+                                        <property name="left-attach">0</property>
+                                        <property name="top-attach">0</property>
+                                      </packing>
+                                    </child>
+                                    <child>
+                                      <object class="GtkComboBoxText" id="simbad_mirror_combo">
+                                        <property name="visible">True</property>
+                                        <property name="can-focus">False</property>
+                                        <property name="halign">start</property>
+                                        <property name="tooltip-text" translatable="yes">Server used for SIMBAD queries (object search, SIMBAD catalogue). Choose a mirror if the CDS in Strasbourg is unavailable.</property>
+                                        <property name="active">0</property>
+                                        <items>
+                                          <item>CDS (Strasbourg)</item>
+                                          <item>CfA (Harvard)</item>
+                                          <item>IDIA (South Africa)</item>
+                                        </items>
+                                      </object>
+                                      <packing>
+                                        <property name="left-attach">1</property>
+                                        <property name="top-attach">0</property>
+                                      </packing>
+                                    </child>
+                                    <child>
+                                      <object class="GtkLabel">
+                                        <property name="visible">True</property>
+                                        <property name="can-focus">False</property>
+                                        <property name="halign">start</property>
+                                        <property name="label" translatable="yes">VizieR server:</property>
+                                      </object>
+                                      <packing>
+                                        <property name="left-attach">0</property>
+                                        <property name="top-attach">1</property>
+                                      </packing>
+                                    </child>
+                                    <child>
+                                      <object class="GtkComboBoxText" id="vizier_mirror_combo">
+                                        <property name="visible">True</property>
+                                        <property name="can-focus">False</property>
+                                        <property name="halign">start</property>
+                                        <property name="tooltip-text" translatable="yes">Server used for VizieR catalogues (Tycho-2, NOMAD, Gaia, APASS, GCVS, VSX...) and name resolution. Mirrors are queried with the ASU interface as they do not provide TAP.</property>
+                                        <property name="active">0</property>
+                                        <items>
+                                          <item>CDS (Strasbourg)</item>
+                                          <item>CfA (Harvard)</item>
+                                          <item>IDIA (South Africa)</item>
+                                          <item>NAOJ (Japan)</item>
+                                          <item>China-VO</item>
+                                        </items>
+                                      </object>
+                                      <packing>
+                                        <property name="left-attach">1</property>
+                                        <property name="top-attach">1</property>
+                                      </packing>
+                                    </child>
+                                  </object>
+                                </child>
+                                <child type="label">
+                                  <object class="GtkLabel">
+                                    <property name="visible">True</property>
+                                    <property name="can-focus">False</property>
+                                    <property name="margin-top">10</property>
+                                    <property name="margin-bottom">10</property>
+                                    <property name="label" translatable="yes">&lt;b&gt;Online Catalogue Servers&lt;/b&gt;</property>
+                                    <property name="use-markup">True</property>
+                                  </object>
+                                </child>
+                              </object>
+                              <packing>
+                                <property name="expand">False</property>
+                                <property name="fill">True</property>
+                                <property name="position">5</property>
+                              </packing>
+                            </child>
+                            <child>
                               <object class="GtkFrame" id="frame3">
                                 <property name="visible">True</property>
                                 <property name="can-focus">False</property>
@@ -1821,7 +1915,7 @@ FITS keywords CDi_j encodes the product Si*Mij. The units of xi are given by FIT
                               <packing>
                                 <property name="expand">False</property>
                                 <property name="fill">True</property>
-                                <property name="position">5</property>
+                                <property name="position">6</property>
                               </packing>
                             </child>
                             <child>

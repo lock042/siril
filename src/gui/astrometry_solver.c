@@ -154,6 +154,7 @@ static void load_all_ips_statics() {
 }
 
 void initialize_ips_dialog() {
+	update_gaia_catalogue_labels();
 	if (!order_set) {
 		gtk_combo_box_set_active(orderbox, com.pref.astrometry.sip_correction_order - 1);
 		order_set = TRUE;
@@ -919,8 +920,19 @@ gboolean confirm_delete_wcs_keywords(fits *fit) {
 	return erase;
 }
 
+/* The Gaia entry of the plate solver and PCC catalogue drop-downs uses the
+ * local astrometric catalogue when one is configured: name it after the Gaia
+ * release that catalogue holds. Called at startup, when the dialogs are opened
+ * and when Preferences are applied. */
+void update_gaia_catalogue_labels() {
+	const char *name = gaia_astro_release_name();
+	siril_combo_box_text_set_item_text(GTK_COMBO_BOX_TEXT(lookup_widget("ComboBoxIPSCatalog")), 2, name);
+	siril_combo_box_text_set_item_text(GTK_COMBO_BOX_TEXT(lookup_widget("ComboBoxPCCCatalog")), 2, name);
+}
+
 void init_astrometry() {
 	load_all_ips_statics();
+	update_gaia_catalogue_labels();
 	reset_astrometry_checks();
 	// Prefer Gaia to NOMAD and local to remote
 	gtk_combo_box_set_active(catalogbox, local_gaia_available() ? 2 : have_local_cat ? 1 : 2);

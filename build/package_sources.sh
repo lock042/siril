@@ -1,6 +1,6 @@
 #!/bin/sh
 
-version="1.4.4"
+version="${1:-1.4.6}"
 siril_dir="siril-$version"
 
 echo 'cloning'

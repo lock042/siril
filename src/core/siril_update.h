@@ -28,6 +28,7 @@ version_number get_current_version_number();
 
 void siril_check_updates(gboolean verbose);
 void siril_check_spcc_mirrors(gboolean verbose);
+void siril_check_spcc_mirrors_sync(void);
 void siril_check_notifications(gboolean verbose);
 
 #endif

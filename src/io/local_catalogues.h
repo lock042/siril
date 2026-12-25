@@ -22,6 +22,7 @@ typedef struct _SourceEntryAstro {
 void initialize_local_catalogues_paths();
 gboolean local_kstars_available();
 gboolean local_gaia_available();
+const char *gaia_astro_release_name();
 gboolean local_catalogues_available();
 siril_cat_index get_local_catalogue_index();
 
