@@ -558,6 +558,15 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_icc_state', test_icc_state_exec, suite: 'flis')
 
+     unclip_exec = executable('unclip_test',
+                              'unclip_test.c',
+                              dependencies : [siril_dep, criterion_dep],
+                              link_args : siril_link_arg,
+                              c_args : siril_c_flag,
+                              cpp_args : siril_cpp_flag)
+
+     test('unclip_test', unclip_exec)
+
      # Performance testing
      sorting_perf_exec = executable('sorting_perf',
                                    'measure_sorting.c',

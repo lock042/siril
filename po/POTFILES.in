@@ -158,6 +158,7 @@ src/filters/rgradient.c
 src/filters/saturation.c
 src/filters/scnr.c
 src/filters/synthstar.c
+src/filters/unclip.c
 src/filters/unpurple.c
 src/filters/wavelets.c
 src/gui-gtk4/PSF_list.c

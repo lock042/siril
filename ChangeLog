@@ -52,6 +52,7 @@ siril-1.5.0
 * Fixed an ICC profile being assigned to the image by a failed photometric color calibration
 * Fixed editing the history of an image with an ICC profile changing the result of its photometric color calibration
 * Fixed the rotation of an image having the wrong size after editing an earlier crop
+* Fixed unclipstars, which barely changed the core of the clipped stars: it is now rebuilt from the wings of the star and from the profile measured on the unclipped stars of the image, including for very bright stars of which only the far wings are visible. 16-bit images are converted to 32 bits, even if the preferences ask for 16 bits
 
 **Improvements**
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
