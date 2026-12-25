@@ -345,6 +345,7 @@
                                         <child>
                                           <object class="GtkCheckButton" id="bdeconv_psfselection">
                                             <property name="group">bdeconv_psfblind</property>
+                                            <property name="visible">0</property> <!-- not implemented, see get_kernel() -->
                                             <property name="halign">start</property>
                                             <property name="label" translatable="yes">PSF from selection</property>
                                             <property name="tooltip-text" translatable="yes">Takes a PSF directly from the image fitted to the current dimension. The PSF size will be the minimum of the selection width and height.</property>
