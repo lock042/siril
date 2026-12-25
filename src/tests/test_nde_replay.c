@@ -55,6 +55,8 @@ cominfo com;
 fits *gfit;
 
 TestSuite(nde_replay, .init = flis_test_init_com, .fini = flis_test_cleanup_com);
+/* Slow in the CI because of the coverage: run apart by meson */
+TestSuite(nde_replay_deconvolution, .init = flis_test_init_com, .fini = flis_test_cleanup_com);
 
 Test(nde_replay, worker_flag_runs_headless_with_no_side_effects) {
 	fits *f = flis_test_make_mono_fits(4, 4, 0.0f);
@@ -1657,12 +1659,49 @@ static void load_as_single(fits *f) {
 	cr_assert(single_image_is_loaded());
 }
 
-Test(nde_replay, golden_deconvolution_with_a_varying_psf) {
-	set_star_detection();
+/* Installs a PSF that varies with the position, is not symmetric and is different in
+ * each channel. Measuring one from stars takes seconds when the coverage is enabled. */
+static void install_varying_psf(int channels, orientation_t orientation) {
+	const int radius = 7, size = 2 * radius + 1, npixels = size * size;
+	estk_data *d = alloc_estk_data();
+	d->eff_ks = size;
+	d->eff_kchans = channels;
+	d->eff_orientation = orientation;
+	d->eff_kernel = calloc(npixels * channels, sizeof(float));
+	/* the image, the distance between PSFs, their size, not flipped; then for each channel
+	 * the radius, the order of polynomials, the limits of positions and the coefficients */
+	d->eff_field_size = 6 + channels * (6 + npixels * 3);
+	d->eff_field = calloc(d->eff_field_size, sizeof(double));
+	double *out = d->eff_field;
+	const double header[] = { FIELD_W, FIELD_H, channels, 200., size, 0. };
+	memcpy(out, header, sizeof(header));
+	out += G_N_ELEMENTS(header);
+	for (int c = 0; c < channels; c++) {
+		const double model[] = { radius, 1., -1., 1., -1., 1. };
+		memcpy(out, model, sizeof(model));
+		out += G_N_ELEMENTS(model);
+		double sum = 0.;
+		for (int i = 0; i < npixels; i++) {
+			const double x = i % size - radius, y = i / size - radius, q = x * x + y * y + 0.6 * x * y;
+			const double centre = pow(1. + q / (6. + c), -3.);
+			*out++ = centre;                                // 1
+			*out++ = 0.5 * (pow(1. + q / 9., -3.) - centre);     // x
+			*out++ = 0.5 * (pow(1. + q / 8., -3.) - centre);     // y
+			sum += centre;
+		}
+		for (int i = 0; i < npixels; i++)
+			d->eff_kernel[c * npixels + i] = out[3 * (i - npixels)] / sum;
+	}
+	cr_assert_eq(op_desc_deconvolve.replay_pre(d, NULL, NULL), 0);
+	cr_assert(previous_psf_is_varying());
+	free_estk_data(d);
+}
+
+Test(nde_replay_deconvolution, golden_deconvolution_with_a_varying_psf) {
 	fits *f = make_star_field(3);
 	gfit = f;
-	cr_assert_eq(apply_op_real(&op_desc_deconvolve, varying_deconvolution(PSF_STARS)), 0);
-	cr_assert(previous_psf_is_varying(), "fixture: not enough stars");
+	install_varying_psf(3, BOTTOM_UP);
+	cr_assert_eq(apply_op_real(&op_desc_deconvolve, varying_deconvolution(PSF_PREVIOUS)), 0);
 
 	GPtrArray *snap = nde_history_snapshot(NULL);
 	nde_record *rec = g_ptr_array_index(snap, 0);
@@ -1682,38 +1721,27 @@ Test(nde_replay, golden_deconvolution_with_a_varying_psf) {
 }
 
 /* The PSF was made on a bottom-up image and is used on a top-down one */
-Test(nde_replay, golden_deconvolution_with_a_flipped_psf) {
-	set_star_detection();
+Test(nde_replay_deconvolution, golden_deconvolution_with_a_flipped_psf) {
 	fits *f = make_star_field(1);
 	load_as_single(f);
-	strcpy(f->keywords.row_order, "BOTTOM-UP");
-	estk_data *d = varying_deconvolution(PSF_STARS);
-	cr_assert_eq(GPOINTER_TO_INT(estimate_only(d)), 0);
-	free_estk_data(d);
-	cr_assert(previous_psf_is_varying(), "fixture: not enough stars");
-
 	strcpy(f->keywords.row_order, "TOP-DOWN");
+	install_varying_psf(1, BOTTOM_UP);
 	cr_assert_eq(apply_op_real(&op_desc_deconvolve, varying_deconvolution(PSF_PREVIOUS)), 0);
 
 	/* a bottom-up PSF has replaced it since */
-	strcpy(f->keywords.row_order, "BOTTOM-UP");
-	d = varying_deconvolution(PSF_MANUAL);
-	cr_assert(reserve_thread());	// clears the cancel flag, see replay_current_chain()
-	cr_assert_eq(GPOINTER_TO_INT(estimate_only(d)), 0);
-	unreserve_thread();
-	free_estk_data(d);
-	strcpy(f->keywords.row_order, "TOP-DOWN");
+	install_varying_psf(1, BOTTOM_UP);
 	fits *result = replay_current_chain(1);
 	assert_pixels_bit_exact(result, gfit, "deconvolution, flipped PSF");
 	reset_conv_kernel();
 	golden_teardown(result, f);
 }
 
-/* A preview of a region uses the PSFs of where it is in the image */
+/* A preview of a region uses the PSFs of where it is in the image. These PSFs, made from
+ * stars, are then recorded */
 static fits *whole_image;
 static gpointer get_whole_image(void) { return whole_image; }
 
-Test(nde_replay, deconvolution_of_a_region_is_at_its_place) {
+Test(nde_replay_deconvolution, deconvolution_of_a_region_is_at_its_place) {
 	set_star_detection();
 	fits *f = make_star_field(1);
 	load_as_single(f);
@@ -1733,9 +1761,11 @@ Test(nde_replay, deconvolution_of_a_region_is_at_its_place) {
 	cr_assert_eq(deconvolve_image_hook(&args, &region, 1), 0);
 	cr_assert(previous_psf_is_varying());
 
-	d->psftype = PSF_PREVIOUS;
-	args.for_roi = FALSE;
-	cr_assert_eq(deconvolve_image_hook(&args, f, 1), 0);
+	estk_data *applied = varying_deconvolution(PSF_PREVIOUS);
+	applied->stopcriterion_active = 0;
+	applied->regtype = REG_NONE_GRAD;
+	applied->protect_stars = FALSE;
+	cr_assert_eq(apply_op_real(&op_desc_deconvolve, applied), 0);
 	cr_assert_eq(crop_fits_region(f, &area, &expected), 0);
 	double difference = 0., total = 0.;
 	for (int y = 25; y < area.h - 25; y++)
@@ -1747,9 +1777,12 @@ Test(nde_replay, deconvolution_of_a_region_is_at_its_place) {
 	cr_expect_lt(difference / total, 0.01, "relative difference %g", difference / total);
 	free_estk_data(d);
 	reset_conv_kernel();
+	fits *result = replay_current_chain(1);
+	assert_pixels_bit_exact(result, gfit, "deconvolution, PSF from stars");
+	reset_conv_kernel();
 	clearfits(&region);
 	clearfits(&expected);
-	golden_teardown(NULL, f);
+	golden_teardown(result, f);
 }
 
 /* Stamp a round Gaussian star into a mono fits at (cx,cy). */

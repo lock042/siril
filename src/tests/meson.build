@@ -479,7 +479,10 @@ if criterion_dep.found()
                                 link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
                                 c_args : siril_c_flag,
                                 cpp_args : siril_cpp_flag)
-     test('test_nde_replay', test_nde_replay_exec, suite: 'flis')
+     test('test_nde_replay', test_nde_replay_exec, suite: 'flis',
+          args: ['--filter', 'nde_replay/*'])
+     test('test_nde_replay_deconvolution', test_nde_replay_exec, suite: 'flis',
+          args: ['--filter', 'nde_replay_deconvolution/*'])
 
      test_nde_conductor_exec = executable('test_nde_conductor',
                                 'test_nde_conductor.c',
