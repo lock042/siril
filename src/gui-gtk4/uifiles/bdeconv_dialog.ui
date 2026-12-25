@@ -1557,7 +1557,7 @@
                                   <object class="GtkCheckButton" id="bdeconv_keepflux">
                                     <property name="focusable">1</property>
                                     <property name="label" translatable="yes">Preserve the flux of faint stars</property>
-                                    <property name="tooltip-text" translatable="yes">The wavelet regularization makes the faintest stars up to about 20% too bright. Check this to avoid it if you need to measure stars. Leave it unchecked for the best looking image: with it the background is less clean, and some stars get slight dark marks around them, which noise reduction can make more visible.</property>
+                                    <property name="tooltip-text" translatable="yes">The wavelet regularization brightens the faintest stars significantly. Check this to avoid it if you need to measure stars. Leave it unchecked for the best looking image: with it the background is less clean, and some stars get slight dark marks around them, which noise reduction can make more visible.</property>
                                     <layout>
                                       <property name="column">2</property>
                                       <property name="column-span">2</property>
