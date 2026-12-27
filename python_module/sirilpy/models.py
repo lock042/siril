@@ -31,7 +31,7 @@ class ImageStats:
     median: float = 0.0 #: median value of pixels
     sigma: float = 0.0  #: standard deviation of pixels
     avgDev: float = 0.0 #: average deviation of pixels
-    mad: float = 0.0    #: mean average deviation of pixels
+    mad: float = 0.0    #: median absolute deviation of pixels
     sqrtbwmv: float = 0.0   #: square root of the biweight midvariance of pixel values
     location: float = 0.0   #: location of pixel values
     scale: float = 0.0  #: scale value of the pixels
@@ -116,7 +116,7 @@ class FKeywords:
 
     # Datetime attributes
     date: Optional[datetime] = None #: UTC date that FITS file was created
-    date_obs: Optional[datetime] = None #: YYYY-MM-DDThh:mm:ss observation start, UT
+    date_obs: Optional[datetime] = None #: observation start, UT (``YYYY-MM-DDThh:mm:ss``)
 
     # Remaining attributes
     data_max: float = 0.0 #: used to check if 32b float is in the [0, 1] range
@@ -1074,7 +1074,7 @@ class ImgData:
 @dataclass
 class DistoData:
     """Python equivalent of Siril disto_params structure"""
-    index: DistoType = DistoType.DISTO_UNDEF #: Specifies the distrosion type
+    index: DistoType = DistoType.DISTO_UNDEF #: Specifies the distortion type
     filename: str = ""                     #: filename if DISTO_FILE or DISTO_MASTER (and optional for DISTO_FILE_COMET)
     velocity: Tuple[float, float] = (0, 0) #: shift velocity if DISTO_FILE_COMET
 
@@ -1432,7 +1432,7 @@ class ImageAnalysis:
     nbstars: int = 0        #: Number of stars detected
     roundness: float = 0.0  #: Mean star roundness
     imagetype: "ImageType" = 0  #: Image type enum
-    timestamp: int = 0      #: UNIX timestamp (64-bit seconds since 1970/1/1 00:00 UTC)
+    timestamp: int = 0      #: UNIX timestamp (64-bit seconds since the Unix epoch, 1970-01-01 UTC)
     channels: int = 0       #: number of channels in the image
     height: int = 0         #: image height
     width: int = 0          #: image width
