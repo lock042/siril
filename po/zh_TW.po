@@ -8,7 +8,7 @@ msgstr ""
 "Project-Id-Version: siril\n"
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-12-11 12:08+0100\n"
-"PO-Revision-Date: 2026-07-19 06:22+0000\n"
+"PO-Revision-Date: 2026-12-25 10:24+0000\n"
 "Last-Translator: Ching Ying Lin <grypus@gmail.com>\n"
 "Language-Team: Chinese (Traditional Han script) <https://weblate.siril.org/"
 "projects/siril/software/siril-1-6/zh_Hant/>\n"
@@ -1069,7 +1069,7 @@ msgstr "VizieR星表"
 
 #: src/gui-gtk4/uifiles/astrometry_dialog.ui:444 src/io/siril_catalogues.c:284
 msgid "SIMBAD"
-msgstr "SIMBAD星表"
+msgstr "SIMBAD"
 
 #: src/gui-gtk4/uifiles/astrometry_dialog.ui:449
 msgid ""
@@ -1103,7 +1103,7 @@ msgstr "方程式次數： "
 
 #: src/gui-gtk4/uifiles/astrometry_dialog.ui:512
 msgid "Siril solver"
-msgstr "Siril解星"
+msgstr "Siril 星圖解算程式"
 
 #: src/gui-gtk4/uifiles/astrometry_dialog.ui:513
 msgid "Astrometry.net (local)"
@@ -1403,7 +1403,7 @@ msgstr ""
 #: src/gui-gtk4/uifiles/background_extraction_dialog.ui:104
 #: src/algos/background_extraction.c:1233
 msgid "RBF"
-msgstr "徑向基函數(Radial basis function)"
+msgstr "徑向基函數（RBF）"
 
 #: src/gui-gtk4/uifiles/background_extraction_dialog.ui:105
 msgid "Polynomial"
@@ -1575,9 +1575,8 @@ msgid "Interpolation Method"
 msgstr "內插算法"
 
 #: src/gui-gtk4/uifiles/background_extraction_dialog.ui:381
-#, fuzzy
 msgid "Scale"
-msgstr "重新縮放"
+msgstr "縮放比例"
 
 #: src/gui-gtk4/uifiles/background_extraction_dialog.ui:382
 msgid ""
@@ -2434,9 +2433,8 @@ msgstr "像素合併"
 
 #: src/gui-gtk4/uifiles/canon_fixbanding_dialog.ui:44
 #: src/gui-gtk4/uifiles/canon_fixbanding_dialog.ui:56
-#, fuzzy
 msgid "Defines the strength of the correction (1 is normal)."
-msgstr "定義修正的強度。"
+msgstr "定義修正的強度（1 為一般強度）。"
 
 #: src/gui-gtk4/uifiles/canon_fixbanding_dialog.ui:64
 msgid "Protect from Highlights"
@@ -2453,12 +2451,10 @@ msgstr "1/Sigma 因子"
 
 #: src/gui-gtk4/uifiles/canon_fixbanding_dialog.ui:83
 #: src/gui-gtk4/uifiles/canon_fixbanding_dialog.ui:95
-#, fuzzy
 msgid ""
 "Background for lines is computed by rejecting pixels brighter than "
 "SigmaFactor * StdDev."
-msgstr ""
-"行的背景僅使用 SigmaFactor * StdDev 中的像素計算。高值將提供更好的保護。"
+msgstr "計算每行的背景時，會剔除比 SigmaFactor * StdDev 更亮的像素。"
 
 #: src/gui-gtk4/uifiles/canon_fixbanding_dialog.ui:103
 msgid "Vertical banding"
@@ -5069,7 +5065,7 @@ msgstr ""
 
 #: src/gui-gtk4/uifiles/mask_from_chromaticity.ui:47
 msgid "Bit Depth"
-msgstr ""
+msgstr "位元深度"
 
 #: src/gui-gtk4/uifiles/mask_from_chromaticity.ui:59
 #: src/gui-gtk4/uifiles/mask_from_image.ui:129
@@ -7059,20 +7055,20 @@ msgstr ""
 "platesolving.html#using-local-catalogues\">更多資訊</a>)"
 
 #: src/gui-gtk4/uifiles/settings_window.ui:1227
-#, fuzzy
 msgid "SIMBAD server:"
-msgstr "SIMBAD 伺服器返回：\n"
+msgstr "SIMBAD 伺服器："
 
 #: src/gui-gtk4/uifiles/settings_window.ui:1246
 msgid ""
 "Server used for SIMBAD queries (object search, SIMBAD catalogue). Choose a "
 "mirror if the CDS in Strasbourg is unavailable."
 msgstr ""
+"用於 SIMBAD 查詢（天體搜尋、SIMBAD 星表）的伺服器。若史特拉斯堡的 CDS 無法使"
+"用，請選擇鏡像站。"
 
 #: src/gui-gtk4/uifiles/settings_window.ui:1256
-#, fuzzy
 msgid "VizieR server:"
-msgstr "VizieR星表"
+msgstr "VizieR 伺服器："
 
 #: src/gui-gtk4/uifiles/settings_window.ui:1277
 msgid ""
@@ -7080,10 +7076,12 @@ msgid ""
 "VSX...) and name resolution. Mirrors are queried with the ASU interface as "
 "they do not provide TAP."
 msgstr ""
+"用於 VizieR 星表（Tycho-2、NOMAD、Gaia、APASS、GCVS、VSX…）與天體名稱解析的伺"
+"服器。鏡像站不提供 TAP，因此以 ASU 介面查詢。"
 
 #: src/gui-gtk4/uifiles/settings_window.ui:1288
 msgid "<b>Online Catalogue Servers</b>"
-msgstr ""
+msgstr "<b>線上星表伺服器</b>"
 
 #: src/gui-gtk4/uifiles/settings_window.ui:1306
 msgid "Update default focal length and pixel size from the result"
@@ -7739,9 +7737,8 @@ msgid "Mouse Behaviour"
 msgstr "滑鼠行為"
 
 #: src/gui-gtk4/uifiles/settings_window.ui:3063
-#, fuzzy
 msgid "Background extraction samples"
-msgstr "背景提取"
+msgstr "背景提取的樣本"
 
 #: src/gui-gtk4/uifiles/settings_window.ui:3080
 msgid "Background extraction samples:"
@@ -7765,7 +7762,7 @@ msgstr "臨時天體（使用者）標註："
 
 #: src/gui-gtk4/uifiles/settings_window.ui:3131
 msgid "Standard annotations"
-msgstr ""
+msgstr "標準標註"
 
 #: src/gui-gtk4/uifiles/settings_window.ui:3149
 #, fuzzy
@@ -8483,7 +8480,7 @@ msgstr "<b>FFTW 選項</b>"
 
 #: src/gui-gtk4/uifiles/settings_window.ui:4498
 msgid "Drizzle"
-msgstr ""
+msgstr "Drizzle"
 
 #: src/gui-gtk4/uifiles/settings_window.ui:4511
 msgid "High resolution Drizzle weight files"
@@ -10701,7 +10698,7 @@ msgstr ""
 #. output_bytes=
 #: src/gui-gtk4/uifiles/siril_registration.ui:1026 src/registration/mpp.cpp:962
 msgid "Analyze"
-msgstr ""
+msgstr "分析"
 
 #: src/gui-gtk4/uifiles/siril_registration.ui:1029
 msgid ""
@@ -12536,9 +12533,8 @@ msgid "Reset denoising"
 msgstr "NL-Bayes 降雜訊…"
 
 #: src/gui-gtk4/uifiles/wavelets_dialog.ui:1039
-#, fuzzy
 msgid "Denoising"
-msgstr "彩色降雜訊"
+msgstr "降雜訊"
 
 #: src/gui-gtk4/uifiles/wavelets_dialog.ui:1062
 #, fuzzy
@@ -14283,11 +14279,11 @@ msgid "No valid catalog found.\n"
 msgstr "未找到有效的星表。\n"
 
 #: src/algos/photometric_cc.c:1088
-#, fuzzy, c-format
+#, c-format
 msgid ""
 "Getting stars from online catalogue %s for %s, with a radius of %.2f degrees "
 "and limit magnitude %.2f\n"
-msgstr "從 PCC 的線上星表 %s 獲取恆星，半徑為 %.2f 度，極限星等為 %.2f\n"
+msgstr "正在從線上星表 %s 取得 %s 所需的恆星，半徑為 %.2f 度，極限星等為 %.2f\n"
 
 #: src/algos/photometric_cc.c:1112
 msgid "Catalog error, no stars identified!\n"
@@ -14302,20 +14298,20 @@ msgid "Photometric Color Calibration"
 msgstr "測光法色彩校正"
 
 #: src/algos/photometric_cc.c:1297
-#, fuzzy, c-format
+#, c-format
 msgid "Remote %s catalogue: %d mirror(s) available, using %s (%d ms)\n"
-msgstr "Gaia 遠端 SPCC 星表可用，回應時間 %d ms"
+msgstr "遠端 %s 星表：%d 個鏡像站可用，使用 %s（%d ms）\n"
 
 #: src/algos/photometric_cc.c:1300
-#, fuzzy, c-format
+#, c-format
 msgid "Remote %s catalogue: not available from any mirror\n"
-msgstr "Gaia 遠端 SPCC 星表可用，回應時間 %d ms"
+msgstr "遠端 %s 星表：所有鏡像站都無法提供\n"
 
 #: src/algos/photometric_cc.c:1446
 #, c-format
 msgid ""
 "The remote %s photometric catalogue is not available from any SPCC mirror\n"
-msgstr ""
+msgstr "所有 SPCC 鏡像站都無法提供遠端 %s 測光星表\n"
 
 #: src/algos/photometry.c:123
 #, fuzzy, c-format
@@ -14822,7 +14818,7 @@ msgstr "Bayer 陣列模式"
 
 #: src/compositing/align_rgb.c:67
 msgid "KOMBAT"
-msgstr ""
+msgstr "KOMBAT"
 
 #: src/compositing/align_rgb.c:69
 #, fuzzy
@@ -15124,22 +15120,22 @@ msgstr "將處理限制為 1900 MiB 分配（32 位系統）\n"
 #: src/core/OS_utils.c:1371
 #, c-format
 msgid "unreleased %s %s-%s for %s (%s %s)"
-msgstr ""
+msgstr "未發布版本 %s %s-%s，適用於 %s（%s %s）"
 
 #: src/core/OS_utils.c:1374
 #, c-format
 msgid "%s %s for %s (%s %s)"
-msgstr ""
+msgstr "%s %s，適用於 %s（%s %s）"
 
 #: src/core/OS_utils.c:1378
 #, c-format
 msgid "unreleased %s %s-%s for %s (%s)"
-msgstr ""
+msgstr "未發布版本 %s %s-%s，適用於 %s（%s）"
 
 #: src/core/OS_utils.c:1381
 #, c-format
 msgid "%s %s for %s (%s)"
-msgstr ""
+msgstr "%s %s，適用於 %s（%s）"
 
 #: src/core/arithm.c:186
 msgid "Cannot divide by zero, aborting."
@@ -16710,9 +16706,8 @@ msgid "Too many arguments\n"
 msgstr "翻轉影像，如果有需要"
 
 #: src/core/command.c:8590 src/core/command.c:8672
-#, fuzzy
 msgid "Amount value must be in the ]0, 4] range.\n"
-msgstr "Amount 值只能在 [0, 4] 區間。\n"
+msgstr "Amount 值必須大於 0 且不超過 4。\n"
 
 #: src/core/command.c:8595
 #, fuzzy
@@ -17633,13 +17628,12 @@ msgstr "使用後設資料累積選項 %s 成功進行 RGB 合成。\n"
 #, c-format
 msgid ""
 "The local photometric catalogue is not %s, trying the remote catalogue\n"
-msgstr ""
+msgstr "本機測光星表不是 %s，改為嘗試遠端星表\n"
 
 #: src/core/command.c:13073
-#, fuzzy
 msgid ""
 "No local photometric catalogue is available, trying the remote catalogue\n"
-msgstr "本地 Gaia 星表不可用，正在透過 Vizier 回退至線上 Gaia 星表\n"
+msgstr "沒有可用的本機測光星表，改為嘗試遠端星表\n"
 
 #: src/core/command.c:13140 src/core/command.c:13537
 msgid ""
@@ -17843,31 +17837,33 @@ msgstr "使用非恆星的星表時不能使用-compare 引數，已忽略。\n"
 
 #: src/core/command.c:14075
 msgid "-ra= and -dec= must be provided together, aborting.\n"
-msgstr ""
+msgstr "-ra= 與 -dec= 必須同時提供，中止。\n"
 
 #: src/core/command.c:14106
 msgid ""
 "No RA/Dec provided and none could be determined from the loaded image, use "
 "-ra= and -dec=, aborting.\n"
-msgstr ""
+msgstr "未提供赤經／赤緯，也無法從載入的影像判定，請使用 -ra= 與 -dec=，中止。\n"
 
 #: src/core/command.c:14112
 msgid ""
 "No radius provided and none could be computed from the loaded image (needs a "
 "plate solve, or a focal length and pixel size), use -radius=, aborting.\n"
 msgstr ""
+"未提供半徑，也無法從載入的影像計算（需要星圖解算結果，或焦距與像素尺寸），請"
+"使用 -radius=，中止。\n"
 
 #: src/core/command.c:14122
 msgid ""
 "The solsys catalogue requires observation date information from a loaded "
 "image, aborting.\n"
-msgstr ""
+msgstr "solsys 星表需要從載入的影像取得觀測日期資訊，中止。\n"
 
 #: src/core/command.c:14133
 msgid ""
 "Limit mag of -1 is only available for GAIA, KStars, and NOMAD catalogues, "
 "ignoring.\n"
-msgstr ""
+msgstr "極限星等 -1 僅適用於 GAIA、KStars 與 NOMAD 星表，已忽略。\n"
 
 #: src/core/command.c:14151 src/io/siril_catalogues.c:1153
 #, c-format
@@ -17987,29 +17983,27 @@ msgid "Unknown SPCC list\n"
 msgstr "未知的 SPCC 列表\n"
 
 #: src/core/command.c:14904
-#, fuzzy
 msgid "Image is not plate solved, nothing to remove\n"
-msgstr "解星"
+msgstr "影像尚未星圖解算，沒有可移除的內容\n"
 
 #: src/core/command.c:14914
-#, fuzzy
 msgid "WCS solution removed\n"
-msgstr "ICC 色彩特性檔案已移除"
+msgstr "WCS 解已移除\n"
 
 #: src/core/command.c:14936
-#, fuzzy, c-format
+#, c-format
 msgid "Could not read the WCS solution from %s\n"
-msgstr "無法從 solve-field 讀取解（應在檔案 %s 中）\n"
+msgstr "無法從 %s 讀取 WCS 解\n"
 
 #: src/core/command.c:14941
-#, fuzzy, c-format
+#, c-format
 msgid "No WCS solution found in %s\n"
-msgstr "未找到天體測量的解\n"
+msgstr "在 %s 中找不到 WCS 解\n"
 
 #: src/core/command.c:14966
-#, fuzzy, c-format
+#, c-format
 msgid "WCS solution loaded from %s\n"
-msgstr "從 %s 載入顯示器色彩特性檔案\n"
+msgstr "已從 %s 載入 WCS 解\n"
 
 #: src/core/command.c:14972 src/gui-gtk4/siril_actions.c:741
 msgid ""
@@ -18196,9 +18190,8 @@ msgid "Current working directory: '%s'\n"
 msgstr "當前工作目錄：%s\n"
 
 #: src/core/command.c:15678
-#, fuzzy
 msgid "pyscript -async cannot be used in a script or in headless mode\n"
-msgstr "不能在指令碼中使用此命令: %s\n"
+msgstr "pyscript -async 不能在腳本或無介面模式下使用\n"
 
 #: src/core/command.c:15816
 msgid "The loaded image does not have the expected QHY GPS headers from NINA\n"
@@ -18450,9 +18443,8 @@ msgid "Entropy"
 msgstr ""
 
 #: src/core/command.c:16891
-#, fuzzy
 msgid "Background noise"
-msgstr "背景提取"
+msgstr "背景雜訊"
 
 #: src/core/command.c:16896
 msgid "Center of gravity"
@@ -18493,6 +18485,13 @@ msgid ""
 "If no argument is provided, any existing plate solve solution is removed "
 "from the image"
 msgstr ""
+"為載入的影像加入或移除 WCS 解（即星圖解算結果）。\n"
+"\n"
+"若提供 <b>filename</b>（FITS 或 wcs 檔案的路徑），會將其中的 WCS 解載入影像，"
+"並取代既有的解。\n"
+"<b>-flip</b> 選項會在套用前先翻轉該解。\n"
+"\n"
+"若未提供任何參數，則會移除影像中既有的星圖解算結果"
 
 #: src/core/command_def.h:8
 msgid ""
@@ -18768,6 +18767,16 @@ msgid ""
 "default to what can be derived from the image and can be overridden by the "
 "above options"
 msgstr ""
+"查詢指定座標周圍的星表，並將結果儲存為 csv 檔案，不會顯示任何內容。輸出檔案"
+"以 <b>-out=</b> 設定，未提供時預設為 cat.csv。\n"
+"\n"
+"星表以 <b>-cat=</b> 設定，可用值與 CONESEARCH 相同，預設星表也相同。可比照 "
+"CONESEARCH 提供選用的 <b>limit_magnitude</b>；對於 gaia（線上或本機）、kstar "
+"或 nomad，傳入 -1 會改由視場的位置與大小自動計算，目標為取得數千顆恆星。\n"
+"搜尋中心以 <b>-ra=</b> 與 <b>-dec=</b>（單位為度）設定，搜尋半徑以 <b>-"
+"radius=</b>（單位為度）設定。若已載入影像且資訊足夠（赤經／赤緯位置，以及 "
+"WCS 解，或可推算視場的焦距與像素尺寸），這些值預設會由影像推算，並可用上述選"
+"項覆蓋"
 
 #: src/core/command_def.h:25
 msgid ""
@@ -19367,7 +19376,6 @@ msgstr ""
 "償，因而造成在暗場/偏壓圖的中央出現一些可見的方塊"
 
 #: src/core/command_def.h:68
-#, fuzzy
 msgid ""
 "Remove the horizontal or vertical banding on the loaded image.\n"
 "<b>amount</b> defines the amount of correction, between 0 and 4, 1 for "
@@ -19378,11 +19386,11 @@ msgid ""
 "<b>-vert</b> or <b>-vertical</b> option performs vertical banding removal, "
 "horizontal being the default"
 msgstr ""
-"嘗試去除載入的影像中的橫紋或豎紋。\n"
-"<b>amount</b> 定義修正強度，範圍 0 到 4。\n"
-"<b>sigma</b> 定義高光保護級別。sigma 越大，保護越強，範圍 0 到 5。通常值為 1 "
-"和 1 就行。\n"
-"<b>-vertical</b> 去除豎紋，預設去除橫紋"
+"移除載入影像中的水平或垂直條紋。\n"
+"<b>amount</b> 定義修正量，介於 0 到 4 之間，1 為一般修正。\n"
+"<b>sigma</b> 定義演算法的亮部保護程度，sigma 越高保護越弱，介於 0 到 5 之間，"
+"0 表示停用保護。兩者都設為 1 通常就足夠。\n"
+"<b>-vert</b> 或 <b>-vertical</b> 選項會移除垂直條紋，預設為移除水平條紋"
 
 #: src/core/command_def.h:69
 msgid ""
@@ -20497,6 +20505,18 @@ msgid ""
 "the specific script must incorporate support for reading input from the "
 "argument vector"
 msgstr ""
+"執行 Siril 的 Python 腳本\n"
+"\n"
+"可提供選用參數 <b>-async</b>。若提供，它<b>必須</b>是第一個參數。這會讓 "
+"pyscript 啟動的腳本在背景執行，不會阻擋呼叫它的腳本，預期適用於啟動器類型的腳"
+"本。預設情況下，若 pyscript 是在腳本中執行，會等待執行完成；若從 GUI 指令列執"
+"行則不會等待（因此以這種方式執行時，-async 參數沒有差別）。腳本是同步執行的，"
+"因此在 Siril 腳本或無介面模式中使用 <b>-async</b> 會產生錯誤。\n"
+"\n"
+"接著必須提供腳本名稱（若未提供 <b>-async</b>，則為第一個參數）。若在目前的工"
+"作資料夾中找不到，會搜尋偏好設定中指定的使用者腳本路徑，以及本機的 siril-"
+"scripts 儲存庫。之後的所有參數都會視為腳本參數，並以參數向量傳給腳本。請注意"
+"，該腳本本身必須支援從參數向量讀取輸入"
 
 #: src/core/command_def.h:143
 msgid ""
@@ -21885,7 +21905,6 @@ msgstr ""
 "此功能僅在 Siril 的 GUI 中可用"
 
 #: src/core/command_def.h:218
-#, fuzzy
 msgid ""
 "Run the Spectrophotometric Color Correction on the loaded platesolved "
 "image.\n"
@@ -21937,11 +21956,15 @@ msgstr ""
 "\n"
 "星點的極限星等會依視場大小自動計算，可透過 <b>-limitmag=</b> 傳入 +偏移或 -偏"
 "移值調整，或直接給一個絕對正值作為極限星等。\n"
-"SPCC 使用的星表永遠是 Gaia DR3：預設優先使用本機的 Gaia DR3 xp_sampled 星表"
-"（若可用），可用 <b>-catalog={gaia | localgaia}</b> 覆蓋。\n"
+"SPCC 使用的星表是 Gaia，版本為 DR3（xp_sampled 光譜）或 DR4（xp_continuous 光"
+"譜）。預設會使用本機測光星表（若有），否則使用遠端星表；兩個版本都可用時，使"
+"用 DR4。可用 <b>-catalog=</b> 覆蓋：<b>gaia</b> 代表遠端星表，<b>localgaia</"
+"b> 代表本機星表，兩者後面都可加上版本 <b>dr3</b> 或 <b>dr4</b>（例如 <b>-"
+"catalog=gaiadr3</b> 或 <b>-catalog=localgaiadr4</b>）。若指定的本機星表不可用"
+"，會使用相同版本的遠端星表。\n"
 "\n"
-"感光元件與濾鏡名稱可用下列選項指定：<b>-monosensor=</b>、<b>-rfilter=</b>、"
-"<b>-gfilter=</b>、<b>-bfilter=</b>，或 <b>-oscsensor=</b>、<b>-oscfilter=</"
+"感光元件與濾鏡名稱可用下列選項指定：<b>-monosensor=</b>、<b>-rfilter=</b>"
+"、<b>-gfilter=</b>、<b>-bfilter=</b>，或 <b>-oscsensor=</b>、<b>-oscfilter=</"
 "b>、<b>-osclpf=</b>；白參考名稱可用 <b>-whiteref=</b> 選項指定。名稱必須與 "
 "SPCC 工具下拉選單中的完全一致。注意感光元件、濾鏡與白參考名稱可能包含空格：此"
 "時作為 <b>spcc</b> 指令的參數使用時，整個參數必須以引號括起，例如 \"-"
@@ -21953,12 +21976,12 @@ msgstr ""
 "\n"
 "若省略某個光譜資料參數，會沿用先前使用的值。\n"
 "\n"
-"背景參考離群值容差可用 <b>-bgtol=lower,upper</b> 以 sigma 為單位指定：預設為 "
-"-2.8 和 +2.0。\n"
+"背景參考離群值容差可用 <b>-bgtol=lower,upper</b> 以 sigma 為單位指定：預設"
+"為 -2.8 和 +2.0。\n"
 "\n"
 "可傳入 <b>-atmos</b> 套用大氣修正。此時可用下列選用參數：<b>-obsheight=</b> "
-"指定觀測者海拔高度（公尺，預設 10），<b>-pressure=</b> 指定觀測地當地氣壓"
-"（hPa），或 <b>-slp=</b> 指定海平面氣壓（hPa，預設海平面 1013.25 hPa）"
+"指定觀測者海拔高度（公尺，預設 10），<b>-pressure=</b> 指定觀測地當地氣壓（"
+"hPa），或 <b>-slp=</b> 指定海平面氣壓（hPa，預設海平面 1013.25 hPa）"
 
 #: src/core/command_def.h:219
 msgid ""
@@ -23060,10 +23083,10 @@ msgid "directory `%s' for config key %s.%s doesn't exist, not using it.\n"
 msgstr "目錄“%s”（用於配置關鍵字 %s）。%s 不存在，不使用。\n"
 
 #: src/core/initfile.c:116
-#, fuzzy, c-format
+#, c-format
 msgid ""
 "`%s' is not a valid FITS extension for config key %s.%s, not using it.\n"
-msgstr "目錄“%s”（用於配置關鍵字 %s）。%s 不存在，不使用。\n"
+msgstr "「%s」不是設定鍵 %s.%s 的有效 FITS 副檔名，將不使用。\n"
 
 #: src/core/initfile.c:168
 #, c-format
@@ -23950,11 +23973,11 @@ msgstr ""
 
 #: src/core/settings.c:429
 msgid "SIMBAD server (0: CDS, 1: CfA, 2: IDIA)"
-msgstr ""
+msgstr "SIMBAD 伺服器（0：CDS，1：CfA，2：IDIA）"
 
 #: src/core/settings.c:430
 msgid "VizieR server (0: CDS, 1: CfA, 2: IDIA, 3: NAOJ, 4: China-VO)"
-msgstr ""
+msgstr "VizieR 伺服器（0：CDS，1：CfA，2：IDIA，3：NAOJ，4：China-VO）"
 
 #: src/core/settings.c:431
 msgid "degrees of the polynomial correction"
@@ -24206,7 +24229,7 @@ msgstr "從倉庫中選擇的指令碼列表"
 
 #: src/core/settings.c:509
 msgid "list of scripts selected to run at startup"
-msgstr ""
+msgstr "選擇在啟動時執行的腳本清單"
 
 #: src/core/settings.c:510
 msgid "warn when launching a script"
@@ -24700,11 +24723,10 @@ msgid "Error parsing SPCC mirrors JSON: No valid mirrors found\n"
 msgstr "解析 SPCC 鏡像站 JSON 時發生錯誤：找不到有效的鏡像站\n"
 
 #: src/core/siril_update.c:904
-#, fuzzy
 msgid ""
 "Error fetching or parsing SPCC mirrors JSON file from URL, using the cached "
 "or built-in list\n"
-msgstr "從 URL 取得或解析 SPCC 鏡像站 JSON 檔案時發生錯誤\n"
+msgstr "從 URL 取得或解析 SPCC 鏡像站 JSON 檔案時發生錯誤，改用快取或內建清單\n"
 
 #: src/core/siril_update.c:959
 msgid "Siril is in offline mode, cannot check SPCC mirrors.\n"
@@ -24885,7 +24907,7 @@ msgstr "復原與取消復原"
 
 #: src/filters/banding.c:245 src/filters/banding.c:357
 msgid "Unsupported operation for very small images\n"
-msgstr ""
+msgstr "極小的影像不支援此操作\n"
 
 #: src/filters/clahe.c:31
 msgid "CLAHE"
@@ -25550,11 +25572,11 @@ msgstr ""
 
 #: src/filters/unpurple.c:177
 msgid "true"
-msgstr ""
+msgstr "true"
 
 #: src/filters/unpurple.c:177
 msgid "false"
-msgstr ""
+msgstr "false"
 
 #: src/filters/unpurple.c:241
 #, c-format
@@ -26585,7 +26607,7 @@ msgstr "OK %ux%u"
 
 #: src/gui-gtk4/compositing.c:984
 msgid "Image loaded"
-msgstr "影像載入"
+msgstr "已載入影像"
 
 #: src/gui-gtk4/compositing.c:1023
 msgid "Error: target_layer not specified\n"
@@ -27312,7 +27334,7 @@ msgstr ""
 
 #: src/gui-gtk4/file_browser.c:2288
 msgid "Working Directory"
-msgstr ""
+msgstr "工作目錄"
 
 #. Section: Bookmarks (only if the user has any).
 #: src/gui-gtk4/file_browser.c:2291
@@ -27409,9 +27431,8 @@ msgid "Sel"
 msgstr "選中"
 
 #: src/gui-gtk4/git_gui.c:402
-#, fuzzy
 msgid "Startup"
-msgstr "開始"
+msgstr "啟動"
 
 #: src/gui-gtk4/git_gui.c:444
 msgid "Processing"
@@ -27841,11 +27862,10 @@ msgid "Operation on the sequence"
 msgstr "序列操作"
 
 #: src/gui-gtk4/keywords_tree.c:148
-#, fuzzy
 msgid ""
 "Keyword edits made here will be applied to the FITS header of every image of "
 "the entire sequence. Are you sure?"
-msgstr "整個序列的每個影像都會刪除此關鍵字。確定嗎？"
+msgstr "在此編輯的關鍵字會套用到整個序列中每張影像的 FITS 檔頭。確定嗎？"
 
 #: src/gui-gtk4/keywords_tree.c:182
 msgid "Keyname can contain a maximum of 8 characters.\n"
@@ -27875,7 +27895,7 @@ msgstr "_新增"
 
 #: src/gui-gtk4/keywords_tree.c:837
 msgid "A keyword name is required to set a value."
-msgstr ""
+msgstr "設定數值時必須提供關鍵字名稱。"
 
 #: src/gui-gtk4/keywords_tree.c:851
 msgid ""
@@ -28621,70 +28641,63 @@ msgid "Open '%s'"
 msgstr ""
 
 #: src/gui-gtk4/photometric_cc.c:122
-#, fuzzy
 msgid "Gaia DR4 (local catalogue)"
-msgstr "Gaia DR3（本機星表）"
+msgstr "Gaia DR4（本機星表）"
 
 #: src/gui-gtk4/photometric_cc.c:124
 msgid "Gaia DR3 (local catalogue)"
 msgstr "Gaia DR3（本機星表）"
 
 #: src/gui-gtk4/photometric_cc.c:126
-#, fuzzy
 msgid "Gaia DR4 (remote catalogue)"
-msgstr "Gaia DR3（本機星表）"
+msgstr "Gaia DR4（遠端星表）"
 
 #: src/gui-gtk4/photometric_cc.c:128
-#, fuzzy
 msgid "Gaia DR3 (remote catalogue)"
-msgstr "Gaia DR3（本機星表）"
+msgstr "Gaia DR3（遠端星表）"
 
 #: src/gui-gtk4/photometric_cc.c:130
-#, fuzzy
 msgid "No Gaia catalogue available"
-msgstr "沒有可用的變形資料"
+msgstr "沒有可用的 Gaia 星表"
 
 #: src/gui-gtk4/photometric_cc.c:173
 #, c-format
 msgid "%s remote catalogue: not checked yet"
-msgstr ""
+msgstr "%s 遠端星表：尚未檢查"
 
 #: src/gui-gtk4/photometric_cc.c:175
-#, fuzzy, c-format
+#, c-format
 msgid "%s remote catalogue: not available from any mirror"
-msgstr "Gaia 遠端 SPCC 星表可用，回應時間 %d ms"
+msgstr "%s 遠端星表：所有鏡像站都無法提供"
 
 #: src/gui-gtk4/photometric_cc.c:177
-#, fuzzy, c-format
+#, c-format
 msgid "%s remote catalogue: available, response %d ms"
-msgstr "Gaia 遠端 SPCC 星表可用，回應時間 %d ms"
+msgstr "%s 遠端星表：可用，回應時間 %d ms"
 
 #: src/gui-gtk4/photometric_cc.c:179
-#, fuzzy, c-format
+#, c-format
 msgid "%s remote catalogue: slow, response %d ms"
-msgstr "Gaia 遠端 SPCC 星表速度緩慢，回應時間 %d ms"
+msgstr "%s 遠端星表：速度緩慢，回應時間 %d ms"
 
 #: src/gui-gtk4/photometric_cc.c:180
-#, fuzzy, c-format
+#, c-format
 msgid "%s remote catalogue: very slow, response %d ms"
-msgstr "Gaia 遠端 SPCC 星表速度非常緩慢，回應時間 %d ms"
+msgstr "%s 遠端星表：速度非常緩慢，回應時間 %d ms"
 
 #: src/gui-gtk4/photometric_cc.c:206
-#, fuzzy
 msgid "No remote SPCC catalogue is available.\n"
-msgstr "Gaia 遠端 SPCC 星表可用，回應時間 %d ms"
+msgstr "沒有可用的遠端 SPCC 星表。\n"
 
 #: src/gui-gtk4/photometric_cc.c:225
-#, fuzzy
 msgid ""
 "Siril is offline or built without networking. The remote Gaia catalogues are "
 "unavailable.\n"
 msgstr "Siril 處於離線狀態或編譯時未包含網路功能，無法使用遠端 Gaia 星表。\n"
 
 #: src/gui-gtk4/photometric_cc.c:232
-#, fuzzy
 msgid "Checking the SPCC mirrors for the remote Gaia catalogues..."
-msgstr "正在檢查 SPCC 遠端星表狀態…"
+msgstr "正在檢查 SPCC 鏡像站是否提供遠端 Gaia 星表…"
 
 #: src/gui-gtk4/photometric_cc.c:258
 msgid ""
@@ -28692,15 +28705,14 @@ msgid ""
 msgstr "檔案頭中沒有有效的 WCS 資訊。讓我們先來做一個解析。\n"
 
 #: src/gui-gtk4/photometric_cc.c:268
-#, fuzzy
 msgid "No catalogue available"
-msgstr "沒有可用的對位資料"
+msgstr "沒有可用的星表"
 
 #: src/gui-gtk4/photometric_cc.c:269
 msgid ""
 "No local photometric catalogue is configured and no remote Gaia catalogue is "
 "available."
-msgstr ""
+msgstr "未設定本機測光星表，也沒有可用的遠端 Gaia 星表。"
 
 #: src/gui-gtk4/photometric_cc.c:476
 msgid "Airmass read from FITS header AIRMASS card"
@@ -29213,9 +29225,8 @@ msgid "You must select a comparison star and a check star."
 msgstr "你必須選擇一個參考星和一個被測星。"
 
 #: src/gui-gtk4/plot.c:1456
-#, fuzzy
 msgid "You must enter the catalogue magnitude (Cstd) of the comparison star."
-msgstr "目標星和參考星之間允許的星表星等誤差"
+msgstr "必須輸入比較星的星表星等（Cstd）。"
 
 #: src/gui-gtk4/plot.c:1464
 msgid "Wrong data"
@@ -31489,7 +31500,7 @@ msgstr "你的 cfitsio 版本不支援多執行緒\n"
 msgid ""
 "Warning: bitpix of image %d in FITS sequence is different from the first "
 "image, trying to read it anyway\n"
-msgstr ""
+msgstr "警告：FITS 序列中影像 %d 的位元深度（bitpix）與第一張影像不同，仍會嘗試讀取\n"
 
 #: src/io/fits_sequence.c:338 src/io/image_format_fits.c:410
 #: src/io/image_format_fits.c:502 src/io/image_format_fits.c:1630
@@ -31604,7 +31615,7 @@ msgstr ""
 msgid ""
 "Unknown reference epoch for Gaia data release designator %u, assuming the "
 "default catalogue epoch\n"
-msgstr ""
+msgstr "Gaia 資料釋出代號 %u 的參考曆元不明，假設為星表的預設曆元\n"
 
 #: src/io/healpix/healpix.cpp:137
 #, c-format
@@ -31612,6 +31623,8 @@ msgid ""
 "Error: xp_continuous catalogue at %s was built from Gaia data release "
 "designator %u, but only Gaia DR4 (designator %d) is supported.\n"
 msgstr ""
+"錯誤：位於 %s 的 xp_continuous 星表是由 Gaia 資料釋出代號 %u 建立，但僅支援 "
+"Gaia DR4（代號 %d）。\n"
 
 #. Handle file opening error
 #: src/io/healpix/healpix.cpp:251 src/io/healpix/healpix.cpp:258
@@ -31632,7 +31645,7 @@ msgstr "ID 範圍超出目錄邊界。\n"
 #: src/io/healpix/healpix.cpp:314
 #, c-format
 msgid "Catalogue index is corrupted: %s\n"
-msgstr ""
+msgstr "星表索引已損毀：%s\n"
 
 #: src/io/healpix/healpix.cpp:322
 msgid "Failed to read data entries.\n"
@@ -31645,6 +31658,8 @@ msgid ""
 "Check the catalogue paths in Preferences and that the file downloaded "
 "completely.\n"
 msgstr ""
+"錯誤：%s 不是有效的 Siril Healpix 星表檔案，或已損毀。請檢查偏好設定中的星表"
+"路徑，並確認檔案已完整下載。\n"
 
 #: src/io/healpix/healpix.cpp:426 src/io/healpix/healpix.cpp:508
 #, c-format
@@ -31737,12 +31752,12 @@ msgstr "所有星表鏡像站都查詢失敗。\n"
 #: src/io/healpix/healpix.cpp:982
 #, c-format
 msgid "Error: no %s chunks detected.\n"
-msgstr ""
+msgstr "錯誤：未偵測到 %s 區塊。\n"
 
 #: src/io/healpix/healpix.cpp:997
 #, c-format
 msgid "Error: catalogue at %s has cat_type=%d, expected %d for %s.\n"
-msgstr ""
+msgstr "錯誤：位於 %s 的星表 cat_type=%d，預期為 %d（%s）。\n"
 
 #: src/io/healpix/healpix.cpp:1037
 #, c-format
@@ -31760,29 +31775,28 @@ msgstr ""
 "引級別，並且必須表示相同的 Gaia DR\n"
 
 #: src/io/healpix/healpix.cpp:1097
-#, fuzzy, c-format
+#, c-format
 msgid "Error querying the local %s catalogue: %s\n"
-msgstr "無法讀取本地星表 %s\n"
+msgstr "查詢本機 %s 星表時發生錯誤：%s\n"
 
 #: src/io/healpix/healpix.cpp:1099
-#, fuzzy, c-format
+#, c-format
 msgid "Error querying the local %s catalogue\n"
-msgstr "無法讀取本地星表 %s\n"
+msgstr "查詢本機 %s 星表時發生錯誤\n"
 
 #: src/io/healpix/healpix.cpp:1283
-#, fuzzy, c-format
+#, c-format
 msgid "Error querying the local Gaia astrometric catalogue: %s\n"
-msgstr "本地 Gaia 天體測量目錄的路徑"
+msgstr "查詢本機 Gaia 天體測量星表時發生錯誤：%s\n"
 
 #: src/io/healpix/healpix.cpp:1285
-#, fuzzy
 msgid "Error querying the local Gaia astrometric catalogue\n"
-msgstr "本地 Gaia 天體測量目錄的路徑"
+msgstr "查詢本機 Gaia 天體測量星表時發生錯誤\n"
 
 #: src/io/healpix/healpix.cpp:1319
-#, fuzzy, c-format
+#, c-format
 msgid "The remote %s catalogue is not available from any SPCC mirror.\n"
-msgstr "Gaia 遠端 SPCC 星表可用，回應時間 %d ms"
+msgstr "所有 SPCC 鏡像站都無法提供遠端 %s 星表。\n"
 
 #: src/io/healpix/healpix.cpp:1336
 msgid "Error initialising CURL handle\n"
@@ -31814,14 +31828,14 @@ msgid "Warning: No data retrieved for chunk %d\n"
 msgstr "警告：區塊 %d 沒有取得任何資料\n"
 
 #: src/io/healpix/healpix.cpp:1534
-#, fuzzy, c-format
+#, c-format
 msgid "Error querying the remote %s catalogue: %s\n"
-msgstr "建立臨時指令碼檔案失敗：%s\n"
+msgstr "查詢遠端 %s 星表時發生錯誤：%s\n"
 
 #: src/io/healpix/healpix.cpp:1538
-#, fuzzy, c-format
+#, c-format
 msgid "Error querying the remote %s catalogue\n"
-msgstr "開啟檔案 %s 時出錯\n"
+msgstr "查詢遠端 %s 星表時發生錯誤\n"
 
 #: src/io/healpix/healpix.cpp:1606 src/io/healpix/healpix.cpp:1628
 msgid ""
@@ -31974,7 +31988,7 @@ msgstr "疊圖錯誤：影像擁有不同的精度\n"
 
 #: src/io/image_format_fits.c:3813
 msgid "A keyword name is required.\n"
-msgstr ""
+msgstr "必須提供關鍵字名稱。\n"
 
 #: src/io/image_format_fits.c:4067
 #, c-format
@@ -32189,6 +32203,8 @@ msgid ""
 "XISF is supported in read-only mode for compatibility; for interoperability "
 "and long-term preservation, FITS remains recommended.\n"
 msgstr ""
+"XISF 僅以唯讀模式支援，以維持相容性；若考量互通性與長期保存，仍建議使用 FITS"
+"。\n"
 
 #: src/io/image_formats_libraries.c:1331
 #, c-format
@@ -32376,11 +32392,11 @@ msgstr "錯誤：檔案報告的 trixel 數量超出限制。\n"
 #: src/io/local_catalogues.c:776
 msgid ""
 "Local Gaia photo dir contains both xpsamp and xpcts chunks; using xpsamp.\n"
-msgstr ""
+msgstr "本機 Gaia 測光資料夾同時包含 xpsamp 與 xpcts 區塊，將使用 xpsamp。\n"
 
 #: src/io/local_catalogues.c:778
 msgid "Local Gaia photo dir has unreadable headers.\n"
-msgstr ""
+msgstr "本機 Gaia 測光資料夾中有無法讀取的檔頭。\n"
 
 #: src/io/local_catalogues.c:930 src/io/siril_catalogues.c:873
 #, c-format
@@ -32413,7 +32429,7 @@ msgstr "選擇的編碼器：%s\n"
 
 #: src/io/mp4_output.c:373
 msgid "Image does not match the film input format\n"
-msgstr ""
+msgstr "影像與影片的輸入格式不符\n"
 
 #: src/io/mp4_output.c:510
 msgid ""
@@ -32541,7 +32557,7 @@ msgstr "使用最匹配的檔案: %s\n"
 
 #: src/io/remote_catalogues.c:338
 msgid "VizieR mirror returned an unexpected answer\n"
-msgstr ""
+msgstr "VizieR 鏡像站傳回非預期的回應\n"
 
 #: src/io/remote_catalogues.c:504
 #, c-format
@@ -32777,7 +32793,7 @@ msgstr "關閉序列 %s\n"
 #: src/io/sequence.c:1792
 #, c-format
 msgid "Invalid reference image (%d) in sequence, resetting it\n"
-msgstr ""
+msgstr "序列中的參考影像（%d）無效，正在重設\n"
 
 #: src/io/sequence.c:1884
 #, c-format
@@ -33211,14 +33227,12 @@ msgid "Gaia DR3 astrometry"
 msgstr "Gaia DR3 天體測量"
 
 #: src/io/siril_catalogues.c:304
-#, fuzzy
 msgid "Gaia DR4 astrometry"
-msgstr "Gaia DR3 天體測量"
+msgstr "Gaia DR4 天體測量"
 
 #: src/io/siril_catalogues.c:306
-#, fuzzy
 msgid "Gaia astrometry"
-msgstr "Gaia DR3 天體測量"
+msgstr "Gaia 天體測量"
 
 #: src/io/siril_catalogues.c:310
 msgid "Gaia DR3 xp_sampled"
@@ -33226,7 +33240,7 @@ msgstr "Gaia DR3 xp_sampled 星表"
 
 #: src/io/siril_catalogues.c:313
 msgid "Gaia DR4 xp_continuous"
-msgstr ""
+msgstr "Gaia DR4 xp_continuous 星表"
 
 #: src/io/siril_catalogues.c:409
 #, c-format
@@ -33321,21 +33335,20 @@ msgstr "將列表儲存到 %s 時出錯\n"
 msgid ""
 "Querying the %s catalogue at RA: %.5f, Dec: %.5f, radius: %.3f deg, limit "
 "mag: %.2f\n"
-msgstr ""
+msgstr "正在查詢 %s 星表，RA：%.5f，Dec：%.5f，半徑：%.3f 度，極限星等：%.2f\n"
 
 #: src/io/siril_catalogues.c:1747
-#, fuzzy
 msgid "Catalogue query failed\n"
-msgstr "星表參數"
+msgstr "星表查詢失敗\n"
 
 #: src/io/siril_catalogues.c:1749
 msgid "Catalogue query returned no object\n"
-msgstr ""
+msgstr "星表查詢未傳回任何天體\n"
 
 #: src/io/siril_catalogues.c:1751
-#, fuzzy, c-format
+#, c-format
 msgid "%d objects returned by the %s catalogue\n"
-msgstr "在星表中找不到列\n"
+msgstr "取得 %d 個天體（%s 星表）\n"
 
 #: src/io/siril_git.c:141
 msgid ""
@@ -33842,11 +33855,11 @@ msgstr "載荷長度不正確"
 
 #: src/io/siril_pythoncommands.c:2579
 msgid "Incorrect payload length: too small"
-msgstr ""
+msgstr "載荷長度不正確：太小"
 
 #: src/io/siril_pythoncommands.c:2592
 msgid "Incorrect payload length: count mismatch"
-msgstr ""
+msgstr "載荷長度不正確：數量不符"
 
 #: src/io/siril_pythoncommands.c:2609
 msgid "Index is out of range"
@@ -33973,23 +33986,23 @@ msgstr ""
 
 #: src/io/siril_pythoncommands.c:3646
 msgid "SirilInterface.open_dialog() cannot be run headless"
-msgstr ""
+msgstr "SirilInterface.open_dialog() 不能在無介面模式下執行"
 
 #: src/io/siril_pythoncommands.c:3827
 msgid "Action not found"
-msgstr ""
+msgstr "找不到動作"
 
 #: src/io/siril_pythoncommands.c:3831
 msgid "Action disabled"
-msgstr ""
+msgstr "動作已停用"
 
 #: src/io/siril_pythoncommands.c:3835
 msgid "NULL data provided"
-msgstr ""
+msgstr "提供的資料為 NULL"
 
 #: src/io/siril_pythoncommands.c:3840
 msgid "Error: Window missing!"
-msgstr ""
+msgstr "錯誤：找不到視窗！"
 
 #: src/io/siril_pythoncommands.c:3851
 msgid "Unknown command"
@@ -34287,14 +34300,12 @@ msgid "Python module is up-to-date\n"
 msgstr "Python 模組已是最新\n"
 
 #: src/io/siril_pythonmodule.c:3148
-#, fuzzy
 msgid "Waiting for the Python initialization to finish before exiting...\n"
-msgstr "警告：Python 初始化進行中，等待完成…\n"
+msgstr "正在等待 Python 初始化完成，之後才會結束程式…\n"
 
 #: src/io/siril_pythonmodule.c:3161
-#, fuzzy
 msgid "Python initialization still running, exiting anyway.\n"
-msgstr "Python 初始化已在進行中\n"
+msgstr "Python 初始化仍在執行，仍將結束程式。\n"
 
 #. The venv directory is about to be deleted, so an initialisation still
 #. building it has to be waited out, not just noticed.
@@ -34431,12 +34442,12 @@ msgstr ""
 #: src/io/siril_pythonmodule.c:3412
 #, c-format
 msgid "Startup script skipped (not a Python script): %s\n"
-msgstr ""
+msgstr "已跳過啟動腳本（不是 Python 腳本）：%s\n"
 
 #: src/io/siril_pythonmodule.c:3416
 #, c-format
 msgid "Running startup script: %s\n"
-msgstr ""
+msgstr "正在執行啟動腳本：%s\n"
 
 #: src/io/siril_pythonmodule.c:3464
 #, c-format
@@ -35118,9 +35129,9 @@ msgid "Error generating mapping array.\n"
 msgstr "生成對映陣列時出錯。\n"
 
 #: src/registration/applyreg.c:634
-#, fuzzy, c-format
+#, c-format
 msgid "Could not save the drizzle weights for image %d\n"
-msgstr "無法儲存疊圖結果 %s\n"
+msgstr "無法儲存影像 %d 的 Drizzle 權重\n"
 
 #: src/registration/applyreg.c:695 src/registration/global.c:579
 msgid "No image was registered to the reference\n"
@@ -35260,7 +35271,7 @@ msgstr "參考影格不在篩選後的列表中，異常中止\n"
 msgid ""
 "This is not compatible with framing mode \"current\", change reference "
 "image\n"
-msgstr ""
+msgstr "這與構圖模式「current」不相容，請更換參考影像\n"
 
 #: src/registration/applyreg.c:1268
 #, c-format
