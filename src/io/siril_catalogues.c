@@ -1439,7 +1439,7 @@ gpointer conesearch_worker(gpointer p) {
 	// Summary log message
 	siril_log_message(_("%d objects found%s in the image (mag limit %.2f) using %s catalogue\n"),
 					  j,
-				   siril_cat->phot ? " with valid photometry data" : "",
+				   siril_cat->phot ? _(" with valid photometry data") : "",
 				   siril_cat->limitmag,
 				   catalog_to_str(siril_cat->cat_index));
 	if (!j) {
