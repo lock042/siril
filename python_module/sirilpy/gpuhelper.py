@@ -1008,6 +1008,7 @@ class ONNXHelper:
         When multiple GPUs are present, uses priority system to choose the best one.
 
         Note: ONNX Runtime has platform-specific backend support:
+
         - Windows: DirectML for NVIDIA and AMD GPUs and Intel iGPUs - more reliable, no
           driver dependencies; OpenVINO for Intel Arc
         - Linux: CUDA for NVIDIA, CPU for AMD (ONNX Runtime's ROCm support has been removed
@@ -1792,6 +1793,7 @@ class TorchHelper:
         When multiple GPUs are present, uses priority system to choose the best one.
 
         PyTorch has good cross-platform support:
+
         - NVIDIA: CUDA on all platforms
         - AMD: ROCm on Linux AND Windows, from AMD's package index, for the
           detected GPU architecture (integrated GPUs included where AMD builds

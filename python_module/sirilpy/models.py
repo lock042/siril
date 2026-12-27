@@ -116,7 +116,7 @@ class FKeywords:
 
     # Datetime attributes
     date: Optional[datetime] = None #: UTC date that FITS file was created
-    date_obs: Optional[datetime] = None #: YYYY-MM-DDThh:mm:ss observation start, UT
+    date_obs: Optional[datetime] = None #: observation start, UT (``YYYY-MM-DDThh:mm:ss``)
 
     # Remaining attributes
     data_max: float = 0.0 #: used to check if 32b float is in the [0, 1] range
@@ -1434,7 +1434,7 @@ class ImageAnalysis:
     nbstars: int = 0        #: Number of stars detected
     roundness: float = 0.0  #: Mean star roundness
     imagetype: "ImageType" = 0  #: Image type enum
-    timestamp: int = 0      #: UNIX timestamp (64-bit seconds since 1970/1/1 00:00 UTC)
+    timestamp: int = 0      #: UNIX timestamp (64-bit seconds since the Unix epoch, 1970-01-01 UTC)
     channels: int = 0       #: number of channels in the image
     height: int = 0         #: image height
     width: int = 0          #: image width
