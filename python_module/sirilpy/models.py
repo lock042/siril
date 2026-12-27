@@ -31,7 +31,7 @@ class ImageStats:
     median: float = 0.0 #: median value of pixels
     sigma: float = 0.0  #: standard deviation of pixels
     avgDev: float = 0.0 #: average deviation of pixels
-    mad: float = 0.0    #: mean average deviation of pixels
+    mad: float = 0.0    #: median absolute deviation of pixels
     sqrtbwmv: float = 0.0   #: square root of the biweight midvariance of pixel values
     location: float = 0.0   #: location of pixel values
     scale: float = 0.0  #: scale value of the pixels
@@ -1076,7 +1076,7 @@ class ImgData:
 @dataclass
 class DistoData:
     """Python equivalent of Siril disto_params structure"""
-    index: DistoType = DistoType.DISTO_UNDEF #: Specifies the distrosion type
+    index: DistoType = DistoType.DISTO_UNDEF #: Specifies the distortion type
     filename: str = ""                     #: filename if DISTO_FILE or DISTO_MASTER (and optional for DISTO_FILE_COMET)
     velocity: Tuple[float, float] = (0, 0) #: shift velocity if DISTO_FILE_COMET
 

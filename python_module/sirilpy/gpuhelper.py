@@ -2889,7 +2889,7 @@ class JaxHelper:
         Returns:
             Tuple[bool,str]: the bool returned is True if jax works or False if
             it does not, and the str is "gpu" if JAX is using GPU, "cpu" if
-            using CPU or None if
+            using CPU or None if the test failed.
 
         Raises:
             RuntimeError: If JAX computation fails or accuracy check fails
