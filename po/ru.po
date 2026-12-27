@@ -6,7 +6,7 @@ msgstr ""
 "Project-Id-Version: Siril 0.98.9\n"
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-12-11 11:47+0100\n"
-"PO-Revision-Date: 2026-11-02 21:20+0000\n"
+"PO-Revision-Date: 2026-12-27 18:49+0000\n"
 "Last-Translator: Alexander <akalachev@users.noreply.weblate.siril.org>\n"
 "Language-Team: Russian <https://weblate.siril.org/projects/siril/software/"
 "siril/ru/>\n"
@@ -605,7 +605,7 @@ msgstr "solsys (Объекты Солнечной системы IMCCE)"
 
 #: src/gui/uifiles/annotate_dialog.ui:159
 msgid "Photometric"
-msgstr "Фотометрическая"
+msgstr "Фотометрические"
 
 #: src/gui/uifiles/annotate_dialog.ui:163
 msgid ""
@@ -654,7 +654,7 @@ msgid ""
 "filling in this text field or by clicking on the button to the right."
 msgstr ""
 "Список элементов, присутствующих на изображении, можно сохранить в файле "
-"CSV, заполнив это текстовое поле или нажав на кнопку справа."
+"csv, заполнив это текстовое поле или нажав на кнопку справа."
 
 #: src/gui/uifiles/annotate_dialog.ui:252
 msgid "Limit magnitude used in the query."
@@ -1013,7 +1013,7 @@ msgid ""
 "The resolution of the image that is automatically determined from the focal "
 "and pixel size value. Unit is arc second per pixel."
 msgstr ""
-"Разрешение изображение (в секундах дуги/пиксель), автоматически определяемое "
+"Разрешение изображения (в секундах дуги/пиксель), автоматически определяемое "
 "исходя из фокусного расстояния и размеров пикселя."
 
 #: src/gui/uifiles/astrometry_dialog.ui:435
@@ -1087,7 +1087,7 @@ msgstr ""
 #: src/gui/uifiles/astrometry_dialog.ui:592
 msgid ""
 "Select the server that searches the coordinates of the entered object name."
-msgstr "Выберете сервер для поиска координат по названию объекта."
+msgstr "Выберите сервер для поиска координат по названию объекта."
 
 #: src/gui/uifiles/astrometry_dialog.ui:595
 msgid "CDS"
@@ -1317,7 +1317,7 @@ msgid ""
 "The TYCHO2, NOMAD and Bright Stars catalogues can be installed locally to "
 "not rely on an Internet connection for this operation."
 msgstr ""
-"Каталоги TYCHO2 и NOMAD, а также каталог ярких звёзд, могут быть установлены "
+"Каталоги TYCHO2 и NOMAD, а также каталог ярких звёзд могут быть установлены "
 "локально, чтобы не полагаться на интернет-соединение для выполнения этой "
 "операции."
 
@@ -1707,7 +1707,7 @@ msgstr "Префикс названий файлов, полученных в р
 
 #: src/gui/uifiles/bdeconv_dialog.ui:249
 msgid "Deconvolution"
-msgstr "Реконструкция"
+msgstr "Деконволюция"
 
 #: src/gui/uifiles/bdeconv_dialog.ui:288 src/gui/uifiles/bdeconv_dialog.ui:306
 msgid ""
@@ -1718,7 +1718,7 @@ msgstr ""
 
 #: src/gui/uifiles/bdeconv_dialog.ui:369
 msgid "Blind deconvolution"
-msgstr "Реконструкция вслепую"
+msgstr "Слепая деконволюция"
 
 #: src/gui/uifiles/bdeconv_dialog.ui:373
 msgid "Estimates a PSF from the image"
@@ -1788,7 +1788,7 @@ msgstr "Создать PSF"
 
 #: src/gui/uifiles/bdeconv_dialog.ui:489
 msgid "Generate and preview the PSF, but do not carry out deconvolution"
-msgstr "Создать и отобразить PSF, но не выполнять реконструкцию"
+msgstr "Создать и отобразить PSF, но не выполнять деконволюцию"
 
 #: src/gui/uifiles/bdeconv_dialog.ui:511
 msgid "Save PSF to a file"
@@ -1943,7 +1943,7 @@ msgid ""
 "introduced by Barlows or field flatteners)"
 msgstr ""
 "Фокусное расстояние телескопа (необходимо учитывать любой коэффициент "
-"умножения, привносимый линзами Барлоу или спрямителями поля)"
+"умножения, вносимый линзами Барлоу или спрямителями поля)"
 
 #: src/gui/uifiles/bdeconv_dialog.ui:950
 msgid "Diameter of the telescope primary aperture"
@@ -1960,7 +1960,7 @@ msgid ""
 "may be as much as 40% for a Corrected Dall-Kirkham."
 msgstr ""
 "Устанавливает центральное экранирование как процент от общей площади "
-"апертуры. Для рефракторов это 0, около 10-20% для быстрых рефлекторов, и до "
+"апертуры. Для рефракторов это 0, около 10-20% для быстрых рефлекторов и до "
 "40% для модифицированных телескопов Долла-Киркхема."
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1001
@@ -1973,7 +1973,7 @@ msgid ""
 "noisy images."
 msgstr ""
 "Параметр регуляризации для оценки PSF. Для зашумлённых изображений "
-"попытайтесь уменьшить это значение."
+"попробуйте уменьшить это значение."
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1048
 msgid "Lambda (λ)"
@@ -1981,11 +1981,11 @@ msgstr "Лямбда (λ)"
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1061
 msgid "Blind Deconvolution PSF Estimation"
-msgstr "Оценка PSF для реконструкции вслепую"
+msgstr "Оценка PSF для слепой деконволюции"
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1095
 msgid "Multiscale"
-msgstr "Многоступенчатый"
+msgstr "Многомасштабный"
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1099
 msgid ""
@@ -2013,8 +2013,8 @@ msgid ""
 "Number of iterations for PSF estimation. Do not reduce this below 2. There "
 "is negligible benefit in increasing it beyond 3."
 msgstr ""
-"Кол-во итераций для оценки PSF. Не уменьшайте ниже 2. Увеличение более 3 "
-"даёт небольшую выгоду."
+"Кол-во итераций для оценки PSF. Не уменьшайте ниже 2. Увеличение сверх 3 "
+"даёт пренебрежимо малую выгоду."
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1179
 msgid "Lambda ratio"
@@ -2090,7 +2090,7 @@ msgstr ""
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1378
 msgid "ℓ1 gradient parameter"
-msgstr "ℓ1 параметр градиента"
+msgstr "Параметр градиента ℓ1"
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1395
 msgid "These settings should almost always be left at the default value."
@@ -2099,11 +2099,11 @@ msgstr "Эти настройки практически всегда должн
 #: src/gui/uifiles/bdeconv_dialog.ui:1396
 #: src/gui/uifiles/bdeconv_dialog.ui:1578
 msgid "Expert Settings"
-msgstr "Дополнительные параметры"
+msgstr "Расширенные настройки"
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1414
 msgid "ℓ0 Descent Method"
-msgstr "ℓ0 метод спуска"
+msgstr "Метод спуска ℓ0"
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1450
 msgid "Compensation factor"
@@ -2131,7 +2131,7 @@ msgstr "Образцов во внешнем цикле"
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1511
 msgid "Outer loop iterations"
-msgstr "Повторы внешнего цикла"
+msgstr "Итерации внешнего цикла"
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1522
 msgid ""
@@ -2141,7 +2141,7 @@ msgid ""
 "require increasing to as much as around 250."
 msgstr ""
 "Этот параметр устанавливает количество образцов для каждого внешнего цикла. "
-"Необходимо выбрать достаточное количество образов, чтобы обеспечить "
+"Необходимо выбрать достаточное количество образцов, чтобы обеспечить "
 "сходимость оценки PSF: для изображений с низким уровнем шума достаточно "
 "небольшого количества образцов. Для зашумлённых изображений может "
 "потребоваться увеличить это значение примерно до 250."
@@ -2151,19 +2151,19 @@ msgid ""
 "Outer loop iterations. This parameter should not generally require "
 "adjustment."
 msgstr ""
-"Количество повторов внешнего цикла. Этот параметр, как правило, не требует "
+"Количество итераций внешнего цикла. Этот параметр, как правило, не требует "
 "настройки."
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1551
 msgid "Inner loop iterations"
-msgstr "Повторы внутреннего цикла"
+msgstr "Итерации внутреннего цикла"
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1562
 msgid ""
 "This parameter sets the number of iterations in the algorithm inner loop. It "
 "should not usually require adjustment."
 msgstr ""
-"Этот параметр задает количество повторов во внутреннем цикле алгоритма. "
+"Этот параметр задаёт количество итераций во внутреннем цикле алгоритма. "
 "Обычно он не требует настройки."
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1594
@@ -2179,7 +2179,7 @@ msgid ""
 "If checked, a PSF defined from stars will be circularly symmetric. If "
 "unchecked the PSF may be elongated and have a defined rotation angle."
 msgstr ""
-"Если этот флажок установлен, PSF, определённая по звёздам будет "
+"Если этот флажок установлен, PSF, определённая по звёздам, будет "
 "симметричной. Если этот флажок снят, PSF может быть вытянутой и иметь "
 "определённый угол поворота."
 
@@ -2218,18 +2218,18 @@ msgid ""
 "Choose Richardson-Lucy for deep space images; choose either Split Bregman or "
 "Wiener filtering for lunar and planetary images."
 msgstr ""
-"Как только PSF рассчитана или предоставлена, изображение окончательно "
+"Как только PSF рассчитана или задана изображение окончательно "
 "реконструируется с использованием выбранного алгоритма.\n"
 "Выберите алгоритм Ричардсона-Люси для снимков глубокого космоса, для "
-"изображений Луны и планет — метод Брэгмана или фильтр Винера."
+"изображений Луны и планет — метод Сплит-Брэгмана или фильтр Винера."
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1912
 msgid "Split Bregman method with TV regularization"
-msgstr "Метод Брэгмана с регуляризацией"
+msgstr "Метод Сплит-Брэгмана с TV регуляризацией"
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1913
 msgid "Richardson-Lucy method with TV regularization"
-msgstr "Метод Ричардсона-Люси с регуляризацией"
+msgstr "Метод Ричардсона-Люси с TV регуляризацией"
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1914
 msgid "Wiener filter"
@@ -2239,12 +2239,11 @@ msgstr "Фильтр Винера"
 msgid ""
 "Number of iterations for final deconvolution if using an iterative method"
 msgstr ""
-"Кол-во итераций для окончательной реконструкции, если выбран итеративный "
-"метод"
+"Кол-во итераций для окончательной деконволюции, если выбран итеративный метод"
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1954
 msgid "Regularization parameter for the final non-blind stage deconvolution"
-msgstr "Параметр регуляризации для завершающей стадии реконструкции"
+msgstr "Параметр регуляризации для завершающей стадии неслепой деконволюции"
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1969
 msgid ""
@@ -2253,7 +2252,7 @@ msgid ""
 "difference ratio between subsequent iterations is less than this value."
 msgstr ""
 "Устанавливает критерий ранней остановки алгоритма Ричардсона-Люси для "
-"предотвращения усиления шума. Реконструкция будет остановлена раньше, если "
+"предотвращения усиления шума. Деконволюция будет остановлена раньше, если "
 "среднее отношение разности пикселей между последующими итерациями будет "
 "меньше этого значения."
 
@@ -2280,7 +2279,7 @@ msgstr "Полная вариация"
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1989
 msgid "Frobenius norm of Hessian"
-msgstr "Норма Фробнеуса для гессиана"
+msgstr "Норма Фробениуса для гессиана"
 
 #: src/gui/uifiles/bdeconv_dialog.ui:1990 src/gui/uifiles/savepopup.ui:272
 #: src/gui/uifiles/settings_window.ui:871
@@ -2351,7 +2350,7 @@ msgstr ""
 
 #: src/gui/uifiles/bdeconv_dialog.ui:2098
 msgid "Non-Blind Deconvolution"
-msgstr "Реконструкция"
+msgstr "Неслепая деконволюция"
 
 #: src/gui/uifiles/bdeconv_dialog.ui:2130
 msgid ""
@@ -2631,7 +2630,7 @@ msgid ""
 msgstr ""
 "Перезагружает все входящие изображения в соответствующие компоновочные слои. "
 "Это необходимо, если вы недовольны результатами выравнивания и хотите "
-"переделать его, с другим способом кадрирования, например."
+"переделать его с другим способом кадрирования, например."
 
 #: src/gui/uifiles/composition_dialog.ui:81
 msgid "Save all"
@@ -2644,7 +2643,7 @@ msgid ""
 "using PixelMath you can still use this tool as a simple means of aligning "
 "them."
 msgstr ""
-"Сохраняет все изображения слоя с префиксом <i>comp_</i>. После выравнивания, "
+"Сохраняет все изображения слоя с префиксом <i>comp_</i>. После выравнивания "
 "выравненные и кадрированные изображения будут сохранены. Поэтому, если вы "
 "предпочитаете объединять их с помощью математических операций, вы всё равно "
 "можете использовать этот инструмент как простое средство для выравнивания."
@@ -3411,7 +3410,7 @@ msgstr ""
 
 #: src/gui/uifiles/denoise_dialog.ui:246
 msgid "Data Adaptive Dual Domain Denoising"
-msgstr "Адаптивное двухдоменное подавление шума (DA3D)"
+msgstr "Адаптивное двухдоменное шумоподавление (DA3D)"
 
 #: src/gui/uifiles/denoise_dialog.ui:250
 msgid ""
@@ -3628,8 +3627,8 @@ msgid ""
 "reduction workflow, you can specify any two fits files with the same "
 "dimensions and bit depth for blending."
 msgstr ""
-"Выберите изображение без звёзд для восстановления с маской звёзд.\n"
-"Хотя этот инструмент предназначен для восстановления звёзд как часть "
+"Выберите изображение без звёзд для совмещения с маской звёзд.\n"
+"Хотя этот инструмент предназначен для повторного совмещения звёзд как часть "
 "рабочего процесса уменьшения звёзд, вы можете указать любые два файла FITS с "
 "одинаковыми размерами и разрядностью для смешения."
 
@@ -4366,9 +4365,8 @@ msgstr "Уменьшение полошения"
 
 #: src/gui/uifiles/fixbanding_dialog.ui:123
 #: src/gui/uifiles/fixbanding_dialog.ui:146
-#, fuzzy
 msgid "Defines the strength of the correction (1 is normal)."
-msgstr "Определяет силу коррекции."
+msgstr "Определяет силу коррекции (1 — обычная)."
 
 #: src/gui/uifiles/fixbanding_dialog.ui:162
 msgid "Protect from Highlights"
@@ -4384,13 +4382,12 @@ msgstr "Коэффициент 1/σ"
 
 #: src/gui/uifiles/fixbanding_dialog.ui:199
 #: src/gui/uifiles/fixbanding_dialog.ui:223
-#, fuzzy
 msgid ""
 "Background for lines is computed by rejecting pixels brighter than "
 "SigmaFactor * StdDev."
 msgstr ""
-"Фон строк вычисляется используя только пиксели в приделах «коэффициент сигма "
-"* стандартное отклонение». Бо́льшие значения дают лучшую защиту."
+"Фон для линий вычисляется путём исключения пикселей ярче, чем «коэф. σ × ст. "
+"откл.»."
 
 #: src/gui/uifiles/fixbanding_dialog.ui:238
 msgid "Vertical banding"
@@ -6152,6 +6149,14 @@ msgid ""
 "SPCC mirror serves it.\n"
 "When several are available, local is preferred to remote and DR4 to DR3."
 msgstr ""
+"Выберите каталог для спектофотометрической калибровки цвета. Перечислены "
+"только доступные каталоги:\n"
+"* локальный фотометрический каталог, указанный в настройках: Gaia DR3 "
+"(спектры xp_sampled) или Gaia DR4 (спектры xp_continuous), в зависимости от "
+"его содержимого;\n"
+"* удалённые каталоги Gaia DR3 и Gaia DR4 — каждый указывается, если его "
+"обслуживает хотя бы одно зеркало SPCC.\n"
+"Если доступно несколько, локальный предпочтительнее удалённого, а DR4 — DR3."
 
 #: src/gui/uifiles/s_pcc_dialog.ui:1086
 msgid ""
@@ -7260,20 +7265,20 @@ msgstr ""
 "astrometry/platesolving.html#using-local-catalogues\">подробнее</a>)"
 
 #: src/gui/uifiles/settings_window.ui:1621
-#, fuzzy
 msgid "SIMBAD server:"
-msgstr "Ответ сервера SIMBAD:\n"
+msgstr "Сервер SIMBAD:"
 
 #: src/gui/uifiles/settings_window.ui:1633
 msgid ""
 "Server used for SIMBAD queries (object search, SIMBAD catalogue). Choose a "
 "mirror if the CDS in Strasbourg is unavailable."
 msgstr ""
+"Сервер, используемый для запросов к SIMBAD (поиск объектов, каталог SIMBAD). "
+"Выберите зеркало, если сервер CDS в Страсбурге недоступен."
 
 #: src/gui/uifiles/settings_window.ui:1651
-#, fuzzy
 msgid "VizieR server:"
-msgstr "VizieR"
+msgstr "Сервер VizieR:"
 
 #: src/gui/uifiles/settings_window.ui:1663
 msgid ""
@@ -7281,10 +7286,13 @@ msgid ""
 "VSX...) and name resolution. Mirrors are queried with the ASU interface as "
 "they do not provide TAP."
 msgstr ""
+"Сервер, используемый для каталогов VizieR (Tycho-2, NOMAD, Gaia, APASS, "
+"GCVS, VSX...) и разрешения имён. Запросы к зеркалам осуществляются через "
+"интерфейс ASU, поскольку они не поддерживают TAP."
 
 #: src/gui/uifiles/settings_window.ui:1686
 msgid "<b>Online Catalogue Servers</b>"
-msgstr ""
+msgstr "<b>Серверы удалённых каталогов</b>"
 
 #: src/gui/uifiles/settings_window.ui:1712
 msgid "Update default focal length and pixel size from the result"
@@ -8503,7 +8511,6 @@ msgstr ""
 "обновляется по мере ввода."
 
 #: src/gui/uifiles/settings_window.ui:5305
-#, fuzzy
 msgid ""
 "List of available scripts. Selected scripts will be made available via the "
 "Scripts menu. Double-click a row to open the script in the Script Editor. "
@@ -8514,13 +8521,16 @@ msgid ""
 "the \"At startup\" column: scripts that are not designated for running at "
 "startup do not show a toggle."
 msgstr ""
-"Список доступных сценариев. Выбранные сценарии будут доступные через меню "
-"«Сценарии». После двойного нажатия на строку, код сценария будет открыт в "
-"редакторе (Это позволяет вносить локальные изменения в сценарии и сохранять "
-"их).\n"
+"Список доступных сценариев. Выбранные сценарии будут доступны через меню «"
+"Сценарии». Двойной щелчок по строке открывает сценарий в редакторе (Это "
+"позволяет вносить и сохранять локальные изменения в сценариях).\n"
 "Чтобы открыть одну из предыдущих ревизий (например, чтобы получить более "
 "старую версию после неудачного обновления сценария), щёлкните правой кнопкой "
-"мыши на строке."
+"мыши на строке.\n"
+"Некоторые сценарии python можно запускать автоматически при старте "
+"программы. У таких сценариев доступен переключатель в столбце «Запуск». У "
+"сценариев, не предназначенных для запуска при старте, такой переключатель "
+"отсутствует."
 
 #: src/gui/uifiles/settings_window.ui:5323
 msgid "Category"
@@ -8535,9 +8545,8 @@ msgid "Type"
 msgstr "Тип"
 
 #: src/gui/uifiles/settings_window.ui:5389
-#, fuzzy
 msgid "Startup"
-msgstr "Начало"
+msgstr "Запуск"
 
 #: src/gui/uifiles/settings_window.ui:5440
 msgid "<b>Siril Scripts Repository</b>"
@@ -8710,12 +8719,12 @@ msgstr ""
 "умолчанию стратегия «Оценка» вполне приемлема. В случае, если вы регулярно "
 "имеете дело с изображениями самых разных размеров, возможно, лучше "
 "использовать стратегии «Измерение» или «Полная»; если размер ваших "
-"изображений всегда одинаков, возможно, вы захотите попробовать стратегию "
-"«Исчерпывающая». Обратите внимание, что создание первоначального плана для "
+"изображений всегда одинаков, возможно, вы захотите попробовать стратегию «"
+"Исчерпывающая». Обратите внимание, что создание первоначального плана для "
 "заданного размера и уровня планирования занимает больше времени, если вы "
 "выбрали многопоточный FFTW.\n"
 "\n"
-"Эта настройка используется Реконструкцией, но игнорируется функцией "
+"Эта настройка используется Деконволюцией, но игнорируется функцией "
 "преобразований Фурье, которая всегда использует стратегию «Оценка», "
 "поскольку накладные расходы других стратегий не окупаются для одного "
 "преобразования Фурье."
@@ -8808,7 +8817,7 @@ msgstr "Сверхразрешение"
 
 #: src/gui/uifiles/settings_window.ui:5960
 msgid "High resolution Drizzle weight files"
-msgstr ""
+msgstr "Файлы весов высокого разрешения"
 
 #: src/gui/uifiles/settings_window.ui:5964
 msgid ""
@@ -8821,6 +8830,16 @@ msgid ""
 "and can be deleted when stacking is finished: if a sequence is re-drizzled, "
 "any existing drizzle weights will be overwritten."
 msgstr ""
+"По умолчанию алгоритм сверхразрешения (drizzle) использует 8-битные файлы "
+"весов. Этого достаточно для многих задач, и они относительно экономно "
+"расходуют место.\n"
+"Установка этого флажка повышает точность: веса для алгоритма сверхразрешения "
+"будут сохраняться с той же разрядностью, что и последовательность после "
+"применения алгоритма, то есть файлы весов займут столько же места, сколько "
+"ещё одна копия последовательности после применения сверхразрешения.\n"
+"Файлы весов сохраняются в поддиректории drizztmp рабочей директории и могут "
+"быть удалены по завершении укладки: если к последовательности снова будет "
+"применён алгоритм сверхразрешения, существующие веса будут перезаписаны."
 
 #: src/gui/uifiles/settings_window.ui:5998
 #: src/gui/uifiles/settings_window.ui:6441
@@ -9448,11 +9467,11 @@ msgstr "Косметическая коррекция…"
 
 #: src/gui/uifiles/siril.ui:1970
 msgid "Open the deconvolution dialog"
-msgstr "Диалог реконструкции"
+msgstr "Диалог деконволюции"
 
 #: src/gui/uifiles/siril.ui:1972
 msgid "Deconvolution..."
-msgstr "Реконструкция..."
+msgstr "Деконволюция..."
 
 #: src/gui/uifiles/siril.ui:1985
 msgid "Open the edge preserving filters dialog"
@@ -13749,7 +13768,7 @@ msgstr "%d звёзд сравнения после сортировки.\n"
 
 #: src/algos/comparison_stars.c:377
 msgid "No csv output file to create\n"
-msgstr "Отсутствует итоговый файл CSV для создания\n"
+msgstr "Не указан итоговый CSV-файл для создания\n"
 
 #. and retrieving its results
 #. returns the nb of stars
@@ -13850,6 +13869,7 @@ msgid ""
 "Offsets: %d, %d not suitable for a Bayer pattern (%d), check your "
 "preferences\n"
 msgstr ""
+"Смещения: %d, %d не подходят для шаблона Байера (%d), проверьте настройки\n"
 
 #: src/algos/demosaicing.c:568
 msgid "Cannot perform debayering on image with more than one channel\n"
@@ -14084,7 +14104,7 @@ msgstr "Отражение по вертикали: выполняется…\n"
 
 #: src/algos/geometry.c:649 src/algos/geometry.c:660
 msgid "Rounding selection to match CFA pattern\n"
-msgstr ""
+msgstr "Округление выделения для соответствия шаблону CFA\n"
 
 #: src/algos/geometry.c:707 src/core/command.c:2171
 #: src/gui/menu_gray_geometry.c:366 src/gui/menu_gray_geometry.c:381
@@ -14337,13 +14357,13 @@ msgid "No valid catalog found.\n"
 msgstr "Надёжный каталог не найден.\n"
 
 #: src/algos/photometric_cc.c:979
-#, fuzzy, c-format
+#, c-format
 msgid ""
 "Getting stars from online catalogue %s for %s, with a radius of %.2f degrees "
 "and limit magnitude %.2f\n"
 msgstr ""
-"Извлечение звёзд из удалённого каталога %s для фотометрической калибровки "
-"цвета (радиус %.2f°, ограничение блеска %.2f)\n"
+"Получение звёзд из удалённого каталога %s для %s (радиус %.2f°, ограничение "
+"звёздной величины %.2f)\n"
 
 #: src/algos/photometric_cc.c:1002
 #, c-format
@@ -14363,20 +14383,21 @@ msgid "Photometric Color Calibration succeeded.\n"
 msgstr "Фотометрическая калибровка цвета успешно завершена.\n"
 
 #: src/algos/photometric_cc.c:1198
-#, fuzzy, c-format
+#, c-format
 msgid "Remote %s catalogue: %d mirror(s) available, using %s (%d ms)\n"
-msgstr "Удалённый каталог SPCC Gaia доступен, ответ %d мс"
+msgstr "Удалённый %s каталог: зеркал %d, используем %s (%d мс)\n"
 
 #: src/algos/photometric_cc.c:1201
-#, fuzzy, c-format
+#, c-format
 msgid "Remote %s catalogue: not available from any mirror\n"
-msgstr "Удалённый каталог SPCC Gaia доступен, ответ %d мс"
+msgstr "Удалённый %s каталог: недоступно ни одно из зеркал\n"
 
 #: src/algos/photometric_cc.c:1347
 #, c-format
 msgid ""
 "The remote %s photometric catalogue is not available from any SPCC mirror\n"
 msgstr ""
+"Удалённый фотометрический каталог %s недоступен ни с одного зеркала SPCC\n"
 
 #. Translator note: radii is plural for radius
 #: src/algos/photometry.c:113
@@ -15320,7 +15341,7 @@ msgstr "Ограничение обработки до 1900Мб (32-битная
 #: src/core/OS_utils.c:1143
 #, c-format
 msgid "unreleased %s %s-%s for %s (%s %s)"
-msgstr ""
+msgstr "невыпущенная версия %s %s-%s для %s (%s %s)"
 
 #: src/core/OS_utils.c:1146
 #, c-format
@@ -15330,7 +15351,7 @@ msgstr "%s %s для %s (%s %s)"
 #: src/core/OS_utils.c:1150
 #, c-format
 msgid "unreleased %s %s-%s for %s (%s)"
-msgstr ""
+msgstr "невыпущенная версия %s %s-%s для %s (%s)"
 
 #: src/core/OS_utils.c:1153
 #, c-format
@@ -15693,7 +15714,7 @@ msgstr "Ошибка: PSF не будет очищена, пока выполн�
 
 #: src/core/command.c:1360
 msgid "Deconvolution kernel cleared.\n"
-msgstr "Ядро реконструкции очищено.\n"
+msgstr "Ядро деконволюции очищено.\n"
 
 #: src/core/command.c:1364
 msgid "Save PSF to file:\n"
@@ -15719,7 +15740,7 @@ msgstr ""
 
 #: src/core/command.c:1389
 msgid "Blind kernel estimation:\n"
-msgstr "Оценка ядра вслепую:\n"
+msgstr "Слепая оценка ядра:\n"
 
 #: src/core/command.c:1395
 msgid "ℓ0 descent prior method\n"
@@ -16703,14 +16724,12 @@ msgid "Amount can only be [0, 1]\n"
 msgstr "Количество может быть [0, 1]\n"
 
 #: src/core/command.c:5887 src/core/command.c:5937
-#, fuzzy
 msgid "Amount value must be in the ]0, 4] range.\n"
-msgstr "Количество должно быть в диапазоне [0, 4].\n"
+msgstr "Количество должно быть в диапазоне ]0, 4].\n"
 
 #: src/core/command.c:5893
-#, fuzzy
 msgid "1/sigma value must be in the [0, 5] range, 0 for disabled.\n"
-msgstr "Значение 1/σ должно быть в диапазоне [0, 5].\n"
+msgstr "Значение 1/σ должно быть в диапазоне [0, 5], 0 для отключения.\n"
 
 #: src/core/command.c:5945
 msgid "1/sigma value must be in the [0, 5] range.\n"
@@ -17304,11 +17323,11 @@ msgstr ""
 "игнорируем веса.\n"
 
 #: src/core/command.c:8775 src/gui/stacking.c:164
-#, fuzzy
 msgid ""
 "Weighting by noise cannot be used with overlap normalization, ignoring "
 "weights.\n"
-msgstr "Присвоение веса возможно только при укладке по средней, игнорируем.\n"
+msgstr ""
+"Присвоение веса нельзя использовать с нормализацией перекрытия, игнорируем.\n"
 
 #: src/core/command.c:8796
 #, c-format
@@ -17664,13 +17683,13 @@ msgstr "Успешное совмещение в RBG с включённым н�
 #, c-format
 msgid ""
 "The local photometric catalogue is not %s, trying the remote catalogue\n"
-msgstr ""
+msgstr "Локальный фотометрический каталог не %s, пробуем удалённый каталог\n"
 
 #: src/core/command.c:9962
-#, fuzzy
 msgid ""
 "No local photometric catalogue is available, trying the remote catalogue\n"
-msgstr "Данные фотометрии для этого объекта отсутствуют.\n"
+msgstr ""
+"Локальный каталог для фотометрии недоступен, пробуем удалённый каталог\n"
 
 #: src/core/command.c:10029 src/core/command.c:10421
 msgid ""
@@ -17915,31 +17934,40 @@ msgstr ""
 
 #: src/core/command.c:10959
 msgid "-ra= and -dec= must be provided together, aborting.\n"
-msgstr ""
+msgstr "-ra= и -dec= должны быть указаны вместе, прерывание.\n"
 
 #: src/core/command.c:10990
 msgid ""
 "No RA/Dec provided and none could be determined from the loaded image, use "
 "-ra= and -dec=, aborting.\n"
 msgstr ""
+"RA/Dec не указаны и не могут быть определены по загруженному изображению, "
+"используйте -ra= и -dec=, прерывание.\n"
 
 #: src/core/command.c:10996
 msgid ""
 "No radius provided and none could be computed from the loaded image (needs a "
 "plate solve, or a focal length and pixel size), use -radius=, aborting.\n"
 msgstr ""
+"Радиус не указан и не может быть вычислен по загруженному изображению "
+"(требуется астрономическое решение либо фокусное расстояние и размер пикселя)"
+", используйте -radius=, прерывание.\n"
 
 #: src/core/command.c:11006
 msgid ""
 "The solsys catalogue requires observation date information from a loaded "
 "image, aborting.\n"
 msgstr ""
+"Каталогу solsys требуется информация о дате наблюдения из загруженного "
+"изображения, прерывание.\n"
 
 #: src/core/command.c:11017
 msgid ""
 "Limit mag of -1 is only available for GAIA, KStars, and NOMAD catalogues, "
 "ignoring.\n"
 msgstr ""
+"Предел звёздной величины -1 доступен лишь для каталогов GAIA, KStars и "
+"NOMAD, игнорируется.\n"
 
 #: src/core/command.c:11035 src/io/siril_catalogues.c:1165
 #, c-format
@@ -18078,30 +18106,27 @@ msgid "Unknown SPCC list\n"
 msgstr "Неизвестный список SPCC\n"
 
 #: src/core/command.c:11769
-#, fuzzy
 msgid "Image is not plate solved, nothing to remove\n"
-msgstr ""
-"Изображение уже имеет астрономическое решение. Ничего не будет сделано.\n"
+msgstr "Изображение не имеет астрономического решения, удалять нечего\n"
 
 #: src/core/command.c:11779
-#, fuzzy
 msgid "WCS solution removed\n"
-msgstr "ICC-профиль удалён"
+msgstr "Решение WCS удалено\n"
 
 #: src/core/command.c:11801
-#, fuzzy, c-format
+#, c-format
 msgid "Could not read the WCS solution from %s\n"
-msgstr "Не удалось прочитать решение solve-field (ожидается в файле %s)\n"
+msgstr "Не удалось прочитать WCS-решение из %s\n"
 
 #: src/core/command.c:11806
-#, fuzzy, c-format
+#, c-format
 msgid "No WCS solution found in %s\n"
-msgstr "Астрометрическое решение не найдено\n"
+msgstr "WCS-решение не найдено в %s\n"
 
 #: src/core/command.c:11831
-#, fuzzy, c-format
+#, c-format
 msgid "WCS solution loaded from %s\n"
-msgstr "Профиль монитора загружен из %s\n"
+msgstr "WCS-решение загружено из %s\n"
 
 #: src/core/command.c:11837 src/core/siril_actions.c:578
 msgid ""
@@ -18134,9 +18159,10 @@ msgid "Current working directory: '%s'\n"
 msgstr "Текущая рабочая директория: '%s'\n"
 
 #: src/core/command.c:11959
-#, fuzzy
 msgid "pyscript -async cannot be used in a script or in headless mode\n"
-msgstr "Эта команда не может быть использована в сценарии: %s\n"
+msgstr ""
+"pyscript -async не может быть использована в сценарии или в автономном "
+"режиме\n"
 
 #: src/core/command_def.h:6
 msgid ""
@@ -18160,6 +18186,15 @@ msgid ""
 "If no argument is provided, any existing plate solve solution is removed "
 "from the image"
 msgstr ""
+"Добавляет или удаляет WCS-решение (то есть астрономическое решение) на "
+"загруженное изображение.\n"
+"\n"
+"Если указан <b>filename</b> — путь к файлу FITS или wcs, — его WCS-решение "
+"загружается в изображение, заменяя существующее.\n"
+"Параметр <b>-flip</b> отражает решение перед применением.\n"
+"\n"
+"Если аргумент не указан, любое существующее астрономическое решение "
+"удаляется из изображения"
 
 #: src/core/command_def.h:8
 msgid ""
@@ -18453,6 +18488,22 @@ msgid ""
 "default to what can be derived from the image and can be overridden by the "
 "above options"
 msgstr ""
+"Запрашивает каталог вокруг заданных координат и сохраняет результат в файл "
+"csv без вывода на экран. Итоговый файл задаётся параметром <b>-out=</b>. "
+"Если не указан, результат сохраняется в cat.csv.\n"
+"\n"
+"Каталог задаётся параметром <b>-cat=</b>, принимающим те же значения, что и "
+"для CONESEARCH, и по умолчанию используется тот же каталог. При "
+"необходимости можно указать <b>limit_magnitude</b>, как и для CONESEARCH. "
+"Для gaia (удалённого или локального), kstar или nomad передача -1 приводит к "
+"вычислению этого значения по положению и размеру поля, с расчётом на "
+"несколько тысяч звёзд.\n"
+"Центр поиска задаётся параметрами <b>-ra=</b> и <b>-dec=</b> (в градусах), а "
+"радиус поиска — параметром <b>-radius=</b> (в градусах). Если загружено "
+"изображение и оно содержит достаточно информации (положение RA/Dec и WCS-"
+"решение либо фокусное расстояние и размер пикселя для вычисления поля зрения)"
+", эти значения по умолчанию берутся из изображения и могут быть "
+"переопределены указанными выше параметрами"
 
 #: src/core/command_def.h:21
 msgid ""
@@ -19180,7 +19231,6 @@ msgstr ""
 "кадров шума считывания"
 
 #: src/core/command_def.h:60
-#, fuzzy
 msgid ""
 "Remove the horizontal or vertical banding on the loaded image.\n"
 "<b>amount</b> defines the amount of correction, between 0 and 4, 1 for "
@@ -19191,14 +19241,15 @@ msgid ""
 "<b>-vert</b> or <b>-vertical</b> option performs vertical banding removal, "
 "horizontal being the default"
 msgstr ""
-"Пытается удалить горизонтальное или вертикальное полошение на загруженном "
+"Удаляет горизонтальное или вертикальное полошение на загруженном "
 "изображении.\n"
-"Аргумент <b>amount</b> указывает силу коррекции, в диапазоне между 0 и 4.\n"
+"Аргумент <b>amount</b> указывает силу коррекции, в диапазоне между 0 и 4, 1 "
+"для обычной коррекции.\n"
 "Аргумент <b>sigma</b> определяет уровень защиты светов алгоритмом. Бо́льшие "
 "значения σ дают бо́льшую защиту, между 0 и 5. Значения 1 и 1 часто "
 "достаточны.\n"
-"Аргумент <b>-vertical</b> включает удаление вертикального полошения. По "
-"умолчанию предполагается, что полошение горизонтальное"
+"Аргумент <b>-vert</b> или <b>-vertical</b> включает удаление вертикального "
+"полошения. По умолчанию предполагается, что полошение горизонтальное"
 
 #: src/core/command_def.h:61
 msgid ""
@@ -19761,11 +19812,11 @@ msgid ""
 "filename must be provided and the same filename extension requirements apply "
 "as for <b>makepsf save <i>filename</i></b>"
 msgstr ""
-"Создаёт PSF для использования с реконструкцией, любым из трёх методов, "
+"Создаёт PSF для использования с деконволюцией, любым из трёх методов, "
 "предоставляемых командами RL, SB или WIENER. В качестве первого аргумента "
 "должно быть указано одно из следующих значений: <b>clear</b> (очищает "
 "существующую PSF), <b>load</b> (загружает PSF из файла), <b>save</b> "
-"(сохраняет текущую PSF), <b>blind</b> (оценка PSF вслепую), <b>stars</b> "
+"(сохраняет текущую PSF), <b>blind</b> (слепая оценка PSF), <b>stars</b> "
 "(создаёт PSF на основе измеренных звёзд на изображении) или <b>manual</b> "
 "(создаёт PSF вручную на основе функции и параметров).\n"
 "\n"
@@ -19799,7 +19850,7 @@ msgstr ""
 "b> и <b>-ratio=</b>. Необязательный аргумент <b>-beta=</b> может быть "
 "передан при использовании PSF по Моффату. Если эти значения не переданы, по "
 "умолчанию используются соответствующие значения, указанные в диалоге "
-"реконструкции. PSF по диску требует единственного аргумента <b>-fwhm=</b>, "
+"деконволюции. PSF по диску требует единственного аргумента <b>-fwhm=</b>, "
 "который в этой функции используется для установки <i>диаметра</i> PSF. Для "
 "PSF по диску Эйри могут быть переданы следующие аргументы: <b>-dia=</b> "
 "(устанавливает диаметр телескопа), <b>-fl=</b> (устанавливает фокусное "
@@ -19816,8 +19867,8 @@ msgstr ""
 "оборудования вы можете определить опытным путём.\n"
 "\n"
 "Для любого из приведённых выше аргументов, могут быть указаны необязательные "
-"аргументы <b>-ks=</b> для установки размера PSF и <b>-savepsf=<i>filename</"
-"i></b> для сохранения созданной PSF: название файла должно быть указано; "
+"аргументы <b>-ks=</b> для установки размера PSF и <b>-savepsf=<i>filename</i>"
+"</b> для сохранения созданной PSF: название файла должно быть указано; "
 "требования к расширению файла такие же, как для <b>makepsf save <i>filename</"
 "i></b>"
 
@@ -20298,7 +20349,6 @@ msgid "Prints the current working directory"
 msgstr "Выводит путь к текущей рабочей директории"
 
 #: src/core/command_def.h:121
-#, fuzzy
 msgid ""
 "Executes a Siril python script\n"
 "\n"
@@ -20321,13 +20371,23 @@ msgid ""
 msgstr ""
 "Выполняет сценарий python Siril\n"
 "\n"
-"Название сценария должно быть указано в качестве первого аргумента. Если он "
-"не найден в текущей рабочей директории, будет выполнен поиск по "
-"пользовательским путям к сценариям, указанным в настройках, и в локальном "
-"репозитории siril-scripts. Остальные аргументы будут рассматриваться как "
-"аргументы сценария и передаваться в сценарий как его вектор аргументов. "
-"Обратите внимание, что конкретный сценарий должен поддерживать чтение "
-"входящих данных из вектора аргументов"
+"Можно указать необязательный аргумент <b>-async</b>. Если он указан, то <b>"
+"должен</b> быть первым аргументом. Это позволяет сценарию запущенному через "
+"pyscript, работать в фоне, не блокируя сценарий, который его вызвал. "
+"Предполагается, что это будет полезно для сценариев, запускающих другие "
+"(launcher-type scripts). По умолчанию сценарий блокирует выполнение до "
+"завершения, если pyscript запущен как часть сценария, но не блокирует, если "
+"запущен из командной строки GUI (таким образом, аргумент -async не имеет "
+"значения при таком запуске). Сценарии выполняются синхронно, поэтому <b>-"
+"async</b> является ошибкой в сценарии Siril или в автономном режиме.\n"
+"\n"
+"Название сценария должно быть указано в качестве следующего (или первого, "
+"если указан <b>-async</b>) аргумента. Если он не найден в текущей рабочей "
+"директории, будет выполнен поиск по пользовательским путям к сценариям, "
+"указанным в настройках, и в локальном репозитории siril-scripts. Остальные "
+"аргументы будут рассматриваться как аргументы сценария и передаваться в "
+"сценарий как его вектор аргументов. Обратите внимание, что конкретный "
+"сценарий должен поддерживать чтение входящих данных из вектора аргументов"
 
 #: src/core/command_def.h:123
 msgid ""
@@ -20420,48 +20480,48 @@ msgid ""
 "occur on the green pixels"
 msgstr ""
 "Находит и, опционально, выполняет геометрическое преобразование изображений "
-"последовательности, переданной в аргументе, таким образом, чтобы изображения "
-"могли быть наложены на опорное изображение. Поскольку для регистрации "
-"используются звёзды, этот алгоритм работает только с изображениями глубокого "
-"космоса. Настройки определения звёзд могут быть изменены с помощью команды "
-"<b>SETFINDSTAR</b> или диалога <i>«Динамическая PSF»</i>.\n"
+"последовательности, переданной в аргументе, чтобы их можно было наложить на "
+"опорное изображение. Поскольку для регистрации используются звёзды, этот "
+"алгоритм работает только с изображениями глубокого космоса. Настройки "
+"определения звёзд могут быть изменены с помощью команды <b>SETFINDSTAR</b> "
+"или диалога <i>Динамическая PSF</i>.\n"
 "\n"
 "Будут зарегистрированы все изображения в последовательности, если только не "
 "передана опция <b>-selected</b>. В этом случае исключённые изображения не "
 "будут обработаны.\n"
-"\n"
-"Опция <b>-2pass</b> только вычисляет преобразования, но не создаёт "
-"преобразованных изображений. <b>-2pass</b> добавляет предварительный шаг к "
-"алгоритму для поиска хорошего опорного изображения перед вычислением "
-"преобразований на основе качества и кадрирования. Для создания "
+"Опция <b>-2pass</b> вычисляет только преобразования, но не создаёт "
+"преобразованных изображений. <b>-2pass</b> добавляет к алгоритму "
+"предварительный шаг для поиска хорошего опорного изображения перед "
+"вычислением преобразований на основе качества и кадрирования. Для создания "
 "преобразованных изображений после этого шага используйте SEQAPPLYREG.\n"
-"Если создана, название итоговой последовательности будет начинаться с "
+"Если создаётся итоговая последовательность, её название будет начинаться с "
 "префикса «r_», если не указан иной с помощью опции <b>-prefix=</b>. Итоговые "
-"изображения могут быть масштабированы с помощью аргумента <b>-scale=</b>, "
-"принимающего дробные значения между 0,1 и 3.\n"
+"изображения можно масштабировать с помощью аргумента <b>-scale=</b>, "
+"принимающего дробные значения от 0,1 до 3.\n"
 "\n"
 "<b>Опции преобразования изображений:</b>\n"
-"На цветном изображении определение выполняется на зелёном слое, если не "
+"\n"
+"Для цветных изображений определение выполняется на зелёном слое, если не "
 "указан иной с помощью опции <b>-layer=</b>, чей аргумент находится в "
 "диапазоне от 0 до 2 (от красного до синего).\n"
 "Опция <b>-transf=</b> указывает вид преобразования; может принимать значения "
 "<b>shift</b>, <b>similarity</b>, <b>affine</b> или <b>homography</b> "
 "(значение по умолчанию).\n"
 "Опция <b>-minpairs=</b> указывает минимальное количество пар звёзд, которое "
-"должно быть между кадром и опорным кадром. В противном случае этот кадр "
-"будет отброшен и исключён из последовательности.\n"
+"должно быть между кадром и опорным кадром. В противном случае кадр будет "
+"отброшен и исключён из последовательности.\n"
 "Опция <b>-maxstars=</b> указывает максимальное количество пар звёзд для "
 "поиска на каждом кадре (должно быть в диапазоне от 100 до 2000). С бо́льшим "
-"количеством звёзд регистрация будет точнее, но это потребует больше времени "
-"для вычислений.\n"
+"количеством звёзд регистрация будет точнее, но это займёт больше времени для "
+"вычислений.\n"
 "Опция <b>-nostarlist</b> отключает сохранение списка звёзд на диск.\n"
-"<b>-disto=</b> использует полученные раннее в ходе астрономического решения "
-"данные дисторсии (со степенью SIP > 1). В качестве параметра используется "
-"либо <b>image</b>, чтобы использовать решение, содержащееся в загруженном в "
-"данный момент изображении, <b>file</b>, за которым следует путь к "
-"изображению, содержащему решение, либо <b>master</b>, чтобы автоматически "
-"загрузить соответствующий мастер-фaйл дисторсии, соответствующий каждому "
-"изображению. При использовании этой опции полиномы используются как для "
+"<b>-disto=</b> использует данные дисторсии из ранее найденного "
+"астрономического решения (со степенью SIP > 1). В качестве параметра "
+"используется либо <b>image</b>, чтобы использовать решение, содержащееся в "
+"загруженном в данный момент изображении, либо <b>file</b>, за которым "
+"следует путь к изображению, содержащему решение, или <b>master</b>, чтобы "
+"автоматически загрузить соответствующий мастер-файл дисторсии для каждого "
+"изображения. При использовании этой опции полиномы используются как для "
 "коррекции положения звёзд перед вычислением преобразования, так и для "
 "устранения дисторсии на изображениях при экспорте итоговых изображений.\n"
 "\n"
@@ -20470,26 +20530,26 @@ msgstr ""
 "По умолчанию к зарегистрированным изображениям применяются преобразования с "
 "использованием интерполяции.\n"
 "Метод интерполяции пикселей может быть указан с помощью аргумента <b>-"
-"interp=</b> и одного из следующих методов: <b>no</b>[ne] (нет), <b>ne</"
-"b>[arest] (ближайший сосед), <b>cu</b>[bic] (бикубическая), <b>la</"
-"b>[nczos4] (Ланцош-4), <b>li</b>[near] (линейная), <b>ar</b>[ea] (отношение "
-"площади пикселя). Если передан аргумент <b>none</b>, метод преобразования "
-"принудительно устанавливается в сдвиг и выполняется попиксельный сдвиг для "
-"каждого изображения без какой-либо интерполяции.\n"
+"interp=</b> и одного из следующих методов: <b>no</b>[ne] (нет), <b>ne</b>"
+"[arest] (ближайший сосед), <b>cu</b>[bic] (бикубическая), <b>la</b>[nczos4] "
+"(Ланцош-4), <b>li</b>[near] (линейная), <b>ar</b>[ea] (отношение площади "
+"пикселя). Если передан аргумент <b>none</b>, метод преобразования "
+"принудительно устанавливается в сдвиг и для каждого изображения выполняется "
+"попиксельный сдвиг без какой-либо интерполяции.\n"
 "При интерполяции методом Ланцош-4 или бикубической интерполяции по умолчанию "
 "используется фиксация (clamping), предотвращающая артефакты, но она может "
 "быть отключена с помощью аргумента <b>-noclamp</b>.\n"
 "\n"
-"<b>Сверхразрешение (drizzle):</b>\n"
+"<b>Опции сверхразрешения:</b>\n"
 "\n"
 "В противном случае изображения можно экспортировать с помощью алгоритма "
 "сверхразрешения HST, передав аргумент <b>-drizzle</b>, который может "
 "принимать дополнительные параметры:\n"
 "<b>-pixfrac=</b> устанавливает долю пикселей (по умолчанию = 1.0).\n"
 "<b>-kernel=</b> устанавливает ядро и обязательно принимает одно из следующих "
-"значений <b>point</b> (точка), <b>turbo</b> (турбо), <b>square</b> "
-"(квадрат), <b>gaussian</b> (Гаусс), <b>lanczos2</b> (Ланцош-2) или "
-"<b>lanczos3</b> (Ланцош-3). Значение по умолчанию — <b>square</b>.\n"
+"значений <b>point</b> (точка), <b>turbo</b> (турбо), <b>square</b> (квадрат)"
+", <b>gaussian</b> (Гаусс), <b>lanczos2</b> (Ланцош-2) или <b>lanczos3</b> "
+"(Ланцош-3). Значение по умолчанию — <b>square</b>.\n"
 "<b>-flat=</b> указывает использовать ли мастер-кадр плоского поля для "
 "присвоения веса входящим пикселям при использовании сверхразрешения (по "
 "умолчанию — кадры плоского поля не используются).\n"
@@ -21946,7 +22006,6 @@ msgstr ""
 "Это доступно только через графический интерфейс Siril"
 
 #: src/core/command_def.h:195
-#, fuzzy
 msgid ""
 "Run the Spectrophotometric Color Correction on the loaded platesolved "
 "image.\n"
@@ -21996,25 +22055,30 @@ msgstr ""
 "Запускает спектрофотометрическую коррекцию цвета на загруженном изображении, "
 "имеющем астрономическое решение.\n"
 "\n"
-"Предел звёздной величины, используемый при поиске решения, автоматически "
-"вычисляется из размера поля зрения, но он может быть указан с помощью "
-"значений смещения (+offset или -offset) аргумента <b>-limitmag=</b>, или "
-"просто через абсолютное положительное значение для ограничения звёздной "
-"величины.\n"
-"Для SPCC всегда используется каталог звёзд Gaia DR3. Если доступен, то по "
-"умолчанию используется локальный каталог Gaia DR3 xp_sampled. Это поведение "
-"может быть изменено с помощью аргумента <b>-catalog={gaia | localgaia}</"
-"b>. \n"
+"Предел звёздной величины автоматически вычисляется из размера поля зрения, "
+"но его можно изменить, указав значения смещения (+offset или -offset) "
+"аргумента <b>-limitmag=</b>, или просто через абсолютное положительное "
+"значение для ограничения звёздной величины.\n"
+"Для SPCC всегда используется каталог звёзд Gaia выпуск DR3 (спектры "
+"xp_sampled) или DR4 (спектры xp_continuous). Если доступен, то по умолчанию "
+"используется локальный фотометрический каталог. В противном случае "
+"используется удалённый каталог. В случае, если доступны оба выпуска, "
+"используется DR4. Это поведение можно изменить с помощью аргумента <b>-"
+"catalog=</b>: <b>gaia</b> для удалённого каталога, <b>localgaia</b> — для "
+"локального. Любой из них может сопровождаться указанием выпуска,<b>dr3</b> "
+"или <b>dr4</b> (например, <b>-catalog=gaiadr3</b> или <b>-"
+"catalog=localgaiadr4</b>). Если запрошенный локальный каталог недоступен, "
+"используется удалённый каталог того же выпуска.\n"
 "\n"
 "Названия сенсоров и фильтров можно задать с помощью: <b>-monosensor=</b>, "
-"<b>-rfilter= </b>, <b>-gfilter=</b>, <b>-bfilter=</b> или <b>-oscsensor=</"
-"b>, <b>-oscfilter=</b>, <b>-osclpf=</b>; название эталона белого можно "
-"указать с помощью <b>-whiteref=</b>. Во всех случаях название должно быть "
-"указано точно так, как оно указано в диалоге инструмента SPCC. Обратите "
-"внимание, что названия сенсоров, фильтров и эталонов белого могут содержать "
-"пробелы: в этом случае при использовании их в качестве аргументов команды "
-"<b>spcc</b> весь аргумент должен быть заключен в кавычки, например \"-"
-"whiteref=Average Spiral Galaxy\".\n"
+"<b>-rfilter= </b>, <b>-gfilter=</b>, <b>-bfilter=</b> или <b>-oscsensor=</b>"
+", <b>-oscfilter=</b>, <b>-osclpf=</b>; название эталона белого можно указать "
+"с помощью <b>-whiteref=</b>. Во всех случаях название должно быть указано "
+"точно так, как оно указано в диалоге инструмента SPCC. Обратите внимание, "
+"что названия сенсоров, фильтров и эталонов белого могут содержать пробелы.В "
+"этом случае при использовании их в качестве аргументов команды <b>spcc</b> "
+"весь аргумент должен быть заключен в кавычки, например \"-whiteref=Average "
+"Spiral Galaxy\".\n"
 "\n"
 "С помощью аргумента <b>-narrowband</b> может быть выбран узкополосный режим. "
 "В этом случае предыдущие аргументы фильтра игнорируются, и длины волн и "
@@ -22023,18 +22087,17 @@ msgstr ""
 "b>.\n"
 "\n"
 "Если один из аргументов со спектральными данными опущен, то будет применено "
-"ранее использованное значение.\n"
+"использованное ранее значение.\n"
 "\n"
-"Допустимое отклонение от значения фона может быть указано в единицах σ с "
-"помощью <b>-bgtol=lower,upper</b>: значения по умолчанию равны -2.8 и +2.0, "
-"соответственно.\n"
+"Допустимое отклонение выбросов ориентира фона можно указать в единицах σ с "
+"помощью <b>-bgtol=lower,upper</b>: значения по умолчанию равны -2.8 и +2.0.\n"
 "\n"
-"Атмосферная коррекция может быть применена с помощью <b>-atmos</b>. В этом "
-"случае применяются следующие необязательные аргументы: <b>-obsheight=</b> "
-"определяет высоту наблюдателя над уровнем моря в метрах (по умолчанию — 10), "
-"<b>-pressure=</b> определяет атмосферное давление в месте наблюдения в гПа, "
-"или <b>-slp=</b> определяет атмосферное давление на уровне моря в гПа "
-"(давление по умолчанию равно 101.25 гПа на уровне моря)"
+"Атмосферную коррекцию можно применить с помощью <b>-atmos</b>. В этом случае "
+"используются следующие необязательные аргументы: <b>-obsheight=</b> задаёт "
+"высоту наблюдателя над уровнем моря в метрах (по умолчанию 10), <b>-"
+"pressure=</b> задаёт атмосферное давление в месте наблюдения в гПа, или <b>-"
+"slp=</b> задаёт атмосферное давление на уровне моря в гПа (давление по "
+"умолчанию равно 1013.25 гПа на уровне моря"
 
 #: src/core/command_def.h:196
 msgid ""
@@ -22582,7 +22645,7 @@ msgid ""
 "The parameter <b>-alpha=</b> provides the Gaussian noise modelled "
 "regularization factor"
 msgstr ""
-"Восстанавливает изображение, используя метод реконструкции Венера.\n"
+"Восстанавливает изображение, используя метод деконволюции Венера.\n"
 "\n"
 "С помощью необязательного аргумента <b>-loadpsf=<i>filename</i></b> может "
 "быть загружена PSF, созданная с помощью MAKEPSF.\n"
@@ -23139,10 +23202,12 @@ msgid "directory `%s' for config key %s.%s doesn't exist, not using it.\n"
 msgstr "директория `%s' для ключа %s.%s не существует, не используется.\n"
 
 #: src/core/initfile.c:124
-#, fuzzy, c-format
+#, c-format
 msgid ""
 "`%s' is not a valid FITS extension for config key %s.%s, not using it.\n"
-msgstr "директория `%s' для ключа %s.%s не существует, не используется.\n"
+msgstr ""
+"`%s' не является допустимым расширением FITS для ключа конфигурации %s.%s, "
+"не используется.\n"
 
 #: src/core/initfile.c:156
 #, c-format
@@ -23919,11 +23984,11 @@ msgstr "показать вывод solve-field в журнале"
 
 #: src/core/settings.c:434
 msgid "SIMBAD server (0: CDS, 1: CfA, 2: IDIA)"
-msgstr ""
+msgstr "Сервер SIMBAD (0: CDS, 1: CfA, 2: IDIA)"
 
 #: src/core/settings.c:435
 msgid "VizieR server (0: CDS, 1: CfA, 2: IDIA, 3: NAOJ, 4: China-VO)"
-msgstr ""
+msgstr "Сервер VizieR (0: CDS, 1: CfA, 2: IDIA, 3: NAOJ, 4: China-VO)"
 
 #: src/core/settings.c:436
 msgid "degrees of the polynomial correction"
@@ -23973,7 +24038,7 @@ msgstr "коэффициент квантования для 32-битных з�
 
 #: src/core/settings.c:449
 msgid "Hcompress scale factor"
-msgstr "коэффициент масштаба HCompress"
+msgstr "коэффициент масштабирования HCompress"
 
 #. the GUI part, not as useful but still required to be listed in order to be saved in the ini file
 #: src/core/settings.c:452
@@ -24050,7 +24115,7 @@ msgstr ""
 
 #: src/core/settings.c:477
 msgid "Match Drizzle weights bitpix to sequence"
-msgstr ""
+msgstr "Согласовать разрядность весов сверхразр-я с последовательностью"
 
 #: src/core/settings.c:479
 msgid "index of the selected method"
@@ -24162,9 +24227,8 @@ msgid "list of scripts selected from the repository"
 msgstr "список сценариев, выбранных из репозитория"
 
 #: src/core/settings.c:510
-#, fuzzy
 msgid "list of scripts selected to run at startup"
-msgstr "список сценариев, выбранных из репозитория"
+msgstr "список сценариев, выбранных для запуска при старте"
 
 #: src/core/settings.c:511
 msgid "warn when launching a script"
@@ -24777,11 +24841,12 @@ msgstr ""
 "Ошибка разбора файла JSON с зеркалами SPCC: подходящие зеркала не найдены\n"
 
 #: src/core/siril_update.c:930
-#, fuzzy
 msgid ""
 "Error fetching or parsing SPCC mirrors JSON file from URL, using the cached "
 "or built-in list\n"
-msgstr "Ошибка получения или разбора файл JSON зеркал SPCC из URL\n"
+msgstr ""
+"Ошибка получения или разбора JSON-файла зеркал SPCC из URL, используется "
+"кэшированный или встроенный список\n"
 
 #: src/core/siril_update.c:962
 msgid "Checking SPCC mirrors...\n"
@@ -24947,17 +25012,15 @@ msgstr "Уменьшение полошения: выполняется...\n"
 
 #: src/filters/banding.c:207 src/filters/banding.c:319
 msgid "Unsupported operation for very small images\n"
-msgstr ""
+msgstr "Операция не поддерживается для очень маленьких изображений\n"
 
 #: src/filters/banding.c:454
-#, fuzzy
 msgid "Banding Reduction (amount=%.2lf)"
-msgstr "Уменьшение полошения (кол-во=%.2lf)"
+msgstr "Уменьшение Полошения (кол-во=%.2lf)"
 
 #: src/filters/banding.c:456
-#, fuzzy
 msgid "Banding Reduction (amount=%.2lf, Protect=TRUE, sigma=%.2lf)"
-msgstr "Уменьшение полошения (кол-во=%.2lf, защитить=TRUE, 1/σ=%.2lf)"
+msgstr "Уменьшение полошения (кол-во=%.2lf, защитить=TRUE, σ=%.2lf)"
 
 #: src/filters/clahe.c:56
 #, c-format
@@ -26829,9 +26892,9 @@ msgid "Loading commit message..."
 msgstr "Загрузка сообщения коммита..."
 
 #: src/gui/git_gui.c:495
-#, fuzzy, c-format
+#, c-format
 msgid "Error loading script contents from %d revisions back: %s\n"
-msgstr "Ошибка загрузки содержимого сценария: %s\n"
+msgstr "Ошибка загрузки содержимого сценария из ревизии %d назад: %s\n"
 
 #: src/gui/histogram.c:163 src/gui/histogram.c:169 src/gui/histogram.c:1176
 #: src/gui/histogram.c:1182 src/gui/histogram.c:1871 src/gui/histogram.c:1888
@@ -27158,13 +27221,12 @@ msgid "Operation on the sequence"
 msgstr "Действие над последовательностью"
 
 #: src/gui/keywords_tree.c:182
-#, fuzzy
 msgid ""
 "Keyword edits made here will be applied to the FITS header of every image of "
 "the entire sequence. Are you sure?"
 msgstr ""
-"Эти ключевые слова будут удалены из каждого изображения в "
-"последовательности. Вы уверены?"
+"Изменения ключевых слов, внесённые здесь, будут применены к заголовку FITS "
+"каждого изображения всей последовательности. Вы уверены?"
 
 #: src/gui/keywords_tree.c:232
 msgid ""
@@ -27185,7 +27247,7 @@ msgstr "Добавить новое ключевое слово"
 
 #: src/gui/keywords_tree.c:640
 msgid "A keyword name is required to set a value."
-msgstr ""
+msgstr "Для установки значения требуется имя ключевого слова."
 
 #: src/gui/keywords_tree.c:656
 msgid ""
@@ -27568,7 +27630,7 @@ msgstr ""
 #: src/gui/newdeconv.c:261
 #, c-format
 msgid "Deconvolution usage hints and tips URL: %s\n"
-msgstr "Советы по использованию реконструкции: %s\n"
+msgstr "Советы по использованию деконволюции: %s\n"
 
 #: src/gui/newdeconv.c:447
 msgid ""
@@ -27778,72 +27840,65 @@ msgstr ""
 "одиночный файл FITS."
 
 #: src/gui/photometric_cc.c:119
-#, fuzzy
 msgid "Gaia DR4 (local catalogue)"
-msgstr "Gaia DR3 (локальный каталог)"
+msgstr "Gaia DR4 (локальный каталог)"
 
 #: src/gui/photometric_cc.c:121
 msgid "Gaia DR3 (local catalogue)"
 msgstr "Gaia DR3 (локальный каталог)"
 
 #: src/gui/photometric_cc.c:123
-#, fuzzy
 msgid "Gaia DR4 (remote catalogue)"
-msgstr "Gaia DR3 (локальный каталог)"
+msgstr "Gaia DR4 (удалённый каталог)"
 
 #: src/gui/photometric_cc.c:125
-#, fuzzy
 msgid "Gaia DR3 (remote catalogue)"
-msgstr "Gaia DR3 (локальный каталог)"
+msgstr "Gaia DR3 (удалённый каталог)"
 
 #: src/gui/photometric_cc.c:127
-#, fuzzy
 msgid "No Gaia catalogue available"
-msgstr "Архив Gaia доступен"
+msgstr "Каталог Gaia недоступен"
 
 #: src/gui/photometric_cc.c:167
 #, c-format
 msgid "%s remote catalogue: not checked yet"
-msgstr ""
+msgstr "Удалённый каталог %s: ещё не проверен"
 
 #: src/gui/photometric_cc.c:169
-#, fuzzy, c-format
+#, c-format
 msgid "%s remote catalogue: not available from any mirror"
-msgstr "Удалённый каталог SPCC Gaia доступен, ответ %d мс"
+msgstr "Удалённый каталог %s: недоступен ни с одного зеркала"
 
 #: src/gui/photometric_cc.c:171
-#, fuzzy, c-format
+#, c-format
 msgid "%s remote catalogue: available, response %d ms"
-msgstr "Удалённый каталог SPCC Gaia доступен, ответ %d мс"
+msgstr "Удалённый каталог %s: доступен, ответ %d мс"
 
 #: src/gui/photometric_cc.c:173
-#, fuzzy, c-format
+#, c-format
 msgid "%s remote catalogue: slow, response %d ms"
-msgstr "Удалённый каталог SPCC Gaia работает медленно, ответ %d мс"
+msgstr "Удалённый каталог %s: работает медленно, ответ %d мс"
 
 #: src/gui/photometric_cc.c:174
-#, fuzzy, c-format
+#, c-format
 msgid "%s remote catalogue: very slow, response %d ms"
-msgstr "Удалённый каталог SPCC Gaia работает очень медленно, ответ %d мс"
+msgstr "Удалённый каталог %s: работает очень медленно, ответ %d мс"
 
 #: src/gui/photometric_cc.c:200
-#, fuzzy
 msgid "No remote SPCC catalogue is available.\n"
-msgstr "Удалённый каталог SPCC Gaia доступен, ответ %d мс"
+msgstr "Удалённый каталог SPCC недоступен.\n"
 
 #: src/gui/photometric_cc.c:219
-#, fuzzy
 msgid ""
 "Siril is offline or built without networking. The remote Gaia catalogues are "
 "unavailable.\n"
 msgstr ""
-"Siril отключен от сети или собран без поддержки сети. Удалённый каталог Gaia "
-"недоступен.\n"
+"Siril отключен от сети или собран без поддержки сети. Удалённые каталоги "
+"Gaia недоступны.\n"
 
 #: src/gui/photometric_cc.c:226
-#, fuzzy
 msgid "Checking the SPCC mirrors for the remote Gaia catalogues..."
-msgstr "Проверка статуса удалённого каталога SPCC..."
+msgstr "Проверка зеркал SPCC для удалённых каталогов Gaia..."
 
 #: src/gui/photometric_cc.c:252
 msgid ""
@@ -27853,15 +27908,16 @@ msgstr ""
 "астрономическое решение.\n"
 
 #: src/gui/photometric_cc.c:262
-#, fuzzy
 msgid "No catalogue available"
-msgstr "Данные регистрации недоступны"
+msgstr "Каталоги недоступны"
 
 #: src/gui/photometric_cc.c:263
 msgid ""
 "No local photometric catalogue is configured and no remote Gaia catalogue is "
 "available."
 msgstr ""
+"Локальный фотометрический каталог не настроен, и удалённый каталог Gaia "
+"недоступен."
 
 #: src/gui/photometric_cc.c:361
 msgid "Photometric Color Calibration"
@@ -28000,9 +28056,9 @@ msgid "You must select a comparison star and a check star."
 msgstr "Вы должны выбрать звезду сравнения и проверочную звезду."
 
 #: src/gui/plot.c:1351
-#, fuzzy
 msgid "You must enter the catalogue magnitude (Cstd) of the comparison star."
-msgstr "Допустимая каталожная ошибка блеска звёзд сравнения"
+msgstr ""
+"Необходимо ввести звёздную величину звезды сравнения по каталогу (Cstd)."
 
 #: src/gui/plot.c:1357
 msgid "Wrong data"
@@ -29177,7 +29233,7 @@ msgstr "Коэф-т обрезки верхов для алгоритма выб
 msgid ""
 "Expected fraction of maximum outliers for the Generalized Extreme "
 "Studentized Deviate Test algorithm."
-msgstr "Ожидаемая доля максимальных выбросов для алгоритма выбраковки GESDT."
+msgstr "Верхняя граница доли выбросов для алгоритма GESD."
 
 #: src/gui/stacking.c:381
 msgid ""
@@ -29185,7 +29241,7 @@ msgid ""
 "Studentized Deviate Test algorithm. Increasing this value will reject more "
 "pixels."
 msgstr ""
-"Вероятность принятия ложноположительного решения для алгоритма GESDT. При "
+"Вероятность ложноположительного срабатывания для алгоритма GESDT. При "
 "увеличении этого значения будет отброшено больше пикселей."
 
 #: src/gui/stacking.c:387
@@ -29759,6 +29815,8 @@ msgid ""
 "Warning: bitpix of image %d in FITS sequence is different from the first "
 "image, trying to read it anyway\n"
 msgstr ""
+"Предупреждение: разрядность изображения %d в последовательности FITS "
+"отличается от первого изображения, всё равно пытаемся прочитать\n"
 
 #: src/io/fits_sequence.c:340 src/io/image_format_fits.c:413
 #: src/io/image_format_fits.c:505 src/io/image_format_fits.c:1399
@@ -29783,6 +29841,8 @@ msgid ""
 "Unknown reference epoch for Gaia data release designator %u, assuming the "
 "default catalogue epoch\n"
 msgstr ""
+"Неизвестная опорная эпоха для обозначения выпуска данных Gaia %u, "
+"используется эпоха каталога по умолчанию\n"
 
 #: src/io/healpix/healpix.cpp:103
 #, c-format
@@ -29790,6 +29850,8 @@ msgid ""
 "Error: xp_continuous catalogue at %s was built from Gaia data release "
 "designator %u, but only Gaia DR4 (designator %d) is supported.\n"
 msgstr ""
+"Ошибка: каталог xp_continuous в %s был создан на основе обозначения выпуска "
+"данных Gaia %u, но поддерживается только Gaia DR4 (обозначение %d).\n"
 
 #: src/io/healpix/healpix.cpp:300
 #, c-format
@@ -29798,6 +29860,9 @@ msgid ""
 "Check the catalogue paths in Preferences and that the file downloaded "
 "completely.\n"
 msgstr ""
+"Ошибка: %s не является корректным файлом каталога Healpix Siril или "
+"повреждён. Проверьте пути к каталогам в настройках и то, что файл был скачан "
+"полностью.\n"
 
 #. Handle file opening error
 #: src/io/healpix/healpix.cpp:341 src/io/spcc_json.c:53 src/io/spcc_json.c:285
@@ -29817,7 +29882,7 @@ msgstr "Диапазон ID выходит за границы каталога.
 #: src/io/healpix/healpix.cpp:394
 #, c-format
 msgid "Catalogue index is corrupted: %s\n"
-msgstr ""
+msgstr "Индекс каталога повреждён: %s\n"
 
 #: src/io/healpix/healpix.cpp:404
 msgid "Failed to read data entries.\n"
@@ -29915,14 +29980,14 @@ msgid "All catalogue mirrors failed for query.\n"
 msgstr "Не удалось выполнить запрос ко всем зеркалам каталога.\n"
 
 #: src/io/healpix/healpix.cpp:1008
-#, fuzzy, c-format
+#, c-format
 msgid "Error: no %s chunks detected.\n"
-msgstr "Ошибка: фрагменты не найдены.\n"
+msgstr "Ошибка: фрагменты %s не найдены.\n"
 
 #: src/io/healpix/healpix.cpp:1017
 #, c-format
 msgid "Error: catalogue at %s has cat_type=%d, expected %d for %s.\n"
-msgstr ""
+msgstr "Ошибка: каталог в %s имеет cat_type=%d, ожидалось %d для %s.\n"
 
 #: src/io/healpix/healpix.cpp:1056
 #, c-format
@@ -29930,71 +29995,71 @@ msgid "Chunk file not found: %s\n"
 msgstr "Файл с фрагментом не найден: %s\n"
 
 #: src/io/healpix/healpix.cpp:1065
-#, fuzzy, c-format
+#, c-format
 msgid ""
 "Error: catalog header values for chunk %d are incompatible with previous "
 "values. All chunk files must have the same chunk level and indexing level "
 "and must represent the same Gaia data release\n"
 msgstr ""
-"Ошибка: значения заголовка каталога для фрагмента %lu несовместимы с "
-"предыдущими значениями. Все файлы фрагмента должны иметь одинаковые уровни "
-"фрагмента и индекса и относиться к одному выпуску данных Gaia\n"
+"Ошибка: значения заголовка каталога для фрагмента %d несовместимы с "
+"предыдущими значениями. Все файлы фрагментов должны иметь одинаковые уровни "
+"фрагментации и индексации и относиться к одному выпуску данных Gaia\n"
 
 #: src/io/healpix/healpix.cpp:1087
-#, fuzzy, c-format
+#, c-format
 msgid "Error querying the local %s catalogue: %s\n"
-msgstr "Путь к локальному астрометрическому каталогу Gaia"
+msgstr "Ошибка запроса локального каталога %s: %s\n"
 
 #: src/io/healpix/healpix.cpp:1089
-#, fuzzy, c-format
+#, c-format
 msgid "Error querying the local %s catalogue\n"
-msgstr "Путь к локальному астрометрическому каталогу Gaia"
+msgstr "Ошибка запроса локального каталога %s\n"
 
 #: src/io/healpix/healpix.cpp:1108
-#, fuzzy, c-format
+#, c-format
 msgid "The remote %s catalogue is not available from any SPCC mirror.\n"
-msgstr "Удалённый каталог SPCC Gaia доступен, ответ %d мс"
+msgstr "Удалённый каталог %s недоступен ни с одного из зеркал SPCC.\n"
 
 #: src/io/healpix/healpix.cpp:1142
 #, c-format
 msgid "Error: remote catalogue at %s has cat_type=%d, expected %d for %s.\n"
 msgstr ""
+"Ошибка: удалённый каталог в %s имеет cat_type=%d, ожидалось %d для %s.\n"
 
 #: src/io/healpix/healpix.cpp:1163 src/io/healpix/healpix.cpp:1252
-#, fuzzy, c-format
+#, c-format
 msgid "Error querying the remote %s catalogue: %s\n"
-msgstr "Путь к локальному фотометрическому каталогу Gaia"
+msgstr "Ошибка запроса удалённого каталога %s: %s\n"
 
 #: src/io/healpix/healpix.cpp:1200
 #, c-format
 msgid "Failed to read header for chunk %d from any mirror\n"
-msgstr ""
+msgstr "Не удалось прочитать заголовок фрагмента %d ни с одного зеркала\n"
 
 #: src/io/healpix/healpix.cpp:1208
 #, c-format
 msgid "Error: catalog header values for chunk %d are incompatible\n"
-msgstr ""
+msgstr "Ошибка: значения заголовка каталога для фрагмента %d несовместимы\n"
 
 #. Query returned nothing but we expected data - this might indicate failure
 #: src/io/healpix/healpix.cpp:1220
 #, c-format
 msgid "Warning: No data retrieved for chunk %d\n"
-msgstr ""
+msgstr "Предупреждение: данные для фрагмента %d не получены\n"
 
 #: src/io/healpix/healpix.cpp:1256
-#, fuzzy, c-format
+#, c-format
 msgid "Error querying the remote %s catalogue\n"
-msgstr "Путь к локальному фотометрическому каталогу Gaia"
+msgstr "Ошибка запроса удалённого каталога %s\n"
 
 #: src/io/healpix/healpix.cpp:1451
-#, fuzzy, c-format
+#, c-format
 msgid "Error querying the local Gaia astrometric catalogue: %s\n"
-msgstr "Путь к локальному астрометрическому каталогу Gaia"
+msgstr "Ошибка запроса к локальному астрометрическому каталогу Gaia: %s\n"
 
 #: src/io/healpix/healpix.cpp:1453
-#, fuzzy
 msgid "Error querying the local Gaia astrometric catalogue\n"
-msgstr "Путь к локальному астрометрическому каталогу Gaia"
+msgstr "Ошибка запроса к локальному астрометрическому каталогу Gaia\n"
 
 #: src/io/healpix/healpix.cpp:1536 src/io/healpix/healpix.cpp:1546
 msgid ""
@@ -30148,7 +30213,7 @@ msgstr "Ошибка укладки: входящие изображения и�
 
 #: src/io/image_format_fits.c:3296
 msgid "A keyword name is required.\n"
-msgstr ""
+msgstr "Требуется имя ключевого слова.\n"
 
 #: src/io/image_format_fits.c:3551
 #, c-format
@@ -30347,6 +30412,9 @@ msgid ""
 "XISF is supported in read-only mode for compatibility; for interoperability "
 "and long-term preservation, FITS remains recommended.\n"
 msgstr ""
+"XISF поддерживается в режиме только чтения для совместимости; для "
+"интероперабельности и долгосрочного сохранения по-прежнему рекомендуется "
+"FITS.\n"
 
 #: src/io/image_formats_libraries.c:1321
 #, c-format
@@ -30533,10 +30601,12 @@ msgstr "Ошибка: кол-во трикселей сообщённое фай
 msgid ""
 "Local Gaia photo dir contains both xpsamp and xpcts chunks; using xpsamp.\n"
 msgstr ""
+"Локальный каталог фотометрии Gaia содержит как фрагменты xpsamp, так и "
+"xpcts; используется xpsamp.\n"
 
 #: src/io/local_catalogues.c:779
 msgid "Local Gaia photo dir has unreadable headers.\n"
-msgstr ""
+msgstr "Локальный каталог Gaia содержит нечитаемые заголовки.\n"
 
 #: src/io/local_catalogues.c:929 src/io/siril_catalogues.c:878
 #, c-format
@@ -30563,13 +30633,13 @@ msgid "Found %d trixels:\n"
 msgstr "Найдено трикселей %d:\n"
 
 #: src/io/mp4_output.c:94
-#, fuzzy, c-format
+#, c-format
 msgid "Selected encoder: %s\n"
-msgstr "Выбрано %s в последовательности %s..."
+msgstr "Выбранный кодировщик: %s\n"
 
 #: src/io/mp4_output.c:375
 msgid "Image does not match the film input format\n"
-msgstr ""
+msgstr "Изображение не соответствует формату входящего видео\n"
 
 #: src/io/mp4_output.c:512
 msgid ""
@@ -30582,6 +30652,8 @@ msgstr ""
 #: src/io/mp4_output.c:524
 msgid "Could not deduce output format from file extension: using mp4.\n"
 msgstr ""
+"Не удалось определить исходящий формат по расширению файла: используется "
+"mp4.\n"
 
 #: src/io/mp4_output.c:528
 msgid "FFMPEG does not seem to support mp4 format, aborting.\n"
@@ -30697,7 +30769,7 @@ msgstr "Используется наиболее подходящий файл:
 
 #: src/io/remote_catalogues.c:338
 msgid "VizieR mirror returned an unexpected answer\n"
-msgstr ""
+msgstr "Зеркало VizieR вернуло неожиданный ответ\n"
 
 #: src/io/remote_catalogues.c:504
 #, c-format
@@ -30737,6 +30809,13 @@ msgid ""
 "using the Catalog_Installer.py script. This is faster and does not rely on "
 "third party servers.\n"
 msgstr ""
+"Ошибка: не удалось получить удалённый каталог с сервера %s. Это не ошибка "
+"Siril. Это означает, что сервер каталога недоступен. Обычно это "
+"кратковременная проблема, однако этот сервер не связан с Siril, и не "
+"контролируется командой Siril. Мы настоятельно рекомендуем использовать "
+"локальный сервер, например оптимизированную выгрузку Gaia DR3 для Siril, "
+"устанавливаемую с помощью сценария Catalog_Installer.py. Это быстрее и не "
+"зависит от сторонних серверов.\n"
 
 #: src/io/remote_catalogues.c:818
 #, c-format
@@ -30927,10 +31006,9 @@ msgid "Closing sequence %s\n"
 msgstr "Закрываем последовательность %s\n"
 
 #: src/io/sequence.c:1762
-#, fuzzy, c-format
+#, c-format
 msgid "Invalid reference image (%d) in sequence, resetting it\n"
-msgstr ""
-"Не удалось загрузить опорное изображение в последовательности, прерывание.\n"
+msgstr "Неверное опорное изображение (%d) в последовательности, сбрасываем\n"
 
 #: src/io/sequence.c:1855
 #, c-format
@@ -31087,7 +31165,7 @@ msgstr "Резервная копия статистики слоя %d очищ�
 #: src/io/sequence.c:2541 src/io/sequence.c:2556
 #, c-format
 msgid "Removed outdated cache file %s failed\n"
-msgstr ""
+msgstr "Не удалось удалить устаревший файл кэша %s\n"
 
 #: src/io/sequence_export.c:166
 #, c-format
@@ -31281,6 +31359,7 @@ msgstr ""
 #, c-format
 msgid "Unknown SER type to debayer (%d), should not happen\n"
 msgstr ""
+"Неизвестный тип SER для дебайеризации (%d), этого не должно происходить\n"
 
 #: src/io/ser.c:241
 #, c-format
@@ -31292,12 +31371,12 @@ msgstr ""
 #. we update with prefs values if necessary
 #: src/io/ser.c:304
 msgid "Forcing debayer mono SER\n"
-msgstr ""
+msgstr "Принудительная дебайеризация моно SER\n"
 
 #: src/io/ser.c:312
 #, c-format
 msgid "Cannot handle this SER type (%d)\n"
-msgstr ""
+msgstr "Невозможно обработать этот тип SER (%d)\n"
 
 #: src/io/ser.c:352
 msgid "SER file has been fixed...\n"
@@ -31437,14 +31516,12 @@ msgid "Gaia DR3 astrometry"
 msgstr "астрометрия Gaia DR3"
 
 #: src/io/siril_catalogues.c:308
-#, fuzzy
 msgid "Gaia DR4 astrometry"
-msgstr "астрометрия Gaia DR3"
+msgstr "астрометрия Gaia DR4"
 
 #: src/io/siril_catalogues.c:310
-#, fuzzy
 msgid "Gaia astrometry"
-msgstr "астрометрия Gaia DR3"
+msgstr "астрометрия Gaia"
 
 #: src/io/siril_catalogues.c:314
 msgid "Gaia DR3 xp_sampled"
@@ -31452,7 +31529,7 @@ msgstr "Gaia DR3 xp_sampled"
 
 #: src/io/siril_catalogues.c:317
 msgid "Gaia DR4 xp_continuous"
-msgstr ""
+msgstr "Gaia DR4 xp_continuous"
 
 #: src/io/siril_catalogues.c:413
 #, c-format
@@ -31545,8 +31622,8 @@ msgstr "Элементы на изображении не найдены\n"
 #, c-format
 msgid "%d objects found%s in the image (mag limit %.2f) using %s catalogue\n"
 msgstr ""
-"найдено %d объектов на изображении %s (придел блеска %.2f), используя "
-"каталог %s\n"
+"На изображении найдено объектов: %d%s (предел звёздной величины %.2f). "
+"Использован каталог: %s\n"
 
 #: src/io/siril_catalogues.c:1498 src/io/siril_catalogues.c:1750
 #, c-format
@@ -31564,21 +31641,21 @@ msgid ""
 "Querying the %s catalogue at RA: %.5f, Dec: %.5f, radius: %.3f deg, limit "
 "mag: %.2f\n"
 msgstr ""
+"Запрос каталога %s в RA: %.5f, Dec: %.5f, радиус: %.3f град., предел "
+"звёздной величины: %.2f\n"
 
 #: src/io/siril_catalogues.c:1743
-#, fuzzy
 msgid "Catalogue query failed\n"
-msgstr "Удаление каталога"
+msgstr "Запрос к каталогу не удался\n"
 
 #: src/io/siril_catalogues.c:1745
-#, fuzzy
 msgid "Catalogue query returned no object\n"
-msgstr "Размер каталога ярких звёзд: %d объектов\n"
+msgstr "Запрос к каталогу не вернул ни одного объекта\n"
 
 #: src/io/siril_catalogues.c:1747
-#, fuzzy, c-format
+#, c-format
 msgid "%d objects returned by the %s catalogue\n"
-msgstr "В каталоге столбцы не найдены\n"
+msgstr "Получено объектов %d из каталога %s\n"
 
 #: src/io/siril_git.c:144
 msgid ""
@@ -31613,6 +31690,8 @@ msgstr ""
 msgid ""
 "Detected 1.4.0-beta2 bug condition. Removing and re-cloning repository...\n"
 msgstr ""
+"Обнаружено состояние ошибки 1.4.0-beta2. Удаление и повторное клонирование "
+"репозитория...\n"
 
 #: src/io/siril_git.c:233
 #, c-format
@@ -31633,6 +31712,8 @@ msgid ""
 "Error fetching remote: Remote repository or references not found. Check the "
 "repository URL and your connectivity.\n"
 msgstr ""
+"Ошибка получения удалённого репозитория: удалённый репозиторий или ссылки не "
+"найдены. Проверьте URL репозитория и подключение к сети.\n"
 
 #. Generic fallback
 #: src/io/siril_git.c:255
@@ -31672,6 +31753,8 @@ msgid ""
 "Existing directory is not a valid git repository or is misconfigured. "
 "Cleaning up...\n"
 msgstr ""
+"Существующий каталог не является корректным git-репозиторием или настроен "
+"неправильно. Очистка...\n"
 
 #: src/io/siril_git.c:555 src/io/siril_git.c:879
 #, c-format
@@ -31750,7 +31833,7 @@ msgstr "Предупреждение: не удалось получить за�
 
 #: src/io/siril_git.c:750
 msgid "Warning: skipping script with invalid UTF-8 path.\n"
-msgstr ""
+msgstr "Предупреждение: пропуск скрипта с некорректным путём UTF-8.\n"
 
 #: src/io/siril_git.c:763
 msgid "Warning: memory allocation failed for script path.\n"
@@ -31768,6 +31851,7 @@ msgstr ""
 #: src/io/siril_git.c:874
 msgid "Existing directory is not a valid git repository. Cleaning up...\n"
 msgstr ""
+"Существующий каталог не является корректным git-репозиторием. Очистка...\n"
 
 #: src/io/siril_git.c:892 src/io/siril_git.c:909
 #, c-format
@@ -32008,16 +32092,15 @@ msgstr "Ошибка выделения памяти: буфер ответа"
 
 #: src/io/siril_pythoncommands.c:1810 src/io/siril_pythoncommands.c:2820
 msgid "fits_to_py conversion error"
-msgstr ""
+msgstr "Ошибка преобразования fits_to_py"
 
 #: src/io/siril_pythoncommands.c:1818 src/io/siril_pythoncommands.c:2827
 msgid "keywords_to_py conversion error"
-msgstr ""
+msgstr "Ошибка преобразования keywords_to_py"
 
 #: src/io/siril_pythoncommands.c:1830
-#, fuzzy
 msgid "Pixel shared memory allocation error"
-msgstr "ошибка выделения памяти"
+msgstr "Ошибка выделения разделяемой памяти для пикселей"
 
 #: src/io/siril_pythoncommands.c:1985
 msgid "Star detection failed"
@@ -32028,9 +32111,8 @@ msgid "No stars in image"
 msgstr "На изображении нет звёзд"
 
 #: src/io/siril_pythoncommands.c:2024
-#, fuzzy
 msgid "Star conversion error"
-msgstr "Ошибка выбора центральной координаты"
+msgstr "Ошибка преобразования данных звезды"
 
 #: src/io/siril_pythoncommands.c:2051
 msgid "No background samples list available"
@@ -32050,7 +32132,7 @@ msgstr "У изображения нет ICC-профиля"
 
 #: src/io/siril_pythoncommands.c:2151
 msgid "Siril is running headless, no display ICC profile"
-msgstr ""
+msgstr "Siril работает в автономном режиме, ICC-профиль дисплея недоступен"
 
 #: src/io/siril_pythoncommands.c:2174 src/io/siril_pythoncommands.c:2706
 msgid "Image has no FITS header"
@@ -32102,7 +32184,7 @@ msgstr "_get_bundle_path() применимо только для Windows"
 msgid ""
 "the processing thread is locked. Wait for the current processing task to "
 "finish."
-msgstr ""
+msgstr "поток обработки заблокирован. Дождитесь завершения текущей задачи."
 
 #. Unable to claim the thread
 #: src/io/siril_pythoncommands.c:2419
@@ -32110,6 +32192,8 @@ msgid ""
 "an image processing dialog is open. Close it to release the image lock and "
 "try again."
 msgstr ""
+"открыто диалоговое окно обработки изображения. Закройте его, чтобы снять "
+"блокировку изображения, и повторите попытку."
 
 #. Unable to claim the thread
 #: src/io/siril_pythoncommands.c:2428
@@ -32121,14 +32205,12 @@ msgid "Incorrect payload length"
 msgstr "Некорректная длина полезной нагрузки"
 
 #: src/io/siril_pythoncommands.c:2469
-#, fuzzy
 msgid "Incorrect payload length: too small"
-msgstr "Некорректная длина полезной нагрузки"
+msgstr "Некорректная длина полезной нагрузки: слишком мала"
 
 #: src/io/siril_pythoncommands.c:2479
-#, fuzzy
 msgid "Incorrect payload length: count mismatch"
-msgstr "Некорректная длина полезной нагрузки"
+msgstr "Некорректная длина полезной нагрузки: несовпадение количества"
 
 #: src/io/siril_pythoncommands.c:2495
 msgid "Index is out of range"
@@ -32140,7 +32222,7 @@ msgstr "Данные о дисторсии недоступны"
 
 #: src/io/siril_pythoncommands.c:2612
 msgid "No polygon found matching id"
-msgstr ""
+msgstr "Не найден полигон, соответствующий id"
 
 #: src/io/siril_pythoncommands.c:2620
 msgid "Failed to serialize user polygon"
@@ -32148,7 +32230,7 @@ msgstr "Не удалось сериализовать пользователь�
 
 #: src/io/siril_pythoncommands.c:2640
 msgid "No user polygons to serialize"
-msgstr ""
+msgstr "Нет пользовательских полигонов для сериализации"
 
 #: src/io/siril_pythoncommands.c:2646
 msgid "Failed to serialize user polygon list"
@@ -32169,7 +32251,7 @@ msgstr "Неверный режим мыши"
 
 #: src/io/siril_pythoncommands.c:2748
 msgid "Invalid payload for CMD_DRAW_POLYGON"
-msgstr ""
+msgstr "Некорректные данные для CMD_DRAW_POLYGON"
 
 #: src/io/siril_pythoncommands.c:2773 src/io/siril_pythoncommands.c:2937
 msgid "Invalid filepath length"
@@ -32177,7 +32259,7 @@ msgstr "Недопустимая длина пути к файлу"
 
 #: src/io/siril_pythoncommands.c:2783 src/io/siril_pythoncommands.c:2949
 msgid "File does not exist or is not accessible"
-msgstr ""
+msgstr "Файл не существует или недоступен"
 
 #: src/io/siril_pythoncommands.c:2792 src/io/siril_pythoncommands.c:2963
 msgid "Failed to read image file"
@@ -32185,7 +32267,7 @@ msgstr "Не удалось прочитать файл изображения"
 
 #: src/io/siril_pythoncommands.c:2853
 msgid "imstats_to_py conversion error"
-msgstr ""
+msgstr "Ошибка преобразования imstats_to_py"
 
 #: src/io/siril_pythoncommands.c:2868 src/io/siril_pythoncommands.c:2887
 #: src/io/siril_pythoncommands.c:2907
@@ -32197,9 +32279,8 @@ msgid "No analysis available"
 msgstr "Анализ недоступен"
 
 #: src/io/siril_pythoncommands.c:3146
-#, fuzzy
 msgid "Failed to set STF - invalid mode value"
-msgstr "Не удалось установить выделение — изображение не загружено"
+msgstr "Не удалось установить STF — недопустимое значение режима"
 
 #: src/io/siril_pythoncommands.c:3158 src/io/siril_pythoncommands.c:3186
 #: src/io/siril_pythoncommands.c:3243
@@ -32214,18 +32295,18 @@ msgid "Failed to set slider state - no image loaded"
 msgstr "Не удалось установить состояние ползунка — изображение не загружено"
 
 #: src/io/siril_pythoncommands.c:3232
-#, fuzzy
 msgid "Failed to set slider state - invalid mode value"
-msgstr "Не удалось установить выделение — изображение не загружено"
+msgstr "Не удалось установить состояние ползунка — недопустимое значение режима"
 
 #: src/io/siril_pythoncommands.c:3268
 msgid "Error: invalid slider values"
 msgstr "Ошибка: неверные значения ползунка"
 
 #: src/io/siril_pythoncommands.c:3280
-#, fuzzy
 msgid "Failed to set slider values - invalid payload length"
-msgstr "Не удалось установить выделение — изображение не загружено"
+msgstr ""
+"Не удалось установить значения ползунка — недопустимая длина полезной "
+"нагрузки"
 
 #. Handle error - no image loaded
 #: src/io/siril_pythoncommands.c:3287
@@ -32233,15 +32314,15 @@ msgid "Failed to set slider values - no image loaded"
 msgstr "Не удалось установить значения ползунка — изображение не загружено"
 
 #: src/io/siril_pythoncommands.c:3310 src/io/siril_pythoncommands.c:3342
-#, fuzzy
 msgid "Failed to set display offset - invalid payload length"
-msgstr "Не удалось установить выделение — изображение не загружено"
+msgstr ""
+"Не удалось установить смещение отображения — недопустимая длина полезной "
+"нагрузки"
 
 #. Handle error - no image loaded
 #: src/io/siril_pythoncommands.c:3317 src/io/siril_pythoncommands.c:3349
-#, fuzzy
 msgid "Failed to set display offset - no image loaded"
-msgstr "Не удалось установить выделение — изображение не загружено"
+msgstr "Ошибка обработки — изображение не загружено"
 
 #: src/io/siril_pythoncommands.c:3376
 msgid "Failed to set image filename - empty filename provided"
@@ -32249,30 +32330,27 @@ msgstr "Не удалось задать название изображения
 
 #: src/io/siril_pythoncommands.c:3386
 msgid "Log only available in GUI mode"
-msgstr ""
+msgstr "Журнал доступен только в режиме графического интерфейса"
 
 #: src/io/siril_pythoncommands.c:3416
 msgid "SirilInterface.open_dialog() cannot be run headless"
-msgstr ""
+msgstr "SirilInterface.open_dialog() нельзя запустить в автономном режиме"
 
 #: src/io/siril_pythoncommands.c:3600
-#, fuzzy
 msgid "Action not found"
-msgstr "директория не найдена"
+msgstr "Действие не найдено"
 
 #: src/io/siril_pythoncommands.c:3604
-#, fuzzy
 msgid "Action disabled"
-msgstr "Сжатие FITS выключено.\n"
+msgstr "Действие выключено"
 
 #: src/io/siril_pythoncommands.c:3608
 msgid "NULL data provided"
-msgstr ""
+msgstr "Переданы данные NULL"
 
 #: src/io/siril_pythoncommands.c:3613
-#, fuzzy
 msgid "Error: Window missing!"
-msgstr "Ошибка в ходе предобработки."
+msgstr "Ошибка: окно отсутствует!"
 
 #: src/io/siril_pythoncommands.c:3624
 msgid "Unknown command"
@@ -32382,27 +32460,24 @@ msgid "Failed to allocate image buffer"
 msgstr "Не удалось выделить буфер изображения"
 
 #: src/io/siril_pythonmodule.c:746
-#, fuzzy
 msgid "Invalid save image info size"
-msgstr "Неверные данные о размере изображения"
+msgstr "Недопустимый размер информации о сохраняемом изображении"
 
 #: src/io/siril_pythonmodule.c:817
 msgid "Failed to open shared memory for image data"
 msgstr "Не удалось открыть разделяемую память для данных изображения"
 
 #: src/io/siril_pythonmodule.c:825
-#, fuzzy
 msgid "Failed to map shared memory for image data"
-msgstr "Ошибка при сопоставлении разделяемой памяти"
+msgstr "Не удалось отобразить разделяемую память для данных изображения"
 
 #: src/io/siril_pythonmodule.c:872
 msgid "Failed to open shared memory for header"
 msgstr "Не удалось открыть разделяемую память для заголовка"
 
 #: src/io/siril_pythonmodule.c:882
-#, fuzzy
 msgid "Failed to map shared memory for header"
-msgstr "Ошибка при сопоставлении разделяемой памяти"
+msgstr "Не удалось отобразить разделяемую память для заголовка"
 
 #: src/io/siril_pythonmodule.c:1028 src/io/siril_pythonmodule.c:1128
 #: src/io/siril_pythonmodule.c:1219 src/io/siril_pythonmodule.c:1280
@@ -32462,11 +32537,11 @@ msgstr ""
 #: src/io/siril_pythonmodule.c:2228
 #, c-format
 msgid "Retrying pip installation (attempt %d/%d)...\n"
-msgstr ""
+msgstr "Повторная установка pip (попытка %d/%d)...\n"
 
 #: src/io/siril_pythonmodule.c:2383
 msgid "Error checking python magic number: pyc files will not work\n"
-msgstr ""
+msgstr "Ошибка проверки magic number Python: файлы pyc работать не будут\n"
 
 #: src/io/siril_pythonmodule.c:2403
 #, c-format
@@ -32490,28 +32565,29 @@ msgstr "Модуль python в актуальном состоянии\n"
 
 #: src/io/siril_pythonmodule.c:2563
 msgid "Waiting for the Python initialization to finish before exiting...\n"
-msgstr ""
+msgstr "Ожидание завершения инициализации Python перед выходом...\n"
 
 #: src/io/siril_pythonmodule.c:2576
-#, fuzzy
 msgid "Python initialization still running, exiting anyway.\n"
-msgstr "Инициализация Python уже выполняется\n"
+msgstr "Python всё ещё инициализируется, всё равно завершаем работу.\n"
 
 #. The venv directory is about to be deleted, so an initialisation still
 #. building it has to be waited out, not just noticed.
 #: src/io/siril_pythonmodule.c:2600
 msgid ""
 "Warning: Python initialization in progress. Waiting for it to complete...\n"
-msgstr ""
+msgstr "Предупреждение: идёт инициализация Python. Дождитесь её завершения...\n"
 
 #: src/io/siril_pythonmodule.c:2640
 #, c-format
 msgid "Virtual environment health check failed: %s\n"
-msgstr ""
+msgstr "Проверка работоспособности виртуального окружения не пройдена: %s\n"
 
 #: src/io/siril_pythonmodule.c:2643
 msgid "Venv exists but is unhealthy. Recreating the venv...\n"
 msgstr ""
+"Виртуальное окружение существует, но неработоспособно. Пересоздание "
+"окружения..\n"
 
 #: src/io/siril_pythonmodule.c:2668
 msgid ""
@@ -32559,6 +32635,17 @@ msgid ""
 "\n"
 "After installing Python, restart Siril.\n"
 msgstr ""
+"ОШИБКА: установка Python не найдена.\n"
+"\n"
+"\"Для расширенных функций Siril требуется Python 3.9 или новее.\n"
+"Установите Python с https://www.python.org/downloads/\n"
+"\n"
+"При установке убедитесь, что отмечены пункты:\n"
+" - 'Add Python to PATH'\n"
+" - 'Install pip'\n"
+" - 'Install py launcher'\n"
+"\n"
+"После установки Python перезапустите Siril.\n"
 
 #: src/io/siril_pythonmodule.c:2733
 msgid ""
@@ -32575,6 +32662,18 @@ msgid ""
 "\n"
 "After installing Python, restart Siril.\n"
 msgstr ""
+"ОШИБКА: Python не найден в системном PATH.\n"
+"\n"
+"Siril требует Python 3.9 или новее.\n"
+"Установите Python с помощью пакетного менеджера вашей системы:\n"
+"\n"
+"  Debian/Ubuntu:  sudo apt install python3 python3-venv python3-pip\n"
+"  Fedora/RHEL:    sudo dnf install python3 python3-pip\n"
+"  Arch Linux:     sudo pacman -S python python-pip\n"
+"  openSUSE:       sudo zypper install python3 python3-pip\n"
+"  macOS:          brew install python@3.9\n"
+"\n"
+"После установки Python перезапустите Siril.\n"
 
 #: src/io/siril_pythonmodule.c:2752
 #, c-format
@@ -32615,14 +32714,14 @@ msgstr ""
 "%s\n"
 
 #: src/io/siril_pythonmodule.c:2845
-#, fuzzy, c-format
+#, c-format
 msgid "Startup script skipped (not a Python script): %s\n"
-msgstr "Не удалось выполнить сценарий Python: %s\n"
+msgstr "Сценарий автозагрузки пропущен (не является сценарием Python): %s\n"
 
 #: src/io/siril_pythonmodule.c:2850
-#, fuzzy, c-format
+#, c-format
 msgid "Running startup script: %s\n"
-msgstr "Выполняется asnet, версия %s\n"
+msgstr "Выполняется сценарий автоазгрузки %s\n"
 
 #: src/io/siril_pythonmodule.c:2898
 #, c-format
@@ -32680,9 +32779,9 @@ msgstr "Предупреждение: не удалось добавить %s в
 
 #. Log spawn failure details
 #: src/io/siril_pythonmodule.c:3340
-#, fuzzy, c-format
+#, c-format
 msgid "Failed to spawn Python process: %s\n"
-msgstr "Не удалось выполнить сценарий Python: %s\n"
+msgstr "Не удалось запустить процесс Python: %s\n"
 
 #: src/io/siril_pythonmodule.c:3357
 #, c-format
@@ -33472,6 +33571,7 @@ msgstr "Изображение должно иметь те же размеры"
 #: src/pixelMath/pixel_math_runner.c:1324
 msgid "Error: maximum variable index exceeded - too many variables!\n"
 msgstr ""
+"Ошибка: превышен максимальный индекс переменной — слишком много переменных!\n"
 
 #: src/pixelMath/pixel_math_runner.c:1387
 msgid "Cannot load new image"
@@ -33615,9 +33715,8 @@ msgid "Could not init distortion mapping\n"
 msgstr "Нельзя инициализировать проекцию дисторсии\n"
 
 #: src/registration/applyreg.c:366 src/registration/global.c:179
-#, fuzzy
 msgid "Could not init drizzle\n"
-msgstr "Не удалось открыть файл: %s\n"
+msgstr "Не удалось не удалось инициализировать сверхразрешение\n"
 
 #: src/registration/applyreg.c:395 src/registration/global.c:321
 #, c-format
@@ -33635,20 +33734,22 @@ msgid ""
 "Drizzle: CFA pattern mismatch between reference image and image #%d, using "
 "reference pattern.\n"
 msgstr ""
+"Сверхразрешение: несовпадение шаблона CFA между опорным изображением и "
+"изображением #%d, используется шаблон опорного изображения.\n"
 
 #: src/registration/applyreg.c:496
 msgid "Error generating mapping array.\n"
 msgstr "Ошибка создания проецирующего массива.\n"
 
 #: src/registration/applyreg.c:626
-#, fuzzy, c-format
+#, c-format
 msgid "Could not save the drizzle weights for image %d\n"
-msgstr "Не удалось сохранить отражённое изображение: %s\n"
+msgstr ""
+"Не удалось сохранить веса алгоритма сверхразрешения для изображения %d\n"
 
 #: src/registration/applyreg.c:685 src/registration/global.c:445
-#, fuzzy
 msgid "No image was registered to the reference\n"
-msgstr "Изображение %d не перекрывается с опорным\n"
+msgstr "Ни одно изображение не было зарегистрировано относительно опорного\n"
 
 #: src/registration/applyreg.c:725 src/registration/comet.c:239
 msgid "Applying registration completed.\n"
@@ -33672,16 +33773,20 @@ msgid ""
 "Warning: the CFA pattern in the reference image is not supported by "
 "drizzle.\n"
 msgstr ""
+"Предупреждение: шаблон CFA опорного изображения не поддерживается алгоритмом "
+"сверхразрешения.\n"
 
 #: src/registration/applyreg.c:962
 msgid ""
 "Warning: the number of images after collecting astrometry is different from "
 "the number of images before filtering.\n"
 msgstr ""
+"Предупреждение: число изображений после сбора астрометрии отличается от "
+"числа изображений до фильтрации.\n"
 
 #: src/registration/applyreg.c:963
 msgid "The registration will be applied to the filtered images only.\n"
-msgstr ""
+msgstr "Регистрация будет применена только к отфильтрованным изображениям.\n"
 
 #: src/registration/applyreg.c:998
 msgid "Apply registration"
@@ -33706,6 +33811,9 @@ msgid ""
 "to get max dimension smaller than 32767 pixels or proceed and post process "
 "your images with an external program."
 msgstr ""
+"Изображения будут больше, чем Siril может отобразить на данный момент. "
+"Настройте коэффициент масштаба так, чтобы максимальный размер был меньше "
+"32767 пикселей, или продолжите и обработайте изображения внешней программой."
 
 #. Estimate button was pressed, we just warn
 #: src/registration/applyreg.c:1128 src/registration/applyreg.c:1129
@@ -33722,10 +33830,13 @@ msgstr ""
 #: src/registration/applyreg.c:1156
 msgid "Images will be larger than what Siril can display for now.\n"
 msgstr ""
+"Изображения будут больше, чем Siril может отобразить на данный момент.\n"
 
 #: src/registration/applyreg.c:1157
 msgid "Tune scale ratio to get max dimension smaller than 32767 pixels.\n"
 msgstr ""
+"Настройте коэффициент масштаба так, чтобы максимальный размер был меньше "
+"32767 пикселей.\n"
 
 #: src/registration/applyreg.c:1165
 msgid ""
@@ -33811,6 +33922,8 @@ msgstr ""
 msgid ""
 "Framing method \"max\" cannot export to FITSEQ or SER format, aborting\n"
 msgstr ""
+"Способ кадрирования \"максимум\" не может экспортировать в формат FITSEQ или "
+"SER, прерывание\n"
 
 #: src/registration/applyreg.c:1246
 msgid "Reference image is not included in the filtered list, aborting\n"
@@ -33822,6 +33935,8 @@ msgid ""
 "This is not compatible with framing mode \"current\", change reference "
 "image\n"
 msgstr ""
+"Это несовместимо со способом кадрирования \"текущее\", измените опорное "
+"изображение\n"
 
 #: src/registration/applyreg.c:1256
 #, c-format
@@ -34322,7 +34437,7 @@ msgstr "Открываю изображения для укладки"
 #: src/stacking/median_and_mean.c:105
 #, c-format
 msgid "Drizzle file %s not found in ./drizztmp folder, aborting\n"
-msgstr ""
+msgstr "Файл для сверхразрешения %s не найден в папке ./drizztmp, прерывание\n"
 
 #: src/stacking/median_and_mean.c:118 src/stacking/median_and_mean.c:124
 #, c-format
@@ -34345,14 +34460,15 @@ msgstr ""
 "Используйте метод укладки «Сумма»\n"
 
 #: src/stacking/median_and_mean.c:242
-#, fuzzy
 msgid "Drizzle stacking will be used.\n"
-msgstr "укладка на лету дебайеризует изображения\n"
+msgstr "Будет использована укладка со сверхразрешением (drizzle).\n"
 
 #: src/stacking/median_and_mean.c:245
 msgid ""
 "Drizzle stacking cannot be performed because drizzle weights are missing.\n"
 msgstr ""
+"Укладка со сверхразрешением (drizzle) не может быть выполнена, поскольку "
+"отсутствуют файлы весов для алгоритма сверхразрешения.\n"
 
 #: src/stacking/median_and_mean.c:318
 msgid ""
@@ -34379,9 +34495,10 @@ msgstr "Ошибка чтения одной из областей маскир�
 
 #: src/stacking/median_and_mean.c:533 src/stacking/median_and_mean.c:538
 #: src/stacking/sum.c:124
-#, fuzzy, c-format
+#, c-format
 msgid "Error reading one of the drizzle weights areas (%d: %d %d %d %d)\n"
-msgstr "Ошибка чтения одной из областей изображения (%d: %d %d %d %d)\n"
+msgstr ""
+"Ошибка чтения одной из областей весов сверхразрешения (%d: %d %d %d %d)\n"
 
 #: src/stacking/median_and_mean.c:1120 src/stacking/median_and_mean.c:1167
 #, c-format
