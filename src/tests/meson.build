@@ -643,6 +643,14 @@ if criterion_dep.found()
        test('test_flis_gpu_compose_cache', test_flis_gpu_compose_cache_exec, suite: 'flis')
      endif
 
+     test_plain_regressions_exec = executable('test_plain_regressions',
+                                'test_plain_regressions.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_plain_regressions', test_plain_regressions_exec)
+
      fits_header_exec = executable('fits_header_test',
                                    'fits_header_test.c',
                                    dependencies : [siril_dep, criterion_dep],
