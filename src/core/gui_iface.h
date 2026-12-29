@@ -164,6 +164,11 @@ typedef struct {
 	/* Returns TRUE if the user clicked the accept button. */
 	gboolean (*confirm_dialog)(const char *title, const char *msg,
 	                           const char *button_accept);
+	/* A history step wants to run a script.  @detail says which one and with
+	 * which arguments.  TRUE only if the user chose to run it: the default
+	 * answer is no.  Callable from worker threads (blocks until answered).
+	 * Headless stub: no. */
+	gboolean (*confirm_script_run)(const char *detail);
 	/* The undo state for @what could not be saved: ask whether to go on
 	 * without it.  Returns an undo_fail_answer.  Callable from worker
 	 * threads (blocks until answered).  Headless stub: continue. */

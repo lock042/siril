@@ -27,9 +27,13 @@
 #include <glib.h>
 #include <glib/gstdio.h>
 
+#include "core/gui_iface.h"
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_replay.h"
+#include "core/nde/nde_replay_internal.h"
+#include "core/nde/nde_script_consent.h"
+#include "core/nde/nde_script_scope.h"
 #include "core/siril.h"
 #include "io/image_format_fits.h"
 #include "tests/flis_test_helpers.h"
@@ -267,6 +271,222 @@ Test(nde_tier_c, mixed_chain_membership) {
 	nde_chain_free(chain);
 
 	nde_history_attach(NULL);
+	g_free(sha);
+	g_free(path);
+}
+
+/* ---- consent: no script runs because a file names it --------------------- */
+
+static int asked;
+static gboolean answer;
+static gchar *last_question;
+
+static gboolean fake_question(const char *detail) {
+	asked++;
+	g_free(last_question);
+	last_question = g_strdup(detail);
+	return answer;
+}
+
+static void consent_init(void) {
+	tier_c_test_init();
+	gui_iface.confirm_script_run = fake_question;
+	asked = 0;
+	answer = TRUE;
+	nde_checkpoint_baseline_ensure(gfit, -1);
+}
+
+static void consent_fini(void) {
+	g_clear_pointer(&last_question, g_free);
+	nde_history_attach(NULL);
+	tier_c_test_fini();
+}
+
+TestSuite(nde_script_consent, .init = consent_init, .fini = consent_fini);
+
+static gint64 append_mirror(void) {
+	nde_record *rec = nde_record_new();
+	rec->op_id = g_strdup("geometry.mirrorx");
+	rec->op_version = 1;
+	rec->tier = NDE_TIER_A;
+	rec->params = g_strdup("x_axis=1");
+	return nde_history_append(rec);
+}
+
+/* What a file brings: a record with the right checksum of a script on disk */
+static gint64 append_script(const char *path, const char *argv_json) {
+	gchar *sha = nde_file_sha256(path, NULL);
+	GString *kv = nde_kv_start();
+	nde_kv_add_str(kv, "script", path);
+	nde_kv_add_str(kv, "sha256", sha);
+	nde_kv_add_str(kv, "args", argv_json);
+	gint64 id = nde_capture_script("python.script", NDE_SCOPE_LAYER, -1,
+	                               nde_kv_end(kv), "harmless name", gfit);
+	g_free(sha);
+	return id;
+}
+
+/* Would the engine refuse to run the step @id? */
+static gboolean refused(gint64 id) {
+	GPtrArray *log = nde_history_snapshot(NULL);
+	gchar *r = NULL;
+	for (guint i = 0; i < log->len; i++) {
+		const nde_record *rec = g_ptr_array_index(log, i);
+		if (rec->record_id == id)
+			r = nde_tier_c_refusal(rec, TRUE, NULL);
+	}
+	g_ptr_array_unref(log);
+	gboolean ret = r != NULL;
+	g_free(r);
+	return ret;
+}
+
+Test(nde_script_consent, one_answer_for_all_uses_of_a_script) {
+	gchar *path = make_script("a.py");
+	gint64 first = append_mirror();
+	gint64 s1 = append_script(path, "{\"version\":1,\"argv\":[\"-n\",\"25\"]}");
+	gint64 s2 = append_script(path, "{\"version\":1,\"argv\":[\"-o\",\"x\\ny\"]}");
+	cr_assert(refused(s1), "a matching checksum is not an agreement");
+
+	cr_assert(nde_script_consent_ask(first, 0, TRUE));
+	cr_assert_eq(asked, 1, "two steps, one script: asked %d times", asked);
+	cr_assert(strstr(last_question, path) != NULL);
+	cr_assert(strstr(last_question, "25") != NULL);
+	cr_assert(strstr(last_question, "x\\u{a}y") != NULL,
+	          "the arguments of every use, without line breaks: %s", last_question);
+	cr_assert_null(strstr(last_question, "harmless name"));
+	cr_assert(!refused(s1));
+	cr_assert(!refused(s2));
+
+	cr_assert(nde_script_consent_ask(first, 0, TRUE));
+	cr_assert(nde_script_consent_ask_item(-1));
+	cr_assert_eq(asked, 1, "the second replay must not ask");
+	append_script(path, "{\"version\":1,\"argv\":[\"-n\",\"99\"]}");
+	cr_assert(nde_script_consent_ask(first, 0, TRUE));
+	cr_assert_eq(asked, 1, "other arguments must not ask");
+	g_free(path);
+}
+
+Test(nde_script_consent, loading_again_asks_again) {
+	gchar *path = make_script("a.py");
+	gint64 first = append_mirror();
+	append_script(path, "");
+	cr_assert(nde_script_consent_ask(first, 0, TRUE));
+	nde_history_attach(NULL);   /* what closing and loading both do */
+	nde_checkpoint_baseline_ensure(gfit, -1);
+	first = append_mirror();
+	gint64 s = append_script(path, "");
+	cr_assert(refused(s));
+	cr_assert(nde_script_consent_ask(first, 0, TRUE));
+	cr_assert_eq(asked, 2);
+	g_free(path);
+}
+
+Test(nde_script_consent, other_content_asks_again) {
+	gchar *path = make_script("a.py");
+	gint64 first = append_mirror();
+	gint64 old = append_script(path, "");
+	cr_assert(nde_script_consent_ask(first, 0, TRUE));
+	cr_assert(g_file_set_contents(path, "print('other')\n", -1, NULL));
+	cr_assert(refused(old), "the step names the former content");
+	gint64 s = append_script(path, "");
+	cr_assert(refused(s), "the agreement was for the former content");
+	cr_assert(nde_script_consent_ask(first, 0, TRUE));
+	cr_assert_eq(asked, 2);
+	g_free(path);
+}
+
+Test(nde_script_consent, each_script_is_asked_for) {
+	gchar *a = make_script("a.py"), *b = make_script("b.py");
+	gint64 first = append_mirror();
+	append_script(a, "");
+	append_script(b, "");
+	cr_assert(nde_script_consent_ask(first, 0, TRUE));
+	cr_assert_eq(asked, 2);
+	g_free(a);
+	g_free(b);
+}
+
+Test(nde_script_consent, refusal_changes_nothing) {
+	gchar *a = make_script("a.py"), *b = make_script("b.py");
+	gint64 first = append_mirror();
+	append_script(a, "");
+	append_script(b, "");
+	gint64 last = append_mirror();
+	const guint64 state = nde_history_generation();
+	answer = FALSE;
+	cr_assert(!nde_amend_start(first, "x_axis=0"));
+	cr_assert_eq(asked, 1, "nothing more to ask once the action is refused");
+	cr_assert(!nde_delete_start(first));
+	cr_assert(!nde_reorder_start(last, first, FALSE));
+	cr_assert(!nde_amend_preview_start(first, NULL, NULL));
+	cr_assert(!nde_edit_at_start(first, NULL, NULL));
+	cr_assert(!nde_composite_undo_start(first));
+	cr_assert(!nde_replay_check_start(-1));
+	cr_assert_eq(asked, 7, "a refusal is not remembered");
+	cr_assert_eq(nde_history_generation(), state);
+	cr_assert(!nde_amend_preview_active());
+	cr_assert_eq(gfit->fdata[0], 0.25f);
+	g_free(a);
+	g_free(b);
+}
+
+/* The stored result of the script is the starting point: nothing to run */
+Test(nde_script_consent, editing_a_later_step_does_not_ask) {
+	gchar *path = make_script("a.py");
+	append_mirror();
+	append_script(path, "");
+	gint64 last = append_mirror();
+	answer = FALSE;
+	cr_assert(nde_script_consent_ask(last, 0, TRUE));
+	cr_assert_eq(asked, 0);
+	g_free(path);
+}
+
+Test(nde_script_consent, deleting_the_script_step_does_not_ask) {
+	gchar *path = make_script("a.py");
+	gint64 s = append_script(path, "");
+	answer = FALSE;
+	cr_assert(nde_script_consent_ask(s, 0, FALSE));
+	cr_assert_eq(asked, 0);
+	g_free(path);
+}
+
+Test(nde_script_consent, starting_a_script_is_an_agreement) {
+	gchar *path = make_script("a.py");
+	nde_script_scope_begin(path);
+	nde_script_scope_end();
+	gint64 first = append_mirror();
+	append_script(path, "");
+	cr_assert(nde_script_consent_ask(first, 0, TRUE));
+	cr_assert_eq(asked, 0);
+	g_free(path);
+}
+
+/* ... but not to arguments that came with the file and were never shown */
+Test(nde_script_consent, starting_a_script_does_not_cover_steps_already_there) {
+	gchar *path = make_script("a.py");
+	gint64 first = append_mirror();
+	append_script(path, "{\"version\":1,\"argv\":[\"--delete\"]}");
+	nde_script_scope_begin(path);
+	nde_script_scope_end();
+	cr_assert(nde_script_consent_ask(first, 0, TRUE));
+	cr_assert_eq(asked, 1);
+	cr_assert(strstr(last_question, "--delete") != NULL);
+	g_free(path);
+}
+
+Test(nde_script_consent, headless_never_asks_nor_runs) {
+	gchar *path = make_script("a.py");
+	gint64 first = append_mirror();
+	gint64 s = append_script(path, "");
+	gchar *sha = nde_file_sha256(path, NULL);
+	nde_script_consent_grant(path, sha);
+	com.headless = TRUE;
+	cr_assert(nde_script_consent_ask(first, 0, TRUE));
+	cr_assert_eq(asked, 0);
+	cr_assert(refused(s));
+	com.headless = FALSE;
 	g_free(sha);
 	g_free(path);
 }

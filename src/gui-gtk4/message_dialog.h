@@ -33,6 +33,7 @@ gboolean siril_confirm_data_dialog(GtkMessageType type, char *title, char *text,
 gboolean siril_confirm_dialog_async(gchar *title, gchar *msg, gchar *button_accept);
 /* Abort / continue without undo / continue and don't ask again, as an
  * undo_fail_answer (core/gui_iface.h).  Callable from worker threads. */
+gboolean siril_confirm_script_run_dialog(const gchar *detail);
 int siril_undo_save_failed_dialog(const gchar *what);
 
 /* Three-button alert: 0 = Cancel/dismissed, 1 = button_a, 2 = button_b.

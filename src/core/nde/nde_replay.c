@@ -56,7 +56,7 @@
 /* Parse the recorded {"version":1,"argv":[...]} JSON into a NULL-terminated
  * argv vector (g_strfreev).  Absent/empty args yield an empty vector, not an
  * error; a malformed blob yields NULL with @err set. */
-static gchar **tier_c_parse_argv(const gchar *args_json, gchar **err) {
+gchar **nde_tier_c_parse_argv(const gchar *args_json, gchar **err) {
 	if (!args_json || !*args_json)
 		return g_new0(gchar *, 1);
 	yyjson_doc *doc = yyjson_read(args_json, strlen(args_json), 0);
@@ -86,6 +86,31 @@ static gchar **tier_c_parse_argv(const gchar *args_json, gchar **err) {
 	return (gchar **)g_ptr_array_free(out, FALSE);
 }
 
+/* Runs the script argv[1] with the arguments from argv[3] on, provided that its
+ * content has the SHA-256 argv[2].  The bytes that are checked are the bytes
+ * that run: checking here and letting python open the file again would leave a
+ * moment in which it can be exchanged.  The script sees what it would see if it
+ * had been started by its name.  The working directory is taken off the module
+ * path before anything is imported. */
+static const char run_verified[] =
+	"import sys\n"
+	"if sys.path and sys.path[0] == '': del sys.path[0]\n"
+	"import hashlib, os\n"
+	"_p, _h = sys.argv[1:3]\n"
+	"with open(_p, 'rb') as _f: _d = _f.read()\n"
+	"if hashlib.sha256(_d).hexdigest() != _h:\n"
+	"    sys.exit('The script has changed and was not run: ' + _p)\n"
+	"sys.argv[0:3] = [_p]\n"
+	"sys.path.insert(0, os.path.dirname(os.path.realpath(_p)))\n"
+	"__file__ = _p\n"
+	"if _p.endswith('.pyc'):\n"
+	"    import marshal\n"
+	"    _c = marshal.loads(_d[16:])\n"
+	"else:\n"
+	"    _c = compile(_d, _p, 'exec')\n"
+	"del _p, _h, _d, _f, hashlib, os\n"
+	"exec(_c)\n";
+
 /* Re-run a Tier-C record's script with its recorded arguments, transforming
  * @scratch in place (approach B, nde-phase5-plan).  The script can only see
  * the document image, so the replay state is presented AS gfit for the run:
@@ -96,7 +121,9 @@ static gchar **tier_c_parse_argv(const gchar *args_json, gchar **err) {
  * undo and per-op provenance are all suppressed during the run by the
  * SLOT_REPLAY guards.  Returns 0 on success. */
 static int tier_c_rerun(fits *scratch, const nde_record *rec, gchar **err) {
-	gchar *invalid = nde_tier_c_invalid_reason(rec);
+	gchar *sha = NULL;
+	/* Whatever led here, nothing runs without the user's agreement */
+	gchar *invalid = nde_tier_c_refusal(rec, TRUE, &sha);
 	if (invalid) {
 		*err = invalid;
 		return 1;
@@ -104,20 +131,27 @@ static int tier_c_rerun(fits *scratch, const nde_record *rec, gchar **err) {
 	GHashTable *kv = nde_kv_parse(rec->params);
 	const gchar *script = g_hash_table_lookup(kv, "script");
 	const gchar *args_json = g_hash_table_lookup(kv, "args");
-	gchar **argv = tier_c_parse_argv(args_json, err);
-	if (!argv) {
+	gchar **recorded = nde_tier_c_parse_argv(args_json, err);
+	if (!recorded) {
+		g_free(sha);
 		g_hash_table_unref(kv);
 		return 1;
 	}
-	siril_log_message(_("Replaying script step: %s\n"),
-	                  rec->summary ? rec->summary : script);
+	const guint n = g_strv_length(recorded);
+	gchar **argv = g_new0(gchar *, n + 3);
+	argv[0] = g_strdup(script);
+	argv[1] = sha;
+	for (guint i = 0; i < n; i++)
+		argv[i + 2] = recorded[i];   /* moved */
+	g_free(recorded);
+	siril_log_message(_("Replaying script step: %s\n"), script);
 
 	gboolean quiesced = nde_commit_lock(gfit);
 	fits_swap_all_except_rwlock(gfit, scratch);
 	nde_commit_unlock(gfit, quiesced);
 
-	int rc = execute_python_script(g_strdup(script),
-	                               TRUE,   /* from_file */
+	int rc = execute_python_script(g_strdup(run_verified),
+	                               FALSE,  /* from_file */
 	                               TRUE,   /* sync */
 	                               argv,
 	                               FALSE,  /* is_temp_file */

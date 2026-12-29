@@ -37,8 +37,10 @@
 #include "core/nde/nde_op_class.h"
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_replay_internal.h"
+#include "core/nde/nde_script_consent.h"
 #include "core/op_descriptor.h"
 #include "core/processing.h"
+#include "core/processing_thread.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
 #include "io/image_format_flis.h"
@@ -62,14 +64,15 @@ static void add_reason(nde_chain *chain, const char *fmt, ...) {
 
 /* Gate + validity check for re-running a Tier-C record's script.  Returns the
  * first reason the re-run is not possible (heap string), or NULL when it is.
- * The sha256 comparison is the safety core: a matching hash means we re-execute
- * exactly the bytes the user already ran interactively when the record was
- * captured.  A failing gate is NOT a hard blocker — Tier-C records are always
+ * The sha256 comparison is no protection, because path and checksum both come
+ * from the file: it only tells that the script is still the recorded one.  What
+ * lets a script run is the user's agreement (nde_script_consent.h).
+ * A failing gate is NOT a hard blocker — Tier-C records are always
  * output-checkpointed, so the chain build degrades them to a barrier with a
  * restart point (stale, but editable around).
  * TODO(securescripts): once the script sandbox lands, route the re-run through
  * it and drop the headless refusal in favour of sandbox policy. */
-gchar *nde_tier_c_invalid_reason(const nde_record *rec) {
+gchar *nde_tier_c_refusal(const nde_record *rec, gboolean to_run, gchar **sha256) {
 	if (rec->mask_active)
 		return g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s) ran with an active mask — mask replay is not supported yet"),
 		                       rec->record_id, rec->op_id);
@@ -88,6 +91,10 @@ gchar *nde_tier_c_invalid_reason(const nde_record *rec) {
 		 * (or, later, the securescripts sandbox) — refuse headless. */
 		reason = g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s): script re-execution is disabled in headless mode"),
 		                         rec->record_id, rec->summary ? rec->summary : "?");
+	} else if (!g_path_is_absolute(script)) {
+		/* would mean another file in another working directory */
+		reason = g_strdup_printf(_("record %" G_GINT64_FORMAT ": the script path is not absolute: %s"),
+		                         rec->record_id, script);
 	} else if (!g_file_test(script, G_FILE_TEST_IS_REGULAR)) {
 		reason = g_strdup_printf(_("record %" G_GINT64_FORMAT ": script no longer exists: %s"),
 		                         rec->record_id, script);
@@ -96,7 +103,13 @@ gchar *nde_tier_c_invalid_reason(const nde_record *rec) {
 		if (!cur || g_strcmp0(cur, sha) != 0)
 			reason = g_strdup_printf(_("record %" G_GINT64_FORMAT ": script has changed since this step was recorded: %s"),
 			                         rec->record_id, script);
-		g_free(cur);
+		else if (to_run && !nde_script_consent_given(script, cur))
+			reason = g_strdup_printf(_("record %" G_GINT64_FORMAT ": you have not agreed to run the script %s"),
+			                         rec->record_id, script);
+		if (!reason && sha256)
+			*sha256 = cur;
+		else
+			g_free(cur);
 	}
 	g_hash_table_unref(kv);
 	return reason;
@@ -119,7 +132,7 @@ static gboolean record_names_a_file(const nde_record *rec) {
  * hard blocker (no output checkpoint) or a barrier restart point. */
 static gchar *member_invalid_reason(const nde_record *rec) {
 	if (rec->tier == NDE_TIER_C)
-		return nde_tier_c_invalid_reason(rec);
+		return nde_tier_c_refusal(rec, processing_is_replay_conductor(), NULL);
 	/* A composite node's params are read by nde_composite_state_parse rather
 	 * than by a descriptor, and chain membership already required that to
 	 * succeed (nde_composite_record_replayable). */

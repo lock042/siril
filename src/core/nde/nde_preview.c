@@ -42,6 +42,7 @@
 #include "core/nde/nde_op_class.h"
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_replay_internal.h"
+#include "core/nde/nde_script_consent.h"
 #include "core/nde/nde_snapstore.h"
 #include "core/op_descriptor.h"
 #include "core/processing.h"
@@ -254,10 +255,14 @@ static gpointer replay_check_worker(gpointer p) {
 }
 
 gboolean nde_replay_check_start(gint item_id) {
+	if (!nde_script_consent_ask_item(item_id))
+		return FALSE;
 	return replay_conductor_start(replay_check_worker, GINT_TO_POINTER(item_id));
 }
 
 static gboolean nde_edit_start(gint64 record_id, const gchar *new_params) {
+	if (!nde_script_consent_ask(record_id, 0, new_params != NULL))
+		return FALSE;
 	struct nde_edit_job *job = g_new0(struct nde_edit_job, 1);
 	job->record_id = record_id;
 	job->new_params = g_strdup(new_params);
@@ -284,6 +289,8 @@ static gpointer nde_composite_undo_worker(gpointer p) {
 }
 
 gboolean nde_composite_undo_start(gint64 record_id) {
+	if (!nde_script_consent_ask(record_id, 0, FALSE))
+		return FALSE;
 	gint64 *id = g_new(gint64, 1);
 	*id = record_id;
 	if (!replay_conductor_start(nde_composite_undo_worker, id)) {
@@ -303,6 +310,8 @@ gboolean nde_delete_start(gint64 record_id) {
 }
 
 gboolean nde_reorder_start(gint64 record_id, gint64 anchor_id, gboolean after) {
+	if (!nde_script_consent_ask(record_id, anchor_id, TRUE))
+		return FALSE;
 	struct nde_edit_job *job = g_new0(struct nde_edit_job, 1);
 	job->record_id = record_id;
 	job->anchor_id = anchor_id;
@@ -1386,6 +1395,9 @@ gboolean nde_amend_preview_start(gint64 record_id,
 		siril_log_error(_("Another history step is already being edited\n"));
 		return FALSE;
 	}
+	/* Asked now for the end as well, which replays the later steps. */
+	if (!nde_script_consent_ask(record_id, 0, TRUE))
+		return FALSE;
 	apv.on_ready = on_ready;
 	apv.on_ready_user = user;
 	gint64 *id = g_new(gint64, 1);
@@ -1488,6 +1500,9 @@ gboolean nde_edit_at_start(gint64 record_id,
 		siril_log_error(_("Another history step is already being edited\n"));
 		return FALSE;
 	}
+	/* Asked now for the end as well, which replays the later steps. */
+	if (!nde_script_consent_ask(record_id, 0, TRUE))
+		return FALSE;
 	apv.on_ready = on_ready;
 	apv.on_ready_user = user;
 	gint64 *id = g_new(gint64, 1);

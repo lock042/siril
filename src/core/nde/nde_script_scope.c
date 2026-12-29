@@ -25,6 +25,7 @@
 
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
+#include "core/nde/nde_script_consent.h"
 #include "core/nde/nde_script_scope.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
@@ -101,6 +102,7 @@ void nde_script_scope_begin(const char *script_path) {
 	gchar *base = script_path ? g_path_get_basename(script_path) : NULL;
 	gchar *baseline = scope_pixel_hash();
 	gint item = nde_checkpoint_active_item_id();
+	nde_script_consent_launched(script_path, sha256);
 
 	g_mutex_lock(&scope_mutex);
 	if (sc.active) {

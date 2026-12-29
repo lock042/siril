@@ -174,6 +174,8 @@ void     replay_release_slot (void);
 void     processing_register_replay_script (GThread *comm_thread);
 void     processing_unregister_replay_script (void);
 gboolean processing_is_reserved_for_replay (void);
+/* TRUE on the conductor thread itself */
+gboolean processing_is_replay_conductor (void);
 
 /* --------------------------------------------------------------------------
  * Main public API

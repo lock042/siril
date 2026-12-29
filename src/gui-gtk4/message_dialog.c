@@ -220,7 +220,8 @@ static int run_custom_message_window(GtkWindow *parent,
 		const char *data_text_opt,
 		const char *button_accept,
 		gboolean    show_checkbutton,
-		gboolean   *check_out_opt) {
+		gboolean   *check_out_opt,
+		gboolean    cancel_is_default) {
 	struct custom_dlg_state st = { g_main_loop_new(NULL, FALSE), 0, NULL, FALSE };
 
 	GtkWidget *win = gtk_window_new();
@@ -260,7 +261,8 @@ static int run_custom_message_window(GtkWindow *parent,
 		gtk_text_buffer_set_text(buf, data_text_opt, -1);
 		gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(tview), FALSE);
 		gtk_text_view_set_editable(GTK_TEXT_VIEW(tview), FALSE);
-		gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(tview), GTK_WRAP_WORD);
+		/* long paths must not run out of sight */
+		gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(tview), GTK_WRAP_WORD_CHAR);
 		gtk_widget_set_margin_start(tview, 6);
 
 		GtkWidget *swin = gtk_scrolled_window_new();
@@ -285,10 +287,19 @@ static int run_custom_message_window(GtkWindow *parent,
 	g_signal_connect(btn_cancel, "clicked", G_CALLBACK(custom_dlg_cancel_cb), &st);
 
 	GtkWidget *btn_accept = gtk_button_new_with_mnemonic(button_accept ? button_accept : _("_OK"));
-	gtk_widget_add_css_class(btn_accept, "suggested-action");
+	if (!cancel_is_default)
+		gtk_widget_add_css_class(btn_accept, "suggested-action");
 	gtk_box_append(GTK_BOX(bbox), btn_accept);
 	g_signal_connect(btn_accept, "clicked", G_CALLBACK(custom_dlg_accept_cb), &st);
-	gtk_window_set_default_widget(GTK_WINDOW(win), btn_accept);
+	gtk_window_set_default_widget(GTK_WINDOW(win), cancel_is_default ? btn_cancel : btn_accept);
+	if (cancel_is_default) {
+		gtk_window_set_focus(GTK_WINDOW(win), btn_cancel);
+		GtkEventController *esc = gtk_shortcut_controller_new();
+		gtk_shortcut_controller_add_shortcut(GTK_SHORTCUT_CONTROLLER(esc),
+				gtk_shortcut_new(gtk_keyval_trigger_new(GDK_KEY_Escape, 0),
+				                 gtk_named_action_new("window.close")));
+		gtk_widget_add_controller(win, esc);
+	}
 
 	g_signal_connect(win, "close-request", G_CALLBACK(custom_dlg_close_request_cb), &st);
 
@@ -318,7 +329,7 @@ static gboolean siril_confirm_data_dialog_internal(gpointer p, gchar *button_acc
 	}
 	int r = run_custom_message_window(parent, args->primary_text,
 			args->secondary_text, args->data, button_accept,
-			FALSE, NULL);
+			FALSE, NULL, FALSE);
 	return r == 1;
 }
 
@@ -363,7 +374,7 @@ static gboolean show_modal_dialog(gpointer p) {
 		/* Information-style dialog with extra text body — custom window. */
 		run_custom_message_window(parent, args->primary_text,
 				args->secondary_text, args->data, _("_OK"),
-				FALSE, NULL);
+				FALSE, NULL, FALSE);
 	} else {
 		/* Plain message — use GtkAlertDialog with a single OK button. */
 		GtkAlertDialog *ad = gtk_alert_dialog_new("%s",
@@ -483,7 +494,7 @@ static gboolean siril_confirm_dialog_internal(gchar *title, gchar *msg, gchar *b
 		 * "do not show again" variant uses a custom window. */
 		gboolean check_value = FALSE;
 		int r = run_custom_message_window(parent, title, msg, NULL,
-				button_accept, TRUE, &check_value);
+				button_accept, TRUE, &check_value, FALSE);
 		if (user_data)
 			*user_data = (r == 1) ? check_value : FALSE;
 		return r == 1;
@@ -659,6 +670,40 @@ gboolean siril_confirm_dialog_async(gchar *title, gchar *msg, gchar *button_acce
     execute_idle_and_wait_for_it(confirm_dialog_idle, &data);
 
     return data.result;
+}
+
+struct script_run_dialog_data {
+	const gchar *detail;
+	gboolean result;
+};
+
+static gboolean script_run_dialog_idle(gpointer p) {
+	struct script_run_dialog_data *d = p;
+	if (!dialogs_can_run_now())
+		return FALSE;   /* nobody can answer yet: no */
+	GtkWindow *parent = siril_get_active_window();
+	if (!GTK_IS_WINDOW(parent)) {
+		message_dialog_init_statics();
+		parent = msg_control_window;
+	}
+	gchar *text = g_markup_escape_text(
+		_("To update the image, Siril has to run the script below again. "
+		  "The history of the image names it, so if the image came from "
+		  "someone else, they chose the script and its arguments.\n\n"
+		  "It runs with your full permissions: it can read, change and delete "
+		  "your files. Only agree if you know this script.\n\n"
+		  "Your answer covers all the steps listed, until the image is closed."), -1);
+	d->result = run_custom_message_window(parent, _("Run a script from the history?"),
+			text, d->detail, _("_Run the script"), FALSE, NULL, TRUE) == 1;
+	g_free(text);
+	return FALSE;
+}
+
+/* Not for siril_confirm_dialog(): Enter and Escape must both mean no here. */
+gboolean siril_confirm_script_run_dialog(const gchar *detail) {
+	struct script_run_dialog_data d = { detail, FALSE };
+	execute_idle_and_wait_for_it(script_run_dialog_idle, &d);
+	return d.result;
 }
 
 /* The undo state of an operation could not be saved.  Abort is button 0 —

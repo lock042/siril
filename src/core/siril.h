@@ -602,6 +602,10 @@ typedef struct {
 	 * guards them with a mutex of its own).  NULL until there are some. */
 	struct nde_checkpoints *nde_checkpoints;
 
+	/* Scripts named by its history that the user agreed to run, until it is
+	 * closed (nde_script_consent.[ch]).  NULL until there are some. */
+	GHashTable *nde_script_consent;
+
 	/* history of operations, for the FITS header and the undo feature.  They
 	 * belong to this image and are freed with it.  Outside undo.c, read them
 	 * with undo_get_stack(), which allows for no image being loaded. */

@@ -708,6 +708,14 @@ gboolean processing_is_reserved_for_replay(void) {
     return reserved;
 }
 
+gboolean processing_is_replay_conductor(void) {
+    g_mutex_lock(&queue_mutex);
+    gboolean self = slot_owner == SLOT_REPLAY &&
+        replay_conductor_thread == g_thread_self();
+    g_mutex_unlock(&queue_mutex);
+    return self;
+}
+
 /*****************************************************************************
 *    C O M P A T I B I L I T Y   W R A P P E R S
 *****************************************************************************/

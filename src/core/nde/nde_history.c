@@ -28,6 +28,7 @@
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_composite.h"
 #include "core/nde/nde_history.h"
+#include "core/nde/nde_script_consent.h"
 #include "core/nde/nde_joint.h"
 #include "core/nde/nde_compositing.h"
 #include "core/nde/nde_op_class.h"
@@ -742,6 +743,7 @@ void nde_history_attach(nde_history *h) {
 	nde_checkpoint_purge();
 	nde_snapstore_pool_purge();
 	nde_cat_purge();
+	nde_script_consent_purge();
 	if (!com.uniq) {
 		nde_history_free(h);
 		return;

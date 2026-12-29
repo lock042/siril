@@ -30,9 +30,20 @@
 nde_chain *nde_chain_build_excluding(gint item_id, gint64 exclude_record_id);
 
 /* First reason @rec's Tier-C script cannot be re-run (heap string), or NULL.
- * The chain build asks it to classify the record; the engine asks it again to
- * gate the actual re-run, so the answer cannot differ between the two. */
-gchar *nde_tier_c_invalid_reason(const nde_record *rec);
+ * The one gate for scripts: the chain build asks it to classify the record, the
+ * question to the user is prepared with it, and the engine asks it again right
+ * before the run.
+ *
+ * @to_run: a script the user has not agreed to is refused.  The chains of the
+ * replay conductor are built that way.  Everywhere else FALSE, since there the
+ * user can still be asked.
+ * @sha256: when not NULL, set to the checksum of the script's present content
+ * if there is no reason against it (g_free). */
+gchar *nde_tier_c_refusal(const nde_record *rec, gboolean to_run, gchar **sha256);
+
+/* The recorded {"version":1,"argv":[...]} as a vector (g_strfreev), empty for
+ * absent arguments, NULL + @err when it does not parse. */
+gchar **nde_tier_c_parse_argv(const gchar *args_json, gchar **err);
 
 /* ---- nde_replay.c: running records ------------------------------------- */
 
