@@ -27,6 +27,7 @@
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_script_consent.h"
 #include "core/nde/nde_script_scope.h"
+#include "core/pixel_hash.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
 
@@ -43,7 +44,7 @@ static struct {
 	gchar   *script_path;
 	gchar   *script_sha256;
 	gchar   *basename;         /* for the record summary */
-	gchar   *baseline_hash;    /* pixel sha256 at scope begin, or NULL */
+	gchar   *baseline_hash;    /* pixel hash at scope begin, or NULL */
 	gboolean wrote_pixels;     /* a pixel-writing op ran under the scope */
 	gboolean nonpixel_dirty;   /* a mutation the pixel hash cannot see (mask) */
 	gboolean declared;         /* record_args was called (commit intent) */
@@ -51,32 +52,16 @@ static struct {
 	gchar   *decl_schema;      /* argparse schema (informational) */
 } sc;
 
-/* SHA-256 of gfit's pixel buffer — mirrors flis_pixel_sha256 (static there).
+/* fits_pixel_hash() of gfit as a string, NULL if there is no image.
  * Caller need not hold the lock on gfit; we take a brief reader lock. */
 static gchar *scope_pixel_hash(void) {
 	if (!gfit)
 		return NULL;
+	guint64 value;
 	g_rw_lock_reader_lock(&gfit->rwlock);
-	gchar *hex = NULL;
-	size_t npix = (size_t)gfit->rx * gfit->ry *
-	              (gfit->naxes[2] ? gfit->naxes[2] : 1);
-	const guchar *buf = NULL;
-	gsize nbytes = 0;
-	if (gfit->type == DATA_FLOAT) {
-		buf = (const guchar *)gfit->fdata;
-		nbytes = npix * sizeof(float);
-	} else {
-		buf = (const guchar *)gfit->data;
-		nbytes = npix * sizeof(WORD);
-	}
-	if (buf && npix) {
-		GChecksum *ck = g_checksum_new(G_CHECKSUM_SHA256);
-		g_checksum_update(ck, buf, nbytes);
-		hex = g_strdup(g_checksum_get_string(ck));
-		g_checksum_free(ck);
-	}
+	const gboolean ok = fits_pixel_hash(gfit, &value);
 	g_rw_lock_reader_unlock(&gfit->rwlock);
-	return hex;
+	return ok ? g_strdup_printf("%016" G_GINT64_MODIFIER "x", value) : NULL;
 }
 
 static void scope_reset_locked(void) {
