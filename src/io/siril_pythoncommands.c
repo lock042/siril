@@ -1303,9 +1303,10 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				/* it says that the script is going to change the image */
 				const gboolean own_step = nde_script_step_begin(nde_capture_target_item(), TRUE);
 				g_rw_lock_reader_lock(&gfit->rwlock);
-				if (!undo_save_state(gfit, "%s", log_msg) && own_step)
-					undo_tag_top_script_step(nde_script_step_number());
+				const gboolean saved = !undo_save_state(gfit, "%s", log_msg);
 				g_rw_lock_reader_unlock(&gfit->rwlock);
+				if (saved && own_step)
+					undo_tag_top_script_step(nde_script_step_number());
 				g_free(log_msg);
 
 				// Send success response

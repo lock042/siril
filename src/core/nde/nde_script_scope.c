@@ -55,13 +55,17 @@ struct script {
 	gchar   *basename;         /* for the record summary */
 	gchar   *args;             /* what record_args told, for the open or next step */
 	gboolean untold;           /* it changed more than the args told so far */
+	gboolean shown;            /* its last step was recorded only to show it: the
+	                            * args can still be told */
 	GSList  *past;             /* its last opaque step of each item */
 };
 
 /* Everything below is guarded by step_mutex.  It is recursive because closing a
- * step captures a record, which asks for the step to be closed. */
+ * step captures a record, which asks for the step to be closed.  Who has it may wait
+ * for the lock of an image, so it must not be waited for with such a lock. */
 static GRecMutex step_mutex;
-static GSList *scripts;
+static GSList *scripts;            /* changed with scripts_mutex too, a leaf */
+static GMutex scripts_mutex;
 static struct {
 	struct script *script;     /* NULL: no step is open */
 	gint64   number;
@@ -70,6 +74,7 @@ static struct {
 } step;
 static gint64 last_number;
 static gint step_is_open;          /* to look without the mutex */
+static gint mask_noted;            /* the script of the open step changed a mask */
 static gint document_serial;
 
 static struct script *script_of(gpointer owner) {
@@ -117,15 +122,16 @@ static struct past_step *past_step_of(struct script *script, gint item_id) {
 
 /* If the last step of the item is an opaque one of this script, @b goes on from
  * there: nobody else changed the item in between, so both are one step. */
-static void take_past_step(struct script *script, struct before *b) {
+static gboolean take_past_step(struct script *script, struct before *b) {
 	struct past_step *past = past_step_of(script, b->item_id);
 	if (!past)
-		return;
+		return FALSE;
 	gchar *err = NULL;
-	if (past->before.document == b->document
+	const gboolean taken = past->before.document == b->document
 			&& nde_history_last_record_for_item(b->item_id) == past->record_id
 			&& !nde_history_item_is_pinned(b->item_id)
-			&& nde_history_delete(past->record_id, &err)) {
+			&& nde_history_delete(past->record_id, &err);
+	if (taken) {
 		const gboolean mask_changed = b->mask_changed || past->before.mask_changed;
 		*b = past->before;
 		b->mask_changed = mask_changed;
@@ -133,6 +139,7 @@ static void take_past_step(struct script *script, struct before *b) {
 	g_free(err);
 	script->past = g_slist_remove(script->past, past);
 	g_free(past);
+	return taken;
 }
 
 /* @fit: the image as the script left it */
@@ -164,20 +171,30 @@ static void record_step(struct script *script, const struct before *before, cons
 	}
 }
 
+/* Whether the script of the open step has the image, and someone else is here */
+static gboolean step_is_in_use(void) {
+	return step.script && processing_origin() != step.script->owner
+			&& processing_is_used_by(step.script->owner);
+}
+
 /* step_mutex held.  @left: what the script left, NULL for the present image, for
- * which the caller holds the lock if @locked. */
-static void close_step(const fits *left, gboolean locked) {
+ * which the caller holds the lock if @locked.  @to_show: only because the history is
+ * shown.  If the script is not ready with the image, another step begins here. */
+static void close_step(const fits *left, gboolean locked, gboolean to_show) {
 	if (!step.script)
 		return;
+	const gboolean goes_on = step_is_in_use();
 	struct script *script = step.script;
-	struct before before = step.before;
-	fits *fit = before.document == g_atomic_int_get(&document_serial) ? image_of(before.item_id) : NULL;
-	/* before the capture, which comes back here */
-	step.script = NULL;
-	g_atomic_int_set(&step_is_open, 0);
+	fits *fit = step.before.document == g_atomic_int_get(&document_serial) ? image_of(step.before.item_id) : NULL;
 	locked = !fit || left || locked;
 	if (!locked)
 		g_rw_lock_reader_lock(&fit->rwlock);
+	if (g_atomic_int_compare_and_exchange(&mask_noted, 1, 0))
+		step.before.mask_changed = TRUE;
+	struct before before = step.before;
+	/* before the capture, which comes back here */
+	step.script = NULL;
+	g_atomic_int_set(&step_is_open, 0);
 	if (fit) {
 		if (!left)
 			left = fit;
@@ -186,9 +203,15 @@ static void close_step(const fits *left, gboolean locked) {
 			look(&now, left);
 		if (before.mask_changed || differs(&before, &now)) {
 			const gboolean told = script->args && !step.not_told;
-			if (!told) {
-				take_past_step(script, &before);
-				if (!step.not_told)
+			if (told) {
+				script->shown = FALSE;
+			} else {
+				const gboolean same_step = take_past_step(script, &before);
+				if (step.not_told)
+					script->shown = FALSE;
+				else if (to_show && !script->untold && (same_step || !script->shown))
+					script->shown = TRUE;
+				else
 					script->untold = TRUE;
 				if (before.looked && !now.looked)
 					look(&now, left);
@@ -197,15 +220,23 @@ static void close_step(const fits *left, gboolean locked) {
 				record_step(script, &before, left, told);
 		}
 	}
+	g_clear_pointer(&script->args, g_free);
+	if (goes_on && fit) {
+		step.script = script;
+		step.before = (struct before){ .document = before.document, .item_id = before.item_id };
+		step.not_told = FALSE;
+		if (before.looked)
+			look(&step.before, fit);
+		g_atomic_int_set(&step_is_open, 1);
+	}
 	if (!locked)
 		g_rw_lock_reader_unlock(&fit->rwlock);
-	g_clear_pointer(&script->args, g_free);
 }
 
 static gboolean open_step(struct script *script, gint item_id, gboolean pixels) {
 	const gint document = g_atomic_int_get(&document_serial);
 	if (step.script && (step.script != script || step.before.item_id != item_id || step.before.document != document))
-		close_step(NULL, FALSE);
+		close_step(NULL, FALSE, FALSE);
 	if (step.script && (!pixels || step.before.looked))
 		return TRUE;
 	fits *fit = image_of(item_id);
@@ -216,6 +247,7 @@ static gboolean open_step(struct script *script, gint item_id, gboolean pixels) 
 		step.number = ++last_number;
 		step.before = (struct before){ .document = document, .item_id = item_id };
 		step.not_told = FALSE;
+		g_atomic_int_set(&mask_noted, 0);
 	}
 	g_rw_lock_reader_lock(&fit->rwlock);
 	if (pixels)
@@ -247,7 +279,9 @@ void nde_script_open(gpointer owner, const char *script_path) {
 	}
 	nde_script_consent_launched(script_path, script->sha256);
 	g_rec_mutex_lock(&step_mutex);
+	g_mutex_lock(&scripts_mutex);
 	scripts = g_slist_prepend(scripts, script);
+	g_mutex_unlock(&scripts_mutex);
 	g_rec_mutex_unlock(&step_mutex);
 }
 
@@ -256,8 +290,14 @@ void nde_script_end(gpointer owner) {
 	struct script *script = script_of(owner);
 	if (script) {
 		if (step.script == script)
-			close_step(NULL, FALSE);
+			close_step(NULL, FALSE, FALSE);
+		if (step.script == script) {     /* it still had the image */
+			step.script = NULL;
+			g_atomic_int_set(&step_is_open, 0);
+		}
+		g_mutex_lock(&scripts_mutex);
 		scripts = g_slist_remove(scripts, script);
+		g_mutex_unlock(&scripts_mutex);
 		free_script(script);
 	}
 	g_rec_mutex_unlock(&step_mutex);
@@ -266,9 +306,9 @@ void nde_script_end(gpointer owner) {
 gboolean nde_script_is_origin(void) {
 	if (!processing_origin())
 		return FALSE;
-	g_rec_mutex_lock(&step_mutex);
+	g_mutex_lock(&scripts_mutex);
 	const gboolean r = calling_script() != NULL;
-	g_rec_mutex_unlock(&step_mutex);
+	g_mutex_unlock(&scripts_mutex);
 	return r;
 }
 
@@ -285,19 +325,16 @@ gboolean nde_script_step_begin(gint item_id, gboolean pixels) {
 }
 
 void nde_script_step_note_mask(void) {
-	if (!processing_origin())
-		return;
-	g_rec_mutex_lock(&step_mutex);
-	if (step.script && step.script == calling_script())
-		step.before.mask_changed = TRUE;
-	g_rec_mutex_unlock(&step_mutex);
+	/* the step was opened before, and stays open while the script has the image */
+	if (nde_script_is_origin())
+		g_atomic_int_set(&mask_noted, 1);
 }
 
 void nde_script_step_close(void) {
 	if (!g_atomic_int_get(&step_is_open))
 		return;
 	g_rec_mutex_lock(&step_mutex);
-	close_step(NULL, FALSE);
+	close_step(NULL, FALSE, FALSE);
 	g_rec_mutex_unlock(&step_mutex);
 }
 
@@ -317,7 +354,7 @@ void nde_script_step_close_late(gint item_id, const fits *pre) {
 		return;
 	fits *fit = step.script ? image_of(step.before.item_id) : NULL;
 	const gboolean locked = fit && g_rw_lock_reader_trylock(&fit->rwlock);
-	close_step(item_id == step.before.item_id ? pre : NULL, TRUE);
+	close_step(item_id == step.before.item_id ? pre : NULL, TRUE, FALSE);
 	if (locked)
 		g_rw_lock_reader_unlock(&fit->rwlock);
 	g_rec_mutex_unlock(&step_mutex);
@@ -327,8 +364,9 @@ void nde_script_step_close_to_show(void) {
 	if (!g_atomic_int_get(&step_is_open) || !g_rec_mutex_trylock(&step_mutex))
 		return;
 	fits *fit = step.script ? image_of(step.before.item_id) : NULL;
-	if (fit && g_rw_lock_reader_trylock(&fit->rwlock)) {
-		close_step(NULL, TRUE);
+	/* what the script is doing now is shown when it is ready */
+	if (fit && !step_is_in_use() && g_rw_lock_reader_trylock(&fit->rwlock)) {
+		close_step(NULL, TRUE, TRUE);
 		g_rw_lock_reader_unlock(&fit->rwlock);
 	}
 	g_rec_mutex_unlock(&step_mutex);
@@ -356,6 +394,28 @@ void nde_script_scope_record_args(const char *args_kv) {
 	g_rec_mutex_lock(&step_mutex);
 	struct script *script = calling_script();
 	if (script) {
+		if (script->shown) {
+			/* The step that the args are for is already in the history: go
+			 * on with it, if it is still the last one. */
+			struct before before = { 0 };
+			if (step.script == script)
+				before = step.before;
+			else if (!step.script && script->past)
+				before = ((struct past_step *)script->past->data)->before;
+			if (before.item_id && take_past_step(script, &before)) {
+				if (!step.script) {
+					step.number = ++last_number;
+					step.not_told = FALSE;
+					g_atomic_int_set(&mask_noted, 0);
+				}
+				step.script = script;
+				step.before = before;
+				g_atomic_int_set(&step_is_open, 1);
+			} else {
+				script->untold = TRUE;
+			}
+			script->shown = FALSE;
+		}
 		const gboolean own_step = step.script == script;
 		g_clear_pointer(&script->args, g_free);
 		if (script->untold) {

@@ -135,6 +135,7 @@ typedef enum {
     SLOT_REPLAY,
 } slot_owner_t;
 static slot_owner_t slot_owner = SLOT_FREE;
+static gpointer python_claimer = NULL;   /* SLOT_PYTHON: its processing_origin() */
 
 /* ── Replay owner identity (SLOT_REPLAY) ─────────────────────────────────
 *
@@ -269,9 +270,9 @@ static gpointer worker_thread_main(gpointer user_data G_GNUC_UNUSED) {
 
         /* ── Execute ─────────────────────────────────────────────────── */
 
-        current_job_origin = job->origin;
+        g_atomic_pointer_set(&current_job_origin, job->origin);
         job->result = job->func(job->data);
-        current_job_origin = NULL;
+        g_atomic_pointer_set(&current_job_origin, NULL);
 
         /* ── Publish result ──────────────────────────────────────────── */
 
@@ -560,6 +561,15 @@ gpointer processing_origin(void) {
                                          : g_private_get(&python_comm_tls);
 }
 
+gboolean processing_is_used_by(gpointer script) {
+    if (!script)
+        return FALSE;
+    g_mutex_lock(&queue_mutex);
+    const gboolean claimed = slot_owner == SLOT_PYTHON && python_claimer == script;
+    g_mutex_unlock(&queue_mutex);
+    return claimed || g_atomic_pointer_get(&current_job_origin) == script;
+}
+
 gboolean processing_current_job_from_python(void) {
     /* Meaningful only inside a job.  Outside the worker thread there is no
      * "current job", so answer FALSE rather than exposing a stale value. */
@@ -613,6 +623,7 @@ int claim_thread_for_python(void) {
     }
 
     slot_owner = SLOT_PYTHON;
+    python_claimer = processing_origin();
     g_mutex_unlock(&queue_mutex);
     gui_iface.set_busy(TRUE);
     gui_iface.preview_op_begin();
@@ -624,6 +635,7 @@ void python_releases_thread(void) {
     g_mutex_lock(&queue_mutex);
     if (slot_owner == SLOT_PYTHON) {
         slot_owner = SLOT_FREE;
+        python_claimer = NULL;
         released = TRUE;
     }
     /* A release from the replay's script (slot_owner == SLOT_REPLAY) is the

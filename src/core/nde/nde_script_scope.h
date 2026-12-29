@@ -96,6 +96,9 @@ void     nde_script_step_close_late(gint item_id, const fits *pre);
  * May be called with locks. */
 void     nde_script_step_close_to_show(void);
 
+/* If a step is closed by someone else while its script has the image, what the script
+ * did so far is recorded and another step begins. */
+
 /* The document has been replaced or closed: the open step is void. */
 void     nde_script_document_changed(void);
 

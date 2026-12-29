@@ -133,6 +133,8 @@ void     processing_mark_python_comm_thread (void);
  * submits and in the thread itself; it is NULL if no script is behind them. */
 void     processing_mark_python_comm_thread_of (gpointer script);
 gpointer processing_origin (void);
+/* Whether @script has claimed the thread or one of its jobs is running */
+gboolean processing_is_used_by (gpointer script);
 gboolean processing_current_job_from_python (void);
 
 
