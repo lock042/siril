@@ -27,6 +27,7 @@
 #include "core/siril_log.h"
 #include "io/Astro-TIFF.h"
 #include "io/avi_pipp/avi_writer.h"
+#include "io/fits_keywords.h"
 #include "io/image_format_fits.h"
 #include "io/sequence.h"
 #include "io/ser.h"
@@ -509,7 +510,7 @@ static gpointer export_sequence(gpointer ptr) {
 				/* Sequence frames carry no ICC profile. */
 				(void)icc_msg_given;
 				snprintf(dest, 255, "%s%05d%s", args->basename, i + 1, com.pref.ext);
-				retval = savefits(dest, destfit);
+				retval = savefits_unrelated(dest, destfit);
 				break;
 			case EXPORT_FITSEQ:
 				retval = fitseq_write_image(fitseq_file, destfit, i - skipped);
@@ -517,7 +518,9 @@ static gpointer export_sequence(gpointer ptr) {
 #ifdef HAVE_LIBTIFF
 			case EXPORT_TIFF:
 				snprintf(dest, 255, "%s%05d", args->basename, i + 1);
+				header_exclude_undo_labels(TRUE);
 				gchar *astro_tiff = AstroTiff_build_header(destfit);
+				header_exclude_undo_labels(FALSE);
 				retval = savetif(dest, destfit, 16, astro_tiff, com.pref.copyright, args->tiff_compression, TRUE, TRUE);
 				g_free(astro_tiff);
 				break;

@@ -86,6 +86,9 @@ int internal_read_partial_fits(fitsfile *fptr, unsigned int ry,
 int siril_fits_create_diskfile(fitsfile **fptr, const char *filename, int *status);
 void update_fits_header(fits *fit);
 void save_fits_header(fits *fit);
+/* savefits() for data that does not come from the open image: see
+ * header_exclude_undo_labels() */
+int savefits_unrelated(const char *name, fits *f);
 void report_fits_error(int status);
 
 int check_fits_params(fitsfile *fptr, int *oldbitpix, int *oldnaxis, long *oldnaxes, gboolean relax_dimcheck);

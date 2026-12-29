@@ -867,6 +867,13 @@ int save_fits_unknown_keywords(fits *fit) {
 	return status;
 }
 
+static GPrivate undo_labels_excluded;	// nesting count, for this thread
+
+void header_exclude_undo_labels(gboolean exclude) {
+	int count = GPOINTER_TO_INT(g_private_get(&undo_labels_excluded));
+	g_private_set(&undo_labels_excluded, GINT_TO_POINTER(count + (exclude ? 1 : -1)));
+}
+
 int save_history_keywords(fits *fit) {
 	int status = 0;
 
@@ -876,6 +883,9 @@ int save_history_keywords(fits *fit) {
 			fits_write_history(fit->fptr, (char *)list->data, &status);
 		}
 	}
+
+	if (g_private_get(&undo_labels_excluded))
+		return status;
 
 	status = 0;
 	for (GList *l = g_list_last(com.undo_stack); l; l = l->prev) {
@@ -1401,7 +1411,7 @@ static int keywords_prepare_hook(struct generic_seq_args *arg) {
 	return 0;
 }
 
-static int keywords_image_hook(struct generic_seq_args *arg, int o, int i, fits *fit, rectangle *area, int threads) {
+static int update_frame_keywords(struct generic_seq_args *arg, int i, fits *fit) {
 	struct keywords_data *kargs = (struct keywords_data *)arg->user;
 
 	int retval = updateFITSKeyword(fit, kargs->FITS_key, kargs->newkey, kargs->value, kargs->comment, FALSE, arg->seq->type == SEQ_FITSEQ);
@@ -1418,6 +1428,13 @@ static int keywords_image_hook(struct generic_seq_args *arg, int o, int i, fits 
 		siril_log_warning(_("FITS header of image %d updated\n"), i + 1);
 	}
 	return 0;
+}
+
+static int keywords_image_hook(struct generic_seq_args *arg, int o, int i, fits *fit, rectangle *area, int threads) {
+	header_exclude_undo_labels(TRUE);
+	int retval = update_frame_keywords(arg, i, fit);
+	header_exclude_undo_labels(FALSE);
+	return retval;
 }
 
 static int keywords_finalize_hook(struct generic_seq_args *arg) {

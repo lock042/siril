@@ -29,6 +29,7 @@
 #include "core/siril.h"
 #include "core/siril_log.h"
 #include "io/fits_sequence.h"
+#include "io/fits_keywords.h"
 #include "io/image_format_fits.h"
 
 static int fitseq_write_image_for_writer(struct seqwriter_data *writer, fits *image, int index);
@@ -480,7 +481,10 @@ static int fitseq_write_image_for_writer(struct seqwriter_data *writer, fits *im
 		}
 	}
 
-	return save_opened_fits(image); // warning: will change HDU
+	header_exclude_undo_labels(TRUE);
+	int retval = save_opened_fits(image); // warning: will change HDU
+	header_exclude_undo_labels(FALSE);
+	return retval;
 }
 
 /* expected images (if a frame count is given on creation) MUST be notified in

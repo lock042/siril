@@ -206,7 +206,7 @@ static void file_changed(GFileMonitor *monitor, GFile *file, GFile *other,
 				fits dest = { 0 };
 				gchar *new = replace_ext(filename, com.pref.ext);
 				if (any_to_fits(TYPERAW, filename, &dest, FALSE, !com.pref.force_16bit) ||
-						savefits(new, &dest))
+						savefits_unrelated(new, &dest))
 					siril_log_message(_("Failed to convert %s for live stacking\n"), filename);
 				clearfits(&dest);
 				g_free(new);
@@ -559,7 +559,7 @@ static int add_image_to_sequence(gchar *filename, gchar *target) {
 		int retval = readfits(filename, &fit, NULL, FALSE);
 		if (!retval) {
 			normalize_depth(&fit);
-			retval = savefits(target, &fit);
+			retval = savefits_unrelated(target, &fit);
 		}
 		clearfits(&fit);
 		return retval;
@@ -580,7 +580,7 @@ static int preprocess_image(char *filename, char *target) {
 	ret = prepro_image_hook(&generic, 0, 0, &fit, NULL, com.max_thread);
 	if (!ret) {
 		normalize_depth(&fit);
-		ret = savefits(target, &fit);
+		ret = savefits_unrelated(target, &fit);
 	}
 	clearfits(&fit);
 	if (ret) {
@@ -658,7 +658,7 @@ static gpointer live_stacker(gpointer arg) {
 				retval = debayer_if_needed(TYPEFITS, &fit, TRUE);
 			if (!retval) {
 				normalize_depth(&fit);
-				retval = savefits(target, &fit);
+				retval = savefits_unrelated(target, &fit);
 			}
 			if (!retval) {
 				g_free(filename);
@@ -826,7 +826,7 @@ static gpointer live_stacker(gpointer arg) {
 		gui_iface.clear_star_list();
 		bgnoise_async(&stackparam.result, TRUE);
 
-		if (savefits(result_filename, &stackparam.result)) {
+		if (savefits_unrelated(result_filename, &stackparam.result)) {
 			char *msg = siril_log_error(_("Could not save the stacking result %s, aborting\n"), result_filename);
 			msg[strlen(msg) - 1] = '\0';
 			livestacking_display(msg, FALSE);

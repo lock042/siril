@@ -5242,7 +5242,7 @@ int process_mirrorx_single(int nb){
 	mirrorx(&fit, TRUE);
 
 	int retval = CMD_OK;
-	if (savefits(realname, &fit)) {
+	if (savefits_unrelated(realname, &fit)) {
 		siril_log_error(_("Could not save mirrored image: %s\n"), realname);
 		retval = CMD_ARG_ERROR;
 	}
@@ -12452,7 +12452,7 @@ static int stack_one_seq(struct stacking_configuration *arg) {
 			retval = CMD_GENERIC_ERROR;
 		}
 		g_free(dirname);
-		if (savefits(arg->result_file, &args.result)) {
+		if (savefits_unrelated(arg->result_file, &args.result)) {
 			siril_log_error(_("Could not save the stacking result %s\n"), arg->result_file);
 			retval = CMD_GENERIC_ERROR;
 		}
@@ -12466,7 +12466,7 @@ static int stack_one_seq(struct stacking_configuration *arg) {
 				gchar *low_filename = replace_ext(arg->result_file, new_ext);
 				soper_unscaled_div_ushort_to_float(args.rejmap_low, args.nb_images_to_stack);
 				describe_stack_for_history(&args, &args.rejmap_low->history, TRUE, FALSE);
-				savefits(low_filename, args.rejmap_low);
+				savefits_unrelated(low_filename, args.rejmap_low);
 				g_free(low_filename);
 			} else {
 				char new_ext[30];
@@ -12474,14 +12474,14 @@ static int stack_one_seq(struct stacking_configuration *arg) {
 				gchar *low_filename = replace_ext(arg->result_file, new_ext);
 				soper_unscaled_div_ushort_to_float(args.rejmap_low, args.nb_images_to_stack);
 				describe_stack_for_history(&args, &args.rejmap_low->history, TRUE, TRUE);
-				savefits(low_filename, args.rejmap_low);
+				savefits_unrelated(low_filename, args.rejmap_low);
 				g_free(low_filename);
 
 				sprintf(new_ext, "_high_rejmap%s", com.pref.ext);
 				gchar *high_filename = replace_ext(arg->result_file, new_ext);
 				soper_unscaled_div_ushort_to_float(args.rejmap_high, args.nb_images_to_stack);
 				describe_stack_for_history(&args, &args.rejmap_low->history, TRUE, FALSE);
-				savefits(high_filename, args.rejmap_high);
+				savefits_unrelated(high_filename, args.rejmap_high);
 				g_free(high_filename);
 			}
 		}
@@ -13661,7 +13661,7 @@ int process_rgbcomp(int nb) {
 
 	clearfits(&r); clearfits(&g); clearfits(&b);
 
-	retval = savefits(result_filename, rgbptr);
+	retval = savefits_unrelated(result_filename, rgbptr);
 	siril_log_message(_("Successful RGB composition with metadata accumulate option %s.\n"), do_sum ? "enable" : "disabled");
 	g_free(result_filename);
 	clearfits(rgbptr);
@@ -16134,7 +16134,7 @@ int process_mpp(int nb) {
 	if (!resolved_out) {
 		resolved_out = g_strdup_printf("%s_stacked.fit", seq->seqname);
 	}
-	if (savefits(resolved_out, &stacked)) {
+	if (savefits_unrelated(resolved_out, &stacked)) {
 		siril_log_error(_("pss: failed to save %s\n"), resolved_out);
 		clearfits(&stacked);
 		mpp_run_free(run);
@@ -16296,7 +16296,7 @@ int process_stack_mpp(int nb) {
 	if (!resolved_out) {
 		resolved_out = g_strdup_printf("%s_mpp_stacked.fit", seq->seqname);
 	}
-	if (savefits(resolved_out, &stacked)) {
+	if (savefits_unrelated(resolved_out, &stacked)) {
 		siril_log_error(_("stack_mpp: failed to save %s\n"), resolved_out);
 		clearfits(&stacked);
 		mpp_run_free(run);

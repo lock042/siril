@@ -2351,7 +2351,7 @@ static int astrometry_image_hook(struct generic_seq_args *arg, int o, int i, fit
 		// we don't want to overwrite original files, so we test for symlinks
 		if (is_symlink_file(root))
 			siril_log_debug("Image %s was a symlink, creating a new file to keep original untouched\n", root);
-		status = savefits(root, fit);
+		status = savefits_unrelated(root, fit);
 		if (!status) {
 			siril_log_warning(_("Image %s platesolved and updated\n"), root);
 		} else {

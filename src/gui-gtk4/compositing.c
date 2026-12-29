@@ -2113,7 +2113,7 @@ void on_compositing_save_all_clicked(GtkButton *button, gpointer user_data) {
 			gchar *filename = g_strdup(layers[layer]->selected_filename);
 			gchar *basename = g_path_get_basename(filename);
 			gchar *prepended_filename = g_strdup_printf("comp_%s", basename);
-			retval += savefits(prepended_filename, &layers[layer]->the_fit);
+			retval += savefits_unrelated(prepended_filename, &layers[layer]->the_fit);
 			g_free(prepended_filename);
 			g_free(basename);
 			g_free(filename);

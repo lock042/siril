@@ -595,7 +595,7 @@ int preprocess_given_image(char *file, struct preprocessing_data *args) {
 		g_free(filename);
 		gchar *dest_filename = g_strdup_printf("%s%s%s", args->ppprefix, filename_noext, com.pref.ext);
 		siril_log_message(_("Saving image %s\n"), filename_noext);
-		ret = savefits(dest_filename, &fit);
+		ret = savefits_unrelated(dest_filename, &fit);
 		free(filename_noext);
 		g_free(dest_filename);
 		clearfits(&fit);

@@ -1437,7 +1437,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 			if (fit->orig_bitpix == BYTE_IMG || fit->orig_bitpix == SHORT_IMG ||
 					fit->orig_bitpix == USHORT_IMG || fit->orig_bitpix == FLOAT_IMG)
 				fit->bitpix = fit->orig_bitpix;
-			writer_retval = savefits(dest, fit);
+			writer_retval = savefits_unrelated(dest, fit);
 			free(dest);
 			if (fit->rx != com.seq.rx || fit->ry != com.seq.ry) {
 				// Mark the sequence as variable

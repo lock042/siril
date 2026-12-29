@@ -2270,6 +2270,13 @@ static int write_pix_chunked(fitsfile *fptr, int datatype, void *buf,
 	return *status;
 }
 
+int savefits_unrelated(const char *name, fits *f) {
+	header_exclude_undo_labels(TRUE);
+	int retval = savefits(name, f);
+	header_exclude_undo_labels(FALSE);
+	return retval;
+}
+
 int save_opened_fits(fits *f) {
 	BYTE *data8;
 	size_t i, pixel_count;
@@ -4207,7 +4214,7 @@ int save_mask_fits(int rx, int ry, float *buffer, const gchar *name) {
 int save_drizzle_weights(const char *name, fits *counts, int bitpix) {
 	if (bitpix == FLOAT_IMG) {
 		counts->bitpix = FLOAT_IMG;
-		return savefits(name, counts);
+		return savefits_unrelated(name, counts);
 	}
 	if (bitpix != BYTE_IMG && bitpix != USHORT_IMG)
 		return 1;

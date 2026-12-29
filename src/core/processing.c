@@ -722,7 +722,7 @@ int generic_save(struct generic_seq_args *args, int out_index, int in_index, fit
 			char *dest = fit_sequence_get_image_filename_prefixed(args->seq,
 					args->new_seq_prefix, in_index);
 			fit->bitpix = fit->orig_bitpix;
-			int retval = savefits(dest, fit);
+			int retval = savefits_unrelated(dest, fit);
 			free(dest);
 			return retval;
 		}
@@ -828,7 +828,7 @@ int multi_save(struct generic_seq_args *args, int out_index, int in_index, fits 
 	} else {
 		for (int i = 0 ; i < n ; i++) {
 			char *dest = fit_sequence_get_image_filename_prefixed(args->seq, multi_args->prefixes[i], in_index);
-			retval |= savefits(dest, multi_data->images[i]);
+			retval |= savefits_unrelated(dest, multi_data->images[i]);
 			free(dest);
 		}
 	}

@@ -68,6 +68,12 @@ struct keywords_data {
 int save_fits_keywords(fits *fit);
 int save_fits_unknown_keywords(fits *fit);
 int save_history_keywords(fits *fit);
+/* The labels of the open image's undo stack are written as HISTORY into every
+ * header saved, which is right for that image and for whatever is derived from
+ * it.  Bracket with TRUE / FALSE the writing of anything else (a sequence
+ * frame, a stack, a file read from disk) to leave them out.  Counted, so it
+ * nests; per thread, so it must be set on the thread that writes. */
+void header_exclude_undo_labels(gboolean exclude);
 int save_wcs_keywords(fits *fit);
 void read_fits_date_obs_header(fits *fit);
 int read_fits_keywords(fits *fit);
