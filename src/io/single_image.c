@@ -22,6 +22,7 @@
 #include "algos/statistics.h"
 #include "core/gui_iface.h"
 #include "core/icc_profile.h"
+#include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_replay.h"
 #include "core/processing.h"
@@ -85,7 +86,8 @@ void reset_current_single(void) {
 		cmsCloseProfile(profile);
 
 	/* Provenance dies with the document (it persists only in a FLIS file).
-	 * This clears uniq->nde_history under its own lock. */
+	 * This clears uniq->nde_history and uniq->nde_checkpoints, each under its
+	 * own lock. */
 	nde_history_attach(NULL);
 
 	if (uniq->layers) {
@@ -120,9 +122,7 @@ void reset_current_single(void) {
 
 void release_current_single(void) {
 	reset_current_single();
-	single *uniq = com.uniq;
-	com.uniq = NULL;
-	free(uniq);
+	free(nde_checkpoint_detach_current());
 }
 
 /* free_image_data_gui moved to gui/gui_iface_impl.c */
@@ -352,7 +352,7 @@ int create_uniq_from_gfit(char *filename, gboolean exists, const char *origin) {
 	/* Most callers have closed the previous image, but not pixel math. */
 	reset_current_single();
 	if (!com.uniq)
-		com.uniq = calloc(1, sizeof(single));
+		nde_checkpoint_attach_current(calloc(1, sizeof(single)));
 	if (!com.uniq) {
 		PRINT_ALLOC_ERR;
 		return -1;

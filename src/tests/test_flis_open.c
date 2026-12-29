@@ -70,6 +70,7 @@ Test(flis_open, readfits_dispatches_flis_files_to_load_flis) {
 	 * readfits has somewhere to write to (the FLIS dispatch in readfits
 	 * requires fit == gfit). */
 	flis_free_layers(com.uniq);
+	nde_checkpoint_purge();
 	free(com.uniq); com.uniq = NULL;
 	gfit = calloc(1, sizeof(fits));
 	cr_assert_eq(readfits(tmppath, gfit, NULL, FALSE), 0);
@@ -174,6 +175,7 @@ Test(flis_open, save_flis_preserves_layers_with_fit_extension) {
 	/* Round-trip through readfits — the FLIS=T header is the signal,
 	 * not the extension.  Both layers should come back. */
 	flis_free_layers(com.uniq);
+	nde_checkpoint_purge();
 	free(com.uniq); com.uniq = NULL;
 	gfit = calloc(1, sizeof(fits));
 	cr_assert_eq(readfits(fit_path, gfit, NULL, FALSE), 0);
@@ -198,6 +200,7 @@ Test(flis_open, promote_then_save_then_readfits_roundtrip) {
 
 	cr_assert_eq(save_flis(tmppath), 0);
 	flis_free_layers(com.uniq);
+	nde_checkpoint_purge();
 	free(com.uniq); com.uniq = NULL;
 	gfit = calloc(1, sizeof(fits));
 

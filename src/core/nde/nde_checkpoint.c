@@ -19,13 +19,15 @@
  */
 
 /*
- * NDE checkpoint tables — baselines per layer item and barrier output
+ * NDE checkpoint tables of the loaded image (com.uniq->nde_checkpoints, freed
+ * with it; no image, no tables) — baselines per layer item and barrier output
  * checkpoints per record.  Since convergence phase C1
  * (nde-convergence-plan.md) the pixel payloads live in the shared
  * refcounted snapshot store (nde_snapstore.[ch]); this module only OWNS
  * references and keys them.  The public API is unchanged from phase 2.
  *
- * Locking: cp_mutex guards the two tables and is a strict LEAF — but
+ * Locking: cp_mutex guards the tables, and com.uniq while they are looked up
+ * (hence nde_checkpoint_attach_current() and _detach_current()), and is a strict LEAF — but
  * nde_snap_unref() may take the snapstore's own leaf mutex, so releases
  * follow the STEAL-THEN-UNREF pattern: detach the reference under
  * cp_mutex, unref after unlocking.  Snapshot creation/reading (swap I/O)
@@ -53,16 +55,70 @@
 /* ======================================================================= */
 
 static GMutex      cp_mutex;
-static GHashTable *cp_table;    /* item_id (GINT_TO_POINTER) -> nde_snap* (ref held) */
-static GHashTable *out_table;   /* gint64* (owned key) -> nde_snap* (ref held) */
 
-static void cp_tables_ensure_locked(void) {
-	if (!cp_table)
-		cp_table = g_hash_table_new_full(g_direct_hash, g_direct_equal,
-		                                 NULL, NULL /* values unref'd manually */);
-	if (!out_table)
-		out_table = g_hash_table_new_full(g_int64_hash, g_int64_equal,
-		                                  g_free, NULL /* values unref'd manually */);
+struct nde_checkpoints {
+	GHashTable *baselines;  /* item_id (GINT_TO_POINTER) -> nde_snap* (ref held) */
+	GHashTable *outputs;    /* gint64* (owned key) -> nde_snap* (ref held) */
+	/* Items whose baseline could not be stored and the user has been told so —
+	 * once per item per document, not once per operation (every later
+	 * operation on the item retries and fails the same way, or is refused by
+	 * the history guard). */
+	GHashTable *warned;     /* item_id (GINT_TO_POINTER) set */
+};
+
+/* The loaded image's tables; NULL when it has none, or when there is no image. */
+static struct nde_checkpoints *tables_locked(void) {
+	return com.uniq ? com.uniq->nde_checkpoints : NULL;
+}
+
+/* Same, created if missing; NULL only when there is no image. */
+static struct nde_checkpoints *tables_ensure_locked(void) {
+	if (!com.uniq)
+		return NULL;
+	if (!com.uniq->nde_checkpoints) {
+		struct nde_checkpoints *t = g_new0(struct nde_checkpoints, 1);
+		t->baselines = g_hash_table_new(g_direct_hash, g_direct_equal);
+		t->outputs = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
+		/* the values of both are unref'd by hand, outside the lock */
+		t->warned = g_hash_table_new(g_direct_hash, g_direct_equal);
+		com.uniq->nde_checkpoints = t;
+	}
+	return com.uniq->nde_checkpoints;
+}
+
+static nde_snap *baseline_locked(gint item_id) {
+	struct nde_checkpoints *t = tables_locked();
+	return t ? g_hash_table_lookup(t->baselines, GINT_TO_POINTER(item_id)) : NULL;
+}
+
+static nde_snap *output_locked(gint64 record_id) {
+	struct nde_checkpoints *t = tables_locked();
+	return t ? g_hash_table_lookup(t->outputs, &record_id) : NULL;
+}
+
+/* Takes the tables out of the loaded image; for tables_free() once unlocked. */
+static struct nde_checkpoints *tables_steal_locked(void) {
+	struct nde_checkpoints *t = tables_locked();
+	if (t)
+		com.uniq->nde_checkpoints = NULL;
+	return t;
+}
+
+static void tables_free(struct nde_checkpoints *t) {
+	if (!t)
+		return;
+	GHashTableIter it;
+	gpointer v;
+	g_hash_table_iter_init(&it, t->baselines);
+	while (g_hash_table_iter_next(&it, NULL, &v))
+		nde_snap_unref(v);
+	g_hash_table_iter_init(&it, t->outputs);
+	while (g_hash_table_iter_next(&it, NULL, &v))
+		nde_snap_unref(v);
+	g_hash_table_destroy(t->baselines);
+	g_hash_table_destroy(t->outputs);
+	g_hash_table_destroy(t->warned);
+	g_free(t);
 }
 
 /* @pix as the value of @item_id AS THINGS STAND: where the layer is right now
@@ -89,19 +145,11 @@ static nde_state state_here(const fits *pix, gint item_id) {
 /* Baselines                                                               */
 /* ======================================================================= */
 
-/* Items whose baseline could not be stored and the user has been told so —
- * once per item per document, not once per operation (every later operation
- * on the item retries and fails the same way, or is refused by the history
- * guard).  Its own leaf lock: it is touched with nothing else held. */
-static GMutex      warned_mutex;
-static GHashTable *warned_items;   /* item_id (GINT_TO_POINTER) set */
-
 static void warn_baseline_failed(gint item_id) {
-	g_mutex_lock(&warned_mutex);
-	if (!warned_items)
-		warned_items = g_hash_table_new(g_direct_hash, g_direct_equal);
-	gboolean first = g_hash_table_add(warned_items, GINT_TO_POINTER(item_id));
-	g_mutex_unlock(&warned_mutex);
+	g_mutex_lock(&cp_mutex);
+	struct nde_checkpoints *t = tables_ensure_locked();
+	gboolean first = t && g_hash_table_add(t->warned, GINT_TO_POINTER(item_id));
+	g_mutex_unlock(&cp_mutex);
 	if (!first)
 		return;
 	flis_layer_t *lay = item_id >= 0 ? flis_layer_get_by_id(item_id) : NULL;
@@ -115,10 +163,11 @@ static void warn_baseline_failed(gint item_id) {
 }
 
 void nde_checkpoint_notice_reset(void) {
-	g_mutex_lock(&warned_mutex);
-	if (warned_items)
-		g_hash_table_remove_all(warned_items);
-	g_mutex_unlock(&warned_mutex);
+	g_mutex_lock(&cp_mutex);
+	struct nde_checkpoints *t = tables_locked();
+	if (t)
+		g_hash_table_remove_all(t->warned);
+	g_mutex_unlock(&cp_mutex);
 }
 
 void nde_checkpoint_baseline_ensure(const fits *pre, gint item_id) {
@@ -129,12 +178,12 @@ void nde_checkpoint_baseline_ensure(const fits *pre, gint item_id) {
 void nde_checkpoint_baseline_ensure_at(const nde_state *pre, gint item_id) {
 	if (!pre || !pre->pix)
 		return;
-	/* Fast path: bail without any copy if a baseline already exists. */
+	/* Fast path: bail without any copy if a baseline already exists, or if
+	 * there is no image (a sequence frame) and so nowhere to keep one. */
 	g_mutex_lock(&cp_mutex);
-	gboolean exists = cp_table &&
-	    g_hash_table_contains(cp_table, GINT_TO_POINTER(item_id));
+	gboolean done = !com.uniq || baseline_locked(item_id);
 	g_mutex_unlock(&cp_mutex);
-	if (exists)
+	if (done)
 		return;
 
 	/* A baseline is the item's ORIGIN: only pixels with no history behind
@@ -163,13 +212,13 @@ void nde_checkpoint_baseline_ensure_at(const nde_state *pre, gint item_id) {
 	/* Re-check under the lock: first writer keeps its snapshot — the
 	 * baseline must reflect the pre-FIRST-op pixels. */
 	g_mutex_lock(&cp_mutex);
-	cp_tables_ensure_locked();
-	if (g_hash_table_contains(cp_table, GINT_TO_POINTER(item_id))) {
+	struct nde_checkpoints *t = tables_ensure_locked();
+	if (!t || g_hash_table_contains(t->baselines, GINT_TO_POINTER(item_id))) {
 		g_mutex_unlock(&cp_mutex);
 		nde_snap_unref(s);
 		return;
 	}
-	g_hash_table_insert(cp_table, GINT_TO_POINTER(item_id), s);
+	g_hash_table_insert(t->baselines, GINT_TO_POINTER(item_id), s);
 	g_mutex_unlock(&cp_mutex);
 
 	nde_retention_enforce();   /* outside the lock; reclaims cache only */
@@ -184,18 +233,17 @@ void nde_checkpoint_baseline_ensure_at(const nde_state *pre, gint item_id) {
 void nde_checkpoint_rebind_item(gint from_item, gint to_item) {
 	GPtrArray *retag = g_ptr_array_new();
 	g_mutex_lock(&cp_mutex);
-	if (cp_table) {
-		nde_snap *s = g_hash_table_lookup(cp_table, GINT_TO_POINTER(from_item));
-		if (s && !g_hash_table_contains(cp_table, GINT_TO_POINTER(to_item))) {
-			g_hash_table_steal(cp_table, GINT_TO_POINTER(from_item));
-			g_hash_table_insert(cp_table, GINT_TO_POINTER(to_item), s);
+	struct nde_checkpoints *t = tables_locked();
+	if (t) {
+		nde_snap *s = baseline_locked(from_item);
+		if (s && !baseline_locked(to_item)) {
+			g_hash_table_steal(t->baselines, GINT_TO_POINTER(from_item));
+			g_hash_table_insert(t->baselines, GINT_TO_POINTER(to_item), s);
 			g_ptr_array_add(retag, s);
 		}
-	}
-	if (out_table) {
 		GHashTableIter it;
 		gpointer k, v;
-		g_hash_table_iter_init(&it, out_table);
+		g_hash_table_iter_init(&it, t->outputs);
 		while (g_hash_table_iter_next(&it, &k, &v))
 			g_ptr_array_add(retag, v);
 	}
@@ -215,15 +263,14 @@ void nde_checkpoint_rebind_item(gint from_item, gint to_item) {
 void nde_checkpoint_place_item(gint item_id, gint pos_x, gint pos_y) {
 	GPtrArray *snaps = g_ptr_array_new();
 	g_mutex_lock(&cp_mutex);
-	if (cp_table) {
-		nde_snap *s = g_hash_table_lookup(cp_table, GINT_TO_POINTER(item_id));
+	struct nde_checkpoints *t = tables_locked();
+	if (t) {
+		nde_snap *s = baseline_locked(item_id);
 		if (s)
 			g_ptr_array_add(snaps, s);
-	}
-	if (out_table) {
 		GHashTableIter it;
 		gpointer k, v;
-		g_hash_table_iter_init(&it, out_table);
+		g_hash_table_iter_init(&it, t->outputs);
 		while (g_hash_table_iter_next(&it, &k, &v))
 			g_ptr_array_add(snaps, v);
 	}
@@ -247,21 +294,20 @@ void nde_checkpoint_baseline_adopt(const nde_state *src, gint item_id) {
 	if (!s)
 		return;
 	nde_snap_set_tag(s, item_id, 0, TRUE);
-	nde_snap *old = NULL;
+	nde_snap *old = s;   /* dropped again if there is no image to keep it */
 	g_mutex_lock(&cp_mutex);
-	cp_tables_ensure_locked();
-	old = g_hash_table_lookup(cp_table, GINT_TO_POINTER(item_id));
-	if (old)
-		g_hash_table_steal(cp_table, GINT_TO_POINTER(item_id));
-	g_hash_table_insert(cp_table, GINT_TO_POINTER(item_id), s);
+	struct nde_checkpoints *t = tables_ensure_locked();
+	if (t) {
+		old = baseline_locked(item_id);
+		g_hash_table_insert(t->baselines, GINT_TO_POINTER(item_id), s);
+	}
 	g_mutex_unlock(&cp_mutex);
 	nde_snap_unref(old);   /* on-disk baseline is authoritative on load */
 }
 
 nde_state *nde_checkpoint_baseline_get(gint item_id) {
 	g_mutex_lock(&cp_mutex);
-	nde_snap *s = cp_table ?
-	    g_hash_table_lookup(cp_table, GINT_TO_POINTER(item_id)) : NULL;
+	nde_snap *s = baseline_locked(item_id);
 	if (s)
 		nde_snap_ref(s);   /* atomic — no snapstore lock */
 	g_mutex_unlock(&cp_mutex);
@@ -278,8 +324,7 @@ nde_state *nde_checkpoint_baseline_get(gint item_id) {
  * value, not a second thing to keep in step with it. */
 gboolean nde_checkpoint_baseline_position(gint item_id, gint *pos_x, gint *pos_y) {
 	g_mutex_lock(&cp_mutex);
-	nde_snap *s = cp_table ?
-	    g_hash_table_lookup(cp_table, GINT_TO_POINTER(item_id)) : NULL;
+	nde_snap *s = baseline_locked(item_id);
 	gboolean has = s && nde_snap_position(s, pos_x, pos_y);
 	g_mutex_unlock(&cp_mutex);
 	return has;
@@ -291,8 +336,7 @@ gboolean nde_checkpoint_baseline_has_position(gint item_id) {
 
 gboolean nde_checkpoint_baseline_exists(gint item_id) {
 	g_mutex_lock(&cp_mutex);
-	gboolean e = cp_table &&
-	    g_hash_table_contains(cp_table, GINT_TO_POINTER(item_id));
+	gboolean e = baseline_locked(item_id) != NULL;
 	g_mutex_unlock(&cp_mutex);
 	return e;
 }
@@ -313,9 +357,14 @@ static void output_insert(const nde_state *src, gint64 record_id, gint item_id) 
 	nde_snap *old = NULL;
 	gpointer old_key = NULL;
 	g_mutex_lock(&cp_mutex);
-	cp_tables_ensure_locked();
-	g_hash_table_steal_extended(out_table, &record_id, &old_key, (gpointer *)&old);
-	g_hash_table_insert(out_table, key, s);
+	struct nde_checkpoints *t = tables_ensure_locked();
+	if (t) {
+		g_hash_table_steal_extended(t->outputs, &record_id, &old_key, (gpointer *)&old);
+		g_hash_table_insert(t->outputs, key, s);
+	} else {   /* no image to keep it */
+		old_key = key;
+		old = s;
+	}
 	g_mutex_unlock(&cp_mutex);
 	g_free(old_key);
 	nde_snap_unref(old);   /* NULL-safe */
@@ -336,7 +385,7 @@ void nde_checkpoint_output_adopt(const nde_state *src, gint64 record_id, gint it
 
 nde_state *nde_checkpoint_output_get(gint64 record_id) {
 	g_mutex_lock(&cp_mutex);
-	nde_snap *s = out_table ? g_hash_table_lookup(out_table, &record_id) : NULL;
+	nde_snap *s = output_locked(record_id);
 	if (s)
 		nde_snap_ref(s);
 	g_mutex_unlock(&cp_mutex);
@@ -349,7 +398,7 @@ nde_state *nde_checkpoint_output_get(gint64 record_id) {
 
 gboolean nde_checkpoint_output_exists(gint64 record_id) {
 	g_mutex_lock(&cp_mutex);
-	gboolean e = out_table && g_hash_table_contains(out_table, &record_id);
+	gboolean e = output_locked(record_id) != NULL;
 	g_mutex_unlock(&cp_mutex);
 	return e;
 }
@@ -377,8 +426,9 @@ void nde_checkpoint_output_drop(gint64 record_id) {
 	nde_snap *old = NULL;
 	gpointer old_key = NULL;
 	g_mutex_lock(&cp_mutex);
-	if (out_table)
-		g_hash_table_steal_extended(out_table, &record_id, &old_key, (gpointer *)&old);
+	struct nde_checkpoints *t = tables_locked();
+	if (t)
+		g_hash_table_steal_extended(t->outputs, &record_id, &old_key, (gpointer *)&old);
 	g_mutex_unlock(&cp_mutex);
 	g_free(old_key);
 	nde_snap_unref(old);
@@ -393,13 +443,12 @@ gint64 nde_checkpoint_bytes(void) {
 	g_mutex_lock(&cp_mutex);
 	GHashTableIter it;
 	gpointer k, v;
-	if (cp_table) {
-		g_hash_table_iter_init(&it, cp_table);
+	struct nde_checkpoints *t = tables_locked();
+	if (t) {
+		g_hash_table_iter_init(&it, t->baselines);
 		while (g_hash_table_iter_next(&it, &k, &v))
 			total += nde_snap_size(v);
-	}
-	if (out_table) {
-		g_hash_table_iter_init(&it, out_table);
+		g_hash_table_iter_init(&it, t->outputs);
 		while (g_hash_table_iter_next(&it, &k, &v))
 			total += nde_snap_size(v);
 	}
@@ -415,20 +464,19 @@ void nde_checkpoint_drop(gint item_id) {
 	GPtrArray *doomed = g_ptr_array_new();
 	GPtrArray *doomed_keys = g_ptr_array_new_with_free_func(g_free);
 	g_mutex_lock(&cp_mutex);
-	if (cp_table) {
-		nde_snap *s = g_hash_table_lookup(cp_table, GINT_TO_POINTER(item_id));
+	struct nde_checkpoints *t = tables_locked();
+	if (t) {
+		nde_snap *s = baseline_locked(item_id);
 		if (s) {
-			g_hash_table_steal(cp_table, GINT_TO_POINTER(item_id));
+			g_hash_table_steal(t->baselines, GINT_TO_POINTER(item_id));
 			g_ptr_array_add(doomed, s);
 		}
-	}
-	if (out_table) {
 		/* Output checkpoints of the dying layer die with it.  The owning
 		 * item is carried in the snapstore tag, set before insertion and
 		 * immutable afterwards — safe to read here. */
 		GHashTableIter it;
 		gpointer k, v;
-		g_hash_table_iter_init(&it, out_table);
+		g_hash_table_iter_init(&it, t->outputs);
 		while (g_hash_table_iter_next(&it, &k, &v)) {
 			nde_snap *s = v;
 			gint tag_item;
@@ -450,29 +498,26 @@ void nde_checkpoint_purge(void) {
 	/* A new document explains itself once; it must not stay silent because a
 	 * previous one already hit the limit. */
 	nde_retention_notice_reset();
-	GHashTable *t1 = NULL, *t2 = NULL;
 	g_mutex_lock(&cp_mutex);
-	t1 = cp_table;
-	cp_table = NULL;
-	t2 = out_table;
-	out_table = NULL;
+	struct nde_checkpoints *t = tables_steal_locked();
 	g_mutex_unlock(&cp_mutex);
-	if (t1) {
-		GHashTableIter it;
-		gpointer k, v;
-		g_hash_table_iter_init(&it, t1);
-		while (g_hash_table_iter_next(&it, &k, &v))
-			nde_snap_unref(v);
-		g_hash_table_destroy(t1);
-	}
-	if (t2) {
-		GHashTableIter it;
-		gpointer k, v;
-		g_hash_table_iter_init(&it, t2);
-		while (g_hash_table_iter_next(&it, &k, &v))
-			nde_snap_unref(v);
-		g_hash_table_destroy(t2);
-	}
+	tables_free(t);
+}
+
+void nde_checkpoint_attach_current(single *uniq) {
+	g_mutex_lock(&cp_mutex);
+	com.uniq = uniq;
+	g_mutex_unlock(&cp_mutex);
+}
+
+single *nde_checkpoint_detach_current(void) {
+	g_mutex_lock(&cp_mutex);
+	struct nde_checkpoints *t = tables_steal_locked();
+	single *uniq = com.uniq;
+	com.uniq = NULL;
+	g_mutex_unlock(&cp_mutex);
+	tables_free(t);
+	return uniq;
 }
 
 gint nde_checkpoint_active_item_id(void) {

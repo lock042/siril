@@ -35,6 +35,7 @@ fits *gfit;
 
 static void setup(void) {
 	memset(&com, 0, sizeof(com));
+	com.uniq = g_new0(single, 1);
 	com.max_thread = 1;
 	com.pref.swap_dir = g_strdup(g_get_tmp_dir());
 	com.pref.nde_disk_dir = g_strdup(g_get_tmp_dir());   /* one tier, never ~/.cache */
@@ -45,6 +46,7 @@ static void setup(void) {
 
 static void teardown(void) {
 	nde_checkpoint_purge();
+	g_clear_pointer(&com.uniq, g_free);
 	nde_snapstore_pool_purge();
 	g_free(com.pref.swap_dir);
 	com.pref.swap_dir = NULL;
@@ -166,7 +168,6 @@ Test(nde_retention, the_cache_is_spent_before_the_budget_is_broken) {
  * mask precedes everything it masked), which is exactly what the age rule
  * used to pick first. */
 Test(nde_retention, a_pinned_mask_state_is_never_evicted) {
-	com.uniq = g_new0(single, 1);
 	nde_record *rec = nde_record_new();
 	rec->op_id = g_strdup("image.asinh");
 	rec->op_version = 1;
@@ -194,8 +195,6 @@ Test(nde_retention, a_pinned_mask_state_is_never_evicted) {
 
 	for (int i = 0; i < 5; i++) { clearfits(p[i]); free(p[i]); }
 	nde_history_attach(NULL);
-	g_free(com.uniq);
-	com.uniq = NULL;
 }
 
 /* A baseline is where a chain starts; a barrier's checkpoint is the only thing

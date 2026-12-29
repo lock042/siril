@@ -23,6 +23,7 @@
 #include "algos/siril_wcs.h"
 #include "algos/star_finder.h"
 #include "core/gui_iface.h"
+#include "core/nde/nde_checkpoint.h"
 #include "core/proto.h"
 #include "core/siril_log.h"
 #include "drizzle/cdrizzleutil.h"
@@ -1816,7 +1817,7 @@ static void paint_mpp_ref_frame_into_gfit(const int32_t *src, int rows, int cols
 	/* Replace com.uniq so display_filename surfaces "REFERENCE IMAGE"
 	 * rather than the original sequence frame name. */
 	if (!com.uniq)
-		com.uniq = calloc(1, sizeof(single));
+		nde_checkpoint_attach_current(calloc(1, sizeof(single)));
 	if (com.uniq) {
 		com.uniq->filename  = strdup(_("REFERENCE IMAGE"));
 		com.uniq->comment   = strdup(_("Multipoint analysis reference frame (mono luminance)"));

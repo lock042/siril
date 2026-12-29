@@ -598,6 +598,10 @@ typedef struct {
 	 * which guards it with its own leaf mutex. */
 	struct nde_history *nde_history;
 
+	/* Stored pixels its history restarts from (nde_checkpoint.[ch], which
+	 * guards them with a mutex of its own).  NULL until there are some. */
+	struct nde_checkpoints *nde_checkpoints;
+
 	/* history of operations, for the FITS header and the undo feature.  They
 	 * belong to this image and are freed with it.  Outside undo.c, read them
 	 * with undo_get_stack(), which allows for no image being loaded. */

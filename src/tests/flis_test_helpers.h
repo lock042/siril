@@ -28,6 +28,7 @@
 #include <glib.h>
 #include <glib/gstdio.h>
 
+#include "core/nde/nde_checkpoint.h"
 #include "core/siril.h"
 #include "core/undo.h"
 #include "io/flis_compose.h"
@@ -61,6 +62,7 @@ static inline void flis_test_cleanup_com(void) {
 	gfit = NULL;
 	if (com.uniq) {
 		undo_flush();
+		nde_checkpoint_purge();
 		if (com.uniq->layers) flis_free_layers(com.uniq);
 		if (com.uniq->groups) flis_free_groups(com.uniq);
 		g_free(com.uniq->filename);

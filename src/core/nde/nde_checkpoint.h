@@ -30,6 +30,9 @@
  * (−1 = plain single image), snapshotted to a delete-on-close swap file so
  * the working set stays out of RAM, exactly like the undo swap cache.
  *
+ * The checkpoints belong to the loaded image (com.uniq) and go with it.  When
+ * there is none — a sequence frame is displayed — storing does nothing.
+ *
  * Keyed by layer item_id.  A baseline is taken ONCE, at the first capture
  * touching that item — later ensure() calls are cheap no-ops, so the stored
  * pixels always reflect the pre-FIRST-op state (never a later intermediate).
@@ -50,6 +53,7 @@
 #include <glib.h>
 
 #include "core/nde/nde_state.h"
+#include "core/siril.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -126,6 +130,15 @@ void nde_checkpoint_drop(gint item_id);
 
 /** Drop every checkpoint (document closed / new document loaded). */
 void nde_checkpoint_purge(void);
+
+/** Set com.uniq, which must be NULL, to a newly allocated image, so that a thread
+ *  looking a checkpoint up sees either no image or a complete one. */
+void nde_checkpoint_attach_current(single *uniq);
+
+/** Drop every checkpoint and set com.uniq to NULL, in one step with respect to
+ *  the threads that may be looking a checkpoint up.  Returns what com.uniq was,
+ *  for release_current_single() to free: nobody else should call this. */
+single *nde_checkpoint_detach_current(void);
 
 /** Forget which items were told their baseline could not be stored, so the
  *  next document warns afresh.  Called from nde_retention_notice_reset(). */

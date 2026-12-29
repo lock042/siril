@@ -28,6 +28,7 @@
 #include "core/icc_profile.h"
 #include "core/nde/nde_history.h"
 #include "core/OS_utils.h"
+#include "core/nde/nde_checkpoint.h"
 #include "core/proto.h"
 #include "core/siril.h"
 #include "core/siril_date.h"
@@ -153,7 +154,7 @@ gpointer stack_function_handler(gpointer p) {
 		 * also close and reopen everything in the GUI, which is quite slow */
 		reset_current_single();
 		if (!com.uniq)
-			com.uniq = calloc(1, sizeof(single));
+			nde_checkpoint_attach_current(calloc(1, sizeof(single)));
 		com.uniq->comment = strdup(_("Stacking result image"));
 		com.uniq->chans = gfit->naxes[2];
 		com.uniq->fit = gfit;

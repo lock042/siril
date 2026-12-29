@@ -209,15 +209,42 @@ Test(image_lifetime, two_images_have_their_own_stacks) {
 	com.uniq->fit = gfit;
 	com.uniq->chans = 1;
 	single *second = com.uniq;
-	cr_expect(!is_undo_available());
+	assert_no_past();
 	cr_assert_eq(undo_save_state(gfit, "second"), 0);
+	gfit->data[0] = 4242;
+	nde_checkpoint_baseline_ensure(gfit, NDE_ITEM_IMAGE);
+	cr_expect_eq(baseline_value(), 4242);
 	cr_expect_eq(g_list_length(undo_get_stack(UNDO)), 1);
 
 	com.uniq = first;
 	cr_expect_eq(g_list_length(undo_get_stack(UNDO)), 2);
+	cr_expect_eq(baseline_value(), 100);
 	release_current_single();
 	com.uniq = second;
+	cr_expect_eq(baseline_value(), 4242);
 	cr_expect_eq(g_list_length(undo_get_stack(UNDO)), 1);
+}
+
+/* A sequence frame has no document: what an operation on it would store must
+ * not wait for the next image */
+Test(image_lifetime, nothing_is_stored_without_an_image) {
+	fill_gfit(300);
+	nde_state st = { .pix = gfit };
+	nde_checkpoint_baseline_ensure(gfit, NDE_ITEM_IMAGE);
+	nde_checkpoint_baseline_adopt(&st, NDE_ITEM_IMAGE);
+	nde_checkpoint_output_store(gfit, 3, NDE_ITEM_IMAGE);
+	nde_checkpoint_output_drop(3);
+	nde_checkpoint_drop(NDE_ITEM_IMAGE);
+	nde_checkpoint_rebind_item(NDE_ITEM_IMAGE, 1);
+	nde_checkpoint_place_item(1, 0, 0);
+	nde_checkpoint_purge();
+	cr_expect_eq(nde_checkpoint_bytes(), 0);
+	cr_expect_null(nde_checkpoint_baseline_get(NDE_ITEM_IMAGE));
+	cr_expect_null(nde_checkpoint_output_get(3));
+
+	open_image(100);
+	cr_expect(!nde_checkpoint_output_exists(3));
+	assert_new_image(100);
 }
 
 /* ---- ways an image is replaced ---- */

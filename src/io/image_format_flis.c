@@ -3388,7 +3388,7 @@ int load_flis(const gchar *filename) {
      * Populate com.uniq
      * ---------------------------------------------------------------- */
     if (!com.uniq)
-        com.uniq = g_new0(single, 1);
+        nde_checkpoint_attach_current(g_new0(single, 1));
     else {
         undo_flush();	/* those states are of the layers being replaced */
         flis_free_layers(com.uniq);
