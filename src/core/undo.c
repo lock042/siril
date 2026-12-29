@@ -1209,7 +1209,6 @@ int undo_display_data(int dir) {
 	case UNDO:
 		if (is_undo_available()) {
 			// Avoid any issues with ROI or preview
-			gboolean preview_was_active = gui_iface.is_preview_active();
 			historic *top = (historic *) com.uniq->undo_stack->data;
 			/* The ROI is a rectangle, not a buffer, so it survives an undo
 			 * that leaves the geometry alone — there is nothing to
@@ -1219,13 +1218,13 @@ int undo_display_data(int dir) {
 					&& gfit->ry == top->ry
 					&& gfit->naxes[2] == top->nchans);
 
-			/* hide_preview() and clear_roi() write gfit and reach
+			/* preview_op_begin() and clear_roi() write gfit and reach
 			 * notify_gfit_data_modified(), which takes gfit->rwlock. They
 			 * MUST run with no gfit lock held — otherwise the same thread
 			 * re-entering the lock self-deadlocks (silently, since GLib's
 			 * GRWLock makes recursive lock UB and Linux pthread_rwlock
 			 * blocks indefinitely). */
-			gui_iface.hide_preview();
+			gui_iface.preview_op_begin();
 			if (!roi_survives)
 				gui_iface.clear_roi();
 
@@ -1253,6 +1252,7 @@ int undo_display_data(int dir) {
 			if (undo_push_counterpart_to(&com.uniq->redo_stack, gfit, top)) {
 				g_rw_lock_writer_unlock(&locked->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
+				gui_iface.preview_op_end(FALSE);
 				return 1;
 			}
 			/* the counterpart inherits the provenance coupling so a later
@@ -1301,13 +1301,7 @@ int undo_display_data(int dir) {
 			 * mask vport buffer needs refreshing. */
 			gui_iface.redraw_mask_idle(FALSE);
 			gui_iface.update_mask_enable(gfit->mask_active);
-			if (preview_was_active) {
-				gui_iface.copy_gfit_to_backup(); // takes the reader lock
-				// TODO: To be perfect, we would need a register of preview functions
-				// look up the correct one for the open dialog and re-apply the preview
-				siril_log_message(_("Following undo / redo with a preview active you may need "
-						"to toggle the preview off and on again to reactivate the preview effect\n"));
-			}
+			gui_iface.preview_op_end(TRUE);
 			g_rw_lock_reader_lock(&gfit->rwlock);
 			update_fits_header(gfit);
 			g_rw_lock_reader_unlock(&gfit->rwlock);
@@ -1324,7 +1318,6 @@ int undo_display_data(int dir) {
 	case REDO:
 		if (is_redo_available()) {
 			// Avoid any issues with ROI or preview
-			gboolean preview_was_active = gui_iface.is_preview_active();
 			historic *top = (historic *) com.uniq->redo_stack->data;
 			/* See UNDO case: the ROI is a rectangle and survives unless the
 			 * geometry changed. */
@@ -1338,7 +1331,7 @@ int undo_display_data(int dir) {
 			 * held. */
 			if (!roi_survives)
 				gui_iface.clear_roi();
-			gui_iface.hide_preview();
+			gui_iface.preview_op_begin();
 
 			/* Writer lock: undo_push_to (reads pixels) and undo_restore
 			 * (writes pixels) must be atomic against the Python thread.
@@ -1355,6 +1348,7 @@ int undo_display_data(int dir) {
 			if (undo_push_counterpart_to(&com.uniq->undo_stack, gfit, top)) {
 				g_rw_lock_writer_unlock(&locked->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
+				gui_iface.preview_op_end(FALSE);
 				return 1;
 			}
 			/* see UNDO case: keep the provenance coupling round-trippable.
@@ -1400,9 +1394,7 @@ int undo_display_data(int dir) {
 			 * mask vport buffer needs refreshing. */
 			gui_iface.redraw_mask_idle(FALSE);
 			gui_iface.update_mask_enable(gfit->mask_active);
-			if (preview_was_active) {
-				gui_iface.copy_gfit_to_backup(); // takes the reader lock
-			}
+			gui_iface.preview_op_end(TRUE);
 			g_rw_lock_reader_lock(&gfit->rwlock);
 			update_fits_header(gfit);
 			g_rw_lock_reader_unlock(&gfit->rwlock);

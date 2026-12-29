@@ -558,6 +558,10 @@ typedef struct {
 	 * rectangle a region preview wrote; NULL means "assume the whole image",
 	 * which is always the safe answer. */
 	void     (*preview_note_gfit_change)(const rectangle *region);
+	/* Around everything that reads or changes the image and is not a preview:
+	 * see siril_preview.h. */
+	void     (*preview_op_begin)(void);
+	void     (*preview_op_end)(gboolean changed);
 	/* The PRE-OPERATION pixels of the displayed image: the preview backup when
 	 * one is live and belongs to the current gfit, gfit itself otherwise.
 	 * Unlike get_preview_gfit_backup() this never hands back another layer's

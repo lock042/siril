@@ -18,6 +18,7 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "algos/background_extraction.h"
 #include "algos/statistics.h"
 #include "core/fits_region.h"
 #include "core/icc_profile.h"
@@ -25,11 +26,15 @@
 #include "core/processing_thread.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
+#include "gui-gtk4/asinh.h"
 #include "gui-gtk4/callbacks.h"
+#include "gui-gtk4/curves.h"
 #include "gui-gtk4/gui_state.h"
+#include "gui-gtk4/histogram.h"
 #include "gui-gtk4/progress_and_log.h"
 #include "gui-gtk4/siril_preview.h"
 #include "gui-gtk4/utils.h"
+#include "gui-gtk4/wavelets.h"
 #include "io/image_format_fits.h"
 #include "io/single_image.h"
 
@@ -102,6 +107,207 @@ static fits *preview_backup_owner = NULL;
 /* Forward declaration. */
 static void dispatch_preview(update_image *im);
 
+/* ── Operations while a preview is shown ────────────────────────────────────
+ *
+ * A preview is shown by writing it into gfit, the image itself being kept in the
+ * backup.  Anything else that reads or changes the image (an operation, an edit
+ * of the history, saving) runs between preview_op_begin() and preview_op_end(),
+ * which take the preview out of gfit before it and give the backup the new image
+ * after it.  Without this it would work on the preview, and closing the dialog
+ * would put the image back as it was before.
+ *
+ * The brackets can be nested and come from any thread; what remains to be done
+ * in the dialogs is done by siril_preview_settle() on the GTK main thread. */
+
+/* Held by preview_op_begin() and preview_op_end(), before gfit->rwlock */
+static GMutex op_mutex;
+/* Protects the backup itself, taken after gfit->rwlock */
+static GMutex backup_mutex;
+static gint ops_running = 0;
+/* what the running operations have told, accumulated until the last one ends */
+static gboolean op_changed = FALSE;
+static gboolean op_took_base_out = FALSE;
+/* TRUE when the backup is older than gfit */
+static gint backup_is_stale = 0;
+/* For siril_preview_settle() */
+static gint image_was_changed = 0;
+static gint preview_was_taken_out = 0;
+static gint profile_was_changed = 0;
+/* The colour profile when the first operation started */
+static cmsHPROFILE op_icc = NULL;
+/* The function of the last preview, to show it again; NULL if there is none */
+static int (*last_preview_fn)(void) = NULL;
+/* For a dialog that keeps results which are not in the history in the image
+ * below its preview: the image without them, and the fits they are in. */
+static fits *unrecorded_base = NULL;
+static fits *unrecorded_owner = NULL;
+
+static int restore_backup(gboolean with_icc);
+
+void siril_preview_set_unrecorded(fits *original) {
+	g_mutex_lock(&backup_mutex);
+	unrecorded_base = original;
+	unrecorded_owner = original ? gfit : NULL;
+	g_mutex_unlock(&backup_mutex);
+}
+
+/* Put the image without the unrecorded results into gfit.  They stay in the
+ * backup. */
+static gboolean restore_unrecorded_base(void) {
+	gboolean done = FALSE;
+	gui_iface.set_suppress_redraws(TRUE);
+	g_rw_lock_writer_lock(&gfit->rwlock);
+	g_mutex_lock(&backup_mutex);
+	if (unrecorded_base && unrecorded_owner == gfit
+			&& unrecorded_base->rx == gfit->rx && unrecorded_base->ry == gfit->ry
+			&& unrecorded_base->naxes[2] == gfit->naxes[2]
+			&& unrecorded_base->type == gfit->type) {
+		done = !copyfits(unrecorded_base, gfit, CP_COPYA, -1);
+		invalidate_stats_from_fit(gfit);
+		preview_diff = PREVIEW_DIFF_UNKNOWN;
+	}
+	g_mutex_unlock(&backup_mutex);
+	g_rw_lock_writer_unlock(&gfit->rwlock);
+	gui_iface.set_suppress_redraws(FALSE);
+	return done;
+}
+
+/* TRUE if gfit is still the image of the backup, or the one without the
+ * unrecorded results */
+static gboolean gfit_is_unchanged(gboolean from_base) {
+	gboolean same = FALSE;
+	g_rw_lock_reader_lock(&gfit->rwlock);
+	g_mutex_lock(&backup_mutex);
+	const fits *other = from_base ? unrecorded_base : &preview_gfit_backup;
+	if (!other) {
+		g_mutex_unlock(&backup_mutex);
+		g_rw_lock_reader_unlock(&gfit->rwlock);
+		return FALSE;
+	}
+	const size_t n = gfit->naxes[0] * gfit->naxes[1] * gfit->naxes[2];
+	if (other->rx == gfit->rx && other->ry == gfit->ry && other->naxes[2] == gfit->naxes[2]
+			&& other->type == gfit->type) {
+		if (gfit->type == DATA_FLOAT)
+			same = other->fdata && gfit->fdata && !memcmp(other->fdata, gfit->fdata, n * sizeof(float));
+		else
+			same = other->data && gfit->data && !memcmp(other->data, gfit->data, n * sizeof(WORD));
+	}
+	if (same && !from_base) {
+		const mask_t *a = other->mask, *b = gfit->mask;
+		same = !a == !b && other->mask_active == gfit->mask_active
+			&& (!a || (a->bitpix == b->bitpix && a->data && b->data
+			&& !memcmp(a->data, b->data, gfit->naxes[0] * gfit->naxes[1] * (a->bitpix >> 3))));
+	}
+	g_mutex_unlock(&backup_mutex);
+	g_rw_lock_reader_unlock(&gfit->rwlock);
+	return same;
+}
+
+gboolean siril_preview_is_shown(void) {
+	return preview_is_active && preview_backup_owner == gfit && preview_diff != PREVIEW_DIFF_NONE
+		&& !g_atomic_int_get(&backup_is_stale) && !g_atomic_int_get(&ops_running);
+}
+
+static gboolean settle_idle(gpointer p) {
+	(void)p;
+	siril_preview_settle();
+	return G_SOURCE_REMOVE;
+}
+
+void preview_op_begin(void) {
+	g_mutex_lock(&op_mutex);
+	if (g_atomic_int_add(&ops_running, 1) == 0) {
+		op_changed = FALSE;
+		op_took_base_out = FALSE;
+		if (current_icc_profile())
+			op_icc = copyICCProfile(current_icc_profile());
+		if (preview_is_active && preview_backup_owner == gfit && preview_diff != PREVIEW_DIFF_NONE
+				&& !g_atomic_int_get(&backup_is_stale) && !restore_backup(FALSE))
+			g_atomic_int_set(&preview_was_taken_out, 1);
+		if (unrecorded_base && unrecorded_owner == gfit) {
+			if (!preview_is_active)
+				copy_gfit_to_backup();
+			op_took_base_out = restore_unrecorded_base();
+		}
+	}
+	g_mutex_unlock(&op_mutex);
+}
+
+void preview_op_end(gboolean changed) {
+	g_mutex_lock(&op_mutex);
+	op_changed |= changed;
+	if (g_atomic_int_get(&ops_running) == 1) {
+		const gboolean owned = preview_is_active && preview_backup_owner == gfit;
+		if (op_took_base_out && !op_changed && owned && gfit_is_unchanged(TRUE)) {
+			restore_backup(FALSE);
+			g_atomic_int_set(&preview_was_taken_out, 1);
+		} else {
+			if (op_took_base_out || (op_changed && !(owned && gfit_is_unchanged(FALSE))))
+				g_atomic_int_set(&image_was_changed, 1);
+			if (preview_is_active)
+				g_atomic_int_set(&backup_is_stale, 1);
+		}
+	}
+	if (g_atomic_int_add(&ops_running, -1) == 1) {
+		cmsHPROFILE now = current_icc_profile();
+		if (!op_icc != !now || (now && !profiles_identical(op_icc, now)))
+			g_atomic_int_set(&profile_was_changed, 1);
+		if (op_icc)
+			cmsCloseProfile(op_icc);
+		op_icc = NULL;
+	}
+	g_mutex_unlock(&op_mutex);
+	g_idle_add(settle_idle, NULL);
+}
+
+void siril_preview_note_new_layer(void) {
+	g_atomic_int_set(&image_was_changed, 1);
+}
+
+void siril_preview_settle(void) {
+	/* the end of the operation comes back here */
+	if (g_atomic_int_get(&ops_running) > 0)
+		return;
+	if (preview_is_active && (g_atomic_int_get(&backup_is_stale) || preview_backup_owner != gfit)) {
+		int (*fn)(void) = last_preview_fn;
+		clear_backup();
+		copy_gfit_to_backup();
+		last_preview_fn = fn;
+	}
+	if (g_atomic_int_compare_and_exchange(&profile_was_changed, 1, 0)) {
+		/* the profile that they put back when they are closed or undone */
+		asinh_icc_changed();
+		histogram_icc_changed();
+		curves_icc_changed();
+	}
+	const gboolean changed = g_atomic_int_compare_and_exchange(&image_was_changed, 1, 0);
+	const gboolean taken_out = g_atomic_int_compare_and_exchange(&preview_was_taken_out, 1, 0);
+	if (changed) {
+		/* What these keep of the image is that of the previous one: its
+		 * histograms, its original pixels, what they computed from it. */
+		wavelets_active_layer_changed();
+		histogram_active_layer_changed();
+		curves_active_layer_changed();
+		background_image_changed();
+	}
+	if (taken_out) {
+		notify_active_layer_modified();
+		gfit_modified_update_gui();
+		if (!preview_is_active || !last_preview_fn) {
+			if (!changed)
+				background_show_again();
+		} else if (!changed) {
+			update_image *param = malloc(sizeof(update_image));
+			param->update_preview_fn = last_preview_fn;
+			param->show_preview = TRUE;
+			notify_update(param);
+		} else {
+			siril_log_message(_("The image was changed with a preview active, you may need "
+					"to toggle the preview off and on again to reactivate the preview effect\n"));
+		}
+	}
+}
+
 /* Called (on the GTK main thread, via g_idle_add) after every processing-
  * thread job completes.  Also called directly from dispatch_preview() when
  * update_preview_fn ran synchronously (no thread job was submitted).      */
@@ -136,6 +342,10 @@ static gboolean preview_post_job_callback(gpointer data G_GNUC_UNUSED) {
 /* Execute one preview update.  Always called from the GTK main thread.
  * Consumes (frees) im.                                                    */
 static void dispatch_preview(update_image *im) {
+	siril_preview_settle();
+	/* im replaces the last preview if that was to be shown again */
+	free(pending_preview);
+	pending_preview = NULL;
 	/* The thread refuses our job if it is busy with another one, which must
 	 * then not be mistaken for a preview: it would get cancelled. */
 	const gboolean thread_was_busy = processing_is_job_active();
@@ -170,6 +380,7 @@ static void dispatch_preview(update_image *im) {
 		} else {
 			siril_log_debug("update preview\n");
 			set_cursor_waiting(TRUE);
+			last_preview_fn = im->update_preview_fn;
 			im->update_preview_fn();
 		}
 	}
@@ -222,18 +433,22 @@ void copy_gfit_to_backup() {
 	/* A job may be running on gfit: generic_image_worker swaps its buffers under
 	 * the writer lock, then frees the old ones.  Callers must not hold the lock. */
 	g_rw_lock_reader_lock(&gfit->rwlock);
+	g_mutex_lock(&backup_mutex);
 	if (copyfits(gfit, &preview_gfit_backup, CP_ALLOC | CP_COPYA | CP_COPYMASK | CP_FORMAT, -1)) {
+		g_mutex_unlock(&backup_mutex);
 		g_rw_lock_reader_unlock(&gfit->rwlock);
 		siril_log_debug("Image copy error in previews\n");
 		return;
 	}
 	copy_fits_metadata(gfit, &preview_gfit_backup);
-	g_rw_lock_reader_unlock(&gfit->rwlock);
-	if (!com.script)
-		copy_gfit_icc_to_backup();
 	preview_backup_owner = gfit;
 	preview_is_active = TRUE;
 	preview_diff = PREVIEW_DIFF_NONE;   /* gfit == backup by construction */
+	g_atomic_int_set(&backup_is_stale, 0);
+	g_mutex_unlock(&backup_mutex);
+	g_rw_lock_reader_unlock(&gfit->rwlock);
+	if (!com.script)
+		copy_gfit_icc_to_backup();
 }
 
 fits *get_preview_backup_owner(void) {
@@ -241,7 +456,22 @@ fits *get_preview_backup_owner(void) {
 }
 
 int copy_backup_to_gfit() {
+	/* an operation is working on gfit, which is without preview */
+	if (g_atomic_int_get(&ops_running) > 0)
+		return 0;
+	/* the backup is older than gfit */
+	if (g_atomic_int_get(&backup_is_stale)) {
+		if (g_main_context_is_owner(g_main_context_default()))
+			siril_preview_settle();
+		return 0;
+	}
+	return restore_backup(TRUE);
+}
+
+static int restore_backup(gboolean with_icc) {
 	int retval = 0;
+	if (com.script)
+		with_icc = FALSE;
 	/* Serialise this copy against gfit's pixel readers via the writer lock.
 	 *
 	 * In lazy-tile display mode the materialise pool (image_display.c,
@@ -272,6 +502,7 @@ int copy_backup_to_gfit() {
 	 * outer section (generic worker swap path) already suppressed. */
 	gui_iface.set_suppress_redraws(TRUE);
 	g_rw_lock_writer_lock(&gfit->rwlock);
+	g_mutex_lock(&backup_mutex);
 	if (!gfit->data && !gfit->fdata)
 		retval = 1;
 	else if (preview_backup_owner != gfit
@@ -300,7 +531,7 @@ int copy_backup_to_gfit() {
 				retval = 1;
 		}
 		if (retval == 0) {
-			if (!com.script)
+			if (with_icc)
 				copy_backup_icc_to_gfit();
 			copy_fits_metadata(&preview_gfit_backup, gfit);
 			invalidate_stats_from_fit(gfit);
@@ -310,7 +541,7 @@ int copy_backup_to_gfit() {
 		if (copyfits(&preview_gfit_backup, gfit, CP_COPYA | CP_COPYMASK, -1)) {
 			siril_log_debug("Image copy error in previews\n");
 			retval = 1;
-		} else if (!com.script) {
+		} else if (with_icc) {
 			copy_backup_icc_to_gfit();
 		}
 		if (retval == 0) {
@@ -321,6 +552,7 @@ int copy_backup_to_gfit() {
 		}
 	}
 	preview_diff = retval ? PREVIEW_DIFF_UNKNOWN : PREVIEW_DIFF_NONE;
+	g_mutex_unlock(&backup_mutex);
 	g_rw_lock_writer_unlock(&gfit->rwlock);
 	gui_iface.set_suppress_redraws(FALSE);
 	return retval;
@@ -347,11 +579,15 @@ gboolean is_preview_active() {
 }
 
 void clear_backup() {
+	g_mutex_lock(&backup_mutex);
 	clearfits(&preview_gfit_backup);
 	clear_backup_icc();
 	preview_backup_owner = NULL;
+	last_preview_fn = NULL;
 	preview_is_active = FALSE;
 	preview_diff = PREVIEW_DIFF_UNKNOWN;
+	g_atomic_int_set(&backup_is_stale, 0);
+	g_mutex_unlock(&backup_mutex);
 }
 
 void set_notify_block(gboolean value) {
@@ -377,6 +613,9 @@ static void wait_for_previews(void) {
 		if (!g_main_context_iteration(NULL, FALSE))
 			g_usleep(1000);
 	}
+	/* The dialog that waits is going to use what it keeps of the image.  No
+	 * preview is started from here, it would not be waited for. */
+	siril_preview_settle();
 	preview_stopping = FALSE;
 }
 
@@ -393,6 +632,8 @@ gboolean siril_preview_stop(void) {
 gboolean siril_preview_finish(void) {
 	if (preview_stopping)
 		return FALSE;
+	/* it can show the preview again */
+	siril_preview_settle();
 	if (deferred_preview && !processing_is_job_active()) {
 		update_image *next = deferred_preview;
 		deferred_preview = NULL;

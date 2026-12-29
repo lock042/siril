@@ -1733,14 +1733,9 @@ gboolean flis_gfit_retarget_in_progress(void) {
 void flis_switch_active_layer_gui(gint index) {
     if (!com.uniq) return;
     g_atomic_int_set(&gfit_retarget_in_progress, 1);
-    gboolean preview_was_active = gui_iface.is_preview_active();
-    if (preview_was_active) {
-        gui_iface.copy_backup_to_gfit();
-        gui_iface.clear_backup();
-    }
+    gui_iface.preview_op_begin();
     uniq_set_active_layer(com.uniq, index);
-    if (preview_was_active)
-        gui_iface.copy_gfit_to_backup();
+    gui_iface.preview_op_end(TRUE);
     g_atomic_int_set(&gfit_retarget_in_progress, 0);
 }
 

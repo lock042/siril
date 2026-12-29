@@ -605,6 +605,7 @@ int claim_thread_for_python(void) {
     slot_owner = SLOT_PYTHON;
     g_mutex_unlock(&queue_mutex);
     gui_iface.set_busy(TRUE);
+    gui_iface.preview_op_begin();
     return 0;
 }
 
@@ -621,8 +622,10 @@ void python_releases_thread(void) {
     g_cond_broadcast(&queue_cond);   /* unblock any threads waiting in
                                         processing_submit_job              */
     g_mutex_unlock(&queue_mutex);
-    if (released)
+    if (released) {
+        gui_iface.preview_op_end(TRUE);
         gui_iface.set_busy(FALSE);
+    }
 }
 
 gboolean processing_is_reserved_for_python(void) {

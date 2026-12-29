@@ -46,6 +46,25 @@ fits *get_preop_gfit();
  * happened under the preview and the backup must be re-armed. */
 fits *get_preview_backup_owner(void);
 gboolean is_preview_active();
+/* TRUE if gfit holds a preview and not the image */
+gboolean siril_preview_is_shown(void);
+/* Around everything that reads or changes the image and is not a preview:
+ * operations, edits of the history, saving.  In between, gfit is the image
+ * without preview.  @changed: the image may not be the same any more.  Neither
+ * may be called with gfit or the layers locked.  Any thread, can be nested. */
+void preview_op_begin(void);
+void preview_op_end(gboolean changed);
+/* gfit has become another layer.  Any thread, any lock. */
+void siril_preview_note_new_layer(void);
+/* After any of these, bring the backup and the dialogs up to date.  This comes
+ * by itself from the main loop, the dialogs only need it before they use what
+ * they keep of the image; siril_preview_stop() and siril_preview_finish() do it.
+ * GTK main thread only. */
+void siril_preview_settle(void);
+/* For a dialog that puts results into the image which are not in the history
+ * yet: @original is the image without them.  It must stay valid until this is
+ * called again, with NULL when they are recorded or dropped. */
+void siril_preview_set_unrecorded(fits *original);
 void clear_backup();
 
 void siril_preview_hide();

@@ -164,9 +164,11 @@ static gboolean nde_edit_done_idle(gpointer p) {
 static gpointer nde_edit_worker(gpointer p) {
 	struct nde_edit_job *job = p;
 	gchar *errmsg = NULL;
+	gui_iface.preview_op_begin();
 	gboolean ok = job->anchor_id ?
 			nde_reorder_execute(job->record_id, job->anchor_id, job->after, &errmsg) :
 			nde_edit_execute(job->record_id, job->new_params, &errmsg);
+	gui_iface.preview_op_end(ok);
 	if (!ok)
 		siril_log_error(_("Edit history change failed: %s\n"), errmsg ? errmsg : "?");
 	g_free(errmsg);
@@ -182,6 +184,7 @@ static gpointer nde_edit_worker(gpointer p) {
  * in the edit paths (capture/undo suppressed, script commands admitted). */
 static gpointer replay_check_worker(gpointer p) {
 	gint item_id = GPOINTER_TO_INT(p);
+	gui_iface.preview_op_begin();
 	nde_chain *chain = nde_chain_build(item_id);
 	if (chain->records->len == 0) {
 		siril_log_info(_("No replayable records — nothing to check\n"));
@@ -249,6 +252,7 @@ static gpointer replay_check_worker(gpointer p) {
 		g_free(errmsg);
 	}
 	nde_chain_free(chain);
+	gui_iface.preview_op_end(FALSE);
 	/* No end_generic / completion idle: nothing was modified, and the
 	 * conductor frees the slot itself via replay_release_slot. */
 	return GINT_TO_POINTER(0);
@@ -280,7 +284,10 @@ static gpointer nde_composite_undo_worker(gpointer p) {
 	gint64 record_id = *(gint64 *)p;
 	g_free(p);
 	gchar *errmsg = NULL;
-	if (!nde_composite_undo_execute(record_id, &errmsg))
+	gui_iface.preview_op_begin();
+	const gboolean ok = nde_composite_undo_execute(record_id, &errmsg);
+	gui_iface.preview_op_end(ok);
+	if (!ok)
 		siril_log_error(_("The merge could not be undone: %s\n"),
 		                errmsg ? errmsg : "?");
 	g_free(errmsg);
@@ -1503,7 +1510,9 @@ static gpointer edit_at_begin_worker(gpointer p) {
 	gint64 record_id = *(gint64 *)p;
 	g_free(p);
 	gchar *errmsg = NULL;
+	gui_iface.preview_op_begin();
 	gboolean ok = nde_edit_at_begin_execute(record_id, &errmsg);
+	gui_iface.preview_op_end(ok);
 	if (!ok)
 		siril_log_error(_("Cannot insert before this history step: %s\n"),
 		                errmsg ? errmsg : "?");
@@ -1537,7 +1546,9 @@ gboolean nde_edit_at_start(gint64 record_id,
 static gpointer edit_at_end_worker(gpointer p) {
 	gboolean apply = (GPOINTER_TO_INT(p) != 0);
 	gchar *errmsg = NULL;
+	gui_iface.preview_op_begin();
 	gboolean ok = nde_edit_at_end_execute(apply, &errmsg);
+	gui_iface.preview_op_end(ok);
 	if (!ok)
 		siril_log_error(_("Edit history change failed: %s\n"), errmsg ? errmsg : "?");
 	g_free(errmsg);

@@ -419,6 +419,10 @@ static void wavelet_roi_changed(void) {
 /* TRUE while the processing thread computes the decomposition or applies the
  * operation, until the completion idle ran */
 static gboolean wavelets_job_running = FALSE;
+/* TRUE while the operation is applied, which changes the image itself */
+static gboolean wavelets_applying = FALSE;
+/* TRUE if the image changed while its decomposition was computed */
+static gboolean wavelets_outdated = FALSE;
 
 static void wavelets_startup() {
 	for (int i = 0; i < 6; i++) {
@@ -434,6 +438,7 @@ static gboolean wrecons_idle(gpointer p) {
 	struct generic_img_args *args = (struct generic_img_args *)p;
 	stop_processing_thread();
 	wavelets_job_running = FALSE;
+	wavelets_applying = FALSE;
 	const gboolean success = !args->retval;
 	free_generic_img_args(args);
 	set_cursor_waiting(FALSE);
@@ -457,6 +462,14 @@ static gboolean wavelet_compute_idle(gpointer p) {
 	struct wavelet_transform_data *args = (struct wavelet_transform_data *)p;
 	stop_processing_thread();
 	wavelets_job_running = FALSE;
+	siril_preview_settle();
+	if (wavelets_outdated) {
+		wavelets_outdated = FALSE;
+		wavelet_session_release();
+		set_cursor_waiting(FALSE);
+		free(p);
+		return G_SOURCE_REMOVE;
+	}
 	gtk_widget_set_sensitive(wavelets_frame, TRUE);
 	gtk_widget_set_sensitive(wavelets_reset_btn, TRUE);
 	gtk_widget_set_sensitive(denoise_frame, TRUE);
@@ -478,9 +491,10 @@ void on_wavelets_dialog_show(GtkWidget *widget, gpointer user_data) {
 	request_window_natural_size(widget, FALSE);
 }
 
-/* Active-layer reconciler entry point (gui_iface_impl.c): the computed
+/* Called when gfit has become another layer or was changed by an operation, an
+ * undo or an edit of the history (siril_preview_settle()): the computed
  * decomposition — the transform held in memory AND the .wave files — describes
- * the pixels of the layer gfit no longer points at.  Geometry guards cannot
+ * the pixels that were there before.  Geometry guards cannot
  * catch a same-size layer, which would silently get the OLD layer's
  * reconstruction previewed (and on Apply, committed) into it.  So the whole
  * tool state goes stale on a switch: mirror the decomposition teardown of
@@ -489,6 +503,10 @@ void on_wavelets_dialog_show(GtkWidget *widget, gpointer user_data) {
  * switch path already reverted the outgoing layer and re-armed the incoming
  * one. */
 void wavelets_active_layer_changed(void) {
+	if (wavelets_applying)
+		return;
+	if (wavelets_job_running)
+		wavelets_outdated = TRUE;
 	/* Drop any held transform even if the dialog never opened this session:
 	 * cheap, and keeps the reconciler's contract simple.  May briefly block
 	 * on an in-flight reconstruction (whose result the swap-point identity
@@ -502,7 +520,7 @@ void wavelets_active_layer_changed(void) {
 	gtk_widget_set_sensitive(denoise_frame, FALSE);
 	nb_computed_layers = 0;
 	refresh_layer_visibility();
-	siril_log_message(_("Active layer changed: the wavelet decomposition no longer "
+	siril_log_message(_("The image or the active layer changed: the wavelet decomposition no longer "
 			"matches the image, please run the wavelet transform again.\n"));
 }
 
@@ -646,6 +664,7 @@ void on_button_ok_w_clicked(GtkButton *button, gpointer user_data) {
 	args->user = wrecons_args;
 	if (start_in_new_thread(generic_image_worker, args)) {
 		wavelets_job_running = TRUE;
+		wavelets_applying = TRUE;
 	} else {
 		free_generic_img_args(args);
 		copy_gfit_to_backup();
@@ -717,6 +736,7 @@ void on_button_compute_w_clicked(GtkButton *button, gpointer user_data) {
 		set_cursor_waiting(FALSE);
 		return;
 	}
+	wavelets_outdated = FALSE;
 	wavelets_job_running = TRUE;
 }
 

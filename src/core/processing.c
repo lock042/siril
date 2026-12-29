@@ -1986,6 +1986,14 @@ gpointer generic_image_worker(gpointer p) {
 		}
 	}
 
+	/* The operation works on the image, not on the preview of an open dialog.
+	 * One that only measures shows the values of what is on the screen. */
+	const gboolean takes_preview_out = argfit == gfit && !argpreview && !args->uncommitted
+		&& !args->nde_replay
+		&& nde_op_class_for(args->op ? args->op->id : NULL)->family != NDE_OPC_ANALYSIS;
+	if (takes_preview_out)
+		gui_iface.preview_op_begin();
+
 	g_rw_lock_reader_lock(&com.pref_rwlock);
 
 	if (use_swap) {
@@ -2557,6 +2565,10 @@ the_end:;
 	if (!com.script && !com.python_command && use_swap)
 		gui_iface.set_suppress_redraws(FALSE);
 
+	/* before the completion idle, which can start a preview */
+	if (takes_preview_out)
+		gui_iface.preview_op_end(!retval);
+
 	// Cleanup / idles
 	img_worker_complete(args);
 
@@ -2703,6 +2715,7 @@ gpointer generic_mask_worker(gpointer p) {
 	gchar *history = NULL;
 	gboolean rwlocked = FALSE;
 	gboolean mask_nonswap_quiesced = FALSE;
+	gboolean takes_preview_out = FALSE;
 
 	/* Swap-path state (mirrors generic_image_worker): when the job targets
 	 * gfit, the hook runs on a private snapshot (`orig`) with no lock held,
@@ -2781,6 +2794,12 @@ gpointer generic_mask_worker(gpointer p) {
 	if (args->fit == gfit && nde_amend_refuses_op(args->description)) {
 		args->retval = 1;
 		goto the_end;
+	}
+
+	/* As in generic_image_worker: not on the preview of an open dialog */
+	if (args->fit == gfit) {
+		gui_iface.preview_op_begin();
+		takes_preview_out = TRUE;
 	}
 
 	/* §5.2 routing pre-check: when the mask is destined for a layer's
@@ -3136,6 +3155,9 @@ the_end:
 		}
 	}
 
+	if (takes_preview_out)
+		gui_iface.preview_op_end(!retval);
+
 	if (args->command) {
 		if (com.headless) {
 			stop_processing_thread();
@@ -3270,6 +3292,9 @@ gpointer generic_layer_worker(gpointer p) {
 	 * image_format_flis.c: no fits rwlocks, no gui.cairo_mutex, no
 	 * blocking main-loop calls while it is held. */
 	int hook_failed = !args->read_only && nde_amend_refuses_op(desc);
+	const gboolean takes_preview_out = !hook_failed && !args->read_only;
+	if (takes_preview_out)
+		gui_iface.preview_op_begin();
 	if (!hook_failed) {
 		flis_stack_writer_lock();
 		hook_failed = args->layer_hook(args);
@@ -3341,6 +3366,10 @@ gpointer generic_layer_worker(gpointer p) {
 	} else {
 		gui_iface.set_progress(PROGRESS_DONE, _("Layer processing succeeded."));
 	}
+
+	/* before the completion idle, which can start a preview */
+	if (takes_preview_out)
+		gui_iface.preview_op_end(!retval);
 
 	/* Idle dispatch mirrors generic_image_worker:
 	 *   command + headless     → run completion inline, no idle

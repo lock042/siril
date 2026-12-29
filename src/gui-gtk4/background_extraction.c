@@ -206,12 +206,53 @@ static gboolean background_computed = FALSE;
 /* TRUE while the background is computed or the samples are generated, until the
  * completion idle ran */
 static gboolean bkg_job_running = FALSE;
+/* TRUE when the image was changed after the last Compute was started */
+static gboolean bkg_is_outdated = FALSE;
+/* Size of the image that the samples are placed on */
+static guint bkg_rx = 0, bkg_ry = 0;
 /* Parameters of the last Compute, as recorded in the history by Apply: the
  * widgets and samples may have been changed in between. */
 static gchar *bkg_computed_params = NULL;
 
 static void background_startup() {
 	copy_gfit_to_backup();
+	bkg_is_outdated = FALSE;
+	bkg_rx = gfit->rx;
+	bkg_ry = gfit->ry;
+}
+
+static void bkg_drop_result(void) {
+	background_computed = FALSE;
+	clearfits(&bkg_processed);
+	if (bkg_view_box)
+		gtk_widget_set_sensitive(bkg_view_box, FALSE);
+	if (bkg_view_combo)
+		gtk_drop_down_set_selected(bkg_view_combo, 0);
+}
+
+/* Called when gfit has become another layer or was changed: the background that
+ * was computed is that of the image it was before. */
+void background_image_changed(void) {
+	if (!bkg_ok_button || bkg_amend_mode
+			|| !gtk_widget_get_visible(lookup_widget("background_extraction_dialog")))
+		return;
+	if (gfit->rx != bkg_rx || gfit->ry != bkg_ry) {
+		sample_mutex_lock();
+		free_background_sample_list(com.grad_samples);
+		com.grad_samples = NULL;
+		sample_mutex_unlock();
+		bkg_rx = gfit->rx;
+		bkg_ry = gfit->ry;
+		update_bkg_compute_button_sensitivity();
+		redraw(REDRAW_OVERLAY);
+	}
+	if (background_computed || bkg_job_running) {
+		bkg_is_outdated = TRUE;
+		siril_log_message(_("The image or the active layer changed: the computed background no longer "
+				"matches the image, please compute it again.\n"));
+	}
+	if (background_computed)
+		bkg_drop_result();
 }
 
 /* The idle of the job works on the image, the samples and the dialog */
@@ -230,7 +271,9 @@ static gboolean bkg_prepare_compute(void) {
 		PRINT_ANOTHER_THREAD_RUNNING;
 		return FALSE;
 	}
+	siril_preview_settle();
 	background_computed = FALSE;
+	bkg_is_outdated = FALSE;
 	gtk_widget_set_sensitive(bkg_ok_button, siril_toggle_get_active(GTK_WIDGET(bkg_seq_btn)));
 	if (bkg_view_box)
 		gtk_widget_set_sensitive(bkg_view_box, FALSE);
@@ -278,7 +321,9 @@ static gboolean background_idle(gpointer p) {
 	struct generic_img_args *args = (struct generic_img_args *)p;
 	stop_processing_thread();
 	bkg_job_running = FALSE;
-	if (args->retval) {
+	/* another layer, or put back by an operation, before this ran */
+	siril_preview_settle();
+	if (args->retval || bkg_is_outdated || args->fit != gfit) {
 		bkg_compute_failed();
 	} else {
 		g_free(bkg_computed_params);
@@ -498,6 +543,7 @@ void on_bkg_compute_bkg_clicked(GtkButton *button, gpointer user_data) {
 		 * Without this the generic worker would push an undo entry right away,
 		 * so a Close after Compute would leave a spurious undo step. */
 		args->skip_generic_undo = TRUE;
+		args->uncommitted = TRUE;
 		args->user = bkg_args;
 		if (start_in_new_thread(generic_image_worker, args)) {
 			bkg_job_running = TRUE;
@@ -528,6 +574,7 @@ void on_bkg_compute_bkg_clicked(GtkButton *button, gpointer user_data) {
 	args->verbose = TRUE;
 	/* Compute only previews the result; the undo state is saved on Apply. */
 	args->skip_generic_undo = TRUE;
+	args->uncommitted = TRUE;
 	args->user = bkg_args;
 	if (start_in_new_thread(generic_image_worker, args)) {
 		bkg_job_running = TRUE;
@@ -586,6 +633,8 @@ void on_background_ok_button_clicked(GtkButton *button, gpointer user_data) {
 		PRINT_ANOTHER_THREAD_RUNNING;
 		return;
 	}
+
+	siril_preview_settle();
 
 	GtkCheckButton *seq_button = bkg_seq_btn;
 	if (siril_toggle_get_active(GTK_WIDGET(seq_button)) && sequence_is_loaded()
@@ -654,9 +703,10 @@ void on_background_ok_button_clicked(GtkButton *button, gpointer user_data) {
 		if (background_computed) {
 			/* the view selector may be showing the background model or the
 			 * original, so restore the corrected result into gfit before saving */
-			if (bkg_view_combo && gtk_drop_down_get_selected(bkg_view_combo) != 0
-					&& bkg_processed.naxes[0] == gfit->naxes[0]) {
+			if (((bkg_view_combo && gtk_drop_down_get_selected(bkg_view_combo) != 0)
+					|| !siril_preview_is_shown()) && bkg_processed.naxes[0] == gfit->naxes[0]) {
 				copyfits(&bkg_processed, gfit, CP_COPYA, -1);
+				preview_note_gfit_change(NULL);
 				notify_gfit_data_modified();
 			}
 			gchar *summary = g_strdup_printf(_("Background extraction (Correction: %s)"),
@@ -687,6 +737,10 @@ void on_background_ok_button_clicked(GtkButton *button, gpointer user_data) {
 			background_computed = FALSE;
 			clear_backup();
 			siril_close_dialog("background_extraction_dialog");
+		} else if (bkg_is_outdated) {
+			siril_log_warning(_("The background was not applied: the image or the active layer changed after it "
+					"was computed. Compute the background model again before applying it.\n"));
+			control_window_switch_to_tab(OUTPUT_LOGS);
 		} else {
 			siril_message_dialog(GTK_MESSAGE_WARNING, _("No Background model computed"),
 					_("You must first compute the background model."));
@@ -869,14 +923,17 @@ static void bkg_build_background_view(void) {
 void on_bkg_view_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
 	(void)obj; (void)pspec; (void)user_data;
 	background_extraction_init_statics();
+	siril_preview_settle();
 	if (!background_computed)
 		return;
 	switch (gtk_drop_down_get_selected(bkg_view_combo)) {
 		case 0:  /* processed result */
 			copyfits(&bkg_processed, gfit, CP_COPYA, -1);
+			preview_note_gfit_change(NULL);
 			break;
 		case 1:  /* background model (reconstructed) */
 			bkg_build_background_view();
+			preview_note_gfit_change(NULL);
 			break;
 		default: /* original image */
 			copy_backup_to_gfit();
@@ -884,6 +941,11 @@ void on_bkg_view_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
 	}
 	notify_gfit_data_modified();
 	gfit_modified_update_gui();
+}
+
+void background_show_again(void) {
+	if (background_computed)
+		on_bkg_view_changed(NULL, NULL, NULL);
 }
 
 void on_checkBkgSeq_toggled(GtkCheckButton *button, gpointer user_data) {

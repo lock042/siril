@@ -4,6 +4,7 @@
 #include <glib.h>
 
 void apply_asinh_cancel(void);
+void asinh_icc_changed(void);
 void asinh_change_between_roi_and_image(void);
 
 /* Open the dialog in amend mode for history record @record_id

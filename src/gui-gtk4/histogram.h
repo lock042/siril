@@ -38,6 +38,7 @@ void histo_change_between_roi_and_image();
 void update_gfit_histogram_if_needed();
 void refresh_histogram_if_visible();
 void histogram_active_layer_changed(void);
+void histogram_icc_changed(void);
 void apply_histo_cancel();
 void toggle_histogram_window_visibility(int _invocation);
 

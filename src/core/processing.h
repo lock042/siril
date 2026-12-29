@@ -215,6 +215,8 @@ struct generic_img_args {
 	 *  - measurement-only commands that don't modify the image (bgnoise, bg,
 	 *    stat, entropy, cdg), for which an undo state would be meaningless. */
 	gboolean skip_generic_undo;
+	/* The result is only shown, as a preview is, until the dialog commits it */
+	gboolean uncommitted;
 	gboolean mask_aware; // Whether the operation is mask-aware or not
 	gboolean has_mask;   // Captured from fit->mask before writer unlock; used by end_generic_image_update_gfit
 	/* When TRUE, this op resizes / rotates / mirrors the layer fit, so when

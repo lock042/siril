@@ -103,6 +103,10 @@ point background_sample_get_position(background_sample *sample);
 void sample_mutex_lock();
 void sample_mutex_unlock();
 void apply_background_cancel();
+/* The background that the dialog has computed is not that of the image any more */
+void background_image_changed(void);
+/* Show the computed background again after it was taken out of the image */
+void background_show_again(void);
 
 /* Open the dialog in amend mode for history record @record_id
  * (nde_editors registry, convergence C5). */

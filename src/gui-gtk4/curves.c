@@ -160,6 +160,13 @@ static gboolean is_drawingarea_pressed = FALSE;
 static void *curves_chromabuf = NULL, *curves_satbuf = NULL, *curves_lumbuf = NULL;
 static cmsHPROFILE original_icc = NULL;
 static gboolean single_image_stretch_applied = FALSE;
+
+/* The image got another profile while the dialog is open */
+void curves_icc_changed(void) {
+	if (original_icc)
+		cmsCloseProfile(original_icc);
+	original_icc = copyICCProfile(current_icc_profile());
+}
 static GtkWidget *curves_amend_note = NULL;
 
 /* Amend mode (convergence C5): the dialog edits an existing history record.
@@ -345,6 +352,7 @@ static void free_snapshot(gpointer data) {
 }
 
 static void free_stage_stack() {
+	siril_preview_set_unrecorded(NULL);
 	if (stage_stack) {
 		g_list_free_full(stage_stack, free_snapshot);
 		stage_stack = NULL;
@@ -477,6 +485,7 @@ static void curves_rebuild_from_stages() {
 		apply_snapshot_to_fit(gfit, (curve_state_snapshot *) l->data);
 
 	copy_gfit_to_backup();
+	siril_preview_set_unrecorded(stage_stack ? original_fit_copy : NULL);
 	clear_display_histogram();
 	refresh_display_histogram_from_fit();
 	if (stats_fit()->naxes[2] == 3) {
@@ -1336,12 +1345,12 @@ static void curves_close(gboolean update_image_if_needed, gboolean revert_icc_pr
 	pipette_value = -1.0f;
 
 	// Clean up stage stack
+	free_stage_stack();
 	if (original_fit_copy) {
 		clearfits(original_fit_copy);
 		free(original_fit_copy);
 		original_fit_copy = NULL;
 	}
-	free_stage_stack();
 
 	/* Ownership of the display histograms transfers to com.layers_hist[];
 	 * take histogram_mutex so no reader sees a half-swapped array.  Released
@@ -1541,6 +1550,8 @@ gboolean curve_apply_idle(gpointer p) {
 		update_stage_buttons();
 
 		gtk_widget_queue_draw(curves_drawingarea);
+	} else if (stage_stack) {
+		siril_preview_set_unrecorded(original_fit_copy);
 	}
 	free_generic_img_args(args);
 	return FALSE;
@@ -1656,16 +1667,17 @@ static void curves_set_channels_sensitive() {
 	gtk_widget_set_sensitive(GTK_WIDGET(curves_chan_s_radio), is_rgb);
 }
 
-/* Called when gfit has become another layer: the reference image, the stages,
- * the histograms and the preview of the dialog are those of the layer it was
- * before, which may not exist any more. The curves are kept. */
+/* Called when gfit has become another layer or was changed: the reference image,
+ * the stages, the histograms and the preview of the dialog are those of the
+ * image it was before, which may not exist any more. The curves are kept. */
 void curves_active_layer_changed(void) {
-	if (!curves_started || curves_amend_mode)
+	/* curve_apply_idle() needs the image from before the operation */
+	if (!curves_started || curves_amend_mode || curves_applying)
 		return;
 	preview_is_complete = FALSE;
 	g_rw_lock_reader_lock(&gfit->rwlock);
 	if (stage_stack)
-		siril_log_warning(_("Active layer changed: the curve stages stay in the pixels of the previous layer, but are not in its history and can no longer be undone.\n"));
+		siril_log_warning(_("The image or the active layer changed: the curve stages that were not applied yet have been removed.\n"));
 	curves_take_reference();
 	stats_on_roi = roi_stats_source(&roi_stats_cache) == &roi_stats_cache;
 	g_mutex_lock(&com.histogram_mutex);
@@ -1985,7 +1997,7 @@ void on_curves_apply_button_clicked(GtkButton *button, gpointer user_data) {
 		gboolean mask_shown = mask_preview_shown();
 		disable_mask_preview();
 
-		if (preview_active && !gui.roi.active && !mask_shown && preview_is_complete) {
+		if (preview_active && !gui.roi.active && !mask_shown && preview_is_complete && siril_preview_is_shown()) {
 			// The curve is already applied to gfit via preview; we are
 			// about to discard the backup that holds the pre-curve
 			// pixels, so push them onto the undo stack first.  Without
@@ -2036,7 +2048,14 @@ void on_curves_apply_button_clicked(GtkButton *button, gpointer user_data) {
 		 * whose for_preview is set, which this one's is not. */
 		copy_backup_to_gfit();
 		preview_is_complete = FALSE;
-		curves_applying = !curves_process_with_worker(FALSE);
+		/* the stages are recorded with this one */
+		siril_preview_set_unrecorded(NULL);
+		curves_applying = TRUE;
+		if (curves_process_with_worker(FALSE)) {
+			curves_applying = FALSE;
+			if (stage_stack)
+				siril_preview_set_unrecorded(original_fit_copy);
+		}
 		set_cursor("default");
 	}
 }
@@ -2426,7 +2445,7 @@ void on_curves_apply_stage_clicked(GtkButton *button, gpointer user_data) {
 	gboolean mask_shown = mask_preview_shown();
 	disable_mask_preview();
 
-	if (preview_active && !gui.roi.active && !mask_shown && preview_is_complete) {
+	if (preview_active && !gui.roi.active && !mask_shown && preview_is_complete && siril_preview_is_shown()) {
 		// gfit already has backup + current curves; just freeze it
 		stage_stack = g_list_append(stage_stack, snapshot_current_state());
 		copy_gfit_to_backup();
@@ -2440,6 +2459,8 @@ void on_curves_apply_stage_clicked(GtkButton *button, gpointer user_data) {
 		notify_gfit_data_modified();
 		gfit_modified_update_gui();
 	}
+
+	siril_preview_set_unrecorded(original_fit_copy);
 
 	// Refresh histograms from the new backup
 	clear_display_histogram();

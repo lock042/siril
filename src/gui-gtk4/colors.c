@@ -429,8 +429,10 @@ void negative_processing() {
 	 * serializer-less/paramless, so params NULL yields a Tier B record. */
 	/* Saved BEFORE the op: if it cannot be, the user decides whether the op
 	 * runs at all (UNDO_SAVE_ABORT leaves everything as it was). */
+	preview_op_begin();
 	int undo_err = undo_save_state_or_ask(gfit, TRUE, _("Negative Transformation"));
 	if (undo_err == UNDO_SAVE_ABORT) {
+		preview_op_end(FALSE);
 		set_cursor_waiting(FALSE);
 		return;
 	}
@@ -448,6 +450,7 @@ void negative_processing() {
 	notify_gfit_data_modified();
 	redraw(REDRAW_ALL);
 	gui_function(redraw_previews, NULL);
+	preview_op_end(TRUE);
 	set_cursor_waiting(FALSE);
 }
 /**********************************************************************/

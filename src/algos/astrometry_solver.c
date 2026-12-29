@@ -893,6 +893,10 @@ gpointer plate_solver(gpointer p) {
 
 	gboolean rwlocked = FALSE;
 	int undo_err = 0;
+	/* before the lock: the image is solved and changed, not its preview */
+	const gboolean takes_preview_out = !args->for_sequence && args->fit == gfit;
+	if (takes_preview_out)
+		gui_iface.preview_op_begin();
 	if (!args->for_sequence) {
 		/* args->fit is the displayed image here: quiesce the lazy-tile
 		 * materialise pool before the writer lock or this starves behind
@@ -1191,6 +1195,8 @@ clearup:
 			siril_log_debug("g_unlink() failed\n");
 		if (args->image_flipped && !com.headless)
 			notify_gfit_data_modified();
+		if (takes_preview_out)
+			gui_iface.preview_op_end(args->ret <= 0);
 		siril_add_idle(end_plate_solver, args);
 	}
 	else {

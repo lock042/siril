@@ -53,6 +53,13 @@ static void asinh_dialog_init_statics(void) {
 static cmsHPROFILE original_icc = NULL;
 static gboolean single_image_stretch_applied = FALSE;
 
+/* The image got another profile while the dialog is open */
+void asinh_icc_changed(void) {
+	if (original_icc)
+		cmsCloseProfile(original_icc);
+	original_icc = copyICCProfile(current_icc_profile());
+}
+
 /* Idle function for final application */
 static gboolean asinh_apply_idle(gpointer p) {
 	struct generic_img_args *args = (struct generic_img_args *)p;

@@ -1076,10 +1076,12 @@ void star_synthetic_activate(GSimpleAction *action, GVariant *parameter, gpointe
 static void align_activate(rgb_align_method m, const char *summary) {
 	if (nde_amend_refuses_op(summary) || !rgb_align_prerequisites_met(m))
 		return;
+	preview_op_begin();
 	int undo_err = undo_save_state_or_ask(gfit, TRUE, "%s", summary);
-	if (undo_err == UNDO_SAVE_ABORT)
-		return;   /* the user chose not to run it without undo */
-	rgb_align_and_capture(m, undo_err, summary);
+	/* UNDO_SAVE_ABORT: the user chose not to run it without undo */
+	if (undo_err != UNDO_SAVE_ABORT)
+		rgb_align_and_capture(m, undo_err, summary);
+	preview_op_end(undo_err != UNDO_SAVE_ABORT);
 }
 
 void align_dft_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {

@@ -110,6 +110,13 @@ static guint64 clipped[] = { 0, 0 };
 static cmsHPROFILE original_icc = NULL;
 static gboolean single_image_stretch_applied = FALSE;
 
+/* The image got another profile while the dialog is open */
+void histogram_icc_changed(void) {
+	if (original_icc)
+		cmsCloseProfile(original_icc);
+	original_icc = copyICCProfile(current_icc_profile());
+}
+
 // The 4th toggle pointer remains NULL, but it makes the logic easier in redraw_histo()
 static GtkToggleButton *toggles[MAXVPORT] = { NULL };
 static GtkToggleButton *toggleGrid = NULL, *toggleCurve = NULL, *toggleOrig = NULL;
@@ -1118,9 +1125,9 @@ void update_gfit_histogram_if_needed() {
 		queue_window_redraw();
 }
 
-/* Called when gfit has become another layer: the histograms, the HSL buffers
- * and the preview of the dialog are those of the layer it was before, which may
- * not exist any more. */
+/* Called when gfit has become another layer or was changed: the histograms, the
+ * HSL buffers and the preview of the dialog are those of the image it was
+ * before, which may not exist any more. */
 void histogram_active_layer_changed(void) {
 	if (!started || histo_amend_mode)
 		return;
@@ -1634,7 +1641,7 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 
 		// If preview is active and no ROI, the image is already stretched in gfit
 		// We just need to save undo and finalize
-		if (preview_active && !gui.roi.active && preview_is_complete) {
+		if (preview_active && !gui.roi.active && preview_is_complete && siril_preview_is_shown()) {
 			// The stretch is already applied to gfit via preview
 			// Just need to prepare undo with the backup
 

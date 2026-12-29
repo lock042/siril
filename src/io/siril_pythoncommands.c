@@ -707,7 +707,34 @@ static gboolean refused_during_step_edit(Connection *conn, const char *what, gbo
 	return TRUE;
 }
 
+static void process_request(Connection* conn, const gchar* buffer, gsize length);
+
 void process_connection(Connection* conn, const gchar* buffer, gsize length) {
+	/* These change something of the image without claiming the processing
+	 * thread, which can't be done while a dialog shows a preview. */
+	gboolean changes_image = FALSE;
+	if (length >= sizeof(CommandHeader)) {
+		switch (((CommandHeader *)buffer)->command) {
+		case CMD_UNDO_SAVE_STATE:
+		case CMD_SET_IMAGE_HEADER:
+		case CMD_SET_IMAGE_ICCPROFILE:
+		case CMD_SET_IMAGE_MASK:
+		case CMD_SET_IMAGE_MASK_STATE:
+		case CMD_MASK_UPDATE_POLYGON:
+			changes_image = TRUE;
+			break;
+		default:
+			break;
+		}
+	}
+	if (changes_image)
+		gui_iface.preview_op_begin();
+	process_request(conn, buffer, length);
+	if (changes_image)
+		gui_iface.preview_op_end(TRUE);
+}
+
+static void process_request(Connection* conn, const gchar* buffer, gsize length) {
 	if (length < sizeof(CommandHeader)) {
 		siril_log_error(_("Received incomplete command header\n"));
 		return;

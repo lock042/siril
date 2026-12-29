@@ -160,6 +160,18 @@ static gboolean flis_command_changes_document(const char *name) {
 	return TRUE;
 }
 
+/* Commands that read the image to write it to a file, or change something of it
+ * without one of the generic workers, which do this themselves. */
+static gboolean command_needs_image_without_preview(const char *name) {
+	static const char *names[] = { "addwcs", "gps", "platesolve", "rgbalign", "ssr" };
+	if (g_str_has_prefix(name, "save") || flis_command_changes_document(name))
+		return TRUE;
+	for (int i = 0; i < G_N_ELEMENTS(names); i++)
+		if (!strcmp(name, names[i]))
+			return TRUE;
+	return FALSE;
+}
+
 int execute_command(int wordnb) {
 	// search for the command in the list
 	if (word[0] == NULL) return 1;
@@ -247,7 +259,12 @@ int execute_command(int wordnb) {
 	// process the command
 	siril_log_warning(_("Running command: %s\n"), word[0]);
 	fprintf(stdout, "%lu: running command %s\n", time(NULL), word[0]);
+	const gboolean takes_preview_out = command_needs_image_without_preview(commands[i].name);
+	if (takes_preview_out)
+		gui_iface.preview_op_begin();
 	int retval = commands[i].process(wordnb);
+	if (takes_preview_out)
+		gui_iface.preview_op_end(!g_str_has_prefix(commands[i].name, "save"));
 	if (retval & CMD_NOTIFY_GFIT_MODIFIED) {
 		waiting_for_thread(); // we can't proceed until the generic_image_Worker is done
 		if (!com.python_script) {

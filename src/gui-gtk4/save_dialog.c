@@ -21,6 +21,7 @@
 #include <ctype.h>
 #include <string.h>
 
+#include "core/gui_iface.h"
 #include "core/processing.h"
 #include "core/proto.h"
 #include "core/siril.h"
@@ -591,6 +592,7 @@ static gpointer mini_save_dialog(gpointer p) {
 	uint32_t bytes_per_sample;
 #endif
 	args->retval = 0;
+	gui_iface.preview_op_begin();
 
 	if (args->filename[0] != '\0') {
 		/* The formats without layers get what is on screen; the FITS case
@@ -598,6 +600,7 @@ static gpointer mini_save_dialog(gpointer p) {
 		fits *image = type_of_image == TYPEFITS ? gfit : flis_export_image_new();
 		if (!image) {
 			args->retval = 1;
+			gui_iface.preview_op_end(FALSE);
 			siril_add_idle(end_save, args);
 			return NULL;
 		}
@@ -672,6 +675,7 @@ static gpointer mini_save_dialog(gpointer p) {
 		}
 		flis_export_image_free(image);
 	}
+	gui_iface.preview_op_end(FALSE);
 	siril_add_idle(end_save, args);
 	return NULL;
 }
@@ -1143,7 +1147,9 @@ void on_header_save_button_clicked() {
 		return;
 	}
 	set_cursor_waiting(TRUE);
+	gui_iface.preview_op_begin();
 	flis_save_document(com.uniq->filename, as_flis);
+	gui_iface.preview_op_end(FALSE);
 	set_cursor_waiting(FALSE);
 }
 

@@ -44,6 +44,7 @@
 #include "gui-gtk4/registration_preview.h"
 #include "gui-gtk4/save_dialog.h"
 #include "gui-gtk4/siril_actions.h"
+#include "gui-gtk4/siril_preview.h"
 #include "gui-gtk4/user_polygons.h"
 #include "gui-gtk4/utils.h"
 #include "io/image_format_fits.h"
@@ -624,12 +625,14 @@ static gboolean mask_add_poly_release(mouse_data *data) {
 		free_user_polygon(poly);
 		return TRUE;
 	}
+	preview_op_begin();
 	undo_save_state(gfit, _("Add polygon to image mask"));
 	if (!gfit->mask) { // we need something to add the polygon to, so create a zeroes-like mask
 		mask_create_zeroes_like(gfit, get_default_mask_bitpix());
 	}
 	poly_to_active_layer_coords(poly);
 	set_poly_in_mask(poly, gfit, TRUE);
+	preview_op_end(TRUE);
 	free_user_polygon(poly);
 	gui.drawing_polypoints = NULL;
 	queue_redraw_mask(TRUE); // mask data changed: tints are stale
@@ -647,12 +650,14 @@ static gboolean mask_clear_poly_release(mouse_data *data) {
 		free_user_polygon(poly);
 		return TRUE;
 	}
+	preview_op_begin();
 	undo_save_state(gfit, _("Subtract polygon from image mask"));
 	if (!gfit->mask) { // we need somthing to subtract the polygon from, so create a ones-like mask
 		mask_create_ones_like(gfit, get_default_mask_bitpix());
 	}
 	poly_to_active_layer_coords(poly);
 	set_poly_in_mask(poly, gfit, FALSE);
+	preview_op_end(TRUE);
 	free_user_polygon(poly);
 	// Free and NULL gui.drawing_polypoints
 	g_slist_free_full(gui.drawing_polypoints, free);

@@ -337,6 +337,8 @@ static int stub_copy_backup_to_gfit(void) { return 0; }
 static gpointer stub_get_preview_gfit_backup(void) { return NULL; }
 static gpointer stub_get_preop_gfit(void) { return NULL; }
 static void stub_preview_note_gfit_change(const rectangle *r) { (void)r; }
+static void stub_preview_op_begin(void) {}
+static void stub_preview_op_end(gboolean c) { (void)c; }
 /* Registration */
 static void stub_update_reg_interface(gboolean b) { (void)b; }
 static void stub_reset_3stars_gui(void) {}
@@ -484,6 +486,8 @@ SirilGuiInterface gui_iface = {
 	.get_preview_gfit_backup         = stub_get_preview_gfit_backup,
 	.get_preop_gfit                  = stub_get_preop_gfit,
 	.preview_note_gfit_change        = stub_preview_note_gfit_change,
+	.preview_op_begin                = stub_preview_op_begin,
+	.preview_op_end                  = stub_preview_op_end,
 	/* Registration */
 	.update_reg_interface            = stub_update_reg_interface,
 	.reset_3stars_gui                = stub_reset_3stars_gui,

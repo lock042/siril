@@ -21,6 +21,7 @@ void curves_histogram_change_between_roi_and_image();
 void update_gfit_curves_histogram_if_needed();
 void curves_reset_after_undo();
 void curves_active_layer_changed(void);
+void curves_icc_changed(void);
 void apply_curves_cancel();
 
 /* Open the dialog in amend mode for history record @record_id

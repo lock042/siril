@@ -1010,9 +1010,9 @@ extern void flis_gui_update_from_idle(void);  /* flis_gui.h, stage 4 */
  * contract — the caller may hold the FLIS stack writer lock, so nothing
  * here may take locks or block).  The idle then:
  *
- *   - re-arms a live preview whose backup was taken from another layer
- *     (identity-checked; restores and preview ticks are blocked by the
- *     owner gate in siril_preview.c until this runs);
+ *   - re-arms a live preview whose backup was taken from another layer and
+ *     tells the open dialogs, unless they needed it before
+ *     (siril_preview_settle());
  *   - retests mask-tab visibility (lmask presence differs per layer);
  *   - refreshes the layers panel / header / canvas dialog.
  */
@@ -1021,18 +1021,7 @@ static gint active_layer_reconcile_pending = 0;
 static gboolean active_layer_reconcile_idle(gpointer p) {
 	(void)p;
 	g_atomic_int_set(&active_layer_reconcile_pending, 0);
-	if (is_preview_active() && get_preview_backup_owner() != gfit) {
-		clear_backup();
-		copy_gfit_to_backup();
-	}
-	/* The wavelets tool's decomposition (held transform + .wave files) is
-	 * keyed to gfit's pixels but guarded only by geometry — another layer of
-	 * the same size would pass the guard and reconstruct the OLD layer's
-	 * pixels into the new one.  Invalidate the tool: it must recompute. */
-	wavelets_active_layer_changed();
-	/* What these two keep of the image: its histograms, its original pixels */
-	histogram_active_layer_changed();
-	curves_active_layer_changed();
+	siril_preview_settle();
 	show_or_hide_mask_tab();
 	flis_gui_update_from_idle();
 	/* Action sensitivity is keyed to gfit (has_wcs & co) and would
@@ -1056,6 +1045,7 @@ static gboolean active_layer_reconcile_idle(gpointer p) {
 }
 
 static void impl_on_active_layer_changed(void) {
+	siril_preview_note_new_layer();
 	if (!g_atomic_int_compare_and_exchange(&active_layer_reconcile_pending, 0, 1))
 		return;
 	g_idle_add(active_layer_reconcile_idle, NULL);
@@ -1848,6 +1838,8 @@ void siril_register_gui_iface(void) {
 	gui_iface.get_preview_gfit_backup        = impl_get_preview_gfit_backup;
 	gui_iface.get_preop_gfit                 = impl_get_preop_gfit;
 	gui_iface.preview_note_gfit_change       = impl_preview_note_gfit_change;
+	gui_iface.preview_op_begin               = preview_op_begin;
+	gui_iface.preview_op_end                 = preview_op_end;
 	/* Registration */
 	gui_iface.update_reg_interface           = impl_update_reg_interface;
 	gui_iface.reset_3stars_gui               = impl_reset_3stars_gui;
