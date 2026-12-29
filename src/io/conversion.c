@@ -540,6 +540,7 @@ struct readwrite_data {
 typedef struct {
 	/* input */
 	struct _convert_data *args;
+	gboolean *is_fitseq;	// for each input file
 	struct ser_struct *current_ser;
 	fitseq *current_fitseq;
 #ifdef HAVE_FFMS2
@@ -571,7 +572,7 @@ typedef struct {
 
 static void pool_worker(gpointer data, gpointer user_data);
 static void open_next_input_seq(convert_status *conv);
-static seqread_status open_next_input_sequence(const char *src_filename, convert_status *convert, gboolean test_only);
+static seqread_status open_next_input_sequence(int file_index, convert_status *convert, gboolean test_only);
 static seqwrite_status open_next_output_seq(const struct _convert_data *args, convert_status *conv);
 static seqread_status get_next_read_details(convert_status *conv, struct reader_data *reader);
 static seqwrite_status get_next_write_details(struct _convert_data *args, convert_status *conv,
@@ -645,9 +646,17 @@ gpointer convert_thread_worker(gpointer p) {
 	args->nb_converted_files = 0;
 	args->retval = 0;
 	/* Checked before anything is written: only the 8-bit preview of a layered
-	 * image would be converted, and a link to it would put it in a sequence */
+	 * image would be converted, and a link to it would put it in a sequence.
+	 * The files are opened once, to know which are FITS sequences too. */
+	gboolean *is_fitseq = calloc(args->total, sizeof(gboolean));
 	for (int i = 0; i < args->total; i++) {
-		if (get_type_for_extension(get_filename_ext(args->list[i])) == TYPEFITS && is_flis_file(args->list[i])) {
+		if (get_type_for_extension(get_filename_ext(args->list[i])) != TYPEFITS)
+			continue;
+		int nb_images = -1;
+		is_fitseq[i] = fitseq_is_fitseq(args->list[i], &nb_images);
+		// no image is found in a FLIS, nor in some other files
+		if (nb_images == 0 && is_flis_file(args->list[i])) {
+			free(is_fitseq);
 			siril_log_error(_("%s is a FLIS layered image, it cannot be part of a sequence. "
 						"Save it as a standard FITS image first. Conversion aborted.\n"), args->list[i]);
 			g_strfreev(args->list);
@@ -686,6 +695,7 @@ gpointer convert_thread_worker(gpointer p) {
 
 	convert_status convert = { 0 };
 	convert.args = args;
+	convert.is_fitseq = is_fitseq;
 	convert.output_file_number = args->start ? args->start : args->start + 1;
 	convert.number_of_threads = com.max_thread;
 	convert.threads = calloc(com.max_thread, sizeof(void *));
@@ -790,6 +800,7 @@ gpointer convert_thread_worker(gpointer p) {
 	// sometimes we do create the file and sometimes the error is caught and we get convert.fatal_error to 1...
 	free(convert.output_fitseq);
 	free(convert.output_ser);
+	free(is_fitseq);
 	int retval = convert.fatal_error || args->nb_converted_files == 0;
 	args->update_GUI = TRUE;
 	if (!siril_add_idle(end_convert, args)) {
@@ -925,7 +936,7 @@ static seqread_status get_next_read_details(convert_status *conv, struct reader_
 		do {
 			char *filename = conv->args->list[conv->next_file++];
 			// it should not be a sequence here
-			next_status = open_next_input_sequence(filename, conv, TRUE);
+			next_status = open_next_input_sequence(conv->next_file - 1, conv, TRUE);
 			if (next_status == OPEN_NOT_A_SEQ) {
 				if (conv->args->multiple_output) {
 					siril_log_message(_("Ignoring an image file '%s' in the inputs as multiple outputs is enabled\n"), filename);
@@ -949,7 +960,7 @@ static void open_next_input_seq(convert_status *conv) {
 	seqread_status status;
 	do {
 		const char *filename = conv->args->list[conv->next_file];
-		status = open_next_input_sequence(filename, conv, FALSE);
+		status = open_next_input_sequence(conv->next_file, conv, FALSE);
 		if (status == OPEN_ERROR || status == OPEN_ERROR_AND_STOP) {
 			siril_log_warning(_("File %s was not recognised as readable by Siril, skipping\n"), filename);
 			g_atomic_int_inc(&conv->failed_images);
@@ -1321,7 +1332,8 @@ static seqwrite_status open_next_output_seq(const struct _convert_data *args, co
 	return GOT_OK_WRITE;
 }
 
-static seqread_status open_next_input_sequence(const char *src_filename, convert_status *convert, gboolean test_only) {
+static seqread_status open_next_input_sequence(int file_index, convert_status *convert, gboolean test_only) {
+	const char *src_filename = convert->args->list[file_index];
 	const char *src_ext = get_filename_ext(src_filename);
 	gchar *name = g_path_get_basename(src_filename);
 	image_type imagetype = get_type_for_extension(src_ext);
@@ -1378,7 +1390,7 @@ static seqread_status open_next_input_sequence(const char *src_filename, convert
 		g_free(name);
 		return OPEN_OK;
 	}
-	else if (imagetype == TYPEFITS && fitseq_is_fitseq(name, NULL)) {
+	else if (imagetype == TYPEFITS && convert->is_fitseq[file_index] && fitseq_is_fitseq(name, NULL)) {
 		if (test_only) return OPEN_SEQ;
 		if (convert->current_fitseq) {
 			siril_log_debug("error: opening a FITSEQ while the previous was still here\n");

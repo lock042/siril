@@ -174,7 +174,7 @@ int fitseq_is_fitseq(const char *filename, int *frames) {
 	if (siril_fits_open_diskfile_img(&fptr, filename, READONLY, &status))
 		return 0;
 
-	int nb_images;
+	int nb_images = 0;
 	status = _find_hdus(fptr, NULL, &nb_images);
 	if (frames) *frames = nb_images;
 
