@@ -1119,9 +1119,24 @@ static void impl_set_poly_drawing(guint32 color, gboolean fill) {
 	init_draw_poly();
 }
 
+/* redraw() only repaints the existing display buffers, so a change of display
+ * mode or cutoffs needs an explicit remap first. This is remap_all() rather than
+ * notify_gfit_data_modified() because the pixels have not changed, and the
+ * latter would recompute lo/hi unless the sliders are in USER mode. */
+static gboolean remap_display_idle(gpointer p) {
+	(void) p;
+	if (g_rw_lock_reader_trylock(&gfit->rwlock)) {
+		remap_all();
+		g_rw_lock_reader_unlock(&gfit->rwlock);
+	}
+	redraw_previews(NULL);
+	return FALSE;
+}
+
 static void impl_set_rendering_mode(int mode) {
 	gui.rendering_mode = (display_mode)mode;
 	execute_idle_and_wait_for_it(set_display_mode_idle, NULL);
+	execute_idle_and_wait_for_it(remap_display_idle, NULL);
 }
 
 static void impl_set_channels_linked(gboolean state) {
@@ -1138,6 +1153,7 @@ static void impl_set_cutoff_values(int lo, int hi) {
 	gui.lo = lo;
 	gui.hi = hi;
 	execute_idle_and_wait_for_it(set_cutoff_sliders_values_idle, NULL);
+	execute_idle_and_wait_for_it(remap_display_idle, NULL);
 }
 
 static void impl_update_zoom_label(void) {
