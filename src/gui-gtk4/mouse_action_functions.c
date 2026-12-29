@@ -1131,7 +1131,7 @@ mouse_function_metadata save_on_click_action = { save_on_click,
 
 	gboolean save_on_click(mouse_data *data) {
 	if (single_image_is_loaded() && com.uniq->fileexist) {
-		savefits(com.uniq->filename, gfit);
+		on_header_save_button_clicked();	// it knows about layers, masks and history
 	} else {
 		start_in_new_thread(mouse_save_as, NULL);
 	}
