@@ -1138,6 +1138,42 @@ Test(flis_register_nde, layers_without_stars_are_refused) {
 	                                   OPENCV_CUBIC, FALSE, FLIS_REG_GLOBAL), 0);
 }
 
+/* The selection is on the canvas, a layer can be smaller: an error that leaves
+ * everything as it was, not a read outside the layer. */
+Test(flis_register_nde, a_selection_outside_a_layer_is_refused) {
+	make_shifted_pair();
+	flis_layer_t *small = flis_test_add_layer(make_star_field(120, 100, 0, 0), "small");
+	const float *pixels[3];
+	for (guint k = 0; k < 3; k++)
+		pixels[k] = layer_nth(k)->fit->fdata;
+	static const rectangle sels[] = { { 100, 50, 128, 128 }, { 20, 20, 90, 90 }, { 5000, 5000, 64, 64 } };
+	static const flis_reg_method_id ids[] = { FLIS_REG_DFT, FLIS_REG_KOMBAT };
+	for (size_t s = 0; s < G_N_ELEMENTS(sels); s++)
+		for (size_t m = 0; m < G_N_ELEMENTS(ids); m++) {
+			com.selection = sels[s];
+			selection_type sel;
+			transformation_type tx;
+			registration_function method = flis_register_resolve_method(ids[m], &sel, &tx);
+			/* KOMBAT only needs the other layers to be larger than the pattern */
+			if (s == 1 && m == 1) {
+				cr_assert(flis_register_check_selection(sel, layer_nth(0), com.uniq->layers));
+				cr_assert_not(flis_register_check_selection(sel, small, com.uniq->layers));
+				continue;
+			}
+			cr_assert_neq(flis_register_layers(NULL, NULL, method, sel, tx,
+			                                   OPENCV_CUBIC, FALSE, ids[m]), 0, "%zu %zu", s, m);
+			flis_reg_solution sol = { 0 };
+			fits *in[3] = { layer_nth(0)->fit, layer_nth(1)->fit, small->fit };
+			cr_assert_neq(flis_register_solve(in, 3, 0, method, sel, tx, sels[s], 0, 0, 0, &sol), 0);
+		}
+	for (guint k = 0; k < 3; k++) {
+		cr_assert_eq(layer_nth(k)->fit->fdata, pixels[k]);
+		cr_assert_eq(layer_nth(k)->position_x, 0);
+	}
+	cr_assert_eq(small->fit->rx, 120u);
+	cr_assert_eq(nde_history_live_count(), 0u);
+}
+
 /* The colour profile belongs to the document; registering its layers, the
  * active one among them, is no reason to lose it. */
 Test(flis_register_nde, registration_keeps_the_colour_profile) {

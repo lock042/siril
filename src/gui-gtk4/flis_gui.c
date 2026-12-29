@@ -6407,6 +6407,15 @@ static void on_register_dialog_ok(GtkButton *btn, gpointer ud) {
 		return;
 	}
 
+	flis_group_t *grp = ctx->group_id ? flis_group_get_by_id(ctx->group_id) : NULL;
+	GSList *targets = grp ? flis_group_get_layers(grp) : com.uniq->layers;
+	const gboolean fits_layers = flis_register_check_selection(sel_req,
+			ref_id ? flis_layer_get_by_id(ref_id) : flis_active_layer(), targets);
+	if (grp)
+		g_slist_free(targets);
+	if (!fits_layers)
+		return;
+
 	if (nde_amend_refuses_op(_("Register layers")))
 		return;
 	/* Snapshot every layer before the resampling pass. */

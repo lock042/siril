@@ -18821,6 +18821,9 @@ int process_flis_register_layers(int nb) {
 		return CMD_GENERIC_ERROR;
 	}
 
+	if (!flis_register_check_selection(sel_req, ref, com.uniq->layers))
+		return CMD_SELECTION_ERROR;
+
 	/* Snapshot every layer for one-step undo (pixels change). */
 	if (undo_save_flis_multi_layer(com.uniq->layers, _("Register layers"))) {
 		siril_log_warning(_("flis_register_layers: could not save undo state\n"));

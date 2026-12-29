@@ -62,6 +62,12 @@ gboolean flis_register_selection_ok(selection_type sel_req,
                                     const rectangle *sel,
                                     int img_rx, int img_ry, gchar **err);
 
+/* TRUE when com.selection satisfies @sel_req and lies in @layers as the method
+ * reads it, otherwise the reason is logged.  To be asked before an undo state
+ * is saved; flis_register_layers() refuses for the same reasons. */
+gboolean flis_register_check_selection(selection_type sel_req, const flis_layer_t *ref,
+                                       GSList *layers);
+
 /**
  * flis_register_layers:
  * @ref_lay:        reference layer (NULL → first layer of @target_layers)

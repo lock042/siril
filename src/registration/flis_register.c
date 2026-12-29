@@ -130,7 +130,7 @@ gboolean flis_register_selection_ok(selection_type sel_req,
 	     sel->x + sel->w > img_rx || sel->y + sel->h > img_ry)) {
 		if (err)
 			*err = g_strdup_printf(_("the selection (%d,%d %dx%d) does not fit "
-			                         "inside the %dx%d reference image"),
+			                         "inside the %dx%d layer"),
 			                       sel->x, sel->y, sel->w, sel->h,
 			                       img_rx, img_ry);
 		return FALSE;
@@ -138,18 +138,34 @@ gboolean flis_register_selection_ok(selection_type sel_req,
 	return TRUE;
 }
 
-/* Centralised selection-requirement check shared between dialog and
- * command paths.  Logs a user-facing message and returns FALSE on
- * failure; TRUE when com.selection satisfies @sel_req.  Bounds are not
- * checked here: the GUI already confines com.selection to the loaded image,
- * which is the canvas the layers are cut from. */
-static gboolean check_selection_requirement(selection_type sel_req) {
+/* The selection is read in the pixels of each layer.  DFT cuts it out of every
+ * layer; KOMBAT cuts it out of the reference and looks for it in the others,
+ * which have to be at least as large. */
+static gboolean selection_fits_layer(selection_type sel_req, rectangle sel,
+                                     const fits *fit, gboolean is_ref, gchar **err) {
+	if (sel_req == REQUIRES_ANY_SELECTION && !is_ref)
+		sel.x = sel.y = 0;
+	return flis_register_selection_ok(sel_req, &sel, (int)fit->rx, (int)fit->ry, err);
+}
+
+gboolean flis_register_check_selection(selection_type sel_req, const flis_layer_t *ref,
+                                       GSList *layers) {
 	gchar *err = NULL;
-	if (flis_register_selection_ok(sel_req, &com.selection, 0, 0, &err))
-		return TRUE;
-	siril_log_error(_("flis_register_layers: %s\n"), err);
-	g_free(err);
-	return FALSE;
+	if (!flis_register_selection_ok(sel_req, &com.selection, 0, 0, &err)) {
+		siril_log_error(_("flis_register_layers: %s\n"), err);
+		g_free(err);
+		return FALSE;
+	}
+	for (GSList *l = layers; l; l = l->next) {
+		const flis_layer_t *lay = l->data;
+		if (lay && lay->fit && !selection_fits_layer(sel_req, com.selection, lay->fit, lay == ref, &err)) {
+			siril_log_error(_("flis_register_layers: layer '%s': %s\n"),
+			                lay->layer_name ? lay->layer_name : "?", err);
+			g_free(err);
+			return FALSE;
+		}
+	}
+	return TRUE;
 }
 
 /* The transform register_apply_reg ACTUALLY hands to cvTransformImage under
@@ -251,7 +267,7 @@ int flis_register_layers(flis_layer_t *ref_lay,
 		tx_type = t;
 	}
 
-	if (!check_selection_requirement(sel_req))
+	if (!flis_register_check_selection(sel_req, ref_lay ? ref_lay : targets->data, targets))
 		return 1;
 
 	/* The registration method and register_apply_reg() below drive
@@ -675,11 +691,9 @@ int flis_register_solve(fits **fits_in, int n, int ref_index,
 	 * KOMBAT or DFT hands cv::matchTemplate a 0x0 template.  Refusing here
 	 * turns that into the L3 fallback — the stored transforms are replayed
 	 * and the user is told why. */
-	{
+	for (int k = 0; k < n; k++) {
 		gchar *why = NULL;
-		if (!flis_register_selection_ok(sel_req, &selection,
-		                                (int)fits_in[ref_index]->rx,
-		                                (int)fits_in[ref_index]->ry, &why)) {
+		if (!selection_fits_layer(sel_req, selection, fits_in[k], k == ref_index, &why)) {
 			siril_log_error(_("Register layers: cannot solve the alignment — "
 			                  "%s\n"), why);
 			g_free(why);
