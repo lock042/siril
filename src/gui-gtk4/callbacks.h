@@ -35,6 +35,7 @@ void initialize_all_GUI(gchar *files);
 void register_toolkit_app_actions(GApplication *app);
 void siril_set_theme(int active);
 void load_prefered_theme(gint theme);
+void siril_set_animations(gboolean enable);
 gboolean siril_current_theme_is_dark(void);
 /* Pop down every mapped autohide popover in the main window (macOS outside-click
  * dismissal path); returns TRUE if any was dismissed. */

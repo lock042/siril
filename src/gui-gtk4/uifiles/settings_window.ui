@@ -2615,7 +2615,7 @@
                                                     <property name="width-chars">5</property>
                                                     <layout>
                                                       <property name="column">1</property>
-                                                      <property name="row">1</property>
+                                                      <property name="row">2</property>
                                                     </layout>
                                                   </object>
                                                 </child>
@@ -2625,7 +2625,7 @@
                                                     <property name="label" translatable="yes">Font scale:</property>
                                                     <layout>
                                                       <property name="column">0</property>
-                                                      <property name="row">1</property>
+                                                      <property name="row">2</property>
                                                     </layout>
                                                   </object>
                                                 </child>
@@ -2656,7 +2656,21 @@
                                                     <property name="label" translatable="yes">Symbolic icons</property>
                                                     <layout>
                                                       <property name="column">0</property>
-                                                      <property name="row">2</property>
+                                                      <property name="row">3</property>
+                                                    </layout>
+                                                  </object>
+                                                </child>
+                                                <child>
+                                                  <object class="GtkCheckButton" id="pref_animations">
+                                                    <property name="active">1</property>
+                                                    <property name="focusable">1</property>
+                                                    <property name="halign">start</property>
+                                                    <property name="label" translatable="yes">Animations</property>
+                                                    <property name="tooltip-text" translatable="yes">Enable the transitions and animations of the interface. Disable them for a more responsive feel.</property>
+                                                    <layout>
+                                                      <property name="column">0</property>
+                                                      <property name="column-span">2</property>
+                                                      <property name="row">1</property>
                                                     </layout>
                                                   </object>
                                                 </child>

@@ -279,6 +279,11 @@ static void update_user_interface_preferences() {
 	}
 	com.pref.gui.font_scale = gtk_spin_button_get_value(GTK_SPIN_BUTTON(lookup_widget("pref_fontsize")));
 	com.pref.gui.icon_symbolic = siril_toggle_get_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("pref_iconstyle"))));
+	gboolean animations = siril_toggle_get_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("pref_animations"))));
+	if (animations != com.pref.gui.enable_animations) {
+		com.pref.gui.enable_animations = animations;
+		siril_set_animations(animations);
+	}
 	com.pref.gui.remember_windows = siril_toggle_get_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("rememberWindowsCheck"))));
 	com.pref.gui.show_thumbnails = siril_toggle_get_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("show_preview_button"))));
 	int selected_index = gtk_drop_down_get_selected(GTK_DROP_DOWN(lookup_widget("thumbnails_box_size")));
@@ -709,6 +714,7 @@ void update_preferences_from_model() {
 	gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("combo_theme")), pref->gui.combo_theme);
 	gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("pref_fontsize")), pref->gui.font_scale);
 	siril_toggle_set_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("pref_iconstyle"))), pref->gui.icon_symbolic);
+	siril_toggle_set_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("pref_animations"))), pref->gui.enable_animations);
 	siril_toggle_set_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("rememberWindowsCheck"))), pref->gui.remember_windows);
 	siril_toggle_set_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("show_preview_button"))), pref->gui.show_thumbnails);
 	gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("thumbnails_box_size")), pref->gui.thumbnail_size == 512 ? 2 : (pref->gui.thumbnail_size == 256 ? 1 : 0));

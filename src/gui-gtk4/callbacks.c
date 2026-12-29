@@ -569,6 +569,15 @@ void load_prefered_theme(gint theme) {
 	g_object_set(settings, "gtk-application-prefer-dark-theme", dark, NULL);
 }
 
+void siril_set_animations(gboolean enable) {
+	GtkSettings *settings = gtk_settings_get_default();
+	/* when enabled, keep the system default instead of forcing it on */
+	if (enable)
+		gtk_settings_reset_property(settings, "gtk-enable-animations");
+	else
+		g_object_set(settings, "gtk-enable-animations", FALSE, NULL);
+}
+
 void set_sliders_value_to_gfit() {
 	static GtkAdjustment *adj1 = NULL, *adj2 = NULL;
 
@@ -1932,7 +1941,9 @@ static void on_menu_popover_closed(GtkPopover *popover, gpointer user_data) {
  * holds a single GtkLabel child whose xalign defaults to 0.5, so the
  * text sits centred — which makes the rows look unlike menu items.
  * CSS can't reach GtkLabel::xalign, so we walk the tree at startup and
- * left-align every plain-label button.  Submenu-nav buttons (whose
+ * left-align every plain-label button.  Start-aligned rows are also
+ * stretched to the full menu width, so the whole row is clickable like
+ * the submenu rows.  Submenu-nav buttons (whose
  * child is a GtkBox containing label + arrow) and check buttons
  * (already laid out left-to-right by GTK) are skipped automatically. */
 static void align_button_label_left_recursive(GtkWidget *widget) {
@@ -1945,6 +1956,8 @@ static void align_button_label_left_recursive(GtkWidget *widget) {
 			gtk_label_set_xalign(GTK_LABEL(child), 0.0f);
 			gtk_widget_set_halign(child, GTK_ALIGN_FILL);
 			gtk_widget_set_hexpand(child, TRUE);
+			if (gtk_widget_get_halign(widget) == GTK_ALIGN_START)
+				gtk_widget_set_halign(widget, GTK_ALIGN_FILL);
 		}
 	}
 	for (GtkWidget *child = gtk_widget_get_first_child(widget); child;
@@ -2358,6 +2371,10 @@ void panel_animate(gboolean show) {
 	panel_animating = TRUE;
 	anim->start_time = gdk_frame_clock_get_frame_time(
 	                       gtk_widget_get_frame_clock(GTK_WIDGET(paned)));
+	gboolean animations;
+	g_object_get(gtk_widget_get_settings(GTK_WIDGET(paned)), "gtk-enable-animations", &animations, NULL);
+	if (!animations)
+		anim->start_time -= PANEL_ANIM_DURATION_US;	/* finish on the first tick */
 
 	if (show) {
 		int total_w = gtk_widget_get_width(GTK_WIDGET(paned));
