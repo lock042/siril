@@ -119,6 +119,7 @@ src_files = [
   'core/op_descriptor.c',
   'core/OS_utils.c',
   'core/pipe.c',
+  'core/pixel_hash.c',
   'core/preprocess.c',
   'core/processing.c',
   'core/processing_thread.c',
