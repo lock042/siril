@@ -1105,6 +1105,15 @@ static gchar *fits_unquote(const char *value) {
 	return g_string_free(str, FALSE);
 }
 
+static gboolean is_flis_file_keyword(const char *keyname) {
+	static const char *names[] = { "FLIS", "FLISVER", "FLISICC", "FLISTHMB",
+		"FLISSIZX", "FLISSIZY", "CANVASW", "CANVASH", "CANVASBG" };
+	for (int i = 0; i < G_N_ELEMENTS(names); i++)
+		if (!strcmp(keyname, names[i]))
+			return TRUE;
+	return FALSE;
+}
+
 int read_fits_keywords(fits *fit) {
 	// Initialize keywords and get hash table
 	GHashTable *keys_hash;
@@ -1164,6 +1173,10 @@ int read_fits_keywords(fits *fit) {
 			}
 
 			if (g_regex_match(wcs_regex, keyname, 0, NULL))
+				continue;
+
+			// what identifies a FLIS must not end up in a plain image made from it
+			if (is_flis_file_keyword(keyname))
 				continue;
 
 			unknown_keys = g_string_append(unknown_keys, card);

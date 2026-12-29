@@ -43,6 +43,7 @@
 #include "io/fits_sequence.h"
 #include "io/FITS_symlink.h"
 #include "io/image_format_fits.h"
+#include "io/image_format_flis.h"
 #include "io/sequence.h"
 #include "io/seqwriter.h"
 #include "io/ser.h"
@@ -643,6 +644,20 @@ gpointer convert_thread_worker(gpointer p) {
 	struct writer_data *writer = NULL;
 	args->nb_converted_files = 0;
 	args->retval = 0;
+	/* Checked before anything is written: only the 8-bit preview of a layered
+	 * image would be converted, and a link to it would put it in a sequence */
+	for (int i = 0; i < args->total; i++) {
+		if (get_type_for_extension(get_filename_ext(args->list[i])) == TYPEFITS && is_flis_file(args->list[i])) {
+			siril_log_error(_("%s is a FLIS layered image, it cannot be part of a sequence. "
+						"Save it as a standard FITS image first. Conversion aborted.\n"), args->list[i]);
+			g_strfreev(args->list);
+			args->list = NULL;
+			args->retval = 1;
+			if (!siril_add_idle(end_convert, args))
+				end_convert(args);
+			return GINT_TO_POINTER(1);
+		}
+	}
 	gboolean allow_symlink = args->output_type == SEQ_REGULAR && test_if_symlink_is_ok(TRUE);
 	args->make_link &= allow_symlink;
 	if (args->multiple_output && args->output_type != SEQ_SER && args->output_type != SEQ_FITSEQ) {

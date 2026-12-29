@@ -52,6 +52,7 @@
 #include "algos/statistics.h"
 #include "core/siril_date.h"
 #include "io/image_format_fits.h"
+#include "io/image_format_flis.h"
 #include "io/sequence.h"
 #include "io/single_image.h"
 #include "opencv/opencv.h"
@@ -461,10 +462,29 @@ static sequence *check_seq_one_file(const char* name, gboolean check_for_fitseq)
 	return new_seq;
 }
 
+/* Only single images can be layered. The files of a sequence are checked when it
+ * is created, but they can have been replaced since. */
+static gboolean sequence_has_flis_frames(sequence *seq) {
+	if (seq->type != SEQ_REGULAR)
+		return FALSE;	// fitseq_open() checks its file
+	for (int i = 0; i < seq->number; i++) {
+		char filename[256];
+		fit_sequence_get_image_filename_checkext(seq, i, filename);
+		if (is_flis_file(filename)) {
+			siril_log_error(_("Cannot open sequence %s: %s is a FLIS layered image\n"),
+					seq->seqname, filename);
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 // get the number of layers and image size for a new sequence
 // if load_ref_into_gfit is true, the image is kept into gfit if data loading was
 // required, and 1 is returned when it required loading
 int seq_check_basic_data(sequence *seq, gboolean load_ref_into_gfit) {
+	if (sequence_has_flis_frames(seq))
+		return -1;
 	if (seq->nb_layers == -1 || seq->rx == 0) {	// not init yet, first loading of the sequence
 		int image_to_load = sequence_find_refimage(seq);
 		fits tmpfit = { 0 }, *fit;
@@ -920,10 +940,11 @@ int seq_read_frame(sequence *seq, int index, fits *dest, gboolean force_float, i
 	switch (seq->type) {
 		case SEQ_REGULAR:
 			fit_sequence_get_image_filename_checkext(seq, index, filename);
-			int ret = readfits(filename, dest, NULL, force_float);
+			int ret = readfits_frame(filename, dest, force_float);
 			if (ret) {
 				char *base = remove_all_ext_from_filename(filename);
-				ret = readfits(base, dest, NULL, force_float);
+				if (!is_flis_file(filename))	// already refused
+					ret = readfits_frame(base, dest, force_float);
 				free(base);
 				if (ret) {
 					siril_log_error(_("Could not load image %d from sequence %s\n"),
@@ -1060,7 +1081,7 @@ int seq_read_frame_metadata(sequence *seq, int index, fits *dest) {
 	switch (seq->type) {
 		case SEQ_REGULAR:
 			fit_sequence_get_image_filename_checkext(seq, index, filename);
-			if (read_fits_metadata_from_path(filename, dest)) {
+			if (is_flis_file(filename) || read_fits_metadata_from_path(filename, dest)) {
 				siril_log_error(_("Could not load image %d from sequence %s\n"),
 						index, seq->seqname);
 				return 1;
@@ -1254,6 +1275,8 @@ int seq_open_image(sequence *seq, int index) {
 				fits_report_error(stderr, status);
 				return status;
 			}
+			if (refuse_flis_frame(&seq->fptr[index], filename))
+				return 1;
 			/* should we check image parameters here? such as bitpix or naxis */
 			break;
 		case SEQ_SER:

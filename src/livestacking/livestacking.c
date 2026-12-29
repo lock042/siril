@@ -605,6 +605,11 @@ static gpointer live_stacker(gpointer arg) {
 			siril_log_debug("Exiting thread\n");
 			break;
 		}
+		if (is_flis_file(filename)) {
+			siril_log_warning(_("Ignoring %s: FLIS layered images cannot be stacked\n"), filename);
+			g_free(filename);
+			continue;
+		}
 		struct timeval tv_start, tv_tmp, tv_end;
 		gettimeofday(&tv_start, NULL);
 
