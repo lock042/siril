@@ -69,7 +69,7 @@ extern "C" int mpp_seq_read_frame(sequence *seq, int idx, fits *dest,
 		case SEQ_REGULAR: {
 			char filename[256];
 			fit_sequence_get_image_filename_checkext(seq, idx, filename);
-			if (readfits(filename, dest, NULL, ff))
+			if (readfits_frame(filename, dest, ff, NULL))
 				return MPP_EIO;
 			break;
 		}

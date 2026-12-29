@@ -5,6 +5,10 @@
 
 #include "core/siril.h"
 
+/* returned by the functions that read a frame of a sequence when its file is a FLIS
+ * layered image, distinct from the CFITSIO status codes and from 1 and -1 */
+#define FITS_IS_FLIS -100
+
 #define FITS_DOUBLE_BLOC_SIZE 2 * IOBUFLEN // 2 * 2880, the size of a double FITS block, used to allocate bigger chunk and avoid reallocating
 
 /****************** image_format_fits.h ******************/
@@ -24,7 +28,9 @@ data_type get_data_type(int bitpix);
 void fit_get_photometry_data(fits *fit);
 int fit_stats(fitsfile *fptr, float *mini, float *maxi);
 int readfits(const char *filename, fits *fit, char *realname, gboolean force_float);
-int readfits_frame(const char *filename, fits *fit, gboolean force_float);
+int open_frame_file(const char *filename, fitsfile **fptr);
+int readfits_frame(const char *filename, fits *fit, gboolean force_float, fitsfile *opened);
+int read_frame_metadata(const char *filename, fits *fit, fitsfile *opened);
 gboolean refuse_flis_frame(fitsfile **fptr, const char *filename);
 void get_date_data_from_fitsfile(fitsfile *fptr, GDateTime **dt, double *exposure, double *livetime, unsigned int *stack_count);
 gchar *get_original_filename_from_fits(const gchar *filename);

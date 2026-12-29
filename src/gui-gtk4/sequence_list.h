@@ -27,6 +27,7 @@ void sequence_list_change_selection_index(int index_in_list, int real_index);
 void sequence_list_change_current();
 void sequence_list_change_reference();
 void fill_sequence_list(sequence *seq, int layer, gboolean as_idle);
+void sequence_list_refresh();
 void clear_sequence_list();
 void update_seqlist(int layer);
 void exclude_include_single_frame(int index);

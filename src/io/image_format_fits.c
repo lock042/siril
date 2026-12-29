@@ -1403,26 +1403,54 @@ gboolean refuse_flis_frame(fitsfile **fptr, const char *filename) {
 	return TRUE;
 }
 
+/* Opens the file of a frame, to test its header before the frame is loaded. The
+ * opened file is to be passed to readfits_frame() or read_frame_metadata(), which
+ * close it. Returns FITS_IS_FLIS, or 0, then *fptr is NULL if the file could not be
+ * opened: reading it will report the error. */
+int open_frame_file(const char *filename, fitsfile **fptr) {
+	int status = 0;
+	*fptr = NULL;
+	if (siril_fits_open_diskfile_img(fptr, filename, READONLY, &status)) {
+		if (*fptr) {
+			status = 0;
+			fits_close_file(*fptr, &status);
+			*fptr = NULL;
+		}
+		return 0;
+	}
+	if (!opened_file_is_flis(*fptr))
+		return 0;
+	fits_close_file(*fptr, &status);
+	*fptr = NULL;
+	return FITS_IS_FLIS;
+}
+
 static int readfits_internal(const char *filename, fits *fit, char *realname,
-		gboolean force_float, gboolean is_frame);
+		gboolean force_float, gboolean is_frame, fitsfile *opened);
 
 // return 0 on success, fills realname if not NULL with the opened file's name
 int readfits(const char *filename, fits *fit, char *realname, gboolean force_float) {
-	return readfits_internal(filename, fit, realname, force_float, FALSE);
+	return readfits_internal(filename, fit, realname, force_float, FALSE, NULL);
 }
 
-/* readfits() for the frame of a sequence, which cannot be a FLIS */
-int readfits_frame(const char *filename, fits *fit, gboolean force_float) {
-	return readfits_internal(filename, fit, NULL, force_float, TRUE);
+/* readfits() for the frame of a sequence, which cannot be a FLIS: FITS_IS_FLIS is
+ * returned for one. opened is the file if open_frame_file() opened it, or NULL */
+int readfits_frame(const char *filename, fits *fit, gboolean force_float, fitsfile *opened) {
+	return readfits_internal(filename, fit, NULL, force_float, TRUE, opened);
 }
 
 static int readfits_internal(const char *filename, fits *fit, char *realname,
-		gboolean force_float, gboolean is_frame) {
+		gboolean force_float, gboolean is_frame, fitsfile *opened) {
 	int status, retval = 1, dataok = 0, hduok = 0;
 	char *name = NULL;
 	unsigned long datasum, hdusum;
 	gchar *basename;
 	image_type imagetype;
+
+	if (opened) {
+		fit->fptr = opened;
+		goto file_opened;
+	}
 
 	if (stat_file(filename, &imagetype, &name)) {
 		siril_log_message(_("%s.[any_allowed_extension] not found.\n"),
@@ -1447,9 +1475,10 @@ static int readfits_internal(const char *filename, fits *fit, char *realname,
 		return status;
 	}
 
+file_opened:
 	if (is_frame && refuse_flis_frame(&fit->fptr, filename)) {
 		free(name);
-		return 1;
+		return FITS_IS_FLIS;
 	}
 
 	/* FLIS dispatch: if the primary HDU carries the FLIS=T marker and the
@@ -1662,7 +1691,7 @@ int readfits_partial(const char *filename, int layer, fits *fit,
 		return status;
 	}
 	if (refuse_flis_frame(&fit->fptr, filename))
-		return 1;
+		return FITS_IS_FLIS;
 
 	status = 0;
 	fits_get_img_param(fit->fptr, 3, &(fit->bitpix), &(fit->naxis), fit->naxes,
@@ -1809,7 +1838,7 @@ int readfits_partial_all_layers(const char *filename, fits *fit, const rectangle
 		return status;
 	}
 	if (refuse_flis_frame(&fit->fptr, filename))
-		return 1;
+		return FITS_IS_FLIS;
 
 	status = 0;
 	fits_get_img_param(fit->fptr, 3, &(fit->bitpix), &(fit->naxis), fit->naxes,	&status);
@@ -1989,6 +2018,25 @@ static int read_fits_metadata_from_path_internal(const char *filename, fits *fit
 // for an image
 int read_fits_metadata_from_path(const char *filename, fits *fit) {
 	return read_fits_metadata_from_path_internal(filename, fit, TRUE);
+}
+
+/* read_fits_metadata_from_path() for the frame of a sequence, see readfits_frame() */
+int read_frame_metadata(const char *filename, fits *fit, fitsfile *opened) {
+	int status = 0;
+	if (opened)
+		fit->fptr = opened;
+	else if (siril_fits_open_diskfile_img(&(fit->fptr), filename, READONLY, &status)) {
+		report_fits_error(status);
+		return status;
+	}
+	if (refuse_flis_frame(&fit->fptr, filename))
+		return FITS_IS_FLIS;
+
+	int retval = read_fits_metadata(fit);
+	status = 0;
+	fits_close_file(fit->fptr, &status);
+
+	return retval ? retval : status;
 }
 
 // for any type of FITS

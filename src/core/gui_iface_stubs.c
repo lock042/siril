@@ -208,6 +208,7 @@ static void stub_livestacking_teardown_gui(void) {}
 
 /* 6.1–6.4 additions */
 static void stub_on_sequence_closed(gboolean loading_next) { (void)loading_next; }
+static void stub_on_sequence_frame_refused(void) {}
 static void stub_populate_seq_combo(const char *realname) { (void)realname; }
 static void stub_set_gui_cwd(void) {}
 static void stub_refresh_keywords_dialog(void) {}
@@ -237,7 +238,7 @@ static void stub_update_registration_status(const gchar *msg) { (void)msg; }
 
 /* R – Python bridge UI */
 static void stub_update_single_image_display(void) {}
-static void stub_seq_redisplay_frame(int index) { (void)index; }
+static int stub_seq_redisplay_frame(int index) { (void)index; return 0; }
 static void stub_set_poly_drawing(guint32 color, gboolean fill) { (void)color; (void)fill; }
 static void stub_set_rendering_mode(int mode) { (void)mode; }
 static void stub_set_channels_linked(gboolean state) { (void)state; }
@@ -432,6 +433,7 @@ SirilGuiInterface gui_iface = {
 	.livestacking_setup_gui      = stub_livestacking_setup_gui,
 	.livestacking_teardown_gui   = stub_livestacking_teardown_gui,
 	.on_sequence_closed          = stub_on_sequence_closed,
+	.on_sequence_frame_refused   = stub_on_sequence_frame_refused,
 	.populate_seq_combo          = stub_populate_seq_combo,
 	.set_gui_cwd                 = stub_set_gui_cwd,
 	.refresh_keywords_dialog     = stub_refresh_keywords_dialog,

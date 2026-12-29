@@ -32,7 +32,6 @@
 #include "core/siril.h"
 #include "core/siril_log.h"
 #include "io/fits_sequence.h"
-#include "io/image_format_flis.h"
 #include "io/sequence.h"
 #include "io/ser.h"
 #include "registration/registration.h"
@@ -1041,12 +1040,6 @@ int buildseqfile(sequence *seq, int force_recompute) {
 		if (seq->type == SEQ_REGULAR) {
 			get_possible_image_filename(seq, i, filename);
 			if (!stat_file(filename, &imagetype, NULL) && imagetype == TYPEFITS) {
-				if (is_flis_file(filename)) {
-					siril_log_warning(_("Not creating sequence %s: %s is a FLIS layered image\n"),
-							seq->seqname, filename);
-					free(filename);
-					return 1;
-				}
 				if (seq->number + 1 > alloc_size - 1) {
 					alloc_size += 25;
 					oldparam = seq->imgparam;

@@ -52,7 +52,6 @@
 #include "algos/statistics.h"
 #include "core/siril_date.h"
 #include "io/image_format_fits.h"
-#include "io/image_format_flis.h"
 #include "io/sequence.h"
 #include "io/single_image.h"
 #include "opencv/opencv.h"
@@ -462,31 +461,206 @@ static sequence *check_seq_one_file(const char* name, gboolean check_for_fitseq)
 	return new_seq;
 }
 
-/* Only single images can be layered. The files of a sequence are checked when it
- * is created, but they can have been replaced since. */
-static gboolean sequence_has_flis_frames(sequence *seq) {
-	if (seq->type != SEQ_REGULAR)
-		return FALSE;	// fitseq_open() checks its file
-	for (int i = 0; i < seq->number; i++) {
-		char filename[256];
-		fit_sequence_get_image_filename_checkext(seq, i, filename);
-		if (is_flis_file(filename)) {
-			siril_log_error(_("Cannot open sequence %s: %s is a FLIS layered image\n"),
-					seq->seqname, filename);
-			return TRUE;
+/* Only single images can be layered. A FLIS file is kept out of a sequence when the
+ * sequence is made by a conversion, but a file can have been replaced since, or been
+ * there when the files were made a sequence. Checking them all when the sequence is
+ * opened would be slow, so a FLIS is found when a frame is opened to be displayed or
+ * used as reference, and removed from the sequence. When the frame is read for a
+ * processing, seq_read_frame() and the others fail instead, because the indices of
+ * the frames are in use. */
+
+/* Opens the file of a frame of a regular sequence to test it. Returns FITS_IS_FLIS, or
+ * 0 with the file in *opened, to be passed to read_frame(). It stays NULL for the
+ * other types of sequences and for the files that cannot be opened. */
+static int open_frame(sequence *seq, int index, fitsfile **opened) {
+	char filename[256];
+	*opened = NULL;
+	if (seq->type != SEQ_REGULAR || index < 0 || index >= seq->number)
+		return 0;
+	fit_sequence_get_image_filename_checkext(seq, index, filename);
+	int retval = open_frame_file(filename, opened);
+	if (!retval && !*opened) {
+		// as seq_read_frame() does
+		image_type imagetype;
+		char *realname = NULL, *base = remove_all_ext_from_filename(filename);
+		if (!stat_file(base, &imagetype, &realname) && imagetype == TYPEFITS)
+			retval = open_frame_file(realname, opened);
+		free(realname);
+		free(base);
+	}
+	if (retval)
+		siril_log_warning(_("%s is a FLIS layered image, it cannot be part of a sequence\n"), filename);
+	return retval;
+}
+
+/* Removes an image from a sequence of FITS files: its entry in everything that is
+ * indexed by image. The file is not touched and the .seq is not saved. The caller must
+ * make sure that nothing else uses the indices of the images. regparam_bkp and
+ * stats_bkp only exist for SER. */
+static void remove_frame(sequence *seq, int index) {
+	g_assert(seq->type == SEQ_REGULAR && seq->number > 1 && index >= 0 && index < seq->number);
+	const size_t nb_after = seq->number - index - 1;
+#define CLOSE_GAP(array) memmove((array) + index, (array) + index + 1, nb_after * sizeof(*(array)))
+	for (int layer = 0; layer < seq->nb_layers; layer++) {
+		if (seq->regparam && seq->regparam[layer]) {
+			psf_star *psf = seq->regparam[layer][index].fwhm_data;
+			if (psf && (!seq->photometry[0] || psf != seq->photometry[0][index]))
+				free_psf(psf);
+			CLOSE_GAP(seq->regparam[layer]);
+		}
+		if (seq->stats && seq->stats[layer]) {
+			if (seq->stats[layer][index])
+				free_stats(seq->stats[layer][index]);
+			CLOSE_GAP(seq->stats[layer]);
+		}
+		if (seq->ostats && seq->ostats[layer]) {
+			// one entry per pair of images, in the order of get_ijth_pair_index()
+			overlap_stats_t *pairs = seq->ostats[layer];
+			size_t from = 0, to = 0;
+			for (int i = 0; i < seq->number; i++) {
+				for (int j = i + 1; j < seq->number; j++, from++) {
+					if (i == index || j == index)
+						continue;
+					pairs[to] = pairs[from];
+					if (pairs[to].i >= 0) {	// computed
+						pairs[to].i = i - (i > index);
+						pairs[to].j = j - (j > index);
+					}
+					to++;
+				}
+			}
 		}
 	}
+	for (int set = 0; set < MAX_SEQPSF && seq->photometry[set]; set++) {
+		if (seq->photometry[set][index])
+			free_psf(seq->photometry[set][index]);
+		CLOSE_GAP(seq->photometry[set]);
+	}
+	if (seq->fptr) {
+		seq_close_image(seq, index);
+		CLOSE_GAP(seq->fptr);
+	}
+#ifdef _OPENMP
+	if (seq->fd_lock)	// they are all equivalent when not used
+		omp_destroy_lock(&seq->fd_lock[seq->number - 1]);
+#endif
+	if (seq->imgparam[index].incl)
+		seq->selnum--;
+	if (seq->imgparam[index].date_obs)
+		g_date_time_unref(seq->imgparam[index].date_obs);
+	CLOSE_GAP(seq->imgparam);
+#undef CLOSE_GAP
+
+	seq->number--;
+	seq->beg = seq->imgparam[0].filenum;
+	seq->end = seq->imgparam[seq->number - 1].filenum;
+	if (seq->current == index)
+		seq->current = RESULT_IMAGE;	// what is displayed is not in the sequence any more
+	else if (seq->current > index)
+		seq->current--;
+	if (seq->reference_image == index) {
+		seq->reference_image = -1;
+		seq->reference_image = sequence_find_refimage(seq);
+		siril_log_message(_("It was the reference image, which is now image %d\n"), seq->reference_image + 1);
+	} else if (seq->reference_image > index)
+		seq->reference_image--;
+}
+
+static void log_removed_frames(const sequence *seq, int nb) {
+	siril_log_warning(_("Removed from sequence %s: %d image(s). The files are unchanged.\n"), seq->seqname, nb);
+}
+
+struct refused_frame {
+	sequence *seq;
+	int index;
+};
+
+/* Removes a FLIS frame from an opened sequence, if nothing is using it. In the GTK
+ * thread if there is one: it reads the sequence for the plots and the overlays. */
+static gboolean remove_flis_frame_idle(gpointer p) {
+	struct refused_frame *args = (struct refused_frame *)p;
+	sequence *seq = args->seq;
+	if (seq->number <= 1) {
+		siril_log_warning(_("It is the only image of sequence %s, which is not changed\n"), seq->seqname);
+	} else if (processing_is_reserved_for_python() || !reserve_thread()) {
+		siril_log_warning(_("It is not removed from sequence %s now, because a processing is running\n"), seq->seqname);
+	} else {
+		if (seq == &com.seq) {
+			if (seq->current == args->index)
+				clear_stars_list(TRUE);	// can be the PSF of this frame
+			if (mpp_get_cached_run()) {
+				siril_log_warning(_("The multipoint registration does not match the sequence any more, it has to be done again\n"));
+				mpp_clear_cached_run();
+			}
+		}
+		remove_frame(seq, args->index);
+		log_removed_frames(seq, 1);
+		writeseqfile(seq);
+		unreserve_thread();
+	}
+	if (seq == &com.seq)
+		gui_iface.on_sequence_frame_refused();
 	return FALSE;
 }
+
+static void remove_flis_frame(sequence *seq, int index) {
+	struct refused_frame args = { .seq = seq, .index = index };
+	if (com.headless)
+		remove_flis_frame_idle(&args);
+	else gui_iface.execute_idle_sync(remove_flis_frame_idle, &args);
+}
+
+/* For a frame that is selected without being read. If it is a FLIS, removes it from
+ * the sequence and returns FITS_IS_FLIS. */
+int seq_refuse_flis_frame(sequence *seq, int index) {
+	fitsfile *opened;
+	int retval = open_frame(seq, index, &opened);
+	if (opened) {
+		int status = 0;
+		fits_close_file(opened, &status);
+	}
+	if (retval)
+		remove_flis_frame(seq, index);
+	return retval;
+}
+
+/* Opens the image to read when a sequence is being opened: the reference image, or
+ * the one that replaces it if it is a FLIS. See open_frame() for opened.
+ * Returns its index, or -1 if there is none, the .seq is not changed then. */
+static int open_refimage(sequence *seq, fitsfile **opened) {
+	int image;
+	while (open_frame(seq, (image = sequence_find_refimage(seq)), opened) == FITS_IS_FLIS) {
+		if (seq != &com.seq && check_seq_is_comseq(seq)) {
+			// the .seq must keep matching the sequence that is loaded
+			siril_log_error(_("Sequence %s is loaded, load it again to remove this image from it\n"), seq->seqname);
+			return -1;
+		}
+		if (seq->number <= 1) {
+			siril_log_error(_("There is no other image in sequence %s, it cannot be used\n"), seq->seqname);
+			return -1;
+		}
+		remove_frame(seq, image);
+		seq->nb_removed++;
+	}
+	if (seq->nb_removed) {
+		log_removed_frames(seq, seq->nb_removed);
+		writeseqfile(seq);
+	}
+	return image;
+}
+
+static int read_frame(sequence *seq, int index, fits *dest, gboolean force_float, int thread_id, fitsfile *opened);
+static int read_frame_header(sequence *seq, int index, fits *dest, fitsfile *opened);
 
 // get the number of layers and image size for a new sequence
 // if load_ref_into_gfit is true, the image is kept into gfit if data loading was
 // required, and 1 is returned when it required loading
 int seq_check_basic_data(sequence *seq, gboolean load_ref_into_gfit) {
-	if (sequence_has_flis_frames(seq))
-		return -1;
 	if (seq->nb_layers == -1 || seq->rx == 0) {	// not init yet, first loading of the sequence
-		int image_to_load = sequence_find_refimage(seq);
+		fitsfile *opened;
+		int image_to_load = open_refimage(seq, &opened);
+		if (image_to_load == -1)
+			return -1;
 		fits tmpfit = { 0 }, *fit;
 
 		if (load_ref_into_gfit) {
@@ -498,12 +672,12 @@ int seq_check_basic_data(sequence *seq, gboolean load_ref_into_gfit) {
 		}
 
 		if (load_ref_into_gfit) {
-			if (seq_read_frame(seq, image_to_load, fit, FALSE, -1)) {
+			if (read_frame(seq, image_to_load, fit, FALSE, -1, opened)) {
 				fprintf(stderr, "could not load first image from sequence\n");
 				return -1;
 			}
 		} else {
-			if (seq_read_frame_metadata(seq, image_to_load, fit)) {
+			if (read_frame_header(seq, image_to_load, fit, opened)) {
 				fprintf(stderr, "could not load first image from sequence\n");
 				return -1;
 			}
@@ -615,12 +789,17 @@ gboolean set_seq(gpointer user_data){
 		return TRUE;
 	}
 	if (retval == 0) {
-		int image_to_load = sequence_find_refimage(seq);
+		fitsfile *opened;
+		int image_to_load = open_refimage(seq, &opened);
+		if (image_to_load == -1) {
+			free_sequence(seq, TRUE);
+			return TRUE;
+		}
 		/* Quiesce the materialise pool before the writer lock
 		 * (writer-starvation protocol, gui_iface_impl.c). */
 		gui_iface.set_suppress_redraws(TRUE);
 		g_rw_lock_writer_lock(&gfit->rwlock);
-		if (seq_read_frame(seq, image_to_load, gfit, FALSE, -1)) {
+		if (read_frame(seq, image_to_load, gfit, FALSE, -1, opened)) {
 			g_rw_lock_writer_unlock(&gfit->rwlock);
 			gui_iface.set_suppress_redraws(FALSE);
 			siril_log_error(_("could not load reference image from sequence\n"));
@@ -681,10 +860,23 @@ gboolean set_seq(gpointer user_data){
 
 /* Load image number index from the sequence and display it.
  * if load_it is true, dest is assumed to be gfit
+ * If the image is a FLIS, it is removed from the sequence, what is displayed does not
+ * change and FITS_IS_FLIS is returned.
  * TODO: cut that method in two, with an internal func taking a filename and a fits
  */
 // This function is OK to have GUI calls in it as it is only ever called from GUI functions
 int seq_load_image(sequence *seq, int index, gboolean load_it) {
+	fitsfile *opened = NULL;
+	if (load_it && !com.script && open_frame(seq, index, &opened) == FITS_IS_FLIS) {
+		// before anything of the current image is changed
+		gboolean displayed = seq->current == index && !single_image_is_loaded();
+		remove_flis_frame(seq, index);
+		// if it was displayed, from what the file was before, show the one that took its place
+		if (displayed && seq->current == RESULT_IMAGE)
+			seq_load_image(seq, min(index, seq->number - 1), load_it);
+		return FITS_IS_FLIS;
+	}
+
 	gboolean do_refresh_annotations = com.found_object != NULL;
 	if (!single_image_is_loaded()) {
 		if (gui_iface.is_preview_active())
@@ -725,7 +917,7 @@ int seq_load_image(sequence *seq, int index, gboolean load_it) {
 
 	if (load_it && !com.script) {
 		gui_iface.set_busy(TRUE);
-		if (seq_read_frame(seq, index, gfit, FALSE, -1)) {
+		if (read_frame(seq, index, gfit, FALSE, -1, opened)) {
 			g_rw_lock_writer_unlock(&gfit->rwlock);
 			gui_iface.set_suppress_redraws(FALSE);
 			gui_iface.set_busy(FALSE);
@@ -790,10 +982,25 @@ int seq_load_image(sequence *seq, int index, gboolean load_it) {
 	return 0;
 }
 
-// Used by the python interface to ensure seq_load_image is run in the GUI thread
+/* seq_load_image() for an image selected by the user: if it cannot be loaded, we fall
+ * back reloading the reference image, except for a FLIS, the image that was displayed
+ * still is. */
+int seq_load_image_or_ref(sequence *seq, int index) {
+	int retval = seq_load_image(seq, index, TRUE);
+	if (retval && retval != FITS_IS_FLIS) {
+		int number;
+		do {	// the reference image is a new one if it was a FLIS
+			number = seq->number;
+		} while (seq_load_image(seq, seq->reference_image, TRUE) == FITS_IS_FLIS && seq->number < number);
+	}
+	return retval;
+}
+
+/* Used by the python interface to ensure seq_load_image is run in the GUI thread.
+ * user_data points to the index, replaced by the return value of seq_load_image */
 gboolean seq_load_image_in_thread(gpointer user_data) {
-	int index = *(int*) user_data;
-	seq_load_image(&com.seq, index, TRUE);
+	int *arg = (int*) user_data;
+	*arg = seq_load_image(&com.seq, *arg, TRUE);
 	return FALSE;
 }
 
@@ -933,23 +1140,30 @@ gchar *get_image_filename_no_ext(sequence *seq, int idx) {
 
 /* Read an entire image from a sequence, inside a pre-allocated fits.
  * Opens the file, reads data, closes the file.
+ * Returns FITS_IS_FLIS for a FLIS layered image, which is not read.
  */
 int seq_read_frame(sequence *seq, int index, fits *dest, gboolean force_float, int thread_id) {
+	return read_frame(seq, index, dest, force_float, thread_id, NULL);
+}
+
+/* opened is the file of the frame, if open_frame() already opened it. It's closed here */
+static int read_frame(sequence *seq, int index, fits *dest, gboolean force_float, int thread_id, fitsfile *opened) {
 	char filename[256];
 	assert(index < seq->number);
 	switch (seq->type) {
 		case SEQ_REGULAR:
 			fit_sequence_get_image_filename_checkext(seq, index, filename);
-			int ret = readfits_frame(filename, dest, force_float);
+			int ret = readfits_frame(filename, dest, force_float, opened);
 			if (ret) {
-				char *base = remove_all_ext_from_filename(filename);
-				if (!is_flis_file(filename))	// already refused
-					ret = readfits_frame(base, dest, force_float);
-				free(base);
+				if (ret != FITS_IS_FLIS) {
+					char *base = remove_all_ext_from_filename(filename);
+					ret = readfits_frame(base, dest, force_float, NULL);
+					free(base);
+				}
 				if (ret) {
 					siril_log_error(_("Could not load image %d from sequence %s\n"),
 							index, seq->seqname);
-					return 1;
+					return ret == FITS_IS_FLIS ? ret : 1;
 				}
 			}
 			break;
@@ -1075,16 +1289,22 @@ int seq_read_frame_part(sequence *seq, int layer, int index, fits *dest, const r
 
 // not thread-safe
 // gets image naxes and bitpix
+// returns FITS_IS_FLIS for a FLIS layered image, which is not read
 int seq_read_frame_metadata(sequence *seq, int index, fits *dest) {
+	return read_frame_header(seq, index, dest, NULL);
+}
+
+static int read_frame_header(sequence *seq, int index, fits *dest, fitsfile *opened) {
 	assert(index < seq->number);
 	char filename[256];
 	switch (seq->type) {
 		case SEQ_REGULAR:
 			fit_sequence_get_image_filename_checkext(seq, index, filename);
-			if (is_flis_file(filename) || read_fits_metadata_from_path(filename, dest)) {
+			int ret = read_frame_metadata(filename, dest, opened);
+			if (ret) {
 				siril_log_error(_("Could not load image %d from sequence %s\n"),
 						index, seq->seqname);
-				return 1;
+				return ret == FITS_IS_FLIS ? ret : 1;
 			}
 			break;
 		case SEQ_SER:

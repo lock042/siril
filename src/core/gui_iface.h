@@ -213,6 +213,10 @@ typedef struct {
 	 * loading_next: TRUE when immediately loading another sequence (skip
 	 * deselecting the combo box). */
 	void     (*on_sequence_closed)(gboolean loading_next);
+	/* Called when the frame of com.seq that was selected cannot be displayed
+	 * because it is a FLIS: it was removed from the sequence if possible, and
+	 * the current frame is still displayed. */
+	void     (*on_sequence_frame_refused)(void);
 	/* Called after a single image is loaded into gfit and displayed. */
 	void     (*on_image_loaded)(void);
 	/* Called when the current single image is closed/unloaded. */
@@ -491,8 +495,9 @@ typedef struct {
 	/* Refresh the single-image display (wraps update_single_image_from_gfit).
 	 * Threading-aware: dispatches to main thread if called from worker. */
 	void     (*update_single_image_display)(void);
-	/* Reload and display sequence frame at index (wraps seq_load_image_in_thread). */
-	void     (*seq_redisplay_frame)(int index);
+	/* Reload and display sequence frame at index (wraps seq_load_image_in_thread).
+	 * Returns the value of seq_load_image(). */
+	int      (*seq_redisplay_frame)(int index);
 	/* Set the polygon drawing ink colour (packed RGBA) and fill flag, then
 	 * initialise the draw-polygon state machine. */
 	void     (*set_poly_drawing)(guint32 color, gboolean fill);

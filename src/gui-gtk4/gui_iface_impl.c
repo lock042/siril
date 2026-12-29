@@ -580,6 +580,30 @@ static void impl_on_sequence_closed(gboolean loading_next) {
 		                             GINT_TO_POINTER(loading_next));
 }
 
+static gboolean sequence_frame_refused_idle(gpointer p) {
+	if (!sequence_is_loaded())
+		return FALSE;
+	sequence_list_refresh();
+	adjust_refimage(com.seq.current);
+	adjust_reginfo();
+	update_reg_interface(FALSE);
+	update_stack_interface(FALSE);
+	adjust_sellabel();
+	display_filename();
+	mpp_update_edit_button_sensitivity();	/* the MPP run may have been cleared */
+	mpp_shift_viewer_update_button_sensitivity();
+	drawPlot();
+	redraw(REDRAW_OVERLAY);
+	return FALSE;
+}
+
+/* This can come from the selection-changed signal of the sequence list, which must not
+ * be refilled from there. The priority is for the list to be right before the next
+ * click, its rows contain image indices. */
+static void impl_on_sequence_frame_refused(void) {
+	g_idle_add_full(G_PRIORITY_HIGH, sequence_frame_refused_idle, NULL, NULL);
+}
+
 static void impl_populate_seq_combo(const char *realname) {
 	gui_function(populate_seqcombo, (gpointer)realname);
 }
@@ -1245,9 +1269,10 @@ static void impl_update_single_image_display(void) {
 		execute_idle_and_wait_for_it(update_single_image_from_gfit, NULL);
 }
 
-static void impl_seq_redisplay_frame(int index) {
-	int idx = index;
-	execute_idle_and_wait_for_it(seq_load_image_in_thread, &idx);
+static int impl_seq_redisplay_frame(int index) {
+	int arg = index;
+	execute_idle_and_wait_for_it(seq_load_image_in_thread, &arg);
+	return arg;
 }
 
 static void impl_set_poly_drawing(guint32 color, gboolean fill) {
@@ -1657,6 +1682,7 @@ void siril_register_gui_iface(void) {
 	gui_iface.queue_redraw_mask      = impl_queue_redraw_mask;
 	gui_iface.on_sequence_opened      = impl_on_sequence_opened;
 	gui_iface.on_sequence_closed      = impl_on_sequence_closed;
+	gui_iface.on_sequence_frame_refused = impl_on_sequence_frame_refused;
 	gui_iface.populate_seq_combo      = impl_populate_seq_combo;
 	gui_iface.on_image_loaded         = impl_on_image_loaded;
 	gui_iface.on_image_closed         = impl_on_image_closed;

@@ -30,6 +30,8 @@
 #include "core/OS_utils.h"
 #endif
 
+#define FLIS_FRAME_ERROR N_("This sequence frame is a FLIS layered image, which cannot be part of a sequence")
+
 typedef enum {
 	UNKNOWN = 0,
 	LIGHT = 1,
@@ -1415,8 +1417,9 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 			}
 
 			fits *fit = calloc(1, sizeof(fits));
-			if (seq_read_frame(&com.seq, index, fit, FALSE, -1)) {
-				const char* error_msg = _("Failed to load sequence frame");
+			int read_retval = seq_read_frame(&com.seq, index, fit, FALSE, -1);
+			if (read_retval) {
+				const char* error_msg = read_retval == FITS_IS_FLIS ? _(FLIS_FRAME_ERROR) : _("Failed to load sequence frame");
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 				clearfits(fit);
 				free(fit);
@@ -1456,10 +1459,13 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 				break;
 			}
-			success = send_response(conn, STATUS_OK, NULL, 0);
-			if (!com.headless && com.seq.current == index) {
-				gui_iface.seq_redisplay_frame(index);
+			if (!com.headless && com.seq.current == index &&
+					gui_iface.seq_redisplay_frame(index) == FITS_IS_FLIS) {
+				const char* error_msg = _(FLIS_FRAME_ERROR);
+				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
+				break;
 			}
+			success = send_response(conn, STATUS_OK, NULL, 0);
 			break;
 		}
 
@@ -1830,10 +1836,11 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 				siril_log_message(_("Selection cropped to frame boundaries\n"));
 			}
 			fits *fit = calloc(1, sizeof(fits));
-			if (seq_read_frame(&com.seq, index, fit, FALSE, -1)) {
+			int read_retval = seq_read_frame(&com.seq, index, fit, FALSE, -1);
+			if (read_retval) {
 				clearfits(fit);
 				free(fit);
-				const char* error_msg = _("Failed to read sequence frame");
+				const char* error_msg = read_retval == FITS_IS_FLIS ? _(FLIS_FRAME_ERROR) : _("Failed to read sequence frame");
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 				break;
 			}
@@ -1884,9 +1891,10 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 				break;
 			}
 			fits *fit = calloc(1, sizeof(fits));
-			if (seq_read_frame(&com.seq, index, fit, FALSE, -1)) {
+			int read_retval = seq_read_frame(&com.seq, index, fit, FALSE, -1);
+			if (read_retval) {
 				free(fit);
-				const char* error_msg = _("Failed to read frame metadata");
+				const char* error_msg = read_retval == FITS_IS_FLIS ? _(FLIS_FRAME_ERROR) : _("Failed to read frame metadata");
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 				break;
 			}
@@ -2864,10 +2872,11 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 				break;
 			}
 			fits *fit = calloc(1, sizeof(fits));
-			if (seq_read_frame_metadata(&com.seq, index, fit)) {
+			int read_retval = seq_read_frame_metadata(&com.seq, index, fit);
+			if (read_retval) {
 				clearfits(fit);
 				free(fit);
-				const char* error_msg = _("Failed to read frame metadata");
+				const char* error_msg = read_retval == FITS_IS_FLIS ? _(FLIS_FRAME_ERROR) : _("Failed to read frame metadata");
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 				break;
 			}

@@ -836,8 +836,7 @@ static void on_seq_selection_changed_model(GtkSelectionModel *sm, guint position
 		int idx = get_image_index_from_position(pos);
 		if (idx >= 0 && idx != com.seq.current) {
 			fprintf(stdout, "loading image %d\n", idx);
-			if (seq_load_image(&com.seq, idx, TRUE))
-				seq_load_image(&com.seq, com.seq.reference_image, TRUE);
+			seq_load_image_or_ref(&com.seq, idx);
 		}
 	}
 	gtk_bitset_unref(bs);
@@ -885,6 +884,15 @@ void fill_sequence_list(sequence *seq, int layer, gboolean as_idle) {
 	if (as_idle)
 		g_idle_add(fill_sequence_list_idle, args);
 	else fill_sequence_list_idle(args);
+}
+
+/* when images were removed from the sequence, or to select the current one again */
+void sequence_list_refresh() {
+	sequence_list_init_statics();
+	cached_real_index = -1;
+	int layer = gtk_drop_down_get_selected(seqlist_dialog_combo);
+	fill_sequence_list(&com.seq, layer >= 0 && layer < com.seq.nb_layers ? layer : 0, FALSE);
+	display_status();
 }
 
 static gboolean fill_sequence_list_idle(gpointer p) {
@@ -1214,8 +1222,7 @@ void sequence_list_select_row_from_index(int index, gboolean do_load_image) {
 try_load: ;
 
 	if (do_load_image) {
-		if (seq_load_image(&com.seq, index, TRUE)) // if loading fails, we fall back reloading the reference image
-			seq_load_image(&com.seq, com.seq.reference_image, TRUE);
+		seq_load_image_or_ref(&com.seq, index);
 		update_reg_interface(FALSE);
 		redraw(REDRAW_OVERLAY);
 	}
