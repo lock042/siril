@@ -13120,7 +13120,7 @@ static int do_pcc(int nb, gboolean spectro) {
 	int spcc_release = 0;
 	double mag_offset = 0.0, target_mag = -1.0;
 	gchar *monosensor = NULL, *oscsensor = NULL, *rfilter = NULL, *gfilter = NULL, *bfilter = NULL, *oscfilter = NULL, *osclpf = NULL, *whiteref = NULL;
-	gchar* spcc_strings_to_free[8] = { oscsensor, oscfilter, osclpf, monosensor, rfilter, gfilter, bfilter, whiteref };
+	gchar **spcc_strings_to_free[8] = { &oscsensor, &oscfilter, &osclpf, &monosensor, &rfilter, &gfilter, &bfilter, &whiteref };
 	int dslr; // for SPCC
 	gboolean nb_mode = FALSE; // for SPCC
 	double wl[3] = { -1.0 , -1.0, -1.0}; // for SPCC
@@ -13143,7 +13143,7 @@ static int do_pcc(int nb, gboolean spectro) {
 			t1 = g_ascii_strtod(arg2, &end);
 			if (end == arg || end == arg2 || t0 < 0.1 || t0 > 10.0 || t1 < 0.1 || t1 > 10.0) {
 				siril_log_error(_("Invalid argument to %s, aborting.\n"), word[next_arg]);
-				for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
+				for (int z = 0 ; z < 8 ; z++) { g_free(*spcc_strings_to_free[z]); }
 				return CMD_ARG_ERROR;
 			}
 			t0 = 0.0 - t0;
@@ -13154,7 +13154,7 @@ static int do_pcc(int nb, gboolean spectro) {
 			value = g_ascii_strtod(arg, &end);
 			if (end == arg) {
 				siril_log_error(_("Invalid argument to %s, aborting.\n"), word[next_arg]);
-				for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
+				for (int z = 0 ; z < 8 ; z++) { g_free(*spcc_strings_to_free[z]); }
 				return CMD_ARG_ERROR;
 			}
 			if (arg[0] == '-' || arg[0] == '+')
@@ -13177,7 +13177,7 @@ static int do_pcc(int nb, gboolean spectro) {
 					cat = CAT_APASS;
 				else {
 					siril_log_error(_("Invalid argument to %s, aborting.\n"), word[next_arg]);
-					for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
+					for (int z = 0 ; z < 8 ; z++) { g_free(*spcc_strings_to_free[z]); }
 					return CMD_ARG_ERROR;
 				}
 			} else {
@@ -13200,7 +13200,7 @@ static int do_pcc(int nb, gboolean spectro) {
 					cat = CAT_UNDEF;	/* marks "spcc catalogue requested" */
 				else {
 					siril_log_error(_("Invalid argument to %s, aborting.\n"), word[next_arg]);
-					for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
+					for (int z = 0 ; z < 8 ; z++) { g_free(*spcc_strings_to_free[z]); }
 					return CMD_ARG_ERROR;
 				}
 			}
@@ -13265,7 +13265,7 @@ static int do_pcc(int nb, gboolean spectro) {
 			obsheight = g_ascii_strtod(arg, &end);
 			if (end == arg) {
 				siril_log_error(_("Invalid argument %s, aborting.\n"), word[next_arg]);
-				for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
+				for (int z = 0 ; z < 8 ; z++) { g_free(*spcc_strings_to_free[z]); }
 				return CMD_ARG_ERROR;
 			}
 		} else if (spectro && g_str_has_prefix(word[next_arg], "-pressure=")) {
@@ -13273,12 +13273,12 @@ static int do_pcc(int nb, gboolean spectro) {
 			pressure = g_ascii_strtod(arg, &end);
 			if (end == arg) {
 				siril_log_error(_("Invalid argument %s, aborting.\n"), word[next_arg]);
-				for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
+				for (int z = 0 ; z < 8 ; z++) { g_free(*spcc_strings_to_free[z]); }
 				return CMD_ARG_ERROR;
 			}
 		} else {
 			siril_log_error(_("Invalid argument %s, aborting.\n"), word[next_arg]);
-			for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
+			for (int z = 0 ; z < 8 ; z++) { g_free(*spcc_strings_to_free[z]); }
 			return CMD_ARG_ERROR;
 		}
 		next_arg++;
@@ -13297,12 +13297,12 @@ static int do_pcc(int nb, gboolean spectro) {
 		bw[BLAYER] = bw[BLAYER] < 0.0 ? com.pref.spcc.blue_bw : bw[BLAYER];
 		if (wl[RLAYER] < 380.0 || wl[RLAYER] > 700.0 || wl[GLAYER] < 380.0 || wl[GLAYER] > 700.0 || wl[BLAYER] < 380.0 || wl[BLAYER] > 700.0) {
 		siril_log_message(_("NB wavelength out of range (must be 380 <= wl <= 700)\n"));
-			for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
+			for (int z = 0 ; z < 8 ; z++) { g_free(*spcc_strings_to_free[z]); }
 			return CMD_ARG_ERROR;
 		}
 		if (bw[RLAYER] < 1.0 || bw[RLAYER] > 40.0 || bw[GLAYER] < 1.0 || bw[GLAYER] > 40.0 || bw[BLAYER] < 1.0 || bw[BLAYER] > 40.0) {
 			siril_log_message(_("NB bandwidth out of range (must be 1.0 <= wl <= 40.0)\n"));
-			for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
+			for (int z = 0 ; z < 8 ; z++) { g_free(*spcc_strings_to_free[z]); }
 			return CMD_ARG_ERROR;
 		}
 	}
@@ -13356,7 +13356,7 @@ static int do_pcc(int nb, gboolean spectro) {
 				pcc_args->selected_filter_osc = max(pcc_args->selected_filter_osc, 0);
 			if (pcc_args->selected_sensor_osc == -1 || pcc_args->selected_filter_osc == -1 || (pcc_args->is_dslr && pcc_args->selected_filter_lpf == -1)) {
 				siril_log_message(_("Either the sensor or a filter / LPF was not specified as argument or guessable from previous use. Ensure all necessary data is set.\n"));
-				for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
+				for (int z = 0 ; z < 8 ; z++) { g_free(*spcc_strings_to_free[z]); }
 				free(pcc_args);
 				return CMD_ARG_ERROR;
 			}
@@ -13377,23 +13377,23 @@ static int do_pcc(int nb, gboolean spectro) {
 			}
 			if (pcc_args->selected_sensor_m == -1 || pcc_args->selected_filter_r == -1 || pcc_args->selected_filter_g == -1 || pcc_args->selected_filter_b == -1 ) {
 				siril_log_message(_("Either the sensor or a filter was not specified as argument or guessable from previous use. Ensure all necessary data is set.\n"));
-				for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
+				for (int z = 0 ; z < 8 ; z++) { g_free(*spcc_strings_to_free[z]); }
 				free(pcc_args);
 				return CMD_ARG_ERROR;
 			}
 			pcc_args->spcc_mono_sensor = TRUE;
-			siril_log_message(_("SPCC will use mono senor \"%s\" and filters \"%s\", \"%s\" and \"%s\n"), monosensor ? monosensor : com.pref.spcc.monosensorpref, rfilter ? rfilter : com.pref.spcc.redpref, gfilter ? gfilter : com.pref.spcc.greenpref, bfilter ? bfilter : com.pref.spcc.bluepref);
+			siril_log_message(_("SPCC will use mono sensor \"%s\" and filters \"%s\", \"%s\" and \"%s\"\n"), monosensor ? monosensor : com.pref.spcc.monosensorpref, rfilter ? rfilter : com.pref.spcc.redpref, gfilter ? gfilter : com.pref.spcc.greenpref, bfilter ? bfilter : com.pref.spcc.bluepref);
 		}
 		pcc_args->selected_white_ref = get_favourite_spccobject(com.spcc_data.wb_ref, whiteref ? whiteref : "Average Spiral Galaxy");
 		if (pcc_args->selected_white_ref == -1) {
 			siril_log_error(_("Unknown white reference \"%s\", aborting.\n"), whiteref ? whiteref : "Average Spiral Galaxy");
-			for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
+			for (int z = 0 ; z < 8 ; z++) { g_free(*spcc_strings_to_free[z]); }
 			free(pcc_args);
 			return CMD_ARG_ERROR;
 		}
 		pcc_args->do_plot = FALSE; // TODO: do we want to enable if from GUI?
 	}
-	for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
+	for (int z = 0 ; z < 8 ; z++) { g_free(*spcc_strings_to_free[z]); }
 
 	if (target_mag > -1.0) {
 		pcc_args->mag_mode = LIMIT_MAG_ABSOLUTE;
