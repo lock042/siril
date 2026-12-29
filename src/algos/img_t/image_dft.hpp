@@ -22,11 +22,9 @@
  * Per-patch real<->complex DFT helper for patch-based denoisers (da3d),
  * backed by img_t storage (branch harmonize_img_t).
  *
- * Why this exists rather than reusing img_t's fft.hpp: fft::r2c there runs a
- * FULL complex FFT (building a complex copy of the input) and allocates a new
- * buffer on every call. A patch denoiser transforms thousands of small patches
- * in a hot loop, so it needs (a) the real-optimized half-spectrum transforms
- * and (b) persistent buffers + reused plans. This mirrors da3d::DftPatch but
+ * Unlike the plans of image_fft.hpp, which are meant for whole images and use several
+ * threads, this is for thousands of small patches transformed in a hot loop: it owns
+ * persistent buffers that the transforms work on. This mirrors da3d::DftPatch but
  * uses planar img_t storage, which is exactly FFTW's 2D row-major layout
  * (within a channel, index = y*w + x), and exposes the buffers as img_t so the
  * rest of the pipeline stays in the shared type.

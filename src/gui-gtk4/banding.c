@@ -97,17 +97,22 @@ static void banding_amend_exit(gboolean apply, gchar *blob) {
 	siril_close_dialog("canon_fixbanding_dialog");
 }
 
+void banding_end_amend(void) {
+	if (banding_amend_mode)
+		banding_amend_exit(FALSE, NULL);
+}
+
 void on_canon_fixbanding_dialog_show(GtkWidget *widget, gpointer user_data) {
 	banding_dialog_init_statics();
 	nde_amend_note_update(banding_amend_note, banding_amend_mode,
 	                      NULL);
+	gtk_widget_set_visible(GTK_WIDGET(banding_seq), !banding_amend_mode);
+	gtk_widget_set_visible(GTK_WIDGET(banding_seq_entry), !banding_amend_mode);
 	if (banding_amend_mode) {
 		/* gfit already shows the pre-record state.  No ROI (banding is
 		 * whole-image); the sequence controls are meaningless in amend mode. */
 		if (gui.roi.active)
 			on_clear_roi();
-		gtk_widget_set_visible(GTK_WIDGET(banding_seq), FALSE);
-		gtk_widget_set_visible(GTK_WIDGET(banding_seq_entry), FALSE);
 		set_notify_block(TRUE);
 		siril_toggle_set_active(GTK_WIDGET(banding_seq), FALSE);
 		banding_prefill_from_amend();

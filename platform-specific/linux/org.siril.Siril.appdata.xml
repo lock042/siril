@@ -99,6 +99,27 @@
   <update_contact>cyril_at_free-astro.org</update_contact>
   <content_rating type="oars-1.0"/>
   <releases>
+    <release version="1.4.6" type="stable" date="2026-12-17">
+      <url type="details">https://siril.org/download/1.4.6</url>
+      <description>
+        <p>
+          Maintenance release for the 1.4.x series. This version focuses on bug fixes and stability
+          improvements, and adds support for the Gaia DR4 catalogues and a choice of mirror servers
+          for online queries.
+        </p>
+        <ul>
+          <li>Added support for the Gaia DR4 astrometric and photometric catalogues, the Gaia DR3 ones remaining supported</li>
+          <li>Added a choice of mirror servers for SIMBAD and VizieR queries, for when the CDS in Strasbourg is unavailable</li>
+          <li>Fixed several crashes (transforming a plate-solved image with OpenCV 5 (#1967), adding a FITS keyword without a name (#2033), converting a film to SER (#2026), enabling HD AutoStretch with a non-float image (#2043), siril-cli when the first SPCC catalogue mirror fails)</li>
+          <li>Fixed sequence processing with SER or FITS sequence output and the convert command hanging in some cases</li>
+          <li>Fixed stacking issues: 8-bit and 16-bit drizzle weights being clipped or rounded to zero, and stacking a sequence again giving slightly different results</li>
+          <li>Fixed Python issues: pyscript hanging on large outputs, headless Siril exiting during the Python environment check (#2021), and the linked channels button not following set_siril_stf_linked() (#2028)</li>
+          <li>Fixed PSF fitting converging on wrong solutions (#2015) and the uncertainty reported for the SPCC colour fits</li>
+          <li>Fixed wrong Bayer pattern when saving CFA images to SER (#2034), snapshots including the empty canvas area, and the -i option being ignored by the GUI</li>
+          <li>Fixed the interface language on macOS when launched from the Finder (#1615) and the build with OpenCV 5.1 (#2024)</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.4.5" type="stable" date="2026-10-28">
       <url type="details">https://siril.org/download/1.4.5</url>
       <description>

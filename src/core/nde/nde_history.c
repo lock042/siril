@@ -35,6 +35,7 @@
 #include "core/nde/nde_snapstore.h"
 #include "core/op_descriptor.h"
 #include "core/processing_thread.h"   /* processing_is_reserved_for_replay() */
+#include "core/proto.h"               /* stat_file() */
 #include "core/siril.h"
 #include "core/siril_log.h"
 #include "io/image_format_flis.h"
@@ -510,6 +511,18 @@ void nde_history_rebind_item(gint from_item, gint to_item) {
 	if (h) {
 		for (guint i = 0; i < h->records->len; i++) {
 			nde_record *rec = g_ptr_array_index(h->records, i);
+			/* The steps that read the item (a mask built from the image)
+			 * have to find it under its new id as well. */
+			for (guint k = 0; rec->inputs && k < rec->inputs->len; k++) {
+				nde_pin *pin = g_ptr_array_index(rec->inputs, k);
+				if (pin->item_id == from_item)
+					pin->item_id = to_item;
+			}
+			for (guint k = 0; rec->outputs && k < rec->outputs->len; k++) {
+				nde_pin *pin = g_ptr_array_index(rec->outputs, k);
+				if (pin->item_id == from_item)
+					pin->item_id = to_item;
+			}
 			if (rec->target_item_id != from_item)
 				continue;
 			rec->target_item_id = to_item;
@@ -1742,6 +1755,11 @@ gboolean nde_operand_verify(const char *path, gint64 expect_size,
 }
 
 void nde_kv_add_operand(GString *kv, const char *path) {
+	/* Commands take names without extension: record the file that is read. */
+	image_type type;
+	char *real = NULL;
+	if (path && *path && !stat_file(path, &type, &real) && real && *real)
+		path = real;
 	nde_kv_add_str(kv, "operand_path", path ? path : "");
 	gint64 size = 0;
 	gchar *sha = nde_file_sha256(path, &size);
@@ -1750,6 +1768,7 @@ void nde_kv_add_operand(GString *kv, const char *path) {
 		nde_kv_add_int(kv, "operand_size", size);
 		g_free(sha);
 	}
+	free(real);
 }
 
 const char *nde_operand_get(GHashTable *kv) {

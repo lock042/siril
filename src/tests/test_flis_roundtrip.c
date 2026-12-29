@@ -22,6 +22,7 @@
 
 #include <criterion/criterion.h>
 
+#include "core/icc_profile.h"
 #include "tests/flis_test_helpers.h"
 
 cominfo com;
@@ -633,4 +634,62 @@ Test(flis_roundtrip, save_document_as_flis_keeps_layers_and_uses_a_fits_extensio
 	g_free(stem);
 	g_free(com.pref.ext);
 	com.pref.ext = NULL;
+}
+
+/* ---- exports write the picture, not the active layer ------------------ */
+
+Test(flis_roundtrip, export_image_is_the_flattened_document) {
+	flis_test_add_layer(flis_test_make_rgb_fits(4, 4, .2f, .4f, .6f), "base");
+	flis_layer_t *top = flis_test_add_layer(flis_test_make_mono_fits(2, 2, 1.f), "top");
+	com.uniq->canvas_w = com.uniq->canvas_h = 4;
+	uniq_set_active_layer(com.uniq, 1);
+	gfit = top->fit;
+	current_image_set_icc_profile(cmsCreate_sRGBProfile());
+	com.uniq->color_managed = TRUE;
+
+	fits *image = flis_export_image_new();
+	cr_assert_not_null(image);
+	cr_assert_neq(image, gfit);
+	cr_assert_eq(image->rx, 4);
+	cr_assert_eq(image->naxes[2], 3);
+	cr_assert_float_eq(image->fpdata[2][0], .6f, 1e-5);
+	cr_assert_not_null(fit_get_icc_profile(image), "exports convert from the document profile");
+	flis_export_image_free(image);
+	cr_assert_eq(flis_layer_count(), 2);
+}
+
+Test(flis_roundtrip, export_image_of_a_plain_layer_is_the_layer) {
+	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(4, 4, .2f), "only");
+	com.uniq->canvas_w = com.uniq->canvas_h = 4;
+	gfit = l->fit;
+	fits *image = flis_export_image_new();
+	cr_assert_eq(image, gfit, "no reason to turn it into a float RGB copy");
+	flis_export_image_free(image);
+	cr_assert_eq(gfit->fdata[0], .2f);
+}
+
+/* ---- duplicating a layer --------------------------------------------- */
+
+/* The copy sits directly above its source under an order of its own: with two
+ * layers on one order, moving them past each other does nothing and the file
+ * no longer says which is on top. */
+Test(flis_roundtrip, duplicates_get_an_order_of_their_own) {
+	flis_layer_t *a = flis_test_add_layer(flis_test_make_mono_fits(4, 4, .1f), "a");
+	flis_layer_t *b = flis_test_add_layer(flis_test_make_mono_fits(4, 4, .2f), "b");
+	for (int i = 0; i < 12; i++)
+		cr_assert_not_null(flis_layer_duplicate(a));
+	cr_assert_eq(flis_layer_get_index(a), 0);
+	cr_assert_eq(flis_layer_get_index(b), 13);
+	for (GSList *l = com.uniq->layers; l->next; l = l->next)
+		cr_assert_lt(((flis_layer_t *)l->data)->layer_order,
+		             ((flis_layer_t *)l->next->data)->layer_order);
+}
+
+Test(flis_roundtrip, a_duplicate_keeps_its_mask_switched_off) {
+	flis_layer_t *a = flis_test_add_layer(flis_test_make_mono_fits(4, 4, .1f), "a");
+	cr_assert_eq(flis_layer_set_lmask(a, flis_test_make_const_lmask(4, 4, 8, 0.0)), 0);
+	a->lmask_active = FALSE;
+	flis_layer_t *d = flis_layer_duplicate(a);
+	cr_assert_not_null(d->lmask);
+	cr_assert(!d->lmask_active);
 }

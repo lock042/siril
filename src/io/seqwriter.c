@@ -58,6 +58,7 @@ struct _pending_write {
 #define ABORT_TASK ((void *)0x66)
 
 static void notify_data_freed(struct seqwriter_data *writer, int index);
+static void seqwriter_disable_memory_limit();
 
 int seqwriter_append_write(struct seqwriter_data *writer, fits *image, int index) {
 	if (g_atomic_int_get(&writer->failed))
@@ -190,6 +191,11 @@ static void *write_worker(void *a) {
 
 	siril_log_debug("writer exits with retval %d (0: ok, 1: error, 2: incomplete)\n", retval);
 	g_atomic_int_set(&writer->failed, retval);
+	if (retval == SEQ_WRITE_ERROR) {
+		/* the images still queued will never be written, so their slots would
+		 * never be released. The threads waiting for one must see the failure */
+		seqwriter_disable_memory_limit();
+	}
 	return GINT_TO_POINTER(retval);
 }
 
@@ -291,7 +297,8 @@ void seqwriter_wait_for_memory(int index) {
 		return;
 	siril_log_debug("entering the wait function\n");
 	g_mutex_lock(&pool_mutex);
-	while (nb_blocks_active >= configured_max_active_blocks && index != next_index_to_free) {
+	while (configured_max_active_blocks > 0 && nb_blocks_active >= configured_max_active_blocks &&
+			index != next_index_to_free) {
 		siril_log_debug("  waiting for free memory slot (%d active)\n", nb_blocks_active);
 		g_cond_wait(&pool_cond, &pool_mutex);
 	}
@@ -323,6 +330,13 @@ static gboolean all_outputs_to_index(int index) {
 	}
 	siril_log_debug("\tgot all outputs notified for index %d, signaling\n", index);
 	return TRUE;
+}
+
+static void seqwriter_disable_memory_limit() {
+	g_mutex_lock(&pool_mutex);
+	configured_max_active_blocks = 0;
+	g_cond_broadcast(&pool_cond);
+	g_mutex_unlock(&pool_mutex);
 }
 
 // in case of error, release the slot

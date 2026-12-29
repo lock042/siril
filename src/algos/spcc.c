@@ -341,7 +341,7 @@ int spcc_set_source_profile(struct photometric_cc_data *args) {
 		siril_plot_colorspace(profile, TRUE);
 	/* Clear any existing profile first so siril_colorspace_transform
 	 * takes the assign-only path. */
-	if (args->fit == gfit) current_image_clear_icc_profile();
+	if (fit_is_current_image(args->fit)) current_image_clear_icc_profile();
 	siril_colorspace_transform(args->fit, profile);
 	return 0;
 }

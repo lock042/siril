@@ -23,6 +23,7 @@ SOFTWARE.
 */
 #pragma once
 #include <limits>
+#include <new>
 
 #include <fftw3.h>
 
@@ -78,6 +79,8 @@ class fftw_alloc {
 // Also requires linking against libfftw_3 as well as libfftw_3f
 //            ptr = fftw_malloc(num*sizeof(T));
             ptr = fftwf_malloc(num*sizeof(T));
+            if (!ptr)
+                throw std::bad_alloc();
             return (pointer) ptr;
         }
 

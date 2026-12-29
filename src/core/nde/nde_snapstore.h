@@ -97,10 +97,13 @@ void nde_snap_unref(nde_snap *s);
 nde_state *nde_snap_read(const nde_snap *s);
 
 /**
- * Read the snapshot's pixels INTO @dst, undo-restore style: buffers are
- * realloc'd, dims/type and pdata/fpdata set, stats invalidated.  Header
- * metadata (WCS, ICC, keywords) is deliberately NOT touched — undo's
- * historic_struct keeps carrying and restoring those itself.  0 on
+ * Read the snapshot's pixels INTO @dst, undo-restore style.  When type and
+ * dimensions match, straight into @dst's own buffer (no second full-size
+ * image in memory; a failed read then leaves the pixels damaged); otherwise
+ * into a new buffer installed only once the read succeeded.  Sets dims/type,
+ * bitpix, pdata/fpdata and the keywords of nde_keywords, and invalidates the
+ * stats.  Other header metadata (WCS, ICC, focal length) is deliberately NOT
+ * touched — undo's historic_struct carries and restores those itself.  0 on
  * success.
  */
 int nde_snap_read_into(const nde_snap *s, fits *dst);
@@ -108,22 +111,8 @@ int nde_snap_read_into(const nde_snap *s, fits *dst);
 /** On-disk payload size in bytes (for budgets/diagnostics). */
 gint64 nde_snap_size(const nde_snap *s);
 
-/* ---- swap-file transfer helpers (also used by core/undo.c) -------------- */
-
-/** Write all @n bytes of @buf to @fd at its current offset, in chunks of at
- *  most 1 GiB, retrying on EINTR.  FALSE on failure with errno set (ENOSPC
- *  when a write makes no progress), so a short write is never success. */
-gboolean nde_swap_write_all(int fd, const void *buf, size_t n);
-
-/** Read exactly @n bytes from offset 0 of @fd into @buf, positionally
- *  (pread / an OVERLAPPED offset): the fd's shared offset is not used, so
- *  concurrent readers of one file are safe.  FALSE with errno set on error,
- *  EIO when the file ends early. */
-gboolean nde_swap_read_all(int fd, void *buf, size_t n);
-
-/** Tests only: cap one transfer at @chunk bytes (0 restores the default) so
- *  the chunk loop runs on a small payload. */
-void nde_swap_set_io_chunk_for_tests(size_t chunk);
+/* ---- placed swap files (also used by core/undo.c; the transfers
+ *      themselves are core/swap_io.h) ------------------------------------ */
 
 /** Tests only: make the next @count snapshot payload writes fail with @err,
  *  as a physically full directory would. */

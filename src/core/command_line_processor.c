@@ -220,6 +220,14 @@ int execute_command(int wordnb) {
 		}
 	}
 
+	/* the GUI does this when the image changes */
+	if (com.headless && (commands[i].prerequires & REQ_CMD_SINGLE_IMAGE) && single_image_is_loaded() &&
+			com.selection.w > 0 && com.selection.h > 0 &&
+			(com.selection.x + com.selection.w > gfit->rx || com.selection.y + com.selection.h > gfit->ry)) {
+		siril_log_warning(_("The selection is not in the current image, removing it\n"));
+		gui_iface.delete_selection();
+	}
+
 	// process the command
 	siril_log_warning(_("Running command: %s\n"), word[0]);
 	fprintf(stdout, "%lu: running command %s\n", time(NULL), word[0]);

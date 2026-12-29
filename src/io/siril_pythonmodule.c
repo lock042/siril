@@ -209,12 +209,22 @@ gboolean siril_allocate_shm(void** shm_ptr_ptr,
 		return FALSE;
 	}
 	off_t aligned_size = (total_bytes + page_size - 1) & ~(page_size - 1);
-	printf("SHM allocation: Original size: %zu, Aligned size: %" G_GOFFSET_FORMAT ", Page size: %ld\n",
+	siril_log_debug("SHM allocation: Original size: %zu, Aligned size: %" G_GOFFSET_FORMAT ", Page size: %ld\n",
 		   total_bytes, aligned_size, page_size);
 
 	siril_log_debug("Truncating shm file to %lu bytes\n", total_bytes);
 
 	// Truncate to ensure exact size
+#ifdef __linux__
+	// really allocate it: writing to it would otherwise kill us if /dev/shm is full
+	int alloc_error = posix_fallocate(*fd, 0, aligned_size);
+	if (alloc_error) {
+		siril_log_error(_("Failed to set shared memory size (total_bytes: %ld): %s\n"), (long) aligned_size, strerror(alloc_error));
+		close(*fd);
+		shm_unlink(shm_name_ptr);
+		return FALSE;
+	}
+#endif
 	if (ftruncate(*fd, aligned_size) == -1) {
 		siril_log_error(_("Failed to set shared memory size (total_bytes: %ld): %s\n"), aligned_size, strerror(errno));
 		close(*fd);
@@ -557,7 +567,9 @@ shared_memory_info_t* handle_rawdata_request(Connection *conn, void* data, size_
 	return info;
 }
 
-gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* payload, size_t payload_length) {
+/* If answer_success is FALSE only the failures are answered, the caller has something
+ * else to do before. */
+gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* payload, size_t payload_length, gboolean answer_success) {
 	if (fit == gfit && !conn->thread_claimed) {
 		const char* error_msg = _("Processing thread is not claimed: unable to update the current image. "
 								"This is a script error: claim_thread() has either not been called or has failed, or "
@@ -756,10 +768,27 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 	fit->type = info->data_type ? DATA_FLOAT : DATA_USHORT;
 	if (info->data_type)
 		fit->bitpix = FLOAT_IMG;
+	const gboolean resized = fit->rx != info->width || fit->ry != info->height;
 	fit->rx = fit->naxes[0] = info->width;
 	fit->ry = fit->naxes[1] = info->height;
 	fit->naxis = (info->channels == 3) ? 3 : 2;
 	fit->naxes[2] = info->channels;
+	/* The masks describe the replaced pixels.  A processing mask does not even
+	 * carry its dimensions: kept, it would be read past its end. */
+	if (resized && fit->mask) {
+		siril_log_warning(_("The image was replaced by one of a different size: its mask has been removed\n"));
+		free_mask(fit->mask);
+		fit->mask = NULL;
+		set_mask_active(fit, FALSE);
+	}
+	/* A replay runs the script on pixels lent to the image; what it does to
+	 * the layer is settled when its result is committed. */
+	if (resized && fit == gfit && is_current_image_flis() &&
+	    !processing_is_reserved_for_replay()) {
+		flis_stack_writer_lock();
+		flis_layer_drop_unfitting_lmask(flis_layer_get_by_fit(fit));
+		flis_stack_writer_unlock();
+	}
 	// Cleanup shared memory
 	#ifdef _WIN32
 		UnmapViewOfFile(shm_ptr);
@@ -798,7 +827,7 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 	// In all cases we have now finished with the shm and closed and unlinked it.
 	// On receipt of the response, python will also close and unlink the shm in its
 	// finally: block.
-	return send_response(conn, STATUS_OK, NULL, 0);
+	return !answer_success || send_response(conn, STATUS_OK, NULL, 0);
 }
 
 gboolean handle_set_image_mask_request(Connection *conn, fits *fit, incoming_image_info_t* info) {
@@ -1256,6 +1285,9 @@ gboolean handle_save_image_file_request(Connection *conn, const char* payload, s
 		close(data_fd);
 #endif
 		siril_log_debug("Error parsing FITS header in save_image_to_file()\n");
+		const char* error_msg = _("Error: could not parse FITS header string");
+		if (!send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg)))
+			siril_log_debug("Error in send_response\n");
 		return FALSE;
 	}
 
@@ -1269,8 +1301,8 @@ gboolean handle_save_image_file_request(Connection *conn, const char* payload, s
 
 
 	// Save the fit structure to disk using info->filename
-	savefits(info->filename, &fit);
 	siril_log_debug("Saving image to file: %s\n", info->filename);
+	int save_failed = savefits(info->filename, &fit);
 
 	// Cleanup shared memory
 #ifdef _WIN32
@@ -1288,6 +1320,12 @@ gboolean handle_save_image_file_request(Connection *conn, const char* payload, s
 	// Cleanup fit structure
 	clearfits(&fit);
 
+	if (save_failed) {
+		const char* error_msg = _("Error: could not save the image");
+		if (!send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg)))
+			siril_log_debug("Error in send_response\n");
+		return FALSE;
+	}
 	return send_response(conn, STATUS_OK, NULL, 0);
 }
 
@@ -1611,7 +1649,7 @@ gboolean handle_set_image_header_request(Connection* conn, const incoming_image_
 	g_free(header);
 	if (header_parse_failed) {
 		const char* error_msg = _("Error: could not parse FITS header string");
-		if (send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg)))
+		if (!send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg)))
 			siril_log_debug("Error in send_response()\n");
 		goto cleanup;
 	}
@@ -1629,7 +1667,7 @@ cleanup:
 	close(fd);
 	#endif
 
-	return send_response(conn, STATUS_OK, NULL, 0);
+	return header_parse_failed ? FALSE : send_response(conn, STATUS_OK, NULL, 0);
 }
 
 gboolean handle_set_iccprofile_request(Connection* conn, const incoming_image_info_t* info) {
@@ -3108,9 +3146,12 @@ static PythonVenvInfo* prepare_venv_environment(const gchar *venv_path, GError *
 		get_python_magic_number(com.python_magic, 9);
 		// this repopulates gui.repo_scripts and updates the script menu
 		// the reason for doing it on completion of python installation is that pyscript_version_check
-		// cannot check python script versions until it knows what module version is installed
+		// cannot check python script versions until it knows what module version is installed.
+		// Headless runs have no script menu and nothing else reads com.repo_scripts, so
+		// don't leave a detached git thread running there for nothing.
 #ifdef HAVE_LIBGIT2
-		g_thread_unref(g_thread_new("update_scripts_list", update_repo_scripts_list_and_menu_in_thread, NULL));
+		if (!com.headless)
+			g_thread_unref(g_thread_new("update_scripts_list", update_repo_scripts_list_and_menu_in_thread, NULL));
 #endif
 	}
 	g_free(module_path);
@@ -3145,6 +3186,20 @@ cleanup:
 static GMutex python_init_mutex;
 static GCond python_init_cond;
 static gboolean python_init_in_flight = FALSE;
+/* Set once the first initialisation is started and never cleared, so that
+ * start_python_init_once() does not retry an initialisation that failed: the
+ * caller then gets the usual "python not ready" error instead of a fresh
+ * venv check on every pyscript. */
+static gboolean python_init_started = FALSE;
+static gboolean python_exit_wait_registered = FALSE;
+
+/* Upper bound on how long process exit waits for an initialisation in flight.
+ * The common case (venv already healthy) takes well under a second; this only
+ * bites when the venv is being created or packages installed, and then it
+ * stops a hung pip from wedging the exit forever.  The signal handler lowers
+ * it through python_init_limit_exit_wait(). */
+#define PYTHON_INIT_EXIT_WAIT_SECONDS 60
+static gint python_exit_wait_seconds = PYTHON_INIT_EXIT_WAIT_SECONDS;
 
 /* Block until no venv initialisation is in flight.  A no-op when none is
  * running, and safe from any thread — including the initialisation thread
@@ -3158,6 +3213,60 @@ static void wait_for_python_init(const gchar *waiting_message) {
 	while (python_init_in_flight)
 		g_cond_wait(&python_init_cond, &python_init_mutex);
 	g_mutex_unlock(&python_init_mutex);
+}
+
+/* atexit() handler, registered when the first initialisation starts.
+ *
+ * The initialisation thread launches python several times in a row with
+ * g_spawn_sync().  If the process exits while one of those children is still
+ * starting, the child is re-parented to init/launchd before it execs.  On macOS
+ * the bundled Python.app carries a parent launch constraint (CVE-2025-15523,
+ * #1957) that then kills it at launch and pops a "Python quit unexpectedly"
+ * crash report on the user's screen (#2021).  Waiting here covers every exit
+ * path at once: return from main(), exit() from the CLI's error paths, and the
+ * GUI quit handler. */
+static void wait_for_python_init_at_exit(void) {
+	gint seconds = g_atomic_int_get(&python_exit_wait_seconds);
+	if (seconds <= 0)
+		return;
+	gint64 deadline = g_get_monotonic_time() + seconds * G_TIME_SPAN_SECOND;
+	gboolean announced = FALSE;
+	/* This can run from exit() in the signal handler, on whichever thread the
+	 * signal interrupted.  That thread may hold python_init_mutex, so take it
+	 * with a trylock polled against the deadline rather than g_mutex_lock(),
+	 * which could deadlock; and if it is the initialisation thread itself there
+	 * is nothing to wait for, since it cannot finish while it is here. */
+	while (TRUE) {
+		if (g_mutex_trylock(&python_init_mutex)) {
+			if (com.python_init_thread && com.python_init_thread == g_thread_self()) {
+				g_mutex_unlock(&python_init_mutex);
+				return;
+			}
+			if (python_init_in_flight && !announced) {
+				g_printerr("%s", _("Waiting for the Python initialization to finish before exiting...\n"));
+				announced = TRUE;
+			}
+			if (python_init_in_flight)
+				g_cond_wait_until(&python_init_cond, &python_init_mutex, deadline);
+			gboolean in_flight = python_init_in_flight;
+			g_mutex_unlock(&python_init_mutex);
+			if (!in_flight)
+				return;
+		} else {
+			g_usleep(10 * G_TIME_SPAN_MILLISECOND);
+		}
+		if (g_get_monotonic_time() >= deadline) {
+			g_printerr("%s", _("Python initialization still running, exiting anyway.\n"));
+			return;
+		}
+	}
+}
+
+/* Called from the signal handler before it exits, to bound or skip the exit
+ * wait: 0 skips it, for a crash, where the initialisation thread may be the
+ * one that crashed and will never clear the flag. */
+void python_init_limit_exit_wait(guint seconds) {
+	g_atomic_int_set(&python_exit_wait_seconds, (gint) MIN(seconds, (guint) PYTHON_INIT_EXIT_WAIT_SECONDS));
 }
 
 //***********************************************************************************
@@ -3182,7 +3291,7 @@ void rebuild_venv() {
 	g_free(venv_path);
 	g_free(user_module_path);
 	if (error) {
-		siril_log_error(error->message);
+		siril_log_error("%s", error->message);
 		g_error_free(error);
 	}
 	if (error2) {
@@ -3517,23 +3626,40 @@ static gpointer initialize_python_venv(gpointer user_data) {
 	return GINT_TO_POINTER(0);
 }
 
+/* Start an initialisation unless one is in flight.  Called with
+ * python_init_mutex held: holding it across the assignment orders it before the
+ * new thread's own call to python_init_finished(), which takes the same lock. */
+static void start_python_init_locked(void) {
+	if (python_init_in_flight) {
+		siril_log_debug("Python initialization already in progress\n");
+		return;
+	}
+	if (!python_exit_wait_registered) {
+		atexit(wait_for_python_init_at_exit);
+		python_exit_wait_registered = TRUE;
+	}
+	python_init_started = TRUE;
+	python_init_in_flight = TRUE;
+	com.python_init_thread = g_thread_new("initialize python venv", initialize_python_venv, NULL);
+}
+
 void initialize_python_venv_in_thread() {
 	/* Blocking rather than a trylock: the critical section is a flag check and
 	 * a g_thread_new(), and a caller that lost the trylock used to return
-	 * having neither started an initialisation nor waited for one.  Holding the
-	 * lock across the assignment also orders it before the new thread's own
-	 * call to python_init_finished(), which takes the same lock. */
+	 * having neither started an initialisation nor waited for one. */
 	g_mutex_lock(&python_init_mutex);
+	start_python_init_locked();
+	g_mutex_unlock(&python_init_mutex);
+}
 
-	// Check if already initialized or in progress
-	if (python_init_in_flight) {
-		siril_log_debug("Python initialization already in progress\n");
-		g_mutex_unlock(&python_init_mutex);
-		return;
-	}
-
-	python_init_in_flight = TRUE;
-	com.python_init_thread = g_thread_new("initialize python venv", initialize_python_venv, NULL);
+/* Start the initialisation if it has never been started.  The GUI starts it at
+ * launch; headless runs (siril-cli, siril -s, pipe mode) leave it until the first
+ * Python script needs it, which saves the five or six python launches of the
+ * venv check on every call that never runs Python. */
+static void start_python_init_once(void) {
+	g_mutex_lock(&python_init_mutex);
+	if (!python_init_started)
+		start_python_init_locked();
 	g_mutex_unlock(&python_init_mutex);
 }
 
@@ -3647,7 +3773,7 @@ gboolean pyc_matches_magic(const char *pyc_path, const char *expected_hex_magic)
 		return FALSE;
 	}
 
-	FILE *f = fopen(pyc_path, "rb");
+	FILE *f = g_fopen(pyc_path, "rb");
 	if (!f) return FALSE;
 
 	unsigned char buf[4];
@@ -3676,7 +3802,9 @@ int execute_python_script(gchar* script_name, gboolean from_file, gboolean sync,
 	 * when com.python_version is still unset: the version is assigned early in
 	 * the venv setup, while the venv's environment variables are only exported
 	 * at the end of it, so testing the version alone let a script launch python
-	 * against a half-prepared environment. */
+	 * against a half-prepared environment.  Headless runs start it lazily, so
+	 * the first script to get here kicks it off. */
+	start_python_init_once();
 	wait_for_python_init(NULL);
 
 	version_number none = { 0 };

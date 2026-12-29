@@ -45,6 +45,9 @@ void remove_roi_callback(ROICallback func);
 void update_roi_config();
 
 gboolean is_gui_ready();
+/* Changes each time an image is closed, to tell if gfit is still the same image */
+guint get_document_serial(void);
+
 void lock_roi_mutex();
 void unlock_roi_mutex();
 /* Declare the operation the currently open dialog will run, so the ROI

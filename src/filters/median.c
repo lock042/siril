@@ -246,14 +246,18 @@ static gpointer median_filter_ushort(gpointer p) {
 		return GINT_TO_POINTER(-1);
 	}
 	float amountf = args->amount;
+	/* Only jobs of the processing thread get their cancellation flag reset */
+	const gboolean cancellable = processing_in_worker_thread();
 	for (int layer = 0; layer < args->fit->naxes[2]; layer++) {
 		for (int iter = 0; iter < args->iterations; ++iter) {
 			WORD *dst = (iter % 2) ? args->fit->pdata[layer] : temp;
 			WORD *src = (iter % 2) ? temp : args->fit->pdata[layer];
 			for (int y = 0; y < ny; y++) {
-				if (y < radius || y >= ny - radius) {
+				/* the whole rows at the top and bottom, the ends of the others */
+				const gboolean border_row = y < radius || y >= ny - radius;
+				if (border_row || args->ksize <= 9) {
 					for (int x = 0; x < nx; x++) {
-						if (x < radius || x >= nx - radius) {
+						if (border_row || x < radius || x >= nx - radius) {
 							int pix_idx = y * nx + x;
 							float median = get_median_ushort_fast(src, x, y, nx, ny, radius);
 							dst[pix_idx] = roundf_to_WORD(intpf(amountf, median, (float) src[pix_idx]));
@@ -266,6 +270,8 @@ static gpointer median_filter_ushort(gpointer p) {
 #pragma omp parallel for schedule(static) num_threads(com.max_thread)
 #endif
 				for (int y = 1; y < ny - 1; y++) {
+					if (cancellable && !processing_should_continue())
+						continue;
 #ifdef _OPENMP
 #pragma omp simd
 #endif
@@ -298,6 +304,8 @@ static gpointer median_filter_ushort(gpointer p) {
 #pragma omp for schedule(static)
 #endif
 					for (int y = 2; y < ny - 2; y++) {
+						if (cancellable && !processing_should_continue())
+							continue;
 						for (int x = 2; x < nx - 2; x++) {
 							for (int i = -2; i <= 2; ++i)
 								for (int j = -2; j <= 2; ++j)
@@ -323,6 +331,8 @@ static gpointer median_filter_ushort(gpointer p) {
 #pragma omp for schedule(static)
 #endif
 					for (int y = 3; y < ny - 3; y++) {
+						if (cancellable && !processing_should_continue())
+							continue;
 						for (int x = 3; x < nx - 3; x++) {
 							for (int i = -3; i <= 3; ++i)
 								for (int j = -3; j <= 3; ++j)
@@ -348,6 +358,8 @@ static gpointer median_filter_ushort(gpointer p) {
 #pragma omp for schedule(static)
 #endif
 					for (int y = 4; y < ny - 4; y++) {
+						if (cancellable && !processing_should_continue())
+							continue;
 						for (int x = 4; x < nx - 4; x++) {
 							for (int i = -4; i <= 4; ++i)
 								for (int j = -4; j <= 4; ++j)
@@ -368,6 +380,8 @@ static gpointer median_filter_ushort(gpointer p) {
 #pragma omp parallel for num_threads(com.max_thread) schedule(static)
 #endif
 				for (int y = 0; y < ny; y++) {
+					if (cancellable && !processing_should_continue())
+						continue;
 					for (int x = 0; x < nx; x++) {
 						float median = get_median_ushort_fast(src, x, y, nx, ny, radius);
 						dst[y * nx + x] = roundf_to_WORD(intpf(amountf, median, (float) src[y * nx + x]));
@@ -396,6 +410,8 @@ static gpointer median_filter_ushort(gpointer p) {
 	}
 	free(temp);
 	invalidate_stats_from_fit(args->fit);
+	if (cancellable && !processing_should_continue())
+		return GINT_TO_POINTER(1);
 
 	return GINT_TO_POINTER(0);
 }
@@ -419,14 +435,18 @@ static gpointer median_filter_float(gpointer p) {
 		return GINT_TO_POINTER(-1);
 	}
 	float amountf = args->amount;
+	/* Only jobs of the processing thread get their cancellation flag reset */
+	const gboolean cancellable = processing_in_worker_thread();
 	for (int layer = 0; layer < args->fit->naxes[2]; layer++) {
 		for (int iter = 0; iter < args->iterations; ++iter) {
 			float *dst = (iter % 2) ? args->fit->fpdata[layer] : temp;
 			float *src = (iter % 2) ? temp : args->fit->fpdata[layer];
 			for (int y = 0; y < ny; y++) {
-				if (y < radius || y >= ny - radius) {
+				/* the whole rows at the top and bottom, the ends of the others */
+				const gboolean border_row = y < radius || y >= ny - radius;
+				if (border_row || args->ksize <= 9) {
 					for (int x = 0; x < nx; x++) {
-						if (x < radius || x >= nx - radius) {
+						if (border_row || x < radius || x >= nx - radius) {
 							int pix_idx = y * nx + x;
 							float median = get_median_float_fast(src, x, y, nx, ny, radius);
 							dst[pix_idx] = intpf(amountf, median, src[pix_idx]);
@@ -439,6 +459,8 @@ static gpointer median_filter_float(gpointer p) {
 #pragma omp parallel for schedule(static) num_threads(com.max_thread)
 #endif
 				for (int y = 1; y < ny - 1; y++) {
+					if (cancellable && !processing_should_continue())
+						continue;
 #ifdef _OPENMP
 #pragma omp simd
 #endif
@@ -471,6 +493,8 @@ static gpointer median_filter_float(gpointer p) {
 #pragma omp for schedule(static)
 #endif
 					for (int y = 2; y < ny - 2; y++) {
+						if (cancellable && !processing_should_continue())
+							continue;
 						for (int x = 2; x < nx - 2; x++) {
 							for (int i = -2; i <= 2; ++i)
 								for (int j = -2; j <= 2; ++j)
@@ -496,6 +520,8 @@ static gpointer median_filter_float(gpointer p) {
 #pragma omp for schedule(static)
 #endif
 					for (int y = 3; y < ny - 3; y++) {
+						if (cancellable && !processing_should_continue())
+							continue;
 						for (int x = 3; x < nx - 3; x++) {
 							for (int i = -3; i <= 3; ++i)
 								for (int j = -3; j <= 3; ++j)
@@ -521,6 +547,8 @@ static gpointer median_filter_float(gpointer p) {
 #pragma omp for schedule(static)
 #endif
 					for (int y = 4; y < ny - 4; y++) {
+						if (cancellable && !processing_should_continue())
+							continue;
 						for (int x = 4; x < nx - 4; x++) {
 							for (int i = -4; i <= 4; ++i)
 								for (int j = -4; j <= 4; ++j)
@@ -541,6 +569,8 @@ static gpointer median_filter_float(gpointer p) {
 #pragma omp parallel for num_threads(com.max_thread) schedule(static)
 #endif
 				for (int y = 0; y < ny; y++) {
+					if (cancellable && !processing_should_continue())
+						continue;
 					for (int x = 0; x < nx; x++) {
 						float median = get_median_float_fast(src, x, y, nx, ny, radius);
 						dst[y * nx + x] = intpf(amountf, median, src[y * nx + x]);
@@ -569,6 +599,8 @@ static gpointer median_filter_float(gpointer p) {
 	}
 	free(temp);
 	invalidate_stats_from_fit(args->fit);
+	if (cancellable && !processing_should_continue())
+		return GINT_TO_POINTER(1);
 
 	return GINT_TO_POINTER(0);
 }

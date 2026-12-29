@@ -31,6 +31,7 @@
 #include "core/nde/nde_joint.h"
 #include "core/nde/nde_op_class.h"
 #include "core/nde/nde_replay.h"
+#include "core/nde/nde_replay_internal.h"  /* nde_canvas_moves */
 #include "core/op_descriptors.h"
 #include "core/proto.h"          /* get_normalized_value */
 #include "core/siril.h"
@@ -1088,7 +1089,13 @@ static gboolean register_resolve(const struct nde_record *rec,
 	flis_layer_t *ref_lay = flis_layer_get_by_id(p->ref_item);
 	gint ref_pos_x = 0, ref_pos_y = 0;
 	if (nde_checkpoint_baseline_position(p->ref_item, &ref_pos_x, &ref_pos_y)) {
-		/* recorded starting position — the anchor the live path used */
+		/* recorded starting position — the anchor the live path used, on the
+		 * canvas as it stood when the layers were registered */
+		GPtrArray *log = nde_history_snapshot(NULL);
+		nde_canvas_moves(log, p->ref_item, 0, rec->record_id,
+		                 &ref_pos_x, &ref_pos_y);
+		if (log)
+			g_ptr_array_unref(log);
 	} else if (ref_lay) {
 		ref_pos_x = ref_lay->position_x;
 		ref_pos_y = ref_lay->position_y;

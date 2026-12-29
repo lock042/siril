@@ -42,6 +42,7 @@
 #include "core/nde/nde_swapdir.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
+#include "core/swap_io.h"
 #include "io/image_format_fits.h"
 
 typedef struct wcsprm wcsprm_t;
@@ -59,10 +60,12 @@ struct nde_snap {
 	guint      nchans;
 	data_type  type;
 	int        orig_bitpix;   /* the SOURCE depth, not the buffer's */
+	gboolean   is_8bit;       /* WORDs holding 8-bit values (bitpix is BYTE_IMG) */
 	gint64     bytes;         /* pixel payload size on disk */
 	wcs_info   wcsdata;
 	wcsprm_t  *wcslib;        /* deep copy; freed with the snapshot */
 	double     focal_length;
+	nde_keywords keys;
 	/* Where the pixels sat on the canvas.  Inside the snapshot, not beside it:
 	 * a stored value and its position have exactly one lifetime, so nothing has
 	 * to keep two tables in step (nde_state.h). */
@@ -141,85 +144,6 @@ static void deregister_locked(nde_snap *s) {
 /* Swap payload (I/O only — no lock)                                       */
 /* ======================================================================= */
 
-/* Largest single transfer.  Linux moves at most 0x7ffff000 bytes per
- * read()/write() call and Windows' _read/_write take an unsigned int, so a
- * payload over 2 GiB (a 16000x12000 RGB float image is 2.3 GiB) must be
- * moved in pieces.  Settable for tests, which need the loop to run on a
- * payload small enough to allocate. */
-#define SNAP_IO_CHUNK ((size_t)1 << 30)
-static size_t snap_io_chunk = SNAP_IO_CHUNK;
-
-void nde_swap_set_io_chunk_for_tests(size_t chunk) {
-	snap_io_chunk = chunk ? MIN(chunk, SNAP_IO_CHUNK) : SNAP_IO_CHUNK;
-}
-
-gboolean nde_swap_write_all(int fd, const void *buf, size_t n) {
-	const char *p = buf;
-	while (n > 0) {
-		size_t want = MIN(n, snap_io_chunk);
-#ifdef _WIN32
-		int got = _write(fd, p, (unsigned int)want);
-#else
-		ssize_t got = write(fd, p, want);
-#endif
-		if (got < 0) {
-			if (errno == EINTR)
-				continue;
-			return FALSE;   /* errno from write() */
-		}
-		if (got == 0) {
-			/* No progress and no error: nothing more will fit. */
-			errno = ENOSPC;
-			return FALSE;
-		}
-		p += got;
-		n -= (size_t)got;
-	}
-	return TRUE;
-}
-
-/* Positional: never touches the fd's shared offset, so two threads reading
- * one snapshot cannot interleave each other's lseek and read. */
-gboolean nde_swap_read_all(int fd, void *buf, size_t n) {
-	char *p = buf;
-	guint64 off = 0;
-	while (n > 0) {
-		size_t want = MIN(n, snap_io_chunk);
-#ifdef _WIN32
-		HANDLE h = (HANDLE)_get_osfhandle(fd);
-		if (h == INVALID_HANDLE_VALUE) {
-			errno = EBADF;
-			return FALSE;
-		}
-		/* A synchronous handle honours the OVERLAPPED offset, which makes
-		 * this a positional read like pread(). */
-		OVERLAPPED ov = { 0 };
-		ov.Offset     = (DWORD)(off & 0xffffffffu);
-		ov.OffsetHigh = (DWORD)(off >> 32);
-		DWORD got = 0;
-		if (!ReadFile(h, p, (DWORD)want, &got, &ov)) {
-			errno = EIO;
-			return FALSE;
-		}
-#else
-		ssize_t got = pread(fd, p, want, (off_t)off);
-		if (got < 0) {
-			if (errno == EINTR)
-				continue;
-			return FALSE;   /* errno from pread() */
-		}
-#endif
-		if (got == 0) {
-			errno = EIO;   /* end of file before the payload ended: truncated */
-			return FALSE;
-		}
-		p += got;
-		off += (guint64)got;
-		n -= (size_t)got;
-	}
-	return TRUE;
-}
-
 /* Errors that more free space could cure.  ENOMEM is what tmpfs reports
  * when it cannot get pages for a write. */
 static gboolean snap_errno_is_space(int err) {
@@ -289,7 +213,7 @@ static int write_in_tier(nde_store_tier tier, const void *payload, size_t bytes,
 		errno = inject_errno;
 		ok = FALSE;
 	} else {
-		ok = nde_swap_write_all(fd, payload, bytes);
+		ok = swap_write_all(fd, payload, bytes);
 	}
 	gint64 dt = nde_now_us() - t0;
 	if (!ok) {
@@ -419,6 +343,7 @@ nde_snap *nde_snap_create_as(const nde_state *st, nde_snap_role role) {
 	 * drives 8-bit export normalisation.  Losing it turns a restored 8-bit
 	 * mask into a 16-bit one. */
 	s->orig_bitpix  = src->orig_bitpix;
+	s->is_8bit      = src->type == DATA_USHORT && src->bitpix == BYTE_IMG;
 	s->bytes        = (gint64)bytes;
 	s->wcsdata      = src->keywords.wcsdata;
 	if (src->keywords.wcslib) {
@@ -428,6 +353,7 @@ nde_snap *nde_snap_create_as(const nde_state *st, nde_snap_role role) {
 			siril_log_debug("nde snapstore: could not copy wcslib struct\n");
 	}
 	s->focal_length = src->keywords.focal_length;
+	nde_keywords_get(&s->keys, src);
 	s->pos_x        = st->pos_x;
 	s->pos_y        = st->pos_y;
 	s->has_pos      = st->has_pos;
@@ -450,9 +376,14 @@ nde_snap *nde_snap_ref(nde_snap *s) {
 void nde_snap_unref(nde_snap *s) {
 	if (!s)
 		return;
-	if (!g_atomic_int_dec_and_test(&s->refcount))
-		return;
+	/* The last reference is dropped under the store lock.  The registry holds
+	 * no reference of its own, so between a count reaching zero and the entry
+	 * being removed a lookup could still find the snapshot and revive it. */
 	g_mutex_lock(&store_mutex);
+	if (!g_atomic_int_dec_and_test(&s->refcount)) {
+		g_mutex_unlock(&store_mutex);
+		return;
+	}
 	deregister_locked(s);
 	live_bytes -= s->bytes;
 	tier_bytes[s->tier] -= s->bytes;
@@ -466,6 +397,14 @@ void nde_snap_unref(nde_snap *s) {
 	g_free(s);
 }
 
+/* The statistics, the saturation and other operations take the range of the
+ * values from it. */
+static int snap_bitpix(const nde_snap *s) {
+	if (s->type == DATA_FLOAT)
+		return FLOAT_IMG;
+	return s->is_8bit ? BYTE_IMG : USHORT_IMG;
+}
+
 nde_state *nde_snap_read(const nde_snap *s) {
 	if (!s)
 		return NULL;
@@ -474,9 +413,10 @@ nde_state *nde_snap_read(const nde_snap *s) {
 		return NULL;
 
 	out->orig_bitpix = s->orig_bitpix;
+	out->bitpix = snap_bitpix(s);
 
 	void *dst = (s->type == DATA_USHORT) ? (void *)out->data : (void *)out->fdata;
-	if (!nde_swap_read_all(s->fd, dst, (size_t)s->bytes)) {
+	if (!swap_read_all(s->fd, dst, (size_t)s->bytes)) {
 		siril_log_error(_("nde snapstore: read failed with error [%s]\n"), strerror(errno));
 		clearfits(out);
 		free(out);
@@ -494,6 +434,7 @@ nde_state *nde_snap_read(const nde_snap *s) {
 		reset_wcsdata(out);
 	}
 	out->keywords.focal_length = s->focal_length;
+	nde_keywords_set(&s->keys, out);
 	return s->has_pos ? nde_state_new_at(out, s->pos_x, s->pos_y)
 	                  : nde_state_new(out);
 }
@@ -513,7 +454,7 @@ int nde_snap_read_into(const nde_snap *s, fits *dst) {
 	                   (dst->type == DATA_USHORT ? sizeof(WORD) : sizeof(float));
 	if (cur && dst->type == s->type && cur_bytes == (size_t)s->bytes &&
 	    dst->rx == s->rx && dst->ry == s->ry && (guint)dst->naxes[2] == s->nchans) {
-		if (!nde_swap_read_all(s->fd, cur, (size_t)s->bytes)) {
+		if (!swap_read_all(s->fd, cur, (size_t)s->bytes)) {
 			siril_log_error(_("nde snapstore: read failed with error [%s]; "
 			                  "the image may be damaged — Redo restores it\n"),
 			                strerror(errno));
@@ -521,6 +462,8 @@ int nde_snap_read_into(const nde_snap *s, fits *dst) {
 			return 1;
 		}
 		dst->orig_bitpix = s->orig_bitpix;
+		dst->bitpix = snap_bitpix(s);
+		nde_keywords_set(&s->keys, dst);
 		full_stats_invalidation_from_fit(dst);
 		return 0;
 	}
@@ -532,12 +475,15 @@ int nde_snap_read_into(const nde_snap *s, fits *dst) {
 		PRINT_ALLOC_ERR;
 		return 1;
 	}
-	if (!nde_swap_read_all(s->fd, buf, (size_t)s->bytes)) {
+	if (!swap_read_all(s->fd, buf, (size_t)s->bytes)) {
 		siril_log_error(_("nde snapstore: read failed with error [%s]\n"), strerror(errno));
 		free(buf);
 		return 1;
 	}
 
+	/* One stats entry per channel: free them while naxes[2] is still the
+	 * count they were allocated for. */
+	full_stats_invalidation_from_fit(dst);
 	size_t n = (size_t)s->rx * s->ry;
 	dst->rx = dst->naxes[0] = s->rx;
 	dst->ry = dst->naxes[1] = s->ry;
@@ -545,6 +491,8 @@ int nde_snap_read_into(const nde_snap *s, fits *dst) {
 	dst->naxis = s->nchans == 1 ? 2 : 3;
 	dst->type = s->type;
 	dst->orig_bitpix = s->orig_bitpix;
+	dst->bitpix = snap_bitpix(s);
+	nde_keywords_set(&s->keys, dst);
 
 	if (s->type == DATA_USHORT) {
 		free(dst->data);
@@ -567,7 +515,6 @@ int nde_snap_read_into(const nde_snap *s, fits *dst) {
 			dst->fpdata[GLAYER] = dst->fpdata[BLAYER] = dst->fpdata[RLAYER];
 		}
 	}
-	full_stats_invalidation_from_fit(dst);
 	return 0;
 }
 

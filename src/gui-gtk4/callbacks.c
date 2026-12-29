@@ -320,12 +320,14 @@ fits *roi_stats_source(fits *cache) {
 static void call_roi_callbacks() {
 	if (com.python_command)
 		return;
-	GList *current = roi_callbacks;
-	while (current != NULL) {
-		ROICallback func = (ROICallback)(current->data);
-		func();
-		current = current->next;
+	/* A callback may process events, and a dialog that closes then removes its
+	 * own callback */
+	GList *copy = g_list_copy(roi_callbacks);
+	for (GList *current = copy; current; current = current->next) {
+		if (g_list_find(roi_callbacks, current->data))
+			((ROICallback)current->data)();
 	}
+	g_list_free(copy);
 }
 
 void add_roi_callback(ROICallback func) {
@@ -385,6 +387,9 @@ gpointer on_set_roi() {
 	if (com.selection.w == 0 && com.selection.h == 0)
 		return GINT_TO_POINTER(0);
 	rectangle sel = com.selection;
+	/* Before taking the mutex, as this processes events: the result of the
+	 * running preview must not come after the original image is put back */
+	siril_preview_stop();
 	g_mutex_lock(&roi_mutex); // Wait until any thread previews are finished
 	if (com.python_command) {
 		g_mutex_unlock(&roi_mutex);
@@ -414,6 +419,7 @@ gpointer on_set_roi() {
 
 gpointer on_clear_roi() {
 	if (gui.roi.active) {
+		siril_preview_stop();
 		g_mutex_lock(&roi_mutex); // Wait until any thread previews are finished
 		cancel_pending_update();
 		copy_backup_to_gfit();
@@ -666,7 +672,8 @@ void on_mask_clear_clicked(GtkButton *button, gpointer user_data) {
 	args->verbose = TRUE;
 	args->max_threads = com.max_thread;
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args))
+		free_generic_mask_args(args);
 }
 
 // Callback function to switch tabs when button is clicked (GTK4 GtkGestureClick)
@@ -1088,6 +1095,8 @@ gboolean update_MenuItem(gpointer user_data) {
 	g_simple_action_set_enabled(G_SIMPLE_ACTION(action_nina_light_curve), sequence_is_loaded() && has_wcs(gfit));
 	/* selection is needed */
 	siril_window_enable_if_selection_actions(app_win, com.selection.w && com.selection.h);
+	siril_window_enable_if_selection_flis_actions(app_win, is_current_image_flis()
+			&& com.selection.w && com.selection.h);
 	/* selection and sequence is needed */
 	siril_window_enable_if_selection_sequence_actions(app_win, com.selection.w && com.selection.h && (sequence_is_loaded() || valid_rgbcomp_seq()));
 	/* selectoin and isrgb is needed */

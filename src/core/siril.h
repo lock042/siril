@@ -873,6 +873,18 @@ typedef struct _child_info {
 	GDateTime *datetime; // start time of program - distinguishes between multiple children with the same argv0
 } child_info;
 
+/* What geometry operations modify with the pixels, in all the undo entries
+ * that restore them. */
+typedef struct {
+	double focal_length;
+	double pixel_size_x, pixel_size_y;
+	unsigned int binning_x, binning_y;
+	char row_order[FLEN_VALUE];
+	char bayer_pattern[FLEN_VALUE];
+	int bayer_xoffset, bayer_yoffset;
+	gboolean mask_active;
+} undo_keywords;
+
 /* Per-layer snapshot within a compound (multi-layer) undo entry.
  * Used by undo_save_flis_multi_layer() for operations such as registration
  * or layer matching that atomically change multiple layers at once.
@@ -887,7 +899,7 @@ typedef struct {
 	data_type       type;
 	wcs_info        wcsdata;
 	struct wcsprm  *wcslib;
-	double          focal_length;
+	undo_keywords   keywords;
 	cmsHPROFILE     icc_profile;
 	gint            position_x;
 	gint            position_y;
@@ -919,7 +931,7 @@ struct historic_struct {
 	uint8_t mask_bitpix;
 	wcs_info wcsdata;
 	struct wcsprm *wcslib;
-	double focal_length;
+	undo_keywords keywords;
 	cmsHPROFILE icc_profile;
 	gboolean spcc_applied;
 
@@ -955,8 +967,10 @@ struct historic_struct {
 	                          only — no swap files; restore is a single
 	                          current_image_set_icc_profile + color_manage
 	                          call.  icc_profile (above) holds the snapshot. */
-	gboolean icc_was_managed;  /* snapshot of color_managed at save time
-	                              (icc_only entries only) */
+	gboolean icc_was_managed;  /* snapshot of color_managed at save time */
+	gboolean icc_recorded;     /* icc_profile / icc_was_managed hold the document's
+	                              state (a NULL profile then means "it had none").
+	                              FALSE: the entry says nothing about the profile. */
 
 	/* ---- Canvas dimensions (compound FLIS entries) -------------------- */
 	/* Captured by the multi-layer save paths; canvas ops (resize / fit /
@@ -1196,8 +1210,8 @@ struct cominf {
 	struct gui_icc gui_icc;		// Display ICC profiles (monitor, soft proof); initialized even headlessly
 	version_number python_version;	// Holds the python version number
 	GSList *children;		// List of children; children->data is of type child_info
-	gchar *spcc_remote_catalogue;	// Current preferred mirror for the remote xp_sampled catalogue
-	gchar *spcc_remote_catalogue_xpcts;	// Current preferred mirror for the remote xp_continuous catalogue (NULL until configured)
+	gchar *spcc_remote_catalogue;	// Current mirror for the remote DR3 xp_sampled catalogue (see spcc_probe_mirrors)
+	gchar *spcc_remote_catalogue_xpcts;	// Current mirror for the remote DR4 xp_continuous catalogue (NULL if no mirror serves it)
 
 	/* Repository / script state (not display state; lives here, not in guiinfo) */
 	GSList *repo_scripts;		// list of scripts from the remote repository

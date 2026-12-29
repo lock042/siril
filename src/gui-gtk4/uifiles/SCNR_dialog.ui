@@ -79,6 +79,7 @@
                     <property name="digits">2</property>
                     <property name="focusable">1</property>
                     <property name="sensitive">0</property>
+                    <signal name="value-changed" handler="on_SCNR_parameter_changed"/>
                   </object>
                 </child>
               </object>
@@ -101,6 +102,7 @@
                 <property name="halign">end</property>
                 <property name="label" translatable="yes">Preserve lightness</property>
                 <property name="tooltip-text" translatable="yes">Preserves the original CIE L* component in the processed image.</property>
+                <signal name="toggled" handler="on_SCNR_parameter_changed"/>
               </object>
             </child>
           </object>
@@ -127,7 +129,7 @@
                 <property name="focusable">1</property>
                 <property name="label" translatable="yes">ROI Preview</property>
                 <property name="receives-default">1</property>
-                <signal name="clicked" handler="on_SCNR_Apply_clicked"/>
+                <signal name="toggled" handler="on_SCNR_roi_preview_toggled"/>
                 <style>
                   <class name="suggested-action"/>
                 </style>

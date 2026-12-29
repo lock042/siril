@@ -56,6 +56,7 @@
 #include "core/siril_log.h"
 #include "registration/mpp.h"
 #include "registration/mpp/mpp_align_priv.hpp"     /* multilevel_correlation */
+#include "registration/mpp/mpp_kernels_priv.hpp"
 #include "registration/mpp/mpp_rank_priv.hpp"
 #include "registration/mpp/mpp_shift_priv.hpp"     /* shift_prepare_ref_boxes */
 #include "registration/mpp/mpp_stack_priv.hpp"
@@ -330,26 +331,73 @@ void stack_remap_subpixel(const cv::Mat &frame, cv::Mat &buffer,
 	if (y_high_dst <= y_low_dst || x_high_dst <= x_low_dst)
 		return;
 
-	/* Inverse-map translation: dst(x', y') samples frame at
+	/* dst(x', y') samples frame at
 	 * (x' + x_low + x_low_dst + shift_x, y' + y_low + y_low_dst + shift_y).
 	 * Lanczos support pixels that fall just outside the frame (≤3 px,
 	 * only at frame edges) are replicated — the affected ring is inside
-	 * the border trim. warpAffine's cost scales with the dst patch, not
-	 * the frame, so passing the whole frame as src costs nothing. */
-	const cv::Mat M = cv::Mat_<double>({2, 3},
-	    {1.0, 0.0, (double) (x_low + x_low_dst) + shift_x,
-	     0.0, 1.0, (double) (y_low + y_low_dst) + shift_y});
-	cv::Mat patch;
-	cv::warpAffine(frame, patch, M,
-	               cv::Size(x_high_dst - x_low_dst, y_high_dst - y_low_dst),
-	               cv::INTER_LANCZOS4 | cv::WARP_INVERSE_MAP,
-	               cv::BORDER_REPLICATE);
-	cv::Mat dst = buffer(cv::Range(y_low_dst, y_high_dst),
-	                     cv::Range(x_low_dst, x_high_dst));
-	if (weight == 1.0f)
-		dst += patch;
-	else
-		cv::scaleAdd(patch, weight, dst, dst);
+	 * the border trim. */
+	CV_Assert(frame.depth() == CV_32F && buffer.type() == frame.type());
+	lanczos4_shift_add(frame.ptr<float>(), frame.step1(), frame.rows, frame.cols,
+	                   frame.channels(),
+	                   (double) (x_low + x_low_dst) + shift_x,
+	                   (double) (y_low + y_low_dst) + shift_y,
+	                   buffer.ptr<float>(y_low_dst) + (size_t) x_low_dst * frame.channels(),
+	                   buffer.step1(), x_high_dst - x_low_dst, y_high_dst - y_low_dst,
+	                   weight);
+}
+
+std::vector<double> stack_unbiased_shifts(const mpp_shifts_t &shifts,
+                                          const APQualities &apq,
+                                          const std::vector<FrameOffset> &offsets,
+                                          const int *included) {
+	const int N = shifts.num_frames, M = shifts.num_aps;
+	std::vector<double> out(shifts.shifts, shifts.shifts + (size_t) N * M * 2);
+
+	/* Stage B stores the sub-pixel residual of the global offset when a
+	 * search gives nothing; the patch engine recognises it. */
+	auto unmeasured = [&](int f, int a) {
+		const size_t k = (size_t) f * M + a;
+		return !shifts.success[k]
+		    && shifts.shifts[2 * k] == offsets[f].dy - (double) std::lround(offsets[f].dy)
+		    && shifts.shifts[2 * k + 1] == offsets[f].dx - (double) std::lround(offsets[f].dx);
+	};
+
+	struct Sums { double w = 0, ww = 0, y = 0, x = 0, sq = 0; };
+	std::vector<Sums> sums(M);
+	for (int f = 0; f < N; ++f) {
+		if (included && !included[f]) continue;
+		for (const auto &u : apq.used_alignment_points[f]) {
+			if (unmeasured(f, u.ap)) continue;
+			const double *s = shifts.shifts + ((size_t) f * M + u.ap) * 2;
+			const double w = u.weight;
+			Sums &t = sums[u.ap];
+			t.w += w;
+			t.ww += w * w;
+			t.y += w * s[0];
+			t.x += w * s[1];
+			t.sq += w * (s[0] * s[0] + s[1] * s[1]);
+		}
+	}
+	std::vector<cv::Vec2d> bias(M, cv::Vec2d(0.0, 0.0));
+	for (int a = 0; a < M; ++a) {
+		const Sums &t = sums[a];
+		if (t.w <= 0.0) continue;
+		const double my = t.y / t.w, mx = t.x / t.w, m2 = my * my + mx * mx;
+		const double n = t.w * t.w / t.ww;   /* effective number of frames */
+		if (n <= 1.5 || m2 <= 0.0) continue;
+		const double chance = std::max(0.0, t.sq / t.w - m2) / (n - 1.0);
+		const double keep = std::max(0.0, 1.0 - chance / m2);
+		bias[a] = cv::Vec2d(my * keep, mx * keep);
+	}
+	for (int f = 0; f < N; ++f) {
+		for (const auto &u : apq.used_alignment_points[f]) {
+			if (unmeasured(f, u.ap)) continue;
+			double *s = &out[((size_t) f * M + u.ap) * 2];
+			s[0] -= bias[u.ap][0];
+			s[1] -= bias[u.ap][1];
+		}
+	}
+	return out;
 }
 
 APQualities ap_compute_frame_qualities_streamed(const FrameProvider &provider,
@@ -1225,7 +1273,10 @@ StackLoopOutput stack_apply_shifts_streamed(const FrameProvider &provider,
 			const int f = work[wi];
 			try {
 
-			const cv::Mat frame_raw = provider(f);
+			const bool in_bg = holes && top_for_bg.find(f) != top_for_bg.end();
+			const cv::Mat frame_raw = apq.used_alignment_points[f].empty() && !in_bg
+			    ? cv::Mat()   /* not selected anywhere: don't read it */
+			    : provider(f);
 			if (frame_raw.empty()) {
 				gui_iface.set_progress((double) g_atomic_int_add(&cur_nb, 1)
 				                       / (double) n_included, NULL);
@@ -1291,7 +1342,7 @@ StackLoopOutput stack_apply_shifts_streamed(const FrameProvider &provider,
 				lb.x_high = std::max(lb.x_high, pb.x_high - e[3]);
 			}
 
-			if (holes && top_for_bg.find(f) != top_for_bg.end()) {
+			if (in_bg) {
 				if (!out.state.background_patches.empty()) {
 					for (const auto &bp : out.state.background_patches) {
 						cv::Mat dst = lbg(cv::Range(bp.y_low, bp.y_high),

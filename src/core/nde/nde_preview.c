@@ -95,12 +95,9 @@ static gpointer conductor_trampoline(gpointer p) {
  * must see the committed result, not race the replay).  A GUI panel action
  * (neither com.script nor com.python_command set) returns immediately and the
  * completion idle refreshes the display. */
-static gboolean replay_conductor_start(GThreadFunc fn, gpointer data) {
-	if (!replay_reserve_slot()) {
-		siril_log_error(_("The processing thread is busy; try again when the "
-		                  "current operation has finished\n"));
+static gboolean replay_conductor_try_start(GThreadFunc fn, gpointer data) {
+	if (!replay_reserve_slot())
 		return FALSE;
-	}
 	/* Replaying a chain re-runs every step of an item's history, which on a
 	 * long one is the slowest thing the panel can ask for and shows nothing
 	 * while it happens: the conductor runs off the worker, so the window stays
@@ -118,6 +115,14 @@ static gboolean replay_conductor_start(GThreadFunc fn, gpointer data) {
 	else
 		g_thread_unref(t);    /* async: completion handled via idle */
 	return TRUE;
+}
+
+static gboolean replay_conductor_start(GThreadFunc fn, gpointer data) {
+	if (replay_conductor_try_start(fn, data))
+		return TRUE;
+	siril_log_error(_("The processing thread is busy; try again when the "
+	                  "current operation has finished\n"));
+	return FALSE;
 }
 
 /* ---- job wrappers ------------------------------------------------------ */
@@ -138,7 +143,9 @@ static gboolean nde_edit_done_idle(gpointer p) {
 	 * with the pixel work finished, or the recomputed result stays
 	 * invisible until the next incidental remap (the "recompute runs but
 	 * nothing changes on screen" report). */
+	g_mutex_lock(&com.histogram_mutex);
 	gui_iface.invalidate_histogram();
+	g_mutex_unlock(&com.histogram_mutex);
 	if (is_current_image_flis())
 		gui_iface.flis_invalidate_composite();
 	gui_iface.remap_all_vports();
@@ -316,7 +323,9 @@ gboolean nde_reorder_start(gint64 record_id, gint64 anchor_id, gboolean after) {
  * wholesale with nde_commit_pixels — the restore is the reverse swap, bit-exact
  * including metadata.  The mask slot stays put through both, as it does for
  * every other commit: the mask is a different item, and a preview of these
- * pixels says nothing about it.  The heavy transitions (begin/end
+ * pixels says nothing about it.  (Unless the size differs: the mask is then
+ * swapped out with the true pixels.  The LAYER mask, which knows its size,
+ * stays on the layer and is not applied meanwhile.)  The heavy transitions (begin/end
  * _execute) run on the replay conductor holding SLOT_REPLAY, so the
  * reservation serializes them; apv_mutex is a leaf guard for the flag reads
  * that happen on other threads (GUI enablement, the nde_edit_execute guard). */
@@ -325,6 +334,8 @@ static struct {
 	gboolean active;     /* start accepted, until end / failed begin */
 	gboolean installed;  /* pre-K currently swapped into the target */
 	gboolean insert;     /* edit-at mode: new steps are inserted before K */
+	gboolean ending;     /* the end was requested, and has not run yet */
+	guint    session;    /* changes when a session is over, never reset */
 	/* The item has no layer of its own — a merge or flatten consumed it — so
 	 * its pre-K state is shown on the DISPLAY instead, and captures made
 	 * while the mode is open are stamped with the borrowed item rather than
@@ -341,6 +352,8 @@ static struct {
 	gint     op_version;
 	gchar   *params;     /* the record's current kv blob, for pre-fill */
 	fits    *saved;      /* true pixels while installed (owned) */
+	mask_t  *mask;       /* insert: copy of the mask those pixels had (owned) */
+	gboolean mask_active;
 	nde_amend_preview_ready_fn on_ready;
 	gpointer on_ready_user;
 } apv;
@@ -355,6 +368,13 @@ gboolean nde_amend_preview_installed(void) {
 gboolean nde_amend_preview_active(void) {
 	g_mutex_lock(&apv_mutex);
 	gboolean r = apv.active;
+	g_mutex_unlock(&apv_mutex);
+	return r;
+}
+
+gboolean nde_amend_preview_ending(void) {
+	g_mutex_lock(&apv_mutex);
+	gboolean r = apv.active && apv.ending;
 	g_mutex_unlock(&apv_mutex);
 	return r;
 }
@@ -388,7 +408,10 @@ static void apv_swap_into_target(fits *target, fits *incoming) {
 	if (is_display)
 		gui_iface.set_suppress_redraws(FALSE);
 	invalidate_stats_from_fit(target);
+	/* the dialogs may be using the histograms in the GTK thread */
+	g_mutex_lock(&com.histogram_mutex);
 	gui_iface.invalidate_histogram();
+	g_mutex_unlock(&com.histogram_mutex);
 	if (is_current_image_flis())
 		gui_iface.flis_invalidate_composite();
 	if (is_display)
@@ -400,6 +423,8 @@ static void apv_clear_state_locked(void) {
 	apv.active = FALSE;
 	apv.installed = FALSE;
 	apv.insert = FALSE;
+	apv.ending = FALSE;
+	apv.session++;
 	apv.borrowed = FALSE;
 	apv.tail_failed = FALSE;
 	apv.record_id = 0;
@@ -408,6 +433,72 @@ static void apv_clear_state_locked(void) {
 	g_free(apv.params);   apv.params = NULL;
 	apv.op_version = 0;
 	apv.saved = NULL;
+	apv.mask = NULL;
+	apv.mask_active = FALSE;
+}
+
+void nde_amend_preview_discard(void) {
+	g_mutex_lock(&apv_mutex);
+	fits *saved = apv.saved;
+	mask_t *mask = apv.mask;
+	if (apv.active)
+		apv_clear_state_locked();
+	else
+		saved = NULL, mask = NULL;
+	g_mutex_unlock(&apv_mutex);
+	if (saved) {
+		clearfits(saved);
+		free(saved);
+	}
+	if (mask)
+		free_mask(mask);
+}
+
+/* An independent copy of @fit's mask, or NULL. */
+static mask_t *copy_mask(const fits *fit) {
+	if (!fit->mask || !fit->mask->data)
+		return NULL;
+	mask_t *m = calloc(1, sizeof(mask_t));
+	const size_t size = (size_t)fit->rx * fit->ry * (fit->mask->bitpix / 8);
+	if (m)
+		m->data = malloc(size);
+	if (!m || !m->data) {
+		PRINT_ALLOC_ERR;
+		free(m);
+		return NULL;
+	}
+	m->bitpix = fit->mask->bitpix;
+	memcpy(m->data, fit->mask->data, size);
+	return m;
+}
+
+/* Make @mask (consumed, may be NULL) @target's mask. */
+static void put_mask(fits *target, mask_t *mask, gboolean active) {
+	gboolean quiesced = nde_commit_lock(target);
+	mask_t *old = target->mask;
+	target->mask = mask;
+	target->mask_active = mask && active;
+	nde_commit_unlock(target, quiesced);
+	if (old)
+		free_mask(old);
+	gui_iface.on_mask_state_changed();
+	if (target == gfit)
+		gui_iface.update_mask_enable(mask && active);
+}
+
+/* TRUE when one of the @inserted steps resized, moved or flipped the image. */
+static gboolean inserted_geometry(const GArray *inserted) {
+	gboolean found = FALSE;
+	GPtrArray *log = nde_history_snapshot(NULL);
+	for (guint i = 0; log && i < log->len && !found; i++) {
+		const nde_record *rec = g_ptr_array_index(log, i);
+		for (guint k = 0; k < inserted->len && !found; k++)
+			found = rec->record_id == g_array_index(inserted, gint64, k) &&
+			        rec->scope == NDE_SCOPE_CANVAS;
+	}
+	if (log)
+		g_ptr_array_unref(log);
+	return found;
 }
 
 /* Install the state just BEFORE record @record_id into its target image.
@@ -592,6 +683,10 @@ static gboolean apv_begin_execute(gint64 record_id, gboolean insert, gchar **err
 		undo_flush();
 	}
 
+	/* A geometry step inserted here transforms the mask in place. */
+	mask_t *mask = insert ? copy_mask(target) : NULL;
+	const gboolean mask_active = target->mask_active;
+
 	/* Install: after the swap pre_k holds the TRUE pixels — that is the
 	 * stash the end path restores from. */
 	apv_swap_into_target(target, pre_k);
@@ -607,6 +702,8 @@ static gboolean apv_begin_execute(gint64 record_id, gboolean insert, gchar **err
 	apv.op_version = op_version;
 	apv.params = params_copy;
 	apv.saved = pre_k;
+	apv.mask = mask;
+	apv.mask_active = mask_active;
 	g_mutex_unlock(&apv_mutex);
 	return TRUE;
 
@@ -1037,6 +1134,8 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 	gint item_id = apv.item_id;
 	gboolean borrowed = apv.borrowed;
 	fits *saved = apv.saved;
+	mask_t *mask = apv.mask;
+	gboolean mask_active = apv.mask_active;
 	apv_clear_state_locked();
 	g_mutex_unlock(&apv_mutex);
 
@@ -1047,13 +1146,31 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 	 * preview does.  `saved` comes back holding the pre-anchor state PLUS
 	 * whatever was inserted — the starting point for the forward replay. */
 	fits *target = borrowed ? gfit : nde_edit_target_fits(item_id);
-	if (target)
+	/* With them goes the mask, which an inserted geometry step has transformed:
+	 * that one is kept aside for the result. */
+	mask_t *new_mask = NULL;
+	gboolean new_mask_active = FALSE;
+	guint new_rx = 0, new_ry = 0;
+	if (target && inserted_geometry(inserted)) {
+		new_rx = target->rx;
+		new_ry = target->ry;
+		new_mask = copy_mask(target);
+		new_mask_active = target->mask_active;
 		apv_swap_into_target(target, saved);
-	else
-		siril_log_error(_("Edit at: the target layer no longer exists\n"));
+		put_mask(target, mask, mask_active);
+	} else {
+		if (target)
+			apv_swap_into_target(target, saved);
+		else
+			siril_log_error(_("Edit at: the target layer no longer exists\n"));
+		if (mask)
+			free_mask(mask);
+	}
 
 	gboolean commit = apply && target && inserted->len > 0 && !disturbed;
 	if (!commit) {
+		if (new_mask)
+			free_mask(new_mask);
 		clearfits(saved);
 		free(saved);
 		/* Nothing is committed, so the inserted records describe pixels that
@@ -1125,6 +1242,8 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 		 * it, exactly as an AMEND on the same item does.  The display already
 		 * holds its true pixels again, and the cascade overwrites them with
 		 * the recomputed merge. */
+		if (new_mask)
+			free_mask(new_mask);
 		gui_iface.set_progress(0.f, _("Recomputing edit history..."));
 		nde_snapstore_invalidate_from(item_id, inval_floor);
 		clearfits(saved);
@@ -1154,6 +1273,8 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 	nde_chain_free(chain);
 
 	if (!result) {
+		if (new_mask)
+			free_mask(new_mask);
 		if (saved) {
 			clearfits(saved);
 			free(saved);
@@ -1176,10 +1297,22 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 		.target  = target,
 		.result  = result,
 	};
+	if (new_mask && new_rx == result->pix->rx && new_ry == result->pix->ry) {
+		/* Off first, so that the commit does not report it as removed. */
+		put_mask(target, NULL, FALSE);
+	} else if (new_mask) {
+		free_mask(new_mask);
+		new_mask = NULL;
+	}
 	if (!nde_commit_replayed(&cc, NULL, NULL, err)) {
+		if (new_mask)
+			free_mask(new_mask);
 		gui_iface.set_progress(PROGRESS_RESET, _("Insertion failed — nothing was changed"));
 		return FALSE;
 	}
+
+	if (new_mask)
+		put_mask(target, new_mask, new_mask_active);
 
 	/* A mask built from these pixels read a prefix the inserted steps now sit
 	 * inside; joint records after the insertion read the changed prefix. */
@@ -1269,7 +1402,13 @@ gboolean nde_amend_preview_start(gint64 record_id,
 struct apv_end_job {
 	gboolean apply;
 	gchar *new_params;
+	guint session;   /* the one to end */
 };
+
+static void apv_end_job_free(struct apv_end_job *job) {
+	g_free(job->new_params);
+	g_free(job);
+}
 
 static gpointer apv_end_worker(gpointer p) {
 	struct apv_end_job *job = p;
@@ -1278,21 +1417,53 @@ static gpointer apv_end_worker(gpointer p) {
 	if (!ok)
 		siril_log_error(_("Edit history change failed: %s\n"), errmsg ? errmsg : "?");
 	g_free(errmsg);
-	g_free(job->new_params);
-	g_free(job);
+	apv_end_job_free(job);
 	siril_add_idle(nde_edit_done_idle, NULL);
 	return GINT_TO_POINTER(ok ? 0 : 1);
 }
 
+/* Start the end as soon as the slot is free. */
+static gboolean apv_end_retry(gpointer p) {
+	struct apv_end_job *job = p;
+	g_mutex_lock(&apv_mutex);
+	gboolean over = !apv.active || apv.session != job->session;
+	g_mutex_unlock(&apv_mutex);
+	if (over) {
+		apv_end_job_free(job);
+		return G_SOURCE_REMOVE;
+	}
+	return replay_conductor_try_start(apv_end_worker, job) ?
+			G_SOURCE_REMOVE : G_SOURCE_CONTINUE;
+}
+
 gboolean nde_amend_preview_end(gboolean apply, const gchar *new_params) {
-	if (!nde_amend_preview_active())
+	/* Without the GUI there is no main loop to wait with */
+	const gboolean can_wait = !com.script && !com.python_command && !com.headless;
+	g_mutex_lock(&apv_mutex);
+	if (!apv.active || apv.ending) {
+		g_mutex_unlock(&apv_mutex);
 		return !apply;
+	}
 	struct apv_end_job *job = g_new0(struct apv_end_job, 1);
 	job->apply = apply;
 	job->new_params = g_strdup(new_params);
+	job->session = apv.session;
+	apv.ending = TRUE;
+	g_mutex_unlock(&apv_mutex);
+
+	if (can_wait) {
+		if (!replay_conductor_try_start(apv_end_worker, job)) {
+			siril_log_message(_("The history step will be updated when the "
+			                    "current operation has finished\n"));
+			g_timeout_add(50, apv_end_retry, job);
+		}
+		return TRUE;
+	}
 	if (!replay_conductor_start(apv_end_worker, job)) {
-		g_free(job->new_params);
-		g_free(job);
+		apv_end_job_free(job);
+		g_mutex_lock(&apv_mutex);
+		apv.ending = FALSE;
+		g_mutex_unlock(&apv_mutex);
 		return FALSE;
 	}
 	return TRUE;

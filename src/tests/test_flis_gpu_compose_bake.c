@@ -13,7 +13,7 @@
 /*
  * test_flis_gpu_compose_bake — pixel-equivalence harness for the
  * GPU-compose path's CPU side (stage 3.3 slice 4).  Exercises
- * flis_compose_bake_tile_bgra8 / flis_compose_bake_lmask_bgra8 directly
+ * flis_compose_bake_tile_bgra8 / flis_compose_bake_lmask_g8 directly
  * with synthetic fixtures, no GTK involvement.
  *
  * What's covered:
@@ -133,7 +133,8 @@ Test(flis_gpu_bake, mono_word_identity_single_tile_yflip) {
 		cr_assert_eq(out[i + 0], expected, "row 3 (FITS y=0) col %d B", c);
 		cr_assert_eq(out[i + 1], expected, "row 3 col %d G", c);
 		cr_assert_eq(out[i + 2], expected, "row 3 col %d R", c);
-		cr_assert_eq(out[i + 3], 255,      "row 3 col %d A", c);
+		/* The first pixel is 0: no data, so transparent. */
+		cr_assert_eq(out[i + 3], c ? 255 : 0, "row 3 col %d A", c);
 	}
 	/* Texture row 0 (display top) should hold FITS row 3 (top of
 	 * image), values 12, 13, 14, 15 → bytes 192, 208, 224, 240. */
@@ -398,16 +399,11 @@ Test(flis_gpu_bake, lmask_8bit) {
 	layermask_t *lm = flis_test_make_const_lmask(w, h, 8, 0.5);  /* value=128 */
 	cr_assert_eq(flis_layer_set_lmask(lay, lm), 0);
 
-	uint8_t out[4 * 4 * 4] = { 0 };
-	cr_assert(flis_compose_bake_lmask_bgra8(lay, out));
-
-	/* All bytes should be 128 (R=G=B=128, A=255). */
-	for (int i = 0; i < 16; i++) {
-		cr_assert_eq(out[i * 4 + 0], 128, "B[%d]", i);
-		cr_assert_eq(out[i * 4 + 1], 128, "G[%d]", i);
-		cr_assert_eq(out[i * 4 + 2], 128, "R[%d]", i);
-		cr_assert_eq(out[i * 4 + 3], 255, "A[%d]", i);
-	}
+	uint8_t out[4 * 4 + 1] = { 0 };
+	cr_assert(flis_compose_bake_lmask_g8(lay, out));
+	for (int i = 0; i < 16; i++)
+		cr_assert_eq(out[i], 128, "[%d]", i);
+	cr_assert_eq(out[16], 0, "one byte per pixel");
 }
 
 Test(flis_gpu_bake, lmask_32bit_float) {
@@ -417,13 +413,11 @@ Test(flis_gpu_bake, lmask_32bit_float) {
 	layermask_t *lm = flis_test_make_const_lmask(w, h, 32, 0.75);  /* value=0.75 */
 	cr_assert_eq(flis_layer_set_lmask(lay, lm), 0);
 
-	uint8_t out[2 * 1 * 4] = { 0 };
-	cr_assert(flis_compose_bake_lmask_bgra8(lay, out));
+	uint8_t out[2 * 1] = { 0 };
+	cr_assert(flis_compose_bake_lmask_g8(lay, out));
 	const BYTE expected = (BYTE)(0.75f * 255.f);  /* 191 */
-	for (int i = 0; i < 2; i++) {
-		cr_assert_eq(out[i * 4 + 0], expected, "B[%d]", i);
-		cr_assert_eq(out[i * 4 + 3], 255,      "A[%d]", i);
-	}
+	for (int i = 0; i < 2; i++)
+		cr_assert_eq(out[i], expected, "[%d]", i);
 }
 
 Test(flis_gpu_bake, lmask_null_returns_false) {
@@ -431,5 +425,24 @@ Test(flis_gpu_bake, lmask_null_returns_false) {
 	fits *f = make_gradient_mono_float(w, h);
 	flis_layer_t *lay = flis_test_add_layer(f, "no_lmask");
 	uint8_t out[2 * 1 * 4] = { 0 };
-	cr_assert(!flis_compose_bake_lmask_bgra8(lay, out));
+	cr_assert(!flis_compose_bake_lmask_g8(lay, out));
+}
+
+/* ---------------------------------------------------------------- */
+/* All-zero pixels are "no data": the layer below must show through   */
+/* even when the display curve lifts 0 to a grey                      */
+/* ---------------------------------------------------------------- */
+Test(flis_gpu_bake, no_data_is_transparent) {
+	const int w = 2, h = 1;
+	fits *f = make_uniform_rgb_float(w, h, 0.f, 0.f, 0.f);
+	f->fpdata[2][1] = 0.5f;   /* second pixel has data in one channel only */
+	flis_layer_t *lay = flis_test_add_layer(f, "rgb");
+	BYTE lut[USHRT_MAX + 1];
+	memset(lut, 60, sizeof lut);
+	uint8_t out[2 * 4];
+	memset(out, 0xAA, sizeof out);
+	cr_assert(flis_compose_bake_tile_bgra8(lay, TEST_TILE_DIM, 0, 0, w, h, 1, 0, lut, out));
+	cr_assert_eq(out[3], 0);
+	cr_assert_eq(out[4 + 3], 255);
+	cr_assert_eq(out[4 + 2], 60, "a black channel of a pixel with data keeps the curve");
 }

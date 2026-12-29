@@ -115,8 +115,6 @@ int repeated_median_fit(double *xdata, double *ydata, int n, double *a,
 		return -1; // Need at least 2 points for a line
 	}
 
-	// Arrays to hold all possible pairwise slopes
-	double *all_slopes = g_malloc(n * (n - 1) / 2 * sizeof(double));
 	double *point_medians = g_malloc(n * sizeof(double)); // For each point, median of slopes with all other points
 
 	// For each point, calculate slopes with all other points
@@ -157,48 +155,46 @@ int repeated_median_fit(double *xdata, double *ydata, int n, double *a,
 	*b = slope;
 	*a = intercept;
 
-	// Calculate residuals and identify outliers
-	double residual_sum = 0.0;
-	int inlier_count = 0;
-
+	// Residuals, and their MAD as a robust scale. quickmedian_double()
+	// partially sorts its input in place, so take the median of a copy and
+	// keep absolute_residuals[i] aligned with point i for the mask below.
 	double *absolute_residuals = g_malloc(n * sizeof(double));
+	double *scratch = g_malloc(n * sizeof(double));
 	for (int i = 0; i < n; i++) {
-		double predicted = intercept + slope * xdata[i];
-		double residual = ydata[i] - predicted;
+		double residual = ydata[i] - (intercept + slope * xdata[i]);
 		absolute_residuals[i] = fabs(residual);
-		residual_sum += residual * residual;
+		scratch[i] = absolute_residuals[i];
 	}
-
-	// Calculate MAD (Median Absolute Deviation) for residuals
-	double mad = quickmedian_double(absolute_residuals, n);
-
 	// Normalize by 1.4826 to make MAD equivalent to standard deviation for normal distribution
-	mad *= MAD_NORM;
+	double mad = quickmedian_double(scratch, n) * MAD_NORM;
+	g_free(scratch);
 
-	// Mark points as inliers/outliers using MAD
+	// Points with absolute residual > 3 * MAD are outliers
+	// (TODO: This threshold can be adjusted (common values: 2.5-3.5))
+	double inlier_sum = 0.0, residual_sum = 0.0;
+	int inlier_count = 0;
 	for (int i = 0; i < n; i++) {
-		if (mask != NULL) {
-			// Points with absolute residual > 3 * MAD are considered outliers
-			// (TODO: This threshold can be adjusted (common values: 2.5-3.5))
-			mask[i] = (absolute_residuals[i] <= 3.0 * mad);
-		}
-
-		if (absolute_residuals[i] <= 3.0 * mad) {
+		gboolean inlier = absolute_residuals[i] <= 3.0 * mad;
+		if (mask != NULL)
+			mask[i] = inlier;
+		residual_sum += absolute_residuals[i] * absolute_residuals[i];
+		if (inlier) {
+			inlier_sum += absolute_residuals[i] * absolute_residuals[i];
 			inlier_count++;
 		}
 	}
 
-	// Calculate sigma (standard deviation of residuals)
+	// sigma: RMS residual of the inliers, i.e. the scatter of the points the
+	// robust fit actually describes. (It used to divide the sum over *all*
+	// points by the inlier count, so a few gross outliers dominated it.)
 	if (sigma != NULL) {
-		if (inlier_count > 2) {
-			*sigma = sqrt(residual_sum / inlier_count);
-		} else {
+		if (inlier_count > 2)
+			*sigma = sqrt(inlier_sum / inlier_count);
+		else
 			*sigma = sqrt(residual_sum / n);
-		}
 	}
 
 	// Cleanup
-	g_free(all_slopes);
 	g_free(point_medians);
 	g_free(intercepts);
 	g_free(absolute_residuals);

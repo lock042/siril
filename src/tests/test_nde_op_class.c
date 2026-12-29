@@ -54,7 +54,11 @@ static const struct {
 	  NDE_OPT_CHAIN_IGNORE | NDE_OPT_DELETES_ITEM },
 	{ "layer.reorder",     NDE_OPC_STRUCTURAL, NDE_OPT_CHAIN_IGNORE },
 	{ "canvas.resize",     NDE_OPC_STRUCTURAL, NDE_OPT_CHAIN_IGNORE },
+	{ "canvas.crop",       NDE_OPC_STRUCTURAL, NDE_OPT_CHAIN_IGNORE },
 	{ "canvas.fit",        NDE_OPC_STRUCTURAL, NDE_OPT_CHAIN_IGNORE },
+	{ "canvas.rotate",     NDE_OPC_STRUCTURAL, NDE_OPT_CHAIN_IGNORE },
+	{ "canvas.mirror",     NDE_OPC_STRUCTURAL, NDE_OPT_CHAIN_IGNORE },
+	{ "canvas.move_layer", NDE_OPC_STRUCTURAL, NDE_OPT_CHAIN_IGNORE },
 	{ "image.origin",      NDE_OPC_STRUCTURAL, NDE_OPT_CHAIN_IGNORE },
 
 	/* ---- descriptors whose family is not readable off the descriptor ---- */

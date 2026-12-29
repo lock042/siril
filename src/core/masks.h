@@ -16,7 +16,15 @@ typedef struct {
 	float feather;
 	gboolean invert;
 	int bitdepth;
+	/* The stars of the list that was used, for the history; NULL if they were
+	 * detected in the image (synthstar_stars_to_blob()). */
+	gchar *stars_blob;
+	/* or how they were detected */
+	gboolean star_auto;
+	star_finder_params star_conf;
 } mask_from_stars_data;
+
+mask_from_stars_data *new_mask_from_stars_data(void);
 
 typedef struct {
 	destructor destroy_fn;
@@ -110,7 +118,7 @@ int mask_create_from_luminance_even(fits *fit, fits *source, uint8_t bitpix);
 int mask_create_from_luminance_human(fits *fit, fits *source, uint8_t bitpix);
 int mask_create_from_image(fits *fit, gchar *filename, int chan, uint8_t bitpix,
                            double weight_r, double weight_g, double weight_b, gboolean autostretch);
-int mask_create_from_stars(fits *fit, float n_fwhm, uint8_t bitpix);
+int mask_create_from_stars(fits *fit, float n_fwhm, uint8_t bitpix, mask_from_stars_data *prov);
 int mask_create_from_chromaticity_luminance(fits *fit, fits *source,
                                             float chrom_center_r, float chrom_center_g, float chrom_center_b,
                                             float chrom_tolerance,

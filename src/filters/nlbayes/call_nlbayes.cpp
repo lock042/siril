@@ -61,6 +61,11 @@ extern "C" int do_nlbayes(fits *fit, const float modulation, unsigned sos, int d
     float lastfSigma = 0.f;
     double intermediate_bgnoise;
 
+    if (width < 8 || height < 8) {
+      siril_log_error(_("The image is too small to be denoised.\n"));
+      return EXIT_FAILURE;
+    }
+
     if (sos < 1)
       sos = 1;
 
@@ -154,7 +159,8 @@ extern "C" int do_nlbayes(fits *fit, const float modulation, unsigned sos, int d
       vout.data[i] = max(min(1.f, vout.data[i]), 0.f);
 
     // Carry out final-stage DA3D denoising if required
-    if (da3d != 0) {
+    // (it never ends if there is no noise)
+    if (da3d != 0 && lastfSigma > 0.f) {
       siril_log_message(_("DA3D final-stage denoising...\n"));
 #ifndef _OPENMP
       siril_log_message(_("OpenMP not available. The DA3D algorithm will run in a single thread.\n"));

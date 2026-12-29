@@ -53,14 +53,7 @@
     <property name="page-increment">100</property>
     <property name="step-increment">10</property>
     <property name="upper">50000</property>
-    <property name="value">3000</property>
-  </object>
-  <object class="GtkAdjustment" id="convcompensation">
-    <property name="lower">1</property>
-    <property name="page-increment">10</property>
-    <property name="step-increment">1</property>
-    <property name="upper">100</property>
-    <property name="value">2.10</property>
+    <property name="value">1000</property>
   </object>
   <object class="GtkAdjustment" id="convdownsampleblur">
     <property name="page-increment">0.20</property>
@@ -77,7 +70,7 @@
     <property name="page-increment">100</property>
     <property name="step-increment">10</property>
     <property name="upper">5000</property>
-    <property name="value">3000</property>
+    <property name="value">1000</property>
   </object>
   <object class="GtkAdjustment" id="conviter">
     <property name="lower">1</property>
@@ -106,27 +99,6 @@
     <property name="page-increment">0.01</property>
     <property name="step-increment">0.001</property>
     <property name="upper">1</property>
-  </object>
-  <object class="GtkAdjustment" id="convninner">
-    <property name="lower">1</property>
-    <property name="page-increment">10</property>
-    <property name="step-increment">1</property>
-    <property name="upper">500</property>
-    <property name="value">300</property>
-  </object>
-  <object class="GtkAdjustment" id="convnouter">
-    <property name="lower">1</property>
-    <property name="page-increment">1</property>
-    <property name="step-increment">1</property>
-    <property name="upper">10</property>
-    <property name="value">3</property>
-  </object>
-  <object class="GtkAdjustment" id="convntries">
-    <property name="lower">4</property>
-    <property name="page-increment">10</property>
-    <property name="step-increment">1</property>
-    <property name="upper">128</property>
-    <property name="value">32</property>
   </object>
   <object class="GtkAdjustment" id="convpsfangle">
     <property name="page-increment">1</property>
@@ -202,21 +174,28 @@
     <property name="page-increment">10</property>
     <property name="step-increment">1</property>
     <property name="upper">10000</property>
-    <property name="value">10</property>
+    <property name="value">30</property>
   </object>
   <object class="GtkAdjustment" id="bdeconv_stepsiz">
     <property name="lower">0.0001</property>
     <property name="page-increment">0.0005</property>
     <property name="step-increment">0.0001</property>
     <property name="upper">0.10</property>
-    <property name="value">0.0005</property>
+    <property name="value">0.001</property>
+  </object>
+  <object class="GtkAdjustment" id="bdeconv_noiseadjustment">
+    <property name="lower">0</property>
+    <property name="page-increment">1</property>
+    <property name="step-increment">0.1</property>
+    <property name="upper">10</property>
+    <property name="value">2.5</property>
   </object>
   <object class="GtkAdjustment" id="bdeconv_stopadjustment">
-    <property name="lower">1.0000000000000001e-05</property>
-    <property name="page-increment">0.0001</property>
-    <property name="step-increment">1.0000000000000001e-05</property>
-    <property name="upper">0.10</property>
-    <property name="value">0.001</property>
+    <property name="lower">0</property>
+    <property name="page-increment">0.5</property>
+    <property name="step-increment">0.05</property>
+    <property name="upper">100</property>
+    <property name="value">0.15</property>
   </object>
   <object class="GtkWindow" id="bdeconv_dialog">
     <property name="child">
@@ -261,7 +240,7 @@
                                             <property name="active">1</property>
                                             <property name="halign">start</property>
                                             <property name="label" translatable="yes">Blind deconvolution</property>
-                                            <property name="tooltip-markup" translatable="yes">Estimates a PSF from the image</property>
+                                            <property name="tooltip-markup" translatable="yes">Estimates a PSF from the image, whatever it shows. This is the best choice in most cases.</property>
                                             <signal name="toggled" handler="on_bdeconv_psfblind_toggled"/>
                                             <layout>
                                               <property name="column">0</property>
@@ -274,7 +253,7 @@
                                             <property name="group">bdeconv_psfblind</property>
                                             <property name="halign">start</property>
                                             <property name="label" translatable="yes">PSF from stars</property>
-                                            <property name="tooltip-text" translatable="yes">Models a PSF based on the average PSF parameters of the identified stars. If no stars have been detected, an attempt will be made to detect stars in the image within a suitable range of peak brightness.</property>
+                                            <property name="tooltip-text" translatable="yes">Makes a PSF from the size and shape of the stars of the image. It uses the stars that have already been detected, or detects them if there are none, and ignores saturated ones. The PSF is narrower than the stars: aiming for smaller stars, instead of points, avoids rings around them.</property>
                                             <signal name="toggled" handler="on_bdeconv_psfstars_toggled"/>
                                             <layout>
                                               <property name="column">0</property>
@@ -292,25 +271,6 @@
                                             <layout>
                                               <property name="column">0</property>
                                               <property name="row">4</property>
-                                            </layout>
-                                          </object>
-                                        </child>
-                                        <child>
-                                          <object class="GtkDropDown" id="bdeconv_blindtype">
-                                            <property name="model">
-                                              <object class="GtkStringList">
-                                                <items>
-                                                  <item translatable="yes">Spectral Irregularity</item>
-                                                  <item translatable="yes">ℓ0 Descent</item>
-                                                </items>
-                                              </object>
-                                            </property>
-                                            <property name="selected">1</property>
-                                            <property name="tooltip-text" translatable="yes">Select the blind PSF estimation method to use. ℓ0 descent is the default and usually the best option.</property>
-                                            <signal name="notify::selected" handler="on_bdeconv_blindtype_changed"/>
-                                            <layout>
-                                              <property name="column">0</property>
-                                              <property name="row">1</property>
                                             </layout>
                                           </object>
                                         </child>
@@ -385,6 +345,7 @@
                                         <child>
                                           <object class="GtkCheckButton" id="bdeconv_psfselection">
                                             <property name="group">bdeconv_psfblind</property>
+                                            <property name="visible">0</property> <!-- not implemented, see get_kernel() -->
                                             <property name="halign">start</property>
                                             <property name="label" translatable="yes">PSF from selection</property>
                                             <property name="tooltip-text" translatable="yes">Takes a PSF directly from the image fitted to the current dimension. The PSF size will be the minimum of the selection width and height.</property>
@@ -442,11 +403,21 @@
                                                 <property name="adjustment">bdeconv_kernelsize</property>
                                                 <property name="focusable">1</property>
                                                 <property name="text">15</property>
-                                                <property name="tooltip-text" translatable="yes">Make sure the size is big enough not to crop off any significant parts of the PSF.</property>
+                                                <property name="tooltip-text" translatable="yes">Make sure the size is big enough not to crop off any significant parts of the PSF. For a PSF from stars this is the minimum size: it is increased if needed.</property>
                                                 <property name="value">15</property>
                                                 <signal name="value-changed" handler="on_bdeconv_ks_value_changed"/>
                                               </object>
                                             </child>
+                                          </object>
+                                        </child>
+                                        <child>
+                                          <object class="GtkCheckButton" id="bdeconv_independent">
+                                            <property name="active">1</property>
+                                            <property name="focusable">1</property>
+                                            <property name="halign">start</property>
+                                            <property name="margin-top">5</property>
+                                            <property name="label" translatable="yes">Independent channels</property>
+                                            <property name="tooltip-text" translatable="yes">For colour images: make a PSF for each channel, and deconvolve the channels separately. If unchecked, only the luminance is deconvolved, with a single PSF: this is about three times faster, but leaves coloured rings around bright stars as these rarely have the same size in all channels. This has no effect on monochrome images.</property>
                                           </object>
                                         </child>
                                       </object>
@@ -547,7 +518,7 @@
                                                 <child>
                                                   <object class="GtkLabel">
                                                     <property name="halign">start</property>
-                                                    <property name="label" translatable="yes">fwhm / "</property>
+                                                    <property name="label" translatable="yes">FWHM / px</property>
                                                     <layout>
                                                       <property name="column">0</property>
                                                       <property name="row">0</property>
@@ -775,9 +746,9 @@
                                               <object class="GtkSpinButton" id="bdeconv_gflambda">
                                                 <property name="adjustment">convgflambda</property>
                                                 <property name="focusable">1</property>
-                                                <property name="text">3000</property>
+                                                <property name="text">1000</property>
                                                 <property name="tooltip-text" translatable="yes">Regularization parameter for PSF estimation. Try decreasing this value for noisy images.</property>
-                                                <property name="value">3000</property>
+                                                <property name="value">1000</property>
                                                 <layout>
                                                   <property name="column">1</property>
                                                   <property name="row">0</property>
@@ -819,7 +790,7 @@
                                                 <property name="focusable">1</property>
                                                 <property name="label" translatable="yes">Multiscale</property>
                                                 <property name="margin-top">5</property>
-                                                <property name="tooltip-text" translatable="yes">This improves ℓ0 PSF estimation for large PSFs. It is not required for small PSFs and takes longer to compute. Consider using it for PSF sizes above 20.</property>
+                                                <property name="tooltip-text" translatable="yes">Estimate the PSF at several scales, from coarse to fine. This usually gives a more accurate ℓ0 PSF estimate but takes longer to compute.</property>
                                               </object>
                                             </child>
                                             <child>
@@ -1089,135 +1060,6 @@
                                       </object>
                                     </child>
                                     <child>
-                                      <object class="GtkFrame" id="bdeconv_gfcontrols">
-                                        <property name="child">
-                                          <object class="GtkBox">
-                                            <property name="orientation">vertical</property>
-                                            <child>
-                                              <object class="GtkBox">
-                                                <property name="homogeneous">1</property>
-                                                <property name="margin-top">5</property>
-                                                <property name="spacing">6</property>
-                                                <child>
-                                                  <object class="GtkLabel">
-                                                    <property name="halign">start</property>
-                                                    <property name="label" translatable="yes">Compensation factor</property>
-                                                  </object>
-                                                </child>
-                                                <child>
-                                                  <object class="GtkSpinButton" id="bdeconv_ncomp">
-                                                    <property name="adjustment">convcompensation</property>
-                                                    <property name="digits">2</property>
-                                                    <property name="focusable">1</property>
-                                                    <property name="text">2.10</property>
-                                                    <property name="tooltip-text" translatable="yes">This parameter controls the sharpness of the estimated PSF. If the underlying image is sharp, this parameter should be set to a large value to avoid artefacts in the estimated PSF. On the other hand, if the underlying image contains a small amount of intrinsic blur (i.e. as a result of being oversampled) this parameter should be reduced to close to unity in order to obtain sufficient sharpness in the PSF.</property>
-                                                    <property name="value">2.10</property>
-                                                  </object>
-                                                </child>
-                                              </object>
-                                            </child>
-                                            <child>
-                                              <object class="GtkExpander">
-                                                <property name="focusable">1</property>
-                                                <child>
-                                                  <object class="GtkGrid">
-                                                    <property name="column-homogeneous">1</property>
-                                                    <property name="column-spacing">6</property>
-                                                    <property name="margin-top">5</property>
-                                                    <property name="row-spacing">6</property>
-                                                    <child>
-                                                      <object class="GtkLabel">
-                                                        <property name="halign">start</property>
-                                                        <property name="label" translatable="yes">Samples per outer loop</property>
-                                                        <layout>
-                                                          <property name="column">0</property>
-                                                          <property name="row">1</property>
-                                                        </layout>
-                                                      </object>
-                                                    </child>
-                                                    <child>
-                                                      <object class="GtkLabel">
-                                                        <property name="halign">start</property>
-                                                        <property name="label" translatable="yes">Outer loop iterations</property>
-                                                        <layout>
-                                                          <property name="column">0</property>
-                                                          <property name="row">2</property>
-                                                        </layout>
-                                                      </object>
-                                                    </child>
-                                                    <child>
-                                                      <object class="GtkSpinButton" id="bdeconv_ntries">
-                                                        <property name="adjustment">convntries</property>
-                                                        <property name="focusable">1</property>
-                                                        <property name="text">30</property>
-                                                        <property name="tooltip-text" translatable="yes">This parameter sets the number of samples per outer loop. Sufficient samples must be chosen to ensure the PSF estimate converges: for low noise images a fairly small number of samples will suffice. For noisy images, the value may require increasing to as much as around 250.</property>
-                                                        <property name="value">30</property>
-                                                        <layout>
-                                                          <property name="column">1</property>
-                                                          <property name="row">1</property>
-                                                        </layout>
-                                                      </object>
-                                                    </child>
-                                                    <child>
-                                                      <object class="GtkSpinButton" id="bdeconv_nouter">
-                                                        <property name="adjustment">convnouter</property>
-                                                        <property name="focusable">1</property>
-                                                        <property name="text">3</property>
-                                                        <property name="tooltip-text" translatable="yes">Outer loop iterations. This parameter should not generally require adjustment.</property>
-                                                        <property name="value">3</property>
-                                                        <layout>
-                                                          <property name="column">1</property>
-                                                          <property name="row">2</property>
-                                                        </layout>
-                                                      </object>
-                                                    </child>
-                                                    <child>
-                                                      <object class="GtkLabel">
-                                                        <property name="halign">start</property>
-                                                        <property name="label" translatable="yes">Inner loop iterations</property>
-                                                        <layout>
-                                                          <property name="column">0</property>
-                                                          <property name="row">0</property>
-                                                        </layout>
-                                                      </object>
-                                                    </child>
-                                                    <child>
-                                                      <object class="GtkSpinButton" id="bdeconv_ninner">
-                                                        <property name="adjustment">convninner</property>
-                                                        <property name="focusable">1</property>
-                                                        <property name="text">300</property>
-                                                        <property name="tooltip-text" translatable="yes">This parameter sets the number of iterations in the algorithm inner loop. It should not usually require adjustment.</property>
-                                                        <property name="value">300</property>
-                                                        <layout>
-                                                          <property name="column">1</property>
-                                                          <property name="row">0</property>
-                                                        </layout>
-                                                      </object>
-                                                    </child>
-                                                  </object>
-                                                </child>
-                                                <child type="label">
-                                                  <object class="GtkLabel">
-                                                    <property name="label" translatable="yes">Expert Settings</property>
-                                                  </object>
-                                                </child>
-                                              </object>
-                                            </child>
-                                          </object>
-                                        </property>
-                                        <property name="name">bdeconv_gfcontrols</property>
-                                        <property name="visible">0</property>
-                                        <child type="label">
-                                          <object class="GtkLabel">
-                                            <property name="label" translatable="yes">Spectral Irregularity Method</property>
-                                            <attributes>
-                                              <attribute name="weight" value="bold"/>
-                                            </attributes>
-                                          </object>
-                                        </child>
-                                      </object>
-                                    </child>
-                                    <child>
                                       <object class="GtkFrame" id="bdeconv_starpsf_details">
                                         <property name="visible">0</property>
                                         <child>
@@ -1238,7 +1080,7 @@
                                             <child>
                                               <object class="GtkLabel">
                                                 <property name="halign">start</property>
-                                                <property name="label" translatable="yes">fwhm / "</property>
+                                                <property name="label" translatable="yes">FWHM / px</property>
                                                 <layout>
                                                   <property name="column">0</property>
                                                   <property name="row">1</property>
@@ -1328,6 +1170,20 @@
                                                 </layout>
                                               </object>
                                             </child>
+                                            <child>
+                                              <object class="GtkCheckButton" id="bdeconv_varying">
+                                                <property name="focusable">1</property>
+                                                <property name="halign">start</property>
+                                                <property name="label" translatable="yes">PSF varies across the image</property>
+                                                <property name="tooltip-text" translatable="yes">Measures how the shape of stars changes across the image, for them to become round and of about the same size everywhere. Use it if stars are larger or elongated away from the centre. Only for Richardson-Lucy. It needs many stars, and looks for them in the whole image.</property>
+                                                <signal name="toggled" handler="on_bdeconv_varying_toggled"/>
+                                                <layout>
+                                                  <property name="column">0</property>
+                                                  <property name="column-span">2</property>
+                                                  <property name="row">6</property>
+                                                </layout>
+                                              </object>
+                                            </child>
                                           </object>
                                         </child>
                                         <child type="label">
@@ -1414,95 +1270,67 @@
                         <property name="margin-top">5</property>
                         <property name="row-spacing">6</property>
                         <child>
-                          <object class="GtkDropDown" id="bdeconv_nonblindtype">
-                            <property name="model">
-                              <object class="GtkStringList">
-                                <items>
-                                  <item translatable="yes">Split Bregman method with TV regularization</item>
-                                  <item translatable="yes">Richardson-Lucy method with TV regularization</item>
-                                  <item translatable="yes">Wiener filter</item>
-                                </items>
-                              </object>
-                            </property>
-                            <property name="selected">1</property>
-                            <property name="tooltip-text" translatable="yes">Once the PSF is estimated or provided the image is finally deconvolved using the selected algorithm.
-    Choose Richardson-Lucy for deep space images; choose either Split Bregman or Wiener filtering for lunar and planetary images.</property>
-                            <signal name="notify::selected" handler="on_bdeconv_nonblindtype_changed"/>
+                          <object class="GtkLabel">
+                            <property name="halign">start</property>
+                            <property name="label" translatable="yes">Image type</property>
                             <layout>
                               <property name="column">0</property>
-                              <property name="column-span">4</property>
                               <property name="row">0</property>
                             </layout>
                           </object>
                         </child>
                         <child>
-                          <object class="GtkLabel" id="bdeconv_iterlabel">
-                            <property name="halign">start</property>
-                            <property name="label" translatable="yes">Iterations</property>
-                            <layout>
-                              <property name="column">2</property>
-                              <property name="row">1</property>
-                            </layout>
-                          </object>
-                        </child>
-                        <child>
-                          <object class="GtkSpinButton" id="bdeconv_finaliters">
-                            <property name="adjustment">bdeconv_rliters</property>
-                            <property name="focusable">1</property>
-                            <property name="text">10</property>
-                            <property name="tooltip-text" translatable="yes">Number of iterations for final deconvolution if using an iterative method</property>
-                            <property name="value">10</property>
-                            <layout>
-                              <property name="column">3</property>
-                              <property name="row">1</property>
-                            </layout>
-                          </object>
-                        </child>
-                        <child>
-                          <object class="GtkSpinButton" id="bdeconv_alpha">
-                            <property name="adjustment">convalpha</property>
-                            <property name="digits">2</property>
-                            <property name="focusable">1</property>
-                            <property name="text">3000.00</property>
-                            <property name="tooltip-text" translatable="yes">Regularization parameter for the final non-blind stage deconvolution</property>
-                            <property name="value">3000</property>
-                            <layout>
-                              <property name="column">1</property>
-                              <property name="row">1</property>
-                            </layout>
-                          </object>
-                        </child>
-                        <child>
-                          <object class="GtkSpinButton" id="bdeconv_stopcriterion">
-                            <property name="adjustment">bdeconv_stopadjustment</property>
-                            <property name="digits">5</property>
-                            <property name="focusable">1</property>
-                            <property name="text">0.00100</property>
-                            <property name="tooltip-text" translatable="yes">Sets an early stop criterion for the Richardson-Lucy algorithm to prevent noise amplification. Deconvolution will stop early if the average pixel difference ratio between subsequent iterations is less than this value.</property>
-                            <property name="value">0.001</property>
-                            <layout>
-                              <property name="column">1</property>
-                              <property name="row">2</property>
-                            </layout>
-                          </object>
-                        </child>
-                        <child>
-                          <object class="GtkDropDown" id="bdeconv_rl_regularization">
+                          <object class="GtkDropDown" id="bdeconv_imagetype">
                             <property name="model">
                               <object class="GtkStringList">
                                 <items>
-                                  <item translatable="yes">Total Variation</item>
-                                  <item translatable="yes">Frobenius norm of Hessian</item>
-                                  <item translatable="yes">None</item>
+                                  <item translatable="yes">Stars, nebulae and galaxies</item>
+                                  <item translatable="yes">Moon, planets and Sun</item>
                                 </items>
                               </object>
                             </property>
                             <property name="selected">0</property>
-                            <property name="tooltip-text" translatable="yes">Total Variation regularization preserves sharp edges in the image well. If in doubt, stick with Total Variation. However it can have a tendency to produce a "staircase effect" in large uniform areas.
-    Frobenius norm of the Hessian uses a second order regularization term. It is more often used in regularizing denoising algorithms but can perform well when deconvolving a star mask.</property>
+                            <property name="hexpand">1</property>
+                            <property name="tooltip-text" translatable="yes">Sets the method and its parameters to values that suit this type of image. They can then be changed below. The PSF parameters are not affected.</property>
+                            <signal name="notify::selected" handler="on_bdeconv_imagetype_changed"/>
                             <layout>
                               <property name="column">1</property>
-                              <property name="row">3</property>
+                              <property name="column-span">3</property>
+                              <property name="row">0</property>
+                            </layout>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkLabel">
+                            <property name="halign">start</property>
+                            <property name="label" translatable="yes">Method</property>
+                            <layout>
+                              <property name="column">0</property>
+                              <property name="row">1</property>
+                            </layout>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkDropDown" id="bdeconv_nonblindtype">
+                            <property name="model">
+                              <object class="GtkStringList">
+                                <items>
+                                  <item translatable="yes">Split Bregman method with TV regularization</item>
+                                  <item translatable="yes">Richardson-Lucy method</item>
+                                  <item translatable="yes">Wiener filter</item>
+                                </items>
+                              </object>
+                            </property>
+                            <property name="selected">1</property>
+                            <property name="hexpand">1</property>
+                            <property name="tooltip-text" translatable="yes">Once the PSF is estimated or provided the image is finally deconvolved using the selected algorithm.
+    Choose Richardson-Lucy for deep space images. The other methods leave dark holes or rings around the stars of linear images.
+    Choose Split Bregman for lunar, planetary and solar images. The Wiener filter is the fastest method, for a quick result on images with little noise.</property>
+                            <signal name="notify::selected" handler="on_bdeconv_nonblindtype_changed"/>
+                            <layout>
+                              <property name="column">1</property>
+                              <property name="column-span">3</property>
+                              <property name="row">1</property>
                             </layout>
                           </object>
                         </child>
@@ -1512,45 +1340,28 @@
                             <property name="label" translatable="yes">Alpha (α)</property>
                             <layout>
                               <property name="column">0</property>
-                              <property name="row">1</property>
+                              <property name="row">2</property>
                             </layout>
                           </object>
                         </child>
                         <child>
-                          <object class="GtkCheckButton" id="bdeconv_stopping_toggle">
+                          <object class="GtkSpinButton" id="bdeconv_alpha">
+                            <property name="adjustment">convalpha</property>
+                            <property name="digits">2</property>
                             <property name="focusable">1</property>
-                            <property name="label" translatable="yes">Stopping criterion</property>
-                            <property name="tooltip-text" translatable="yes">Sets a stopping criterion based on difference between successive estimates. To activate the criterion the checkbox must be selected.</property>
+                            <property name="text">1000.00</property>
+                            <property name="tooltip-text" translatable="yes">Regularization parameter for the final non-blind stage deconvolution</property>
+                            <property name="value">1000</property>
                             <layout>
-                              <property name="column">0</property>
+                              <property name="column">1</property>
                               <property name="row">2</property>
                             </layout>
                           </object>
                         </child>
                         <child>
-                          <object class="GtkLabel" id="regul_label">
+                          <object class="GtkLabel" id="bdeconv_iterlabel">
                             <property name="halign">start</property>
-                            <property name="label" translatable="yes">Regularization</property>
-                            <layout>
-                              <property name="column">0</property>
-                              <property name="row">3</property>
-                            </layout>
-                          </object>
-                        </child>
-                        <child>
-                          <object class="GtkLabel" id="bdeconv_steplabel">
-                            <property name="halign">start</property>
-                            <property name="label" translatable="yes">Gradient descent step size</property>
-                            <layout>
-                              <property name="column">2</property>
-                              <property name="row">3</property>
-                            </layout>
-                          </object>
-                        </child>
-                        <child>
-                          <object class="GtkLabel" id="algo_method_label">
-                            <property name="halign">start</property>
-                            <property name="label" translatable="yes">Algorithm method</property>
+                            <property name="label" translatable="yes">Iterations</property>
                             <layout>
                               <property name="column">2</property>
                               <property name="row">2</property>
@@ -1558,35 +1369,213 @@
                           </object>
                         </child>
                         <child>
-                          <object class="GtkDropDown" id="bdeconv_rl_method">
-                            <property name="model">
-                              <object class="GtkStringList">
-                                <items>
-                                  <item translatable="yes">Multiplicative</item>
-                                  <item translatable="yes">Gradient Descent</item>
-                                </items>
+                          <object class="GtkSpinButton" id="bdeconv_finaliters">
+                            <property name="adjustment">bdeconv_rliters</property>
+                            <property name="focusable">1</property>
+                            <property name="text">30</property>
+                            <property name="tooltip-text" translatable="yes">Number of iterations for final deconvolution if using an iterative method</property>
+                            <property name="value">30</property>
+                            <layout>
+                              <property name="column">3</property>
+                              <property name="row">2</property>
+                            </layout>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkCheckButton" id="bdeconv_protect_stars">
+                            <property name="active">1</property>
+                            <property name="focusable">1</property>
+                            <property name="label" translatable="yes">Protect stars from ringing</property>
+                            <property name="tooltip-text" translatable="yes">Prevents dark rings around stars: pixels around them are not allowed to become darker than the local background. The stopping criterion then allows more iterations, for more sharpening. Use it for star fields, with or without nebulae, but not for lunar and planetary images. Dark rings are also a sign that the PSF is too wide, so check it without this option first.</property>
+                            <layout>
+                              <property name="column">0</property>
+                              <property name="column-span">4</property>
+                              <property name="row">3</property>
+                            </layout>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkCheckButton" id="bdeconv_auto_alpha">
+                            <property name="active">1</property>
+                            <property name="focusable">1</property>
+                            <property name="label" translatable="yes">Set alpha from the noise of the image</property>
+                            <property name="tooltip-text" translatable="yes">Measures the noise of the image to choose the strength of the regularization. The value used is shown in the log. If the result is too noisy, uncheck this and use a lower value.</property>
+                            <property name="visible">0</property>
+                            <signal name="toggled" handler="on_bdeconv_auto_alpha_toggled"/>
+                            <layout>
+                              <property name="column">0</property>
+                              <property name="column-span">4</property>
+                              <property name="row">4</property>
+                            </layout>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkExpander" id="bdeconv_advanced">
+                            <property name="focusable">1</property>
+                            <child>
+                              <object class="GtkGrid">
+                                <property name="column-spacing">6</property>
+                                <property name="margin-top">5</property>
+                                <property name="row-spacing">6</property>
+                                <child>
+                                  <object class="GtkCheckButton" id="bdeconv_stopping_toggle">
+                                    <property name="active">1</property>
+                                    <property name="focusable">1</property>
+                                    <property name="label" translatable="yes">Stopping criterion</property>
+                                    <property name="tooltip-text" translatable="yes">Stops Richardson-Lucy iterations when they start to cause ringing. To activate the criterion the checkbox must be selected.</property>
+                                    <layout>
+                                      <property name="column">0</property>
+                                      <property name="row">0</property>
+                                    </layout>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkSpinButton" id="bdeconv_stopcriterion">
+                                    <property name="adjustment">bdeconv_stopadjustment</property>
+                                    <property name="digits">2</property>
+                                    <property name="focusable">1</property>
+                                    <property name="text">0.15</property>
+                                    <property name="tooltip-text" translatable="yes">Sets an early stop criterion for the Richardson-Lucy algorithm to limit ringing. Deconvolution will stop before dark rings cover more than this percentage of the surroundings of stars and other bright, sharp structures. Lower values stop earlier. The default of 0.15 suits most star fields. Consider a lower value if rings remain, and a higher value for more sharpening, for example on lunar and planetary images, unless their detail looks over-sharpened because the PSF is too wide.</property>
+                                    <property name="value">0.15</property>
+                                    <layout>
+                                      <property name="column">1</property>
+                                      <property name="row">0</property>
+                                    </layout>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkLabel">
+                                    <property name="halign">start</property>
+                                    <property name="label" translatable="yes">Algorithm method</property>
+                                    <layout>
+                                      <property name="column">2</property>
+                                      <property name="row">0</property>
+                                    </layout>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkDropDown" id="bdeconv_rl_method">
+                                    <property name="model">
+                                      <object class="GtkStringList">
+                                        <items>
+                                          <item translatable="yes">Multiplicative</item>
+                                          <item translatable="yes">Gradient Descent (deprecated)</item>
+                                        </items>
+                                      </object>
+                                    </property>
+                                    <property name="selected">0</property>
+                                    <property name="tooltip-text" translatable="yes">If in doubt, use Multiplicative, with the protection of stars from ringing for star fields. It sharpens more in fewer iterations and preserves the brightness of stars. Gradient Descent is deprecated and may be removed. It is more gradual and has a controllable step size, but makes stars fainter, bright ones the most, until it has done many iterations: avoid it before photometry.</property>
+                                    <signal name="notify::selected" handler="on_bdeconv_rl_method_changed"/>
+                                    <layout>
+                                      <property name="column">3</property>
+                                      <property name="row">0</property>
+                                    </layout>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkLabel">
+                                    <property name="halign">start</property>
+                                    <property name="label" translatable="yes">Regularization</property>
+                                    <layout>
+                                      <property name="column">0</property>
+                                      <property name="row">1</property>
+                                    </layout>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkDropDown" id="bdeconv_rl_regularization">
+                                    <property name="model">
+                                      <object class="GtkStringList">
+                                        <items>
+                                          <item translatable="yes">Total Variation</item>
+                                          <item translatable="yes">Wavelet</item>
+                                          <item translatable="yes">None</item>
+                                        </items>
+                                      </object>
+                                    </property>
+                                    <property name="selected">1</property>
+                                    <property name="tooltip-text" translatable="yes">Total Variation regularization preserves sharp edges in the image well. However it can have a tendency to produce a "staircase effect" in large uniform areas.
+    Wavelet only sharpens structures that stand out from the noise, and applies a light Total Variation to the rest. It keeps stars sharp and the background smooth in star fields, but leaves the faintest details as they are. If in doubt, use Wavelet, but prefer Total Variation for lunar and planetary images.
+    A regularization parameter of 1000 suits most images, and 3000 has a light effect. For noisy images try values down to 300: noise is reduced more but stars are sharpened slightly less. Much lower values add artefacts instead of reducing noise further.</property>
+                                    <signal name="notify::selected" handler="on_bdeconv_rl_regularization_changed"/>
+                                    <layout>
+                                      <property name="column">1</property>
+                                      <property name="row">1</property>
+                                    </layout>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkLabel">
+                                    <property name="halign">start</property>
+                                    <property name="label" translatable="yes">Gradient descent step size</property>
+                                    <layout>
+                                      <property name="column">2</property>
+                                      <property name="row">1</property>
+                                    </layout>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkSpinButton" id="bdeconv_stepsize">
+                                    <property name="adjustment">bdeconv_stepsiz</property>
+                                    <property name="digits">4</property>
+                                    <property name="focusable">1</property>
+                                    <property name="sensitive">0</property>
+                                    <property name="text">0.0010</property>
+                                    <property name="tooltip-text" translatable="yes">Gradient descent step size. The larger the step size, the greater the effect of each step. Large values will give quicker convergence but smaller values will offer better control over artefact formation.</property>
+                                    <property name="value">0.001</property>
+                                    <layout>
+                                      <property name="column">3</property>
+                                      <property name="row">1</property>
+                                    </layout>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkLabel" id="bdeconv_noiselabel">
+                                    <property name="halign">start</property>
+                                    <property name="label" translatable="yes">Noise threshold (σ)</property>
+                                    <layout>
+                                      <property name="column">0</property>
+                                      <property name="row">2</property>
+                                    </layout>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkSpinButton" id="bdeconv_noisethreshold">
+                                    <property name="adjustment">bdeconv_noiseadjustment</property>
+                                    <property name="digits">1</property>
+                                    <property name="focusable">1</property>
+                                    <property name="text">2.5</property>
+                                    <property name="tooltip-text" translatable="yes">Structures are sharpened if they are above the noise by this number of standard deviations. Lower values sharpen fainter details but also more noise.</property>
+                                    <property name="value">2.5</property>
+                                    <layout>
+                                      <property name="column">1</property>
+                                      <property name="row">2</property>
+                                    </layout>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkCheckButton" id="bdeconv_keepflux">
+                                    <property name="focusable">1</property>
+                                    <property name="label" translatable="yes">Preserve the flux of faint stars</property>
+                                    <property name="tooltip-text" translatable="yes">The wavelet regularization brightens the faintest stars significantly. Check this to avoid it if you need to measure stars. Leave it unchecked for the best looking image: with it the background is less clean, and some stars get slight dark marks around them, which noise reduction can make more visible.</property>
+                                    <layout>
+                                      <property name="column">2</property>
+                                      <property name="column-span">2</property>
+                                      <property name="row">2</property>
+                                    </layout>
+                                  </object>
+                                </child>
                               </object>
-                            </property>
-                            <property name="selected">1</property>
-                            <property name="tooltip-text" translatable="yes">If in doubt, use Gradient Descent. It is more gradual and has a controllable step size that can help to avoid ringing artefacts around stars. For stretched images Mulitiplicative may give good results and require fewer iterations.</property>
-                            <signal name="notify::selected" handler="on_bdeconv_rl_method_changed"/>
+                            </child>
+                            <child type="label">
+                              <object class="GtkLabel">
+                                <property name="label" translatable="yes">Advanced settings</property>
+                              </object>
+                            </child>
                             <layout>
-                              <property name="column">3</property>
-                              <property name="row">2</property>
-                            </layout>
-                          </object>
-                        </child>
-                        <child>
-                          <object class="GtkSpinButton" id="bdeconv_stepsize">
-                            <property name="adjustment">bdeconv_stepsiz</property>
-                            <property name="digits">4</property>
-                            <property name="focusable">1</property>
-                            <property name="text">0.0005</property>
-                            <property name="tooltip-text" translatable="yes">Gradient descent step size. The larger the step size, the greater the effect of each step. Large values will give quicker convergence but smaller values will offer better control over artefact formation.</property>
-                            <property name="value">0.0005</property>
-                            <layout>
-                              <property name="column">3</property>
-                              <property name="row">3</property>
+                              <property name="column">0</property>
+                              <property name="column-span">4</property>
+                              <property name="row">5</property>
                             </layout>
                           </object>
                         </child>
@@ -1652,6 +1641,15 @@
                 <property name="label" translatable="yes">Close</property>
                 <property name="receives-default">1</property>
                 <signal name="clicked" handler="on_bdeconv_close_clicked"/>
+              </object>
+            </child>
+            <child>
+              <object class="GtkButton" id="bdeconv_reset">
+                <property name="focusable">1</property>
+                <property name="label" translatable="yes">Reset</property>
+                <property name="receives-default">1</property>
+                <property name="tooltip-text" translatable="yes">Reset all settings to their defaults</property>
+                <signal name="clicked" handler="on_bdeconv_reset_clicked"/>
               </object>
             </child>
             <child>

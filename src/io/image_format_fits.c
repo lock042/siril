@@ -1636,7 +1636,7 @@ int readfits_partial(const char *filename, int layer, fits *fit,
 		report_fits_error(status);
 		status = 0;
 		fits_close_file(fit->fptr, &status);
-		return status;
+		return 1;
 	}
 
 	manage_bitpix(fit->fptr, &(fit->bitpix), &(fit->orig_bitpix));
@@ -1644,6 +1644,8 @@ int readfits_partial(const char *filename, int layer, fits *fit,
 	if (do_photometry)
 		fit_get_photometry_data(fit);
 
+	if (fit->naxis == 3 && fit->naxes[2] == 1)
+		fit->naxis = 2;
 	if (fit->naxis == 2 && fit->naxes[2] == 0)
 		fit->naxes[2] = 1;	// see readfits for the explanation
 	if (layer > fit->naxes[2] - 1) {
@@ -1778,9 +1780,13 @@ int readfits_partial_all_layers(const char *filename, fits *fit, const rectangle
 		report_fits_error(status);
 		status = 0;
 		fits_close_file(fit->fptr, &status);
-		return status;
+		return 1;
 	}
 
+	manage_bitpix(fit->fptr, &(fit->bitpix), &(fit->orig_bitpix));
+
+	if (fit->naxis == 3 && fit->naxes[2] == 1)
+		fit->naxis = 2;
 	if (fit->naxis == 2 && fit->naxes[2] == 0)
 		fit->naxes[2] = 1;	// see readfits for the explanation
 
@@ -1821,8 +1827,8 @@ int readfits_partial_all_layers(const char *filename, fits *fit, const rectangle
 					fit->bitpix, fit->pdata[layer], layer, area);
 			if (status) {
 				report_fits_error(status);
-				status = 0;
-				fits_close_file(fit->fptr, &status);
+				int close_status = 0;
+				fits_close_file(fit->fptr, &close_status);
 				/* realloc succeeded: olddata was already freed by realloc.
 				 * fit->data holds the live buffer, freed by the caller's
 				 * clearfits() on error. */
@@ -1849,8 +1855,8 @@ int readfits_partial_all_layers(const char *filename, fits *fit, const rectangle
 				fit->bitpix, fit->fpdata[layer], layer, area);
 			if (status) {
 				report_fits_error(status);
-				status = 0;
-				fits_close_file(fit->fptr, &status);
+				int close_status = 0;
+				fits_close_file(fit->fptr, &close_status);
 				/* realloc succeeded: olddata was already freed by realloc.
 				 * fit->fdata holds the live buffer, freed by the caller's
 				 * clearfits() on error. */
@@ -1873,6 +1879,8 @@ int readfits_partial_all_layers(const char *filename, fits *fit, const rectangle
 	return 0;
 }
 
+/* reads the metadata of the current HDU of fit->fptr, which stays open in all
+ * cases: the caller closes it */
 int read_fits_metadata(fits *fit) {
 	int status = 0;
 	fit->naxes[2] = 1;
@@ -1880,8 +1888,6 @@ int read_fits_metadata(fits *fit) {
 	if (status) {
 		siril_log_message(_("FITSIO error getting image parameters.\n"));
 		report_fits_error(status);
-		status = 0;
-		fits_close_file(fit->fptr, &status);
 		return 1;
 	}
 
@@ -1889,6 +1895,16 @@ int read_fits_metadata(fits *fit) {
 
 	fit->rx = fit->naxes[0];
 	fit->ry = fit->naxes[1];
+
+	if (fit->naxis == 3 && fit->naxes[2] == 1) {
+		fit->naxis = 2;	// a monochrome image
+	}
+	if (fit->naxis > 3 || (fit->naxis == 3 && fit->naxes[2] < 3)) {
+		if (fit->naxis > 3)
+			siril_log_error(_("FITS images with %d dimensions are not supported\n"), fit->naxis);
+		else siril_log_error(_("FITS images with %ld channels are not supported\n"), fit->naxes[2]);
+		return 1;
+	}
 
 	if (fit->naxis == 3 && fit->naxes[2] != 3) {
 		siril_log_warning(_("The FITS image contains more than 3 channels (%ld). Opening only the three first.\n"), fit->naxes[2]);
@@ -1905,8 +1921,6 @@ int read_fits_metadata(fits *fit) {
 	if (fit->bitpix == LONGLONG_IMG) {
 		siril_log_message(
 				_("FITS images with 64 bits signed integer per pixel.channel are not supported.\n"));
-		status = 0;
-		fits_close_file(fit->fptr, &status);
 		return -1;
 	}
 
@@ -1928,11 +1942,11 @@ static int read_fits_metadata_from_path_internal(const char *filename, fits *fit
 		return status;
 	}
 
-	read_fits_metadata(fit);
+	int retval = read_fits_metadata(fit);
 	status = 0;
 	fits_close_file(fit->fptr, &status);
 
-	return status;
+	return retval ? retval : status;
 }
 
 // for an image
@@ -2125,7 +2139,21 @@ gchar *set_right_extension(const char *name) {
 	return filename;
 }
 
-/* creates, saves and closes the file associated to f, overwriting previous  */
+/* closes and deletes the file being written after an error in savefits() */
+static void abort_savefits(fits *f, gchar *written_file, gchar *filename) {
+	int status = 0;
+	if (f->fptr)
+		fits_close_file(f->fptr, &status);
+	f->fptr = NULL;
+	if (g_unlink(written_file))
+		siril_log_debug("g_unlink() failed\n");
+	siril_log_error(_("Could not save the file %s\n"), filename);
+	g_free(written_file);
+	g_free(filename);
+}
+
+/* creates, saves and closes the file associated to f, overwriting previous.
+ * An existing file is only replaced when the new one is complete */
 int savefits(const char *name, fits *f) {
 	int status;
 
@@ -2140,12 +2168,16 @@ int savefits(const char *name, fits *f) {
 	gchar *filename = set_right_extension(name);
 	if (!filename) return 1;
 
-	if (g_unlink(filename))
+	gboolean replace = g_file_test(filename, G_FILE_TEST_IS_REGULAR);
+	gchar *written_file = replace ? g_strdup_printf("%s.tmp", filename) : g_strdup(filename);
+	if (g_unlink(written_file))
 		siril_log_debug("g_unlink() failed\n"); /* Delete old file if it already exists */
 
 	status = 0;
-	if (siril_fits_create_diskfile(&(f->fptr), filename, &status)) { /* create new FITS file */
+	if (siril_fits_create_diskfile(&(f->fptr), written_file, &status)) { /* create new FITS file */
 		report_fits_error(status);
+		f->fptr = NULL;
+		g_free(written_file);
 		g_free(filename);
 		return 1;
 	}
@@ -2154,27 +2186,25 @@ int savefits(const char *name, fits *f) {
 		status = siril_fits_compress(f);
 		if (status) {
 			report_fits_error(status);
-			g_free(filename);
+			abort_savefits(f, written_file, filename);
 			return 1;
 		}
 	}
 
 	if (fits_create_img(f->fptr, f->bitpix, f->naxis, f->naxes, &status)) {
 		report_fits_error(status);
-		g_free(filename);
+		abort_savefits(f, written_file, filename);
 		return 1;
 	}
 
 	if (save_opened_fits(f)) {
-		status = 0;
-		fits_close_file(f->fptr, &status);
-		f->fptr = NULL;
-		g_free(filename);
+		abort_savefits(f, written_file, filename);
 		return 1;
 	}
 
-	if (com.pref.fits_save_icc && f == gfit) {
-		/* Only the current image has an ICC profile to embed.  Sequence
+	if (com.pref.fits_save_icc && fit_is_current_image(f)) {
+		/* Only the current image (or its flattened copy) has an ICC
+		 * profile to embed.  Sequence
 		 * frames and intermediate buffers don't carry profile state. */
 		cmsHPROFILE save_prof = current_icc_profile();
 		if (current_image_color_managed() && save_prof) {
@@ -2189,17 +2219,28 @@ int savefits(const char *name, fits *f) {
 		fits_write_chksum(f->fptr, &status);
 		if (status) {
 			fits_report_error(stderr, status);
+			abort_savefits(f, written_file, filename);
 			return 1;
 		}
 	}
 
 	status = 0;
 	fits_close_file(f->fptr, &status);
-	if (!status) {
-		siril_log_message(_("Saving FITS: file %s, %ld layer(s), %ux%u pixels, %d bits\n"),
-				filename, f->naxes[2], f->rx, f->ry,
-				f->bitpix == FLOAT_IMG ? 32 : (f->bitpix == SHORT_IMG || f->bitpix == USHORT_IMG ? 16 : 8));
+	f->fptr = NULL;
+	if (status) {	// the last blocks are only written there
+		report_fits_error(status);
+		abort_savefits(f, written_file, filename);
+		return 1;
 	}
+	if (replace && g_rename(written_file, filename)) {
+		siril_log_error(_("Could not rename the file %s to %s: %s\n"), written_file, filename, g_strerror(errno));
+		abort_savefits(f, written_file, filename);
+		return 1;
+	}
+	siril_log_message(_("Saving FITS: file %s, %ld layer(s), %ux%u pixels, %d bits\n"),
+			filename, f->naxes[2], f->rx, f->ry,
+			f->bitpix == FLOAT_IMG ? 32 : (f->bitpix == SHORT_IMG || f->bitpix == USHORT_IMG ? 16 : 8));
+	g_free(written_file);
 	g_free(filename);
 	return 0;
 }
@@ -2237,7 +2278,7 @@ int save_opened_fits(fits *f) {
 
 	save_fits_header(f);
 
-	pixel_count = f->naxes[0] * f->naxes[1] * f->naxes[2];
+	pixel_count = (size_t)f->naxes[0] * f->naxes[1] * f->naxes[2];
 
 	status = 0;
 	gui_iface.set_progress(PROGRESS_RESET, _("Saving FITS"));
@@ -2268,12 +2309,13 @@ int save_opened_fits(fits *f) {
 		break;
 	case SHORT_IMG:
 		if (f->type == DATA_FLOAT) {
-			data = float_buffer_to_short(f->fdata, f->naxes[0] * f->naxes[1] * f->naxes[2]);
+			data = float_buffer_to_short(f->fdata, pixel_count);
 		} else {
 			if (f->orig_bitpix == BYTE_IMG) {
 				conv_8_to_16(f->data, pixel_count);
+				f->orig_bitpix = USHORT_IMG;	// don't do it again the next time
 			}
-			data = ushort_buffer_to_short(f->data, f->naxes[0] * f->naxes[1] * f->naxes[2]);
+			data = ushort_buffer_to_short(f->data, pixel_count);
 		}
 		if (write_pix_chunked(f->fptr, TSHORT, data, sizeof(signed short), pixel_count, f->naxes[0], &status)) {
 			report_fits_error(status);
@@ -2284,7 +2326,7 @@ int save_opened_fits(fits *f) {
 		break;
 	case USHORT_IMG:
 		if (f->type == DATA_FLOAT) {
-			WORD *datau = float_buffer_to_ushort(f->fdata, f->naxes[0] * f->naxes[1] * f->naxes[2]);
+			WORD *datau = float_buffer_to_ushort(f->fdata, pixel_count);
 			if (write_pix_chunked(f->fptr, TUSHORT, datau, sizeof(WORD), pixel_count, f->naxes[0], &status)) {
 				report_fits_error(status);
 				g_free(datau);
@@ -2294,6 +2336,7 @@ int save_opened_fits(fits *f) {
 		} else {
 			if (f->orig_bitpix == BYTE_IMG) {
 				conv_8_to_16(f->data, pixel_count);
+				f->orig_bitpix = USHORT_IMG;	// don't do it again the next time
 			}
 			if (write_pix_chunked(f->fptr, TUSHORT, f->data, sizeof(WORD), pixel_count, f->naxes[0], &status)) {
 				report_fits_error(status);
@@ -2305,6 +2348,7 @@ int save_opened_fits(fits *f) {
 		if (f->type == DATA_USHORT) {
 			if (f->orig_bitpix == BYTE_IMG) {
 				conv_8_to_16(f->data, pixel_count);
+				f->orig_bitpix = USHORT_IMG;	// don't do it again the next time
 			}
 			f->fdata = malloc(pixel_count * sizeof(float));
 			conv_16_to_32(f->data, f->fdata, pixel_count);
@@ -2321,7 +2365,6 @@ int save_opened_fits(fits *f) {
 	default:
 		siril_log_message(_("ERROR: trying to save a FITS image "
 				"with an unsupported format (%d).\n"), f->bitpix);
-		fits_close_file(f->fptr, &status);
 		return 1;
 	}
 
@@ -2370,7 +2413,7 @@ static inline void ffit_clone_without_lock(fits *dst, const fits *src) {
 
 int copyfits(fits *from, fits *to, unsigned int oper, int layer) {
 	int depth, i;
-	size_t nbdata = from->naxes[0] * from->naxes[1];
+	size_t nbdata = (size_t)from->naxes[0] * from->naxes[1];
 
 	if ((oper & CP_EXPAND))
 		depth = 3;
@@ -2573,6 +2616,10 @@ int copyfits(fits *from, fits *to, unsigned int oper, int layer) {
 int fits_change_depth(fits *fit, int layers) {
 	if (layers == fit->naxes[2]) return 0;
 	g_assert (layers == 1 || layers == 3); // Can only change depth to mono or 3-channel
+
+	/* The stats array has one entry per channel: free it while naxes[2] is
+	 * still the count it was allocated for. */
+	full_stats_invalidation_from_fit(fit);
 
 	size_t nbdata = fit->naxes[0] * fit->naxes[1];
 	if (fit->type == DATA_USHORT) {
@@ -3075,7 +3122,7 @@ int new_fit_image_with_data(fits **fit, int width, int height, int nblayer, data
 void fit_replace_buffer(fits *fit, void *newbuf, data_type newtype) {
 	fit->type = newtype;
 	invalidate_stats_from_fit(fit);
-	size_t nbdata = fit->naxes[0] * fit->naxes[1];
+	size_t nbdata = (size_t)fit->naxes[0] * fit->naxes[1];
 	if (newtype == DATA_USHORT) {
 		fit->bitpix = USHORT_IMG;
 		fit->orig_bitpix = USHORT_IMG;
@@ -4135,6 +4182,116 @@ int save_mask_fits(int rx, int ry, float *buffer, const gchar *name) {
 	return status;
 }
 
+/* Saves the drizzle weights (pixel hit counts) of one frame.
+ * FLOAT_IMG writes the weights unchanged. BYTE_IMG and USHORT_IMG quantize
+ * them against this frame's own maximum and record the step in BSCALE (with
+ * BZERO completing the 16-bit offset), so that cfitsio returns the physical
+ * weights when they are read as float by read_drizz_fits_area(). Scaling each
+ * frame to its own maximum means no weight is ever clipped, unlike a scale
+ * shared by all frames, and every frame uses the full integer range.
+ *
+ * Weights are rounded to the nearest step, except that any nonzero weight is
+ * stored as at least one step, so that a stored weight is zero exactly when
+ * the computed one is. Stacking treats a zero weight as no coverage: the
+ * sample is removed before rejection, and a pixel left with no samples becomes
+ * a hole. Rounding small weights down to zero therefore discards real data,
+ * which costs far more than storing them one step high: the weights only
+ * balance the frames in a mean, so the mean stays unbiased and one step is
+ * small next to the other frames covering the pixel. This includes the tiny
+ * negative weights that rounding in the overlap computation leaves at frame
+ * edges, which the float weights also count as coverage.
+ *
+ * BSCALE and BZERO are written with 17 significant digits so that they read
+ * back as the exact doubles used here: for 16 bits, the stored -32768 then
+ * decodes to exactly zero. */
+int save_drizzle_weights(const char *name, fits *counts, int bitpix) {
+	if (bitpix == FLOAT_IMG) {
+		counts->bitpix = FLOAT_IMG;
+		return savefits(name, counts);
+	}
+	if (bitpix != BYTE_IMG && bitpix != USHORT_IMG)
+		return 1;
+
+	const gboolean is_byte = bitpix == BYTE_IMG;
+	const double qmax = is_byte ? (double)UCHAR_MAX : (double)USHRT_MAX;
+	const size_t nbdata = (size_t)counts->rx * counts->ry * counts->naxes[2];
+	float wmax = 0.f;
+	for (size_t i = 0; i < nbdata; i++) {
+		float w = counts->fdata[i];
+		if (isfinite(w) && w > wmax)
+			wmax = w;
+	}
+	/* the physical weight is BZERO + BSCALE * stored */
+	const double bscale = wmax > 0.f ? (double)wmax / qmax : 1.0;
+	const double bzero = is_byte ? 0.0 : 32768.0 * bscale;
+
+	void *buffer = malloc(nbdata * (is_byte ? sizeof(BYTE) : sizeof(short)));
+	if (!buffer) {
+		PRINT_ALLOC_ERR;
+		return 1;
+	}
+	for (size_t i = 0; i < nbdata; i++) {
+		float w = counts->fdata[i];
+		long q = 0;
+		if (isfinite(w) && w != 0.f) {
+			q = lround((double)w / bscale);
+			if (q < 1)
+				q = 1;
+			else if (q > (long)qmax)
+				q = (long)qmax;
+		}
+		if (is_byte)
+			((BYTE *)buffer)[i] = (BYTE)q;
+		else
+			((short *)buffer)[i] = (short)(q - 32768);
+	}
+
+	gchar *filename = set_right_extension(name);
+	if (!filename) {
+		free(buffer);
+		return 1;
+	}
+	if (g_unlink(filename))
+		siril_log_debug("g_unlink() failed\n"); /* Delete old file if it already exists */
+
+	int status = 0;
+	long naxes[3] = { counts->rx, counts->ry, counts->naxes[2] };
+	int naxis = counts->naxes[2] == 3 ? 3 : 2;
+	fits tmp = { 0 };
+	if (siril_fits_create_diskfile(&tmp.fptr, filename, &status)) {
+		report_fits_error(status);
+		g_free(filename);
+		free(buffer);
+		return 1;
+	}
+	if (com.pref.comp.fits_enabled && siril_fits_compress(&tmp))
+		status = 1;
+	/* the integer type as stored: our BZERO replaces the unsigned 16-bit convention */
+	if (!status)
+		fits_create_img(tmp.fptr, is_byte ? BYTE_IMG : SHORT_IMG, naxis, naxes, &status);
+	if (!status)
+		fits_write_key_dbl(tmp.fptr, "BSCALE", bscale, -17, "Drizzle weight per stored unit", &status);
+	if (!status)
+		fits_write_key_dbl(tmp.fptr, "BZERO", bzero, -17, "Drizzle weight offset", &status);
+	/* the buffer already holds stored values: don't let cfitsio apply the
+	 * keywords just written to them a second time */
+	if (!status)
+		fits_set_bscale(tmp.fptr, 1.0, 0.0, &status);
+	if (!status)
+		fits_write_img(tmp.fptr, is_byte ? TBYTE : TSHORT, 1, (LONGLONG)nbdata, buffer, &status);
+	if (status)
+		report_fits_error(status);
+	int close_status = 0;
+	fits_close_file(tmp.fptr, &close_status);
+	if (close_status && !status) {
+		report_fits_error(close_status);
+		status = close_status;
+	}
+	free(buffer);
+	g_free(filename);
+	return status ? 1 : 0;
+}
+
 // read an area form a 32b mask
 // we have this dedicated function to avoid the automatic rescaling
 // and dealing with all the types and headers
@@ -4160,6 +4317,8 @@ int read_mask_fits_area(const gchar *name, rectangle *area, int ry, float *mask)
 	fits_get_img_size(fptr, naxis, naxes, &status);
 	if (status) {
 		report_fits_error(status);
+		int cstatus = 0;
+		fits_close_file(fptr, &cstatus);
 		return 1;
 	}
 	if (naxes[0] < area->w) {
@@ -4175,6 +4334,8 @@ int read_mask_fits_area(const gchar *name, rectangle *area, int ry, float *mask)
 	fits_read_subset(fptr, TFLOAT, fpixel, lpixel, inc, NULL, mask,	NULL, &status);
 	if (status) {
 		report_fits_error(status);
+		int cstatus = 0;
+		fits_close_file(fptr, &cstatus);
 		return 1;
 	}
 	fits_close_file(fptr, &status);
@@ -4195,7 +4356,7 @@ int read_drizz_fits_area(const gchar *name, int layer, rectangle *area, int ry, 
 	if (layer < 0)
 		return read_mask_fits_area(name, area, ry, drizz);
 	int status = 0;
-	fitsfile *fptr;
+	fitsfile *fptr = NULL;
 	int naxis = 3;
 	long fpixel[3], lpixel[3], inc[3] = { 1L, 1L , 1L};
 	long naxes[3] = { 1L, 1L, 1L};
@@ -4218,6 +4379,8 @@ int read_drizz_fits_area(const gchar *name, int layer, rectangle *area, int ry, 
 	fits_get_img_size(fptr, naxis, naxes, &status);
 	if (status) {
 		report_fits_error(status);
+		int cstatus = 0;
+		fits_close_file(fptr, &cstatus);
 		return 1;
 	}
 	if (naxes[0] < area->w) {
@@ -4236,9 +4399,10 @@ int read_drizz_fits_area(const gchar *name, int layer, rectangle *area, int ry, 
 	} else {
 		fits_read_subset(fptr, TFLOAT, fpixel, lpixel, inc, NULL, drizz, NULL, &status);
 	}
-	
 	if (status) {
 		report_fits_error(status);
+		int cstatus = 0;
+		fits_close_file(fptr, &cstatus);
 		return 1;
 	}
 	fits_close_file(fptr, &status);

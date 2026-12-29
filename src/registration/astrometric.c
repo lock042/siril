@@ -315,6 +315,7 @@ int compute_Hs_from_astrometry(sequence *seq, int *included, int ref_index, stru
 	}
 	if (!anglecount) {
 		siril_log_error(_("No image selected after computing transformations, aborting\n"));
+		retval = 1;
 		goto free_all;
 	}
 	framingref /= anglecount;

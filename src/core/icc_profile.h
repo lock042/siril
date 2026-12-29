@@ -144,6 +144,17 @@ void        current_image_clear_icc_profile(void);
  * old color_manage() function). */
 void        current_image_color_manage(gboolean active);
 
+/* TRUE when @fit holds the current image, so the document's profile applies to
+ * it: gfit itself, or a buffer registered below.  Test this, not fit == gfit,
+ * to decide whether a buffer has profile state: image hooks run on a private
+ * copy of gfit. */
+gboolean    fit_is_current_image(const fits *fit);
+/* Declare that @fit holds the current image for the time being (an image
+ * worker's private copy, the flattened composite being exported).  Always
+ * remove it before freeing the buffer. */
+void        icc_profile_add_stand_in(const fits *fit);
+void        icc_profile_remove_stand_in(const fits *fit);
+
 /* During the (brief) window between close_single_image() and
  * create_uniq_from_gfit() in the open-file path, com.uniq is NULL.
  * Load helpers that try to install a profile via the accessors

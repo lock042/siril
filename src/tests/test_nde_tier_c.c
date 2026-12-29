@@ -202,6 +202,13 @@ Test(nde_tier_c, promote_rebind_moves_history_and_checkpoints) {
 	rec->tier = NDE_TIER_A;
 	rec->params = g_strdup("x_axis=1");
 	nde_history_append(rec);   /* plain-image target (-1) by default */
+	nde_record *mask = nde_record_new();
+	mask->op_id = g_strdup("mask.from_stars");
+	mask->op_version = 1;
+	mask->tier = NDE_TIER_A;
+	mask->target_item_id = NDE_ITEM_PLAIN_MASK;
+	nde_record_add_input(mask, "image", -1, 1);
+	nde_history_append(mask);
 
 	/* What flis_promote_from_gfit does for the new base layer. */
 	nde_history_rebind_item(-1, 7);
@@ -209,8 +216,12 @@ Test(nde_tier_c, promote_rebind_moves_history_and_checkpoints) {
 
 	GPtrArray *snap = nde_history_snapshot(NULL);
 	cr_assert_not_null(snap);
-	cr_assert_eq(snap->len, 1);
+	cr_assert_eq(snap->len, 2);
 	cr_assert_eq(((nde_record *)g_ptr_array_index(snap, 0))->target_item_id, 7);
+	const nde_pin *pin = nde_record_input(g_ptr_array_index(snap, 1), "image");
+	cr_assert_not_null(pin);
+	cr_assert_eq(pin->item_id, 7, "what was made from the image must still find it");
+	cr_assert_eq(pin->record_id, 1);
 	g_ptr_array_unref(snap);
 	cr_assert(nde_checkpoint_baseline_exists(7),
 	          "the baseline must follow the records to the new item");

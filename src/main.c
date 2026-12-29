@@ -319,7 +319,7 @@ static void global_initialization() {
 	com.kernelsize = 0;
 	com.kernelchannels = 0;
 	com.spcc_remote_catalogue = g_strdup("https://zenodo.org/records/17988559/files");
-	com.spcc_remote_catalogue_xpcts = NULL;	/* No xp_continuous catalogue published yet; remains NULL until initialize_spcc_mirrors() supplies one. */
+	com.spcc_remote_catalogue_xpcts = NULL;	/* set by spcc_probe_mirrors() if a mirror serves it */
 	memset(&com.spcc_data, 0, sizeof(struct spcc_data_store));
 	memset(&com.selection, 0, sizeof(rectangle));
 	memset(com.layers_hist, 0, sizeof(com.layers_hist));
@@ -419,7 +419,7 @@ static void siril_app_activate(GApplication *application) {
 	if (siril_app_activated) return;
 	siril_app_activated = TRUE;
 	/* the first thing we need to do is to know if we are headless or not */
-	if (main_option_script || main_option_pipe) {
+	if (main_option_script || main_option_pipe || main_option_sync_spcc) {
 		com.script = TRUE;
 		com.headless = TRUE;
 	}
@@ -464,8 +464,12 @@ static void siril_app_activate(GApplication *application) {
 	if (!com.headless)
 		update_splash_progress(_("Initializing language..."), 0.30);
 	siril_language_parser_init();
-	if (com.pref.lang)
-		language_init(com.pref.lang);
+	/* called unconditionally: an empty preference means "System Language",
+	 * which still needs negotiating on platforms that give us no locale
+	 * environment to inherit */
+	language_init(com.pref.lang);
+	if (com.headless)
+		language_report_negotiation();	// no GUI log to wait for
 
 	/* initialize converters (utilities used for different image types importing) */
 	if (!com.headless)
@@ -495,17 +499,30 @@ static void siril_app_activate(GApplication *application) {
 		}
 	}
 
-	if (com.headless) {
-		/* Start the python venv initialisation BEFORE the script runs.  The
-		 * initialize_python_venv_in_thread() call further down is only reached
-		 * once execute_script() / read_pipe() has already finished, so on the
-		 * headless path com.python_init_thread stayed NULL for the whole run
-		 * and every `pyscript` failed with "python not ready yet" no matter how
-		 * long the script waited.  execute_python_script() joins
-		 * com.python_init_thread when one exists, so starting it here is all
-		 * `pyscript` needs to wait for the venv instead of erroring out. */
-		initialize_python_venv_in_thread();
+	/* Must precede execute_script() / read_pipe(): both run the commands
+	 * synchronously here, and SPCC needs the default mirror list in place
+	 * before it reads the cached mirror list and probes the mirrors. */
+	initialize_spcc_mirrors();
 
+	/* --sync_spcc is a standalone action (it implies headless, see above):
+	 * handle it before any script, pipe or GUI start-up. */
+	if (main_option_sync_spcc) {
+#if defined(HAVE_LIBCURL)
+		curl_global_init(CURL_GLOBAL_ALL);
+		siril_check_spcc_mirrors(TRUE, TRUE);
+		g_free(supported_files);
+		exit(EXIT_SUCCESS);
+#else
+		siril_log_error(_("This version of Siril was built without networking support, cannot sync SPCC mirrors.\n"));
+		g_free(supported_files);
+		exit(EXIT_FAILURE);
+#endif
+	}
+
+	if (com.headless) {
+		/* The python venv initialisation is not started on the headless path:
+		 * the first `pyscript` starts it and waits for it (see
+		 * execute_python_script() and main-cli.c, #2021). */
 		if (main_option_script) {
 			GInputStream *input_stream = NULL;
 
@@ -618,6 +635,7 @@ static void siril_app_activate(GApplication *application) {
 		gchar *version_string = get_siril_version_string();
 		siril_log_message(_("Welcome to %s - GUI\n"), version_string);
 		g_free(version_string);
+		language_report_negotiation();	// now that the GUI log can show it
 
 		log_num_procs();
 		siril_log_message(_("Supported file types: %s\n"), supported_files);
@@ -639,14 +657,7 @@ static void siril_app_activate(GApplication *application) {
 
 	/* last initialization because now, GUI is built and logs can be displayed */
 	initialize_profiles_and_transforms(); // color management
-	initialize_spcc_mirrors();
-	if (main_option_sync_spcc) {
-		siril_check_spcc_mirrors(TRUE, TRUE);
-		exit(EXIT_SUCCESS);
-	}
-	/* Headless already started it above, before the script ran; by now that
-	 * initialisation has completed and cleared com.python_init_thread, so an
-	 * unconditional call here would kick off a second, pointless one. */
+	/* Headless runs start it lazily, from the first `pyscript`. */
 	if (!com.headless)
 		initialize_python_venv_in_thread();
 
@@ -660,7 +671,7 @@ static void do_open_file(gchar *path) {
 	if (!path)
 		return;
 	const char *ext = get_filename_ext(path);
-	if (ext && !strncmp(ext, "seq", 4)) {
+	if (ext && !g_ascii_strncasecmp(ext, "seq", 4)) {
 		gchar *sequence_dir = g_path_get_dirname(path);
 		if (!siril_change_dir(sequence_dir, NULL)) {
 			if (check_seq()) {

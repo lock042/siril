@@ -120,6 +120,11 @@ struct image_view {
 	guchar           *buf;
 	GBytes           *buf_gbytes;
 
+	/* Mask viewport in lazy mode: 8-bit copy of the mask that the tiles are
+	 * filled from, one byte per pixel, rows from the bottom.  Replaced as a
+	 * whole when the mask changes, never written to. */
+	GBytes           *mask_pixels;
+
 	/* Background materialise workers (lazy mode).  The heavy per-pixel tile
 	 * fill runs on a GThreadPool rather than the GTK main thread, so neither
 	 * the fill nor cairo_mutex contention can stall rendering.  Several workers
@@ -147,6 +152,10 @@ struct image_view {
 	int               wk_target_mip;
 	gboolean          render_neg;
 	gboolean          render_rainbow;
+
+	/* The grid shows the FLIS composite, not gfit: set by the remap that sized
+	 * it, so that tiles are filled from the image the grid was made for. */
+	gboolean          from_composite;
 
 	/* Lazy mode: tile bytes are allocated on demand by materialise_tile and
 	 * may be freed by LRU eviction once lazy_bytes_used exceeds the budget. */

@@ -42,6 +42,7 @@
 #include "core/proto.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
+#include "core/swap_io.h"
 #include "core/undo.h"
 #include "io/annotation_catalogues.h"
 #include "io/image_format_fits.h"
@@ -201,7 +202,7 @@ static void *read_swap_file(const char *filename, size_t expected) {
 	}
 	void *buf = malloc(expected);
 	if (!buf) { PRINT_ALLOC_ERR; g_close(fd, NULL); return NULL; }
-	gboolean ok = nde_swap_read_all(fd, buf, expected);
+	gboolean ok = swap_read_all(fd, buf, expected);
 	g_close(fd, NULL);
 	if (!ok) {
 		siril_log_error(_("Undo: short read on swap file %s\n"), filename);
@@ -209,6 +210,32 @@ static void *read_swap_file(const char *filename, size_t expected) {
 		return NULL;
 	}
 	return buf;
+}
+
+static void record_keywords(undo_keywords *to, const fits *fit) {
+	to->focal_length = fit->keywords.focal_length;
+	to->pixel_size_x = fit->keywords.pixel_size_x;
+	to->pixel_size_y = fit->keywords.pixel_size_y;
+	to->binning_x = fit->keywords.binning_x;
+	to->binning_y = fit->keywords.binning_y;
+	to->bayer_xoffset = fit->keywords.bayer_xoffset;
+	to->bayer_yoffset = fit->keywords.bayer_yoffset;
+	g_strlcpy(to->bayer_pattern, fit->keywords.bayer_pattern, FLEN_VALUE);
+	g_strlcpy(to->row_order, fit->keywords.row_order, FLEN_VALUE);
+	to->mask_active = fit->mask_active;
+}
+
+static void restore_keywords(fits *fit, const undo_keywords *from) {
+	fit->keywords.focal_length = from->focal_length;
+	fit->keywords.pixel_size_x = from->pixel_size_x;
+	fit->keywords.pixel_size_y = from->pixel_size_y;
+	fit->keywords.binning_x = from->binning_x;
+	fit->keywords.binning_y = from->binning_y;
+	fit->keywords.bayer_xoffset = from->bayer_xoffset;
+	fit->keywords.bayer_yoffset = from->bayer_yoffset;
+	g_strlcpy(fit->keywords.bayer_pattern, from->bayer_pattern, FLEN_VALUE);
+	g_strlcpy(fit->keywords.row_order, from->row_order, FLEN_VALUE);
+	fit->mask_active = from->mask_active;
 }
 
 /* =====================================================================
@@ -258,7 +285,7 @@ static int build_layer_entry(flis_layer_t *lay, historic_layer_entry_t *e) {
 	e->wcsdata = fit->keywords.wcsdata;
 	int s = -1;
 	e->wcslib = wcs_deepcopy(fit->keywords.wcslib, &s);
-	e->focal_length = fit->keywords.focal_length;
+	record_keywords(&e->keywords, fit);
 	/* ICC profile is image-level (com.uniq); the per-layer entry no longer
 	 * needs to snapshot it.  Captured by the lightweight icc-only undo
 	 * flavour for ICC-altering operations. */
@@ -292,6 +319,21 @@ static int build_layer_entry(flis_layer_t *lay, historic_layer_entry_t *e) {
 	return 0;
 }
 
+static void apply_layer_props(flis_layer_t *layer, const flis_layer_props_t *p);
+
+/* Put @lm (NULL for none) on @lay.  The lock guards a layer against editing,
+ * not against being given back the state it had: refusing here would leave the
+ * restored pixels with the mask of the undone ones. */
+static int restore_lmask(flis_layer_t *lay, layermask_t *lm) {
+	const gboolean locked = lay->locked;
+	lay->locked = FALSE;
+	const int retval = flis_layer_set_lmask(lay, lm);
+	lay->locked = locked;
+	if (retval)
+		layermask_free(lm);
+	return retval;
+}
+
 /* Restore a layer from a compound-entry snapshot.  Returns 0 on success,
  * 1 on failure (partial restore possible). */
 static int restore_layer_entry(flis_layer_t *lay, const historic_layer_entry_t *e) {
@@ -300,18 +342,7 @@ static int restore_layer_entry(flis_layer_t *lay, const historic_layer_entry_t *
 
 	/* Props-only entry: skip pixel/mask restore */
 	if (e->props_only && e->layer_props) {
-		const flis_layer_props_t *p = e->layer_props;
-		lay->blend_mode   = p->blend_mode;
-		lay->opacity      = p->opacity;
-		lay->visible      = p->visible;
-		lay->locked       = p->locked;
-		lay->has_tint     = p->has_tint;
-		lay->layer_tint   = p->tint;
-		lay->lmask_active = p->lmask_active;
-		lay->position_x   = p->position_x;
-		lay->position_y   = p->position_y;
-		g_free(lay->layer_name);
-		lay->layer_name = g_strdup(p->name);
+		apply_layer_props(lay, e->layer_props);
 		return 0;
 	}
 
@@ -374,7 +405,7 @@ static int restore_layer_entry(flis_layer_t *lay, const historic_layer_entry_t *
 	} else {
 		reset_wcsdata(fit);
 	}
-	fit->keywords.focal_length = e->focal_length;
+	restore_keywords(fit, &e->keywords);
 
 	/* Processing mask */
 	if (e->mask_filename) {
@@ -424,27 +455,17 @@ static int restore_layer_entry(flis_layer_t *lay, const historic_layer_entry_t *
 				lm->h = e->lmask_h;
 				lm->bitpix = e->lmask_bitpix;
 				lm->data = lbuf;
-				flis_layer_set_lmask(lay, lm);
+				restore_lmask(lay, lm);
 			}
 		}
 	} else {
-		flis_layer_remove_lmask(lay);
+		restore_lmask(lay, NULL);
 	}
+	flis_layer_drop_unfitting_lmask(lay);	/* if its own could not be read back */
 
 	/* Props */
 	if (e->layer_props) {
-		const flis_layer_props_t *p = e->layer_props;
-		lay->blend_mode   = p->blend_mode;
-		lay->opacity      = p->opacity;
-		lay->visible      = p->visible;
-		lay->locked       = p->locked;
-		lay->has_tint     = p->has_tint;
-		lay->layer_tint   = p->tint;
-		lay->lmask_active = p->lmask_active;
-		lay->position_x   = p->position_x;
-		lay->position_y   = p->position_y;
-		g_free(lay->layer_name);
-		lay->layer_name = g_strdup(p->name);
+		apply_layer_props(lay, e->layer_props);
 	}
 
 	full_stats_invalidation_from_fit(fit);
@@ -482,6 +503,28 @@ static void undo_free_item(historic *h) {
 	g_free(h);
 }
 
+/* Record the document's profile state in @h.  @profile is copied; NULL records
+ * that the document had none, which is not the same as recording nothing. */
+static void historic_record_icc(historic *h, cmsHPROFILE profile, gboolean managed) {
+	if (h->icc_profile)
+		cmsCloseProfile(h->icc_profile);
+	h->icc_profile     = copyICCProfile(profile);
+	h->icc_was_managed = managed && h->icc_profile;
+	h->icc_recorded    = TRUE;
+}
+
+/* Put back the profile state @hist recorded, if it recorded any. */
+static void restore_recorded_icc(const historic *hist) {
+	if (!hist->icc_recorded)
+		return;
+	if (hist->icc_profile) {
+		current_image_set_icc_profile(copyICCProfile(hist->icc_profile));
+		current_image_color_manage(hist->icc_was_managed);
+	} else {
+		current_image_clear_icc_profile();
+	}
+}
+
 /* Snapshot @fit's pixels (+ mask, WCS, ICC when @fit is gfit, layer
  * attribution) into a new historic entry, touching neither stack.  label is
  * the operation name (may be empty, not NULL).  @layer_id:
@@ -515,10 +558,14 @@ static historic *build_state_entry(fits *fit, const char *label, gint layer_id) 
 	h->wcslib = wcs_deepcopy(fit->keywords.wcslib, &status);
 	if (status)
 		siril_log_debug("could not copy wcslib struct\n");
-	h->focal_length = fit->keywords.focal_length;
-	/* Plain undo entries capture pixel state of the current image.  ICC
-	 * state is restored separately via the icc-only undo flavour. */
-	h->icc_profile = (fit == gfit) ? copyICCProfile(current_icc_profile()) : NULL;
+	record_keywords(&h->keywords, fit);
+	/* The colour profile belongs to the document, so it can only be recorded
+	 * here when @fit is the live image.  A caller that pushes a private copy
+	 * supplies it through undo_set_top_icc() or
+	 * undo_prepared_set_icc(); without that the entry says
+	 * nothing about the profile and restoring it leaves the profile alone. */
+	if (fit == gfit)
+		historic_record_icc(h, current_icc_profile(), current_image_color_managed());
 	snprintf(h->history, FLEN_VALUE, "%s", label ? label : "");
 
 	/* g_new0 leaves the layer-id fields at 0, which is not the sentinel —
@@ -603,6 +650,11 @@ void undo_prepared_set_label(historic *h, const char *label) {
 		snprintf(h->history, FLEN_VALUE, "%s", label ? label : "");
 }
 
+void undo_prepared_set_icc(historic *h, cmsHPROFILE profile, gboolean managed) {
+	if (h)
+		historic_record_icc(h, profile, managed);
+}
+
 int undo_prepare_state(fits *fit, gint flis_layer_id, const char *label,
                        historic **out) {
 	*out = NULL;
@@ -680,7 +732,7 @@ static int undo_get_data(fits *fit, historic *hist) {
 	} else {
 		reset_wcsdata(fit);
 	}
-	fit->keywords.focal_length = hist->focal_length;
+	restore_keywords(fit, &hist->keywords);
 	return 0;
 }
 
@@ -727,8 +779,8 @@ static int undo_get_mask_data(fits *fit, historic *hist) {
 		return 1;
 	}
 
-	if (!nde_swap_read_all(hist->mask_fd, buf, size)) {
-		printf("Undo Read of mask failed with error [%s]\n", strerror(errno));
+	if (!swap_read_all(hist->mask_fd, buf, size)) {
+		siril_log_error(_("Undo: could not read the mask swap file: [%s]\n"), strerror(errno));
 		free(buf);
 		return 1;
 	}
@@ -752,14 +804,7 @@ static int undo_get_mask_data(fits *fit, historic *hist) {
  * that backs undo_save_state.  Split out of undo_restore so the dispatcher
  * (added below) can call it for plain-FITS entries. */
 static int undo_restore_plain(fits *fit, historic *hist) {
-	/* Restore the image-level ICC profile if the entry captured one and
-	 * we're restoring to the current image. */
-	if (fit == gfit && hist->icc_profile) {
-		current_image_set_icc_profile(copyICCProfile(hist->icc_profile));
-		current_image_color_manage(TRUE);
-	} else if (fit == gfit) {
-		current_image_clear_icc_profile();
-	}
+	restore_recorded_icc(hist);
 	fits_change_depth(fit, hist->nchans);
 
 	int retval = 0;
@@ -818,7 +863,7 @@ static int restore_lmask_for_layer(flis_layer_t *layer,
                                    const char *filename,
                                    size_t w, size_t h, guint8 bitpix) {
 	if (!filename) {
-		flis_layer_remove_lmask(layer);
+		restore_lmask(layer, NULL);
 		return 0;
 	}
 	size_t elem;
@@ -836,11 +881,7 @@ static int restore_lmask_for_layer(flis_layer_t *layer,
 	layermask_t *lm = calloc(1, sizeof(layermask_t));
 	if (!lm) { PRINT_ALLOC_ERR; free(buf); return 1; }
 	lm->w = w; lm->h = h; lm->bitpix = bitpix; lm->data = buf;
-	if (flis_layer_set_lmask(layer, lm)) {
-		layermask_free(lm);
-		return 1;
-	}
-	return 0;
+	return restore_lmask(layer, lm);
 }
 
 /* Dispatch a historic entry to the right restore path based on its
@@ -874,6 +915,10 @@ static int undo_restore(fits *fit, historic *hist) {
 			com.uniq->canvas_w = hist->flis_canvas_w;
 			com.uniq->canvas_h = hist->flis_canvas_h;
 		}
+		if (hist->icc_recorded) {
+			restore_recorded_icc(hist);
+			refresh_icc_transforms();
+		}
 		return 0;
 	}
 
@@ -892,7 +937,10 @@ static int undo_restore(fits *fit, historic *hist) {
 			}
 			pmask_target = lay->fit;
 		}
-		return undo_get_mask_data(pmask_target, hist);
+		if (undo_get_mask_data(pmask_target, hist))
+			return 1;
+		pmask_target->mask_active = hist->keywords.mask_active;
+		return 0;
 	}
 
 	/* ICC-profile-only: install the snapshot via the accessor so the
@@ -923,8 +971,10 @@ static int undo_restore(fits *fit, historic *hist) {
 		/* Layer mask */
 		if (restore_lmask_for_layer(lay, hist->lmask_filename,
 		                            hist->lmask_w, hist->lmask_h,
-		                            hist->lmask_bitpix))
+		                            hist->lmask_bitpix)) {
+			flis_layer_drop_unfitting_lmask(lay);
 			return 1;
+		}
 		/* Props */
 		if (hist->layer_props) {
 			apply_layer_props(lay, hist->layer_props);
@@ -960,7 +1010,11 @@ static int undo_restore(fits *fit, historic *hist) {
 			return 1;
 		}
 		/* dest currently holds the mask; move it back to src */
+		const gboolean src_locked = src->locked, dest_locked = dest->locked;
+		src->locked = dest->locked = FALSE;	/* see restore_lmask() */
 		flis_layer_move_lmask(dest, src);
+		src->locked = src_locked;
+		dest->locked = dest_locked;
 		return 0;
 	}
 
@@ -1017,6 +1071,7 @@ static int undo_restore(fits *fit, historic *hist) {
 	if (rv == 0 && lay) {
 		lay->position_x = hist->flis_position_x;
 		lay->position_y = hist->flis_position_y;
+		flis_layer_drop_unfitting_lmask(lay);
 	}
 	return rv;
 }
@@ -1095,6 +1150,11 @@ int undo_save_state_for_layer(fits *fit, gint flis_layer_id,
 	return 0;
 }
 
+void undo_set_top_icc(cmsHPROFILE profile, gboolean managed) {
+	if (com.undo_stack)
+		historic_record_icc((historic *)com.undo_stack->data, profile, managed);
+}
+
 int undo_save_state_with_icc(fits *fit, cmsHPROFILE pre_icc,
                              const char *message, ...) {
 	if (!single_image_is_loaded())
@@ -1118,9 +1178,7 @@ int undo_save_state_with_icc(fits *fit, cmsHPROFILE pre_icc,
 	 * profile.  @fit is typically a pixel backup rather than gfit, so
 	 * the build captured no profile — and by the time the stretch tools
 	 * save undo, the live profile is already the post-op one. */
-	if (h->icc_profile)
-		cmsCloseProfile(h->icc_profile);
-	h->icc_profile = pre_icc ? copyICCProfile(pre_icc) : NULL;
+	historic_record_icc(h, pre_icc, pre_icc != NULL);
 
 	undo_commit(h);
 	return 0;
@@ -1166,6 +1224,8 @@ int undo_display_data(int dir) {
 			 * their loop, so in-flight fills drain and the writer gets in
 			 * within bounded time. */
 			gui_iface.set_suppress_redraws(TRUE);
+			/* The restore changes the layers without the stack lock */
+			gui_iface.drain_tile_workers();
 			g_rw_lock_writer_lock(&gfit->rwlock);
 
 			/* save current state to redo stack before restoring — the
@@ -1207,9 +1267,9 @@ int undo_display_data(int dir) {
 			gui_iface.set_suppress_redraws(FALSE);
 			g_rw_lock_reader_lock(&gfit->rwlock);   // But still need reader lock
 			gui_iface.update_histogram();
-			gui_iface.curves_reset_after_undo();
 			gui_iface.on_channel_count_changed(); // These 2 lines account for possible change from mono to RGB
 			g_rw_lock_reader_unlock(&gfit->rwlock);
+			gui_iface.curves_reset_after_undo();    // takes the reader lock
 			gui_iface.update_menu_state();
 			gui_iface.reset_display_transform();
 			refresh_annotations(TRUE);
@@ -1221,10 +1281,9 @@ int undo_display_data(int dir) {
 			/* The remap above already applied any mask tint, so only the
 			 * mask vport buffer needs refreshing. */
 			gui_iface.redraw_mask_idle(FALSE);
+			gui_iface.update_mask_enable(gfit->mask_active);
 			if (preview_was_active) {
-				g_rw_lock_reader_lock(&gfit->rwlock);
-				gui_iface.copy_gfit_to_backup();
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				gui_iface.copy_gfit_to_backup(); // takes the reader lock
 				// TODO: To be perfect, we would need a register of preview functions
 				// look up the correct one for the open dialog and re-apply the preview
 				siril_log_message(_("Following undo / redo with a preview active you may need "
@@ -1266,6 +1325,8 @@ int undo_display_data(int dir) {
 			 * (writes pixels) must be atomic against the Python thread.
 			 * Quiesce the materialise pool first — see the UNDO case. */
 			gui_iface.set_suppress_redraws(TRUE);
+			/* The restore changes the layers without the stack lock */
+			gui_iface.drain_tile_workers();
 			g_rw_lock_writer_lock(&gfit->rwlock);
 
 			/* save current state to undo stack before restoring — must
@@ -1303,8 +1364,8 @@ int undo_display_data(int dir) {
 			gui_iface.set_suppress_redraws(FALSE);
 			g_rw_lock_reader_lock(&gfit->rwlock);   // But still need reader lock
 			gui_iface.update_histogram();
-			gui_iface.curves_reset_after_undo();
 			g_rw_lock_reader_unlock(&gfit->rwlock);
+			gui_iface.curves_reset_after_undo();    // takes the reader lock
 			gui_iface.update_menu_state();
 			refresh_annotations(TRUE);
 			gui_iface.reset_display_transform();
@@ -1317,10 +1378,9 @@ int undo_display_data(int dir) {
 			/* The remap above already applied any mask tint, so only the
 			 * mask vport buffer needs refreshing. */
 			gui_iface.redraw_mask_idle(FALSE);
+			gui_iface.update_mask_enable(gfit->mask_active);
 			if (preview_was_active) {
-				g_rw_lock_reader_lock(&gfit->rwlock);
-				gui_iface.copy_gfit_to_backup();
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				gui_iface.copy_gfit_to_backup(); // takes the reader lock
 			}
 			g_rw_lock_reader_lock(&gfit->rwlock);
 			update_fits_header(gfit);
@@ -1441,6 +1501,8 @@ static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *to
 			idx++;
 		}
 		h->n_multi_entries = idx;
+		if (top->icc_recorded)
+			historic_record_icc(h, current_icc_profile(), current_image_color_managed());
 		*stack = g_list_prepend(*stack, h);
 		return 0;
 	}
@@ -1461,6 +1523,7 @@ static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *to
 		h->rx = src->rx;
 		h->ry = src->ry;
 		h->mask_bitpix = (src->mask && src->mask->data) ? src->mask->bitpix : 0;
+		record_keywords(&h->keywords, src);
 		int mfd = undo_build_mask_swapfile(src);
 		if (mfd == -2) { undo_free_item(h); return 1; }
 		h->mask_fd = mfd;
@@ -1495,8 +1558,9 @@ static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *to
 		h->wcsdata = lay->fit->keywords.wcsdata;
 		int s = -1;
 		h->wcslib = wcs_deepcopy(lay->fit->keywords.wcslib, &s);
-		h->focal_length = lay->fit->keywords.focal_length;
-		h->icc_profile  = NULL;
+		record_keywords(&h->keywords, lay->fit);
+		if (top->icc_recorded)
+			historic_record_icc(h, current_icc_profile(), current_image_color_managed());
 		h->mask_bitpix  = (lay->fit->mask && lay->fit->mask->data)
 		                  ? lay->fit->mask->bitpix : 0;
 		nde_state pixels = { .pix = lay->fit };
@@ -1588,7 +1652,13 @@ static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *to
 		if (!lay || !lay->fit) return 1;
 		src_fit = lay->fit;
 	}
-	return undo_push_to(stack, src_fit, top->history, FLIS_UNDO_LAYER_AUTO);
+	if (undo_push_to(stack, src_fit, top->history, FLIS_UNDO_LAYER_AUTO))
+		return 1;
+	/* Also when the entry's layer is no longer the active one. */
+	if (top->icc_recorded)
+		historic_record_icc((historic *)(*stack)->data, current_icc_profile(),
+		                    current_image_color_managed());
+	return 0;
 }
 
 /* Format a printf-style varargs message into msg_var, identically to
@@ -1694,44 +1764,12 @@ int undo_save_flis_layer_reorder(flis_layer_t *layer_a, flis_layer_t *layer_b,
 	return 0;
 }
 
-int undo_save_flis_multi_layer(GSList *layers, const char *message, ...) {
-	if (com.script) return 0;
-	if (!layers || !is_current_image_flis() || !single_image_is_loaded())
-		return 1;
-
-	char msg_buf[FLEN_VALUE] = { 0 };
-	FLIS_FORMAT_MESSAGE_INTO(msg_buf, message);
-
+/* One entry for all of @layers: the ones also in @pixel_layers with their
+ * pixels and masks, the others with their properties only. */
+static int undo_push_multi_layer(GSList *layers, GSList *pixel_layers,
+                                 const char *message) {
 	guint n = g_slist_length(layers);
-	historic *h = flis_alloc_historic(msg_buf);
-	h->flis_canvas_w   = com.uniq->canvas_w;
-	h->flis_canvas_h   = com.uniq->canvas_h;
-	h->multi_entries   = g_new0(historic_layer_entry_t, n);
-	h->n_multi_entries = n;
-
-	guint i = 0;
-	for (GSList *l = layers; l; l = l->next, i++) {
-		flis_layer_t *lay = (flis_layer_t *)l->data;
-		if (build_layer_entry(lay, &h->multi_entries[i])) {
-			/* On failure, clean up everything we've built so far */
-			undo_free_item(h);
-			return 1;
-		}
-	}
-	flis_push_historic(h);
-	return 0;
-}
-
-int undo_save_flis_multi_layer_props(GSList *layers, const char *message, ...) {
-	if (com.script) return 0;
-	if (!layers || !is_current_image_flis() || !single_image_is_loaded())
-		return 1;
-
-	char msg_buf[FLEN_VALUE] = { 0 };
-	FLIS_FORMAT_MESSAGE_INTO(msg_buf, message);
-
-	guint n = g_slist_length(layers);
-	historic *h = flis_alloc_historic(msg_buf);
+	historic *h = flis_alloc_historic(message);
 	h->flis_canvas_w   = com.uniq->canvas_w;
 	h->flis_canvas_h   = com.uniq->canvas_h;
 	h->multi_entries   = g_new0(historic_layer_entry_t, n);
@@ -1741,6 +1779,14 @@ int undo_save_flis_multi_layer_props(GSList *layers, const char *message, ...) {
 	for (GSList *l = layers; l; l = l->next, i++) {
 		flis_layer_t *lay = (flis_layer_t *)l->data;
 		historic_layer_entry_t *e = &h->multi_entries[i];
+		if (g_slist_find(pixel_layers, lay)) {
+			if (build_layer_entry(lay, e)) {
+				/* On failure, clean up everything we've built so far */
+				undo_free_item(h);
+				return 1;
+			}
+			continue;
+		}
 		e->flis_layer_id = lay->item_id;
 		e->props_only    = TRUE;
 		e->layer_props   = g_new0(flis_layer_props_t, 1);
@@ -1751,6 +1797,34 @@ int undo_save_flis_multi_layer_props(GSList *layers, const char *message, ...) {
 	}
 	flis_push_historic(h);
 	return 0;
+}
+
+int undo_save_flis_multi_layer(GSList *layers, const char *message, ...) {
+	if (com.script) return 0;
+	if (!layers || !is_current_image_flis() || !single_image_is_loaded())
+		return 1;
+	char msg_buf[FLEN_VALUE] = { 0 };
+	FLIS_FORMAT_MESSAGE_INTO(msg_buf, message);
+	return undo_push_multi_layer(layers, layers, msg_buf);
+}
+
+int undo_save_flis_multi_layer_props(GSList *layers, const char *message, ...) {
+	if (com.script) return 0;
+	if (!layers || !is_current_image_flis() || !single_image_is_loaded())
+		return 1;
+	char msg_buf[FLEN_VALUE] = { 0 };
+	FLIS_FORMAT_MESSAGE_INTO(msg_buf, message);
+	return undo_push_multi_layer(layers, NULL, msg_buf);
+}
+
+int undo_save_flis_multi_layer_mixed(GSList *layers, GSList *pixel_layers,
+                                     const char *message, ...) {
+	if (com.script) return 0;
+	if (!layers || !is_current_image_flis() || !single_image_is_loaded())
+		return 1;
+	char msg_buf[FLEN_VALUE] = { 0 };
+	FLIS_FORMAT_MESSAGE_INTO(msg_buf, message);
+	return undo_push_multi_layer(layers, pixel_layers, msg_buf);
 }
 
 /* Lightweight ICC-only undo entry.  Captures the current image's
@@ -1805,6 +1879,7 @@ int undo_prepare_processing_mask(fits *fit, const char *msg_buf, historic **out)
 	h->rx = fit->rx;
 	h->ry = fit->ry;
 	h->mask_bitpix = (fit->mask && fit->mask->data) ? fit->mask->bitpix : 0;
+	record_keywords(&h->keywords, fit);
 	/* Build the mask swap file via the fd path (same as undo_save_state).
 	 * Mask-only entries are short-lived and rare, so the fd cost is fine. */
 	int mfd = undo_build_mask_swapfile(fit);
@@ -1855,11 +1930,7 @@ int undo_prepare_flis_layer_full(fits *fit_snapshot,
 	h->wcsdata = fit_snapshot->keywords.wcsdata;
 	int s = -1;
 	h->wcslib = wcs_deepcopy(fit_snapshot->keywords.wcslib, &s);
-	h->focal_length = fit_snapshot->keywords.focal_length;
-	/* fit_snapshot is a layer snapshot — never carries a profile.  ICC
-	 * state for the FLIS lives on com.uniq and is preserved unchanged
-	 * across geometry operations that this entry type backs. */
-	h->icc_profile  = NULL;
+	record_keywords(&h->keywords, fit_snapshot);
 	h->mask_bitpix  = (fit_snapshot->mask && fit_snapshot->mask->data)
 	                  ? fit_snapshot->mask->bitpix : 0;
 

@@ -22,6 +22,7 @@
 
 #include "algos/colors.h"
 #include "core/gui_iface.h"
+#include "core/fits_region.h"
 #include "core/nde/nde_history.h"
 #include "core/op_descriptors.h"
 #include "core/siril.h"
@@ -379,9 +380,21 @@ static int unpurple_filter(struct unpurpleargs *args) {
 /* The actual unpurple processing hook */
 int unpurple_image_hook(struct generic_img_args *args, fits *fit, int nb_threads) {
 	struct unpurpleargs *params = (struct unpurpleargs *)args->user;
-	if (!params)
+	if (!params || (params->withstarmask && !params->starmask))
 		return 1;
 	params->fit = fit;
+	if (args->for_roi && params->withstarmask) {
+		/* fit is a crop of the image, the star mask is not */
+		fits *full_mask = params->starmask, mask = { 0 };
+		int retval = crop_fits_region(full_mask, &args->roi_rect, &mask);
+		if (!retval) {
+			params->starmask = &mask;
+			retval = unpurple_filter(params);
+			params->starmask = full_mask;
+		}
+		clearfits(&mask);
+		return retval;
+	}
 	return unpurple_filter(params);
 }
 

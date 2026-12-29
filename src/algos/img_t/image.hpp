@@ -45,6 +45,7 @@ free-astro 2022-2023.
 #include <functional>
 #include <numeric>
 #include <unordered_map>
+#include <type_traits>
 #include <vector>
 
 #include <fftw3.h>
@@ -76,8 +77,6 @@ public:
     int size, w, h, d;
     gint total_slices = 1, slices_complete = 0;
     std::vector<T, fftw_alloc<T>> data;
-    fftwf_plan forwardplanf = nullptr;
-    fftwf_plan backwardplanf = nullptr;
 
     // Methods
     static void use_threading(int n) {
@@ -114,71 +113,30 @@ public:
         : size(o.size), w(o.w), h(o.h), d(o.d), data(o.data) {
     }
 
-    img_t& operator=(img_t<T>&& o) noexcept {
-        if (this != &o) {  // Check for self-assignment
-            // Destroy any existing plans
-            if (forwardplanf)
-#ifdef _OPENMP
-#pragma omp critical (fftw)
-#endif
-                fftwf_destroy_plan(forwardplanf);
-            if (backwardplanf)
-#ifdef _OPENMP
-#pragma omp critical (fftw)
-#endif
-                fftwf_destroy_plan(backwardplanf);
+    img_t(img_t<T>&& o) noexcept : size(o.size), w(o.w), h(o.h), d(o.d), data(std::move(o.data)) {
+        o.size = o.w = o.h = o.d = 0;
+    }
 
-            // Transfer ownership of resources
+    img_t& operator=(img_t<T>&& o) noexcept {
+        if (this != &o) {
             w = o.w;
             h = o.h;
             d = o.d;
             size = o.size;
             data = std::move(o.data);
-            forwardplanf = o.forwardplanf;
-            backwardplanf = o.backwardplanf;
-
             // Leave the source object in a valid state
-            o.w = 0;
-            o.h = 0;
-            o.d = 0;
-            o.size = 0;
-            o.forwardplanf = nullptr;
-            o.backwardplanf = nullptr;
+            o.size = o.w = o.h = o.d = 0;
         }
         return *this;
     }
 
-    img_t(img_t<T>&& o) noexcept : size(o.size), w(o.w), h(o.h), d(o.d), data(std::move(o.data)), forwardplanf(std::move(o.forwardplanf)), backwardplanf(std::move(o.backwardplanf)) {
-        o.w = 0;
-        o.h = 0;
-        o.d = 0;
-        o.size = 0;
-        o.forwardplanf = nullptr;
-        o.backwardplanf = nullptr;
-    }
-
-    img_t operator=(const img_t<T>& o) {
+    img_t& operator=(const img_t<T>& o) {
         w = o.w;
         h = o.h;
         d = o.d;
-        size = w*d*h;
-        forwardplanf = o.forwardplanf;
-        backwardplanf = o.backwardplanf;
+        size = o.size;
         data = o.data;
         return *this;
-    }
-
-    ~img_t() {
-        if (forwardplanf)
-#ifdef _OPENMP
-#pragma omp critical (fftw)
-#endif
-            fftwf_destroy_plan(forwardplanf);
-        if (backwardplanf)
-#ifdef _OPENMP
-#pragma omp critical (fftw)
-#endif
-            fftwf_destroy_plan(backwardplanf);
     }
 
     // indexing
@@ -204,34 +162,23 @@ public:
         std::fill(data.begin(), data.end(), v);
     }
 
-    template <typename T2>
-    void fill_array(T2** array) {
-        size_t size = data.size();
-        T2* temp = (T2*) realloc((*array), size * sizeof(T));
-        if (!temp) {
-            PRINT_ALLOC_ERR;
-            return;
-        } else {
-            (*array) = temp;
-            memcpy((*array), data.data(), data.size() * sizeof(T2));
-        }
-    }
-
     T sum() const {
-        return fold<T>(std::plus<T>());
+        return std::accumulate(data.begin(), data.end(), T());
     }
 
+    // Largest and smallest values, 0 for an empty image. NaN values are ignored
     T max() const {
-        return fold<T>([](const T& a, const T& b) { return a > b ? a : b; });
+        return fold([](const T& a, const T& b) { return b > a || a != a ? b : a; });
     }
 
     T min() const {
-        return fold<T>([](const T& a, const T& b) { return a < b ? a : b; });
+        return fold([](const T& a, const T& b) { return b < a || a != a ? b : a; });
     }
 
-    template <typename T2>
-    T2 fold(const std::function<T2(const T&, const T2&)>& f) const {
-        return std::accumulate(data.begin(), data.end(), T2(), f);
+    // Combines all values with f(result so far, value), starting from the first one
+    template <typename F>
+    T fold(const F& f) const {
+        return data.empty() ? T() : std::accumulate(data.begin() + 1, data.end(), data[0], f);
     }
 
     template <typename E>
@@ -246,19 +193,6 @@ public:
 
     void resize(int w, int h, int d=1) {
         if (this->w != w || this->h != h || this->d != d) {
-            if (forwardplanf)
-#ifdef _OPENMP
-#pragma omp critical (fftw)
-#endif
-                fftwf_destroy_plan(forwardplanf);
-            if (backwardplanf)
-#ifdef _OPENMP
-#pragma omp critical (fftw)
-#endif
-                fftwf_destroy_plan(backwardplanf);
-
-            forwardplanf = nullptr;
-            backwardplanf = nullptr;
             this->w = w;
             this->h = h;
             this->d = d;
@@ -294,10 +228,16 @@ public:
         int height;
     };
 
+    // Part of a slice that goes to the output image: the rest overlaps other slices
+    struct SliceRegion {
+        int x, y, w, h;
+        int image_x, image_y; // its position in the image
+    };
+
     // Updated helper method to calculate memory required for a slice
     size_t calculate_slice_memory(int width, int height, int K, int N) const {
-        int padded_width = width + 2 * K;
-        int padded_height = height + 2 * K;
+        const size_t padded_width = width + 2 * K; // the product can exceed the range of int
+        const size_t padded_height = height + 2 * K;
         return N * padded_width * padded_height * d * sizeof(T);
     }
 
@@ -307,7 +247,7 @@ public:
         int height = h;
 
         // Reduce the slice size until it fits in memory
-        while (calculate_slice_memory(width, height, K, N) > M) {
+        while (calculate_slice_memory(width, height, K, N) > M && std::max(width, height) > 1) {
             if (width > height) {
                 width = (width + 1) / 2;
             } else {
@@ -395,6 +335,10 @@ public:
             SliceSize nextsize = {next_good_size(w), next_good_size(h)};
             best.width = (static_cast<float>(nextsize.width) / imgsize.width < 1.1f) ? nextsize.width : imgsize.width;
             best.height = (static_cast<float>(nextsize.height) / imgsize.height < 1.1f) ? nextsize.height : imgsize.height;
+            // The caller takes the overlaps off the slice size: allow for them, otherwise a
+            // sliver of the image a few pixels wide would be processed as a separate slice
+            best.width = std::max(best.width, w + 2 * K);
+            best.height = std::max(best.height, h + 2 * K);
             return best;
         }
     }
@@ -415,6 +359,10 @@ public:
                 break;
         }
         int adjustment = overlap << 1;
+        // The overlaps are part of the slices: if these are too small, because of the maximum size or
+        // little memory, use larger ones. At least half of each slice must be useful.
+        slice_size.width = std::max(slice_size.width, std::min(w, adjustment) + adjustment);
+        slice_size.height = std::max(slice_size.height, std::min(h, adjustment) + adjustment);
         siril_log_debug("Processing in slices (%d x %d)\n", slice_size.width, slice_size.height);
         process_in_slices(output, slice_size.width - adjustment, slice_size.height - adjustment, overlap, process_func);
     }
@@ -472,7 +420,10 @@ public:
                 }
 
                 // Process the padded slice
-                process_func(padded_slice);
+                if constexpr (std::is_invocable_v<const F&, img_t<T>&, const SliceRegion&>)
+                    process_func(padded_slice, SliceRegion{ pad_left, pad_top, actual_width, actual_height, start_x, start_y });
+                else
+                    process_func(padded_slice);
 
                 // Copy processed data to the output image (only the non-overlapping part)
 #ifdef _OPENMP
@@ -494,127 +445,39 @@ public:
 // Methods relating to other image processing functionality
 // ********************************************************
 
-    // naive convolution
+    // Correlation with the first channel of a small kernel of odd size, i.e. convolution with the flipped kernel:
+    // see flip(). What is beyond the borders counts as 0. FFTs are faster for larger kernels, see image_fft.hpp.
     template <typename T2, typename T3>
     void conv2(const img_t<T2>& x, const img_t<T3>& k) {
-        assert(k.w / 2 && k.w == k.h); // Ensure kernel is square and odd
+        assert(k.w % 2 && k.h % 2);
         assert(x.similar(*this));
-
-        img_t<T> out(x.w, x.h, x.d);
-        const int ix = (k.w-1)/2;
-
-        // Main convolution (excluding borders)
+        img_t<T> out(w, h, d);
+        const int rx = k.w / 2, ry = k.h / 2;
 #ifdef _OPENMP
         int available_threads = com.max_thread - omp_get_num_threads();
-        #pragma omp parallel num_threads(available_threads) if (available_threads > 1)
-        {
-            #pragma omp for collapse(3) schedule(guided)
+        #pragma omp parallel for collapse(2) schedule(static) num_threads(available_threads) if (available_threads > 1)
 #endif
-            for (int c = 0; c < d; c++) {
-                for (int i = ix; i < x.w-ix; i++) {
-                    for (int j = ix; j < x.h-ix; j++) {
-                        T val = T(0);
-                        for (int m = -ix; m < ix+1; m++) {
-                            for (int n = -ix; n < ix+1; n++) {
-                                val += x(i+m, j+n, c) * k(m+ix, n+ix, 0);
-                            }
-                        }
-                        out(i, j, c) = val;
+        for (int c = 0; c < d; c++) {
+            for (int y = 0; y < h; y++) {
+                T *row = &out(0, y, c);
+                for (int n = std::max(-ry, -y); n <= std::min(ry, h - 1 - y); n++) {
+                    for (int m = -rx; m <= rx; m++) {
+                        const T3 value = k(m + rx, n + ry);
+                        const T2 *in = &x(0, y + n, c);
+                        const int last = std::min(w, w - m);
+#ifdef _OPENMP
+                        #pragma omp simd
+#endif
+                        for (int i = std::max(0, -m); i < last; i++)
+                            row[i] += value * in[i + m];
                     }
                 }
             }
-
-            // Left border
-#ifdef _OPENMP
-            #pragma omp for collapse(3) schedule(guided)
-#endif
-            for (int c = 0; c < d; c++) {
-                for (int i = 0; i < ix; i++) {
-                    for (int j = 0; j < x.h; j++) {
-                        T val = T(0);
-                        for (int m = -ix; m < ix+1; m++) {
-                            for (int n = -ix; n < ix+1; n++) {
-                                int im = i + m, jn = j + n;
-                                if (im >= 0 && im < x.w && jn >= 0 && jn < x.h) {
-                                    val += x(im, jn, c) * k(m+ix, n+ix, 0);
-                                }
-                            }
-                        }
-                        out(i, j, c) = val;
-                    }
-                }
-            }
-
-            // Right border
-#ifdef _OPENMP
-            #pragma omp for collapse(3) schedule(guided)
-#endif
-            for (int c = 0; c < d; c++) {
-                for (int i = x.w - ix; i < x.w; i++) {
-                    for (int j = 0; j < x.h; j++) {
-                        T val = T(0);
-                        for (int m = -ix; m < ix+1; m++) {
-                            for (int n = -ix; n < ix+1; n++) {
-                                int im = i + m, jn = j + n;
-                                if (im >= 0 && im < x.w && jn >= 0 && jn < x.h) {
-                                    val += x(im, jn, c) * k(m+ix, n+ix, 0);
-                                }
-                            }
-                        }
-                        out(i, j, c) = val;
-                    }
-                }
-            }
-
-            // Top border (excluding corners already handled by left/right)
-#ifdef _OPENMP
-            #pragma omp for collapse(3) schedule(guided)
-#endif
-            for (int c = 0; c < d; c++) {
-                for (int i = ix; i < x.w - ix; i++) {
-                    for (int j = 0; j < ix; j++) {
-                        T val = T(0);
-                        for (int m = -ix; m < ix+1; m++) {
-                            for (int n = -ix; n < ix+1; n++) {
-                                int im = i + m, jn = j + n;
-                                if (im >= 0 && im < x.w && jn >= 0 && jn < x.h) {
-                                    val += x(im, jn, c) * k(m+ix, n+ix, 0);
-                                }
-                            }
-                        }
-                        out(i, j, c) = val;
-                    }
-                }
-            }
-
-            // Bottom border (excluding corners already handled by left/right)
-#ifdef _OPENMP
-            #pragma omp for collapse(3) schedule(guided)
-#endif
-            for (int c = 0; c < d; c++) {
-                for (int i = ix; i < x.w - ix; i++) {
-                    for (int j = x.h - ix; j < x.h; j++) {
-                        T val = T(0);
-                        for (int m = -ix; m < ix+1; m++) {
-                            for (int n = -ix; n < ix+1; n++) {
-                                int im = i + m, jn = j + n;
-                                if (im >= 0 && im < x.w && jn >= 0 && jn < x.h) {
-                                    val += x(im, jn, c) * k(m+ix, n+ix, 0);
-                                }
-                            }
-                        }
-                        out(i, j, c) = val;
-                    }
-                }
-            }
-#ifdef _OPENMP
         }
-#endif
-
-        (*this).map(out);
+        *this = std::move(out);
     }
 
-    // Updated mapf() function, hopefully should avoid the MacOS problems
+    // Replaces each value by f(value). To get an image of another type use map(image, f) on it
     template <typename F>
     void mapf(F&& f) {
 #ifdef _OPENMP
@@ -626,81 +489,6 @@ public:
         }
     }
 
-    // Overload for when the function returns a different type
-    template <typename F, typename R = std::invoke_result_t<F, T>>
-    std::enable_if_t<!std::is_same_v<R, T>, img_t<R>> mapf(F&& f) const {
-        img_t<R> result(w, h, d);
-#ifdef _OPENMP
-        int available_threads = com.max_thread - omp_get_num_threads();
-        #pragma omp parallel for schedule(static) num_threads(available_threads) if (available_threads > 1)
-#endif
-        for (int i = 0; i < size; i++) {
-            result[i] = f((*this)[i]);
-        }
-        return result;
-    }
-
-/*
-// Keeping these functions for later work, not needed yet
-    template <typename T2>
-    void pasteinto(const img_t<T2>&o, int xoff, int yoff, int width, int height) { // Could this be better optimised?
-        assert (width <= o.w && height <= o.h);
-        assert(width + xoff <= this->w);
-        assert(height + yoff <= this->h);
-        for (int i = 0 ; i < width ; i++) {
-            for (int j = 0 ; j < height; j++) {
-                for (int c = 0 ; c < o.d ; c++) {
-                (*this)(i + xoff, j + yoff, c) = o(i, j, c);
-                }
-            }
-        }
-    }
-
-    template <typename T2>
-    void masktolist(const img_t<T>& in,
-                    const img_t<T2>& mask) {
-        assert(in.similar(mask));
-        int index = 0;
-        for (int i = 0 ; i < mask.w; i++) {
-            for (int j = 0 ; j < mask.h ; j++) {
-                if (mask(i,j) == T2(1)) {
-                    for (int c = 0 ; c < in.d ; c++) {
-                        (*this)(index, 0, c) = in(i, j, c);
-                        index++;
-                    }
-                }
-            }
-        }
-    }
-
-    template <typename T2>
-    void expandlisttoimage(const img_t<T>& list,
-                           const img_t<T2>& mask) {
-        assert ((*this).similar(mask));
-        (*this).set_value(T(0));
-        int index = 0;
-        for (int i = 0 ; i < mask.w ; i++) {
-            for (int j = 0 ; j < mask.h ; j++) {
-                if (mask(i,j) == T2(1)) {
-                    for (int c = 0 ; c < list.d ; c++) {
-                        (*this)(i, j, c) = list(index, 0, c);
-                        index++;
-                    }
-                }
-            }
-        }
-    }
-
-    template <typename T2>
-    void map_channel(const img_t<T2>&src, int srcchan, int destchan) {
-        for (int i = 0 ; i < src.w ; i++) {
-            for (int j = 0 ; j < src.h ; j++) {
-                (*this)(i, j, destchan) = src(i, j, srcchan);
-            }
-        }
-    }
-*/
-
     template <typename T2, class F>
     void map(const img_t<T2>& o, const F& f) {
         assert(o.similar(*this));
@@ -710,21 +498,6 @@ public:
 #endif
         for (int i = 0; i < size; i++) {
             (*this)[i] = f(o[i]);
-        }
-    }
-
-    void flip() {
-#ifdef _OPENMP
-        int available_threads = com.max_thread - omp_get_num_threads();
-#pragma omp parallel for schedule(static) collapse(3) num_threads(available_threads) if (available_threads > 1)
-#endif
-        for (int y = 0; y < h; y++) {
-            for (int x = 0; x < w / 2; x++) {  // Only loop over half the width
-                for (int dd = 0; dd < d; dd++) {
-                    // Swap elements in place between (x, y) and (w-x-1, h-y-1)
-                    std::swap((*this)(x, y, dd), (*this)(w - x - 1, h - y - 1, dd));
-                }
-            }
         }
     }
 
@@ -864,25 +637,15 @@ public:
     void gradientyy(const img_t<T>& u) {
 #ifdef _OPENMP
         int available_threads = com.max_thread - omp_get_num_threads();
-        #pragma omp parallel num_threads(available_threads) if (available_threads > 1)
-        {
-            #pragma omp for collapse(2) schedule(guided)
+        #pragma omp parallel for schedule(static) collapse(2) num_threads(available_threads) if (available_threads > 1)
 #endif
-            for (int l = 0; l < d; l++) {
-                for (int x = 0; x < w; x++) {
-#ifdef _OPENMP
-                    #pragma omp simd
-#endif
-                    for (int y = 1; y < h-1; y++) {
-                        (*this)(x, y, l) = u(x, y+1, l) + u(x, y-1, l) - 2 * u(x, y, l);
-                    }
-                    (*this)(x, 0, l) = 0;
-                    (*this)(x, h-1, l) = 0;
-                }
+        for (int l = 0; l < d; l++) {
+            for (int y = 0; y < h; y++) {
+                const bool border = y == 0 || y == h - 1;
+                for (int x = 0; x < w; x++)
+                    (*this)(x, y, l) = border ? T(0) : u(x, y+1, l) + u(x, y-1, l) - 2 * u(x, y, l);
             }
-#ifdef _OPENMP
         }
-#endif
     }
 
     void gradientxy(const img_t<T>& u) {
@@ -1058,58 +821,6 @@ public:
 #ifdef _OPENMP
         }
 #endif
-    }
-
-    void fft(const img_t<std::complex<float> >& o) {
-        static_assert(std::is_same<T, std::complex<float>>::value, "T must be complex float");
-        assert(w == o.w);
-        assert(h == o.h);
-        assert(d == o.d);
-        auto out = reinterpret_cast<fftwf_complex*>(&data[0]);
-        if (!forwardplanf) {
-            img_t<T> tmp(w, h, d);
-            tmp.copy(*this);
-            int n[] = {h, w};
-#ifdef _OPENMP
-#pragma omp critical (fftw)
-#endif
-            if (!(forwardplanf = fftwf_plan_many_dft(2, n, d, out, n, d, 1, out, n, d, 1, FFTW_FORWARD, FFTW_WISDOM_ONLY)))
-                forwardplanf = fftwf_plan_many_dft(2, n, d, out, n, d, 1, out, n, d, 1, FFTW_FORWARD, FFTW_MEASURE);
-
-            copy(tmp);
-        }
-        if (this != &o) {
-            this->copy(o);
-        }
-        fftwf_execute(forwardplanf);
-    }
-
-    void ifft(const img_t<std::complex<float> >& o) {
-        static_assert(std::is_same<T, std::complex<float>>::value, "T must be complex float");
-        assert(w == o.w);
-        assert(h == o.h);
-        assert(d == o.d);
-        auto out = reinterpret_cast<fftwf_complex*>(&data[0]);
-        if (!backwardplanf) {
-            img_t<T> tmp(w, h, d);
-            tmp.copy(*this);
-            int n[] = {h, w};
-#ifdef _OPENMP
-#pragma omp critical (fftw)
-#endif
-            if (!(backwardplanf = fftwf_plan_many_dft(2, n, d, out, n, d, 1, out, n, d, 1, FFTW_BACKWARD, FFTW_WISDOM_ONLY)))
-                backwardplanf = fftwf_plan_many_dft(2, n, d, out, n, d, 1, out, n, d, 1, FFTW_BACKWARD, FFTW_MEASURE);
-            copy(tmp);
-        }
-        float norm = w * h;
-        if (this == &o) {
-            for (auto& x : data) {
-                x /= norm;
-            }
-        } else {
-            this->map(o, [norm](T x){ return x / norm; });
-        }
-        fftwf_execute(backwardplanf);
     }
 
     void fftshift() {
@@ -1300,21 +1011,6 @@ public:
             this->d = d;
             size = w * h * d;
             data.resize(size);
-
-            if (forwardplanf) {
-#ifdef _OPENMP
-#pragma omp critical (fftw)
-#endif
-                fftwf_destroy_plan(forwardplanf);
-                forwardplanf = nullptr;
-            }
-            if (backwardplanf) {
-#ifdef _OPENMP
-#pragma omp critical (fftw)
-#endif
-                fftwf_destroy_plan(backwardplanf);
-                backwardplanf = nullptr;
-            }
         }
     }
 
@@ -1376,7 +1072,8 @@ public:
             }
         }
         d = 1;
-        data.resize(w * h);
+        size = w * h;
+        data.resize(size);
     }
 
     void transpose() {
@@ -1395,103 +1092,36 @@ public:
             }
         }
     }
-
-    void transposeToMatlab() {
-        img_t<T> o(*this);
-#ifdef _OPENMP
-        int available_threads = com.max_thread - omp_get_num_threads();
-        #pragma omp parallel for collapse(3) schedule(static) num_threads(available_threads) if (available_threads > 1)
-#endif
-        for (int y = 0; y < h; y++) {
-            for (int x = 0; x < w; x++) {
-                for (int dd = 0; dd < d; dd++) {
-                    (*this)[y + h * (x + w * dd)] = o(x, y, dd);
-                }
-            }
-        }
-    }
-
-    void transposeFromMatlab() {
-        img_t<T> o(*this);
-#ifdef _OPENMP
-        int available_threads = com.max_thread - omp_get_num_threads();
-        #pragma omp parallel for collapse(3) schedule(static) num_threads(available_threads) if (available_threads > 1)
-#endif
-        for (int y = 0; y < h; y++) {
-            for (int x = 0; x < w; x++) {
-                for (int dd = 0; dd < d; dd++) {
-                    (*this)(x, y, dd) = o[y + h * (x + w * dd)];
-                }
-            }
-        }
-    }
 };
 
 namespace img {
-    template <typename T, typename E>
-    T sum(const E& img) {
+    // Sum of f(value) for all the values of an image or expression
+    template <typename T, typename E, typename F>
+    T sum(const E& img, const F& f) {
         T a(0);
 #ifdef _OPENMP
         int available_threads = com.max_thread - omp_get_num_threads();
         #pragma omp parallel for reduction(+:a) schedule(static) num_threads(available_threads) if (available_threads > 1)
 #endif
         for (int i = 0; i < img.size; i++) {
-            a += img[i];
+            a += f(img[i]);
         }
         return a;
     }
 
     template <typename T, typename E>
+    T sum(const E& img) {
+        return sum<T>(img, [](const auto& v) { return v; });
+    }
+
+    template <typename T, typename E>
     T sumL1(const E& img) {
-        return sum<T>(std::abs(img));
+        return sum<T>(img, [](const auto& v) { return std::abs(v); });
     }
 
     // Frobenius norm
     template <typename T, typename E>
     T sumL2(const E& img) {
-        return std::sqrt(sum<T>(img*img));
+        return std::sqrt(sum<T>(img, [](const auto& v) { return v * v; }));
     }
-
-    // convert an image to YCbCr colorspace (from RGB)
-    template <typename T>
-    void rgb2ycbcr(img_t<T>& out, const img_t<T>& in)
-    {
-        assert(in.d == 3);
-        out.ensure_size(in.w, in.h, in.d);
-
-#ifdef _OPENMP
-        int available_threads = com.max_thread - omp_get_num_threads();
-        #pragma omp parallel for schedule(static) num_threads(available_threads) if (available_threads > 1)
-#endif
-        for (int i = 0; i < out.w*out.h; i++) {
-            T r = in[i*3+0];
-            T g = in[i*3+1];
-            T b = in[i*3+2];
-            out[i*3+0] = 0.299*r + 0.587*g + 0.114*b;
-            out[i*3+1] = (b - out[i*3+0]) * 0.564 + 0.5;
-            out[i*3+2] = (r - out[i*3+0]) * 0.713 + 0.5;
-        }
-    }
-
-    /// convert an image to RGB colorspace (from YCbCr)
-    template <typename T>
-    void ycbcr2rgb(img_t<T>& out, const img_t<T>& in)
-    {
-        assert(in.d == 3);
-        out.ensure_size(in.w, in.h, in.d);
-
-#ifdef _OPENMP
-        int available_threads = com.max_thread - omp_get_num_threads();
-        #pragma omp parallel for schedule(static) num_threads(available_threads) if (available_threads > 1)
-#endif
-        for (int i = 0; i < out.w*out.h; i++) {
-            T y = in[i*3+0];
-            T cb = in[i*3+1];
-            T cr = in[i*3+2];
-            out[i*3+0] = y + 1.403 * (cr - 0.5);
-            out[i*3+1] = y - 0.714 * (cr - 0.5) - 0.344 * (cb - 0.5);
-            out[i*3+2] = y + 1.773 * (cb - 0.5);
-        }
-    }
-};
-
+}

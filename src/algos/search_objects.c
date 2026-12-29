@@ -253,7 +253,7 @@ int parse_catalog_buffer(const gchar *buffer, sky_object_query_args *args) {
 			g_string_append_printf(msg, _(" (aka %s)"), args->item->alias);
 		g_string_append_printf(msg, _(" at coordinates: %s, %s\n"), alpha, delta);
 		gchar *printout = g_string_free(msg, FALSE);
-		siril_log_message(printout);
+		siril_log_message("%s", printout);
 		g_free(printout);
 		g_free(alpha);
 		g_free(delta);
@@ -444,10 +444,10 @@ char *search_in_online_catalogs(sky_object_query_args *args) {
 	 * additionally double single quotes for the ADQL case so the name cannot
 	 * break out of the '...' literal. This also lets legitimate names that
 	 * contain quotes/plus/spaces (e.g. "Barnard's Star", "BD+30 3639") work. */
-	gchar *encoded_name = g_uri_escape_string(name, NULL, FALSE);
+	gchar *encoded_name = siril_url_escape(name);
 	GString *adql = g_string_new(name);
 	g_string_replace(adql, "'", "''", 0);
-	gchar *encoded_adql_name = g_uri_escape_string(adql->str, NULL, FALSE);
+	gchar *encoded_adql_name = siril_url_escape(adql->str);
 	g_string_free(adql, TRUE);
 	switch(args->server) {
 	case QUERY_SERVER_CDS:

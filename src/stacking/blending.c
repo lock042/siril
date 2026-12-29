@@ -58,7 +58,7 @@ void compute_downscaled_mask_size(int rx, int ry, int *rx_out, int *ry_out, doub
 
 // check if we need to create the mask or if it already exists
 static gboolean compute_mask_read_hook(struct generic_seq_args *args, int i) {
-	const gchar *mask_filename = get_sequence_cache_filename(args->seq, i, "cache", "msk", NULL);
+	g_autofree gchar *mask_filename = get_sequence_cache_filename(args->seq, i, "cache", "msk", NULL);
 	if (!mask_filename) {
 		return TRUE;
 	}
@@ -86,10 +86,10 @@ static int compute_mask_compute_mem_limits(struct generic_seq_args *args, gboole
 	*/
 
 	int seqrx = 0, seqry = 0, maskrx = 0, maskry = 0;
-	size_t imgsize = get_max_seq_dimension(args->seq, &seqrx, &seqrx);
+	size_t imgsize = get_max_seq_dimension(args->seq, &seqrx, &seqry);
 	compute_downscaled_mask_size(seqrx, seqry, &maskrx, &maskry, NULL, NULL);
 	size_t memory_per_8b_orig_image = imgsize * sizeof(uint8_t);
-	size_t memory_per_scaled_image = maskrx * maskry * sizeof(float);
+	size_t memory_per_scaled_image = (size_t)maskrx * maskry * sizeof(float);
 	size_t memory_per_scaled_image_8b_opencv = (maskrx + 2) * (maskry + 2) * sizeof(uint8_t);
 	size_t memory_per_scaled_image_32b_opencv = (maskrx + 2) * (maskry + 2) * sizeof(float);
 	MB_per_copies = (memory_per_8b_orig_image + 
@@ -103,9 +103,9 @@ static int compute_mask_compute_mem_limits(struct generic_seq_args *args, gboole
 
 	if (limit > 0) {
 		int thread_limit = MB_avail / required;
-		if (thread_limit > com.max_thread) {
+		if (thread_limit > com.max_thread)
 			thread_limit = com.max_thread;
-		} else limit = thread_limit;
+		limit = thread_limit;
 	}
 
 	if (limit == 0) {
@@ -170,7 +170,7 @@ static int compute_mask_image_hook(struct generic_seq_args *args, int o, int i, 
 	cvDownscaleBlendMask(rx, ry, rx_out, ry_out, buffer8in, buffer32out);
 
 	//we save the mask
-	const gchar *mask_filename = get_sequence_cache_filename(args->seq, i, "cache", "msk", NULL);
+	g_autofree gchar *mask_filename = get_sequence_cache_filename(args->seq, i, "cache", "msk", NULL);
 	if (!mask_filename) {
 		siril_log_debug("failed to create the mask filename");
 		free(buffer8in);

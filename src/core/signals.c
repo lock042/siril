@@ -35,6 +35,7 @@
 #include "core/gui_iface.h"
 #include "core/signals.h"
 #include "core/siril.h"
+#include "io/siril_pythonmodule.h"
 
 #define STACK_DEPTH 256
 
@@ -90,6 +91,27 @@ static void signal_handled(int s) {
 #endif
 	}
 //	undo_flush(); // don't want to add code here. It will freeze on it and never exit.
+	/* On a crash the python venv initialisation may be the thread that
+	 * crashed, and waiting for it in the atexit() handler would turn the crash
+	 * into a hang, so skip the wait.  For a termination request (SIGINT,
+	 * SIGTERM, SIGHUP, SIGQUIT) keep a short wait: exiting with a python child
+	 * mid-launch is what produces the macOS launch-constraint crash reports
+	 * (#2021), and a healthy venv check finishes in about a second. */
+	switch (s) {
+		case SIGSEGV:
+		case SIGFPE:
+		case SIGABRT:
+		case SIGILL:
+#ifndef _WIN32
+		case SIGBUS:
+		case SIGTRAP:
+#endif
+			python_init_limit_exit_wait(0);
+			break;
+		default:
+			python_init_limit_exit_wait(5);
+			break;
+	}
 	exit(EXIT_FAILURE);
 }
 

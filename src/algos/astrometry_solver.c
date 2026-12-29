@@ -35,10 +35,16 @@
 #endif
 
 #include "algos/astrometry_solver.h"
+#include "algos/geometry.h"
 #include "algos/PSF.h"
 #include "algos/siril_wcs.h"
 #include "algos/star_finder.h"
 #include "core/gui_iface.h"
+#include "core/masks.h"
+#include "core/nde/nde_checkpoint.h"
+#include "core/nde/nde_history.h"
+#include "core/nde/nde_script_scope.h"
+#include "core/op_descriptors.h"
 #include "core/processing.h"
 #include "core/proto.h"
 #include "core/siril_log.h"
@@ -46,6 +52,7 @@
 #include "core/undo.h"
 #include "io/gps_parser.h"
 #include "io/image_format_fits.h"
+#include "io/image_format_flis.h"
 #include "io/local_catalogues.h"
 #include "io/path_parse.h"
 #include "io/sequence.h"
@@ -776,19 +783,18 @@ void reframe_wcs(struct wcsprm *wcslib, Homography *H) {
 		return;
 	double pc1_1, pc1_2, pc2_1, pc2_2;
 	point refpointout;
-	pc1_1 = H->h00 * wcslib->pc[0] + H->h01 * wcslib->pc[1];
-	pc1_2 = H->h10 * wcslib->pc[0] + H->h11 * wcslib->pc[1];
-	pc2_1 = H->h00 * wcslib->pc[2] + H->h01 * wcslib->pc[3];
-	pc2_2 = H->h10 * wcslib->pc[2] + H->h11 * wcslib->pc[3];
+	// multiply by the inverse of the linear part of H
+	double det = H->h00 * H->h11 - H->h10 * H->h01;
+	pc1_1 = (H->h11 * wcslib->pc[0] - H->h10 * wcslib->pc[1]) / det;
+	pc1_2 = (H->h00 * wcslib->pc[1] - H->h01 * wcslib->pc[0]) / det;
+	pc2_1 = (H->h11 * wcslib->pc[2] - H->h10 * wcslib->pc[3]) / det;
+	pc2_2 = (H->h00 * wcslib->pc[3] - H->h01 * wcslib->pc[2]) / det;
 	// we go back to cd formulation just to separate back again cdelt and pc
 	double cd[2][2], pc[2][2];
-	double scale_2 = fabs(H->h00 * H->h11 - H->h10 * H->h01);
 	pc[0][0] = pc1_1;
 	pc[0][1] = pc1_2;
 	pc[1][0] = pc2_1;
 	pc[1][1] = pc2_2;
-	wcslib->cdelt[0] /= scale_2;
-	wcslib->cdelt[1] /= scale_2;
 	// we recombine pc and cdelt, and decompose it
 	wcs_pc_to_cd(pc, wcslib->cdelt, cd);
 	wcs_decompose_cd(wcslib, cd);
@@ -886,6 +892,7 @@ gpointer plate_solver(gpointer p) {
 	solve_results solution = { 0 }; // used in the clean-up, init at the beginning
 
 	gboolean rwlocked = FALSE;
+	int undo_err = 0;
 	if (!args->for_sequence) {
 		/* args->fit is the displayed image here: quiesce the lazy-tile
 		 * materialise pool before the writer lock or this starves behind
@@ -1041,7 +1048,15 @@ gpointer plate_solver(gpointer p) {
 	// saving state for undo before modifying fit structure
 	if (!com.script) {
 		const char *undo_str = _("Plate Solve");
-		undo_save_state(args->fit, undo_str);
+		flis_layer_t *lay = flis_layer_get_by_fit(args->fit);
+		if (lay && lay->lmask && args->flip_image && image_is_flipped_from_wcs(solution.wcslib)) {
+			// the mask of the layer will be flipped too
+			flis_layer_props_t props;
+			flis_layer_capture_props(lay, &props);
+			undo_err = undo_save_flis_layer_full(args->fit, lay, lay->lmask, &props, "%s", undo_str);
+		} else {
+			undo_err = undo_save_state(args->fit, undo_str);
+		}
 	}
 	// we copy the solution and update wcsdata
 	if (has_wcs(args->fit))
@@ -1092,7 +1107,18 @@ gpointer plate_solver(gpointer p) {
 	if (args->flip_image && image_is_flipped_from_wcs(args->fit->keywords.wcslib)) {
 		if (args->verbose)
 			siril_log_warning(_("Flipping image and updating astrometry data.\n"));
+		// it goes in the history of the image as a mirror
+		const gboolean record = !args->for_sequence && args->fit == gfit &&
+				!processing_is_reserved_for_replay();
+		if (record)
+			nde_checkpoint_baseline_ensure(args->fit, nde_capture_target_item());
 		fits_flip_top_to_bottom(args->fit);
+		if (args->fit->mask && mirrorx_mask(args->fit->mask, args->fit->rx, args->fit->ry)) {
+			siril_log_error(_("Error mirroring mask\n"));
+			set_mask_active(args->fit, FALSE);
+			free_mask(args->fit->mask);
+			args->fit->mask = NULL;
+		}
 		// code also run in mirrorx:
 		if (!strcmp(args->fit->keywords.row_order, "BOTTOM-UP"))
 			sprintf(args->fit->keywords.row_order, "TOP-DOWN");
@@ -1102,6 +1128,23 @@ gpointer plate_solver(gpointer p) {
 		flip_bottom_up_astrometry_data(args->fit);
 		update_wcsdata_after_ps(args);
 		args->image_flipped = TRUE;
+		flis_layer_t *lay = args->for_sequence ? NULL : flis_layer_get_by_fit(args->fit);
+		if (lay) {
+			flis_stack_writer_lock();
+			mirrorx_lmask(&lay->lmask, args->fit->rx, args->fit->ry);
+			flis_stack_writer_unlock();
+			flis_layer_touch_modified(lay);
+			gui_iface.flis_invalidate_composite();
+		}
+		if (record && nde_script_scope_active() && processing_current_job_from_python()) {
+			nde_script_scope_mark_pixels_dirty();
+		} else if (record) {
+			struct mirror_args mirror = { .x_axis = TRUE };
+			gint64 id = nde_capture_from_descriptor(&op_desc_mirrorx, &mirror,
+					_("Plate Solve: mirror"), NULL, FALSE);
+			if (!com.script && !undo_err)
+				undo_tag_top_nde_record(id);
+		}
 	}
 
 	/* 6. updating header */
@@ -1671,6 +1714,64 @@ gboolean asnet_is_available() {
 	return success;
 }
 
+/* Returns a newly-allocated copy of `path` whose directory component has been
+ * replaced by its 8.3 short (pure-ASCII) form, keeping the original base name.
+ * This lets the cygwin build of solve-field read the file even when the working
+ * directory contains non-ASCII characters (e.g. a national-character Windows
+ * account name), while leaving the base name untouched so the .wcs/.solved
+ * outputs solve-field derives from it keep their expected names.
+ *
+ * Scope/limitations:
+ *  - Only the DIRECTORY is shortened, so a non-ASCII *base name* (possible via a
+ *    non-ASCII image/sequence root in args->filename) is not addressed.
+ *  - Returns NULL if 8.3 short-name generation is disabled on the volume
+ *    (fsutil 8dot3name) or the directory does not exist; the caller then falls
+ *    back to the original long path. On such systems the fix silently no-ops and
+ *    the UTF-8 active-code-page manifest is the remaining backstop. */
+static gchar *asnet_short_dir_path(const gchar *path) {
+	gchar *dir = g_path_get_dirname(path);
+	gchar *base = g_path_get_basename(path);
+	gchar *result = NULL;
+
+	wchar_t *wdir = g_utf8_to_utf16(dir, -1, NULL, NULL, NULL);
+	if (wdir) {
+		DWORD len = GetShortPathNameW(wdir, NULL, 0);
+		if (len > 0) {
+			wchar_t *wshort = g_new(wchar_t, len);
+			if (GetShortPathNameW(wdir, wshort, len) > 0) {
+				gchar *shortdir = g_utf16_to_utf8(wshort, -1, NULL, NULL, NULL);
+				if (shortdir)
+					result = g_build_filename(shortdir, base, NULL);
+				g_free(shortdir);
+			}
+			g_free(wshort);
+		}
+		g_free(wdir);
+	}
+	g_free(dir);
+	g_free(base);
+	if (!result)
+		siril_log_debug("Could not derive a short path for '%s' (8.3 names disabled?); "
+				"using the long path\n", path);
+	return result;
+}
+
+/* Escapes the four characters bash treats specially inside a double-quoted
+ * string, so that a path written as p="<escaped>" in the generated asnet.sh is
+ * read back byte-for-byte and cannot terminate the quote or inject a command
+ * substitution. Every other byte (including the '\' of a Windows path, which
+ * bash leaves alone unless it precedes one of these four) round-trips as-is,
+ * so ordinary paths are written exactly as before. */
+static gchar *asnet_escape_double_quoted(const gchar *s) {
+	GString *out = g_string_sized_new(strlen(s) + 8);
+	for (const gchar *p = s; *p; p++) {
+		if (*p == '"' || *p == '\\' || *p == '$' || *p == '`')
+			g_string_append_c(out, '\\');
+		g_string_append_c(out, *p);
+	}
+	return g_string_free(out, FALSE);
+}
+
 #else
 
 static gchar *siril_get_asnet_bin() {
@@ -1809,11 +1910,23 @@ static int local_asnet_platesolve(psf_star **stars, int nb_stars, struct astrome
 		g_free(command);
 		return SOLVE_ASNET_PROC;
 	}
-	/* Write data to this file  */
-	fprintf(tmpfd, "p=\"%s\"\n", (char*)table_filename);
-	fprintf(tmpfd, "c=\"%s\"\n", (char*)stopfile);
+	/* Write data to this file. Replace the directory component of the input
+	 * table and stop-file paths with their 8.3 short form so that cygwin
+	 * solve-field can open them when com.wd contains non-ASCII characters,
+	 * and escape them so that a path containing a shell metacharacter cannot
+	 * break out of the double-quoted assignment. */
+	gchar *p_short = asnet_short_dir_path(table_filename);
+	gchar *c_short = asnet_short_dir_path(stopfile);
+	gchar *p_quoted = asnet_escape_double_quoted(p_short ? p_short : (char*)table_filename);
+	gchar *c_quoted = asnet_escape_double_quoted(c_short ? c_short : (char*)stopfile);
+	fprintf(tmpfd, "p=\"%s\"\n", p_quoted);
+	fprintf(tmpfd, "c=\"%s\"\n", c_quoted);
 	fprintf(tmpfd, "%s\n", command);
 	fclose(tmpfd);
+	g_free(p_short);
+	g_free(c_short);
+	g_free(p_quoted);
+	g_free(c_quoted);
 	g_free(asnetscript);
 	gchar *asnet_bash = g_build_filename(asnet_shell, "bin", "bash", NULL);
 	memset(sfargs, '\0', sizeof(sfargs));

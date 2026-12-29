@@ -65,7 +65,7 @@ void stack_remap_rigid(const cv::Mat &frame_f32, cv::Mat &buffer_f32,
 
 /* Fractional-shift variant: same accumulate-into-buffer contract, with the
  * fractional part of (shift_y, shift_x) resolved by Lanczos interpolation
- * (cv::warpAffine, translation-only). Shifts within 1e-3 of an integer take
+ * (lanczos4_shift_add). Shifts within 1e-3 of an integer take
  * the exact stack_remap_rigid blit. Destination rows/columns whose sample
  * position would fall outside the frame are clipped and recorded in
  * `border`, like the integer path. `weight` scales the contribution
@@ -211,6 +211,25 @@ StackState stack_prepare_for_blending(const mpp_aps_t &aps,
                                       int num_layers,
                                       const mpp_config_t &cfg,
                                       const std::vector<float> *ap_effective_counts = nullptr);
+
+/* Copy of the shifts with the systematic part of each AP's displacement
+ * removed, laid out like mpp_shifts_t.shifts.
+ *
+ * A correlation peak is displaced when the frame isn't exactly as sharp or
+ * as bright as the reference and the box contains a brightness gradient: next
+ * to a planet's limb or Saturn's rings, by up to several pixels and always in
+ * the same direction. Stacking at these shifts bends the outline of the
+ * planet. The displacements caused by the atmosphere average out to zero over
+ * many frames, relative to the globally aligned average, so whatever mean
+ * displacement is left in the frames stacked at an AP is such an error.
+ *
+ * With few frames the mean of genuine displacements isn't zero: only the part
+ * of it that exceeds what is expected by chance is removed. Pairs without any
+ * measurement are left as they are. */
+std::vector<double> stack_unbiased_shifts(const mpp_shifts_t &shifts,
+                                          const APQualities &apq,
+                                          const std::vector<FrameOffset> &offsets,
+                                          const int *included);
 
 /* Stage B: per-AP per-frame shift compute.
  *

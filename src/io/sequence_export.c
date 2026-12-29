@@ -288,12 +288,13 @@ static gpointer export_sequence(gpointer ptr) {
 			args->filtering_criterion, args->filtering_parameter);
 	filter_descr = describe_filter(args->seq, args->filtering_criterion,
 			args->filtering_parameter);
-	siril_log_message(filter_descr);
+	siril_log_message("%s", filter_descr);
 	g_free(filter_descr);
 
 	if (reglayer != -1 && args->seq->regparam[reglayer]) {
 		if (!test_regdata_is_valid_and_shift(args->seq, reglayer)) {
 			siril_log_error(_("Export has detected registration data with more than simple shifts, this is not supported\n"));
+			retval = -1;
 			goto free_and_reset_progress_bar;
 		}
 		translation_from_H(args->seq->regparam[reglayer][refindex].H, &dxref, &dyref);
@@ -316,8 +317,10 @@ static gpointer export_sequence(gpointer ptr) {
 		stackargs.lite_norm = FALSE;
 
 		// build image indices used by normalization
-		if (stack_fill_list_of_unfiltered_images(&stackargs))
+		if (stack_fill_list_of_unfiltered_images(&stackargs)) {
+			retval = -1;
 			goto free_and_reset_progress_bar;
+		}
 
 		do_normalization(&stackargs);
 		coeff.offset = stackargs.coeff.offset;
@@ -542,6 +545,7 @@ static gpointer export_sequence(gpointer ptr) {
 #endif
 			default:
 				fprintf(stderr, "Case not handled, should not happen.\n");
+				retval = -1;
 				seqwriter_release_memory();
 				goto free_and_reset_progress_bar;
 		}
@@ -563,7 +567,8 @@ free_and_reset_progress_bar:
 	switch (args->output) {
 		case EXPORT_FITSEQ:
 			if (fitseq_file) {
-				fitseq_close_file(fitseq_file);
+				if (fitseq_close_file(fitseq_file) && !retval)
+					retval = -1;
 				free(fitseq_file);
 			}
 			break;
@@ -571,7 +576,8 @@ free_and_reset_progress_bar:
 			if (ser_file) {
 				if (timestamp)
 					ser_convertTimeStamp(ser_file, timestamp);
-				ser_write_and_close(ser_file);
+				if (ser_write_and_close(ser_file) && !retval)
+					retval = -1;
 				free(ser_file);
 			}
 			g_slist_free_full(timestamp, (GDestroyNotify) g_date_time_unref);
@@ -584,7 +590,8 @@ free_and_reset_progress_bar:
 		case EXPORT_WEBM_VP9:
 #ifdef HAVE_FFMPEG
 			if (mp4_file) {
-				mp4_close(mp4_file, aborted);
+				if (mp4_close(mp4_file, aborted) && !retval && !aborted)
+					retval = -1;
 				free(mp4_file);
 			}
 #endif

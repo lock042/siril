@@ -28,7 +28,10 @@
 
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_snapstore.h"
+#include "core/masks.h"
 #include "core/undo.h"
+#include "algos/statistics.h"
+#include "core/icc_profile.h"
 #include "tests/flis_test_helpers.h"
 
 cominfo com;
@@ -479,4 +482,166 @@ Test(flis_undo_gui, snapstore_pre_post_tags_follow_undo_redo) {
 
 	nde_history_attach(NULL);
 	gfit = NULL;
+}
+
+/* The statistics array has one entry per channel.  Undoing from RGB to mono,
+ * and redoing from mono to RGB, must size it for the image it describes. */
+Test(flis_undo_gui, undo_and_redo_across_a_channel_count_change) {
+	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(16, 16, 0.5f), "x");
+	gfit = l->fit;
+	cr_assert_eq(undo_save_state(gfit, "to colour"), 0);
+	cr_assert_not_null(statistics(NULL, -1, gfit, 0, NULL, STATS_MAIN, SINGLE_THREADED));
+	fits_change_depth(gfit, 3);
+	for (int turn = 0; turn < 2; turn++) {
+		for (int c = 0; c < gfit->naxes[2]; c++)
+			free_stats(statistics(NULL, -1, gfit, c, NULL, STATS_MAIN, SINGLE_THREADED));
+		cr_assert_eq(undo_display_data(turn ? REDO : UNDO), 0);
+		cr_assert_eq(gfit->naxes[2], turn ? 3 : 1);
+	}
+	for (int c = 0; c < 3; c++)
+		free_stats(statistics(NULL, -1, gfit, c, NULL, STATS_MAIN, SINGLE_THREADED));
+}
+
+/* A profile conversion of a layered document changes every layer AND the
+ * profile; undo and redo must move both. */
+Test(flis_undo_gui, multi_layer_undo_restores_the_profile) {
+	com.headless = TRUE;	/* no monitor profile to build a display transform for */
+	flis_layer_t *l = flis_test_add_layer(flis_test_make_rgb_fits(4, 4, .5f, .5f, .5f), "x");
+	gfit = l->fit;
+	current_image_set_icc_profile(cmsCreate_sRGBProfile());
+	com.uniq->color_managed = TRUE;
+	cr_assert_eq(undo_save_flis_multi_layer(com.uniq->layers, "convert"), 0);
+	undo_set_top_icc(current_icc_profile(), TRUE);
+	current_image_set_icc_profile(cmsCreateLab4Profile(NULL));
+	cr_assert_eq(undo_display_data(UNDO), 0);
+	cr_assert_eq(cmsGetColorSpace(current_icc_profile()), cmsSigRgbData);
+	cr_assert_eq(undo_display_data(REDO), 0);
+	cr_assert_eq(cmsGetColorSpace(current_icc_profile()), cmsSigLabData);
+}
+
+/* An entry that knows nothing about the profile must leave it alone. */
+Test(flis_undo_gui, undo_of_a_private_copy_keeps_the_profile) {
+	com.headless = TRUE;	/* no monitor profile to build a display transform for */
+	flis_layer_t *l = flis_test_add_layer(flis_test_make_rgb_fits(4, 4, .5f, .5f, .5f), "x");
+	gfit = l->fit;
+	current_image_set_icc_profile(cmsCreate_sRGBProfile());
+	com.uniq->color_managed = TRUE;
+	fits copy = { 0 };
+	cr_assert_eq(copyfits(gfit, &copy, CP_ALLOC | CP_COPYA | CP_FORMAT, -1), 0);
+	cr_assert_eq(undo_save_state_for_layer(&copy, l->item_id, "op"), 0);
+	clearfits(&copy);
+	cr_assert_eq(undo_display_data(UNDO), 0);
+	cr_assert_not_null(current_icc_profile());
+	cr_assert(com.uniq->color_managed);
+}
+
+/* A canvas rotation resizes locked layers too.  Undoing it must give the mask
+ * back with the pixels: the lock is no reason to keep the resized one. */
+Test(flis_undo_gui, undo_restores_the_mask_of_a_locked_layer) {
+	com.headless = TRUE;	/* no monitor profile to build a display transform for */
+	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(16, 16, .5f), "x");
+	gfit = l->fit;
+	cr_assert_eq(flis_layer_set_lmask(l, flis_test_make_const_lmask(16, 16, 8, 0.5)), 0);
+	l->locked = TRUE;
+	cr_assert_eq(undo_save_flis_multi_layer(com.uniq->layers, "rotate"), 0);
+
+	fits *small = flis_test_make_mono_fits(8, 8, .25f);
+	fits_swap_image_data(l->fit, small);
+	clearfits(small); free(small);
+	layermask_free(l->lmask);
+	l->lmask = flis_test_make_const_lmask(8, 8, 8, 1.0);
+
+	for (int turn = 0; turn < 2; turn++) {
+		cr_assert_eq(undo_display_data(turn ? REDO : UNDO), 0);
+		const size_t want = turn ? 8 : 16;
+		cr_assert_eq(l->fit->rx, want);
+		cr_assert_not_null(l->lmask);
+		cr_assert_eq(l->lmask->w, want, "turn %d: mask is %zu wide", turn, l->lmask->w);
+		cr_assert_eq(l->lmask->h, want);
+		cr_assert_eq(((uint8_t *)l->lmask->data)[0], turn ? 255 : 128);
+		cr_assert(l->locked);
+	}
+}
+
+/* An entry holding only pixels, saved before the layer was replaced by an
+ * image of another size, cannot bring back a mask: none may remain that does
+ * not fit. */
+Test(flis_undo_gui, undo_leaves_no_mask_of_the_wrong_size) {
+	com.headless = TRUE;
+	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(16, 16, .5f), "x");
+	gfit = l->fit;
+	cr_assert_eq(undo_save_state(gfit, "script"), 0);
+	fits *small = flis_test_make_mono_fits(8, 8, .25f);
+	fits_swap_image_data(l->fit, small);
+	clearfits(small); free(small);
+	cr_assert_eq(flis_layer_set_lmask(l, flis_test_make_const_lmask(8, 8, 8, 1.0)), 0);
+	cr_assert_eq(undo_display_data(UNDO), 0);
+	cr_assert_eq(l->fit->rx, 16u);
+	cr_assert_null(l->lmask);
+}
+
+/* The keywords that geometry operations change must follow the pixels, in each
+ * flavour of entry that restores them: an entry that didn't record them would
+ * clear them. */
+static void set_geometry_keywords(fits *fit, int binning, const char *pattern, const char *order) {
+	fit->keywords.pixel_size_x = fit->keywords.pixel_size_y = 3.76 * binning;
+	fit->keywords.binning_x = fit->keywords.binning_y = binning;
+	fit->keywords.bayer_xoffset = binning - 1;
+	strcpy(fit->keywords.bayer_pattern, pattern);
+	strcpy(fit->keywords.row_order, order);
+	fit->mask_active = binning == 1;
+}
+
+static void check_geometry_keywords(const fits *fit, int binning, const char *pattern, const char *order) {
+	cr_expect_float_eq(fit->keywords.pixel_size_x, 3.76 * binning, 1e-9);
+	cr_expect_float_eq(fit->keywords.pixel_size_y, 3.76 * binning, 1e-9);
+	cr_expect_eq(fit->keywords.binning_x, binning);
+	cr_expect_eq(fit->keywords.binning_y, binning);
+	cr_expect_eq(fit->keywords.bayer_xoffset, binning - 1);
+	cr_expect_str_eq(fit->keywords.bayer_pattern, pattern);
+	cr_expect_str_eq(fit->keywords.row_order, order);
+	cr_expect_eq(fit->mask_active, binning == 1);
+}
+
+static void check_keywords_undo_redo(flis_layer_t *l) {
+	set_geometry_keywords(l->fit, 2, "GRBG", "BOTTOM-UP");
+	cr_assert_eq(undo_display_data(UNDO), 0);
+	check_geometry_keywords(l->fit, 1, "RGGB", "TOP-DOWN");
+	cr_assert_eq(undo_display_data(REDO), 0);
+	check_geometry_keywords(l->fit, 2, "GRBG", "BOTTOM-UP");
+}
+
+Test(flis_undo_gui, full_layer_undo_restores_the_keywords) {
+	com.headless = TRUE;
+	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(8, 8, .5f), "x");
+	gfit = l->fit;
+	set_geometry_keywords(l->fit, 1, "RGGB", "TOP-DOWN");
+	flis_layer_props_t props;
+	flis_layer_capture_props(l, &props);
+	cr_assert_eq(undo_save_flis_layer_full(l->fit, l, NULL, &props, "mirror"), 0);
+	check_keywords_undo_redo(l);
+}
+
+Test(flis_undo_gui, multi_layer_undo_restores_the_keywords) {
+	com.headless = TRUE;
+	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(8, 8, .5f), "x");
+	gfit = l->fit;
+	set_geometry_keywords(l->fit, 1, "RGGB", "TOP-DOWN");
+	cr_assert_eq(undo_save_flis_multi_layer(com.uniq->layers, "canvas"), 0);
+	check_keywords_undo_redo(l);
+}
+
+Test(flis_undo_gui, mask_undo_restores_its_activation) {
+	com.headless = TRUE;
+	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(8, 8, .5f), "x");
+	gfit = l->fit;
+	cr_assert_eq(undo_save_processing_mask(l->fit, "mask"), 0);
+	cr_assert_eq(mask_create_test(l->fit, 8), 0);
+	set_mask_active(l->fit, TRUE);
+	cr_assert_eq(undo_display_data(UNDO), 0);
+	cr_expect_null(l->fit->mask);
+	cr_expect_not(l->fit->mask_active);
+	cr_assert_eq(undo_display_data(REDO), 0);
+	cr_expect_not_null(l->fit->mask);
+	cr_expect(l->fit->mask_active);
 }

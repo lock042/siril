@@ -24,6 +24,11 @@ int find_linked_midtones_balance_default(fits *fit, struct mtf_params *result); 
 
 void apply_unlinked_mtf_to_fits(fits *from, fits *to, struct mtf_params *params);
 int find_unlinked_midtones_balance(fits *fit, float shadows_clipping, float target_bg, struct mtf_params *results);
+/* The same, linked or not, for what is only displayed: the image is measured in a
+ * single pass, unless its statistics are known already.  They are not added to
+ * the image. */
+int find_midtones_balance_for_display(fits *fit, gboolean linked, float shadows_clipping,
+		float target_bg, struct mtf_params *results);
 int find_unlinked_midtones_balance_default(fits *fit, struct mtf_params *results);
 
 /* Forward declaration so the parameter tag has file scope. */

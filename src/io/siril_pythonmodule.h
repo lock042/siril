@@ -280,7 +280,7 @@ typedef struct {
 int execute_python_script(gchar* script_name, gboolean from_file, gboolean sync, gchar** argv_script, gboolean is_temp_file, gboolean from_cli, gboolean debug_mode, gboolean for_replay);
 gboolean send_response(Connection *conn, uint8_t status, const void* data, uint32_t length);
 shared_memory_info_t* handle_pixeldata_request(Connection *conn, fits *fit, rectangle region, gboolean as_preview, gboolean linked);
-gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* payload, size_t payload_length);
+gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* payload, size_t payload_length, gboolean answer_success);
 gboolean handle_set_image_mask_request(Connection *conn, fits *fit, incoming_image_info_t* info);
 siril_plot_data* unpack_plot_data(const uint8_t* buffer, size_t buffer_size);
 gboolean handle_plot_request(Connection* conn, const incoming_image_info_t* info);
@@ -293,6 +293,7 @@ gboolean handle_save_image_file_request(Connection *conn, const char* payload, s
 void cleanup_shm_allocation(Connection *conn, const char* shm_name);
 shared_memory_info_t* handle_rawdata_request(Connection *conn, void* data, size_t total_bytes);
 void initialize_python_venv_in_thread();
+void python_init_limit_exit_wait(guint seconds);
 void shutdown_python_communication(CommunicationState *commstate);
 void rebuild_venv();
 gboolean pyc_matches_magic(const char *pyc_path, const char *expected_hex_magic);

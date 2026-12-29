@@ -127,8 +127,17 @@ Test(nde_serializers, rotation_roundtrip) {
 	cr_assert_eq(out->interpolation, in.interpolation);
 	cr_assert_eq(out->cropped, in.cropped);
 	cr_assert_eq(out->clamp, in.clamp);
+	cr_assert(!out->whole);
 	FREE_VIA_DESTRUCTOR(out);
 	CHECK_MALFORMED(&op_desc_rotation, blob);
+	g_free(blob);
+
+	in.whole = TRUE;
+	blob = op_desc_rotation.serialize(&in);
+	out = op_desc_rotation.deserialize(blob, op_desc_rotation.version);
+	cr_assert_not_null(out);
+	cr_assert(out->whole);
+	FREE_VIA_DESTRUCTOR(out);
 	g_free(blob);
 }
 
@@ -1949,8 +1958,29 @@ Test(nde_serializers, mask_from_stars_roundtrip) {
 	cr_assert(memcmp(&out->feather, &in.feather, sizeof(float)) == 0);
 	cr_assert_eq(out->invert, in.invert);
 	cr_assert_eq(out->bitdepth, in.bitdepth);
+	cr_assert(!out->star_auto && !out->stars_blob);
 	FREE_VIA_DESTRUCTOR(out);
 	CHECK_MALFORMED(&op_desc_mask_from_stars, blob);
+	g_free(blob);
+
+	/* the stars used: a list, or how they were detected */
+	in.stars_blob = "10,20,0.5,3,3,0,0,0:30,40,0.5,3,3,0,0,0";
+	blob = op_desc_mask_from_stars.serialize(&in);
+	out = op_desc_mask_from_stars.deserialize(blob, op_desc_mask_from_stars.version);
+	cr_assert_not_null(out);
+	cr_assert_str_eq(out->stars_blob, in.stars_blob);
+	FREE_VIA_DESTRUCTOR(out);
+	g_free(blob);
+	in.star_auto = TRUE;
+	in.star_conf.sigma = 1.25;
+	in.star_conf.radius = 7;
+	blob = op_desc_mask_from_stars.serialize(&in);
+	out = op_desc_mask_from_stars.deserialize(blob, op_desc_mask_from_stars.version);
+	cr_assert_not_null(out);
+	cr_assert(out->star_auto && !out->stars_blob);
+	cr_assert_float_eq(out->star_conf.sigma, 1.25, 1e-9);
+	cr_assert_eq(out->star_conf.radius, 7);
+	FREE_VIA_DESTRUCTOR(out);
 	g_free(blob);
 }
 
@@ -2369,6 +2399,51 @@ Test(nde_serializers, deconvolve_carries_the_kernel_it_used) {
 	g_free(blob);
 }
 
+Test(nde_serializers, deconvolve_records_all_its_options) {
+	const op_descriptor *op = op_descriptor_by_id("filters.deconvolve");
+	float kernel[9] = { 0.f, 0.f, 0.f, 0.f, 1.f };
+	estk_data in = { .eff_kernel = kernel, .eff_ks = 3, .eff_kchans = 1,
+		.regtype = REG_WAVELET_GRAD, .independent_channels = TRUE, .auto_alpha = TRUE,
+		.noise_threshold = 1.75f, .keep_flux = TRUE, .protect_stars = TRUE,
+		.stopcriterion_active = 1, .stopcriterion = 0.25f };
+	gchar *blob = op->serialize(&in);
+	estk_data *out = op->deserialize(blob, op->version);
+	cr_assert_not_null(out);
+	cr_expect_eq(out->regtype, REG_WAVELET_GRAD);
+	cr_expect(out->independent_channels);
+	cr_expect(out->auto_alpha);
+	cr_expect(out->keep_flux);
+	cr_expect(out->protect_stars);
+	cr_expect_eq(out->noise_threshold, 1.75f);
+	cr_expect_eq(out->stopcriterion_active, 1);
+	cr_expect_eq(out->stopcriterion, 0.25f);
+	free_estk_data(out);
+
+	/* a PSF that varies must not be replaced by its average */
+	const char *bad_fields[] = { "", "AAAA", "AAAAAAAAAAAAAAAAAAAAAA==" };
+	for (guint i = 0; i < G_N_ELEMENTS(bad_fields); i++) {
+		gchar *bad = g_strdup_printf("%s;field=%s", blob, bad_fields[i]);
+		cr_expect_null(op->deserialize(bad, op->version), "field %u", i);
+		g_free(bad);
+	}
+	g_free(blob);
+}
+
+/* Records from before the overhaul: 1 was the Frobenius norm of the Hessian,
+ * and one kernel for a colour image meant its luminance */
+Test(nde_serializers, deconvolve_reads_the_first_version) {
+	const op_descriptor *op = op_descriptor_by_id("filters.deconvolve");
+	estk_data *out = op->deserialize("kernel_ks=1;kernel_kchans=1;kernel=AACAPw==;regtype=1;"
+			"stopcriterion=0.002;stopcriterion_active=1;finaliters=10", 1);
+	cr_assert_not_null(out);
+	cr_expect_eq(out->regtype, REG_FH_GRAD);
+	cr_expect_not(out->independent_channels);
+	cr_expect_not(out->protect_stars);
+	cr_expect_eq(out->stopcriterion_active, 0);
+	cr_expect_eq(out->finaliters, 10);
+	free_estk_data(out);
+}
+
 Test(nde_serializers, a_deconvolution_without_a_kernel_is_not_replayable) {
 	const op_descriptor *op = op_descriptor_by_id("filters.deconvolve");
 	cr_assert_not_null(op);
@@ -2521,4 +2596,42 @@ Test(nde_serializers, group_calibration_keeps_its_nested_pcc_blob) {
 	nde_joint_group_calib_data_free(out);
 	g_free(blob);
 	nde_joint_group_calib_data_free(in);
+}
+
+/* A count or size read from a file indexes fixed arrays and sizes buffers. */
+Test(nde_serializers, out_of_range_sizes_are_refused) {
+	const op_descriptor *op = op_descriptor_by_id("wavelets.atrous");
+	struct atrous_data d = { 0 };
+	d.nbr_plan = 7;
+	gchar *good = op->serialize(&d);
+	gpointer p = op->deserialize(good, op->version);
+	cr_assert_not_null(p, "seven planes are the most there are");
+	free(p);
+	const char *bad_plans[] = { "nbr_plan=0;", "nbr_plan=8;", "nbr_plan=100000;" };
+	cr_assert_not_null(strstr(good, "nbr_plan=7;"), "fixture: %s", good);
+	for (guint i = 0; i < G_N_ELEMENTS(bad_plans); i++) {
+		GString *bad = g_string_new(good);
+		g_string_replace(bad, "nbr_plan=7;", bad_plans[i], 1);
+		cr_assert_null(op->deserialize(bad->str, op->version), "%s", bad_plans[i]);
+		g_string_free(bad, TRUE);
+	}
+	g_free(good);
+
+	op = op_descriptor_by_id("filters.deconvolve");
+	estk_data e = { 0 };
+	float kernel[9] = { 0.f, 0.f, 0.f, 0.f, 1.f };
+	e.eff_kernel = kernel;
+	e.eff_ks = 3;
+	e.eff_kchans = 1;
+	good = op->serialize(&e);
+	cr_assert_not_null(strstr(good, "kernel_ks=3"), "fixture: %s", good);
+	/* 2^31 squared, times 4 bytes, wraps to 0 in 64 bits */
+	const char *bad_sizes[] = { "kernel_ks=2147483648", "kernel_ks=0", "kernel_ks=-3" };
+	for (guint i = 0; i < G_N_ELEMENTS(bad_sizes); i++) {
+		GString *bad = g_string_new(good);
+		g_string_replace(bad, "kernel_ks=3", bad_sizes[i], 1);
+		cr_assert_null(op->deserialize(bad->str, op->version), "%s", bad_sizes[i]);
+		g_string_free(bad, TRUE);
+	}
+	g_free(good);
 }

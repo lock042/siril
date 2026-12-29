@@ -31,8 +31,10 @@
  */
 
 #include <stdio.h>
+#include <string.h>
 
 #include "core/gui_iface.h"
+#include "core/siril.h"
 
 /* ── Stub implementations ─────────────────────────────────────────────────── */
 
@@ -96,7 +98,11 @@ static gboolean stub_is_dialog_open(void) { return FALSE; }
 static void stub_redraw_image(SirilRedrawType remap)       { (void)remap; }
 static void stub_redraw_image_async(SirilRedrawType remap) { (void)remap; }
 static void stub_redraw_image_sync(SirilRedrawType remap)  { (void)remap; }
-static void stub_delete_selection(void) {}
+static void stub_delete_selection(void) {
+	g_mutex_lock(&com.mutex);
+	memset(&com.selection, 0, sizeof(rectangle));
+	g_mutex_unlock(&com.mutex);
+}
 static void stub_queue_redraw_mask(gboolean remap_tints) { (void)remap_tints; }
 
 static void stub_on_sequence_opened(void) {}
@@ -187,7 +193,6 @@ static void stub_update_disk_space(gint64 space_bytes, const char *label_id) {
 static void stub_update_mask_enable(gboolean state) { (void)state; }
 static void stub_set_display_range(int lo, int hi) { (void)lo; (void)hi; }
 static void stub_check_gaia_status(void) {}
-static void stub_trigger_gaia_check(void) {}
 
 /* Steps 5.11–5.15 */
 static void stub_remap_all_vports(void) {}
@@ -419,7 +424,6 @@ SirilGuiInterface gui_iface = {
 	.update_mask_enable          = stub_update_mask_enable,
 	.set_display_range           = stub_set_display_range,
 	.check_gaia_status           = stub_check_gaia_status,
-	.trigger_gaia_check          = stub_trigger_gaia_check,
 	.remap_all_vports            = stub_remap_all_vports,
 	.drop_lazy_tile_textures     = stub_drop_lazy_tile_textures,
 	.quit_application            = stub_quit_application,

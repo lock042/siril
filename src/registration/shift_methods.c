@@ -295,8 +295,7 @@ int register_shift_dft(struct registration_args *args) {
 			fftwf_free(out2);
 		} else {
 			//report_fits_error(ret, error_buffer);
-			args->seq->regparam[args->layer] = NULL;
-			free(current_regdata);
+			// the other threads still use the registration data, it's freed below
 			abort = ret = 1;
 			continue;
 		}

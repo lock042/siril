@@ -71,7 +71,9 @@ gboolean nde_composite_is_op(const char *op_id) {
 /* Only the LAYER mask: the compositor reads lay->lmask and never fit->mask,
  * which restricts operations rather than compositing. */
 static gboolean layer_is_masked(const flis_layer_t *lay) {
-	return lay->lmask && lay->lmask_active && lay->lmask->data;
+	return lay->lmask && lay->lmask_active && lay->lmask->data &&
+	       lay->lmask->w == (size_t)lay->fit->rx &&
+	       lay->lmask->h == (size_t)lay->fit->ry;
 }
 
 /* A layer mask as the mono fits the checkpoint store keeps.  layermask_t and
@@ -130,14 +132,10 @@ static nde_composite_state *state_from_layers(GSList *layers, gboolean raw_first
 		flis_layer_t *lay = l->data;
 		if (!lay)
 			continue;
-		/* A mask on the raw-painted first input is not applied — that is what
-		 * raw means — so it does not participate in the render (was_masked
-		 * stays FALSE).  Its item id is still recorded and its copy stored so
-		 * that UNDOING the composite can put the pre-merge mask back
-		 * (nde_composite_undo_execute); records written before this carry no
-		 * id for it and restore that layer maskless, as they always did. */
-		gboolean has_mask = layer_is_masked(lay);
-		gboolean masked = has_mask && !(idx == 0 && raw_first);
+		/* Raw painting ignores the first input's blend mode and opacity, not its
+		 * mask.  Merge records written before that was so say was_masked FALSE
+		 * for a masked first input, and still replay as they were made. */
+		gboolean masked = layer_is_masked(lay);
 		nde_composite_input in = {
 			.item_id    = lay->item_id,
 			.name       = g_strdup(lay->layer_name ? lay->layer_name : ""),
@@ -155,7 +153,7 @@ static nde_composite_state *state_from_layers(GSList *layers, gboolean raw_first
 			.was_masked = masked,
 			/* flis_layer_lmask_id hands out an id on first use, so ask for one
 			 * only when the mask is going to be stored under it. */
-			.mask_item_id = has_mask ? flis_layer_lmask_id(lay) : 0,
+			.mask_item_id = masked ? flis_layer_lmask_id(lay) : 0,
 		};
 		g_array_append_val(st->inputs, in);
 	}

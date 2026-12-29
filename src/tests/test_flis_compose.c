@@ -210,6 +210,152 @@ Test(flis_compose, blend_chroma_takes_colour_from_top_and_luma_from_base) {
 	clearfits(out); free(out);
 }
 
+/* ---- the same modes over a whole image -----------------------------------
+ * The kernel works on several pixels at a time, picks between the branches of
+ * each formula without branching and handles the end of a row separately, so
+ * one colour in a 2x2 image says little.  Here every pixel has other colours,
+ * among them the values where the formulas switch branch or divide by 0. */
+#define VW 77
+#define VH 9
+
+static float varied(int i, int salt) {
+	static const float special[] = { 0.f, 1.f, 0.5f, 0.25f, 1e-7f, 0.75f };
+	const unsigned v = (unsigned)(i * 7919 + salt * 104729) * 2654435761u;
+	const unsigned pick = (v >> 8) % 24;
+	return pick < G_N_ELEMENTS(special) ? special[pick] : (float)(v >> 16) / 65535.f;
+}
+
+static fits *varied_fits(int salt) {
+	fits *f = flis_test_make_rgb_fits(VW, VH, 0.f, 0.f, 0.f);
+	for (int i = 0; i < VW * VH; i++) {
+		for (int c = 0; c < 3; c++)
+			f->fpdata[c][i] = varied(i, salt + c);
+		if (i % 19 == 0)      /* no data */
+			f->fpdata[0][i] = f->fpdata[1][i] = f->fpdata[2][i] = 0.f;
+		else if (i % 23 == 0) /* grey: no hue */
+			f->fpdata[1][i] = f->fpdata[2][i] = f->fpdata[0][i];
+	}
+	return f;
+}
+
+static float ref_c01(float v) { return v > 0.f ? (v < 1.f ? v : 1.f) : 0.f; }
+static float ref_dodge_pure(float s, float d) { return s >= 1.f ? 1.f : fminf(d / (1.f - s), 1.f); }
+static float ref_burn_pure(float s, float d)  { return s <= 0.f ? 0.f : 1.f - fminf((1.f - d) / s, 1.f); }
+
+static void ref_pixel(flis_blend_mode_t mode, float a, const float s[3],
+                      const float d[3], float o[3]) {
+	static const float w[3] = { 0.2126f, 0.7152f, 0.0722f };
+	float (*fn)(float, float) = NULL;
+	switch (mode) {
+		case FLIS_BLEND_NORMAL:      fn = ref_normal; break;
+		case FLIS_BLEND_MULTIPLY:    fn = ref_multiply; break;
+		case FLIS_BLEND_SCREEN:      fn = ref_screen; break;
+		case FLIS_BLEND_OVERLAY:     fn = ref_overlay; break;
+		case FLIS_BLEND_SOFT_LIGHT:  fn = ref_soft_light; break;
+		case FLIS_BLEND_HARD_LIGHT:  fn = ref_hard_light; break;
+		case FLIS_BLEND_COLOR_DODGE: fn = ref_dodge_pure; break;
+		case FLIS_BLEND_COLOR_BURN:  fn = ref_burn_pure; break;
+		case FLIS_BLEND_DARKEN:      fn = ref_darken; break;
+		case FLIS_BLEND_LIGHTEN:     fn = ref_lighten; break;
+		case FLIS_BLEND_DIFFERENCE:  fn = ref_difference; break;
+		case FLIS_BLEND_EXCLUSION:   fn = ref_exclusion; break;
+		default: break;
+	}
+	if (fn) {
+		for (int c = 0; c < 3; c++)
+			o[c] = ref_c01(fn(s[c], d[c]) * a + d[c] * (1.f - a));
+		return;
+	}
+	const float ls = w[0] * s[0] + w[1] * s[1] + w[2] * s[2];
+	const float ld = w[0] * d[0] + w[1] * d[1] + w[2] * d[2];
+	if (mode == FLIS_BLEND_CHROMA) {
+		for (int c = 0; c < 3; c++) {
+			const float b = ls < 1e-6f ? d[c] : ref_c01(s[c] * ld / ls);
+			o[c] = ref_c01(b * a + d[c] * (1.f - a));
+		}
+		return;
+	}
+	float sh, ss, sl, dh, ds, dl;
+	ref_rgb_to_hsl(s, &sh, &ss, &sl);
+	ref_rgb_to_hsl(d, &dh, &ds, &dl);
+	if (mode == FLIS_BLEND_HUE || mode == FLIS_BLEND_COLOR) {
+		float step = sh - dh;
+		if (step > 0.5f) step -= 1.f;
+		if (step < -0.5f) step += 1.f;
+		dh += step * a;
+		dh -= floorf(dh);
+	}
+	if (mode == FLIS_BLEND_SATURATION || mode == FLIS_BLEND_COLOR)
+		ds += (ss - ds) * a;
+	if (mode == FLIS_BLEND_LUMINOSITY)
+		dl += (sl - dl) * a;
+	ref_hsl_to_rgb(dh, ds, dl, o);
+}
+
+static void check_whole_image(flis_blend_mode_t mode, float opacity, gboolean masked) {
+	fits *base = varied_fits(1), *top = varied_fits(11);
+	flis_test_add_layer(base, "base");
+	flis_layer_t *lay = flis_test_add_layer(top, "top");
+	flis_layer_set_blend_mode(lay, mode);
+	flis_layer_set_opacity(lay, opacity);
+	if (masked) {
+		lay->lmask = flis_test_make_const_lmask(VW, VH, 32, 0.);
+		for (int i = 0; i < VW * VH; i++)
+			((float *)lay->lmask->data)[i] = varied(i, 31);
+		lay->lmask_active = TRUE;
+	}
+	fits *out = flis_render_layers(com.uniq->layers);
+	cr_assert_not_null(out);
+	for (int i = 0; i < VW * VH; i++) {
+		float s[3], d[3], o[3];
+		for (int c = 0; c < 3; c++) {
+			s[c] = top->fpdata[c][i];
+			d[c] = base->fpdata[c][i];
+		}
+		float a = s[0] + s[1] + s[2] > 0.f ? opacity : 0.f;
+		if (masked)
+			a *= varied(i, 31);
+		ref_pixel(mode, a, s, d, o);
+		for (int c = 0; c < 3; c++)
+			cr_assert_float_eq(out->fpdata[c][i], o[c], 2e-4,
+			                   "mode %d opacity %g mask %d pixel %d channel %d "
+			                   "(%g,%g,%g over %g,%g,%g): got %g, expected %g",
+			                   (int)mode, opacity, masked, i, c, s[0], s[1], s[2],
+			                   d[0], d[1], d[2], out->fpdata[c][i], o[c]);
+	}
+	clearfits(out); free(out);
+	flis_free_layers(com.uniq);
+}
+
+Test(flis_compose, every_mode_over_a_whole_image) {
+	for (int mode = FLIS_BLEND_NORMAL; mode <= FLIS_BLEND_CHROMA; mode <<= 1) {
+		check_whole_image(mode, 1.f, FALSE);
+		check_whole_image(mode, 0.6f, FALSE);
+		check_whole_image(mode, 0.8f, TRUE);
+	}
+}
+
+/* A stretch can leave values outside of [0,1], and a division a NaN: neither
+ * may reach the screen or a flattened file as something else than a colour. */
+Test(flis_compose, no_mode_lets_a_wild_value_through) {
+	for (int mode = FLIS_BLEND_NORMAL; mode <= FLIS_BLEND_CHROMA; mode <<= 1) {
+		fits *base = varied_fits(1), *top = varied_fits(11);
+		for (int i = 0; i < VW * VH; i++) {
+			base->fpdata[i % 3][i] = i % 5 ? 3.f * varied(i, 41) - 1.f : base->fpdata[i % 3][i];
+			top->fpdata[(i + 1) % 3][i] = i % 7 ? 3.f * varied(i, 42) - 1.f : NAN;
+		}
+		flis_test_add_layer(base, "base");
+		flis_layer_set_blend_mode(flis_test_add_layer(top, "top"), mode);
+		fits *out = flis_render_layers(com.uniq->layers);
+		cr_assert_not_null(out);
+		for (int i = 0; i < 3 * VW * VH; i++)
+			cr_assert(out->fdata[i] >= 0.f && out->fdata[i] <= 1.f,
+			          "mode %d value %d: %g", mode, i, out->fdata[i]);
+		clearfits(out); free(out);
+		flis_free_layers(com.uniq);
+	}
+}
+
 /* Opacity test: at opacity=0 the composite equals the base; at opacity=1
  * it equals the per-mode blend formula; intermediate values are a linear
  * Porter-Duff interpolation between the two. */
@@ -325,10 +471,11 @@ Test(flis_compose, group_bottom_member_opacity_applies) {
 	fits *out = flis_render_layers(sorted);
 	g_slist_free(sorted);
 	cr_assert_not_null(out);
-	/* sub-composite = white x 0.5 = 0.5; group paints it NORMAL over the
-	 * base at group opacity 1.0 → 0.5.  The old path rendered the member
-	 * fully opaque (1.0). */
-	cr_assert_float_eq(out->fpdata[0][0], 0.5f, 1e-4,
+	/* The group holds white at alpha 0.5, so half the base shows through:
+	 * 0.5 * 1.0 + 0.5 * 0.2 = 0.6, the same as the layer without a group.
+	 * Treating the group composite as opaque gave 0.5: the member faded to
+	 * black instead of to what is below the group. */
+	cr_assert_float_eq(out->fpdata[0][0], 0.6f, 1e-4,
 	                   "bottom group member's opacity must apply inside the group");
 	free(out->fdata); free(out);
 }
@@ -520,4 +667,31 @@ Test(flis_compose, passthrough_group) {
 	grp->opacity = 1.f;
 	grp->visible = FALSE;
 	cr_assert_null(flis_compose_passthrough_layer(com.uniq->layers, NULL));
+}
+
+/* A hidden bottom member must not take the rest of its group with it. */
+Test(flis_compose, group_with_hidden_bottom_member_still_shows) {
+	flis_test_add_layer(flis_test_make_rgb_fits(2, 2, 0.2f, 0.2f, 0.2f), "base");
+	flis_layer_t *lo = flis_test_add_layer(flis_test_make_rgb_fits(2, 2, 1.f, 1.f, 1.f), "lo");
+	flis_layer_t *up = flis_test_add_layer(flis_test_make_rgb_fits(2, 2, 0.7f, 0.7f, 0.7f), "up");
+	flis_group_t *g = flis_group_add("g");
+	g->blend_mode = FLIS_BLEND_NORMAL;
+	lo->group_id = up->group_id = g->item_id;
+	lo->visible = FALSE;
+	fits *out = flis_render_layers(com.uniq->layers);
+	cr_assert_not_null(out);
+	cr_assert_float_eq(out->fpdata[0][0], 0.7f, 1e-4);
+	clearfits(out); free(out);
+}
+
+/* The mask buffer is indexed with the layer's dimensions: one of another size
+ * is left out instead of being read out of bounds. */
+Test(flis_compose, layer_mask_of_another_size_is_ignored) {
+	flis_layer_t *l = flis_test_add_layer(flis_test_make_rgb_fits(32, 32, 0.5f, 0.5f, 0.5f), "l");
+	l->lmask = flis_test_make_const_lmask(4, 4, 8, 0.0);
+	l->lmask_active = TRUE;
+	fits *out = flis_render_layers(com.uniq->layers);
+	cr_assert_not_null(out);
+	cr_assert_float_eq(out->fpdata[0][32 * 32 - 1], 0.5f, 1e-4);
+	clearfits(out); free(out);
 }

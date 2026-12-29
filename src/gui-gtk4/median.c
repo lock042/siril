@@ -131,24 +131,60 @@ static void fill_median_params_from_gui(struct median_filter_data *params, gbool
 }
 
 void median_roi_callback(void) {
+	if (!siril_preview_stop())
+		return;
 	gtk_widget_set_visible(median_roi_preview_btn, gui.roi.active);
 	copy_backup_to_gfit();
+	notify_gfit_data_modified();
 	gfit_modified_update_gui();
 }
 
-static gboolean median_apply_idle(gpointer p) {
-	struct generic_img_args *args = (struct generic_img_args *)p;
-	stop_processing_thread();
-	if (args->retval == 0) {
-		copy_gfit_to_backup();
-		gfit_modified_update_gui();
+static int median_process_with_worker(gboolean for_preview) {
+	struct median_filter_data *params = calloc(1, sizeof(struct median_filter_data));
+	if (!params) {
+		PRINT_ALLOC_ERR;
+		return 1;
 	}
-	free_generic_img_args(args);
-	median_close();
-	return FALSE;
+	fill_median_params_from_gui(params, for_preview);
+
+	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
+	if (!args) {
+		PRINT_ALLOC_ERR;
+		free(params);
+		return 1;
+	}
+
+	/* Always gfit.  A ROI is a preview scope, never an edit scope: the
+	 * worker decides on its own whether this run is region-scoped, from
+	 * for_preview (set by the dedicated preview button) and the descriptor.
+	 *
+	 * Apply therefore always reaches the worker with fit == gfit (use_swap),
+	 * where the worker itself saves undo, captures the NDE record and logs
+	 * through median_log_hook. */
+	args->fit = params->fit;
+	args->op = &op_desc_median;
+	args->idle_function = NULL;
+	args->command_updates_gfit = TRUE;
+	args->verbose = !for_preview;
+	args->user = params;
+	args->max_threads = com.max_thread;
+	args->for_preview = for_preview;
+
+	if (!start_in_new_thread(generic_image_worker, args)) {
+		free_generic_img_args(args);
+		return 1;
+	}
+	return 0;
+}
+
+static int median_update_preview(void) {
+	copy_backup_to_gfit();
+	return median_process_with_worker(TRUE);
 }
 
 void median_close(void) {
+	if (!siril_preview_stop())
+		return;
 	/* Unconditional: amend mode arms the ROI the same way ordinary mode does,
 	 * so it has the same teardown to do.  The amend preview's wholesale
 	 * swap-back below covers anything a region preview left in gfit. */
@@ -198,7 +234,11 @@ void on_Median_cancel_clicked(GtkButton *button, gpointer user_data) {
 }
 
 void on_Median_Apply_clicked(GtkButton *button, gpointer user_data) {
-	if (median_amend_mode && (GtkWidget *)button != median_roi_preview_btn) {
+	const gboolean for_preview = (GtkWidget *)button == median_roi_preview_btn;
+	if (!for_preview && !siril_preview_stop())
+		return;
+
+	if (median_amend_mode && !for_preview) {
 		/* Serialize the widget state through the SAME struct and serializer
 		 * the normal apply uses, then route it through the amend path.
 		 *
@@ -223,7 +263,14 @@ void on_Median_Apply_clicked(GtkButton *button, gpointer user_data) {
 	control_window_switch_to_tab(OUTPUT_LOGS);
 	if (!check_ok_if_cfa())
 		return;
-	set_cursor_waiting(TRUE);
+
+	if (for_preview) {
+		update_image *param = malloc(sizeof(update_image));
+		param->update_preview_fn = median_update_preview;
+		param->show_preview = TRUE;
+		notify_update((gpointer) param);
+		return;
+	}
 
 	if (processing_is_job_active()) {
 		PRINT_ANOTHER_THREAD_RUNNING;
@@ -231,37 +278,12 @@ void on_Median_Apply_clicked(GtkButton *button, gpointer user_data) {
 	}
 
 	copy_backup_to_gfit();
-
-	struct median_filter_data *params = calloc(1, sizeof(struct median_filter_data));
-	gboolean for_preview = ((GtkWidget*) button == median_roi_preview_btn);
-	fill_median_params_from_gui(params, for_preview);
-
-	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
-	if (!args) {
-		PRINT_ALLOC_ERR;
-		free(params);
+	if (median_process_with_worker(FALSE))
 		return;
-	}
 
-	/* Always gfit.  A ROI is a preview scope, never an edit scope: the
-	 * worker decides on its own whether this run is region-scoped, from
-	 * for_preview (set by the dedicated preview button) and the descriptor.
-	 *
-	 * Apply therefore always reaches the worker with fit == gfit (use_swap),
-	 * where the worker itself saves undo, captures the NDE record and logs
-	 * through median_log_hook.  The hand-rolled block that used to stand here
-	 * existed only for the ROI-scoped apply; on the full-image path it was
-	 * duplicating the worker's undo and log. */
-	args->fit = params->fit;
-	args->op = &op_desc_median;
-	args->idle_function = for_preview ? NULL : median_apply_idle;
-	args->command_updates_gfit = TRUE;
-	args->verbose = !for_preview;
-	args->user = params;
-	args->max_threads = com.max_thread;
-	args->for_preview = for_preview;
-
-	generic_image_worker(args);
+	/* The job works on its own copy of gfit, and saves the undo state */
+	clear_backup();
+	median_close();
 }
 
 /* ---- amend-mode entry (nde_editors registry) --------------------------- */

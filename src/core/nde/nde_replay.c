@@ -223,6 +223,11 @@ void nde_mask_pin_clear(fits *scratch) {
  * below puts them back, and the value @result then holds is the replay's own
  * (usually none), freed with it.
  *
+ * Unless the two differ in size.  A mask has no dimensions of its own, it is
+ * read with the image's, so one left on pixels of another size is read past its
+ * end.  It then stays with the pixels it belongs to: swapping back returns it,
+ * and a commit loses it (nde_commit_drop_masks says so).
+ *
  * Caller holds @target's writer lock, as it did for the bare swap. */
 /* Tail refresh for every history edit that changed pixels: notify rebuilds
  * the remap/tile buffers, but queues NO paint — without the explicit redraw
@@ -236,13 +241,33 @@ static void edit_refresh_display(void) {
 }
 
 void nde_commit_pixels(fits *target, fits *result) {
-	mask_t *m = target->mask;
-	target->mask = result->mask;
-	result->mask = m;
-	gboolean active = target->mask_active;
-	target->mask_active = result->mask_active;
-	result->mask_active = active;
+	if (target->rx == result->rx && target->ry == result->ry) {
+		mask_t *m = target->mask;
+		target->mask = result->mask;
+		result->mask = m;
+		gboolean active = target->mask_active;
+		target->mask_active = result->mask_active;
+		result->mask_active = active;
+	}
 	fits_swap_all_except_rwlock(target, result);
+}
+
+/* The commit of @item_id's new pixels is final and @old holds the superseded
+ * ones: settle the masks if the edit changed the size of the image.  They were
+ * carried through the old geometry step and cannot be taken back out of it. */
+void nde_commit_drop_masks(gint item_id, const fits *target, const fits *old) {
+	if (old->mask && (old->rx != target->rx || old->ry != target->ry)) {
+		siril_log_warning(_("The history edit changed the size of the image: "
+		                    "its mask no longer matches and has been removed\n"));
+		gui_iface.on_mask_state_changed();
+		if (target == gfit)
+			gui_iface.update_mask_enable(FALSE);
+	}
+	if (item_id >= 0) {
+		flis_stack_writer_lock();
+		flis_layer_drop_unfitting_lmask(flis_layer_get_by_id(item_id));
+		flis_stack_writer_unlock();
+	}
 }
 
 /* Writer-lock @fit for a short commit window, quiescing the lazy-tile
@@ -279,7 +304,83 @@ void nde_replay_set_joint_reanchor(gboolean on) {
 	joint_geometry_reanchor = on;
 }
 
-void nde_replay_arm_position(nde_state *start, const nde_chain *chain) {
+/* The canvas operations record the origin shift they gave every layer, and the
+ * items that already had a baseline at the time: those chains start from a
+ * position on the OLD canvas, so a replay has to repeat the shift where it
+ * happened.  A baseline taken later already includes it.  Moving one layer and
+ * rotating or mirroring the canvas record the shift of each layer instead. */
+static gboolean canvas_move_of(const nde_record *rec, gint item_id,
+                               gint *dx, gint *dy) {
+	if (rec->scope != NDE_SCOPE_CANVAS || rec->target_item_id != -1 ||
+	    !rec->op_id || !g_str_has_prefix(rec->op_id, "canvas."))
+		return FALSE;
+	GHashTable *kv = nde_kv_parse(rec->params);
+	if (!kv)
+		return FALSE;
+	gint64 x = 0, y = 0;
+	gboolean found = FALSE;
+	const gchar *moves = g_hash_table_lookup(kv, "moves");
+	if (moves && item_id >= 0) {
+		/* each layer has its own shift: "id:dx:dy,..." */
+		gchar **list = g_strsplit(moves, ",", -1);
+		for (gchar **p = list; *p && !found; p++) {
+			int id, mx, my;
+			if (sscanf(*p, "%d:%d:%d", &id, &mx, &my) == 3 && id == item_id) {
+				x = mx;
+				y = my;
+				found = TRUE;
+			}
+		}
+		g_strfreev(list);
+	} else if (nde_kv_get_int(kv, "dx", &x) && nde_kv_get_int(kv, "dy", &y)) {
+		const gchar *placed = g_hash_table_lookup(kv, "placed");
+		if (item_id < 0) {
+			found = TRUE;
+		} else if (placed) {
+			gchar **ids = g_strsplit(placed, ",", -1);
+			for (gchar **p = ids; *p && !found; p++)
+				found = g_ascii_strtoll(*p, NULL, 10) == item_id;
+			g_strfreev(ids);
+		}
+	}
+	g_hash_table_unref(kv);
+	if (found) {
+		*dx = (gint)x;
+		*dy = (gint)y;
+	}
+	return found;
+}
+
+void nde_canvas_moves(const GPtrArray *log, gint item_id, gint64 after_id,
+                      gint64 before_id, gint *pos_x, gint *pos_y) {
+	gboolean on = after_id == 0;
+	for (guint i = 0; log && i < log->len; i++) {
+		const nde_record *rec = g_ptr_array_index(log, i);
+		if (before_id && rec->record_id == before_id)
+			return;
+		gint dx, dy;
+		if (on && canvas_move_of(rec, item_id, &dx, &dy)) {
+			*pos_x += dx;
+			*pos_y += dy;
+		}
+		if (rec->record_id == after_id)
+			on = TRUE;
+	}
+}
+
+static gint64 chain_member_id(const nde_chain *chain, guint i) {
+	return ((const nde_record *)g_ptr_array_index(chain->records, i))->record_id;
+}
+
+void nde_replay_settle_position(nde_state *state, const nde_chain *chain,
+                                guint upto, gint64 before_id) {
+	if (state && state->has_pos)
+		nde_canvas_moves(chain->snapshot, chain->item_id,
+		                 upto ? chain_member_id(chain, upto - 1) : 0,
+		                 before_id, &state->pos_x, &state->pos_y);
+}
+
+void nde_replay_arm_position(nde_state *start, const nde_chain *chain, guint from) {
 	if (!start)
 		return;
 	/* A chain with no geometry member does not move the layer, so its result
@@ -298,10 +399,15 @@ void nde_replay_arm_position(nde_state *start, const nde_chain *chain) {
 	 *   - a restart state carrying none at all — one saved before positions
 	 *     were stored with pixels, or from a chain that had not moved anything
 	 *     yet. */
-	if ((joint_geometry_reanchor && !chain->has_geometry) || !start->has_pos)
+	if ((joint_geometry_reanchor && !chain->has_geometry) || !start->has_pos) {
 		start->has_pos = nde_checkpoint_baseline_position(chain->item_id,
 		                                                  &start->pos_x,
 		                                                  &start->pos_y);
+		if (start->has_pos && from > 0 && from <= chain->records->len)
+			nde_canvas_moves(chain->snapshot, chain->item_id, 0,
+			                 chain_member_id(chain, from - 1),
+			                 &start->pos_x, &start->pos_y);
+	}
 }
 
 /* Move the layer to where the replay left it.  The pixels are committed by
@@ -330,7 +436,10 @@ void nde_edit_finish(fits *target, const char *done_msg) {
 	undo_flush();
 	if (target)
 		invalidate_stats_from_fit(target);
+	/* the dialogs may be using the histograms in the GTK thread */
+	g_mutex_lock(&com.histogram_mutex);
 	gui_iface.invalidate_histogram();
+	g_mutex_unlock(&com.histogram_mutex);
 	if (is_current_image_flis())
 		gui_iface.flis_invalidate_composite();
 	edit_refresh_display();
@@ -371,6 +480,7 @@ static nde_state *composite_apply(nde_state *base, const nde_record *rec,
 	 * not among them — it is the accumulated replay state and stays the
 	 * caller's. */
 	nde_state **resolved = g_new0(nde_state *, n);
+	GPtrArray *log = nde_history_snapshot(NULL);
 	gboolean ok = TRUE;
 	for (guint i = 0; i < n && ok; i++) {
 		nde_composite_input *in = &g_array_index(st->inputs, nde_composite_input, i);
@@ -424,6 +534,10 @@ static nde_state *composite_apply(nde_state *base, const nde_record *rec,
 			 * stays authoritative only for chains that never moved. */
 			in->position_x = resolved[i]->pos_x;
 			in->position_y = resolved[i]->pos_y;
+			/* It is where the layer was at the pinned record; the canvas may
+			 * have moved between that and the merge. */
+			nde_canvas_moves(log, pin->item_id, pin->record_id, rec->record_id,
+			                 &in->position_x, &in->position_y);
 		}
 	}
 	fits *out = ok ? nde_composite_render(st, pixels, masks, err) : NULL;
@@ -437,6 +551,8 @@ static nde_state *composite_apply(nde_state *base, const nde_record *rec,
 	g_free(pixels);
 	g_free(masks);
 	g_free(resolved);
+	if (log)
+		g_ptr_array_unref(log);
 	nde_composite_state_free(st);
 	if (!out)
 		return NULL;
@@ -520,6 +636,8 @@ nde_state *nde_replay_apply_records(nde_state *state, const nde_chain *chain,
 		gint *pos_y = (state && state->has_pos) ? &state->pos_y : NULL;
 		const nde_record *rec = g_ptr_array_index(chain->records, i);
 		replay_current_record = rec->record_id;
+		/* what the canvas did between the previous member and this one */
+		nde_replay_settle_position(state, chain, i, rec->record_id);
 		if (!processing_should_continue()) {
 			*err = g_strdup(_("cancelled"));
 			goto fail;
@@ -695,8 +813,8 @@ fits *nde_edit_target_fits(gint item_id) {
 /* Shared core of amend (new_params != NULL) and delete (new_params == NULL).
  * Conductor context: the caller holds SLOT_REPLAY, so capture, undo and
  * python cannot interleave with the replay or the commit. */
-/* Checkpoint-built replay results carry pixels + WCS only (nde_snap stores
- * no header text, keywords or HISTORY).  A history edit rewrites pixel
+/* Checkpoint-built replay results carry pixels, WCS and a few keywords only
+ * (nde_snap stores no header text, other keywords or HISTORY).  A history edit rewrites pixel
  * parameters, not the document's identity: after a commit swap, move the
  * pre-edit metadata (keywords, header text, unknown keys, FITS HISTORY)
  * from the superseded fits back onto the target, keeping the REPLAYED WCS
@@ -723,6 +841,17 @@ void nde_commit_restore_metadata(fits *target, fits *old) {
 	wcs_info replay_wcsdata      = target->keywords.wcsdata;
 	struct wcsprm *replay_wcslib = target->keywords.wcslib;
 	double replay_flen           = target->keywords.focal_length;
+	/* Same for the keywords that the steps change with the pixels: deleting a
+	 * mirror or a binning has to undo its effect on them.  The pixel size can
+	 * be set by hand, so it only follows the binning. */
+	const gboolean replay_keys   = nde_keywords_known(target);
+	nde_keywords replayed, kept;
+	nde_keywords_get(&replayed, target);
+	nde_keywords_get(&kept, old);
+	if (replayed.binning_x == kept.binning_x && replayed.binning_y == kept.binning_y) {
+		replayed.pixel_size_x = kept.pixel_size_x;
+		replayed.pixel_size_y = kept.pixel_size_y;
+	}
 	fkeywords rich = old->keywords;
 	old->keywords = target->keywords;         /* replay-minimal set... */
 	/* ...plus whichever WCS is being superseded (none, when we keep @rich's). */
@@ -733,6 +862,8 @@ void nde_commit_restore_metadata(fits *target, fits *old) {
 		target->keywords.wcslib       = replay_wcslib;
 		target->keywords.focal_length = replay_flen;
 	}
+	if (replay_keys)
+		nde_keywords_set(&replayed, target);
 
 	char *h = target->header;
 	target->header = old->header;
@@ -778,12 +909,14 @@ static nde_state *resolve_item_state_bound(gint item_id, gint64 upto_record_id,
 	 * nothing at all.  The chain's members are views into a snapshot held in
 	 * log order, so the snapshot is what says which came first. */
 	guint upto = 0;
+	gboolean anchored = FALSE;
 	if (upto_record_id) {
 		gint anchor_pos = -1;
 		for (guint i = 0; c->snapshot && i < c->snapshot->len; i++) {
 			const nde_record *r = g_ptr_array_index(c->snapshot, i);
 			if (r->record_id == upto_record_id) {
 				anchor_pos = (gint)i;
+				anchored = TRUE;
 				break;
 			}
 		}
@@ -851,8 +984,10 @@ static nde_state *resolve_item_state_bound(gint item_id, gint64 upto_record_id,
 			nde_chain_free(c);
 			return NULL;
 		}
-		nde_replay_arm_position(start, c);
+		nde_replay_arm_position(start, c, prefix_start);
 		nde_state *out = nde_replay_apply_records(start, c, prefix_start, upto, err);
+		if (anchored)
+			nde_replay_settle_position(out, c, upto, upto_record_id);
 		nde_chain_free(c);
 		return out;
 	}
@@ -897,8 +1032,10 @@ static nde_state *resolve_item_state_bound(gint item_id, gint64 upto_record_id,
 		nde_chain_free(c);
 		return NULL;
 	}
-	nde_replay_arm_position(start, c);
+	nde_replay_arm_position(start, c, 0);
 	nde_state *out = nde_replay_apply_records(start, c, 0, upto, err);
+	if (anchored)
+		nde_replay_settle_position(out, c, upto, upto_record_id);
 	nde_chain_free(c);
 	return out;
 }

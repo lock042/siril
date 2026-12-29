@@ -287,7 +287,7 @@ typedef struct {
 	 * it, or NULL when there is nothing to composite (non-FLIS image, or
 	 * the build failed).  Pass the result to whatever must measure or
 	 * render the multi-layer image; do not assign it to gfit. */
-	void    *(*flis_get_composite)(void);
+	void    *(*flis_get_composite)(void);   /* flis_composite_unref() the result */
 	/* Release the cached FLIS display composite.  Called when an image
 	 * is closed (free_image_data) so the per-image composite memory is
 	 * released promptly rather than waiting for the next FLIS open.
@@ -367,8 +367,6 @@ typedef struct {
 	void     (*set_display_range)(int lo, int hi);
 	/* Trigger a Gaia archive connectivity check. */
 	void     (*check_gaia_status)(void);
-	/* Initiate an on-demand Gaia catalogue check. */
-	void     (*trigger_gaia_check)(void);
 
 	/* H – Geometry / ROI / Mask state ------------------------------------- */
 	/* Called before a geometry-altering operation; clears ROI if active. */
@@ -432,7 +430,8 @@ typedef struct {
 	gboolean (*is_preview_active)(void);
 	/* Cancel the active preview and restore gfit from the backup buffer. */
 	void     (*hide_preview)(void);
-	/* Copy gfit pixel data into the preview backup buffer. */
+	/* Copy gfit pixel data into the preview backup buffer.  Takes gfit's
+	 * reader lock. */
 	void     (*copy_gfit_to_backup)(void);
 	/* Copy the gfit ICC profile into the preview backup (after ICC ops). */
 	void     (*copy_gfit_icc_to_backup)(void);

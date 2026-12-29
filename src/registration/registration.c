@@ -266,6 +266,13 @@ gpointer register_thread_func(gpointer p) {
 	args->seq->reg_invalidated = TRUE;
 
 	args->retval = args->func(args);
+	if (!args->retval && !args->use_external_ref && args->func != &register_apply_reg && args->seq->ext_ref) {
+		// the new registration data are not relative to the external image anymore
+		args->seq->ext_ref = FALSE;
+		g_free(args->seq->ext_ref_path);
+		args->seq->ext_ref_path = NULL;
+		args->seq->ext_ref_rx = args->seq->ext_ref_ry = 0;
+	}
 
 	if (args->seq->reference_image == -1) {
 		// set new reference image: should we do it all the time?

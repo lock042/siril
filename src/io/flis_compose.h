@@ -44,6 +44,20 @@
  * when they are needed.
  */
 fits *flis_render_layers(GSList *layers);
+
+/**
+ * flis_composite_share / _ref / _unref:
+ * Reference counting for the composite the display keeps.  It is rebuilt while
+ * other threads (tile workers, the histogram) still read the previous one, so
+ * every reader holds a reference and the last one out frees it.
+ * _share takes over @fresh, a flis_render_layers() result, and returns the
+ * shared fits with one reference; NULL if out of memory (@fresh is freed).
+ * _ref needs the caller to be sure that a reference exists.  _unref accepts
+ * NULL.  A shared fits must never be written to.
+ */
+fits *flis_composite_share(fits *fresh);
+fits *flis_composite_ref(fits *composite);
+void flis_composite_unref(fits *composite);
 /* Merge-down variant: bottom layer painted raw (tint only) so the
  * surviving layer's retained blend mode / opacity / mask are not baked
  * into the merged pixels; upper layers blend with their parameters. */
@@ -127,7 +141,8 @@ flis_layer_t *flis_compose_passthrough_layer(GSList *layers,
  *            (tile_w/mip + 2*guard) * (tile_h/mip + 2*guard) * 4 bytes
  *
  * Bakes one tile of @lay into BGRA8 with the supplied stretch LUT applied
- * and mono tint (if lay->has_tint) folded in.  Pixels are laid out
+ * and mono tint (if lay->has_tint) folded in.  Pixels with no data (all
+ * channels 0) are transparent, as in the compositor.  Pixels are laid out
  * display-orientation (row 0 = layer's display top, i.e. FITS row
  * layer_h-1).  Returns TRUE on success, FALSE on bad inputs.
  *
@@ -146,13 +161,12 @@ gboolean flis_compose_bake_tile_bgra8(const flis_layer_t *lay,
                                        uint8_t *out_bgra);
 
 /**
- * flis_compose_bake_lmask_bgra8:
- * Bakes the layer's lmask data into a layer-sized BGRA8 buffer (grey
- * encoded as R=G=B=value, alpha=255).  @out_bgra must be sized
- * lay->lmask->w * lay->lmask->h * 4 bytes.  Returns FALSE if the layer
+ * flis_compose_bake_lmask_g8:
+ * Bakes the layer's lmask data into a layer-sized 8-bit grey buffer, display
+ * orientation.  @out must be sized lay->lmask->w * lay->lmask->h bytes.  Returns FALSE if the layer
  * has no lmask.
  */
-gboolean flis_compose_bake_lmask_bgra8(const flis_layer_t *lay,
-                                        uint8_t *out_bgra);
+gboolean flis_compose_bake_lmask_g8(const flis_layer_t *lay,
+                                        uint8_t *out);
 
 #endif /* FLIS_COMPOSE_H */

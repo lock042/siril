@@ -511,6 +511,8 @@ failure:
 			g_rw_lock_writer_unlock(&gfit->rwlock);
 			gui_iface.set_suppress_redraws(FALSE);
 		}
+		if (!failed)
+			notify_gfit_data_modified();
 		gui_iface.execute_idle_sync(end_pixel_math_operation, args);
 	}
 	return GINT_TO_POINTER((gint)failed);

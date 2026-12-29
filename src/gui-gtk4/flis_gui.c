@@ -1675,6 +1675,17 @@ static gchar *build_hist_when(const nde_record *rec) {
 	return out;
 }
 
+/* Recorded data, such as the PSF of a deconvolution, can take hundreds of
+ * kilobytes of text: only its length is shown. It is also more than a GtkEntry
+ * can hold, it would be truncated. */
+#define HIST_MAX_SHOWN_VALUE 256
+
+static gchar *hist_value_to_show(const char *value) {
+	const size_t length = value ? strlen(value) : 0;
+	return length > HIST_MAX_SHOWN_VALUE ?
+			g_strdup_printf(_("(%zu characters)"), length) : g_strdup(value ? value : "");
+}
+
 /* Everything a bug report wants and a user normally does not: the record's
  * identity, the build that wrote it, the stored timestamp and the raw
  * parameter blob (keys sorted for a stable display).  Shown under the
@@ -1695,9 +1706,11 @@ static gchar *build_hist_tech(const nde_record *rec) {
 		g_string_append_c(s, '\n');
 		GHashTable *kv = nde_kv_parse(rec->params);
 		GList *keys = g_list_sort(g_hash_table_get_keys(kv), (GCompareFunc)g_strcmp0);
-		for (GList *l = keys; l; l = l->next)
-			g_string_append_printf(s, "%s: %s\n", (char *)l->data,
-			                       (char *)g_hash_table_lookup(kv, l->data));
+		for (GList *l = keys; l; l = l->next) {
+			gchar *value = hist_value_to_show(g_hash_table_lookup(kv, l->data));
+			g_string_append_printf(s, "%s: %s\n", (char *)l->data, value);
+			g_free(value);
+		}
 		g_list_free(keys);
 		g_hash_table_unref(kv);
 	}
@@ -2098,7 +2111,9 @@ static void on_hist_edit_apply(GtkButton *b, gpointer u) {
 	for (guint i = 0; i < ctx->keys->len; i++) {
 		const char *key = g_ptr_array_index(ctx->keys, i);
 		GtkWidget  *entry = g_ptr_array_index(ctx->entries, i);
-		const char *val = gtk_editable_get_text(GTK_EDITABLE(entry));
+		const char *val = g_object_get_data(G_OBJECT(entry), "hist-value");
+		if (!val)
+			val = gtk_editable_get_text(GTK_EDITABLE(entry));
 		nde_kv_add_str(kv, key, val ? val : "");
 	}
 	gchar *blob = nde_kv_end(kv);
@@ -2111,10 +2126,16 @@ static void on_hist_edit_apply(GtkButton *b, gpointer u) {
 		return;   /* keep the dialog open */
 	}
 
-	gint64 record_id = ctx->record_id;
-	gtk_window_destroy(GTK_WINDOW(ctx->window));   /* frees ctx via close */
-	nde_amend_start(record_id, blob);              /* refresh via nde_history_changed */
+	/* refresh via nde_history_changed */
+	const gboolean started = nde_amend_start(ctx->record_id, blob);
 	g_free(blob);
+	if (!started) {
+		gtk_label_set_text(GTK_LABEL(ctx->error_label),
+		                   _("Not available while processing"));
+		gtk_widget_set_visible(ctx->error_label, TRUE);
+		return;   /* keep the dialog open */
+	}
+	gtk_window_destroy(GTK_WINDOW(ctx->window));   /* frees ctx via close */
 }
 
 static void open_hist_edit_dialog(NdeHistRowItem *r) {
@@ -2152,7 +2173,14 @@ static void open_hist_edit_dialog(NdeHistRowItem *r) {
 		GtkWidget *label = gtk_label_new(key);
 		gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
 		GtkWidget *entry = gtk_entry_new();
-		gtk_editable_set_text(GTK_EDITABLE(entry), val ? val : "");
+		gchar *shown = hist_value_to_show(val);
+		gtk_editable_set_text(GTK_EDITABLE(entry), shown);
+		if (g_strcmp0(shown, val ? val : "")) {
+			/* not editable: keep the value for Apply */
+			gtk_widget_set_sensitive(entry, FALSE);
+			g_object_set_data_full(G_OBJECT(entry), "hist-value", g_strdup(val), g_free);
+		}
+		g_free(shown);
 		gtk_widget_set_hexpand(entry, TRUE);
 		gtk_grid_attach(GTK_GRID(grid), label, 0, row, 1, 1);
 		gtk_grid_attach(GTK_GRID(grid), entry, 1, row, 1, 1);
@@ -2303,10 +2331,16 @@ static void on_comp_edit_apply(GtkButton *b, gpointer u) {
 		return;   /* keep the dialog open */
 	}
 	g_free(why);
-	gint64 record_id = ctx->record_id;
-	gtk_window_destroy(GTK_WINDOW(ctx->window));   /* frees ctx via close */
-	nde_amend_start(record_id, blob);
+	/* refresh via nde_history_changed */
+	const gboolean started = nde_amend_start(ctx->record_id, blob);
 	g_free(blob);
+	if (!started) {
+		gtk_label_set_text(GTK_LABEL(ctx->error_label),
+		                   _("Not available while processing"));
+		gtk_widget_set_visible(ctx->error_label, TRUE);
+		return;   /* keep the dialog open */
+	}
+	gtk_window_destroy(GTK_WINDOW(ctx->window));   /* frees ctx via close */
 }
 
 /* TRUE when the dialog was opened; FALSE when there is nothing it can offer
@@ -2493,10 +2527,16 @@ static void on_prop_edit_apply(GtkButton *b, gpointer u) {
 		return;   /* keep the dialog open */
 	}
 	g_free(why);
-	gint64 record_id = ctx->record_id;
-	gtk_window_destroy(GTK_WINDOW(ctx->window));   /* frees ctx via close */
-	nde_amend_start(record_id, blob);
+	/* refresh via nde_history_changed */
+	const gboolean started = nde_amend_start(ctx->record_id, blob);
 	g_free(blob);
+	if (!started) {
+		gtk_label_set_text(GTK_LABEL(ctx->error_label),
+		                   _("Not available while processing"));
+		gtk_widget_set_visible(ctx->error_label, TRUE);
+		return;   /* keep the dialog open */
+	}
+	gtk_window_destroy(GTK_WINDOW(ctx->window));   /* frees ctx via close */
 }
 
 static gboolean open_compositing_edit_dialog(NdeHistRowItem *r) {
@@ -5669,6 +5709,26 @@ static int op_merge_group_hook(struct generic_layer_args *args) {
 		flis_group_remove(grp);
 		return 0;
 	}
+	/* Each merge consumes a layer for good, so find out beforehand whether
+	 * one of them would be refused half-way, or would take in a layer that
+	 * is not a member. */
+	GSList *at = g_slist_find(com.uniq->layers, members->data);
+	for (GSList *l = members; l; l = l->next, at = at ? at->next : NULL) {
+		const flis_layer_t *lay = (const flis_layer_t *)l->data;
+		const char *why = NULL;
+		if (!at || at->data != lay)
+			why = _("the members are not next to each other in the stack");
+		else if (lay->locked)
+			why = _("a member is locked");
+		else if (!lay->visible)
+			why = _("a member is hidden");
+		if (why) {
+			siril_log_warning(_("FLIS: cannot merge group '%s': %s\n"),
+			                  grp->name ? grp->name : "?", why);
+			g_slist_free(members);
+			return 1;
+		}
+	}
 	/* Process from topmost member down to (and excluding) the bottom-
 	 * most.  Reverse the list so we iterate top-first. */
 	GSList *rev = g_slist_reverse(g_slist_copy(members));
@@ -7057,59 +7117,6 @@ static void canvas_dialog_reset_pending(struct canvas_dialog *cd) {
 	cd->drag_mode = CDRAG_NONE;
 }
 
-/* For every layer: resample its pixel data by -pending_angle around the
- * layer's own centre, then reposition the (now larger) layer so its
- * centre sits at the original-centre rotated around the canvas centre
- * by -pending_angle.  Net effect: each layer is rigidly rotated by
- * -pending_angle around the canvas centre — pixel content and position
- * stay in sync, so layers that previously tiled still tile after the
- * rotation.
- *
- * Sign convention: pending_angle (canvas rotate, +CW visually as the
- * handle traces) means layers must move and re-render at -pending_angle
- * visually (i.e. CCW for +pending_angle).  In both Siril's
- * verbose_rotate_image API (+ = CW visually, matching the menu's
- * "Rotate 90° clockwise" wired to angle = 90) AND our standard y-down
- * rotation matrix (+ = CW visually), the value we want to pass for the
- * direction "CCW visually" is therefore -pending_angle.  Both pixel
- * and position rotation use the same -pending_angle, keeping them in
- * lock-step.
- *
- * Returns 0 on success, non-zero (with an error logged) on any pixel-
- * rotation failure (e.g. OOM); the caller's undo step lets the user
- * revert. */
-static int canvas_dialog_rotate_layers_pixels(double pivot_x, double pivot_y,
-                                                double pending_angle_deg) {
-	if (fabs(pending_angle_deg) < 1e-9 || !com.uniq || !com.uniq->layers)
-		return 0;
-	double rot_angle_deg = -pending_angle_deg;
-	double rot_rad = rot_angle_deg * M_PI / 180.0;
-	double c = cos(rot_rad), s = sin(rot_rad);
-	for (GSList *l = com.uniq->layers; l; l = l->next) {
-		flis_layer_t *lay = (flis_layer_t *)l->data;
-		if (!lay || !lay->fit) continue;
-		double old_lcx = (double)lay->position_x + 0.5 * (double)lay->fit->rx;
-		double old_lcy = (double)lay->position_y + 0.5 * (double)lay->fit->ry;
-		rectangle area = { 0, 0, (int)lay->fit->rx, (int)lay->fit->ry };
-		/* uncropped (= 0) so the layer expands to the rotated bbox;
-		 * clamp on so float layers don't wrap on overshoot. */
-		if (verbose_rotate_image(lay->fit, area, rot_angle_deg,
-		                         OPENCV_LANCZOS4, 0, TRUE) != 0) {
-			siril_log_error(_("Canvas rotate: failed to rotate layer pixels.\n"));
-			return 1;
-		}
-		double dx = old_lcx - pivot_x;
-		double dy = old_lcy - pivot_y;
-		double new_lcx = pivot_x + dx * c - dy * s;
-		double new_lcy = pivot_y + dx * s + dy * c;
-		lay->position_x = (gint)lround(new_lcx - 0.5 * (double)lay->fit->rx);
-		lay->position_y = (gint)lround(new_lcy - 0.5 * (double)lay->fit->ry);
-		flis_layer_touch_modified(lay);
-	}
-	gui_iface.flis_invalidate_composite();
-	return 0;
-}
-
 /* Combined apply: resize (move + dim change) then resample each layer's
  * pixel data + reposition it around the NEW canvas centre, all under
  * one full-pixel undo entry so the user can undo back to the pre-Apply
@@ -7144,11 +7151,11 @@ static int canvas_apply_hook(struct generic_layer_args *args) {
 
 	/* Full pixel undo when rotation is involved (each layer's pixel
 	 * data changes); props-only is enough for resize alone. */
-	if (want_rotate)
-		undo_save_flis_multi_layer(com.uniq->layers, _("Adjust canvas"));
-	else
-		undo_save_flis_multi_layer_props(com.uniq->layers, _("Adjust canvas"));
+	int undo_ret = want_rotate
+		? undo_save_flis_multi_layer(com.uniq->layers, _("Adjust canvas"))
+		: undo_save_flis_multi_layer_props(com.uniq->layers, _("Adjust canvas"));
 
+	gint64 resize_id = 0;
 	if (want_resize) {
 		/* Canvas-moves-by-(cx,cy) ⇒ layer-shifts-by-the-opposite, so
 		 * layers visually stay put.  flis_canvas_resize adds its dx/dy
@@ -7156,12 +7163,17 @@ static int canvas_apply_hook(struct generic_layer_args *args) {
 		if (flis_canvas_resize((guint)a->cw, (guint)a->ch,
 		                       -a->cx, -a->cy) != 0)
 			return 1;
+		if (!undo_ret)
+			flis_canvas_couple_undo();
+		resize_id = nde_history_last_record_for_item(-1);
 	}
 	if (want_rotate) {
-		double pivot_x = 0.5 * (double)flis_canvas_rx();
-		double pivot_y = 0.5 * (double)flis_canvas_ry();
-		if (canvas_dialog_rotate_layers_pixels(pivot_x, pivot_y,
-		                                        a->angle) != 0) {
+		/* A canvas turning by the angle sees the layers turn the other way. */
+		gint64 first = 0, last = 0;
+		int rotate_ret = flis_canvas_rotate_layers(-a->angle, &first, &last);
+		if (!undo_ret)
+			undo_tag_top_nde_record_range(resize_id ? resize_id : first, last);
+		if (rotate_ret) {
 			/* A mid-loop failure leaves some layers already rotated —
 			 * refresh the display anyway so it doesn't show stale
 			 * pixels (the end idle skips invalidation on failure). */
@@ -7218,8 +7230,10 @@ static void on_canvas_fit_click(GtkButton *btn, gpointer ud) {
 	/* Instant op — runs on the main thread; writer lock against a
 	 * concurrent worker walking the stack (M-F12). */
 	flis_stack_writer_lock();
-	undo_save_flis_multi_layer_props(com.uniq->layers, _("Fit canvas to layers"));
+	int undo_ret = undo_save_flis_multi_layer_props(com.uniq->layers, _("Fit canvas to layers"));
 	int fit_ret = flis_canvas_fit_to_layers(include_invisible);
+	if (!fit_ret && !undo_ret)
+		flis_canvas_couple_undo();
 	flis_stack_writer_unlock();
 	if (fit_ret == 0)
 		canvas_dialog_after_op(cd);

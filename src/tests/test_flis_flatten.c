@@ -290,3 +290,57 @@ Test(flis_flatten, merge_down_to_colour_reconciles_gfit_state) {
 	          "mono -> colour merge down did not fire the active-layer "
 	          "reconciler, so isrgb-gated actions stay greyed out");
 }
+
+/* ---- merge-down must not destroy what it does not render ------------- */
+
+Test(flis_flatten, merge_down_refuses_hidden_and_locked_layers) {
+	flis_layer_t *bottom = flis_test_add_layer(flis_test_make_rgb_fits(2, 2, .2f, .2f, .2f), "bottom");
+	flis_layer_t *top = flis_test_add_layer(flis_test_make_rgb_fits(2, 2, .7f, .7f, .7f), "top");
+	bottom->visible = FALSE;
+	cr_assert_neq(flis_merge_down_layer(top), 0);
+	bottom->visible = TRUE;
+	top->visible = FALSE;
+	cr_assert_neq(flis_merge_down_layer(top), 0);
+	top->visible = TRUE;
+	bottom->locked = TRUE;
+	cr_assert_neq(flis_merge_down_layer(top), 0);
+	bottom->locked = FALSE;
+	cr_assert_eq(flis_layer_count(), 2);
+	cr_assert_float_eq(bottom->fit->fpdata[0][0], .2f, 1e-6);
+	cr_assert_eq(flis_merge_down_layer(top), 0);
+}
+
+/* The bottom layer loses its mask, so what the mask hid must be gone too. */
+Test(flis_flatten, merge_down_applies_the_bottom_mask) {
+	flis_layer_t *bottom = flis_test_add_layer(flis_test_make_rgb_fits(4, 1, .8f, .8f, .8f), "bottom");
+	fits *patch = flis_test_make_rgb_fits(1, 1, .3f, .3f, .3f);
+	flis_layer_t *top = flis_test_add_layer(patch, "top");
+	com.uniq->canvas_w = 4;
+	com.uniq->canvas_h = 1;
+	layermask_t *lm = flis_test_make_const_lmask(4, 1, 8, 1.0);
+	((uint8_t *)lm->data)[0] = ((uint8_t *)lm->data)[1] = 0;
+	cr_assert_eq(flis_layer_set_lmask(bottom, lm), 0);
+	bottom->lmask_active = TRUE;
+	cr_assert_eq(flis_merge_down_layer(top), 0);
+	const float *px = ((flis_layer_t *)com.uniq->layers->data)->fit->fpdata[0];
+	cr_assert_float_eq(px[0], .3f, 1e-5, "the top layer is not masked");
+	cr_assert_float_eq(px[1], 0.f, 1e-6, "hidden pixels stay hidden");
+	cr_assert_float_eq(px[2], .8f, 1e-5);
+}
+
+/* The group's opacity is in the flattened pixels; applying it again would
+ * change the picture. */
+Test(flis_flatten, flatten_leaves_the_base_ungrouped) {
+	flis_layer_t *a = flis_test_add_layer(flis_test_make_rgb_fits(2, 2, .8f, .8f, .8f), "a");
+	flis_layer_t *b = flis_test_add_layer(flis_test_make_rgb_fits(2, 2, .6f, .6f, .6f), "b");
+	flis_group_t *g = flis_group_add("g");
+	g->blend_mode = FLIS_BLEND_NORMAL;
+	g->opacity = 0.5f;
+	a->group_id = b->group_id = g->item_id;
+	fits *before = flis_render_layers(com.uniq->layers);
+	cr_assert_eq(flis_flatten_all(), 0);
+	fits *after = flis_render_layers(com.uniq->layers);
+	cr_assert_float_eq(after->fpdata[0][0], before->fpdata[0][0], 1e-5);
+	clearfits(before); free(before);
+	clearfits(after); free(after);
+}

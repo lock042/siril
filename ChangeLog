@@ -9,7 +9,6 @@ siril-1.5.0
 * Fixed reading of FITS images storing floating point data as BSCALE/BZERO-scaled integers, which loaded as pure black and white: they are now read as 32-bit float and normalized to Siril's [0, 1] range, the normalization being recorded in HISTORY and the DATA* keywords describing the original physical data dropped
 * Fixed pyscript failing with "python not ready yet" in scripts run with -s: the python venv initialisation was ordered after script execution and could never be reached (#1976)
 * Fixed a crash when closing a large image: the pixel data was freed without the gfit writer lock, and the display's tile grid without the mutex guarding it, while the tile-materialisation threads were still reading both (#1975)
-* Fixed a race in the Python venv initialisation: the shared initialisation handle was read and cleared without a lock, and pyscript could launch python before the virtual environment's variables had been exported (#1977)
 * Fixed crash when using PCC in a script with siril-cli. (!1100)
 * Fixed full-resolution rendering at zoom ≥ 100% for images exceeding Cairo's 32767-pixel limit
 * Fixed blurry image display on HiDPI and Wayland fractional-scaling displays (!1052)
@@ -19,8 +18,189 @@ siril-1.5.0
 * Fixed aperture photometry and its uncertainties and the e-/ADU value of the last opened image no longer overwrites the gain set in preferences (#1211)
 * Fixed seq file corruption (#1934)
 * Fixed Pixel Math presets, functions, operators and variables always being inserted in the R expression instead of the focused G or B one (#2023)
+* Fixed drizzle registration producing empty frames when available memory allowed only one image to be processed at a time on a multi-core machine
+* Fixed drizzle registration leaving distortion settings with pointers to a completed frame's coordinate map
+* Fixed a memory leak that grew with each successfully drizzled frame
+* Fixed incorrect drizzle colours when a frame's CFA pattern differs from the reference frame's pattern
+* Fixed `register` and `seqapplyreg` clearing the currently loaded image when checking its CFA pattern for drizzle
+* Fixed integer overflow in drizzle pixel indexing and FITS buffer sizing for large images
+* Fixed drizzle registration continuing after it failed to read the reference frame's metadata
+* Fixed square-kernel drizzle using the wrong interpolation path for pixel fractions greater than one
+* Fixed the `-quality=` option of the `savejxl` command being ignored: images were always saved at the default quality of 94
+* Fixed an out-of-bounds read in two-pass global registration when no usable stars are found in any image
+* Fixed a crash when opening the histogram or GHT tool on a large image, and a possible freeze when opening a tool with a preview while Pixel Math or a stacking was running (!tbc)
+* Fixed opening FITS sequences from another directory by resolving relative data paths from the .seq file's directory
+* Fixed the first deconvolution of a session using -loadpsf= reading the PSF with the wrong size unless it was 15x15
+* Fixed Richardson-Lucy deconvolution with PSFs smaller than 15 pixels diverging, rotating asymmetric PSFs by 180° and using an incorrectly mirrored asymmetric PSF for larger ones
+* Fixed deconvolution PSFs made from stars being too wide: stars were modelled with the star finder's profile, Gaussian by default, instead of the intended Moffat profile
+* Fixed PSFs from stars having a FWHM of 3 pixels, whatever the stars, when these had been detected before using makepsf stars or a deconvolution command
+* Fixed deconvolution with PSFs that have three channels: only the first one was used from the dialog or after makepsf load, and saving them could crash
+* Fixed blank channels preventing the deconvolution of the next ones
+* Fixed Moffat PSFs not having the requested FWHM, in deconvolution and star synthesis: they were too narrow for beta above 1.55, by a third for beta = 3
+* Fixed the Richardson-Lucy stopping criterion, which depended on the gradient descent step size and usually stopped after one iteration or never: it now detects ringing, and stops before dark rings cover more than a given percentage of the surroundings of bright structures (default 0.2). Values used with -stop= in existing scripts need to be updated
+* Fixed the multi-scale option of the l0 descent blind PSF estimation, whose downsampled images were blank or random
+* Fixed the spectral irregularity PSF estimation selecting its result almost at random, often mirrored: candidate PSFs were compared without deconvolving the image. It also no longer reads outside of images smaller than 150 pixels
+* Fixed the Frobenius norm of the Hessian regularization of Richardson-Lucy deconvolution (rl -fh), which did not reduce noise at all and brightened curved areas. Results differ from previous versions
+* Fixed a crash at the end of the seqrl, seqsb and seqwiener commands
+* Fixed asymmetric PSFs being flipped vertically in deconvolution: when made by one command and used by another on images with a TOP-DOWN row order, and on images without a ROWORDER keyword, or every other image for sequences of these
+* Fixed deconvolution previews of a region using a vertically mirrored PSF, if it was made from the whole image
+* Fixed the preview of a region staying on screen after clearing or moving the region from the menu, in deconvolution, noise reduction and median filter
+* Fixed a crash when changing the PSF size or loading a PSF while a deconvolution was running
+* Fixed deconvolution and PSF estimation being reported as successful, with an undo state, after being stopped
+* Fixed deconvolution replacing the image by invalid values with a blank PSF or -alpha=0, which are now refused
+* Fixed a crash when there is not enough memory for deconvolution
+* Fixed automatic debayering being disabled after failing to load a deconvolution PSF
+* Fixed sequences being refused for deconvolution when there was enough memory to process images in slices
+* Added a button to reset the settings of the deconvolution dialog
+* Fixed siril-cli continuing scripts and reporting success after a command failed during processing
+* Fixed Richardson-Lucy deconvolution of sequences with the multiplicative method ignoring regularization after the first image
+* Fixed strong Total Variation regularization of Richardson-Lucy deconvolution adding artefacts to smooth areas
+* Fixed Richardson-Lucy deconvolution with the multiplicative method diverging on images with negative pixels, for example after background subtraction
+* Fixed operations using FFTs becoming extremely slow after image statistics were computed, because nested parallel processing stayed enabled
+* Fixed the stopping criterion of Richardson-Lucy deconvolution stopping at different iterations in different parts of images processed in slices
+* Fixed visible seams in deconvolved images when they are processed in slices, which happens when memory is short or with the maximum slice size preference
+* Fixed Wiener deconvolution making images darker, by 0.2% with the default alpha and more with lower ones
+* Fixed the alpha value in the log and history of deconvolution, which was inverted and shown as 0.000 or 0.001
+* Split Bregman deconvolution now sets alpha from the noise of the image and does 3 iterations by default. Scripts using sb or seqsb can get the previous results with -alpha=3000 -iters=1
+* Fixed makepsf blind -lambda= having opposite meanings for the two methods: with -l0 it now takes the same values as in the deconvolution dialog (default 1000). Scripts using -l0 with values below 1 must use the inverse
+* New defaults in the deconvolution dialog: independent channels, Richardson-Lucy with the multiplicative method, which preserves the flux of stars, stars protected from ringing, the wavelet regularization, alpha 1000, 30 iterations and the stopping criterion active at 0.15.
+* Added the type of image to the deconvolution dialog, which sets the method and its parameters, and moved the less common Richardson-Lucy settings to an advanced section
+* The rl and seqrl commands now have the same defaults as the dialog, as the previous ones had almost no effect. Added -noreg, -nostop, -nodering and -luminance to disable them; gradient descent is now selected by -gdstep=. Scripts can get the previous defaults with -gdstep=0.0003 -iters=10 -alpha=3000 -noreg -nostop -nodering -luminance, without -noreg if they set another regularization, without -nostop if they use -stop= and without -luminance if the PSF has three channels
+* Wiener deconvolution now sets alpha from the image, its noise and the PSF by default: the previous default made most images worse. Scripts using wiener or seqwiener can get the previous results with -alpha=500
+* Deprecated the spectral irregularity PSF estimation (makepsf blind -si), and the gradient descent method (-gdstep=) and Frobenius norm regularization (-fh) of Richardson-Lucy deconvolution, as other options give better results. They still work in commands, with a warning. Only gradient descent is still available in the deconvolution dialog
+* Changed the default lambda of blind PSF estimation from 3000 to 1000, in the deconvolution dialog and for makepsf blind. With the default settings this only affects the spectral irregularity method, as the l0 descent method already limited it to 1000
+* Fixed blind PSF estimation results depending on the number of threads, or changing between runs when the l0 descent kernel had to be centered
+* Fixed the background reference of PCC and SPCC with a manual background area: it was partly measured in the vertically mirrored area
+* Fixed the Mask tab being blank for images too large for the display's tile cache setting (above 33 megapixels by default)
+* Fixed a crash when applying the rotational gradient filter
+* Fixed cosmetic correction having no effect on the loaded image, and its undo applying the correction instead
+* Fixed the star recomposition and RGB composition tools writing into another image opened while they are in use, and a possible crash in star recomposition of 16-bit images
+* Fixed the running operation being cancelled when a dialog refreshes the image
+* Fixed GHT stretches: the inverse with B = 0 gave infinite or undefined values for black and white at large D, the inverse with B = -1 used the wrong side of SP, and the stretch with B = -1 jumped at LP
+* Fixed the luminance modes of GHT with some channels unselected: the unselected channels could limit the stretch of the others
+* Fixed the RGB blend clip mode of the asinh stretch, which clipped bright coloured pixels instead of blending them
+* Fixed the window freezing during the previews of the asinh, saturation and median tools and while the median filter is applied, and previews cancelling an unrelated job that was running
+* Fixed the tools with a preview keeping an outdated preview, or recording nothing in the history, when applying, cancelling, resetting or closing right after changing a parameter
+* Fixed the image being left modified when a tool is closed or replaced by another one while it works: background extraction, deconvolution, noise reduction and wavelets
+* Fixed curves reverting the colour profile of the image when it is closed twice
+* Fixed the region preview of the unpurple filter using the wrong part of the star mask
+* Fixed undo, redo and opening another image not being handled while a history step is being edited
+* Fixed layers jumping back to an earlier position when editing their history after moving them or rotating or mirroring the canvas
+* Fixed the rotation done in the canvas dialog being lost when editing an earlier step of the history
+* Fixed history steps that use another image failing to replay if its name was given without extension
+* Fixed the history of CFA images failing to replay, and keywords not following when a mirror or a binning is deleted from it
+* Fixed deconvolution being replayed with a mirrored PSF
+* Fixed the rotation of a selection using the wrong area and moving the layer if it isn't at the origin of the canvas
+* Fixed the image being flipped back when editing its history if plate solving had flipped it
+* Fixed masks being rebuilt from the wrong state of the image when editing the history
+* Fixed editing the history of 8-bit images giving different results, and their history and 8-bit masks being damaged when saved
+* Fixed star masks changing when editing the history after another star detection
+* Fixed an ICC profile being assigned to the image by a failed photometric color calibration
+* Fixed editing the history of an image with an ICC profile changing the result of its photometric color calibration
+* Fixed the rotation of an image having the wrong size after editing an earlier crop
+* Fixed scripts continuing and reporting a success after a failed operation when run with siril-cli
+* Fixed a possible crash and wrong values in HISTORY with the ght, invght, modasinh, invmodasinh and linstretch commands
+* Fixed the asinh and satu commands sometimes reporting a failure after a success
+* Fixed the epf command aborting Siril with its default parameters, and duplicate lines in HISTORY after some commands
+* Fixed a crash when using a mask with an operation that changes a 16-bit image to 32 bits, like fmul
+* Fixed operations with a mask decreasing 16-bit pixels by 1, even fully protected ones
+* Fixed the median filter leaving a black border around the image
+* Fixed the mask_from_lum command, which ran mask_from_channel instead
+* Fixed a crash of the streak detection when the image is not plate solved or has no streak
+* Fixed wrong colours when debayering CFA images after a left-right mirror, a rotation by a multiple of 90 degrees or some crops
+* Fixed extract_HaOIII with 16-bit GBRG images and images with an odd height
+* Fixed merging CFA sequences with excluded images, which mixed different images
+* Fixed random normalization when stacking monochrome images with -rgb_equal
+* Fixed the global registration without interpolation, which gave an unusable sequence
+* Fixed the log command giving a much darker result for 16-bit images than for 32-bit images
+* Fixed autoghs giving black or invalid images when the computed symmetry point is out of range
+* Fixed ccm giving invalid pixels with a power, and seqccm refusing -prefix= without a power
+* Fixed the conversion of masks from 32 to 16 bits, which gave a wrong mask
+* Fixed mask_from_channel not inverting the mask with -autostretch
+* Fixed deconvolutions reusing the previous PSF, which was upside down every other time
+* Fixed 8-bit PNM images becoming almost black when saved to JPEG or TIFF, and the loading of PNG images with a palette or less than 8 bits
+* Fixed color managed images being saved upside down in PNM files
+* Fixed crashes with areas or selections that are out of the image in fill, ffill, boxselect and other commands, and boxselect -clear in siril-cli
+* Fixed a crash of the cosme commands when the list has positions out of the image
+* Fixed a crash of the dark optimization with images smaller than 512 pixels
+* Fixed a crash of the psf command with a channel that the image doesn't have
+* Fixed crashes when opening FITS images with 64-bit integers, more than 3 dimensions or 2 channels, and the opening of those with a single channel in 3 dimensions
+* Fixed a crash when opening CMYK JPEG images
+* Fixed failures of fdiv, addmax, split and binxy that were not reported
+* Fixed seqresample ignoring the -width=, -height= and -maxdim= options
+* Fixed mask_threshold giving an empty mask with -hi=1
+* Fixed split -lab ignoring the color profile of the image
+* Fixed sequences with an apostrophe in their name not being loaded
+* Fixed denoise crashing on tiny images and never ending with -da3d on images without noise
+* Fixed findstar and other star commands crashing on images of one or two pixels in width or height
+* Fixed deconvolution crashing when the PSF is larger than the image, and scripts going on when it failed
+* Fixed ssr and detect_streaks crashing on black images
+* Fixed subsky never ending on very narrow images
+* Fixed masks created from stars being shifted by one pixel
+* Reduced the memory used by masks by 8
+* Fixed crash with messages of Python scripts containing a percent sign
+* Fixed stacking ignoring some read errors
+* Fixed savejxl crashing with images containing NaN, and ignoring errors
+* Fixed undo of images larger than 2 GB
+* Fixed undo not restoring the pixel size, binning, CFA pattern and activation of the mask
+* Fixed crash when stacking SER sequences with -weight=nbstack
+* Fixed registration reporting a success if the resulting sequence couldn't be written
+* Fixed Siril hanging when the disk is full while writing a SER or FITS sequence
+* Fixed scripts going on after a failed conversion
+* Fixed the previous file being lost when saving a FITS image fails, for example if the disk is full
+* Fixed the -prefixout= option of seqmerge_cfa
+* Fixed ght refusing negative values for -B=
+* Fixed crash with SER files without timestamps
+* Fixed overlap normalization failing with 16-bit images having pixels above 32767
+* Fixed uneven brightness that could happen with synthstar on color images
+* Fixed values of the tri-profile divided by 3 for a single channel
+* Fixed the reference image of registered sequences when some images failed
+* Fixed fix_xtrans crashing on cropped images and leaving the image upside down on error
+* Fixed astrometric solution shifted by binning if the height is not a multiple of the factor
+* Fixed the scale of the astrometric solution of images resized with different ratios in X and Y
+* Fixed Siril closing when opening damaged JPEG files or if saving a JPEG file fails
+* Fixed savejpg saving garbage when set to export with the profile of the image
+* Fixed sequence export reporting a success if the end of the file couldn't be written
+* Fixed crashes when Python scripts request data of images or channels that don't exist in the sequence
+* Fixed bad pixel maps with lines (L) being refused by the calibration
+* Fixed comet registration losing the distortion file of the previous registration
+* Fixed sequences losing their distortion file if its path contains spaces
+* Fixed the external reference image still being used after a new registration without it
+* Fixed black result when stacking with a reference image of null median or scale
+* Fixed reading TIFF files that are min-is-white, grey with alpha, or have more than 4 channels
+* Fixed HEIF/AVIF images being skewed or corrupted when loaded
+* Fixed eqcrop not being undoable
+* Fixed the mask not being flipped along with the image after plate solving
+* Fixed Python scripts hanging or getting wrong answers after a failed request of pixel data
+* Fixed the memory estimation of the calibration when the masters are larger than the available memory
+* Fixed the busy cursor staying after a wrong argument of the rotate command
+* Fixed a crash of synthstar with a monochrome 32-bit image when the output is set to 16 bits
+* Fixed only the first channel of a color PSF being used when it was loaded by makepsf
+* Fixed some corrupt or unsupported BMP, JPEG XL and TIFF files being opened as empty or meaningless images
+* Fixed the export of sequences with unsupported registration data being reported as successful
+* Fixed 8-bit images being scaled again when saved several times with 16 or 32 bits
+* Fixed Python scripts not being told that an image could not be saved, and a crash when the shared memory is full
+* Fixed fixbanding, ddp and fdiv failing on 32-bit images when the output is set to 16 bits
+* Fixed BMP files with a color palette being opened as dark gray images
+* Fixed the 2-pass registration being reported as successful when the external reference can't be used
+* Fixed a possible crash of the DFT registration when an image cannot be read
+* Fixed pixels outside of all images being white with the minimum stacking
+* Fixed meaningless normalization on overlaps when some images don't overlap with the others
+* Fixed possible crashes with percent signs in file names or error messages
+* Fixed unclipstars, which barely changed the core of the clipped stars: it is now rebuilt from the wings of the star and from the profile measured on the unclipped stars of the image, including for very bright stars of which only the far wings are visible. 16-bit images are converted to 32 bits, even if the preferences ask for 16 bits
 
 **Improvements**
+* Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster
+* Improved deconvolution close to the borders of images, where a band half as wide as the PSF was hardly sharpened: the image is now extended with spectral pre-adaptation (Dong, Sroubek and Portilla, IPOL 2022)
+* Made Split Bregman deconvolution about 3 times faster and Wiener deconvolution 1.5 times faster, with about half the memory for Split Bregman
+* Removed the preference for the minimum PSF size to use FFT convolutions (core.fftw_conv_fft_cutoff), which are now always used by Richardson-Lucy deconvolution: the direct method was slower even with small PSFs
+* Added a wavelet regularization to Richardson-Lucy deconvolution (rl -wavelet -sigma=), which sharpens stars without amplifying the noise of the background, with an option to preserve the flux of faint stars (-keepflux)
+* Added an option to process the channels of colour images separately in deconvolution, each with its own PSF, in the dialog and with -independent for makepsf, rl, sb, wiener and the sequence commands: it avoids coloured rings around bright stars
+* Improved deconvolution PSFs made from stars, which caused dark rings around them. The profile of stars is now measured on all of them together, and the PSF is narrower than it, for stars to become smaller instead of points
+* Added PSFs that vary across the image to Richardson-Lucy deconvolution, for images whose stars are larger or elongated away from the centre: stars become round and of about the same size everywhere. In the dialog with PSFs from stars, and with -varying for rl, seqrl and makepsf stars
+* Added an option to protect stars from ringing to Richardson-Lucy deconvolution, in the dialog and with rl -dering: pixels around stars can no longer become darker than the local background
+* Made the regularization of Richardson-Lucy deconvolution several times faster, with less memory for Total Variation
+* Made blind PSF estimation about 6 to 20 times faster, and reduced its memory usage
 * Vectorized rejection stacking hotspot with portable SIMD, ~13% cold / ~22% warm stacking speedup (!1032)
 * Introduced generic_image_worker to standardize image operations (!965)
 * Added splashscreen at startup (!975)
@@ -41,6 +221,7 @@ siril-1.5.0
 * Update astrometry solution when resampling or binning instead of deleting it
 * Separation of GUI and processing code (!1025)
 * Improved latency of live previews (!1011)
+* Made the histogram, GHT, asinh and curves stretches and their previews faster, with all threads now used for GHT on the saturation
 * Refactored the undo/redo mechanism. A right click displays the history list. The command line now supports undo and redo functions.
 * Added external reference image support to global star alignment, allowing multi-session alignment via the GUI or the new `-extref=` option of the `register` command
 * Adding TIFF support in Pixelmath (#1726)
@@ -54,10 +235,13 @@ siril-1.5.0
 * Added multipoint registration (for planetary, lunar and solar use) (!1034)
 * Removed original Starnet C interface (now covered by the new python script) (!tbc)
 * Added static autostretch mode to keep display stretch parameters fixed across images
+* The display is refreshed 1.3 to 4 times as fast, the most with the autostretch (!tbc)
 * Improve speed of extract_thumbnail_from_fits (!1066)
+* Faster MAD rejection when stacking 16-bit images: a 100-image stack takes about half the time
 * Improved à trous wavelets tool: better strength control, per-scale denoising, faster (!1049, !1085)
 * Improved the Curves tool with the VeraLux engine: R, G, B, L*, chroma and saturation curves, Akima splines, luminance range masking and non-destructive stages (!983)
 * Added layered images in the FLIS format, stored in ordinary FITS files: a Layers panel with blend modes, opacity, tints, layer masks, groups and an independent canvas, layer-aware processing, undo and geometry, layer registration and matching, and a full set of `flis_*` commands for scripting (!tbc)
+* The whole of a FLIS layered image can be cropped to the selection, or its canvas set to it: "Crop All Layers" and "Set Canvas to Selection" in the Crop menu, and the `flis_crop` and `flis_canvas_crop` commands (!tbc)
 * Sequences are no longer colour managed: sequence frames carry no ICC profile and sequence export does not convert to sRGB. Colour management applies to the loaded single image only (!tbc)
 * Saving a FITS file now offers a choice between a standard FITS image and a FLIS layered image, defaulting to FLIS when the image has more than one layer or any mask; the `save` command follows the same rule and gains `-flis` and `-fits` options (!tbc)
 * Added a nondestructive edit history to FLIS layered images: operations are recorded with their parameters, persisted in FLIS files, shown in the Nondestructive History window and inspectable with the new `flis_history` command (!tbc)
@@ -72,15 +256,61 @@ siril-1.5.0
 * Added Search box in the menus treeview (Image processing, Tools, Scripts)
 
 siril-1.4.6
---/--/--
+12/17/26
 
 **Fixes**
+* Fixed crash after converting a film (e.g. AVI) to SER (#2026)
+* Fixed sirilpy TorchHelper.install_torch() ignoring its cuda_version argument unless an index URL was also given (!1149)
+* Fixed sirilpy ONNXHelper never using its cache of working execution providers, so they were tested again every time a script started (!1149)
+* Fixed sirilpy ONNXHelper.ensure_onnxruntime() never installing ONNX Runtime (!1149)
+* Fixed sirilpy ONNXHelper on Windows with Intel Arc GPUs: the OpenVINO runtime is now installed with onnxruntime-openvino and its libraries are made available whenever ONNX Runtime is imported, not only straight after installation (!1149)
+* Fixed sirilpy ONNXHelper on Linux with NVIDIA GPUs installing a CUDA 13 build of onnxruntime-gpu that usually could not find its libraries: the CUDA and cuDNN libraries are now installed with it, for the CUDA version the driver and GPU support (CUDA 12 for drivers older than 580 or pre-Turing GPUs, or to match an installed CUDA 12 PyTorch) (!1149)
+* Fixed sirilpy TorchHelper choosing PyTorch CUDA builds that are no longer updated (CUDA 11.8 for Maxwell and Pascal GPUs, which has no Python 3.14 builds, and CUDA 12.8 for Hopper and Blackwell): the build is now chosen from the GPU and the driver version, CUDA 13 for Turing and newer GPUs with driver 580 or newer (!1149)
+* Fixed PyTorch ROCm builds on Linux failing to use AMD GPUs because torch could not find its own libcaffe2_nvrtc.so: Python scripts are now started with the venv's torch/lib directory on the library search path
+* Fixed sirilpy TorchHelper.test_torch() always failing on Intel (XPU) and Apple Silicon (MPS) GPUs (!1149)
+* Fixed sirilpy GPU detection missing an Intel Arc GPU when an Intel integrated GPU was listed first (!1149)
+* Fixed sirilpy JaxHelper installing jax-metal on Apple Silicon, which does not work with current JAX, and jax[rocm] for AMD GPUs, which cannot be installed from PyPI: Apple Silicon now gets the CPU version, and AMD GPUs the ROCm 10 plugin for the detected GPU architecture with ROCm from AMD's package index (!1149)
+* Fixed the linked channels button not following the state set from Python with `set_siril_stf_linked()` (#2028)
 * Fixed snapshots including the empty canvas area around the image when the image is smaller than the display area
 * Fixed PSF fitting converging on wrong solutions when the width parameter became negative (sign error in the Jacobian) (#2015)
+* Fixed crash when cropping, mirroring or otherwise transforming a plate-solved image with OpenCV >= 5 (#1967)
 * Fixed sequence processing with SER or FITS sequence output (e.g. calibration) and `convert` hanging in some cases
 * Fixed crash when adding a FITS keyword with a value but no name (#2033)
 * Fixed build failure with OpenCV 5.1 (#2024)
 * Fixed wrong Bayer pattern when saving CFA images to SER if their row order was not given by the ROWORDER keyword (#2034)
+* Fixed the uncertainty (sigma) reported for the SPCC colour fits, which was inflated by outliers and misaligned with the inlier mask
+* Fixed siril-cli crashing when the first remote SPCC catalogue mirror fails, as the mirror list was never initialised
+* Fixed the interface language on macOS when launched from the Finder: Siril now uses the first of the system's preferred languages that it has a translation for, and the standard dialogs follow it instead of appearing in a different language (#1615)
+* Fixed Python scripts run with `pyscript` from a script file hanging when they wrote more than a few tens of kilobytes of output, and their output only being shown once they had finished
+* Fixed the `-i` (`--initfile`) option being ignored by the GUI, which loaded the default configuration and then saved it to the given file; relative paths are now also resolved before the working directory changes
+* Fixed 8-bit and 16-bit drizzle weights being clipped for frames whose footprint exceeded a grid-aligned one, and small weights being rounded to zero, which removed covered samples from stacking and could leave holes: weights are now scaled to each frame's own maximum, recorded in BSCALE, and any nonzero weight is stored as at least one step
+* Fixed stacking a sequence again giving slightly different results from the first stack: image statistics, reused for normalization, were saved in the seq file with only 6 significant digits
+* Fixed crash when HD AutoStretch was enabled while a non-float image was loaded (#2043)
+* Fixed headless Siril exiting while the Python environment check was still running, leaving an orphaned python process (crash reports on macOS): the check is now only started by the first `pyscript`, and `pyscript -async`, silently ignored in scripts, is now rejected in scripts and in headless mode (#2021)
+* Fixed drizzle registration producing empty frames when available memory allowed only one image to be processed at a time on a multi-core machine
+* Fixed drizzle registration leaving distortion settings with pointers to a completed frame's coordinate map
+* Fixed a memory leak that grew with each successfully drizzled frame
+* Fixed incorrect drizzle colours when a frame's CFA pattern differs from the reference frame's pattern
+* Fixed `register` and `seqapplyreg` clearing the currently loaded image when checking its CFA pattern for drizzle
+* Fixed integer overflow in drizzle pixel indexing and FITS buffer sizing for large images
+* Fixed drizzle registration continuing after it failed to read the reference frame's metadata
+* Fixed square-kernel drizzle using the wrong interpolation path for pixel fractions greater than one
+* Fixed opening FITS sequences from another directory by resolving relative data paths from the .seq file's directory
+* Fixed memory leaks on drizzle registration and stacking error paths and for drizzle and mask cache file names
+* Fixed drizzle registration errors being logged as a lone "s" instead of the error message
+* Fixed a race condition when collecting frame dates in sum stacking
+* Fixed a double free and dangling image data when processing of an internal sequence (e.g. RGB composition alignment) failed for a frame
+* Fixed Ha-OIII extraction of 16-bit images with a GBRG pattern (including RGGB frames read bottom-up) producing a wrong OIII image: the blue-to-green balancing was applied to a green pixel instead of the blue one, which was left empty, also darkening the OIII values interpolated at the Ha sites
+* Fixed cached image statistics of a sequence being lost (and leaked) when several images saved their first statistics at the same time
+* Fixed planetary DFT registration starting as many FFT threads per image as the machine has processors, while already processing images in parallel
+* Fixed deconvolution taking up to two minutes to start whenever it met a new image size, kernel size or thread count: its FFTs ignored the FFTW planning strategy preference and always measured plans, and the preference itself was applied as the wrong FFTW flags. The default Estimate strategy is now used, as documented
+* Fixed planetary DFT registration ignoring the FFTW planning strategy preference and always measuring its FFT plans
+
+**Improvements**
+* Added support for the Gaia DR4 astrometric and photometric catalogues (the Gaia DR3 ones remain supported). (!1129)
+* Added a choice of mirror servers for SIMBAD and VizieR queries in the preferences, for when the CDS in Strasbourg is unavailable
+* sirilpy TorchHelper now installs PyTorch for AMD GPUs from AMD's ROCm package index on both Linux and Windows, built for the GPU's architecture, supporting RDNA1 (RX 5000) and later GPUs including RX 9000 and recent integrated GPUs, and adds check_prerequisites() and list_install_options() for GPU management scripts; if the ROCm build cannot use the GPU, CPU-only PyTorch is installed instead (!1149)
+* Planetary DFT registration is faster: it uses the largest centred square within the selection whose size suits fast Fourier transforms, shown as the adjusted selection
 
 siril-1.4.5
 10/28/26

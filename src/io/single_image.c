@@ -23,6 +23,7 @@
 #include "core/gui_iface.h"
 #include "core/icc_profile.h"
 #include "core/nde/nde_history.h"
+#include "core/nde/nde_replay.h"
 #include "core/processing.h"
 #include "core/proto.h"
 #include "core/siril.h"
@@ -30,6 +31,7 @@
 #include "core/undo.h"
 #include "io/conversion.h"
 #include "io/image_format_fits.h"
+#include "io/flis_compose.h"
 #include "io/image_format_flis.h"
 #include "io/sequence.h"
 #include "io/single_image.h"
@@ -91,9 +93,7 @@ void free_image_data() {
 	 * reset_icc_transforms() drops just below, which a worker likewise holds
 	 * across a fill (pick_render_luts / unlock_display_transform).
 	 *
-	 * The flag is a plain boolean and not a counter, so it is saved and
-	 * restored rather than forced off, as copy_backup_to_gfit() does with the
-	 * same flag: a close nested inside an operation that suppressed redraws for
+	 * Suppression is counted, so this nests: a close inside an operation that suppressed redraws for
 	 * its own duration (generic_image_worker(), core/processing.c) must not
 	 * un-suppress them under it.  Headless stubs both calls out.
 	 *
@@ -102,9 +102,12 @@ void free_image_data() {
 	 * close_single_image() — which matters twice over: the drain would deadlock
 	 * against a worker blocked on the reader lock, and the writer lock taken at
 	 * the bottom of this function is not recursive. */
-	const gboolean prev_suppress = gui_iface.get_suppress_redraws();
 	gui_iface.set_suppress_redraws(TRUE);
 	gui_iface.drain_tile_workers();
+
+	/* A history step may be open for edition, with the pixels of this image set
+	 * aside.  They must not be restored into the next image. */
+	nde_amend_preview_discard();
 
 	reset_icc_transforms();
 	if (!single_image_is_loaded() && sequence_is_loaded())
@@ -202,7 +205,7 @@ void free_image_data() {
 	g_rw_lock_writer_lock(&gfit->rwlock);
 	clearfits(gfit);
 	g_rw_lock_writer_unlock(&gfit->rwlock);
-	gui_iface.set_suppress_redraws(prev_suppress);
+	gui_iface.set_suppress_redraws(FALSE);
 	siril_log_debug("free_image_data() complete\n");
 }
 
@@ -383,7 +386,8 @@ int open_single_image(const char* filename) {
 	/* Check we aren't running a processing thread otherwise it will clobber gfit
 	 * when it finishes and cause a segfault.
 	 */
-	if (processing_is_job_active()) {
+	if (processing_is_job_active() || (!com.script && !com.python_command
+			&& processing_is_reserved_for_replay())) {
 		siril_log_error(_("Cannot open another file while the processing thread is still operating on the current one!\n"));
 		gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Error opening file"),
 				_("There was an error when opening this image. "
@@ -672,7 +676,11 @@ gboolean end_gfit_operation(gpointer data G_GNUC_UNUSED) {
 	// of the operation because it won't be run in headless
 
 	siril_log_debug("end of gfit operation - idle function\n");
-	stop_processing_thread();
+	/* This also requests the cancellation of the running job.  If there is one
+	 * here it isn't the operation that ended, but for example one that runs
+	 * while a dialog puts the original image back. */
+	if (!processing_is_job_active())
+		stop_processing_thread();
 
 	// Check the mask tab visibility is correct
 	gui_iface.show_or_hide_mask_tab_async();
@@ -723,7 +731,19 @@ void gfit_modified_update_gui() {
  * calls are always made so that subsequent commands see stale stats/histograms
  * as dirty and recompute them on demand.  execute_script() calls this function
  * again after clearing com.script so the final result is displayed correctly. */
+static void notify_data_modified(gboolean only_active_layer);
+
 void notify_gfit_data_modified() {
+	notify_data_modified(FALSE);
+}
+
+/* Same, when nothing but the active layer's pixels, mask or position changed:
+ * the display then keeps what it has cached for the other layers. */
+void notify_active_layer_modified() {
+	notify_data_modified(TRUE);
+}
+
+static void notify_data_modified(gboolean only_active_layer) {
 	/* During application shutdown the loaded image is being torn down and the
 	 * display is going away, so recomputing the histogram and remapping the
 	 * (about-to-be-freed) pixels is pure waste — and laggy on a large image. */
@@ -733,13 +753,13 @@ void notify_gfit_data_modified() {
 	/* FLIS: the modification just happened on gfit (= the active layer's
 	 * pixels).  Both the §3.1 CPU composite cache and the §3.2 per-layer
 	 * GPU texture cache hold the previous version of that layer — drop
-	 * them so the next redraw sees the new pixels.  Coarse: this also
-	 * invalidates the other layers' GPU textures, which haven't changed,
-	 * but the rebuild cost is bounded and avoids needing per-layer
-	 * pixel-version tracking.  (Per-layer-only invalidation is §3.4
-	 * territory once the granular flis_display_invalidate API arrives.) */
+	 * them so the next redraw sees the new pixels. */
 	if (is_current_image_flis()) {
-		gui_iface.flis_invalidate_composite();
+		const flis_layer_t *active = only_active_layer ? flis_active_layer() : NULL;
+		if (active && active->fit == gfit)
+			gui_iface.flis_display_invalidate(FLIS_INV_LAYER_PIXELS, active->item_id);
+		else
+			gui_iface.flis_invalidate_composite();
 		gui_iface.flis_gui_update();   /* layers panel sees new stack */
 		/* A colour-managed document promoted from a mono image keeps its
 		 * Gray profile even after tinted layers turn the composite
@@ -834,6 +854,7 @@ void notify_gfit_data_modified() {
 			init_layers_hi_and_lo_values_from(sm, composite ? composite : gfit);
 		}
 		g_mutex_unlock(&com.mutex);
+		flis_composite_unref(composite);
 		gui_iface.remap_all_vports(); // Updates the Cairo image buffers based on applying the remap LUT to gfit
 	}
 }

@@ -52,6 +52,12 @@ int undo_save_state_with_icc(fits *fit, cmsHPROFILE pre_icc,
  * plain (non-FLIS) image. */
 int undo_save_state_for_layer(fits *fit, gint flis_layer_id,
                               const char *message, ...);
+/* Record in the newest undo entry the colour profile the document had before
+ * the operation, so that undoing it puts the profile back too.  For callers
+ * that saved a private copy of the image: undo_save_state() can only record
+ * the profile by itself when it is given the live image.  @profile is copied;
+ * NULL means the document had none. */
+void undo_set_top_icc(cmsHPROFILE profile, gboolean managed);
 int	undo_flush();
 
 /* ---- prepare / commit ---------------------------------------------------
@@ -77,6 +83,9 @@ int  undo_prepare_processing_mask(fits *fit, const char *label, historic **out);
 int  undo_prepare_flis_lmask(flis_layer_t *layer, const char *label, historic **out);
 /* The label is often only known once the operation has run (log_hook). */
 void undo_prepared_set_label(historic *h, const char *label);
+/* undo_set_top_icc() for an entry not pushed yet: the colour profile the
+ * document has before the operation.  @profile is copied; NULL means none. */
+void undo_prepared_set_icc(historic *h, cmsHPROFILE profile, gboolean managed);
 void undo_commit(historic *h);
 void undo_discard(historic *h);
 /* For an operation that goes ahead WITHOUT an entry: the redo branch no
@@ -204,6 +213,15 @@ int undo_save_flis_multi_layer(GSList *layers, const char *message, ...);
  * drag-moves that update position_x/y on every group member at once.
  */
 int undo_save_flis_multi_layer_props(GSList *layers, const char *message, ...);
+
+/**
+ * undo_save_flis_multi_layer_mixed:
+ * Compound entry over @layers in which only those also in @pixel_layers get
+ * the pixel + mask snapshot; the rest are props-only.  For an operation that
+ * moves every layer but rewrites the pixels of some.
+ */
+int undo_save_flis_multi_layer_mixed(GSList *layers, GSList *pixel_layers,
+                                     const char *message, ...);
 
 /**
  * undo_save_processing_mask:

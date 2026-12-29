@@ -678,13 +678,13 @@ int cvBilateralFilter(fits* image, double d, double sigma_col, double sigma_spac
 
 int cvGuidedFilter(fits* image, fits *guide, double r, double eps) try {
 	Mat in, out, guide_mat;
-	void *bgr = NULL;
+	void *bgr = NULL, *guide_bgr = NULL;
 	int rx = guide->rx, ry = guide->ry;
 
 	if (image_to_Mat(image, &in, &out, &bgr, image->rx, image->ry))
 		return 1;
 	if (image == guide) {
-		guide_mat = in.clone();
+		guide_mat = in;
 	} else {
 		if (guide->type == DATA_USHORT) {
 			if (guide->naxes[2] == 1) {
@@ -692,6 +692,7 @@ int cvGuidedFilter(fits* image, fits *guide, double r, double eps) try {
 			} else if (guide->naxes[2] == 3) {
 				WORD *bgr_u = fits_to_bgrbgr_ushort(guide);
 				if (!bgr_u) return -1;
+				guide_bgr = bgr_u;
 				guide_mat = Mat(ry, rx, CV_16UC3, bgr_u);
 			}
 		}
@@ -702,6 +703,7 @@ int cvGuidedFilter(fits* image, fits *guide, double r, double eps) try {
 			else if (guide->naxes[2] == 3) {
 				float *bgr_f = fits_to_bgrbgr_float(guide);
 				if (!bgr_f) return -1;
+				guide_bgr = bgr_f;
 				guide_mat = Mat(ry, rx, CV_32FC3, bgr_f);
 			}
 		}
@@ -709,9 +711,9 @@ int cvGuidedFilter(fits* image, fits *guide, double r, double eps) try {
 	if (guide_mat.channels() != in.channels())
 		cvtColor(guide_mat, guide_mat, COLOR_GRAY2BGR);
 	siril_log_debug("using Guided Filter (CPU)\n");
-	Mat result = guidedFilter(guide_mat, in, r, eps, -1);
-	result.copyTo(out);
+	guidedFilter(guide_mat, in, out, r, eps, com.max_thread);
 	guide_mat.release();
+	free(guide_bgr);
 	return Mat_to_image(image, &in, &out, bgr, image->rx, image->ry);
 } catch (const std::exception &e) {
 	return report_cv_exception(__func__, e);

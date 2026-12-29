@@ -126,6 +126,36 @@ Test(nde_persist, history_roundtrip_field_equality) {
 	                         NDE_SCOPE_LAYER, -1, FALSE), 3);
 }
 
+/* A recorded PSF is much longer than what cfitsio accepts in a fixed-width column */
+Test(nde_persist, very_long_params_round_trip) {
+	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.25f), "base");
+	const size_t lengths[] = { 20, 28799, 28800, 1500000, 16384, 16385 };
+	gchar *params[G_N_ELEMENTS(lengths)];
+	for (guint i = 0; i < G_N_ELEMENTS(lengths); i++) {
+		params[i] = g_malloc(lengths[i] + 1);
+		for (size_t k = 0; k < lengths[i]; k++)
+			params[i][k] = 'A' + (k * 7 + k / 26 + i) % 26;
+		params[i][lengths[i]] = '\0';
+		append_full("filters.deconvolve", 2, params[i], "deconvolution", NDE_TIER_A,
+		            NDE_SCOPE_LAYER, l->item_id, FALSE);
+	}
+	append_full("a.b", 1, NULL, "no parameters", NDE_TIER_B, NDE_SCOPE_LAYER, l->item_id, FALSE);
+	cr_assert_eq(save_flis(tmppath), 0);
+	flis_free_layers(com.uniq);
+	nde_history_attach(NULL);
+	cr_assert_eq(load_flis(tmppath), 0);
+	GPtrArray *snap = nde_history_snapshot(NULL);
+	cr_assert_eq(snap->len, G_N_ELEMENTS(lengths) + 1);
+	for (guint i = 0; i < G_N_ELEMENTS(lengths); i++) {
+		nde_record *rec = g_ptr_array_index(snap, i);
+		cr_expect(!g_strcmp0(rec->params, params[i]), "params of length %zu", lengths[i]);
+		cr_expect_str_eq(rec->summary, "deconvolution");
+		g_free(params[i]);
+	}
+	cr_expect_null(((nde_record *)g_ptr_array_index(snap, G_N_ELEMENTS(lengths)))->params);
+	g_ptr_array_unref(snap);
+}
+
 /* Build a small catalogue the way a PCC/SPCC run leaves one in memory. */
 static siril_catalogue *make_test_catalogue(gboolean with_spectra) {
 	siril_catalogue *cat = siril_catalog_new(CAT_LOCAL_GAIA_XPSAMP);
@@ -677,6 +707,8 @@ Test(nde_persist, an_eight_bit_checkpoint_reloads_as_eight_bit) {
 	cr_assert_not_null(got);
 	cr_assert_eq(got->orig_bitpix, BYTE_IMG,
 	             "an 8-bit mask must not come back as a 16-bit one");
+	cr_assert_eq(memcmp(got->data, post->data, 64 * sizeof(WORD)), 0,
+	             "its values must not be scaled again");
 	clearfits(got); free(got);
 	clearfits(post); free(post);
 }
@@ -1039,4 +1071,46 @@ Test(nde_persist, a_position_cannot_outlive_its_baseline) {
 	cr_assert(!nde_checkpoint_baseline_has_position(lid),
 	          "dropping the pixels must drop the position with them");
 	clearfits(seed); free(seed);
+}
+
+/* cfitsio formats a numeric cell read as text to its display width, however
+ * small the column's repeat count: a file whose SUMMARY column is numeric must
+ * not overflow a buffer sized from that count. */
+Test(nde_persist, a_numeric_column_where_text_belongs_is_safe) {
+	flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "base");
+	append_full("stretch.mtf", 1, "lo=0.1", "mtf", NDE_TIER_A,
+	            NDE_SCOPE_LAYER, 1, FALSE);
+	cr_assert_eq(save_flis(tmppath), 0);
+
+	int status = 0, nhdus = 0;
+	fitsfile *fptr = NULL;
+	fits_open_diskfile(&fptr, tmppath, READWRITE, &status);
+	fits_get_num_hdus(fptr, &nhdus, &status);
+	cr_assert_eq(status, 0);
+	gboolean crafted = FALSE;
+	for (int h = 2; h <= nhdus && !crafted; h++) {
+		char extname[FLEN_VALUE] = { 0 };
+		fits_movabs_hdu(fptr, h, NULL, &status); status = 0;
+		fits_read_key(fptr, TSTRING, "EXTNAME", extname, NULL, &status); status = 0;
+		if (g_ascii_strcasecmp(extname, "FLIS_HIST"))
+			continue;
+		int col = 0;
+		fits_get_colnum(fptr, CASEINSEN, "SUMMARY", &col, &status);
+		fits_delete_col(fptr, col, &status);
+		fits_insert_col(fptr, col, "SUMMARY", "1D", &status);
+		double v = -1.2345678901234e-200;
+		fits_write_col(fptr, TDOUBLE, col, 1, 1, 1, &v, &status);
+		cr_assert_eq(status, 0, "fixture: %d", status);
+		crafted = TRUE;
+	}
+	fits_close_file(fptr, &status);
+	cr_assert(crafted);
+
+	flis_free_layers(com.uniq);
+	nde_history_attach(NULL);
+	cr_assert_eq(load_flis(tmppath), 0);
+	GPtrArray *snap = nde_history_snapshot(NULL);
+	cr_assert_not_null(snap);
+	cr_assert_null(((nde_record *)g_ptr_array_index(snap, 0))->summary);
+	g_ptr_array_unref(snap);
 }

@@ -113,6 +113,15 @@ if criterion_dep.found()
 
      test('wavelet_denoise_test', wavelet_denoise_exec, suite: 'science')
 
+     stretch_exec = executable('stretch_test',
+                                       'stretch_test.c',
+                                       dependencies : [siril_dep, criterion_dep],
+                                       link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                       c_args : siril_c_flag,
+                                       cpp_args : siril_cpp_flag)
+
+     test('stretch_test', stretch_exec, suite: 'science')
+
      photometry_exec = executable('photometry_test',
                                   'photometry_test.c',
                                   dependencies : [siril_dep, criterion_dep],
@@ -130,6 +139,15 @@ if criterion_dep.found()
                                  cpp_args : siril_cpp_flag)
 
      test('rejection_test', rejection_exec, suite: 'arithmetic')
+
+     internal_sequence_exec = executable('internal_sequence_test',
+                                         'internal_sequence_test.c',
+                                         dependencies : [siril_dep, criterion_dep],
+                                         link_args : siril_link_arg,
+                                         c_args : siril_c_flag,
+                                         cpp_args : siril_cpp_flag)
+
+     test('internal_sequence_test', internal_sequence_exec)
 
      ser_exec = executable('ser_test',
                            'ser_test.c',
@@ -202,6 +220,35 @@ if criterion_dep.found()
 
      test('qhy_gps_test', gps_exec)
 
+     cfa_geometry_exec = executable('cfa_geometry_test',
+                           'cfa_geometry_test.c',
+                           dependencies : [siril_dep, criterion_dep],
+                           link_args : siril_link_arg,
+                           c_args : siril_c_flag,
+                           cpp_args : siril_cpp_flag)
+
+     test('cfa_geometry_test', cfa_geometry_exec)
+
+     undo_exec = executable('undo_test',
+                           'undo_test.c',
+                           dependencies : [siril_dep, criterion_dep],
+                           link_args : siril_link_arg,
+                           c_args : siril_c_flag,
+                           cpp_args : siril_cpp_flag)
+
+     test('undo_test', undo_exec)
+
+     if host_machine.system() != 'windows'
+          python_protocol_exec = executable('python_protocol_test',
+                           'python_protocol_test.c',
+                           dependencies : [siril_dep, criterion_dep],
+                           link_args : siril_link_arg,
+                           c_args : siril_c_flag,
+                           cpp_args : siril_cpp_flag)
+
+          test('python_protocol_test', python_protocol_exec)
+     endif
+
      streaks_exec = executable('streaks_test',
                            ['streaks_test.c', 'download_files.c'],
                            dependencies : [siril_dep, criterion_dep],
@@ -229,6 +276,15 @@ if criterion_dep.found()
                                        cpp_args : siril_cpp_flag)
 
      test('harmonize_img_t_test', harmonize_img_t_exec, suite: 'harmonize')
+
+     deconvolution_exec = executable('deconvolution_test',
+                                     'deconvolution_test.cpp',
+                                     dependencies : [siril_dep, criterion_dep],
+                                     link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                     c_args : siril_c_flag,
+                                     cpp_args : siril_cpp_flag)
+
+     test('deconvolution_test', deconvolution_exec, timeout: 120)
 
      da3d_dft_perf_exec = executable('da3d_dft_perf',
                                      'da3d_dft_perf.cpp',
@@ -345,6 +401,14 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_flis_stress', test_flis_stress_exec, suite: 'flis')
 
+     test_display_remap_exec = executable('test_display_remap',
+                                'test_display_remap.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_display_remap', test_display_remap_exec, suite: 'flis')
+
      test_flis_compose_exec = executable('test_flis_compose',
                                 'test_flis_compose.c',
                                 dependencies : [siril_dep, criterion_dep],
@@ -423,7 +487,10 @@ if criterion_dep.found()
                                 link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
                                 c_args : siril_c_flag,
                                 cpp_args : siril_cpp_flag)
-     test('test_nde_replay', test_nde_replay_exec, suite: 'flis')
+     test('test_nde_replay', test_nde_replay_exec, suite: 'flis',
+          args: ['--filter', 'nde_replay/*'])
+     test('test_nde_replay_deconvolution', test_nde_replay_exec, suite: 'flis',
+          args: ['--filter', 'nde_replay_deconvolution/*'])
 
      test_nde_conductor_exec = executable('test_nde_conductor',
                                 'test_nde_conductor.c',
@@ -513,6 +580,16 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_flis_gpu_compose_bake', test_flis_gpu_compose_bake_exec, suite: 'flis')
 
+     if get_option('gtk')
+       test_flis_gpu_compose_cache_exec = executable('test_flis_gpu_compose_cache',
+                                'test_flis_gpu_compose_cache.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+       test('test_flis_gpu_compose_cache', test_flis_gpu_compose_cache_exec, suite: 'flis')
+     endif
+
      fits_header_exec = executable('fits_header_test',
                                    'fits_header_test.c',
                                    dependencies : [siril_dep, criterion_dep],
@@ -529,6 +606,15 @@ if criterion_dep.found()
                                 c_args : siril_c_flag,
                                 cpp_args : siril_cpp_flag)
      test('test_icc_state', test_icc_state_exec, suite: 'flis')
+
+     unclip_exec = executable('unclip_test',
+                              'unclip_test.c',
+                              dependencies : [siril_dep, criterion_dep],
+                              link_args : siril_link_arg,
+                              c_args : siril_c_flag,
+                              cpp_args : siril_cpp_flag)
+
+     test('unclip_test', unclip_exec)
 
      # Performance testing
      sorting_perf_exec = executable('sorting_perf',

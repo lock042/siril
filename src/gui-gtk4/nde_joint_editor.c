@@ -102,9 +102,11 @@ static void on_apply(GtkButton *btn, gpointer user) {
 	}
 	gchar *blob = op->serialize(ed->calib ? (gpointer)ed->calib
 	                                      : (gpointer)ed->match);
-	nde_amend_start(ed->record_id, blob);
+	/* If refused, the window stays open to try again */
+	const gboolean started = nde_amend_start(ed->record_id, blob);
 	g_free(blob);
-	gtk_window_destroy(GTK_WINDOW(ed->window));
+	if (started)
+		gtk_window_destroy(GTK_WINDOW(ed->window));
 }
 
 static GtkWidget *rect_spin_row(GtkWidget *grid, int row, const char *label,
@@ -422,9 +424,11 @@ static void on_register_apply(GtkButton *btn, gpointer user) {
 	}
 
 	gchar *blob = op->serialize(ed->reg);
-	nde_amend_start(ed->record_id, blob);
+	/* If refused, the window stays open to try again */
+	const gboolean started = nde_amend_start(ed->record_id, blob);
 	g_free(blob);
-	gtk_window_destroy(GTK_WINDOW(ed->window));
+	if (started)
+		gtk_window_destroy(GTK_WINDOW(ed->window));
 }
 
 /* A labelled dropdown row, appended to @grid at @row. */

@@ -25,6 +25,8 @@ SOFTWARE.
 #include <cmath>
 #include <complex>
 #include <cassert>
+#include <limits>
+#include <memory>
 #include "algos/siril_random.h"
 #include "core/processing.h" // for processing_should_continue()
 
@@ -36,14 +38,16 @@ SOFTWARE.
 #include "deconvBregman.hpp"
 #include "utils.hpp"
 #include "edgetaper.hpp"
+#include "algos/img_t/image_fft.hpp"
 
 /// Algorithm 6
+/// The magnitude is symmetric, so all the spectra are those of real images and only half of
+/// them is needed. The plan is for images of its size. The random phases are given by the caller.
 template <typename T>
-static void singlePhaseRetrieval(img_t<T>& kernel, const img_t<T>& magnitude,
-                                 int kernelSize, int nbIterations)
+static void singlePhaseRetrieval(img_t<T>& kernel, const img_t<T>& magnitude, const T *phases,
+                                 const fft::real_plan& plan, int kernelSize, int nbIterations)
 {
     using complex = std::complex<T>;
-    static const complex I(0, 1);
 
     kernel.ensure_size(kernelSize, kernelSize);
     kernel.set_value(0);
@@ -51,58 +55,58 @@ static void singlePhaseRetrieval(img_t<T>& kernel, const img_t<T>& magnitude,
     const T alpha = 0.95;
     const T beta0 = 0.75;
 
-    img_t<complex> ftkernel(magnitude.w, magnitude.h);
-    img_t<T> g(magnitude.w, magnitude.h);
-    img_t<complex> gft(g.w, g.h, g.d);
-    img_t<T> g2(g);
-    img_t<T> R(g);
-    img_t<char> omega(g.w, g.h); // can't use bool because of std::vector
+    const int w = magnitude.w;
+    const int h = magnitude.h;
+    const int hw = w / 2 + 1;
+    const T scale = T(1.) / magnitude.size; // the inverse transform is unnormalised
+    img_t<complex> gft(hw, h);
+    img_t<T> g(w, h);
+    img_t<T> g2(w, h);
+    img_t<T> halfMagnitude(hw, h);
 
-    for (int i = 0; i < ftkernel.size; i++) {
-        T phase = (siril_templated_random<T>() / siril_templated_random_max<T>()) * M_PI * 2 - M_PI;
-        ftkernel[i] = magnitude[i] * std::exp(I * phase);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < hw; x++) {
+            // keep only the real part of the inverse transform: average with the conjugate of the opposite frequency
+            const int i = x + y * w;
+            const int opposite = (w - x) % w + (h - y) % h * w;
+            gft(x, y) = complex(magnitude[i] * std::cos(phases[i]) + magnitude[opposite] * std::cos(phases[opposite]),
+                                magnitude[i] * std::sin(phases[i]) - magnitude[opposite] * std::sin(phases[opposite])) * (scale / 2);
+            halfMagnitude(x, y) = alpha * scale * magnitude[i];
+        }
     }
-    ftkernel.ifft(ftkernel);
-    for (int i = 0; i < g.size; i++) {
-        g[i] = std::real(ftkernel[i]);
-    }
+    plan.backward(gft, g);
 
     for (int m = 0; m < nbIterations; m++) {
         T beta = beta0 + (T(1.) - beta0) * (T(1.) - std::exp(- std::pow(m / T(7.), T(3.))));
 
-        for (int i = 0; i < g.size; i++) {
-            gft[i] = g[i];
-        }
-        gft.fft(gft);
+        plan.forward(g, gft);
 
+        // bring the magnitude closer to the expected one, keeping the phase
+        T *ft = reinterpret_cast<T*>(&gft[0]);
+#ifdef _OPENMP
+#pragma omp simd
+#endif
         for (int i = 0; i < gft.size; i++) {
-            gft[i] = (alpha * magnitude[i] + (T(1.) - alpha) * std::abs(gft[i]))
-                     * std::exp(I * std::arg(gft[i]));
+            const T mag = std::sqrt(ft[2*i] * ft[2*i] + ft[2*i+1] * ft[2*i+1]);
+            const T ratio = halfMagnitude[i] / std::max(mag, std::numeric_limits<T>::min()) + (T(1.) - alpha) * scale;
+            ft[2*i] *= ratio;
+            ft[2*i+1] *= ratio;
         }
 
-        gft.ifft(gft);
-        for (int i = 0; i < g2.size; i++) {
-            g2[i] = std::real(gft[i]);
-        }
+        plan.backward(gft, g2);
 
-        for (int i = 0; i < R.size; i++) {
-            R[i] = T(2.) * g2[i] - g[i];
-        }
-        for (int i = 0; i < omega.size; i++) {
-            omega[i] = R[i] < T(0.);
-        }
-
-        for (int y = 0; y < magnitude.h; y++)
-        for (int x = kernelSize; x < magnitude.w; x++) {
-            omega(x, y) = true;
-        }
-        for (int y = kernelSize; y < magnitude.h; y++)
-        for (int x = 0; x < magnitude.w; x++) {
-            omega(x, y) = true;
-        }
-
-        for (int i = 0; i < g.size; i++) {
-            g[i] = omega[i] ? beta * g[i] + (T(1.) - T(2.)*beta) * g2[i] : g2[i];
+        for (int y = 0; y < h; y++) {
+            T *pg = &g(0, y);
+            const T *pg2 = &g2(0, y);
+            // the kernel must be positive, and zero outside of its support
+            const int support = y < kernelSize ? kernelSize : 0;
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+            for (int x = 0; x < w; x++) {
+                const bool omega = x >= support || T(2.) * pg2[x] - pg[x] < T(0.);
+                pg[x] = omega ? beta * pg[x] + (T(1.) - T(2.)*beta) * pg2[x] : pg2[x];
+            }
         }
     }
 
@@ -192,7 +196,21 @@ void phaseRetrieval(img_t<T>& outkernel, const img_t<T>& blurredPatch,
         magnitude[i] = std::sqrt(powerSpectrum[i]);
     magnitude.ifftshift(); // unshift the magnitude
 
+    // Draw all the random phases here: the random number generator can't be used by several
+    // threads, and the result must not depend on how the tries are shared between them
+    img_t<T> phases(magnitude.w, magnitude.h, opts.Ntries);
+    for (int i = 0; i < phases.size; i++)
+        phases[i] = (siril_templated_random<T>() / siril_templated_random_max<T>()) * M_PI * 2 - M_PI;
+
+    std::unique_ptr<const fft::real_plan> plan;
+    {
+        img_t<T> real(magnitude.w, magnitude.h);
+        img_t<std::complex<T>> freq(magnitude.w / 2 + 1, magnitude.h);
+        plan = std::make_unique<const fft::real_plan>(real, freq, get_fftw_planner_flags(), 1);
+    }
+
     T globalCurrentScore = std::numeric_limits<T>::max();
+    int globalBestTry = opts.Ntries;
 #ifdef _OPENMP
 #pragma omp parallel num_threads(com.fftw_max_thread)
     {
@@ -200,16 +218,17 @@ void phaseRetrieval(img_t<T>& outkernel, const img_t<T>& blurredPatch,
         img_t<T> kernel;
         img_t<T> kernel_mirror;
         T currentScore = std::numeric_limits<T>::max();
+        int bestTry = opts.Ntries;
         img_t<T> bestKernel;
 #ifdef _OPENMP
-#pragma omp for schedule(guided) nowait
+#pragma omp for schedule(dynamic) nowait
 #endif
         for (int k = 0; k < opts.Ntries; k++) {
 
             if (!processing_should_continue()) continue;
 
             // retrieve one possible kernel
-            singlePhaseRetrieval(kernel, magnitude, kernelSize, opts.Ninner);
+            singlePhaseRetrieval(kernel, magnitude, &phases(0, 0, k), *plan, kernelSize, opts.Ninner);
             centerKernel(kernel);
 
             // mirror the kernel (because the phase retrieval can't distinguish between the kernel and its mirror)
@@ -234,19 +253,22 @@ void phaseRetrieval(img_t<T>& outkernel, const img_t<T>& blurredPatch,
             }
 
             // if the best of two is better than the current best, keep it
+            // (each thread runs its tries in order)
             if (scores[0] < currentScore) {
                 currentScore = scores[0];
+                bestTry = k;
                 bestKernel = *(kernels[0]);
             }
         }
 
-        // aggregate results by keeping the best kernel
+        // aggregate results by keeping the best kernel, the first one if several are as good
 #ifdef _OPENMP
 #pragma omp critical
         {
 #endif
-            if (currentScore < globalCurrentScore) {
+            if (currentScore < globalCurrentScore || (currentScore == globalCurrentScore && bestTry < globalBestTry)) {
                 globalCurrentScore = currentScore;
+                globalBestTry = bestTry;
                 outkernel = std::move(bestKernel);
             }
 #ifdef _OPENMP

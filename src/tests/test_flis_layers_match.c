@@ -26,6 +26,8 @@
 
 #include <criterion/criterion.h>
 
+#include "algos/photometric_cc.h"
+#include "algos/statistics.h"
 #include "core/command.h"
 #include "core/command_line_processor.h"
 #include "core/nde/nde_checkpoint.h"
@@ -1049,6 +1051,45 @@ Test(flis_layers_match, an_rgb_member_does_not_set_the_group_calibration) {
 	cr_assert_float_eq(with_rgb, alone, 1e-5,
 	    "an RGB member coloured the composite the calibration was derived from: "
 	    "%f with it, %f without", with_rgb, alone);
+}
+
+/* PCC and SPCC of a group measure its composite, which has the size of the
+ * canvas, while gfit is the active layer and can have any other size. */
+Test(flis_layers_match, robust_median_uses_the_size_of_its_own_image) {
+	fits *f = flis_test_make_mono_fits(16, 16, 0.4f);
+	for (int y = 0; y < 8; y++)
+		for (int x = 0; x < 8; x++)
+			f->fdata[y * 16 + x] = 0.1f;
+
+	flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.2f), "smaller");
+	flis_test_add_layer(flis_test_make_mono_fits(64, 64, 0.2f), "larger");
+	for (int i = 0; i < 2; i++) {
+		uniq_set_active_layer(com.uniq, i);
+		gfit = flis_active_layer_fit();
+		cr_assert_float_eq(robust_median_f(f, NULL, 0, 0.f, 1.f), 0.4, 1e-3,
+		                   "wrong median with active layer %d", i);
+	}
+	clearfits(f);
+	free(f);
+}
+
+/* A background area can come from a larger image than the one measured. */
+Test(flis_layers_match, background_area_outside_the_image_is_refused) {
+	fits *f = flis_test_make_rgb_fits(16, 16, 0.2f, 0.3f, 0.4f);
+	float bg[3] = { 0.f };
+	rectangle inside = { .x = 8, .y = 8, .w = 8, .h = 8 };
+	cr_assert_eq(get_stats_coefficients(f, &inside, bg, -2.8f, 2.f), 0);
+	cr_assert_float_eq(bg[1], 0.3f, 1e-3);
+
+	const rectangle outside[] = { { 9, 8, 8, 8 }, { 8, 9, 8, 8 },
+	                              { -1, 0, 8, 8 }, { 0, -1, 8, 8 } };
+	for (int i = 0; i < 4; i++) {
+		rectangle area = outside[i];
+		cr_assert_neq(get_stats_coefficients(f, &area, bg, -2.8f, 2.f), 0,
+		              "area %d accepted", i);
+	}
+	clearfits(f);
+	free(f);
 }
 
 /* ---- what the match will and will not accept ---------------------------- */

@@ -26,6 +26,7 @@ SOFTWARE.
 #include "algos/siril_random.h"
 #include "core/arithm.h"
 #include "core/processing.h"
+#include "core/siril_log.h"
 #include "computeProjectionsAutocorrelation.hpp"
 #include "reconstructPowerspectrum.hpp"
 #include "phaseRetrieval.hpp"
@@ -87,25 +88,32 @@ static void searchBlurredPatch(img_t<T>& window, const img_t<T>& blurredImage,
 template <typename T>
 static void circularMedianFilter(img_t<T>& img, int size)
 {
-    img_t<T> copy(img);
-    std::vector<T> pixels(size);
-    for (int y = 0; y < img.h; y++) {
-        for (int x = 0; x < img.w; x++) {
-            // extract 'size' pixels of the column
-            // centered around (x,y)
-            for (int s = 0; s < size; s++) {
-                int yy = (y + s - size/2 + img.h) % img.h;
-                pixels[s] = copy(x, yy);
-            }
+    const img_t<T> copy(img);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(com.max_thread) if (com.max_thread > 1)
+#endif
+    {
+        std::vector<T> pixels(size);
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (int y = 0; y < img.h; y++) {
+            for (int x = 0; x < img.w; x++) {
+                // extract 'size' pixels of the column
+                // centered around (x,y)
+                for (int s = 0; s < size; s++) {
+                    int yy = (y + s - size/2 + img.h) % img.h;
+                    pixels[s] = copy(x, yy);
+                }
 
-            // sort the value
-            std::sort(pixels.begin(), pixels.end());
-
-            // save the median
-            if (size % 2) {
-                img(x, y) = pixels[size/2];
-            } else {
-                img(x, y) = (pixels[size/2-1] + pixels[size/2]) / 2.;
+                // save the median
+                const auto middle = pixels.begin() + size/2;
+                std::nth_element(pixels.begin(), middle, pixels.end());
+                if (size % 2) {
+                    img(x, y) = *middle;
+                } else {
+                    img(x, y) = (*std::max_element(pixels.begin(), middle) + *middle) / 2.;
+                }
             }
         }
     }
@@ -144,8 +152,13 @@ static void adjustAutocorrelations(img_t<T>& acProjectionsCorrected,
         for (int x = 0; x < w; x++) {
             sum += acProjectionsCorrected(x, y);
         }
-        for (int x = 0; x < w; x++) {
-            acProjectionsCorrected(x, y) /= sum;
+        if (sum > T(0.)) {
+            for (int x = 0; x < w; x++) {
+                acProjectionsCorrected(x, y) /= sum;
+            }
+        } else {
+            // nothing left within the support: no blur in this direction
+            acProjectionsCorrected(w / 2, y) = 1.;
         }
     }
 
@@ -293,7 +306,12 @@ void gf_kernel(img_t<T>& kernel, const img_t<T>& img,
     siril_log_debug("Grey image created\n");
     // search a blurred patch which will be used for kernel evaluation
     img_t<T> blurredPatch;
-    searchBlurredPatch(blurredPatch, grey, 150, 100);
+    searchBlurredPatch(blurredPatch, grey, std::min(150, std::min(grey.w, grey.h)), 100);
+    // The weights of the deconvolution used to evaluate kernels are meant for images between 0 and 1
+    const auto range = std::minmax_element(blurredPatch.begin(), blurredPatch.end());
+    const T low = *range.first, extent = *range.second - low;
+    if (extent > T(0))
+        blurredPatch.map((blurredPatch - low) / extent);
     siril_log_debug("Blurred patch search complete\n");
 
     // compute the angle set
@@ -339,7 +357,13 @@ void gf_kernel(img_t<T>& kernel, const img_t<T>& img,
     }
 }
 
-extern "C" float *gf_estimate_kernel(estk_data *args, int max_threads) {
+extern "C" float *gf_estimate_kernel(estk_data *args, int max_threads) try {
+    // autocorrelations are computed over a window of 4 * ks + 1 pixels, sliding along the image
+    const unsigned min_size = 8 * args->ks;
+    if (args->rx < min_size || args->ry < min_size) {
+        siril_log_error(_("Error: the image must be at least %u x %u pixels for the spectral irregularity method with this PSF size.\n"), min_size, min_size);
+        return NULL;
+    }
     img_t<float>::use_threading(max_threads);
     options opts;
     opts.kernelSize = args->ks;
@@ -358,9 +382,11 @@ extern "C" float *gf_estimate_kernel(estk_data *args, int max_threads) {
     gf_kernel(k, v, opts.kernelSize, opts);
 
     float *kernel = (float*) calloc(k.w * k.h, sizeof(float)); // Kernel is passed as a NULL pointer, it is the responsibility of the calling function to free kernel
+    if (!kernel)
+        throw std::bad_alloc();
     for (int i = 0; i < k.w * k.h; i++) {
 		kernel[i] = k.data[i];
 	}
 
     return kernel;
-}
+} CATCH_OUT_OF_MEMORY(NULL)

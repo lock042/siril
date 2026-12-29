@@ -80,12 +80,20 @@ int stack_open_all_files(struct stacking_args *args, int *bitpix, int *naxis, lo
 		g_assert(args->seq->regparam);
 		g_assert(args->seq->regparam[args->reglayer]);
 	}
+	if (args->weighting_type == NBSTACK_WEIGHT && args->seq->type != SEQ_REGULAR && args->seq->type != SEQ_FITSEQ) {
+		siril_log_error(_("Weighting by number of stacked images is only possible with FITS sequences\n"));
+		return ST_GENERIC_ERROR;
+	}
 	gui_iface.set_progress(PROGRESS_NONE, _("Opening images for stacking"));
 
 	if (args->seq->type == SEQ_REGULAR || args->seq->type == SEQ_FITSEQ) {
 		if (args->weighting_type == NBSTACK_WEIGHT) {
 			int nb_layers = args->seq->nb_layers;
 			args->weights = malloc(nb_layers * nb_frames * sizeof(double));
+			if (!args->weights) {
+				PRINT_ALLOC_ERR;
+				return ST_ALLOC_ERROR;
+			}
 		}
 		if (args->seq->type == SEQ_FITSEQ) {
 			g_assert(args->seq->fitseq_file);
@@ -100,7 +108,7 @@ int stack_open_all_files(struct stacking_args *args, int *bitpix, int *naxis, lo
 		for (int i = 0; i < nb_frames; ++i) {
 			int image_index = args->image_indices[i]; // image index in sequence
 			if (args->seq->is_drizzle) {
-				const gchar *drizztmp = get_sequence_cache_filename(args->seq, image_index, "drizztmp", "fit", NULL);
+				g_autofree gchar *drizztmp = get_sequence_cache_filename(args->seq, image_index, "drizztmp", "fit", NULL);
 				if (!g_file_test(drizztmp, G_FILE_TEST_EXISTS)) {
 					gchar *basename = g_path_get_basename(drizztmp);
 					siril_log_error(_("Drizzle file %s not found in ./drizztmp folder, aborting\n"), basename);
@@ -492,7 +500,7 @@ static int stack_read_block_data(struct stacking_args *args,
 			// Re-arrange it if required (as for the image block) for maximize_framing
 			// Normalize it to 1. (all values > feather_dist -> 1., values < feather_dist -> val/feather_dist)
 			// And finally apply the ramping function which has been precomputed on  RAMP_PACE + 1 points
-			const gchar *maskfile = get_sequence_cache_filename(args->seq, args->image_indices[frame], "cache", "msk", NULL);
+			g_autofree gchar *maskfile = get_sequence_cache_filename(args->seq, args->image_indices[frame], "cache", "msk", NULL);
 			float *mask_scaled;
 			int scaled_rx = 0, scaled_ry = 0;
 			double fx = 0., fy = 0.;
@@ -504,7 +512,7 @@ static int stack_read_block_data(struct stacking_args *args,
 				continue;
 			mask_scaled = siril_malloc((size_t)(maskscaled_area.h * maskscaled_area.w * sizeof(float)));
 			if (read_mask_fits_area(maskfile, &maskscaled_area, scaled_ry, mask_scaled)) {
-				free(mask_scaled);
+				siril_free(mask_scaled);
 				siril_log_error(_("Error reading one of the masks areas (%d: %d %d %d %d)\n"), args->image_indices[frame] + 1,
 				maskscaled_area.x, maskscaled_area.y, maskscaled_area.w, maskscaled_area.h);
 				return ST_SEQUENCE_ERROR;
@@ -526,7 +534,7 @@ static int stack_read_block_data(struct stacking_args *args,
 			}
 		}
 		if (args->drizzle && (args->reglayer < 0 || readdata)) {
-			const gchar *drizzfile = get_sequence_cache_filename(args->seq, args->image_indices[frame], "drizztmp", "fit", NULL);
+			g_autofree gchar *drizzfile = get_sequence_cache_filename(args->seq, args->image_indices[frame], "drizztmp", "fit", NULL);
 			float *dbuffer = data->drizz[frame] + offset;
 			int rx = (args->seq->is_variable) ? args->seq->imgparam[image_index].rx : args->seq->rx;
 			int ry = (args->seq->is_variable) ? args->seq->imgparam[image_index].ry : args->seq->ry;
@@ -1616,8 +1624,12 @@ static int stack_mean_or_median(struct stacking_args *args, gboolean is_mean) {
 		data = &data_pool[data_idx];
 
 		/**** Step 2: load image data for the corresponding image block ****/
-		retval = stack_read_block_data(args, my_block, data, naxes, itype, data_idx);
-		if (retval) continue;
+		// not directly in retval, it would erase the error of another thread
+		int read_retval = stack_read_block_data(args, my_block, data, naxes, itype, data_idx);
+		if (read_retval) {
+			retval = read_retval;
+			continue;
+		}
 
 #if defined _OPENMP && defined STACK_DEBUG
 		{

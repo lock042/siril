@@ -43,6 +43,17 @@
 
 namespace imgops {
 
+// Calls process(first row, last row + 1) on bands of rows, in parallel
+template <typename F>
+void for_each_band(int h, F process) {
+    const int nb_bands = std::min(h, std::max(1, com.max_thread));
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nb_bands) if (nb_bands > 1)
+#endif
+    for (int band = 0; band < nb_bands; band++)
+        process((int) ((long) h * band / nb_bands), (int) ((long) h * (band + 1) / nb_bands));
+}
+
 //! True if every pixel has identical values across all channels (so a
 //! "colour" image actually carries monochrome content). Mono is trivially true.
 template <typename T>

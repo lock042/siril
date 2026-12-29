@@ -9,6 +9,9 @@ template <typename T>
 static T scalar_product(const T *x, const T *y, const int n)
 {
 	T r = 0;
+#ifdef _OPENMP
+#pragma omp simd reduction(+:r)
+#endif
 	for (int i = 0; i < n; i++)
 		r += x[i] * y[i];
 	return r;

@@ -35,6 +35,8 @@ void clipboard_action_activate(GSimpleAction *action, GVariant *parameter, gpoin
 void script_getscripts_action_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data);
 void script_pythonpad_action_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data);
 void script_pythondebug_change_state(GSimpleAction *action, GVariant *state, gpointer user_data);
+/* Logs why and returns TRUE when the undo states can't be used now */
+gboolean undo_redo_refused(void);
 void undo_action_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data);
 void redo_action_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data);
 void quit_action_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data);
@@ -85,6 +87,8 @@ void pick_star_activate(GSimpleAction *action, GVariant *parameter, gpointer use
 void psf_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data);
 void seq_psf_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data);
 void crop_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data);
+void flis_crop_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data);
+void flis_canvas_crop_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data);
 void seq_crop_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data);
 void annotate_dialog_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data);
 void annotate_object_state(GSimpleAction *action, GVariant *state, gpointer user_data);

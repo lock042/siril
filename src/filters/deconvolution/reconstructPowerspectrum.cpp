@@ -25,11 +25,12 @@ SOFTWARE.
 #include <cstdlib>
 #include <cmath>
 #include <complex>
+#include <algorithm>
 #include <cassert>
-#ifdef _OPENMP
-#include <omp.h>
-#endif
+#include <memory>
 #include "algos/img_t/image.hpp"
+#include "core/settings.h"
+#include "algos/img_t/image_fft.hpp"
 #include "angleSet.hpp"
 
 /// reconstruct the power spectrum from a set of autocorrelations of projections
@@ -41,35 +42,33 @@ void reconstructPowerspectrum(img_t<T>& powerSpectrum, const img_t<T>& acProject
     powerSpectrum.ensure_size(psSize*2+1, psSize*2+1);
     powerSpectrum.set_value(0.);
 
-#ifdef _OPENMP
-    #pragma omp parallel
+    const int w = acProjections.w;
+    std::unique_ptr<const fft::real_plan> plan;
     {
-#endif
-        img_t<std::complex<T>> ftAutocorrelation(acProjections.w, 1);
-        img_t<T> powerSpectrumSlice(acProjections.w, 1);
+        img_t<T> real(w, 1);
+        img_t<std::complex<T>> freq(w / 2 + 1, 1);
+        plan = std::make_unique<const fft::real_plan>(real, freq, get_fftw_planner_flags(), 1);
+    }
 
 #ifdef _OPENMP
-        #pragma omp for schedule(dynamic)
+    #pragma omp parallel num_threads(com.max_thread) if (com.max_thread > 1)
 #endif
-        for (unsigned j = 0; j < angleSet.size(); j++) {
+    {
+        img_t<T> autocorrelation(w, 1);
+        img_t<std::complex<T>> ftAutocorrelation(w / 2 + 1, 1);
+
+#ifdef _OPENMP
+        #pragma omp for schedule(static)
+#endif
+        for (int j = 0; j < (int) angleSet.size(); j++) {
             // compute the discrete Fourier transform of the autocorrelation
             // (= power spectrum by the Wiener-Khinchin theorem)
-            for (int x = 0; x < ftAutocorrelation.w; x++)
-                ftAutocorrelation[x] = acProjections(x, j);
-            ftAutocorrelation.fft(ftAutocorrelation);
-
-            for (int x = 0; x < acProjections.w; x++) {
-                powerSpectrumSlice[x] = std::abs(ftAutocorrelation[x]);
-            }
-
-            T normalize = powerSpectrumSlice[0];
-            for (int x = 0; x < acProjections.w; x++) {
-                powerSpectrumSlice[x] /= normalize;
-            }
-
-            powerSpectrumSlice.fftshift();
+            std::copy_n(&acProjections(0, j), w, &autocorrelation[0]);
+            plan->forward(autocorrelation, ftAutocorrelation);
+            const T normalize = std::abs(ftAutocorrelation[0]);
 
             // extract and place back the coefficient that intersect the grid
+            // (no other angle has a sample at these positions)
             for (int i = 1; i < psSize + 1; i++) {
                 int xOffset = i * angleSet[j].x;
                 int yOffset = i * angleSet[j].y;
@@ -78,21 +77,12 @@ void reconstructPowerspectrum(img_t<T>& powerSpectrum, const img_t<T>& acProject
 
                 // place the sample in the 2D power spectrum
                 int sliceOffset = std::max(std::abs(xOffset), std::abs(yOffset));
-
-#ifdef _OPENMP
-                #pragma omp critical
-                {
-#endif
-                    powerSpectrum(psSize + xOffset, psSize + yOffset) = powerSpectrumSlice[psSize + sliceOffset];
-                    powerSpectrum(psSize - xOffset, psSize - yOffset) = powerSpectrumSlice[psSize + sliceOffset];
-#ifdef _OPENMP
-                }
-#endif
+                const T power = std::abs(ftAutocorrelation[sliceOffset]) / normalize;
+                powerSpectrum(psSize + xOffset, psSize + yOffset) = power;
+                powerSpectrum(psSize - xOffset, psSize - yOffset) = power;
             }
         }
-#ifdef _OPENMP
     }
-#endif
 
     // the DC value of the kernel is 1
     powerSpectrum(psSize, psSize) = 1.;

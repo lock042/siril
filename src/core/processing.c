@@ -33,6 +33,7 @@
 #include "algos/siril_wcs.h"
 #include "algos/statistics.h"
 #include "core/fits_region.h"
+#include "core/icc_profile.h"
 #include "core/gui_iface.h"
 #include "core/masks.h"
 #include "core/nde/nde_checkpoint.h"
@@ -90,6 +91,62 @@ static int skip_frame_in_writer(struct generic_seq_args *args, int out_index, in
 	if (args->save_hook)
 		return args->save_hook(args, out_index, in_index, NULL);
 	return generic_save(args, out_index, in_index, NULL);
+}
+
+/* Frames of an internal sequence are read without copying: seq_read_frame()
+ * points fit's pixel buffer at the one in seq->internal_fits[index]. */
+static gboolean frame_shares_internal_buffer(sequence *seq, int index, fits *fit) {
+	if (seq->type != SEQ_INTERNAL)
+		return FALSE;
+	fits *src = seq->internal_fits[index];
+	return (fit->data && fit->data == src->data) || (fit->fdata && fit->fdata == src->fdata);
+}
+
+/* Moves fit's format and pixel buffers into the internal sequence frame dst.
+ * Both buffer pointers are taken, so that neither is dropped if fit holds a
+ * buffer of each type. */
+static void internal_frame_adopt(fits *dst, fits *fit) {
+	/* Clearing the header of the current image (a layer being registered) also
+	 * clears the document's colour profile, which this does not change. */
+	const gboolean current = dst == gfit;
+	cmsHPROFILE icc = current && current_icc_profile() ?
+			copyICCProfile(current_icc_profile()) : NULL;
+	const gboolean managed = current && current_image_color_managed();
+	clearfits_header(dst);
+	copyfits(fit, dst, CP_FORMAT | CP_WCS | CP_UNKNOWNKEYS | CP_DATES, -1);
+	if (icc)
+		current_image_set_icc_profile(icc);
+	if (managed)
+		current_image_color_manage(TRUE);
+	dst->data = fit->data;
+	dst->fdata = fit->fdata;
+	for (int i = 0; i < 3; i++) {
+		dst->pdata[i] = fit->data ? fit->pdata[i] : NULL;
+		dst->fpdata[i] = fit->fdata ? fit->fpdata[i] : NULL;
+	}
+	fit->data = NULL;
+	fit->fdata = NULL;
+}
+
+/* Frees a frame that is not being saved. shared tells whether, when it was
+ * read, its pixel buffer belonged to the internal sequence frame. */
+static void release_frame(struct generic_seq_args *args, int index, fits *fit, gboolean shared) {
+	if (shared) {
+		fits *src = args->seq->internal_fits[index];
+		if (fit->data == src->data && fit->fdata == src->fdata) {
+			// still the sequence's buffer: not ours to free
+			fit->data = NULL;
+			fit->fdata = NULL;
+		} else {
+			/* The hook replaced the shared buffer, and buffer replacement
+			 * (fit_replace_buffer(), clearfits()...) frees the old one: the
+			 * sequence frame must take the new one or it would be left
+			 * pointing at freed memory. */
+			internal_frame_adopt(src, fit);
+		}
+	}
+	clearfits(fit);
+	free(fit);
 }
 
 // called in start_in_new_thread only
@@ -206,7 +263,7 @@ gpointer generic_sequence_worker(gpointer p) {
 	/* Output print of algorithm description */
 	if (args->description) {
 		gchar *desc = g_strdup_printf(_("%s: processing...\n"), args->description);
-		siril_log_info(desc);
+		siril_log_info("%s", desc);
 		g_free(desc);
 	}
 
@@ -218,6 +275,9 @@ gpointer generic_sequence_worker(gpointer p) {
 	if (have_seqwriter)
 		omp_set_schedule(omp_sched_dynamic, 1);
 	else omp_set_schedule(omp_sched_guided, 0);
+	// images are processed in parallel, and each can use several threads
+	const int max_levels = omp_get_max_active_levels();
+	omp_set_max_active_levels(2);
 #ifdef HAVE_FFMS2
 	// we don't want to enable parallel processing for films, as ffms2 is not thread-safe
 #pragma omp parallel for num_threads(args->max_parallel_images) private(input_idx) schedule(runtime) \
@@ -313,8 +373,7 @@ gpointer generic_sequence_worker(gpointer p) {
 			// image is read bottom-up here, while it's top-down for partial images
 			if (read_image && seq_read_frame(args->seq, input_idx, fit, args->force_float, thread_id)) {
 				abort = 1;
-				clearfits(fit);
-				free(fit);
+				release_frame(args, input_idx, fit, frame_shares_internal_buffer(args->seq, input_idx, fit));
 				if (have_seqwriter)
 					skip_frame_in_writer(args, frame, input_idx);
 				continue;
@@ -324,8 +383,7 @@ gpointer generic_sequence_worker(gpointer p) {
 		if (read_image && !args->partial_image && (fit->naxes[2] != args->seq->nb_layers)) {
 			siril_log_error(_("Image #%d: number of layers (%d) is not consistent with sequence (%d), aborting\n"), input_idx + 1, fit->naxes[2], args->seq->nb_layers);
 			abort = 1;
-			clearfits(fit);
-			free(fit);
+			release_frame(args, input_idx, fit, frame_shares_internal_buffer(args->seq, input_idx, fit));
 			if (have_seqwriter)
 				skip_frame_in_writer(args, frame, input_idx);
 			continue;
@@ -340,6 +398,9 @@ gpointer generic_sequence_worker(gpointer p) {
 			continue;
 		}
 
+		// partial reads of internal sequences get their own buffer
+		gboolean shared = read_image && frame_shares_internal_buffer(args->seq, input_idx, fit);
+
 		if (read_image && args->image_hook(args, frame, input_idx, fit, &area, nb_subthreads)) {
 			if (args->stop_on_error)
 				abort = 1;
@@ -348,12 +409,7 @@ gpointer generic_sequence_worker(gpointer p) {
 				g_atomic_int_inc(&progress);
 				gui_iface.set_progress((float)progress / nb_framesf, NULL);
 			}
-			if (args->seq->type == SEQ_INTERNAL) {
-				fit->data = NULL;
-				fit->fdata = NULL;
-			}
-			clearfits(fit);
-			free(fit);
+			release_frame(args, input_idx, fit, shared);
 			if (have_seqwriter && skip_frame_in_writer(args, frame, input_idx))
 				abort = 1;
 			continue;
@@ -366,8 +422,7 @@ gpointer generic_sequence_worker(gpointer p) {
 			else retval = generic_save(args, frame, input_idx, fit);
 			if (retval) {
 				abort = 1;
-				clearfits(fit);
-				free(fit);
+				release_frame(args, input_idx, fit, shared);
 				continue;
 			}
 		} else {
@@ -379,11 +434,14 @@ gpointer generic_sequence_worker(gpointer p) {
 		}
 
 		if (!have_seqwriter) {
-			if (!(args->seq->type == SEQ_INTERNAL)) {
-				clearfits(fit);
-				free(fit);
-			} else {
-				clearfits_header(fit);
+			if (!args->has_output)
+				release_frame(args, input_idx, fit, shared);
+			else {
+				// the save hook took what it keeps: an internal frame's buffers
+				// now belong to the sequence
+				if (args->seq->type == SEQ_INTERNAL)
+					clearfits_header(fit);
+				else clearfits(fit);
 				free(fit);
 			}
 		}
@@ -420,6 +478,7 @@ gpointer generic_sequence_worker(gpointer p) {
 	}
 
 #ifdef _OPENMP
+	omp_set_max_active_levels(max_levels);
 	omp_destroy_lock(&args->lock);
 #endif
 the_end:
@@ -640,21 +699,7 @@ int seq_finalize_hook(struct generic_seq_args *args) {
 	*/
 
 static int generic_save_internal(struct generic_seq_args *args, int in_index, fits *fit) {
-	clearfits_header(args->seq->internal_fits[in_index]);
-	copyfits(fit, args->seq->internal_fits[in_index], CP_FORMAT | CP_WCS | CP_UNKNOWNKEYS | CP_DATES, -1);
-	if (fit->type == DATA_USHORT) {
-		args->seq->internal_fits[in_index]->data = fit->data;
-		args->seq->internal_fits[in_index]->pdata[0] = fit->pdata[0];
-		args->seq->internal_fits[in_index]->pdata[1] = fit->pdata[1];
-		args->seq->internal_fits[in_index]->pdata[2] = fit->pdata[2];
-	} else if (fit->type == DATA_FLOAT) {
-		args->seq->internal_fits[in_index]->fdata = fit->fdata;
-		args->seq->internal_fits[in_index]->fpdata[0] = fit->fpdata[0];
-		args->seq->internal_fits[in_index]->fpdata[1] = fit->fpdata[1];
-		args->seq->internal_fits[in_index]->fpdata[2] = fit->fpdata[2];
-	}
-	fit->data = NULL;
-	fit->fdata = NULL;
+	internal_frame_adopt(args->seq->internal_fits[in_index], fit);
 	clearfits(fit);
 	return 0;
 }
@@ -1483,7 +1528,7 @@ void blend_fits_with_mask(fits* fit, fits* orig) {
 					uint32_t temp =
 						fcdata[i] * m[i] +
 						ocdata[i] * (255 - m[i]);
-					fcdata[i] = (temp * 257) >> 16;
+					fcdata[i] = (temp + 127) / 255;
 				}
 				break;
 			}
@@ -1498,7 +1543,7 @@ void blend_fits_with_mask(fits* fit, fits* orig) {
 					uint32_t temp =
 						fcdata[i] * alpha +
 						ocdata[i] * (65535 - alpha);
-					fcdata[i] = temp >> 16;         // exact /65535
+					fcdata[i] = (temp + 32767) / 65535; // no overflow
 				}
 				break;
 			}
@@ -1582,6 +1627,28 @@ void blend_fits_with_mask(fits* fit, fits* orig) {
 }
 FAST_MATH_POP
 
+/* Hand @args to its completion, which frees it and releases the processing
+ * thread.  Every exit of generic_image_worker that owns its args must come
+ * through here: siril_add_idle() does nothing when a script is running, so
+ * using it directly for a command would leave the thread marked busy. */
+static void img_worker_complete(struct generic_img_args *args) {
+	if (args->command) {
+		if (com.headless) {
+			stop_processing_thread();
+			free_generic_img_args(args);
+		} else if (args->command_updates_gfit) {
+			// commands do not use custom idles and the generic ones must run synchronously
+			gui_iface.execute_idle_sync(end_generic_image_update_gfit, args);
+		} else {
+			gui_iface.execute_idle_sync(end_generic_image, args);
+		}
+	} else if (args->idle_function) {
+		siril_add_idle(args->idle_function, args);
+	} else {
+		siril_add_idle(end_generic_image_update_gfit, args);
+	}
+}
+
 /* The exit shared by generic_image_worker's pre-flight guards.  They all run
  * before any lock is taken and before the hook, the undo save and the NDE
  * capture, so refusing here leaves the image and its history untouched;
@@ -1593,12 +1660,48 @@ static gpointer img_worker_refuse(struct generic_img_args *args,
 	if (!com.script && !com.python_command && use_swap)
 		gui_iface.set_suppress_redraws(FALSE);
 	gui_iface.set_progress(PROGRESS_RESET, NULL);
-	if (args->idle_function)
-		siril_add_idle(args->idle_function, args);
-	else
-		siril_add_idle(end_generic_image_update_gfit, args);
+	img_worker_complete(args);
 	g_free(desc);
 	return GINT_TO_POINTER(1);
+}
+
+/* Blend the result of an operation, in fit, with the original image according
+ * to the mask of fit.  The operation may have changed the type of the image:
+ * the original pixels are then converted, in a copy as others may be reading
+ * them. */
+static int apply_mask_to_result(fits *fit, fits *orig) {
+	if (!fit->mask || !fit->mask->data)
+		return 0;
+	if (fit->rx != orig->rx || fit->ry != orig->ry || fit->naxes[2] != orig->naxes[2]) {
+		siril_log_error(_("The operation changed the size of the image, the mask can't be applied\n"));
+		return 1;
+	}
+	if (fit->type == orig->type) {
+		blend_fits_with_mask(fit, orig);
+		return 0;
+	}
+
+	size_t npixels = orig->naxes[0] * orig->naxes[1], ndata = npixels * orig->naxes[2];
+	fits converted = { 0 };
+	converted.type = fit->type;
+	if (fit->type == DATA_FLOAT)
+		converted.fdata = orig->orig_bitpix == BYTE_IMG ?
+			ushort8_buffer_to_float(orig->data, ndata) :
+			ushort_buffer_to_float(orig->data, ndata);
+	else converted.data = float_buffer_to_ushort(orig->fdata, ndata);
+	if (!converted.fdata && !converted.data) {
+		PRINT_ALLOC_ERR;
+		return 1;
+	}
+	for (int chan = 0; chan < orig->naxes[2]; chan++) {
+		if (fit->type == DATA_FLOAT)
+			converted.fpdata[chan] = converted.fdata + chan * npixels;
+		else converted.pdata[chan] = converted.data + chan * npixels;
+	}
+	blend_fits_with_mask(fit, &converted);
+	free(converted.fdata);
+	free(converted.data);
+	return 0;
 }
 
 /** Main generic image worker function
@@ -1682,6 +1785,30 @@ gpointer generic_image_worker(gpointer p) {
 	flis_layer_t      *geom_active     = NULL;
 	flis_layer_props_t geom_pre_props  = { 0 };
 	layermask_t       *geom_pre_lmask  = NULL;
+
+	/* The layer geometry the hook evolves along with the pixels (see
+	 * processing.h).  Private copies, installed at the swap: the display keeps
+	 * reading the live layer while the hook runs, and a mask or position that
+	 * changed before the pixels did would not fit them. */
+	gboolean     geom_carried = FALSE;
+	gint         geom_old_x = 0, geom_old_y = 0;
+	gint         geom_new_x = 0, geom_new_y = 0;
+	layermask_t *geom_lmask = NULL;
+	if (args->geometry_changing && argfit == gfit && !args->for_preview
+	    && !args->nde_replay && is_current_image_flis()) {
+		flis_stack_reader_lock();
+		const flis_layer_t *lay = flis_layer_get_by_fit(argfit);
+		if (lay) {
+			geom_carried = TRUE;
+			geom_old_x = geom_new_x = lay->position_x;
+			geom_old_y = geom_new_y = lay->position_y;
+			geom_lmask = layermask_clone(lay->lmask);
+			args->layer_pos_x = &geom_new_x;
+			args->layer_pos_y = &geom_new_y;
+			args->layer_lmask = &geom_lmask;
+		}
+		flis_stack_reader_unlock();
+	}
 
 	/* Where the layer is standing BEFORE the hook runs — half of the pre-op
 	 * state the NDE baseline is seeded from (nde_state.h).  Captured here
@@ -1778,6 +1905,7 @@ gpointer generic_image_worker(gpointer p) {
 	 * compiler cannot see that). */
 	gboolean using_mask = FALSE;
 	gboolean nonswap_quiesced = FALSE;
+	gboolean preview_cancelled = FALSE;
 
 	/* Suppress viewport redraws for any op that writes gfit, so partial
 	 * remap_index updates from background threads don't make it to the
@@ -1877,6 +2005,9 @@ gpointer generic_image_worker(gpointer p) {
 			goto the_end;
 		}
 		hook_fit = orig;
+		/* The copy IS the current image as far as the hook is concerned, so
+		 * the document's colour profile must be found from it. */
+		icc_profile_add_stand_in(orig);
 	} else if (for_roi) {
 		/* Region path: crop the region out of the pre-op image.  The
 		 * source is get_preop_gfit(), not gfit, and that is what makes a
@@ -2015,8 +2146,7 @@ gpointer generic_image_worker(gpointer p) {
 	                           || processing_is_reserved_for_replay());
 	if (undo_state) {
 		/* Built BEFORE the hook, from the LIVE fits under its reader lock,
-		 * like the mask worker: the build attributes the ICC profile only
-		 * when its argument is gfit, which `orig` never is.  Building first
+		 * like the mask worker.  Building first
 		 * is what lets a failure be decided before anything has changed,
 		 * and lets a failed op leave both stacks alone.  The label is the
 		 * log_hook summary, known only after the hook: set at commit. */
@@ -2037,6 +2167,10 @@ gpointer generic_image_worker(gpointer p) {
 			perr = undo_prepare_state(argfit, job_undo_layer, desc, &undo_prep);
 		}
 		g_rw_lock_reader_unlock(&argfit->rwlock);
+		/* The hook may change the document's colour profile, so every kind of
+		 * entry carries the one from before it (NULL-safe on failure). */
+		undo_prepared_set_icc(undo_prep, current_icc_profile(),
+		                      current_image_color_managed());
 		if (perr) {
 			/* The dialog runs on the main thread and waits for the user, so
 			 * hold no lock this job took while it is open: gfit's was dropped
@@ -2059,7 +2193,7 @@ gpointer generic_image_worker(gpointer p) {
 	// Output print of operation description
 	if (args->description && verbose) {
 		gchar *desc_pretty = g_strdup_printf(_("%s: processing%s...\n"), args->description, using_mask ? _(" (mask active)"): "");
-		siril_log_info(desc_pretty);
+		siril_log_info("%s", desc_pretty);
 		g_free(desc_pretty);
 	}
 
@@ -2069,7 +2203,12 @@ gpointer generic_image_worker(gpointer p) {
 	/* Run the image processing hook on hook_fit (orig on the swap path,
 	 * args->fit on the non-swap path). */
 	if (args->image_hook(args, hook_fit, args->max_threads)) {
-		siril_log_error(_("%s image processing failed.\n"), args->description);
+		preview_cancelled = args->for_preview && processing_in_worker_thread()
+			&& !processing_should_continue();
+		if (preview_cancelled)
+			siril_log_debug("%s: preview cancelled\n", args->description);
+		else
+			siril_log_error(_("%s image processing failed.\n"), args->description);
 		args->retval = 1;
 	} else {
 		args->retval = 0;
@@ -2082,7 +2221,8 @@ gpointer generic_image_worker(gpointer p) {
 				 * the snapshot above).  Brief reader lock just for
 				 * the blend duration. */
 				g_rw_lock_reader_lock(&gfit->rwlock);
-				blend_fits_with_mask(hook_fit, gfit);
+				if (apply_mask_to_result(hook_fit, gfit))
+					args->retval = 1;
 				g_rw_lock_reader_unlock(&gfit->rwlock);
 			} else if (orig) {
 				/* On the non-swap path orig is the pre-hook backup, allocated
@@ -2090,7 +2230,8 @@ gpointer generic_image_worker(gpointer p) {
 				 * the same condition as using_mask since hook_fit == argfit
 				 * here - so orig is non-NULL. Guard explicitly to make that
 				 * invariant safe (and silence the static-analysis null deref). */
-				blend_fits_with_mask(hook_fit, orig);
+				if (apply_mask_to_result(hook_fit, orig))
+					args->retval = 1;
 			}
 		}
 
@@ -2167,9 +2308,35 @@ the_end:;
 			/* Swap into argfit, not gfit: the check just proved them equal,
 			 * and argfit is a local the switch path cannot repoint between
 			 * the check and the swap. */
-			if (!retargeted)
+			layermask_t *old_lmask = NULL;
+			if (!retargeted) {
 				fits_swap_all_except_rwlock(argfit, orig);
+				if (geom_carried) {
+					/* Lock order: fits, then stack. */
+					flis_stack_writer_lock();
+					flis_layer_t *lay = flis_layer_get_by_fit(argfit);
+					if (lay) {
+						/* As a move, so that the layer being dragged
+						 * during the job is not undone. */
+						lay->position_x += geom_new_x - geom_old_x;
+						lay->position_y += geom_new_y - geom_old_y;
+						old_lmask = lay->lmask;
+						lay->lmask = geom_lmask;
+						if (!lay->lmask)
+							lay->lmask_item_id = 0;
+						geom_lmask = NULL;
+					}
+					flis_stack_writer_unlock();
+				} else if (is_current_image_flis() && !args->for_preview) {
+					/* Not a geometry operation, so it should not have
+					 * resized the layer. */
+					flis_stack_writer_lock();
+					flis_layer_drop_unfitting_lmask(flis_layer_get_by_fit(argfit));
+					flis_stack_writer_unlock();
+				}
+			}
 			g_rw_lock_writer_unlock(&argfit->rwlock);
+			layermask_free_deferred(old_lmask);
 			gui_iface.set_suppress_redraws(FALSE);
 			/* A whole-image result: gfit may now differ from the preview
 			 * backup everywhere, so drop any region it was holding. */
@@ -2304,7 +2471,7 @@ the_end:;
 	gboolean still_current = (!use_swap && !for_roi)
 			|| (gfit == argfit && !flis_gfit_retarget_in_progress());
 	if (!retval && still_current) {
-		notify_gfit_data_modified();
+		notify_active_layer_modified();
 	}
 
 	/* NDE provenance capture (nde sketch §13.1).  Same gate as undo below
@@ -2384,28 +2551,16 @@ the_end:;
 		gui_iface.set_suppress_redraws(FALSE);
 
 	// Cleanup / idles
-	if (args->command) {
-		if (com.headless) {
-			stop_processing_thread();
-			free_generic_img_args(args);
-		} else if (args->command_updates_gfit) {
-			// commands do not use custom idles and the generic ones must run synchronously
-			gui_iface.execute_idle_sync(end_generic_image_update_gfit, args);
-		} else {
-			gui_iface.execute_idle_sync(end_generic_image, args);
-		}
-	} else if (args->idle_function) {
-		siril_add_idle(args->idle_function, args);
-	} else {
-		siril_add_idle(end_generic_image_update_gfit, args);
-	}
+	img_worker_complete(args);
 
 	// Everything below here must avoid using args as it will be cleared in the idle function
 	// (or headless path).
 	// We do other widget updates here after the idle has been added, so that we don't get
 	// early redraws
 
-	if (retval) {
+	if (preview_cancelled) {
+		gui_iface.set_progress(PROGRESS_RESET, NULL);
+	} else if (retval) {
 		gui_iface.set_progress(PROGRESS_RESET, _("Image processing failed. Check the log."));
 	} else {
 		gui_iface.set_progress(PROGRESS_DONE, _("Image processing succeeded."));
@@ -2437,6 +2592,7 @@ the_end:;
 		layermask_free(geom_pre_lmask);
 		geom_pre_lmask = NULL;
 	}
+	layermask_free(geom_lmask);	/* only if it was not installed */
 	if (verbose) {
 		siril_log_info(_("%s %s.\n"), desc, retval ? _("failed") : _("succeeded"));
 		gettimeofday(&t_end, NULL);
@@ -2446,6 +2602,7 @@ the_end:;
 	g_free(summary); // free the message
 	g_free(history);
 	g_free(desc);
+	icc_profile_remove_stand_in(orig);
 	if (orig)
 		clearfits(orig);
 	free(orig);
@@ -2661,7 +2818,7 @@ gpointer generic_mask_worker(gpointer p) {
 	// Output print of operation description
 	if (args->description && verbose) {
 		gchar *desc = g_strdup_printf(_("%s: processing mask...\n"), args->description);
-		siril_log_info(desc);
+		siril_log_info("%s", desc);
 		g_free(desc);
 	}
 

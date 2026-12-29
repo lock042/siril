@@ -46,10 +46,12 @@
 #include <math.h>
 #include <string.h>
 
+#include "algos/geometry.h"
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_joint.h"
 #include "core/nde/nde_replay.h"
+#include "core/masks.h"
 #include "core/nde/nde_script_scope.h"
 #include "core/processing.h"
 #include "core/processing_thread.h"
@@ -192,6 +194,20 @@ static void flis_reg_compute_framed_transform(const Homography *Himg,
 	cvMultH(Hcorr, H, H_out);
 }
 
+/* Take the masks of @lay through the warp its pixels have been through.  The
+ * registration pipeline works on images and knows nothing of either mask. */
+static void flis_reg_warp_masks(flis_layer_t *lay, const Homography *Himg,
+                                const Homography *Href, int src_rx, int src_ry) {
+	if (!lay->fit->mask && !lay->lmask)
+		return;
+	Homography H = { 0 };
+	int drx = 0, dry = 0;
+	flis_reg_compute_framed_transform(Himg, Href, src_rx, src_ry, &H, &drx, &dry);
+	warp_masks(lay->fit, &lay->lmask, src_rx, src_ry, H);
+	if (!lay->lmask)
+		lay->lmask_item_id = 0;
+}
+
 /* Flatten a Homography into the row-major nine the record stores. */
 static void flis_reg_H_to_array(const Homography *H, double out[9]) {
 	out[0] = H->h00; out[1] = H->h01; out[2] = H->h02;
@@ -294,6 +310,8 @@ int flis_register_layers(flis_layer_t *ref_lay,
 		flis_layer_t *lay;
 		int   seq_idx;
 		int   src_rx, src_ry;
+		mask_t  *mask;          /* its processing mask, during the apply */
+		gboolean mask_active;
 	} *parts = g_new0(struct flis_reg_part, n_layers);
 	int n_parts = 0;
 
@@ -443,7 +461,35 @@ int flis_register_layers(flis_layer_t *ref_lay,
 	/* Apply transforms — resamples layer pixel data + records bounding-box
 	 * offsets in regparam[i].H.h02 / h12. */
 	regargs.framing = FRAMING_MAX;
+	/* The apply overwrites the layers' metadata, processing mask included. */
+	for (int k = 0; k < n_parts; k++) {
+		fits *f = parts[k].lay->fit;
+		parts[k].mask = f->mask;
+		parts[k].mask_active = f->mask_active;
+		f->mask = NULL;
+	}
 	ret = register_apply_reg(&regargs);
+	for (int k = 0; k < n_parts; k++) {
+		flis_layer_t *lay = parts[k].lay;
+		if (parts[k].mask) {
+			lay->fit->mask = parts[k].mask;
+			set_mask_active(lay->fit, parts[k].mask_active);
+		}
+		if (!ret && out_of_slot[parts[k].seq_idx] >= 0) {
+			flis_reg_warp_masks(lay, &seq->regparam[0][parts[k].seq_idx].H,
+			                    &regargs.framingd.Htransf,
+			                    parts[k].src_rx, parts[k].src_ry);
+		} else if (ret) {
+			/* It stopped partway: this layer may or may not be warped. */
+			if (lay->fit->mask && (lay->fit->rx != parts[k].src_rx ||
+			                       lay->fit->ry != parts[k].src_ry)) {
+				free_mask(lay->fit->mask);
+				lay->fit->mask = NULL;
+				set_mask_active(lay->fit, FALSE);
+			}
+			flis_layer_drop_unfitting_lmask(lay);
+		}
+	}
 	if (!ret && regargs.regparam) {
 		/* Anchor: one layer stays put and every other layer's new offset is
 		 * expressed against it.  Normally that is the canvas (base) layer,

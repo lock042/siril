@@ -128,6 +128,9 @@ float siril_stats_ushort_sd_32(const WORD data[], const int N) {
 	return sqrtf((float) (accumulator / (N - 1)));
 }
 
+/* Up to this many values, quickmedian() is faster than histogram_median() */
+#define MAD_QUICKMEDIAN_MAX 256
+
 /* For a univariate data set X1, X2, ..., Xn, the MAD is defined as the median
  * of the absolute deviations from the data's median:
  *  MAD = median (| Xi − median(X) |)
@@ -150,7 +153,12 @@ float siril_stats_ushort_mad(const WORD* data, const size_t n, const double m,
 		tmp[i] = (WORD)abs(data[i] - median);
 	}
 
-	mad = (float) histogram_median(tmp, n, threads);
+	/* Stacking calls this for each pixel, on one value per image: that is too
+	 * few to be worth clearing and scanning a histogram of 65536 bins. */
+	if (n <= MAD_QUICKMEDIAN_MAX)
+		mad = (float) quickmedian(tmp, n);
+	else
+		mad = (float) histogram_median(tmp, n, threads);
 	free(tmp);
 	return mad;
 }
@@ -1027,6 +1035,7 @@ int compute_all_channels_statistics_seqimage(sequence *seq, int image_index, fit
 		int threads = check_threading(&threading);
 		int channels_per_thread = required_computations;
 		int *threads_per_thread = NULL;
+		const int max_levels = omp_get_max_active_levels();
 		if (threads > 1) {
 			if (threads >= required_computations) {
 				channels_per_thread = 1;
@@ -1064,6 +1073,9 @@ int compute_all_channels_statistics_seqimage(sequence *seq, int image_index, fit
 
 #ifdef _OPENMP
 		free(threads_per_thread);
+		// Nested parallel regions must not stay enabled in this thread: they would then be used everywhere,
+		// and OpenMP creates new threads for each of them, which made FFTW extremely slow
+		omp_set_max_active_levels(max_levels);
 #endif
 
 		if (seq->type != SEQ_INTERNAL && fit == &local_fit)
@@ -1097,6 +1109,7 @@ int compute_all_channels_statistics_single_image(fits *fit, int option,
 	int threads = check_threading(&threading);
 	int channels_per_thread = required_computations;
 	int *threads_per_thread = NULL;
+	const int max_levels = omp_get_max_active_levels();
 	if (threads > 1) {
 		if (threads >= required_computations) {
 			channels_per_thread = 1;
@@ -1132,6 +1145,9 @@ int compute_all_channels_statistics_single_image(fits *fit, int option,
 
 #ifdef _OPENMP
 	free(threads_per_thread);
+	// Nested parallel regions must not stay enabled in this thread: they would then be used everywhere,
+	// and OpenMP creates new threads for each of them, which made FFTW extremely slow
+	omp_set_max_active_levels(max_levels);
 #endif
 
 	return retval;
@@ -1190,9 +1206,10 @@ double robust_median_w(fits *fit, rectangle *area, int chan, float lower, float 
 	uint32_t x0, y0, x1,y1;
 	if (area) {
 		x0 = area->x;
-		y0 = area->y;
+		// areas are given from the top, rows are stored from the bottom
+		y0 = fit->ry - area->y - area->h;
 		x1 = area->x + area->w;
-		y1 = area->y + area->h;
+		y1 = y0 + area->h;
 	} else {
 		x0 = y0 = 0;
 		x1 = fit->rx;

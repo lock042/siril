@@ -18,14 +18,17 @@
  */
 
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <unistd.h>
 
 #include <criterion/criterion.h>
 #include <glib/gstdio.h>
 
 #include "core/nde/nde_snapstore.h"
+#include "core/swap_io.h"
 #include "tests/flis_test_helpers.h"
 
 cominfo com;
@@ -39,7 +42,7 @@ static void setup(void) {
 }
 
 static void teardown(void) {
-	nde_swap_set_io_chunk_for_tests(0);
+	swap_set_io_chunk_for_tests(0);
 	nde_swap_inject_write_failure_for_tests(0, 0);
 	nde_snapstore_pool_purge();
 	flis_test_cleanup_com();
@@ -145,7 +148,18 @@ Test(nde_snapstore, orig_bitpix_survives_the_round_trip) {
 	fits *into = flis_test_make_mono_fits(2, 2, 0.f);
 	cr_assert_eq(nde_snap_read_into(s, into), 0);
 	cr_assert_eq(into->orig_bitpix, BYTE_IMG, "read_into must carry it too");
+	cr_assert_eq(into->bitpix, USHORT_IMG);
 	clearfits(into); free(into);
+	nde_snap_unref(s);
+
+	/* an 8-bit image, as opposed to widened values */
+	f->bitpix = BYTE_IMG;
+	s = nde_snap_create(&(nde_state){ .pix = f });
+	cr_assert_not_null(s);
+	back = nde_state_release(nde_snap_read(s));
+	cr_assert_not_null(back);
+	cr_assert_eq(back->bitpix, BYTE_IMG);
+	clearfits(back); free(back);
 
 	nde_snap_unref(s);
 	clearfits(f); free(f);
@@ -318,7 +332,7 @@ Test(nde_snapstore, same_tag_deposit_replaces) {
  * come back bit-exact through both readers.  An odd chunk size splits floats
  * across transfers. */
 Test(nde_snapstore, chunked_transfer_roundtrip) {
-	nde_swap_set_io_chunk_for_tests(997);
+	swap_set_io_chunk_for_tests(997);
 	fits *f = make_fixture(100, 80, 0.2f);
 	nde_snap *s = nde_snap_create(&(nde_state){ .pix = f });
 	cr_assert_not_null(s);
@@ -360,16 +374,16 @@ Test(nde_snapstore, short_write_is_failure_with_errno) {
 	cr_assert_eq(nde_snapstore_total_bytes(), 0);
 
 	/* The helper directly, with a chunk that ends exactly on the limit. */
-	nde_swap_set_io_chunk_for_tests(5000);
+	swap_set_io_chunk_for_tests(5000);
 	gchar *path = g_build_filename(com.pref.swap_dir, "nde-short-XXXXXX", NULL);
 	int fd = g_mkstemp(path);
 	cr_assert(fd >= 0);
 	g_unlink(path);
 	g_free(path);
 	errno = 0;
-	cr_assert_not(nde_swap_write_all(fd, f->fdata, 32000));
+	cr_assert_not(swap_write_all(fd, f->fdata, 32000));
 	cr_assert_eq(errno, EFBIG);
-	cr_assert(nde_swap_write_all(fd, f->fdata, 0), "nothing to write is success");
+	cr_assert(swap_write_all(fd, f->fdata, 0), "nothing to write is success");
 	close(fd);
 	clearfits(f); free(f);
 }
@@ -383,12 +397,12 @@ Test(nde_snapstore, short_read_is_failure) {
 	g_unlink(path);
 	g_free(path);
 	char data[100] = { 1 };
-	cr_assert(nde_swap_write_all(fd, data, sizeof(data)));
+	cr_assert(swap_write_all(fd, data, sizeof(data)));
 	char back[200];
 	errno = 0;
-	cr_assert_not(nde_swap_read_all(fd, back, sizeof(back)));
+	cr_assert_not(swap_read_all(fd, back, sizeof(back)));
 	cr_assert_eq(errno, EIO);
-	cr_assert(nde_swap_read_all(fd, back, sizeof(data)));
+	cr_assert(swap_read_all(fd, back, sizeof(data)));
 	cr_assert(memcmp(back, data, sizeof(data)) == 0);
 	close(fd);
 }
@@ -416,7 +430,7 @@ static gpointer reader_thread(gpointer p) {
 
 Test(nde_snapstore, concurrent_readers_see_the_same_pixels) {
 	/* Many transfers per read, so the threads get every chance to collide. */
-	nde_swap_set_io_chunk_for_tests(512);
+	swap_set_io_chunk_for_tests(512);
 	fits *f = make_fixture(64, 48, 0.4f);
 	nde_snap *s = nde_snap_create(&(nde_state){ .pix = f });
 	cr_assert_not_null(s);
@@ -503,4 +517,31 @@ Test(nde_snapstore, pool_deposit_does_not_displace_a_pin) {
 	cr_assert_not(nde_snapstore_has(3, 5, TRUE));
 	clearfits(pin_px); free(pin_px);
 	clearfits(pool_px); free(pool_px);
+}
+
+/* A disk that fills up accepts part of a write and reports success for it.  A
+ * file size limit does the same. */
+Test(nde_snapstore, a_partly_written_buffer_is_a_failure) {
+	char path[] = "/tmp/siril-swap-io-XXXXXX";
+	int fd = g_mkstemp(path);
+	cr_assert_geq(fd, 0);
+	unlink(path);
+	char out[4096], in[4096] = { 0 };
+	for (size_t i = 0; i < sizeof out; i++)
+		out[i] = (char)(i * 7);
+	cr_assert(swap_write_all(fd, out, sizeof out));
+	cr_assert(swap_read_all(fd, in, sizeof in));
+	cr_assert_eq(memcmp(in, out, sizeof in), 0);
+	cr_assert(!swap_read_all(fd, (char[8192]){ 0 }, 8192), "the file is shorter than that");
+
+	signal(SIGXFSZ, SIG_IGN);
+	struct rlimit old, lim;
+	getrlimit(RLIMIT_FSIZE, &old);
+	lim = old;
+	lim.rlim_cur = 6000;
+	cr_assert_eq(setrlimit(RLIMIT_FSIZE, &lim), 0);
+	const gboolean written = swap_write_all(fd, out, sizeof out);
+	setrlimit(RLIMIT_FSIZE, &old);
+	cr_assert(!written);
+	close(fd);
 }

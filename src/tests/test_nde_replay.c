@@ -27,6 +27,7 @@
 #include "algos/PSF.h"
 #include "algos/star_finder.h"
 #include "core/fits_region.h"
+#include "core/gui_iface.h"
 #include "core/masks.h"
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
@@ -41,6 +42,7 @@
 #include "core/gui_iface.h"
 #include "filters/asinh.h"
 #include "filters/curve_transform.h"
+#include "filters/deconvolution/deconvolution.h"
 #include "filters/epf.h"
 #include "filters/ght.h"
 #include "filters/median.h"
@@ -55,6 +57,8 @@ cominfo com;
 fits *gfit;
 
 TestSuite(nde_replay, .init = flis_test_init_com, .fini = flis_test_cleanup_com);
+/* Slow in the CI because of the coverage: run apart by meson */
+TestSuite(nde_replay_deconvolution, .init = flis_test_init_com, .fini = flis_test_cleanup_com);
 
 Test(nde_replay, worker_flag_runs_headless_with_no_side_effects) {
 	fits *f = flis_test_make_mono_fits(4, 4, 0.0f);
@@ -1699,6 +1703,217 @@ Test(nde_replay, golden_synthstar_from_stashed_stars) {
 	golden_teardown(result, f);
 }
 
+/* The depth of the result follows a preference: a replay must use the one of
+ * the time, not the current one. */
+Test(nde_replay, synthstar_replays_with_the_recorded_depth) {
+	const gboolean force_16bit = com.pref.force_16bit;
+	fits *f = flis_test_make_mono_fits(24, 20, 0.f);
+	fill_mono_gradient(f);
+	gfit = f;
+	replace_com_stars(make_replay_test_stars(3, f->rx, f->ry));
+
+	com.pref.force_16bit = TRUE;
+	cr_assert_eq(apply_op_real(&op_desc_synthstar, new_synthstar_data()), 0);
+	cr_assert_eq(gfit->type, DATA_USHORT);
+
+	com.pref.force_16bit = FALSE;
+	fits *result = replay_current_chain(1);
+	cr_expect_eq(result->type, DATA_USHORT);
+	com.pref.force_16bit = force_16bit;
+
+	clear_stars_list(FALSE);
+	golden_teardown(result, f);
+}
+
+/* ---------------- deconvolution: the PSF is recorded, never made again ---- */
+
+/* 24 stars that are larger on the right than on the left, and noise. It is about
+ * the smallest image that can have a varying PSF: this needs 20 stars that are at
+ * least 22 pixels away from the borders, without a close neighbour, and not among
+ * the brightest, hence the one in the corner. */
+#define FIELD_W 172
+#define FIELD_H 124
+static fits *make_star_field(int channels) {
+	const int rx = FIELD_W, ry = FIELD_H, columns = 6, rows = 4, spacing = 24;
+	fits *f = NULL;
+	cr_assert_eq(new_fit_image(&f, rx, ry, channels, DATA_FLOAT), 0);
+	GRand *rand = g_rand_new_with_seed(4321);
+	#define RANDOM ((float)g_rand_double(rand))
+	for (size_t i = 0; i < (size_t)rx * ry * channels; i++)
+		f->fdata[i] = 0.02f + 0.0004f * (RANDOM + RANDOM - 1.f);
+	for (int s = 0; s <= columns * rows; s++) {
+		const gboolean corner = s == columns * rows;
+		const float x0 = corner ? 5.f : 25.f + s % columns * spacing + 2.f * RANDOM;
+		const float y0 = corner ? 5.f : 25.f + s / columns * spacing + 2.f * RANDOM;
+		const float peak = corner ? 0.6f : 0.2f + 0.1f * RANDOM, ax = 3.f + 2.f * x0 / rx, ay = 3.f + 1.f * y0 / ry;
+		for (int y = MAX(0, (int)y0 - 20); y < MIN(ry, (int)y0 + 20); y++)
+			for (int x = MAX(0, (int)x0 - 20); x < MIN(rx, (int)x0 + 20); x++) {
+				const float dx = (x - x0) / ax, dy = (y - y0) / ay;
+				for (int c = 0; c < channels; c++)
+					f->fpdata[c][y * rx + x] += peak * powf(1.f + dx * dx + dy * dy, -3.f);
+			}
+	}
+	#undef RANDOM
+	g_rand_free(rand);
+	return f;
+}
+
+static void set_star_detection(void) {
+	com.pref.starfinder_conf = (star_finder_params){ .radius = 10, .sigma = 1.0, .roundness = 0.5,
+		.convergence = 1, .profile = PSF_GAUSSIAN, .min_beta = 1.5, .max_r = 1.0 };
+}
+
+static estk_data *varying_deconvolution(psftype_t psf) {
+	estk_data *d = alloc_estk_data();
+	reset_conv_args(d);
+	d->fit = gfit;
+	d->psftype = psf;
+	d->varying_psf = TRUE;
+	d->finaliters = 2;
+	return d;
+}
+
+static void load_as_single(fits *f) {
+	com.uniq->filename = strdup("stars.fit");
+	com.uniq->fit = f;
+	com.uniq->chans = f->naxes[2];
+	gfit = f;
+	cr_assert(single_image_is_loaded());
+}
+
+/* Installs a PSF that varies with the position, is not symmetric and is different in
+ * each channel. Measuring one from stars takes seconds when the coverage is enabled. */
+static void install_varying_psf(int channels, orientation_t orientation) {
+	const int radius = 7, size = 2 * radius + 1, npixels = size * size;
+	estk_data *d = alloc_estk_data();
+	d->eff_ks = size;
+	d->eff_kchans = channels;
+	d->eff_orientation = orientation;
+	d->eff_kernel = calloc(npixels * channels, sizeof(float));
+	/* the image, the distance between PSFs, their size, not flipped; then for each channel
+	 * the radius, the order of polynomials, the limits of positions and the coefficients */
+	d->eff_field_size = 6 + channels * (6 + npixels * 3);
+	d->eff_field = calloc(d->eff_field_size, sizeof(double));
+	double *out = d->eff_field;
+	const double header[] = { FIELD_W, FIELD_H, channels, 200., size, 0. };
+	memcpy(out, header, sizeof(header));
+	out += G_N_ELEMENTS(header);
+	for (int c = 0; c < channels; c++) {
+		const double model[] = { radius, 1., -1., 1., -1., 1. };
+		memcpy(out, model, sizeof(model));
+		out += G_N_ELEMENTS(model);
+		double sum = 0.;
+		for (int i = 0; i < npixels; i++) {
+			const double x = i % size - radius, y = i / size - radius, q = x * x + y * y + 0.6 * x * y;
+			const double centre = pow(1. + q / (6. + c), -3.);
+			*out++ = centre;                                // 1
+			*out++ = 0.5 * (pow(1. + q / 9., -3.) - centre);     // x
+			*out++ = 0.5 * (pow(1. + q / 8., -3.) - centre);     // y
+			sum += centre;
+		}
+		for (int i = 0; i < npixels; i++)
+			d->eff_kernel[c * npixels + i] = out[3 * (i - npixels)] / sum;
+	}
+	cr_assert_eq(op_desc_deconvolve.replay_pre(d, NULL, NULL), 0);
+	cr_assert(previous_psf_is_varying());
+	free_estk_data(d);
+}
+
+Test(nde_replay_deconvolution, golden_deconvolution_with_a_varying_psf) {
+	fits *f = make_star_field(3);
+	gfit = f;
+	install_varying_psf(3, BOTTOM_UP);
+	cr_assert_eq(apply_op_real(&op_desc_deconvolve, varying_deconvolution(PSF_PREVIOUS)), 0);
+
+	GPtrArray *snap = nde_history_snapshot(NULL);
+	nde_record *rec = g_ptr_array_index(snap, 0);
+	cr_assert_eq(rec->tier, NDE_TIER_A);
+	cr_assert_not_null(strstr(rec->params, "field="));
+	/* each PSF is 4 kB: the record must not hold them all */
+	cr_expect_lt(strlen(rec->params), 1000000);
+	g_ptr_array_unref(snap);
+
+	/* another PSF has replaced it since */
+	reset_conv_kernel();
+	fits *result = replay_current_chain(1);
+	cr_assert(previous_psf_is_varying());
+	assert_pixels_bit_exact(result, gfit, "deconvolution, varying PSF");
+	reset_conv_kernel();
+	golden_teardown(result, f);
+}
+
+/* The PSF was made on a bottom-up image and is used on a top-down one */
+Test(nde_replay_deconvolution, golden_deconvolution_with_a_flipped_psf) {
+	fits *f = make_star_field(1);
+	load_as_single(f);
+	strcpy(f->keywords.row_order, "TOP-DOWN");
+	install_varying_psf(1, BOTTOM_UP);
+	cr_assert_eq(apply_op_real(&op_desc_deconvolve, varying_deconvolution(PSF_PREVIOUS)), 0);
+
+	/* a bottom-up PSF has replaced it since: not made by install_varying_psf(), which
+	 * uses the same function as the replay */
+	strcpy(f->keywords.row_order, "BOTTOM-UP");
+	estk_data *d = varying_deconvolution(PSF_MANUAL);
+	cr_assert(reserve_thread());	// clears the cancel flag, see replay_current_chain()
+	cr_assert_eq(GPOINTER_TO_INT(estimate_only(d)), 0);
+	unreserve_thread();
+	free_estk_data(d);
+	strcpy(f->keywords.row_order, "TOP-DOWN");
+	fits *result = replay_current_chain(1);
+	assert_pixels_bit_exact(result, gfit, "deconvolution, flipped PSF");
+	reset_conv_kernel();
+	golden_teardown(result, f);
+}
+
+/* A preview of a region uses the PSFs of where it is in the image. These PSFs, made from
+ * stars, are then recorded */
+static fits *whole_image;
+static gpointer get_whole_image(void) { return whole_image; }
+
+Test(nde_replay_deconvolution, deconvolution_of_a_region_is_at_its_place) {
+	set_star_detection();
+	fits *f = make_star_field(1);
+	load_as_single(f);
+	whole_image = f;
+	gui_iface.get_preop_gfit = get_whole_image;
+	rectangle area = { 62, 5, 105, 90 }; // on the right and at the top
+	fits region = { 0 }, expected = { 0 };
+	cr_assert_eq(crop_fits_region(f, &area, &region), 0);
+
+	/* made from the stars of the whole image, not only those of the region */
+	estk_data *d = varying_deconvolution(PSF_STARS);
+	d->stopcriterion_active = 0;
+	d->regtype = REG_NONE_GRAD;
+	d->protect_stars = FALSE;
+	d->previewing = TRUE;
+	struct generic_img_args args = { .user = d, .for_roi = TRUE, .roi_rect = area };
+	cr_assert_eq(deconvolve_image_hook(&args, &region, 1), 0);
+	cr_assert(previous_psf_is_varying());
+
+	estk_data *applied = varying_deconvolution(PSF_PREVIOUS);
+	applied->stopcriterion_active = 0;
+	applied->regtype = REG_NONE_GRAD;
+	applied->protect_stars = FALSE;
+	cr_assert_eq(apply_op_real(&op_desc_deconvolve, applied), 0);
+	cr_assert_eq(crop_fits_region(f, &area, &expected), 0);
+	double difference = 0., total = 0.;
+	for (int y = 25; y < area.h - 25; y++)
+		for (int x = 25; x < area.w - 25; x++) {
+			const float e = expected.fdata[y * area.w + x];
+			difference += fabs(region.fdata[y * area.w + x] - e);
+			total += fabs(e - 0.02);
+		}
+	cr_expect_lt(difference / total, 0.01, "relative difference %g", difference / total);
+	free_estk_data(d);
+	reset_conv_kernel();
+	fits *result = replay_current_chain(1);
+	assert_pixels_bit_exact(result, gfit, "deconvolution, PSF from stars");
+	reset_conv_kernel();
+	clearfits(&region);
+	clearfits(&expected);
+	golden_teardown(result, f);
+}
+
 /* Stamp a round Gaussian star into a mono fits at (cx,cy). */
 static void stamp_star(fits *f, float cx, float cy, float amp, float fwhm) {
 	float sigma = fwhm / 2.3548f;
@@ -2921,6 +3136,293 @@ Test(nde_replay, amending_a_crop_moves_the_layer) {
 	gfit = NULL;
 }
 
+/* ---- the canvas moving under a layer with a history ---------------------- */
+
+static flis_layer_t *canvas_fixture(void) {
+	com.pref.nde_cache_mb = 256;
+	flis_layer_t *lay = flis_test_add_layer(
+	    flis_test_make_mono_fits(64, 48, 0.f), "base");
+	lay->position_x = 20;
+	lay->position_y = 30;
+	com.uniq->canvas_w = com.uniq->canvas_h = 100;
+	uniq_set_active_layer(com.uniq, 0);
+	gfit = flis_active_layer_fit();
+	fill_mono_gradient(gfit);
+	return lay;
+}
+
+static gint64 last_record_of(const char *op_id) {
+	gint64 id = 0;
+	GPtrArray *log = nde_history_snapshot(NULL);
+	for (guint i = 0; log && i < log->len; i++) {
+		const nde_record *r = g_ptr_array_index(log, i);
+		if (!g_strcmp0(r->op_id, op_id))
+			id = r->record_id;
+	}
+	if (log)
+		g_ptr_array_unref(log);
+	return id;
+}
+
+static void amend_ok(gint64 id, const char *params) {
+	gchar *err = NULL;
+	cr_assert(reserve_thread());
+	cr_assert(nde_amend_execute(id, params, &err), "amend failed: %s", err ? err : "?");
+	unreserve_thread();
+}
+
+/* Crop the whole document, then change the step before it: the replay ends on
+ * exactly the pixels, size and place the live crop gave. */
+Test(nde_replay, a_document_crop_replays_in_place) {
+	flis_layer_t *lay = canvas_fixture();
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);   /* 1 */
+	const rectangle area = { 30, 40, 40, 30 };
+	cr_assert_eq(flis_canvas_crop(&area, TRUE), 0);                     /* 2, 3 */
+	cr_assert_eq(lay->position_x, 0);
+	cr_assert_eq(lay->position_y, 0);
+	cr_assert_eq(lay->fit->rx, 40u);
+	cr_assert_eq(lay->fit->ry, 30u);
+	cr_assert_eq(last_record_of("canvas.crop"), 3);
+	fits expected = { 0 };
+	copyfits(lay->fit, &expected, CP_DEEPCOPY | CP_ALLOC, -1);
+
+	amend_ok(1, "beta=25;offset=0;human=0;clip_mode=1");
+	cr_assert_eq(lay->position_x, 0, "got %d", lay->position_x);
+	cr_assert_eq(lay->position_y, 0, "got %d", lay->position_y);
+	amend_ok(1, "beta=10;offset=0;human=0;clip_mode=1");
+	cr_assert_eq(lay->position_x, 0, "got %d", lay->position_x);
+	assert_pixels_bit_exact(lay->fit, &expected, "document crop replay");
+	clearfits(&expected);
+
+	/* wider by 5 on the left: hangs 5 off the canvas, still in place */
+	amend_ok(2, "x=5;y=10;w=45;h=30");
+	cr_assert_eq(lay->position_x, -5, "got %d", lay->position_x);
+	cr_assert_eq(lay->position_y, 0);
+	nde_history_attach(NULL);
+	gfit = NULL;
+}
+
+/* A canvas change between two steps, before a cached restart point, after it,
+ * and after the last step. */
+Test(nde_replay, canvas_changes_move_a_replayed_layer) {
+	flis_layer_t *lay = canvas_fixture();
+	cr_assert_eq(flis_canvas_resize(110, 110, 100, 100), 0);  /* before any step */
+	lay->position_x = 20;
+	lay->position_y = 30;
+	struct crop_args *ca = calloc(1, sizeof(*ca));
+	ca->area = (rectangle){ .x = 8, .y = 6, .w = 32, .h = 24 };
+	cr_assert_eq(apply_op_real(&op_desc_crop, ca), 0);                  /* (28,36) */
+	cr_assert_eq(flis_canvas_resize(120, 120, 3, 4), 0);                /* (31,40) */
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);
+	const gint64 stretch = last_record_of(op_desc_asinh.id);
+	cr_assert_eq(flis_canvas_fit_to_layers(FALSE), 0);                  /* (0,0) */
+	cr_assert_eq(lay->position_x, 0);
+	cr_assert_eq(flis_canvas_resize(120, 120, 7, 9), 0);                /* (7,9) */
+
+	for (int i = 0; i < 2; i++) {   /* from the baseline, then from the cache */
+		amend_ok(stretch, i ? "beta=25;offset=0;human=0;clip_mode=1"
+		                    : "beta=15;offset=0;human=0;clip_mode=1");
+		cr_assert_eq(lay->position_x, 7, "pass %d: %d", i, lay->position_x);
+		cr_assert_eq(lay->position_y, 9, "pass %d: %d", i, lay->position_y);
+	}
+	amend_ok(last_record_of("geometry.crop"), "x=9;y=6;w=32;h=24");
+	cr_assert_eq(lay->position_x, 8);
+	cr_assert_eq(lay->position_y, 9);
+
+	/* moving the stretch before the crop changes nothing about where it is */
+	gchar *err = NULL;
+	cr_assert(reserve_thread());
+	cr_assert(nde_reorder_execute(stretch, last_record_of("geometry.crop"), FALSE, &err),
+	          "reorder failed: %s", err ? err : "?");
+	unreserve_thread();
+	cr_assert_eq(lay->position_x, 8, "got %d", lay->position_x);
+	cr_assert_eq(lay->position_y, 9);
+	nde_history_attach(NULL);
+	gfit = NULL;
+}
+
+static void move_layer_to(flis_layer_t *lay, gint x, gint y) {
+	struct flis_setposition_args pos = { .x = x, .y = y };
+	struct generic_layer_args args = { .user = &pos, .invalidate_item_id = lay->item_id };
+	flis_stack_writer_lock();
+	cr_assert_eq(flis_setposition_hook(&args), 0);
+	flis_stack_writer_unlock();
+}
+
+/* A layer moved by hand, or by rotating or mirroring the canvas, stays there
+ * when a step before it is changed; undo takes the record back as well. */
+Test(nde_replay, a_moved_layer_stays_in_place) {
+	flis_layer_t *lay = canvas_fixture();
+	flis_layer_t *other = flis_test_add_layer(
+	    flis_test_make_mono_fits(64, 48, 0.f), "other");
+	other->position_x = 7;
+	uniq_set_active_layer(com.uniq, 0);
+	gfit = flis_active_layer_fit();
+	struct crop_args *ca = calloc(1, sizeof(*ca));
+	ca->area = (rectangle){ .x = 8, .y = 6, .w = 32, .h = 24 };
+	cr_assert_eq(apply_op_real(&op_desc_crop, ca), 0);                  /* (28,36) */
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);
+	const gint64 crop = last_record_of("geometry.crop");
+	const gint64 stretch = last_record_of(op_desc_asinh.id);
+
+	move_layer_to(lay, 40, 10);
+	cr_assert_gt(last_record_of("canvas.move_layer"), stretch);
+	amend_ok(stretch, "beta=25;offset=0;human=0;clip_mode=1");
+	cr_assert_eq(lay->position_x, 40, "got %d", lay->position_x);
+	cr_assert_eq(lay->position_y, 10, "got %d", lay->position_y);
+	amend_ok(crop, "x=9;y=6;w=32;h=24");
+	cr_assert_eq(lay->position_x, 41, "got %d", lay->position_x);
+
+	cr_assert_eq(flis_canvas_mirrory(), 0);                             /* 100-41-32 */
+	cr_assert_eq(lay->position_x, 27);
+	cr_assert_eq(flis_canvas_rotate(90.), 0);
+	const gint x = lay->position_x, y = lay->position_y;
+	cr_assert_neq(x, 27);
+	cr_assert_neq(last_record_of("canvas.rotate"), 0);
+	amend_ok(stretch, "beta=10;offset=0;human=0;clip_mode=1");
+	cr_assert_eq(lay->position_x, x, "got %d, not %d", lay->position_x, x);
+	cr_assert_eq(lay->position_y, y, "got %d, not %d", lay->position_y, y);
+
+	com.script = FALSE;     /* for the undo entry */
+	move_layer_to(lay, 1, 2);
+	com.script = TRUE;
+	const gint64 last = last_record_of("canvas.move_layer");
+	cr_assert_eq(undo_display_data(UNDO), 0);
+	cr_assert_eq(lay->position_x, x);
+	cr_assert_lt(last_record_of("canvas.move_layer"), last);
+	amend_ok(stretch, "beta=15;offset=0;human=0;clip_mode=1");
+	cr_assert_eq(lay->position_x, x, "got %d, not %d", lay->position_x, x);
+	nde_history_attach(NULL);
+	gfit = NULL;
+}
+
+/* The pixels of all the layers rotated around the centre of the canvas, as the
+ * canvas dialog does. */
+Test(nde_replay, rotating_the_layers_with_the_canvas_replays) {
+	flis_layer_t *lay = canvas_fixture();                               /* (20,30) */
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);
+	const gint64 stretch = last_record_of(op_desc_asinh.id);
+	gint64 first = 0, last = 0;
+	cr_assert_eq(flis_canvas_rotate_layers(90., &first, &last), 0);
+	cr_assert_eq(lay->fit->rx, 48u);
+	cr_assert_eq(lay->fit->ry, 64u);
+	/* centre at (2,4) from that of the canvas, so (-4,2) or (4,-2) now */
+	cr_assert(lay->position_x == 22 || lay->position_x == 30, "got %d", lay->position_x);
+	const gint x = lay->position_x, y = lay->position_y;
+	cr_assert_eq(first, last_record_of("geometry.rotation"));
+	cr_assert_eq(last, last_record_of("canvas.rotate"));
+	fits expected = { 0 };
+	copyfits(lay->fit, &expected, CP_DEEPCOPY | CP_ALLOC, -1);
+	amend_ok(stretch, "beta=25;offset=0;human=0;clip_mode=1");
+	cr_assert_eq(lay->fit->rx, 48u);
+	amend_ok(stretch, "beta=10;offset=0;human=0;clip_mode=1");
+	cr_assert_eq(lay->position_x, x, "got %d, not %d", lay->position_x, x);
+	cr_assert_eq(lay->position_y, y, "got %d, not %d", lay->position_y, y);
+	assert_pixels_bit_exact(lay->fit, &expected, "rotation with the canvas");
+	clearfits(&expected);
+	nde_history_attach(NULL);
+	gfit = NULL;
+}
+
+/* The keywords that go with the pixels follow the history: a CFA image is still
+ * one when replayed, and deleting a mirror or a binning undoes their effect. */
+Test(nde_replay, keywords_follow_the_history) {
+	flis_layer_t *lay = canvas_fixture();
+	fkeywords *kw = &lay->fit->keywords;
+	strcpy(kw->row_order, "TOP-DOWN");
+	strcpy(kw->bayer_pattern, "RGGB");
+	strcpy(kw->instrume, "camera");
+	kw->binning_x = kw->binning_y = 1;
+	kw->pixel_size_x = kw->pixel_size_y = 3.76;
+	struct mirror_args *ma = calloc(1, sizeof(*ma));
+	ma->x_axis = TRUE;
+	cr_assert_eq(apply_op_real(&op_desc_mirrorx, ma), 0);
+	cr_assert_str_eq(lay->fit->keywords.row_order, "BOTTOM-UP");
+	struct binning_args *ba = calloc(1, sizeof(*ba));
+	ba->factor = 2;
+	ba->mean = TRUE;
+	cr_assert_eq(apply_op_real(&op_desc_binning, ba), 0);
+	cr_assert_eq(lay->fit->keywords.binning_x, 2u);
+	cr_assert_float_eq(lay->fit->keywords.pixel_size_x, 7.52, 1e-6);
+
+	gchar *err = NULL;
+	fits *replayed = NULL;
+	nde_chain *chain = nde_chain_build(lay->item_id);
+	cr_assert(reserve_thread());
+	replayed = nde_chain_replay(chain, &err);
+	unreserve_thread();
+	nde_chain_free(chain);
+	cr_assert_not_null(replayed, "%s", err ? err : "?");
+	cr_assert_str_eq(replayed->keywords.row_order, "BOTTOM-UP");
+	cr_assert_str_eq(replayed->keywords.instrume, "camera");
+	cr_assert_str_neq(replayed->keywords.bayer_pattern, "");
+	clearfits(replayed);
+	free(replayed);
+
+	cr_assert(reserve_thread());
+	cr_assert(nde_delete_execute(last_record_of("geometry.binning"), &err), "%s", err ? err : "?");
+	cr_assert(nde_delete_execute(last_record_of("geometry.mirrorx"), &err), "%s", err ? err : "?");
+	unreserve_thread();
+	cr_assert_str_eq(lay->fit->keywords.row_order, "TOP-DOWN");
+	cr_assert_str_eq(lay->fit->keywords.bayer_pattern, "RGGB");
+	cr_assert_eq(lay->fit->keywords.binning_x, 1u);
+	cr_assert_float_eq(lay->fit->keywords.pixel_size_x, 3.76, 1e-6);
+	nde_history_attach(NULL);
+	gfit = NULL;
+}
+
+/* A canvas change is repeated only for the layers whose history had begun. */
+Test(nde_replay, a_canvas_change_before_the_first_step_is_not_repeated) {
+	flis_layer_t *lay = canvas_fixture();
+	flis_layer_t *late = flis_test_add_layer(
+	    flis_test_make_mono_fits(64, 48, 0.f), "late");
+	fill_mono_gradient(late->fit);
+	uniq_set_active_layer(com.uniq, 0);
+	gfit = flis_active_layer_fit();
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);
+	cr_assert_eq(flis_canvas_resize(120, 120, 3, 4), 0);
+	uniq_set_active_layer(com.uniq, 1);
+	gfit = flis_active_layer_fit();
+	struct crop_args *ca = calloc(1, sizeof(*ca));
+	ca->area = (rectangle){ .x = 8, .y = 6, .w = 32, .h = 24 };
+	cr_assert_eq(apply_op_real(&op_desc_crop, ca), 0);
+	cr_assert_eq(late->position_x, 11);
+	amend_ok(last_record_of("geometry.crop"), "x=9;y=6;w=32;h=24");
+	cr_assert_eq(late->position_x, 12, "got %d", late->position_x);
+	cr_assert_eq(late->position_y, 10, "got %d", late->position_y);
+	cr_assert_eq(lay->position_x, 23);
+	nde_history_attach(NULL);
+	gfit = NULL;
+}
+
+/* The canvas moves between an input's last step and the merge that consumes
+ * it: re-rendering the merge finds the input where the live merge did. */
+Test(nde_replay, a_merge_after_a_document_crop_rerenders_in_place) {
+	com.pref.nde_cache_mb = 256;
+	flis_test_add_layer(flis_test_make_mono_fits(64, 48, 0.f), "bottom");
+	flis_layer_t *top = flis_test_add_layer(
+	    flis_test_make_mono_fits(64, 48, 0.f), "top");
+	com.uniq->canvas_w = 64;
+	com.uniq->canvas_h = 48;
+	uniq_set_active_layer(com.uniq, 1);
+	gfit = flis_active_layer_fit();
+	fill_mono_gradient(gfit);
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);
+	const rectangle area = { 10, 8, 40, 30 };
+	cr_assert_eq(flis_canvas_crop(&area, TRUE), 0);
+	cr_assert_eq(flis_merge_down_layer(top), 0);
+	flis_layer_t *merged = (flis_layer_t *)com.uniq->layers->data;
+	gfit = merged->fit;
+	fits live = { 0 };
+	copyfits(merged->fit, &live, CP_DEEPCOPY | CP_ALLOC, -1);
+	amend_ok(1, "beta=25;offset=0;human=0;clip_mode=1");
+	amend_ok(1, "beta=10;offset=0;human=0;clip_mode=1");
+	assert_pixels_bit_exact(merged->fit, &live, "merge after document crop");
+	clearfits(&live);
+	nde_history_attach(NULL);
+	gfit = NULL;
+}
+
 /* A chain that moves the layer can restart from a CACHED state, now that a
  * cached state is a whole value — pixels and canvas position together.  While
  * the cache held pixels alone, a geometry chain had to replay from the
@@ -4116,3 +4618,175 @@ Test(nde_replay, closing_a_flis_releases_every_snapshot) {
 		gfit = NULL;
 	}
 }
+
+/* ---------- cached states of later steps with lower record ids ---------- */
+
+/* The pool is ordered by record id, the log is not once a step was moved or
+ * inserted.  With the cache budget at 0 an edit deposits nothing, so what it
+ * fails to invalidate is still there when the budget is restored, and the next
+ * edit restarts from it. */
+static void amend_beta(gint64 id, float beta) {
+	gchar *err = NULL;
+	gchar *params = g_strdup_printf("beta=%d;offset=0;human=0;clip_mode=1", (int)beta);
+	cr_assert(reserve_thread());
+	cr_assert(nde_amend_execute(id, params, &err), "amend failed: %s", err ? err : "?");
+	unreserve_thread();
+	g_free(params);
+}
+
+static void assert_betas(const float *betas, int n, const char *ctx) {
+	fits *expected = nde_state_release(nde_checkpoint_baseline_get(-1));
+	cr_assert_not_null(expected);
+	for (int i = 0; i < n; i++)
+		apply_direct(&op_desc_asinh, asinh_beta(betas[i]), expected);
+	assert_pixels_bit_exact(gfit, expected, ctx);
+	clearfits(expected); free(expected);
+}
+
+static fits *three_asinh_fixture(void) {
+	com.pref.nde_cache_mb = 256;
+	/* Writes that cost nothing: the deposit rule then keeps every step, which
+	 * is what these tests need the pool to hold. */
+	nde_snapstore_set_write_rate_for_tests(NDE_STORE_FAST, 1e15);
+	fits *f = flis_test_make_mono_fits(16, 12, 0.f);
+	fill_mono_gradient(f);
+	gfit = f;
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(20.f)), 0);
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(30.f)), 0);
+	return f;
+}
+
+Test(nde_replay, an_amend_after_a_reorder_drops_every_later_state) {
+	fits *f = three_asinh_fixture();
+	gchar *err = NULL;
+	cr_assert(reserve_thread());
+	cr_assert(nde_reorder_execute(2, 1, FALSE, &err));   /* 2, 1, 3 */
+	unreserve_thread();
+	cr_assert(nde_snapstore_has(-1, 1, TRUE), "nothing to invalidate");
+	com.pref.nde_cache_mb = 0;
+	amend_beta(2, 50.f);
+	cr_assert(!nde_snapstore_has(-1, 1, TRUE), "record 1 now follows the amended one");
+	com.pref.nde_cache_mb = 256;
+	amend_beta(3, 40.f);
+	assert_betas((float[]){ 50.f, 10.f, 40.f }, 3, "amend-after-reorder");
+	golden_teardown(NULL, f);
+}
+
+Test(nde_replay, an_insertion_drops_every_later_state) {
+	fits *f = three_asinh_fixture();
+	amend_beta(1, 11.f);   /* fills the pool */
+	cr_assert(nde_snapstore_has(-1, 2, TRUE));
+	gchar *err = NULL;
+	cr_assert(reserve_thread());
+	cr_assert(nde_edit_at_begin_execute(2, &err), "begin failed: %s", err ? err : "?");
+	unreserve_thread();
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(5.f)), 0);
+	com.pref.nde_cache_mb = 0;
+	cr_assert(reserve_thread());
+	cr_assert(nde_edit_at_end_execute(TRUE, &err), "finish failed: %s", err ? err : "?");
+	unreserve_thread();
+	cr_assert(!nde_snapstore_has(-1, 2, TRUE), "record 2 now follows the inserted one");
+	com.pref.nde_cache_mb = 256;
+	amend_beta(3, 40.f);
+	assert_betas((float[]){ 11.f, 5.f, 20.f, 40.f }, 4, "amend-after-insertion");
+	golden_teardown(NULL, f);
+}
+
+/* A recorded position too close to the border of the replay target gives no
+ * sample; it used to become a NULL entry in the list. */
+Test(nde_replay, gradient_samples_outside_the_image_are_skipped) {
+	fits *f = flis_test_make_rgb_fits(64, 64, 0.2f, 0.3f, 0.4f);
+	GHashTable *kv = nde_kv_parse("samples=20,20:2,2:40,40");
+	cr_assert_eq(op_desc_remove_gradient.replay_pre(NULL, kv, f), 0);
+	g_hash_table_unref(kv);
+	cr_assert_eq(g_slist_length(com.grad_samples), 2);
+	const background_sample *s = com.grad_samples->data;
+	cr_assert_eq(s->position.x, 20.0);
+	cr_assert_float_eq(s->median[1], 0.3, 1e-6);
+	com.grad_samples = add_background_sample(com.grad_samples, f, (point){ 1, 1 }, FALSE);
+	cr_assert_eq(g_slist_length(com.grad_samples), 2);
+	free_background_sample_list(com.grad_samples);
+	com.grad_samples = NULL;
+	clearfits(f); free(f);
+}
+
+/* ---- masks and edits that change the size of the image ------------------- */
+
+static struct crop_args *crop_to(int x, int y, int w, int h) {
+	struct crop_args *ca = calloc(1, sizeof(*ca));
+	ca->area = (rectangle){ .x = x, .y = y, .w = w, .h = h };
+	return ca;
+}
+
+/* A mask was cropped with the image; it cannot follow when that crop is
+ * amended, and must not stay behind at a size nothing checks. */
+Test(nde_replay, amending_a_crop_removes_the_masks_it_outgrows) {
+	com.pref.nde_cache_mb = 256;
+	flis_layer_t *lay = flis_test_add_layer(flis_test_make_mono_fits(64, 48, 0.f), "base");
+	uniq_set_active_layer(com.uniq, 0);
+	gfit = flis_active_layer_fit();
+	fill_mono_gradient(gfit);
+	attach_gradient_mask(gfit);
+	cr_assert_eq(flis_layer_set_lmask(lay, flis_test_make_const_lmask(64, 48, 8, 0.5)), 0);
+	cr_assert_eq(apply_op_real(&op_desc_crop, crop_to(8, 6, 32, 24)), 0);
+	cr_assert_not_null(gfit->mask);
+	cr_assert_eq(lay->lmask->w, 32u);
+
+	/* the step's own dialog shows the uncropped pixels; closing it changes nothing */
+	const void *mask = gfit->mask->data, *lmask = lay->lmask->data;
+	gchar *err = NULL;
+	cr_assert(reserve_thread());
+	cr_assert(nde_amend_preview_begin_execute(1, &err), "%s", err ? err : "?");
+	cr_assert_eq(gfit->rx, 64u);
+	cr_assert_null(gfit->mask, "a 32x24 mask on 64x48 pixels");
+	cr_assert(nde_amend_preview_end_execute(FALSE, NULL, &err));
+	cr_assert_eq(gfit->rx, 32u);
+	cr_assert_not_null(gfit->mask);
+	cr_assert_eq(gfit->mask->data, mask);
+	cr_assert(gfit->mask_active);
+	cr_assert_eq(lay->lmask->data, lmask);
+
+	cr_assert(nde_amend_execute(1, "x=4;y=2;w=40;h=30", &err), "%s", err ? err : "?");
+	unreserve_thread();
+	cr_assert_eq(gfit->rx, 40u);
+	cr_assert_null(gfit->mask);
+	cr_assert_null(lay->lmask);
+	nde_history_attach(NULL);
+	gfit = NULL;
+}
+
+/* A geometry step inserted into the history transforms the mask as it runs.
+ * Finishing keeps that mask with the new image, cancelling the original one. */
+static void insert_crop_under_a_mask(gboolean finish) {
+	com.pref.nde_cache_mb = 256;
+	fits *f = flis_test_make_mono_fits(16, 12, 0.f);
+	fill_mono_gradient(f);
+	gfit = f;
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(20.f)), 0);
+	attach_gradient_mask(gfit);
+
+	gchar *err = NULL;
+	cr_assert(reserve_thread());
+	cr_assert(nde_edit_at_begin_execute(2, &err), "begin failed: %s", err ? err : "?");
+	unreserve_thread();
+	cr_assert_eq(apply_op_real(&op_desc_crop, crop_to(4, 0, 8, 12)), 0);
+	cr_assert(reserve_thread());
+	cr_assert(nde_edit_at_end_execute(finish, &err), "end failed: %s", err ? err : "?");
+	unreserve_thread();
+
+	cr_assert_eq(gfit->rx, finish ? 8u : 16u);
+	cr_assert_not_null(gfit->mask);
+	cr_assert(gfit->mask_active);
+	const float *m = gfit->mask->data;
+	for (guint y = 0; y < 12; y++)
+		for (guint x = 0; x < gfit->rx; x++) {
+			const guint ox = finish ? x + 4 : x;
+			cr_assert_float_eq(m[y * gfit->rx + x], (y * 16 + ox) / 192.f, 1e-6,
+			                   "(%u,%u)", x, y);
+		}
+	golden_teardown(NULL, f);
+}
+Test(nde_replay, an_inserted_crop_keeps_the_mask_it_cropped) { insert_crop_under_a_mask(TRUE); }
+Test(nde_replay, cancelling_an_inserted_crop_restores_the_mask) { insert_crop_under_a_mask(FALSE); }

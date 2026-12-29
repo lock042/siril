@@ -82,7 +82,7 @@
  * Returns NULL if the sequence could not be loaded.
  */
 sequence * readseqfile(const char *name){
-	char line[512], *scanformat;
+	char line[512];
 	char filename[512], *seqfilename;
 	int i, nb_tokens, allocated = 0, current_layer = -1, image;
 	int to_backup = 0, version = -1;
@@ -118,15 +118,26 @@ sequence * readseqfile(const char *name){
 				/* The double quote as sequence name is a sequence with no name.
 				 * Such sequences don't exist anymore. */
 				assert(line[2] != '"');
-				if (line[2] == '\'')	/* new format, quoted string */
-					scanformat = "'%511[^']' %d %d %d %d %d %d %d %d %d";
-				else
-					scanformat = "%511s %d %d %d %d %d %d %d %d %d";
-
-				int nbtokens = sscanf(line+2, scanformat,
-							filename, &seq->beg, &seq->number,
+				int nbtokens = 0;
+				const char *numbers = line + 2;
+				if (line[2] == '\'') {	/* new format, quoted string */
+					/* the name itself can contain quotes */
+					const char *end = strrchr(line + 3, '\'');
+					if (end && end > line + 3) {
+						g_strlcpy(filename, line + 3, min(sizeof(filename), end - line - 2));
+						numbers = end + 1;
+						nbtokens = 1;
+					}
+				} else if (sscanf(line + 2, "%511s", filename) == 1) {
+					numbers += strspn(numbers, " \t");
+					numbers += strcspn(numbers, " \t");
+					nbtokens = 1;
+				}
+				if (nbtokens == 1)
+					nbtokens += max(0, sscanf(numbers, "%d %d %d %d %d %d %d %d %d",
+							&seq->beg, &seq->number,
 							&seq->selnum, &seq->fixed,
-							&seq->reference_image, &version, &seq->is_variable, &seq->fz, &seq->is_drizzle);
+							&seq->reference_image, &version, &seq->is_variable, &seq->fz, &seq->is_drizzle));
 				if((nbtokens < 6 && version < 6) || (nbtokens < 10 && version >= 6) || allocated != 0) {
 					fprintf(stderr,"readseqfile: sequence file format error: %s\n",line);
 					goto error;
@@ -247,9 +258,10 @@ sequence * readseqfile(const char *name){
 				}
 				int index;
 				char buf0[256], buf1[256], buf2[256];
-				nb_tokens = sscanf(line + 3, "%d %255s %255s %255s\n",
-							&index,
-							buf0, buf1, buf2);
+				int pos_file = -1, pos_comet_file = -1;
+				nb_tokens = sscanf(line + 3, "%d %n%255s %255s %n%255s\n",
+							&index, &pos_file, buf0, buf1, &pos_comet_file, buf2);
+				g_strchomp(line);	// file names can contain spaces
 				if (nb_tokens < 1 || nb_tokens > 4) {
 					fprintf(stderr, "readseqfile: sequence file bad distortion param: %s\n", line);
 					goto error;
@@ -262,7 +274,7 @@ sequence * readseqfile(const char *name){
 						fprintf(stderr, "readseqfile: sequence file bad distortion param: %s\n", line);
 						goto error;
 					}
-					seq->distoparam[current_layer].filename = g_strdup(buf0);
+					seq->distoparam[current_layer].filename = g_strdup(line + 3 + pos_file);
 				}
 				if (index == DISTO_FILE_COMET) {
 					if (nb_tokens < 3) {
@@ -272,7 +284,7 @@ sequence * readseqfile(const char *name){
 					seq->distoparam[current_layer].velocity.x = (float)g_strtod(buf0, NULL);
 					seq->distoparam[current_layer].velocity.y = (float)g_strtod(buf1, NULL);
 					if (nb_tokens > 3) {
-						seq->distoparam[current_layer].filename = g_strdup(buf2);
+						seq->distoparam[current_layer].filename = g_strdup(line + 3 + pos_comet_file);
 					}
 				}
 				++i;
@@ -469,8 +481,15 @@ sequence * readseqfile(const char *name){
 					static const char *fitseq_ext[] = { ".fit", ".fits", ".fts", ".fit.fz", ".fits.fz", ".fts.fz", NULL };
 					// We only look for lowercase extensions as FITSEQ will only have been created by Siril, and should
 					// have used a lowercase extensions set in com.pref.ext
+					g_autofree gchar *dir = g_path_get_dirname(seqfilename);
+					g_autofree gchar *base = g_path_get_basename(filename);
+					g_autofree gchar *descriptor = g_path_get_basename(seqfilename);
+					g_autofree gchar *expected = g_strconcat(base, ".seq", NULL);
+					// writeseqfile() can include the descriptor's directory in the stored sequence name.
+					g_autofree gchar *prefix = g_path_is_absolute(filename) ? g_strdup(filename) :
+							g_build_filename(dir, !strcmp(descriptor, expected) ? base : filename, NULL);
 					while (fitseq_ext[i]) {
-						GString *fileString = g_string_new(filename);
+						GString *fileString = g_string_new(prefix);
 						g_string_append(fileString, fitseq_ext[i++]);
 						gchar *test_filename = g_string_free(fileString, FALSE);
 						if (g_file_test(test_filename, G_FILE_TEST_EXISTS) && !fitseq_open(test_filename, seq->fitseq_file, READONLY)) {
@@ -730,6 +749,14 @@ error:
 	return NULL;
 }
 
+/* Image statistics are reused by later operations, such as stacking
+ * normalization, instead of being computed again. They are written with 17
+ * significant digits so that they read back as the exact doubles that were
+ * computed, and a later stack gives the same result as the first one. The
+ * longest line this gives stays well within the 512-byte line buffer of
+ * readseqfile(), including in older versions. */
+#define STATS_FMT " %.17lg"
+
 /* Saves the sequence in the seqname.seq file. */
 int writeseqfile(sequence *seq){
 	char *filename;
@@ -841,7 +868,8 @@ int writeseqfile(sequence *seq){
 			for (i = 0; i < seq->number; ++i) {
 				if (!seq->stats[layer][i]) continue;
 
-				fprintf(seqfile, "M%c-%d %ld %ld %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg\n",
+				fprintf(seqfile, "M%c-%d %ld %ld" STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT
+						STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT "\n",
 						seq->cfa_opened_monochrome ? '*' : '0' + layer, i,
 						seq->stats[layer][i]->total,
 						seq->stats[layer][i]->ngoodpix,
@@ -890,7 +918,8 @@ int writeseqfile(sequence *seq){
 			for (i = 0; i < seq->number; ++i) {
 				if (!seq->stats_bkp[layer][i]) continue;
 
-				fprintf(seqfile, "M%c-%d %ld %ld %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg %lg\n",
+				fprintf(seqfile, "M%c-%d %ld %ld" STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT
+						STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT STATS_FMT "\n",
 						seq->cfa_opened_monochrome ? '0' + layer : '*', i,
 						seq->stats_bkp[layer][i]->total,
 						seq->stats_bkp[layer][i]->ngoodpix,

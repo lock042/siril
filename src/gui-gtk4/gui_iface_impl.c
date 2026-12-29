@@ -58,6 +58,7 @@
 #include "gui-gtk4/PSF_list.h"
 #include "gui-gtk4/registration.h"
 #include "gui-gtk4/registration_preview.h"
+#include "gui-gtk4/remixer.h"
 #include "gui-gtk4/script_console.h"
 #include "gui-gtk4/script_menu.h"
 #include "gui-gtk4/sequence_list.h"
@@ -583,13 +584,22 @@ static void impl_populate_seq_combo(const char *realname) {
 	gui_function(populate_seqcombo, (gpointer)realname);
 }
 
+/* Changes each time an image is closed */
+static guint document_serial = 0;
+
+guint get_document_serial(void) {
+	return document_serial;
+}
+
 /* GTK idle: free_image_data_gui — moved from io/single_image.c */
 static gboolean free_image_data_gui(gpointer p) {
 	disable_iso12646_conditions(TRUE, FALSE, FALSE);
 	clear_user_polygons();
 	delete_selected_area();
 	reset_plot();
+	document_serial++;
 	siril_close_preview_dialogs();
+	remixer_image_closed();
 	display_filename();
 	update_zoom_label();
 	update_display_fwhm();
@@ -675,6 +685,7 @@ static gboolean free_image_data_gui(gpointer p) {
 			view->buf_gbytes = NULL;
 		}
 		view->buf = NULL;
+		g_clear_pointer(&view->mask_pixels, g_bytes_unref);
 		view->buf_stride = 0;
 		view->buf_height = 0;
 		view->view_width = -1;
@@ -850,12 +861,8 @@ static void impl_set_display_range(int lo, int hi) {
 }
 
 static void impl_check_gaia_status(void) {
-	/* the offline branch sets a GtkImage; caller is the update-check thread */
+	/* sets GtkImages; called from the GUI thread (the SPCC mirror list fetch) */
 	dispatch_void_gui_helper(check_gaia_archive_status);
-}
-
-static void impl_trigger_gaia_check(void) {
-	gaia_check(NULL);
 }
 
 /* ── Steps 5.11–5.15: additional slots ───────────────────────────────────── */
@@ -1149,19 +1156,30 @@ static void impl_activate_annotation_display(void) {
 
 /* ── U: ICC status icon ──────────────────────────────────────────────────── */
 
-/* cm_struct and cm_worker moved here from core/icc_profile.c */
-struct cm_struct {
-	fits *fit;
+struct icc_status {
 	gboolean active;
+	gchar *tooltip;
 };
 
-static gboolean cm_worker(gpointer user_data) {
-	struct cm_struct *data = (struct cm_struct *) user_data;
-	(void)data->fit;
-	gboolean active = data->active;
+static gboolean icc_status_idle(gpointer user_data) {
+	struct icc_status *status = (struct icc_status *) user_data;
+	GtkWidget *image = GTK_WIDGET(gtk_builder_get_object(gui.builder, "color_managed_icon"));
+	GtkWidget *button = GTK_WIDGET(gtk_builder_get_object(gui.builder, "icc_main_window_button"));
+	gtk_image_set_from_resource((GtkImage *) image, status->active ?
+			"/org/siril/ui/pixmaps/color_management.svg" :
+			"/org/siril/ui/pixmaps/color_management_off.svg");
+	gtk_widget_set_tooltip_text(button, status->tooltip);
+	g_free(status->tooltip);
+	g_free(status);
+	return G_SOURCE_REMOVE;
+}
+
+/* Never waits for the GTK main thread: this is called by jobs that hold gfit's
+ * writer lock, for which the main thread may be waiting.  The text is made here,
+ * as the caller may replace the profile next, and the widgets are updated from an
+ * idle even on the main thread, so that the last call is the last applied. */
+static void impl_update_icc_status_icon(gpointer p G_GNUC_UNUSED, gboolean active) {
 	gchar *buffer = NULL, *monitor = NULL, *proof = NULL;
-	gchar *name = g_build_filename("/org/siril/ui/", "pixmaps",
-		active ? "color_management.svg" : "color_management_off.svg", NULL);
 	gchar *tooltip = NULL;
 	if (active) {
 		/* Read the current image's profile from com.uniq (the fit
@@ -1182,26 +1200,14 @@ static gboolean cm_worker(gpointer user_data) {
 	} else {
 		tooltip = g_strdup(_("Image is not color managed\n\nLeft click: Color management dialog\nRight click: toggle ISO12646 color assessment mode"));
 	}
-	GtkWidget *image = GTK_WIDGET(gtk_builder_get_object(gui.builder, "color_managed_icon"));
-	GtkWidget *button = GTK_WIDGET(gtk_builder_get_object(gui.builder, "icc_main_window_button"));
-	gtk_image_set_from_resource((GtkImage *) image, name);
-	gtk_widget_set_tooltip_text(button, tooltip);
-	g_free(name);
 	g_free(buffer);
 	g_free(monitor);
 	g_free(proof);
-	g_free(tooltip);
-	return FALSE;
-}
 
-static void impl_update_icc_status_icon(gpointer p, gboolean active) {
-	fits *fit = (fits *) p;
-	struct cm_struct data = { fit, active };
-	if (g_main_context_is_owner(g_main_context_default())) {
-		cm_worker(&data);
-	} else {
-		execute_idle_and_wait_for_it(cm_worker, &data);
-	}
+	struct icc_status *status = g_new(struct icc_status, 1);
+	status->active = active;
+	status->tooltip = tooltip;
+	g_idle_add(icc_status_idle, status);
 }
 
 /* ── V: Registration panel status ────────────────────────────────────────── */
@@ -1726,7 +1732,6 @@ void siril_register_gui_iface(void) {
 	gui_iface.update_mask_enable          = impl_update_mask_enable;
 	gui_iface.set_display_range           = impl_set_display_range;
 	gui_iface.check_gaia_status           = impl_check_gaia_status;
-	gui_iface.trigger_gaia_check          = impl_trigger_gaia_check;
 	gui_iface.remap_all_vports            = impl_remap_all_vports;
 	gui_iface.drop_lazy_tile_textures     = impl_drop_lazy_tile_textures;
 	gui_iface.quit_application            = impl_quit_application;
@@ -1848,8 +1853,8 @@ static void impl_apply_display_icc_compensation(gpointer p) {
 		}
 	}
 	/* Only the current image has profile state to compensate against
-	 * the monitor.  For non-current fits this operation is a no-op. */
-	if (fit == gfit) {
+	 * the monitor.  For anything else this operation is a no-op. */
+	if (fit_is_current_image(fit) && current_image_color_managed() && current_icc_profile()) {
 		cmsHPROFILE temp = copyICCProfile(current_icc_profile());
 		current_image_set_icc_profile(copyICCProfile(com.gui_icc.monitor));
 		siril_colorspace_transform(fit, temp);

@@ -877,7 +877,7 @@ public:
         } else if (x == w - 1 && y == 0) {
             return -gx[(w - 2) + z * w * h] + gy[(w - 1) + z * w * h];  // Top-right corner
         } else if (x == 0 && y == h - 1) {
-            return gx[(h - 1) + z * w * h] - gy[(h - 2) + z * w * h];  // Bottom-left corner
+            return gx[w * (h - 1) + z * w * h] - gy[w * (h - 2) + z * w * h];  // Bottom-left corner
         } else if (x == w - 1 && y == h - 1) {
             return -gx[(w - 2 + w * (h - 1)) + z * w * h] - gy[(w - 1 + w * (h - 2)) + z * w * h];  // Bottom-right corner
         } else if (x == 0) {

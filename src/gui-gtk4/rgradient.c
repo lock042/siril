@@ -167,26 +167,28 @@ static int rgradient_process_with_worker(void) {
 
 	if (!start_in_new_thread(generic_image_worker, args)) {
 		free_generic_img_args(args);
+		set_cursor_waiting(FALSE);
 		return 1;
 	}
 
 	return 0;
 }
 
-void on_rgradient_cancel_clicked(GtkButton *button, gpointer user_data) {
+/* Leave amend mode without committing (restore true pixels). */
+void rgradient_end_amend(void) {
 	if (rgradient_amend_mode) {
-		/* Cancel: leave amend mode without committing (restore true pixels). */
 		nde_amend_preview_end(FALSE, NULL);
 		rgradient_amend_mode = FALSE;
 	}
+}
+
+void on_rgradient_cancel_clicked(GtkButton *button, gpointer user_data) {
+	rgradient_end_amend();
 	siril_close_dialog("rgradient_dialog");
 }
 
 gboolean rgradient_hide_on_delete(GtkWidget *widget) {
-	if (rgradient_amend_mode) {
-		nde_amend_preview_end(FALSE, NULL);
-		rgradient_amend_mode = FALSE;
-	}
+	rgradient_end_amend();
 	siril_close_dialog("rgradient_dialog");
 	return TRUE;
 }

@@ -698,6 +698,41 @@ int flis_canvas_resize(guint new_w, guint new_h, gint dx, gint dy);
 int flis_canvas_fit_to_layers(gboolean include_invisible);
 
 /**
+ * flis_canvas_crop:
+ * @area:        the part of the canvas to keep, in canvas coordinates.
+ * @crop_layers: FALSE only sets the canvas to @area: pixels beyond it are
+ *               kept, off the canvas.  TRUE crops every layer to it as well,
+ *               with its masks and plate solution.  A layer entirely outside
+ *               is left whole.
+ *
+ * Unlike the operations above, this one saves its own undo entry (one for the
+ * whole document) and takes the locks it needs: call it with none held.
+ */
+int flis_canvas_crop(const rectangle *area, gboolean crop_layers);
+
+/**
+ * flis_canvas_rotate_layers:
+ * @angle: degrees, clockwise.
+ * @first: (out): first history record of the operation, 0 if none.
+ * @last: (out): last one.
+ *
+ * Rotate the pixels and the position of all layers around the centre of the
+ * canvas, whose size does not change.  The caller saves the undo entry, with
+ * pixels, and holds the stack writer lock.  On failure some layers may already
+ * be rotated.
+ */
+int flis_canvas_rotate_layers(double angle, gint64 *first, gint64 *last);
+
+/**
+ * flis_canvas_couple_undo:
+ *
+ * Tie the undo entry the caller saved for one of the operations above, except
+ * flis_canvas_crop(), to the history record the call made.  Only when both
+ * succeeded.
+ */
+void flis_canvas_couple_undo(void);
+
+/**
  * flis_canvas_rotate:
  * @angle: rotation angle in degrees (positive = CCW in Siril convention).
  *
@@ -860,6 +895,20 @@ gboolean flis_save_default_is_flis(void);
  * Returns: 0 on success, non-zero on error.
  */
 int flis_save_document(const gchar *filename, gboolean as_flis);
+
+/**
+ * flis_export_image_new:
+ *
+ * The image to write when the current one is exported to a format that has no
+ * layers: what the user sees.  That is gfit for a plain image, and a flattened
+ * copy with the document's metadata and colour profile when there are layers
+ * (gfit is then only the active layer).
+ *
+ * Returns: the image, NULL on failure.  Release it with
+ *          flis_export_image_free(), which leaves gfit alone.
+ */
+fits *flis_export_image_new(void);
+void flis_export_image_free(fits *image);
 
 /* -----------------------------------------------------------------------
  * Group management
@@ -1418,6 +1467,21 @@ int flis_layer_set_lmask(flis_layer_t *layer, layermask_t *lmask);
  * Returns: 0 on success, non-zero if @layer is locked.
  */
 int flis_layer_remove_lmask(flis_layer_t *layer);
+
+/**
+ * flis_layer_drop_unfitting_lmask:
+ * @layer: a layer whose pixels have just been replaced.
+ *
+ * Every operation that resizes a layer takes the layer mask along.  Where new
+ * pixels arrive from somewhere that knows nothing about the mask (a history
+ * edit, a script, a failed undo), this removes a mask that no longer has the
+ * layer's dimensions, locked or not, and tells the user.  A mask that fits is
+ * left alone.  Not for pixels installed temporarily, such as a preview.
+ * Off the main thread, call it with the stack writer lock held.
+ *
+ * Returns: TRUE if a mask was removed.
+ */
+gboolean flis_layer_drop_unfitting_lmask(flis_layer_t *layer);
 
 /**
  * flis_layer_move_lmask:
