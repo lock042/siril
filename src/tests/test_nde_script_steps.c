@@ -242,3 +242,114 @@ Test(nde_script_steps, arguments_after_an_operation_that_records_itself) {
 	nde_script_end(&A);
 	expect_steps("2b");
 }
+
+/* ---- someone else looks or works while the script has the image: these were
+ * written before the code that they test ---- */
+
+static void look_at_history(void) {
+	GPtrArray *all = nde_history_snapshot_all(NULL);
+	if (all)
+		g_ptr_array_unref(all);
+}
+
+/* image_lock(), and the step that is opened before the first change */
+static void has_image(gpointer who) {
+	as(who);
+	cr_assert_eq(claim_thread_for_python(), 0);
+	cr_assert(nde_script_step_begin(nde_capture_target_item(), TRUE));
+	as(NULL);
+}
+
+static void gives_back(gpointer who) {
+	as(who);
+	python_releases_thread();
+	as(NULL);
+}
+
+static void put_all(float value) {
+	g_rw_lock_writer_lock(&gfit->rwlock);
+	for (int i = 0; i < 16 * 12; i++)
+		gfit->fdata[i] = value;
+	g_rw_lock_writer_unlock(&gfit->rwlock);
+}
+
+Test(nde_script_steps, history_shown_just_before_the_change) {
+	has_image(&A);
+	look_at_history();
+	put_all(0.5f);
+	gives_back(&A);
+	nde_script_end(&A);
+	expect_steps("2b");
+}
+
+Test(nde_script_steps, step_closed_just_before_the_change) {
+	has_image(&A);
+	nde_script_step_close();      /* as a preview does */
+	put_all(0.5f);
+	gives_back(&A);
+	nde_script_end(&A);
+	expect_steps("2b");
+}
+
+Test(nde_script_steps, saved_between_two_changes_of_one_access) {
+	has_image(&A);
+	put_all(0.5f);
+	nde_script_step_close();
+	expect_steps("2b");
+	put_all(0.6f);
+	gives_back(&A);
+	nde_script_end(&A);
+	expect_steps("2b");
+}
+
+Test(nde_script_steps, history_shown_before_the_arguments_are_told) {
+	writes(&A, 0.5f);
+	look_at_history();
+	expect_steps("2b");
+	tells(&A, "x");
+	nde_script_end(&A);
+	expect_steps("2c");
+}
+
+Test(nde_script_steps, history_shown_twice_before_the_arguments_are_told) {
+	writes(&A, 0.5f);
+	look_at_history();
+	writes(&A, 0.6f);
+	look_at_history();
+	tells(&A, "x");
+	nde_script_end(&A);
+	expect_steps("2c");
+}
+
+Test(nde_script_steps, history_shown_and_two_layers_before_the_arguments) {
+	writes(&A, 0.5f);
+	look_at_history();
+	uniq_set_active_layer(com.uniq, 0);
+	writes(&A, 0.6f);
+	look_at_history();
+	tells(&A, "x");
+	nde_script_end(&A);
+	expect_steps("2b 1b");
+}
+
+/* The mask is set under the lock of the image; the other one waits for that lock */
+static gpointer closes(gpointer p) {
+	(void)p;
+	nde_script_step_close();
+	return NULL;
+}
+
+Test(nde_script_steps, mask_set_while_someone_waits_for_the_image) {
+	has_image(&A);
+	as(&A);
+	g_rw_lock_writer_lock(&gfit->rwlock);
+	GThread *other = g_thread_new("other", closes, NULL);
+	g_usleep(300000);
+	cr_expect(nde_script_is_origin());
+	nde_script_step_note_mask();
+	g_rw_lock_writer_unlock(&gfit->rwlock);
+	g_thread_join(other);
+	gives_back(&A);
+	nde_script_end(&A);
+	expect_steps("2b");
+}
