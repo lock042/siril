@@ -490,13 +490,14 @@ the_end:
 			// here we make sure the new .seq is created if needed
 			if (args->has_output && args->load_new_sequence &&
 				args->new_seq_prefix && !args->retval) {
-				const gchar *basename = g_path_get_basename(args->seq->seqname);
-				const char *root = remove_ext_from_filename(basename);
-				const gchar *seqname = g_strdup_printf("%s%s%s", args->new_seq_prefix, root, ".seq");
+				gchar *basename = g_path_get_basename(args->seq->seqname);
+				gchar *seqname = g_strdup_printf("%s%s.seq", args->new_seq_prefix, basename);
 				gboolean seqfilecreated = create_one_seq(seqname, args->seq->type);
 				if (!seqfilecreated) { // just a fallback
 					check_seq();
 				}
+				g_free(seqname);
+				g_free(basename);
 			}
 			free_generic_seq_args(args, TRUE);
 			// we then make sure we stop the thread and reset cursor to FALSE
