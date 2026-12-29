@@ -128,6 +128,10 @@ enum e_kernel_t {
   kernel_LAST
 };
 
+static inline bool_t is_lanczos_kernel(enum e_kernel_t kernel) {
+  return kernel == kernel_lanczos2 || kernel == kernel_lanczos3;
+}
+
 enum e_unit_t {
   unit_counts,
   unit_cps
