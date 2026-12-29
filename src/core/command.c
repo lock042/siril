@@ -13121,7 +13121,6 @@ static int do_pcc(int nb, gboolean spectro) {
 	double mag_offset = 0.0, target_mag = -1.0;
 	gchar *monosensor = NULL, *oscsensor = NULL, *rfilter = NULL, *gfilter = NULL, *bfilter = NULL, *oscfilter = NULL, *osclpf = NULL, *whiteref = NULL;
 	gchar* spcc_strings_to_free[8] = { oscsensor, oscfilter, osclpf, monosensor, rfilter, gfilter, bfilter, whiteref };
-	int mono_or_osc = com.pref.spcc.is_mono == 1 ? -1 : 1;
 	int dslr; // for SPCC
 	gboolean nb_mode = FALSE; // for SPCC
 	double wl[3] = { -1.0 , -1.0, -1.0}; // for SPCC
@@ -13337,7 +13336,11 @@ static int do_pcc(int nb, gboolean spectro) {
 		pcc_args->atmos_obs_height = obsheight;
 		pcc_args->atmos_pressure = pressure;
 		pcc_args->atmos_pressure_is_slp = slp;
-		if (oscsensor || mono_or_osc == 1) {
+		/* the names can only be looked up once the metadata is loaded */
+		load_spcc_metadata_if_needed();
+		/* a sensor given as argument overrides the preferred sensor type */
+		gboolean use_mono = !oscsensor && (monosensor || com.pref.spcc.is_mono);
+		if (!use_mono) {
 			pcc_args->selected_sensor_osc = get_favourite_oscsensor(com.spcc_data.osc_sensors, oscsensor ? oscsensor : com.pref.spcc.oscsensorpref);
 			GList *osc = g_list_nth(com.spcc_data.osc_sensors, pcc_args->selected_sensor_osc);
 			if (osc) {
@@ -13346,8 +13349,11 @@ static int do_pcc(int nb, gboolean spectro) {
 			} else {
 				dslr = com.pref.spcc.is_dslr;
 			}
+			pcc_args->is_dslr = dslr == 1 ? TRUE : dslr == -1 ? FALSE : com.pref.spcc.is_dslr;
 			pcc_args->selected_filter_osc = get_favourite_spccobject(com.spcc_data.osc_filters, oscfilter ? oscfilter : com.pref.spcc.oscfilterpref ? com.pref.spcc.oscfilterpref : "No filter");
 			pcc_args->selected_filter_lpf = get_favourite_spccobject(com.spcc_data.osc_lpf, osclpf ? osclpf : com.pref.spcc.lpfpref ? com.pref.spcc.lpfpref : "Full spectrum");
+			if (nb_mode) // the filter is not used
+				pcc_args->selected_filter_osc = max(pcc_args->selected_filter_osc, 0);
 			if (pcc_args->selected_sensor_osc == -1 || pcc_args->selected_filter_osc == -1 || (pcc_args->is_dslr && pcc_args->selected_filter_lpf == -1)) {
 				siril_log_message(_("Either the sensor or a filter / LPF was not specified as argument or guessable from previous use. Ensure all necessary data is set.\n"));
 				for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
@@ -13359,12 +13365,16 @@ static int do_pcc(int nb, gboolean spectro) {
 				siril_log_message(_("SPCC will use OSC sensor \"%s\", filter \"%s\" and DSLR LPF \"%s\"\n"), oscsensor ? oscsensor : com.pref.spcc.oscsensorpref, oscfilter ? oscfilter : com.pref.spcc.oscfilterpref, osclpf ? osclpf : com.pref.spcc.lpfpref);
 			else
 				siril_log_message(_("SPCC will use OSC sensor \"%s\" and filter \"%s\"\n"), oscsensor ? oscsensor : com.pref.spcc.oscsensorpref, oscfilter ? oscfilter : com.pref.spcc.oscfilterpref);
-			pcc_args->is_dslr = dslr == 1 ? TRUE : dslr == -1 ? FALSE : com.pref.spcc.is_dslr;
 		} else {
 			pcc_args->selected_sensor_m = get_favourite_spccobject(com.spcc_data.mono_sensors, monosensor ? monosensor : com.pref.spcc.monosensorpref);
 			pcc_args->selected_filter_r = get_favourite_spccobject(com.spcc_data.mono_filters[0], rfilter ? rfilter : com.pref.spcc.redpref);
 			pcc_args->selected_filter_g = get_favourite_spccobject(com.spcc_data.mono_filters[1], gfilter ? gfilter : com.pref.spcc.greenpref);
 			pcc_args->selected_filter_b = get_favourite_spccobject(com.spcc_data.mono_filters[2], bfilter ? bfilter : com.pref.spcc.bluepref);
+			if (nb_mode) { // the filters are not used
+				pcc_args->selected_filter_r = max(pcc_args->selected_filter_r, 0);
+				pcc_args->selected_filter_g = max(pcc_args->selected_filter_g, 0);
+				pcc_args->selected_filter_b = max(pcc_args->selected_filter_b, 0);
+			}
 			if (pcc_args->selected_sensor_m == -1 || pcc_args->selected_filter_r == -1 || pcc_args->selected_filter_g == -1 || pcc_args->selected_filter_b == -1 ) {
 				siril_log_message(_("Either the sensor or a filter was not specified as argument or guessable from previous use. Ensure all necessary data is set.\n"));
 				for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
@@ -13375,6 +13385,12 @@ static int do_pcc(int nb, gboolean spectro) {
 			siril_log_message(_("SPCC will use mono senor \"%s\" and filters \"%s\", \"%s\" and \"%s\n"), monosensor ? monosensor : com.pref.spcc.monosensorpref, rfilter ? rfilter : com.pref.spcc.redpref, gfilter ? gfilter : com.pref.spcc.greenpref, bfilter ? bfilter : com.pref.spcc.bluepref);
 		}
 		pcc_args->selected_white_ref = get_favourite_spccobject(com.spcc_data.wb_ref, whiteref ? whiteref : "Average Spiral Galaxy");
+		if (pcc_args->selected_white_ref == -1) {
+			siril_log_error(_("Unknown white reference \"%s\", aborting.\n"), whiteref ? whiteref : "Average Spiral Galaxy");
+			for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
+			free(pcc_args);
+			return CMD_ARG_ERROR;
+		}
 		pcc_args->do_plot = FALSE; // TODO: do we want to enable if from GUI?
 	}
 	for (int z = 0 ; z < 8 ; z++) { g_free(spcc_strings_to_free[z]); }
@@ -13392,8 +13408,6 @@ static int do_pcc(int nb, gboolean spectro) {
 	pcc_args->catalog = cat;
 	pcc_args->spcc_resolve_remote = spectro && cat == CAT_UNDEF;
 	pcc_args->spcc_release = spcc_release;
-	if (spectro)
-		load_spcc_metadata_if_needed();
 
 	pcc_args->destroy_fn = free_photometric_cc_data;
 
