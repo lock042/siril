@@ -3629,7 +3629,9 @@ static gboolean flis_check_locked(const flis_layer_t *layer, const char *op) {
 
 /*
  * Re-sort com.uniq->layers by layer_order and re-sync the active_layer
- * index so it still points at the same flis_layer_t* after sorting.
+ * index so it still points at the same flis_layer_t* after sorting:
+ * @keep_active is the layer that was active before the change, which is not
+ * always the one that was moved.
  * Must be called after any operation that modifies layer_order values.
  */
 static void flis_resort_layers(flis_layer_t *keep_active) {
@@ -3642,8 +3644,8 @@ static void flis_resort_layers(flis_layer_t *keep_active) {
     }
 }
 
-/* Public wrapper used by the undo mechanism to re-sort after restoring
- * layer_order values directly. */
+/* The same, for callers that changed layer_order values only: the index still
+ * names the active layer until the list is sorted. */
 void flis_sort_layer_stack(void) {
     if (!com.uniq || !com.uniq->layers) return;
     flis_layer_t *active = flis_active_layer();
@@ -5453,6 +5455,7 @@ int flis_reorder_hook(struct generic_layer_args *args) {
      * direction of growth. */
     const gint new_order = a->place_above ? tgt->layer_order + 1
                                           : tgt->layer_order - 1;
+    flis_layer_t *active = flis_active_layer();   /* it stays the active one */
     /* Detach src first so the bump pass doesn't include it. */
     com.uniq->layers = g_slist_remove(com.uniq->layers, src);
 
@@ -5491,8 +5494,8 @@ int flis_reorder_hook(struct generic_layer_args *args) {
      * Used by the panel's edge drop zones (drag to top/bottom of list)
      * which are conceptually "place outside any group". */
     src->group_id = a->force_ungroup ? 0 : tgt->group_id;
-    com.uniq->layers = g_slist_insert_sorted(com.uniq->layers, src,
-                                              (GCompareFunc)layer_order_cmp);
+    com.uniq->layers = g_slist_prepend(com.uniq->layers, src);
+    flis_resort_layers(active);
     flis_layer_touch_modified(src);
 
     /* NDE provenance (sketch §13.2): the drag-to-reorder path is DISTINCT
@@ -5672,8 +5675,7 @@ int flis_group_reorder_hook(struct generic_layer_args *args) {
         g_slist_free(ms);
         external->layer_order = new_external_order;
     }
-    com.uniq->layers = g_slist_sort(com.uniq->layers,
-                                     (GCompareFunc)layer_order_cmp);
+    flis_sort_layer_stack();
     flis_group_touch_modified(grp);
     return 0;
 }
@@ -5740,11 +5742,13 @@ int flis_layer_remove(flis_layer_t *layer) {
         return 1;
     }
 
+    flis_layer_t *active = flis_active_layer();
     com.uniq->layers = g_slist_remove(com.uniq->layers, layer);
 
-    /* Choose a sensible new active layer: prefer the one that was below;
-     * if the removed layer was the base, use the new base. */
-    gint new_idx = (idx > 0) ? idx - 1 : 0;
+    /* The active layer stays active.  If it is the one removed, prefer the one
+     * that was below, or the new base if it was the base. */
+    gint new_idx = (active && active != layer) ? flis_layer_get_index(active)
+                                               : (idx > 0) ? idx - 1 : 0;
     uniq_set_active_layer(com.uniq, new_idx);
 
     siril_log_message(_("FLIS: removed layer '%s'\n"),
@@ -6195,7 +6199,7 @@ int flis_layer_move_up(flis_layer_t *layer) {
     layer->layer_order = prev_order;
     g_slist_free(jump);
 
-    flis_resort_layers(layer);
+    flis_sort_layer_stack();
 
     flis_layer_t *new_base = (flis_layer_t *)com.uniq->layers->data;
     if (new_base != old_base)
@@ -6273,7 +6277,7 @@ int flis_layer_move_down(flis_layer_t *layer) {
     g_slist_free(rev);
     g_slist_free(jump);
 
-    flis_resort_layers(layer);
+    flis_sort_layer_stack();
 
     flis_layer_t *new_base = (flis_layer_t *)com.uniq->layers->data;
     if (new_base != old_base)

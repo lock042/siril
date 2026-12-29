@@ -1243,13 +1243,15 @@ int undo_display_data(int dir) {
 			gui_iface.set_suppress_redraws(TRUE);
 			/* The restore changes the layers without the stack lock */
 			gui_iface.drain_tile_workers();
-			g_rw_lock_writer_lock(&gfit->rwlock);
+			/* gfit may be another one after the restore */
+			fits *locked = gfit;
+			g_rw_lock_writer_lock(&locked->rwlock);
 
 			/* save current state to redo stack before restoring — the
 			 * counterpart must match the popped entry's flavour, or redo
 			 * would restore the wrong aspect / the wrong layers */
 			if (undo_push_counterpart_to(&com.uniq->redo_stack, gfit, top)) {
-				g_rw_lock_writer_unlock(&gfit->rwlock);
+				g_rw_lock_writer_unlock(&locked->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
 				return 1;
 			}
@@ -1280,7 +1282,7 @@ int undo_display_data(int dir) {
 
 			gui_iface.invalidate_histogram();
 			invalidate_stats_from_fit(gfit);
-			g_rw_lock_writer_unlock(&gfit->rwlock); // Finished with writer lock
+			g_rw_lock_writer_unlock(&locked->rwlock); // Finished with writer lock
 			gui_iface.set_suppress_redraws(FALSE);
 			g_rw_lock_reader_lock(&gfit->rwlock);   // But still need reader lock
 			gui_iface.update_histogram();
@@ -1344,12 +1346,14 @@ int undo_display_data(int dir) {
 			gui_iface.set_suppress_redraws(TRUE);
 			/* The restore changes the layers without the stack lock */
 			gui_iface.drain_tile_workers();
-			g_rw_lock_writer_lock(&gfit->rwlock);
+			/* gfit may be another one after the restore */
+			fits *locked = gfit;
+			g_rw_lock_writer_lock(&locked->rwlock);
 
 			/* save current state to undo stack before restoring — must
 			 * match the popped entry's flavour (see UNDO case) */
 			if (undo_push_counterpart_to(&com.uniq->undo_stack, gfit, top)) {
-				g_rw_lock_writer_unlock(&gfit->rwlock);
+				g_rw_lock_writer_unlock(&locked->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
 				return 1;
 			}
@@ -1377,7 +1381,7 @@ int undo_display_data(int dir) {
 			nde_history_on_redo(nde_id);
 
 			gui_iface.invalidate_histogram();
-			g_rw_lock_writer_unlock(&gfit->rwlock); // Finished with writer lock
+			g_rw_lock_writer_unlock(&locked->rwlock); // Finished with writer lock
 			gui_iface.set_suppress_redraws(FALSE);
 			g_rw_lock_reader_lock(&gfit->rwlock);   // But still need reader lock
 			gui_iface.update_histogram();
