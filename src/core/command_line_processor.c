@@ -33,6 +33,7 @@
 #include "core/command.h"
 #include "core/command_line_processor.h"
 #include "core/command_list.h"
+#include "core/nde/nde_replay.h"
 #include "core/processing.h"
 #include "io/image_format_flis.h"
 #include "io/sequence.h"
@@ -148,6 +149,17 @@ void remove_trailing_cr(char *str) {
 		str[length - 1] = '\0';
 }
 
+static gboolean flis_command_changes_document(const char *name) {
+	static const char *reading[] = { "flis_group_info", "flis_group_list", "flis_history",
+		"flis_info", "flis_layer_info", "flis_layer_list" };
+	if (!g_str_has_prefix(name, "flis_"))
+		return FALSE;
+	for (int i = 0; i < G_N_ELEMENTS(reading); i++)
+		if (!strcmp(name, reading[i]))
+			return FALSE;
+	return TRUE;
+}
+
 int execute_command(int wordnb) {
 	// search for the command in the list
 	if (word[0] == NULL) return 1;
@@ -213,6 +225,10 @@ int execute_command(int wordnb) {
 			return CMD_NOT_FOR_MONO;
 		}
 	}
+
+	/* the generic workers refuse for the other commands */
+	if (flis_command_changes_document(commands[i].name) && nde_amend_refuses_op(commands[i].name))
+		return CMD_GENERIC_ERROR;
 
 	if ((commands[i].prerequires & REQ_CMD_NO_THREAD) != 0) {
 		if (processing_is_job_active()) {

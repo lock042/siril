@@ -500,6 +500,23 @@ gboolean nde_mask_pin_resolvable(const struct nde_record *rec);
  */
 gboolean nde_edit_at_refuses_op(const char *what);
 
+/**
+ * Gate for everything that changes the document or records a step.  While the
+ * dialog of a history step is open the image shown is a preview, and the end
+ * of the edition puts the saved pixels back over whatever was done to it: the
+ * change would be recorded and lost.  (An insertion point is different: what
+ * is done there is what is inserted.)  A replay is exempt, its own operations
+ * are part of the edition.
+ * Any other state in which the pixels shown are not those of the document
+ * belongs here.  Returns TRUE, having logged an error naming @what, when the
+ * caller must refuse.
+ */
+gboolean nde_amend_refuses_op(const char *what);
+
+/** Gate for writing the image to a file, and for the operations that neither
+ *  an insertion point nor a step being edited can survive: both gates above. */
+gboolean nde_history_edit_refuses_op(const char *what);
+
 /** Job-context implementations (the caller owns the processing slot). */
 gboolean nde_edit_at_begin_execute(gint64 record_id, gchar **err);
 

@@ -2791,7 +2791,7 @@ int save_flis(const gchar *filename) {
     /* The pixels on screen are a mid-history state while an insertion point
      * is open; writing them alongside the full FLIS_HIST log would produce a
      * file whose history does not describe its pixels. */
-    if (nde_edit_at_refuses_op(_("Saving"))) return 1;
+    if (nde_history_edit_refuses_op(_("Saving"))) return 1;
     if (!com.uniq || !com.uniq->layers) {
         siril_log_message(_("FLIS save: no layers to save\n"));
         return 1;
@@ -4103,14 +4103,14 @@ static int flis_canvas_resize_impl(guint new_w, guint new_h, gint dx, gint dy) {
 }
 
 int flis_canvas_resize(guint new_w, guint new_h, gint dx, gint dy) {
-    if (nde_edit_at_refuses_op(_("Resizing the canvas"))) return 1;
+    if (nde_history_edit_refuses_op(_("Resizing the canvas"))) return 1;
     if (flis_canvas_resize_impl(new_w, new_h, dx, dy)) return 1;
     flis_canvas_record("canvas.resize", new_w, new_h, dx, dy, _("Resize canvas"));
     return 0;
 }
 
 int flis_canvas_fit_to_layers(gboolean include_invisible) {
-    if (nde_edit_at_refuses_op(_("Fitting the canvas to the layers"))) return 1;
+    if (nde_history_edit_refuses_op(_("Fitting the canvas to the layers"))) return 1;
     if (!is_current_image_flis() || !com.uniq || !com.uniq->layers) return 1;
 
     gboolean any = FALSE;
@@ -4268,7 +4268,7 @@ static gboolean crop_parts_current(const GPtrArray *parts) {
 
 int flis_canvas_crop(const rectangle *area, gboolean crop_layers) {
     const char *what = crop_layers ? _("Crop all layers") : _("Crop canvas");
-    if (nde_edit_at_refuses_op(what)) return 1;
+    if (nde_history_edit_refuses_op(what)) return 1;
     if (!is_current_image_flis() || !com.uniq || !com.uniq->layers) return 1;
     const rectangle a = *area;
     if (a.w <= 0 || a.h <= 0 || a.x < 0 || a.y < 0 ||
@@ -4404,7 +4404,7 @@ int flis_canvas_crop(const rectangle *area, gboolean crop_layers) {
 }
 
 int flis_canvas_rotate(double angle) {
-    if (nde_edit_at_refuses_op(_("Rotating the canvas"))) return 1;
+    if (nde_history_edit_refuses_op(_("Rotating the canvas"))) return 1;
     if (!is_current_image_flis() || !com.uniq || !com.uniq->layers) return 1;
     if (com.uniq->canvas_w == 0 || com.uniq->canvas_h == 0) return 1;
 
@@ -4521,7 +4521,7 @@ end:
 
 int flis_canvas_rotate_layers(double angle, gint64 *first, gint64 *last) {
     *first = *last = 0;
-    if (nde_edit_at_refuses_op(_("Rotating the canvas"))) return 1;
+    if (nde_history_edit_refuses_op(_("Rotating the canvas"))) return 1;
     if (!is_current_image_flis() || !com.uniq || !com.uniq->layers) return 1;
     const double pivot_x = 0.5 * flis_canvas_rx();
     const double pivot_y = 0.5 * flis_canvas_ry();
@@ -4547,7 +4547,7 @@ int flis_canvas_rotate_layers(double angle, gint64 *first, gint64 *last) {
 }
 
 static int flis_canvas_mirror_axis(gboolean vertical, gboolean horizontal) {
-    if (nde_edit_at_refuses_op(_("Mirroring the canvas"))) return 1;
+    if (nde_history_edit_refuses_op(_("Mirroring the canvas"))) return 1;
     if (!is_current_image_flis() || !com.uniq || !com.uniq->layers) return 1;
     if (com.uniq->canvas_w == 0 || com.uniq->canvas_h == 0) return 1;
     const gint cw = (gint)com.uniq->canvas_w;
@@ -4995,6 +4995,7 @@ gboolean flis_save_default_is_flis(void) {
 }
 
 fits *flis_export_image_new(void) {
+    if (nde_history_edit_refuses_op(_("Saving"))) return NULL;
     if (!gfit || !is_current_image_flis())
         return gfit;
 
@@ -5046,6 +5047,7 @@ void flis_export_image_free(fits *image) {
 int flis_save_document(const gchar *filename, gboolean as_flis) {
     if (!filename || !*filename || !gfit)
         return 1;
+    if (nde_history_edit_refuses_op(_("Saving"))) return 1;
     gchar *name = set_right_extension(filename);
     int ret;
 
@@ -5529,7 +5531,7 @@ int flis_setposition_hook(struct generic_layer_args *args) {
                         args->invalidate_item_id);
         return 1;
     }
-    if (nde_edit_at_refuses_op(_("Moving a layer"))) return 1;
+    if (nde_history_edit_refuses_op(_("Moving a layer"))) return 1;
     if (lay->position_x == a->x && lay->position_y == a->y) return 0;
     int undo_ret = undo_save_flis_layer_props(lay, _("Drag layer to new canvas position"));
     GString *moves = g_string_new(NULL);
@@ -5820,7 +5822,7 @@ static void flis_layer_install_render(flis_layer_t *lay, fits *rendered) {
  * Returns 0 on success, 1 on failure.
  * ------------------------------------------------------------------------- */
 int flis_merge_down_layer(flis_layer_t *top) {
-    if (nde_edit_at_refuses_op(_("Merging layers down"))) return 1;
+    if (nde_history_edit_refuses_op(_("Merging layers down"))) return 1;
     if (!com.uniq || !top) return 1;
     if (flis_check_locked(top, _("merge down"))) return 1;
 
@@ -5950,7 +5952,7 @@ int flis_merge_down_layer(flis_layer_t *top) {
  * Returns 0 on success, 1 on failure.
  * ------------------------------------------------------------------------- */
 int flis_flatten_all(void) {
-    if (nde_edit_at_refuses_op(_("Flattening the image"))) return 1;
+    if (nde_history_edit_refuses_op(_("Flattening the image"))) return 1;
     if (!com.uniq || !com.uniq->layers) return 1;
     gint n_before = flis_layer_count();
     if (n_before <= 1) return 0; /* already flat — no mutation, no record */
@@ -6832,7 +6834,7 @@ int flis_background_neutralise_layers(GSList *layer_subset) {
      * point armed on one of them (nde_op_class.c).  A replay is exempt: it is
      * reproducing a record that already exists and captures nothing. */
     if (!processing_is_reserved_for_replay() &&
-        nde_edit_at_refuses_op(_("Matching layers"))) return 1;
+        nde_history_edit_refuses_op(_("Matching layers"))) return 1;
     GSList *target = layer_subset ? layer_subset : com.uniq->layers;
 
     int total = g_slist_length(target);
@@ -7414,7 +7416,7 @@ int flis_group_calibration_hook(struct generic_layer_args *args) {
      * in the distribution step so a PCC run does not do its photometry first.
      * A replay is exempt: it captures nothing. */
     if (!processing_is_reserved_for_replay() &&
-        nde_edit_at_refuses_op(_("Calibrating a layer group")))
+        nde_history_edit_refuses_op(_("Calibrating a layer group")))
         return 1;
     flis_group_t *grp = flis_group_get_by_id(p->group_id);
     if (!grp) {

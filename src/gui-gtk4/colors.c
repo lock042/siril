@@ -420,6 +420,8 @@ void on_checkbutton_manual_calibration_toggled(GtkCheckButton *togglebutton,
 }
 
 void negative_processing() {
+	if (nde_amend_refuses_op(_("Negative Transformation")))
+		return;
 	set_cursor_waiting(TRUE);
 	/* Direct-apply of the same op as the neg command's hook (arith.neg): no
 	 * worker runs here, so this is the sole commit point.  pos_to_neg is void

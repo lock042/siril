@@ -237,7 +237,7 @@ int flis_register_layers(flis_layer_t *ref_lay,
 	 * point armed on one of them (nde_op_class.c).  A replay is exempt: it is
 	 * reproducing a record that already exists and captures nothing. */
 	if (!processing_is_reserved_for_replay() &&
-	    nde_edit_at_refuses_op(_("Registering layers")))
+	    nde_history_edit_refuses_op(_("Registering layers")))
 		return 1;
 
 	/* Method defaults: single-pass global star alignment — the safest

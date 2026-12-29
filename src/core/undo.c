@@ -38,6 +38,7 @@
 #include "core/gui_iface.h"
 #include "core/icc_profile.h"
 #include "core/nde/nde_history.h"
+#include "core/nde/nde_replay.h"
 #include "core/nde/nde_snapstore.h"
 #include "core/proto.h"
 #include "core/siril.h"
@@ -1416,11 +1417,15 @@ int undo_display_data(int dir) {
 }
 
 gboolean undo_in_thread(gpointer user_data) {
+	if (nde_amend_refuses_op(_("Undo")))
+		return FALSE;
 	undo_display_data(UNDO);
 	return FALSE;
 }
 
 gboolean redo_in_thread(gpointer user_data) {
+	if (nde_amend_refuses_op(_("Redo")))
+		return FALSE;
 	undo_display_data(REDO);
 	return FALSE;
 }

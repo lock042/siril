@@ -1345,6 +1345,24 @@ gboolean nde_edit_at_refuses_op(const char *what) {
 	return TRUE;
 }
 
+gboolean nde_amend_refuses_op(const char *what) {
+	if (processing_is_reserved_for_replay())
+		return FALSE;
+	g_mutex_lock(&apv_mutex);
+	gboolean open = apv.active && !apv.insert;
+	g_mutex_unlock(&apv_mutex);
+	if (!open)
+		return FALSE;
+	siril_log_error(_("%s cannot be done while a history step is being edited "
+	                  "— apply or close its dialog first\n"),
+	                what ? what : _("This operation"));
+	return TRUE;
+}
+
+gboolean nde_history_edit_refuses_op(const char *what) {
+	return nde_edit_at_refuses_op(what) || nde_amend_refuses_op(what);
+}
+
 gboolean nde_edit_at_active(void) {
 	g_mutex_lock(&apv_mutex);
 	gboolean r = apv.active && apv.insert;

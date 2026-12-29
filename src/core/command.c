@@ -415,7 +415,7 @@ int process_satu(int nb) {
 }
 
 int process_save(int nb){
-	if (nde_edit_at_refuses_op(_("Saving")))
+	if (nde_history_edit_refuses_op(_("Saving")))
 		return CMD_GENERIC_ERROR;
 	gchar *filename = g_strdup(word[1]);
 	int status, retval;
@@ -3235,6 +3235,9 @@ int process_unsharp(int nb) {
  */
 int process_update_key(int nb) {
 	gchar *key = NULL, *value = NULL, *comment = NULL;
+
+	if (nde_amend_refuses_op(_("Changing the header")))
+		return CMD_GENERIC_ERROR;
 
 	/* manage options */
 	if (word[1][0] == '-') {
@@ -14411,6 +14414,10 @@ int process_platesolve(int nb) {
 			args->filename = g_strdup_printf("image");
 		}
 	}
+	if (nde_amend_refuses_op(_("Plate solving"))) {
+		retval = CMD_GENERIC_ERROR;
+		goto clean_and_exit_platesolve;
+	}
 	args->fit = gfit;
 	args->numthreads = com.max_thread;
 	process_plate_solver_input(args);
@@ -15559,6 +15566,8 @@ int process_spcc_list(int nb) {
 int process_addwcs(int nb) {
 	if (nb > 3)
 		return CMD_WRONG_N_ARG;
+	if (nde_amend_refuses_op(_("Changing the plate solution")))
+		return CMD_GENERIC_ERROR;
 
 	if (nb == 1) {
 		if (!has_wcs(gfit)) {

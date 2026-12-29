@@ -1074,7 +1074,7 @@ void star_synthetic_activate(GSimpleAction *action, GVariant *parameter, gpointe
  * rgb_align_and_capture (align_rgb.c) records the NDE provenance for the
  * direct-apply path and tags the undo entry saved here. */
 static void align_activate(rgb_align_method m, const char *summary) {
-	if (!rgb_align_prerequisites_met(m))
+	if (nde_amend_refuses_op(summary) || !rgb_align_prerequisites_met(m))
 		return;
 	int undo_err = undo_save_state_or_ask(gfit, TRUE, "%s", summary);
 	if (undo_err == UNDO_SAVE_ABORT)

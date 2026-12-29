@@ -1943,6 +1943,13 @@ gpointer generic_image_worker(gpointer p) {
 		return img_worker_refuse(args, use_swap, desc);
 	}
 
+	/* The dialog of a history step shows a preview, only its own previews may
+	 * work on it. */
+	if (!args->for_preview && !args->nde_replay && argfit == gfit
+	    && nde_amend_refuses_op(desc)) {
+		return img_worker_refuse(args, use_swap, desc);
+	}
+
 	/* Same shape, different reason: canvas geometry on a layered document is
 	 * not part of any one layer's lineage, so it cannot join an open edit
 	 * history insertion point — and closing the point restores the true
@@ -2771,6 +2778,11 @@ gpointer generic_mask_worker(gpointer p) {
 		goto the_end;
 	}
 
+	if (args->fit == gfit && nde_amend_refuses_op(args->description)) {
+		args->retval = 1;
+		goto the_end;
+	}
+
 	/* §5.2 routing pre-check: when the mask is destined for a layer's
 	 * lmask, validate the target BEFORE generating anything.  The
 	 * post-hoc check in the routing block below (kept as a backstop)
@@ -3257,9 +3269,12 @@ gpointer generic_layer_worker(gpointer p) {
 	 * lock for the whole hook.  Hooks must obey the stack-lock rules in
 	 * image_format_flis.c: no fits rwlocks, no gui.cairo_mutex, no
 	 * blocking main-loop calls while it is held. */
-	flis_stack_writer_lock();
-	int hook_failed = args->layer_hook(args);
-	flis_stack_writer_unlock();
+	int hook_failed = !args->read_only && nde_amend_refuses_op(desc);
+	if (!hook_failed) {
+		flis_stack_writer_lock();
+		hook_failed = args->layer_hook(args);
+		flis_stack_writer_unlock();
+	}
 	if (hook_failed) {
 		siril_log_error(_("%s layer processing failed.\n"), desc);
 		args->retval = 1;

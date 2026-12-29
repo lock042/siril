@@ -2277,6 +2277,51 @@ Test(nde_replay, amend_preview_installs_pre_state_and_restores_bit_exact) {
 	golden_teardown(NULL, f);
 }
 
+/* The image is a preview while a step is edited: what is done to it would be
+ * recorded, then lost, and a file would hold pixels its history contradicts. */
+Test(nde_replay, nothing_is_recorded_or_saved_while_a_step_is_edited) {
+	com.pref.nde_cache_mb = 256;
+	fits *f = flis_test_make_mono_fits(16, 12, 0.f);
+	fill_mono_gradient(f);
+	gfit = f;
+	asinh_params *u1 = calloc(1, sizeof(*u1));
+	u1->beta = 10.0f; u1->clip_mode = RESCALE;
+	cr_assert_eq(apply_op_real(&op_desc_asinh, u1), 0);
+	fits before = { 0 };
+	copyfits(gfit, &before, CP_DEEPCOPY | CP_ALLOC, -1);
+	const guint records = nde_history_live_count();
+
+	gchar *err = NULL;
+	cr_assert(!nde_history_edit_refuses_op("x"));
+	cr_assert(reserve_thread());
+	cr_assert(nde_amend_preview_begin_execute(1, &err), "%s", err ? err : "?");
+	unreserve_thread();
+
+	cr_assert(nde_amend_refuses_op("x"));
+	cr_assert(nde_history_edit_refuses_op("x"));
+	cr_assert_null(flis_export_image_new());
+	cr_assert_neq(flis_save_document("/nonexistent/refused.fit", FALSE), 0);
+	cr_assert_neq(flis_save_document("/nonexistent/refused.fit", TRUE), 0);
+	cr_assert(!is_current_image_flis(), "a refused save must not promote the image");
+	asinh_params *u2 = calloc(1, sizeof(*u2));
+	u2->beta = 20.0f; u2->clip_mode = RESCALE;
+	cr_assert_neq(apply_op_real(&op_desc_asinh, u2), 0, "an operation must be refused");
+	cr_assert_eq(nde_history_live_count(), records);
+
+	cr_assert(reserve_thread());
+	cr_assert(nde_amend_preview_end_execute(FALSE, NULL, &err), "%s", err ? err : "?");
+	unreserve_thread();
+	assert_pixels_bit_exact(gfit, &before, "cancel");
+	cr_assert(!nde_history_edit_refuses_op("x"));
+	asinh_params *u3 = calloc(1, sizeof(*u3));
+	u3->beta = 20.0f; u3->clip_mode = RESCALE;
+	cr_assert_eq(apply_op_real(&op_desc_asinh, u3), 0);
+	cr_assert_eq(nde_history_live_count(), records + 1);
+
+	clearfits(&before);
+	golden_teardown(NULL, f);
+}
+
 Test(nde_replay, amend_preview_apply_uses_deposited_restart) {
 	com.pref.nde_cache_mb = 256;   /* fixture memsets com — enable the pool */
 	fits *f = flis_test_make_mono_fits(16, 12, 0.f);

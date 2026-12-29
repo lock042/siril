@@ -20,6 +20,7 @@
 #include "core/siril_log.h"
 #include "core/undo.h"
 /* gui_calls.h removed: all former direct calls now route through gui_iface */
+#include "core/nde/nde_replay.h"
 #include "core/nde/nde_script_scope.h"
 #include "gui-gtk4/user_polygons.h"
 #include "io/image_format_fits.h"
@@ -696,6 +697,16 @@ static gboolean send_shm_info(Connection *conn, const shared_memory_info_t *info
 /**
 * Process the received connection data
 */
+/* Nothing can change the image while a step of its history is being edited:
+ * answer with an error.  Returns TRUE if so, with the result of sending it. */
+static gboolean refused_during_step_edit(Connection *conn, const char *what, gboolean *sent) {
+	if (!nde_amend_refuses_op(what))
+		return FALSE;
+	const char *msg = _("A step of the edit history is being edited, the image cannot be changed");
+	*sent = send_response(conn, STATUS_ERROR, msg, strlen(msg));
+	return TRUE;
+}
+
 void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 	if (length < sizeof(CommandHeader)) {
 		siril_log_error(_("Received incomplete command header\n"));
@@ -1243,6 +1254,8 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 		}
 
 		case CMD_UNDO_SAVE_STATE: {
+			if (refused_during_step_edit(conn, _("Saving an undo state"), &success))
+				break;
 			if (single_image_is_loaded()) {
 				if (com.headless) {
 					const char* error_msg = _("Undo not supported in headless mode");
@@ -1344,6 +1357,8 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 		}
 
 		case CMD_SET_PIXELDATA: {
+			if (refused_during_step_edit(conn, _("Changing the pixels"), &success))
+				break;
 			if (payload_length != sizeof(incoming_image_info_t)) {
 				siril_log_debug("Invalid payload length for SET_PIXELDATA: %u\n", payload_length);
 				const char* error_msg = _("Invalid payload length");
@@ -2722,6 +2737,8 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 		}
 
 		case CMD_SET_IMAGE_HEADER: {
+			if (refused_during_step_edit(conn, _("Changing the header"), &success))
+				break;
 			if (payload_length != sizeof(incoming_image_info_t)) {
 				siril_log_debug("Invalid payload length for SET_IMAGE_HEADER: %u\n", payload_length);
 				const char* error_msg = _("Invalid payload length");
@@ -3236,6 +3253,8 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 		}
 
 		case CMD_SET_IMAGE_ICCPROFILE: {
+			if (refused_during_step_edit(conn, _("Changing the colour profile"), &success))
+				break;
 			if (payload_length != sizeof(incoming_image_info_t)) {
 				siril_log_debug("Invalid payload length for SET_IMAGE_ICCPROFILE: %u\n", payload_length);
 				const char* error_msg = _("Invalid payload length");
@@ -3610,6 +3629,8 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 		}
 
 		case CMD_SET_IMAGE_MASK: {
+			if (refused_during_step_edit(conn, _("Changing the mask"), &success))
+				break;
 			if (payload_length != sizeof(incoming_image_info_t)) {
 				siril_log_debug("Invalid payload length for SET_IMAGE_MASK: %u\n", payload_length);
 				const char* error_msg = _("Invalid payload length");
@@ -3632,6 +3653,8 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 		}
 
 		case CMD_SET_IMAGE_MASK_STATE: {
+			if (refused_during_step_edit(conn, _("Changing the mask"), &success))
+				break;
 			gui_iface.set_suppress_redraws(TRUE);
 			g_rw_lock_writer_lock(&gfit->rwlock);
 			if (single_image_is_loaded() && gfit->mask && gfit->mask->data) {

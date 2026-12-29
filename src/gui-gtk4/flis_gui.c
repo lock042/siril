@@ -4678,6 +4678,12 @@ static int op_hook(struct generic_layer_args *args) {
 
 static void dispatch_op(struct op_payload *op, const char *desc,
                          int invalidate_flags) {
+	/* Before the undo entry is saved */
+	if (nde_amend_refuses_op(desc)) {
+		op_payload_free(op);
+		flis_gui_update_from_idle();   /* show the unchanged value again */
+		return;
+	}
 	/* §C.1a: save undo BEFORE the mutation runs.  Pure-property layer
 	 * ops use the props-only undo entry (no swap file, just a
 	 * snapshot of the layer's pre-change props).  The undo function
@@ -6216,6 +6222,10 @@ static void on_ctx_layers_match(GSimpleAction *a, GVariant *v, gpointer u) {
 	flis_group_t *grp = current_selected_group();
 	if (grp) subset = flis_group_get_layers(grp);
 
+	if (nde_amend_refuses_op(_("Layers match"))) {
+		g_slist_free(subset);
+		return;
+	}
 	GSList *snap_target = subset ? subset : com.uniq->layers;
 	if (undo_save_flis_multi_layer(snap_target, _("Layers match"))) {
 		siril_log_warning(_("Layers match: could not save undo state\n"));
@@ -6397,6 +6407,8 @@ static void on_register_dialog_ok(GtkButton *btn, gpointer ud) {
 		return;
 	}
 
+	if (nde_amend_refuses_op(_("Register layers")))
+		return;
 	/* Snapshot every layer before the resampling pass. */
 	if (undo_save_flis_multi_layer(com.uniq->layers, _("Register layers"))) {
 		siril_log_warning(_("Register layers: could not save undo state\n"));
@@ -7224,7 +7236,7 @@ static void on_canvas_apply_click(GtkButton *btn, gpointer ud) {
 static void on_canvas_fit_click(GtkButton *btn, gpointer ud) {
 	(void)btn;
 	struct canvas_dialog *cd = ud;
-	if (!is_current_image_flis()) return;
+	if (!is_current_image_flis() || nde_amend_refuses_op(_("Fit canvas to layers"))) return;
 	gboolean include_invisible =
 	    siril_toggle_get_active(cd->include_invisible);
 	/* Instant op — runs on the main thread; writer lock against a
@@ -7265,7 +7277,7 @@ static void on_canvas_angle_spin_changed(GtkSpinButton *sb, gpointer ud) {
 static void on_canvas_mirrorx_click(GtkButton *btn, gpointer ud) {
 	(void)btn;
 	struct canvas_dialog *cd = ud;
-	if (!is_current_image_flis()) return;
+	if (!is_current_image_flis() || nde_amend_refuses_op(_("Mirror canvas X"))) return;
 	flis_stack_writer_lock();
 	undo_save_flis_multi_layer_props(com.uniq->layers, _("Mirror canvas X"));
 	int mx_ret = flis_canvas_mirrorx();
@@ -7275,7 +7287,7 @@ static void on_canvas_mirrorx_click(GtkButton *btn, gpointer ud) {
 static void on_canvas_mirrory_click(GtkButton *btn, gpointer ud) {
 	(void)btn;
 	struct canvas_dialog *cd = ud;
-	if (!is_current_image_flis()) return;
+	if (!is_current_image_flis() || nde_amend_refuses_op(_("Mirror canvas Y"))) return;
 	flis_stack_writer_lock();
 	undo_save_flis_multi_layer_props(com.uniq->layers, _("Mirror canvas Y"));
 	int my_ret = flis_canvas_mirrory();

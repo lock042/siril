@@ -39,7 +39,7 @@
 #include "io/Astro-TIFF.h"
 #include "io/flis_compose.h"
 #include "io/image_format_fits.h"
-#include "core/nde/nde_replay.h"   /* nde_edit_at_refuses_op */
+#include "core/nde/nde_replay.h"   /* nde_history_edit_refuses_op */
 #include "io/image_format_flis.h"
 #include "io/sequence.h"
 #include "io/single_image.h"
@@ -791,6 +791,8 @@ void on_button_cancelpopup_clicked(GtkButton *button, gpointer user_data) {
 
 void on_header_save_as_button_clicked() {
 	if (single_image_is_loaded() || sequence_is_loaded()) {
+		if (nde_history_edit_refuses_op(_("Saving")))
+			return;
 		/* Ensure the savepopup statics are populated before
 		 * save_dialog() touches sd_savetxt_entry on its first run.
 		 * prepare_savepopup() also calls save_dialog_init_statics(),
@@ -1119,7 +1121,7 @@ void on_header_snapshot_button_clicked(gboolean clipboard) {
 void on_header_save_button_clicked() {
 	if (!single_image_is_loaded() || !com.uniq->fileexist)
 		return;
-	if (nde_edit_at_refuses_op(_("Saving")))
+	if (nde_history_edit_refuses_op(_("Saving")))
 		return;
 
 	gboolean as_flis;
