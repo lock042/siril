@@ -1030,6 +1030,9 @@ static gboolean active_layer_reconcile_idle(gpointer p) {
 	 * the same size would pass the guard and reconstruct the OLD layer's
 	 * pixels into the new one.  Invalidate the tool: it must recompute. */
 	wavelets_active_layer_changed();
+	/* What these two keep of the image: its histograms, its original pixels */
+	histogram_active_layer_changed();
+	curves_active_layer_changed();
 	show_or_hide_mask_tab();
 	flis_gui_update_from_idle();
 	/* Action sensitivity is keyed to gfit (has_wcs & co) and would

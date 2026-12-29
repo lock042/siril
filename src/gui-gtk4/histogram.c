@@ -92,8 +92,13 @@ static ght_compute_params compute_params;
  * or a snapshot of the ROI when one is active (roi_stats_source, callbacks.h).
  * A snapshot and not an alias, so it must be re-taken before pixels are read —
  * see refresh_stats_fit() below. */
-static fits* fit = NULL;
 static fits roi_stats_cache = { 0 };
+static gboolean stats_on_roi = FALSE;
+/* No pointer is kept: gfit moves to another layer, and the layer it leaves can
+ * be removed, while the dialog is open. */
+static fits *stats_fit(void) {
+	return stats_on_roi ? &roi_stats_cache : gfit;
+}
 
 static gboolean auto_display_compensation = FALSE;
 
@@ -120,12 +125,16 @@ static ScaleType _type_of_scale;
 static gboolean lp_warning_given, hp_warning_given = FALSE;
 
 void *huebuf = NULL, *satbuf_orig = NULL, *satbuf_working = NULL, *lumbuf = NULL;
+/* What the HSL buffers were allocated for */
+static size_t hsl_npixels = 0;
+static data_type hsl_type = DATA_UNSUPPORTED;
 
 static void setup_hsl();
 static void refresh_stats_fit(void);
 static void clear_hsl();
 static void stretch_dialog_compute_histograms(fits *thefit);
 void updateGHTcontrols(void);
+void on_payne_colour_stretch_model_changed(GObject *obj, GParamSpec *pspec, gpointer user_data);
 
 /* create_mtf_data, destroy_mtf_data, create_ght_data, destroy_ght_data
  * moved to filters/mtf.c and filters/ght.c */
@@ -140,7 +149,7 @@ static int get_height_of_histo() {
 
 static void clear_hist_backup() {
 	if (hist_backup[0]) {
-		for (int i = 0; i < fit->naxes[2]; i++) {
+		for (int i = 0; i < MAXVPORT; i++) {
 			gsl_histogram_free(hist_backup[i]);
 			hist_backup[i] = NULL;
 		}
@@ -175,7 +184,6 @@ static void histo_drag_update_cb(GtkGestureDrag *g,
 
 static void init_toggles() {
 	if (!toggles[0]) {
-		fit = gfit;
 		toggles[0] = GTK_TOGGLE_BUTTON(lookup_widget("histoToolRed"));
 		toggles[1] = GTK_TOGGLE_BUTTON(lookup_widget("histoToolGreen"));
 		toggles[2] = GTK_TOGGLE_BUTTON(lookup_widget("histoToolBlue"));
@@ -229,13 +237,10 @@ static void set_controls_active(gboolean state) {
 	active_sliders = state;
 }
 
+static void take_hist_backup();
+
 static void histo_startup() {
-	/* FIRST: init_toggles() performs the one-time `fit = gfit`, and everything
-	 * below dereferences fit.  It used to sit after the first of those
-	 * dereferences, which was safe only because every entry point that reaches
-	 * here (toggle_histogram_window_visibility, histo_amend_open) happens to
-	 * call init_toggles() itself beforehand — open the dialog by any route
-	 * that does not and this is a NULL deref. */
+	/* FIRST: the toggles are read below */
 	init_toggles();
 
 	started = TRUE;
@@ -247,14 +252,14 @@ static void histo_startup() {
 	roi_declare_op(invocation == GHT_STRETCH ? &op_desc_ghs : &op_desc_mtf);
 	copy_gfit_to_backup();
 	preview_is_complete = FALSE;
-	fit = roi_stats_source(&roi_stats_cache);
-	if (fit->naxes[2] == 3 && _payne_colourstretchmodel == COL_SAT)
+	stats_on_roi = roi_stats_source(&roi_stats_cache) == &roi_stats_cache;
+	if (stats_fit()->naxes[2] == 3 && _payne_colourstretchmodel == COL_SAT)
 		setup_hsl();
 
 	do_channel[0] = siril_toggle_get_active(GTK_WIDGET(toggles[0]));
 	do_channel[1] = siril_toggle_get_active(GTK_WIDGET(toggles[1]));
 	do_channel[2] = siril_toggle_get_active(GTK_WIDGET(toggles[2]));
-	if (fit->naxes[2] == 3 && !(do_channel[0] && do_channel[1] && do_channel[2])) {
+	if (stats_fit()->naxes[2] == 3 && !(do_channel[0] && do_channel[1] && do_channel[2])) {
 		if (_payne_colourstretchmodel == COL_HUMANLUM && invocation == GHT_STRETCH) {
 			siril_message_dialog( GTK_MESSAGE_WARNING, _("Channels warning"),
 				_("Not all colour channels are selected. Human luminance colour model cannot be used: setting even weighted luminance colour model."));
@@ -268,13 +273,17 @@ static void histo_startup() {
 			gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("combo_payne_colour_stretch_model")), COL_INDEP);
 		}
 	}
-	// also get the backup histogram
+	take_hist_backup();
+}
+
+/* the histograms of the image, before the stretch */
+static void take_hist_backup() {
 	/* histogram_mutex guards layers_hist[]/sat_hist against the worker thread,
 	 * which frees and recomputes them in notify_gfit_data_modified(). */
 	refresh_stats_fit();
 	g_mutex_lock(&com.histogram_mutex);
-	stretch_dialog_compute_histograms(fit);
-	for (int i = 0; i < fit->naxes[2]; i++)
+	stretch_dialog_compute_histograms(stats_fit());
+	for (int i = 0; i < stats_fit()->naxes[2]; i++)
 		hist_backup[i] = com.layers_hist[i] ? gsl_histogram_clone(com.layers_hist[i]) : NULL;
 	if (com.sat_hist) {
 		if (hist_sat_backup)
@@ -291,8 +300,11 @@ static void histo_close(gboolean revert, gboolean update_image_if_needed, gboole
 		/* Ownership of the backups transfers to com.layers_hist[]/sat_hist;
 		 * take histogram_mutex so no reader sees a half-swapped array. */
 		g_mutex_lock(&com.histogram_mutex);
-		for (int i = 0; i < fit->naxes[2]; i++) {
-			set_histogram(hist_backup[i], i);
+		for (int i = 0; i < MAXVPORT; i++) {
+			if (i < stats_fit()->naxes[2])
+				set_histogram(hist_backup[i], i);
+			else
+				gsl_histogram_free(hist_backup[i]);
 			hist_backup[i] = NULL;
 		}
 		set_sat_histogram(hist_sat_backup);
@@ -321,14 +333,15 @@ static void histo_close(gboolean revert, gboolean update_image_if_needed, gboole
 	roi_declare_op(NULL);
 	remove_roi_callback(histo_change_between_roi_and_image);
 	/* Drop the region snapshot: it can be the size of the whole image and the
-	 * dialog may not be reopened.  Point `fit` away from it first — several
-	 * draw handlers read fit->naxes[2] without checking whether we are open. */
-	fit = gfit;
+	 * dialog may not be reopened.  Leave it first — several draw handlers
+	 * call stats_fit() without checking whether we are open. */
+	stats_on_roi = FALSE;
 	clearfits(&roi_stats_cache);
 }
 
 
 static void fit_to_hsl() {
+	fits *fit = stats_fit();
 	size_t npixels = fit->rx * fit->ry;
 	if (fit->type == DATA_FLOAT) {
 		float* hf = (float*) huebuf;
@@ -364,7 +377,7 @@ static void histo_recompute(gboolean for_preview) {
 	/* Re-take the region snapshot the DISPLAYED histograms are computed
 	 * from.  This is not the image the op runs on — that is always gfit,
 	 * and the worker decides for itself whether to region-scope the run. */
-	fit = roi_stats_source(&roi_stats_cache);
+	stats_on_roi = roi_stats_source(&roi_stats_cache) == &roi_stats_cache;
 
 	copy_backup_to_gfit();
 
@@ -519,7 +532,7 @@ static int is_histogram_visible() {
 static void set_histo_toggles_names() {
 	init_toggles();
 
-	if (fit->naxis == 2) {
+	if (stats_fit()->naxis == 2) {
 		gtk_widget_set_tooltip_text(GTK_WIDGET(toggles[0]), _("Toggles whether to apply the stretch to the monochrome channel"));
 		GtkWidget *w;
 		if (siril_current_theme_is_dark()) {
@@ -609,6 +622,7 @@ static void adjust_histogram_vport_size() {
 
 // create a new histogram object for the passed float buffer (used for sat)
 gsl_histogram* computeHistoSat(void* buf) {
+	fits *fit = stats_fit();
 	size_t i, ndata, size;
 
 	size = get_histo_size(gfit);
@@ -1026,7 +1040,11 @@ static void update_histo_mtf() {
 	float norm = (float)gsl_histogram_bins(com.layers_hist[0]) - 1;
 
 	_init_clipped_pixels();
-	for (long i = 0; i < fit->naxes[2]; i++) {
+	for (long i = 0; i < stats_fit()->naxes[2]; i++) {
+		/* until histogram_active_layer_changed() runs they can be of two layers */
+		if (!com.layers_hist[i] || !hist_backup[i] ||
+				!gsl_histogram_equal_bins_p(com.layers_hist[i], hist_backup[i]))
+			continue;
 		gsl_histogram_memcpy(com.layers_hist[i], hist_backup[i]);
 		if (do_channel[i]) {
 			if (invocation == HISTO_STRETCH) {
@@ -1038,19 +1056,19 @@ static void update_histo_mtf() {
 		}
 	}
 	if (invocation == GHT_STRETCH && _payne_colourstretchmodel == COL_SAT) {
-		if (com.sat_hist && hist_sat_backup) {
+		if (com.sat_hist && hist_sat_backup && gsl_histogram_equal_bins_p(com.sat_hist, hist_sat_backup)) {
 			gsl_histogram_memcpy(com.sat_hist, hist_sat_backup);
 			apply_ght_to_histo(com.sat_hist, norm, _SP, _BP, 1.0f);
 		}
 	}
 	g_mutex_unlock(&com.histogram_mutex);
-	size_t data = fit->naxes[0] * fit->naxes[1] * fit->naxes[2];
+	size_t data = stats_fit()->naxes[0] * stats_fit()->naxes[1] * stats_fit()->naxes[2];
 	_update_clipped_pixels(data);
 	queue_window_redraw();
 }
 
 static int histo_update_preview() {
-	fit = roi_stats_source(&roi_stats_cache);
+	stats_on_roi = roi_stats_source(&roi_stats_cache) == &roi_stats_cache;
 	if (!closing)
 		histo_recompute(TRUE);
 	return 0;
@@ -1079,7 +1097,7 @@ static gboolean set_histo_toggles_names_idle(gpointer data G_GNUC_UNUSED) {
  * (only relevant in HSL/GHT colour modes) and updates the toggle button labels. */
 static void stretch_dialog_compute_histograms(fits *thefit) {
 	compute_histo_for_fit(thefit);
-	if (thefit->naxes[2] == 3 && satbuf_working)
+	if (thefit->naxes[2] == 3 && satbuf_working && hsl_type == thefit->type && hsl_npixels == thefit->rx * thefit->ry)
 		set_sat_histogram(computeHistoSat(satbuf_working));
 	siril_add_idle(set_histo_toggles_names_idle, NULL);
 }
@@ -1094,10 +1112,40 @@ void update_gfit_histogram_if_needed() {
 	invalidate_gfit_histogram();
 	gboolean visible = is_histogram_visible();
 	if (visible)
-		stretch_dialog_compute_histograms(fit);
+		stretch_dialog_compute_histograms(stats_fit());
 	g_mutex_unlock(&com.histogram_mutex);
 	if (visible)
 		queue_window_redraw();
+}
+
+/* Called when gfit has become another layer: the histograms, the HSL buffers
+ * and the preview of the dialog are those of the layer it was before, which may
+ * not exist any more. */
+void histogram_active_layer_changed(void) {
+	if (!started || histo_amend_mode)
+		return;
+	preview_is_complete = FALSE;
+	if (gfit->naxes[2] != 3 && _payne_colourstretchmodel == COL_SAT) {
+		GObject *combo = G_OBJECT(lookup_widget("combo_payne_colour_stretch_model"));
+		_payne_colourstretchmodel = COL_INDEP;
+		g_signal_handlers_block_matched(combo, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, on_payne_colour_stretch_model_changed, NULL);
+		gtk_drop_down_set_selected(GTK_DROP_DOWN(combo), COL_INDEP);
+		g_signal_handlers_unblock_matched(combo, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, on_payne_colour_stretch_model_changed, NULL);
+	}
+	g_rw_lock_reader_lock(&gfit->rwlock);
+	stats_on_roi = roi_stats_source(&roi_stats_cache) == &roi_stats_cache;
+	g_mutex_lock(&com.histogram_mutex);
+	invalidate_gfit_histogram();
+	g_mutex_unlock(&com.histogram_mutex);
+	clear_hist_backup();
+	clear_hsl();
+	if (_payne_colourstretchmodel == COL_SAT)
+		setup_hsl();
+	take_hist_backup();
+	g_rw_lock_reader_unlock(&gfit->rwlock);
+	if (invocation == GHT_STRETCH)
+		updateGHTcontrols();
+	update_histo_mtf();
 }
 
 /* Trigger a visual refresh of the histogram window if it is currently visible.
@@ -1122,7 +1170,7 @@ gboolean mtf_single_image_idle(gpointer p) {
 		// Update histograms
 		refresh_stats_fit();
 		g_mutex_lock(&com.histogram_mutex);
-		stretch_dialog_compute_histograms(fit);
+		stretch_dialog_compute_histograms(stats_fit());
 		g_mutex_unlock(&com.histogram_mutex);
 		queue_window_redraw();
 
@@ -1164,7 +1212,7 @@ gboolean ght_single_image_idle(gpointer p) {
 		// Update histograms
 		refresh_stats_fit();
 		g_mutex_lock(&com.histogram_mutex);
-		stretch_dialog_compute_histograms(fit);
+		stretch_dialog_compute_histograms(stats_fit());
 		g_mutex_unlock(&com.histogram_mutex);
 		queue_window_redraw();
 
@@ -1192,16 +1240,18 @@ gboolean ght_single_image_idle(gpointer p) {
 	return FALSE;
 }
 
-/* Re-take the ROI snapshot immediately before pixels are read through `fit`.
- * A no-op when `fit` is gfit: the whole-image case needs no snapshot, and the
- * apply paths that deliberately point `fit` at gfit must stay there. */
+/* Re-take the ROI snapshot immediately before pixels are read through
+ * stats_fit().
+ * A no-op when that is gfit: the whole-image case needs no snapshot, and the
+ * apply paths that deliberately clear stats_on_roi must stay there. */
 static void refresh_stats_fit(void) {
-	if (fit == &roi_stats_cache)
-		fit = roi_stats_source(&roi_stats_cache);
+	if (stats_on_roi)
+		stats_on_roi = roi_stats_source(&roi_stats_cache) == &roi_stats_cache;
 }
 
 static void setup_hsl() {
 	refresh_stats_fit();
+	fits *fit = stats_fit();
 	if (huebuf)
 		free(huebuf);
 	if (fit->type == DATA_FLOAT) {
@@ -1227,6 +1277,8 @@ static void setup_hsl() {
 			free(lumbuf);
 		lumbuf = malloc(fit->rx * fit->ry * sizeof(WORD));
 	}
+	hsl_npixels = fit->rx * fit->ry;
+	hsl_type = fit->type;
 	fit_to_hsl();
 	g_mutex_lock(&com.histogram_mutex);
 	set_sat_histogram(computeHistoSat(satbuf_working));
@@ -1259,7 +1311,7 @@ void histo_change_between_roi_and_image() {
 	// This should be called if the ROI is set, changed or cleared to ensure the
 	// histogram dialog continues to process the right data. Especially important
 	// in GHT saturation stretch mode.
-	fit = roi_stats_source(&roi_stats_cache);
+	stats_on_roi = roi_stats_source(&roi_stats_cache) == &roi_stats_cache;
 	if (_payne_colourstretchmodel == COL_SAT) {
 		clear_hsl();
 		setup_hsl();
@@ -1290,7 +1342,7 @@ gboolean redraw_histo(GtkWidget *widget, cairo_t *cr, gpointer data) {
 		return FALSE;
 	erase_histo_display(cr, width, height - GRADIENT_HEIGHT);
 
-	gboolean is_mono = (fit->naxes[2] == 1);
+	gboolean is_mono = (stats_fit()->naxes[2] == 1);
 	/* Lock against notify_gfit_data_modified() on the worker thread, which
 	 * frees and recomputes layers_hist[]/sat_hist under the same mutex.  A
 	 * preview stretch launched by a slider move runs concurrently with this
@@ -1306,7 +1358,7 @@ gboolean redraw_histo(GtkWidget *widget, cairo_t *cr, gpointer data) {
 			display_histo(com.layers_hist[i], cr, i, width, height - GRADIENT_HEIGHT, zoomH, zoomV, FALSE, is_log_scale(), is_mono);
 		}
 	}
-	if (invocation == GHT_STRETCH && _payne_colourstretchmodel == COL_SAT && fit->naxes[2] == 3) {
+	if (invocation == GHT_STRETCH && _payne_colourstretchmodel == COL_SAT && stats_fit()->naxes[2] == 3) {
 		display_histo(com.sat_hist, cr, -1, width, height - GRADIENT_HEIGHT, zoomH, zoomV, FALSE, is_log_scale(), FALSE);
 		if (siril_toggle_get_active(GTK_WIDGET(toggleOrig)))
 			display_histo(hist_sat_backup, cr, -2, width, height - GRADIENT_HEIGHT, zoomH, zoomV, FALSE, is_log_scale(), FALSE);
@@ -1320,7 +1372,7 @@ void on_histo_toggled(GtkToggleButton *togglebutton, gpointer user_data) {
 	do_channel[0] = siril_toggle_get_active(GTK_WIDGET(toggles[0]));
 	do_channel[1] = siril_toggle_get_active(GTK_WIDGET(toggles[1]));
 	do_channel[2] = siril_toggle_get_active(GTK_WIDGET(toggles[2]));
-	if (fit->naxes[2] == 3 && !(do_channel[0] && do_channel[1] && do_channel[2])) {
+	if (stats_fit()->naxes[2] == 3 && !(do_channel[0] && do_channel[1] && do_channel[2])) {
 		if (_payne_colourstretchmodel == COL_HUMANLUM && invocation == GHT_STRETCH) {
 			siril_message_dialog( GTK_MESSAGE_WARNING, _("Channels warning"),
 				_("Not all colour channels are selected. Human luminance colour model cannot be used: setting even weighted luminance colour model."));
@@ -1354,7 +1406,7 @@ void on_histogram_window_show(GtkWidget *object, gpointer user_data) {
 	reset_cursors_and_values(TRUE);
 	refresh_stats_fit();
 	g_mutex_lock(&com.histogram_mutex);
-	stretch_dialog_compute_histograms(fit);
+	stretch_dialog_compute_histograms(stats_fit());
 	g_mutex_unlock(&com.histogram_mutex);
 
 	if (histo_amend_mode) {
@@ -1575,7 +1627,7 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 
 	} else {
 		/* Apply to single image */
-		fit = gfit;
+		stats_on_roi = FALSE;
 
 		// Check if preview is active
 		gboolean preview_active = siril_toggle_get_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("HistoCheckPreview"))));
@@ -1679,10 +1731,10 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 			/* The HSL buffers are consumed by the hook, indexed by the
 			 * pixel count of the fits it is handed — so they must be
 			 * sized from THAT, not from the statistics view.  Apply is
-			 * always full-image, so point `fit` at gfit before
+			 * always full-image, so use gfit before
 			 * setup_hsl(): sized from a region snapshot instead, the
 			 * hook reads past the end of every one of them. */
-			fit = gfit;
+			stats_on_roi = FALSE;
 			clear_hsl();
 			setup_hsl();
 		}
@@ -1874,7 +1926,7 @@ void on_histoToolAutoStretch_clicked(GtkButton *button, gpointer user_data) {
 		update_histo_mtf();
 
 		// Set auto display compensation flag and trigger recompute
-		if (fit_get_color_managed(fit) && !profiles_identical(fit_get_icc_profile(fit), com.gui_icc.monitor))
+		if (fit_get_color_managed(stats_fit()) && !profiles_identical(fit_get_icc_profile(stats_fit()), com.gui_icc.monitor))
 			auto_display_compensation = TRUE;
 
 		update_image *param = malloc(sizeof(update_image));
@@ -1935,7 +1987,7 @@ void setup_ght_dialog() {
 }
 
 void updateGHTcontrols() {
-	if (fit->naxis == 2) {
+	if (stats_fit()->naxis == 2) {
 		gtk_widget_set_visible(GTK_WIDGET(lookup_widget("ghtColourmodelcontrols")), FALSE);
 	} else {
 		gtk_widget_set_visible(GTK_WIDGET(lookup_widget("ghtColourmodelcontrols")), TRUE);
@@ -1994,7 +2046,7 @@ void toggle_histogram_window_visibility(int _invocation) {
 
 		siril_close_dialog("histogram_dialog");
 	} else {
-		fit = gfit;
+		stats_on_roi = FALSE;
 		if (original_icc)
 			cmsCloseProfile(original_icc);
 		original_icc = copyICCProfile(current_icc_profile());
@@ -2373,7 +2425,7 @@ void on_payne_colour_stretch_model_changed(GObject *obj, GParamSpec *pspec, gpoi
 		return;
 	int tmp = gtk_drop_down_get_selected(combo);
 	if (tmp == COL_SAT) {
-		if (fit->naxes[2] != 3) {
+		if (stats_fit()->naxes[2] != 3) {
 			siril_message_dialog( GTK_MESSAGE_WARNING, _("Channels warning"),
 			_("Not all colour channels are selected. Saturation stretch cannot be used: setting independent channels colour model."));
 			gtk_drop_down_set_selected(combo, COL_INDEP);
@@ -2556,7 +2608,7 @@ static void histo_amend_open(int _invocation) {
 	siril_close_preview_dialogs();
 	init_toggles();
 	invocation = _invocation;
-	fit = gfit;
+	stats_on_roi = FALSE;
 	/* No ICC juggling in amend mode (asinh template): an amend only changes
 	 * pixels, and icc_auto_assign_or_convert could CONVERT the installed
 	 * pre-record state, making the preview diverge from the replayed

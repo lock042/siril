@@ -220,6 +220,7 @@ void on_cut_close_button_clicked(GtkButton *button, gpointer user_data) {
 }
 
 void match_adjustments_to_gfit() {
+	gui.cut.fit = gfit;	/* the active layer can have changed */
 	GtkAdjustment *sxa = (GtkAdjustment*) lookup_adjustment("adj_cut_xstart");
 	GtkAdjustment *fxa = (GtkAdjustment*) lookup_adjustment("adj_cut_xfinish");
 	GtkAdjustment *sya = (GtkAdjustment*) lookup_adjustment("adj_cut_ystart");
@@ -259,6 +260,7 @@ void update_spectro_labels() {
 	GtkWidget* cut_offset_label = lookup_widget("cut_offset_label");
 	GtkWidget* pixels = lookup_widget("cut_dist_pref_px");
 	GtkWidget* arcsec = lookup_widget("cut_dist_pref_as");
+	gui.cut.fit = gfit;	/* the active layer can have changed */
 	if (spectroscopy_selections_are_valid(&gui.cut)) {
 		/* cut_radio_mono and cut_tri_cut are GtkCheckButton in cut_dialog.ui.
 		 * In GTK4 GtkCheckButton no longer derives from GtkButton (unlike
@@ -397,7 +399,7 @@ void on_select_from_star_clicked(GtkButton *button, gpointer user_data) {
 	if (com.selection.h && com.selection.w) {
 		set_cursor_waiting(TRUE);
 		psf_error error = PSF_NO_ERR;
-		result = psf_get_minimisation(gui.cut.fit, layer, &com.selection, FALSE, FALSE, NULL, FALSE, com.pref.starfinder_conf.profile, &error);
+		result = psf_get_minimisation(gfit, layer, &com.selection, FALSE, FALSE, NULL, FALSE, com.pref.starfinder_conf.profile, &error);
 		set_cursor_waiting(FALSE);
 		if (result && error == PSF_NO_ERR) {
 			if (is_start) {

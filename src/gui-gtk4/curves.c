@@ -137,8 +137,13 @@ static gboolean curves_applying = FALSE;
  * the ROI when one is active (roi_stats_source, callbacks.h).  A snapshot and
  * not an alias, so it has to be re-taken before pixels are read — see
  * refresh_stats_fit() below. */
-static fits *fit = NULL;
 static fits roi_stats_cache = { 0 };
+static gboolean stats_on_roi = FALSE;
+/* No pointer is kept: gfit moves to another layer, and the layer it leaves can
+ * be removed, while the dialog is open. */
+static fits *stats_fit(void) {
+	return stats_on_roi ? &roi_stats_cache : gfit;
+}
 static long clipped[] = {0, 0};
 static gsl_histogram *display_histogram[MAXVPORT] = {NULL, NULL, NULL, NULL};
 static gsl_histogram *display_histogram_lum = NULL;
@@ -263,7 +268,7 @@ static void apply_curve_to_histo(gsl_histogram *src, gsl_histogram *dst, enum cu
 // Apply RGB/K then a per-channel curve to one histogram slot (accounts for
 // any RGB/K edit made before the user switched to an individual channel).
 static void apply_rgb_channel_pipeline(int c, enum curve_channel per_chan) {
-	if (c >= (int)fit->naxes[2] || !hist_input[c] || !display_histogram[c]) return;
+	if (c >= (int)stats_fit()->naxes[2] || !hist_input[c] || !display_histogram[c]) return;
 	apply_curve_to_histo(hist_input[c], display_histogram[c], CHAN_RGB_K);
 	gsl_histogram *tmp = gsl_histogram_clone(display_histogram[c]);
 	apply_curve_to_histo(tmp, display_histogram[c], per_chan);
@@ -271,8 +276,8 @@ static void apply_rgb_channel_pipeline(int c, enum curve_channel per_chan) {
 }
 
 static void update_display_histogram_from_curve() {
-	if (!fit) return;
-	int nc = (int)fit->naxes[2];
+	if (!stats_fit()) return;
+	int nc = (int)stats_fit()->naxes[2];
 	switch (current_channel) {
 	case CHAN_RGB_K:
 		for (int c = 0; c < nc; c++)
@@ -300,10 +305,10 @@ static void update_display_histogram_from_curve() {
  * notify_gfit_data_modified(). */
 static void refresh_display_histogram_from_fit() {
 	refresh_stats_fit();
-	if (!fit) return;
+	if (!stats_fit()) return;
 	g_mutex_lock(&com.histogram_mutex);
-	compute_histo_for_fit(fit);
-	for (int i = 0; i < (int)fit->naxes[2]; i++) {
+	compute_histo_for_fit(stats_fit());
+	for (int i = 0; i < (int)stats_fit()->naxes[2]; i++) {
 		if (display_histogram[i]) { gsl_histogram_free(display_histogram[i]); display_histogram[i] = NULL; }
 		display_histogram[i] = com.layers_hist[i] ? gsl_histogram_clone(com.layers_hist[i]) : NULL;
 	}
@@ -311,9 +316,9 @@ static void refresh_display_histogram_from_fit() {
 }
 
 static void refresh_hist_input_from_fit() {
-	if (!fit) return;
+	if (!stats_fit()) return;
 	g_mutex_lock(&com.histogram_mutex);
-	for (int i = 0; i < (int)fit->naxes[2]; i++) {
+	for (int i = 0; i < (int)stats_fit()->naxes[2]; i++) {
 		if (hist_input[i]) { gsl_histogram_free(hist_input[i]); hist_input[i] = NULL; }
 		if (com.layers_hist[i]) hist_input[i] = gsl_histogram_clone(com.layers_hist[i]);
 	}
@@ -474,7 +479,7 @@ static void curves_rebuild_from_stages() {
 	copy_gfit_to_backup();
 	clear_display_histogram();
 	refresh_display_histogram_from_fit();
-	if (fit->naxes[2] == 3) {
+	if (stats_fit()->naxes[2] == 3) {
 		if (curves_chromabuf) { free(curves_chromabuf); curves_chromabuf = NULL; }
 		if (curves_satbuf) { free(curves_satbuf); curves_satbuf = NULL; }
 		if (curves_lumbuf) { free(curves_lumbuf); curves_lumbuf = NULL; }
@@ -954,6 +959,7 @@ static inline float hsv_saturation(float r, float g, float b) {
 /* Fill the L / S / C domain buffers from the current image, in the same
  * color spaces the curve engine uses (Lab L*, HSV S, Lab chroma). */
 static void curves_fit_to_special() {
+	fits *fit = stats_fit();
 	if (!fit || fit->naxes[2] != 3) return;
 
 	size_t npixels = fit->rx * fit->ry;
@@ -1035,6 +1041,7 @@ static gsl_histogram* curves_compute_histo_from_buffer(void* buf, fits* f) {
 }
 
 static void curves_setup_hsl() {
+	fits *fit = stats_fit();
 	if (!fit || fit->naxes[2] != 3) return;
 
 	// Free existing buffers
@@ -1085,7 +1092,7 @@ static void curves_clear_hsl() {
 
 static void curves_compute_special_histograms() {
 	refresh_stats_fit();
-	if (!fit || fit->naxes[2] != 3) return;
+	if (!stats_fit() || stats_fit()->naxes[2] != 3) return;
 
 	// Free existing special histograms
 	if (display_histogram_lum) {
@@ -1108,11 +1115,11 @@ static void curves_compute_special_histograms() {
 
 	// Compute histograms
 	if (curves_lumbuf)
-		display_histogram_lum = curves_compute_histo_from_buffer(curves_lumbuf, fit);
+		display_histogram_lum = curves_compute_histo_from_buffer(curves_lumbuf, stats_fit());
 	if (curves_satbuf)
-		display_histogram_sat = curves_compute_histo_from_buffer(curves_satbuf, fit);
+		display_histogram_sat = curves_compute_histo_from_buffer(curves_satbuf, stats_fit());
 	if (curves_chromabuf)
-		display_histogram_chroma = curves_compute_histo_from_buffer(curves_chromabuf, fit);
+		display_histogram_chroma = curves_compute_histo_from_buffer(curves_chromabuf, stats_fit());
 }
 
 // ---------------------------------------------------------------------------
@@ -1149,7 +1156,7 @@ gboolean redraw_curves(GtkWidget *widget, cairo_t *cr, gpointer data) {
 		draw_histo_with_color(display_histogram_chroma, cr, width, height, 1.0, 0.7, 0.2, is_curves_log_scale());
 	} else {
 		// Display RGB histograms
-		gboolean is_mono = fit ? (fit->naxes[2] == 1) : FALSE;
+		gboolean is_mono = stats_fit() ? (stats_fit()->naxes[2] == 1) : FALSE;
 		for (int i = 0; i < MAXVPORT; i++) {
 			if (current_channel == CHAN_R && i != 0) continue;
 			if (current_channel == CHAN_G && i != 1) continue;
@@ -1181,16 +1188,17 @@ gboolean redraw_curves(GtkWidget *widget, cairo_t *cr, gpointer data) {
 	return FALSE;
 }
 
-/* Re-take the ROI snapshot immediately before pixels are read through `fit`.
- * A no-op when `fit` is gfit: the whole-image case needs no snapshot, and the
- * apply paths that deliberately point `fit` at gfit must stay there. */
+/* Re-take the ROI snapshot immediately before pixels are read through
+ * stats_fit().
+ * A no-op when that is gfit: the whole-image case needs no snapshot, and the
+ * apply paths that deliberately clear stats_on_roi must stay there. */
 static void refresh_stats_fit(void) {
-	if (fit == &roi_stats_cache)
-		fit = roi_stats_source(&roi_stats_cache);
+	if (stats_on_roi)
+		stats_on_roi = roi_stats_source(&roi_stats_cache) == &roi_stats_cache;
 }
 
 static int curves_update_preview() {
-	fit = roi_stats_source(&roi_stats_cache);
+	stats_on_roi = roi_stats_source(&roi_stats_cache) == &roi_stats_cache;
 	preview_is_complete = FALSE;
 	if (!closing) {
 		copy_backup_to_gfit();
@@ -1223,8 +1231,8 @@ static void _initialize_clip_text() {
 
 // Helper to update UI from global stats
 static void update_clip_ui_from_stats() {
-	if (!fit) return;
-	size_t total_pixels = fit->naxes[0] * fit->naxes[1] * fit->naxes[2];
+	if (!stats_fit()) return;
+	size_t total_pixels = stats_fit()->naxes[0] * stats_fit()->naxes[1] * stats_fit()->naxes[2];
 	if (total_pixels == 0) total_pixels = 1; // Safety
 
 	double tmp;
@@ -1271,7 +1279,7 @@ static void reset_cursors_and_values(gboolean full_reset) {
 
 static void clear_display_histogram() {
 	if (display_histogram[0]) {
-		for (int i = 0; i < fit->naxes[2]; i++) {
+		for (int i = 0; i < MAXVPORT; i++) {
 			gsl_histogram_free(display_histogram[i]);
 			display_histogram[i] = NULL;
 		}
@@ -1308,7 +1316,7 @@ static void curves_startup() {
 	refresh_display_histogram_from_fit();
 
 	// Compute special histograms for L, C, S channels
-	if (fit->naxes[2] == 3) {
+	if (stats_fit()->naxes[2] == 3) {
 		curves_compute_special_histograms();
 	}
 
@@ -1339,8 +1347,11 @@ static void curves_close(gboolean update_image_if_needed, gboolean revert_icc_pr
 	 * take histogram_mutex so no reader sees a half-swapped array.  Released
 	 * before notify_gfit_data_modified() below, which takes it itself. */
 	g_mutex_lock(&com.histogram_mutex);
-	for (int i = 0; i < (int)fit->naxes[2]; i++) {
-		set_histogram(display_histogram[i], i);
+	for (int i = 0; i < MAXVPORT; i++) {
+		if (i < (int)stats_fit()->naxes[2])
+			set_histogram(display_histogram[i], i);
+		else
+			gsl_histogram_free(display_histogram[i]);
 		display_histogram[i] = NULL;
 		if (hist_input[i]) { gsl_histogram_free(hist_input[i]); hist_input[i] = NULL; }
 	}
@@ -1364,9 +1375,9 @@ static void curves_close(gboolean update_image_if_needed, gboolean revert_icc_pr
 	roi_declare_op(NULL);
 	remove_roi_callback(curves_histogram_change_between_roi_and_image);
 	/* Drop the region snapshot: it can be the size of the whole image and the
-	 * dialog may not be reopened.  Point `fit` away from it first — several
-	 * draw handlers read fit->naxes[2] without checking whether we are open. */
-	fit = gfit;
+	 * dialog may not be reopened.  Leave it first — several draw handlers
+	 * call stats_fit() without checking whether we are open. */
+	stats_on_roi = FALSE;
 	clearfits(&roi_stats_cache);
 }
 
@@ -1512,7 +1523,7 @@ gboolean curve_apply_idle(gpointer p) {
 		refresh_display_histogram_from_fit();
 
 		// Clear HSL buffers to force recomputation from the new transformed image
-		if (fit->naxes[2] == 3) {
+		if (stats_fit()->naxes[2] == 3) {
 			if (curves_chromabuf) { free(curves_chromabuf); curves_chromabuf = NULL; }
 			if (curves_satbuf) { free(curves_satbuf); curves_satbuf = NULL; }
 			if (curves_lumbuf) { free(curves_lumbuf); curves_lumbuf = NULL; }
@@ -1610,11 +1621,11 @@ void update_gfit_curves_histogram_if_needed() {
 	invalidate_gfit_histogram();
 	gboolean visible = curves_dialog && gtk_widget_get_visible(curves_dialog);
 	if (visible)
-		compute_histo_for_fit(fit);   // shared version: no sat/toggle-names side effects
+		compute_histo_for_fit(stats_fit());   // shared version: no sat/toggle-names side effects
 	g_mutex_unlock(&com.histogram_mutex);
 	if (visible) {
 		// Clear HSL buffers to force recomputation from current image
-		if (fit->naxes[2] == 3) {
+		if (stats_fit()->naxes[2] == 3) {
 			if (curves_chromabuf) { free(curves_chromabuf); curves_chromabuf = NULL; }
 			if (curves_satbuf) { free(curves_satbuf); curves_satbuf = NULL; }
 			if (curves_lumbuf) { free(curves_lumbuf); curves_lumbuf = NULL; }
@@ -1622,6 +1633,59 @@ void update_gfit_curves_histogram_if_needed() {
 		}
 		gtk_widget_queue_draw(curves_drawingarea);
 	}
+}
+
+/* The image as it is now becomes the reference of the dialog: otherwise the
+ * next Apply or stage rebuild would restore the pixels of the previous one. */
+static void curves_take_reference() {
+	free_stage_stack();
+	if (original_fit_copy) { clearfits(original_fit_copy); free(original_fit_copy); }
+	original_fit_copy = calloc(1, sizeof(fits));
+	copyfits(gfit, original_fit_copy, CP_ALLOC | CP_FORMAT | CP_COPYA, 0);
+	update_stage_buttons();
+}
+
+static void curves_set_channels_sensitive() {
+	// Mono image: only the master curve is meaningful
+	gboolean is_rgb = stats_fit()->naxes[2] == 3;
+	gtk_widget_set_sensitive(GTK_WIDGET(curves_chan_r_radio), is_rgb);
+	gtk_widget_set_sensitive(GTK_WIDGET(curves_chan_g_radio), is_rgb);
+	gtk_widget_set_sensitive(GTK_WIDGET(curves_chan_b_radio), is_rgb);
+	gtk_widget_set_sensitive(GTK_WIDGET(curves_chan_l_radio), is_rgb);
+	gtk_widget_set_sensitive(GTK_WIDGET(curves_chan_c_radio), is_rgb);
+	gtk_widget_set_sensitive(GTK_WIDGET(curves_chan_s_radio), is_rgb);
+}
+
+/* Called when gfit has become another layer: the reference image, the stages,
+ * the histograms and the preview of the dialog are those of the layer it was
+ * before, which may not exist any more. The curves are kept. */
+void curves_active_layer_changed(void) {
+	if (!curves_started || curves_amend_mode)
+		return;
+	preview_is_complete = FALSE;
+	g_rw_lock_reader_lock(&gfit->rwlock);
+	if (stage_stack)
+		siril_log_warning(_("Active layer changed: the curve stages stay in the pixels of the previous layer, but are not in its history and can no longer be undone.\n"));
+	curves_take_reference();
+	stats_on_roi = roi_stats_source(&roi_stats_cache) == &roi_stats_cache;
+	g_mutex_lock(&com.histogram_mutex);
+	invalidate_gfit_histogram();
+	g_mutex_unlock(&com.histogram_mutex);
+	curves_clear_hsl();
+	clear_display_histogram();
+	refresh_display_histogram_from_fit();
+	curves_compute_special_histograms();
+	for (int i = 0; i < MAXVPORT; i++) {
+		gsl_histogram_free(hist_input[i]);
+		hist_input[i] = NULL;
+	}
+	refresh_hist_input_from_fit();
+	g_rw_lock_reader_unlock(&gfit->rwlock);
+	curves_set_channels_sensitive();
+	if (gfit->naxes[2] != 3 && current_channel != CHAN_RGB_K)
+		gtk_toggle_button_set_active(curves_chan_rgb_radio, TRUE);
+	update_display_histogram_from_curve();
+	gtk_widget_queue_draw(curves_drawingarea);
 }
 
 void curves_reset_after_undo() {
@@ -1634,26 +1698,20 @@ void curves_reset_after_undo() {
 	if (curves_amend_mode)
 		return;
 
-	fit = gfit;
+	stats_on_roi = FALSE;
 	copy_gfit_to_backup();
 	g_rw_lock_reader_lock(&gfit->rwlock);
 
-	/* The undone / redone image becomes the new reference: otherwise the next
-	 * Apply or stage rebuild would restore the pre-undo pixels and ICC profile. */
-	free_stage_stack();
-	if (original_fit_copy) { clearfits(original_fit_copy); free(original_fit_copy); }
-	original_fit_copy = calloc(1, sizeof(fits));
-	copyfits(gfit, original_fit_copy, CP_ALLOC | CP_FORMAT | CP_COPYA, 0);
+	curves_take_reference();
 	if (original_icc)
 		cmsCloseProfile(original_icc);
 	original_icc = copyICCProfile(current_icc_profile());
-	update_stage_buttons();
 
 	clear_display_histogram();
 	refresh_display_histogram_from_fit();
 
 	// Clear HSL buffers to force recomputation from current image
-	if (fit->naxes[2] == 3) {
+	if (stats_fit()->naxes[2] == 3) {
 		if (curves_chromabuf) { free(curves_chromabuf); curves_chromabuf = NULL; }
 		if (curves_satbuf) { free(curves_satbuf); curves_satbuf = NULL; }
 		if (curves_lumbuf) { free(curves_lumbuf); curves_lumbuf = NULL; }
@@ -1674,7 +1732,7 @@ void curves_reset_after_undo() {
 }
 
 void curves_histogram_change_between_roi_and_image() {
-	fit = roi_stats_source(&roi_stats_cache);
+	stats_on_roi = roi_stats_source(&roi_stats_cache) == &roi_stats_cache;
 	curves_update_image();
 }
 
@@ -1777,7 +1835,7 @@ void on_curves_display_toggle(GtkToggleButton *togglebutton, gpointer user_data)
 }
 
 void on_curves_window_show(GtkWidget *object, gpointer user_data) {
-	fit = gfit;
+	stats_on_roi = FALSE;
 	closing = FALSE;
 	curves_dialog_init_statics();
 	nde_amend_note_update(curves_amend_note, curves_amend_mode,
@@ -1787,18 +1845,11 @@ void on_curves_window_show(GtkWidget *object, gpointer user_data) {
 	_initialize_clip_text();
 	reset_cursors_and_values(TRUE);
 	g_mutex_lock(&com.histogram_mutex);
-	compute_histo_for_fit(fit);
+	compute_histo_for_fit(stats_fit());
 	g_mutex_unlock(&com.histogram_mutex);
 	update_stage_buttons();
 
-	// Mono image: only the master curve is meaningful
-	gboolean is_rgb = fit->naxes[2] == 3;
-	gtk_widget_set_sensitive(GTK_WIDGET(curves_chan_r_radio), is_rgb);
-	gtk_widget_set_sensitive(GTK_WIDGET(curves_chan_g_radio), is_rgb);
-	gtk_widget_set_sensitive(GTK_WIDGET(curves_chan_b_radio), is_rgb);
-	gtk_widget_set_sensitive(GTK_WIDGET(curves_chan_l_radio), is_rgb);
-	gtk_widget_set_sensitive(GTK_WIDGET(curves_chan_c_radio), is_rgb);
-	gtk_widget_set_sensitive(GTK_WIDGET(curves_chan_s_radio), is_rgb);
+	curves_set_channels_sensitive();
 
 	if (curves_amend_mode) {
 		/* The ROI stays armed as curves_startup() left it: the backup it took
@@ -1927,7 +1978,7 @@ void on_curves_apply_button_clicked(GtkButton *button, gpointer user_data) {
 		siril_toggle_set_active(GTK_WIDGET(curves_sequence_check), FALSE);
 		apply_curve_to_sequence(args);
 	} else {
-		fit = gfit;
+		stats_on_roi = FALSE;
 		gboolean preview_active = siril_toggle_get_active(GTK_WIDGET(curves_preview_check));
 		/* If the preview currently displays the mask, gfit does NOT hold
 		 * the curve result: force the worker path below to recompute it. */
@@ -2393,7 +2444,7 @@ void on_curves_apply_stage_clicked(GtkButton *button, gpointer user_data) {
 	// Refresh histograms from the new backup
 	clear_display_histogram();
 	refresh_display_histogram_from_fit();
-	if (fit->naxes[2] == 3) {
+	if (stats_fit()->naxes[2] == 3) {
 		if (curves_chromabuf) { free(curves_chromabuf); curves_chromabuf = NULL; }
 		if (curves_satbuf) { free(curves_satbuf); curves_satbuf = NULL; }
 		if (curves_lumbuf) { free(curves_lumbuf); curves_lumbuf = NULL; }
