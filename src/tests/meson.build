@@ -519,6 +519,18 @@ if criterion_dep.found()
      test('test_nde_replay_deconvolution', test_nde_replay_exec, suite: 'flis',
           args: ['--filter', 'nde_replay_deconvolution/*'])
 
+     test_nde_from_scratch_exec = executable('test_nde_from_scratch',
+                                'test_nde_from_scratch.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     foreach suite : ['mask_used_twice', 'derived_mask', 'geometry_after_mask', 'register',
+                      'calibration', 'rgbalign', 'unrecorded']
+          test('test_nde_from_scratch_' + suite, test_nde_from_scratch_exec, suite: 'flis',
+               args: ['--filter', 'nde_scratch_' + suite + '/*', '-j2'], timeout: 180)
+     endforeach
+
      test_nde_conductor_exec = executable('test_nde_conductor',
                                 'test_nde_conductor.c',
                                 dependencies : [siril_dep, criterion_dep],
