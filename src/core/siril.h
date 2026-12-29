@@ -1011,6 +1011,9 @@ struct historic_struct {
 	 * 0 = single record.  Undo rewinds live_count to before nde_record_id;
 	 * redo advances it to include nde_record_id_last. */
 	gint64 nde_record_id_last;
+	/* The step of a script during which the script saved this entry, or 0
+	 * (nde_script_step_number()). */
+	gint64 nde_script_step;
 };
 
 /* struct layer, struct image_view, draw_data_t, and struct guiinf have been

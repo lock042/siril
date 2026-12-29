@@ -2783,6 +2783,8 @@ static GPtrArray *read_nde_ckpt_hdus(fitsfile *fptr, pixel_readers *readers, int
 }
 
 int save_flis(const gchar *filename) {
+    /* the file has the pixels that a script made until now: its step too */
+    nde_script_step_close();
     /* The pixels on screen are a mid-history state while an insertion point
      * is open; writing them alongside the full FLIS_HIST log would produce a
      * file whose history does not describe its pixels. */
@@ -4367,28 +4369,24 @@ int flis_canvas_crop(const rectangle *area, gboolean crop_layers) {
     /* Provenance: a crop of each layer that lost pixels, then the canvas. */
     if (!processing_is_reserved_for_replay()) {
         gint64 first = 0;
-        if (nde_script_scope_active() && processing_current_job_from_python()) {
-            nde_script_scope_mark_pixels_dirty();
-        } else {
-            for (guint i = 0; i < parts->len; i++) {
-                crop_part *p = g_ptr_array_index(parts, i);
-                nde_state pre = { .pix = p->pix, .pos_x = p->old_x,
-                                  .pos_y = p->old_y, .has_pos = TRUE };
-                gchar *summary = crop_log_hook(p->op, SUMMARY);
-                nde_capture_req req = {
-                    .op          = &op_desc_crop,
-                    .user        = p->op,
-                    .summary     = summary,
-                    .tier        = NDE_DERIVE,
-                    .scope       = NDE_DERIVE,
-                    .target_item = p->item_id,
-                    .pre         = &pre,
-                };
-                gint64 id = nde_capture(&req);
-                if (!first)
-                    first = id;
-                g_free(summary);
-            }
+        for (guint i = 0; i < parts->len; i++) {
+            crop_part *p = g_ptr_array_index(parts, i);
+            nde_state pre = { .pix = p->pix, .pos_x = p->old_x,
+                              .pos_y = p->old_y, .has_pos = TRUE };
+            gchar *summary = crop_log_hook(p->op, SUMMARY);
+            nde_capture_req req = {
+                .op          = &op_desc_crop,
+                .user        = p->op,
+                .summary     = summary,
+                .tier        = NDE_DERIVE,
+                .scope       = NDE_DERIVE,
+                .target_item = p->item_id,
+                .pre         = &pre,
+            };
+            gint64 id = nde_capture(&req);
+            if (!first)
+                first = id;
+            g_free(summary);
         }
         gint64 last = flis_canvas_record("canvas.crop", (guint)a.w, (guint)a.h,
                                          -a.x, -a.y, _("Crop canvas"));
@@ -4650,6 +4648,9 @@ int flis_promote_from_gfit(const gchar *name) {
         siril_log_message(_("FLIS: flis_promote_from_gfit — gfit has no pixel data\n"));
         return 1;
     }
+
+    /* a step of the plain image: it moves to the layer with the others */
+    nde_script_step_close();
 
     /* Seed the item ID counter.  calloc in create_uniq_from_gfit() leaves
      * it at 0; FLIS item IDs must be >= 1. */
@@ -6916,10 +6917,8 @@ int flis_background_neutralise_layers(GSList *layer_subset) {
      * recomputing this very analysis at replay so it adapts to upstream
      * changes (a re-assigned tint) instead of replaying frozen factors.
      * Suppressed during replay (a Tier-C script re-run must not grow the log
-     * it is reproducing) and coalesced into the script scope for python-
-     * driven runs. */
+     * it is reproducing). */
     gboolean replaying = processing_is_reserved_for_replay();
-    gboolean script_scope = nde_script_scope_active();
     for (int i = 0; i < N; i++) {
         const char *name = layers_arr[i]->layer_name ? layers_arr[i]->layer_name : "?";
         /* Every participant's chain gains the joint record, so every
@@ -6947,8 +6946,6 @@ int flis_background_neutralise_layers(GSList *layer_subset) {
     }
     if (replaying) {
         /* no capture */
-    } else if (script_scope) {
-        nde_script_scope_mark_pixels_dirty();
     } else {
         struct nde_joint_layers_match_data *p = nde_joint_layers_match_data_new(N);
         nde_pin_spec *pins = g_new0(nde_pin_spec, N);
@@ -7293,7 +7290,6 @@ int flis_group_apply_channel_calibration_full(GSList *members, const double K[3]
 
     /* Apply + provenance, mirroring flis_background_neutralise_layers. */
     gboolean replaying = processing_is_reserved_for_replay();
-    gboolean script_scope = nde_script_scope_active();
     siril_log_info(_("Group calibration per-layer factors:\n"));
     for (i = 0; i < N; i++) {
         const char *name = layers_arr[i]->layer_name ? layers_arr[i]->layer_name : "?";
@@ -7310,8 +7306,6 @@ int flis_group_apply_channel_calibration_full(GSList *members, const double K[3]
     }
     if (replaying) {
         /* no capture */
-    } else if (script_scope) {
-        nde_script_scope_mark_pixels_dirty();
     } else {
         struct nde_joint_group_calib_data *p = nde_joint_group_calib_data_new(N);
         nde_pin_spec *pins = g_new0(nde_pin_spec, N);

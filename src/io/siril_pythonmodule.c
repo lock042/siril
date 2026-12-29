@@ -806,18 +806,10 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 	 * is leaf-mutex-safe from any thread. */
 	if (fit == gfit) {
 		if (processing_is_reserved_for_replay()) {
-			/* A Tier-C replay re-run opens no scope of its own; its writes
-			 * reproduce an existing record and must neither capture new ones
-			 * nor mark an unrelated resident script's open scope dirty (a
-			 * resident script cannot be writing here mid-replay — its
-			 * claim_thread is refused while SLOT_REPLAY is held), so this
-			 * guard comes BEFORE the scope check. */
-		} else if (nde_script_scope_active()) {
-			/* Inside a script scope: the end-of-scope net-effect record subsumes
-			 * this write (nde-phase5).  Just flag the pixel mutation — never one
-			 * record per set_pixeldata call. */
-			nde_script_scope_mark_pixels_dirty();
-		} else {
+			/* A Tier-C replay re-run reproduces an existing record */
+		} else if (!nde_script_is_origin()) {
+			/* else it is in the step opened before the write: never one
+			 * record per set_pixeldata call */
 			nde_capture_opaque("python.set_pixeldata", NDE_SCOPE_LAYER,
 			                   nde_capture_target_item(),
 			                   _("Python script pixel update"), fit);
@@ -1003,14 +995,11 @@ gboolean handle_set_image_mask_request(Connection *conn, fits *fit, incoming_ima
 	 * Only for the document image (fit == gfit); Tier B (opaque). */
 	if (fit == gfit) {
 		if (processing_is_reserved_for_replay()) {
-			/* Replay re-runs reproduce an existing record — no new capture,
-			 * and no marking of an unrelated resident script's open scope
-			 * (checked BEFORE the scope, same as handle_set_pixeldata). */
-		} else if (nde_script_scope_active()) {
-			/* Inside a script scope: coalesce into the end-of-scope record.  A
-			 * mask change is invisible to the pixel-hash net-effect test, so
-			 * flag it as a non-pixel mutation to force a record. */
-			nde_script_scope_mark_nonpixel_dirty();
+			/* Replay re-runs reproduce an existing record */
+		} else if (nde_script_is_origin()) {
+			/* In the step opened before the write.  The comparison of the
+			 * pixels does not see a mask. */
+			nde_script_step_note_mask();
 		} else {
 			nde_capture_opaque("python.set_mask", NDE_SCOPE_LAYER,
 			                   nde_capture_target_item(),
@@ -2267,6 +2256,9 @@ static void signal_connection_stop(Connection *conn) {
 static void teardown_connection(Connection *conn) {
 	if (!conn)
 		return;
+	/* What the script changed last goes in the history, now that no command of
+	 * it can be running any more and before anyone else gets the thread. */
+	nde_script_end(conn);
 	if (conn->thread_claimed) {
 		/* Script exited/was killed without releasing the processing thread;
 		 * release it now so the queue can drain and the busy state clears. */
@@ -2322,7 +2314,7 @@ static gpointer connection_worker(gpointer data) {
 	/* Job submissions from this thread (a script's cmd()/IPC requests) must
 	 * be attributed to the script, not the user — see the scope-suppression
 	 * gates in processing.c. */
-	processing_mark_python_comm_thread();
+	processing_mark_python_comm_thread_of(conn);
 	siril_log_debug("Python communication initialized...\n");
 	while (!conn->should_stop) {
 		if (wait_for_client(conn)) {
@@ -3729,17 +3721,6 @@ static void python_process_cleanup(GPid pid, gint status, gpointer user_data) {
 		cleanup->python_conn = NULL;
 		cleanup->worker_thread = NULL;
 
-		/* Close the NDE provenance scope opened at launch (nde-phase5).  The
-		 * script's IPC mutations all completed synchronously before the process
-		 * exited (the script blocks for each response), so gfit is in its final
-		 * state and every dirty flag is set: this decides Tier-C / Tier-B /
-		 * nothing and captures at most one record.  A replay re-run opened no
-		 * scope, and must not end one either: a concurrent resident script's
-		 * capture scope may be open, and this end would wrongly decrement its
-		 * depth. */
-		if (!cleanup->for_replay)
-			nde_script_scope_end();
-
 		// Remove from children list
 		remove_child_from_children(cleanup->child_pid);
 
@@ -3982,6 +3963,14 @@ int execute_python_script(gchar* script_name, gboolean from_file, gboolean sync,
 		// Use the GPtrArray for spawning
 		GSpawnFlags spawn_flags = G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD;
 
+		/* What the script changes goes in the history under its name, from
+		 * its first command on; teardown_connection() ends this.  Not when it
+		 * runs again for the history: it reproduces a record that exists.
+		 * Only a real file can be run again later, so pass the path only for
+		 * a non-temp from_file launch. */
+		if (!for_replay)
+			nde_script_open(commstate.python_conn, (from_file && !is_temp_file) ? script_name : NULL);
+
 		success = g_spawn_async_with_pipes(
 			working_dir,
 			(gchar**)python_argv->pdata,
@@ -4009,15 +3998,6 @@ int execute_python_script(gchar* script_name, gboolean from_file, gboolean sync,
 			 * the subprocess can connect and issue any command. */
 			if (for_replay)
 				processing_register_replay_script(commstate.worker_thread);
-			/* Open the NDE provenance scope for a normal launch (nde-phase5):
-			 * it coalesces the script's whole net effect into at most one
-			 * record and suppresses per-op capture meanwhile.  A replay re-run
-			 * (for_replay) must NOT open a capture scope — it is reproducing an
-			 * existing record, not creating a new one.  Only a real, re-runnable
-			 * script file can become Tier-C, so pass the path only for a
-			 * non-temp from_file launch. */
-			if (!for_replay)
-				nde_script_scope_begin((from_file && !is_temp_file) ? script_name : NULL);
 			// Prepend this process to the list of child processes
 			gchar *script_basename = g_path_get_basename(script_name);
 			gchar *childname = g_strdup_printf("%s %s", PYTHON_EXE, from_file ? script_basename : "script");

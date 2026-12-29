@@ -29,6 +29,7 @@
 #include "core/nde/nde_composite.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_script_consent.h"
+#include "core/nde/nde_script_scope.h"
 #include "core/nde/nde_joint.h"
 #include "core/nde/nde_compositing.h"
 #include "core/nde/nde_op_class.h"
@@ -583,6 +584,8 @@ GPtrArray *nde_history_snapshot_all(guint *live_count_out) {
 		*live_count_out = 0;
 	if (!com.uniq)
 		return NULL;
+	/* with what a script that is still open has done */
+	nde_script_step_close_to_show();
 	GPtrArray *out = NULL;
 	g_mutex_lock(&nde_mutex);
 	nde_history *h = com.uniq->nde_history;
@@ -744,6 +747,7 @@ void nde_history_attach(nde_history *h) {
 	nde_snapstore_pool_purge();
 	nde_cat_purge();
 	nde_script_consent_purge();
+	nde_script_document_changed();
 	if (!com.uniq) {
 		nde_history_free(h);
 		return;
@@ -1341,6 +1345,12 @@ gint nde_capture_target_item(void) {
 gint64 nde_capture(const nde_capture_req *req) {
 	g_return_val_if_fail(req != NULL, 0);
 	const op_descriptor *op = req->op;
+	const gint target = req->target_item != NDE_TARGET_AUTO ? req->target_item
+	                                                       : nde_capture_target_item();
+	/* The step of a script comes before this one.  The properties of the layers
+	 * are not a matter of order with it. */
+	if (op || req->tier != NDE_TIER_A)
+		nde_script_step_close_late(target, req->pre ? req->pre->pix : NULL);
 	nde_record *rec = nde_record_new();
 
 	rec->op_id      = g_strdup(op ? op->id : (req->op_id ? req->op_id
@@ -1356,8 +1366,7 @@ gint64 nde_capture(const nde_capture_req *req) {
 	rec->scope      = req->scope != NDE_DERIVE ? req->scope
 	                : ((op && (op->flags & OP_GEOMETRY_CHANGING))
 	                   ? NDE_SCOPE_CANVAS : NDE_SCOPE_LAYER);
-	rec->target_item_id = req->target_item != NDE_TARGET_AUTO ?
-			req->target_item : nde_capture_target_item();
+	rec->target_item_id = target;
 
 	for (guint i = 0; i < req->n_pins; i++)
 		nde_record_add_input(rec, req->pins[i].role, req->pins[i].item_id,

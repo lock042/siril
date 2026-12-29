@@ -129,6 +129,8 @@ gboolean redo_in_thread(gpointer user_data);
  * record_id 0 or an empty stack.
  */
 void undo_tag_top_nde_record(gint64 record_id);
+/* The entry just saved belongs to this step of a script (nde_script_step_number()) */
+void undo_tag_top_script_step(gint64 step);
 
 /**
  * undo_tag_top_nde_record_range:

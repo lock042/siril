@@ -21,6 +21,7 @@
 #include "core/undo.h"
 /* gui_calls.h removed: all former direct calls now route through gui_iface */
 #include "core/nde/nde_replay.h"
+#include "core/nde/nde_history.h"
 #include "core/nde/nde_script_scope.h"
 #include "gui-gtk4/user_polygons.h"
 #include "io/image_format_fits.h"
@@ -1299,8 +1300,11 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				}
 				// Ensure null-terminated string for undo message
 				char* log_msg = g_strndup(payload, payload_length);
+				/* it says that the script is going to change the image */
+				const gboolean own_step = nde_script_step_begin(nde_capture_target_item(), TRUE);
 				g_rw_lock_reader_lock(&gfit->rwlock);
-				undo_save_state(gfit, "%s", log_msg);
+				if (!undo_save_state(gfit, "%s", log_msg) && own_step)
+					undo_tag_top_script_step(nde_script_step_number());
 				g_rw_lock_reader_unlock(&gfit->rwlock);
 				g_free(log_msg);
 
@@ -1391,6 +1395,8 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				const char* error_msg = _("Invalid payload length");
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 			} else {
+				if (conn->thread_claimed && single_image_is_loaded())
+					nde_script_step_begin(nde_capture_target_item(), TRUE);
 				/* Quiesce the materialise pool before gfit's writer lock
 				 * (writer-starvation protocol, gui_iface_impl.c). */
 				gui_iface.set_suppress_redraws(TRUE);
@@ -3666,6 +3672,8 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				incoming_image_info_t* info = (incoming_image_info_t*)payload;
 				info->shm_name[sizeof(info->shm_name) - 1] = '\0';
 				info->size = GUINT64_FROM_BE(info->size);
+				if (conn->thread_claimed && single_image_is_loaded())
+					nde_script_step_begin(nde_capture_target_item(), FALSE);
 				gui_iface.set_suppress_redraws(TRUE);
 				g_rw_lock_writer_lock(&gfit->rwlock);
 				success = handle_set_image_mask_request(conn, gfit, info);

@@ -895,8 +895,16 @@ gpointer plate_solver(gpointer p) {
 	int undo_err = 0;
 	/* before the lock: the image is solved and changed, not its preview */
 	const gboolean takes_preview_out = !args->for_sequence && args->fit == gfit;
-	if (takes_preview_out)
+	gboolean in_script_step = FALSE;
+	if (takes_preview_out) {
 		gui_iface.preview_op_begin();
+		/* it can flip the image */
+		if (args->flip_image && !processing_is_reserved_for_replay()) {
+			in_script_step = nde_script_step_begin(nde_capture_target_item(), TRUE);
+			if (!in_script_step)
+				nde_script_step_close();
+		}
+	}
 	if (!args->for_sequence) {
 		/* args->fit is the displayed image here: quiesce the lazy-tile
 		 * materialise pool before the writer lock or this starves behind
@@ -1140,9 +1148,7 @@ gpointer plate_solver(gpointer p) {
 			flis_layer_touch_modified(lay);
 			gui_iface.flis_invalidate_composite();
 		}
-		if (record && nde_script_scope_active() && processing_current_job_from_python()) {
-			nde_script_scope_mark_pixels_dirty();
-		} else if (record) {
+		if (record && !in_script_step) {
 			struct mirror_args mirror = { .x_axis = TRUE };
 			gint64 id = nde_capture_from_descriptor(&op_desc_mirrorx, &mirror,
 					_("Plate Solve: mirror"), NULL, FALSE);

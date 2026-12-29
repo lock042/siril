@@ -127,6 +127,12 @@ gboolean processing_in_worker_thread (void);
  * must swallow only the script's own ops, not ops the user runs while the
  * script happens to be connected. */
 void     processing_mark_python_comm_thread (void);
+
+/* The same, saying which script: @script is not NULL and stands for it as long as
+ * it is connected.  processing_origin() gives it back in the jobs that the thread
+ * submits and in the thread itself; it is NULL if no script is behind them. */
+void     processing_mark_python_comm_thread_of (gpointer script);
+gpointer processing_origin (void);
 gboolean processing_current_job_from_python (void);
 
 

@@ -43,6 +43,7 @@
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_replay_internal.h"
 #include "core/nde/nde_script_consent.h"
+#include "core/nde/nde_script_scope.h"
 #include "core/nde/nde_snapstore.h"
 #include "core/op_descriptor.h"
 #include "core/processing.h"
@@ -76,6 +77,8 @@ static gpointer conductor_trampoline(gpointer p) {
 	gpointer data = ((gpointer *)p)[1];
 	g_free(p);
 	replay_bind_conductor();
+	/* what a script did until now is a step of the history that is changed */
+	nde_script_step_close();
 	fn(data);                 /* owns data; posts its own completion idle */
 	replay_release_slot();
 	/* After the release, so the slot is free the moment the pointer says it

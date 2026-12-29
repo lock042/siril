@@ -26,6 +26,7 @@
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_replay.h"
+#include "core/nde/nde_script_scope.h"
 #include "core/op_descriptors.h"
 #include "core/proto.h"
 #include "core/siril.h"
@@ -430,6 +431,7 @@ void negative_processing() {
 	/* Saved BEFORE the op: if it cannot be, the user decides whether the op
 	 * runs at all (UNDO_SAVE_ABORT leaves everything as it was). */
 	preview_op_begin();
+	nde_script_step_close();
 	int undo_err = undo_save_state_or_ask(gfit, TRUE, _("Negative Transformation"));
 	if (undo_err == UNDO_SAVE_ABORT) {
 		preview_op_end(FALSE);

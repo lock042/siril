@@ -23,52 +23,100 @@
 
 #include <glib.h>
 
+#include "core/siril.h"
+
 /*
- * NDE provenance scope for a Python script run (phase 5, Tier-C capture half —
- * nde-phase5-plan.md "Engine: the script provenance scope").
+ * Python scripts in the edit history.
  *
- * Brackets a script's run and coalesces its whole NET EFFECT on the loaded
- * image into AT MOST ONE nde record, decided at scope end:
- *   1. a valid replay declaration (record_args called, script hash known)
- *        -> Tier-C replayable record (script path + sha256 + args), post-script
- *           pixels as the output checkpoint;
- *   2. else a net change to the image (pixels differ from scope start, or a
- *        non-pixel mutation was flagged) -> Tier-B opaque barrier;
- *   3. else (read-only, or previewed-then-reverted to the start) -> nothing.
+ * What a script does to an image is recorded as steps of this script.  A step
+ * is OPEN from just before the script's first change until something else happens
+ * to the image; all that the script changes meanwhile is one step.  When it is
+ * closed, the image is compared with what it was when the step was opened, and
+ * the step goes in the history only if there is a difference: a script that only
+ * reads, or puts back what it previewed, leaves nothing.
  *
- * Decision is by net effect, never per set_pixeldata call: a script that
- * previews via set_image_pixeldata then reverts on cancel ends at its starting
- * pixels and leaves no record.  While a scope is active, per-op NDE capture in
- * generic_image_worker is suppressed — the script record subsumes it.
+ *   - declared by the script as repeatable, script file known
+ *        -> Tier C (script path + sha256 + args), with the result as checkpoint;
+ *   - otherwise -> Tier B, opaque, with the result as checkpoint.
+ *
+ * Several scripts can be connected at once, and the user can work meanwhile.
+ * There is at most one open step in all: a step belongs to one script and one
+ * layer (or the plain image).  It is closed before the same script changes another
+ * layer, before anyone else changes the image or its history, before the document
+ * is saved or its history is shown, and when the script ends.  So the steps are in
+ * the order of the changes, on the layers that were changed.  If nobody else
+ * changed the layer after an opaque step of the script, the script's next one there
+ * takes its place, or removes it if the image is again as it was before it.
+ *
+ * Commands that change several layers or the document record themselves, also when
+ * a script runs them, and so do those that do not use the generic undo.
+ *
+ * A script is known by its connection, which processing_origin() gives.
+ *
+ * Locks: these functions take the reader lock of the image, and then what a
+ * capture takes.  The caller holds no lock of an image nor of the layer stack.
  */
 
-/* Open a scope for a launching script.  @script_path is the entry file (NULL
- * for an inline -c script: no hash, so Tier-C is impossible — only Tier-B or
- * nothing).  Snapshots the pre-script pixel hash and ensures the chain
- * baseline.  Nested/concurrent begins flatten onto the first (depth-counted). */
-void     nde_script_scope_begin(const char *script_path);
+/* A script is launched; @owner is its connection.  @script_path is its file, or
+ * NULL if there is none that could be run again: then it cannot be Tier C. */
+void     nde_script_open(gpointer owner, const char *script_path);
 
-/* Close the scope: run the net-effect decision, capture the record (if any),
- * and restore normal per-op capture.  Balances nde_script_scope_begin. */
-void     nde_script_scope_end(void);
+/* The script has ended and its connection does nothing any more: closes its step.
+ * Does nothing if @owner was not opened (a script run again for the history). */
+void     nde_script_end(gpointer owner);
 
-/* TRUE while a scope is open — the gate generic_image_worker and the
- * set_pixeldata handler consult to suppress their own per-op capture. */
-gboolean nde_script_scope_active(void);
+/* TRUE if the calling job or thread works for an open script. */
+gboolean nde_script_is_origin(void);
 
-/* Mutation entry points flag the scope so the end-of-scope compare runs.
- * _pixels_dirty: a pixel-writing op ran (the pixel hash will confirm net
- * effect).  _nonpixel_dirty: a mutation the pixel hash cannot see (mask, and
- * later metadata) — forces a record regardless of the pixel comparison. */
-void     nde_script_scope_mark_pixels_dirty(void);
-void     nde_script_scope_mark_nonpixel_dirty(void);
+/* The calling script is going to change @item_id (nde_capture_target_item()): open
+ * a step, or go on with the one that is open.  @pixels: its pixels, and not only
+ * its mask.  Returns FALSE if the caller does not work for an open script; it then
+ * records the change itself. */
+gboolean nde_script_step_begin(gint item_id, gboolean pixels);
 
-/* Replay declaration (wired to CMD_DECLARE_REPLAYABLE / _RECORD_REPLAY_ARGS in
- * phase 5 step 2).  declare_replayable stashes the argparse schema; record_args
- * marks the script's committed intent and stashes the recorded arg values (a kv
- * blob).  A well-behaved script calls record_args only on Apply, never on a
- * preview or cancel — so the declaration IS the commit signal. */
+/* The calling script changed something that is not in the pixels, the mask: the
+ * open step is recorded whatever the pixels are. */
+void     nde_script_step_note_mask(void);
+
+/* Something other than the open step is going to change the image or its history,
+ * or to save it: record what the script has done until now. */
+void     nde_script_step_close(void);
+
+/* The same before an operation that records itself, also when a script runs it.
+ * That script cannot be Tier C for what it did together with this: running it again
+ * would do both. */
+void     nde_script_step_close_for_record(void);
+
+/* The same when a record of @item_id is about to be appended, for what did not
+ * announce itself; @pre: the image before that change, or NULL.  May be called
+ * with locks. */
+void     nde_script_step_close_late(gint item_id, const fits *pre);
+
+/* The same for someone who shows the history, if it can be done without waiting.
+ * May be called with locks. */
+void     nde_script_step_close_to_show(void);
+
+/* The document has been replaced or closed: the open step is void. */
+void     nde_script_document_changed(void);
+
+/* Number of the open step, 0 if there is none.  An undo entry that a script saves
+ * during its step carries it: undoing that is a part of the step. */
+gint64   nde_script_step_number(void);
+
+/* Replay declaration (CMD_DECLARE_REPLAYABLE / CMD_RECORD_REPLAY_ARGS), of the
+ * calling script.  record_args is its commit intent, with the values of the
+ * arguments; a well-behaved script calls it on Apply, never for a preview.  It
+ * is about what the script did since the previous call: if that is not exactly
+ * one step, the step is opaque. */
 void     nde_script_scope_declare_replayable(const char *schema);
 void     nde_script_scope_record_args(const char *args_kv);
+
+/* For use without a connection, on one thread: begin opens a script and its step
+ * at once, so that the changes can be told after they are made.  Can be nested. */
+void     nde_script_scope_begin(const char *script_path);
+void     nde_script_scope_end(void);
+gboolean nde_script_scope_active(void);
+void     nde_script_scope_mark_pixels_dirty(void);
+void     nde_script_scope_mark_nonpixel_dirty(void);
 
 #endif /* SIRIL_CORE_NDE_SCRIPT_SCOPE_H */

@@ -44,6 +44,7 @@
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_retention.h"
+#include "core/nde/nde_script_scope.h"
 #include "core/nde/nde_snapstore.h"
 #include "core/nde/nde_state.h"
 #include "core/siril.h"
@@ -511,6 +512,7 @@ void nde_checkpoint_attach_current(single *uniq) {
 }
 
 single *nde_checkpoint_detach_current(void) {
+	nde_script_document_changed();
 	g_mutex_lock(&cp_mutex);
 	struct nde_checkpoints *t = tables_steal_locked();
 	single *uniq = com.uniq;

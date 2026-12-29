@@ -51,8 +51,9 @@ typedef struct _ProcessingJob {
     /* TRUE when the job was submitted from a python comm thread (a script's
      * cmd() / IPC request).  Captured at submission time from the submitting
      * thread's identity — never from com.python_command, which is a global
-     * that a concurrent GUI submission could misread. */
-    gboolean           from_python;
+     * that a concurrent GUI submission could misread.  It is what
+     * processing_origin() returns: the script, or NULL. */
+    gpointer           origin;
 
     /* Initialised only when fire_and_forget == FALSE. */
     GMutex             mutex;
@@ -88,7 +89,7 @@ static GPrivate  python_comm_tls = G_PRIVATE_INIT(NULL);
  * worker thread around job->func; read only from the worker thread (via
  * processing_current_job_from_python) by capture sites running inside the
  * job, so no locking is needed. */
-static gboolean  current_job_from_python = FALSE;
+static gpointer  current_job_origin = NULL;
 
 /* ── Cancellation and job-active ────────────────────────────────────────── */
 
@@ -268,9 +269,9 @@ static gpointer worker_thread_main(gpointer user_data G_GNUC_UNUSED) {
 
         /* ── Execute ─────────────────────────────────────────────────── */
 
-        current_job_from_python = job->from_python;
+        current_job_origin = job->origin;
         job->result = job->func(job->data);
-        current_job_from_python = FALSE;
+        current_job_origin = NULL;
 
         /* ── Publish result ──────────────────────────────────────────── */
 
@@ -479,7 +480,7 @@ gboolean processing_submit_job(ProcessingFunc func, gpointer data) {
     job->func           = func;
     job->data           = data;
     job->fire_and_forget = !must_wait;
-    job->from_python    = (g_private_get(&python_comm_tls) != NULL);
+    job->origin         = processing_origin();
 
     if (must_wait) {
         g_mutex_init(&job->mutex);
@@ -547,7 +548,16 @@ gboolean processing_in_worker_thread(void) {
 }
 
 void processing_mark_python_comm_thread(void) {
-    g_private_set(&python_comm_tls, GINT_TO_POINTER(1));
+    processing_mark_python_comm_thread_of(GINT_TO_POINTER(1));
+}
+
+void processing_mark_python_comm_thread_of(gpointer script) {
+    g_private_set(&python_comm_tls, script);
+}
+
+gpointer processing_origin(void) {
+    return processing_in_worker_thread() ? current_job_origin
+                                         : g_private_get(&python_comm_tls);
 }
 
 gboolean processing_current_job_from_python(void) {
@@ -555,7 +565,7 @@ gboolean processing_current_job_from_python(void) {
      * "current job", so answer FALSE rather than exposing a stale value. */
     if (!processing_in_worker_thread())
         return FALSE;
-    return current_job_from_python;
+    return current_job_origin != NULL;
 }
 
 /*****************************************************************************

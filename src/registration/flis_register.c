@@ -52,7 +52,6 @@
 #include "core/nde/nde_joint.h"
 #include "core/nde/nde_replay.h"
 #include "core/masks.h"
-#include "core/nde/nde_script_scope.h"
 #include "core/processing.h"
 #include "core/processing_thread.h"
 #include "core/siril.h"
@@ -578,8 +577,7 @@ int flis_register_layers(flis_layer_t *ref_lay,
 		 * the same reference — so recording it as N independent steps would
 		 * both lie about the operation and make undo N steps.  Same guard as
 		 * the other joint captures (flis_group_apply_channel_calibration_full):
-		 * a replay must not re-record what it is reproducing, and under a
-		 * python provenance scope the scope's own record subsumes this one.
+		 * a replay must not re-record what it is reproducing.
 		 *
 		 * Only the layers that were actually warped are participants: an
 		 * unaligned one has a null H, so reconstructing its framed transform
@@ -595,8 +593,6 @@ int flis_register_layers(flis_layer_t *ref_lay,
 
 		if (nde_replaying) {
 			/* no capture */
-		} else if (nde_script_scope_active()) {
-			nde_script_scope_mark_pixels_dirty();
 		} else {
 			struct nde_joint_register_data *p =
 					nde_joint_register_data_new((guint)n_parts);

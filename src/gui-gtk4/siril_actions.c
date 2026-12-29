@@ -31,6 +31,7 @@
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_replay.h"
+#include "core/nde/nde_script_scope.h"
 #include "core/op_descriptors.h"
 #include "core/processing.h"
 #include "core/proto.h"
@@ -1077,6 +1078,7 @@ static void align_activate(rgb_align_method m, const char *summary) {
 	if (nde_amend_refuses_op(summary) || !rgb_align_prerequisites_met(m))
 		return;
 	preview_op_begin();
+	nde_script_step_close();
 	int undo_err = undo_save_state_or_ask(gfit, TRUE, "%s", summary);
 	/* UNDO_SAVE_ABORT: the user chose not to run it without undo */
 	if (undo_err != UNDO_SAVE_ABORT)

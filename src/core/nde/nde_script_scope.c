@@ -18,224 +18,393 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * NDE script provenance scope — see nde_script_scope.h for the contract and
- * nde-phase5-plan.md "Engine: the script provenance scope".
- */
+/* Python scripts in the edit history: see nde_script_scope.h. */
 
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_script_consent.h"
 #include "core/nde/nde_script_scope.h"
 #include "core/pixel_hash.h"
+#include "core/processing_thread.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
+#include "io/image_format_flis.h"
 
-/* A single global scope guarded by scope_mutex.  Mutations arrive from the
- * python-comm thread (set_pixeldata), the processing worker (cmd ops) and the
- * pyscript / main thread (begin/end), so every field access takes the lock.
- * Concurrent scripts flatten onto the first scope via depth (rare, and the
- * processing-slot reservation already serialises their actual mutations). */
-static GMutex scope_mutex;
-static struct {
-	gboolean active;
-	gint     depth;
+/* The image before a step */
+struct before {
+	gint     document;         /* value of document_serial */
 	gint     item_id;
-	gchar   *script_path;
-	gchar   *script_sha256;
+	gboolean looked;           /* what follows is known */
+	guint    rx, ry, nchans;
+	data_type type;
+	guint64  hash;
+	gboolean mask_changed;     /* the step changed what is not in the pixels */
+};
+
+/* An opaque step in the history */
+struct past_step {
+	struct before before;
+	gint64   record_id;
+};
+
+struct script {
+	gpointer owner;            /* its connection */
+	gint     depth;            /* of nde_script_scope_begin() */
+	gchar   *path;
+	gchar   *sha256;           /* of the file; NULL: cannot be run again */
 	gchar   *basename;         /* for the record summary */
-	gchar   *baseline_hash;    /* pixel hash at scope begin, or NULL */
-	gboolean wrote_pixels;     /* a pixel-writing op ran under the scope */
-	gboolean nonpixel_dirty;   /* a mutation the pixel hash cannot see (mask) */
-	gboolean declared;         /* record_args was called (commit intent) */
-	gchar   *decl_args;        /* recorded argparse values (kv blob) */
-	gchar   *decl_schema;      /* argparse schema (informational) */
-} sc;
+	gchar   *args;             /* what record_args told, for the open or next step */
+	gboolean untold;           /* it changed more than the args told so far */
+	GSList  *past;             /* its last opaque step of each item */
+};
 
-/* fits_pixel_hash() of gfit as a string, NULL if there is no image.
- * Caller need not hold the lock on gfit; we take a brief reader lock. */
-static gchar *scope_pixel_hash(void) {
-	if (!gfit)
+/* Everything below is guarded by step_mutex.  It is recursive because closing a
+ * step captures a record, which asks for the step to be closed. */
+static GRecMutex step_mutex;
+static GSList *scripts;
+static struct {
+	struct script *script;     /* NULL: no step is open */
+	gint64   number;
+	struct before before;
+	gboolean not_told;         /* the args do not describe it */
+} step;
+static gint64 last_number;
+static gint step_is_open;          /* to look without the mutex */
+static gint document_serial;
+
+static struct script *script_of(gpointer owner) {
+	for (GSList *l = scripts; l; l = l->next)
+		if (((struct script *)l->data)->owner == owner)
+			return l->data;
+	return NULL;
+}
+
+static struct script *calling_script(void) {
+	return script_of(processing_origin());
+}
+
+static fits *image_of(gint item_id) {
+	if (!com.uniq)
 		return NULL;
-	guint64 value;
-	g_rw_lock_reader_lock(&gfit->rwlock);
-	const gboolean ok = fits_pixel_hash(gfit, &value);
-	g_rw_lock_reader_unlock(&gfit->rwlock);
-	return ok ? g_strdup_printf("%016" G_GINT64_MODIFIER "x", value) : NULL;
+	flis_layer_t *lay = is_current_image_flis() ? flis_layer_get_by_id(item_id) : NULL;
+	if (lay)
+		return lay->fit;
+	/* a plain image, or an item that is borrowed for an insertion */
+	return item_id == nde_capture_target_item() ? gfit : NULL;
 }
 
-static void scope_reset_locked(void) {
-	sc.active = FALSE;
-	sc.depth = 0;
-	sc.item_id = -1;
-	g_clear_pointer(&sc.script_path, g_free);
-	g_clear_pointer(&sc.script_sha256, g_free);
-	g_clear_pointer(&sc.basename, g_free);
-	g_clear_pointer(&sc.baseline_hash, g_free);
-	sc.wrote_pixels = FALSE;
-	sc.nonpixel_dirty = FALSE;
-	sc.declared = FALSE;
-	g_clear_pointer(&sc.decl_args, g_free);
-	g_clear_pointer(&sc.decl_schema, g_free);
+static void look(struct before *b, const fits *fit) {
+	b->looked = TRUE;
+	b->hash = 0;     /* also without pixels */
+	fits_pixel_hash(fit, &b->hash);
+	b->rx = fit->rx;
+	b->ry = fit->ry;
+	b->nchans = fit->naxes[2];
+	b->type = fit->type;
 }
 
-void nde_script_scope_begin(const char *script_path) {
-	/* Snapshot pixels and hash the entry file BEFORE taking the lock (both may
-	 * be slow-ish; nothing else can open a scope meanwhile because only script
-	 * launches call begin, and they are serialised at the launch site). */
-	gchar *sha256 = script_path ? nde_file_sha256(script_path, NULL) : NULL;
-	gchar *base = script_path ? g_path_get_basename(script_path) : NULL;
-	gchar *baseline = scope_pixel_hash();
-	gint item = nde_checkpoint_active_item_id();
-	nde_script_consent_launched(script_path, sha256);
+static gboolean differs(const struct before *a, const struct before *b) {
+	return a->looked && (a->rx != b->rx || a->ry != b->ry || a->nchans != b->nchans
+			|| a->type != b->type || a->hash != b->hash);
+}
 
-	g_mutex_lock(&scope_mutex);
-	if (sc.active) {
-		/* Nested / concurrent begin: flatten onto the outermost scope. */
-		sc.depth++;
-		g_mutex_unlock(&scope_mutex);
-		g_free(sha256);
-		g_free(base);
-		g_free(baseline);
+static struct past_step *past_step_of(struct script *script, gint item_id) {
+	for (GSList *l = script->past; l; l = l->next)
+		if (((struct past_step *)l->data)->before.item_id == item_id)
+			return l->data;
+	return NULL;
+}
+
+/* If the last step of the item is an opaque one of this script, @b goes on from
+ * there: nobody else changed the item in between, so both are one step. */
+static void take_past_step(struct script *script, struct before *b) {
+	struct past_step *past = past_step_of(script, b->item_id);
+	if (!past)
 		return;
+	gchar *err = NULL;
+	if (past->before.document == b->document
+			&& nde_history_last_record_for_item(b->item_id) == past->record_id
+			&& !nde_history_item_is_pinned(b->item_id)
+			&& nde_history_delete(past->record_id, &err)) {
+		const gboolean mask_changed = b->mask_changed || past->before.mask_changed;
+		*b = past->before;
+		b->mask_changed = mask_changed;
 	}
-	scope_reset_locked();
-	sc.active = TRUE;
-	sc.depth = 1;
-	sc.item_id = item;
-	sc.script_path = g_strdup(script_path);
-	sc.script_sha256 = sha256;    /* ownership transferred */
-	sc.basename = base;           /* ownership transferred */
-	sc.baseline_hash = baseline;  /* ownership transferred */
-	g_mutex_unlock(&scope_mutex);
-
-	/* Ensure the chain baseline exists for the pre-script state so records
-	 * that precede the script (if any) remain replayable.  Idempotent. */
-	if (gfit && gfit->rx) {
-		g_rw_lock_reader_lock(&gfit->rwlock);
-		nde_checkpoint_baseline_ensure(gfit, item);
-		g_rw_lock_reader_unlock(&gfit->rwlock);
-	}
+	g_free(err);
+	script->past = g_slist_remove(script->past, past);
+	g_free(past);
 }
 
-gboolean nde_script_scope_active(void) {
-	g_mutex_lock(&scope_mutex);
-	gboolean r = sc.active;
-	g_mutex_unlock(&scope_mutex);
-	return r;
-}
-
-void nde_script_scope_mark_pixels_dirty(void) {
-	g_mutex_lock(&scope_mutex);
-	if (sc.active)
-		sc.wrote_pixels = TRUE;
-	g_mutex_unlock(&scope_mutex);
-}
-
-void nde_script_scope_mark_nonpixel_dirty(void) {
-	g_mutex_lock(&scope_mutex);
-	if (sc.active)
-		sc.nonpixel_dirty = TRUE;
-	g_mutex_unlock(&scope_mutex);
-}
-
-void nde_script_scope_declare_replayable(const char *schema) {
-	g_mutex_lock(&scope_mutex);
-	if (sc.active) {
-		g_free(sc.decl_schema);
-		sc.decl_schema = g_strdup(schema);
-	}
-	g_mutex_unlock(&scope_mutex);
-}
-
-void nde_script_scope_record_args(const char *args_kv) {
-	g_mutex_lock(&scope_mutex);
-	if (sc.active) {
-		g_free(sc.decl_args);
-		sc.decl_args = g_strdup(args_kv);
-		sc.declared = TRUE;   /* commit intent */
-	}
-	g_mutex_unlock(&scope_mutex);
-}
-
-void nde_script_scope_end(void) {
-	g_mutex_lock(&scope_mutex);
-	if (!sc.active) {
-		g_mutex_unlock(&scope_mutex);
-		return;
-	}
-	if (--sc.depth > 0) {          /* still inside a nested begin */
-		g_mutex_unlock(&scope_mutex);
-		return;
-	}
-	/* Take ownership of the scope state and close it under the lock. */
-	gint     item          = sc.item_id;
-	gchar   *baseline_hash  = sc.baseline_hash;   sc.baseline_hash = NULL;
-	gboolean wrote_pixels   = sc.wrote_pixels;
-	gboolean nonpixel_dirty = sc.nonpixel_dirty;
-	gboolean declared_intent = sc.declared;
-	gboolean declared       = sc.declared && sc.script_sha256 != NULL;
-	gchar   *script_path    = sc.script_path;     sc.script_path = NULL;
-	gchar   *script_sha256  = sc.script_sha256;   sc.script_sha256 = NULL;
-	gchar   *decl_args      = sc.decl_args;        sc.decl_args = NULL;
-	gchar   *basename       = sc.basename;         sc.basename = NULL;
-	scope_reset_locked();
-	g_mutex_unlock(&scope_mutex);
-
-	/* Perf gate: a purely read-only script mutated nothing → no record, and no
-	 * need to hash the (possibly large) final image. */
-	if (!wrote_pixels && !nonpixel_dirty)
-		goto done;
-
-	/* Net-effect test: compare the post-script pixels to the scope-start hash.
-	 * A previewed-then-reverted script writes pixels but ends where it began,
-	 * so its hash matches → no record. */
-	gboolean pixels_changed = FALSE;
-	if (wrote_pixels) {
-		gchar *final_hash = scope_pixel_hash();
-		pixels_changed = baseline_hash && final_hash &&
-		                 g_strcmp0(baseline_hash, final_hash) != 0;
-		g_free(final_hash);
-	}
-	gboolean changed = pixels_changed || nonpixel_dirty;
-	if (!changed)
-		goto done;
-
-	const gchar *summary = basename ? basename : _("Python script");
-
+/* @fit: the image as the script left it */
+static void record_step(struct script *script, const struct before *before, const fits *fit, gboolean told) {
+	const gint item_id = before->item_id;
+	const gchar *summary = script->basename ? script->basename : _("Python script");
 	/* The script declared replay support but the launch gave us no stable file
 	 * to hash (inline -c, or an unsaved editor buffer run via a temp file) —
 	 * the recipe would be unreproducible, so the declaration is dropped.  Say
 	 * so, or the silent Tier-B downgrade is baffling. */
-	if (declared_intent && !declared)
+	if (told && !script->sha256) {
 		siril_log_message(_("Script '%s' declared replay support but was not run from a saved script file — recording an opaque history step\n"),
 		                  summary);
-
-	if (declared) {
-		/* Tier-C: a replayable record carrying script path + sha256 + args. */
-		GString *kv = nde_kv_start();
-		nde_kv_add_str(kv, "script", script_path ? script_path : "");
-		nde_kv_add_str(kv, "sha256", script_sha256 ? script_sha256 : "");
-		if (decl_args)
-			nde_kv_add_str(kv, "args", decl_args);
-		gchar *params = nde_kv_end(kv);   /* ownership passed to capture */
-		g_rw_lock_reader_lock(&gfit->rwlock);
-		nde_capture_script("python.script", NDE_SCOPE_LAYER, item,
-		                   params, summary, gfit);
-		g_rw_lock_reader_unlock(&gfit->rwlock);
-	} else {
-		/* Tier-B opaque barrier — as python.set_pixeldata was per call, but now
-		 * once for the whole script's net effect. */
-		g_rw_lock_reader_lock(&gfit->rwlock);
-		nde_capture_opaque("python.script", NDE_SCOPE_LAYER, item,
-		                   summary, gfit);
-		g_rw_lock_reader_unlock(&gfit->rwlock);
+		told = FALSE;
 	}
+	if (told) {
+		GString *kv = nde_kv_start();
+		nde_kv_add_str(kv, "script", script->path);
+		nde_kv_add_str(kv, "sha256", script->sha256);
+		if (*script->args)
+			nde_kv_add_str(kv, "args", script->args);
+		nde_capture_script("python.script", NDE_SCOPE_LAYER, item_id,
+		                   nde_kv_end(kv), summary, fit);
+	} else {
+		struct past_step *past = g_new(struct past_step, 1);
+		past->before = *before;
+		past->record_id = nde_capture_opaque("python.script", NDE_SCOPE_LAYER, item_id, summary, fit);
+		script->past = g_slist_prepend(script->past, past);
+	}
+}
 
-done:
-	g_free(baseline_hash);
-	g_free(script_path);
-	g_free(script_sha256);
-	g_free(decl_args);
-	g_free(basename);
+/* step_mutex held.  @left: what the script left, NULL for the present image, for
+ * which the caller holds the lock if @locked. */
+static void close_step(const fits *left, gboolean locked) {
+	if (!step.script)
+		return;
+	struct script *script = step.script;
+	struct before before = step.before;
+	fits *fit = before.document == g_atomic_int_get(&document_serial) ? image_of(before.item_id) : NULL;
+	/* before the capture, which comes back here */
+	step.script = NULL;
+	g_atomic_int_set(&step_is_open, 0);
+	locked = !fit || left || locked;
+	if (!locked)
+		g_rw_lock_reader_lock(&fit->rwlock);
+	if (fit) {
+		if (!left)
+			left = fit;
+		struct before now = { 0 };
+		if (before.looked && !before.mask_changed)
+			look(&now, left);
+		if (before.mask_changed || differs(&before, &now)) {
+			const gboolean told = script->args && !step.not_told;
+			if (!told) {
+				take_past_step(script, &before);
+				if (!step.not_told)
+					script->untold = TRUE;
+				if (before.looked && !now.looked)
+					look(&now, left);
+			}
+			if (before.mask_changed || differs(&before, &now))
+				record_step(script, &before, left, told);
+		}
+	}
+	if (!locked)
+		g_rw_lock_reader_unlock(&fit->rwlock);
+	g_clear_pointer(&script->args, g_free);
+}
+
+static gboolean open_step(struct script *script, gint item_id, gboolean pixels) {
+	const gint document = g_atomic_int_get(&document_serial);
+	if (step.script && (step.script != script || step.before.item_id != item_id || step.before.document != document))
+		close_step(NULL, FALSE);
+	if (step.script && (!pixels || step.before.looked))
+		return TRUE;
+	fits *fit = image_of(item_id);
+	if (!fit)
+		return step.script != NULL;
+	if (!step.script) {
+		step.script = script;
+		step.number = ++last_number;
+		step.before = (struct before){ .document = document, .item_id = item_id };
+		step.not_told = FALSE;
+	}
+	g_rw_lock_reader_lock(&fit->rwlock);
+	if (pixels)
+		look(&step.before, fit);
+	/* what a replay of this item starts from, if this is its first step */
+	nde_checkpoint_baseline_ensure(fit, item_id);
+	g_rw_lock_reader_unlock(&fit->rwlock);
+	g_atomic_int_set(&step_is_open, 1);
+	return TRUE;
+}
+
+static void free_script(struct script *script) {
+	g_free(script->path);
+	g_free(script->sha256);
+	g_free(script->basename);
+	g_free(script->args);
+	g_slist_free_full(script->past, g_free);
+	g_free(script);
+}
+
+void nde_script_open(gpointer owner, const char *script_path) {
+	struct script *script = g_new0(struct script, 1);
+	script->owner = owner;
+	script->depth = 1;
+	if (script_path) {
+		script->path = g_strdup(script_path);
+		script->sha256 = nde_file_sha256(script_path, NULL);
+		script->basename = g_path_get_basename(script_path);
+	}
+	nde_script_consent_launched(script_path, script->sha256);
+	g_rec_mutex_lock(&step_mutex);
+	scripts = g_slist_prepend(scripts, script);
+	g_rec_mutex_unlock(&step_mutex);
+}
+
+void nde_script_end(gpointer owner) {
+	g_rec_mutex_lock(&step_mutex);
+	struct script *script = script_of(owner);
+	if (script) {
+		if (step.script == script)
+			close_step(NULL, FALSE);
+		scripts = g_slist_remove(scripts, script);
+		free_script(script);
+	}
+	g_rec_mutex_unlock(&step_mutex);
+}
+
+gboolean nde_script_is_origin(void) {
+	if (!processing_origin())
+		return FALSE;
+	g_rec_mutex_lock(&step_mutex);
+	const gboolean r = calling_script() != NULL;
+	g_rec_mutex_unlock(&step_mutex);
+	return r;
+}
+
+gboolean nde_script_step_begin(gint item_id, gboolean pixels) {
+	/* a script that runs again for the history has not been opened, and
+	 * nobody else can change the image meanwhile */
+	if (!processing_origin() || processing_is_reserved_for_replay())
+		return FALSE;
+	g_rec_mutex_lock(&step_mutex);
+	struct script *script = calling_script();
+	const gboolean r = script && open_step(script, item_id, pixels);
+	g_rec_mutex_unlock(&step_mutex);
+	return r;
+}
+
+void nde_script_step_note_mask(void) {
+	if (!processing_origin())
+		return;
+	g_rec_mutex_lock(&step_mutex);
+	if (step.script && step.script == calling_script())
+		step.before.mask_changed = TRUE;
+	g_rec_mutex_unlock(&step_mutex);
+}
+
+void nde_script_step_close(void) {
+	if (!g_atomic_int_get(&step_is_open))
+		return;
+	g_rec_mutex_lock(&step_mutex);
+	close_step(NULL, FALSE);
+	g_rec_mutex_unlock(&step_mutex);
+}
+
+void nde_script_step_close_for_record(void) {
+	nde_script_step_close();
+	if (!processing_origin() || processing_is_reserved_for_replay())
+		return;
+	g_rec_mutex_lock(&step_mutex);
+	struct script *script = calling_script();
+	if (script)
+		script->untold = TRUE;
+	g_rec_mutex_unlock(&step_mutex);
+}
+
+void nde_script_step_close_late(gint item_id, const fits *pre) {
+	if (!g_atomic_int_get(&step_is_open) || !g_rec_mutex_trylock(&step_mutex))
+		return;
+	fits *fit = step.script ? image_of(step.before.item_id) : NULL;
+	const gboolean locked = fit && g_rw_lock_reader_trylock(&fit->rwlock);
+	close_step(item_id == step.before.item_id ? pre : NULL, TRUE);
+	if (locked)
+		g_rw_lock_reader_unlock(&fit->rwlock);
+	g_rec_mutex_unlock(&step_mutex);
+}
+
+void nde_script_step_close_to_show(void) {
+	if (!g_atomic_int_get(&step_is_open) || !g_rec_mutex_trylock(&step_mutex))
+		return;
+	fits *fit = step.script ? image_of(step.before.item_id) : NULL;
+	if (fit && g_rw_lock_reader_trylock(&fit->rwlock)) {
+		close_step(NULL, TRUE);
+		g_rw_lock_reader_unlock(&fit->rwlock);
+	}
+	g_rec_mutex_unlock(&step_mutex);
+}
+
+void nde_script_document_changed(void) {
+	g_atomic_int_inc(&document_serial);
+}
+
+gint64 nde_script_step_number(void) {
+	if (!g_atomic_int_get(&step_is_open))
+		return 0;
+	g_rec_mutex_lock(&step_mutex);
+	const gint64 n = step.script ? step.number : 0;
+	g_rec_mutex_unlock(&step_mutex);
+	return n;
+}
+
+void nde_script_scope_declare_replayable(const char *schema) {
+	/* the declaration counts when the arguments are told */
+	(void)schema;
+}
+
+void nde_script_scope_record_args(const char *args_kv) {
+	g_rec_mutex_lock(&step_mutex);
+	struct script *script = calling_script();
+	if (script) {
+		const gboolean own_step = step.script == script;
+		g_clear_pointer(&script->args, g_free);
+		if (script->untold) {
+			if (own_step)
+				step.not_told = TRUE;
+		} else {
+			script->args = g_strdup(args_kv ? args_kv : "");
+		}
+		script->untold = FALSE;
+	}
+	g_rec_mutex_unlock(&step_mutex);
+}
+
+/* ---- without a connection ---------------------------------------------- */
+
+void nde_script_scope_begin(const char *script_path) {
+	g_rec_mutex_lock(&step_mutex);
+	struct script *script = script_of(NULL);
+	if (script) {
+		script->depth++;
+	} else {
+		nde_script_open(NULL, script_path);
+		open_step(script_of(NULL), nde_capture_target_item(), TRUE);
+	}
+	g_rec_mutex_unlock(&step_mutex);
+}
+
+void nde_script_scope_end(void) {
+	g_rec_mutex_lock(&step_mutex);
+	struct script *script = script_of(NULL);
+	if (script && --script->depth == 0)
+		nde_script_end(NULL);
+	g_rec_mutex_unlock(&step_mutex);
+}
+
+gboolean nde_script_scope_active(void) {
+	g_rec_mutex_lock(&step_mutex);
+	const gboolean r = scripts != NULL;
+	g_rec_mutex_unlock(&step_mutex);
+	return r;
+}
+
+void nde_script_scope_mark_pixels_dirty(void) {
+	/* the comparison at the end finds it */
+}
+
+void nde_script_scope_mark_nonpixel_dirty(void) {
+	g_rec_mutex_lock(&step_mutex);
+	if (step.script && !step.script->owner)
+		step.before.mask_changed = TRUE;
+	g_rec_mutex_unlock(&step_mutex);
 }

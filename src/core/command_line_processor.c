@@ -34,6 +34,7 @@
 #include "core/command_line_processor.h"
 #include "core/command_list.h"
 #include "core/nde/nde_replay.h"
+#include "core/nde/nde_script_scope.h"
 #include "core/processing.h"
 #include "io/image_format_flis.h"
 #include "io/sequence.h"
@@ -260,8 +261,11 @@ int execute_command(int wordnb) {
 	siril_log_warning(_("Running command: %s\n"), word[0]);
 	fprintf(stdout, "%lu: running command %s\n", time(NULL), word[0]);
 	const gboolean takes_preview_out = command_needs_image_without_preview(commands[i].name);
-	if (takes_preview_out)
+	if (takes_preview_out) {
 		gui_iface.preview_op_begin();
+		/* what a script did until now is saved, or comes before this */
+		nde_script_step_close();
+	}
 	int retval = commands[i].process(wordnb);
 	if (takes_preview_out)
 		gui_iface.preview_op_end(!g_str_has_prefix(commands[i].name, "save"));

@@ -1994,6 +1994,22 @@ gpointer generic_image_worker(gpointer p) {
 	if (takes_preview_out)
 		gui_iface.preview_op_begin();
 
+	/* An operation that a script runs is a part of its step, unless it records
+	 * itself.  Any other one, a preview too, ends the step of the script that
+	 * changed the image last. */
+	gboolean in_script_step = FALSE;
+	if (argfit == gfit && !args->nde_replay && !processing_is_reserved_for_replay()
+			&& nde_op_class_for(args->op ? args->op->id : NULL)->family != NDE_OPC_ANALYSIS) {
+		if (use_swap && !argpreview && !arg_skip_undo)
+			in_script_step = nde_script_step_begin(job_item_id, TRUE);
+		if (!in_script_step) {
+			if (argpreview)
+				nde_script_step_close();
+			else
+				nde_script_step_close_for_record();
+		}
+	}
+
 	g_rw_lock_reader_lock(&com.pref_rwlock);
 
 	if (use_swap) {
@@ -2147,17 +2163,13 @@ gpointer generic_image_worker(gpointer p) {
 	}
 
 	/* Undo only applies on the swap path (argfit == gfit), not
-	 * when previewing, running from a script, inside a python script
-	 * provenance scope (the scope suppresses per-command undo — its single
-	 * record covers the whole script), or during an NDE replay (a replayed
-	 * Tier-C script's cmd() ops reproduce existing history).  The scope
-	 * suppression applies only to the script's own ops (jobs submitted from
-	 * a python comm thread): a resident script merely being connected must
-	 * not swallow the undo of ops the user runs from the GUI. */
+	 * when previewing, running from a script, for a command of a python script
+	 * (its step in the history covers all its commands), or during an NDE
+	 * replay (a replayed Tier-C script's cmd() ops reproduce existing
+	 * history). */
 	undo_state = use_swap && !(args->skip_generic_undo || args->for_preview
 	                           || com.script
-	                           || (nde_script_scope_active()
-	                               && processing_current_job_from_python())
+	                           || in_script_step
 	                           || processing_is_reserved_for_replay());
 	if (undo_state) {
 		/* Built BEFORE the hook, from the LIVE fits under its reader lock,
@@ -2499,18 +2511,10 @@ the_end:;
 	gint64 nde_rec_id = 0;
 	if (!retval && use_swap && !arg_skip_undo && !argpreview
 	    && processing_is_reserved_for_replay()) {
-		/* The replay guard, checked before the scope: a Tier-C script re-run
-		 * issues cmd() ops on gfit with no scope of its own — they reproduce
-		 * an existing record and must neither capture new ones nor mark an
-		 * unrelated resident script's open scope dirty. */
-	} else if (!retval && use_swap && !arg_skip_undo && !argpreview
-	    && nde_script_scope_active() && processing_current_job_from_python()) {
-		/* Under a python script provenance scope, and this job came from the
-		 * script itself: the end-of-scope record subsumes this op's provenance
-		 * (nde-phase5 scope engine).  Flag the net pixel mutation and skip
-		 * per-op capture.  A user-run op while a resident script merely holds
-		 * a scope open falls through and captures its own record. */
-		nde_script_scope_mark_pixels_dirty();
+		/* The replay guard: a Tier-C script re-run issues cmd() ops on gfit;
+		 * they reproduce an existing record and must not capture new ones. */
+	} else if (in_script_step) {
+		/* recorded with the rest of what the script does */
 	} else if (!retval && use_swap && !arg_skip_undo && !argpreview) {
 		const op_descriptor *op = args->op;
 		/* An analysis op measures the image and reports; it must never write a
@@ -2755,6 +2759,13 @@ gpointer generic_mask_worker(gpointer p) {
 	gui_iface.set_progress(PROGRESS_RESET, NULL);
 	gettimeofday(&t_start, NULL);
 	args->retval = 0;
+	/* As in generic_image_worker */
+	gboolean in_script_step = FALSE;
+	if (args->fit == gfit && !processing_is_reserved_for_replay()) {
+		in_script_step = nde_script_step_begin(nde_capture_target_item(), FALSE);
+		if (!in_script_step)
+			nde_script_step_close();
+	}
 	g_rw_lock_reader_lock(&com.pref_rwlock);
 
 	/* See the matching guard in generic_image_worker: mask ops are also
@@ -3043,17 +3054,12 @@ the_end:
 	 * script re-run's mask commands (cmd("mask_from_lum") etc.) travel through
 	 * this worker under SLOT_REPLAY and reproduce existing records — capturing
 	 * here would grow the mask's chain by one bogus step per replay.  And a
-	 * script's own mask op under an open provenance scope coalesces into the
-	 * end-of-scope record instead of capturing per-op. */
+	 * script's own mask op is a part of the script's step. */
 	if (!retval && args->op && processing_is_reserved_for_replay()) {
-		/* Replay re-run: no capture, and never mark an unrelated resident
-		 * script's open scope dirty. */
-	} else if (!retval && args->op && nde_script_scope_active()
-	           && processing_current_job_from_python()) {
-		/* The script's own mask op: a mask change is invisible to the scope's
-		 * pixel-hash net-effect test, so flag it as a non-pixel mutation to
-		 * force an end-of-scope record (same as handle_set_image_mask). */
-		nde_script_scope_mark_nonpixel_dirty();
+		/* Replay re-run: no capture */
+	} else if (!retval && args->op && in_script_step) {
+		/* the comparison of the pixels does not see it */
+		nde_script_step_note_mask();
 	} else if (!retval && args->op) {
 		/* The image the op saw, captured BEFORE the ids below, because a
 		 * mask-creation op reads the layer's pixels to build the mask:
@@ -3293,8 +3299,11 @@ gpointer generic_layer_worker(gpointer p) {
 	 * blocking main-loop calls while it is held. */
 	int hook_failed = !args->read_only && nde_amend_refuses_op(desc);
 	const gboolean takes_preview_out = !hook_failed && !args->read_only;
-	if (takes_preview_out)
+	if (takes_preview_out) {
 		gui_iface.preview_op_begin();
+		if (!processing_is_reserved_for_replay())
+			nde_script_step_close_for_record();
+	}
 	if (!hook_failed) {
 		flis_stack_writer_lock();
 		hook_failed = args->layer_hook(args);
@@ -3321,14 +3330,7 @@ gpointer generic_layer_worker(gpointer p) {
 	gint64 nde_rec_id = 0;
 	if (!retval && args->op && processing_is_reserved_for_replay()) {
 		/* Same replay-first gate as the image and mask workers: a Tier-C
-		 * script re-run reproduces existing records — no new capture, and no
-		 * marking of an unrelated resident script's open scope. */
-	} else if (!retval && args->op && nde_script_scope_active()
-	           && processing_current_job_from_python()) {
-		/* The script's own layer op coalesces into its end-of-scope record.
-		 * Layer-worker ops rewrite document pixels, so the pixel-hash
-		 * net-effect test will see them. */
-		nde_script_scope_mark_pixels_dirty();
+		 * script re-run reproduces existing records — no new capture. */
 	} else if (!retval && args->op) {
 		const op_descriptor *op = args->op;
 		/* Layer-worker ops act on the WHOLE document (DOCUMENT scope) and are

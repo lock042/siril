@@ -24,6 +24,7 @@
 #include "core/icc_profile.h"
 #include "core/OS_utils.h"
 #include "core/processing_thread.h"
+#include "core/nde/nde_script_scope.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
 #include "gui-gtk4/asinh.h"
@@ -343,6 +344,8 @@ static gboolean preview_post_job_callback(gpointer data G_GNUC_UNUSED) {
  * Consumes (frees) im.                                                    */
 static void dispatch_preview(update_image *im) {
 	siril_preview_settle();
+	/* the preview is written into the image */
+	nde_script_step_close();
 	/* im replaces the last preview if that was to be shown again */
 	free(pending_preview);
 	pending_preview = NULL;

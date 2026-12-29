@@ -39,6 +39,7 @@
 #include "core/icc_profile.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_replay.h"
+#include "core/nde/nde_script_scope.h"
 #include "core/nde/nde_snapstore.h"
 #include "core/proto.h"
 #include "core/siril.h"
@@ -1122,6 +1123,18 @@ void undo_tag_top_nde_record_range(gint64 first_id, gint64 last_id) {
 	h->nde_record_id_last = (last_id != first_id) ? last_id : 0;
 }
 
+void undo_tag_top_script_step(gint64 step) {
+	if (undo_get_stack(UNDO))
+		((historic *) com.uniq->undo_stack->data)->nde_script_step = step;
+}
+
+/* What a script did until now is recorded before something else is undone.
+ * Undoing what it saved itself during its present step is a part of the step. */
+static void close_script_step_before(const historic *top) {
+	if (!top->nde_script_step || top->nde_script_step != nde_script_step_number())
+		nde_script_step_close();
+}
+
 int undo_save_state(fits *fit, const char *message, ...) {
 	if (!single_image_is_loaded())
 		return 0;
@@ -1225,6 +1238,7 @@ int undo_display_data(int dir) {
 			 * GRWLock makes recursive lock UB and Linux pthread_rwlock
 			 * blocks indefinitely). */
 			gui_iface.preview_op_begin();
+			close_script_step_before(top);
 			if (!roi_survives)
 				gui_iface.clear_roi();
 
@@ -1263,6 +1277,7 @@ int undo_display_data(int dir) {
 				historic *cp = com.uniq->redo_stack->data;
 				cp->nde_record_id = top->nde_record_id;
 				cp->nde_record_id_last = top->nde_record_id_last;
+				cp->nde_script_step = top->nde_script_step;
 				if (cp->snap && cp->nde_record_id)
 					nde_snap_set_tag(cp->snap, cp->flis_layer_id,
 					                 cp->nde_record_id_last ?
@@ -1332,6 +1347,7 @@ int undo_display_data(int dir) {
 			if (!roi_survives)
 				gui_iface.clear_roi();
 			gui_iface.preview_op_begin();
+			close_script_step_before(top);
 
 			/* Writer lock: undo_push_to (reads pixels) and undo_restore
 			 * (writes pixels) must be atomic against the Python thread.
@@ -1358,6 +1374,7 @@ int undo_display_data(int dir) {
 				historic *cp = com.uniq->undo_stack->data;
 				cp->nde_record_id = top->nde_record_id;
 				cp->nde_record_id_last = top->nde_record_id_last;
+				cp->nde_script_step = top->nde_script_step;
 				if (cp->snap && cp->nde_record_id)
 					nde_snap_set_tag(cp->snap, cp->flis_layer_id,
 					                 cp->nde_record_id, FALSE);
