@@ -408,9 +408,11 @@ static void update_seqlist_dialog_combo(int layer) {
 	 * handled by gtk_widget_set_sensitive() above.  Greying-out
 	 * individual entries can be reintroduced via a GtkSignalListItemFactory
 	 * in a follow-up pass. */
-	g_signal_handlers_unblock_by_func(GTK_DROP_DOWN(seqcombo), on_seqlist_dialog_combo_changed, NULL);
-
 	gtk_drop_down_set_selected(GTK_DROP_DOWN(seqcombo), activelayer);
+	g_signal_handlers_unblock_by_func(GTK_DROP_DOWN(seqcombo), on_seqlist_dialog_combo_changed, NULL);
+	/* the dropdown autoselects row 0 on append, so notify::selected may never
+	 * fire: refill explicitly (GTK3 relied on the combo "changed" signal) */
+	fill_sequence_list(&com.seq, activelayer, FALSE);
 
 	// siril_log_debug("Resetting cached filename and index\n");
 	g_free(cached_original_filename);

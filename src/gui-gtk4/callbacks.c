@@ -3662,6 +3662,7 @@ void on_clean_sequence_button_clicked(GtkButton *button, gpointer user_data) {
 			adjust_sellabel();
 			reset_plot();
 			set_layers_for_registration();
+			drawPlot();
 			if (cleanstat)
 				gfit_modified_update_gui();
 			siril_message_dialog(GTK_MESSAGE_INFO, _("Sequence"), _("The requested data of the sequence has been cleaned."));

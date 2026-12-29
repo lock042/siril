@@ -442,7 +442,6 @@ static gboolean set_seq_gui(gpointer user_data) {
 	set_cutoff_sliders_values();
 	int layer = set_layers_for_registration();
 	update_seqlist(layer);
-	fill_sequence_list(seq, max(layer, 0), FALSE);
 	set_output_filename_to_sequence_name();
 	sliders_mode_set_state(gui.sliders);
 	initialize_display_mode();
