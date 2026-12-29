@@ -1779,6 +1779,13 @@ int siril_fits_compress(fits *f) {
 	}
 	status = 0;
 
+	/* explicit per-file seed: cfitsio 4.8.0 rejects the ZDITHER0 = 0
+	 * placeholder of its default clock-based seed, failing all float saves */
+	if (fits_set_dither_seed(f->fptr, g_random_int_range(1, 10001), &status)) {
+		report_fits_error(status);
+		return 1;
+	}
+
 	if (fits_set_compression_type(f->fptr, comp_type, &status)) {
 		report_fits_error(status);
 		return 1;
