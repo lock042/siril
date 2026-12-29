@@ -23,10 +23,12 @@
 
 #include <criterion/criterion.h>
 
+#include "algos/PSF.h"
 #include "algos/sorting.h"
 #include "algos/statistics.h"
 #include "core/siril.h"
 #include "core/proto.h"
+#include "io/image_format_fits.h"
 
 /* This program tests the new implementation of the quickselect from Emmanuel
  * and the old from statistics.
@@ -168,4 +170,36 @@ Test(Statistics, RobustMedianArea) {
 	free_stats(stat);
 	cr_expect_float_eq(robust_median_f(&fit, &area, 0, 0.f, 1.f), 0.1, 1e-3,
 			"32-bit: the median is not that of the area");
+}
+
+/* The selection is on the canvas of a layered image: it can be outside the
+ * active layer, which the tools must refuse without reading or writing there. */
+Test(Statistics, AreaOutsideTheImage) {
+	com.max_thread = 1;
+	static const rectangle outside[] = {
+		{ 2000, 3000, 5, 4 }, { 10, 2, 5, 4 }, { 3, 14, 5, 4 }, { -1, 2, 5, 4 },
+		{ 3, -3, 5, 4 }, { 0, 0, AREA_RX + 1, AREA_RY }, { 0, 0, AREA_RX, AREA_RY + 1 } };
+	const rectangle inside = { AREA_RX - 5, AREA_RY - 4, 5, 4 };
+	for (int type = 0; type < 2; type++) {
+		fits *fit = NULL;
+		cr_assert_eq(new_fit_image(&fit, AREA_RX, AREA_RY, 1, type ? DATA_FLOAT : DATA_USHORT), 0);
+		gfit = fit;
+		const size_t n = AREA_RX * AREA_RY;
+		for (size_t i = 0; i < n; i++)
+			if (type) fit->fdata[i] = 0.1f; else fit->data[i] = 1000;
+		for (size_t k = 0; k < G_N_ELEMENTS(outside); k++) {
+			rectangle area = outside[k];
+			cr_expect_null(statistics(NULL, -1, fit, 0, &area, STATS_BASIC, SINGLE_THREADED), "area %zu", k);
+			double roundness;
+			cr_expect_eq(psf_get_fwhm(fit, 0, &area, &roundness), 0.0, "area %zu", k);
+			cr_expect_neq(fill(fit, 7, &area), 0, "area %zu", k);
+		}
+		for (size_t i = 0; i < n; i++)
+			cr_assert(type ? fit->fdata[i] == 0.1f : fit->data[i] == 1000, "pixel %zu was changed", i);
+		cr_expect_eq(fill(fit, 7, &inside), 0);
+		cr_expect(type ? fit->fdata[AREA_RX - 1] != 0.1f : fit->data[AREA_RX - 1] == 7);
+		gfit = NULL;
+		clearfits(fit);
+		free(fit);
+	}
 }

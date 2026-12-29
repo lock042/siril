@@ -305,6 +305,14 @@ int visu(fits *fit, int low, int high) {
 	return 0;
 }
 
+/* tells if an area in display coordinates is entirely in the image. The
+ * selection is on the canvas of a layered image: it can be outside its layers */
+gboolean area_is_in_image(const rectangle *area, const fits *fit) {
+	return area->x >= 0 && area->y >= 0 && area->w > 0 && area->h > 0 &&
+		area->x < fit->rx && area->w <= (int)fit->rx - area->x &&
+		area->y < fit->ry && area->h <= (int)fit->ry - area->y;
+}
+
 /* fill an image or selection with the value 'level' */
 int fill(fits *fit, int level, const rectangle *arearg) {
 	rectangle area;
@@ -320,6 +328,10 @@ int fill(fits *fit, int level, const rectangle *arearg) {
 			area.x = 0;
 			area.y = 0;
 		}
+	}
+	if (!area_is_in_image(&area, fit)) {
+		siril_log_error(_("The selection is not entirely inside the image or layer\n"));
+		return 1;
 	}
 	for (int layer = 0; layer < fit->naxes[2]; ++layer) {
 		if (fit->type == DATA_USHORT) {

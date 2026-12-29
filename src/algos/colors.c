@@ -1344,6 +1344,10 @@ int color_calib_image_hook(struct generic_img_args *args, fits *fit, int nb_thre
 		/* Manual mode's kw came off the sliders and its bg is zero, so only
 		 * the automatic mode has anything to work out.  Either way the values
 		 * are settled here and this is what gets recorded. */
+		if (!p->is_manual && (!area_is_in_image(&p->white_selection, fit) || !area_is_in_image(&p->black_selection, fit))) {
+			siril_log_error(_("The selection is not entirely inside the image or layer\n"));
+			return 1;
+		}
 		if (!p->is_manual)
 			get_coeff_for_wb(fit, p->white_selection, p->black_selection,
 					p->kw, p->bg, norm, p->low, p->high);
@@ -1464,6 +1468,10 @@ void get_coeff_for_wb(fits *fit, rectangle white, rectangle black,
 
 	assert(fit->naxes[2] == 3);
 
+	if (!area_is_in_image(&white, fit)) {	// the factors stay at 0, an error for the callers
+		siril_log_error(_("The selection is not entirely inside the image or layer\n"));
+		return;
+	}
 	if (fit->type == DATA_USHORT) {
 		WORD lo = round_to_WORD(low * (norm));
 		WORD hi = round_to_WORD(high * (norm));

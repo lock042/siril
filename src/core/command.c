@@ -1947,6 +1947,10 @@ static int entropy_image_hook(struct generic_img_args *args, fits *fit, int thre
 
 	if (data->has_selection) {
 		rectangle area = data->area;
+		if (!area_is_in_image(&area, fit)) {
+			siril_log_error(_("The selection is not entirely inside the image or layer\n"));
+			return 1;
+		}
 		for (int c = 0; c < fit->naxes[2]; c++)
 			e += entropy(fit, c, &area, NULL);
 	} else {
@@ -5521,13 +5525,6 @@ int process_resample(int nb) {
 	return CMD_OK;
 }
 
-/* tells if an area read from arguments, in display coordinates, is in the image */
-static gboolean area_is_in_image(const rectangle *area, const fits *fit) {
-	return area->x >= 0 && area->y >= 0 && area->w > 0 && area->h > 0 &&
-		area->x < fit->rx && area->w <= (int)fit->rx - area->x &&
-		area->y < fit->ry && area->h <= (int)fit->ry - area->y;
-}
-
 static int start_crop(rectangle area) {
 	// Allocate parameters
 	struct crop_args *params = new_crop_args();
@@ -7356,6 +7353,8 @@ static int bg_image_hook(struct generic_img_args *args, fits *fit, int threads) 
 
 	for (int layer = 0; layer < fit->naxes[2]; layer++) {
 		double bg = background(fit, layer, sel_ptr, MULTI_THREADED);
+		if (bg == -1.0)
+			return 1;
 		data->bg_values[layer] = bg;
 
 		if (fit->type == DATA_USHORT) {
@@ -10500,6 +10499,10 @@ static int stat_cmd_image_hook(struct generic_img_args *args, fits *fit, int thr
 	struct stat_data *data = (struct stat_data *)args->user;
 	rectangle *sel_ptr = data->has_selection ? &data->selection : NULL;
 
+	if (sel_ptr && !area_is_in_image(sel_ptr, fit)) {
+		siril_log_error(_("The selection is not entirely inside the image or layer\n"));
+		return 1;
+	}
 	for (int layer = 0; layer < data->nplane; layer++) {
 		int super_layer = layer;
 		if (data->cfa)

@@ -182,6 +182,7 @@ float entropy(fits *fit, int layer, rectangle *area, const imstats *opt_stats);
 int loglut(fits *fit);
 int ddp(fits *a, float lev, float coef, float sig);
 int visu(fits *fit, int low, int high);
+gboolean area_is_in_image(const rectangle *area, const fits *fit);
 int fill(fits *fit, int level, const rectangle *arearg);
 int off(fits *a, float level);
 double background(fits* fit, int reqlayer, rectangle *selection, threading_type threads);

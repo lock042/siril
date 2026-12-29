@@ -1385,7 +1385,8 @@ void update_display_fwhm() {
 		 * by a single-channel one. Fitting a PSF on that stale layer would
 		 * abort in statistics' layer < naxes[2] assertion. */
 		if (com.selection.w < 300 && com.selection.h < 300 && com.selection.w > 5 && com.selection.h > 5
-				&& select_vport(gui.cvport) < (int)gfit->naxes[2]) {
+				&& select_vport(gui.cvport) < (int)gfit->naxes[2]
+				&& area_is_in_image(&com.selection, gfit)) {
 			double roundness;
 			double fwhm_val = psf_get_fwhm(gfit, select_vport(gui.cvport), &com.selection, &roundness);
 			g_sprintf(fwhm_buffer, _("fwhm: %.2f px, r: %.2f"), fwhm_val, roundness);
