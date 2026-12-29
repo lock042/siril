@@ -229,6 +229,12 @@ siril-1.5.0
 * Added a preference to not use the MIPS-LO/HI keywords to set the display sliders
 * Added Search box in the menus treeview (Image processing, Tools, Scripts)
 
+siril-1.4.7
+--/--/--
+
+**Fixes**
+* Fixed saving of compressed 32-bit images (and drizzle weights) failing with "invalid ZDITHER0 value in file" with cfitsio 4.8.0 (#2047)
+
 siril-1.4.6
 12/17/26
 
