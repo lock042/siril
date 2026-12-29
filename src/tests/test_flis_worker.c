@@ -188,7 +188,7 @@ Test(flis_worker, undo_gated_off_when_script_TRUE) {
 	args->description = g_strdup("undo-attempting op");
 
 	generic_layer_worker(args);
-	cr_assert_null(com.undo_stack,
+	cr_assert_null(com.uniq->undo_stack,
 	               "headless mode: hook's undo_save should have no effect");
 }
 
@@ -203,7 +203,7 @@ Test(flis_worker, undo_saved_when_script_FALSE) {
 	args->description = g_strdup("undo-attempting op");
 
 	generic_layer_worker(args);
-	cr_assert_eq(g_list_length(com.undo_stack), 1,
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1,
 	             "GUI mode: hook's undo_save should push exactly one entry");
 }
 
@@ -413,8 +413,8 @@ Test(flis_worker, the_hook_and_undo_see_the_document_profile) {
 	cr_assert_eq(run_image_op(&op_desc_profile), 0);
 	cr_assert(hook_saw_profile, "hooks run on a copy and must still find the profile");
 	cr_assert_eq(cmsGetColorSpace(current_icc_profile()), cmsSigLabData);
-	cr_assert_not_null(com.undo_stack);
-	const historic *h = com.undo_stack->data;
+	cr_assert_not_null(com.uniq->undo_stack);
+	const historic *h = com.uniq->undo_stack->data;
 	cr_assert(h->icc_recorded);
 	cr_assert_eq(cmsGetColorSpace(h->icc_profile), cmsSigRgbData,
 	             "undo must hold the profile from before the operation");

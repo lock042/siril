@@ -222,7 +222,7 @@ Test(flis_mask_route, routed_lmask_undo_removes_mask) {
 	generic_mask_worker(args);
 
 	cr_assert_not_null(base->lmask, "mask must be routed to the lmask");
-	cr_assert_eq(g_list_length(com.undo_stack), 1,
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1,
 	             "routed op must push exactly one (lmask) undo entry");
 
 	cr_assert_eq(undo_display_data(UNDO), 0);
@@ -256,7 +256,7 @@ Test(flis_mask_route, refused_routing_leaves_no_undo) {
 
 	cr_assert_null(gfit->mask, "refused op must create nothing");
 	cr_assert_null(small->lmask);
-	cr_assert_null(com.undo_stack,
+	cr_assert_null(com.uniq->undo_stack,
 	               "refused op must leave no undo entry");
 }
 
@@ -447,13 +447,13 @@ Test(flis_mask_route, command_mask_op_does_not_retag_foreign_undo_entry) {
 
 	/* A previous operation's undo entry, coupled to its own record. */
 	undo_save_state(gfit, "previous op");
-	cr_assert_eq(g_list_length(com.undo_stack), 1);
-	historic *top = (historic *)com.undo_stack->data;
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1);
+	historic *top = (historic *)com.uniq->undo_stack->data;
 	top->nde_record_id = 4242;
 
 	run_mask_op(gfit, 0);   /* command context: saves no undo entry */
 
-	cr_assert_eq(g_list_length(com.undo_stack), 1,
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1,
 	             "a command mask op must not push an undo entry");
 	cr_assert_eq(top->nde_record_id, 4242,
 	             "…and must not re-tag the previous op's entry");

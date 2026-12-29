@@ -597,6 +597,12 @@ typedef struct {
 	 * free_image_data().  All access goes through the nde_history.[ch] API,
 	 * which guards it with its own leaf mutex. */
 	struct nde_history *nde_history;
+
+	/* history of operations, for the FITS header and the undo feature.  They
+	 * belong to this image and are freed with it.  Outside undo.c, read them
+	 * with undo_get_stack(), which allows for no image being loaded. */
+	GList *undo_stack;	// undo history: head = most recent saved state
+	GList *redo_stack;	// redo history: head = most recent undone state
 } single;
 
 typedef struct {
@@ -1181,10 +1187,6 @@ struct cominf {
 	gboolean star_is_seqdata;	// the only star in stars belongs to seq, don't free it
 
 	double magOffset;		// offset to reduce the real magnitude, single image
-
-	/* history of operations, for the FITS header and the undo feature */
-	GList *undo_stack;		// undo history: head = most recent saved state
-	GList *redo_stack;		// redo history: head = most recent undone state
 
 	/* all fields below are used by some specific features as a temporary storage */
 	GSList *grad_samples;		// list of samples for the background extraction

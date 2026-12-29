@@ -1058,7 +1058,7 @@ gboolean update_MenuItem(gpointer user_data) {
 		gtk_widget_set_tooltip_text(lookup_widget("header_redo_button"),
 		    mpp_ap_editor_can_redo() ? _("Redo alignment-point edit") : _("Nothing to redo"));
 	} else if (is_undo_available()) {
-		historic *h = (historic *) com.undo_stack->data;
+		historic *h = (historic *) undo_get_stack(UNDO)->data;
 		gchar *str = g_strdup_printf(_("Undo: \"%s\""), h->history);
 		gtk_widget_set_tooltip_text(lookup_widget("header_undo_button"), str);
 		g_free(str);
@@ -1067,7 +1067,7 @@ gboolean update_MenuItem(gpointer user_data) {
 	}
 	if (!mpp_ap_editor_is_open()) {
 		if (is_redo_available()) {
-			historic *h = (historic *) com.redo_stack->data;
+			historic *h = (historic *) undo_get_stack(REDO)->data;
 			gchar *str = g_strdup_printf(_("Redo: \"%s\""), h->history);
 			gtk_widget_set_tooltip_text(lookup_widget("header_redo_button"), str);
 			g_free(str);

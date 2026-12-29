@@ -26,6 +26,7 @@
 #include "core/siril_date.h"
 #include "core/siril_log.h"
 #include "core/siril_world_cs.h"
+#include "core/undo.h"
 #include "io/fits_keywords.h"
 #include "io/gps_parser.h"
 #include "io/image_format_fits.h"
@@ -888,7 +889,7 @@ int save_history_keywords(fits *fit) {
 		return status;
 
 	status = 0;
-	for (GList *l = g_list_last(com.undo_stack); l; l = l->prev) {
+	for (GList *l = g_list_last(undo_get_stack(UNDO)); l; l = l->prev) {
 		historic *h = (historic *)l->data;
 		if (h->history[0] != '\0')
 			fits_write_history(fit->fptr, h->history, &status);

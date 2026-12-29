@@ -5,6 +5,20 @@
 
 void close_single_image();
 void free_image_data();
+/* The only two ways to let go of what com.uniq holds: undo stacks, history,
+ * colour profile, layers, names.  Both do nothing when it is NULL.  gfit stays
+ * valid, pixels included: replacing those is up to the caller.
+ *
+ * reset_current_single() empties it in place, for a caller that installs
+ * another image at once: com.uniq is read without a lock by the main thread,
+ * so a worker must not free it under it.  release_current_single() frees it
+ * too, leaving no image loaded.
+ *
+ * They take neither gfit's lock nor wait for the display, so they may be
+ * called with gfit's writer lock held; but if the image has layers, the caller
+ * must have suppressed redraws and drained the tile workers. */
+void reset_current_single(void);
+void release_current_single(void);
 /**
  * Install @gfit as the loaded single-image document.
  *

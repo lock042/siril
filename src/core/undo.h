@@ -31,6 +31,9 @@
  * but might be confused with "unset" if 0 were the sentinel. */
 #define FLIS_UNDO_LAYER_NONE (-1)
 
+/* The undo (@dir UNDO) or redo (REDO) stack of the loaded image, most recent
+ * entry first; NULL when it is empty or when no single image is loaded. */
+GList *undo_get_stack(int dir);
 gboolean is_undo_available();
 gboolean is_redo_available();
 int undo_display_data(int dir);
@@ -58,6 +61,8 @@ int undo_save_state_for_layer(fits *fit, gint flis_layer_id,
  * the profile by itself when it is given the live image.  @profile is copied;
  * NULL means the document had none. */
 void undo_set_top_icc(cmsHPROFILE profile, gboolean managed);
+/* Empties both stacks of the loaded image, if any.  To be called wherever its
+ * pixels are replaced by some that its undo states do not lead to. */
 int	undo_flush();
 
 /* ---- prepare / commit ---------------------------------------------------

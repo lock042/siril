@@ -1796,10 +1796,14 @@ static void paint_mpp_ref_frame_into_gfit(const int32_t *src, int rows, int cols
 	/* Quiesce the materialise pool before the writer lock
 	 * (writer-starvation protocol, gui_iface_impl.c). */
 	gui_iface.set_suppress_redraws(TRUE);
+	/* The image displayed so far may be a stacking result made a FLIS, whose
+	 * layers the display must have finished with */
+	gui_iface.drain_tile_workers();
 	g_rw_lock_writer_lock(&gfit->rwlock);
 	clearfits(gfit);
 	memcpy(gfit, &ref_fits, offsetof(fits, rwlock));
 	g_rw_lock_writer_unlock(&gfit->rwlock);
+	reset_current_single();
 	gui_iface.set_suppress_redraws(FALSE);
 
 	/* A selection drawn on the previous (possibly RGB) frame must not
@@ -1811,13 +1815,8 @@ static void paint_mpp_ref_frame_into_gfit(const int32_t *src, int rows, int cols
 
 	/* Replace com.uniq so display_filename surfaces "REFERENCE IMAGE"
 	 * rather than the original sequence frame name. */
-	if (com.uniq) {
-		free(com.uniq->filename);
-		free(com.uniq->comment);
-		free(com.uniq);
-		com.uniq = NULL;
-	}
-	com.uniq = calloc(1, sizeof(single));
+	if (!com.uniq)
+		com.uniq = calloc(1, sizeof(single));
 	if (com.uniq) {
 		com.uniq->filename  = strdup(_("REFERENCE IMAGE"));
 		com.uniq->comment   = strdup(_("Multipoint analysis reference frame (mono luminance)"));
@@ -1839,6 +1838,9 @@ static void paint_mpp_ref_frame_into_gfit(const int32_t *src, int rows, int cols
 	 * last sequence frame name even though com.uniq now says "REFERENCE
 	 * IMAGE". Refresh it explicitly. */
 	display_filename();
+
+	/* nothing to undo any more */
+	gui_iface.update_menu_state();
 }
 
 /* Show the multipoint reference frame when entering the Registration or

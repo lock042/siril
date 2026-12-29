@@ -62,12 +62,67 @@ void close_single_image() {
 	 * color management data */
 
 	siril_log_debug("MODE: closing single image\n");
-	undo_flush();
 	/* we need to close all dialogs in order to avoid bugs
 	 * with previews
 	 */
 	gui_iface.clear_roi();
 	free_image_data();
+}
+
+void reset_current_single(void) {
+	single *uniq = com.uniq;
+	if (!uniq)
+		return;
+
+	/* The pixels a history edition has set aside are those of this image. */
+	nde_amend_preview_discard();
+	undo_flush();
+
+	cmsHPROFILE profile = uniq->icc_profile;
+	uniq->icc_profile = NULL;
+	uniq->color_managed = FALSE;
+	if (profile)
+		cmsCloseProfile(profile);
+
+	/* Provenance dies with the document (it persists only in a FLIS file).
+	 * This clears uniq->nde_history under its own lock. */
+	nde_history_attach(NULL);
+
+	if (uniq->layers) {
+		gui_iface.flis_composite_free();
+		/* gfit is the active layer's fits: leave it to its user, or
+		 * flis_free_layers() would free it. */
+		for (GSList *l = uniq->layers; l; l = l->next) {
+			flis_layer_t *layer = l->data;
+			if (layer->fit == gfit)
+				layer->fit = NULL;
+		}
+		flis_free_layers(uniq);
+	}
+	flis_free_groups(uniq);
+
+	char *filename = uniq->filename, *comment = uniq->comment;
+	uniq->filename = NULL;
+	uniq->comment = NULL;
+	free(filename);
+	free(comment);
+
+	uniq->fileexist = FALSE;
+	uniq->file_is_flis = FALSE;
+	uniq->active_layer = 0;
+	uniq->next_item_id = 0;
+	uniq->chans = 0;
+	uniq->fit = NULL;
+	uniq->flis_mask_view = 0;
+	uniq->canvas_w = uniq->canvas_h = 0;
+	uniq->canvas_bg_r = uniq->canvas_bg_g = uniq->canvas_bg_b = 0.0;
+}
+
+void release_current_single(void) {
+	reset_current_single();
+	single *uniq = com.uniq;
+	com.uniq = NULL;
+	free(uniq);
 }
 
 /* free_image_data_gui moved to gui/gui_iface_impl.c */
@@ -116,14 +171,6 @@ void free_image_data() {
 	gui_iface.invalidate_histogram();
 
 	if (com.uniq) {
-		/* Release the authoritative ICC profile. */
-		if (com.uniq->icc_profile) {
-			cmsCloseProfile(com.uniq->icc_profile);
-			com.uniq->icc_profile = NULL;
-		}
-		com.uniq->color_managed = FALSE;
-		/* Provenance dies with the document (it persists only in a FLIS file). */
-		nde_history_attach(NULL);
 		/* FLIS cleanup (stage 3.1): release the display-side composite
 		 * cache and the in-memory layer stack before freeing the single
 		 * struct.  Order matters — see below for the gfit detach dance. */
@@ -163,11 +210,7 @@ void free_image_data() {
 			gfit = calloc(1, sizeof(fits));
 			if (!gfit) PRINT_ALLOC_ERR;
 		}
-		free(com.uniq->filename);
-		com.uniq->fileexist = FALSE;
-		free(com.uniq->comment);
-		free(com.uniq);
-		com.uniq = NULL;
+		release_current_single();
 	}
 	/* this function frees resources used in the GUI, some of these resources
 	 * need to be handled in the GTK+ main thread, so we use an idle function
@@ -300,10 +343,16 @@ int create_uniq_from_gfit(char *filename, gboolean exists, const char *origin) {
 		g_free(com.uniq->filename);
 		com.uniq->filename = filename;
 		com.uniq->fileexist = exists;
+		/* When pixel math replaces the active layer of an open FLIS, the undo
+		 * states do not lead to these pixels.  After a load there are none. */
+		undo_flush();
 		/* chans / fit / icc state already set by load_flis */
 		return 0;
 	}
-	com.uniq = calloc(1, sizeof(single));
+	/* Most callers have closed the previous image, but not pixel math. */
+	reset_current_single();
+	if (!com.uniq)
+		com.uniq = calloc(1, sizeof(single));
 	if (!com.uniq) {
 		PRINT_ALLOC_ERR;
 		return -1;

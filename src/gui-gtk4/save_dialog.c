@@ -26,6 +26,7 @@
 #include "core/siril.h"
 #include "core/siril_date.h"
 #include "core/siril_log.h"
+#include "core/undo.h"
 #include "gui-gtk4/callbacks.h"
 #include "gui-gtk4/dialogs.h"
 #include "gui-gtk4/file_browser.h"
@@ -263,10 +264,10 @@ static void set_description_in_TIFF() {
 				gtk_text_buffer_insert(tbuf, &itEnd, "\n", 1);
 			}
 		}
-		/* New history.  com.undo_stack is head=most-recent; walk it
+		/* New history.  The undo stack is head=most-recent; walk it
 		 * back-to-front so the TIFF description reads in chronological
 		 * order. */
-		for (GList *l = g_list_last(com.undo_stack); l; l = l->prev) {
+		for (GList *l = g_list_last(undo_get_stack(UNDO)); l; l = l->prev) {
 			historic *h = (historic *)l->data;
 			if (h->history[0] != '\0') {
 				gtk_text_buffer_get_end_iter(tbuf, &itEnd);

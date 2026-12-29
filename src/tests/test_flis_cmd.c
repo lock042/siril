@@ -1188,8 +1188,8 @@ Test(flis_cmd, move_up_couples_undo_in_gui_mode) {
 	cr_assert_eq(nde_history_live_count(), before + 1);
 
 	/* the top undo entry must carry the just-appended record id */
-	cr_assert_not_null(com.undo_stack, "GUI-mode move saves an undo entry");
-	historic *top = (historic *)com.undo_stack->data;
+	cr_assert_not_null(com.uniq->undo_stack, "GUI-mode move saves an undo entry");
+	historic *top = (historic *)com.uniq->undo_stack->data;
 	cr_assert_neq(top->nde_record_id, 0, "reorder record is coupled to undo");
 
 	cr_assert_eq(undo_display_data(UNDO), 0);

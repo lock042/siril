@@ -501,9 +501,11 @@ failure:
 			clearfits(gfit);
 			gui_iface.invalidate_histogram();
 			memcpy(gfit, args->fit, offsetof(fits, rwlock));
-			icc_auto_assign(gfit, ICC_ASSIGN_ON_COMPOSITION);
 			com.seq.current = UNRELATED_IMAGE;
 			create_uniq_from_gfit(strdup(_("Pixel Math result")), FALSE, "generated");
+			/* The profile belongs to the image just created */
+			if (!com.script)
+				icc_auto_assign(gfit, ICC_ASSIGN_ON_COMPOSITION);
 		} else {
 			clearfits(args->fit);
 		}

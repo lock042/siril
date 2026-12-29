@@ -624,19 +624,35 @@ static int undo_push_to(GList **stack, fits *fit, const char *label,
  * no-op entry and never throws away the redo branch.  undo_save_* are
  * prepare + commit in one call for callers that do not need the split. */
 
+GList *undo_get_stack(int dir) {
+	if (!com.uniq)
+		return NULL;
+	return dir == UNDO ? com.uniq->undo_stack : com.uniq->redo_stack;
+}
+
+static void free_stack(GList **stack) {
+	GList *old = *stack;
+	*stack = NULL;
+	g_list_free_full(old, (GDestroyNotify) undo_free_item);
+}
+
 void undo_drop_redo(void) {
-	g_list_free_full(com.redo_stack, (GDestroyNotify) undo_free_item);
-	com.redo_stack = NULL;
+	if (!com.uniq)
+		return;
+	free_stack(&com.uniq->redo_stack);
 	gui_iface.update_menu_state();
 }
 
 void undo_commit(historic *h) {
 	if (!h)
 		return;
+	if (!com.uniq) {	/* the image it was made for is gone */
+		undo_discard(h);
+		return;
+	}
 	/* a new operation invalidates the redo branch */
-	g_list_free_full(com.redo_stack, (GDestroyNotify) undo_free_item);
-	com.redo_stack = NULL;
-	com.undo_stack = g_list_prepend(com.undo_stack, h);
+	free_stack(&com.uniq->redo_stack);
+	com.uniq->undo_stack = g_list_prepend(com.uniq->undo_stack, h);
 	gui_iface.update_menu_state();
 }
 
@@ -1077,17 +1093,17 @@ static int undo_restore(fits *fit, historic *hist) {
 }
 
 gboolean is_undo_available() {
-	return com.undo_stack != NULL;
+	return undo_get_stack(UNDO) != NULL;
 }
 
 gboolean is_redo_available() {
-	return com.redo_stack != NULL;
+	return undo_get_stack(REDO) != NULL;
 }
 
 void undo_tag_top_nde_record(gint64 record_id) {
-	if (!record_id || !com.undo_stack)
+	if (!record_id || !undo_get_stack(UNDO))
 		return;
-	historic *h = com.undo_stack->data;
+	historic *h = com.uniq->undo_stack->data;
 	h->nde_record_id = record_id;
 	/* Convergence C2: the entry's pixel snapshot IS the state just before
 	 * the record — index it so cached-restart resolution (C3) can find it.
@@ -1098,10 +1114,10 @@ void undo_tag_top_nde_record(gint64 record_id) {
 }
 
 void undo_tag_top_nde_record_range(gint64 first_id, gint64 last_id) {
-	if (!first_id || !com.undo_stack)
+	if (!first_id || !undo_get_stack(UNDO))
 		return;
 	undo_tag_top_nde_record(first_id);
-	historic *h = com.undo_stack->data;
+	historic *h = com.uniq->undo_stack->data;
 	h->nde_record_id_last = (last_id != first_id) ? last_id : 0;
 }
 
@@ -1151,8 +1167,8 @@ int undo_save_state_for_layer(fits *fit, gint flis_layer_id,
 }
 
 void undo_set_top_icc(cmsHPROFILE profile, gboolean managed) {
-	if (com.undo_stack)
-		historic_record_icc((historic *)com.undo_stack->data, profile, managed);
+	if (undo_get_stack(UNDO))
+		historic_record_icc((historic *)com.uniq->undo_stack->data, profile, managed);
 }
 
 int undo_save_state_with_icc(fits *fit, cmsHPROFILE pre_icc,
@@ -1193,7 +1209,7 @@ int undo_display_data(int dir) {
 		if (is_undo_available()) {
 			// Avoid any issues with ROI or preview
 			gboolean preview_was_active = gui_iface.is_preview_active();
-			historic *top = (historic *) com.undo_stack->data;
+			historic *top = (historic *) com.uniq->undo_stack->data;
 			/* The ROI is a rectangle, not a buffer, so it survives an undo
 			 * that leaves the geometry alone — there is nothing to
 			 * repopulate.  A geometry change does invalidate it. */
@@ -1231,7 +1247,7 @@ int undo_display_data(int dir) {
 			/* save current state to redo stack before restoring — the
 			 * counterpart must match the popped entry's flavour, or redo
 			 * would restore the wrong aspect / the wrong layers */
-			if (undo_push_counterpart_to(&com.redo_stack, gfit, top)) {
+			if (undo_push_counterpart_to(&com.uniq->redo_stack, gfit, top)) {
 				g_rw_lock_writer_unlock(&gfit->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
 				return 1;
@@ -1241,7 +1257,7 @@ int undo_display_data(int dir) {
 			 * snapshot holds the CURRENT state = the state just AFTER the
 			 * record — index it as POST for cached-restart resolution. */
 			{
-				historic *cp = com.redo_stack->data;
+				historic *cp = com.uniq->redo_stack->data;
 				cp->nde_record_id = top->nde_record_id;
 				cp->nde_record_id_last = top->nde_record_id_last;
 				if (cp->snap && cp->nde_record_id)
@@ -1256,7 +1272,7 @@ int undo_display_data(int dir) {
 			/* pop and restore.  A range-tagged entry (multi-layer op)
 			 * rewinds live_count to before its FIRST record. */
 			gint64 nde_id = top->nde_record_id;
-			com.undo_stack = g_list_remove_link(com.undo_stack, com.undo_stack);
+			com.uniq->undo_stack = g_list_delete_link(com.uniq->undo_stack, com.uniq->undo_stack);
 			undo_restore(gfit, top);
 			undo_free_item(top);
 			nde_history_on_undo(nde_id);
@@ -1306,7 +1322,7 @@ int undo_display_data(int dir) {
 		if (is_redo_available()) {
 			// Avoid any issues with ROI or preview
 			gboolean preview_was_active = gui_iface.is_preview_active();
-			historic *top = (historic *) com.redo_stack->data;
+			historic *top = (historic *) com.uniq->redo_stack->data;
 			/* See UNDO case: the ROI is a rectangle and survives unless the
 			 * geometry changed. */
 			gboolean roi_survives = (gui_iface.roi_is_active()
@@ -1331,7 +1347,7 @@ int undo_display_data(int dir) {
 
 			/* save current state to undo stack before restoring — must
 			 * match the popped entry's flavour (see UNDO case) */
-			if (undo_push_counterpart_to(&com.undo_stack, gfit, top)) {
+			if (undo_push_counterpart_to(&com.uniq->undo_stack, gfit, top)) {
 				g_rw_lock_writer_unlock(&gfit->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
 				return 1;
@@ -1340,7 +1356,7 @@ int undo_display_data(int dir) {
 			 * This counterpart holds the state just BEFORE re-applying the
 			 * record — index it as PRE. */
 			{
-				historic *cp = com.undo_stack->data;
+				historic *cp = com.uniq->undo_stack->data;
 				cp->nde_record_id = top->nde_record_id;
 				cp->nde_record_id_last = top->nde_record_id_last;
 				if (cp->snap && cp->nde_record_id)
@@ -1354,7 +1370,7 @@ int undo_display_data(int dir) {
 			 * advances live_count to include its LAST record. */
 			gint64 nde_id = top->nde_record_id_last ?
 			                top->nde_record_id_last : top->nde_record_id;
-			com.redo_stack = g_list_remove_link(com.redo_stack, com.redo_stack);
+			com.uniq->redo_stack = g_list_delete_link(com.uniq->redo_stack, com.uniq->redo_stack);
 			undo_restore(gfit, top);
 			undo_free_item(top);
 			nde_history_on_redo(nde_id);
@@ -1410,10 +1426,10 @@ gboolean redo_in_thread(gpointer user_data) {
 }
 
 int undo_flush() {
-	g_list_free_full(com.undo_stack, (GDestroyNotify) undo_free_item);
-	com.undo_stack = NULL;
-	g_list_free_full(com.redo_stack, (GDestroyNotify) undo_free_item);
-	com.redo_stack = NULL;
+	if (com.uniq) {
+		free_stack(&com.uniq->undo_stack);
+		free_stack(&com.uniq->redo_stack);
+	}
 	return 0;
 }
 
@@ -1429,7 +1445,7 @@ int undo_flush() {
  *     outside the worker framework (e.g. opacity drag-end) are also safe.
  *   • short-circuit (return 1) when no single image is loaded.
  *   • discard the redo stack (new operation invalidates the redo branch).
- *   • g_list_prepend the new historic entry to com.undo_stack.
+ *   • g_list_prepend the new historic entry to com.uniq->undo_stack.
  *   • call gui_iface.update_menu_state() so the UI's undo button enables.
  *
  * The historic entry's flavour is encoded by which fields are populated:
@@ -2021,8 +2037,8 @@ static void purge_layer_from_stack(GList **stack, gint id) {
 }
 
 void flis_undo_purge_layer(gint item_id) {
-	if (item_id == FLIS_UNDO_LAYER_NONE) return;
-	purge_layer_from_stack(&com.undo_stack, item_id);
-	purge_layer_from_stack(&com.redo_stack, item_id);
+	if (item_id == FLIS_UNDO_LAYER_NONE || !com.uniq) return;
+	purge_layer_from_stack(&com.uniq->undo_stack, item_id);
+	purge_layer_from_stack(&com.uniq->redo_stack, item_id);
 	gui_iface.update_menu_state();
 }

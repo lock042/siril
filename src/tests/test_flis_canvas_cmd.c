@@ -354,7 +354,7 @@ static void crop_undo_redo(gboolean layers) {
 	gint64 before = nde_history_live_count();
 	set_words(layers ? "flis_crop" : "flis_canvas_crop");
 	cr_assert_eq(layers ? process_flis_crop(5) : process_flis_canvas_crop(5), CMD_OK);
-	cr_assert_eq(g_list_length(com.undo_stack), 1u, "one step for the whole document");
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1u, "one step for the whole document");
 	/* base and edge lose pixels, plus the canvas */
 	guint n = layers ? 3 : 1;
 	cr_assert_eq(nde_history_live_count(), before + n);

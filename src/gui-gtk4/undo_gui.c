@@ -21,7 +21,7 @@
 /*
  * GTK4 equivalent of src/gui/undo_gui.c.  Secondary-click (right-click) on
  * the header undo / redo button pops up a list of entries from
- * com.undo_stack / com.redo_stack; activating an entry steps undo/redo
+ * the undo / redo stacks of the image; activating an entry steps undo/redo
  * that many times in one go.
  *
  * Differences from the GTK3 version:
@@ -83,7 +83,7 @@ static void on_undo_popover_row_activated(GtkListBox *box, GtkListBoxRow *row,
 }
 
 static void show_undo_history_popover(GtkWidget *button, int dir) {
-	GList *stack = (dir == UNDO) ? com.undo_stack : com.redo_stack;
+	GList *stack = undo_get_stack(dir);
 	if (!stack) return;
 
 	GtkWidget *popover = gtk_popover_new();

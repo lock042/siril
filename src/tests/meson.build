@@ -238,6 +238,15 @@ if criterion_dep.found()
 
      test('undo_test', undo_exec)
 
+     image_lifetime_exec = executable('test_image_lifetime',
+                           'test_image_lifetime.c',
+                           dependencies : [siril_dep, criterion_dep],
+                           link_args : siril_link_arg,
+                           c_args : siril_c_flag,
+                           cpp_args : siril_cpp_flag)
+
+     test('test_image_lifetime', image_lifetime_exec, suite: 'flis')
+
      if host_machine.system() != 'windows'
           python_protocol_exec = executable('python_protocol_test',
                            'python_protocol_test.c',

@@ -91,7 +91,7 @@ Test(nde_replay, worker_flag_runs_headless_with_no_side_effects) {
 	 * entry inside the algo, which is op behaviour, not worker machinery,
 	 * and is correct for replay: a replayed chain rebuilds HISTORY.) */
 	cr_assert_eq(nde_history_live_count(), 0, "replay must not append records");
-	cr_assert_null(com.undo_stack, "replay must not save undo");
+	cr_assert_null(com.uniq->undo_stack, "replay must not save undo");
 
 	/* the worker freed nothing on the replay path — args is still ours */
 	cr_assert_eq(args->retval, 0);
@@ -117,7 +117,7 @@ Test(nde_replay, worker_flag_reports_hook_failure) {
 	gpointer ret = generic_image_worker(args);
 	cr_assert_neq(GPOINTER_TO_INT(ret), 0, "zero-size crop should fail");
 	cr_assert_eq(nde_history_live_count(), 0);
-	cr_assert_null(com.undo_stack);
+	cr_assert_null(com.uniq->undo_stack);
 
 	free(args);
 	clearfits(f);
@@ -906,7 +906,7 @@ Test(nde_replay, amend_execute_recomputes_pixels_and_log) {
 	/* a fake undo entry that the amend must flush (no meta-undo) */
 	historic *fake = g_new0(historic, 1);
 	fake->mask_fd = -1;   /* snap NULL via g_new0 — no pixels */
-	com.undo_stack = g_list_prepend(com.undo_stack, fake);
+	com.uniq->undo_stack = g_list_prepend(com.uniq->undo_stack, fake);
 
 	/* amend beta 15 → 40 */
 	cr_assert(reserve_thread());
@@ -915,7 +915,7 @@ Test(nde_replay, amend_execute_recomputes_pixels_and_log) {
 			"beta=40;offset=0.0199999996;human=0;clip_mode=1", &err);
 	unreserve_thread();
 	cr_assert(ok, "amend failed: %s", err ? err : "?");
-	cr_assert_null(com.undo_stack, "amend must flush the undo stack");
+	cr_assert_null(com.uniq->undo_stack, "amend must flush the undo stack");
 
 	/* pixels actually changed, and the log carries the new params */
 	size_t n = (size_t)gfit->rx * gfit->ry;
@@ -2164,7 +2164,7 @@ Test(nde_replay, reorder_replays_in_new_order) {
 	clearfits(expected); free(expected);
 
 	/* the undo history was cleared (no meta-undo) */
-	cr_assert_null(com.undo_stack);
+	cr_assert_null(com.uniq->undo_stack);
 
 	/* post-reorder amend with NON-monotonic member ids: amend record 1
 	 * (now the LAST member) — the positional resolver must restart from
@@ -4376,7 +4376,7 @@ static void undo_fixture(fits **f_out, fits **copy_out) {
 	cr_assert_eq(undo_save_state(gfit, "older"), 0);
 	historic *r = NULL;
 	cr_assert_eq(undo_prepare_state(gfit, FLIS_UNDO_LAYER_NONE, "redo", &r), 0);
-	com.redo_stack = g_list_prepend(com.redo_stack, r);
+	com.uniq->redo_stack = g_list_prepend(com.uniq->redo_stack, r);
 	fits *copy = calloc(1, sizeof(fits));
 	copyfits(f, copy, CP_DEEPCOPY | CP_ALLOC, -1);
 	*f_out = f;
@@ -4404,8 +4404,8 @@ Test(nde_replay, undo_save_failure_abort_changes_nothing) {
 	cr_assert_eq(dialog_calls, 1, "the user must be asked");
 	assert_pixels_bit_exact(gfit, copy, "Abort: pixels untouched");
 	cr_assert_eq(nde_history_live_count(), 0, "Abort: no record");
-	cr_assert_eq(g_list_length(com.undo_stack), 1, "Abort: undo stack untouched");
-	cr_assert_eq(g_list_length(com.redo_stack), 1, "Abort: redo stack untouched");
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1, "Abort: undo stack untouched");
+	cr_assert_eq(g_list_length(com.uniq->redo_stack), 1, "Abort: redo stack untouched");
 	undo_teardown(f, copy);
 }
 
@@ -4423,9 +4423,9 @@ Test(nde_replay, undo_save_failure_continue_runs_without_an_entry) {
 	cr_assert(memcmp(gfit->fdata, copy->fdata, 16 * 12 * sizeof(float)) != 0,
 	          "Continue: the op ran");
 	cr_assert_eq(nde_history_live_count(), 1, "Continue: the record is appended");
-	cr_assert_null(com.redo_stack, "Continue: the redo branch no longer applies");
-	cr_assert_eq(g_list_length(com.undo_stack), 1, "Continue: nothing pushed");
-	cr_assert_eq(((historic *)com.undo_stack->data)->nde_record_id, 0,
+	cr_assert_null(com.uniq->redo_stack, "Continue: the redo branch no longer applies");
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1, "Continue: nothing pushed");
+	cr_assert_eq(((historic *)com.uniq->undo_stack->data)->nde_record_id, 0,
 	             "the older entry must not be tagged with the new record");
 	undo_teardown(f, copy);
 }
@@ -4456,7 +4456,7 @@ Test(nde_replay, undo_save_failure_command_does_not_ask) {
 	cr_assert_eq(rc, 0);
 	cr_assert_eq(dialog_calls, 0);
 	cr_assert_eq(nde_history_live_count(), 1);
-	cr_assert_null(com.redo_stack);
+	cr_assert_null(com.uniq->redo_stack);
 	undo_teardown(f, copy);
 }
 
@@ -4468,8 +4468,8 @@ Test(nde_replay, failed_op_leaves_undo_stacks_alone) {
 	struct crop_args *ca = calloc(1, sizeof(*ca));   /* zero area: hook fails */
 	cr_assert_neq(apply_op_interactive(&op_desc_crop, ca), 0);
 	cr_assert_eq(dialog_calls, 0);
-	cr_assert_eq(g_list_length(com.undo_stack), 1);
-	cr_assert_eq(g_list_length(com.redo_stack), 1);
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1);
+	cr_assert_eq(g_list_length(com.uniq->redo_stack), 1);
 	undo_teardown(f, copy);
 }
 
@@ -4479,9 +4479,9 @@ Test(nde_replay, successful_op_commits_the_prepared_entry) {
 	fits *f, *copy;
 	undo_fixture(&f, &copy);
 	cr_assert_eq(apply_op_interactive(&op_desc_asinh, asinh_beta(10.f)), 0);
-	cr_assert_eq(g_list_length(com.undo_stack), 2);
-	cr_assert_null(com.redo_stack);
-	historic *top = com.undo_stack->data;
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 2);
+	cr_assert_null(com.uniq->redo_stack);
+	historic *top = com.uniq->undo_stack->data;
 	cr_assert_eq(top->nde_record_id, nde_history_last_record_for_item(-1));
 	cr_assert(top->history[0] != '\0', "the entry carries the op's label");
 	fits *back = flis_test_make_mono_fits(1, 1, 0.f);
@@ -4582,7 +4582,7 @@ Test(nde_replay, closing_a_plain_image_releases_every_snapshot) {
 	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);
 	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(20.f)), 0);
 	deposit_current(1);
-	cr_assert_not_null(com.undo_stack);
+	cr_assert_not_null(com.uniq->undo_stack);
 	cr_assert(nde_snapstore_total_bytes() > 0);
 
 	close_single_image();

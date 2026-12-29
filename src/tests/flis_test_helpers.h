@@ -29,6 +29,7 @@
 #include <glib/gstdio.h>
 
 #include "core/siril.h"
+#include "core/undo.h"
 #include "io/flis_compose.h"
 #include "io/image_format_fits.h"
 #include "io/image_format_flis.h"
@@ -59,6 +60,7 @@ static inline void flis_test_cleanup_com(void) {
 	 * reaching that call still leaves the global clean for the next test. */
 	gfit = NULL;
 	if (com.uniq) {
+		undo_flush();
 		if (com.uniq->layers) flis_free_layers(com.uniq);
 		if (com.uniq->groups) flis_free_groups(com.uniq);
 		g_free(com.uniq->filename);

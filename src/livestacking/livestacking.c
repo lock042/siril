@@ -25,11 +25,14 @@
 #include <sys/time.h>
 
 #include "core/gui_iface.h"
+#include "core/nde/nde_history.h"
+#include "core/nde/nde_replay.h"
 #include "core/preprocess.h"
 #include "core/processing.h"
 #include "core/proto.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
+#include "core/undo.h"
 #include "io/conversion.h"
 #include "io/FITS_symlink.h"
 #include "io/image_format_fits.h"
@@ -838,6 +841,15 @@ static gpointer live_stacker(gpointer arg) {
 			/* Update display */
 			clearfits(gfit);
 			memcpy(gfit, &stackparam.result, sizeof(fits));
+			/* The image remains the same document but gets new pixels, which
+			 * neither its undo states nor its history lead to */
+			nde_amend_preview_discard();
+			undo_flush();
+			nde_history_attach(NULL);
+			gchar *origin = g_strdup_printf(ngettext("Stacked %d image", "Stacked %d images",
+						number_of_images_stacked + 1), number_of_images_stacked + 1);
+			nde_capture_image_origin("stack", "", origin);
+			g_free(origin);
 			if (first_stacking_result) {
 				/* number of channels may have changed */
 				com.seq.current = RESULT_IMAGE;

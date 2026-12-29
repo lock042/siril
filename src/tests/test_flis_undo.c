@@ -16,8 +16,8 @@
  *     immediately without pushing anything to the stack
  *   - the GUI-mode push path: undo_save_flis_layer_props /
  *     undo_save_flis_lmask / undo_save_flis_layer_reorder /
- *     undo_save_flis_multi_layer_props all add to com.undo_stack and
- *     clear com.redo_stack
+ *     undo_save_flis_multi_layer_props all add to com.uniq->undo_stack and
+ *     clear com.uniq->redo_stack
  *   - flis_undo_purge_layer removes entries belonging to the deleted
  *     layer from both stacks
  *   - compound (multi-layer) entries shrink in place when one of their
@@ -57,20 +57,20 @@ TestSuite(flis_undo_gui,      .init = setup_gui_mode,      .fini = flis_test_cle
 Test(flis_undo_headless, props_save_is_noop_when_script) {
 	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "x");
 	cr_assert_eq(undo_save_flis_layer_props(l, "test"), 0);
-	cr_assert_null(com.undo_stack, "headless save must not push to undo_stack");
+	cr_assert_null(com.uniq->undo_stack, "headless save must not push to undo_stack");
 }
 
 Test(flis_undo_headless, lmask_save_is_noop_when_script) {
 	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "x");
 	cr_assert_eq(undo_save_flis_lmask(l, "test"), 0);
-	cr_assert_null(com.undo_stack);
+	cr_assert_null(com.uniq->undo_stack);
 }
 
 Test(flis_undo_headless, reorder_save_is_noop_when_script) {
 	flis_layer_t *a = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.0f), "a");
 	flis_layer_t *b = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 1.0f), "b");
 	cr_assert_eq(undo_save_flis_layer_reorder(a, b, "test"), 0);
-	cr_assert_null(com.undo_stack);
+	cr_assert_null(com.uniq->undo_stack);
 }
 
 Test(flis_undo_headless, multi_layer_save_is_noop_when_script) {
@@ -79,7 +79,7 @@ Test(flis_undo_headless, multi_layer_save_is_noop_when_script) {
 	GSList *layers = g_slist_append(NULL, a);
 	layers = g_slist_append(layers, b);
 	cr_assert_eq(undo_save_flis_multi_layer_props(layers, "test"), 0);
-	cr_assert_null(com.undo_stack);
+	cr_assert_null(com.uniq->undo_stack);
 	g_slist_free(layers);
 }
 
@@ -88,8 +88,8 @@ Test(flis_undo_headless, multi_layer_save_is_noop_when_script) {
 Test(flis_undo_gui, props_save_pushes_one_entry) {
 	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "x");
 	cr_assert_eq(undo_save_flis_layer_props(l, "change opacity"), 0);
-	cr_assert_eq(g_list_length(com.undo_stack), 1);
-	historic *h = (historic *)com.undo_stack->data;
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1);
+	historic *h = (historic *)com.uniq->undo_stack->data;
 	cr_assert_not_null(h->layer_props);
 	cr_assert_eq(h->flis_layer_id, l->item_id);
 	cr_assert_str_eq(h->history, "change opacity");
@@ -102,12 +102,12 @@ Test(flis_undo_gui, save_clears_redo_stack) {
 	 * would try to g_close(0) and emit a GLib warning). */
 	historic *fake = g_new0(historic, 1);
 	fake->mask_fd = -1;   /* snap NULL via g_new0 — no pixels */
-	com.redo_stack = g_list_prepend(com.redo_stack, fake);
-	cr_assert_eq(g_list_length(com.redo_stack), 1);
+	com.uniq->redo_stack = g_list_prepend(com.uniq->redo_stack, fake);
+	cr_assert_eq(g_list_length(com.uniq->redo_stack), 1);
 
 	cr_assert_eq(undo_save_flis_layer_props(l, "x"), 0);
-	cr_assert_null(com.redo_stack, "new save must invalidate redo branch");
-	cr_assert_eq(g_list_length(com.undo_stack), 1);
+	cr_assert_null(com.uniq->redo_stack, "new save must invalidate redo branch");
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1);
 }
 
 Test(flis_undo_gui, reorder_save_records_both_layers) {
@@ -116,7 +116,7 @@ Test(flis_undo_gui, reorder_save_records_both_layers) {
 	gint a_order = a->layer_order;
 	gint b_order = b->layer_order;
 	cr_assert_eq(undo_save_flis_layer_reorder(a, b, "swap"), 0);
-	historic *h = (historic *)com.undo_stack->data;
+	historic *h = (historic *)com.uniq->undo_stack->data;
 	cr_assert_eq(h->reorder_layer_a_id, a->item_id);
 	cr_assert_eq(h->reorder_layer_a_order, a_order);
 	cr_assert_eq(h->reorder_layer_b_id, b->item_id);
@@ -132,7 +132,7 @@ Test(flis_undo_gui, multi_layer_props_save_holds_one_entry_per_layer) {
 	layers = g_slist_append(layers, c);
 
 	cr_assert_eq(undo_save_flis_multi_layer_props(layers, "group drag"), 0);
-	historic *h = (historic *)com.undo_stack->data;
+	historic *h = (historic *)com.uniq->undo_stack->data;
 	cr_assert_eq(h->n_multi_entries, 3);
 	cr_assert_eq(h->multi_entries[0].flis_layer_id, a->item_id);
 	cr_assert_eq(h->multi_entries[1].flis_layer_id, b->item_id);
@@ -154,12 +154,12 @@ Test(flis_undo_gui, purge_removes_matching_single_entries) {
 	/* Two undo entries: one for a, one for b */
 	undo_save_flis_layer_props(a, "change a");
 	undo_save_flis_layer_props(b, "change b");
-	cr_assert_eq(g_list_length(com.undo_stack), 2);
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 2);
 
 	flis_undo_purge_layer(b->item_id);
-	cr_assert_eq(g_list_length(com.undo_stack), 1,
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1,
 	             "purge must remove the entry pointing at b");
-	historic *survivor = (historic *)com.undo_stack->data;
+	historic *survivor = (historic *)com.uniq->undo_stack->data;
 	cr_assert_eq(survivor->flis_layer_id, a->item_id,
 	             "surviving entry must belong to a");
 }
@@ -174,11 +174,11 @@ Test(flis_undo_gui, purge_compacts_compound_entries) {
 	undo_save_flis_multi_layer_props(layers, "group drag");
 	g_slist_free(layers);
 
-	historic *h = (historic *)com.undo_stack->data;
+	historic *h = (historic *)com.uniq->undo_stack->data;
 	cr_assert_eq(h->n_multi_entries, 3);
 
 	flis_undo_purge_layer(b->item_id);
-	cr_assert_eq(g_list_length(com.undo_stack), 1,
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1,
 	             "compound entry should survive (still has a and c)");
 	cr_assert_eq(h->n_multi_entries, 2,
 	             "compound entry should shrink from 3 to 2");
@@ -197,10 +197,10 @@ Test(flis_undo_gui, purge_drops_compound_when_all_match) {
 
 	/* Purge both layers in turn */
 	flis_undo_purge_layer(a->item_id);
-	cr_assert_eq(g_list_length(com.undo_stack), 1,
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1,
 	             "still 1 entry — compound has b left");
 	flis_undo_purge_layer(b->item_id);
-	cr_assert_null(com.undo_stack,
+	cr_assert_null(com.uniq->undo_stack,
 	               "compound entry should be removed once all sub-entries match");
 }
 
@@ -210,24 +210,24 @@ Test(flis_undo_gui, purge_walks_both_stacks) {
 	undo_save_flis_layer_props(a, "step2");
 
 	/* Manually move one entry from undo to redo */
-	historic *moved = (historic *)com.undo_stack->data;
-	com.undo_stack = g_list_remove(com.undo_stack, moved);
-	com.redo_stack = g_list_prepend(com.redo_stack, moved);
-	cr_assert_eq(g_list_length(com.undo_stack), 1);
-	cr_assert_eq(g_list_length(com.redo_stack), 1);
+	historic *moved = (historic *)com.uniq->undo_stack->data;
+	com.uniq->undo_stack = g_list_remove(com.uniq->undo_stack, moved);
+	com.uniq->redo_stack = g_list_prepend(com.uniq->redo_stack, moved);
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1);
+	cr_assert_eq(g_list_length(com.uniq->redo_stack), 1);
 
 	flis_undo_purge_layer(a->item_id);
-	cr_assert_null(com.undo_stack, "undo entries for a should be gone");
-	cr_assert_null(com.redo_stack, "redo entries for a should be gone");
+	cr_assert_null(com.uniq->undo_stack, "undo entries for a should be gone");
+	cr_assert_null(com.uniq->redo_stack, "redo entries for a should be gone");
 }
 
 Test(flis_undo_gui, purge_with_layer_none_is_noop) {
 	flis_layer_t *a = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.0f), "a");
 	undo_save_flis_layer_props(a, "step1");
-	cr_assert_eq(g_list_length(com.undo_stack), 1);
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1);
 
 	flis_undo_purge_layer(FLIS_UNDO_LAYER_NONE);
-	cr_assert_eq(g_list_length(com.undo_stack), 1,
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1,
 	             "purge with sentinel must touch nothing");
 }
 
@@ -249,8 +249,8 @@ Test(flis_undo_gui, props_undo_redo_round_trip) {
 	cr_assert_eq(undo_display_data(UNDO), 0);
 	cr_assert_float_eq(l->opacity, 0.3f, 1e-6, "undo must restore the property");
 
-	cr_assert_eq(g_list_length(com.redo_stack), 1);
-	historic *h = (historic *)com.redo_stack->data;
+	cr_assert_eq(g_list_length(com.uniq->redo_stack), 1);
+	historic *h = (historic *)com.uniq->redo_stack->data;
 	cr_assert_not_null(h->layer_props,
 	                   "redo counterpart must be props-flavoured, not a pixel snapshot");
 	cr_assert_null(h->snap, "props counterpart must not carry a pixel snapshot");
@@ -258,7 +258,7 @@ Test(flis_undo_gui, props_undo_redo_round_trip) {
 	cr_assert_eq(undo_display_data(REDO), 0);
 	cr_assert_float_eq(l->opacity, 0.9f, 1e-6, "redo must reapply the property change");
 	/* And the undo stack got a fresh props counterpart for another undo. */
-	cr_assert_eq(g_list_length(com.undo_stack), 1);
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1);
 	cr_assert_eq(undo_display_data(UNDO), 0);
 	cr_assert_float_eq(l->opacity, 0.3f, 1e-6, "second undo must work after redo");
 }
@@ -274,8 +274,8 @@ Test(flis_undo_gui, plain_undo_restores_into_saved_layer) {
 	uniq_set_active_layer(com.uniq, 0);   /* a active, gfit = a->fit */
 
 	cr_assert_eq(undo_save_state(gfit, "stretch"), 0);
-	cr_assert_eq(g_list_length(com.undo_stack), 1);
-	historic *h = (historic *)com.undo_stack->data;
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1);
+	historic *h = (historic *)com.uniq->undo_stack->data;
 	cr_assert_eq(h->flis_layer_id, a->item_id,
 	             "plain entry must record the layer it was saved from");
 
@@ -293,8 +293,8 @@ Test(flis_undo_gui, plain_undo_restores_into_saved_layer) {
 	cr_assert_eq(b->fit->rx, 6u, "active layer must not be resized by the restore");
 
 	/* Redo counterpart must also target layer a. */
-	cr_assert_eq(g_list_length(com.redo_stack), 1);
-	historic *r = (historic *)com.redo_stack->data;
+	cr_assert_eq(g_list_length(com.uniq->redo_stack), 1);
+	historic *r = (historic *)com.uniq->redo_stack->data;
 	cr_assert_eq(r->flis_layer_id, a->item_id);
 	cr_assert_eq(undo_display_data(REDO), 0);
 	cr_assert_float_eq(a->fit->fdata[0], 0.6f, 1e-6, "redo must reapply into layer a");
@@ -319,8 +319,8 @@ Test(flis_undo_gui, snapshot_undo_restores_into_captured_layer) {
 	clearfits(snap);
 	free(snap);
 
-	cr_assert_eq(g_list_length(com.undo_stack), 1);
-	historic *h = (historic *)com.undo_stack->data;
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1);
+	historic *h = (historic *)com.uniq->undo_stack->data;
 	cr_assert_eq(h->flis_layer_id, a->item_id,
 	             "explicit-id save must attribute the entry to the captured layer");
 
@@ -336,8 +336,8 @@ Test(flis_undo_gui, snapshot_undo_restores_into_captured_layer) {
 	                   "undo must not clobber the now-active layer");
 	cr_assert_eq(b->fit->rx, 6u);
 
-	cr_assert_eq(g_list_length(com.redo_stack), 1);
-	historic *r = (historic *)com.redo_stack->data;
+	cr_assert_eq(g_list_length(com.uniq->redo_stack), 1);
+	historic *r = (historic *)com.uniq->redo_stack->data;
 	cr_assert_eq(r->flis_layer_id, a->item_id);
 	cr_assert_eq(undo_display_data(REDO), 0);
 	cr_assert_float_eq(a->fit->fdata[0], 0.6f, 1e-6, "redo must reapply into layer a");
@@ -361,8 +361,8 @@ Test(flis_undo_gui, pmask_undo_restores_into_saved_layer) {
 		((uint8_t *)a->fit->mask->data)[i] = 0x40;
 
 	cr_assert_eq(undo_save_processing_mask(a->fit, "mask op"), 0);
-	cr_assert_eq(g_list_length(com.undo_stack), 1);
-	historic *h = (historic *)com.undo_stack->data;
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1);
+	historic *h = (historic *)com.uniq->undo_stack->data;
 	cr_assert_eq(h->flis_layer_id, a->item_id,
 	             "pmask entry must record the layer it was saved from");
 
@@ -391,7 +391,7 @@ Test(flis_undo_gui, nde_tag_top_entry) {
 	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "x");
 	undo_tag_top_nde_record(7);           /* empty stack: no-op, no crash */
 	cr_assert_eq(undo_save_flis_layer_props(l, "op"), 0);
-	historic *top = (historic *)com.undo_stack->data;
+	historic *top = (historic *)com.uniq->undo_stack->data;
 	cr_assert_eq(top->nde_record_id, 0, "fresh entries start uncoupled");
 	undo_tag_top_nde_record(0);           /* id 0: no-op */
 	cr_assert_eq(top->nde_record_id, 0);
@@ -416,7 +416,7 @@ Test(flis_undo_gui, nde_undo_redo_moves_live_count) {
 	cr_assert_eq(undo_display_data(UNDO), 0);
 	cr_assert_eq(nde_history_live_count(), 1, "undo must retire the coupled record");
 	/* the counterpart pushed to the redo stack inherited the coupling */
-	cr_assert_eq(((historic *)com.redo_stack->data)->nde_record_id, id2);
+	cr_assert_eq(((historic *)com.uniq->redo_stack->data)->nde_record_id, id2);
 
 	cr_assert_eq(undo_display_data(REDO), 0);
 	cr_assert_eq(nde_history_live_count(), 2, "redo must revive the coupled record");

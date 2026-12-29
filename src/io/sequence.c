@@ -675,7 +675,6 @@ int seq_load_image(sequence *seq, int index, gboolean load_it) {
 	cleanup_annotation_catalogues(FALSE);
 	clear_stars_list(TRUE);
 	gui_iface.invalidate_histogram();
-	undo_flush();
 	close_single_image();
 	/* close_single_image() above no-ops while a sequence is loaded (its
 	 * guard returns early), so it won't release a single-image overlay left
@@ -685,17 +684,17 @@ int seq_load_image(sequence *seq, int index, gboolean load_it) {
 	 * stays true and display_filename() keeps showing "REFERENCE IMAGE"
 	 * instead of the frame we're loading. com.uniq is normally NULL during
 	 * sequence navigation, so this only fires for that overlay case
-	 * (com.uniq->fit aliases gfit and is not owned, so it is not freed). */
-	if (com.uniq) {
-		free(com.uniq->filename);
-		free(com.uniq->comment);
-		free(com.uniq);
-		com.uniq = NULL;
-	}
-	/* Quiesce the materialise pool before the writer lock: with a large
-	 * frame on display its reader-locked tile fills would starve this
-	 * writer (writer-starvation protocol, gui_iface_impl.c). */
+	 * (com.uniq->fit aliases gfit and is not owned, so it is not freed).
+	 * The overlay may have been made a FLIS since, whose layers the display
+	 * must have finished with. */
 	gui_iface.set_suppress_redraws(TRUE);
+	if (com.uniq) {
+		gui_iface.drain_tile_workers();
+		release_current_single();
+	}
+	/* Redraws are also suppressed to quiesce the materialise pool before the
+	 * writer lock: with a large frame on display its reader-locked tile fills
+	 * would starve this writer (writer-starvation protocol, gui_iface_impl.c). */
 	g_rw_lock_writer_lock(&gfit->rwlock);
 	clearfits(gfit);
 	if (seq->current == SCALED_IMAGE) {
@@ -1730,14 +1729,6 @@ void free_sequence(sequence *seq, gboolean free_seq_too) {
 		//	clearfits(seq->internal_fits[j]);
 		free(seq->internal_fits);
 	}
-	/* Here this is a bit tricky. An internal sequence is a single image. So some
-	 * processes like RGB alignment could free sequences and load it again: we need
-	 * to keep undo history.
-	 * In the case of a standard sequence, loading a new sequence MUST remove all
-	 * undo history.
-	 */
-	if (seq->type != SEQ_INTERNAL)
-		undo_flush();
 
 	for (j = 0; j < MAX_SEQPSF && seq->photometry[j]; j++) {
 		free_photometry_set(seq, j);

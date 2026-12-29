@@ -2354,7 +2354,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 					total_length += strlen(str) + 1;  // +1 to account for the null terminator
 				}
 			}
-			for (GList *l = com.undo_stack; l; l = l->next) {
+			for (GList *l = undo_get_stack(UNDO); l; l = l->next) {
 				historic *h = (historic *)l->data;
 				if (h->history[0] != '\0')
 					total_length += strlen(h->history) + 1;
@@ -2369,7 +2369,7 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 					ptr += len;
 				}
 			}
-			for (GList *l = com.undo_stack; l; l = l->next) {
+			for (GList *l = undo_get_stack(UNDO); l; l = l->next) {
 				historic *h = (historic *)l->data;
 				if (h->history[0] != '\0') {
 					size_t len = strlen(h->history) + 1;

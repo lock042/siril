@@ -3389,8 +3389,10 @@ int load_flis(const gchar *filename) {
      * ---------------------------------------------------------------- */
     if (!com.uniq)
         com.uniq = g_new0(single, 1);
-    else
+    else {
+        undo_flush();	/* those states are of the layers being replaced */
         flis_free_layers(com.uniq);
+    }
 
     g_free(com.uniq->filename);
     com.uniq->filename  = g_strdup(filename);

@@ -148,10 +148,12 @@ gpointer stack_function_handler(gpointer p) {
 		if (args->upscale_at_stacking)
 			com.seq.current = SCALED_IMAGE;
 		else com.seq.current = RESULT_IMAGE;
-		/* Warning: the previous com.uniq is not freed, but calling
-		 * close_single_image() will close everything before reopening it,
-		 * which is quite slow */
-		com.uniq = calloc(1, sizeof(single));
+		/* The image that was open, often the previous stacking result, goes
+		 * with its undo states and its history.  close_single_image() would
+		 * also close and reopen everything in the GUI, which is quite slow */
+		reset_current_single();
+		if (!com.uniq)
+			com.uniq = calloc(1, sizeof(single));
 		com.uniq->comment = strdup(_("Stacking result image"));
 		com.uniq->chans = gfit->naxes[2];
 		com.uniq->fit = gfit;
