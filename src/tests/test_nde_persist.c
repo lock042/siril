@@ -376,6 +376,94 @@ Test(nde_persist, tampered_layer_pixels_set_stale) {
 	cr_assert(nde_history_is_stale(), "externally modified pixels must mark the history stale");
 }
 
+static void reload(void) {
+	flis_free_layers(com.uniq);
+	nde_history_attach(NULL);
+	cr_assert_eq(load_flis(tmppath), 0);
+}
+
+/* The number of @key cards in the layer HDU (3: no ICC profile) */
+static int count_cards(const char *key) {
+	int status = 0, nkeys = 0, count = 0;
+	fitsfile *fptr = NULL;
+	fits_open_diskfile(&fptr, tmppath, READONLY, &status);
+	fits_movabs_hdu(fptr, 3, NULL, &status);
+	fits_get_hdrspace(fptr, &nkeys, NULL, &status);
+	for (int i = 1; i <= nkeys; i++) {
+		char name[FLEN_KEYWORD], value[FLEN_VALUE];
+		fits_read_keyn(fptr, i, name, value, NULL, &status);
+		count += !strcmp(name, key);
+	}
+	fits_close_file(fptr, &status);
+	cr_assert_eq(status, 0);
+	return count;
+}
+
+Test(nde_persist, a_second_session_is_not_an_outside_edit) {
+	flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.25f), "base");
+	append_full("a.a", 1, NULL, "a", NDE_TIER_B, NDE_SCOPE_LAYER, -1, FALSE);
+	cr_assert_eq(save_flis(tmppath), 0);
+	for (int session = 0; session < 3; session++) {
+		reload();
+		cr_assert(!nde_history_is_stale(), "session %d", session);
+		flis_layer_t *l = com.uniq->layers->data;
+		l->fit->fdata[5] += 0.125f;
+		cr_assert_eq(save_flis(tmppath), 0);
+	}
+	reload();
+	cr_assert(!nde_history_is_stale());
+	const char *keys[] = { "FLIS_ID", "FLIS_TYPE", "EXTNAME", "PIXHASH" };
+	for (int i = 0; i < 4; i++)
+		cr_assert_eq(count_cards(keys[i]), 1, "%s", keys[i]);
+}
+
+/* What builds without that fix wrote: the cards of the previous session, with
+ * the hash of its pixels, before the ones of the last save */
+static void insert_old_cards(gboolean delete_new_hash, gboolean change_pixel) {
+	int status = 0;
+	fitsfile *fptr = NULL;
+	char card[FLEN_CARD];
+	fits_open_diskfile(&fptr, tmppath, READWRITE, &status);
+	fits_movabs_hdu(fptr, 3, NULL, &status);
+	if (delete_new_hash)
+		fits_delete_key(fptr, "PIXHASH", &status);
+	fits_read_card(fptr, "FLIS_ID", card, &status);
+	int nkeys, pos;
+	fits_get_hdrpos(fptr, &nkeys, &pos, &status);
+	fits_insert_record(fptr, pos - 1, card, &status);
+	fits_insert_record(fptr, pos, "PIXHASH = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'", &status);
+	if (change_pixel) {
+		float poked = 0.75f;
+		fits_write_img(fptr, TFLOAT, 1, 1, &poked, &status);
+	}
+	fits_close_file(fptr, &status);
+	cr_assert_eq(status, 0);
+	cr_assert_eq(count_cards("PIXHASH"), delete_new_hash ? 1 : 2);
+}
+
+Test(nde_persist, files_with_the_hash_of_an_earlier_session_recover) {
+	flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.25f), "base");
+	append_full("a.a", 1, NULL, "a", NDE_TIER_B, NDE_SCOPE_LAYER, -1, FALSE);
+
+	cr_assert_eq(save_flis(tmppath), 0);
+	insert_old_cards(FALSE, FALSE);
+	reload();
+	cr_assert(!nde_history_is_stale(), "the last hash is right");
+	/* and the next save cleans it */
+	cr_assert_eq(save_flis(tmppath), 0);
+	cr_assert_eq(count_cards("PIXHASH"), 1);
+
+	insert_old_cards(FALSE, TRUE);
+	reload();
+	cr_assert(nde_history_is_stale(), "a real outside change must still be seen");
+
+	/* a compressed save writes no hash, the old one says nothing */
+	cr_assert_eq(save_flis(tmppath), 0);
+	insert_old_cards(TRUE, FALSE);
+	reload();
+	cr_assert(!nde_history_is_stale());
+}
+
 /* The layers follow the compression settings while the baselines are always
  * lossless, and cfitsio mixes them up when one handle reads both.  Two layers
  * and masks, as the first image read may be right and the next one not. */

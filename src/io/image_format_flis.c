@@ -900,6 +900,29 @@ static gchar *flis_pixel_sha256(const fits *f) {
     return hex;
 }
 
+/*
+ * The PIXHASH that the last save wrote in @fptr's current HDU.  The first
+ * builds with a history repeated the FLIS keywords of the file the layer had been
+ * loaded from, with the hash of the old pixels, then wrote their own.  So only
+ * a hash that follows the last FLIS_ID counts: there is none if that save was
+ * compressed.  Returns FALSE if there is none.
+ */
+static gboolean read_pixhash(fitsfile *fptr, char *hash) {
+    int status = 0, nkeys = 0;
+    gboolean found = FALSE;
+    fits_get_hdrspace(fptr, &nkeys, NULL, &status);
+    for (int i = 1; i <= nkeys && !status; i++) {
+        char name[FLEN_KEYWORD], value[FLEN_VALUE];
+        if (fits_read_keyn(fptr, i, name, value, NULL, &status))
+            break;
+        if (!strcmp(name, "FLIS_ID"))
+            found = FALSE;
+        else if (!strcmp(name, "PIXHASH"))
+            found = sscanf(value, "'%70[0-9a-fA-F]", hash) == 1;
+    }
+    return found;
+}
+
 static int write_layer_hdu(fitsfile *fptr, flis_layer_t *layer) {
     int status = 0;
     fits *f = layer->fit;
@@ -934,7 +957,8 @@ static int write_layer_hdu(fitsfile *fptr, flis_layer_t *layer) {
     const char *name = layer->layer_name ? layer->layer_name : "Layer";
     fits_write_key(fptr, TINT,    "FLIS_ID",   &flis_id,        "FLIS item ID",          &status);
     fits_write_key(fptr, TSTRING, "FLIS_TYPE", FLIS_TYPE_LAYER, "FLIS HDU type",         &status);
-    fits_write_key(fptr, TSTRING, "EXTNAME",   (void *)name,    "Extension name",        &status);
+    /* the image may come with an EXTNAME of its own */
+    fits_update_key(fptr, TSTRING, "EXTNAME",  (void *)name,    "Extension name",        &status);
 
     /* PIXHASH external-edit check (nde sketch §14.4).  Skipped under tile
      * compression: float quantisation is lossy, so the loaded buffer would
@@ -3321,8 +3345,7 @@ int load_flis(const gchar *filename) {
             int s2 = 0;
             char stored_hash[FLEN_VALUE] = { 0 };
             fits_movabs_hdu(fptr, row->hdu_index, NULL, &s2);
-            fits_read_key(fptr, TSTRING, "PIXHASH", stored_hash, NULL, &s2);
-            if (!s2 && stored_hash[0]) {
+            if (!s2 && read_pixhash(fptr, stored_hash)) {
                 nde_hash_present++;
                 gchar *actual = flis_pixel_sha256(f);
                 if (!actual || g_ascii_strcasecmp(actual, stored_hash))
