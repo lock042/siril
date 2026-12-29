@@ -590,21 +590,13 @@ static gboolean end_convert(gpointer p) {
 		// load the sequence unless it's in another directory
 		char *converted_seqname = NULL;
 		if (!string_is_a_path(args->destroot)) {
-			if (args->output_type != SEQ_REGULAR) {
-				int extidx = get_extension_index(args->destroot);
-				if (extidx > 0 && extidx < INT_MAX - 5) {
-					converted_seqname = malloc(extidx + 5);
-					strncpy(converted_seqname, args->destroot, extidx);
-					strcpy(converted_seqname+extidx, ".seq");
-				} else {
-					converted_seqname = strdup(args->destroot);
-				}
-			} else {
-				converted_seqname = strdup(args->destroot);
-			}
+			// destroot has no extension for SER and FITSEQ, normalize_seqname() removed it
+			if (args->output_type != SEQ_REGULAR)
+				converted_seqname = g_strdup_printf("%s.seq", args->destroot);
+			else converted_seqname = g_strdup(args->destroot);
 		}
 		if (converted_seqname) {
-			gboolean seqfilecreated = create_one_seq(args->destroot, args->output_type); // this forces creating the .seq file (#1519)
+			gboolean seqfilecreated = create_one_seq(converted_seqname, args->output_type); // this forces creating the .seq file (#1519)
 			if (!seqfilecreated) { // just a fallback
 				check_seq();
 			}
@@ -612,7 +604,7 @@ static gboolean end_convert(gpointer p) {
 				update_sequences_list(converted_seqname);
 			}
 		}
-		free(converted_seqname);
+		g_free(converted_seqname);
 	}
 
 	gui_iface.set_progress(PROGRESS_DONE, PROGRESS_TEXT_RESET);
