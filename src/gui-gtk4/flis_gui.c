@@ -4215,6 +4215,16 @@ static void refresh_panel(void) {
 	 * A pending "select the newly added layer" request overrides the
 	 * restore: the add/duplicate hooks make the new layer ACTIVE, so
 	 * selecting the active layer's row lands on it. */
+	if (prev_sel->len == 1) {
+		/* One selected layer is the active one.  If a script or a command
+		 * has made another one active, the selection follows: a click on the
+		 * row that is still selected would do nothing. */
+		const gint *pair = &g_array_index(prev_sel, gint, 0);
+		const flis_layer_t *act = flis_active_layer();
+		if (act && pair[0] == FLIS_ROW_KIND_LAYER && pair[1] != act->item_id
+				&& flis_layer_get_by_id(pair[1]))
+			pending_select_new_layer = TRUE;
+	}
 	if (pending_select_new_layer) {
 		pending_select_new_layer = FALSE;
 		flis_layer_t *act = flis_active_layer();
