@@ -26,7 +26,7 @@ int seq_read_frame_date(sequence *seq, int index, GDateTime **dt, double *jdt);
 int	seq_read_frame_part(sequence *seq, int layer, int index, fits *dest, const rectangle *area, gboolean do_photometry, int thread_id);
 int	seq_load_image(sequence *seq, int index, gboolean load_it);
 int	seq_load_image_or_ref(sequence *seq, int index);
-int	seq_refuse_flis_frame(sequence *seq, int index);
+gboolean seq_frame_is_flis(sequence *seq, int index);
 gboolean seq_load_image_in_thread(gpointer user_data);
 int64_t seq_compute_size(sequence *seq, int nb_frames, data_type type);
 gboolean check_if_seq_exist(gchar *name, gboolean name_is_base);

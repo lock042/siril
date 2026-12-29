@@ -526,7 +526,6 @@ struct sequ {
 	int previewW[PREVIEW_NB], previewH[PREVIEW_NB];	// 0 is uninitialized value
 
 	gboolean needs_saving;	// a dirty flag for the sequence, avoid saving it too often
-	int nb_removed;		// images removed when it was opened, those after them were renumbered
 	gboolean reg_invalidated; // a flag to detect if regframe can be plotted
 
 	psf_star **photometry[MAX_SEQPSF+1];// psf for multiple stars for all images

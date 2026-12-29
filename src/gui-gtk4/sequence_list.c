@@ -886,15 +886,6 @@ void fill_sequence_list(sequence *seq, int layer, gboolean as_idle) {
 	else fill_sequence_list_idle(args);
 }
 
-/* when images were removed from the sequence, or to select the current one again */
-void sequence_list_refresh() {
-	sequence_list_init_statics();
-	cached_real_index = -1;
-	int layer = gtk_drop_down_get_selected(seqlist_dialog_combo);
-	fill_sequence_list(&com.seq, layer >= 0 && layer < com.seq.nb_layers ? layer : 0, FALSE);
-	display_status();
-}
-
 static gboolean fill_sequence_list_idle(gpointer p) {
 	int i;
 	struct _seq_list *args = (struct _seq_list *)p;
@@ -1226,6 +1217,21 @@ try_load: ;
 		update_reg_interface(FALSE);
 		redraw(REDRAW_OVERLAY);
 	}
+}
+
+/* The image was selected but is not displayed: shows if it is included, and selects the
+ * current one again if it was selected in the list */
+void sequence_list_frame_refused(int index) {
+	sequence_list_init_statics();
+	if (!seq_selection) return;
+	sequence_list_change_selection_index(index, index);
+	sequence_list_change_reference();
+	GtkBitset *bs = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(seq_selection));
+	gboolean selected = gtk_bitset_get_size(bs) == 1 &&
+		get_image_index_from_position(gtk_bitset_get_nth(bs, 0)) == index;
+	gtk_bitset_unref(bs);
+	if (selected)
+		sequence_list_select_row_from_index(com.seq.current, FALSE);
 }
 
 void update_icons_sequence_list(gboolean is_dark) {

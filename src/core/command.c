@@ -6058,15 +6058,6 @@ int process_set_photometry(int nb) {
 	return CMD_OK;
 }
 
-/* An image number given by the user may not be the one that was meant if images were
- * removed from the sequence when it was loaded for the command */
-static gboolean images_were_renumbered(const sequence *seq) {
-	if (!seq->nb_removed || seq == &com.seq)
-		return FALSE;
-	siril_log_error(_("The images of sequence %s have new numbers, check them and run the command again\n"), seq->seqname);
-	return TRUE;
-}
-
 int process_set_ref(int nb) {
 	sequence *seq = load_sequence(word[1], NULL);
 	gchar *end;
@@ -6083,16 +6074,7 @@ int process_set_ref(int nb) {
 		siril_log_message(_("The reference image must be set between 1 and %d\n"), seq->number);
 		return CMD_ARG_ERROR;
 	}
-	if (images_were_renumbered(seq)) {
-		free_sequence(seq, TRUE);
-		return CMD_GENERIC_ERROR;
-	}
-
-	/* a FLIS cannot be the reference: it is removed from the sequence when it is loaded.
-	 * From a script the image is not loaded, its header has to be tested on purpose */
-	int retval = seq == &com.seq && !com.script ? seq_load_image(&com.seq, n, TRUE) :
-		seq_refuse_flis_frame(seq, n);
-	if (retval == FITS_IS_FLIS) {
+	if (seq_frame_is_flis(seq, n)) {
 		if (seq != &com.seq)
 			free_sequence(seq, TRUE);
 		return CMD_GENERIC_ERROR;
@@ -6107,9 +6089,7 @@ int process_set_ref(int nb) {
 	writeseqfile(seq);
 	if (check_seq_is_comseq(seq)) {
 		fix_selnum(&com.seq, FALSE);
-		if (com.script)
-			seq_load_image(&com.seq, n, TRUE);
-		else gui_iface.adjust_refimage(n);	// already loaded above
+		seq_load_image(&com.seq, n, TRUE);
 		gui_iface.update_stack_interface(TRUE);
 		gui_iface.update_reg_interface(FALSE);
 		gui_iface.adjust_sellabel();
@@ -9798,10 +9778,6 @@ int select_unselect(gboolean select) {
 	if (check_seq_is_comseq(seq)) {
 		free_sequence(seq, TRUE);
 		seq = &com.seq;
-	}
-	if (images_were_renumbered(seq)) {
-		free_sequence(seq, TRUE);
-		return CMD_GENERIC_ERROR;
 	}
 	if (end1 == word[2] || from < 1 || from > seq->number) {
 		siril_log_message(_("The second argument must be between 1 and the number of images.\n"));

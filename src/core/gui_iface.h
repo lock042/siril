@@ -214,9 +214,9 @@ typedef struct {
 	 * deselecting the combo box). */
 	void     (*on_sequence_closed)(gboolean loading_next);
 	/* Called when the frame of com.seq that was selected cannot be displayed
-	 * because it is a FLIS: it was removed from the sequence if possible, and
+	 * because it is a FLIS: it was excluded from the sequence if possible, and
 	 * the current frame is still displayed. */
-	void     (*on_sequence_frame_refused)(void);
+	void     (*on_sequence_frame_refused)(int index);
 	/* Called after a single image is loaded into gfit and displayed. */
 	void     (*on_image_loaded)(void);
 	/* Called when the current single image is closed/unloaded. */

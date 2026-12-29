@@ -208,7 +208,7 @@ static void stub_livestacking_teardown_gui(void) {}
 
 /* 6.1–6.4 additions */
 static void stub_on_sequence_closed(gboolean loading_next) { (void)loading_next; }
-static void stub_on_sequence_frame_refused(void) {}
+static void stub_on_sequence_frame_refused(int index) { (void)index; }
 static void stub_populate_seq_combo(const char *realname) { (void)realname; }
 static void stub_set_gui_cwd(void) {}
 static void stub_refresh_keywords_dialog(void) {}

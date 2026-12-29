@@ -581,27 +581,24 @@ static void impl_on_sequence_closed(gboolean loading_next) {
 }
 
 static gboolean sequence_frame_refused_idle(gpointer p) {
-	if (!sequence_is_loaded())
+	int index = GPOINTER_TO_INT(p);
+	if (!sequence_is_loaded() || index >= com.seq.number)
 		return FALSE;
-	sequence_list_refresh();
+	sequence_list_frame_refused(index);
 	adjust_refimage(com.seq.current);
-	adjust_reginfo();
 	update_reg_interface(FALSE);
 	update_stack_interface(FALSE);
 	adjust_sellabel();
-	display_filename();
-	mpp_update_edit_button_sensitivity();	/* the MPP run may have been cleared */
-	mpp_shift_viewer_update_button_sensitivity();
 	drawPlot();
 	redraw(REDRAW_OVERLAY);
 	return FALSE;
 }
 
 /* This can come from the selection-changed signal of the sequence list, which must not
- * be refilled from there. The priority is for the list to be right before the next
- * click, its rows contain image indices. */
-static void impl_on_sequence_frame_refused(void) {
-	g_idle_add_full(G_PRIORITY_HIGH, sequence_frame_refused_idle, NULL, NULL);
+ * change the selection itself. The priority is for the list to be right before the
+ * next click. */
+static void impl_on_sequence_frame_refused(int index) {
+	g_idle_add_full(G_PRIORITY_HIGH, sequence_frame_refused_idle, GINT_TO_POINTER(index), NULL);
 }
 
 static void impl_populate_seq_combo(const char *realname) {
