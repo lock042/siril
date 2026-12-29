@@ -1374,3 +1374,26 @@ Test(flis_sequence, the_indices_of_a_script_stay_right) {
 	}
 }
 #endif
+
+/* Its preview is no input for a new file, and must never replace it */
+Test(flis_sequence, a_command_on_a_file_leaves_a_flis_alone) {
+	write_flis("doc.fit");
+	gchar *before = NULL, *after = NULL;
+	gsize len = 0, len2 = 0;
+	cr_assert(g_file_get_contents("doc.fit", &before, &len, NULL));
+	word[0] = "mirrorx_single"; word[1] = "doc.fit"; word[2] = NULL;
+	cr_expect_neq(process_mirrorx_single(2), CMD_OK);
+	cr_assert(g_file_get_contents("doc.fit", &after, &len2, NULL));
+	cr_expect(len == len2 && !memcmp(before, after, len), "the file was changed");
+	g_free(before);
+	g_free(after);
+
+	fits f = { 0 };
+	cr_expect_neq(readfits_plain("doc.fit", &f, FALSE), 0);
+	cr_expect_null(f.data);
+	write_plain("plain.fit");
+	cr_expect_eq(readfits_plain("plain.fit", &f, FALSE), 0);
+	clearfits(&f);
+	word[1] = "plain.fit";
+	cr_expect_eq(process_mirrorx_single(2), CMD_OK);
+}

@@ -293,7 +293,7 @@ static void init_preprocessing_from_command(char *dark, char *flat, gboolean use
 	prepro = calloc(1, sizeof(struct preprocessing_data));
 	if (dark) {
 		prepro->dark = calloc(1, sizeof(fits));
-		if (readfits(dark, prepro->dark, NULL, FALSE)) {
+		if (readfits_plain(dark, prepro->dark, FALSE)) {
 			siril_log_warning(_("NOT USING DARK: cannot open file '%s'\n"), dark);
 			free(prepro->dark);
 			prepro->use_dark = FALSE;
@@ -322,7 +322,7 @@ static void init_preprocessing_from_command(char *dark, char *flat, gboolean use
 	}
 	if (flat) {
 		prepro->flat = calloc(1, sizeof(fits));
-		if (readfits(flat, prepro->flat, NULL, FALSE)) {
+		if (readfits_plain(flat, prepro->flat, FALSE)) {
 			siril_log_message(_("NOT USING FLAT: cannot open file '%s'\n"), flat);
 			free(prepro->flat);
 			prepro->use_flat = FALSE;

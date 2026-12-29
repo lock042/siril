@@ -1037,10 +1037,10 @@ static void free_rebayer_cmd_data(struct rebayer_cmd_data *data) {
 static gpointer rebayer_cmd_worker(gpointer p) {
 	struct rebayer_cmd_data *data = (struct rebayer_cmd_data *)p;
 	fits c0 = { 0 }, c1 = { 0 }, c2 = { 0 }, c3 = { 0 };
-	int retval = readfits(data->f_cfa0, &c0, NULL, FALSE);
-	retval += readfits(data->f_cfa1, &c1, NULL, FALSE);
-	retval += readfits(data->f_cfa2, &c2, NULL, FALSE);
-	retval += readfits(data->f_cfa3, &c3, NULL, FALSE);
+	int retval = readfits_plain(data->f_cfa0, &c0, FALSE);
+	retval += readfits_plain(data->f_cfa1, &c1, FALSE);
+	retval += readfits_plain(data->f_cfa2, &c2, FALSE);
+	retval += readfits_plain(data->f_cfa3, &c3, FALSE);
 	if (retval) {
 		siril_log_error(_("Error loading files!\n"));
 		clearfits(&c0); clearfits(&c1); clearfits(&c2); clearfits(&c3);
@@ -5213,6 +5213,13 @@ int process_mirrorx_single(int nb){
 	}
 	if (imagetype == TYPEFITS && fitseq_is_fitseq(realname, NULL)) {
 		siril_log_error(_("This command is only supported with single FITS images, for the first HDU, not a FITS cube.\n"));
+		free(realname);
+		return CMD_INVALID_IMAGE;
+	}
+
+	if (imagetype == TYPEFITS && is_flis_file(realname)) {
+		/* what is read of it is a preview, which would replace the layers */
+		siril_log_error(_("%s is a FLIS layered image, open it to mirror it.\n"), realname);
 		free(realname);
 		return CMD_INVALID_IMAGE;
 	}
@@ -11606,7 +11613,7 @@ int process_register(int nb) {
 					goto terminate_register_on_error;
 				} else {
 					driz->flat = calloc(1, sizeof(fits));
-					if (!readfits(expression, driz->flat, NULL, TRUE)) {
+					if (!readfits_plain(expression, driz->flat, TRUE)) {
 						if (driz->flat->naxes[2] != seq->nb_layers) {
 							error = _("NOT USING FLAT: number of channels is different");
 						} else if (driz->flat->naxes[0] != seq->rx ||
@@ -11998,7 +12005,7 @@ int process_seq_applyreg(int nb) {
 					goto terminate_register_on_error;
 				} else {
 					driz->flat = calloc(1, sizeof(fits));
-					if (!readfits(expression, driz->flat, NULL, TRUE)) {
+					if (!readfits_plain(expression, driz->flat, TRUE)) {
 						if (driz->flat->naxes[2] != seq->nb_layers) {
 							error = _("NOT USING FLAT: number of channels is different");
 						} else if (driz->flat->naxes[0] != seq->rx ||
@@ -12863,7 +12870,7 @@ struct preprocessing_data *parse_calibrate_args(int nb, sequence *seq) {
 					break;
 				}
 				args->bias = calloc(1, sizeof(fits));
-				if (!readfits(expression, args->bias, NULL, !com.pref.force_16bit)) {
+				if (!readfits_plain(expression, args->bias, !com.pref.force_16bit)) {
 					args->use_bias = TRUE;
 					// if input is 8b, we assume 32b master needs to be rescaled
 					if ((args->bias->type == DATA_FLOAT) && (bitpix == BYTE_IMG)) {
@@ -12887,7 +12894,7 @@ struct preprocessing_data *parse_calibrate_args(int nb, sequence *seq) {
 				free(args->dark);
 				break;
 			}
-			if (!readfits(expression, args->dark, NULL, !com.pref.force_16bit)) {
+			if (!readfits_plain(expression, args->dark, !com.pref.force_16bit)) {
 				args->use_dark = TRUE;
 				// if input is 8b, we assume 32b master needs to be rescaled
 				if ((args->dark->type == DATA_FLOAT) && (bitpix == BYTE_IMG)) {
@@ -12910,7 +12917,7 @@ struct preprocessing_data *parse_calibrate_args(int nb, sequence *seq) {
 				g_free(expression);
 				break;
 			}
-			if (!readfits(expression, args->flat, NULL, !com.pref.force_16bit)) {
+			if (!readfits_plain(expression, args->flat, !com.pref.force_16bit)) {
 				args->use_flat = TRUE;
 				// no need to deal with bitdepth conversion as flat is just a division (unlike darks which need to be on same scale)
 			} else {
@@ -13069,13 +13076,13 @@ struct calibrate_single_data {
 
 static gpointer calibrate_single_worker(gpointer p) {
 	struct calibrate_single_data *data = (struct calibrate_single_data *)p;
-	preprocess_given_image(data->filename, data->prepro_args);
+	int retval = preprocess_given_image(data->filename, data->prepro_args);
 	/* preprocess_given_image calls clear_preprocessing_data() internally */
 	g_free(data->filename);
 	free(data->prepro_args);
 	free(data);
 	siril_add_idle(end_generic, NULL);
-	return GINT_TO_POINTER(0);
+	return GINT_TO_POINTER(retval);
 }
 
 int process_calibrate_single(int nb) {
@@ -13569,8 +13576,8 @@ int process_rgbcomp(int nb) {
 
 		gboolean had_an_rgb_image = FALSE;
 		fits l = { 0 };
-		if (readfits(lum_file, &l, NULL, TRUE)) return CMD_INVALID_IMAGE;
-		if (readfits(word[2], &r, NULL, TRUE)) { clearfits(&l); return CMD_INVALID_IMAGE; }
+		if (readfits_plain(lum_file, &l, TRUE)) return CMD_INVALID_IMAGE;
+		if (readfits_plain(word[2], &r, TRUE)) { clearfits(&l); return CMD_INVALID_IMAGE; }
 		/* colors can be a single color image or 3 mono */
 		if (r.naxis == 3) {
 			extract_fits(&r, &g, 1, FALSE);
@@ -13582,11 +13589,11 @@ int process_rgbcomp(int nb) {
 			if (nb < 5) {
 				return CMD_WRONG_N_ARG;
 			}
-			if (readfits(word[3], &g, NULL, TRUE)) {
+			if (readfits_plain(word[3], &g, TRUE)) {
 				clearfits(&l); clearfits(&r);
 				return CMD_INVALID_IMAGE;
 			}
-			if (readfits(word[4], &b, NULL, TRUE)) {
+			if (readfits_plain(word[4], &b, TRUE)) {
 				clearfits(&l); clearfits(&r); clearfits(&g);
 				return CMD_INVALID_IMAGE;
 			}
@@ -13631,9 +13638,9 @@ int process_rgbcomp(int nb) {
 		siril_log_message(_("LRGB composition using %s\n"), coloring_type_to_str(coloring));
 		clearfits(&l);
 	} else {
-		if (readfits(word[1], &r, NULL, TRUE)) return CMD_INVALID_IMAGE;
-		if (readfits(word[2], &g, NULL, TRUE)) { clearfits(&r); return CMD_INVALID_IMAGE; }
-		if (readfits(word[3], &b, NULL, TRUE)) { clearfits(&r); clearfits(&g); return CMD_INVALID_IMAGE; }
+		if (readfits_plain(word[1], &r, TRUE)) return CMD_INVALID_IMAGE;
+		if (readfits_plain(word[2], &g, TRUE)) { clearfits(&r); return CMD_INVALID_IMAGE; }
+		if (readfits_plain(word[3], &b, TRUE)) { clearfits(&r); clearfits(&g); return CMD_INVALID_IMAGE; }
 		if (r.naxes[2] != 1 || check_loaded_fits_params(&r, &g, &b, NULL)) {
 			clearfits(&r); clearfits(&g); clearfits(&b);
 			siril_log_message(_("Image must all have the same dimensions and be monochrome\n"));

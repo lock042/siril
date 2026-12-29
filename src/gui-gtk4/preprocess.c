@@ -93,7 +93,7 @@ static gboolean test_for_master_files(struct preprocessing_data *args) {
 				} else {
 					args->bias = calloc(1, sizeof(fits));
 					gui_iface.set_progress(PROGRESS_NONE, _("Opening offset image..."));
-					if (!readfits(expression, args->bias, NULL, !com.pref.force_16bit)) {
+					if (!readfits_plain(expression, args->bias, !com.pref.force_16bit)) {
 						if (args->bias->naxes[2] != gfit->naxes[2]) {
 							error = _("NOT USING OFFSET: number of channels is different");
 						} else if (args->bias->naxes[0] != gfit->naxes[0] ||
@@ -139,7 +139,7 @@ static gboolean test_for_master_files(struct preprocessing_data *args) {
 			} else {
 				gui_iface.set_progress(PROGRESS_NONE, _("Opening dark image..."));
 				args->dark = calloc(1, sizeof(fits));
-				if (!readfits(expression, args->dark, NULL, !com.pref.force_16bit)) {
+				if (!readfits_plain(expression, args->dark, !com.pref.force_16bit)) {
 					if (args->dark->naxes[2] != gfit->naxes[2]) {
 						error = _("NOT USING DARK: number of channels is different");
 					} else if (args->dark->naxes[0] != gfit->naxes[0] ||
@@ -258,7 +258,7 @@ static gboolean test_for_master_files(struct preprocessing_data *args) {
 			} else {
 				gui_iface.set_progress(PROGRESS_NONE, _("Opening flat image..."));
 				args->flat = calloc(1, sizeof(fits));
-				if (!readfits(expression, args->flat, NULL, !com.pref.force_16bit)) {
+				if (!readfits_plain(expression, args->flat, !com.pref.force_16bit)) {
 					if (args->flat->naxes[2] != gfit->naxes[2]) {
 						error = _("NOT USING FLAT: number of channels is different");
 					} else if (args->flat->naxes[0] != gfit->naxes[0] ||

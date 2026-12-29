@@ -1433,6 +1433,21 @@ int readfits(const char *filename, fits *fit, char *realname, gboolean force_flo
 	return readfits_internal(filename, fit, realname, force_float, FALSE, NULL);
 }
 
+/* readfits() for an image that a new file is made from. The 8-bit preview of a
+ * layered image is fit to look at, a result computed from it is not what the
+ * user asked for, and nothing in the result says so: refuse it. */
+int readfits_plain(const char *filename, fits *fit, gboolean force_float) {
+	image_type type;
+	char *name = NULL;
+	gboolean layered = !stat_file(filename, &type, &name) && type == TYPEFITS && is_flis_file(name);
+	free(name);
+	if (layered) {
+		siril_log_error(_("%s is a FLIS layered image, it cannot be used here. Open it and save the flattened image as FITS first.\n"), filename);
+		return 1;
+	}
+	return readfits(filename, fit, NULL, force_float);
+}
+
 /* readfits() for the frame of a sequence, which cannot be a FLIS: FITS_IS_FLIS is
  * returned for one. opened is the file if open_frame_file() opened it, or NULL */
 int readfits_frame(const char *filename, fits *fit, gboolean force_float, fitsfile *opened) {

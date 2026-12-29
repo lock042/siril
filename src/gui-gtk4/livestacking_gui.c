@@ -207,7 +207,7 @@ void init_preprocessing_from_GUI() {
 		} else {
 			gui_iface.set_progress(PROGRESS_NONE, _("Opening dark image..."));
 			prepro->dark = calloc(1, sizeof(fits));
-			if (!readfits(filename, prepro->dark, NULL, FALSE)) {
+			if (!readfits_plain(filename, prepro->dark, FALSE)) {
 				prepro->use_dark = TRUE;
 			} else {
 				livestacking_display(_("NOT USING DARK: cannot open the file"), FALSE);
@@ -288,7 +288,7 @@ void init_preprocessing_from_GUI() {
 		} else {
 			gui_iface.set_progress(PROGRESS_NONE, _("Opening flat image..."));
 			prepro->flat = calloc(1, sizeof(fits));
-			if (!readfits(filename, prepro->flat, NULL, !com.pref.force_16bit)) {
+			if (!readfits_plain(filename, prepro->flat, !com.pref.force_16bit)) {
 				prepro->use_flat = TRUE;
 			} else {
 				livestacking_display(_("NOT USING FLAT: cannot open the file"), FALSE);

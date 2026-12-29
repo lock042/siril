@@ -579,7 +579,7 @@ int preprocess_given_image(char *file, struct preprocessing_data *args) {
 	siril_log_message(_("Pre-processing image %s\n"), file);
 	struct generic_seq_args generic = { .user = args };
 
-	if (readfits(file, &fit, NULL, !com.pref.force_16bit)) {
+	if (readfits_plain(file, &fit, !com.pref.force_16bit)) {
 		siril_log_error(_("Could not load the image, aborting.\n"));
 		return 1;
 	}

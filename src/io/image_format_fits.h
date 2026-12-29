@@ -28,6 +28,7 @@ data_type get_data_type(int bitpix);
 void fit_get_photometry_data(fits *fit);
 int fit_stats(fitsfile *fptr, float *mini, float *maxi);
 int readfits(const char *filename, fits *fit, char *realname, gboolean force_float);
+int readfits_plain(const char *filename, fits *fit, gboolean force_float);
 int open_frame_file(const char *filename, fitsfile **fptr);
 int readfits_frame(const char *filename, fits *fit, gboolean force_float, fitsfile *opened);
 int read_frame_metadata(const char *filename, fits *fit, fitsfile *opened);

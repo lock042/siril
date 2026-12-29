@@ -138,7 +138,7 @@ static void on_cfa_picked(GtkWidget *btn, const gchar *path, gpointer user_data)
 	clearfits(targets[idx]);
 	g_free(*stash[idx]);
 	*stash[idx] = g_strdup(path);
-	if (readfits(path, targets[idx], NULL, FALSE)) {
+	if (readfits_plain(path, targets[idx], FALSE)) {
 		siril_message_dialog(GTK_MESSAGE_ERROR, _("Error: image could not be loaded"),
 				_("Image loading failed"));
 		*flags[idx] = FALSE;
@@ -388,10 +388,10 @@ static gboolean merge_cfa_img_idle(gpointer p) {
 static gpointer merge_cfa_img_worker(gpointer p) {
 	struct merge_cfa_img_data *data = (struct merge_cfa_img_data *)p;
 	fits c0 = { 0 }, c1 = { 0 }, c2 = { 0 }, c3 = { 0 };
-	int retval = readfits(data->f_cfa0, &c0, NULL, FALSE);
-	retval += readfits(data->f_cfa1, &c1, NULL, FALSE);
-	retval += readfits(data->f_cfa2, &c2, NULL, FALSE);
-	retval += readfits(data->f_cfa3, &c3, NULL, FALSE);
+	int retval = readfits_plain(data->f_cfa0, &c0, FALSE);
+	retval += readfits_plain(data->f_cfa1, &c1, FALSE);
+	retval += readfits_plain(data->f_cfa2, &c2, FALSE);
+	retval += readfits_plain(data->f_cfa3, &c3, FALSE);
 	if (retval) {
 		siril_log_error(_("Error loading files!\n"));
 		clearfits(&c0); clearfits(&c1); clearfits(&c2); clearfits(&c3);

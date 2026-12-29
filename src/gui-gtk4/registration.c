@@ -1290,7 +1290,7 @@ static int populate_drizzle_data(struct driz_args_t *driz, sequence *seq) {
 			} else {
 				set_progress_bar_data(_("Opening flat image..."), PROGRESS_NONE);
 				driz->flat = calloc(1, sizeof(fits));
-				if (!readfits(expression, driz->flat, NULL, TRUE)) {
+				if (!readfits_plain(expression, driz->flat, TRUE)) {
 					if (driz->flat->naxes[2] != com.seq.nb_layers) {
 						error = _("NOT USING FLAT: number of channels is different");
 					} else if (driz->flat->naxes[0] != com.seq.rx ||
