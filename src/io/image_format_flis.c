@@ -1161,10 +1161,56 @@ static flis_meta_row_t *read_flis_meta(fitsfile *fptr, long *nrows_out) {
 }
 
 /*
+ * The handles to read compressed pixels with, one for each kind of image.
+ * cfitsio (seen in 4.6.3) does not reset all of a handle's decompression state
+ * when it moves to another HDU: after a float image without quantisation it
+ * returns the raw integers of a quantised one, after an integer image it does
+ * not subtract the dither.  A FLIS mixes them, as the layers follow the user's
+ * compression settings while the baselines and checkpoints are lossless.
+ */
+typedef enum { PIXELS_INT, PIXELS_FLOAT, PIXELS_QUANTISED, PIXELS_KINDS } pixel_kind;
+
+typedef struct {
+    fitsfile *by_kind[PIXELS_KINDS];    /* opened when first needed */
+} pixel_readers;
+
+/* The handle for the pixels of @fptr's current HDU, moved to that HDU: @fptr
+ * itself if they are not compressed.  NULL on error. */
+static fitsfile *pixel_reader(pixel_readers *readers, fitsfile *fptr, int *status) {
+    if (!fits_is_compressed_image(fptr, status))
+        return *status ? NULL : fptr;
+
+    int hdu, bitpix, col, no_col = 0;
+    fits_get_hdu_num(fptr, &hdu);
+    fits_get_img_type(fptr, &bitpix, status);
+    pixel_kind kind = PIXELS_INT;
+    if (bitpix < 0)
+        kind = fits_get_colnum(fptr, CASEINSEN, "ZSCALE", &col, &no_col) ?
+            PIXELS_FLOAT : PIXELS_QUANTISED;
+
+    if (!readers->by_kind[kind]) {
+        char name[FLEN_FILENAME];
+        fits_file_name(fptr, name, status);
+        fits_open_diskfile(&readers->by_kind[kind], name, READONLY, status);
+    }
+    fits_movabs_hdu(readers->by_kind[kind], hdu, NULL, status);
+    return *status ? NULL : readers->by_kind[kind];
+}
+
+static void pixel_readers_close(pixel_readers *readers) {
+    for (int i = 0; i < PIXELS_KINDS; i++) {
+        int status = 0;
+        if (readers->by_kind[i])
+            fits_close_file(readers->by_kind[i], &status);
+        readers->by_kind[i] = NULL;
+    }
+}
+
+/*
  * Load pixel data from the HDU at hdu_index (1-based) into a newly
  * allocated fits*.  The file's active HDU is restored on return.
  */
-static fits *load_layer_from_hdu(fitsfile *fptr, int hdu_index) {
+static fits *load_layer_from_hdu(fitsfile *fptr, pixel_readers *readers, int hdu_index) {
     int status = 0;
     int orig_hdu;
     fits_get_hdu_num(fptr, &orig_hdu);
@@ -1174,7 +1220,11 @@ static fits *load_layer_from_hdu(fitsfile *fptr, int hdu_index) {
         return NULL;
     }
 
-    fits *f = calloc(1, sizeof(fits));
+    fits *f = NULL;
+    fitsfile *pixels = pixel_reader(readers, fptr, &status);
+    if (!pixels) { report_fits_error(status); goto restore; }
+
+    f = calloc(1, sizeof(fits));
     if (!f) { PRINT_ALLOC_ERR; goto restore; }
 
     /* Read geometry and BZERO/BSCALE */
@@ -1189,7 +1239,7 @@ static fits *load_layer_from_hdu(fitsfile *fptr, int hdu_index) {
 
     f->rx = (unsigned int)f->naxes[0];
     f->ry = (unsigned int)f->naxes[1];
-    f->fptr = fptr;  /* temporary borrow for read_fits_with_convert */
+    f->fptr = pixels;  /* temporary borrow for read_fits_with_convert */
 
     if (read_fits_with_convert(f, "FLIS layer", FALSE)) {
         clearfits(f);
@@ -1232,7 +1282,7 @@ static gboolean read_mask_act_from_hdu(fitsfile *fptr, int hdu_index) {
     return (act_val != 0);
 }
 
-static layermask_t *load_mask_from_hdu(fitsfile *fptr, int hdu_index,
+static layermask_t *load_mask_from_hdu(fitsfile *fptr, pixel_readers *readers, int hdu_index,
                                        gboolean expect_float) {
     int status = 0;
     int orig_hdu;
@@ -1283,7 +1333,9 @@ static layermask_t *load_mask_from_hdu(fitsfile *fptr, int hdu_index,
     int zero = 0;
     int cftype = expect_float ? TFLOAT : TBYTE;
     long npix = (long)(mask->w * mask->h);
-    fits_read_img(fptr, cftype, 1, npix, &zero, mask->data, &zero, &status);
+    fitsfile *pixels = pixel_reader(readers, fptr, &status);
+    if (pixels)
+        fits_read_img(pixels, cftype, 1, npix, &zero, mask->data, &zero, &status);
     if (status) {
         report_fits_error(status);
         layermask_free(mask);
@@ -2572,7 +2624,8 @@ static void nde_base_load_free(gpointer p) {
  * gate); baselines for other ids are skipped.  Returns NULL when there is no
  * history or no baseline HDUs.  Leaves @fptr at an arbitrary HDU.
  */
-static GPtrArray *read_nde_base_hdus(fitsfile *fptr, int nhdus, nde_history *hist) {
+static GPtrArray *read_nde_base_hdus(fitsfile *fptr, pixel_readers *readers, int nhdus,
+                                     nde_history *hist) {
     if (!hist || !hist->records || hist->records->len == 0)
         return NULL;
     /* Set of item_ids the history still refers to — as a record's target or as
@@ -2601,7 +2654,7 @@ static GPtrArray *read_nde_base_hdus(fitsfile *fptr, int nhdus, nde_history *his
         fits_read_key(fptr, TINT, "FLIS_ID", &item_id, NULL, &status); status = 0;
         if (!g_hash_table_contains(live_ids, GINT_TO_POINTER(item_id)))
             continue;   /* baseline for an item with no live record — ignore */
-        fits *f = load_layer_from_hdu(fptr, h);
+        fits *f = load_layer_from_hdu(fptr, readers, h);
         if (!f) {
             siril_log_warning(_("FLIS: failed to read NDE baseline HDU %d\n"), h);
             continue;
@@ -2653,7 +2706,8 @@ static void nde_ckpt_load_free(gpointer p) {
  * gate); others are skipped.  Returns NULL when there is no history or no
  * checkpoint HDUs.  Leaves @fptr at an arbitrary HDU.
  */
-static GPtrArray *read_nde_ckpt_hdus(fitsfile *fptr, int nhdus, nde_history *hist) {
+static GPtrArray *read_nde_ckpt_hdus(fitsfile *fptr, pixel_readers *readers, int nhdus,
+                                     nde_history *hist) {
     if (!hist || !hist->records || hist->records->len == 0)
         return NULL;
     /* Set of record_ids present in the loaded history. */
@@ -2681,7 +2735,7 @@ static GPtrArray *read_nde_ckpt_hdus(fitsfile *fptr, int nhdus, nde_history *his
         gint64 rid = (gint64)record_id;
         if (!g_hash_table_contains(rec_ids, &rid))
             continue;   /* checkpoint for a record not in the loaded history */
-        fits *f = load_layer_from_hdu(fptr, h);
+        fits *f = load_layer_from_hdu(fptr, readers, h);
         if (!f) {
             siril_log_warning(_("FLIS: failed to read NDE checkpoint HDU %d\n"), h);
             continue;
@@ -3176,12 +3230,13 @@ int load_flis(const gchar *filename) {
      * open, for item_ids that carry a live record.  Adopted into the
      * checkpoint store AFTER nde_history_attach() (attach purges the store).
      * Pre-phase-2 files simply have no NDE_BASE HDUs → chains not replayable. */
-    GPtrArray *nde_baselines = read_nde_base_hdus(fptr, nhdus, nde_hist);
+    pixel_readers readers = { { NULL } };
+    GPtrArray *nde_baselines = read_nde_base_hdus(fptr, &readers, nhdus, nde_hist);
     /* NDE output checkpoints (plan P4.3): read the NDE_CKPT HDUs while the file
      * is open, for record_ids present in the loaded history.  Adopted into the
      * store AFTER nde_history_attach() (attach purges the store).  Pre-phase-4
      * files simply have no NDE_CKPT HDUs → barriers stay full blockers. */
-    GPtrArray *nde_ckpts = read_nde_ckpt_hdus(fptr, nhdus, nde_hist);
+    GPtrArray *nde_ckpts = read_nde_ckpt_hdus(fptr, &readers, nhdus, nde_hist);
     /* Embedded star catalogues, registered AFTER nde_history_attach() (the
      * attach purges the registry along with the other NDE stores). */
     GPtrArray *nde_cats = read_flis_nde_cat_hdus(fptr, nhdus, nde_hist);
@@ -3232,7 +3287,7 @@ int load_flis(const gchar *filename) {
         if (g_ascii_strcasecmp(row->item_type, FLIS_TYPE_LAYER))
             continue; /* not a LAYER row */
 
-        fits *f = load_layer_from_hdu(fptr, row->hdu_index);
+        fits *f = load_layer_from_hdu(fptr, &readers, row->hdu_index);
         if (!f) {
             siril_log_warning(
                 _("FLIS: failed to load layer '%s' (HDU %d), skipping\n"), row->layer_name, row->hdu_index);
@@ -3308,7 +3363,7 @@ int load_flis(const gchar *filename) {
          * out-of-bounds reads.  Enforce the same dimension contract as
          * flis_layer_set_lmask() here. */
         if (is_lmask) {
-            layermask_t *lm = load_mask_from_hdu(fptr, row->hdu_index, FALSE);
+            layermask_t *lm = load_mask_from_hdu(fptr, &readers, row->hdu_index, FALSE);
             if (lm && parent->fit &&
                 (lm->w != (size_t)parent->fit->rx ||
                  lm->h != (size_t)parent->fit->ry)) {
@@ -3331,7 +3386,7 @@ int load_flis(const gchar *filename) {
                     (row->item_id == parent->item_id + 10000) ? 0 : row->item_id;
             }
         } else { /* MASK — processing mask, float */
-            layermask_t *pm = load_mask_from_hdu(fptr, row->hdu_index, TRUE);
+            layermask_t *pm = load_mask_from_hdu(fptr, &readers, row->hdu_index, TRUE);
             if (pm && parent->fit &&
                 (pm->w != (size_t)parent->fit->rx ||
                  pm->h != (size_t)parent->fit->ry)) {
@@ -3369,6 +3424,7 @@ int load_flis(const gchar *filename) {
     for (long r = 0; r < nrows; r++)
         g_free(meta_rows[r].metadata);
     free(meta_rows);
+    pixel_readers_close(&readers);
     fits_close_file(fptr, &status);
 
     if (!layers) {

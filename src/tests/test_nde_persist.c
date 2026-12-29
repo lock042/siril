@@ -376,6 +376,79 @@ Test(nde_persist, tampered_layer_pixels_set_stale) {
 	cr_assert(nde_history_is_stale(), "externally modified pixels must mark the history stale");
 }
 
+/* The layers follow the compression settings while the baselines are always
+ * lossless, and cfitsio mixes them up when one handle reads both.  Two layers
+ * and masks, as the first image read may be right and the next one not. */
+static void check_compressed_roundtrip(int type_index, int nch, int method, double quantization) {
+	const gboolean is_float = type_index == 1;
+	enum { W = 80, H = 60 };
+	const size_t n = (size_t)W * H * nch;
+	fits *in[2];
+	float *want[2];
+	for (int l = 0; l < 2; l++) {
+		in[l] = NULL;
+		cr_assert_eq(new_fit_image(&in[l], W, H, nch, is_float ? DATA_FLOAT : DATA_USHORT), 0);
+		want[l] = malloc(n * sizeof(float));
+		for (size_t i = 0; i < n; i++) {
+			/* a slope and noise, so that cfitsio can quantise it */
+			float v = 0.05f * (l + 1) + 0.1f * (i % W) / W + ((i * 7919 + l) % 1000) * 1e-5f;
+			if (is_float)
+				in[l]->fdata[i] = v;
+			else
+				in[l]->data[i] = (WORD)(v * USHRT_MAX_SINGLE + 0.5f);
+			want[l][i] = is_float ? v : in[l]->data[i];
+		}
+		flis_layer_t *layer = flis_test_add_layer(in[l], l ? "top" : "base");
+		in[l]->mask = calloc(1, sizeof(mask_t));
+		in[l]->mask->bitpix = 32;
+		in[l]->mask->data = malloc(W * H * sizeof(float));
+		memcpy(in[l]->mask->data, is_float ? in[l]->fdata : want[l], W * H * sizeof(float));
+		if (!is_float)
+			for (size_t i = 0; i < W * H; i++)
+				((float *)in[l]->mask->data)[i] /= USHRT_MAX_SINGLE;
+		nde_checkpoint_baseline_ensure(in[l], layer->item_id);
+		append_full("a.a", 1, NULL, "a", NDE_TIER_A, NDE_SCOPE_LAYER, layer->item_id, FALSE);
+	}
+	com.pref.comp.fits_enabled = TRUE;
+	com.pref.comp.fits_method = method;
+	com.pref.comp.fits_quantization = quantization;
+	int rc = save_flis(tmppath);
+	com.pref.comp.fits_enabled = FALSE;
+	cr_assert_eq(rc, 0);
+
+	flis_free_layers(com.uniq);
+	nde_history_attach(NULL);
+	cr_assert_eq(load_flis(tmppath), 0);
+	cr_assert_eq(g_slist_length(com.uniq->layers), 2);
+	/* A quantised pixel is within a fraction of the noise, 0.003 here */
+	const float tol = quantization > 0. ? 1e-3f : 0.f;
+	for (int l = 0; l < 2; l++) {
+		fits *got = ((flis_layer_t *)g_slist_nth_data(com.uniq->layers, l))->fit;
+		cr_assert_eq(got->type, is_float ? DATA_FLOAT : DATA_USHORT);
+		cr_assert_not_null(got->mask);
+		for (size_t i = 0; i < n; i++)
+			cr_assert_float_eq(is_float ? got->fdata[i] : got->data[i], want[l][i], is_float ? tol : 0.f,
+					"type %d, %d channels, method %d, q %g: layer %d, pixel %zu", type_index, nch, method, quantization, l, i);
+		for (size_t i = 0; i < W * H; i++)
+			cr_assert_float_eq(((float *)got->mask->data)[i], is_float ? want[l][i] : want[l][i] / USHRT_MAX_SINGLE,
+					tol + 1e-7f, "mask of layer %d, pixel %zu", l, i);
+		free(want[l]);
+	}
+	flis_free_layers(com.uniq);
+	nde_history_attach(NULL);
+}
+
+Test(nde_persist, compressed_layers_round_trip_beside_lossless_baselines) {
+	for (int type = 0; type < 2; type++)
+		for (int nch = 1; nch <= 3; nch += 2) {
+			check_compressed_roundtrip(type, nch, RICE_COMP, 16.);
+			check_compressed_roundtrip(type, nch, GZIP1_COMP, 16.);
+			check_compressed_roundtrip(type, nch, GZIP1_COMP, 0.);
+			check_compressed_roundtrip(type, nch, GZIP2_COMP, 16.);
+			check_compressed_roundtrip(type, nch, GZIP2_COMP, 0.);
+		}
+}
+
 Test(nde_persist, compressed_save_skips_hashes_not_stale) {
 	flis_test_add_layer(flis_test_make_mono_fits(16, 16, 0.25f), "base");
 	append_full("a.a", 1, NULL, "a", NDE_TIER_B, NDE_SCOPE_LAYER, -1, FALSE);
