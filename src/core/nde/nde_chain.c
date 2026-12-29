@@ -279,8 +279,11 @@ nde_chain *nde_chain_build_excluding(gint item_id, gint64 exclude_record_id) {
 		case NDE_SCOPE_CANVAS:
 			if (!is_flis) {
 				/* Plain image: the whole image is the "layer"; geometry
-				 * records replay as ordinary pixel ops (no canvas). */
-				member = TRUE;
+				 * records replay as ordinary pixel ops (no canvas).  They
+				 * transform its mask as well, so they are also members of
+				 * the mask's chain, once it exists
+				 * (nde_mask_chain_replay). */
+				member = item_id == NDE_ITEM_IMAGE || chain->records->len;
 			} else if (rec->target_item_id == item_id) {
 				/* Geometry on a layer moves it on the canvas as well as
 				 * changing its pixels, and each move is relative to where

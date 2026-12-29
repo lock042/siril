@@ -1092,6 +1092,41 @@ fits *nde_replay_resolve_before(gint item_id, gint64 before_record_id, gchar **e
  * rather than through generic_mask_worker: everything the worker adds —
  * undo entries, lmask routing, capture, idles — is precisely what a replay
  * must not do. */
+/* A geometry step in a mask's chain: it transforms the image with its mask.
+ * *scratch may have no pixels if the mask was made from a file, it then gets
+ * some of the size of the mask. */
+static int mask_chain_geometry(fits **scratch, const nde_record *rec, gpointer user) {
+	fits *fit = *scratch;
+	if (!fit->mask)
+		return 1;
+	if (!fit->data && !fit->fdata) {
+		fits *blank = NULL;
+		if (!fit->rx || !fit->ry ||
+				new_fit_image(&blank, fit->rx, fit->ry, 1, DATA_FLOAT))
+			return 1;
+		blank->mask = fit->mask;
+		blank->mask_active = fit->mask_active;
+		fit->mask = NULL;
+		clearfits(fit);
+		free(fit);
+		*scratch = fit = blank;
+	}
+	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
+	if (!args) {
+		PRINT_ALLOC_ERR;
+		return 1;
+	}
+	args->fit = fit;
+	args->op = op_descriptor_by_id(rec->op_id);
+	args->user = user;
+	args->nde_replay = TRUE;
+	args->max_threads = com.max_thread;
+	int rc = GPOINTER_TO_INT(generic_image_worker(args));
+	args->user = NULL;	/* the caller frees it */
+	free_generic_img_args(args);
+	return rc;
+}
+
 fits *nde_mask_chain_replay(const nde_chain *chain, guint upto, gchar **err) {
 	g_return_val_if_fail(chain->records->len > 0, NULL);
 	fits *scratch = NULL;
@@ -1163,14 +1198,20 @@ fits *nde_mask_chain_replay(const nde_chain *chain, guint upto, gchar **err) {
 			                       rec->record_id, rec->op_id ? rec->op_id : "?");
 			goto fail;
 		}
-		struct generic_mask_args margs = { 0 };
-		margs.fit = scratch;
-		margs.op = op;
-		margs.user = user;
-		margs.command = TRUE;      /* no idles, no GUI completion */
-		margs.max_threads = com.max_thread;
-		op_descriptor_fill_mask_args(&margs);
-		int rc = margs.mask_hook(&margs);
+		int rc;
+		if (op->mask_hook) {
+			struct generic_mask_args margs = { 0 };
+			margs.fit = scratch;
+			margs.op = op;
+			margs.user = user;
+			margs.command = TRUE;      /* no idles, no GUI completion */
+			margs.max_threads = com.max_thread;
+			op_descriptor_fill_mask_args(&margs);
+			rc = margs.mask_hook(&margs);
+		} else {
+			rc = mask_chain_geometry(&scratch, rec, user);
+			have_src = FALSE;	/* it is not that state of the image any more */
+		}
 		destroy_any_args(user);
 		if (rc) {
 			*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s) failed to apply"),

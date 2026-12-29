@@ -411,9 +411,13 @@ static void cascade_mask_consumers(gint mask_item, guint from_pos) {
 	GHashTable *items = g_hash_table_new(g_direct_hash, g_direct_equal);
 	GHashTable *done_coords = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
 	guint refreshed = 0;
+	guint before = 0;	/* number of members of the chain before the record */
 	GPtrArray *live = nde_history_snapshot(NULL);
 	for (guint i = 0; live && i < live->len; i++) {
 		const nde_record *rec = g_ptr_array_index(live, i);
+		if (before < mask_chain->records->len &&
+				((nde_record *)g_ptr_array_index(mask_chain->records, before))->record_id == rec->record_id)
+			before++;
 		/* Matched by SOURCE, not by role: an op pins its mask as "mask", a
 		 * composite pins one per masked input as "mask0", "mask1", …  Both are
 		 * stored copies at the same kind of coordinate, so both refresh here. */
@@ -424,16 +428,26 @@ static void cascade_mask_consumers(gint mask_item, guint from_pos) {
 		if (!p)
 			continue;   /* pinned to a record that is no longer in the chain */
 		guint upto = GPOINTER_TO_UINT(p);
+		/* The pin names the last step of the mask.  The geometry steps of the
+		 * image between it and the consumer have transformed the mask too. */
+		while (upto < before) {
+			const nde_record *next = g_ptr_array_index(mask_chain->records, upto);
+			if (next->target_item_id == mask_item)
+				break;
+			upto++;
+		}
 		if (upto <= from_pos)
 			continue;   /* the edit is after this pin: its mask is unchanged */
-		if (!g_hash_table_contains(done_coords, &pin->record_id)) {
+		/* All the consumers of this step share one copy: like when they were
+		 * recorded, the last one decides. */
+		if (GPOINTER_TO_UINT(g_hash_table_lookup(done_coords, &pin->record_id)) != upto) {
 			gchar *err = NULL;
 			if (refresh_pinned_mask(mask_chain, upto, pin->record_id,
 			                        mask_item, &err)) {
 				refreshed++;
 				gint64 *k = g_new(gint64, 1);
 				*k = pin->record_id;
-				g_hash_table_insert(done_coords, k, GINT_TO_POINTER(1));
+				g_hash_table_insert(done_coords, k, GUINT_TO_POINTER(upto));
 			} else {
 				siril_log_warning(_("Could not rebuild the mask used by step %" G_GINT64_FORMAT ": %s\n"),
 				                  rec->record_id, err ? err : "?");
@@ -994,7 +1008,10 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 	 * (that test reads the first member's op) — so it fell through to the image
 	 * path and failed with "failed to load the baseline checkpoint", about an
 	 * item the user never named. */
-	if (!new_params && pos->is_mask && pos->records->len == 1) {
+	guint own = 0;	/* not the geometry steps of the image */
+	for (guint i = 0; i < pos->records->len; i++)
+		own += ((nde_record *)g_ptr_array_index(pos->records, i))->target_item_id == item_id;
+	if (!new_params && pos->is_mask && own == 1) {
 		nde_chain_free(pos);
 		/* A mask a composite kept a copy of: deleting the step that built it
 		 * means those composites composite WITHOUT that mask, which is what

@@ -4038,6 +4038,68 @@ Test(nde_replay, amending_the_image_re_derives_a_mask_built_from_it) {
 	golden_teardown(NULL, f);
 }
 
+/* A geometry step of a plain image transforms its mask too, so it belongs to
+ * the history of both: rebuilding the mask must include it.  @when: the step
+ * comes before (0) or after (1) the mask is made. */
+static float *run_mask_and_geometry(float beta, int when, gboolean crop, size_t *n) {
+	fits *f = flis_test_make_mono_fits(16, 12, 0.f);
+	fill_mono_gradient(f);
+	gfit = f;
+	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(beta)), 0);
+	if (when)
+		cr_assert_eq(apply_mask_op(&op_desc_mask_from_channel, from_channel(0)), 0);
+	if (crop) {
+		struct crop_args *c = calloc(1, sizeof(*c));
+		c->area = (rectangle) { 3, 2, 9, 7 };
+		cr_assert_eq(apply_op_real(&op_desc_crop, c), 0);
+	} else {
+		struct mirror_args *m = calloc(1, sizeof(*m));
+		m->x_axis = TRUE;
+		cr_assert_eq(apply_op_real(&op_desc_mirrorx, m), 0);
+	}
+	if (!when)
+		cr_assert_eq(apply_mask_op(&op_desc_mask_from_channel, from_channel(0)), 0);
+	cr_assert_eq(apply_op_masked(&op_desc_asinh, asinh_beta(20.f)), 0);
+	*n = (size_t)gfit->rx * gfit->ry;
+	return g_memdup2(gfit->fdata, *n * sizeof(float));
+}
+
+Test(nde_replay, a_mask_is_rebuilt_with_the_geometry_steps_after_it) {
+	com.pref.nde_cache_mb = 256;
+	for (int when = 0; when < 2; when++)
+		for (int crop = 0; crop < 2; crop++) {
+			size_t n = 0, n2 = 0, nm = 0, nm2 = 0;
+			float *native = run_mask_and_geometry(200.f, when, crop, &n);
+			guint8 *mask = snapshot_mask(gfit, &nm);
+			golden_teardown(NULL, gfit);
+
+			g_free(run_mask_and_geometry(10.f, when, crop, &n2));
+			cr_assert_eq(n, n2);
+			gchar *err = NULL;
+			cr_assert(reserve_thread());
+			cr_assert(nde_amend_execute(1, ASINH_PARAMS("200"), &err), "%s", err ? err : "?");
+			unreserve_thread();
+			cr_assert_eq((size_t)gfit->rx * gfit->ry, n);
+			/* two ulps, see amending_a_mask_recomputes_what_consumed_it */
+			for (size_t i = 0; i < n; i++)
+				cr_assert_float_eq(gfit->fdata[i], native[i], 1.2e-7, "when %d, crop %d, pixel %zu", when, crop, i);
+			guint8 *mask2 = snapshot_mask(gfit, &nm2);
+			cr_assert_eq(nm, nm2);
+			cr_assert_eq(memcmp(mask, mask2, nm), 0, "when %d, crop %d: the mask", when, crop);
+
+			/* the only step that made the mask cannot go */
+			cr_assert(reserve_thread());
+			cr_assert(!nde_delete_execute(when ? 2 : 3, &err));
+			cr_assert(strstr(err, "built the mask"), "%s", err);
+			g_clear_pointer(&err, g_free);
+			unreserve_thread();
+			g_free(native);
+			g_free(mask);
+			g_free(mask2);
+			golden_teardown(NULL, gfit);
+		}
+}
+
 /* Deleting a step is the same edge: what the mask read is gone. */
 Test(nde_replay, deleting_an_image_step_re_derives_a_mask_built_from_it) {
 	com.pref.nde_cache_mb = 256;
