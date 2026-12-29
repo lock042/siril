@@ -241,6 +241,7 @@ struct gui_config {
 	siril_theme_t combo_theme;
 	gdouble font_scale;	// font scale
 	gboolean icon_symbolic;	// icon style
+	gboolean enable_animations;	// GTK transitions and animations
 
 	GSList *script_path;	// script path directories
 	gboolean warn_scripts_run; // show the notice when starting a script
