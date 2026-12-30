@@ -2033,6 +2033,19 @@ static int write_nde_base_hdu(fitsfile *fptr, fits *f, gint item_id,
     return 0;
 }
 
+/* A state that the history needs could not be written to the swap folder, or
+ * not be read back.  A file without it has a history that nobody can edit any
+ * more, so it must not replace one that is complete. */
+static void log_state_missing(gint item_id) {
+    const flis_layer_t *lay = flis_layer_get_by_id(item_id);
+    siril_log_error(_("FLIS: a stored state of '%s', which its history needs, is not available: "
+                      "there was no space in the swap folder, or it cannot be read\n"),
+                    lay && lay->layer_name ? lay->layer_name : _("a former layer"));
+    siril_log_message(_("Make space or choose another swap folder, open the file again and repeat the last steps. "
+                        "The image without its layers and history can still be saved as FITS, "
+                        "and single layers can be exported.\n"));
+}
+
 /* Write one NDE_BASE HDU per DISTINCT item_id present in @records, pulling
  * each baseline from the in-session checkpoint store.  Only item_ids with a
  * live record are persisted (the saver-side of the "live records only" gate).
