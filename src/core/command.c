@@ -1978,10 +1978,12 @@ int process_entropy(int nb) {
 		return CMD_ALLOC_ERROR;
 	}
 
-	data->has_selection = (com.selection.w > 0 && com.selection.h > 0);
-	if (data->has_selection) {
-		data->area = com.selection;
+	flis_selection_part part = flis_selection_on_active_layer(&data->area);
+	if (part == SELECTION_OFF_LAYER) {
+		free(data);
+		return CMD_SELECTION_ERROR;
 	}
+	data->has_selection = part == SELECTION_ON_LAYER;
 	data->total_entropy = 0.f;
 
 	// Allocate and initialize generic_img_args
@@ -5568,13 +5570,10 @@ int process_crop(int nb) {
 	}
 
 	rectangle area;
-	if (com.selection.h && com.selection.w) {
-		/* the selection is on the canvas, the crop is of the active layer */
-		if (!flis_display_to_active_layer_rect(&com.selection, &area, TRUE)) {
-			siril_log_error(_("The selection does not cover any part of the active layer\n"));
-			return CMD_ARG_ERROR;
-		}
-	} else {
+	flis_selection_part part = flis_selection_on_active_layer(&area);
+	if (part == SELECTION_OFF_LAYER)
+		return CMD_SELECTION_ERROR;
+	if (part == SELECTION_NONE) {
 		if (nb == 5) {
 			gchar *end1, *end2;
 			area.x = g_ascii_strtoull(word[1], &end1, 10);
@@ -5607,15 +5606,12 @@ int process_rotate(int nb) {
 	gchar *end;
 	int crop = 1;
 	gboolean has_selection = FALSE;
-	rectangle area = { 0, 0, gfit->rx, gfit->ry };
-	if (com.selection.w > 0 && com.selection.h > 0) {
+	rectangle area;
+	flis_selection_part part = flis_selection_on_active_layer(&area);
+	if (part == SELECTION_OFF_LAYER)
+		return CMD_SELECTION_ERROR;
+	if (part == SELECTION_ON_LAYER) {
 		siril_log_warning(_("Rotation will apply only to current selection, the resulting image will be cropped.\n"));
-		/* the selection is on the canvas, the rotation is of the active layer */
-		if (!flis_display_to_active_layer_rect(&com.selection, &area, TRUE)) {
-			siril_log_error(_("The selection does not cover any part of the active layer\n"));
-			gui_iface.set_busy(FALSE);
-			return CMD_ARG_ERROR;
-		}
 		has_selection = TRUE;
 	}
 
@@ -5873,6 +5869,20 @@ int process_set(int nb) {
 	return 0;
 }
 
+/* the selected part of the active layer, if it can be the area around a star */
+static gboolean get_selected_star_area(rectangle *area) {
+	flis_selection_part part = flis_selection_on_active_layer(area);
+	if (part == SELECTION_NONE)
+		siril_log_message(_("Select an area first\n"));
+	if (part != SELECTION_ON_LAYER)
+		return FALSE;
+	if (area->w > 300 || area->h > 300) {
+		siril_log_message(_("Current selection is too large. To determine the PSF, please make a selection around a single star.\n"));
+		return FALSE;
+	}
+	return TRUE;
+}
+
 int process_set_mag(int nb) {
 	gchar *end;
 	double mag_reference = g_ascii_strtod(word[1], &end);
@@ -5888,17 +5898,12 @@ int process_set_mag(int nb) {
 		mag = qphot->phot->mag;
 		found = TRUE;
 	} else {
-		if (com.selection.w > 300 || com.selection.h > 300){
-			siril_log_message(_("Current selection is too large. To determine the PSF, please make a selection around a single star.\n"));
+		rectangle area;
+		if (!get_selected_star_area(&area))
 			return CMD_SELECTION_ERROR;
-		}
-		if (com.selection.w <= 0 || com.selection.h <= 0){
-			siril_log_message(_("Select an area first\n"));
-			return CMD_SELECTION_ERROR;
-		}
-		psf_error error;
+		psf_error error = PSF_NO_ERR;
 		struct phot_config *ps = phot_set_adjusted_for_image(gfit);
-		psf_star *result = psf_get_minimisation(gfit, gui_iface.get_active_vport(), &com.selection, TRUE, FALSE, ps, TRUE, com.pref.starfinder_conf.profile, &error);
+		psf_star *result = psf_get_minimisation(gfit, gui_iface.get_active_vport(), &area, TRUE, FALSE, ps, TRUE, com.pref.starfinder_conf.profile, &error);
 		free(ps);
 		if (result && result->phot_is_valid && error == PSF_NO_ERR) {
 			found = TRUE;
@@ -6606,14 +6611,9 @@ static gpointer psf_cmd_worker(gpointer p) {
 }
 
 int process_psf(int nb){
-	if (com.selection.w > 300 || com.selection.h > 300){
-		siril_log_message(_("Current selection is too large. To determine the PSF, please make a selection around a single star.\n"));
+	rectangle area;
+	if (!get_selected_star_area(&area))
 		return CMD_SELECTION_ERROR;
-	}
-	if (com.selection.w <= 0 || com.selection.h <= 0){
-		siril_log_message(_("Select an area first\n"));
-		return CMD_SELECTION_ERROR;
-	}
 
 	if (gfit->naxes[2] > 1 && nb == 1 && com.headless) {
 		siril_log_error(_("Please display the channel on which you want to compute the PSF or use -channel argument\n"));
@@ -6632,7 +6632,7 @@ int process_psf(int nb){
 
 	struct psf_cmd_data *args = calloc(1, sizeof(struct psf_cmd_data));
 	args->channel = channel;
-	args->selection = com.selection;
+	args->selection = area;
 	if (!start_in_new_thread(psf_cmd_worker, args)) {
 		free(args);
 		return CMD_GENERIC_ERROR;
@@ -7402,10 +7402,12 @@ int process_bg(int nb) {
 		return CMD_ALLOC_ERROR;
 	}
 
-	data->has_selection = (com.selection.w > 0 && com.selection.h > 0);
-	if (data->has_selection) {
-		data->selection = com.selection;
+	flis_selection_part part = flis_selection_on_active_layer(&data->selection);
+	if (part == SELECTION_OFF_LAYER) {
+		free(data);
+		return CMD_SELECTION_ERROR;
 	}
+	data->has_selection = part == SELECTION_ON_LAYER;
 	data->nchannels = 0;
 
 	// Allocate and initialize generic_img_args
@@ -8212,7 +8214,10 @@ int process_ffill(int nb) {
 	}
 
 	/* Determine area */
-	if ((!com.selection.h) || (!com.selection.w)) {
+	flis_selection_part part = flis_selection_on_active_layer(&area);
+	if (part == SELECTION_OFF_LAYER)
+		return CMD_SELECTION_ERROR;
+	if (part == SELECTION_NONE) {
 		if (nb == 6) {
 			gchar *endx, *endy, *endw, *endh;
 			area.x = g_ascii_strtoull(word[2], &endx, 10);
@@ -8228,8 +8233,6 @@ int process_ffill(int nb) {
 			siril_log_message(_("Fill2: select a region or provide x, y, width, height\n"));
 			return CMD_ARG_ERROR;
 		}
-	} else {
-		area = com.selection;
 	}
 
 	/* Allocate and initialize user data */
@@ -8366,8 +8369,16 @@ int process_findstar(int nb) {
 		free(args);
 		return argparsing;
 	}
-	if (!com.script && com.selection.w != 0 && com.selection.h != 0) {
-		args->selection = com.selection;
+	if (!com.script) {
+		rectangle area;
+		flis_selection_part part = flis_selection_on_active_layer(&area);
+		if (part == SELECTION_OFF_LAYER) {
+			g_free(args->starfile);
+			free(args);
+			return CMD_SELECTION_ERROR;
+		}
+		if (part == SELECTION_ON_LAYER)
+			args->selection = area;
 	}
 	if (has_wcs(args->im.fit) && (args->starfile || args->update_GUI)) {
 		args->save_eqcoords = TRUE;
@@ -8890,7 +8901,10 @@ int process_fill(int nb) {
 	gboolean mask_aware = FALSE;
 
 	/* Determine area */
-	if ((!com.selection.h) || (!com.selection.w)) {
+	flis_selection_part part = flis_selection_on_active_layer(&area);
+	if (part == SELECTION_OFF_LAYER)
+		return CMD_SELECTION_ERROR;
+	if (part == SELECTION_NONE) {
 		if (nb >= 6) {
 			gchar *endx, *endy, *endw, *endh;
 			area.x = g_ascii_strtoull(word[2], &endx, 10);
@@ -8902,14 +8916,7 @@ int process_fill(int nb) {
 				siril_log_message(_("Wrong parameters.\n"));
 				return CMD_ARG_ERROR;
 			}
-		} else {
-			area.w = gfit->rx;
-			area.h = gfit->ry;
-			area.x = 0;
-			area.y = 0;
-		}
-	} else {
-		area = com.selection;
+		}	// else the whole image
 	}
 
 	/* Scan arguments to find level and optional -mask */
@@ -10620,12 +10627,16 @@ int process_stat(int nb) {
 	gboolean cfa = FALSE;
 	int option = STATS_BASIC;
 	int argidx = 1;
+	rectangle area;
+	flis_selection_part part = flis_selection_on_active_layer(&area);
+	if (part == SELECTION_OFF_LAYER)
+		return CMD_SELECTION_ERROR;
 
 	if (nb == 2 && !g_strcmp0(word[1], "-cfa") && nplane == 1 && gfit->keywords.bayer_pattern[0] != '\0') {
 		siril_log_debug("Running stats on CFA\n");
 		nplane = 3;
 		cfa = TRUE;
-		if ((com.selection.w && com.selection.w < 2) || (com.selection.h && com.selection.h < 2)) {
+		if (part == SELECTION_ON_LAYER && (area.w < 2 || area.h < 2)) {
 			siril_log_error(_("Statistics cannot be made on CFA images with a selection smaller than a 2x2 square, aborting\n"));
 			return CMD_GENERIC_ERROR;
 		}
@@ -10642,9 +10653,9 @@ int process_stat(int nb) {
 		return CMD_ALLOC_ERROR;
 	}
 	data->destroy_fn = free_stat_data;
-	data->has_selection = (com.selection.w > 0 && com.selection.h > 0);
+	data->has_selection = part == SELECTION_ON_LAYER;
 	if (data->has_selection) {
-		data->selection = com.selection;
+		data->selection = area;
 	}
 	data->fit = gfit;
 	data->option = option;
@@ -14360,7 +14371,12 @@ int process_platesolve(int nb) {
 	}
 
 	if (!com.script && com.selection.w > 0 && com.selection.h > 0 && (!seqps || !seq->is_variable)) {
-		args->solvearea = com.selection;
+		if (seqps) {
+			args->solvearea = com.selection;
+		} else if (flis_selection_on_active_layer(&args->solvearea) == SELECTION_OFF_LAYER) {
+			retval = CMD_SELECTION_ERROR;
+			goto clean_and_exit_platesolve;
+		}
 		args->autocrop = FALSE;
 	}
 

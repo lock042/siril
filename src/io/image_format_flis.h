@@ -484,6 +484,26 @@ gboolean flis_display_to_active_layer_rect(const rectangle *disp,
                                            rectangle *out,
                                            gboolean partial);
 
+/* The area for a command or tool that works on the active layer and takes its
+ * area from the selection.  The selection is on the canvas, and @area is the
+ * part of it that is on the layer, in coordinates of the layer.  All of them
+ * must use this, so that the rules are the same everywhere:
+ *  - SELECTION_NONE: nothing is selected, @area is the whole layer;
+ *  - SELECTION_ON_LAYER: @area is a part of the layer, or all of it.  If the
+ *    selection goes beyond the layer a message tells which part is used;
+ *  - SELECTION_OFF_LAYER: no part of it is on the layer.  This is an error,
+ *    already logged: the caller must not do anything, above all not work on
+ *    the whole layer instead.
+ * Never changes the selection.  Without layers @area is the selection, which
+ * has to be in the image entirely.  For a display that is updated all the time
+ * flis_display_to_active_layer_rect() does the same without messages. */
+typedef enum {
+    SELECTION_NONE,
+    SELECTION_ON_LAYER,
+    SELECTION_OFF_LAYER
+} flis_selection_part;
+flis_selection_part flis_selection_on_active_layer(rectangle *area);
+
 /* -----------------------------------------------------------------------
  * Layer lookup helpers
  * ----------------------------------------------------------------------- */

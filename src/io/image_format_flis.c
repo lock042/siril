@@ -1733,6 +1733,30 @@ gboolean flis_display_to_active_layer_rect(const rectangle *disp,
         && local.y + local.h <= (gint)gfit->ry;
 }
 
+flis_selection_part flis_selection_on_active_layer(rectangle *area) {
+    const rectangle sel = com.selection;
+    *area = (rectangle){ 0, 0, (int)gfit->rx, (int)gfit->ry };
+    if (sel.w <= 0 || sel.h <= 0)
+        return SELECTION_NONE;
+    if (!is_current_image_flis()) {
+        if (!area_is_in_image(&sel, gfit)) {
+            siril_log_error(_("The selection is not entirely inside the image or layer\n"));
+            return SELECTION_OFF_LAYER;
+        }
+        *area = sel;
+        return SELECTION_ON_LAYER;
+    }
+    if (!flis_display_to_active_layer_rect(&sel, area, TRUE)) {
+        siril_log_error(_("The selection does not cover any part of the active layer\n"));
+        return SELECTION_OFF_LAYER;
+    }
+    if (area->w != sel.w || area->h != sel.h)
+        siril_log_message(_("Only a part of the selection is on the active layer, using this part: "
+                            "%d %d %d %d in coordinates of the layer\n"),
+                          area->x, area->y, area->w, area->h);
+    return SELECTION_ON_LAYER;
+}
+
 /* Raised for the duration of a user-driven active-layer switch (below).
  * The generic_image_worker swap point re-checks its target identity under
  * gfit's writer lock before installing a result; that alone still leaves a
