@@ -7717,7 +7717,8 @@ cleanup_gt3:
 /* Apply x' = clamp(scale*x + offset) to every pixel of a layer fits that has
  * data, and round to the nearest value.  @offset is in [0,1] normalised units
  * for both storage types.  Pixels without data, 0 in all channels, stay so: an
- * offset would make them opaque. */
+ * offset would make them opaque.  Those with data that would become 0 get the
+ * smallest value instead, or they would be transparent. */
 static void affine_layer_pixels(fits *fit, double scale, double offset) {
     const size_t n = fit->rx * fit->ry;
     const gboolean rgb = fit->naxes[2] == 3;
@@ -7732,6 +7733,8 @@ static void affine_layer_pixels(fits *fit, double scale, double offset) {
                 g[i] = CLAMP(g[i] * s + o, 0.f, 1.f);
                 b[i] = CLAMP(b[i] * s + o, 0.f, 1.f);
             }
+            if (r[i] == 0.f && (!rgb || (g[i] == 0.f && b[i] == 0.f)))
+                r[i] = FLT_MIN;
         }
     } else if (fit->type == DATA_USHORT && fit->data) {
         const double o = offset * USHRT_MAX_DOUBLE;
@@ -7744,6 +7747,8 @@ static void affine_layer_pixels(fits *fit, double scale, double offset) {
                 g[i] = round_to_WORD(g[i] * scale + o);
                 b[i] = round_to_WORD(b[i] * scale + o);
             }
+            if (r[i] == 0 && (!rgb || (g[i] == 0 && b[i] == 0)))
+                r[i] = 1;
         }
     }
 }
