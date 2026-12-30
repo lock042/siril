@@ -31,6 +31,7 @@
 #include "gui-gtk4/message_dialog.h"
 #include "gui-gtk4/progress_and_log.h"
 #include "gui-gtk4/utils.h"
+#include "io/image_format_flis.h"
 #include "io/sequence.h"
 
 gboolean reset_cut_gui_filedependent(gpointer user_data) { // Separated out to avoid having to repeat too much after opening a new file
@@ -158,6 +159,25 @@ void on_cut_sequence_apply_from_gui() {
 		free_cut_args(arg);
 }
 
+/* The line is on the canvas, the profile is that of the active layer */
+static cut_struct cut_on_active_layer(void) {
+	cut_struct cut = gui.cut;
+	gint ox, oy;
+	flis_active_layer_offset(&ox, &oy);
+	point *pts[] = { &cut.cut_start, &cut.cut_end, &cut.cut_wn1, &cut.cut_wn2 };
+	for (int i = 0; i < 4; i++) {
+		if (pts[i]->x < 0. || pts[i]->y < 0.)
+			continue;	// not set
+		pts[i]->x -= ox;
+		pts[i]->y -= oy;
+	}
+	return cut;
+}
+
+static gboolean point_is_on(const fits *fit, point p) {
+	return p.x >= 0. && p.y >= 0. && p.x < fit->rx && p.y < fit->ry;
+}
+
 void on_cut_apply_button_clicked(GtkButton *button, gpointer user_data) {
 	GtkEntry* entry = (GtkEntry*) lookup_widget("cut_title");
 	if (gui.cut.user_title)
@@ -186,8 +206,13 @@ void on_cut_apply_button_clicked(GtkButton *button, gpointer user_data) {
 		// We have to pass a dynamically allocated copy of gui.cut
 		// otherwise start_in_new_thread() can try to free gui.cut
 		// if the processing thread is already running
+		cut_struct cut = cut_on_active_layer();
+		if (is_current_image_flis() && (!point_is_on(gfit, cut.cut_start) || !point_is_on(gfit, cut.cut_end))) {
+			siril_log_error(_("The line must be inside the active layer\n"));
+			return;
+		}
 		cut_struct *p = malloc(sizeof(cut_struct));
-		memcpy(p, &gui.cut, sizeof(cut_struct));
+		memcpy(p, &cut, sizeof(cut_struct));
 		if (p->tri) {
 			siril_log_debug("Tri-profile\n");
 			if (!start_in_new_thread(tri_cut, p))
@@ -225,10 +250,10 @@ void match_adjustments_to_gfit() {
 	GtkAdjustment *fxa = (GtkAdjustment*) lookup_adjustment("adj_cut_xfinish");
 	GtkAdjustment *sya = (GtkAdjustment*) lookup_adjustment("adj_cut_ystart");
 	GtkAdjustment *fya = (GtkAdjustment*) lookup_adjustment("adj_cut_yfinish");
-	gtk_adjustment_set_upper(sxa, gui.cut.fit->rx);
-	gtk_adjustment_set_upper(fxa, gui.cut.fit->rx);
-	gtk_adjustment_set_upper(sya, gui.cut.fit->ry);
-	gtk_adjustment_set_upper(fya, gui.cut.fit->ry);
+	gtk_adjustment_set_upper(sxa, flis_canvas_rx());
+	gtk_adjustment_set_upper(fxa, flis_canvas_rx());
+	gtk_adjustment_set_upper(sya, flis_canvas_ry());
+	gtk_adjustment_set_upper(fya, flis_canvas_ry());
 }
 
 void on_cut_manual_coords_button_clicked(GtkButton* button, gpointer user_data) {
@@ -261,7 +286,8 @@ void update_spectro_labels() {
 	GtkWidget* pixels = lookup_widget("cut_dist_pref_px");
 	GtkWidget* arcsec = lookup_widget("cut_dist_pref_as");
 	gui.cut.fit = gfit;	/* the active layer can have changed */
-	if (spectroscopy_selections_are_valid(&gui.cut)) {
+	cut_struct cut = cut_on_active_layer();
+	if (spectroscopy_selections_are_valid(&cut)) {
 		/* cut_radio_mono and cut_tri_cut are GtkCheckButton in cut_dialog.ui.
 		 * In GTK4 GtkCheckButton no longer derives from GtkButton (unlike
 		 * GTK3) so GTK_BUTTON() asserts and gtk_button_set_label crashes.
@@ -397,21 +423,27 @@ void on_select_from_star_clicked(GtkButton *button, gpointer user_data) {
 	gboolean is_start = !g_strcmp0("start_select_from_star", caller);
 
 	if (com.selection.h && com.selection.w) {
+		rectangle area;
+		if (flis_selection_on_active_layer(&area) != SELECTION_ON_LAYER)
+			return;
+		/* the line is on the canvas */
+		gint ox, oy;
+		flis_active_layer_offset(&ox, &oy);
 		set_cursor_waiting(TRUE);
 		psf_error error = PSF_NO_ERR;
-		result = psf_get_minimisation(gfit, layer, &com.selection, FALSE, FALSE, NULL, FALSE, com.pref.starfinder_conf.profile, &error);
+		result = psf_get_minimisation(gfit, layer, &area, FALSE, FALSE, NULL, FALSE, com.pref.starfinder_conf.profile, &error);
 		set_cursor_waiting(FALSE);
 		if (result && error == PSF_NO_ERR) {
 			if (is_start) {
-				gui.cut.cut_start.x = result->x0 + com.selection.x;
-				gui.cut.cut_start.y = com.selection.y + com.selection.h - result->y0;
+				gui.cut.cut_start.x = result->x0 + area.x + ox;
+				gui.cut.cut_start.y = area.y + area.h - result->y0 + oy;
 				GtkSpinButton* startx = (GtkSpinButton*) lookup_widget("cut_xstart_spin");
 				GtkSpinButton* starty = (GtkSpinButton*) lookup_widget("cut_ystart_spin");
 				gtk_spin_button_set_value(startx, gui.cut.cut_start.x);
 				gtk_spin_button_set_value(starty, gui.cut.cut_start.y);
 			} else {
-				gui.cut.cut_end.x = result->x0 + com.selection.x;
-				gui.cut.cut_end.y = com.selection.y + com.selection.h - result->y0;
+				gui.cut.cut_end.x = result->x0 + area.x + ox;
+				gui.cut.cut_end.y = area.y + area.h - result->y0 + oy;
 				GtkSpinButton* finishx = (GtkSpinButton*) lookup_widget("cut_xfinish_spin");
 				GtkSpinButton* finishy = (GtkSpinButton*) lookup_widget("cut_yfinish_spin");
 				gtk_spin_button_set_value(finishx, gui.cut.cut_end.x);
