@@ -137,6 +137,13 @@ siril-1.5.0
 * Added commands for what only the layers panel could do: flis_removelayer, flis_duplicate, flis_movelayer, flis_mergedown, flis_mergegroup, flis_removegroup, flis_movemask, flis_setmaskactive, and flis_canvas_rotate -layers to turn the layers with the canvas. flis_setname, flis_setopacity and flis_setvisible also take groups, and flis_hist_delete undoes a merge
 * Removing a group with its layers is refused if there is no other layer, instead of keeping one of them
 * Fixed the history not showing the layers that were removed with their group
+* Fixed layers losing the steps after a merge, landing in the wrong place or getting a wrong size when the history was edited or the merge undone after a rotation, crop, binning or another merge. Where a merge cannot be undone any more because of later steps, it is refused
+* Undoing a merge gives the layers back with all their keywords, their masks and their place in the stack
+* Fixed editing the history after a layer that took part in a colour match was removed, after an undo at an insertion point, and after a script moved or resized a layer
+* Fixed a wrong result of a history edit that made a later match of layers impossible: it is now refused
+* A linked duplicate of a layer is refused while an insertion point is open
+* Fixed undo and redo putting back only a part of the image when there is not enough memory: now nothing changes, and they can be repeated
+* Fixed crashes and lost masks when editing the history without enough memory
 * Fixed the result shown by the background extraction and curves dialogs sometimes staying in the image, or an outdated one being applied, when another operation started at the same moment
 * Fixed the bit depth and the checksum chosen in the save dialog being ignored for layered images saved as standard FITS
 * FLIS files name the canvas size FLISSIZX and FLISSIZY and the blend modes PASS_THROUGH and LRGB_COLOR, as in the specification. Files with the former names are still read

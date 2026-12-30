@@ -274,7 +274,7 @@ gint nde_mask_host(const GPtrArray *log, gint mask_item) {
 		nde_composite_state *st = nde_composite_state_parse(rec->params);
 		for (guint k = 0; st && k < st->inputs->len; k++) {
 			const nde_composite_input *in = &g_array_index(st->inputs, nde_composite_input, k);
-			if (in->mask_item_id == mask_item)
+			if (in->mask_item_id == mask_item || in->pmask_item_id == mask_item)
 				host = in->item_id;
 		}
 		nde_composite_state_free(st);
@@ -282,6 +282,30 @@ gint nde_mask_host(const GPtrArray *log, gint mask_item) {
 			return host;
 	}
 	return source;
+}
+
+/* Is it known where on the canvas the item of @chain was before its first step? */
+static gboolean starts_at_place(const nde_chain *chain) {
+	/* a merge puts its result at the origin */
+	if (chain->records->len &&
+			nde_composite_is_op(((const nde_record *)g_ptr_array_index(chain->records, 0))->op_id))
+		return TRUE;
+	return nde_checkpoint_baseline_has_position(chain->item_id);
+}
+
+gboolean nde_item_starts_at_place(gint item_id) {
+	/* a baseline from before the first step is only kept if nothing changes until then */
+	if (nde_checkpoint_baseline_has_position(item_id))
+		return nde_item_has_pixel_history(item_id);
+	GPtrArray *live = nde_history_snapshot(NULL);
+	gboolean merged = FALSE;
+	for (guint i = 0; !merged && live && i < live->len; i++) {
+		const nde_record *rec = g_ptr_array_index(live, i);
+		merged = rec->target_item_id == item_id && nde_composite_record_replayable(rec);
+	}
+	if (live)
+		g_ptr_array_unref(live);
+	return merged;
 }
 
 /* @exclude_record_id != 0 builds the TRIAL chain for a pending delete: the
@@ -324,7 +348,7 @@ nde_chain *nde_chain_build_excluding(gint item_id, gint64 exclude_record_id) {
 			 * layer (nde_history_rebind_item) and never moved it. */
 			if (geometric && mine && is_flis &&
 			    (rec->scope == NDE_SCOPE_CANVAS || nde_joint_is_geometric_op(rec->op_id)) &&
-			    nde_checkpoint_baseline_has_position(item_id))
+			    starts_at_place(chain))
 				chain->has_geometry = TRUE;
 			continue;
 		}
@@ -351,7 +375,7 @@ nde_chain *nde_chain_build_excluding(gint item_id, gint64 exclude_record_id) {
 			 * layer position through it, and that needs a recorded starting
 			 * position exactly as an ordinary geometry step does. */
 			if (member && nde_joint_is_geometric_op(rec->op_id) && is_flis) {
-				if (nde_checkpoint_baseline_has_position(item_id)) {
+				if (starts_at_place(chain)) {
 					chain->has_geometry = TRUE;
 				} else {
 					member = FALSE;
@@ -377,7 +401,7 @@ nde_chain *nde_chain_build_excluding(gint item_id, gint64 exclude_record_id) {
 				 * known position: with one recorded against the baseline
 				 * this is an ordinary member, without one there is nothing
 				 * to anchor to (graph step 5). */
-				if (nde_checkpoint_baseline_has_position(item_id)) {
+				if (starts_at_place(chain)) {
 					member = TRUE;
 					chain->has_geometry = TRUE;
 				} else {

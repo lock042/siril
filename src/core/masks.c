@@ -1596,6 +1596,11 @@ int mask_autostretch(fits *fit) {
 	}
 	// Convert the mask to a temporary fits struct
 	fits *mfit = mask_to_fits(fit);
+	if (!mfit) {
+		PRINT_ALLOC_ERR;
+		free(params);
+		return 1;
+	}
 	// Compute the autostretch parameters
 	find_linked_midtones_balance(mfit, AS_DEFAULT_SHADOWS_CLIPPING, AS_DEFAULT_TARGET_BACKGROUND, params);
 	params->do_red = params->do_green = params->do_blue = TRUE;
@@ -1608,8 +1613,11 @@ int mask_autostretch(fits *fit) {
 	mask_t *mask = fits_to_mask(mfit);
 	clearfits(mfit);
 	free(mfit);
-	if (fit->mask)
-		free(fit->mask);
+	if (!mask) {
+		PRINT_ALLOC_ERR;
+		return 1;
+	}
+	free_mask(fit->mask);
 	fit->mask = mask;
 
 	return 0;
@@ -1632,6 +1640,8 @@ fits *mask_to_fits(fits *fit) {
 
 	size_t npixels = fit->rx * fit->ry;
 	fits *mfit = calloc(1, sizeof(fits));
+	if (!mfit)
+		return NULL;
 	copyfits(fit, mfit, CP_FORMAT, -1);
 	mfit->naxes[2] = 1;
 	mfit->data = NULL;
@@ -1639,6 +1649,8 @@ fits *mask_to_fits(fits *fit) {
 	switch (fit->mask->bitpix) {
 		case 8: {
 			mfit->data = malloc(fit->rx * fit->ry * sizeof(WORD));
+			if (!mfit->data)
+				goto no_memory;
 			uint8_t *m = (uint8_t*) fit->mask->data;
 			for (size_t i = 0 ; i < npixels ; i++) {
 				mfit->data[i] = ((uint16_t) m[i] << 8) | m[i]; // exact scaling to WORD range
@@ -1650,6 +1662,8 @@ fits *mask_to_fits(fits *fit) {
 		}
 		case 16: {
 			mfit->data = malloc(fit->rx * fit->ry * sizeof(WORD));
+			if (!mfit->data)
+				goto no_memory;
 			memcpy(mfit->data, fit->mask->data, npixels * sizeof(WORD));
 			mfit->orig_bitpix = USHORT_IMG; // So we know this was always 16-bit when converting back
 			mfit->bitpix = USHORT_IMG;
@@ -1658,6 +1672,8 @@ fits *mask_to_fits(fits *fit) {
 		}
 		case 32: {
 			mfit->fdata = malloc(fit->rx * fit->ry * sizeof(float));
+			if (!mfit->fdata)
+				goto no_memory;
 			memcpy(mfit->fdata, fit->mask->data, npixels * sizeof(float));
 			mfit->orig_bitpix = FLOAT_IMG;
 			mfit->bitpix = FLOAT_IMG;
@@ -1673,6 +1689,11 @@ fits *mask_to_fits(fits *fit) {
 	mfit->fpdata[0] = mfit->fpdata[1] = mfit->fpdata[2] = mfit->fdata;
 	invalidate_stats_from_fit(mfit);
 	return mfit;
+no_memory:
+	PRINT_ALLOC_ERR;
+	clearfits(mfit);
+	free(mfit);
+	return NULL;
 }
 
 mask_t *fits_to_mask(fits *mfit) {

@@ -103,7 +103,7 @@ void nde_checkpoint_baseline_ensure_at(const nde_state *pre, gint item_id);
  * are; the result is handed over by nde_capture_req.stored. */
 struct nde_snap;
 typedef struct nde_stored {
-	GArray          *baselines;     /* of these items they are new */
+	GArray          *baselines;     /* that are new, struct new_baseline */
 	struct nde_snap *result;
 	gboolean         masks;         /* nde_mask_states_hold() */
 } nde_stored;
@@ -129,6 +129,13 @@ void nde_stored_done(nde_stored *s);
  */
 nde_state *nde_checkpoint_baseline_get(gint item_id);
 
+/** The keywords, header text and HISTORY of a layer that a merge consumes, for its
+ *  return: a replay gives the pixels and a few keywords only.  Stored as @fit without
+ *  its pixels; FALSE without memory.  _get() gives a copy that the caller clears and
+ *  frees, or NULL if there is none. */
+gboolean nde_checkpoint_header_store(const fits *fit, gint item_id);
+gboolean nde_checkpoint_header_get(gint item_id, fits **out);
+
 /** TRUE when a baseline is recorded for @item_id. */
 gboolean nde_checkpoint_baseline_exists(gint item_id);
 /** TRUE when it is that of an 8-bit image, whatever the image is now. */
@@ -151,6 +158,8 @@ gboolean nde_checkpoint_baseline_has_position(gint item_id);
  *  image carry no position, because a plain image has no canvas, and without
  *  one no geometry step of the layer could be replayed afterwards. */
 void nde_checkpoint_place_item(gint item_id, gint pos_x, gint pos_y);
+/** All stored states of @item_id move: a canvas step before them was undone or redone. */
+void nde_checkpoint_shift_item(gint item_id, gint dx, gint dy);
 
 /**
  * Adopt @src as the baseline for @item_id, replacing any existing one.  Used
@@ -225,8 +234,12 @@ gboolean nde_checkpoint_output_exists(gint64 record_id);
 /** As nde_checkpoint_baseline_lost(), for an output checkpoint. */
 gboolean nde_checkpoint_output_lost(gint64 record_id);
 
-/** Drop one output checkpoint (its record was deleted or truncated). */
+/** Drop one output checkpoint, with the masks that the record made. */
 void nde_checkpoint_output_drop(gint64 record_id);
+
+/** The same for a record that was deleted or truncated.  The masks stay: another step
+ *  can still use them (nde_mask_states_collect). */
+void nde_checkpoint_result_drop(gint64 record_id);
 
 /* ---- pin coordinates ----------------------------------------------------
  * An input pin names {item, record}, where record 0 means "that item's

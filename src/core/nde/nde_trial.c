@@ -57,7 +57,8 @@ struct live_mask {
 	gint     item_id;       /* the mask, 0 if the history does not know it */
 	gboolean lmask;
 	gboolean deleted;       /* with the step that built it */
-	fits    *mask;          /* the new one, NULL: it is removed */
+	guint    rx, ry;
+	mask_t  *mask;          /* the new one, NULL: it is removed */
 	gboolean installed;
 };
 
@@ -163,8 +164,7 @@ static void see(struct history *h) {
 
 static void mask_fits_free(fits *mask) {
 	if (mask) {
-		clearfits(mask);
-		free(mask);
+		nde_fits_free(mask);
 	}
 }
 
@@ -175,7 +175,8 @@ void nde_trial_free(nde_trial *t) {
 	if (current == t)
 		current = NULL;
 	for (guint i = 0; i < t->live->len; i++)
-		mask_fits_free(g_array_index(t->live, struct live_mask, i).mask);
+		if (g_array_index(t->live, struct live_mask, i).mask)
+			free_mask(g_array_index(t->live, struct live_mask, i).mask);
 	g_array_unref(t->live);
 	g_array_unref(t->stale_items);
 	g_array_unref(t->gone);
@@ -292,6 +293,8 @@ static void add_step(struct history *h, GString *s, guint i) {
 		g_string_append_printf(s, "%" G_GINT64_FORMAT "\n", rec->record_id);
 	for (guint k = 0; rec->inputs && k < rec->inputs->len; k++) {
 		const nde_pin *pin = g_ptr_array_index(rec->inputs, k);
+		if (nde_pin_is_kept_mask(pin))
+			continue;
 		if (nde_pin_is_mask(pin))
 			g_string_append_printf(s, "through %s\n", mask_sum(h, pin->item_id, i));
 		else if (nde_composite_is_op(rec->op_id))
@@ -408,8 +411,8 @@ static const gchar *mask_sum(struct history *h, gint mask_item, guint before) {
 /* ---- making masks -------------------------------------------------------- */
 
 /* The mask before the step number @before, from its steps in the history @h, as
- * an image; NULL with @err. */
-static fits *make_mask(struct history *h, gint mask_item, guint before, gchar **err) {
+ * an image; NULL with @err.  @failed (nullable): the steps can be replayed, but not now. */
+static fits *make_mask(struct history *h, gint mask_item, guint before, gboolean *failed, gchar **err) {
 	see(h);
 	nde_chain *chain = nde_chain_build(mask_item);
 	guint upto = 0;
@@ -426,8 +429,10 @@ static fits *make_mask(struct history *h, gint mask_item, guint before, gchar **
 			out = mask_to_fits(built);
 		mask_fits_free(built);
 	}
+	if (failed)
+		*failed = possible && !out;
 	if (!out && !*err)
-		*err = g_strdup(chain->reasons->len ? g_ptr_array_index(chain->reasons, 0)
+		*err = g_strdup(possible ? _("out of memory") : chain->reasons->len ? g_ptr_array_index(chain->reasons, 0)
 		                                    : _("the steps of the mask do not give it"));
 	nde_chain_free(chain);
 	see(NULL);
@@ -454,13 +459,17 @@ static gboolean same_mask(const fits *a, const fits *b) {
 	return TRUE;
 }
 
-/* Whether the steps of the present history give this mask */
-static gboolean is_derived(nde_trial *t, gint mask_item, guint before, const fits *mask) {
-	gchar *err = NULL;
-	fits *made = mask_item ? make_mask(&t->before, mask_item, before, &err) : NULL;
+/* Whether the steps of the present history give this mask.  FALSE with @err if they
+ * can be replayed, but this has failed: there was no memory. */
+static gboolean is_derived(nde_trial *t, gint mask_item, guint before, const fits *mask, gchar **err) {
+	gchar *why = NULL;
+	gboolean failed = FALSE;
+	fits *made = mask_item ? make_mask(&t->before, mask_item, before, &failed, &why) : NULL;
 	const gboolean r = same_mask(made, mask);
 	mask_fits_free(made);
-	g_free(err);
+	if (failed)
+		*err = g_strdup_printf(_("the present mask could not be compared with its steps: %s"), why);
+	g_free(why);
 	return r;
 }
 
@@ -509,6 +518,12 @@ static gboolean prepare_use(nde_trial *t, guint i, nde_pin *pin, gchar **err) {
 			                       rec->record_id, rec->op_id ? rec->op_id : "?");
 			return FALSE;
 		}
+		if (nde_pin_is_kept_mask(pin)) {
+			/* the merge has others too; see nde_trial_commit() for its parameters */
+			g_autofree gchar *role = g_strdup(pin->role);
+			nde_record_drop_input(record_at(&t->after, i), role);
+			return TRUE;
+		}
 		nde_record_drop_mask(record_at(&t->after, i));
 		add_stale(t, rec);
 		return TRUE;
@@ -520,10 +535,18 @@ static gboolean prepare_use(nde_trial *t, guint i, nde_pin *pin, gchar **err) {
 		return TRUE;
 	if (pin->origin == NDE_MASK_NOT_CHECKED) {
 		fits *stored = nde_state_release(nde_mask_state_get(pin));
+		if (!stored && nde_mask_state_exists(pin)) {
+			*err = g_strdup_printf(_("the mask of step %" G_GINT64_FORMAT " (%s) could not be read"),
+			                       rec->record_id, rec->op_id ? rec->op_id : "?");
+			return FALSE;
+		}
 		if (!stored)
 			return TRUE;   /* the replay says it, if it needs the mask */
-		pin->origin = is_derived(t, mask_item, was, stored) ? NDE_MASK_DERIVED : NDE_MASK_GIVEN;
+		const gboolean derived = is_derived(t, mask_item, was, stored, err);
 		mask_fits_free(stored);
+		if (*err)
+			return FALSE;
+		pin->origin = derived ? NDE_MASK_DERIVED : NDE_MASK_GIVEN;
 	}
 	if (pin->origin == NDE_MASK_GIVEN) {
 		if (!other_geometry && !strcmp(own_steps_sum(&t->before, mask_item, was), own_steps_sum(&t->after, mask_item, i)))
@@ -531,7 +554,7 @@ static gboolean prepare_use(nde_trial *t, guint i, nde_pin *pin, gchar **err) {
 		/* its steps are there, but cannot be replayed */
 		gchar *why = NULL;
 		if (last_step_of(&t->before, mask_item, was))
-			mask_fits_free(make_mask(&t->before, mask_item, was, &why));
+			mask_fits_free(make_mask(&t->before, mask_item, was, NULL, &why));
 		if (why) {
 			*err = g_strdup_printf(_("the mask of step %" G_GINT64_FORMAT " (%s) cannot be made again: %s"),
 			                       rec->record_id, rec->op_id ? rec->op_id : "?", why);
@@ -548,7 +571,7 @@ static gboolean prepare_use(nde_trial *t, guint i, nde_pin *pin, gchar **err) {
 	guint64 *state = g_hash_table_lookup(t->made, key);
 	if (!state) {
 		gchar *why = NULL;
-		fits *mask = make_mask(&t->after, mask_item, i, &why);
+		fits *mask = make_mask(&t->after, mask_item, i, NULL, &why);
 		guint64 stored = mask ? nde_mask_state_store(mask, mask_item, last) : 0;
 		mask_fits_free(mask);
 		const nde_pin place = { .item_id = mask_item, .record_id = last, .state = stored };
@@ -570,7 +593,8 @@ static gboolean prepare_use(nde_trial *t, guint i, nde_pin *pin, gchar **err) {
 	pin->record_id = last;
 	if (pin->state != *state) {
 		pin->state = *state;
-		add_stale(t, rec);
+		if (!nde_pin_is_kept_mask(pin))
+			add_stale(t, rec);
 	}
 	return TRUE;
 }
@@ -615,15 +639,29 @@ static gboolean prepare_live(nde_trial *t, gint host, fits *fit, gint mask_item,
 	g_rw_lock_reader_lock(&fit->rwlock);
 	fits *mask = live_mask_image(fit, lmask);
 	g_rw_lock_reader_unlock(&fit->rwlock);
-	const gboolean derived = mask && (is_known(t, mask_item, old_sum, mask) || is_derived(t, mask_item, was, mask));
+	if (!mask) {
+		*err = g_strdup(_("out of memory"));
+		return FALSE;
+	}
+	const gboolean derived = is_known(t, mask_item, old_sum, mask) || is_derived(t, mask_item, was, mask, err);
 	mask_fits_free(mask);
+	if (*err)
+		return FALSE;
 	struct live_mask live = { .host = host, .item_id = mask_item, .lmask = lmask != NULL };
 	if (derived && is_gone(t, mask_item, is)) {
 		live.deleted = TRUE;
 	} else if (derived) {
-		live.mask = make_mask(&t->after, mask_item, is, err);
-		if (!live.mask)
+		fits *made = make_mask(&t->after, mask_item, is, NULL, err);
+		if (!made)
 			return FALSE;
+		live.rx = made->rx;
+		live.ry = made->ry;
+		live.mask = fits_to_mask(made);
+		mask_fits_free(made);
+		if (!live.mask) {
+			*err = g_strdup(_("out of memory"));
+			return FALSE;
+		}
 	} else if (strcmp(own_steps_sum(&t->before, mask_item, was), own_steps_sum(&t->after, mask_item, is))) {
 		*err = g_strdup(_("the steps of the history do not give the present mask, so it cannot "
 		                  "be made again to match this change"));
@@ -779,6 +817,16 @@ static gboolean prepare_start(nde_trial *t, const nde_record *rec, gchar **err) 
 	value->state = start;
 	/* one without own steps is what it starts from, nothing has to be stored */
 	if (nde_checkpoint_baseline_exists(copy->item_id)) {
+		if (!nde_keywords_known(start->pix)) {
+			/* a merged image is calculated without them */
+			nde_state *old = nde_checkpoint_baseline_get(copy->item_id);
+			if (old) {
+				nde_keywords keys;
+				nde_keywords_get(&keys, old->pix);
+				nde_keywords_set(&keys, start->pix);
+				nde_state_free(old);
+			}
+		}
 		value->snap = nde_snap_create_shared(start, NDE_SNAP_PIN);
 		g_clear_pointer(&value->state, nde_state_free);
 		if (!value->snap) {
@@ -1163,6 +1211,11 @@ void nde_trial_commit(nde_trial *t) {
 		return;
 	nde_trial_leave(t);
 	nde_history_set_mask_pins(t->after.log);
+	/* merged layers whose processing mask is gone */
+	for (guint i = 0; i < t->after.log->len; i++)
+		for (guint k = 0; nde_composite_is_op(record_at(&t->after, i)->op_id) && k < t->gone->len; k++)
+			if (is_gone(t, g_array_index(t->gone, gint, k), i))
+				nde_history_drop_mask_input(record_at(&t->after, i)->record_id, g_array_index(t->gone, gint, k));
 }
 
 static void mask_removed(const fits *target) {
@@ -1177,13 +1230,12 @@ static void install_mask(struct live_mask *live) {
 	live->installed = TRUE;
 	if (!target || (live->lmask && !lay))
 		return;
-	mask_t *mask = live->mask && live->mask->rx == target->rx && live->mask->ry == target->ry ?
-			fits_to_mask(live->mask) : NULL;
+	mask_t *mask = live->rx == target->rx && live->ry == target->ry ? g_steal_pointer(&live->mask) : NULL;
 	if (live->lmask) {
 		layermask_t *lmask = mask ? calloc(1, sizeof(layermask_t)) : NULL;
 		if (lmask) {
-			lmask->w = live->mask->rx;
-			lmask->h = live->mask->ry;
+			lmask->w = live->rx;
+			lmask->h = live->ry;
 			lmask->bitpix = mask->bitpix;
 			lmask->data = mask->data;
 			mask->data = NULL;
@@ -1306,16 +1358,9 @@ gboolean nde_trial_offer_mask(nde_trial *t, gint item_id, guint rx, guint ry, ma
 		struct live_mask *live = &g_array_index(t->live, struct live_mask, i);
 		if (live->host != item_id || live->lmask || live->mask)
 			continue;
-		fits holder = { 0 };
-		holder.rx = holder.naxes[0] = rx;
-		holder.ry = holder.naxes[1] = ry;
-		holder.naxis = 2;
-		holder.naxes[2] = 1;
-		holder.mask = mask;
-		live->mask = mask_to_fits(&holder);
-		if (!live->mask)
-			return FALSE;
-		free_mask(mask);
+		live->rx = rx;
+		live->ry = ry;
+		live->mask = mask;
 		return TRUE;
 	}
 	return FALSE;
@@ -1462,7 +1507,7 @@ void nde_masks_settle(void) {
 			for (guint i = 0; i < pins->len && made; i++) {
 				nde_pin *pin = g_ptr_array_index(pins, i);
 				gchar *err = NULL;
-				fits *mask = make_mask(&h, pin->item_id, g_array_index(where, guint, i), &err);
+				fits *mask = make_mask(&h, pin->item_id, g_array_index(where, guint, i), NULL, &err);
 				g_free(err);
 				made = mask != NULL;
 				if (made)

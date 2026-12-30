@@ -110,13 +110,15 @@ nde_state *nde_snap_read(const nde_snap *s);
 /**
  * Read the snapshot's pixels INTO @dst, undo-restore style.  When type and
  * dimensions match, straight into @dst's own buffer (no second full-size
- * image in memory; a failed read then leaves the pixels damaged); otherwise
+ * image in memory; a failed read then leaves the pixels damaged, and the result
+ * is NDE_SNAP_HALF_READ); otherwise
  * into a new buffer installed only once the read succeeded.  Sets dims/type,
  * bitpix, pdata/fpdata and the keywords of nde_keywords, and invalidates the
  * stats.  Other header metadata (WCS, ICC, focal length) is deliberately NOT
  * touched — undo's historic_struct carries and restores those itself.  0 on
  * success.
  */
+#define NDE_SNAP_HALF_READ 2
 int nde_snap_read_into(const nde_snap *s, fits *dst);
 
 /** Whether @s has the values 0 to 255 of an 8-bit image (fits_is_8bit()). */
@@ -179,10 +181,14 @@ gboolean nde_snap_position(const nde_snap *s, gint *pos_x, gint *pos_y);
  *  has a position keeps it.  For the plain → FLIS promote, where pixels stored
  *  for an image with no canvas become a layer's. */
 void nde_snap_place_if_unplaced(nde_snap *s, gint pos_x, gint pos_y);
+void nde_snap_shift(nde_snap *s, gint dx, gint dy);
 
 /** @s was taken from the document: a keyword that it does not have does not
  *  exist there (nde_keywords_known()).  Before it is published only. */
 void nde_snap_set_keywords_known(nde_snap *s);
+
+/** Does @f have other keywords or another plate solution than @s? */
+gboolean nde_snap_keywords_differ(const nde_snap *s, const fits *f);
 
 /** Read @s's tag (immutable once set).  FALSE when untagged. */
 gboolean nde_snap_tag_get(const nde_snap *s, gint *item_id, gint64 *record_id, gboolean *post);

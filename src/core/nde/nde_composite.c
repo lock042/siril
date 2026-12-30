@@ -68,10 +68,8 @@ gboolean nde_composite_is_op(const char *op_id) {
 
 /* ---- encoding ----------------------------------------------------------- */
 
-/* Only the LAYER mask: the compositor reads lay->lmask and never fit->mask,
- * which restricts operations rather than compositing. */
-static gboolean layer_is_masked(const flis_layer_t *lay) {
-	return lay->lmask && lay->lmask_active && lay->lmask->data &&
+static gboolean layer_has_lmask(const flis_layer_t *lay) {
+	return lay->lmask && lay->lmask->data &&
 	       lay->lmask->w == (size_t)lay->fit->rx &&
 	       lay->lmask->h == (size_t)lay->fit->ry;
 }
@@ -89,6 +87,10 @@ static fits *lmask_to_fits(const flis_layer_t *lay) {
 	host.mask = NULL;   /* borrowed from the layer — not ours to free */
 	clearfits(&host);
 	return out;
+}
+
+static gboolean layer_has_pmask(const flis_layer_t *lay) {
+	return lay->fit->mask && lay->fit->mask->data;
 }
 
 /* The document state @layers were composited against.  Only the groups those
@@ -136,7 +138,7 @@ static nde_composite_state *state_from_layers(GSList *layers, gboolean raw_first
 		/* Raw painting ignores the first input's blend mode and opacity, not its
 		 * mask.  Merge records written before that was so say was_masked FALSE
 		 * for a masked first input, and still replay as they were made. */
-		gboolean masked = layer_is_masked(lay);
+		const gboolean has_mask = layer_has_lmask(lay), has_pmask = layer_has_pmask(lay);
 		nde_composite_input in = {
 			.item_id    = lay->item_id,
 			.name       = g_strdup(lay->layer_name ? lay->layer_name : ""),
@@ -151,10 +153,13 @@ static nde_composite_state *state_from_layers(GSList *layers, gboolean raw_first
 			.tint_b     = lay->layer_tint.b,
 			.group_id   = lay->group_id,
 			.layer_order = lay->layer_order,
-			.was_masked = masked,
+			.was_masked = has_mask && lay->lmask_active,
 			/* flis_layer_lmask_id hands out an id on first use, so ask for one
 			 * only when the mask is going to be stored under it. */
-			.mask_item_id = masked ? flis_layer_lmask_id(lay) : 0,
+			.mask_item_id = has_mask ? flis_layer_lmask_id(lay) : 0,
+			.mask_off = has_mask && !lay->lmask_active,
+			.pmask_item_id = has_pmask ? flis_layer_pmask_id(lay) : 0,
+			.pmask_active = has_pmask && lay->fit->mask_active,
 		};
 		g_array_append_val(st->inputs, in);
 	}
@@ -190,6 +195,12 @@ static gchar *state_encode(const nde_composite_state *st) {
 		nde_kv_add_int(kv, ikey(k, "i", i, "order"), in->layer_order);
 		nde_kv_add_bool(kv, ikey(k, "i", i, "masked"), in->was_masked);
 		nde_kv_add_int(kv, ikey(k, "i", i, "maskitem"), in->mask_item_id);
+		if (in->mask_off)
+			nde_kv_add_bool(kv, ikey(k, "i", i, "maskoff"), TRUE);
+		if (in->pmask_item_id) {
+			nde_kv_add_int(kv, ikey(k, "i", i, "pmaskitem"), in->pmask_item_id);
+			nde_kv_add_bool(kv, ikey(k, "i", i, "pmaskon"), in->pmask_active);
+		}
 	}
 	nde_kv_add_int(kv, "ng", st->groups->len);
 	for (guint i = 0; i < st->groups->len; i++) {
@@ -298,6 +309,11 @@ nde_composite_state *nde_composite_state_parse(const char *params) {
 		gint64 maskitem = 0;
 		nde_kv_get_int(kv, ikey(k, "i", (guint)i, "maskitem"), &maskitem);
 		in.mask_item_id = (gint)maskitem;
+		nde_kv_get_bool(kv, ikey(k, "i", (guint)i, "maskoff"), &in.mask_off);
+		gint64 pmaskitem = 0;
+		nde_kv_get_int(kv, ikey(k, "i", (guint)i, "pmaskitem"), &pmaskitem);
+		in.pmask_item_id = (gint)pmaskitem;
+		nde_kv_get_bool(kv, ikey(k, "i", (guint)i, "pmaskon"), &in.pmask_active);
 		/* Optional, like maskitem: 0 in records written before it existed. */
 		gint64 order = 0;
 		nde_kv_get_int(kv, ikey(k, "i", (guint)i, "order"), &order);
@@ -365,6 +381,7 @@ gboolean nde_composite_validate(const char *old_params, const char *new_params,
 		const nde_composite_input *a = &g_array_index(was->inputs, nde_composite_input, i);
 		const nde_composite_input *b = &g_array_index(now->inputs, nde_composite_input, i);
 		if (a->item_id != b->item_id || a->mask_item_id != b->mask_item_id ||
+		    a->pmask_item_id != b->pmask_item_id ||
 		    a->group_id != b->group_id || a->was_masked != b->was_masked)
 			*err = g_strdup_printf(_("input %u names a different layer — a step cannot be "
 			                         "rewired, only its compositing parameters changed"), i);
@@ -404,11 +421,15 @@ gchar *nde_composite_params_drop_mask(const char *params, gint mask_item_id) {
 	gboolean hit = FALSE;
 	for (guint i = 0; i < st->inputs->len; i++) {
 		nde_composite_input *in = &g_array_index(st->inputs, nde_composite_input, i);
-		if (!in->mask_item_id || in->mask_item_id != mask_item_id)
-			continue;
-		in->mask_item_id = 0;
-		in->was_masked   = FALSE;
-		hit = TRUE;
+		if (mask_item_id && in->mask_item_id == mask_item_id) {
+			in->mask_item_id = 0;
+			in->was_masked = in->mask_off = FALSE;
+			hit = TRUE;
+		} else if (mask_item_id && in->pmask_item_id == mask_item_id) {
+			in->pmask_item_id = 0;
+			in->pmask_active = FALSE;
+			hit = TRUE;
+		}
 	}
 	gchar *out = hit ? state_encode(st) : NULL;
 	nde_composite_state_free(st);
@@ -612,20 +633,26 @@ fits *nde_composite_render(const nde_composite_state *st,
 
 /* ---- capture ------------------------------------------------------------ */
 
+/* The mask @id of @lay as an image, for a merge */
+static gboolean store_mask(nde_stored *s, fits *mfit, gint id) {
+	const gboolean ok = mfit && nde_store_mask(s, mfit, id, nde_history_last_record_for_item(id));
+	clearfits(mfit);
+	free(mfit);
+	return ok;
+}
+
 gboolean nde_composite_store(nde_stored *s, GSList *layers) {
 	gboolean ok = TRUE;
 	for (GSList *l = layers; l && ok; l = l->next) {
 		flis_layer_t *lay = l->data;
 		if (!lay)
 			continue;
-		ok = nde_store_baseline(s, lay->fit, lay->item_id);
-		fits *mfit = ok && lay->lmask && lay->lmask_active ? lmask_to_fits(lay) : NULL;
-		if (mfit) {
-			const gint id = flis_layer_lmask_id(lay);
-			ok = nde_store_mask(s, mfit, id, nde_history_last_record_for_item(id));
-			clearfits(mfit);
-			free(mfit);
-		}
+		ok = nde_store_baseline(s, lay->fit, lay->item_id) &&
+		     nde_checkpoint_header_store(lay->fit, lay->item_id);
+		if (ok && layer_has_lmask(lay))
+			ok = store_mask(s, lmask_to_fits(lay), flis_layer_lmask_id(lay));
+		if (ok && layer_has_pmask(lay))
+			ok = store_mask(s, mask_to_fits(lay->fit), flis_layer_pmask_id(lay));
 	}
 	return ok;
 }
@@ -637,6 +664,21 @@ struct _nde_composite_capture {
 	guint         n_pins;
 };
 
+/* The last pin gets the mask @mfit of the input number @i, which is stored, not
+ * re-derived: a painted or loaded one has no chain to replay.  An edit that changes
+ * the mask replaces it (nde_trial.h). */
+static void add_mask_pin(nde_composite_capture *cap, const char *role, guint i, gint item_id, fits *mfit) {
+	nde_pin_spec *pin = &cap->pins[cap->n_pins];
+	pin->role = cap->roles[cap->n_pins++] = g_strdup_printf("%s%u", role, i);
+	pin->item_id = item_id;
+	pin->record_id = nde_history_last_record_for_item(item_id);
+	if (mfit) {
+		pin->state = nde_mask_state_store(mfit, item_id, pin->record_id);
+		clearfits(mfit);
+		free(mfit);
+	}
+}
+
 nde_composite_capture *nde_composite_capture_begin(GSList *layers,
                                                    gboolean raw_first) {
 	guint n = g_slist_length(layers);
@@ -644,18 +686,17 @@ nde_composite_capture *nde_composite_capture_begin(GSList *layers,
 		return NULL;
 	nde_composite_state *st = state_from_layers(layers, raw_first);
 	guint n_inputs = st->inputs->len;
-	guint n_masked = 0;
-	for (guint i = 0; i < n_inputs; i++)
-		if (g_array_index(st->inputs, nde_composite_input, i).mask_item_id)
-			n_masked++;
-
 	nde_composite_capture *cap = g_new0(nde_composite_capture, 1);
 	cap->params = state_encode(st);
-	cap->n_pins = n_inputs + n_masked;
-	cap->pins   = g_new0(nde_pin_spec, cap->n_pins);
-	cap->roles  = g_new0(gchar *, cap->n_pins);
-	guint p = 0;
-	for (guint i = 0; i < n_inputs; i++) {
+	/* a layer and its two masks */
+	cap->pins   = g_new0(nde_pin_spec, 3 * n_inputs);
+	cap->roles  = g_new0(gchar *, 3 * n_inputs);
+	guint i = 0;
+	for (GSList *l = layers; l; l = l->next) {
+		flis_layer_t *lay = l->data;
+		if (!lay)
+			continue;
+		const guint p = cap->n_pins++;
 		const nde_composite_input *in = &g_array_index(st->inputs, nde_composite_input, i);
 		/* Merge-down keeps its two named roles; they read better in the graph
 		 * view than in0/in1 and predate it.  Nothing parses them. */
@@ -667,38 +708,12 @@ nde_composite_capture *nde_composite_capture_begin(GSList *layers,
 		cap->pins[p].role      = cap->roles[p];
 		cap->pins[p].item_id   = in->item_id;
 		cap->pins[p].record_id = nde_history_last_record_for_item(in->item_id);
-		p++;
-		if (in->mask_item_id) {
-			cap->roles[p] = g_strdup_printf("mask%u", i);
-			cap->pins[p].role      = cap->roles[p];
-			cap->pins[p].item_id   = in->mask_item_id;
-			cap->pins[p].record_id = nde_history_last_record_for_item(in->mask_item_id);
-			p++;
-		}
-	}
-
-	guint i = 0;
-	for (GSList *l = layers; l; l = l->next, i++) {
-		const flis_layer_t *lay = l->data;
-		if (!lay)
-			continue;
 		nde_checkpoint_baseline_ensure(lay->fit, lay->item_id);
-		/* The mask is stored, not re-derived: a painted or loaded one has no
-		 * chain to replay.  An edit that changes the mask replaces it
-		 * (nde_mask_plan.h). */
-		const nde_composite_input *in = (i < n_inputs) ?
-				&g_array_index(st->inputs, nde_composite_input, i) : NULL;
-		if (in && in->mask_item_id) {
-			fits *mfit = lmask_to_fits(lay);
-			if (mfit) {
-				for (guint k = 0; k < cap->n_pins; k++)
-					if (cap->pins[k].item_id == in->mask_item_id)
-						cap->pins[k].state = nde_mask_state_store(mfit,
-						        in->mask_item_id, cap->pins[k].record_id);
-				clearfits(mfit);
-				free(mfit);
-			}
-		}
+		if (in->mask_item_id)
+			add_mask_pin(cap, "mask", i, in->mask_item_id, lmask_to_fits(lay));
+		if (in->pmask_item_id)
+			add_mask_pin(cap, NDE_ROLE_KEPT_MASK, i, in->pmask_item_id, mask_to_fits(lay->fit));
+		i++;
 	}
 	nde_composite_state_free(st);
 	return cap;

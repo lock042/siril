@@ -366,15 +366,31 @@ static gboolean list_has_item(const gchar *list, gint item_id) {
 	return found;
 }
 
-static gboolean is_canvas_record(const nde_record *rec) {
+gboolean nde_canvas_step_is_repeated(gint64 record_id, gint item_id) {
+	GPtrArray *log = nde_history_snapshot(NULL);
+	gboolean found = FALSE;
+	for (guint i = 0; log && i < log->len && !found; i++) {
+		const nde_record *rec = g_ptr_array_index(log, i);
+		if (rec->record_id != record_id || rec->scope != NDE_SCOPE_CANVAS)
+			continue;
+		GHashTable *kv = nde_kv_parse(rec->params);
+		found = list_has_item(g_hash_table_lookup(kv, "placed"), item_id);
+		g_hash_table_unref(kv);
+	}
+	if (log)
+		g_ptr_array_unref(log);
+	return found;
+}
+
+gboolean nde_is_canvas_record(const nde_record *rec) {
 	return rec->scope == NDE_SCOPE_CANVAS && rec->target_item_id == -1 &&
 	       rec->op_id && g_str_has_prefix(rec->op_id, "canvas.");
 }
 
 /* A canvas rotation that also rotated the pixels of the layers: each of them
  * turned around the centre it had before that rotation. */
-static gboolean turns_layers(const nde_record *rec) {
-	if (!is_canvas_record(rec) || strcmp(rec->op_id, "canvas.rotate"))
+gboolean nde_canvas_turns_layers(const nde_record *rec) {
+	if (!nde_is_canvas_record(rec) || strcmp(rec->op_id, "canvas.rotate"))
 		return FALSE;
 	GHashTable *kv = nde_kv_parse(rec->params);
 	gboolean layers = FALSE;
@@ -399,7 +415,7 @@ gboolean nde_canvas_size_at(const GPtrArray *log, guint before, gint *w, gint *h
 	for (guint i = 0; log && i < log->len; i++) {
 		const nde_record *rec = g_ptr_array_index(log, i);
 		const gboolean registration = nde_joint_is_geometric_op(rec->op_id);
-		if (!registration && !is_canvas_record(rec))
+		if (!registration && !nde_is_canvas_record(rec))
 			continue;
 		GHashTable *kv = nde_kv_parse(rec->params);
 		gint64 a, b;
@@ -447,7 +463,7 @@ void nde_canvas_first_size(gint *w, gint *h) {
  * which an edit can change, so it is calculated again. */
 static void canvas_move(const GPtrArray *log, guint i, gint item_id, nde_state *state) {
 	const nde_record *rec = g_ptr_array_index(log, i);
-	if (!is_canvas_record(rec))
+	if (!nde_is_canvas_record(rec))
 		return;
 	GHashTable *kv = nde_kv_parse(rec->params);
 	gint64 dx, dy;
@@ -516,7 +532,7 @@ void nde_canvas_moves_unplaced(const GPtrArray *log, gint item_id, gint64 after_
 	gboolean on = FALSE;
 	for (guint i = 0; log && i < log->len; i++) {
 		const nde_record *rec = g_ptr_array_index(log, i);
-		if (on && is_canvas_record(rec)) {
+		if (on && nde_is_canvas_record(rec)) {
 			GHashTable *kv = nde_kv_parse(rec->params);
 			gint64 moved = 0, dx = 0, dy = 0;
 			if (list_has_item(g_hash_table_lookup(kv, "placed"), item_id)) {
@@ -543,7 +559,7 @@ static gboolean layers_turned_after(const GPtrArray *log, const nde_record *rec)
 		if (r == rec)
 			on = TRUE;
 		else if (on && strcmp(r->op_id ? r->op_id : "", op_desc_rotation.id))
-			return turns_layers(r);
+			return nde_canvas_turns_layers(r);
 	}
 	return FALSE;
 }
@@ -583,8 +599,14 @@ void nde_replay_arm_position(nde_state *start, const nde_chain *chain, guint fro
 		start->has_pos = nde_checkpoint_baseline_position(chain->item_id,
 		                                                  &start->pos_x,
 		                                                  &start->pos_y);
+		gint64 since = 0;
+		if (!start->has_pos && chain->from_composite) {
+			start->has_pos = TRUE;
+			start->pos_x = start->pos_y = 0;
+			since = chain_member_id(chain, 0);
+		}
 		if (start->has_pos && from > 0 && from <= chain->records->len)
-			nde_canvas_moves(chain->snapshot, chain->item_id, 0,
+			nde_canvas_moves(chain->snapshot, chain->item_id, since,
 			                 chain_member_id(chain, from - 1), start);
 	}
 }
@@ -645,7 +667,8 @@ static nde_state *resolve_item_state_bound(gint item_id, gint64 upto_record_id,
  * merge and flatten perform.
  */
 static nde_state *composite_apply(nde_state *base, const nde_record *rec,
-                                  gint item_id, gchar **err) {
+                                  const nde_chain *chain, gchar **err) {
+	const gint item_id = chain->item_id;
 	nde_composite_state *st = nde_composite_state_parse(rec->params);
 	if (!st) {
 		*err = g_strdup_printf(_("record %" G_GINT64_FORMAT ": the composite's inputs were not recorded"),
@@ -721,8 +744,7 @@ static nde_state *composite_apply(nde_state *base, const nde_record *rec,
 	for (guint i = 0; i < n; i++) {
 		nde_state_free(resolved[i]);
 		if (masks[i]) {
-			clearfits(masks[i]);
-			free(masks[i]);
+			nde_fits_free(masks[i]);
 		}
 	}
 	g_free(pixels);
@@ -736,8 +758,8 @@ static nde_state *composite_apply(nde_state *base, const nde_record *rec,
 	/* Canvas-sized and canvas-aligned: the same origin reset the live merge and
 	 * flatten perform.  Only meaningful for a chain that carries a position at
 	 * all — one that does not leaves the layer where the user put it. */
-	return (base && base->has_pos) ? nde_state_new_at(out, 0, 0)
-	                               : nde_state_new(out);
+	const gboolean placed = base ? base->has_pos : chain->has_geometry || joint_geometry_reanchor;
+	return placed ? nde_state_new_at(out, 0, 0) : nde_state_new(out);
 }
 
 /* The parameters of @rec with the path of its file, if it has one.  NULL + @err
@@ -824,14 +846,14 @@ nde_state *nde_replay_apply_records(nde_state *state, const nde_chain *chain,
 		const gboolean last = (i + 1 == upto);
 		fits *scratch = state ? state->pix : NULL;
 		gboolean deposit = TRUE;
-		if (state)
-			state->turned = FALSE;
 		gint *pos_x = (state && state->has_pos) ? &state->pos_x : NULL;
 		gint *pos_y = (state && state->has_pos) ? &state->pos_y : NULL;
 		const nde_record *rec = g_ptr_array_index(chain->records, i);
 		replay_current_record = rec->record_id;
 		/* what the canvas did between the previous member and this one */
 		nde_replay_settle_position(state, chain, i, rec->record_id);
+		if (state)
+			state->turned = FALSE;
 		if (!processing_should_continue()) {
 			*err = g_strdup(_("cancelled"));
 			goto fail;
@@ -899,7 +921,7 @@ nde_state *nde_replay_apply_records(nde_state *state, const nde_chain *chain,
 			continue;
 		}
 		case NDE_OPC_COMPOSITE: {
-			nde_state *merged = composite_apply(state, rec, chain->item_id, err);
+			nde_state *merged = composite_apply(state, rec, chain, err);
 			if (!merged)
 				goto fail;   /* state untouched — the fail path frees it */
 			/* NULL when this composite is the item's origin: an item born of
@@ -1221,6 +1243,8 @@ static nde_state *resolve_item_state_bound(gint item_id, gint64 upto_record_id,
 			return NULL;
 		}
 		nde_state *out = nde_replay_apply_records(NULL, c, 0, upto, err);
+		if (anchored)
+			nde_replay_settle_position(out, c, upto, upto_record_id);
 		nde_chain_free(c);
 		return out;
 	}
@@ -1289,8 +1313,7 @@ static int mask_chain_geometry(fits **scratch, const nde_record *rec, gpointer u
 		warped->mask = fit->mask;
 		warped->mask_active = fit->mask_active;
 		fit->mask = NULL;
-		clearfits(fit);
-		free(fit);
+		nde_fits_free(fit);
 		*scratch = warped;
 		gchar *err = NULL;
 		const gboolean ok = nde_joint_register_apply_to_mask(rec, warped, host, &err);
@@ -1307,8 +1330,7 @@ static int mask_chain_geometry(fits **scratch, const nde_record *rec, gpointer u
 		blank->mask = fit->mask;
 		blank->mask_active = fit->mask_active;
 		fit->mask = NULL;
-		clearfits(fit);
-		free(fit);
+		nde_fits_free(fit);
 		*scratch = fit = blank;
 	}
 	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
@@ -1426,8 +1448,7 @@ fits *nde_mask_chain_replay(const nde_chain *chain, guint upto, gchar **err) {
 				next->mask_active = scratch->mask_active;
 			}
 			if (scratch) {
-				clearfits(scratch);
-				free(scratch);
+				nde_fits_free(scratch);
 			}
 			scratch  = next;
 			src_item = img->item_id;
@@ -1478,8 +1499,7 @@ fits *nde_mask_chain_replay(const nde_chain *chain, guint upto, gchar **err) {
 
 fail:
 	if (scratch) {
-		clearfits(scratch);
-		free(scratch);
+		nde_fits_free(scratch);
 	}
 	return NULL;
 }

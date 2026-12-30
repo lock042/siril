@@ -220,6 +220,10 @@ gboolean nde_pin_is_mask(const nde_pin *pin) {
 	return pin && pin->role && g_str_has_prefix(pin->role, "mask");
 }
 
+gboolean nde_pin_is_kept_mask(const nde_pin *pin) {
+	return pin && pin->role && g_str_has_prefix(pin->role, NDE_ROLE_KEPT_MASK);
+}
+
 void nde_record_drop_mask(nde_record *rec) {
 	for (guint i = rec->inputs ? rec->inputs->len : 0; i > 0; i--)
 		if (nde_pin_is_mask(g_ptr_array_index(rec->inputs, i - 1)))
@@ -405,7 +409,7 @@ static void drop_output_checkpoints(GArray *ids) {
 		return;
 	for (guint i = 0; i < ids->len; i++) {
 		gint64 id = g_array_index(ids, gint64, i);
-		nde_checkpoint_output_drop(id);
+		nde_checkpoint_result_drop(id);
 		nde_snapstore_evict_record(id);
 	}
 	if (ids->len)
@@ -483,6 +487,7 @@ gint64 nde_history_append(nde_record *rec) {
 	rec->record_id = h->next_record_id++;
 	gint64 id = rec->record_id;
 	if (insert_at >= 0) {
+		truncate_dead_locked(h, dropped);
 		/* A new step supersedes anything undone at this point, exactly as an
 		 * ordinary append discards the dead tail. */
 		for (guint i = 0; i < h->ins_stash->len; i++) {
@@ -494,9 +499,6 @@ gint64 nde_history_append(nde_record *rec) {
 		h->live_count++;
 		g_array_append_val(h->ins_ids, id);
 	} else {
-		/* Ordinary append.  While the point is armed there is no dead tail
-		 * to truncate (it went when the point was armed) — the call is a
-		 * cheap no-op then. */
 		truncate_dead_locked(h, dropped);
 		g_ptr_array_add(h->records, rec);
 		h->live_count = h->records->len;
@@ -764,15 +766,21 @@ guint nde_history_take_back(gint64 first, gint64 last, gint64 next_id,
 	static guint last_taken;
 	if (!com.uniq)
 		return 0;
-	if (nde_history_insert_point()) {
-		nde_history_on_undo(first);
-		return 0;
-	}
 	g_mutex_lock(&nde_mutex);
 	nde_generation++;
 	nde_history *h = com.uniq->nde_history;
 	guint n = 0;
-	if (h) {
+	if (h && h->ins_before) {
+		/* an inserted step waits for its redo elsewhere, another one, of a mask or
+		 * the canvas, at the end as usual; the steps after the point stay */
+		gboolean inserted = FALSE;
+		for (guint i = 0; i < h->ins_ids->len && !inserted; i++)
+			inserted = g_array_index(h->ins_ids, gint64, i) == first;
+		if (inserted)
+			insert_on_undo_locked(h, first);
+		else
+			n = take_back(h, first, last, G_MAXINT64, reverted, data, ++last_taken);
+	} else if (h) {
 		last_taken++;
 		n = take_back(h, first, last, next_id, reverted, data, last_taken);
 	}
@@ -885,6 +893,24 @@ gboolean nde_history_item_is_pinned(gint item_id) {
 	return pinned;
 }
 
+gboolean nde_history_needs_layer(gint item_id, gint lmask, gint pmask) {
+	gboolean needed = FALSE;
+	g_mutex_lock(&nde_mutex);
+	const nde_history *h = com.uniq ? com.uniq->nde_history : NULL;
+	for (guint i = 0; !needed && h && i < h->records->len; i++) {
+		const nde_record *rec = g_ptr_array_index(h->records, i);
+		const gint target = rec->target_item_id;
+		if (nde_joint_is_op(rec->op_id)) {
+			needed = nde_record_writes_item(rec, item_id);
+		} else if (target != item_id && (!target || (target != lmask && target != pmask)) &&
+				!nde_duplicate_source(rec)) {
+			needed = nde_record_input_by_item(rec, item_id) != NULL;
+		}
+	}
+	g_mutex_unlock(&nde_mutex);
+	return needed;
+}
+
 guint nde_history_forget_item(gint item_id) {
 	if (!com.uniq)
 		return 0;
@@ -908,7 +934,7 @@ guint nde_history_forget_item(gint item_id) {
 	/* Checkpoint and pool entries outside the mutex — separate leaves. */
 	for (guint i = 0; i < dropped->len; i++) {
 		gint64 id = g_array_index(dropped, gint64, i);
-		nde_checkpoint_output_drop(id);
+		nde_checkpoint_result_drop(id);
 		nde_snapstore_evict_record(id);
 	}
 	if (dropped->len)
@@ -1034,6 +1060,16 @@ gint nde_history_max_item_id(const nde_history *h) {
 			if (pin->item_id > max)
 				max = pin->item_id;
 		}
+		/* the masks of a duplicate have no layer any more if it was removed, and
+		 * the groups of a merge can be gone, too */
+		if (!g_strcmp0(r->op_id, "layer.duplicate")) {
+			max = MAX(max, nde_duplicate_mask_item(r, TRUE));
+			max = MAX(max, nde_duplicate_mask_item(r, FALSE));
+		}
+		nde_composite_state *st = nde_composite_is_op(r->op_id) ? nde_composite_state_parse(r->params) : NULL;
+		for (guint k = 0; st && k < st->groups->len; k++)
+			max = MAX(max, g_array_index(st->groups, nde_composite_group, k).item_id);
+		nde_composite_state_free(st);
 	}
 	return max;
 }
@@ -1518,6 +1554,39 @@ GArray *nde_history_insert_point_clear(void) {
 	g_mutex_unlock(&nde_mutex);
 	drop_output_checkpoints(dropped);
 	return out;
+}
+
+void nde_history_replace_placed(gint64 after_id, gint item_id, const gchar *by) {
+	const gchar key[] = ";placed=";
+	gchar *id = g_strdup_printf("%d", item_id);
+	g_mutex_lock(&nde_mutex);
+	nde_history *h = com.uniq ? com.uniq->nde_history : NULL;
+	const gint from = h && after_id ? find_index_locked(h, after_id) : -1;
+	for (guint i = from + 1; h && (from >= 0 || !after_id) && i < h->live_count; i++) {
+		nde_record *rec = g_ptr_array_index(h->records, i);
+		gchar *at = rec->scope == NDE_SCOPE_CANVAS && rec->params ? strstr(rec->params, key) : NULL;
+		if (!at)
+			continue;
+		at += strlen(key);
+		const size_t len = strcspn(at, ";");
+		gchar *list = g_strndup(at, len), **ids = g_strsplit(list, ",", -1);
+		GString *s = g_string_new_len(rec->params, at - rec->params);
+		gboolean first = TRUE;
+		for (gchar **p = ids; *p; p++) {
+			const gchar *put = strcmp(*p, id) ? *p : by;
+			if (*put)
+				g_string_append_printf(s, "%s%s", first ? "" : ",", put);
+			first = first && !*put;
+		}
+		g_string_append(s, at + len);
+		g_strfreev(ids);
+		g_free(list);
+		g_free(rec->params);
+		rec->params = g_string_free(s, FALSE);
+	}
+	nde_generation++;
+	g_mutex_unlock(&nde_mutex);
+	g_free(id);
 }
 
 void nde_history_drop_records(GArray *ids) {

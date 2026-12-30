@@ -380,7 +380,7 @@ nde_graph *nde_graph_build(void) {
 			if (pin->item_id == rec->target_item_id)
 				continue;
 			/* the edge from the layer says it for its masks too */
-			if (pin->role && g_str_has_prefix(pin->role, "source_"))
+			if ((pin->role && g_str_has_prefix(pin->role, "source_")) || nde_pin_is_kept_mask(pin))
 				continue;
 			raw_edge re = {
 				.src_item = pin->item_id,

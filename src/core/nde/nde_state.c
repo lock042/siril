@@ -42,12 +42,19 @@ nde_state *nde_state_new_at(fits *pix_taken, gint pos_x, gint pos_y) {
 	return s;
 }
 
+void nde_fits_free(fits *fit) {
+	clearfits(fit);
+	/* GLib allocates a lock when it is used first, as by the worker of a replay */
+	if (fit->rwlock.p)
+		g_rw_lock_clear(&fit->rwlock);
+	free(fit);
+}
+
 void nde_state_free(nde_state *s) {
 	if (!s)
 		return;
 	if (s->pix) {
-		clearfits(s->pix);
-		free(s->pix);
+		nde_fits_free(s->pix);
 	}
 	g_free(s);
 }
@@ -89,7 +96,7 @@ void nde_keywords_set(const nde_keywords *k, fits *dst) {
 }
 
 gboolean nde_keywords_known(const fits *f) {
-	/* an image from a file always has a binning; the others can be absent */
-	return f->keywords.binning_x > 0 || f->keywords.row_order[0] ||
-	       f->keywords.bayer_pattern[0] || f->keywords.instrume[0];
+	/* an image from a file always has a binning; the others can be absent, and a
+	 * mirror sets the row order of an image that has no keywords */
+	return f->keywords.binning_x > 0;
 }

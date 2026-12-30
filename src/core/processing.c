@@ -2421,7 +2421,7 @@ the_end:;
 						/* As a move, so that the layer being dragged
 						 * during the job is not undone. */
 						if (!undo_prep)
-							undo_layer_resized(lay);
+							undo_layer_resized(lay, geom_new_x - geom_old_x, geom_new_y - geom_old_y);
 						lay->position_x += geom_new_x - geom_old_x;
 						lay->position_y += geom_new_y - geom_old_y;
 						old_lmask = lay->lmask;
@@ -2437,7 +2437,7 @@ the_end:;
 					flis_stack_writer_lock();
 					flis_layer_t *lay = flis_layer_get_by_fit(argfit);
 					if (lay && (orig->rx != argfit->rx || orig->ry != argfit->ry) && !undo_prep)
-						undo_layer_resized(lay);
+						undo_layer_resized(lay, 0, 0);
 					flis_layer_drop_unfitting_lmask(lay);
 					flis_stack_writer_unlock();
 				}

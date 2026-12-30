@@ -28,15 +28,33 @@
 
 #include <criterion/criterion.h>
 
+#include "algos/statistics.h"
+#include "core/gui_iface.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_replay.h"
 #include "core/processing.h"
+#include "io/sequence.h"
 #include "registration/flis_register.h"
 #include "registration/registration.h"
 #include "tests/flis_test_helpers.h"
 
 cominfo com;
 fits *gfit;
+
+/* Room for one pointer has something else behind it, as with allocators that do
+ * not round up: who reads there finds no zeros.  For the tests at the end. */
+static gboolean no_spare_room;
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
+extern void *__libc_calloc(size_t, size_t);
+void *calloc(size_t n, size_t each) {
+	if (!no_spare_room || n * each != sizeof(void *))
+		return __libc_calloc(n, each);
+	guint64 *p = __libc_calloc(5, sizeof(guint64));
+	if (p)
+		p[1] = p[2] = p[3] = p[4] = 0x4141414141414140;
+	return p;
+}
+#endif
 
 #define W 400
 #define H 300
@@ -312,3 +330,79 @@ Test(flis_register_colour, three_layers_one_in_colour) {
 	star(third, 0, 0, &u, &v, &s);
 	cr_assert(hypot(x - u, y - v) < 0.12, "the third layer is beside by %.2f, %.2f", u - x, v - y);
 }
+
+/* ---- the statistics of the layers ------------------------------------------ */
+
+/* What belongs to a sequence is as large as what is read from it */
+#define NO_SPARE_ROOM(c1, c2) Test(flis_register_colour, nothing_is_read_behind_the_statistics_##c1##_##c2) { \
+	no_spare_room = TRUE; \
+	register_two(FLIS_REG_GLOBAL, DATA_FLOAT, c1, c2); \
+}
+NO_SPARE_ROOM(1, 1)
+NO_SPARE_ROOM(3, 3)
+NO_SPARE_ROOM(3, 1)
+
+/* The stars are looked for in the green channel.  The statistics of that view are
+ * not those of a colour layer: a channel that has statistics when the layers are
+ * read to be resampled has its own. */
+static registration_function real_method;
+static sequence *seq_of_method;
+static int frames_read;
+
+static void expect_own_statistics(const fits *f, const char *when) {
+	for (int ch = 0; f->stats && ch < f->naxes[2]; ch++) {
+		const imstats *s = f->stats[ch];
+		if (!s)
+			continue;
+		double sum = 0., max = 0.;
+		const size_t n = (size_t)f->rx * f->ry;
+		for (size_t i = 0; i < n; i++) {
+			const double v = f->type == DATA_FLOAT ? f->fpdata[ch][i] : f->pdata[ch][i];
+			sum += v;
+			max = MAX(max, v);
+		}
+		if (s->mean != NULL_STATS)
+			cr_expect(fabs(s->mean - sum / n) < 1e-4 * max, "%s, channel %d: mean %g instead of %g", when, ch, s->mean, sum / n);
+		if (s->max != NULL_STATS)
+			cr_expect(fabs(s->max - max) < 1e-4 * max, "%s, channel %d: maximum %g instead of %g", when, ch, s->max, max);
+	}
+}
+
+static int method_and_then(struct registration_args *args) {
+	const int r = real_method(args);
+	seq_of_method = args->seq;
+	return r;
+}
+
+/* the first message after the method comes before the layers are resampled */
+static void read_the_layers(const char *msg, const char *color) {
+	sequence *seq = seq_of_method;
+	seq_of_method = NULL;
+	for (int i = 0; seq && i < seq->number; i++) {
+		fits f = { 0 };
+		cr_assert_eq(seq_read_frame(seq, i, &f, FALSE, -1), 0);
+		expect_own_statistics(&f, "read for the registration");
+		full_stats_invalidation_from_fit(&f);
+		frames_read++;
+	}
+}
+
+static void own_statistics(int c1, int c2) {
+	flis_test_add_layer(field(c1, DATA_FLOAT, 0., 0., 0.), "first");
+	flis_test_add_layer(field(c2, DATA_FLOAT, 5.3, -3.6, 2.), "second");
+	uniq_set_active_layer(com.uniq, 0);
+	gfit = flis_active_layer_fit();
+	com.uniq->canvas_w = W;
+	com.uniq->canvas_h = H;
+	selection_type sel;
+	transformation_type tx;
+	real_method = flis_register_resolve_method(FLIS_REG_GLOBAL, &sel, &tx);
+	gui_iface.log_message = read_the_layers;
+	cr_assert_eq(flis_register_layers(NULL, NULL, method_and_then, sel, tx, OPENCV_LANCZOS4, TRUE, FLIS_REG_GLOBAL), 0);
+	cr_assert_eq(frames_read, 2, "setup: %d layers read", frames_read);
+	for (GSList *l = com.uniq->layers; l; l = l->next)
+		expect_own_statistics(((flis_layer_t *)l->data)->fit, "registered");
+}
+Test(flis_register_colour, own_statistics_control_mono_mono) { own_statistics(1, 1); }
+Test(flis_register_colour, own_statistics_colour_colour) { own_statistics(3, 3); }
+Test(flis_register_colour, own_statistics_mono_colour) { own_statistics(1, 3); }

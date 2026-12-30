@@ -25,6 +25,7 @@
 #include <criterion/criterion.h>
 #include <glib/gstdio.h>
 
+#include "core/command_line_processor.h"
 #include "core/masks.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_script_scope.h"
@@ -353,3 +354,32 @@ Test(nde_script_steps, mask_set_while_someone_waits_for_the_image) {
 	nde_script_end(&A);
 	expect_steps("2b");
 }
+
+/* A script that can be repeated writes pixels, then uses a command, then tells its
+ * arguments: one step, whether or not the window has drawn the history between
+ * the first two.  (A script that can be repeated is run as a whole, NDE.rst.) */
+static void writes_then_command(gboolean drawn) {
+	com.headless = FALSE;
+	as(&A);
+	nde_script_scope_declare_replayable("k:float");
+	as(NULL);
+	writes(&A, 0.5f);
+	if (drawn) {
+		GPtrArray *shown = nde_history_snapshot_all(NULL);	/* as the History window */
+		if (shown)
+			g_ptr_array_unref(shown);
+	}
+	as(&A);
+	cr_assert_eq(processcommand("mtf 0 0.3 1", TRUE), 0);
+	waiting_for_thread();
+	while (processing_is_job_active())
+		g_usleep(300);
+	as(NULL);
+	tells(&A, "k=0.5");
+	nde_script_end(&A);
+	com.headless = TRUE;
+	cr_expect_float_eq(gfit->fdata[0], 0.7f, 1e-5);	/* (m - 1) x / ((2 m - 1) x - m) */
+	expect_steps("2c");
+}
+Test(nde_script_steps, control_pixels_and_command_of_a_repeatable_script) { writes_then_command(FALSE); }
+Test(nde_script_steps, history_drawn_between_pixels_and_command_of_a_repeatable_script) { writes_then_command(TRUE); }

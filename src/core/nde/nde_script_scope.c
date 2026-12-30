@@ -581,8 +581,9 @@ gboolean nde_script_step_needs_undo(void) {
 	if (r) {
 		/* one step with the one before it? */
 		const struct past_step *past = past_step_of(script, step.before.item_id);
-		if (past && is_last_step(past, &step.before) && undo_has_script_step(past->number, TRUE))
-			r = FALSE;
+		if (past && is_last_step(past, &step.before) &&
+				(undo_has_script_step(past->number, TRUE) || (script->repeatable && script->shown)))
+			r = FALSE;     /* the history was drawn between both */
 		else if (script->repeatable && step_did_something())
 			r = FALSE;     /* two steps could not be repeated */
 		else

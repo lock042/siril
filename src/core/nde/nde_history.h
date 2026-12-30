@@ -264,6 +264,11 @@ gboolean nde_history_is_overlaid(void);
 
 gboolean nde_pin_is_mask(const nde_pin *pin);
 
+/** Is it the processing mask of a merged layer (nde_composite.h)?  It is only kept
+ *  for undoing the merge, the result does not depend on it. */
+#define NDE_ROLE_KEPT_MASK "maskp"
+gboolean nde_pin_is_kept_mask(const nde_pin *pin);
+
 /** Give the mask pins of @to the values of those of @from, a copy of it. */
 void nde_record_copy_mask_pins(const nde_record *from, nde_record *to);
 
@@ -300,6 +305,11 @@ void nde_history_mask_pin_coords(GHashTable *record_ids, GHashTable *baseline_it
 /** TRUE when any record in the log (live or undone) pins @item_id as an
  *  input.  "Has this mask ever been used?" is exactly this question. */
 gboolean nde_history_item_is_pinned(gint item_id);
+
+/** Does a step of another image, also an undone one, need what the history has of the
+ *  layer @item_id, with the masks @lmask and @pmask (0: none): layers matched or aligned
+ *  with it, or a mask made from it? */
+gboolean nde_history_needs_layer(gint item_id, gint lmask, gint pmask);
 
 /**
  * Remove every record targeting @item_id from the log outright — live and
@@ -523,6 +533,10 @@ GArray  *nde_history_insert_point_clear(void);
  *  output checkpoints and pool entries.  Ids that are not live are skipped.
  *  Does not touch the dead tail. */
 void     nde_history_drop_records(GArray *ids);
+
+/** @item_id is replaced by the items @by (ids separated by commas) where the canvas
+ *  steps after the record @after_id (0: all) say whose replay repeats them ("placed"). */
+void nde_history_replace_placed(gint64 after_id, gint item_id, const gchar *by);
 
 /** Drop the dead tail (records undone but not yet superseded by an append)
  *  and release their output checkpoints. */

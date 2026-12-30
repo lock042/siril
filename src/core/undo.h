@@ -141,7 +141,7 @@ void undo_changed_without(const char *what);
 void undo_forget_layer(gint item_id);
 /* @layer gets pixels of another size without an entry: call it before its layer
  * mask is changed or dropped, for the undo of the step before. */
-void undo_layer_resized(flis_layer_t *layer);
+void undo_layer_resized(flis_layer_t *layer, gint dx, gint dy);
 void undo_forget_placement(void);
 void undo_forget_all(void);
 

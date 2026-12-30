@@ -659,6 +659,8 @@ static void add_stats_to_stats(sequence *seq, int nb_layers, imstats ****stats, 
 }
 
 void add_stats_to_seq(sequence *seq, int image_index, int layer, imstats *stat) {
+	if (seq->mixed_channels)
+		return;     /* there is only room for nb_layers, some images have more */
 	add_stats_to_stats(seq, seq->nb_layers, &seq->stats, image_index, layer, stat);
 }
 

@@ -49,6 +49,7 @@
 
 #include "algos/geometry.h"
 #include "algos/siril_wcs.h"
+#include "algos/statistics.h"
 #include "core/gui_iface.h"
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
@@ -282,6 +283,17 @@ static void flis_reg_warp_masks(flis_layer_t *lay, const Homography *Himg,
 	warp_masks(lay->fit, &lay->lmask, src_rx, src_ry, H);
 	if (!lay->lmask)
 		lay->lmask_item_id = 0;
+}
+
+/* What was calculated for the views does not hold for the colour layers, and there
+ * is only room for one channel of an image */
+static void drop_statistics(sequence *seq) {
+	for (int layer = 0; seq->stats && layer < seq->nb_layers; layer++) {
+		clear_stats(seq, layer);
+		free(seq->stats[layer]);
+	}
+	free(seq->stats);
+	seq->stats = NULL;
 }
 
 /* Make @view a mono image of the green channel of @fit, without a copy of the
@@ -549,6 +561,8 @@ static int register_layers(flis_layer_t *ref_lay, gboolean ref_required,
 		if (!views[k])
 			continue;
 		internal_sequence_set(seq, parts[k].seq_idx, parts[k].lay->fit);
+		if (!seq->mixed_channels)
+			drop_statistics(seq);
 		seq->mixed_channels = TRUE;
 		views[k]->data = NULL;
 		views[k]->fdata = NULL;

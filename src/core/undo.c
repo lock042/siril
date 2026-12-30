@@ -38,6 +38,7 @@
 #include "core/arithm.h"
 #include "core/gui_iface.h"
 #include "core/icc_profile.h"
+#include "core/masks.h"
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_op_class.h"
@@ -219,6 +220,49 @@ static void *read_swap_file(const char *filename, size_t expected) {
 	return buf;
 }
 
+/* An undo first reads all that it puts back, and then changes the document: if there
+ * is no memory nothing has changed.  These consume @data; NULL if there is none. */
+static mask_t *new_mask(void *data, guint8 bitpix) {
+	mask_t *m = data ? calloc(1, sizeof(mask_t)) : NULL;
+	if (!m) {
+		free(data);
+		return NULL;
+	}
+	m->data = data;
+	m->bitpix = bitpix;
+	return m;
+}
+
+static layermask_t *new_lmask(void *data, size_t w, size_t h, guint8 bitpix) {
+	layermask_t *lm = data ? calloc(1, sizeof(layermask_t)) : NULL;
+	if (!lm) {
+		free(data);
+		return NULL;
+	}
+	lm->data = data;
+	lm->w = w;
+	lm->h = h;
+	lm->bitpix = bitpix;
+	return lm;
+}
+
+/* The layer mask in the file @filename, NULL: there was none.  FALSE on failure */
+static gboolean read_lmask(const char *filename, size_t w, size_t h, guint8 bitpix, layermask_t **out) {
+	*out = NULL;
+	if (!filename)
+		return TRUE;
+	const size_t elem = mask_elem_size(bitpix);
+	*out = elem ? new_lmask(read_swap_file(filename, w * h * elem), w, h, bitpix) : NULL;
+	return *out != NULL;
+}
+
+/* Give @fit the processing mask @m, or none */
+static void put_mask(fits *fit, mask_t *m) {
+	if (fit->mask)
+		free_mask(fit->mask);
+	fit->mask = m;
+}
+
 static void record_keywords(undo_keywords *to, const fits *fit) {
 	to->focal_length = fit->keywords.focal_length;
 	to->pixel_size_x = fit->keywords.pixel_size_x;
@@ -340,67 +384,68 @@ static int restore_lmask(flis_layer_t *lay, layermask_t *lm, gint item_id) {
 	return retval;
 }
 
-/* Restore a layer from a compound-entry snapshot.  Returns 0 on success,
- * 1 on failure (partial restore possible). */
-static int restore_layer_entry(flis_layer_t *lay, const historic_layer_entry_t *e, guint changes) {
-	if (!lay || !lay->fit || !e) return 1;
+/* What an entry gives back to a layer */
+struct layer_parts {
+	void *pixels;
+	mask_t *mask;
+	layermask_t *lmask;
+};
+
+static void free_layer_parts(struct layer_parts *p) {
+	free(p->pixels);
+	if (p->mask)
+		free_mask(p->mask);
+	layermask_free(p->lmask);
+}
+
+static gboolean read_layer_entry(const historic_layer_entry_t *e, struct layer_parts *p) {
+	if (e->props_only && e->layer_props)
+		return TRUE;
+	const size_t n = (size_t)e->rx * e->ry;
+	p->pixels = read_swap_file(e->filename, n * e->nchans * (e->type == DATA_USHORT ? sizeof(WORD) : sizeof(float)));
+	if (!p->pixels)
+		return FALSE;
+	if (e->mask_filename) {
+		const size_t elem = mask_elem_size(e->mask_bitpix);
+		p->mask = elem ? new_mask(read_swap_file(e->mask_filename, n * elem), e->mask_bitpix) : NULL;
+		if (!p->mask)
+			return FALSE;
+	}
+	return read_lmask(e->lmask_filename, e->lmask_w, e->lmask_h, e->lmask_bitpix, &p->lmask);
+}
+
+/* Restore a layer from a compound-entry snapshot, with what was read for it, which
+ * is consumed.  Nothing here can fail. */
+static void restore_layer_entry(flis_layer_t *lay, const historic_layer_entry_t *e, struct layer_parts *p, guint changes) {
 	fits *fit = lay->fit;
 
 	/* Props-only entry: skip pixel/mask restore */
 	if (e->props_only && e->layer_props) {
 		apply_layer_props(lay, e->layer_props, changes);
-		return 0;
+		return;
 	}
 
 	/* ICC profile no longer lives on the fits struct.  For the current
 	 * image, profile restoration happens via the lightweight icc-only
 	 * undo flavour.  Non-current fits never had a profile to restore. */
-	fits_change_depth(fit, e->nchans);
 
-	/* Adjust precision if needed */
-	if (e->type == DATA_USHORT && fit->type != DATA_USHORT) {
-		size_t ndata = (size_t)fit->naxes[0] * fit->naxes[1] * fit->naxes[2];
-		fit_replace_buffer(fit, float_buffer_to_ushort(fit->fdata, ndata), DATA_USHORT);
-	} else if (e->type == DATA_FLOAT && fit->type != DATA_FLOAT) {
-		size_t ndata = (size_t)fit->naxes[0] * fit->naxes[1] * fit->naxes[2];
-		fit_replace_buffer(fit, ushort_buffer_to_float(fit->data, ndata), DATA_FLOAT);
-	}
-
-	/* Pixels.  Dimensions are written only after the buffer swap
-	 * succeeds — setting them first left the fits with new dims over
-	 * the old (smaller) buffer when the read or realloc failed. */
-	size_t n = (size_t)e->rx * e->ry;
-	size_t pix_size = n * e->nchans * (e->type == DATA_USHORT ? sizeof(WORD) : sizeof(float));
-	void *buf = read_swap_file(e->filename, pix_size);
-	if (!buf) return 1;
-	if (e->type == DATA_USHORT) {
-		WORD *newdata = realloc(fit->data, pix_size);
-		if (!newdata) { PRINT_ALLOC_ERR; free(buf); return 1; }
-		fit->data = newdata;
-		memcpy(fit->data, buf, pix_size);
-		fit->pdata[RLAYER] = fit->data;
-		if (fit->naxes[2] > 1) {
-			fit->pdata[GLAYER] = fit->data + n;
-			fit->pdata[BLAYER] = fit->data + n * 2;
-		} else {
-			fit->pdata[GLAYER] = fit->pdata[BLAYER] = fit->pdata[RLAYER];
-		}
-	} else {
-		float *newdata = realloc(fit->fdata, pix_size);
-		if (!newdata) { PRINT_ALLOC_ERR; free(buf); return 1; }
-		fit->fdata = newdata;
-		memcpy(fit->fdata, buf, pix_size);
-		fit->fpdata[RLAYER] = fit->fdata;
-		if (fit->naxes[2] > 1) {
-			fit->fpdata[GLAYER] = fit->fdata + n;
-			fit->fpdata[BLAYER] = fit->fdata + n * 2;
-		} else {
-			fit->fpdata[GLAYER] = fit->fpdata[BLAYER] = fit->fpdata[RLAYER];
-		}
-	}
-	free(buf);
+	/* One stats entry per channel: free them with the old number of channels */
+	full_stats_invalidation_from_fit(fit);
+	const gboolean same_type = fit->type == e->type;
+	const int bitpix = fit->bitpix, orig_bitpix = fit->orig_bitpix;
+	if (e->type == DATA_USHORT)
+		free(fit->data);
+	else
+		free(fit->fdata);
 	fit->rx = fit->naxes[0] = e->rx;
 	fit->ry = fit->naxes[1] = e->ry;
+	fit->naxes[2] = e->nchans;
+	fit->naxis = e->nchans == 1 ? 2 : 3;
+	fit_replace_buffer(fit, g_steal_pointer(&p->pixels), e->type);
+	if (same_type) {	/* also an image with 8 bits has WORDs */
+		fit->bitpix = bitpix;
+		fit->orig_bitpix = orig_bitpix;
+	}
 
 	/* WCS */
 	memcpy(&fit->keywords.wcsdata, &e->wcsdata, sizeof(wcs_info));
@@ -413,62 +458,10 @@ static int restore_layer_entry(flis_layer_t *lay, const historic_layer_entry_t *
 	}
 	restore_keywords(fit, &e->keywords);
 
-	/* Processing mask */
-	if (e->mask_filename) {
-		size_t mask_elem;
-		switch (e->mask_bitpix) {
-			case 8:  mask_elem = sizeof(uint8_t);  break;
-			case 16: mask_elem = sizeof(uint16_t); break;
-			case 32: mask_elem = sizeof(float);    break;
-			default: mask_elem = 0;
-		}
-		if (mask_elem) {
-			size_t mask_size = n * mask_elem;
-			void *mbuf = read_swap_file(e->mask_filename, mask_size);
-			if (mbuf) {
-				if (!fit->mask) fit->mask = calloc(1, sizeof(mask_t));
-				fit->mask->bitpix = e->mask_bitpix;
-				void *newmask = realloc(fit->mask->data, mask_size);
-				if (newmask) {
-					fit->mask->data = newmask;
-					memcpy(fit->mask->data, mbuf, mask_size);
-				}
-				free(mbuf);
-			}
-		}
-	} else if (fit->mask) {
-		/* saved state had no mask — drop current */
-		free(fit->mask->data);
-		free(fit->mask);
-		fit->mask = NULL;
-	}
+	put_mask(fit, g_steal_pointer(&p->mask));
 	lay->pmask_item_id = e->pmask_item_id;
-
-	/* Layer mask */
-	if (e->lmask_filename) {
-		size_t lmask_elem;
-		switch (e->lmask_bitpix) {
-			case 8:  lmask_elem = sizeof(uint8_t);  break;
-			case 16: lmask_elem = sizeof(uint16_t); break;
-			case 32: lmask_elem = sizeof(float);    break;
-			default: lmask_elem = 0;
-		}
-		if (lmask_elem) {
-			size_t lmask_size = e->lmask_w * e->lmask_h * lmask_elem;
-			void *lbuf = read_swap_file(e->lmask_filename, lmask_size);
-			if (lbuf) {
-				layermask_t *lm = calloc(1, sizeof(layermask_t));
-				lm->w = e->lmask_w;
-				lm->h = e->lmask_h;
-				lm->bitpix = e->lmask_bitpix;
-				lm->data = lbuf;
-				restore_lmask(lay, lm, e->lmask_item_id);
-			}
-		}
-	} else {
-		restore_lmask(lay, NULL, 0);
-	}
-	flis_layer_drop_unfitting_lmask(lay);	/* if its own could not be read back */
+	restore_lmask(lay, g_steal_pointer(&p->lmask), e->lmask_item_id);
+	flis_layer_drop_unfitting_lmask(lay);
 
 	/* Props */
 	if (e->layer_props) {
@@ -477,7 +470,6 @@ static int restore_layer_entry(flis_layer_t *lay, const historic_layer_entry_t *
 	}
 
 	full_stats_invalidation_from_fit(fit);
-	return 0;
 }
 
 static void undo_free_item(historic *h) {
@@ -828,8 +820,9 @@ gboolean undo_storage_refused(const char *what) {
  * metadata the entry carries itself (WCS, focal length) — historic_struct
  * remains the authority for those, exactly as before C2. */
 static int undo_get_data(fits *fit, historic *hist) {
-	if (!hist->snap || nde_snap_read_into(hist->snap, fit))
-		return 1;
+	const int failed = hist->snap ? nde_snap_read_into(hist->snap, fit) : 1;
+	if (failed)
+		return failed;
 	memcpy(&fit->keywords.wcsdata, &hist->wcsdata, sizeof(wcs_info));
 	/* Always free the existing wcslib first: assigning the deepcopy result
 	 * directly to fit->keywords.wcslib would leak a previously-set struct. */
@@ -846,68 +839,25 @@ static int undo_get_data(fits *fit, historic *hist) {
 	return 0;
 }
 
-static int undo_get_mask_data(fits *fit, historic *hist) {
-	/* mask_fd == -1 means no mask was saved */
-	if (hist->mask_fd < 0) {
-		if (fit->mask) {
-			if (fit->mask->data) {
-				free(fit->mask->data);
-				fit->mask->data = NULL;
-			}
-			free(fit->mask);
-			fit->mask = NULL;
-		}
-		return 0;
-	}
-
-	/* Allocate or reallocate mask structure */
-	if (!fit->mask) {
-		fit->mask = calloc(1, sizeof(mask_t));
-		if (!fit->mask) {
+/* The processing mask in @hist, NULL: there was none.  FALSE on failure */
+static gboolean read_mask(const historic *hist, mask_t **out) {
+	*out = NULL;
+	if (hist->mask_fd < 0)
+		return TRUE;
+	const size_t size = (size_t)hist->rx * hist->ry * mask_elem_size(hist->mask_bitpix);
+	void *data = size ? malloc(size) : NULL;
+	if (!data) {
+		if (size)
 			PRINT_ALLOC_ERR;
-			return 1;
-		}
+		return FALSE;
 	}
-
-	fit->mask->bitpix = hist->mask_bitpix;
-
-	size_t n_pixels = hist->rx * hist->ry;
-	size_t elem_size;
-	switch (hist->mask_bitpix) {
-		case 8:  elem_size = sizeof(uint8_t);  break;
-		case 16: elem_size = sizeof(uint16_t); break;
-		case 32: elem_size = sizeof(float);    break;
-		default:
-			siril_log_error(_("Error: Invalid mask bitpix value in history: %d\n"), hist->mask_bitpix);
-			return 1;
-	}
-
-	size_t size = n_pixels * elem_size;
-	void *buf = calloc(1, size);
-	if (!buf) {
-		PRINT_ALLOC_ERR;
-		return 1;
-	}
-
-	if (!swap_read_all(hist->mask_fd, buf, size)) {
+	if (!swap_read_all(hist->mask_fd, data, size)) {
 		siril_log_error(_("Undo: could not read the mask swap file: [%s]\n"), strerror(errno));
-		free(buf);
-		return 1;
+		free(data);
+		return FALSE;
 	}
-
-	/* Reallocate mask data if needed */
-	void *newdata = realloc(fit->mask->data, size);
-	if (!newdata) {
-		PRINT_ALLOC_ERR;
-		free(buf);
-		return 1;
-	}
-
-	fit->mask->data = newdata;
-	memcpy(fit->mask->data, buf, size);
-
-	free(buf);
-	return 0;
+	*out = new_mask(data, hist->mask_bitpix);
+	return *out != NULL;
 }
 
 /* Restore a "regular" pixel + mask state — the original fd-backed flavour
@@ -915,41 +865,26 @@ static int undo_get_mask_data(fits *fit, historic *hist) {
  * (added below) can call it for plain-FITS entries. */
 static int undo_restore_plain(fits *fit, historic *hist) {
 	const gboolean was_8bit = fits_is_8bit(fit);
-	restore_recorded_icc(hist);
-	fits_change_depth(fit, hist->nchans);
-
-	int retval = 0;
-
-	if (hist->type == DATA_USHORT) {
-		if (fit->type != DATA_USHORT) {
-			size_t ndata = fit->naxes[0] * fit->naxes[1] * fit->naxes[2];
-			fit_replace_buffer(fit, float_buffer_to_ushort(fit->fdata, ndata), DATA_USHORT);
-			if (fit == gfit)
-				gui_iface.on_precision_changed();
-		}
-		retval = undo_get_data(fit, hist);
-	} else if (hist->type == DATA_FLOAT) {
-		if (fit->type != DATA_FLOAT) {
-			size_t ndata = fit->naxes[0] * fit->naxes[1] * fit->naxes[2];
-			fit_replace_buffer(fit, ushort_buffer_to_float(fit->data, ndata), DATA_FLOAT);
-			if (fit == gfit)
-				gui_iface.on_precision_changed();
-		}
-		retval = undo_get_data(fit, hist);
-	} else {
-		retval = 1;
+	const data_type was_type = fit->type;
+	mask_t *mask;
+	if (!read_mask(hist, &mask))
+		return 1;
+	const int failed = undo_get_data(fit, hist);
+	if (failed) {
+		if (mask)
+			free_mask(mask);
+		return failed;
 	}
-
-	/* Restore mask data regardless of image data success/failure */
-	if (retval == 0)
-		retval = undo_get_mask_data(fit, hist);
+	put_mask(fit, mask);
+	restore_recorded_icc(hist);
+	if (fit->type != was_type && fit == gfit)
+		gui_iface.on_precision_changed();
 
 	/* a state from before the image became a layer */
-	if (retval == 0 && is_current_image_flis())
+	if (is_current_image_flis())
 		fits_widen_8bit(fit);
 	fits_limits_follow(fit, was_8bit);
-
-	return retval;
+	return 0;
 }
 
 /* Apply a flis_layer_props_t snapshot directly to a layer, bypassing the
@@ -987,53 +922,44 @@ static void apply_layer_props(flis_layer_t *layer, const flis_layer_props_t *p, 
 	}
 }
 
-/* Restore an lmask from a swap file into a layer (or remove it if the
- * saved state had no mask).  Returns 0 on success, 1 on error. */
-static int restore_lmask_for_layer(flis_layer_t *layer, const historic *hist) {
-	const char *filename = hist->lmask_filename;
-	const size_t w = hist->lmask_w, h = hist->lmask_h;
-	const guint8 bitpix = hist->lmask_bitpix;
-	if (!filename) {
-		restore_lmask(layer, NULL, 0);
-		layer->lmask_active = hist->lmask_active;
-		return 0;
-	}
-	size_t elem;
-	switch (bitpix) {
-		case 8:  elem = sizeof(uint8_t);  break;
-		case 16: elem = sizeof(uint16_t); break;
-		case 32: elem = sizeof(float);    break;
-		default:
-			siril_log_warning(_("Undo: invalid lmask bitpix %d\n"), (int)bitpix);
-			return 1;
-	}
-	size_t total = w * h * elem;
-	void *buf = read_swap_file(filename, total);
-	if (!buf) return 1;
-	layermask_t *lm = calloc(1, sizeof(layermask_t));
-	if (!lm) { PRINT_ALLOC_ERR; free(buf); return 1; }
-	lm->w = w; lm->h = h; lm->bitpix = bitpix; lm->data = buf;
+static gboolean read_lmask_of(const historic *hist, layermask_t **out) {
+	return read_lmask(hist->lmask_filename, hist->lmask_w, hist->lmask_h, hist->lmask_bitpix, out);
+}
+
+/* Put the layer mask @lm, which was read from @hist, on @layer.  Consumes it. */
+static int put_lmask_of(flis_layer_t *layer, const historic *hist, layermask_t *lm) {
 	if (restore_lmask(layer, lm, hist->lmask_item_id))
 		return 1;
 	layer->lmask_active = hist->lmask_active;
 	return 0;
 }
 
-/* The processing mask in @hist, of the layer that it names or else of @fit */
-static int undo_restore_processing_mask(fits *fit, historic *hist) {
+/* The processing mask in @hist, of the layer that it names or else of @fit.  With
+ * @lmask_layer also its layer mask @lm, which is consumed. */
+static int undo_restore_masks(fits *fit, historic *hist, flis_layer_t *lmask_layer, layermask_t *lm) {
 	flis_layer_t *lay = NULL;
 	if (hist->flis_layer_id != FLIS_UNDO_LAYER_NONE && is_current_image_flis()) {
 		lay = flis_layer_get_by_id(hist->flis_layer_id);
 		if (!lay || !lay->fit) {
 			siril_log_warning(_("Undo: target layer (id %d) no longer exists\n"),
 			                  hist->flis_layer_id);
+			layermask_free(lm);
 			return 1;
 		}
 		fit = lay->fit;
 	}
+	mask_t *mask;
 	/* a mask has no size of its own */
-	if (fit->rx != hist->rx || fit->ry != hist->ry || undo_get_mask_data(fit, hist))
+	if (fit->rx != hist->rx || fit->ry != hist->ry || !read_mask(hist, &mask)) {
+		layermask_free(lm);
 		return 1;
+	}
+	if (lmask_layer && put_lmask_of(lmask_layer, hist, lm)) {
+		if (mask)
+			free_mask(mask);
+		return 1;
+	}
+	put_mask(fit, mask);
 	if (lay)
 		lay->pmask_item_id = hist->pmask_item_id;
 	fit->mask_active = hist->keywords.mask_active;
@@ -1047,20 +973,31 @@ static int undo_restore(fits *fit, historic *hist) {
 	/* Compound multi-layer: restore each layer in turn. */
 	if (hist->n_multi_entries > 0 && hist->multi_entries) {
 		if (!is_current_image_flis()) return 1;
-		for (guint k = 0; k < hist->n_multi_entries; k++) {
+		const guint n = hist->n_multi_entries;
+		struct layer_parts *parts = g_new0(struct layer_parts, n);
+		gboolean ok = TRUE;
+		for (guint k = 0; k < n && ok; k++) {
 			const historic_layer_entry_t *e = &hist->multi_entries[k];
-			flis_layer_t *lay = flis_layer_get_by_id(e->flis_layer_id);
-			if (!lay) {
+			const flis_layer_t *lay = flis_layer_get_by_id(e->flis_layer_id);
+			if (!lay)
 				siril_log_warning(_("Undo: target layer (id %d) no longer exists — skipping\n"),
 				                  e->flis_layer_id);
-				continue;
-			}
-			if (restore_layer_entry(lay, e, hist->changes)) {
+			else
+				ok = lay->fit && read_layer_entry(e, &parts[k]);
+			if (!ok)
 				siril_log_error(_("Undo: failed to restore layer (id %d)\n"),
 				                e->flis_layer_id);
-				return 1;
-			}
 		}
+		for (guint k = 0; k < n; k++) {
+			const historic_layer_entry_t *e = &hist->multi_entries[k];
+			flis_layer_t *lay = flis_layer_get_by_id(e->flis_layer_id);
+			if (ok && lay)
+				restore_layer_entry(lay, e, &parts[k], hist->changes);
+			free_layer_parts(&parts[k]);
+		}
+		g_free(parts);
+		if (!ok)
+			return 1;
 		/* Restored props include layer_order — re-establish the sorted
 		 * stack invariant. */
 		flis_sort_layer_stack();
@@ -1083,7 +1020,7 @@ static int undo_restore(fits *fit, historic *hist) {
 	 * the entry names a layer, restore into THAT layer's fit — the active
 	 * layer may have changed since the routed op saved it. */
 	if (hist->pmask_only) {
-		return undo_restore_processing_mask(fit, hist);
+		return undo_restore_masks(fit, hist, NULL, NULL);
 	}
 
 	/* ICC-profile-only: install the snapshot via the accessor so the
@@ -1109,14 +1046,18 @@ static int undo_restore(fits *fit, historic *hist) {
 		/* Pixels via the snapshot store + pmask via plain restore — into the
 		 * entry's own layer fit, which is gfit only when that layer is
 		 * still the active one. */
+		layermask_t *lm;
+		if (!read_lmask_of(hist, &lm))
+			return 1;
 		int rv = undo_restore_plain(lay->fit, hist);
-		if (rv) return rv;
+		if (rv) {
+			layermask_free(lm);
+			return rv;
+		}
 		lay->pmask_item_id = hist->pmask_item_id;
 		/* Layer mask */
-		if (restore_lmask_for_layer(lay, hist)) {
-			flis_layer_drop_unfitting_lmask(lay);
-			return 1;
-		}
+		put_lmask_of(lay, hist, lm);
+		flis_layer_drop_unfitting_lmask(lay);
 		/* Props */
 		if (hist->layer_props) {
 			apply_layer_props(lay, hist->layer_props, hist->changes);
@@ -1151,13 +1092,17 @@ static int undo_restore(fits *fit, historic *hist) {
 			siril_log_warning(_("Undo: layer for mask move no longer exists\n"));
 			return 1;
 		}
+		layermask_t *lm;	/* the mask that dest had */
+		if (!read_lmask_of(hist, &lm))
+			return 1;
 		/* dest currently holds the mask; move it back to src */
 		const gboolean src_locked = src->locked, dest_locked = dest->locked;
 		src->locked = dest->locked = FALSE;	/* see restore_lmask() */
 		int retval = flis_layer_move_lmask(dest, src);
-		/* and the mask that dest had */
-		if (!retval)
-			retval = restore_lmask_for_layer(dest, hist);
+		if (retval)
+			layermask_free(lm);
+		else
+			retval = put_lmask_of(dest, hist, lm);
 		src->locked = src_locked;
 		dest->locked = dest_locked;
 		return retval;
@@ -1189,10 +1134,11 @@ static int undo_restore(fits *fit, historic *hist) {
 			                  hist->lmask_layer_id);
 			return 1;
 		}
-		if (restore_lmask_for_layer(layer, hist))
+		layermask_t *lm;
+		if (!read_lmask_of(hist, &lm))
 			return 1;
 		return hist->flis_layer_id != FLIS_UNDO_LAYER_NONE ?
-			undo_restore_processing_mask(fit, hist) : 0;
+			undo_restore_masks(fit, hist, layer, lm) : put_lmask_of(layer, hist, lm);
 	}
 
 	/* Default: plain pixel + mask restore.  When the entry was saved from a
@@ -1211,7 +1157,13 @@ static int undo_restore(fits *fit, historic *hist) {
 		target = lay->fit;
 	}
 	const gboolean resized = target->rx != hist->rx || target->ry != hist->ry;
+	const gboolean with_lmask = lay && resized && hist->lmask_filename;
+	layermask_t *lm = NULL;
+	if (with_lmask && !read_lmask_of(hist, &lm))
+		return 1;
 	int rv = undo_restore_plain(target, hist);
+	if (rv)
+		layermask_free(lm);
 	if (rv == 0 && lay) {
 		lay->pmask_item_id = hist->pmask_item_id;
 		lay->has_tint = hist->flis_has_tint;
@@ -1221,8 +1173,8 @@ static int undo_restore(fits *fit, historic *hist) {
 			 * and the layer mask too if it was saved because of that. */
 			lay->position_x = hist->flis_position_x;
 			lay->position_y = hist->flis_position_y;
-			if (hist->lmask_filename)
-				rv = restore_lmask_for_layer(lay, hist);
+			if (with_lmask)
+				put_lmask_of(lay, hist, lm);
 			flis_layer_drop_unfitting_lmask(lay);
 		}
 	}
@@ -1312,6 +1264,35 @@ static void history_take_back(const historic *to, historic *from, gboolean resiz
 		nde_snap_set_tag(from->snap, from->flis_layer_id, r.last, TRUE);
 }
 
+static GArray *places_of_layers(void) {
+	GArray *places = g_array_new(FALSE, FALSE, sizeof(pointi));
+	for (GSList *l = is_current_image_flis() ? com.uniq->layers : NULL; l; l = l->next) {
+		const flis_layer_t *lay = l->data;
+		const pointi p = { lay->position_x, lay->position_y };
+		g_array_append_val(places, p);
+	}
+	return places;
+}
+
+/* The undo or redo of @h moved layers, which were at @before, without their pixels.
+ * If a step without entry stored the start of the history of one of them after the
+ * operation of @h, this start is at the wrong place now.  To be called while the
+ * records of @h are live. */
+static void starts_follow(const historic *h, GArray *before) {
+	guint i = 0;
+	GSList *l = is_current_image_flis() && h->nde_record_id ? com.uniq->layers : NULL;
+	for (; l && i < before->len; l = l->next, i++) {
+		const flis_layer_t *lay = l->data;
+		const pointi p = g_array_index(before, pointi, i);
+		if ((lay->position_x != p.x || lay->position_y != p.y) && !puts_pixels_back(h, lay->item_id) &&
+				nde_item_starts_at_place(lay->item_id) &&
+				!nde_canvas_step_is_repeated(h->nde_record_id_last ? h->nde_record_id_last : h->nde_record_id,
+				                             lay->item_id))
+			nde_checkpoint_shift_item(lay->item_id, lay->position_x - p.x, lay->position_y - p.y);
+	}
+	g_array_unref(before);
+}
+
 /* Before an undo to @to: the linked duplicates that change with it, NULL if there
  * are none.  FALSE if one of them cannot. */
 static gboolean followers_of_undo(const historic *to, const historic *from, gboolean resized, nde_trial **out) {
@@ -1350,15 +1331,17 @@ static void inherit_operation(historic *cp, const historic *top) {
 	cp->changes = top->changes;
 }
 
-/* The state could not be put back: @cp, just pushed on the other stack, would
- * lead nowhere */
-static void restore_failed(GList **stack, historic *cp) {
-	*stack = g_list_remove(*stack, cp);
-	undo_free_item(cp);
-	siril_log_error(_("The saved state could not be restored\n"));
+/* Put back @top.  FALSE: that was not possible, and nothing has changed */
+static gboolean restore_or_nothing(historic *top, historic *cp) {
+	const int failed = undo_restore(gfit, top);
+	if (failed == NDE_SNAP_HALF_READ)
+		undo_restore(gfit, cp);
+	if (failed)
+		siril_log_error(_("The saved state could not be restored\n"));
+	return !failed;
 }
 
-/* Something else of the document could not follow: @cp, just pushed, goes again */
+/* The undo is not carried out: @cp, just pushed, goes again */
 static void undo_refused(GList **stack, historic *cp, fits *locked) {
 	*stack = g_list_remove(*stack, cp);
 	undo_free_item(cp);
@@ -1613,15 +1596,18 @@ int undo_display_data(int dir) {
 
 			siril_log_message(_("Undo: %s\n"), top->history);
 
-			/* pop and restore */
-			com.uniq->undo_stack = g_list_delete_link(com.uniq->undo_stack, com.uniq->undo_stack);
-			if (undo_restore(gfit, top)) {
-				restore_failed(&com.uniq->redo_stack, cp);
-				g_clear_pointer(&followers, nde_trial_free);
-			} else {
-				history_take_back(top, cp, cp->rx != top->rx || cp->ry != top->ry);
-				pass_step_cards(cp, top, in_open_step);
+			GArray *places = places_of_layers();
+			if (!restore_or_nothing(top, cp)) {
+				g_array_unref(places);
+				if (followers)
+					nde_trial_free(followers);
+				undo_refused(&com.uniq->redo_stack, cp, locked);
+				return 1;
 			}
+			com.uniq->undo_stack = g_list_delete_link(com.uniq->undo_stack, com.uniq->undo_stack);
+			starts_follow(top, places);
+			history_take_back(top, cp, cp->rx != top->rx || cp->ry != top->ry);
+			pass_step_cards(cp, top, in_open_step);
 
 			gui_iface.invalidate_histogram();
 			invalidate_stats_from_fit(gfit);
@@ -1735,24 +1721,27 @@ int undo_display_data(int dir) {
 
 			siril_log_message(_("Redo: %s\n"), top->history);
 
-			/* pop and restore */
+			GArray *places = places_of_layers();
+			if (!restore_or_nothing(top, cp)) {
+				g_array_unref(places);
+				if (followers)
+					nde_trial_free(followers);
+				undo_refused(&com.uniq->undo_stack, cp, locked);
+				nde_stored_done(&stored);
+				return 1;
+			}
 			com.uniq->redo_stack = g_list_delete_link(com.uniq->redo_stack, com.uniq->redo_stack);
-			const gboolean failed = undo_restore(gfit, top) != 0;
-			if (failed)
-				restore_failed(&com.uniq->undo_stack, cp);
-			else if (top->nde_taken)
+			if (top->nde_taken)
 				nde_history_put_back(top->nde_taken);
 			else	/* while steps are being inserted */
 				nde_history_on_redo(top->nde_record_id_last ?
 				                    top->nde_record_id_last : top->nde_record_id);
-			if (failed)
-				g_clear_pointer(&followers, nde_trial_free);
-			else
-				pass_step_cards(cp, top, in_open_step);
+			pass_step_cards(cp, top, in_open_step);
+			starts_follow(top, places);
 
 			gui_iface.invalidate_histogram();
 			g_rw_lock_writer_unlock(&locked->rwlock); // Finished with writer lock
-			if (records && !failed)
+			if (records)
 				record_redone_script_step(&stored);
 			nde_stored_done(&stored);
 			nde_follow_undo(followers);
@@ -2611,7 +2600,19 @@ gboolean undo_keep_lmask(const flis_layer_t *layer) {
 	return TRUE;
 }
 
-void undo_layer_resized(flis_layer_t *layer) {
+/* The place of the layer @id in @h moves with a change that stays when @h is undone */
+static void shift_place(historic *h, gint id, gint dx, gint dy) {
+	flis_layer_props_t *props = h->flis_layer_id == id ? h->layer_props : NULL;
+	for (guint i = 0; !props && i < h->n_multi_entries; i++)
+		if (h->multi_entries[i].flis_layer_id == id)
+			props = h->multi_entries[i].layer_props;
+	if (props) {
+		props->position_x += dx;
+		props->position_y += dy;
+	}
+}
+
+void undo_layer_resized(flis_layer_t *layer, gint dx, gint dy) {
 	if (!com.uniq)
 		return;
 	leave_redo();
@@ -2656,6 +2657,8 @@ void undo_layer_resized(flis_layer_t *layer) {
 				h->lmask_active = mask->lmask_active;
 			}
 			break;
+		} else {
+			shift_place(h, layer->item_id, dx, dy);
 		}
 	}
 	undo_discard(mask);
