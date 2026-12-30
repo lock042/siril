@@ -396,6 +396,10 @@ void check_python_flag();
 
 void kill_all_python_scripts(); // Used to prepare for resetting the venv
 
+/* TRUE, with a message, if @fit is a layer that is not the active one any more: the
+ * operation that was started on it is not carried out */
+gboolean operation_target_was_left(const fits *fit, const char *desc);
+
 /*
  * processing_should_continue() — FOR USE INSIDE WORKER FUNCTIONS ONLY.
  * Returns TRUE when no cancellation has been requested; FALSE when it has.

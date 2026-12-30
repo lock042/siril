@@ -898,6 +898,11 @@ gpointer plate_solver(gpointer p) {
 	/* before the lock: the image is solved and changed, not its preview */
 	const gboolean takes_preview_out = !args->for_sequence && args->fit == gfit;
 	gboolean in_script_step = FALSE, script_undo = FALSE;
+	gint64 step_number = 0;
+	if (!args->for_sequence && operation_target_was_left(args->fit, _("Plate Solve"))) {
+		args->ret = SOLVE_CANCELLED;
+		goto clearup;
+	}
 	if (takes_preview_out) {
 		gui_iface.preview_op_begin();
 		/* it can flip the image */
@@ -907,22 +912,15 @@ gpointer plate_solver(gpointer p) {
 				nde_script_step_close();
 			else
 				script_undo = !com.script && nde_script_step_needs_undo();
+			/* not while the image is locked: the GTK main thread waits for the
+			 * image when it closes a step */
+			step_number = nde_script_step_number();
 			if (in_script_step && !nde_script_step_store_start(_("Plate Solve"))) {
 				args->ret = SOLVE_NOT_STORED;
 				goto clearup;
 			}
 		}
 	}
-	if (!args->for_sequence) {
-		/* args->fit is the displayed image here: quiesce the lazy-tile
-		 * materialise pool before the writer lock or this starves behind
-		 * its reader-locked tile fills on a large image (counting
-		 * suppression, gui_iface_impl.c). */
-		gui_iface.set_suppress_redraws(TRUE);
-		g_rw_lock_writer_lock(&args->fit->rwlock);
-		rwlocked = TRUE;
-	}
-
 	if (args->verbose) {
 		if (args->solver == SOLVER_LOCALASNET) {
 			siril_log_message(_("Plate solving image with astrometry.net for a field of view of %.2f degrees\n"), args->used_fov / 60.0);
@@ -946,42 +944,47 @@ gpointer plate_solver(gpointer p) {
 	args->scalefactor = 1.;
 	if (!args->manual) {
 		int detection_layer = args->fit->naxes[2] == 1 ? 0 : 1;
-		fits fit_backup = { 0 };	// original image in case of downscale
+		fits small = { 0 };	// in case of downscale
+		fits *detect_fit = args->fit;
+		/* The stars are the only thing that is read from the pixels.  Nothing is
+		 * locked afterwards, until the solution is there: solving can take
+		 * minutes, and the window needs the image. */
+		if (!args->for_sequence)
+			g_rw_lock_reader_lock(&args->fit->rwlock);
 		if (args->downsample) {
 			int retval;
-			fits tmp = { 0 };
 			siril_log_message(_("Down-sampling image for faster star detection by a factor %.2f\n"),
 					DOWNSAMPLE_FACTOR);
-			retval = extract_fits(args->fit, &tmp, detection_layer, FALSE);
+			retval = extract_fits(args->fit, &small, detection_layer, FALSE);
 			if (!retval) {
-				//copy_fits_metadata(args->fit, &tmp);
 				args->rx_solver = round_to_int(DOWNSAMPLE_FACTOR * args->fit->rx);
 				args->ry_solver = round_to_int(DOWNSAMPLE_FACTOR * args->fit->ry);
-				retval = cvResizeGaussian(&tmp, args->rx_solver, args->ry_solver,
+				retval = cvResizeGaussian(&small, args->rx_solver, args->ry_solver,
 						OPENCV_AREA, FALSE);
 			}
 			if (retval) {
-				clearfits(&tmp);
+				clearfits(&small);
+				if (!args->for_sequence)
+					g_rw_lock_reader_unlock(&args->fit->rwlock);
 				siril_log_error(_("Failed to downsample image, aborting\n"));
 				args->ret = SOLVE_DOWNSAMPLE;
 				goto clearup;
 			}
-			memcpy(&fit_backup, args->fit, sizeof(fits));
-			memcpy(args->fit, &tmp, sizeof(fits));
+			detect_fit = &small;
 
 			// TODO: should we average x and y or even better separate scales on x and y?
-			args->scalefactor = (double)fit_backup.rx / (double)args->fit->rx;
+			args->scalefactor = (double)args->fit->rx / (double)small.rx;
 			detection_layer = 0;
 		}
 		fits *green_fit = NULL;
 		image im =  (image){ .fit = NULL, .from_seq = NULL, .index_in_seq = -1 };
-		if (args->fit->keywords.bayer_pattern[0] != '\0') {
+		if (detect_fit->keywords.bayer_pattern[0] != '\0') {
 			green_fit = calloc(1, sizeof(fits));
-			copyfits(args->fit, green_fit, CP_ALLOC | CP_COPYA | CP_FORMAT, -1);
+			copyfits(detect_fit, green_fit, CP_ALLOC | CP_COPYA | CP_FORMAT, -1);
 			interpolate_nongreen(green_fit);
 			im.fit = green_fit;
 		} else {
-			im.fit = args->fit;
+			im.fit = detect_fit;
 		}
 
 		stars = peaker(&im, detection_layer, &com.pref.starfinder_conf, &nb_stars,
@@ -990,9 +993,10 @@ gpointer plate_solver(gpointer p) {
 
 		clearfits(green_fit);
 		free(green_fit);
+		if (!args->for_sequence)
+			g_rw_lock_reader_unlock(&args->fit->rwlock);
 		if (args->downsample) {
-			clearfits(args->fit);
-			memcpy(args->fit, &fit_backup, sizeof(fits));
+			clearfits(&small);
 			// we go back to original scale by multiplying stars x/y pos by scalefactor
 			if (stars) {
 				for (int i = 0; i < nb_stars; i++) {
@@ -1069,10 +1073,20 @@ gpointer plate_solver(gpointer p) {
 			flis_fit_lock_refuses_op(args->fit, _("Flipping the image")))
 		args->flip_image = FALSE;
 
+	if (!args->for_sequence) {
+		/* args->fit is the displayed image here: quiesce the lazy-tile
+		 * materialise pool before the writer lock or this starves behind
+		 * its reader-locked tile fills on a large image (counting
+		 * suppression, gui_iface_impl.c). */
+		gui_iface.set_suppress_redraws(TRUE);
+		g_rw_lock_writer_lock(&args->fit->rwlock);
+		rwlocked = TRUE;
+	}
+
 	/* 4. Print and store some results in args->fit*/
 	const gboolean flips = args->flip_image && image_is_flipped_from_wcs(solution.wcslib);
 	// the flip goes in the history of the image as a mirror
-	const gboolean record = flips && !args->for_sequence && args->fit == gfit && !in_script_step &&
+	const gboolean record = flips && takes_preview_out && !in_script_step &&
 			!processing_is_reserved_for_replay();
 	nde_stored stored = { 0 };
 	if (record && !nde_store_baseline(&stored, args->fit, nde_capture_target_item()))
@@ -1090,7 +1104,7 @@ gpointer plate_solver(gpointer p) {
 			undo_err = undo_save_state(args->fit, undo_str);
 		}
 		if (script_undo && !undo_err)
-			undo_tag_top_script_step(nde_script_step_number());
+			undo_tag_top_script_step(step_number);
 	}
 	if (undo_err) {
 		undo_storage_refused(_("Plate Solve"));

@@ -1659,7 +1659,7 @@ static void img_worker_complete(struct generic_img_args *args) {
 /* An operation works on the image or layer on which it was started.  Nothing can
  * select another one while it runs; if that happened before it came here, as a
  * command can wait a long time for its turn, it is not carried out at all. */
-static gboolean target_was_left(const fits *fit, const char *desc) {
+gboolean operation_target_was_left(const fits *fit, const char *desc) {
 	if (fit == gfit || !job_target_exists(fit))
 		return FALSE;
 	siril_log_error(_("%s: not carried out, because another layer was selected before it could start\n"),
@@ -1760,7 +1760,7 @@ gpointer generic_image_worker(gpointer p) {
 	gboolean verbose = (args->verbose || !args->for_preview) && !args->nde_replay;
 	gchar* desc = g_strdup(args->description);
 
-	if (!args->nde_replay && !args->not_shown && target_was_left(argfit, desc)) {
+	if (!args->nde_replay && !args->not_shown && operation_target_was_left(argfit, desc)) {
 		args->retval = 1;
 		return img_worker_refuse(args, FALSE, desc);
 	}
@@ -2863,7 +2863,7 @@ gpointer generic_mask_worker(gpointer p) {
 	 * up here because the guard gotos below jump over the point of use and
 	 * the cleanup at the end must see initialised values. */
 	fits *argfit = args->fit;
-	const gboolean left = target_was_left(argfit, args->description);
+	const gboolean left = operation_target_was_left(argfit, args->description);
 	const gboolean on_image = argfit == gfit;
 	gboolean use_swap = on_image;
 	fits *orig = NULL;
