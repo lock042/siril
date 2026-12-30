@@ -1160,7 +1160,7 @@ void cut_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data
 /* Changing the ROI restores gfit from the backup of the preview, but this does not update the
  * display buffers, which would still show the preview. See also update_roi_from_selection() */
 static void refresh_display_after_roi_change(void) {
-	if (is_preview_active() && !com.script && !com.python_command)
+	if (is_preview_active() && !com.script)
 		notify_gfit_data_modified();
 }
 

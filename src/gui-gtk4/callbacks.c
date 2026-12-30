@@ -324,8 +324,6 @@ fits *roi_stats_source(fits *cache) {
 }
 
 static void call_roi_callbacks() {
-	if (com.python_command)
-		return;
 	/* A callback may process events, and a dialog that closes then removes its
 	 * own callback */
 	GList *copy = g_list_copy(roi_callbacks);
@@ -393,24 +391,29 @@ gpointer on_set_roi() {
 	if (com.selection.w == 0 && com.selection.h == 0)
 		return GINT_TO_POINTER(0);
 	rectangle sel = com.selection;
-	/* Before taking the mutex, as this processes events: the result of the
-	 * running preview must not come after the original image is put back */
+	/* Both process events, so they come before the mutex: what runs then can
+	 * take it too.  The message first, the user can take long to answer. */
+	if (gui.roi.operation_supports_roi && com.pref.gui.enable_roi_warning) {
+		const fits *before = gfit;
+		roi_info_message_if_needed();
+		/* another image or layer has come meanwhile */
+		if (gfit != before || sel.x + sel.w > flis_canvas_rx()
+				|| sel.y + sel.h > flis_canvas_ry())
+			return GINT_TO_POINTER(0);
+	}
+	/* the result of the running preview must not come after the original image
+	 * is put back */
 	siril_preview_stop();
 	g_mutex_lock(&roi_mutex); // Wait until any thread previews are finished
-	if (com.python_command) {
-		g_mutex_unlock(&roi_mutex);
-		return GINT_TO_POINTER(0);
-	}
 	cancel_pending_update();
-	if (gui.roi.operation_supports_roi && com.pref.gui.enable_roi_warning)
-		roi_info_message_if_needed();
 	// Ensure any pending preview is overwritten by the backup, so the new
 	// rectangle previews against the pre-operation image
 	memcpy(&gui.roi.selection, &sel, sizeof(rectangle));
 	gui.roi.active = TRUE;
+	g_mutex_unlock(&roi_mutex);
+	/* it can process events too */
 	if (gui.roi.selection.w > 0 && gui.roi.selection.h > 0 && is_preview_active())
 		copy_backup_to_gfit();
-	g_mutex_unlock(&roi_mutex);
 	/* AFTER the unlock.  A ROI callback is a dialog re-running its preview at
 	 * the new rectangle, and that reaches dispatch_preview(), which takes this
 	 * same mutex — non-recursively, on this same thread.  Calling them inside
@@ -428,7 +431,6 @@ gpointer on_clear_roi() {
 		siril_preview_stop();
 		g_mutex_lock(&roi_mutex); // Wait until any thread previews are finished
 		cancel_pending_update();
-		copy_backup_to_gfit();
 		/* Keep the declaration: it says what the OPEN DIALOG can do, which
 		 * clearing a rectangle does not change.  Wiping it here is why every
 		 * dialog's ROI callback used to re-assert it. */
@@ -437,6 +439,7 @@ gpointer on_clear_roi() {
 		gui.roi.operation_supports_roi = supports;
 		redraw(REDRAW_OVERLAY);
 		g_mutex_unlock(&roi_mutex);
+		copy_backup_to_gfit();
 		call_roi_callbacks();   /* see on_set_roi: must not hold roi_mutex */
 	}
 	return GINT_TO_POINTER(0);
@@ -1365,7 +1368,7 @@ static void update_roi_from_selection() {
 	 * position).  notify_gfit_data_modified() is the one that calls
 	 * remap_all_vports() — mirror what siril_preview_hide() does.  Cheap
 	 * enough to call on every ROI change. */
-	if (!com.script && !com.python_command && !com.headless)
+	if (!com.script && !com.headless)
 		notify_gfit_data_modified();
 }
 
