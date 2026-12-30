@@ -886,9 +886,12 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 			}
 			if (pidx >= 0 && (guint)pidx < pc->tail_start) {
 				flis_layer_t *play = flis_layer_get_by_id(jparts[k]);
-				*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " is locked by a later opaque step on layer '%s'"),
+				gchar *cause = nde_chain_lock_cause(pc);
+				*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " is locked by a later opaque step on layer '%s'%s%s"),
 				                       record_id,
-				                       play && play->layer_name ? play->layer_name : "?");
+				                       play && play->layer_name ? play->layer_name : "?",
+				                       cause ? ": " : "", cause ? cause : "");
+				g_free(cause);
 			}
 			nde_chain_free(pc);
 		}

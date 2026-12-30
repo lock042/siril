@@ -130,6 +130,9 @@ nde_chain *nde_chain_build(gint item_id);
 /* Why the member @idx, which is before the tail, cannot be changed: a later step
  * that cannot be replayed, or the step itself (heap string) */
 gchar *nde_chain_lock_reason(const nde_chain *chain, guint idx);
+
+/* The same without naming the step that is locked; NULL if it is not known */
+gchar *nde_chain_lock_cause(const nde_chain *chain);
 void nde_chain_free(nde_chain *chain);
 
 /**

@@ -17992,7 +17992,7 @@ int process_flis_history(int nb) {
 
 	for (guint i = 0; i < snap->len; i++) {
 		nde_record *r = g_ptr_array_index(snap, i);
-		const char *tier = (r->tier == NDE_TIER_A) ? "A" : "B";
+		const char *tier = r->tier == NDE_TIER_A ? "A" : r->tier == NDE_TIER_C ? "C" : "B";
 		/* Target label: the item id whenever there is one — geometry
 		 * records carry CANVAS scope but do target a layer, and calling
 		 * that "canvas" hid which layer they belong to.  Matches the
