@@ -6013,8 +6013,8 @@ static const char *merge_warning(gboolean changes) {
 }
 
 /* TRUE, with a message, if an operation is running or a script has the image */
-static gboolean merge_refused_as_busy(void) {
-	if (processing_script_refuses(_("Merging layers")))
+static gboolean merge_refused_as_busy(const char *what) {
+	if (processing_script_refuses(what))
 		return TRUE;
 	if (!processing_is_job_active() && !processing_is_reserved_for_replay())
 		return FALSE;
@@ -6024,19 +6024,19 @@ static gboolean merge_refused_as_busy(void) {
 
 /* The question before a merge.  What it says about the layers has to be true still
  * when it is answered: an operation meanwhile refuses the merge, even if it has ended. */
-static gboolean merge_confirmed(gchar *title, gchar *msg) {
+static gboolean merge_confirmed(const char *what, gchar *title, gchar *msg, gchar *button) {
 	const gint uses = processing_use_count();
-	if (!siril_confirm_dialog(title, msg, _("Merge")) || merge_refused_as_busy())
+	if (!siril_confirm_dialog(title, msg, button) || merge_refused_as_busy(what))
 		return FALSE;
 	if (uses == processing_use_count())
 		return TRUE;
-	siril_log_warning(_("Merging layers: another operation has used the image in the meantime, try again\n"));
+	siril_log_warning(_("%s: another operation has used the image in the meantime, try again\n"), what);
 	return FALSE;
 }
 
 static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
 	(void)a; (void)v; (void)u;
-	if (merge_refused_as_busy())
+	if (merge_refused_as_busy(_("Merging layers")))
 		return;
 	if (!stack_trylock_or_tell())
 		return;
@@ -6061,7 +6061,7 @@ static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
 		    s.n_members, s.name ? s.name : "?",
 		    merge_warning(flis_group_merge_changes_picture(grp)));
 		panel_sel_clear(&s);
-		gboolean ok = merge_confirmed(_("Merge Group"), msg);
+		gboolean ok = merge_confirmed(_("Merging layers"), _("Merge Group"), msg, _("Merge"));
 		g_free(msg);
 		if (!ok) return;
 		struct generic_layer_args *args = calloc(1, sizeof(*args));
@@ -6088,7 +6088,7 @@ static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
 	gchar *msg = g_strconcat(_("Merge the active layer into the one beneath it?\n\n"
 	                           "Undo for both layers is purged after the merge."),
 	                         merge_warning(flis_merge_changes_picture(lay)), NULL);
-	const gboolean ok = merge_confirmed(_("Merge Down"), msg);
+	const gboolean ok = merge_confirmed(_("Merging layers"), _("Merge Down"), msg, _("Merge"));
 	g_free(msg);
 	if (!ok) return;
 	struct generic_layer_args *args = calloc(1, sizeof(*args));
@@ -6262,8 +6262,10 @@ static void on_ctx_flatten(GSimpleAction *a, GVariant *v, gpointer u) {
 		siril_log_message(_("FLIS: Flatten — current image is not a FLIS\n"));
 		return;
 	}
+	if (merge_refused_as_busy(_("Flatten Image")))
+		return;
 	/* As destructive as Merge Down / Remove layer, which both confirm. */
-	if (!siril_confirm_dialog(
+	if (!merge_confirmed(_("Flatten Image"),
 	        _("Flatten Image"),
 	        _("Flatten all visible layers into a single layer?\n\n"
 	          "All other layers, masks and groups are removed, and the "

@@ -286,6 +286,7 @@ siril-1.5.0
 * The HISTORY cards of a saved image are the steps of its edit history: with the values of edited steps, without deleted ones, also for layered images, without undo and after the document was read from a file
 * A command that makes or changes a processing mask can be undone, as in the window
 * The step that made a processing mask can be deleted from the edit history: the steps that used the mask are calculated again without it
+* Flattening an image in the layers panel is refused while an operation is running or a script has the image
 
 **Improvements**
 * Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster
