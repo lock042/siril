@@ -344,3 +344,139 @@ Test(plain_files, control_operand_recorded_with_sha256) {
 	g_free(path);
 	g_free(sha);
 }
+
+/* ---- flis_replay_check of a file saved with lossy compression ----------------
+ * Decision of the maintainer: it "should be a warning, not an error, for FLIS
+ * saved with lossy compression".  Rice, and gzip with a quantization other than
+ * 0, round the pixels of images of 32 bits; gzip with 0 does not, and pixels of
+ * 16 bits are integers, which are always stored as they are (cfitsio manual).
+ * The usual 16 rounds this image by just more than the limit of the check, 0.0001;
+ * 4 is coarser. */
+
+static GString *warnings, *errors;
+
+static void listen_to_colours(const char *msg, const char *color) {
+	session_listen(msg, color);
+	if (color && !strcmp(color, "salmon"))
+		g_string_append(warnings, msg);
+	else if (color && !strcmp(color, "red"))
+		g_string_append(errors, msg);
+}
+
+static void write_16bit(const char *name) {
+	fits *f = NULL;
+	cr_assert_eq(new_fit_image(&f, SW, SH, 1, DATA_USHORT), 0);
+	for (int i = 0; i < SW * SH; i++)
+		f->data[i] = 5000 + i * 7919 % 30000;
+	cr_assert_eq(savefits(name, f), 0);
+	clearfits(f);
+	free(f);
+}
+
+/* the document is saved with this compression, NULL: none, and opened again */
+static void saved_and_opened(const char *compression) {
+	if (compression)
+		DO("setcompress 1 -type=%s", compression);
+	DO("save doc -flis");
+	DO("setcompress 0");
+	DO("close");
+	cr_assert(exists(compression ? "doc.fit.fz" : "doc.fit"));
+	DO("load %s", compression ? "doc.fit.fz" : "doc.fit");
+}
+
+static double deviation(void) {
+	const char *d = strstr(said->str, "max deviation ");
+	cr_assert(d, "setup: nothing was compared: %s", said->str);
+	return g_ascii_strtod(d + strlen("max deviation "), NULL);
+}
+
+enum { NOTHING_SAID, A_WARNING, AN_ERROR };
+static void check_says(int what, const char *when) {
+	warnings = g_string_new(NULL);
+	errors = g_string_new(NULL);
+	gui_iface.log_message = listen_to_colours;
+	int r = do_and_wait("flis_replay_check");
+	gui_iface.log_message = session_listen;
+	gchar *w = g_ascii_strdown(warnings->str, -1);
+	if (what == AN_ERROR)
+		cr_expect_neq(r, 0, "%s: no error: %s", when, said->str);
+	else {
+		cr_expect_eq(r, 0, "%s: an error: %s", when, said->str);
+		cr_expect_eq(errors->len, 0, "%s: an error is said: %s", when, errors->str);
+	}
+	if (what == A_WARNING)
+		cr_expect(strstr(w, "compress"), "%s: no warning names the compression: %s", when, said->str);
+	else
+		cr_expect(!strstr(w, "compress"), "%s: a warning of a compression: %s", when, warnings->str);
+	g_free(w);
+	g_string_free(warnings, TRUE);
+	g_string_free(errors, TRUE);
+}
+
+static void lossy(const char *compression) {
+	run("load a;flis_promote;fmul 0.9;fmul 0.8");
+	saved_and_opened(compression);
+	check_says(A_WARNING, compression);
+	cr_assert_gt(deviation(), 1e-4, "setup: %s changed too little", compression);
+	DO("fmul 0.95");
+	check_says(A_WARNING, "after a further step");
+	cr_assert_gt(deviation(), 1e-4, "setup");
+}
+Test(plain_files, check_after_lossy_rice) { lossy("rice 4"); }
+Test(plain_files, check_after_lossy_gzip) { lossy("gzip2 4"); }
+
+static void lossless(const char *image, const char *steps, const char *compression) {
+	DO("load %s", image);
+	run("flis_promote");
+	run(steps);
+	saved_and_opened(compression);
+	check_says(NOTHING_SAID, compression ? compression : "not compressed");
+	DO("mirrorx");
+	check_says(NOTHING_SAID, "after a further step");
+}
+Test(plain_files, control_check_without_compression) { lossless("a", "fmul 0.9;fmul 0.8", NULL); }
+Test(plain_files, control_check_after_lossless_gzip) { lossless("a", "fmul 0.9;fmul 0.8", "gzip2 0"); }
+Test(plain_files, control_check_after_rice_of_16_bits) {
+	write_16bit("w.fit");
+	DO("set16bits");
+	lossless("w", "offset 500;mirrory", "rice 4");	/* fmul would give 32 bits */
+	cr_assert_eq(gfit->type, DATA_USHORT, "setup");
+}
+
+static void other_pixels(const char *compression) {
+	run("load a;flis_promote;fmul 0.9;fmul 0.8");
+	saved_and_opened(compression);
+	gfit->fdata[SW * SH / 2 + 3] += 0.3f;
+	check_says(AN_ERROR, compression ? compression : "not compressed");
+}
+Test(plain_files, control_check_of_other_pixels) { other_pixels(NULL); }
+Test(plain_files, control_check_of_other_pixels_after_lossless_gzip) { other_pixels("gzip2 0"); }
+
+Test(plain_files, control_check_after_lossy_without_the_operand) {
+	run("load a;flis_promote;imul b;fmul 0.9");
+	saved_and_opened("rice 4");
+	g_unlink("b.fit");
+	check_says(AN_ERROR, "the operand file is missing");
+}
+
+/* one layer of 32 bits, which is rounded, and one of 16 bits, which is not */
+static void two_depths(void) {
+	write_16bit("w.fit");
+	write_start_image("m.fit", 1, 1);
+	run("load w;flis_promote -name=W;offset 500;flis_addlayer m.fit -name=F;flis_active_layer F;fmul 0.9");
+	saved_and_opened("rice 4");
+}
+Test(plain_files, check_of_the_lossy_layer) {
+	two_depths();
+	DO("flis_active_layer F");
+	cr_assert_eq(gfit->type, DATA_FLOAT, "setup");
+	check_says(A_WARNING, "the layer of 32 bits");
+}
+Test(plain_files, control_check_of_the_layer_beside_a_lossy_one) {
+	two_depths();
+	DO("flis_active_layer W");
+	cr_assert_eq(gfit->type, DATA_USHORT, "setup");
+	check_says(NOTHING_SAID, "the layer of 16 bits");
+	gfit->data[SW * SH / 2 + 3] += 9000;
+	check_says(AN_ERROR, "other pixels in the layer of 16 bits");
+}
