@@ -6051,6 +6051,177 @@ static void flis_layer_install_render(flis_layer_t *lay, fits *rendered) {
     free(rendered);
 }
 
+/* ---- does a merge keep the picture? ---------------------------------------
+ *
+ * The merged layer has pixels but no transparency of its own, and it keeps the
+ * blend mode and opacity of the lower layer.  So what the two layers let through
+ * from below can be kept only if it is all or nothing at each pixel. */
+
+static flis_layer_t *layer_below(const flis_layer_t *top) {
+    flis_layer_t *bottom = NULL;
+    for (GSList *l = com.uniq->layers; l; l = l->next) {
+        flis_layer_t *lay = (flis_layer_t *)l->data;
+        if (lay && lay != top && lay->layer_order < top->layer_order
+            && (!bottom || lay->layer_order > bottom->layer_order))
+            bottom = lay;
+    }
+    return bottom;
+}
+
+/* The opacity of @lay as its mask and its pixels have it, at canvas pixel
+ * (@x, @y) with y from the top; 0 outside and where it has no data. */
+static float layer_alpha_at(const flis_layer_t *lay, gint x, gint y) {
+    const fits *f = lay->fit;
+    x -= lay->position_x;
+    y -= lay->position_y;
+    if (x < 0 || y < 0 || x >= f->rx || y >= f->ry) return 0.f;
+    const size_t i = (size_t)(f->ry - 1 - y) * f->rx + x;
+    const int planes = f->naxes[2] == 3 ? 3 : 1;
+    gboolean data = FALSE;
+    for (int c = 0; c < planes && !data; c++)
+        data = f->type == DATA_FLOAT ? f->fpdata[c][i] != 0.f : f->pdata[c][i] != 0;
+    if (!data) return 0.f;
+    const layermask_t *m = lay->lmask;
+    if (!m || !lay->lmask_active || !m->data || m->w != f->rx || m->h != f->ry)
+        return 1.f;
+    return m->bitpix == 32 ? CLAMP(((const float *)m->data)[i], 0.f, 1.f)
+         : m->bitpix == 16 ? ((const uint16_t *)m->data)[i] * INV_USHRT_MAX_SINGLE
+         : ((const uint8_t *)m->data)[i] * INV_UCHAR_MAX_SINGLE;
+}
+
+/* TRUE when @grp composites the layers @a and @b (NULL for none) and nothing
+ * else, or leaves its members as they are. */
+static gboolean group_holds_only(const flis_group_t *grp, const flis_layer_t *a,
+                                 const flis_layer_t *b) {
+    if (!grp || grp->blend_mode == FLIS_BLEND_PASS_THROUGH) return TRUE;
+    for (GSList *l = com.uniq->layers; l; l = l->next)
+        if (l->data != a && l->data != b
+            && ((const flis_layer_t *)l->data)->group_id == grp->item_id)
+            return FALSE;
+    return TRUE;
+}
+
+typedef enum { MERGE_KEEPS, MERGE_NEEDS_BACKGROUND, MERGE_CHANGES } merge_result;
+
+/* What merging @top into @bottom does to the picture.
+ * MERGE_NEEDS_BACKGROUND: it stays only if the canvas is merged with them, which
+ * is possible for the lowest layer. */
+static merge_result merge_effect(const flis_layer_t *top, const flis_layer_t *bottom) {
+    const flis_group_t *gt = top->group_id ? flis_group_get_by_id(top->group_id) : NULL;
+    const flis_group_t *gb = bottom->group_id ? flis_group_get_by_id(bottom->group_id) : NULL;
+    const gboolean lowest = com.uniq->layers->data == bottom;
+    const merge_result otherwise = lowest && bottom->blend_mode == FLIS_BLEND_NORMAL
+            && group_holds_only(gt, top, bottom) && group_holds_only(gb, top, bottom)
+            ? MERGE_NEEDS_BACKGROUND : MERGE_CHANGES;
+
+    float ob = bottom->opacity, ot = top->opacity;
+    if (gb && gb->blend_mode == FLIS_BLEND_PASS_THROUGH) ob *= gb->opacity;
+    if (gt && gt->blend_mode == FLIS_BLEND_PASS_THROUGH) ot *= gt->opacity;
+    if (gt != gb) {
+        /* the merged layer is in the group of the lower one */
+        if (gt && gt->blend_mode != FLIS_BLEND_PASS_THROUGH
+            && (gt->blend_mode != FLIS_BLEND_NORMAL || gt->opacity < 1.f
+                || top->blend_mode != FLIS_BLEND_NORMAL || !group_holds_only(gt, top, NULL)))
+            return otherwise;
+        if (gb && gb->blend_mode != FLIS_BLEND_PASS_THROUGH
+            && (gb->blend_mode != FLIS_BLEND_NORMAL || gb->opacity < 1.f
+                || !group_holds_only(gb, bottom, NULL)))
+            return otherwise;
+    }
+    if (bottom->blend_mode != FLIS_BLEND_NORMAL || ob < 1.f) return otherwise;
+
+    const gboolean top_plain = top->blend_mode == FLIS_BLEND_NORMAL && ot >= 1.f;
+    /* over an empty black canvas a transparent pixel is a darker one */
+    const gboolean on_black = lowest && top->blend_mode == FLIS_BLEND_NORMAL
+            && (!gb || gb->blend_mode == FLIS_BLEND_PASS_THROUGH)
+            && com.uniq->canvas_bg_r == 0.0 && com.uniq->canvas_bg_g == 0.0
+            && com.uniq->canvas_bg_b == 0.0;
+    if (on_black) return MERGE_KEEPS;
+    const gint W = com.uniq->canvas_w ? com.uniq->canvas_w : bottom->fit->rx;
+    const gint H = com.uniq->canvas_h ? com.uniq->canvas_h : bottom->fit->ry;
+    int partial = 0;
+#ifdef _OPENMP
+#pragma omp parallel for num_threads(com.max_thread) schedule(static) reduction(|:partial)
+#endif
+    for (gint y = 0; y < H; y++) {
+        for (gint x = 0; x < W && !partial; x++) {
+            const float ab = layer_alpha_at(bottom, x, y);
+            if (ab > 0.f && ab < 1.f)
+                partial = 1;
+            else if (ab == 0.f) {
+                const float at = layer_alpha_at(top, x, y);
+                if (at > 0.f && (at < 1.f || !top_plain))
+                    partial = 1;
+            }
+        }
+    }
+    return partial ? otherwise : MERGE_KEEPS;
+}
+
+gboolean flis_merge_changes_picture(const flis_layer_t *top) {
+    const flis_layer_t *bottom = com.uniq && top ? layer_below(top) : NULL;
+    return bottom && merge_effect(top, bottom) == MERGE_CHANGES;
+}
+
+gboolean flis_group_merge_changes_picture(flis_group_t *group) {
+    GSList *members = group ? flis_group_get_layers(group) : NULL;   /* lowest first */
+    const guint n = g_slist_length(members);
+    gboolean changes = FALSE;
+    for (GSList *l = members; l && l->next && !changes; l = l->next) {
+        const merge_result r = merge_effect(l->next->data, l->data);
+        changes = r == MERGE_CHANGES || (r == MERGE_NEEDS_BACKGROUND && n > 2);
+    }
+    g_slist_free(members);
+    return changes;
+}
+
+/* Collapse every member into the lowest one, which takes over the opacity and
+ * blend mode of the group, and remove the group. */
+int flis_merge_group(flis_group_t *grp) {
+    if (nde_history_edit_refuses_op(_("Merging a group"))) return 1;
+    if (!com.uniq || !grp) return 1;
+    GSList *members = flis_group_get_layers(grp);  /* asc by layer_order */
+    if (!members || !members->next) {
+        siril_log_error(_("FLIS: cannot merge group '%s': it has fewer than two layers\n"),
+                          grp->name ? grp->name : "?");
+        g_slist_free(members);
+        return 1;
+    }
+    /* Each merge consumes a layer for good, so find out beforehand whether
+     * one of them would be refused half-way, or would take in a layer that
+     * is not a member. */
+    const char *why = grp->visible ? NULL : _("the group is hidden");
+    GSList *at = g_slist_find(com.uniq->layers, members->data);
+    for (GSList *l = members; l && !why; l = l->next, at = at ? at->next : NULL) {
+        const flis_layer_t *lay = (const flis_layer_t *)l->data;
+        if (!at || at->data != lay)
+            why = _("the members are not next to each other in the stack");
+        else if (lay->locked)
+            why = _("a member is locked");
+        else if (!lay->visible)
+            why = _("a member is hidden");
+    }
+    if (why) {
+        siril_log_error(_("FLIS: cannot merge group '%s': %s\n"),
+                          grp->name ? grp->name : "?", why);
+        g_slist_free(members);
+        return 1;
+    }
+    flis_layer_t *lowest = members->data;
+    GSList *rev = g_slist_reverse(members);
+    int rv = 0;
+    for (GSList *l = rev; l->next && !rv; l = l->next)
+        rv = flis_merge_down_layer((flis_layer_t *)l->data);
+    g_slist_free(rev);
+    if (rv) return rv;
+    if (lowest->group_id) {   /* 0: the group's settings are in the pixels */
+        lowest->opacity *= grp->opacity;
+        if (grp->blend_mode != FLIS_BLEND_PASS_THROUGH && lowest->blend_mode == FLIS_BLEND_NORMAL)
+            lowest->blend_mode = grp->blend_mode;
+    }
+    return flis_group_remove(grp);
+}
+
 /* -------------------------------------------------------------------------
  * flis_merge_down_layer
  *
@@ -6067,16 +6238,7 @@ int flis_merge_down_layer(flis_layer_t *top) {
     if (!com.uniq || !top) return 1;
     if (flis_lock_refuses_op(top, _("Merge down"))) return 1;
 
-    /* Find the layer with the highest layer_order below top */
-    flis_layer_t *bottom = NULL;
-    for (GSList *l = com.uniq->layers; l; l = l->next) {
-        flis_layer_t *lay = (flis_layer_t *)l->data;
-        if (!lay || lay == top) continue;
-        if (lay->layer_order < top->layer_order) {
-            if (!bottom || lay->layer_order > bottom->layer_order)
-                bottom = lay;
-        }
-    }
+    flis_layer_t *bottom = layer_below(top);
     if (!bottom) {
         siril_log_warning(_("Merge Down: no layer below the current layer.\n"));
         return 1;
@@ -6086,10 +6248,26 @@ int flis_merge_down_layer(flis_layer_t *top) {
      * a hidden one would be destroyed without contributing anything. */
     if (!top->visible || !bottom->visible) {
         const flis_layer_t *hidden = top->visible ? bottom : top;
-        siril_log_warning(_("Merge Down: layer '%s' is hidden; show it first.\n"),
+        siril_log_warning(_("Merge Down: cannot merge, layer '%s' is hidden; show it first.\n"),
                           hidden->layer_name ? hidden->layer_name : "?");
         return 1;
     }
+    for (int i = 0; i < 2; i++) {
+        const gint gid = i ? bottom->group_id : top->group_id;
+        const flis_group_t *grp = gid ? flis_group_get_by_id(gid) : NULL;
+        if (grp && !grp->visible) {
+            siril_log_warning(_("Merge Down: cannot merge, group '%s' is hidden; show it first.\n"),
+                              grp->name ? grp->name : "?");
+            return 1;
+        }
+    }
+    const merge_result effect = merge_effect(top, bottom);
+    const gboolean raw = effect != MERGE_NEEDS_BACKGROUND;
+    if (effect == MERGE_CHANGES)
+        siril_log_warning(_("Merge Down: the picture can change, because '%s' and '%s' are partly "
+                            "transparent or blended with what is below them\n"),
+                          top->layer_name ? top->layer_name : "?",
+                          bottom->layer_name ? bottom->layer_name : "?");
 
     /* Render [bottom, top] as a 2-layer composite.  The merge variant
      * paints the bottom layer raw (tint baked, but no blend mode or
@@ -6097,10 +6275,12 @@ int flis_merge_down_layer(flis_layer_t *top) {
      * rendering them here would apply them twice (and a MULTIPLY bottom
      * would merge against the background to black).  Its layer mask IS
      * applied: the mask cannot survive, since it would then hide parts of
-     * the top layer, and without it what it hid would come back. */
+     * the top layer, and without it what it hid would come back.
+     * The lowest layer of the document can be rendered as the display does it
+     * instead, onto the canvas, when the picture would change otherwise. */
     GSList *tmp = g_slist_append(NULL, bottom);
     tmp = g_slist_append(tmp, top);
-    fits *merged = flis_render_layers_merge(tmp);
+    fits *merged = raw ? flis_render_layers_merge(tmp) : flis_render_layers(tmp);
     g_slist_free(tmp);
     if (!merged) {
         siril_log_error(_("Merge Down: rendering failed.\n"));
@@ -6120,7 +6300,7 @@ int flis_merge_down_layer(flis_layer_t *top) {
     GSList *nde_inputs = g_slist_append(NULL, bottom);
     nde_inputs = g_slist_append(nde_inputs, top);
     nde_composite_capture *nde_cap =
-            nde_composite_capture_begin(nde_inputs, TRUE /* merge paints raw */);
+            nde_composite_capture_begin(nde_inputs, raw);
     g_slist_free(nde_inputs);
 
     /* Destructive operation: purge undo history for both layers */
@@ -6144,6 +6324,10 @@ int flis_merge_down_layer(flis_layer_t *top) {
     bottom->position_y = 0;
     bottom->has_tint   = FALSE;
     bottom->layer_tint = (flis_tint_t){ 1.0, 1.0, 1.0 };
+    if (!raw) {   /* these are in the pixels too */
+        bottom->opacity  = 1.f;
+        bottom->group_id = 0;
+    }
 
     /* Make bottom the active layer BEFORE freeing top: if top was the
      * active layer, gfit would otherwise point at freed memory until the

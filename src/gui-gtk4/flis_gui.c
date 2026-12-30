@@ -5770,56 +5770,15 @@ static int op_merge_down_hook(struct generic_layer_args *args) {
 	return flis_merge_down_layer(lay);
 }
 
-/* Hook for "merge group": collapse every member into the bottom-most,
- * then remove the group so the surviving layer is ungrouped.  Members
- * are iterated top-down so each merge_down has a target underneath.
- * Group members must be at adjacent layer_order slots for the merge
- * sequence to be unambiguous; if a non-member layer is interleaved it
- * gets absorbed by mistake, so the user should reorder their stack
- * first.  Returns non-zero on any merge_down failure. */
 static int op_merge_group_hook(struct generic_layer_args *args) {
-	gint group_id = args->invalidate_item_id;
-	flis_group_t *grp = flis_group_get_by_id(group_id);
-	if (!grp) return 1;
-	GSList *members = flis_group_get_layers(grp);  /* asc by layer_order */
-	if (!members || !members->next) {
-		/* 0 or 1 members — nothing to merge; just remove the group. */
-		g_slist_free(members);
-		flis_group_remove(grp);
-		return 0;
-	}
-	/* Each merge consumes a layer for good, so find out beforehand whether
-	 * one of them would be refused half-way, or would take in a layer that
-	 * is not a member. */
-	GSList *at = g_slist_find(com.uniq->layers, members->data);
-	for (GSList *l = members; l; l = l->next, at = at ? at->next : NULL) {
-		const flis_layer_t *lay = (const flis_layer_t *)l->data;
-		const char *why = NULL;
-		if (!at || at->data != lay)
-			why = _("the members are not next to each other in the stack");
-		else if (lay->locked)
-			why = _("a member is locked");
-		else if (!lay->visible)
-			why = _("a member is hidden");
-		if (why) {
-			siril_log_warning(_("FLIS: cannot merge group '%s': %s\n"),
-			                  grp->name ? grp->name : "?", why);
-			g_slist_free(members);
-			return 1;
-		}
-	}
-	/* Process from topmost member down to (and excluding) the bottom-
-	 * most.  Reverse the list so we iterate top-first. */
-	GSList *rev = g_slist_reverse(g_slist_copy(members));
-	g_slist_free(members);
-	int rv = 0;
-	for (GSList *l = rev; l && l->next; l = l->next) {
-		flis_layer_t *lay = (flis_layer_t *)l->data;
-		if (flis_merge_down_layer(lay)) { rv = 1; break; }
-	}
-	g_slist_free(rev);
-	if (!rv) flis_group_remove(grp);
-	return rv;
+	return flis_merge_group(flis_group_get_by_id(args->invalidate_item_id));
+}
+
+/* What the question before a merge adds when the picture cannot be kept. */
+static const char *merge_warning(gboolean changes) {
+	return changes ? _("\n\nThe picture can change: the layers are partly transparent or "
+	                   "blended with what is below them, and the merged layer cannot keep that. "
+	                   "Flattening the image does not change the picture.") : "";
 }
 
 static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
@@ -5838,8 +5797,9 @@ static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
 		gchar *msg = g_strdup_printf(_(
 		    "Merge all %u layers in group '%s' into the bottom-most "
 		    "member and remove the group?\n\n"
-		    "Undo for the merged layers is purged."),
-		    n_members, grp->name ? grp->name : "?");
+		    "Undo for the merged layers is purged.%s"),
+		    n_members, grp->name ? grp->name : "?",
+		    merge_warning(flis_group_merge_changes_picture(grp)));
 		gboolean ok = siril_confirm_dialog(_("Merge Group"), msg, _("Merge"));
 		g_free(msg);
 		if (!ok) return;
@@ -5864,13 +5824,12 @@ static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
 		siril_log_message(_("FLIS: Merge Down — no layer or group selected\n"));
 		return;
 	}
-	if (!siril_confirm_dialog(
-	        _("Merge Down"),
-	        _("Merge the active layer into the one beneath it?\n\n"
-	          "Undo for both layers is purged after the merge."),
-	        _("Merge"))) {
-		return;
-	}
+	gchar *msg = g_strconcat(_("Merge the active layer into the one beneath it?\n\n"
+	                           "Undo for both layers is purged after the merge."),
+	                         merge_warning(flis_merge_changes_picture(lay)), NULL);
+	const gboolean ok = siril_confirm_dialog(_("Merge Down"), msg, _("Merge"));
+	g_free(msg);
+	if (!ok) return;
 	struct generic_layer_args *args = calloc(1, sizeof(*args));
 	args->layer = NULL;
 	args->layer_hook = op_merge_down_hook;

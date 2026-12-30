@@ -1168,6 +1168,7 @@ static void render_merge_band(const render_job *job, GSList *layers,
                               float *out_r, float *out_g, float *out_b) {
     const guint W = job->W;
     gboolean first = TRUE;
+    gint first_group = 0;
     for (GSList *l = layers; l; l = l->next) {
         const flis_layer_t *lay = (const flis_layer_t *)l->data;
         if (!lay || !lay->fit || !lay->visible) continue;
@@ -1191,8 +1192,15 @@ static void render_merge_band(const render_job *job, GSList *layers,
                 }
             }
         } else if (inside) {
+            /* it leaves its group, unless the first one is in there too */
+            const flis_group_t *grp = lay->group_id && lay->group_id != first_group ?
+                    ctx_group_by_id(job->ctx, lay->group_id) : NULL;
+            if (grp)
+                src.global_opacity *= grp->opacity;
             blend_source(&src, W, b0, out_r, out_g, out_b, NULL);
         }
+        if (first)
+            first_group = lay->group_id;
         first = FALSE;
     }
 }
