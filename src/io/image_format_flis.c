@@ -2844,8 +2844,8 @@ static GPtrArray *read_nde_base_hdus(fitsfile *fptr, pixel_readers *readers, int
                                      nde_history *hist) {
     if (!hist || !hist->records || hist->records->len == 0)
         return NULL;
-    /* Set of item_ids the history still refers to — as a record's target or as
-     * the source of an input pin.  The writer's set, mirrored (see
+    /* Set of item_ids the history still refers to — as a record's target, as
+     * the source of an input pin or as a secondary output.  The writer's set, mirrored (see
      * write_nde_base_hdus): an input consumed by a composite may have no
      * records of its own and still need its baseline back. */
     GHashTable *live_ids = g_hash_table_new(g_direct_hash, g_direct_equal);
@@ -2855,6 +2855,11 @@ static GPtrArray *read_nde_base_hdus(fitsfile *fptr, pixel_readers *readers, int
         for (guint p = 0; rec->inputs && p < rec->inputs->len; p++) {
             const nde_pin *pin = g_ptr_array_index(rec->inputs, p);
             g_hash_table_add(live_ids, GINT_TO_POINTER(pin->item_id));
+        }
+        for (guint p = 0; p < nde_record_output_count(rec); p++) {
+            const nde_pin *pin = nde_record_output(rec, p);
+            if (pin)
+                g_hash_table_add(live_ids, GINT_TO_POINTER(pin->item_id));
         }
     }
 
