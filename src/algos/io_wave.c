@@ -101,6 +101,7 @@
  **
  ******************************************************************************/
 
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -109,6 +110,8 @@
 #include "algos/Def_Mem.h"
 #include "algos/Def_Wavelet.h"
 #include "core/siril.h"
+#include "core/proto.h"
+#include "core/siril_log.h"
 
 // This is bigger than the actual supported maximum, it is only used as a
 // sanitization value to prevent memory allocation issues when using a number
@@ -135,18 +138,16 @@ size_t wave_io_size_data(int Nl, int Nc, int Nbr_Plan, int Type_Wave_Transform) 
 }
 /***************************************************************************/
 
-int static wave_io_name(char *File_Name_In, char *File_Name_Out) {
-	int L;
-
-	strncpy(File_Name_Out, File_Name_In, STRING_SIZE - 1);
-
-	L = strlen(File_Name_In);
-	if ((L < 5) || (File_Name_In[L - 1] != 'e') || (File_Name_In[L - 2] != 'v')
-			|| (File_Name_In[L - 3] != 'a') || (File_Name_In[L - 4] != 'w')
-			|| (File_Name_In[L - 5] != '.')) {
-		strcat(File_Name_Out, ".wave");
-	}
-	return 0;
+/* Open the file of a transform.  Its name must finish by .wave, which is added
+ * if it is missing. */
+static FILE *wave_io_open(const char *File_Name_In, const char *mode) {
+	gchar *File_Name = g_str_has_suffix(File_Name_In, ".wave") ?
+			g_strdup(File_Name_In) : g_strconcat(File_Name_In, ".wave", NULL);
+	FILE *File_Des = g_fopen(File_Name, mode);
+	if (File_Des == NULL)
+		siril_log_error(_("Wavelets: cannot open %s: %s\n"), File_Name, g_strerror(errno));
+	g_free(File_Name);
+	return File_Des;
 }
 
 /****************************************************************************/
@@ -156,23 +157,17 @@ int wave_io_read(char *File_Name_In, wave_transf_des *Wave_Trans) {
 	int Nbr, Nl, Nc, Nbr_Plan;
 	size_t Size;
 	char *Ptr;
-	string File_Name = { 0 };
-
-	/* find the exact file name which must finish by .wave */
-	wave_io_name(File_Name_In, File_Name);
 
 	/* open the file */
-	File_Des = g_fopen(File_Name, "rb");
-	if (File_Des == NULL) {
-		printf("wave_io_read: error opening file: %s\n", File_Name_In);
+	File_Des = wave_io_open(File_Name_In, "rb");
+	if (File_Des == NULL)
 		return 1;
-	}
 
 	/* read the descriptor */
 	Nbr = fread((char *) Wave_Trans, sizeof(wave_transf_des), 1, File_Des);
 
 	if (Nbr <= 0) {
-		printf("wave_io_read: error reading data\n");
+		siril_log_error(_("Wavelets: cannot read %s\n"), File_Name_In);
 		fclose(File_Des);
 		return 1;
 	}
@@ -182,13 +177,13 @@ int wave_io_read(char *File_Name_In, wave_transf_des *Wave_Trans) {
 	Nbr_Plan = Wave_Trans->Nbr_Plan;
 
 	if (Nbr_Plan <= 0 || Nbr_Plan > MAX_NBR_PLANS) {
-		printf("wave_io_read: file metadata fails validity checking\n");
+		siril_log_error(_("Wavelets: invalid file %s\n"), File_Name_In);
 		fclose(File_Des);
 		return 1;
 	}
 
 	if (Nl < 1 || Nc < 1 || Nl > MAX_IMAGE_DIM || Nc > MAX_IMAGE_DIM) {
-		printf("wave_io_read: file metadata fails validity checking\n");
+		siril_log_error(_("Wavelets: invalid file %s\n"), File_Name_In);
 		fclose(File_Des);
 		return 1;
 	}
@@ -206,7 +201,7 @@ int wave_io_read(char *File_Name_In, wave_transf_des *Wave_Trans) {
 		/* a short read means the file is truncated: the tail of the transform
 		 * would otherwise be silently left as zeroes */
 		if (fread(Ptr, sizeof(float), Size, File_Des) != Size) {
-			printf("wave_io_read: error reading data\n");
+			siril_log_error(_("Wavelets: cannot read %s\n"), File_Name_In);
 			fclose(File_Des);
 			return 1;
 		}
@@ -217,7 +212,7 @@ int wave_io_read(char *File_Name_In, wave_transf_des *Wave_Trans) {
 		return 1;
 	}
 	if (fclose(File_Des) != 0) {
-		printf("wave_io_read: error closing file\n");
+		siril_log_error(_("Wavelets: cannot read %s\n"), File_Name_In);
 		return 1;
 	}
 	return 0;
@@ -233,17 +228,12 @@ int wave_io_read(char *File_Name_In, wave_transf_des *Wave_Trans) {
 int wave_io_read_header(const char *File_Name_In, int *Nl, int *Nc, int *Nbr_Plan) {
 	FILE *File_Des;
 	wave_transf_des hdr = { 0 };
-	string File_Name = { 0 };
 
-	wave_io_name((char *) File_Name_In, File_Name);
-
-	File_Des = g_fopen(File_Name, "rb");
-	if (File_Des == NULL) {
-		printf("wave_io_read_header: error opening file: %s\n", File_Name_In);
+	File_Des = wave_io_open(File_Name_In, "rb");
+	if (File_Des == NULL)
 		return 1;
-	}
 	if (fread((char *) &hdr, sizeof(wave_transf_des), 1, File_Des) <= 0) {
-		printf("wave_io_read_header: error reading data\n");
+		siril_log_error(_("Wavelets: cannot read %s\n"), File_Name_In);
 		fclose(File_Des);
 		return 1;
 	}
@@ -252,7 +242,7 @@ int wave_io_read_header(const char *File_Name_In, int *Nl, int *Nc, int *Nbr_Pla
 	if (hdr.Nbr_Plan <= 0 || hdr.Nbr_Plan > MAX_NBR_PLANS
 			|| hdr.Nbr_Ligne < 1 || hdr.Nbr_Col < 1
 			|| hdr.Nbr_Ligne > MAX_IMAGE_DIM || hdr.Nbr_Col > MAX_IMAGE_DIM) {
-		printf("wave_io_read_header: file metadata fails validity checking\n");
+		siril_log_error(_("Wavelets: invalid file %s\n"), File_Name_In);
 		return 1;
 	}
 	if (Nl) *Nl = hdr.Nbr_Ligne;
@@ -268,22 +258,16 @@ int wave_io_write(char *File_Name_In, wave_transf_des *Wave_Trans) {
 	int Nbr, Nl, Nc, Nbr_Plan;
 	size_t Size;
 	char *Ptr;
-	string File_Name = { 0 };
-
-	/* find the exact file name */
-	wave_io_name(File_Name_In, File_Name);
 
 	/* open the file */
-	File_Des = g_fopen(File_Name, "wb");
-	if (File_Des == NULL) {
-		printf("wave_io_write: error opening file\n");
+	File_Des = wave_io_open(File_Name_In, "wb");
+	if (File_Des == NULL)
 		return 1;
-	}
 
 	/* write the descriptor */
 	Nbr = fwrite((char *) Wave_Trans, sizeof(wave_transf_des), 1, File_Des);
 	if (Nbr <= 0) {
-		printf("wave_io_write: error writing data\n");
+		siril_log_error(_("Wavelets: cannot write %s\n"), File_Name_In);
 		fclose(File_Des);
 		return 1;
 	}
@@ -300,7 +284,7 @@ int wave_io_write(char *File_Name_In, wave_transf_des *Wave_Trans) {
 		/* a short write (a full /tmp, typically) must not be reported as a
 		 * successful decomposition */
 		if (fwrite(Ptr, sizeof(float), Size, File_Des) != Size) {
-			printf("wave_io_write: error writing data\n");
+			siril_log_error(_("Wavelets: cannot write %s\n"), File_Name_In);
 			fclose(File_Des);
 			return 1;
 		}
@@ -311,7 +295,7 @@ int wave_io_write(char *File_Name_In, wave_transf_des *Wave_Trans) {
 		return 1;
 	}
 	if (fclose(File_Des) != 0) {
-		printf("wave_io_write: error closing file\n");
+		siril_log_error(_("Wavelets: cannot write %s\n"), File_Name_In);
 		return 1;
 	}
 	return 0;

@@ -131,6 +131,15 @@ if criterion_dep.found()
 
      test('wavelet_denoise_test', wavelet_denoise_exec, suite: 'science')
 
+     wave_path_exec = executable('test_wave_path',
+                                 'test_wave_path.c',
+                                 dependencies : [siril_dep, criterion_dep],
+                                 link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                 c_args : siril_c_flag,
+                                 cpp_args : siril_cpp_flag)
+
+     test('test_wave_path', wave_path_exec, suite: 'science')
+
      stretch_exec = executable('stretch_test',
                                        'stretch_test.c',
                                        dependencies : [siril_dep, criterion_dep],

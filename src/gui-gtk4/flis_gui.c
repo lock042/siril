@@ -305,6 +305,7 @@ static void   refresh_history(void);
 static GMenu *build_context_menu(void);
 static void   register_panel_actions(void);
 static void   refresh_panel(void);
+static void   refresh_panel_later(void);
 static void   sync_property_widgets(flis_layer_t *lay);
 static void   update_toolbar_sensitivity(void);
 static void   update_action_sensitivity(void);
@@ -1069,14 +1070,49 @@ static GdkTexture *build_fits_thumb(const fits *f, const flis_tint_t *tint) {
 	return tex;
 }
 
-static GdkTexture *build_layer_thumb(flis_layer_t *lay) {
-	if (!lay) return NULL;
-	const gboolean tinted = lay->has_tint && lay->fit && lay->fit->naxes[2] == 1;
-	return build_fits_thumb(lay->fit, tinted ? &lay->layer_tint : NULL);
+/* The last thumbnail of each layer of this image (0: a plain image), shown while
+ * an operation is writing the pixels. */
+static GHashTable *last_thumbs = NULL;
+
+void flis_gui_forget_thumbs(void) {
+	g_clear_pointer(&last_thumbs, g_hash_table_destroy);
 }
 
+/* Put the thumbnail of @fit in the row of item @item_id.  The caller holds the
+ * stack lock; that of the pixels is taken here, without waiting: if an operation
+ * has it, the panel is refreshed when it is free. */
+static void set_row_thumb(row_widgets_t *rw, gint item_id, fits *fit, const flis_tint_t *tint) {
+	if (!last_thumbs)
+		last_thumbs = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_object_unref);
+	if (fit && g_rw_lock_reader_trylock(&fit->rwlock)) {
+		GdkTexture *thumb = build_fits_thumb(fit, fit->naxes[2] == 1 ? tint : NULL);
+		g_rw_lock_reader_unlock(&fit->rwlock);
+		if (thumb)
+			g_hash_table_replace(last_thumbs, GINT_TO_POINTER(item_id), thumb);
+		else
+			g_hash_table_remove(last_thumbs, GINT_TO_POINTER(item_id));
+	} else {
+		refresh_panel_later();
+	}
+	gtk_picture_set_paintable(GTK_PICTURE(rw->thumb),
+			g_hash_table_lookup(last_thumbs, GINT_TO_POINTER(item_id)));
+}
+
+static void bind_row(GtkListItem *item);
+
+/* GTK binds rows when the model changes, in refresh_panel(), but also when it
+ * scrolls or lays out the list, so the stack lock is taken here (again). */
 static void on_row_bind(GtkListItemFactory *f, GtkListItem *item, gpointer u) {
 	(void)f; (void)u;
+	if (!flis_stack_reader_trylock()) {
+		refresh_panel_later();
+		return;
+	}
+	bind_row(item);
+	flis_stack_reader_unlock();
+}
+
+static void bind_row(GtkListItem *item) {
 	row_widgets_t *rw = g_object_get_data(G_OBJECT(item), "row-widgets");
 	FlisRowItem   *ri = gtk_list_item_get_item(item);
 	if (!rw || !ri) return;
@@ -1147,9 +1183,7 @@ static void on_row_bind(GtkListItemFactory *f, GtkListItem *item, gpointer u) {
 		gtk_label_set_text(GTK_LABEL(rw->name_label),
 		                   lay->layer_name ? lay->layer_name : _("(unnamed)"));
 
-		GdkTexture *thumb = build_layer_thumb(lay);
-		gtk_picture_set_paintable(GTK_PICTURE(rw->thumb), GDK_PAINTABLE(thumb));
-		if (thumb) g_object_unref(thumb);
+		set_row_thumb(rw, ri->item_id, lay->fit, lay->has_tint ? &lay->layer_tint : NULL);
 
 		gtk_label_set_text(GTK_LABEL(rw->kind_badge), "");
 
@@ -1174,9 +1208,7 @@ static void on_row_bind(GtkListItemFactory *f, GtkListItem *item, gpointer u) {
 		gtk_widget_set_visible(rw->group_icon,     FALSE);
 		gtk_widget_add_css_class(rw->row_box, "flis-active-layer-row");
 		gtk_label_set_text(GTK_LABEL(rw->name_label), _("Background"));
-		GdkTexture *thumb = build_fits_thumb(gfit, NULL);
-		gtk_picture_set_paintable(GTK_PICTURE(rw->thumb), GDK_PAINTABLE(thumb));
-		if (thumb) g_object_unref(thumb);
+		set_row_thumb(rw, 0, gfit, NULL);
 		gtk_label_set_text(GTK_LABEL(rw->kind_badge), _("FITS"));
 	} else {
 		/* Group header row: distinguished visually so the hierarchy is
@@ -4097,10 +4129,34 @@ gboolean flis_panel_selected_colour_group(void) {
 	return flis_group_composites_to_colour(current_selected_group());
 }
 
+/* Main thread only, like all of the panel */
+static gboolean refresh_later_pending = FALSE;
+
 static gboolean refresh_panel_retry(gpointer u) {
 	(void)u;
+	/* gfit is one of the layers, or the plain image */
+	fits *fit = gfit_reader_trylock();
+	if (!fit)
+		return G_SOURCE_CONTINUE;
+	GSList *layers = com.uniq ? com.uniq->layers : NULL;
+	const gboolean is_free = flis_layers_reader_trylock(layers);
+	if (is_free)
+		flis_layers_reader_unlock(layers);
+	gfit_reader_unlock(fit);
+	if (!is_free)
+		return G_SOURCE_CONTINUE;
+	refresh_later_pending = FALSE;
 	refresh_panel();
 	return G_SOURCE_REMOVE;
+}
+
+/* Refresh the panel when no operation is working on the layers or their pixels:
+ * something that it shows could not be read. */
+static void refresh_panel_later(void) {
+	if (refresh_later_pending)
+		return;
+	refresh_later_pending = TRUE;
+	g_timeout_add(100, refresh_panel_retry, NULL);
 }
 
 static void refresh_panel(void) {
@@ -4116,7 +4172,7 @@ static void refresh_panel(void) {
 	 * Reschedule instead; the op's own completion refreshes too, and the
 	 * retry catches any path that does not. */
 	if (!flis_stack_reader_trylock()) {
-		g_idle_add(refresh_panel_retry, NULL);
+		refresh_panel_later();
 		return;
 	}
 	g_panel->refreshing = TRUE;
@@ -4340,7 +4396,12 @@ static void sync_property_widgets_for_layer(flis_layer_t *lay) {
 	/* View-row visible only when both a processing mask and a layer
 	 * mask exist — picks which one the global mask tab and the tint
 	 * overlay on the image vports source from. */
-	const gboolean has_proc_mask = (gfit && gfit->mask && gfit->mask->data);
+	fits *locked = gfit_reader_trylock();
+	const gboolean has_proc_mask = (locked && locked->mask && locked->mask->data);
+	if (locked)
+		gfit_reader_unlock(locked);
+	else
+		refresh_panel_later();
 	const gboolean has_lmask     = (lay->lmask && lay->lmask->data);
 	const gboolean both_masks    = has_proc_mask && has_lmask;
 	gtk_widget_set_visible(g_panel->mask_view_row, both_masks);
@@ -6901,10 +6962,8 @@ canvas_dialog_hit_test(const struct canvas_dialog *cd,
  * showing the user where the layers will end up relative to the
  * fixed canvas frame.  The rotation handle is a blue dot tethered
  * from the canvas centre out into the rotation direction. */
-static void on_canvas_preview_draw(GtkDrawingArea *area, cairo_t *cr,
-                                    int width, int height, gpointer user_data) {
-	(void)area;
-	const struct canvas_dialog *cd = user_data;
+static void canvas_preview_draw(const struct canvas_dialog *cd, cairo_t *cr,
+                                int width, int height) {
 	double scale, ox, oy;
 	canvas_dialog_compute_transform(cd, width, height, &scale, &ox, &oy);
 	double pcx_img, pcy_img;
@@ -6974,6 +7033,23 @@ static void on_canvas_preview_draw(GtkDrawingArea *area, cairo_t *cr,
 	cairo_stroke(cr);
 	cairo_arc(cr, rh_x, rh_y, 5.0, 0.0, 2.0 * M_PI);
 	cairo_fill(cr);
+}
+
+static gboolean canvas_preview_draw_later(gpointer area) {
+	gtk_widget_queue_draw(GTK_WIDGET(area));
+	return G_SOURCE_REMOVE;
+}
+
+static void on_canvas_preview_draw(GtkDrawingArea *area, cairo_t *cr,
+                                    int width, int height, gpointer user_data) {
+	/* the outlines are those of the layers */
+	if (flis_stack_reader_trylock()) {
+		canvas_preview_draw(user_data, cr, width, height);
+		flis_stack_reader_unlock();
+	} else {
+		g_timeout_add_full(G_PRIORITY_DEFAULT, 100, canvas_preview_draw_later,
+				g_object_ref(area), g_object_unref);
+	}
 }
 
 /* Push the pending (cw,ch) into the width/height spinbuttons without

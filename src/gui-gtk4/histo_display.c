@@ -21,7 +21,9 @@
 #include "core/proto.h"
 #include "core/siril.h"
 #include "gui-gtk4/histo_display.h"
+#include "gui-gtk4/image_display.h"
 #include "gui-gtk4/utils.h"
+#include "io/image_format_flis.h"
 
 /* Global histogram overlay state */
 histo_overlay_state histo_state = {
@@ -141,8 +143,8 @@ static guint64 compute_image_checksum(void) {
 	return checksum;
 }
 
-/* Update histogram cache if necessary */
-static void update_histogram_cache(void) {
+/* Update histogram cache if necessary.  With the locks of gfit. */
+static void update_histogram_cache_locked(void) {
 	guint64 current_checksum = compute_image_checksum();
 
 	if (cache.is_valid && cache.image_checksum == current_checksum)
@@ -299,6 +301,27 @@ static void update_histogram_cache(void) {
 		cache.mean_lum = mean;
 		cache.median_lum = median;
 		cache.stddev_lum = sqrt(variance);
+	}
+}
+
+static gboolean redraw_later_pending = FALSE;
+
+static gboolean redraw_later(gpointer p) {
+	redraw_later_pending = FALSE;
+	redraw(REDRAW_OVERLAY);
+	return FALSE;
+}
+
+/* Called while drawing: if an operation is writing the pixels, the histogram stays
+ * what it is until a later frame. */
+static void update_histogram_cache(void) {
+	fits *locked = gfit_reader_trylock();
+	if (locked) {
+		update_histogram_cache_locked();
+		gfit_reader_unlock(locked);
+	} else if (!redraw_later_pending) {
+		redraw_later_pending = TRUE;
+		g_timeout_add(100, redraw_later, NULL);
 	}
 }
 
@@ -1447,14 +1470,15 @@ void update_histogram_display(void) {
  * reader immediately, skip the cursor read for this motion event; the
  * next one retries.  Keeps the canvas responsive during processing. */
 void histogram_update_cursor_value(int x, int y) {
-	if (!g_rw_lock_reader_trylock(&gfit->rwlock))
+	fits *locked = gfit_reader_trylock();
+	if (!locked)
 		return;
 
 	/* Re-clamp under the lock against the now-stable dimensions; the
 	 * caller's clamp ran without the lock and may have used a torn
 	 * (rx, ry) snapshot. */
 	if (gfit->rx <= 0 || gfit->ry <= 0) {
-		g_rw_lock_reader_unlock(&gfit->rwlock);
+		gfit_reader_unlock(locked);
 		return;
 	}
 	if (x < 0) x = 0;
@@ -1537,7 +1561,7 @@ void histogram_update_cursor_value(int x, int y) {
 		histo_state.cursor_value_b = -1.0;
 	}
 
-	g_rw_lock_reader_unlock(&gfit->rwlock);
+	gfit_reader_unlock(locked);
 
 	/* Redraw histogram to show the marker(s) */
 	if (histo_state.rgb_area)

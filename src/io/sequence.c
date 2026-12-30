@@ -589,6 +589,9 @@ int seq_check_basic_data(sequence *seq, gboolean load_ref_into_gfit) {
 		fits tmpfit = { 0 }, *fit;
 
 		if (load_ref_into_gfit) {
+			/* as in set_seq() */
+			gui_iface.set_suppress_redraws(TRUE);
+			g_rw_lock_writer_lock(&gfit->rwlock);
 			clearfits(gfit);
 			fit = gfit;
 		} else {
@@ -597,7 +600,10 @@ int seq_check_basic_data(sequence *seq, gboolean load_ref_into_gfit) {
 		}
 
 		if (load_ref_into_gfit) {
-			if (read_frame(seq, image_to_load, fit, FALSE, -1, opened)) {
+			int retval = read_frame(seq, image_to_load, fit, FALSE, -1, opened);
+			g_rw_lock_writer_unlock(&gfit->rwlock);
+			gui_iface.set_suppress_redraws(FALSE);
+			if (retval) {
 				fprintf(stderr, "could not load first image from sequence\n");
 				return -1;
 			}

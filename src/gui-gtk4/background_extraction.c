@@ -294,9 +294,9 @@ static void bkg_compute_failed(void) {
 static void bkg_on_computed(void) {
 	background_computed = TRUE;
 	clearfits(&bkg_processed);
-	copyfits(gfit, &bkg_processed, CP_ALLOC | CP_COPYA | CP_FORMAT, -1);
 	bkg_view_correction = get_correction_type();
 	g_rw_lock_reader_lock(&gfit->rwlock);
+	copyfits(gfit, &bkg_processed, CP_ALLOC | CP_COPYA | CP_FORMAT, -1);
 	gfit_modified_update_gui();
 	g_rw_lock_reader_unlock(&gfit->rwlock);
 	gtk_widget_set_sensitive(bkg_ok_button, TRUE);
