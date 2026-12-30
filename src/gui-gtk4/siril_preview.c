@@ -235,6 +235,9 @@ static void free_unlimited(void) {
 
 gboolean siril_preview_limit_values(void) {
 	free_unlimited();
+	double minval, maxval;
+	if (values_are_in_range(gfit, &minval, &maxval))
+		return TRUE;
 	fits *original = calloc(1, sizeof(fits));
 	if (!original || copyfits(gfit, original, CP_ALLOC | CP_COPYA | CP_COPYMASK | CP_FORMAT, -1)) {
 		PRINT_ALLOC_ERR;
