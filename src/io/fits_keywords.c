@@ -1106,15 +1106,20 @@ static gchar *fits_unquote(const char *value) {
 }
 
 /* what the FLIS writer sets itself: in the primary HDU, and in those of the
- * items, that also have keywords with common names */
-static gboolean is_flis_file_keyword(const char *keyname, gboolean is_flis_item) {
+ * items, that also have keywords with common names. Names of the canvas can be
+ * those of another program if nothing else in the header is of a FLIS */
+static gboolean is_flis_file_keyword(const char *keyname, gboolean is_flis_item, gboolean has_flis) {
 	static const char *names[] = { "FLIS", "FLISVER", "FLISIMPL", "FLISNDE", "FLISICC", "FLISTHMB",
-		"FLISSIZX", "FLISSIZY", "CANVASW", "CANVASH", "CANVASBG",
+		"FLISSIZX", "FLISSIZY", "FLISCORE", "FLISBLND", "FLISLMSK", "FLISGRP", "FLISEFF", "FLISEXT",
 		"FLIS_ID", "FLIS_TYPE", "FLIS_POSX", "FLIS_POSY",
 		"FLIS_OBPX" };
+	static const char *canvas_names[] = { "CANVASW", "CANVASH", "CANVASBG" };
 	static const char *item_names[] = { "EXTNAME", "PIXHASH", "PIXXH64", "MASK_ACT", "RECORD_ID" };
 	for (int i = 0; i < G_N_ELEMENTS(names); i++)
 		if (!strcmp(keyname, names[i]))
+			return TRUE;
+	for (int i = 0; (is_flis_item || has_flis) && i < G_N_ELEMENTS(canvas_names); i++)
+		if (!strcmp(keyname, canvas_names[i]))
 			return TRUE;
 	for (int i = 0; is_flis_item && i < G_N_ELEMENTS(item_names); i++)
 		if (!strcmp(keyname, item_names[i]))
@@ -1137,6 +1142,8 @@ int read_fits_keywords(fits *fit) {
 	char flis_type[FLEN_VALUE];
 	int flis_status = 0;
 	const gboolean is_flis_item = !fits_read_key(fit->fptr, TSTRING, "FLIS_TYPE", flis_type, NULL, &flis_status);
+	flis_status = 0;
+	const gboolean has_flis = !fits_read_key(fit->fptr, TSTRING, "FLIS", flis_type, NULL, &flis_status);
 
 	GRegex *wcs_regex = g_regex_new("^(TR[0-9]+_[0-9]+|CROTA[0-9])$", 0, 0, NULL);
 
@@ -1189,7 +1196,7 @@ int read_fits_keywords(fits *fit) {
 
 			// what identifies a FLIS must not end up in a plain image made from it,
 			// or be written again beside the new values
-			if (is_flis_file_keyword(keyname, is_flis_item))
+			if (is_flis_file_keyword(keyname, is_flis_item, has_flis))
 				continue;
 
 			unknown_keys = g_string_append(unknown_keys, card);

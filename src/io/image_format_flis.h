@@ -295,6 +295,11 @@ int load_flis(const gchar *filename);
  */
 gboolean is_flis_file(const gchar *filename);
 
+/* The same for an opened file, at its primary HDU, where it is left.  The
+ * keyword FLIS alone is not enough: programs copy it into the plain images that
+ * they make from a FLIS.  There must also be the table of the layers. */
+gboolean flis_fptr_is_flis(fitsfile *fptr);
+
 /**
  * save_flis:
  * @filename: output path, used verbatim.  A FLIS is a FITS file and
