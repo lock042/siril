@@ -1010,7 +1010,8 @@ static void one_copy_for_each(int d, char first) {
 		cr_expect_leq(w, size + one / 10, "%s, first '%c', operation %d writes %.2f times the image", doc_name(d), first, i + 1, (double)w / size);
 		cr_expect_leq(s, sum + one / 10, "%s, first '%c': after %d operations %ld bytes are stored, the images before them have %ld",
 				doc_name(d), first, i + 1, (long)s, (long)sum);
-		cr_expect_geq(s, sum, "setup: this does not count the storage");
+		/* the added layer had the first of them from the beginning */
+		cr_expect_geq(s, sum - (d & ADDED ? one : 0), "setup: this does not count the storage");
 	}
 }
 Test(nde_storage_cost, multiplication) { for EACH_DOCUMENT(d) one_copy_for_each(d, 'm'); }
@@ -1030,8 +1031,8 @@ Test(nde_storage_cost, the_copy_lives_as_long_as_it_is_needed) {
 	for EACH_DOCUMENT(d)
 		for (int undo_first = 0; undo_first < 2; undo_first++) {
 			open_document(d);
+			gint64 one = image_bytes(gfit), s;	/* fmul gives 32 bits */
 			user("fmul 0.5");
-			gint64 one = image_bytes(gfit), s;
 			int item = active() ? active()->item_id : -1;
 			for (int i = 0; i < 2; i++) {
 				if (i == !undo_first)
