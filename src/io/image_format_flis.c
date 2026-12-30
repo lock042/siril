@@ -6819,41 +6819,36 @@ cleanup_gt3:
     return ret;
 }
 
-/*
- * Scale every pixel in a mono layer by the given factor, clamping to [0, 1]
- * for float data or [0, USHRT_MAX] for uint16.
- */
-static void scale_layer_pixels(fits *fit, double scale) {
-    size_t n = fit->rx * fit->ry;
-    if (fit->type == DATA_FLOAT && fit->fdata) {
-        float s = (float)scale;
-        float *p = fit->fpdata[0];
-        for (size_t i = 0; i < n; i++)
-            p[i] = CLAMP(p[i] * s, 0.0f, 1.0f);
-    } else if (fit->type == DATA_USHORT && fit->data) {
-        WORD *p = fit->pdata[0];
-        for (size_t i = 0; i < n; i++) {
-            double v = p[i] * scale;
-            p[i] = (WORD)(v >= USHRT_MAX ? USHRT_MAX : (v < 0.0 ? 0 : (WORD)v));
-        }
-    }
-}
-
-/* Apply x' = clamp(scale*x + offset) to every pixel of a layer fits.
- * @offset is in [0,1] normalised units for both storage types. */
+/* Apply x' = clamp(scale*x + offset) to every pixel of a layer fits that has
+ * data, and round to the nearest value.  @offset is in [0,1] normalised units
+ * for both storage types.  Pixels without data, 0 in all channels, stay so: an
+ * offset would make them opaque. */
 static void affine_layer_pixels(fits *fit, double scale, double offset) {
-    size_t n = fit->rx * fit->ry * fit->naxes[2];
+    const size_t n = fit->rx * fit->ry;
+    const gboolean rgb = fit->naxes[2] == 3;
     if (fit->type == DATA_FLOAT && fit->fdata) {
-        float s = (float)scale, o = (float)offset;
-        float *p = fit->fdata;
-        for (size_t i = 0; i < n; i++)
-            p[i] = CLAMP(p[i] * s + o, 0.0f, 1.0f);
-    } else if (fit->type == DATA_USHORT && fit->data) {
-        double o = offset * USHRT_MAX_DOUBLE;
-        WORD *p = fit->data;
+        const float s = (float)scale, o = (float)offset;
+        float *r = fit->fpdata[0], *g = fit->fpdata[1], *b = fit->fpdata[2];
         for (size_t i = 0; i < n; i++) {
-            double v = p[i] * scale + o;
-            p[i] = (WORD)(v >= USHRT_MAX ? USHRT_MAX : (v < 0.0 ? 0 : (WORD)v));
+            if (r[i] == 0.f && (!rgb || (g[i] == 0.f && b[i] == 0.f)))
+                continue;
+            r[i] = CLAMP(r[i] * s + o, 0.f, 1.f);
+            if (rgb) {
+                g[i] = CLAMP(g[i] * s + o, 0.f, 1.f);
+                b[i] = CLAMP(b[i] * s + o, 0.f, 1.f);
+            }
+        }
+    } else if (fit->type == DATA_USHORT && fit->data) {
+        const double o = offset * USHRT_MAX_DOUBLE;
+        WORD *r = fit->pdata[0], *g = fit->pdata[1], *b = fit->pdata[2];
+        for (size_t i = 0; i < n; i++) {
+            if (r[i] == 0 && (!rgb || (g[i] == 0 && b[i] == 0)))
+                continue;
+            r[i] = round_to_WORD(r[i] * scale + o);
+            if (rgb) {
+                g[i] = round_to_WORD(g[i] * scale + o);
+                b[i] = round_to_WORD(b[i] * scale + o);
+            }
         }
     }
 }
@@ -7059,6 +7054,20 @@ int flis_layers_match_solve(const double *tints, const double *medians, int N,
     return 0;
 }
 
+/* The factors for several layers are calculated as if each of them were added in
+ * full to the others: say which one is not. */
+static void warn_partial_layer(const flis_layer_t *lay, const char *what) {
+    const char *name = lay->layer_name ? lay->layer_name : "?";
+    const flis_group_t *grp = lay->group_id ? flis_group_get_by_id(lay->group_id) : NULL;
+    if (!lay->visible || (grp && !grp->visible))
+        siril_log_warning(_("%s: layer '%s' is hidden but counts as if it were visible, "
+                            "the result will be right when it is shown\n"), what, name);
+    if (lay->opacity < 1.f || (grp && grp->opacity < 1.f))
+        siril_log_warning(_("%s: layer '%s' counts as if its opacity were 1, the "
+                            "background will not be neutral with its opacity of %.2f\n"),
+                          what, name, lay->opacity * (grp ? grp->opacity : 1.f));
+}
+
 /*
  * flis_background_neutralise_layers — same as flis_background_neutralise but
  * operates only on the specified layer subset (a GSList of flis_layer_t*).
@@ -7105,12 +7114,16 @@ int flis_background_neutralise_layers(GSList *layer_subset) {
                     "and is treated as neutral white\n"),
                     lay->layer_name ? lay->layer_name : "?");
 
+        imstats *st = statistics(NULL, -1, lay->fit, 0, NULL, STATS_BASIC, SINGLE_THREADED);
+        if (!st) {   /* an empty layer adds nothing to the background */
+            siril_log_warning(_("FLIS: layers match — layer '%s' is black and is left alone\n"),
+                    lay->layer_name ? lay->layer_name : "?");
+            continue;
+        }
+        warn_partial_layer(lay, _("Layers match"));
         tints[N * 3 + 0] = lay->has_tint ? lay->layer_tint.r : 1.0;
         tints[N * 3 + 1] = lay->has_tint ? lay->layer_tint.g : 1.0;
         tints[N * 3 + 2] = lay->has_tint ? lay->layer_tint.b : 1.0;
-
-        imstats *st = statistics(NULL, -1, lay->fit, 0, NULL, STATS_BASIC, SINGLE_THREADED);
-        if (!st) { free(layers_arr); free(medians); free(tints); return 1; }
         double med = st->median;
         free_stats(st);
         if (lay->fit->type == DATA_USHORT)
@@ -7175,7 +7188,7 @@ int flis_background_neutralise_layers(GSList *layer_subset) {
         } else {
             siril_log_info("  %-24s  x%.4f  (median %.5f -> %.5f)\n",
                 name, s[i], medians[i], medians[i] * s[i]);
-            scale_layer_pixels(layers_arr[i]->fit, s[i]);
+            affine_layer_pixels(layers_arr[i]->fit, s[i], 0.0);
             invalidate_stats_from_fit(layers_arr[i]->fit);
         }
         for (int c = 0; c < 3; c++)
@@ -7509,8 +7522,12 @@ int flis_group_apply_channel_calibration_full(GSList *members, const double K[3]
                     lay->layer_name ? lay->layer_name : "?");
         imstats *st = statistics(NULL, -1, lay->fit, 0, NULL, STATS_BASIC,
                                  SINGLE_THREADED);
-        if (!st)
+        if (!st) {
+            siril_log_error(_("Group calibration: layer '%s' is black, hide it or take it "
+                              "out of the group\n"), lay->layer_name ? lay->layer_name : "?");
             goto fail;
+        }
+        warn_partial_layer(lay, _("Group calibration"));
         double med = st->median;
         free_stats(st);
         if (lay->fit->type == DATA_USHORT)
