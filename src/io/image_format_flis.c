@@ -2081,11 +2081,15 @@ static int write_nde_base_hdus(fitsfile *fptr, GPtrArray *records) {
         if (g_hash_table_contains(seen, GINT_TO_POINTER(id)))
             continue;
         g_hash_table_add(seen, GINT_TO_POINTER(id));
-        if (!nde_checkpoint_baseline_exists(id))
-            continue;   /* no baseline captured for this item — chain not replayable */
         nde_state *base = nde_checkpoint_baseline_get(id);
-        if (!base)
-            continue;
+        if (!base) {
+            /* never had one: the chain is not replayable, and never was */
+            if (!nde_checkpoint_baseline_exists(id) && !nde_checkpoint_baseline_lost(id))
+                continue;
+            log_state_missing(id);
+            failures++;
+            break;
+        }
         if (!wrote_any) {
             if (nde_base_set_lossless(fptr)) {
                 nde_state_free(base);
@@ -2169,11 +2173,15 @@ static int write_nde_ckpt_hdus(fitsfile *fptr, GPtrArray *records) {
     gboolean wrote_any = FALSE;
     for (guint i = 0; i < records->len; i++) {
         nde_record *rec = g_ptr_array_index(records, i);
-        if (!nde_checkpoint_output_exists(rec->record_id))
-            continue;
         nde_state *ck = nde_checkpoint_output_get(rec->record_id);
-        if (!ck)
-            continue;
+        if (!ck) {
+            if (!nde_checkpoint_output_exists(rec->record_id) &&
+                !nde_checkpoint_output_lost(rec->record_id))
+                continue;
+            log_state_missing(rec->target_item_id);
+            failures++;
+            break;
+        }
         if (!wrote_any) {
             if (nde_base_set_lossless(fptr)) {
                 nde_state_free(ck);

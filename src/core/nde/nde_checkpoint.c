@@ -65,6 +65,10 @@ struct nde_checkpoints {
 	 * operation on the item retries and fails the same way, or is refused by
 	 * the history guard). */
 	GHashTable *warned;     /* item_id (GINT_TO_POINTER) set */
+	/* What could not be stored although the history needs it: saving would
+	 * lose it for good, so save_flis() refuses. */
+	GHashTable *lost_baselines;  /* item_id (GINT_TO_POINTER) set */
+	GHashTable *lost_outputs;    /* gint64* (owned key) -> item_id */
 };
 
 /* The loaded image's tables; NULL when it has none, or when there is no image. */
@@ -82,6 +86,8 @@ static struct nde_checkpoints *tables_ensure_locked(void) {
 		t->outputs = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
 		/* the values of both are unref'd by hand, outside the lock */
 		t->warned = g_hash_table_new(g_direct_hash, g_direct_equal);
+		t->lost_baselines = g_hash_table_new(g_direct_hash, g_direct_equal);
+		t->lost_outputs = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
 		com.uniq->nde_checkpoints = t;
 	}
 	return com.uniq->nde_checkpoints;
@@ -119,6 +125,8 @@ static void tables_free(struct nde_checkpoints *t) {
 	g_hash_table_destroy(t->baselines);
 	g_hash_table_destroy(t->outputs);
 	g_hash_table_destroy(t->warned);
+	g_hash_table_destroy(t->lost_baselines);
+	g_hash_table_destroy(t->lost_outputs);
 	g_free(t);
 }
 
@@ -146,21 +154,23 @@ static nde_state state_here(const fits *pix, gint item_id) {
 /* Baselines                                                               */
 /* ======================================================================= */
 
-static void warn_baseline_failed(gint item_id) {
+static void baseline_failed(gint item_id) {
 	g_mutex_lock(&cp_mutex);
 	struct nde_checkpoints *t = tables_ensure_locked();
 	gboolean first = t && g_hash_table_add(t->warned, GINT_TO_POINTER(item_id));
+	if (t)
+		g_hash_table_add(t->lost_baselines, GINT_TO_POINTER(item_id));
 	g_mutex_unlock(&cp_mutex);
 	if (!first)
 		return;
 	flis_layer_t *lay = item_id >= 0 ? flis_layer_get_by_id(item_id) : NULL;
 	if (lay && lay->layer_name)
 		siril_log_warning(_("The starting state of layer '%s' could not be stored: "
-		                    "its edit history will not be editable.\n"),
+		                    "its edit history will not be editable, and it cannot be saved with it.\n"),
 		                  lay->layer_name);
 	else
 		siril_log_warning(_("The starting state of this image could not be stored: "
-		                    "its edit history will not be editable.\n"));
+		                    "its edit history will not be editable, and it cannot be saved with it.\n"));
 }
 
 void nde_checkpoint_notice_reset(void) {
@@ -205,7 +215,7 @@ void nde_checkpoint_baseline_ensure_at(const nde_state *pre, gint item_id) {
 	/* Prepare the (expensive) snapshot OUTSIDE the lock. */
 	nde_snap *s = nde_snap_create_as(pre, NDE_SNAP_PIN);
 	if (!s) {
-		warn_baseline_failed(item_id);
+		baseline_failed(item_id);
 		return;
 	}
 	nde_snap_set_tag(s, item_id, 0, TRUE);   /* baseline = POST(0) */
@@ -220,6 +230,7 @@ void nde_checkpoint_baseline_ensure_at(const nde_state *pre, gint item_id) {
 		return;
 	}
 	g_hash_table_insert(t->baselines, GINT_TO_POINTER(item_id), s);
+	g_hash_table_remove(t->lost_baselines, GINT_TO_POINTER(item_id));
 	g_mutex_unlock(&cp_mutex);
 
 	nde_retention_enforce();   /* outside the lock; reclaims cache only */
@@ -242,6 +253,8 @@ void nde_checkpoint_rebind_item(gint from_item, gint to_item) {
 			g_hash_table_insert(t->baselines, GINT_TO_POINTER(to_item), s);
 			g_ptr_array_add(retag, s);
 		}
+		if (g_hash_table_remove(t->lost_baselines, GINT_TO_POINTER(from_item)))
+			g_hash_table_add(t->lost_baselines, GINT_TO_POINTER(to_item));
 		GHashTableIter it;
 		gpointer k, v;
 		g_hash_table_iter_init(&it, t->outputs);
@@ -292,8 +305,10 @@ void nde_checkpoint_baseline_adopt(const nde_state *src, gint item_id) {
 	if (!src || !src->pix)
 		return;
 	nde_snap *s = nde_snap_create_as(src, NDE_SNAP_PIN);   /* outside the lock */
-	if (!s)
+	if (!s) {
+		baseline_failed(item_id);
 		return;
+	}
 	nde_snap_set_tag(s, item_id, 0, TRUE);
 	nde_snap *old = s;   /* dropped again if there is no image to keep it */
 	g_mutex_lock(&cp_mutex);
@@ -301,6 +316,7 @@ void nde_checkpoint_baseline_adopt(const nde_state *src, gint item_id) {
 	if (t) {
 		old = baseline_locked(item_id);
 		g_hash_table_insert(t->baselines, GINT_TO_POINTER(item_id), s);
+		g_hash_table_remove(t->lost_baselines, GINT_TO_POINTER(item_id));
 	}
 	g_mutex_unlock(&cp_mutex);
 	nde_snap_unref(old);   /* on-disk baseline is authoritative on load */
@@ -342,6 +358,14 @@ gboolean nde_checkpoint_baseline_exists(gint item_id) {
 	return e;
 }
 
+gboolean nde_checkpoint_baseline_lost(gint item_id) {
+	g_mutex_lock(&cp_mutex);
+	struct nde_checkpoints *t = tables_locked();
+	gboolean lost = t && g_hash_table_contains(t->lost_baselines, GINT_TO_POINTER(item_id));
+	g_mutex_unlock(&cp_mutex);
+	return lost;
+}
+
 /* ======================================================================= */
 /* Output checkpoints (phase-4 barriers)                                   */
 /* ======================================================================= */
@@ -350,11 +374,19 @@ static void output_insert(const nde_state *src, gint64 record_id, gint item_id) 
 	if (!src || !src->pix || record_id <= 0)
 		return;
 	nde_snap *s = nde_snap_create_as(src, NDE_SNAP_PIN);   /* outside the lock */
-	if (!s)
-		return;
-	nde_snap_set_tag(s, item_id, record_id, TRUE);
 	gint64 *key = g_new(gint64, 1);
 	*key = record_id;
+	if (!s) {
+		g_mutex_lock(&cp_mutex);
+		struct nde_checkpoints *t = tables_ensure_locked();
+		if (t)
+			g_hash_table_insert(t->lost_outputs, key, GINT_TO_POINTER(item_id));
+		else
+			g_free(key);
+		g_mutex_unlock(&cp_mutex);
+		return;
+	}
+	nde_snap_set_tag(s, item_id, record_id, TRUE);
 	nde_snap *old = NULL;
 	gpointer old_key = NULL;
 	g_mutex_lock(&cp_mutex);
@@ -362,6 +394,7 @@ static void output_insert(const nde_state *src, gint64 record_id, gint item_id) 
 	if (t) {
 		g_hash_table_steal_extended(t->outputs, &record_id, &old_key, (gpointer *)&old);
 		g_hash_table_insert(t->outputs, key, s);
+		g_hash_table_remove(t->lost_outputs, &record_id);
 	} else {   /* no image to keep it */
 		old_key = key;
 		old = s;
@@ -404,6 +437,14 @@ gboolean nde_checkpoint_output_exists(gint64 record_id) {
 	return e;
 }
 
+gboolean nde_checkpoint_output_lost(gint64 record_id) {
+	g_mutex_lock(&cp_mutex);
+	struct nde_checkpoints *t = tables_locked();
+	gboolean lost = t && g_hash_table_contains(t->lost_outputs, &record_id);
+	g_mutex_unlock(&cp_mutex);
+	return lost;
+}
+
 /* ---- pin coordinates (see the header) ----------------------------------- */
 
 void nde_checkpoint_store_at(const fits *f, gint item_id, gint64 record_id) {
@@ -428,8 +469,10 @@ void nde_checkpoint_output_drop(gint64 record_id) {
 	gpointer old_key = NULL;
 	g_mutex_lock(&cp_mutex);
 	struct nde_checkpoints *t = tables_locked();
-	if (t)
+	if (t) {
 		g_hash_table_steal_extended(t->outputs, &record_id, &old_key, (gpointer *)&old);
+		g_hash_table_remove(t->lost_outputs, &record_id);
+	}
 	g_mutex_unlock(&cp_mutex);
 	g_free(old_key);
 	nde_snap_unref(old);
@@ -461,6 +504,11 @@ gint64 nde_checkpoint_bytes(void) {
 /* Drop / purge                                                            */
 /* ======================================================================= */
 
+static gboolean is_of_item(gpointer record_id, gpointer item, gpointer wanted) {
+	(void)record_id;
+	return item == wanted;
+}
+
 void nde_checkpoint_drop(gint item_id) {
 	GPtrArray *doomed = g_ptr_array_new();
 	GPtrArray *doomed_keys = g_ptr_array_new_with_free_func(g_free);
@@ -472,6 +520,8 @@ void nde_checkpoint_drop(gint item_id) {
 			g_hash_table_steal(t->baselines, GINT_TO_POINTER(item_id));
 			g_ptr_array_add(doomed, s);
 		}
+		g_hash_table_remove(t->lost_baselines, GINT_TO_POINTER(item_id));
+		g_hash_table_foreach_remove(t->lost_outputs, is_of_item, GINT_TO_POINTER(item_id));
 		/* Output checkpoints of the dying layer die with it.  The owning
 		 * item is carried in the snapstore tag, set before insertion and
 		 * immutable afterwards — safe to read here. */
