@@ -642,8 +642,10 @@ static gpointer live_stacker(gpointer arg) {
 			 */
 			gboolean script_bkp = com.script;
 			com.script = TRUE;
+			const script_kind_t kind = processing_set_script_kind(COMMAND_SCRIPT);
 			open_single_image(filename);
 			com.script = script_bkp;
+			processing_set_script_kind(kind);
 			if (!com.headless) {
 				notify_gfit_data_modified();
 				gui_iface.execute_idle_sync(end_image_loading, NULL);

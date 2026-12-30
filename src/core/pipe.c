@@ -507,8 +507,10 @@ void *process_commands(void *p) {
 		 * waiting_for_thread() always returns 0, hiding command errors. */
 		gboolean was_script = com.script;
 		com.script = TRUE;
+		const script_kind_t kind = processing_set_script_kind(COMMAND_SCRIPT);
 		int retval = execute_command(wordnb);
 		com.script = was_script;
+		processing_set_script_kind(kind);
 
 		/* The com.script flag suppressed notify_gfit_data_modified()'s remap
 		 * work during execute_command (matching the script-mode display-deferral

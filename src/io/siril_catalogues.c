@@ -1166,7 +1166,7 @@ int execute_conesearch(conesearch_params *params) {
 	conesearch_args *args = init_conesearch_args();
 	args->fit = gfit;
 	args->siril_cat = siril_cat;
-	args->has_GUI = !com.script;
+	args->has_GUI = processing_script_kind() != COMMAND_SCRIPT;
 	args->display_log = (params->display_log == BOOL_NOT_SET) ? display_names_for_catalogue(params->cat) : (gboolean) params->display_log;
 	args->display_tag = (params->display_tag == BOOL_NOT_SET) ? display_names_for_catalogue(params->cat) : (gboolean) params->display_tag;
 	args->outfilename = g_strdup(params->outfilename);

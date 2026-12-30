@@ -4986,7 +4986,9 @@ static gpointer redraw_idle_thread_func(gpointer data) {
 }
 
 void queue_redraw_and_wait_for_it(remap_type doremap) {
-	if (!com.script && !com.python_command && !com.headless) {
+	if (g_main_context_is_owner(g_main_context_default())) {
+		redraw(doremap);
+	} else if (!com.headless && processing_script_kind() == NOT_A_SCRIPT) {
 		GThread *thread = g_thread_new("redraw", redraw_idle_thread_func, GINT_TO_POINTER((int)doremap));
 		g_thread_join(thread);
 	}

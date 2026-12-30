@@ -12665,6 +12665,7 @@ static gpointer stackall_worker(gpointer garg) {
 	struct stacking_configuration *arg = (struct stacking_configuration *)garg;
 	gboolean was_in_script = com.script;
 	com.script = TRUE;
+	const script_kind_t kind = processing_set_script_kind(COMMAND_SCRIPT);
 
 	siril_log_message(_("Looking for sequences in current working directory...\n"));
 	if (check_seq() || (dir = g_dir_open(com.wd, 0, &error)) == NULL) {
@@ -12674,6 +12675,7 @@ static gpointer stackall_worker(gpointer garg) {
 			g_clear_error(&error);
 		}
 		com.script = was_in_script;
+		processing_set_script_kind(kind);
 		siril_add_idle(end_generic, NULL);
 		return NULL;
 	}
@@ -12696,6 +12698,7 @@ static gpointer stackall_worker(gpointer garg) {
 	g_dir_close(dir);
 	free(arg);
 	com.script = was_in_script;
+	processing_set_script_kind(kind);
 	siril_add_idle(end_generic, NULL);
 	return NULL;
 }
@@ -12796,6 +12799,7 @@ static gpointer stackone_worker(gpointer garg) {
 	struct stacking_configuration *arg = (struct stacking_configuration *)garg;
 	gboolean was_in_script = com.script;
 	com.script = TRUE;
+	const script_kind_t kind = processing_set_script_kind(COMMAND_SCRIPT);
 
 	retval = stack_one_seq(arg);
 
@@ -12814,6 +12818,7 @@ static gpointer stackone_worker(gpointer garg) {
 	g_free(arg->seqfile);
 	free(arg);
 	com.script = was_in_script;
+	processing_set_script_kind(kind);
 	siril_add_idle(end_generic, NULL);
 	return GINT_TO_POINTER(retval);
 }
@@ -16506,10 +16511,12 @@ typedef struct _pyscript_data {
 	gchar *script_name;
 	gchar **argv_script;
 	gboolean from_cli;
+	script_kind_t kind;	/* who waits for the end of the script */
 } pyscript_data;
 
 gpointer execute_python_script_wrapper(gpointer user_data) {
 	pyscript_data *data = (pyscript_data*) user_data;
+	processing_set_script_kind(data->kind);
 	execute_python_script(data->script_name, TRUE, TRUE, data->argv_script, FALSE, data->from_cli, FALSE, FALSE);
 	// execute_python_script() frees data->script_name
 	g_strfreev(data->argv_script);
@@ -16578,6 +16585,7 @@ int process_pyscript(int nb) {
 		data->script_name = script_name;
 		data->argv_script = argv_script;
 		data->from_cli = TRUE;
+		data->kind = async ? NOT_A_SCRIPT : processing_script_kind();
 
 		// Cannot use start_in_new_thread here because of the possibility of the python script
 		// calling siril.cmd() and running commands that themselves require the processing thread
@@ -18215,15 +18223,15 @@ int process_flis_editat(int nb) {
 	if (!nde_edit_at_start(record_id, NULL, NULL))
 		return CMD_GENERIC_ERROR;
 	/* The conductor only joins the begin worker in synchronous contexts
-	 * (com.script || com.python_command); there the insertion point is already
+	 * (a command of a script); there the insertion point is already
 	 * open by the time we get here, so nde_edit_at_active() reports the real
 	 * outcome and the begin logs its own reason on failure. Typed into the GUI
-	 * console both flags are FALSE: the worker runs detached and completes later
+	 * console the worker runs detached and completes later
 	 * via the idle handler, so an inactive state here is merely "not yet", not a
 	 * failure. */
-	if ((com.script || com.python_command) && !nde_edit_at_active())
+	if (processing_script_kind() != NOT_A_SCRIPT && !nde_edit_at_active())
 		return CMD_GENERIC_ERROR;
-	if (!com.script && !com.python_command && !nde_edit_at_active()) {
+	if (processing_script_kind() == NOT_A_SCRIPT && !nde_edit_at_active()) {
 		siril_log_message(_("Opening insertion point before step %" G_GINT64_FORMAT ": the display "
 		                    "will change to the pre-step state; then run operations and "
 		                    "'flis_editat done' to keep them or 'flis_editat cancel' to discard\n"),

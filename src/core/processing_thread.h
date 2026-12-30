@@ -8,8 +8,7 @@
  *    job executing at a time.
  *
  * 2. Submission is context-aware:
- *      - script thread (com.script)            → blocks until job completes
- *      - Python-command thread (com.python_command) → blocks until job completes
+ *      - the thread of a script (processing_script_kind()) → blocks until job completes
  *      - all other callers (GUI, arbitrary)    → fire-and-forget
  *    This makes the "one command must finish before the next can start"
  *    guarantee in execute_script automatic, without needing an external join.
@@ -61,7 +60,7 @@ void processing_system_shutdown (void);
  * If called from the worker thread itself (re-entrant / already_in_a_thread
  * pattern), func is invoked directly and synchronously.
  *
- * If context_requires_wait() — i.e. com.script or com.python_command is set —
+ * If the calling thread works for a script (processing_script_kind()),
  * the call blocks until the job completes and the result is cached for the
  * next waiting_for_thread() call.
  *
@@ -122,6 +121,18 @@ void     cancel_and_wait_for_preview (void);
  * remain for code that sets it explicitly.
  */
 gboolean processing_in_worker_thread (void);
+
+/* For whom the calling thread, or the job that it runs, works.  Everything that
+ * decides about waiting or about leaving out an idle asks this: com.script and
+ * com.python_command say that a script works, not that it is the one who asks. */
+typedef enum {
+	NOT_A_SCRIPT,		/* the user; always in the GTK main thread */
+	PYTHON_COMMAND,		/* a command of a Python script, cmd() */
+	COMMAND_SCRIPT		/* a command of a .ssf script, of the pipe or of siril-cli */
+} script_kind_t;
+script_kind_t processing_script_kind (void);
+/* Marks the calling thread, or the job that it runs.  Returns what it was before. */
+script_kind_t processing_set_script_kind (script_kind_t kind);
 
 /* Python comm threads mark themselves at startup so job submissions can carry
  * their origin.  processing_current_job_from_python() answers, from inside a

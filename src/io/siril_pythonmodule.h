@@ -2,6 +2,7 @@
 #define SRC_IO_SIRIL_PYTHONMODULE_H
 
 // siril_plot_data
+#include "core/processing_thread.h"
 #include "io/siril_plot.h"
 
 typedef enum {
@@ -235,6 +236,7 @@ typedef struct {
 
 typedef struct _Connection {
 	gboolean is_connected;
+	script_kind_t script_kind;	/* who waits for the end of the script */
 	gboolean should_stop;
 	GMutex mutex;
 	GCond condition;

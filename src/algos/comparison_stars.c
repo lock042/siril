@@ -482,7 +482,7 @@ end:
 	args->retval = retval;
 	if (args->notify_done) {
 		args->has_GUI = TRUE;
-		if (!com.headless && com.python_command) {
+		if (!com.headless && processing_script_kind() == PYTHON_COMMAND) {
 			gui_iface.execute_idle_sync(args->notify_done, args);
 		} else if (!siril_add_idle(args->notify_done, args)) {
 			args->has_GUI = FALSE;

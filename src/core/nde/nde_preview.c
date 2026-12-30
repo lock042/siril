@@ -75,6 +75,7 @@
 static gpointer conductor_trampoline(gpointer p) {
 	GThreadFunc fn = ((gpointer *)p)[0];
 	gpointer data = ((gpointer *)p)[1];
+	processing_set_script_kind(GPOINTER_TO_INT(((gpointer *)p)[2]));
 	g_free(p);
 	replay_bind_conductor();
 	/* what a script did until now is a step of the history that is changed */
@@ -97,8 +98,7 @@ static gpointer conductor_trampoline(gpointer p) {
  * conductor finishes, preserving the "each command completes before the next
  * one runs" contract (a scripted flis_amend followed by save/flis_replay_check
  * must see the committed result, not race the replay).  A GUI panel action
- * (neither com.script nor com.python_command set) returns immediately and the
- * completion idle refreshes the display.
+ * returns immediately and the completion idle refreshes the display.
  *
  * @ok, when non-NULL, receives whether @fn succeeded (returned 0) if the call
  * waited for it, for the command to report; TRUE if it did not wait. */
@@ -115,11 +115,13 @@ static gboolean replay_conductor_try_start(GThreadFunc fn, gpointer data, gboole
 	 * drift apart — and after the reservation, so a refused start leaves the
 	 * pointer alone. */
 	gui_iface.set_busy(TRUE);
-	gpointer *ctx = g_new(gpointer, 2);
+	const script_kind_t kind = processing_script_kind();
+	gpointer *ctx = g_new(gpointer, 3);
 	ctx[0] = (gpointer)fn;
 	ctx[1] = data;
+	ctx[2] = GINT_TO_POINTER(kind);
 	GThread *t = g_thread_new("nde-replay", conductor_trampoline, ctx);
-	if (com.script || com.python_command) {
+	if (kind != NOT_A_SCRIPT) {
 		gpointer result = g_thread_join(t);     /* synchronous: caller waits for the commit */
 		if (ok)
 			*ok = GPOINTER_TO_INT(result) == 0;
@@ -1599,7 +1601,7 @@ static gboolean apv_end_retry(gpointer p) {
 
 gboolean nde_amend_preview_end(gboolean apply, const gchar *new_params) {
 	/* Without the GUI there is no main loop to wait with */
-	const gboolean can_wait = !com.script && !com.python_command && !com.headless;
+	const gboolean can_wait = !com.headless && processing_script_kind() == NOT_A_SCRIPT;
 	g_mutex_lock(&apv_mutex);
 	if (!apv.active || apv.ending) {
 		g_mutex_unlock(&apv_mutex);

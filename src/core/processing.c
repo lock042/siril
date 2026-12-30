@@ -883,11 +883,11 @@ int multi_finalize(struct generic_seq_args *args) {
  ****************************************************************************/
 
 /* wrapper for gdk_threads_add_idle that deactivates idle functions when
- * running in script/console mode
+ * running for a script or without a GUI
  * return 0 if idle was not added
  */
 guint siril_add_idle(GSourceFunc idle_function, gpointer data) {
-	if (!com.script && !com.python_command && !com.headless)
+	if (!com.headless && processing_script_kind() == NOT_A_SCRIPT)
 		return g_idle_add(idle_function, data);
 	return 0;
 }
@@ -895,7 +895,7 @@ guint siril_add_idle(GSourceFunc idle_function, gpointer data) {
 /* Must only ever be used for GTK updates. Do not call any functions that mess about
  * with files using this idle, it can break python scripts */
 guint siril_add_pythonsafe_idle(GSourceFunc idle_function, gpointer data) {
-	if (!com.script && !com.headless)
+	if (!com.headless && processing_script_kind() != COMMAND_SCRIPT)
 		return g_idle_add(idle_function, data);
 	return 0;
 }
@@ -1664,7 +1664,7 @@ static void img_worker_complete(struct generic_img_args *args) {
 static gpointer img_worker_refuse(struct generic_img_args *args,
                                   gboolean use_swap, gchar *desc) {
 	args->retval = 1;
-	if (!com.script && !com.python_command && use_swap)
+	if (use_swap && processing_script_kind() == NOT_A_SCRIPT)
 		gui_iface.set_suppress_redraws(FALSE);
 	gui_iface.set_progress(PROGRESS_RESET, NULL);
 	img_worker_complete(args);
@@ -1771,7 +1771,7 @@ gpointer generic_image_worker(gpointer p) {
 	args->for_roi = FALSE;
 	if (args->for_preview && !args->nde_replay && argfit == gfit
 	    && op_descriptor_is_roi_capable(args->op)
-	    && !com.script && !com.python_command && !com.headless
+	    && !com.headless && processing_script_kind() == NOT_A_SCRIPT
 	    && gui_iface.roi_is_active()
 	    && gui_iface.roi_operation_supports()
 	    && gui_iface.roi_active_layer_rect(&roi_rect)) {
@@ -1932,7 +1932,7 @@ gpointer generic_image_worker(gpointer p) {
 	 * remap_index updates from background threads don't make it to the
 	 * screen.  Swap path: gfit only changes at the swap point, but
 	 * keeping the suppression spans that brief window cleanly. */
-	if (!com.script && !com.python_command && use_swap)
+	if (use_swap && processing_script_kind() == NOT_A_SCRIPT)
 		gui_iface.set_suppress_redraws(TRUE);
 
 	if (!args->nde_replay)
@@ -2655,7 +2655,7 @@ the_end:;
 	 * completion idle paints the updated image.  Same gate as the matching
 	 * suppress at worker entry — suppression is COUNTING now, so an
 	 * unpaired release would steal an enclosing section's suppression. */
-	if (!com.script && !com.python_command && use_swap)
+	if (use_swap && processing_script_kind() == NOT_A_SCRIPT)
 		gui_iface.set_suppress_redraws(FALSE);
 
 	/* before the completion idle, which can start a preview */

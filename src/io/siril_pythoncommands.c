@@ -1244,9 +1244,12 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			// Ensure null-terminated string for command
 			char* cmd = g_strndup(payload, payload_length);
 			com.python_command = TRUE;
+			const script_kind_t kind = processing_script_kind();
+			processing_set_script_kind(MAX(kind, PYTHON_COMMAND));
 			processing_take_own_lock_refusal();
 			int retval = processcommand(cmd, TRUE);
 			com.python_command = FALSE;
+			processing_set_script_kind(kind);
 			if (processing_take_own_lock_refusal())
 				retval = CMD_THREAD_RUNNING;	// whatever the command made of it
 			g_free(cmd);

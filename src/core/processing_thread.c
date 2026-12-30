@@ -55,6 +55,9 @@ typedef struct _ProcessingJob {
      * processing_origin() returns: the script, or NULL. */
     gpointer           origin;
 
+    /* What processing_script_kind() was where the job was submitted */
+    gint               script_kind;
+
     /* Initialised only when fire_and_forget == FALSE. */
     GMutex             mutex;
     GCond              cond;
@@ -90,6 +93,12 @@ static GPrivate  python_comm_tls = G_PRIVATE_INIT(NULL);
  * processing_current_job_from_python) by capture sites running inside the
  * job, so no locking is needed. */
 static gpointer  current_job_origin = NULL;
+
+/* script_kind_t of the job that runs, -1 if none runs */
+static gint      current_job_kind = -1;
+
+/* script_kind_t + 1 of a thread that has been marked, see processing_set_script_kind() */
+static GPrivate  script_kind_tls = G_PRIVATE_INIT(NULL);
 
 /* ── Cancellation and job-active ────────────────────────────────────────── */
 
@@ -231,17 +240,46 @@ static void processing_job_free(ProcessingJob *job) {
     g_free(job);
 }
 
-/*
-* Returns TRUE when the calling context requires the submission to block.
-* False -> fire-and-forget (GUI, arbitrary threads that are not scripts).
-*
-* NOTE: This captures transient global state (com.script, com.python_command)
-* at submission time.  These flags should remain stable for the duration of
-* any single command's execution; callers must ensure they are not modified
-* concurrently with a call to processing_submit_job or start_in_new_thread.
-*/
-static gboolean context_requires_wait(void) {
-    return com.script || com.python_command;
+static gboolean in_gui_thread(void) {
+    return !com.headless && g_main_context_is_owner(g_main_context_default());
+}
+
+/* com.script and com.python_command only say that some script works: they count
+ * for a thread that nobody has marked, and without a GUI, where nobody else is */
+script_kind_t processing_script_kind(void) {
+    const gint job = g_atomic_int_get(&current_job_kind);
+    if (processing_in_worker_thread() && job >= 0)
+        return (script_kind_t) job;
+    if (in_gui_thread())
+        return NOT_A_SCRIPT;
+    const gint marked = GPOINTER_TO_INT(g_private_get(&script_kind_tls)) - 1;
+    const script_kind_t global = com.script ? COMMAND_SCRIPT : com.python_command ? PYTHON_COMMAND : NOT_A_SCRIPT;
+    if (com.headless)
+        return MAX(marked, (gint) global);
+    if (marked >= 0)
+        return (script_kind_t) marked;
+    /* a thread of the running job, for example of OpenMP */
+    return job >= 0 ? (script_kind_t) job : global;
+}
+
+script_kind_t processing_set_script_kind(script_kind_t kind) {
+    const script_kind_t before = processing_script_kind();
+    if (processing_in_worker_thread())
+        g_atomic_int_set(&current_job_kind, kind);
+    else
+        g_private_set(&script_kind_tls, GINT_TO_POINTER(kind + 1));
+    return before;
+}
+
+/* The commands of a script follow each other: the user cannot start something
+ * between them, whose undo state and end nobody would take care of. */
+static gboolean refused_during_script(void) {
+    if (!com.script || processing_in_worker_thread() || !in_gui_thread())
+        return FALSE;
+    siril_log_error(_("%s cannot be done while a script is using the image: "
+                      "wait until the script has finished with it, or stop the script\n"),
+                    _("This operation"));
+    return TRUE;
 }
 
 /*****************************************************************************
@@ -295,7 +333,9 @@ static gpointer worker_thread_main(gpointer user_data G_GNUC_UNUSED) {
         /* ── Execute ─────────────────────────────────────────────────── */
 
         g_atomic_pointer_set(&current_job_origin, job->origin);
+        g_atomic_int_set(&current_job_kind, job->script_kind);
         job->result = job->func(job->data);
+        g_atomic_int_set(&current_job_kind, -1);
         g_atomic_pointer_set(&current_job_origin, NULL);
 
         /* ── Publish result ──────────────────────────────────────────── */
@@ -512,7 +552,7 @@ gboolean processing_submit_job(ProcessingFunc func, gpointer data) {
     * (background submissions from the replay's own conductor / launched script
     * pass through) added with the replay conductor.
     */
-    if (processing_script_refuses(NULL) || refused_by_own_lock())
+    if (processing_script_refuses(NULL) || refused_during_script() || refused_by_own_lock())
         return FALSE;
     if (g_main_context_is_owner(g_main_context_default())) {
         g_mutex_lock(&queue_mutex);
@@ -551,7 +591,9 @@ gboolean processing_submit_job(ProcessingFunc func, gpointer data) {
 
     /* ── Build and queue the job ─────────────────────────────────────── */
 
-    gboolean must_wait = context_requires_wait();
+    /* the job of a script: its next command comes after it */
+    const script_kind_t kind = processing_script_kind();
+    const gboolean must_wait = kind != NOT_A_SCRIPT;
 
     ProcessingJob *job = g_new0(ProcessingJob, 1);
     job->type           = PROCESSING_JOB_NORMAL;
@@ -559,6 +601,7 @@ gboolean processing_submit_job(ProcessingFunc func, gpointer data) {
     job->data           = data;
     job->fire_and_forget = !must_wait;
     job->origin         = processing_origin();
+    job->script_kind    = kind;
 
     if (must_wait) {
         g_mutex_init(&job->mutex);
@@ -864,10 +907,14 @@ gboolean start_in_new_thread(ProcessingFunc func, gpointer data) {
     g_mutex_unlock(&queue_mutex);
 
     /* before the slot is marked active, and before the busy state is touched */
-    if (processing_script_refuses(NULL) || refused_by_own_lock())
+    if (processing_script_refuses(NULL) || refused_during_script() || refused_by_own_lock())
         return FALSE;
 
     if (!processing_in_worker_thread() && !replay_admitted) {
+
+        /* a command that waits for the lock of another script does not count as active */
+        if (!processing_wait_for_other_script())
+            return FALSE;
 
         /* ── Busy guard ──────────────────────────────────────────────────
         *
@@ -882,21 +929,13 @@ gboolean start_in_new_thread(ProcessingFunc func, gpointer data) {
         *
         * We test job_active_flag rather than the queue length because a
         * queued-but-not-yet-started job is just as problematic as one
-        * already running.
+        * already running.  Tested and set in one step, before the job reaches
+        * the worker: the worker will set it again, which is harmless.
         */
-        if (processing_is_job_active()) {
+        if (!g_atomic_int_compare_and_exchange(&job_active_flag, 0, 1)) {
             siril_log_warning(_("The processing thread is busy, stop it first.\n"));
             return FALSE;
         }
-
-        /*
-        * Mark the slot active immediately, before the job reaches the
-        * worker.  This closes the window between pushing to the queue and
-        * the worker's own g_atomic_int_set, during which a second rapid
-        * caller could pass the busy guard above.  The worker will set it
-        * again before executing; the double-set is harmless.
-        */
-        g_atomic_int_set(&job_active_flag, 1);
     }
 
     if (!com.headless)

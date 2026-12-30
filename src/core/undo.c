@@ -751,7 +751,7 @@ void undo_rebind_plain(const flis_layer_t *base) {
 void undo_changed_without(const char *what) {
 	undo_drop_redo();
 	/* a script has no undo anyway, and a Python script saves what it wants */
-	if (what && !com.script && !com.python_command && !processing_origin())
+	if (what && processing_script_kind() == NOT_A_SCRIPT && !processing_origin())
 		siril_log_message(_("%s: this cannot be undone\n"), what);
 }
 
@@ -801,7 +801,7 @@ gboolean undo_storage_refused(const char *what) {
 	siril_log_error(_("%s: not carried out, because what undo and the edit history need could not be stored "
 	                  "in the swap folder %s. If its disk is full, free some space or choose another "
 	                  "folder in the preferences\n"), op, folder);
-	if (!com.headless && !com.script && !com.python_command && !processing_origin()) {
+	if (!com.headless && processing_script_kind() == NOT_A_SCRIPT && !processing_origin()) {
 		gchar *text = g_strdup_printf(_("%s was not carried out, because what undo and the edit history need "
 		                                "could not be stored in the swap folder %s.\n\nIf its disk is full, free "
 		                                "some space or choose another folder in the preferences."), op, folder);

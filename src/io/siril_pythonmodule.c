@@ -2363,6 +2363,7 @@ static gpointer connection_worker(gpointer data) {
 	 * be attributed to the script, not the user — see the scope-suppression
 	 * gates in processing.c. */
 	processing_mark_python_comm_thread_of(conn);
+	processing_set_script_kind(conn->script_kind);
 	siril_log_debug("Python communication initialized...\n");
 	while (!conn->should_stop) {
 		if (wait_for_client(conn)) {
@@ -3876,6 +3877,7 @@ int execute_python_script(gchar* script_name, gboolean from_file, gboolean sync,
 	}
 
 	// Create worker thread
+	commstate.python_conn->script_kind = processing_script_kind();
 	commstate.worker_thread = g_thread_new("python-comm",
 										connection_worker,
 										commstate.python_conn);

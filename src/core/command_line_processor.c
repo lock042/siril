@@ -382,6 +382,7 @@ gpointer execute_script(gpointer p) {
 	struct timeval t_start, t_end;
 
 	com.script = TRUE;
+	const script_kind_t kind = processing_set_script_kind(COMMAND_SCRIPT);
 	com.stop_script = FALSE;
 	com.script_thread_exited = FALSE;
 
@@ -464,6 +465,7 @@ gpointer execute_script(gpointer p) {
 
 	if (!com.headless) {
 		com.script = FALSE;
+		processing_set_script_kind(kind);
 		notify_gfit_data_modified();
 		gui_iface.end_script_gui();
 	}
