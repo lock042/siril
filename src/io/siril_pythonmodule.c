@@ -622,6 +622,12 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 		g_free(error_msg);
 		return FALSE;
 	}
+	if (info->channels == 2) {
+		const char* error_msg = _("An image has 1 or 3 channels, not 2");
+		if (!send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg)))
+			siril_log_error("Error in send_response\n");
+		return FALSE;
+	}
 	// Compute in 64-bit: the bare uint32 product would wrap before reaching size_t.
 	size_t ncpixels = (size_t)info->width * info->height * info->channels;
 	siril_log_debug("received w x h x c: %d x %d x %d\n", info->width, info->height, info->channels);
@@ -791,6 +797,17 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 		if (lay)
 			undo_layer_resized(lay);
 		flis_layer_drop_unfitting_lmask(lay);
+		flis_stack_writer_unlock();
+	}
+	/* Only a mono layer has a tint */
+	if (info->channels == 3 && fit == gfit && is_current_image_flis() &&
+	    !processing_is_reserved_for_replay()) {
+		flis_stack_writer_lock();
+		flis_layer_t *lay = flis_layer_get_by_fit(fit);
+		if (lay && lay->has_tint) {
+			lay->has_tint = FALSE;
+			lay->layer_tint = (flis_tint_t){ 1.0, 1.0, 1.0 };
+		}
 		flis_stack_writer_unlock();
 	}
 	// Cleanup shared memory

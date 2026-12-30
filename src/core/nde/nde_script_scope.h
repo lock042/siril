@@ -74,6 +74,11 @@ gboolean nde_script_is_origin(void);
  * records the change itself. */
 gboolean nde_script_step_begin(gint item_id, gboolean pixels);
 
+/* A command of the calling script works on the image from now on: nobody else ends
+ * its step, which would lose what the command does.  @is_working FALSE: it is ready.
+ * Needed for those that do not run in the processing thread. */
+void     nde_script_command_works(gboolean is_working);
+
 /* The calling script changed something that is not in the pixels, the mask: the
  * open step is recorded whatever the pixels are. */
 void     nde_script_step_note_mask(void);

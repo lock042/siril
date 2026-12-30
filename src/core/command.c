@@ -907,6 +907,17 @@ int process_savejpg(int nb){
 }
 #endif
 
+/* Whether @text is a number from @min to @max.  Tells it to the user if not; @what
+ * is the argument as it was typed. */
+static gboolean number_in_range(const char *text, const char *what, double min, double max, double *value) {
+	gchar *end;
+	*value = g_ascii_strtod(text, &end);
+	if (end != text && *value >= min && *value <= max)	/* not for nan */
+		return TRUE;
+	siril_log_error(_("Invalid argument %s: it must be a number from %g to %g.\n"), what, min, max);
+	return FALSE;
+}
+
 #ifdef HAVE_LIBJXL
 int process_savejxl(int nb){
 	int effort = 7;
@@ -922,7 +933,7 @@ int process_savejxl(int nb){
 		else if (g_str_has_prefix(arg, "-quality=")) {
 			arg += 9;
 			quality = g_ascii_strtod(arg, &end);
-			if (quality <= 0.0 || quality > 100.0) {
+			if (!(quality > 0.0 && quality <= 100.0)) {
 				siril_log_error(_("Error: quality must be >= 0.0 and <= 100.0.\n"));
 				return CMD_ARG_ERROR;
 			}
@@ -1935,10 +1946,14 @@ static gpointer gauss_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+/* The time for a blur grows with sigma, and beyond the size of an image it does
+ * not change the result any more. */
+#define MAX_BLUR_SIGMA 10000.0
+
 static gchar *gauss_check(gconstpointer user) {
 	const struct gauss_data *d = user;
-	if (!(d->sigma > 0.0) || !isfinite(d->sigma))
-		return g_strdup(_("Sigma must be greater than 0."));
+	if (!(d->sigma > 0.0 && d->sigma <= MAX_BLUR_SIGMA))
+		return g_strdup_printf(_("Sigma must be greater than 0 and at most %g."), MAX_BLUR_SIGMA);
 	return NULL;
 }
 
@@ -2959,7 +2974,7 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 			arg += 8;
 			float stepsize = (float) g_ascii_strtod(arg, &end);
 			if (arg == end) error = TRUE;
-			else if ((stepsize < 0.f) || (stepsize > 1.f)) {
+			else if (!(stepsize >= 0.f && stepsize <= 1.f)) {
 				siril_log_error(_("Error in step size parameter: must be between 0 and 1, aborting.\n"));
 				return CMD_ARG_ERROR;
 			}
@@ -3221,10 +3236,10 @@ static gpointer unsharp_deserialize(const gchar *blob, int version) {
 
 static gchar *unsharp_check(gconstpointer user) {
 	const struct unsharp_data *d = user;
-	if (!(d->sigma > 0.0) || !isfinite(d->sigma))
-		return g_strdup(_("Sigma must be greater than 0."));
-	if (!isfinite(d->multi))
-		return g_strdup(_("The amount must be a finite number."));
+	if (!(d->sigma > 0.0 && d->sigma <= MAX_BLUR_SIGMA))
+		return g_strdup_printf(_("Sigma must be greater than 0 and at most %g."), MAX_BLUR_SIGMA);
+	if (!(fabs(d->multi) <= 1e6))
+		return g_strdup(_("The amount must be a number from -1e6 to 1e6."));
 	return NULL;
 }
 
@@ -3587,6 +3602,7 @@ int process_wrecons(int nb) {
 	denoise_params_init(&denoise);
 
 	int ncoef = 0;
+	double number;
 	int i = 1;
 	/* positional per-layer coefficients (numbers, possibly negative) */
 	for (; i < nb && word[i]; i++) {
@@ -3597,17 +3613,13 @@ int process_wrecons(int nb) {
 			siril_log_message(_("Too many coefficients (max 7).\n"));
 			return CMD_ARG_ERROR;
 		}
-		gchar *end;
-		coef[ncoef] = g_ascii_strtod(word[i], &end);
-		if (end == word[i]) {
-			siril_log_message(_("Wrong parameters.\n"));
+		if (!number_in_range(word[i], word[i], -MAX_ATROUS_VALUE, MAX_ATROUS_VALUE, &number))
 			return CMD_ARG_ERROR;
-		}
-		ncoef++;
+		coef[ncoef++] = number;
 	}
 	/* optional denoising flags */
 	for (; i < nb && word[i]; i++) {
-		char *arg = word[i], *end;
+		char *arg = word[i];
 		if (!strcmp(arg, "-denoise"))
 			denoise.enabled = TRUE;
 		else if (!strcmp(arg, "-bishrink"))
@@ -3623,11 +3635,9 @@ int process_wrecons(int nb) {
 		else if (!strcmp(arg, "-anscombe"))
 			denoise.anscombe = TRUE;
 		else if (g_str_has_prefix(arg, "-k=")) {
-			denoise.k = g_ascii_strtod(arg + 3, &end);
-			if (end == arg + 3) {
-				siril_log_message(_("Wrong parameters.\n"));
+			if (!number_in_range(arg + 3, arg, -MAX_ATROUS_VALUE, MAX_ATROUS_VALUE, &number))
 				return CMD_ARG_ERROR;
-			}
+			denoise.k = number;
 		} else if (arg[0] == '-' && arg[1] == 'f' && g_ascii_isdigit((guchar) arg[2])
 				&& arg[3] == '=') {
 			int idx = arg[2] - '1';
@@ -3635,11 +3645,9 @@ int process_wrecons(int nb) {
 				siril_log_message(_("Wrong parameters.\n"));
 				return CMD_ARG_ERROR;
 			}
-			denoise.f[idx] = g_ascii_strtod(arg + 4, &end);
-			if (end == arg + 4) {
-				siril_log_message(_("Wrong parameters.\n"));
+			if (!number_in_range(arg + 4, arg, -MAX_ATROUS_VALUE, MAX_ATROUS_VALUE, &number))
 				return CMD_ARG_ERROR;
-			}
+			denoise.f[idx] = number;
 		} else {
 			siril_log_message(_("Unknown parameter %s.\n"), arg);
 			return CMD_ARG_ERROR;
@@ -3677,6 +3685,7 @@ static int parse_atrous_options(int start, int nb, float coef[7],
 		gboolean allow_prefix, char **prefix) {
 	int i = start;
 	int ncoef = 0;
+	double number;
 	/* positional per-layer coefficients (numbers, possibly negative) */
 	for (; i < nb && word[i]; i++) {
 		if (word[i][0] == '-' && word[i][1] != '\0'
@@ -3686,17 +3695,13 @@ static int parse_atrous_options(int start, int nb, float coef[7],
 			siril_log_message(_("Too many coefficients (max 7).\n"));
 			return CMD_ARG_ERROR;
 		}
-		gchar *end;
-		coef[ncoef] = g_ascii_strtod(word[i], &end);
-		if (end == word[i]) {
-			siril_log_message(_("Wrong parameters.\n"));
+		if (!number_in_range(word[i], word[i], -MAX_ATROUS_VALUE, MAX_ATROUS_VALUE, &number))
 			return CMD_ARG_ERROR;
-		}
-		ncoef++;
+		coef[ncoef++] = number;
 	}
 	/* optional flags */
 	for (; i < nb && word[i]; i++) {
-		char *arg = word[i], *end;
+		char *arg = word[i];
 		if (!strcmp(arg, "-denoise"))
 			denoise->enabled = TRUE;
 		else if (!strcmp(arg, "-bishrink"))
@@ -3712,11 +3717,9 @@ static int parse_atrous_options(int start, int nb, float coef[7],
 		else if (!strcmp(arg, "-anscombe"))
 			*anscombe = TRUE;
 		else if (g_str_has_prefix(arg, "-k=")) {
-			denoise->k = g_ascii_strtod(arg + 3, &end);
-			if (end == arg + 3) {
-				siril_log_message(_("Wrong parameters.\n"));
+			if (!number_in_range(arg + 3, arg, -MAX_ATROUS_VALUE, MAX_ATROUS_VALUE, &number))
 				return CMD_ARG_ERROR;
-			}
+			denoise->k = number;
 		} else if (arg[0] == '-' && arg[1] == 'f' && g_ascii_isdigit((guchar) arg[2])
 				&& arg[3] == '=') {
 			int idx = arg[2] - '1';
@@ -3724,11 +3727,9 @@ static int parse_atrous_options(int start, int nb, float coef[7],
 				siril_log_message(_("Wrong parameters.\n"));
 				return CMD_ARG_ERROR;
 			}
-			denoise->f[idx] = g_ascii_strtod(arg + 4, &end);
-			if (end == arg + 4) {
-				siril_log_message(_("Wrong parameters.\n"));
+			if (!number_in_range(arg + 4, arg, -MAX_ATROUS_VALUE, MAX_ATROUS_VALUE, &number))
 				return CMD_ARG_ERROR;
-			}
+			denoise->f[idx] = number;
 		} else if (allow_prefix && g_str_has_prefix(arg, "-prefix=")) {
 			char *value = arg + 8;
 			if (value[0] == '\0') {
@@ -4327,8 +4328,10 @@ static gpointer autoghs_unlinked_deserialize(const gchar *blob, int version) {
 
 static gchar *autoghs_unlinked_check(gconstpointer user) {
 	const struct autoghs_unlinked_data *d = user;
-	if (!isfinite(d->shadows_clipping) || !isfinite(d->amount))
-		return g_strdup(_("The shadows clipping and the stretch amount must be finite numbers."));
+	if (!isfinite(d->shadows_clipping))
+		return g_strdup(_("The shadows clipping must be a finite number."));
+	if (!(d->amount >= 0.f && d->amount <= 22100.f))
+		return g_strdup(_("The stretch amount must be in the range [0, 22026], which is exp(10) - 1."));
 	if (!(d->b >= -5.f && d->b <= 15.f))
 		return g_strdup(_("Error: B must be >= -5.0 and <= 15.0."));
 	if (!(d->lp >= 0.f && d->lp <= 1.f && d->hp >= 0.f && d->hp <= 1.f))
@@ -4637,7 +4640,11 @@ int process_wavelet(int nb) {
 	/* Dimension-based plan validation: read rx/ry briefly for argument checking */
 	int mins = min(gfit->rx, gfit->ry);
 	int maxplan = log(mins) / log(2) - 2;
-	if (end1 == word[1] || Nbr_Plan > maxplan) {
+	if (end1 == word[1] || Nbr_Plan < 1) {
+		siril_log_error(_("Wavelet: the number of plans must be at least 1\n"));
+		return CMD_ARG_ERROR;
+	}
+	if (Nbr_Plan > maxplan) {
 		siril_log_message(_("Wavelet: maximum number of plans for this image size is %d\n"),
 				maxplan);
 		return CMD_ARG_ERROR;
@@ -5891,7 +5898,7 @@ int process_set(int nb) {
 		}
 		else {
 			if (g_str_has_prefix(input, "-import=")) {
-				char *filename = g_shell_unquote(input + 8, NULL);
+				char *filename = g_strdup(input + 8);
 				if (!filename || filename[0] == '\0') {
 					siril_log_error(_("Missing argument to %s, aborting.\n"), input);
 					return CMD_ARG_ERROR;
@@ -9640,7 +9647,7 @@ int process_subsky(int nb) {
 		else if (g_str_has_prefix(arg, "-smooth=")) {
 			char *next, *value = arg + 8;
 			smooth = g_ascii_strtod(value, &next);
-			if (next == value || smooth < 0.0 || smooth > 1.0) {
+			if (next == value || !(smooth >= 0.0 && smooth <= 1.0)) {
 				siril_log_error(_("Invalid argument to %s, aborting.\n"), arg);
 				free(prefix);
 				return CMD_ARG_ERROR;
@@ -10241,7 +10248,7 @@ int process_seq_split_cfa(int nb) {
 	struct multi_output_data *args = calloc(1, sizeof(struct multi_output_data));
 
 	args->seq = seq;
-	args->seqEntry = ("CFA"); // propose to default to "CFA" for consistency of output names with single image split_cfa
+	args->seqEntry = strdup("CFA"); // propose to default to "CFA" for consistency of output names with single image split_cfa
 	args->n = 4;
 	args->prefixes = calloc(5, sizeof(const char*));
 
@@ -12935,7 +12942,7 @@ struct preprocessing_data *parse_calibrate_args(int nb, sequence *seq) {
 	/* checking for options */
 	for (int i = 2; i < nb; i++) {
 		if (g_str_has_prefix(word[i], "-bias=")) {
-			gchar *expression = g_shell_unquote(word[i] + 6, NULL);
+			gchar *expression = g_strdup(word[i] + 6);
 			if (expression && expression[0] == '=') {
 				// parsing offset level
 				int offsetlevel = evaluateoffsetlevel(expression + 1, &reffit);
@@ -15066,9 +15073,9 @@ int process_start_ls(int nb) {
 		if (!word[i])
 			continue;
 		if (g_str_has_prefix(word[i], "-dark="))
-			dark_file = g_shell_unquote(word[i] + 6, NULL);
+			dark_file = g_strdup(word[i] + 6);
 		else if (g_str_has_prefix(word[i], "-flat="))
-			flat_file = g_shell_unquote(word[i] + 6, NULL);
+			flat_file = g_strdup(word[i] + 6);
 		else if (!strcmp(word[i], "-gradient_removal")) {
 			//remove_gradient = TRUE;
 			siril_log_message("gradient removal in live stacking is not yet implemented\n");
@@ -15295,8 +15302,12 @@ cut_struct *parse_cut_args(int nb, sequence *seq, cmd_errors *err) {
 			cut_args->pref_as = TRUE;
 		}
 		else if (g_str_has_prefix(word[i], "-width=")) {
-			arg += 7;
-			cut_args->width = g_ascii_strtod(arg, &end);
+			double width;
+			if (!number_in_range(arg + 7, arg, 1.0, 100000.0, &width)) {
+				*err = CMD_ARG_ERROR;
+				break;
+			}
+			cut_args->width = width;
 		}
 		else if (g_str_has_prefix(arg, "-spacing=")) {
 			arg += 9;
@@ -17995,7 +18006,7 @@ int process_flis_history(int nb) {
 
 	for (guint i = 0; i < snap->len; i++) {
 		nde_record *r = g_ptr_array_index(snap, i);
-		const char *tier = (r->tier == NDE_TIER_A) ? "A" : "B";
+		const char *tier = r->tier == NDE_TIER_A ? "A" : r->tier == NDE_TIER_C ? "C" : "B";
 		/* Target label: the item id whenever there is one — geometry
 		 * records carry CANVAS scope but do target a layer, and calling
 		 * that "canvas" hid which layer they belong to.  Matches the
@@ -18316,6 +18327,13 @@ int process_flis_active_layer(int nb) {
 	gint idx = flis_layer_get_index(target);
 	if (idx < 0) {
 		siril_log_error(_("flis_active_layer: target layer not in stack\n"));
+		return CMD_GENERIC_ERROR;
+	}
+	if (processing_is_reserved_for_replay()) {
+		/* the script finds the pixels of its layer in any case */
+		if (target->item_id == nde_replay_script_item())
+			return CMD_OK;
+		siril_log_error(_("flis_active_layer cannot be used while the edit history is being recomputed\n"));
 		return CMD_GENERIC_ERROR;
 	}
 	flis_switch_active_layer_gui(idx);

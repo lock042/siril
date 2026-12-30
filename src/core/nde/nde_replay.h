@@ -130,6 +130,9 @@ nde_chain *nde_chain_build(gint item_id);
 /* Why the member @idx, which is before the tail, cannot be changed: a later step
  * that cannot be replayed, or the step itself (heap string) */
 gchar *nde_chain_lock_reason(const nde_chain *chain, guint idx);
+
+/* The same without naming the step that is locked; NULL if it is not known */
+gchar *nde_chain_lock_cause(const nde_chain *chain);
 void nde_chain_free(nde_chain *chain);
 
 /**
@@ -221,6 +224,10 @@ void nde_canvas_first_size(gint *w, gint *h);
  * this id instead of re-running the network conesearch.
  */
 gint64 nde_replay_current_record_id(void);
+
+/** The item whose pixels stand in gfit for a script step that runs again, or 0
+ *  while none does. */
+gint nde_replay_script_item(void);
 
 /** Restore/override the current-record id — for the JOINT recompute
  *  (nde_joint.c), whose sibling resolutions recurse through the replay

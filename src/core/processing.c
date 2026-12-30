@@ -1064,6 +1064,8 @@ void kill_child_process(GPid pid, gboolean onexit) {
 		GSList *next = iter->next;
 
 		if (child->childpid == pid || onexit) {
+			/* the user wants it, so it also stops a replay */
+			processing_request_cancel();
 			if (child->program == INT_PROC_THREAD) {
 				stop_processing_thread();
 			} else {
@@ -1173,6 +1175,7 @@ void on_processes_button_cancel_clicked(GtkButton *button, gpointer user_data) {
 	} else {
 		child_mutex_unlock();
 		com.stop_script = TRUE;
+		processing_request_cancel();
 		stop_processing_thread();
 		wait_for_script_thread();
 	}
@@ -1794,6 +1797,10 @@ gpointer generic_image_worker(gpointer p) {
 	 * reading the live layer while the hook runs, and a mask or position that
 	 * changed before the pixels did would not fit them. */
 	gboolean     geom_carried = FALSE;
+	/* The pixels in gfit are those of a history step for a script that runs
+	 * again, not of the layer: its position and masks stay as they are. */
+	const gboolean lent = argfit == gfit && !args->nde_replay
+			&& processing_is_reserved_for_replay();
 	gint         geom_old_x = 0, geom_old_y = 0;
 	gint         geom_new_x = 0, geom_new_y = 0;
 	layermask_t *geom_lmask = NULL;
@@ -2002,8 +2009,12 @@ gpointer generic_image_worker(gpointer p) {
 	gboolean script_undo = FALSE;   /* save an undo entry for the step */
 	if (argfit == gfit && !args->nde_replay && !processing_is_reserved_for_replay()
 			&& nde_op_class_for(args->op ? args->op->id : NULL)->family != NDE_OPC_ANALYSIS) {
-		if (use_swap && !argpreview && !arg_skip_undo)
+		if (use_swap && !argpreview && !arg_skip_undo) {
+			nde_script_command_works(TRUE);
 			in_script_step = nde_script_step_begin(job_item_id, TRUE);
+			if (!in_script_step)
+				nde_script_command_works(FALSE);
+		}
 		if (!in_script_step) {
 			if (argpreview)
 				nde_script_step_close();
@@ -2241,6 +2252,10 @@ gpointer generic_image_worker(gpointer p) {
 		else
 			siril_log_error(_("%s image processing failed.\n"), args->description);
 		args->retval = 1;
+	} else if (lent && geom_carried && (geom_new_x != geom_old_x || geom_new_y != geom_old_y)) {
+		siril_log_error(_("%s: this changes the position of the layer, which cannot be repeated by a script step\n"),
+				args->description);
+		args->retval = 1;
 	} else {
 		args->retval = 0;
 		// Blend according to the mask
@@ -2334,7 +2349,9 @@ the_end:;
 			layermask_t *old_lmask = NULL;
 			if (!retargeted) {
 				fits_swap_all_except_rwlock(argfit, orig);
-				if (geom_carried) {
+				if (lent) {
+					;
+				} else if (geom_carried) {
 					/* Lock order: fits, then stack. */
 					flis_stack_writer_lock();
 					flis_layer_t *lay = flis_layer_get_by_fit(argfit);
@@ -2642,6 +2659,8 @@ the_end:;
 		clearfits(roi_work);
 	free(roi_work);
 	nde_region_tail_free(roi_tail);
+	if (in_script_step)
+		nde_script_command_works(FALSE);
 
 	return GINT_TO_POINTER(retval);
 }
@@ -2843,6 +2862,13 @@ gpointer generic_mask_worker(gpointer p) {
 	if (args->fit == gfit) {
 		gui_iface.preview_op_begin();
 		takes_preview_out = TRUE;
+	}
+
+	if (args->target_layer_id != 0 && processing_is_reserved_for_replay()) {
+		siril_log_error(_("%s: a layer mask cannot be made while the edit history is being recomputed\n"),
+				args->description ? args->description : _("Mask operation"));
+		args->retval = 1;
+		goto the_end;
 	}
 
 	/* §5.2 routing pre-check: when the mask is destined for a layer's

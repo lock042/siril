@@ -19,6 +19,7 @@
  */
 
 #include <glib.h>
+#include <float.h>
 #include <math.h>
 
 #include "algos/statistics.h"
@@ -425,6 +426,14 @@ void apply_unlinked_pseudoinverse_mtf_to_fits(fits *from, fits *to, struct mtf_p
 	invalidate_stats_from_fit(to);
 }
 
+/* The MTF divides by 0 at an end of the range if the midtones are 0 or 1, which
+ * they are if the clipping reaches the median. */
+static float usable_midtones(float m) {
+	if (!(m > 1e-30f))
+		return 1e-30f;
+	return m < 1.f ? m : 1.f - FLT_EPSILON;
+}
+
 /* Autostretch parameters from the median and MAD of each channel, both relative
  * to the range of the data.  Linked: one result for all channels. */
 static void linked_midtones_balance(int nb_channels, const float *median, const float *mad_in,
@@ -447,7 +456,7 @@ static void linked_midtones_balance(int nb_channels, const float *median, const 
 		if (c0 < 0.f) c0 = 0.f;
 		float m2 = m / (float) nb_channels - c0;
 		result->shadows = c0;
-		result->midtones = MTF(m2, target_bg, 0.f, 1.f);
+		result->midtones = usable_midtones(MTF(m2, target_bg, 0.f, 1.f));
 		result->highlights = 1.0f;
 
 		siril_log_debug("autostretch: (%f, %f, %f)\n",
@@ -456,7 +465,7 @@ static void linked_midtones_balance(int nb_channels, const float *median, const 
 		c1 /= (float) nb_channels;
 		if (c1 > 1.f) c1 = 1.f;
 		float m2 = c1 - m / (float) nb_channels;
-		result->midtones = 1.f - MTF(m2, target_bg, 0.f, 1.f);
+		result->midtones = usable_midtones(1.f - MTF(m2, target_bg, 0.f, 1.f));
 		result->shadows = 0.f;
 		result->highlights = c1;
 	}
@@ -476,14 +485,14 @@ static void unlinked_midtones_balance(int nb_channels, const float *median, cons
 			float c0 = median[i] + shadows_clipping * mad;
 			if (c0 < 0.f) c0 = 0.f;
 			float m2 = median[i] - c0;
-			results[i].midtones = MTF(m2, target_bg, 0.f, 1.f);
+			results[i].midtones = usable_midtones(MTF(m2, target_bg, 0.f, 1.f));
 			results[i].shadows = c0;
 			results[i].highlights = 1.0;
 		} else {
 			float c1 = median[i] - shadows_clipping * mad;
 			if (c1 > 1.f) c1 = 1.f;
 			float m2 = c1 - median[i];
-			results[i].midtones = 1.f - MTF(m2, target_bg, 0.f, 1.f);
+			results[i].midtones = usable_midtones(1.f - MTF(m2, target_bg, 0.f, 1.f));
 			results[i].shadows = 0.f;
 			results[i].highlights = c1;
 		}

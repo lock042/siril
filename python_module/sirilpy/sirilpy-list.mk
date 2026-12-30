@@ -8,4 +8,5 @@ sirilpy =  models.py \
            gpuhelper.py \
            exceptions.py \
            __init__.py \
+           _replay.py \
            utility.py

@@ -3166,6 +3166,7 @@ typedef struct {
 	 * baselines).  OWNED: the chain it came from is freed before the rows
 	 * are built. */
 	gchar   *chain_blocker;
+	gchar   *lock_cause;   /* why the later step locks this one, OWNED */
 } hist_freeze_mark;
 
 static void hist_freeze_mark_free(gpointer p) {
@@ -3173,6 +3174,7 @@ static void hist_freeze_mark_free(gpointer p) {
 	if (!m)
 		return;
 	g_free(m->chain_blocker);
+	g_free(m->lock_cause);
 	g_free(m);
 }
 
@@ -3189,6 +3191,7 @@ static void hist_fold_chain_marks(GHashTable *map, const nde_chain *chain) {
 	guint len = chain->records->len;
 	const gchar *blocked = (!chain->replayable && chain->reasons && chain->reasons->len)
 	                     ? g_ptr_array_index(chain->reasons, 0) : NULL;
+	gchar *cause = tail && !blocked ? nde_chain_lock_cause(chain) : NULL;
 	for (guint i = 0; i < len; i++) {
 		const nde_record *rec = g_ptr_array_index(chain->records, i);
 		guint8 flags = (chain->member_flags && i < chain->member_flags->len)
@@ -3203,6 +3206,7 @@ static void hist_fold_chain_marks(GHashTable *map, const nde_chain *chain) {
 		m->frozen  = (blocked != NULL) || (i < tail);
 		m->barrier = is_barrier;
 		m->chain_blocker = g_strdup(blocked);
+		m->lock_cause = i < tail ? g_strdup(cause) : NULL;
 		/* The barrier immediately before the tail is the one whose deletion
 		 * regains editability of the prefix. */
 		m->last_barrier = !blocked && is_barrier && (i == tail - 1);
@@ -3223,6 +3227,7 @@ static void hist_fold_chain_marks(GHashTable *map, const nde_chain *chain) {
 		}
 		g_hash_table_insert(map, g_memdup2(&rec->record_id, sizeof(gint64)), m);
 	}
+	g_free(cause);
 }
 
 /* A mask is laid out as a SATELLITE: beside the item it belongs to, and before
@@ -3609,8 +3614,10 @@ static void refresh_history(void) {
 				g_free(item->detail);
 				item->detail = d;
 			} else if (item->frozen && !item->last_barrier) {
+				const gchar *cause = m ? m->lock_cause : NULL;
 				gchar *d = g_strconcat(item->detail, "\n",
-				                       _("Locked by a later opaque step"), NULL);
+				                       _("Locked by a later opaque step"),
+				                       cause ? ": " : NULL, cause, NULL);
 				g_free(item->detail);
 				item->detail = d;
 			}

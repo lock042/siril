@@ -82,7 +82,8 @@ void processing_system_shutdown (void);
  *
  * processing_request_cancel() sets the cancel flag polled by
  * processing_should_continue().  The flag is automatically cleared when the
- * next job starts.
+ * next job starts.  During a replay of the edit history it stays set until the
+ * replay ends, whatever jobs a script of the history starts meanwhile.
  *
  * processing_should_continue()  — FOR USE INSIDE WORKER FUNCTIONS ONLY.
  *   Returns TRUE → keep running.  Returns FALSE → cancellation was requested.

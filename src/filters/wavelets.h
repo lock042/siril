@@ -25,6 +25,9 @@ struct wrecons_data {
 	int full_rx, full_ry;
 };
 
+/* No coefficient or denoising strength is larger */
+#define MAX_ATROUS_VALUE 1e6
+
 /* Data for the higher-level à trous transform (atrous / seqatrous commands and
  * the GUI "Apply to sequence" path): a full decompose + per-scale denoise +
  * weighted reconstruct in one shot, with a fixed set of levels and options. */

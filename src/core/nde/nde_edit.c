@@ -598,6 +598,22 @@ static gboolean edit_log_commit(gpointer user, gchar **err) {
 	                     : nde_history_delete(l->record_id, err);
 }
 
+/* @new_params of a binning with the setting that the step was made with, if they
+ * do not say another one: it is no parameter of the command (heap string) */
+static gchar *carry_binning_setting(const nde_record *rec, const gchar *new_params) {
+	static const char key[] = "keep_pixel_size";
+	GHashTable *okv = nde_kv_parse(rec->params), *nkv = nde_kv_parse(new_params);
+	gboolean keep;
+	GString *kv = NULL;
+	if (nde_kv_get_bool(okv, key, &keep) && !g_hash_table_contains(nkv, key)) {
+		kv = g_string_new(new_params);
+		nde_kv_add_bool(kv, key, keep);
+	}
+	g_hash_table_unref(okv);
+	g_hash_table_unref(nkv);
+	return kv ? g_string_free(kv, FALSE) : g_strdup(new_params);
+}
+
 gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err) {
 	g_return_val_if_fail(err != NULL, FALSE);
 	*err = NULL;
@@ -616,6 +632,7 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 	 * re-validate under the mutex at commit time.) */
 	gint item_id = 0;
 	g_autofree gchar *comp_params = NULL;   /* new_params + the carried base */
+	g_autofree gchar *bin_params = NULL;
 	gboolean found = FALSE, is_compositing = FALSE, is_joint = FALSE;
 	gboolean is_joint_geometry = FALSE;
 	GPtrArray *live = nde_history_snapshot(NULL);
@@ -627,6 +644,9 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 			is_compositing = nde_compositing_is_op(rec->op_id);
 			is_joint = nde_joint_is_op(rec->op_id);
 			is_joint_geometry = nde_joint_is_geometric_op(rec->op_id);
+			if (new_params && !g_strcmp0(rec->op_id, "geometry.binning"))
+				log_change.new_params = new_params = bin_params =
+					carry_binning_setting(rec, new_params);
 			if (new_params && is_compositing) {
 				/* The dialog builds the new params from scratch; the state
 				 * the layer started in rides along (nde_compositing.h). */
@@ -886,9 +906,12 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 			}
 			if (pidx >= 0 && (guint)pidx < pc->tail_start) {
 				flis_layer_t *play = flis_layer_get_by_id(jparts[k]);
-				*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " is locked by a later opaque step on layer '%s'"),
+				gchar *cause = nde_chain_lock_cause(pc);
+				*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " is locked by a later opaque step on layer '%s'%s%s"),
 				                       record_id,
-				                       play && play->layer_name ? play->layer_name : "?");
+				                       play && play->layer_name ? play->layer_name : "?",
+				                       cause ? ": " : "", cause ? cause : "");
+				g_free(cause);
 			}
 			nde_chain_free(pc);
 		}

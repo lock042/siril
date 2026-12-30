@@ -83,14 +83,23 @@ gchar *nde_tier_c_refusal(const nde_record *rec, gboolean to_run, gchar **sha256
 	const gchar *script = g_hash_table_lookup(kv, "script");
 	const gchar *sha = g_hash_table_lookup(kv, "sha256");
 	gchar *reason = NULL;
+	gboolean mask = FALSE, moves = FALSE;
+	nde_kv_get_bool(kv, "mask", &mask);
+	nde_kv_get_bool(kv, "moves", &moves);
 	if (!script || !*script || !sha || !*sha) {
 		reason = g_strdup_printf(_("record %" G_GINT64_FORMAT ": script re-run recipe is incomplete"),
 		                         rec->record_id);
+	} else if (mask) {
+		reason = g_strdup_printf(_("record %" G_GINT64_FORMAT ": the script %s changed the mask, which running it again would not rebuild"),
+		                         rec->record_id, script);
+	} else if (moves) {
+		reason = g_strdup_printf(_("record %" G_GINT64_FORMAT ": the script %s changed the position of the layer, for example with a crop, and running it again would move it once more"),
+		                         rec->record_id, script);
 	} else if (com.headless) {
 		/* Fail closed: automatic script re-execution needs a consenting user
 		 * (or, later, the securescripts sandbox) — refuse headless. */
-		reason = g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s): script re-execution is disabled in headless mode"),
-		                         rec->record_id, rec->summary ? rec->summary : "?");
+		reason = g_strdup_printf(_("record %" G_GINT64_FORMAT ": script re-execution is disabled in headless mode: %s"),
+		                         rec->record_id, script);
 	} else if (!g_path_is_absolute(script)) {
 		/* would mean another file in another working directory */
 		reason = g_strdup_printf(_("record %" G_GINT64_FORMAT ": the script path is not absolute: %s"),
@@ -535,16 +544,32 @@ gboolean nde_item_has_pixel_history(gint item_id) {
 	return found;
 }
 
+gchar *nde_chain_lock_cause(const nde_chain *chain) {
+	/* the freeze cause is the last member before the tail, if it is a member */
+	const nde_record *cause = chain->tail_start ?
+			g_ptr_array_index(chain->records, chain->tail_start - 1) : NULL;
+	gchar *later = cause ? member_invalid_reason(cause) : NULL;
+	if (!later)
+		return chain->reasons->len ? g_strdup(g_ptr_array_index(chain->reasons, 0)) : NULL;
+	if (cause->tier != NDE_TIER_B)
+		return later;
+	g_free(later);
+	return g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s) is opaque — not replayable"), cause->record_id,
+	                       cause->summary ? cause->summary : cause->op_id ? cause->op_id : "?");
+}
+
 gchar *nde_chain_lock_reason(const nde_chain *chain, guint idx) {
 	const nde_record *rec = g_ptr_array_index(chain->records, idx);
-	/* the freeze cause is the last member before the tail, if it is a member */
 	const nde_record *cause = g_ptr_array_index(chain->records, chain->tail_start - 1);
-	gchar *later = member_invalid_reason(cause);
-	if (later && cause == rec)
-		return later;
-	gchar *why = later && cause->tier == NDE_TIER_A ?
-		g_strdup_printf(_("record %" G_GINT64_FORMAT " is locked by a later step: %s"), rec->record_id, later) :
-		g_strdup_printf(_("record %" G_GINT64_FORMAT " is locked by a later opaque step"), rec->record_id);
+	gchar *why = cause == rec ? member_invalid_reason(rec) : NULL;
+	if (why)
+		return why;
+	gchar *later = nde_chain_lock_cause(chain);
+	if (!later)
+		return g_strdup_printf(_("record %" G_GINT64_FORMAT " is locked by a later opaque step"), rec->record_id);
+	why = g_strdup_printf(cause->tier == NDE_TIER_B ?
+		_("record %" G_GINT64_FORMAT " is locked by a later opaque step: %s") :
+		_("record %" G_GINT64_FORMAT " is locked by a later step: %s"), rec->record_id, later);
 	g_free(later);
 	return why;
 }

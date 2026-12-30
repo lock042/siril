@@ -174,6 +174,7 @@ static gchar *binning_serialize(gconstpointer user) {
 	GString *kv = nde_kv_start();
 	nde_kv_add_int(kv, "factor", p->factor);
 	nde_kv_add_bool(kv, "mean", p->mean);
+	nde_kv_add_bool(kv, "keep_pixel_size", p->keep_pixel_size);
 	return nde_kv_end(kv);
 }
 
@@ -189,6 +190,8 @@ static gpointer binning_deserialize(const gchar *blob, int version) {
 	if (p) {
 		p->factor = (int)factor;
 		p->mean = mean;
+		/* absent in older histories: as in the preferences */
+		nde_kv_get_bool(kv, "keep_pixel_size", &p->keep_pixel_size);
 	}
 	g_hash_table_unref(kv);
 	return p;
@@ -900,7 +903,7 @@ static void fits_rotate_pi(fits *fit) {
 	}
 }
 
-static void fit_update_buffer(fits *fit, void *newbuf, int width, int height, int bin_factor) {
+static void fit_update_buffer(fits *fit, void *newbuf, int width, int height, int bin_factor, gboolean keep_pixel_size) {
 	size_t nbdata = width * height;
 
 	full_stats_invalidation_from_fit(fit);
@@ -934,13 +937,13 @@ static void fit_update_buffer(fits *fit, void *newbuf, int width, int height, in
 		fit->keywords.binning_x *= bin_factor;
 		fit->keywords.binning_y *= bin_factor;
 	}
-	if (!com.pref.binning_update) {
+	if (!keep_pixel_size && fit->keywords.pixel_size_x > 0.) {	/* else not known */
 		fit->keywords.pixel_size_x *= bin_factor;
 		fit->keywords.pixel_size_y *= bin_factor;
 	}
 }
 
-static int fits_binning_float(fits *fit, int bin_factor, gboolean mean) {
+static int fits_binning_float(fits *fit, int bin_factor, gboolean mean, gboolean keep_pixel_size) {
 	int width = fit->rx;
 	int height = fit->ry;
 	int new_width = width / bin_factor;
@@ -970,11 +973,11 @@ static int fits_binning_float(fits *fit, int bin_factor, gboolean mean) {
 			}
 		}
 	}
-	fit_update_buffer(fit, newbuf, new_width, new_height, bin_factor);
+	fit_update_buffer(fit, newbuf, new_width, new_height, bin_factor, keep_pixel_size);
 	return 0;
 }
 
-static int fits_binning_ushort(fits *fit, int bin_factor, gboolean mean) {
+static int fits_binning_ushort(fits *fit, int bin_factor, gboolean mean, gboolean keep_pixel_size) {
 	int width = fit->rx;
 	int height = fit->ry;
 	int new_width = width / bin_factor;
@@ -1005,11 +1008,11 @@ static int fits_binning_ushort(fits *fit, int bin_factor, gboolean mean) {
 			}
 		}
 	}
-	fit_update_buffer(fit, newbuf, new_width, new_height, bin_factor);
+	fit_update_buffer(fit, newbuf, new_width, new_height, bin_factor, keep_pixel_size);
 	return 0;
 }
 
-static int fits_binning_lmask(fits *fit, int factor, gboolean mean, layermask_t **lmask) {
+static int fits_binning_lmask(fits *fit, int factor, gboolean mean, gboolean keep_pixel_size, layermask_t **lmask) {
 	if (factor < 1 || factor > fit->rx || factor > fit->ry) {
 		siril_log_error(_("The binning factor must be between 1 and the size of the image\n"));
 		return 1;
@@ -1023,9 +1026,9 @@ static int fits_binning_lmask(fits *fit, int factor, gboolean mean, layermask_t 
 	int retval = 1;
 
 	if (fit->type == DATA_USHORT) {
-		retval = fits_binning_ushort(fit, factor, mean);
+		retval = fits_binning_ushort(fit, factor, mean, keep_pixel_size);
 	} else if (fit->type == DATA_FLOAT) {
-		retval = fits_binning_float(fit, factor, mean);
+		retval = fits_binning_float(fit, factor, mean, keep_pixel_size);
 	}
 	if (retval) {
 		set_mask_active(fit, tmp_mask_active);
@@ -1068,7 +1071,7 @@ static int fits_binning_lmask(fits *fit, int factor, gboolean mean, layermask_t 
 }
 
 int fits_binning(fits *fit, int factor, gboolean mean) {
-	return fits_binning_lmask(fit, factor, mean, NULL);
+	return fits_binning_lmask(fit, factor, mean, com.pref.binning_update, NULL);
 }
 
 const char* interp_to_str(int interpolation) {
@@ -1863,6 +1866,7 @@ struct binning_args *new_binning_args() {
 	struct binning_args *args = calloc(1, sizeof(struct binning_args));
 	if (args) {
 		args->destroy_fn = free_binning_args;
+		args->keep_pixel_size = com.pref.binning_update;
 	}
 	return args;
 }
@@ -1988,7 +1992,7 @@ int binning_image_hook(struct generic_img_args *args, fits *fit, int nb_threads)
 		return 1;
 
 	int old_rx = (int)fit->rx, old_ry = (int)fit->ry;
-	int retval = fits_binning_lmask(fit, params->factor, params->mean, args->layer_lmask);
+	int retval = fits_binning_lmask(fit, params->factor, params->mean, params->keep_pixel_size, args->layer_lmask);
 	if (!retval) {
 		if (op_has_carried_offset(args))
 			flis_layer_offset_recentre(args->layer_pos_x, args->layer_pos_y,
