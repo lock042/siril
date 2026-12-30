@@ -531,6 +531,14 @@ if criterion_dep.found()
                args: ['--filter', 'nde_scratch_' + suite + '/*', '-j2'], timeout: 180)
      endforeach
 
+     test_nde_batches_together_exec = executable('test_nde_batches_together',
+                                'test_nde_batches_together.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_nde_batches_together', test_nde_batches_together_exec, suite: 'flis', args: ['-j2'], timeout: 120)
+
      test_python_lock_exec = executable('test_python_lock',
                                 'test_python_lock.c',
                                 dependencies : [siril_dep, criterion_dep],
