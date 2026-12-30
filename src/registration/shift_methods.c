@@ -480,6 +480,7 @@ int register_kombat(struct registration_args *args) {
 				siril_log_error(_("Cannot perform KOMBAT alignment for frame %d\n"), frame + 1);
 				/* we exclude this frame */
 				_register_kombat_disable_frame(args, current_regdata, frame);
+				clearfits(&cur_fit);
 				continue;
 			} else {
 				if (args->seq->nb_layers == 1) {

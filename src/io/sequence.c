@@ -1139,7 +1139,7 @@ static int read_frame(sequence *seq, int index, fits *dest, gboolean force_float
 			else return 1;
 			break;
 	}
-	if (seq->nb_layers > 0 &&  seq->nb_layers != dest->naxes[2]) {
+	if (seq->nb_layers > 0 && !seq->mixed_channels && seq->nb_layers != dest->naxes[2]) {
 		siril_log_error(_("Image #%d: number of layers (%d) is not consistent with sequence (%d), aborting\n"),
 			index, dest->naxes[2], seq->nb_layers);
 		return 1;
@@ -2613,7 +2613,8 @@ size_t get_max_seq_dimension(sequence *seq, int *rx, int *ry) {
 int compute_nb_images_fit_memory(sequence *seq, double factor, gboolean force_float, unsigned int *MB_per_orig_image, unsigned int *MB_per_scaled_image, unsigned int *max_mem_MB) {
 	int rx = 0, ry = 0;
 	get_max_seq_dimension(seq, &rx, &ry);
-	return compute_nb_images_fit_memory_from_dimensions(rx, ry, seq->nb_layers, get_data_type(seq->bitpix), factor, force_float, MB_per_orig_image, MB_per_scaled_image, max_mem_MB);
+	int nb_layers = seq->mixed_channels ? 3 : seq->nb_layers;
+	return compute_nb_images_fit_memory_from_dimensions(rx, ry, nb_layers, get_data_type(seq->bitpix), factor, force_float, MB_per_orig_image, MB_per_scaled_image, max_mem_MB);
 }
 
 /* returns the number of images of the sequence that can fit into memory based
