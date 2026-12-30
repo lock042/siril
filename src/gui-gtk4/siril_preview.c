@@ -348,19 +348,6 @@ void preview_op_end(gboolean changed) {
 	g_idle_add(settle_idle, NULL);
 }
 
-gboolean siril_preview_write_begin(void) {
-	g_mutex_lock(&op_mutex);
-	if (!g_atomic_int_get(&ops_running) && !g_atomic_int_get(&backup_is_stale))
-		return TRUE;
-	g_atomic_int_set(&preview_was_taken_out, 1);
-	g_mutex_unlock(&op_mutex);
-	return FALSE;
-}
-
-void siril_preview_write_end(void) {
-	g_mutex_unlock(&op_mutex);
-}
-
 void siril_preview_note_new_layer(void) {
 	g_atomic_int_set(&image_was_changed, 1);
 }
@@ -575,22 +562,16 @@ fits *get_preview_backup_owner(void) {
 }
 
 int copy_backup_to_gfit() {
-	g_mutex_lock(&op_mutex);
 	/* an operation is working on gfit, which is without preview */
-	if (g_atomic_int_get(&ops_running) > 0) {
-		g_mutex_unlock(&op_mutex);
+	if (g_atomic_int_get(&ops_running) > 0)
 		return 0;
-	}
 	/* the backup is older than gfit */
 	if (g_atomic_int_get(&backup_is_stale)) {
-		g_mutex_unlock(&op_mutex);
 		if (g_main_context_is_owner(g_main_context_default()))
 			siril_preview_settle();
 		return 0;
 	}
-	const int retval = restore_backup(TRUE);
-	g_mutex_unlock(&op_mutex);
-	return retval;
+	return restore_backup(TRUE);
 }
 
 static int restore_backup(gboolean with_icc) {
