@@ -626,6 +626,14 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_history_cards', test_history_cards_exec, suite: 'flis', args: ['-j2'], timeout: 300)
 
+     test_document_memory_exec = executable('test_document_memory',
+                                'test_document_memory.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_document_memory', test_document_memory_exec, suite: 'flis', args: ['-j2'], timeout: 300)
+
      test_script_steps_exec = executable('test_script_steps',
                                 'test_script_steps.c',
                                 dependencies : [siril_dep, criterion_dep],
