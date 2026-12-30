@@ -1298,6 +1298,11 @@ fits *nde_mask_chain_replay(const nde_chain *chain, guint upto, gchar **err) {
 		 * record had named, and the replayed mask disagreed with the one the
 		 * user had actually built. */
 		const nde_pin *img = nde_record_input(rec, "image");
+		/* The first one read a file instead: it had to have the size that the
+		 * image has at this point. */
+		const nde_pin sized = { .item_id = host };
+		if (!img && !scratch && host)
+			img = &sized;
 		/* That point is the place of the record: a step that an edit put
 		 * before it, after the one that the pin names, changed what it read. */
 		const gint64 img_rec = img ? last_pixel_step_before(chain->snapshot, img->item_id, rec) : 0;
@@ -1334,8 +1339,7 @@ fits *nde_mask_chain_replay(const nde_chain *chain, guint upto, gchar **err) {
 			have_src = TRUE;
 		}
 		if (!scratch) {
-			/* Built from a file the hook loads itself; it still needs
-			 * somewhere to put the mask, and the file decides the size. */
+			/* nobody knows which image it belonged to */
 			scratch = calloc(1, sizeof(fits));
 			if (!scratch) {
 				*err = g_strdup(_("out of memory"));
