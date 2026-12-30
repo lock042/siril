@@ -18426,6 +18426,7 @@ static int flis_prop_cmd_finish(const flis_layer_t *target, int rc,
 		return CMD_GENERIC_ERROR;
 	undo_save_flis_layer_props_snapshot(target->item_id, pre, cmdname);
 	notify_gfit_data_modified();
+	gui_iface.redraw_image(REDRAW_ALL);
 	return CMD_OK;
 }
 
@@ -18474,6 +18475,7 @@ int process_flis_setblend(int nb) {
 		if (!com.script)
 			siril_log_message(_("Note: group property changes cannot be undone yet\n"));
 		notify_gfit_data_modified();
+		gui_iface.redraw_image(REDRAW_ALL);
 		return CMD_OK;
 	}
 	if (mode == FLIS_BLEND_PASS_THROUGH) {
@@ -18719,6 +18721,7 @@ int process_flis_layers_match(int nb) {
 
 	gui_iface.flis_invalidate_composite();
 	gui_iface.flis_gui_update();
+	gui_iface.redraw_image(REDRAW_ALL);
 	return CMD_OK;
 }
 
@@ -18825,6 +18828,7 @@ int process_flis_register_layers(int nb) {
 
 	gui_iface.flis_invalidate_composite();
 	gui_iface.flis_gui_update();
+	gui_iface.redraw_image(REDRAW_ALL);
 	return CMD_OK;
 }
 
@@ -18894,6 +18898,7 @@ int process_flis_canvas_resize(int nb) {
 	if (canvas_ret) return CMD_GENERIC_ERROR;
 	gui_iface.flis_invalidate_composite();
 	gui_iface.flis_gui_update();
+	gui_iface.redraw_image(REDRAW_ALL);
 	return CMD_OK;
 }
 
@@ -18924,6 +18929,7 @@ int process_flis_canvas_fit(int nb) {
 	if (canvas_ret) return CMD_GENERIC_ERROR;
 	gui_iface.flis_invalidate_composite();
 	gui_iface.flis_gui_update();
+	gui_iface.redraw_image(REDRAW_ALL);
 	return CMD_OK;
 }
 
@@ -19002,6 +19008,7 @@ int process_flis_canvas_rotate(int nb) {
 	if (canvas_ret) return CMD_GENERIC_ERROR;
 	gui_iface.flis_invalidate_composite();
 	gui_iface.flis_gui_update();
+	gui_iface.redraw_image(REDRAW_ALL);
 	return CMD_OK;
 }
 
@@ -19024,6 +19031,7 @@ int process_flis_canvas_mirrorx(int nb) {
 	if (canvas_ret) return CMD_GENERIC_ERROR;
 	gui_iface.flis_invalidate_composite();
 	gui_iface.flis_gui_update();
+	gui_iface.redraw_image(REDRAW_ALL);
 	return CMD_OK;
 }
 
@@ -19046,6 +19054,7 @@ int process_flis_canvas_mirrory(int nb) {
 	if (canvas_ret) return CMD_GENERIC_ERROR;
 	gui_iface.flis_invalidate_composite();
 	gui_iface.flis_gui_update();
+	gui_iface.redraw_image(REDRAW_ALL);
 	return CMD_OK;
 }
 
