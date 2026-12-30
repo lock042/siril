@@ -251,7 +251,8 @@ static int rgb_align_core(fits *target, rgb_align_method m, const rectangle *are
 		return retval1;
 	}
 	retval2 = register_apply_reg(&regargs);
-	compose(target);
+	if (!retval2)	/* else it failed or was cancelled */
+		compose(target);
 	if (claim_thread)
 		unreserve_thread();
 
@@ -277,17 +278,19 @@ int rgb_align(rgb_align_method m, rectangle *area_used) {
 	return retval;
 }
 
-/* RGB channel alignment shares a direct-apply path (no generic_image_worker),
- * so the caller's undo_save_state is the sole commit point.  The save is
- * taken before rgb_align() (which has failure/early-return paths), so
- * provenance is recorded ONLY once rgb_align returns success (0), tagging the
- * entry saved just above (@undo_err gates the tag).
+/* RGB channel alignment shares a direct-apply path (no generic_image_worker):
+ * this is its sole commit point.  The undo entry is made before the alignment,
+ * and comes on the stack only after it succeeded.
  *
  * The record is Tier A: the method is the user's choice and the registration
  * area is whatever com.selection resolved to, which rgb_align reports back
  * because by replay time the selection is long gone. */
-int rgb_align_and_capture(rgb_align_method m, int undo_err, const char *summary) {
+int rgb_align_and_capture(rgb_align_method m, gboolean may_ask, const char *summary) {
 	gint target = nde_checkpoint_active_item_id();
+	historic *undo = NULL;
+	if (undo_prepare_state(gfit, FLIS_UNDO_LAYER_AUTO, summary, &undo)
+			&& !undo_save_failed_continue(summary, may_ask))
+		return 1;
 	/* NDE baseline (phase 2): snapshot gfit's pre-op pixels BEFORE the
 	 * direct-apply mutation.  A stray baseline for an item with no live
 	 * record (rgb_align failure) is never persisted — the saver/loader gate
@@ -295,21 +298,24 @@ int rgb_align_and_capture(rgb_align_method m, int undo_err, const char *summary)
 	nde_checkpoint_baseline_ensure(gfit, target);
 	rectangle area_used = { 0 };
 	int retval = rgb_align(m, &area_used);
-	if (retval)
+	if (retval) {
+		undo_discard(undo);
 		return retval;   /* failure: pixels unchanged, no provenance */
+	}
 	struct rgb_align_data *p = new_rgb_align_data();
-	if (!p)
-		return 0;
-	p->method = m;
-	p->area = area_used;
-	p->have_area = TRUE;
-	p->star_conf = com.pref.starfinder_conf;
-	p->have_conf = TRUE;
-	gint64 rid = nde_capture_from_descriptor(&op_desc_rgb_align, p, summary,
-			gfit, FALSE);
-	free_rgb_align_data(p);
-	if (!undo_err)
-		undo_tag_top_nde_record(rid);
+	if (p) {
+		p->method = m;
+		p->area = area_used;
+		p->have_area = TRUE;
+		p->star_conf = com.pref.starfinder_conf;
+		p->have_conf = TRUE;
+		nde_capture_from_descriptor(&op_desc_rgb_align, p, summary, gfit, FALSE);
+		free_rgb_align_data(p);
+	}
+	if (undo)
+		undo_commit_recorded(undo);
+	else
+		undo_drop_redo();
 	return 0;
 }
 

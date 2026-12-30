@@ -13640,9 +13640,7 @@ int process_rgbalign(int nb) {
 	gchar *summary = g_strdup_printf(_("RGB alignment (%s)"), rgb_align_method_name(method));
 	/* A command never asks: a failed save is logged and the command goes on
 	 * (undo_save_failed_continue). */
-	int undo_err = undo_save_state_or_ask(gfit, FALSE, "%s", summary);
-	/* records NDE provenance for the direct-apply path, like the menu entries */
-	int retval = rgb_align_and_capture(method, undo_err, summary);
+	int retval = rgb_align_and_capture(method, FALSE, summary);
 	g_free(summary);
 	if (retval)
 		return CMD_GENERIC_ERROR;
