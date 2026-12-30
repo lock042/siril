@@ -275,6 +275,8 @@ siril-1.5.0
 * Fitting the canvas to the layers and mirroring it no longer block the window while an operation is working on the layers
 * The histogram and curves dialogs and the list of stars no longer block the window while an operation is working on the image
 * Python scripts: reading the image while another layer is selected or removed could block Siril or make it crash
+* Python: get_image_stats() returned nothing after the command stat
+* Python: set_image_pixeldata() left Siril without an image when there was not enough memory
 
 **Improvements**
 * Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster

@@ -2525,7 +2525,19 @@ the_end:;
 			|| (gfit == argfit && !flis_gfit_retarget_in_progress());
 	if (!retval) {
 		if (still_current) {
+			/* The refresh drops the statistics.  Keep those of an operation
+			 * that only measures: scripts ask for them after "stat". */
+			imstats *measured[3] = { NULL };
+			const gboolean keep = use_swap && args->op
+				&& nde_op_class_for(args->op->id)->family == NDE_OPC_ANALYSIS;
+			for (int i = 0; keep && i < MIN(argfit->naxes[2], 3); i++)
+				measured[i] = get_stats_of_fit(argfit, i);
 			notify_active_layer_modified();
+			for (int i = 0; i < 3; i++) {
+				if (measured[i])
+					add_stats_to_fit(argfit, i, measured[i]);
+				free_stats(measured[i]);
+			}
 		} else if (!argpreview && !args->not_shown) {
 			siril_log_message(_("%s: applied to the layer on which it was started\n"),
 					desc ? desc : _("Operation"));
