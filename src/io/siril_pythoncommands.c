@@ -971,8 +971,8 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 									GUINT32_FROM_BE(region_BE.y),
 									GUINT32_FROM_BE(region_BE.w),
 									GUINT32_FROM_BE(region_BE.h)};
-				if (selection.x < 0 || selection.x + selection.w > gfit.rx - 1 ||
-					selection.y < 0 || selection.y  + selection.h > gfit.ry - 1) {
+				if (selection.x < 0 || selection.x + selection.w > gfit.rx ||
+					selection.y < 0 || selection.y  + selection.h > gfit.ry) {
 					const char* error_msg = _("Invalid region: selection breaches image dimensions");
 					success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 					break;
@@ -1009,9 +1009,9 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 			}
 
 			// Check selection is valid
-			if (selection.x < 0 || selection.x + selection.w > gfit.rx - 1 ||
+			if (selection.x < 0 || selection.x + selection.w > gfit.rx ||
 				selection.w * selection.h < 3 ||
-				selection.y < 0 || selection.y + selection.h > gfit.ry - 1) {
+				selection.y < 0 || selection.y + selection.h > gfit.ry) {
 					const char* error_msg = _("Invalid selection");
 					success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 					break;
