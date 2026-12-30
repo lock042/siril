@@ -1467,7 +1467,7 @@ typedef struct {
 /* The FLIS_ID and the role of every HDU, the first at index 1 */
 static hdu_info *scan_hdus(fitsfile *fptr, int nhdus, gboolean has_icc) {
     static const char *own[] = { "FLIS_META", "FLIS_HIST", "FLIS_NDE_CAT",
-                                 "NDE_BASE", "NDE_CKPT", "NDE_MASK", "ICCProfile" };
+                                 "NDE_BASE", "NDE_CKPT", "NDE_MASK", "NDE_HEAD", "ICCProfile" };
     hdu_info *map = g_new0(hdu_info, nhdus + 1);
     map[0].role = map[1].role = HDU_OWN;
     for (int h = 2; h <= nhdus; h++) {
@@ -2759,6 +2759,49 @@ done:
     return failures;
 }
 
+/* NDE_HEAD: the keywords of the layers that the merges of the history consumed
+ * (nde_checkpoint_header_store), one HDU without pixels for each. */
+static int write_nde_head_hdus(fitsfile *fptr, GPtrArray *records) {
+    int failures = 0;
+    GHashTable *seen = g_hash_table_new(g_direct_hash, g_direct_equal);
+    for (guint i = 0; i < records->len; i++) {
+        const nde_record *rec = g_ptr_array_index(records, i);
+        if (!nde_composite_is_op(rec->op_id))
+            continue;
+        for (guint p = 0; rec->inputs && p < rec->inputs->len; p++) {
+            int id = ((const nde_pin *)g_ptr_array_index(rec->inputs, p))->item_id;
+            fits *header = NULL;
+            if (!g_hash_table_add(seen, GINT_TO_POINTER(id)))
+                continue;
+            if (!nde_checkpoint_header_get(id, &header))
+                failures++;
+            if (!header)
+                continue;
+            int status = 0, bits = header->orig_bitpix;
+            if (!fits_create_img(fptr, BYTE_IMG, 0, NULL, &status)) {
+                header->fptr = fptr;
+                header_exclude_undo_labels(TRUE);
+                save_fits_header(header);
+                header_exclude_undo_labels(FALSE);
+                header->fptr = NULL;
+                fits_update_key(fptr, TINT, "FLIS_ID", &id, "FLIS item ID", &status);
+                fits_update_key(fptr, TINT, "FLIS_OBPX", &bits, "Original bit depth of the content", &status);
+                fits_update_key(fptr, TSTRING, "FLIS_TYPE", (void *)"NDE_HEAD", "FLIS HDU type", &status);
+                fits_update_key(fptr, TSTRING, "EXTNAME", (void *)"NDE_HEAD", "Extension name", &status);
+            }
+            clearfits(header);
+            free(header);
+            if (status) {
+                report_fits_error(status);
+                siril_log_error(_("FLIS: failed to write the keywords of a merged layer\n"));
+                failures++;
+            }
+        }
+    }
+    g_hash_table_destroy(seen);
+    return failures;
+}
+
 /* ---- FLIS_NDE_CAT: embedded star catalogues (nde_cat.h) -----------------
  * One binary-table HDU per photometric calibration record whose analysis
  * catalogue is registered, so the FLIS file is self-contained: replay re-runs
@@ -3423,6 +3466,32 @@ static GPtrArray *read_nde_mask_hdus(fitsfile *fptr, pixel_readers *readers, int
     return out;
 }
 
+/* Read what write_nde_head_hdus() wrote; the item is in @item_id. */
+static GPtrArray *read_nde_head_hdus(fitsfile *fptr, int nhdus) {
+    GPtrArray *out = g_ptr_array_new_with_free_func(nde_ckpt_load_free);
+    for (int h = 2; h <= nhdus; h++) {
+        int status = 0, item_id = 0;
+        char extname[FLEN_VALUE] = { 0 };
+        if (fits_movabs_hdu(fptr, h, NULL, &status))
+            continue;
+        fits_read_key(fptr, TSTRING, "EXTNAME", extname, NULL, &status);
+        fits_read_key(fptr, TINT, "FLIS_ID", &item_id, NULL, &status);
+        if (status || g_ascii_strcasecmp(extname, "NDE_HEAD"))
+            continue;
+        nde_ckpt_load_t *c = g_new0(nde_ckpt_load_t, 1);
+        g_ptr_array_add(out, c);
+        c->item_id = item_id;
+        c->fit = calloc(1, sizeof(fits));
+        if (!c->fit)
+            continue;
+        c->fit->fptr = fptr;
+        read_fits_header(c->fit);
+        c->fit->fptr = NULL;
+        read_orig_bitpix_key(fptr, c->fit);
+    }
+    return out;
+}
+
 int save_flis(const gchar *filename) {
     /* the file has the pixels that a script made until now: its step too */
     nde_script_step_close();
@@ -3686,6 +3755,8 @@ int save_flis(const gchar *filename) {
             saved_ok = 0;
         if (saved_ok && write_nde_mask_hdus(fptr, nde_records))
             saved_ok = 0;
+        if (saved_ok && write_nde_head_hdus(fptr, nde_records))
+            saved_ok = 0;
         /* Embedded star catalogues (nde_cat.h), one binary table per live
          * photometric record that registered one — the file replays PCC/SPCC
          * offline, on any machine. */
@@ -3925,6 +3996,7 @@ int load_flis(const gchar *filename) {
      * files simply have no NDE_CKPT HDUs → barriers stay full blockers. */
     GPtrArray *nde_ckpts = read_nde_ckpt_hdus(fptr, &readers, nhdus, nde_hist, kept);
     GPtrArray *nde_masks = nde_hist ? read_nde_mask_hdus(fptr, &readers, nhdus, kept) : NULL;
+    GPtrArray *nde_heads = nde_hist ? read_nde_head_hdus(fptr, nhdus) : NULL;
     /* Embedded star catalogues, registered AFTER nde_history_attach() (the
      * attach purges the registry along with the other NDE stores). */
     GPtrArray *nde_cats = read_flis_nde_cat_hdus(fptr, nhdus, nde_hist);
@@ -4206,6 +4278,7 @@ int load_flis(const gchar *filename) {
         if (nde_baselines) g_ptr_array_unref(nde_baselines);
         if (nde_ckpts) g_ptr_array_unref(nde_ckpts);
         if (nde_masks) g_ptr_array_unref(nde_masks);
+        if (nde_heads) g_ptr_array_unref(nde_heads);
         if (nde_cats) g_ptr_array_unref(nde_cats);
         return 1;
     }
@@ -4354,6 +4427,14 @@ int load_flis(const gchar *filename) {
         nde_mask_states_collect();
     }
     nde_masks_adopt_legacy();
+    if (nde_heads) {
+        for (guint i = 0; i < nde_heads->len; i++) {
+            const nde_ckpt_load_t *c = g_ptr_array_index(nde_heads, i);
+            if (c->fit)
+                nde_checkpoint_header_store(c->fit, c->item_id);
+        }
+        g_ptr_array_unref(nde_heads);
+    }
 
     /* Register the embedded star catalogues — after attach for the same
      * reason (attach purges the registry). */

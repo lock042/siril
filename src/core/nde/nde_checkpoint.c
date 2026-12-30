@@ -74,7 +74,15 @@ struct nde_checkpoints {
 	 * lose it for good, so save_flis() refuses. */
 	GHashTable *lost_baselines;  /* item_id (GINT_TO_POINTER) set */
 	GHashTable *lost_outputs;    /* gint64* (owned key) -> item_id */
+	GHashTable *headers;    /* item_id (GINT_TO_POINTER) -> fits* without pixels */
 };
+
+static void header_free(gpointer header) {
+	if (!header)
+		return;
+	clearfits(header);
+	free(header);
+}
 
 /* A stored mask: the item and its last record, as the pins name them, and the
  * content.  Several contents can belong to one record, because a geometry step
@@ -127,6 +135,7 @@ static struct nde_checkpoints *tables_ensure_locked(void) {
 		t->warned = g_hash_table_new(g_direct_hash, g_direct_equal);
 		t->lost_baselines = g_hash_table_new(g_direct_hash, g_direct_equal);
 		t->lost_outputs = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
+		t->headers = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, header_free);
 		com.uniq->nde_checkpoints = t;
 	}
 	return com.uniq->nde_checkpoints;
@@ -186,6 +195,7 @@ static void tables_free(struct nde_checkpoints *t) {
 	g_hash_table_destroy(t->warned);
 	g_hash_table_destroy(t->lost_baselines);
 	g_hash_table_destroy(t->lost_outputs);
+	g_hash_table_destroy(t->headers);
 	g_free(t);
 }
 
@@ -876,6 +886,44 @@ gint64 nde_checkpoint_bytes(void) {
 /* Drop / purge                                                            */
 /* ======================================================================= */
 
+static fits *header_copy(const fits *fit) {
+	fits *header = calloc(1, sizeof(fits));
+	if (!header || copyfits((fits *)fit, header, CP_FORMAT | CP_METADATA_HEAP, -1)) {
+		PRINT_ALLOC_ERR;
+		header_free(header);
+		return NULL;
+	}
+	return header;
+}
+
+gboolean nde_checkpoint_header_store(const fits *fit, gint item_id) {
+	fits *header = header_copy(fit), *old = NULL;
+	if (!header)
+		return FALSE;
+	gpointer key;
+	g_mutex_lock(&cp_mutex);
+	struct nde_checkpoints *t = tables_ensure_locked();
+	if (t) {
+		g_hash_table_steal_extended(t->headers, GINT_TO_POINTER(item_id), &key, (gpointer *)&old);
+		g_hash_table_insert(t->headers, GINT_TO_POINTER(item_id), header);
+	} else {
+		old = header;
+	}
+	g_mutex_unlock(&cp_mutex);
+	header_free(old);
+	return TRUE;
+}
+
+gboolean nde_checkpoint_header_get(gint item_id, fits **out) {
+	g_mutex_lock(&cp_mutex);
+	struct nde_checkpoints *t = tables_locked();
+	const fits *header = t ? g_hash_table_lookup(t->headers, GINT_TO_POINTER(item_id)) : NULL;
+	*out = header ? header_copy(header) : NULL;
+	const gboolean ok = *out || !header;
+	g_mutex_unlock(&cp_mutex);
+	return ok;
+}
+
 static gboolean is_of_item(gpointer record_id, gpointer item, gpointer wanted) {
 	(void)record_id;
 	return item == wanted;
@@ -885,9 +933,12 @@ void nde_checkpoint_drop(gint item_id) {
 	GPtrArray *doomed = g_ptr_array_new();
 	GPtrArray *doomed_keys = g_ptr_array_new_with_free_func(g_free);
 	GPtrArray *masks = NULL;
+	fits *header = NULL;
+	gpointer key;
 	g_mutex_lock(&cp_mutex);
 	struct nde_checkpoints *t = tables_locked();
 	if (t) {
+		g_hash_table_steal_extended(t->headers, GINT_TO_POINTER(item_id), &key, (gpointer *)&header);
 		masks = masks_steal_locked(t, is_mask_of_item, &item_id);
 		nde_snap *s = baseline_locked(item_id);
 		if (s) {
@@ -918,6 +969,7 @@ void nde_checkpoint_drop(gint item_id) {
 	g_ptr_array_unref(doomed);
 	g_ptr_array_unref(doomed_keys);   /* frees the stolen gint64 keys */
 	unref_all(masks);
+	header_free(header);
 }
 
 void nde_checkpoint_purge(void) {

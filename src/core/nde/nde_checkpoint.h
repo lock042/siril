@@ -129,6 +129,13 @@ void nde_stored_done(nde_stored *s);
  */
 nde_state *nde_checkpoint_baseline_get(gint item_id);
 
+/** The keywords, header text and HISTORY of a layer that a merge consumes, for its
+ *  return: a replay gives the pixels and a few keywords only.  Stored as @fit without
+ *  its pixels; FALSE without memory.  _get() gives a copy that the caller clears and
+ *  frees, or NULL if there is none. */
+gboolean nde_checkpoint_header_store(const fits *fit, gint item_id);
+gboolean nde_checkpoint_header_get(gint item_id, fits **out);
+
 /** TRUE when a baseline is recorded for @item_id. */
 gboolean nde_checkpoint_baseline_exists(gint item_id);
 /** TRUE when it is that of an 8-bit image, whatever the image is now. */

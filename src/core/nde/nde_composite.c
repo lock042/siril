@@ -618,7 +618,8 @@ gboolean nde_composite_store(nde_stored *s, GSList *layers) {
 		flis_layer_t *lay = l->data;
 		if (!lay)
 			continue;
-		ok = nde_store_baseline(s, lay->fit, lay->item_id);
+		ok = nde_store_baseline(s, lay->fit, lay->item_id) &&
+		     nde_checkpoint_header_store(lay->fit, lay->item_id);
 		fits *mfit = ok && lay->lmask && lay->lmask_active ? lmask_to_fits(lay) : NULL;
 		if (mfit) {
 			const gint id = flis_layer_lmask_id(lay);
