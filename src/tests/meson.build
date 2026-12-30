@@ -650,6 +650,14 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_storage_refused', test_storage_refused_exec, suite: 'flis', args: ['-j2'], timeout: 240)
 
+     test_mask_steps_exec = executable('test_mask_steps',
+                                'test_mask_steps.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_mask_steps', test_mask_steps_exec, suite: 'flis', args: ['-j2'], timeout: 240)
+
      test_command_values_exec = executable('test_command_values',
                                 'test_command_values.c',
                                 dependencies : [siril_dep, criterion_dep],
