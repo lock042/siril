@@ -82,6 +82,7 @@ static gint64 last_number;
 static gint step_is_open;          /* to look without the mutex */
 static gint mask_noted;            /* the script of the open step changed a mask */
 static gint document_serial;
+static gpointer working_for;       /* nde_script_command_works(): the script */
 
 static struct script *script_of(gpointer owner) {
 	for (GSList *l = scripts; l; l = l->next)
@@ -214,7 +215,14 @@ static gint64 record_step(struct script *script, const struct before *before, co
 /* Whether the script of the open step has the image, and someone else is here */
 static gboolean step_is_in_use(void) {
 	return step.script && processing_origin() != step.script->owner
-			&& processing_is_used_by(step.script->owner);
+			&& (processing_is_used_by(step.script->owner)
+			    || g_atomic_pointer_get(&working_for) == step.script->owner);
+}
+
+void nde_script_command_works(gboolean is_working) {
+	gpointer script = processing_origin();
+	if (script)
+		g_atomic_pointer_set(&working_for, is_working ? script : NULL);
 }
 
 /* step_mutex held.  @left: what the script left, NULL for the present image, for

@@ -2009,8 +2009,12 @@ gpointer generic_image_worker(gpointer p) {
 	gboolean script_undo = FALSE;   /* save an undo entry for the step */
 	if (argfit == gfit && !args->nde_replay && !processing_is_reserved_for_replay()
 			&& nde_op_class_for(args->op ? args->op->id : NULL)->family != NDE_OPC_ANALYSIS) {
-		if (use_swap && !argpreview && !arg_skip_undo)
+		if (use_swap && !argpreview && !arg_skip_undo) {
+			nde_script_command_works(TRUE);
 			in_script_step = nde_script_step_begin(job_item_id, TRUE);
+			if (!in_script_step)
+				nde_script_command_works(FALSE);
+		}
 		if (!in_script_step) {
 			if (argpreview)
 				nde_script_step_close();
@@ -2655,6 +2659,8 @@ the_end:;
 		clearfits(roi_work);
 	free(roi_work);
 	nde_region_tail_free(roi_tail);
+	if (in_script_step)
+		nde_script_command_works(FALSE);
 
 	return GINT_TO_POINTER(retval);
 }
