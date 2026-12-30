@@ -673,6 +673,33 @@ Test(deconvolution, slice_geometry) {
 	com.pref.max_slice_size = max_slice_size;
 }
 
+// Slices must fit in memory. The whole image must only be processed at once if it does
+Test(deconvolution, slice_memory) {
+	const int max_slice_size = com.pref.max_slice_size, copies = 17;
+	com.pref.max_slice_size = 0;
+	const int sizes[][2] = { { 1500, 1500 }, { 2400, 700 }, { 700, 2400 } };
+	for (const auto& size : sizes) {
+		img_t<float> in(size[0], size[1]), out;
+		for (int i = 0; i < in.size; i++)
+			in[i] = i % 1021;
+		const size_t whole = (size_t) copies * in.size * sizeof(float);
+		for (int overlap : { 0, 22, 64 })
+			for (double part : { 0.15, 0.3, 0.5, 0.9, 2.0 }) {
+				const size_t memory = whole * part;
+				size_t largest = 0;
+				int count = 0;
+				in.process_in_slices(memory, copies, out, overlap, [&](img_t<float>& slice) {
+					largest = std::max(largest, (size_t) copies * slice.size * sizeof(float));
+					count++;
+				});
+				cr_assert(largest <= memory, "%dx%d, overlap %d: %zu bytes used of %zu", in.w, in.h, overlap, largest, memory);
+				cr_assert((count == 1) == (part > 1.0), "%dx%d, overlap %d, memory for %g images: %d slices", in.w, in.h, overlap, part, count);
+				cr_assert(out.data == in.data, "wrong output");
+			}
+	}
+	com.pref.max_slice_size = max_slice_size;
+}
+
 // Processing in slices, as when memory is short, must not leave seams
 Test(deconvolution, slices) {
 	const int w = 520, h = 520, ks = 7; // both above the maximum slice size

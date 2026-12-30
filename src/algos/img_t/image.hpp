@@ -43,6 +43,7 @@ free-astro 2022-2023.
 #include <cassert>
 #include <complex>
 #include <functional>
+#include <limits>
 #include <numeric>
 #include <unordered_map>
 #include <type_traits>
@@ -64,13 +65,6 @@ extern int sequence_is_running;
 
 template <typename T>
 class img_t {
-private:
-        enum class SliceSizeStrategy {
-        SmallestNumber,
-        OptimumFFTW,
-        BestCompromise
-    };
-
 public:
     // Data
     typedef T value_type;
@@ -234,137 +228,67 @@ public:
         int image_x, image_y; // its position in the image
     };
 
-    // Updated helper method to calculate memory required for a slice
+    // Memory required for N copies of a slice, whose size includes the overlaps. Callers can extend slices: this
+    // allows for K more pixels on each side
     size_t calculate_slice_memory(int width, int height, int K, int N) const {
-        const size_t padded_width = width + 2 * K; // the product can exceed the range of int
-        const size_t padded_height = height + 2 * K;
+        const size_t padded_width = std::min(width, w) + 2 * K; // the product can exceed the range of int
+        const size_t padded_height = std::min(height, h) + 2 * K;
         return N * padded_width * padded_height * d * sizeof(T);
     }
 
-    // Smallest number of slices
-    SliceSize smallest_number_of_slices(size_t M, int K, int N) const {
-        int width = w;
-        int height = h;
-
-        // Reduce the slice size until it fits in memory
-        while (calculate_slice_memory(width, height, K, N) > M && std::max(width, height) > 1) {
-            if (width > height) {
-                width = (width + 1) / 2;
-            } else {
-                height = (height + 1) / 2;
-            }
-        }
-
-        return {width, height};
+    // Possible sizes of slices, overlaps of K pixels included, for a dimension of the image
+    static std::vector<int> slice_sizes(int length, int K, int max_size) {
+        // At least half of each slice must be useful, even if it is above the maximum size
+        const int smallest = std::max(std::min(length, 2 * K) + 2 * K, std::min(length, good_sizes.front()));
+        std::vector<int> sizes(1, smallest);
+        for (int size : good_sizes)
+            if (size > smallest && size < length && size <= max_size)
+                sizes.push_back(size);
+        if (max_size > smallest && max_size < length)
+            sizes.push_back(max_size);
+        if (length <= max_size)
+            sizes.push_back(length + 2 * K); // a single slice
+        return sizes;
     }
 
-    // Optimum for FFTW3 speed
-    SliceSize optimum_fftw3_speed(size_t M, int K, int N) const {
-        SliceSize best = {0, 0};
-        size_t best_area = 0;
-
-        for (int w : good_sizes) {
-            for (int h : good_sizes) {
-                if (calculate_slice_memory(w, h, K, N) <= M) {
-                    size_t area = static_cast<size_t>(w) * h;
-                    if (area > best_area) {
-                        best = {w, h};
-                        best_area = area;
-                    }
-                }
-            }
-        }
-
-        // If no good size fits, fall back to smallest_number_of_slices
-        if (best.width == 0) {
-            return smallest_number_of_slices(M, K, N);
-        }
-
-        return best;
-    }
-
-    static int next_good_size(int size) {
-        auto it = std::lower_bound(good_sizes.begin(), good_sizes.end(), size);
-        return (it != good_sizes.end()) ? *it : good_sizes.back();
-    }
-
-    // Best compromise
-    SliceSize best_compromise(size_t M, int K, int N) const {
-        SliceSize smallest = smallest_number_of_slices(M, K, N);
-        SliceSize fastest = optimum_fftw3_speed(M, K, N);
-        SliceSize best;
-        if (static_cast<double>(fastest.width * fastest.height) < 0.8 * smallest.width * smallest.height) {
-            // Find a compromise
-            best = smallest;
-            double best_score = 0;
-
-            for (int w : good_sizes) {
-                for (int h : good_sizes) {
-                    if (calculate_slice_memory(w, h, K, N) <= M) {
-                        double size_score = static_cast<double>(w * h) / (smallest.width * smallest.height);
-                        double speed_score = 1.0; // TODO: assumes all sizes in good_sizes are equally fast.
-                                                  // Some (pure powers of 2) will be better than others.
-                        double score = std::min(size_score, 1.0) * speed_score;
-
-                        if (score > best_score) {
-                            best = {w, h};
-                            best_score = score;
-                        }
-                    }
-                }
-            }
-        } else {
-            // If the fastest size is at least 80% of the largest possible size, use it
-            best = fastest;
-        }
-        // If we are constrained by the max slice size preference, adjust the size.
+    // Size of the slices that fit in M bytes and have the fewest pixels to process in total, as pixels of the
+    // overlaps are processed several times. If none fits, the smallest one.
+    SliceSize best_slice_size(size_t M, int K, int N) const {
         // The permitted range of the preference is 512-32768: smaller than 512 should be completely unnecessary for
         // any system and results in inefficiency owing to the overlaps and 32768 is a currently reasonable maximum
         // based on the number of copies of a 32768 x 32768 image required for deconvolution taking up nearly half a
         // TB of RAM, which almost no users will have.
-        if (com.pref.max_slice_size > 511 && com.pref.max_slice_size < 32769 && best.width > com.pref.max_slice_size)
-            best.width = com.pref.max_slice_size;
-        if (com.pref.max_slice_size > 511 && com.pref.max_slice_size < 32769 && best.height > com.pref.max_slice_size)
-            best.height = com.pref.max_slice_size;
-
-        if (best.width <= w && best.height <= h) {
-            return best;
-        } else {
-            SliceSize imgsize = {w, h};
-            // Find next-up optimized size, call it nextsize;
-            SliceSize nextsize = {next_good_size(w), next_good_size(h)};
-            best.width = (static_cast<float>(nextsize.width) / imgsize.width < 1.1f) ? nextsize.width : imgsize.width;
-            best.height = (static_cast<float>(nextsize.height) / imgsize.height < 1.1f) ? nextsize.height : imgsize.height;
-            // The caller takes the overlaps off the slice size: allow for them, otherwise a
-            // sliver of the image a few pixels wide would be processed as a separate slice
-            best.width = std::max(best.width, w + 2 * K);
-            best.height = std::max(best.height, h + 2 * K);
-            return best;
-        }
+        const int preference = com.pref.max_slice_size;
+        const int max_size = preference > 511 && preference < 32769 ? preference : std::numeric_limits<int>::max();
+        const std::vector<int> widths = slice_sizes(w, K, max_size), heights = slice_sizes(h, K, max_size);
+        const auto processed = [K](int length, int size) {
+            const int useful = size - 2 * K, slices = (length + useful - 1) / useful;
+            return length + 2.0 * K * (slices - 1);
+        };
+        SliceSize best = { widths.front(), heights.front() };
+        double fewest = std::numeric_limits<double>::max();
+        size_t best_memory = 0;
+        for (int width : widths)
+            for (int height : heights) {
+                const size_t memory = calculate_slice_memory(width, height, K, N);
+                const double pixels = processed(w, width) * processed(h, height);
+                // without overlaps the total is always the same: prefer larger slices
+                if (memory <= M && (pixels < fewest || (pixels == fewest && memory > best_memory))) {
+                    best = { width, height };
+                    fewest = pixels;
+                    best_memory = memory;
+                }
+            }
+        return best;
     }
 
+    // process_func processes the image in slices for N_copies of them to fit in M bytes. They share overlap pixels
+    // with their neighbours on each side
     template<typename F>
-    void process_in_slices(size_t M, int N_copies, img_t<T>& output, int overlap, const F& process_func, SliceSizeStrategy strategy = SliceSizeStrategy::BestCompromise) {
-        SliceSize slice_size;
-        switch (strategy) {
-            case SliceSizeStrategy::SmallestNumber:
-                slice_size = smallest_number_of_slices(M, overlap, N_copies);
-                break;
-            case SliceSizeStrategy::OptimumFFTW:
-                slice_size = optimum_fftw3_speed(M, overlap, N_copies);
-                break;
-            case SliceSizeStrategy::BestCompromise:
-            default:
-                slice_size = best_compromise(M, overlap, N_copies);
-                break;
-        }
-        int adjustment = overlap << 1;
-        // The overlaps are part of the slices: if these are too small, because of the maximum size or
-        // little memory, use larger ones. At least half of each slice must be useful.
-        slice_size.width = std::max(slice_size.width, std::min(w, adjustment) + adjustment);
-        slice_size.height = std::max(slice_size.height, std::min(h, adjustment) + adjustment);
+    void process_in_slices(size_t M, int N_copies, img_t<T>& output, int overlap, const F& process_func) {
+        const SliceSize slice_size = best_slice_size(M, overlap, N_copies);
         siril_log_debug("Processing in slices (%d x %d)\n", slice_size.width, slice_size.height);
-        process_in_slices(output, slice_size.width - adjustment, slice_size.height - adjustment, overlap, process_func);
+        process_in_slices(output, slice_size.width - 2 * overlap, slice_size.height - 2 * overlap, overlap, process_func);
     }
 
     template<typename F>
