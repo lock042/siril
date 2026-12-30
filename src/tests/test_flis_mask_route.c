@@ -434,14 +434,16 @@ Test(flis_mask_route, resident_scope_does_not_swallow_user_mask_op) {
 	cr_assert_eq(rec->target_item_id, flis_layer_pmask_id(base));
 }
 
-/* A command-context mask op saves no undo entry (the save is gated on
- * !args->command), so it must not re-tag whatever unrelated entry sits on
- * top of the undo stack — that would re-couple the previous operation's
+/* A mask op of a command has an undo entry of its own (decision of the
+ * maintainer, question 8), coupled to its own record.  In a script it has
+ * none, as for other commands.  In both cases it must not re-tag the entry of
+ * the previous operation — that would re-couple the previous operation's
  * snapshot to the mask record and desynchronise undo from the history. */
 Test(flis_mask_route, command_mask_op_does_not_retag_foreign_undo_entry) {
 	com.script = FALSE;    /* GUI-mode: the undo stack is live */
 	com.headless = TRUE;
-	flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.0f), "base");
+	flis_layer_t *base = flis_test_add_layer(
+	    flis_test_make_mono_fits(8, 8, 0.0f), "base");
 	uniq_set_active_layer(com.uniq, 0);
 	gfit = flis_active_layer_fit();
 
@@ -451,12 +453,29 @@ Test(flis_mask_route, command_mask_op_does_not_retag_foreign_undo_entry) {
 	historic *top = (historic *)com.uniq->undo_stack->data;
 	top->nde_record_id = 4242;
 
-	run_mask_op(gfit, 0);   /* command context: saves no undo entry */
-
+	com.script = TRUE;
+	run_mask_op(gfit, 0);
+	com.script = FALSE;
+	cr_assert_not_null(gfit->mask, "precondition: the op ran in the script");
 	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1,
-	             "a command mask op must not push an undo entry");
+	             "a mask op in a script must not push an undo entry");
 	cr_assert_eq(top->nde_record_id, 4242,
 	             "…and must not re-tag the previous op's entry");
+
+	run_mask_op(gfit, 0);
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 2,
+	             "a command mask op must push one undo entry");
+	cr_assert_eq(com.uniq->undo_stack->next->data, top,
+	             "the previous op's entry stays below it");
+	cr_assert_eq(top->nde_record_id, 4242,
+	             "the previous op's entry must not be re-tagged");
+	const historic *own = com.uniq->undo_stack->data;
+	const nde_record *rec = only_record();
+	cr_assert_not_null(rec);
+	cr_assert_str_eq(rec->op_id, "mask.test_fill");
+	cr_assert_eq(rec->target_item_id, flis_layer_pmask_id(base));
+	cr_assert_eq(own->nde_record_id, rec->record_id,
+	             "the mask op's entry belongs to its own record");
 }
 
 /* Guard-order regression: a Tier-C replay re-run while an unrelated resident
