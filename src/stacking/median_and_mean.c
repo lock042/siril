@@ -717,7 +717,7 @@ void confirm_outliers(struct ESD_outliers *out, int N, double median, int *rejec
 static int apply_rejection_ushort(struct _data_block *data, int nb_frames, struct stacking_args *args, int rej[2]) {
 	int N = nb_frames;	// N is the number of pixels kept from the current stack
 	float median = 0.f;
-	int pixel, output, changed, n, r = 0;
+	int pixel, output, changed, n;
 	int firstloop = 1;
 	int kept = 0, removed = 0;
 	WORD *stack = (WORD *)data->stack;
@@ -802,6 +802,7 @@ static int apply_rejection_ushort(struct _data_block *data, int nb_frames, struc
 				} else {
 					firstloop = 0;
 				}
+				int r = 0;
 				for (int frame = 0; frame < N; frame++) {
 					if (N - r <= 4) {
 						// no more rejections
@@ -856,6 +857,7 @@ static int apply_rejection_ushort(struct _data_block *data, int nb_frames, struc
 					sigma0 = sigma;
 					sigma = 1.134f * args->sd_calculator(w_stack, N);
 				} while (fabs(sigma - sigma0) > sigma0 * 0.0005f);
+				int r = 0;
 				for (int frame = 0; frame < N; frame++) {
 					if (N - r <= 4) {
 						// no more rejections
@@ -891,6 +893,7 @@ static int apply_rejection_ushort(struct _data_block *data, int nb_frames, struc
 				for (int frame = 0; frame < N; frame++)
 					sigma += fabsf(stack[frame] - (a * frame + b));
 				sigma /= (float)N;
+				int r = 0;
 				for (int frame = 0; frame < N; frame++) {
 					if (N - r <= 4) {
 						// no more rejections
