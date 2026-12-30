@@ -1793,7 +1793,8 @@ static gboolean undo_for_script(gpointer p) {
 	const char *what = u->dir == UNDO ? _("Undo") : _("Redo");
 	processing_mark_python_comm_thread_of(u->script);
 	if (processing_is_reserved_for_replay()
-	    || (processing_is_job_active() && !processing_is_used_by(u->script))) {
+	    || ((processing_is_job_active() || processing_is_reserved_for_python())
+	        && !processing_is_used_by(u->script))) {
 		siril_log_message(_("Cannot undo or redo while a processing task is running.\n"));
 		u->refused = TRUE;
 	} else if (nde_amend_refuses_op(what)) {
