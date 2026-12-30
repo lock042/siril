@@ -193,6 +193,7 @@ siril-1.5.0
 * Fixed BMP files with a color palette being opened as dark gray images
 * Fixed the 2-pass registration being reported as successful when the external reference can't be used
 * Fixed a possible crash of the DFT registration when an image cannot be read
+* Fixed KOMBAT registration of 16-bit and 32-bit images, which were reduced to 8 bits without scaling: 16-bit images were white above 255 and 32-bit images only black or white. Results with 8-bit images are unchanged
 * Fixed pixels outside of all images being white with the minimum stacking
 * Fixed meaningless normalization on overlaps when some images don't overlap with the others
 * Fixed possible crashes with percent signs in file names or error messages
