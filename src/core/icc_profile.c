@@ -1666,10 +1666,9 @@ ERROR_OR_FINISH:
  * access.  Handles the mono↔RGB depth change implied by differing
  * profile channel counts (gray→RGB expands the fits to 3 channels and
  * vice versa).  Returns 0 on success, 1 if the transform could not be
- * created.  Uses com.pref.icc.export_intent, matching the historical
- * convert path. */
+ * created. */
 static int icc_transform_fit_pixels(fits *fit, cmsHPROFILE src_profile,
-                                    cmsHPROFILE dst_profile) {
+                                    cmsHPROFILE dst_profile, cmsUInt32Number intent) {
 	cmsUInt32Number src_cs = cmsGetColorSpace(src_profile);
 	cmsUInt32Number dst_cs = cmsGetColorSpace(dst_profile);
 	cmsUInt32Number src_ch = cmsChannelsOf(src_cs);
@@ -1681,7 +1680,7 @@ static int icc_transform_fit_pixels(fits *fit, cmsHPROFILE src_profile,
 	cmsHTRANSFORM transform = cmsCreateTransformTHR(
 			(threaded ? com.icc.context_threaded : com.icc.context_single),
 			src_profile, srctype, dst_profile, desttype,
-			com.pref.icc.export_intent, com.icc.rendering_flags);
+			intent, com.icc.rendering_flags);
 	if (!transform)
 		return 1;
 	if (src_ch < dst_ch)
@@ -1786,7 +1785,7 @@ void siril_colorspace_transform(fits *fit, cmsHPROFILE profile) {
 		gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Error"), _("Siril only supports representing the image in Gray or RGB color spaces. You cannot assign or convert to non-RGB color profiles"));
 		return;
 	}
-	if (!icc_transform_fit_pixels(fit, src_profile, profile)) {
+	if (!icc_transform_fit_pixels(fit, src_profile, profile, com.pref.icc.export_intent)) {
 		set_fit_icc_profile(fit, copyICCProfile(profile));
 		gchar *desc = siril_color_profile_get_description(profile);
 		fit->history = g_slist_append(fit->history, g_strdup_printf(_("Converted to ICC profile: %s"), desc));
@@ -2341,8 +2340,6 @@ int icc_convert_to_hook(struct generic_img_args *gargs, fits *fit, int threads) 
 	if (!gargs->for_preview && gargs->fit == gfit)
 		nde_checkpoint_baseline_ensure(fit, nde_checkpoint_active_item_id());
 
-	cmsUInt32Number temp_intent = com.pref.icc.processing_intent;
-	com.pref.icc.processing_intent = args->intent;
 	int rc = 0;
 	cmsUInt32Number src_ch = cmsChannelsOf(cmsGetColorSpace(src_profile));
 	if (src_ch != (cmsUInt32Number)fit->naxes[2]) {
@@ -2351,9 +2348,8 @@ int icc_convert_to_hook(struct generic_img_args *gargs, fits *fit, int threads) 
 		 * safety net in siril_colorspace_transform. */
 		siril_log_message(_("Profile/data channel mismatch — re-tagging only.\n"));
 	} else {
-		rc = icc_transform_fit_pixels(fit, src_profile, args->profile);
+		rc = icc_transform_fit_pixels(fit, src_profile, args->profile, args->intent);
 	}
-	com.pref.icc.processing_intent = temp_intent;
 	if (rc) {
 		siril_log_error(_("Failed to create colorspace transform.\n"));
 		undo_discard(undo);
