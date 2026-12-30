@@ -270,7 +270,9 @@ static gpointer replay_check_worker(gpointer p) {
 						if (d > max_dev) max_dev = d;
 						sum_dev += d;
 					}
-					siril_log_info(_("Replayed %u record(s) successfully: max deviation %.3g, mean %.3g (small numerical drift is expected)\n"),
+					const gboolean deviates = max_dev > CHECK_TOLERANCE * range;
+					siril_log_info(deviates ? _("Replayed %u record(s): max deviation %.3g, mean %.3g\n") :
+							_("Replayed %u record(s) successfully: max deviation %.3g, mean %.3g (small numerical drift is expected)\n"),
 					               chain->records->len - (chain->replayable ? 0 : chain->tail_start),
 					               max_dev, sum_dev / n);
 					gboolean has_script = FALSE;
@@ -278,7 +280,7 @@ static gpointer replay_check_worker(gpointer p) {
 						const nde_record *r = g_ptr_array_index(chain->records, i);
 						has_script |= r->tier == NDE_TIER_C;
 					}
-					if (max_dev > CHECK_TOLERANCE * range) {
+					if (deviates) {
 						if (has_script) {
 							siril_log_message(_("The deviation is larger than %.3g, which can happen as the history has a step of a Python script\n"),
 							                  CHECK_TOLERANCE * range);
@@ -664,8 +666,7 @@ static gboolean apv_begin_execute(gint64 record_id, gboolean insert, gchar **err
 		*err = self_barrier ?
 			g_strdup_printf(_("record %" G_GINT64_FORMAT " is an opaque step: it cannot be recomputed, so nothing can be inserted before it"),
 			                record_id) :
-			g_strdup_printf(_("record %" G_GINT64_FORMAT " is locked by a later opaque step"),
-			                record_id);
+			nde_chain_lock_reason(chain, (guint)e);
 		nde_chain_free(chain);
 		goto fail_free;
 	}

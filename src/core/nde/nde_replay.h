@@ -126,6 +126,9 @@ typedef struct {
  */
 nde_chain *nde_chain_build(gint item_id);
 
+/* Why the member @idx, which is before the tail, cannot be changed: a later step
+ * that cannot be replayed, or the step itself (heap string) */
+gchar *nde_chain_lock_reason(const nde_chain *chain, guint idx);
 void nde_chain_free(nde_chain *chain);
 
 /**

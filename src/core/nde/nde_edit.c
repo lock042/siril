@@ -758,8 +758,7 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 			(guint)pos_idx == pos->tail_start - 1 &&
 			(g_array_index(pos->member_flags, guint8, pos_idx) & NDE_CHAIN_MEMBER_BARRIER);
 	if (!in_tail && !is_last_barrier) {
-		*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " is locked by a later opaque step"),
-		                       record_id);
+		*err = nde_chain_lock_reason(pos, (guint)pos_idx);
 		nde_chain_free(pos);
 		return FALSE;
 	}
@@ -1523,6 +1522,12 @@ gboolean nde_reorder_execute(gint64 record_id, gint64 anchor_id, gboolean after,
 		nde_chain_free(chain);
 		return TRUE;   /* no-op move */
 	}
+	if (chain->is_mask) {
+		*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s) is a step of a mask: the order of these cannot be changed yet"),
+		                       record_id, ((const nde_record *)g_ptr_array_index(chain->records, i_old))->op_id);
+		nde_chain_free(chain);
+		return FALSE;
+	}
 	/* An item born of a merge has no state before that merge: member 0 IS its
 	 * origin, rendering the composite's inputs where every other chain starts
 	 * from a baseline (nde_replay.h).  Move something in front of it and the
@@ -1539,8 +1544,7 @@ gboolean nde_reorder_execute(gint64 record_id, gint64 anchor_id, gboolean after,
 	}
 	guint min_idx = (guint)MIN(i_old, dest);
 	if (min_idx < chain->tail_start) {
-		*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " is locked by a later opaque step"),
-		                       record_id);
+		*err = nde_chain_lock_reason(chain, min_idx);
 		nde_chain_free(chain);
 		return FALSE;
 	}

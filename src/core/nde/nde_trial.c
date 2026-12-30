@@ -410,6 +410,16 @@ static gboolean prepare_use(nde_trial *t, guint i, nde_pin *pin, gchar **err) {
 	if (pin->origin == NDE_MASK_GIVEN) {
 		if (!other_geometry && !strcmp(own_steps_sum(&t->before, mask_item, was), own_steps_sum(&t->after, mask_item, i)))
 			return TRUE;
+		/* its steps are there, but cannot be replayed */
+		gchar *why = NULL;
+		if (last_step_of(&t->before, mask_item, was))
+			mask_fits_free(make_mask(&t->before, mask_item, was, &why));
+		if (why) {
+			*err = g_strdup_printf(_("the mask of step %" G_GINT64_FORMAT " (%s) cannot be made again: %s"),
+			                       rec->record_id, rec->op_id ? rec->op_id : "?", why);
+			g_free(why);
+			return FALSE;
+		}
 		*err = g_strdup_printf(_("step %" G_GINT64_FORMAT " (%s) uses a mask that was not made by steps "
 		                         "of the history, so it cannot be made again to match this change"),
 		                       rec->record_id, rec->op_id ? rec->op_id : "?");
