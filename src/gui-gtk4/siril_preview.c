@@ -125,7 +125,8 @@ static void dispatch_preview(update_image *im);
  * The brackets can be nested and come from any thread; what remains to be done
  * in the dialogs is done by siril_preview_settle() on the GTK main thread. */
 
-/* Held by preview_op_begin() and preview_op_end(), before gfit->rwlock */
+/* Held where operations begin and end and where the main thread must not meet
+ * one, before gfit->rwlock */
 static GMutex op_mutex;
 /* Protects the backup itself, taken after gfit->rwlock */
 static GMutex backup_mutex;
@@ -350,14 +351,25 @@ void preview_op_end(gboolean changed) {
 
 gboolean siril_preview_write_begin(void) {
 	g_mutex_lock(&op_mutex);
-	if (!g_atomic_int_get(&ops_running) && !g_atomic_int_get(&backup_is_stale))
+	if (!g_atomic_int_get(&ops_running) && !g_atomic_int_get(&backup_is_stale)
+			&& !g_atomic_int_get(&image_was_changed)) {
+		/* in the order of restore_backup() */
+		gui_iface.set_suppress_redraws(TRUE);
+		g_rw_lock_writer_lock(&gfit->rwlock);
 		return TRUE;
+	}
 	g_atomic_int_set(&preview_was_taken_out, 1);
 	g_mutex_unlock(&op_mutex);
 	return FALSE;
 }
 
-void siril_preview_write_end(void) {
+void siril_preview_write_end(gboolean is_base) {
+	if (!is_base)
+		preview_note_gfit_change(NULL);
+	g_rw_lock_writer_unlock(&gfit->rwlock);
+	gui_iface.set_suppress_redraws(FALSE);
+	if (is_base)
+		copy_gfit_to_backup();
 	g_mutex_unlock(&op_mutex);
 }
 
@@ -392,6 +404,13 @@ void siril_preview_settle(void) {
 		curves_icc_changed();
 	}
 	put_provisional_icc_back();
+	/* No operation may start while the image is copied: its result would be
+	 * taken for the image from before it.  If one did, its end comes back. */
+	g_mutex_lock(&op_mutex);
+	if (g_atomic_int_get(&ops_running) > 0) {
+		g_mutex_unlock(&op_mutex);
+		return;
+	}
 	if (preview_is_active && (g_atomic_int_get(&backup_is_stale) || preview_backup_owner != gfit)) {
 		int (*fn)(void) = last_preview_fn;
 		clear_backup();
@@ -400,6 +419,7 @@ void siril_preview_settle(void) {
 	}
 	const gboolean changed = g_atomic_int_compare_and_exchange(&image_was_changed, 1, 0);
 	const gboolean taken_out = g_atomic_int_compare_and_exchange(&preview_was_taken_out, 1, 0);
+	g_mutex_unlock(&op_mutex);
 	if (changed) {
 		free_unlimited();
 		/* What these keep of the image is that of the previous one: its

@@ -135,7 +135,7 @@ siril-1.5.0
 * Added commands for what only the layers panel could do: flis_removelayer, flis_duplicate, flis_movelayer, flis_mergedown, flis_mergegroup, flis_removegroup, flis_movemask, flis_setmaskactive, and flis_canvas_rotate -layers to turn the layers with the canvas. flis_setname, flis_setopacity and flis_setvisible also take groups, and flis_hist_delete undoes a merge
 * Removing a group with its layers is refused if there is no other layer, instead of keeping one of them
 * Fixed the history not showing the layers that were removed with their group
-* Fixed the background shown by its dialog sometimes staying in the image when a step of the history was edited meanwhile
+* Fixed the result shown by the background extraction and curves dialogs sometimes staying in the image, or an outdated one being applied, when another operation started at the same moment
 * Fixed the bit depth and the checksum chosen in the save dialog being ignored for layered images saved as standard FITS
 * FLIS files name the canvas size FLISSIZX and FLISSIZY and the blend modes PASS_THROUGH and LRGB_COLOR, as in the specification. Files with the former names are still read
 * Fixed FLIS files rearranged by other programs: images are found by their identifiers, keywords, table rows and extensions of other programs are kept, and what cannot be read is reported when opening the file and before saving over it

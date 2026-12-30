@@ -54,12 +54,15 @@ gboolean siril_preview_is_shown(void);
  * may be called with gfit or the layers locked.  Any thread, can be nested. */
 void preview_op_begin(void);
 void preview_op_end(gboolean changed);
-/* Around a dialog writing a result that it kept into gfit as a preview: no
- * operation starts in between.  FALSE if one is running, or has ended and the
- * dialogs don't know it yet: then nothing may be written, and the preview is
- * shown again when it is over if it still fits.  GTK main thread only. */
+/* Around a dialog working on gfit outside of the processing thread, writing a
+ * result that it kept for example: no operation starts in between, gfit is
+ * locked for writing and the backup does not change.  FALSE if an operation is
+ * running, or has ended and the dialogs don't know it yet: then nothing may be
+ * done, and the preview is shown again when it is over if it still fits.
+ * @is_base: gfit is not a preview but the new image below the previews.
+ * GTK main thread only. */
 gboolean siril_preview_write_begin(void);
-void siril_preview_write_end(void);
+void siril_preview_write_end(gboolean is_base);
 /* gfit has become another layer.  Any thread, any lock. */
 void siril_preview_note_new_layer(void);
 /* After any of these, bring the backup and the dialogs up to date.  This comes
