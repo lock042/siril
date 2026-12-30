@@ -683,7 +683,7 @@ static const char *phase1_ids[] = {
 	"color.saturation",
 	/* Opus batch — remaining mechanically-serializable ops */
 	"arith.thresh", "arith.nozero", "arith.ffill", "arith.fill",
-	"arith.offset", "arith.limit", "arith.neg", "arith.fmul",
+	"arith.offset", "arith.limit", "arith.precision", "arith.neg", "arith.fmul",
 	"filters.gauss", "filters.unsharp", "filters.ddp", "filters.denoise",
 	"color.grey_flat", "cfa.fix_xtrans",
 	"filters.banding", "filters.clahe", "filters.cosmetic",
