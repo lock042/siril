@@ -6195,10 +6195,19 @@ int flis_merge_down_layer(flis_layer_t *top) {
 int flis_flatten_all(void) {
     if (nde_history_edit_refuses_op(_("Flattening the image"))) return 1;
     if (!com.uniq || !com.uniq->layers) return 1;
-    gint n_before = flis_layer_count();
-    if (n_before <= 1) return 0; /* already flat — no mutation, no record */
+    /* Already flat — no mutation, no record.  A single layer may still have an
+     * opacity, a mask, a tint or a place to apply. */
+    const flis_layer_t *only = flis_compose_passthrough_layer(com.uniq->layers, NULL);
+    if (only && !only->lmask) return 0;
 
     if (flis_locks_refuse_op(NULL, _("Flattening the image"))) return 1;
+    gboolean any_visible = FALSE;
+    for (GSList *l = com.uniq->layers; l && !any_visible; l = l->next)
+        any_visible = ((const flis_layer_t *)l->data)->visible;
+    if (!any_visible) {
+        siril_log_error(_("Flattening the image: all the layers are hidden\n"));
+        return 1;
+    }
 
     /* Render all visible layers */
     fits *flat = flis_render_layers(com.uniq->layers);

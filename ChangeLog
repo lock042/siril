@@ -109,6 +109,7 @@ siril-1.5.0
 * Fixed the display not being refreshed after `flis_setopacity`, `flis_setblend` and other commands that change properties of layers or the canvas
 * Fixed pixels of layers with negative channels being taken as pixels without data: only 0 in all channels is no data
 * Fixed Move up and Move down of the Layers panel putting layers into a group or out of it: they only change the order
+* Fixed flattening an image with a single layer, which ignored its opacity, mask, tint and place
 * Fixed images being saved with a history that cannot be edited, when a state it needs could not be stored on the disk
 * Fixed information about the selection, such as the FWHM, possibly not being updated any more after disabling the automatic region of interest
 * Fixed the rotation of an image having the wrong size after editing an earlier crop

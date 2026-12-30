@@ -4017,7 +4017,7 @@ static void update_action_sensitivity(void) {
 	panel_action_set_enabled("flis-move-to-group",   any_layer_selected);
 	panel_action_set_enabled("flis-delete-group",    sel_grp != NULL);
 	panel_action_set_enabled("flis-merge-down",      can_merge);
-	panel_action_set_enabled("flis-flatten",         n_layers >= 2);
+	panel_action_set_enabled("flis-flatten",         n_layers >= 1);
 }
 
 /* Compute toolbar button sensitivity from current selection + image
