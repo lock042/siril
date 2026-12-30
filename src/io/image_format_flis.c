@@ -2249,11 +2249,14 @@ static int write_nde_ckpt_hdus(fitsfile *fptr, GPtrArray *records) {
     gboolean wrote_any = FALSE;
     for (guint i = 0; i < records->len; i++) {
         nde_record *rec = g_ptr_array_index(records, i);
-        nde_state *ck = nde_checkpoint_output_get(rec->record_id);
+        /* nde_checkpoint_output_get() finds masks too, which are written by
+         * write_nde_mask_hdus() */
+        if (!nde_checkpoint_output_exists(rec->record_id) &&
+            !nde_checkpoint_output_lost(rec->record_id))
+            continue;
+        nde_state *ck = nde_checkpoint_output_lost(rec->record_id) ? NULL :
+                nde_checkpoint_output_get(rec->record_id);
         if (!ck) {
-            if (!nde_checkpoint_output_exists(rec->record_id) &&
-                !nde_checkpoint_output_lost(rec->record_id))
-                continue;
             log_state_missing(rec->target_item_id);
             failures++;
             break;
