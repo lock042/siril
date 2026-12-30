@@ -3532,6 +3532,67 @@ Test(nde_replay, a_geometry_chain_restarts_from_the_cache) {
 	gfit = NULL;
 }
 
+/* The same, beside the test above, in both cases that the deposit rule allows
+ * (nde_replay.h: a state is stored when making it took longer than storing it).
+ * Which one a real run takes depends on the speed and load of the machine; here
+ * the clock and the write rate decide.  The result must not depend on it.
+ * Expected: 20 + 8, 30 + 6 and 32x24 from the crop; the pixels are those of the
+ * same steps done from scratch on another layer with the last parameter. */
+static gint64 standing_clock(void) {
+	return 1000;
+}
+
+static void amend_after_a_crop(gboolean stored) {
+	com.pref.nde_cache_mb = 256;
+	flis_layer_t *lay[2];
+	for (int i = 0; i < 2; i++) {
+		lay[i] = flis_test_add_layer(flis_test_make_mono_fits(64, 48, 0.f), i ? "from scratch" : "edited");
+		lay[i]->position_x = 20;
+		lay[i]->position_y = 30;
+	}
+	for (int i = 0; i < 2; i++) {
+		uniq_set_active_layer(com.uniq, i);
+		gfit = flis_active_layer_fit();
+		fill_mono_gradient(gfit);
+		cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(10.f)), 0);
+		struct crop_args *ca = calloc(1, sizeof(*ca));
+		ca->area = (rectangle){ .x = 8, .y = 6, .w = 32, .h = 24 };
+		cr_assert_eq(apply_op_real(&op_desc_crop, ca), 0);
+		cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(i ? 25.f : 5.f)), 0);
+	}
+	uniq_set_active_layer(com.uniq, 0);
+	gfit = flis_active_layer_fit();
+
+	nde_set_clock_for_tests(stored ? steady_clock : standing_clock);
+	nde_snapstore_set_write_rate_for_tests(NDE_STORE_FAST, stored ? 1e12 : 1.);
+	nde_snapstore_set_write_rate_for_tests(NDE_STORE_DISK, stored ? 1e12 : 1.);
+	gchar *err = NULL;
+	cr_assert(reserve_thread());
+	cr_assert(nde_amend_execute(3, "beta=15;offset=0;human=0;clip_mode=1", &err), "first amend failed: %s", err ? err : "?");
+	cr_assert_eq(nde_snapstore_has(lay[0]->item_id, 2, TRUE), stored, "setup: the state after the crop is %sstored", stored ? "not " : "");
+	nde_snapstore_stats_reset();
+	cr_assert(nde_amend_execute(3, "beta=25;offset=0;human=0;clip_mode=1", &err), "second amend failed: %s", err ? err : "?");
+	unreserve_thread();
+	nde_snapstore_stats_t st;
+	nde_snapstore_stats(&st);
+	if (stored)
+		cr_assert(st.hits > 0, "the second amend must restart from the cached state");
+
+	cr_assert_eq(lay[0]->position_x, 28);
+	cr_assert_eq(lay[0]->position_y, 36);
+	cr_assert_eq(lay[0]->fit->rx, 32u);
+	cr_assert_eq(lay[0]->fit->ry, 24u);
+	for (size_t i = 0; i < 32 * 24; i++)
+		cr_assert_float_eq(lay[0]->fit->fdata[i], lay[1]->fit->fdata[i], 1e-6, "pixel %zu: %g, from scratch %g", i, lay[0]->fit->fdata[i], lay[1]->fit->fdata[i]);
+
+	nde_set_clock_for_tests(NULL);
+	nde_snapstore_set_write_rate_for_tests(NDE_STORE_FAST, 0);
+	nde_history_attach(NULL);
+	gfit = NULL;
+}
+Test(nde_replay, a_chain_restarted_from_a_stored_state_is_as_from_scratch) { amend_after_a_crop(TRUE); }
+Test(nde_replay, a_chain_without_a_stored_state_is_as_from_scratch) { amend_after_a_crop(FALSE); }
+
 /* An amended geometry step on a CONSUMED input must move where that input
  * lands in the composite.  A chain with a geometry member re-derives its
  * position on replay — the same rule the live layer's own amend follows

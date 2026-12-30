@@ -531,6 +531,19 @@ if criterion_dep.found()
                args: ['--filter', 'nde_scratch_' + suite + '/*', '-j2'], timeout: 180)
      endforeach
 
+     test_nde_history_edits_exec = executable('test_nde_history_edits',
+                                'test_nde_history_edits.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     foreach suite : ['canvas', 'registration', 'header', 'mask_deleted', 'barrier', 'mask_file',
+                      'size_before_mask', 'star_settings', 'repeatable', 'operands', 'autostretch',
+                      'range', 'listing', 'reasons', 'replay_check']
+          test('test_nde_history_edits_' + suite, test_nde_history_edits_exec, suite: 'flis',
+               args: ['--filter', 'nde_edits_' + suite + '/*', '-j2'], timeout: 180)
+     endforeach
+
      test_python_lock_exec = executable('test_python_lock',
                                 'test_python_lock.c',
                                 dependencies : [siril_dep, criterion_dep],
