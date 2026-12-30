@@ -6335,7 +6335,7 @@ static int op_register_layers_hook(struct generic_layer_args *args) {
 		}
 	}
 
-	int rv = flis_register_layers(ref, targets, method, sel, tx,
+	int rv = flis_register_layers_to(ref, targets, method, sel, tx,
 	                              p->interp, p->clamp, p->method_id);
 	if (owned) g_slist_free(targets);
 	return rv;

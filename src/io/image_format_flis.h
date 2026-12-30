@@ -1163,6 +1163,10 @@ int flis_group_apply_channel_calibration(GSList *members, const double K[3],
 gboolean flis_group_composites_to_colour(const flis_group_t *grp);
 gboolean flis_document_has_wcs_donor(void);
 
+/** Give @composite, an image of the canvas, the metadata and plate solution of
+ *  the first solved layer of @members, or else of the document. */
+void flis_composite_take_solution(fits *composite, GSList *members);
+
 /**
  * is_current_image_flis:
  *

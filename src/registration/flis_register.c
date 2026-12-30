@@ -48,6 +48,7 @@
 #include <string.h>
 
 #include "algos/geometry.h"
+#include "algos/siril_wcs.h"
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_joint.h"
@@ -303,14 +304,54 @@ static void flis_reg_H_to_array(const Homography *H, double out[9]) {
 	out[6] = H->h20; out[7] = H->h21; out[8] = H->h22;
 }
 
-int flis_register_layers(flis_layer_t *ref_lay,
-                         GSList       *target_layers,
-                         registration_function method,
-                         selection_type        sel_req,
-                         transformation_type   tx_type,
-                         opencv_interpolation interpolation,
-                         gboolean       clamp,
-                         flis_reg_method_id method_id) {
+void flis_register_move_wcs(fits *fit, Homography H, int src_ry) {
+	if (!has_wcs(fit))
+		return;
+	/* from the pixel centres of OpenCV, rows from the top, to the convention of
+	 * the plate solution */
+	Homography half = { 0 }, back = { 0 }, T = { 0 };
+	cvGetEye(&half);
+	cvGetEye(&back);
+	half.h02 = half.h12 = 0.5;
+	back.h02 = back.h12 = -0.5;
+	cvMultH(H, back, &T);
+	cvMultH(half, T, &T);
+	cvApplyFlips(&T, src_ry, fit->ry);
+	reframe_astrometry_data(fit, &T);
+}
+
+static gboolean slot_is_aligned(const sequence *seq, int slot) {
+	return seq->imgparam[slot].incl &&
+	       guess_transform_from_H(seq->regparam[0][slot].H) != NULL_TRANSFORMATION;
+}
+
+/* Express the transforms, relative to the reference that the method picked,
+ * relative to slot 0, which must be aligned. */
+static void make_slot0_reference(sequence *seq) {
+	if (seq->reference_image == 0)
+		return;
+	const Homography Href = seq->regparam[0][0].H;
+	for (int s = 1; s < seq->number; s++) {
+		if (!slot_is_aligned(seq, s))
+			continue;
+		Homography H = { 0 };
+		cvTransfH(&seq->regparam[0][s].H, (Homography *)&Href, &H);
+		seq->regparam[0][s].H = H;
+	}
+	cvGetEye(&seq->regparam[0][0].H);
+	seq->reference_image = 0;
+}
+
+static gboolean layer_inside_canvas(gint x, gint y, gint rx, gint ry) {
+	return x >= 0 && y >= 0 && x + rx <= (gint)com.uniq->canvas_w
+	       && y + ry <= (gint)com.uniq->canvas_h;
+}
+
+static int register_layers(flis_layer_t *ref_lay, gboolean ref_required,
+                           GSList *target_layers, registration_function method,
+                           selection_type sel_req, transformation_type tx_type,
+                           opencv_interpolation interpolation, gboolean clamp,
+                           flis_reg_method_id method_id) {
 	if (!is_current_image_flis() || !com.uniq || !com.uniq->layers) {
 		siril_log_error(_("flis_register_layers: no FLIS image loaded\n"));
 		return 1;
@@ -368,7 +409,6 @@ int flis_register_layers(flis_layer_t *ref_lay,
 		reserved = TRUE;
 	}
 
-	flis_layer_t *canvas_lay = (flis_layer_t *)com.uniq->layers->data;
 	flis_layer_t *ref = ref_lay ? ref_lay : (flis_layer_t *)targets->data;
 	if (!ref || !ref->fit) {
 		siril_log_error(_("flis_register_layers: reference layer has no pixel data\n"));
@@ -376,13 +416,8 @@ int flis_register_layers(flis_layer_t *ref_lay,
 		return 1;
 	}
 
-	const gint ref_orig_x = ref->position_x;
-	const gint ref_orig_y = ref->position_y;
-
 	/* Build an internal sequence: slot 0 = reference, remaining slots in
-	 * target_layers order (skipping the ref).  Track the canvas (base)
-	 * layer's slot so we can normalise offsets relative to it after the
-	 * registration completes. */
+	 * target_layers order (skipping the ref). */
 	sequence *seq = create_internal_sequence(n_layers);
 	if (!seq) {
 		siril_log_error(_("flis_register_layers: could not build internal sequence\n"));
@@ -394,7 +429,6 @@ int flis_register_layers(flis_layer_t *ref_lay,
 	seq->ry     = ref->fit->ry;
 
 	const int ref_seq_idx = 0;
-	int canvas_seq_idx = (ref == canvas_lay) ? 0 : -1;
 
 	/* The NDE record needs, per participant, the sequence slot its transform
 	 * lands in and the dimensions it went IN with — register_apply_reg
@@ -405,6 +439,7 @@ int flis_register_layers(flis_layer_t *ref_lay,
 		int   seq_idx;
 		int   src_rx, src_ry;
 		pointi src_pos;         /* where it was on the canvas */
+		struct wcsprm *wcs;     /* its own plate solution, during the apply */
 		mask_t  *mask;          /* its processing mask, during the apply */
 		gboolean mask_active;
 	} *parts = g_new0(struct flis_reg_part, n_layers);
@@ -423,7 +458,6 @@ int flis_register_layers(flis_layer_t *ref_lay,
 		flis_layer_t *lay = (flis_layer_t *)l->data;
 		if (!lay || !lay->fit) continue;
 		if (lay == ref) continue;
-		if (lay == canvas_lay) canvas_seq_idx = i;
 		if (lay->fit->rx != ref->fit->rx || lay->fit->ry != ref->fit->ry)
 			is_variable = TRUE;
 		seq->imgparam[i].rx = lay->fit->rx;
@@ -513,20 +547,24 @@ int flis_register_layers(flis_layer_t *ref_lay,
 	}
 	free(regargs.imgparam); regargs.imgparam = NULL;
 
-	/* The alignment method owns the reference, and it does not tell us in the
-	 * field we set: register_multi_step_global scores the frames and writes
-	 * its own pick to seq->reference_image (global.c), leaving
-	 * regargs.reference_image on the slot WE asked for.  That field is the one
-	 * compute_framing() reads to build the framing homography (applyreg.c), so
-	 * when the two diverge the apply pass can be handed the H of a slot the
-	 * method EXCLUDED — an all-zero matrix.  cvTransfH() inverts it to zeros,
-	 * every layer is then warped by a null homography, and since a null
-	 * homography maps every destination pixel onto the same source pixel each
-	 * layer comes out a flat constant (the reference layer, skipped by the
-	 * apply, is the only one left intact).  Re-sync before applying. */
+	/* register_multi_step_global scores the frames and writes its own pick to
+	 * seq->reference_image (global.c).  The transforms are relative, so they can
+	 * be framed against the reference that was asked for just as well, unless
+	 * that one could not be aligned: its matrix is all zero then, and every layer
+	 * would be warped to a flat constant. */
 	flis_layer_t *ref_used = ref;
-	if (seq->reference_image >= 0 && seq->reference_image < n_layers &&
-	    seq->reference_image != regargs.reference_image) {
+	if (slot_is_aligned(seq, ref_seq_idx)) {
+		make_slot0_reference(seq);
+	} else if (ref_required) {
+		siril_log_error(_("flis_register_layers: the reference layer '%s' cannot be aligned "
+		                  "with the others, choose another one\n"),
+		                ref->layer_name ? ref->layer_name : "?");
+		free(regargs.regparam); regargs.regparam = NULL;
+		free_sequence(seq, TRUE);
+		g_free(parts);
+		if (reserved) unreserve_thread();
+		return 1;
+	} else if (seq->reference_image >= 0 && seq->reference_image < n_layers) {
 		for (int k = 0; k < n_parts; k++)
 			if (parts[k].seq_idx == seq->reference_image)
 				ref_used = parts[k].lay;
@@ -534,8 +572,8 @@ int flis_register_layers(flis_layer_t *ref_lay,
 		                    "'%s' as its reference instead of '%s'\n"),
 		                  ref_used->layer_name ? ref_used->layer_name : "?",
 		                  ref->layer_name ? ref->layer_name : "?");
-		regargs.reference_image = seq->reference_image;
 	}
+	regargs.reference_image = seq->reference_image;
 
 	/* Layers the alignment could not match are dropped from the apply pass —
 	 * their pixels are left alone, which is fine, but they also get NO entry
@@ -549,8 +587,7 @@ int flis_register_layers(flis_layer_t *ref_lay,
 	int n_registered = 0;
 	GString *unaligned = NULL;
 	for (int s = 0; s < n_layers; s++) {
-		gboolean ok = seq->imgparam[s].incl &&
-		              guess_transform_from_H(seq->regparam[0][s].H) != NULL_TRANSFORMATION;
+		const gboolean ok = slot_is_aligned(seq, s);
 		out_of_slot[s] = ok ? n_registered++ : -1;
 		if (ok) continue;
 		for (int k = 0; k < n_parts; k++) {
@@ -582,8 +619,19 @@ int flis_register_layers(flis_layer_t *ref_lay,
 	 * offsets in regparam[i].H.h02 / h12. */
 	regargs.framing = FRAMING_MAX;
 	/* The apply overwrites the layers' metadata, processing mask included. */
+	const gboolean ref_solved = has_wcs(ref_used->fit);
 	for (int k = 0; k < n_parts; k++) {
 		fits *f = parts[k].lay->fit;
+		/* the apply gives the layers the solution of the reference, if it has one */
+		if (!ref_solved && has_wcs(f)) {
+			int status = -1;
+			parts[k].wcs = wcs_deepcopy(f->keywords.wcslib, &status);
+			if (status) {
+				wcsfree(parts[k].wcs);
+				free(parts[k].wcs);
+				parts[k].wcs = NULL;
+			}
+		}
 		parts[k].mask = f->mask;
 		parts[k].mask_active = f->mask_active;
 		f->mask = NULL;
@@ -591,6 +639,18 @@ int flis_register_layers(flis_layer_t *ref_lay,
 	ret = register_apply_reg(&regargs);
 	for (int k = 0; k < n_parts; k++) {
 		flis_layer_t *lay = parts[k].lay;
+		if (parts[k].wcs) {
+			free_wcs(lay->fit);
+			lay->fit->keywords.wcslib = parts[k].wcs;
+			if (!ret && out_of_slot[parts[k].seq_idx] >= 0) {
+				Homography H = { 0 };
+				int drx = 0, dry = 0;
+				flis_reg_compute_framed_transform(&seq->regparam[0][parts[k].seq_idx].H,
+						&regargs.framingd.Htransf, parts[k].src_rx, parts[k].src_ry,
+						&H, &drx, &dry);
+				flis_register_move_wcs(lay->fit, H, parts[k].src_ry);
+			}
+		}
 		if (parts[k].mask) {
 			lay->fit->mask = parts[k].mask;
 			set_mask_active(lay->fit, parts[k].mask_active);
@@ -611,69 +671,33 @@ int flis_register_layers(flis_layer_t *ref_lay,
 		}
 	}
 	if (!ret && regargs.regparam) {
-		/* Anchor: one layer stays put and every other layer's new offset is
-		 * expressed against it.  Normally that is the canvas (base) layer,
-		 * pinned back to the origin.  When the canvas layer is one of the
-		 * unaligned ones its pixels were never warped, so it keeps its place
-		 * and the alignment's own reference layer anchors instead. */
-		const int canvas_out = (canvas_seq_idx >= 0) ? out_of_slot[canvas_seq_idx] : -1;
-		double cx, cy;
-		if (canvas_out >= 0) {
-			cx = regargs.regparam[canvas_out].H.h02;
-			cy = regargs.regparam[canvas_out].H.h12;
-			canvas_lay->position_x = 0;
-			canvas_lay->position_y = 0;
-		} else {
-			/* The anchor is the layer the alignment referenced; it is aligned
-			 * by construction, and holding it at the offset it already had is
-			 * what keeps the rest of the document from jumping. */
-			int anchor_slot = (out_of_slot[regargs.reference_image] >= 0)
-			                ? regargs.reference_image : 0;
-			while (anchor_slot < n_layers && out_of_slot[anchor_slot] < 0)
-				anchor_slot++;
-			const flis_layer_t *anchor = ref;
-			for (int k = 0; k < n_parts; k++)
-				if (parts[k].seq_idx == anchor_slot)
-					anchor = parts[k].lay;
-			cx = regargs.regparam[out_of_slot[anchor_slot]].H.h02 -
-			     (anchor == ref ? ref_orig_x : anchor->position_x);
-			cy = regargs.regparam[out_of_slot[anchor_slot]].H.h12 -
-			     (anchor == ref ? ref_orig_y : anchor->position_y);
-		}
-
-		int k = 1;
-		for (GSList *l = targets; l; l = l->next) {
-			flis_layer_t *lay = (flis_layer_t *)l->data;
-			if (!lay || !lay->fit) continue;
-			if (lay == canvas_lay) {
-				if (lay != ref) k++;
-				continue;
+		/* The reference stays where it is on the canvas and the others are placed
+		 * against it, so they also keep their place against the layers that were
+		 * not registered.  The canvas belongs to the document and is not changed. */
+		const regdata *at = regargs.regparam;
+		const int ref_out = out_of_slot[regargs.reference_image];
+		const double cx = at[ref_out].H.h02 - ref_used->position_x;
+		const double cy = at[ref_out].H.h12 - ref_used->position_y;
+		GString *outside = NULL;
+		for (int k = 0; k < n_parts; k++) {
+			flis_layer_t *lay = parts[k].lay;
+			const int out = out_of_slot[parts[k].seq_idx];
+			if (out < 0) continue;   /* unaligned: pixels untouched, so is the offset */
+			const gboolean was_inside = layer_inside_canvas(parts[k].src_pos.x, parts[k].src_pos.y,
+			                                                parts[k].src_rx, parts[k].src_ry);
+			lay->position_x = (gint)round(at[out].H.h02 - cx);
+			lay->position_y = (gint)round(at[out].H.h12 - cy);
+			if (was_inside && !layer_inside_canvas(lay->position_x, lay->position_y,
+			                                       lay->fit->rx, lay->fit->ry)) {
+				if (outside) g_string_append(outside, ", ");
+				else outside = g_string_new(NULL);
+				g_string_append(outside, lay->layer_name ? lay->layer_name : "?");
 			}
-			int seq_idx = (lay == ref) ? 0 : k++;
-			int out_idx = out_of_slot[seq_idx];
-			if (out_idx < 0)
-				continue;   /* unaligned: pixels untouched, so is the offset */
-			double dx = regargs.regparam[out_idx].H.h02 - cx;
-			double dy = regargs.regparam[out_idx].H.h12 - cy;
-			lay->position_x = (gint)round(dx);
-			lay->position_y = (gint)round(dy);
 		}
-
-		/* FRAMING_MAX resamples the canvas (base) layer into its own
-		 * bounding box, which can be larger than the document canvas
-		 * (rotation, or a reference whose frame extends past it).  On
-		 * the original flis branch the canvas implicitly followed the
-		 * base layer's dimensions, so registration never clipped it;
-		 * with the §7 canvas-independent model we reproduce that by
-		 * growing the canvas to the registered base layer's new size
-		 * (still pinned at the origin, no layer shifts). */
-		if (canvas_seq_idx >= 0 && canvas_lay->fit &&
-		    (canvas_lay->fit->rx != com.uniq->canvas_w ||
-		     canvas_lay->fit->ry != com.uniq->canvas_h)) {
-			siril_log_message(_("flis_register_layers: canvas resized to "
-			                    "%ux%u to match the registered base layer\n"),
-			                  canvas_lay->fit->rx, canvas_lay->fit->ry);
-			flis_canvas_resize(canvas_lay->fit->rx, canvas_lay->fit->ry, 0, 0);
+		if (outside) {
+			siril_log_message(_("Register layers: the edges of %s are outside the canvas now; "
+			                    "fitting the canvas to the layers shows them\n"), outside->str);
+			g_string_free(outside, TRUE);
 		}
 
 		/* Provenance: ONE joint record for the whole registration
@@ -767,6 +791,22 @@ int flis_register_layers(flis_layer_t *ref_lay,
 	g_free(parts);
 	if (reserved) unreserve_thread();
 	return ret;
+}
+
+int flis_register_layers(flis_layer_t *ref_lay, GSList *target_layers,
+                         registration_function method, selection_type sel_req,
+                         transformation_type tx_type, opencv_interpolation interpolation,
+                         gboolean clamp, flis_reg_method_id method_id) {
+	return register_layers(ref_lay, FALSE, target_layers, method, sel_req, tx_type,
+	                       interpolation, clamp, method_id);
+}
+
+int flis_register_layers_to(flis_layer_t *ref_lay, GSList *target_layers,
+                            registration_function method, selection_type sel_req,
+                            transformation_type tx_type, opencv_interpolation interpolation,
+                            gboolean clamp, flis_reg_method_id method_id) {
+	return register_layers(ref_lay, TRUE, target_layers, method, sel_req, tx_type,
+	                       interpolation, clamp, method_id);
 }
 
 /* ======================================================================= */
@@ -903,18 +943,14 @@ int flis_register_solve_at(fits **fits_in, const pointi *positions,
 	}
 	free(regargs.imgparam); regargs.imgparam = NULL;
 
-	/* Same two traps as the live path (see flis_register_layers): the method
-	 * may have picked its own reference without updating the field
-	 * compute_framing() reads, and any frame it could not match is dropped
+	/* The recorded reference is slot 0, whichever one the method picked (see
+	 * flis_register_layers).  Any frame it could not match is dropped
 	 * from the apply — which both shifts regargs.regparam's indexing off the
 	 * input slots and leaves a null matrix behind.  A solve that cannot cover
 	 * every input is no solve at all here: returning failure hands the replay
 	 * back to its L3 fallback, which reproduces the recorded transforms. */
-	if (seq->reference_image >= 0 && seq->reference_image < n)
-		regargs.reference_image = seq->reference_image;
 	for (int k = 0; k < n; k++) {
-		if (seq->imgparam[slot_of[k]].incl &&
-		    guess_transform_from_H(seq->regparam[0][slot_of[k]].H) != NULL_TRANSFORMATION)
+		if (slot_is_aligned(seq, slot_of[k]))
 			continue;
 		siril_log_error(_("Register layers: cannot solve the alignment — "
 		                  "layer %d could not be matched to the reference\n"), k + 1);
@@ -922,6 +958,7 @@ int flis_register_solve_at(fits **fits_in, const pointi *positions,
 		g_free(slot_of); g_free(src_rx); g_free(src_ry);
 		goto out_free;
 	}
+	make_slot0_reference(seq);
 
 	regargs.framing = FRAMING_MAX;
 	int ret = register_apply_reg(&regargs);

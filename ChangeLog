@@ -116,6 +116,10 @@ siril-1.5.0
 * Changed: a document of mono layers without a tint is exported as a mono image
 * Fixed adding files as layers: they are converted to the colour profile of the image and flipped if their row order is another one, with a message
 * Fixed flis_setmask taking the red channel of a colour image, and flis_info reporting the colour profile only with the base layer active
+* Fixed the registration of layers replacing the chosen reference layer by another one: it is kept, or refused if it cannot be aligned
+* Fixed the registration of layers changing a cropped canvas and moving layers against those that could not be aligned: the reference stays in place
+* Fixed plate solutions lost or wrong after a registration of layers with an unsolved reference
+* Changed: photometric colour calibration of a group works with any solved layer, wherever it is on the canvas
 * Fixed images being saved with a history that cannot be edited, when a state it needs could not be stored on the disk
 * Fixed information about the selection, such as the FWHM, possibly not being updated any more after disabling the automatic region of interest
 * Fixed the rotation of an image having the wrong size after editing an earlier crop

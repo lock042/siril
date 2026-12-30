@@ -18787,7 +18787,9 @@ int process_flis_register_layers(int nb) {
 		return CMD_GENERIC_ERROR;
 	}
 
-	/* Default reference: the currently active layer. */
+	/* Default reference: the currently active layer, unless the method has to
+	 * take another one. */
+	const gboolean ref_chosen = ref != NULL;
 	if (!ref) ref = flis_active_layer();
 
 	selection_type sel_req;
@@ -18813,8 +18815,8 @@ int process_flis_register_layers(int nb) {
 	 * discipline as the panel path (whose hook runs under the layer
 	 * worker's stack writer lock). */
 	flis_stack_writer_lock();
-	int ret = flis_register_layers(ref, NULL, method, sel_req, tx, interp, clamp,
-	                               method_id);
+	int ret = (ref_chosen ? flis_register_layers_to : flis_register_layers)
+			(ref, NULL, method, sel_req, tx, interp, clamp, method_id);
 	flis_stack_writer_unlock();
 	if (ret) {
 		siril_log_error(_("flis_register_layers failed\n"));

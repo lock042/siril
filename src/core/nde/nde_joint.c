@@ -1092,11 +1092,12 @@ static gboolean register_resolve(const struct nde_record *rec,
 	for (guint k = 0; k < n; k++)
 		if (p->parts[k].item_id == p->ref_item)
 			ref_index = (gint)k;
-	/* The canvas (base) layer is the document's FIRST layer; it only fixes
-	 * the canvas origin when it is one of the participants. */
+	/* Older versions put the canvas (base) layer, the document's FIRST one, at
+	 * the origin when it was one of the participants. */
 	flis_layer_t *base = com.uniq && com.uniq->layers ?
 			(flis_layer_t *)com.uniq->layers->data : NULL;
-	if (base)
+	if (base && (p->parts[ref_index].pos_x != p->parts[ref_index].src_x
+			|| p->parts[ref_index].pos_y != p->parts[ref_index].src_y))
 		for (guint k = 0; k < n; k++)
 			if (p->parts[k].item_id == base->item_id)
 				canvas_index = (gint)k;
@@ -1207,6 +1208,7 @@ gboolean nde_joint_register_apply(const struct nde_record *rec, nde_state *state
 	H.h00 = s->H[0]; H.h01 = s->H[1]; H.h02 = s->H[2];
 	H.h10 = s->H[3]; H.h11 = s->H[4]; H.h12 = s->H[5];
 	H.h20 = s->H[6]; H.h21 = s->H[7]; H.h22 = s->H[8];
+	const int src_ry = scratch->ry;
 	int rc = cvTransformImage(scratch, (unsigned int)s->out_rx,
 	                          (unsigned int)s->out_ry, H, 1.f,
 	                          p->interpolation, p->clamp, NULL);
@@ -1218,6 +1220,7 @@ gboolean nde_joint_register_apply(const struct nde_record *rec, nde_state *state
 		nde_joint_register_data_free(p);
 		return FALSE;
 	}
+	flis_register_move_wcs(scratch, H, src_ry);
 	invalidate_stats_from_fit(scratch);
 	/* Registration moves the layer as well as warping it, so the value it
 	 * produces is the warped pixels AT the new position — only if this replay
@@ -1265,7 +1268,9 @@ gboolean nde_joint_register_canvas_size(const struct nde_record *rec, gint *w, g
 	struct nde_joint_register_data *p = register_deserialize(rec->params, rec->op_version);
 	gboolean found = FALSE;
 	for (guint k = 0; base && p && k < p->n && !found; k++) {
-		if (p->parts[k].item_id != base->item_id)
+		/* the canvas only follows the base layer if it was that large */
+		if (p->parts[k].item_id != base->item_id || p->parts[k].pos_x || p->parts[k].pos_y
+				|| p->parts[k].out_rx != p->canvas_w || p->parts[k].out_ry != p->canvas_h)
 			continue;
 		flis_reg_solution *sol = register_solution(rec, p, NULL, base->item_id);
 		*w = sol[k].out_rx;
@@ -1466,28 +1471,13 @@ static fits *render_group_composite(const struct nde_record *rec,
 		free(out);
 		out = NULL;
 	}
-	/* WCS donor for the photometric pipeline, exactly as the live analysis
-	 * transplants one (flis_group_render_calib_composite): a solved
-	 * participant first, then any solved document layer with canvas
-	 * geometry. */
-	if (out) {
-		flis_layer_t *donor = NULL;
-		for (guint i = 0; i < p->n && !donor; i++) {
-			flis_layer_t *lay = flis_layer_get_by_id(p->parts[i].item_id);
-			if (lay && lay->fit && lay->fit->keywords.wcslib &&
-			    lay->fit->rx == out->rx && lay->fit->ry == out->ry &&
-			    lay->position_x == 0 && lay->position_y == 0)
-				donor = lay;
-		}
-		for (GSList *l = com.uniq ? com.uniq->layers : NULL; l && !donor; l = l->next) {
-			flis_layer_t *lay = l->data;
-			if (lay && lay->fit && lay->fit->keywords.wcslib &&
-			    lay->fit->rx == out->rx && lay->fit->ry == out->ry &&
-			    lay->position_x == 0 && lay->position_y == 0)
-				donor = lay;
-		}
-		if (donor)
-			copy_fits_metadata(donor->fit, out);
+	/* For the photometric pipeline, as in the live analysis */
+	if (out && com.uniq) {
+		GSList *members = NULL;
+		for (guint i = 0; i < p->n; i++)
+			members = g_slist_append(members, flis_layer_get_by_id(p->parts[i].item_id));
+		flis_composite_take_solution(out, members);
+		g_slist_free(members);
 	}
 	return out;
 }

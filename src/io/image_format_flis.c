@@ -7597,19 +7597,16 @@ gboolean flis_group_composites_to_colour(const flis_group_t *grp) {
 
 /*
  * flis_document_has_wcs_donor — TRUE when some layer can donate a plate
- * solve to the group composite (canvas geometry, canvas origin, solved).
+ * solve to the group composite.
  * Drives PCC/SPCC sensitivity for the group-calibration path; mirrors the
- * donor search in flis_group_render_calib_composite.
+ * donor search in flis_composite_take_solution.
  */
 gboolean flis_document_has_wcs_donor(void) {
     if (!com.uniq)
         return FALSE;
     for (GSList *l = com.uniq->layers; l; l = l->next) {
         flis_layer_t *lay = l->data;
-        if (lay && lay->fit && lay->fit->keywords.wcslib &&
-                lay->fit->rx == com.uniq->canvas_w &&
-                lay->fit->ry == com.uniq->canvas_h &&
-                lay->position_x == 0 && lay->position_y == 0)
+        if (lay && lay->fit && has_wcs(lay->fit))
             return TRUE;
     }
     return FALSE;
@@ -7636,10 +7633,22 @@ static GSList *group_calib_eligible(GSList *members) {
     return out;
 }
 
+void flis_composite_take_solution(fits *composite, GSList *members) {
+    flis_layer_t *donor = NULL;
+    for (int i = 0; i < 2 && !donor; i++)
+        for (GSList *l = i ? com.uniq->layers : members; l && !donor; l = l->next) {
+            flis_layer_t *lay = l->data;
+            if (lay && lay->fit && has_wcs(lay->fit))
+                donor = lay;
+        }
+    if (!donor) return;
+    copy_fits_metadata(donor->fit, composite);
+    wcs_from_layer_to_canvas(composite, donor, donor->fit->ry, composite->ry);
+}
+
 /* Render the colour composite of @members (group sub-composite: screen
- * stack over black, no canvas background) and transplant WCS metadata
- * from the first plate-solved layer whose geometry matches, so PCC/SPCC
- * can run photometry on it.  Caller owns the returned fits. */
+ * stack over black, no canvas background) with the plate solution of a
+ * layer, so PCC/SPCC can run photometry on it.  Caller owns the returned fits. */
 static fits *flis_group_render_calib_composite(GSList *members, gchar **err) {
     flis_render_ctx ctx = { 0 };
     ctx.canvas_w = com.uniq->canvas_w;
@@ -7656,25 +7665,7 @@ static fits *flis_group_render_calib_composite(GSList *members, gchar **err) {
         free(composite);
         return NULL;
     }
-    /* WCS donor: a solved member first, then any solved document layer at
-     * the canvas origin with matching geometry. */
-    flis_layer_t *donor = NULL;
-    for (GSList *l = members; l && !donor; l = l->next) {
-        flis_layer_t *lay = l->data;
-        if (lay && lay->fit && lay->fit->keywords.wcslib &&
-                lay->fit->rx == composite->rx && lay->fit->ry == composite->ry &&
-                lay->position_x == 0 && lay->position_y == 0)
-            donor = lay;
-    }
-    for (GSList *l = com.uniq->layers; l && !donor; l = l->next) {
-        flis_layer_t *lay = l->data;
-        if (lay && lay->fit && lay->fit->keywords.wcslib &&
-                lay->fit->rx == composite->rx && lay->fit->ry == composite->ry &&
-                lay->position_x == 0 && lay->position_y == 0)
-            donor = lay;
-    }
-    if (donor)
-        copy_fits_metadata(donor->fit, composite);
+    flis_composite_take_solution(composite, members);
     return composite;
 }
 
