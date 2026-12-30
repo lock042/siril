@@ -822,6 +822,24 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 	return !answer_success || send_response(conn, STATUS_OK, NULL, 0);
 }
 
+/* NDE provenance (sketch §13.2): a script set/updated the document's mask.
+ * Only for the document image (fit == gfit); Tier B (opaque). */
+static void record_mask_change(const fits *fit) {
+	if (fit != gfit)
+		return;
+	if (processing_is_reserved_for_replay()) {
+		/* Replay re-runs reproduce an existing record */
+	} else if (nde_script_is_origin()) {
+		/* In the step opened before the write.  The comparison of the
+		 * pixels does not see a mask. */
+		nde_script_step_note_mask();
+	} else {
+		nde_capture_opaque("python.set_mask", NDE_SCOPE_LAYER,
+		                   nde_capture_target_item(),
+		                   _("Python script mask update"), fit);
+	}
+}
+
 gboolean handle_set_image_mask_request(Connection *conn, fits *fit, incoming_image_info_t* info) {
 	if (fit == gfit && !conn->thread_claimed) {
 		const char* error_msg = _("Processing thread is not claimed: unable to update the current image mask. "
@@ -991,21 +1009,7 @@ gboolean handle_set_image_mask_request(Connection *conn, fits *fit, incoming_ima
 
 	set_mask_active(fit, TRUE);
 
-	/* NDE provenance (sketch §13.2): a script set/updated the document's mask.
-	 * Only for the document image (fit == gfit); Tier B (opaque). */
-	if (fit == gfit) {
-		if (processing_is_reserved_for_replay()) {
-			/* Replay re-runs reproduce an existing record */
-		} else if (nde_script_is_origin()) {
-			/* In the step opened before the write.  The comparison of the
-			 * pixels does not see a mask. */
-			nde_script_step_note_mask();
-		} else {
-			nde_capture_opaque("python.set_mask", NDE_SCOPE_LAYER,
-			                   nde_capture_target_item(),
-			                   _("Python script mask update"), fit);
-		}
-	}
+	record_mask_change(fit);
 
 	// In all cases we have now finished with the shm and closed and unlinked it.
 	// On receipt of the response, python will also close and unlink the shm in its
@@ -1942,10 +1946,18 @@ gboolean handle_mask_update_polygon_request(Connection* conn, const incoming_ima
 
 	gboolean result = FALSE;
 	if (polygon) {
+		/* a part of the step of the script, like a mask that it sets */
+		if (single_image_is_loaded())
+			nde_script_step_begin(nde_capture_target_item(), FALSE);
+		gui_iface.set_suppress_redraws(TRUE);
+		g_rw_lock_writer_lock(&gfit->rwlock);
 		if (!gfit->mask) { // we need something to add the polygon to, so create a zeroes-like mask
 			mask_create_zeroes_like(gfit, get_default_mask_bitpix());
 		}
 		set_poly_in_mask(polygon, gfit, adding);
+		record_mask_change(gfit);
+		g_rw_lock_writer_unlock(&gfit->rwlock);
+		gui_iface.set_suppress_redraws(FALSE);
 		free_user_polygon(polygon);
 		gui_iface.queue_redraw_mask(TRUE); // mask data changed: tints are stale
 		result = send_response(conn, STATUS_OK, NULL, 0);

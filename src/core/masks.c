@@ -303,6 +303,85 @@ static gpointer mask_thresh_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static void free_mask_polygon_data(void *p) {
+	mask_polygon_data *d = p;
+	if (!d)
+		return;
+	g_free(d->points);
+	free(d);
+}
+
+mask_polygon_data *new_mask_polygon_data(const UserPolygon *poly, gboolean add) {
+	mask_polygon_data *d = calloc(1, sizeof(mask_polygon_data));
+	if (!d) {
+		PRINT_ALLOC_ERR;
+		return NULL;
+	}
+	d->destroy_fn = free_mask_polygon_data;
+	d->add = add;
+	d->bitdepth = get_default_mask_bitpix();
+	d->n_points = poly->n_points;
+	d->points = g_new(point, MAX(poly->n_points, 0));
+	for (int i = 0; i < poly->n_points; i++)
+		d->points[i] = poly->points[i];
+	return d;
+}
+
+/* the points as x,y,x,y,... */
+static gchar *mask_polygon_serialize(gconstpointer user) {
+	const mask_polygon_data *d = user;
+	GString *kv = nde_kv_start();
+	nde_kv_add_bool(kv, "add", d->add);
+	nde_kv_add_int(kv, "bitdepth", d->bitdepth);
+	if (d->created)
+		nde_kv_add_bool(kv, NDE_MASK_KEY_IMAGE_SIZE, TRUE);
+	GString *pts = g_string_new(NULL);
+	gchar buf[G_ASCII_DTOSTR_BUF_SIZE];
+	for (int i = 0; i < d->n_points; i++) {
+		g_string_append_printf(pts, "%s%s", i ? "," : "", g_ascii_dtostr(buf, sizeof buf, d->points[i].x));
+		g_string_append_printf(pts, ",%s", g_ascii_dtostr(buf, sizeof buf, d->points[i].y));
+	}
+	nde_kv_add_str(kv, "points", pts->str);
+	g_string_free(pts, TRUE);
+	return nde_kv_end(kv);
+}
+
+static gpointer mask_polygon_deserialize(const gchar *blob, int version) {
+	if (version > op_desc_mask_polygon.version)
+		return NULL;
+	GHashTable *kv = nde_kv_parse(blob);
+	gboolean add;
+	gint64 bitdepth;
+	const char *points = nde_kv_get_str(kv, "points");
+	NDE_KV_REQUIRE(kv, points && nde_kv_get_bool(kv, "add", &add) &&
+	                   nde_kv_get_int(kv, "bitdepth", &bitdepth));
+	gchar **v = g_strsplit(points, ",", -1);
+	const guint n = g_strv_length(v);
+	mask_polygon_data *d = NULL;
+	if (n >= 2 && n % 2 == 0 && (d = calloc(1, sizeof(*d)))) {
+		d->destroy_fn = free_mask_polygon_data;
+		d->add = add;
+		d->bitdepth = (int)bitdepth;
+		d->n_points = n / 2;
+		d->points = g_new(point, n / 2);
+		for (guint i = 0; i < n && d; i++) {
+			gchar *end;
+			const double c = g_ascii_strtod(v[i], &end);
+			if (end == v[i] || *end || !isfinite(c)) {
+				free_mask_polygon_data(d);
+				d = NULL;
+			} else if (i % 2) {
+				d->points[i / 2].y = c;
+			} else {
+				d->points[i / 2].x = c;
+			}
+		}
+	}
+	g_strfreev(v);
+	g_hash_table_unref(kv);
+	return d;
+}
+
 static gchar *mask_blur_serialize(gconstpointer user) {
 	const mask_blur_data *d = user;
 	GString *kv = nde_kv_start();
@@ -501,6 +580,12 @@ const op_descriptor op_desc_mask_multiply = {
 	.log_hook = mask_fmul_log, .description = N_("Multiply mask"),
 	.mem_ratio = 0.0f, .flags = 0,
 	.serialize = mask_fmul_serialize, .deserialize = mask_fmul_deserialize,
+};
+const op_descriptor op_desc_mask_polygon = {
+	.id = "mask.polygon", .version = 1, .mask_hook = mask_polygon_hook,
+	.log_hook = mask_polygon_log, .description = N_("Draw polygon in mask"),
+	.mem_ratio = 0.0f, .flags = 0,
+	.serialize = mask_polygon_serialize, .deserialize = mask_polygon_deserialize,
 };
 /* invert has no log_hook */
 const op_descriptor op_desc_mask_invert = {
@@ -2090,6 +2175,25 @@ int mask_from_lum_hook(struct generic_mask_args *args) {
 	return retval;
 }
 
+/* Something to draw in is needed: without a mask, an empty one is made to add the
+ * polygon to, and a full one to subtract it from. */
+static int mask_draw_polygon(fits *fit, mask_polygon_data *data) {
+	if (!fit->mask) {
+		if (!fit->rx || !fit->ry ||
+				(data->add ? mask_create_zeroes_like(fit, data->bitdepth)
+				           : mask_create_ones_like(fit, data->bitdepth)))
+			return 1;
+		data->created = TRUE;
+	}
+	UserPolygon poly = { .n_points = data->n_points, .points = data->points };
+	set_poly_in_mask(&poly, fit, data->add);
+	return 0;
+}
+
+int mask_polygon_hook(struct generic_mask_args *args) {
+	return mask_draw_polygon(args->fit, args->user);
+}
+
 int mask_thresh_hook(struct generic_mask_args *args) {
 	mask_thresh_data *data = (mask_thresh_data*) args->user;
 	/* args->fit, not gfit: the mask worker runs hooks on a private snapshot
@@ -2163,6 +2267,11 @@ gchar *mask_from_stars_log(gpointer user, log_hook_detail detail) {
 	mask_from_stars_data *data = (mask_from_stars_data *)user;
 	return g_strdup_printf("Mask from stars: r=%.2f, feather=%.2f, invert=%d, bitdepth=%d",
 	                       data->r, data->feather, data->invert, data->bitdepth);
+}
+
+gchar *mask_polygon_log(gpointer user, log_hook_detail detail) {
+	const mask_polygon_data *data = user;
+	return g_strdup(data->add ? _("Add polygon to image mask") : _("Subtract polygon from image mask"));
 }
 
 gchar *mask_thresh_log(gpointer user, log_hook_detail detail) {

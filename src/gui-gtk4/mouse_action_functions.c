@@ -24,6 +24,8 @@
 #include "algos/photometry.h"
 #include "core/masks.h"
 #include "core/nde/nde_replay.h"
+#include "core/op_descriptors.h"
+#include "core/processing.h"
 #include "core/proto.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
@@ -613,57 +615,42 @@ static gboolean draw_poly_release(mouse_data *data) {
 	return TRUE;
 }
 
-static gboolean mask_add_poly_release(mouse_data *data) {
-	// Parse gui.drawing_polypoints into a Polygon and add it using add_user_polygon
+/* The polygon that was drawn goes in the mask as a step of the history */
+static gboolean mask_poly_release(mouse_data *data, gboolean add) {
 	gui.drawing_polygon = FALSE;
 	*data->mouse_status = MOUSE_ACTION_SELECT_REG_AREA;
 	UserPolygon *poly = create_user_polygon_from_points(gui.drawing_polypoints);
 	// Free and NULL gui.drawing_polypoints
 	g_slist_free_full(gui.drawing_polypoints, free);
-	if (nde_amend_refuses_op(_("Add polygon to image mask"))) {
-		gui.drawing_polypoints = NULL;
-		free_user_polygon(poly);
+	gui.drawing_polypoints = NULL;
+	if (!poly)
+		return TRUE;
+	poly_to_active_layer_coords(poly);
+	mask_polygon_data *user = new_mask_polygon_data(poly, add);
+	free_user_polygon(poly);
+	struct generic_mask_args *args = calloc(1, sizeof(struct generic_mask_args));
+	if (!user || !args) {
+		if (user)
+			destroy_any_args(user);
+		free(args);
 		return TRUE;
 	}
-	preview_op_begin();
-	undo_save_state(gfit, _("Add polygon to image mask"));
-	if (!gfit->mask) { // we need something to add the polygon to, so create a zeroes-like mask
-		mask_create_zeroes_like(gfit, get_default_mask_bitpix());
-	}
-	poly_to_active_layer_coords(poly);
-	set_poly_in_mask(poly, gfit, TRUE);
-	preview_op_end(TRUE);
-	free_user_polygon(poly);
-	gui.drawing_polypoints = NULL;
-	queue_redraw_mask(TRUE); // mask data changed: tints are stale
+	args->fit = gfit;
+	args->op = &op_desc_mask_polygon;
+	args->description = add ? _("Add polygon to image mask") : _("Subtract polygon from image mask");
+	args->user = user;
+	args->max_threads = 1;
+	if (!start_in_new_thread(generic_mask_worker, args))
+		free_generic_mask_args(args);
 	return TRUE;
 }
 
+static gboolean mask_add_poly_release(mouse_data *data) {
+	return mask_poly_release(data, TRUE);
+}
+
 static gboolean mask_clear_poly_release(mouse_data *data) {
-	// Parse gui.drawing_polypoints into a Polygon and add it using add_user_polygon
-	gui.drawing_polygon = FALSE;
-	*data->mouse_status = MOUSE_ACTION_SELECT_REG_AREA;
-	UserPolygon *poly = create_user_polygon_from_points(gui.drawing_polypoints);
-	if (nde_amend_refuses_op(_("Subtract polygon from image mask"))) {
-		g_slist_free_full(gui.drawing_polypoints, free);
-		gui.drawing_polypoints = NULL;
-		free_user_polygon(poly);
-		return TRUE;
-	}
-	preview_op_begin();
-	undo_save_state(gfit, _("Subtract polygon from image mask"));
-	if (!gfit->mask) { // we need somthing to subtract the polygon from, so create a ones-like mask
-		mask_create_ones_like(gfit, get_default_mask_bitpix());
-	}
-	poly_to_active_layer_coords(poly);
-	set_poly_in_mask(poly, gfit, FALSE);
-	preview_op_end(TRUE);
-	free_user_polygon(poly);
-	// Free and NULL gui.drawing_polypoints
-	g_slist_free_full(gui.drawing_polypoints, free);
-	gui.drawing_polypoints = NULL;
-	queue_redraw_mask(TRUE); // mask data changed: tints are stale
-	return TRUE;
+	return mask_poly_release(data, FALSE);
 }
 
 static gboolean sample_mask_color_release(mouse_data *data) {

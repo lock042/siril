@@ -3744,6 +3744,8 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 		}
 
 		case CMD_MASK_UPDATE_POLYGON: {
+			if (refused_during_step_edit(conn, _("Changing the mask"), &success))
+				break;
 			if (payload_length != sizeof(incoming_image_info_t)) {
 				siril_log_debug("Invalid payload length for ADD_USER_POLYGON: %u\n", payload_length);
 				const char* error_msg = _("Invalid payload length");

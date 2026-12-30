@@ -2795,7 +2795,8 @@ gpointer generic_mask_worker(gpointer p) {
 	 * the pin would name a state the op never saw.  Refuse rather than record
 	 * a lie.  A Tier-C replay re-run is exempt: it reproduces an existing
 	 * record and its pin is not re-captured. */
-	if (args->op && (args->op->flags & OP_MASK_FROM_IMAGE)
+	if (args->op && ((args->op->flags & OP_MASK_FROM_IMAGE)
+	                 || (!g_strcmp0(args->op->id, "mask.polygon") && !args->fit->mask))
 	    && args->fit == gfit && !processing_is_reserved_for_replay()
 	    && nde_edit_at_refuses_op(args->description)) {
 		args->retval = 1;
@@ -3128,6 +3129,11 @@ the_end:
 				const char *path = nde_kv_get_str(kv, "operand_path");
 				if (path && *path)
 					from_image = FALSE;
+				g_hash_table_unref(kv);
+			}
+			if (!from_image && params) {
+				GHashTable *kv = nde_kv_parse(params);
+				nde_kv_get_bool(kv, NDE_MASK_KEY_IMAGE_SIZE, &from_image);
 				g_hash_table_unref(kv);
 			}
 			gboolean pin_image = from_image && image_item != 0;

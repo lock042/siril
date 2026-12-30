@@ -101,6 +101,7 @@ OP_DESC(op_desc_mask_from_stars)         /* mask.from_stars */
 OP_DESC(op_desc_mask_invert)             /* mask.invert */
 OP_DESC(op_desc_mask_mtf_autostretch)    /* mask.mtf_autostretch */
 OP_DESC(op_desc_mask_multiply)           /* mask.multiply */
+OP_DESC(op_desc_mask_polygon)            /* mask.polygon */
 OP_DESC(op_desc_mask_threshold)          /* mask.threshold */
 OP_DESC(op_desc_psf_estimate)            /* psf.estimate */
 OP_DESC(op_desc_ssr)                     /* star.ssr */

@@ -57,6 +57,21 @@ typedef struct {
 
 typedef struct {
 	destructor destroy_fn;
+	gboolean add;     /* else subtract */
+	int bitdepth;     /* of the mask, if there is none yet */
+	gboolean created; /* there was none: its size is that of the image */
+	int n_points;
+	point *points;    /* in the coordinates of the image or layer, from the top left */
+} mask_polygon_data;
+
+mask_polygon_data *new_mask_polygon_data(const UserPolygon *poly, gboolean add);
+
+/* In the parameters of a mask operation: the mask got its size from the image, which
+ * is an input of the operation then */
+#define NDE_MASK_KEY_IMAGE_SIZE "image_size"
+
+typedef struct {
+	destructor destroy_fn;
 	float radius;
 } mask_blur_data;
 
@@ -154,6 +169,7 @@ int mask_bitpix_hook(struct generic_mask_args *args);
 int mask_from_color_hook(struct generic_mask_args *args);
 int mask_from_gradient_hook(struct generic_mask_args *args);
 int mask_thresh_hook(struct generic_mask_args *args);
+int mask_polygon_hook(struct generic_mask_args *args);
 
 gchar *mask_from_stars_log(gpointer user, log_hook_detail detail);
 gchar *mask_from_channel_log(gpointer user, log_hook_detail detail);
@@ -165,6 +181,7 @@ gchar *mask_fmul_log(gpointer user, log_hook_detail detail);
 gchar *mask_bitpix_log(gpointer user, log_hook_detail detail);
 gchar *mask_from_color_log(gpointer user, log_hook_detail detail);
 gchar *mask_thresh_log(gpointer user, log_hook_detail detail);
+gchar *mask_polygon_log(gpointer user, log_hook_detail detail);
 
 #ifdef __cplusplus
 }
