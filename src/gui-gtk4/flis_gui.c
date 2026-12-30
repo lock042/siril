@@ -639,7 +639,6 @@ static void on_selection_changed    (GtkSelectionModel *sel, guint pos, guint ni
  * only, invisible for layers), visibility toggle, lock toggle,
  * thumbnail, and name label. */
 #define THUMB_SIZE 32
-#define FLIS_NAME_MAX_CHARS 32   /* flis_layer_props_t::name is [33] */
 
 typedef struct {
 	GtkWidget *row_box;
@@ -1460,7 +1459,7 @@ static void build_property(GtkWidget *box) {
 	/* Name */
 	gtk_grid_attach(GTK_GRID(grid), gtk_label_new(_("Name")), 0, row, 1, 1);
 	g_panel->name_entry = gtk_entry_new();
-	gtk_entry_set_max_length(GTK_ENTRY(g_panel->name_entry), FLIS_NAME_MAX_CHARS);
+	gtk_entry_set_max_length(GTK_ENTRY(g_panel->name_entry), FLIS_NAME_MAX);
 	g_signal_connect(g_panel->name_entry, "changed", G_CALLBACK(on_name_changed), NULL);
 	{
 		/* Escape abandons a rename in progress. */
@@ -4898,13 +4897,13 @@ static void on_selection_changed(GtkSelectionModel *sel, guint pos, guint nitems
 static void on_name_changed(GtkEditable *e, gpointer u) {
 	(void)u;
 	const gboolean full =
-		g_utf8_strlen(gtk_editable_get_text(e), -1) >= FLIS_NAME_MAX_CHARS;
+		strlen(gtk_editable_get_text(e)) >= FLIS_NAME_MAX;   /* bytes */
 	gtk_entry_set_icon_from_icon_name(GTK_ENTRY(e), GTK_ENTRY_ICON_SECONDARY,
 	                                  full ? "dialog-warning-symbolic" : NULL);
 	if (full) {
 		gchar *tip = g_strdup_printf(
 			_("Layer and group names are limited to %d characters"),
-			FLIS_NAME_MAX_CHARS);
+			FLIS_NAME_MAX);
 		gtk_entry_set_icon_tooltip_text(GTK_ENTRY(e), GTK_ENTRY_ICON_SECONDARY, tip);
 		g_free(tip);
 	}
@@ -4952,6 +4951,10 @@ static void on_name_activate(GtkEntry *e, gpointer u) {
 	}
 	if (!g_strcmp0(txt, cur ? cur : ""))
 		return;
+	if (flis_name_refused(txt)) {
+		gtk_editable_set_text(GTK_EDITABLE(e), cur ? cur : "");
+		return;
+	}
 	struct op_payload *op = g_new0(struct op_payload, 1);
 	op->destroy_fn = op_payload_free;
 	op->target_id = g_panel->selected_item_id;
