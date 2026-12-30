@@ -4489,6 +4489,12 @@ static void op_payload_free(gpointer p) {
 static int apply_layer_prop(struct op_payload *op, flis_layer_t *lay) {
 	if (!lay) return 1;
 	switch (op->kind) {
+		case OP_SET_NAME:    return flis_layer_set_name(lay, op->str_v);
+		case OP_SET_LMASK_ACTIVE:
+			if (!lay->lmask) return 1;
+			lay->lmask_active = op->bool_v;
+			flis_layer_touch_modified(lay);
+			return 0;
 		case OP_SET_VISIBLE: return flis_layer_set_visible(lay, op->bool_v);
 		case OP_SET_LOCKED:  return flis_layer_set_locked(lay, op->bool_v);
 		case OP_SET_BLEND:   return flis_layer_set_blend_mode(lay, op->blend_v);
@@ -4540,6 +4546,49 @@ static gint64 capture_layer_prop(struct op_payload *op, gint item_id) {
 	}
 }
 
+/* A PROPERTY op on all its layers: one undo entry, if something changed, and one
+ * record per layer. */
+static int layer_props_hook(struct op_payload *op, const char *desc) {
+	GSList *targets = NULL;
+	for (guint i = 0; i <= (op->extra_ids ? op->extra_ids->len : 0); i++) {
+		const gint id = i ? g_array_index(op->extra_ids, gint, i - 1) : op->target_id;
+		flis_layer_t *lay = flis_layer_get_by_id(id);
+		if (lay)
+			targets = g_slist_append(targets, lay);
+		else
+			siril_log_warning(_("FLIS: layer id %d vanished — property not applied\n"), id);
+	}
+	if (!targets)
+		return 1;
+	historic *undo = NULL;
+	if (undo_prepare_flis_layers(targets, NULL, 0, desc, &undo))
+		siril_log_warning(_("%s: could not save undo state\n"), desc);
+	int rc = 0;
+	guint changes = 0;
+	for (GSList *l = targets; l; l = l->next) {
+		flis_layer_t *lay = (flis_layer_t *)l->data;
+		flis_layer_props_t pre;
+		flis_layer_capture_props(lay, &pre);
+		if (apply_layer_prop(op, lay)) {
+			rc = 1;
+			continue;
+		}
+		const guint changed = undo_props_changed(&pre, lay);
+		if (changed)
+			capture_layer_prop(op, lay->item_id);
+		changes |= changed;
+	}
+	g_slist_free(targets);
+	if (changes) {
+		undo_drop_redo();
+		undo_prepared_set_changes(undo, changes);
+		undo_commit_recorded(undo);
+	} else {
+		undo_discard(undo);
+	}
+	return rc;
+}
+
 static int op_hook(struct generic_layer_args *args) {
 	struct op_payload *op = (struct op_payload *)args->user;
 	const gboolean is_group_op =
@@ -4573,19 +4622,20 @@ static int op_hook(struct generic_layer_args *args) {
 
 	int rc;
 	switch (op->kind) {
-		case OP_SET_VISIBLE:  rc = lay ? flis_layer_set_visible (lay, op->bool_v) : 1; break;
-		case OP_SET_LOCKED:   rc = lay ? flis_layer_set_locked  (lay, op->bool_v) : 1; break;
-		case OP_SET_NAME:     rc = lay ? flis_layer_set_name    (lay, op->str_v) : 1; break;
-		case OP_SET_BLEND:    rc = lay ? flis_layer_set_blend_mode(lay, op->blend_v) : 1; break;
-		case OP_SET_OPACITY:  rc = lay ? flis_layer_set_opacity (lay, op->float_v) : 1; break;
-		case OP_SET_TINT:     rc = lay ? flis_layer_set_tint    (lay, op->r, op->g, op->b) : 1; break;
-		case OP_CLEAR_TINT:   rc = lay ? flis_layer_clear_tint(lay) : 1; break;
+		case OP_SET_VISIBLE:
+		case OP_SET_LOCKED:
+		case OP_SET_NAME:
+		case OP_SET_BLEND:
+		case OP_SET_OPACITY:
+		case OP_SET_TINT:
+		case OP_CLEAR_TINT:
 		case OP_SET_LMASK_ACTIVE:
-			if (!lay || !lay->lmask) { rc = 1; break; }
-			lay->lmask_active = op->bool_v;
-			flis_layer_touch_modified(lay);
-			rc = 0; break;
-		case OP_UNGROUP:      rc = lay ? flis_layer_set_group(lay, 0) : 1; break;
+			rc = layer_props_hook(op, args->description); break;
+		case OP_UNGROUP:
+			if (lay && lay->group_id == 0) { rc = 0; break; }
+			rc = lay ? flis_layer_set_group(lay, 0) : 1;
+			if (!rc) undo_changed_without(args->description);
+			break;
 		case OP_GROUP_SET_VISIBLE: rc = grp ? flis_group_set_visible(grp, op->bool_v) : 1; break;
 		case OP_GROUP_SET_NAME:    rc = grp ? flis_group_set_name(grp, op->str_v)    : 1; break;
 		case OP_GROUP_SET_BLEND:   rc = grp ? flis_group_set_blend_mode(grp, op->blend_v) : 1; break;
@@ -4601,8 +4651,11 @@ static int op_hook(struct generic_layer_args *args) {
 				lay = flis_active_layer();
 			}
 			if (!lay) { rc = 1; break; }
+			const gint src_id = lay->item_id;
 			flis_layer_t *dup = flis_layer_duplicate(lay);
 			op->dup_item_id = dup ? dup->item_id : 0;
+			if (dup)
+				undo_forget_layer(src_id);	/* the copy is explained by its steps */
 			rc = dup ? 0 : 1; break;
 		}
 		case OP_LAYER_MOVE_UP:   rc = lay ? flis_layer_move_up(lay)   : 1; break;
@@ -4619,57 +4672,16 @@ static int op_hook(struct generic_layer_args *args) {
 	 * in the backend; the rest are display attributes not recorded
 	 * (tint joined the recorded compositing set alongside
 	 * visibility/blend/opacity — sketch §13.2 as extended).
-	 *
-	 * Undo coupling for the three property commits: dispatch_op saved a
-	 * props-only undo entry BEFORE the worker ran (gated on !com.script), so
-	 * by now that entry is on top of the undo stack.  Couple it here with the
-	 * same !com.script guard the undo save used (undo_save_flis_layer_props
-	 * returns 0 WITHOUT pushing when com.script — sketch §13.3), mirroring
-	 * generic_image_worker's post-hook tagging from the worker thread. */
+	 * layer_props_hook() records what it changes. */
 	if (rc == 0) {
 		switch (op->kind) {
-			case OP_SET_OPACITY:
-			case OP_SET_BLEND:
-			case OP_SET_VISIBLE:
-			case OP_SET_LOCKED:
-			case OP_SET_TINT:
-			case OP_CLEAR_TINT: {
-				/* Property kinds: capture the primary, then apply + capture
-				 * the multi-select extras in this same worker op.  One
-				 * compound undo entry (saved by dispatch_op) covers the
-				 * whole selection — couple it to the full record range. */
-				gint64 first_rid = capture_layer_prop(op, op->target_id);
-				gint64 last_rid  = first_rid;
-				if (op->extra_ids) {
-					for (guint i = 0; i < op->extra_ids->len; i++) {
-						gint id = g_array_index(op->extra_ids, gint, i);
-						flis_layer_t *l2 = flis_layer_get_by_id(id);
-						if (!l2) {
-							siril_log_warning(_("FLIS: layer id %d vanished — property not applied\n"), id);
-							continue;
-						}
-						if (apply_layer_prop(op, l2)) {
-							rc = 1;
-							continue;
-						}
-						gint64 rid = capture_layer_prop(op, id);
-						if (rid > 0) {
-							if (!first_rid)
-								first_rid = rid;
-							last_rid = rid;
-						}
-					}
-				}
-				if (!com.script && first_rid)
-					undo_tag_top_nde_record_range(first_rid, last_rid);
-				break;
-			}
 			case OP_LAYER_DUPLICATE: {
 				GString *kv = nde_kv_start();
 				nde_kv_add_str(kv, "name", "");
 				nde_kv_add_int(kv, "src_item", op->target_id);
 				nde_capture_structural("layer.duplicate", NDE_SCOPE_DOCUMENT,
 				                       op->dup_item_id, nde_kv_end(kv), _("Duplicate layer"));
+				undo_changed_without(args->description);
 				break;
 			}
 			case OP_LAYER_REMOVE: {
@@ -4677,8 +4689,20 @@ static int op_hook(struct generic_layer_args *args) {
 				nde_kv_add_str(kv, "name", removed_name ? removed_name : "");
 				nde_capture_structural("layer.remove", NDE_SCOPE_DOCUMENT,
 				                       op->target_id, nde_kv_end(kv), _("Remove layer"));
+				undo_changed_without(args->description);
 				break;
 			}
+			case OP_GROUP_SET_VISIBLE:
+			case OP_GROUP_SET_NAME:
+			case OP_GROUP_SET_BLEND:
+			case OP_GROUP_SET_OPACITY:
+				/* No group-props undo record type exists yet; until then, at
+				 * least tell the user instead of silently doing nothing on
+				 * Ctrl-Z. */
+				undo_drop_redo();
+				if (!com.script)
+					siril_log_message(_("Note: group property changes cannot be undone yet\n"));
+				break;
 			default: break;
 		}
 	}
@@ -4688,63 +4712,6 @@ static int op_hook(struct generic_layer_args *args) {
 
 static void dispatch_op(struct op_payload *op, const char *desc,
                          int invalidate_flags) {
-	/* Before the undo entry is saved */
-	if (nde_amend_refuses_op(desc)) {
-		/* a new opacity was shown already */
-		gui_iface.flis_display_invalidate(invalidate_flags, op->target_id);
-		flis_drag_tick_refresh();
-		op_payload_free(op);
-		flis_gui_update_from_idle();   /* show the unchanged value again */
-		return;
-	}
-	/* §C.1a: save undo BEFORE the mutation runs.  Pure-property layer
-	 * ops use the props-only undo entry (no swap file, just a
-	 * snapshot of the layer's pre-change props).  The undo function
-	 * already short-circuits when com.script is set, so headless and
-	 * Python script runs see no undo as designed.  Group property
-	 * ops and structural ops (remove / duplicate / move) are not
-	 * undoable here yet — TODO follow-up. */
-	switch (op->kind) {
-		case OP_SET_VISIBLE:
-		case OP_SET_LOCKED:
-		case OP_SET_NAME:
-		case OP_SET_BLEND:
-		case OP_SET_OPACITY:
-		case OP_SET_TINT:
-		case OP_CLEAR_TINT:
-		case OP_SET_LMASK_ACTIVE: {
-			flis_layer_t *lay = flis_layer_get_by_id(op->target_id);
-			if (lay && op->extra_ids && op->extra_ids->len > 0) {
-				/* Multi-select: one compound props entry covering the
-				 * whole selection, so a single Ctrl-Z reverts it. */
-				GSList *targets = g_slist_append(NULL, lay);
-				for (guint i = 0; i < op->extra_ids->len; i++) {
-					flis_layer_t *l2 = flis_layer_get_by_id(
-							g_array_index(op->extra_ids, gint, i));
-					if (l2) targets = g_slist_append(targets, l2);
-				}
-				undo_save_flis_multi_layer_props(targets, "%s",
-				                                 desc ? desc : "Layer op");
-				g_slist_free(targets);
-			} else if (lay) {
-				undo_save_flis_layer_props(lay, desc ? desc : "Layer op");
-			}
-			break;
-		}
-		case OP_GROUP_SET_VISIBLE:
-		case OP_GROUP_SET_NAME:
-		case OP_GROUP_SET_BLEND:
-		case OP_GROUP_SET_OPACITY:
-			/* No group-props undo record type exists yet (TODO above);
-			 * until then, at least tell the user instead of silently
-			 * doing nothing on Ctrl-Z. */
-			if (!com.script)
-				siril_log_message(_("Note: group property changes cannot be undone yet\n"));
-			break;
-		default:
-			break;
-	}
-
 	struct generic_layer_args *args = calloc(1, sizeof(*args));
 	args->layer        = NULL;     /* hook resolves layer from op->target_id */
 	args->layer_hook   = op_hook;
@@ -4753,8 +4720,14 @@ static void dispatch_op(struct op_payload *op, const char *desc,
 	args->verbose      = FALSE;
 	args->invalidate_flags   = invalidate_flags;
 	args->invalidate_item_id = op->target_id;
-	if (!start_in_new_thread(generic_layer_worker, args))
-		free_generic_layer_args(args);   /* busy refusal: nothing ran */
+	if (nde_amend_refuses_op(desc) || !start_in_new_thread(generic_layer_worker, args)) {
+		/* nothing ran: show the unchanged value again, in the image too where
+		 * a new opacity was shown already */
+		gui_iface.flis_display_invalidate(invalidate_flags, op->target_id);
+		flis_drag_tick_refresh();
+		flis_gui_update_from_idle();
+		free_generic_layer_args(args);
+	}
 }
 
 /* Fill op->target_id (and extra_ids for a multi-selection) with the LAYER
