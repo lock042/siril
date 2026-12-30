@@ -432,6 +432,8 @@ int open_single_image_internal(const char* filename) {
  * image, gfit->
  */
 int open_single_image(const char* filename) {
+	if (processing_script_refuses(_("Opening an image")))
+		return 1;
 	/* Check we aren't running a processing thread otherwise it will clobber gfit
 	 * when it finishes and cause a segfault.
 	 */

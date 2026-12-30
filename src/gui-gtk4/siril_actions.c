@@ -139,6 +139,8 @@ void script_pythondebug_change_state(GSimpleAction *action, GVariant *state, gpo
 }
 
 gboolean undo_redo_refused(void) {
+	if (processing_script_refuses(_("Undo or redo")))
+		return TRUE;
 	/* The restore path rewrites gfit — and for a FLIS, layer payloads
 	 * without the stack lock (documented-benign case (d) in
 	 * image_format_flis.c) — so it must not race a running job. */
@@ -196,7 +198,8 @@ void preferences_action_activate(GSimpleAction *action, GVariant *parameter, gpo
 }
 
 void close_action_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
-	process_close(0);
+	if (!processing_script_refuses(_("Closing the image")))
+		process_close(0);
 }
 
 void updates_action_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
@@ -984,6 +987,8 @@ void fft_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data
 }
 
 void rgb_compositing_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
+	if (processing_script_refuses(_("Closing the image")))
+		return;
 	if (single_image_is_loaded() && gui_iface.confirm_dialog(_("Close current image?"), _("Opening the RGB Composition dialog will close the current image without saving. Are you sure?"), _("Yes"))) {
 		close_single_image();
 	}
@@ -992,6 +997,8 @@ void rgb_compositing_activate(GSimpleAction *action, GVariant *parameter, gpoint
 }
 
 void star_remix_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
+	if (processing_script_refuses(_("Closing the image")))
+		return;
 	if (single_image_is_loaded() && gui_iface.confirm_dialog(_("Close current image?"), _("Opening the Star Recomposition dialog will close the current image without saving. Are you sure?"), _("Yes"))) {
 		close_single_image();
 	}

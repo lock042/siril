@@ -46,6 +46,9 @@ static void process_dropped_filename(gchar *filename) {
 	if (g_ascii_strncasecmp(src_ext, "seq", 4) != 0 && get_type_for_extension(src_ext) == TYPEUNDEF)
 		return;
 
+	if (processing_script_refuses(_("Opening an image")))
+		return;
+
 	if (single_image_is_loaded() || sequence_is_loaded()) {
 		if (!siril_confirm_dialog(_("An image (or sequence) is already loaded"),
 				_("Are you sure you want to close everything and open the new image?"), _("Open")))

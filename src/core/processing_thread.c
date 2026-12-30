@@ -441,6 +441,8 @@ gboolean processing_submit_job(ProcessingFunc func, gpointer data) {
     * (background submissions from the replay's own conductor / launched script
     * pass through) added with the replay conductor.
     */
+    if (processing_script_refuses(NULL))
+        return FALSE;
     if (g_main_context_is_owner(g_main_context_default())) {
         g_mutex_lock(&queue_mutex);
         gboolean reserved = (slot_owner != SLOT_FREE);
@@ -648,6 +650,19 @@ void python_releases_thread(void) {
         gui_iface.preview_op_end(TRUE);
         gui_iface.set_busy(FALSE);
     }
+}
+
+/* The user is who asks if no script is behind the calling thread.  A thread that
+ * may wait is not refused here, it waits for its turn when it submits its job. */
+gboolean processing_script_refuses(const char *what) {
+    if (processing_in_worker_thread() || processing_origin() ||
+        !g_main_context_is_owner(g_main_context_default()) ||
+        !processing_is_reserved_for_python())
+        return FALSE;
+    siril_log_error(_("%s cannot be done while a script is using the image: "
+                      "wait until the script has finished with it, or stop the script\n"),
+                    what ? what : _("This operation"));
+    return TRUE;
 }
 
 gboolean processing_is_reserved_for_python(void) {

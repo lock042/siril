@@ -565,7 +565,12 @@ static gboolean flis_drag_layer_release(mouse_data *data) {
 	args->description        = g_strdup(_("Drag layer to new canvas position"));
 	args->invalidate_flags   = FLIS_INV_STACK;
 	args->invalidate_item_id = lay->item_id;
-	start_in_new_thread(generic_layer_worker, args);
+	if (!start_in_new_thread(generic_layer_worker, args)) {
+		free_generic_layer_args(args);
+		/* the layer is back at its place */
+		gui_iface.flis_display_invalidate(FLIS_INV_STACK, lay->item_id);
+		redraw(REDRAW_ALL);
+	}
 	return TRUE;
 }
 
@@ -782,7 +787,7 @@ gboolean main_action_click(mouse_data *data) {
 		 * and is draggable. */
 		if (is_current_image_flis() && com.uniq && com.uniq->layers) {
 			flis_layer_t *act = flis_active_layer();
-			if (act) {
+			if (act && !processing_script_refuses(_("Moving a layer"))) {
 				gui.flis_drag_layer_id      = act->item_id;
 				gui.flis_drag_start_image   = data->evpos;
 				gui.flis_drag_start_layer.x = act->position_x;
@@ -1163,7 +1168,8 @@ mouse_function_metadata undo_on_click_action = { undo_on_click,
 
 gboolean undo_on_click(mouse_data *data) {
 	set_cursor_waiting(TRUE);
-	undo_display_data(UNDO);
+	if (!undo_redo_refused())
+		undo_display_data(UNDO);
 	set_cursor_waiting(FALSE);
 	return TRUE;
 }
@@ -1173,7 +1179,8 @@ mouse_function_metadata redo_on_click_action = { redo_on_click,
 
 gboolean redo_on_click(mouse_data *data) {
 	set_cursor_waiting(TRUE);
-	undo_display_data(REDO);
+	if (!undo_redo_refused())
+		undo_display_data(REDO);
 	set_cursor_waiting(FALSE);
 	return TRUE;
 }
@@ -1319,7 +1326,8 @@ gboolean scroll_traverses_sequence(scroll_data *data) {
 		idx = com.seq.current - (com.seq.current> 0 ? 1 : 0);
 		seq_accumulator = 0.0;
 	}
-	if (idx >= 0 && idx < com.seq.number) {
+	if (idx >= 0 && idx < com.seq.number
+			&& !processing_script_refuses(_("Showing another image of the sequence"))) {
 		int retval = seq_load_image_or_ref(&com.seq, idx);
 		if (retval && retval != FITS_IS_FLIS) {
 			siril_log_error(_("Error: image load failed, reloading reference image!\n"));

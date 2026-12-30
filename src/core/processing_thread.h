@@ -156,6 +156,12 @@ gboolean processing_current_job_from_python (void);
 int  claim_thread_for_python (void);
 void python_releases_thread  (void);
 gboolean processing_is_reserved_for_python(void);
+/* While a script has claimed the thread (image_lock()), nobody else may change or
+ * replace the image.  Everything that the user can do to it asks this first, before
+ * anything is changed or an undo state is saved: TRUE means that it is refused, and
+ * that the user has been told.  @what is the name of the action, or NULL.
+ * It is always FALSE for what the script does itself and for other scripts. */
+gboolean processing_script_refuses(const char *what);
 
 /* --------------------------------------------------------------------------
  * NDE replay reservation

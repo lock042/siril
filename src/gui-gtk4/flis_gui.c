@@ -4690,6 +4690,9 @@ static void dispatch_op(struct op_payload *op, const char *desc,
                          int invalidate_flags) {
 	/* Before the undo entry is saved */
 	if (nde_amend_refuses_op(desc)) {
+		/* a new opacity was shown already */
+		gui_iface.flis_display_invalidate(invalidate_flags, op->target_id);
+		flis_drag_tick_refresh();
 		op_payload_free(op);
 		flis_gui_update_from_idle();   /* show the unchanged value again */
 		return;
@@ -4840,9 +4843,21 @@ static void on_group_expander_clicked(GtkButton *btn, gpointer u) {
 	refresh_panel();
 }
 
+static gboolean show_active_layer_row(gpointer p) {
+	(void)p;
+	if (g_panel)
+		refresh_panel();   /* the selected row follows the active layer */
+	return G_SOURCE_REMOVE;
+}
+
 static void on_selection_changed(GtkSelectionModel *sel, guint pos, guint nitems, gpointer u) {
 	(void)sel; (void)pos; (void)nitems; (void)u;
 	if (g_panel && g_panel->refreshing) return;
+	flis_layer_t *wanted = current_selected_layer();
+	if (wanted && wanted != flis_active_layer() && processing_script_refuses(_("Selecting another layer"))) {
+		g_idle_add(show_active_layer_row, NULL);
+		return;
+	}
 	/* An opacity edit still settling belongs to the outgoing item:
 	 * commit it now rather than lose it. */
 	opacity_commit(TRUE);
@@ -5177,6 +5192,16 @@ static gboolean on_opacity_scale_event(GtkEventControllerLegacy *c, GdkEvent *ev
 static void on_opacity_changed(GtkAdjustment *adj, gpointer u) {
 	(void)u;
 	if (!g_panel || g_panel->refreshing) return;
+	/* Before the layer shows the new value.  Told once while the slider is held. */
+	static gboolean told = FALSE;
+	if (processing_is_reserved_for_python()) {
+		if (!told)
+			processing_script_refuses(_("Changing the opacity"));
+		told = opacity_scale_pressed;
+		flis_gui_update_from_idle();
+		return;
+	}
+	told = FALSE;
 	if (g_panel->selected_kind == FLIS_SEL_MULTI) {
 		/* No live preview across a multi-selection — the value is applied
 		 * to every selected layer when the edit settles. */

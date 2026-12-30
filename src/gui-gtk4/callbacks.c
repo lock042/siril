@@ -646,6 +646,10 @@ void on_popover_menu_item_clicked(GtkButton *button, gpointer user_data) {
 
 void on_mask_enable_toggled(GtkCheckButton *button, gpointer user_data) {
 	gboolean state = siril_toggle_get_active(GTK_WIDGET(button));
+	if (state != gfit->mask_active && processing_script_refuses(_("Switching the mask"))) {
+		siril_toggle_set_active(GTK_WIDGET(button), gfit->mask_active);
+		return;
+	}
 	gfit->mask_active = state;
 	if (com.pref.gui.mask_tints_vports) {
 		notify_gfit_data_modified();
@@ -1468,6 +1472,10 @@ void display_filename() {
 }
 
 void on_precision_item_toggled(GtkCheckButton *checkmenuitem, gpointer user_data) {
+	if (processing_script_refuses(_("Changing the precision"))) {
+		gui_function(set_precision_switch, NULL);
+		return;
+	}
 	if (!single_image_is_loaded()) {
 		siril_message_dialog(GTK_MESSAGE_WARNING, _("Cannot convert a sequence file"),
 				_("A sequence file cannot be converted to 32 bits. This operation can only be done on a single file."));
@@ -2233,8 +2241,12 @@ void update_sampling_in_information() {
 	else gtk_label_set_text(sampling_label, _("unknown"));
 }
 
+/* The widgets of the Information window are changing because the image did */
+static gboolean information_is_updated = FALSE;
+
 /* update the Information window from gfit */
 void set_GUI_CAMERA() {
+	information_is_updated = TRUE;
 	/* information will be taken from gfit or from the preferences and overwritten in
 	 * gfit by the callbacks */
 	char buf[20];
@@ -2277,6 +2289,7 @@ void set_GUI_CAMERA() {
 
 	siril_toggle_set_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("toggleButtonUnbinned"))), com.pref.binning_update);
 	//siril_toggle_set_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("saveinfo_toggle"))), com.pref.astrometry.update_default_scale);
+	information_is_updated = FALSE;
 }
 
 /* Phase 20 / 8B: GTK4 GtkDropTarget no longer uses GtkTargetEntry; the
@@ -3131,7 +3144,23 @@ void on_cosmEnabledCheck_toggled(GtkCheckButton *button, gpointer user_data) {
 	gtk_widget_set_sensitive(cc_frame_bad_pixel_map, is_active);
 }
 
+static gboolean show_image_information(gpointer user_data) {
+	set_GUI_CAMERA();
+	return G_SOURCE_REMOVE;
+}
+
+/* The user has changed a value of the image, which is shown again if a script uses
+ * the image */
+static gboolean information_change_refused(void) {
+	if (information_is_updated || !processing_script_refuses(_("Changing the image information")))
+		return FALSE;
+	g_idle_add(show_image_information, NULL);
+	return TRUE;
+}
+
 void on_focal_entry_changed(GtkEditable *editable, gpointer user_data) {
+	if (information_change_refused())
+		return;
 	const gchar* focal_entry = gtk_editable_get_text(GTK_EDITABLE(editable));
 	gfit->keywords.focal_length = g_ascii_strtod(focal_entry, NULL);
 	update_sampling_in_information();
@@ -3139,6 +3168,8 @@ void on_focal_entry_changed(GtkEditable *editable, gpointer user_data) {
 }
 
 void on_pitchX_entry_changed(GtkEditable *editable, gpointer user_data) {
+	if (information_change_refused())
+		return;
 	const gchar* pitchX_entry = gtk_editable_get_text(GTK_EDITABLE(editable));
 	gfit->keywords.pixel_size_x = (float) g_ascii_strtod(pitchX_entry, NULL);
 	update_sampling_in_information();
@@ -3146,6 +3177,8 @@ void on_pitchX_entry_changed(GtkEditable *editable, gpointer user_data) {
 }
 
 void on_pitchY_entry_changed(GtkEditable *editable, gpointer user_data) {
+	if (information_change_refused())
+		return;
 	const gchar* pitchY_entry = gtk_editable_get_text(GTK_EDITABLE(editable));
 	gfit->keywords.pixel_size_y = (float) g_ascii_strtod(pitchY_entry, NULL);
 	update_sampling_in_information();
@@ -3153,6 +3186,8 @@ void on_pitchY_entry_changed(GtkEditable *editable, gpointer user_data) {
 }
 
 void on_combobinning_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
+	if (information_change_refused())
+		return;
 	GtkDropDown *box = GTK_DROP_DOWN(obj);
 	(void)pspec;
 	gint index = gtk_drop_down_get_selected(box);
@@ -3482,10 +3517,35 @@ void on_min_entry_changed(GtkEditable *editable, gpointer user_data) {
 	}
 }
 
+/* Selects the sequence that is loaded, or "(None)", without loading anything */
+static void show_loaded_sequence(GtkDropDown *combo) {
+	GListModel *m = gtk_drop_down_get_model(combo);
+	guint found = 0;
+	for (guint i = 0; m && sequence_is_loaded() && i < g_list_model_get_n_items(m); i++) {
+		GtkStringObject *so = g_list_model_get_item(m, i);
+		gchar *with_ext = g_strdup_printf("%s.seq", com.seq.seqname);
+		const char *s = gtk_string_object_get_string(so);
+		if (!g_strcmp0(s, com.seq.seqname) || !g_strcmp0(s, with_ext))
+			found = i;
+		g_free(with_ext);
+		g_object_unref(so);
+	}
+	g_signal_handlers_block_by_func(combo, on_seqproc_entry_changed, NULL);
+	gtk_drop_down_set_selected(combo, found);
+	g_signal_handlers_unblock_by_func(combo, on_seqproc_entry_changed, NULL);
+}
+
 void on_seqproc_entry_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
 	GtkDropDown *widget = GTK_DROP_DOWN(obj);
 	(void)pspec;
 	gchar *name = siril_drop_down_get_active_text(GTK_DROP_DOWN(widget));
+	/* Only what the user chooses replaces the image */
+	const gboolean replaces = name && name[0] != '\0' && (strcmp(name, siril_seqlist_none_text()) || sequence_is_loaded());
+	if (replaces && processing_script_refuses(_("Opening a sequence"))) {
+		show_loaded_sequence(widget);
+		g_free(name);
+		return;
+	}
 	if (name && !strcmp(name, siril_seqlist_none_text())) {
 		/* user picked the "(None)" entry: close the currently loaded sequence
 		 * (no-op if none is loaded). close_sequence() will set the drop-down

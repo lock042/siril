@@ -1472,10 +1472,9 @@ int undo_display_data(int dir) {
 
 /* These run in the GTK thread for the script @user_data (processing_origin()) */
 static gboolean undo_for_script(gpointer script, int dir, const char *what) {
-	if (nde_amend_refuses_op(what))
-		return FALSE;
 	processing_mark_python_comm_thread_of(script);
-	undo_display_data(dir);
+	if (!nde_amend_refuses_op(what))
+		undo_display_data(dir);
 	processing_mark_python_comm_thread_of(NULL);
 	return FALSE;
 }

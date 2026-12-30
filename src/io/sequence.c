@@ -907,6 +907,10 @@ int seq_load_image(sequence *seq, int index, gboolean load_it) {
  * back reloading the reference image, except for a FLIS, the image that was displayed
  * still is. */
 int seq_load_image_or_ref(sequence *seq, int index) {
+	if (processing_script_refuses(_("Showing another image of the sequence"))) {
+		gui_iface.on_sequence_frame_refused(index);
+		return 1;
+	}
 	int retval = seq_load_image(seq, index, TRUE);
 	if (retval && retval != FITS_IS_FLIS) {
 		int reference;

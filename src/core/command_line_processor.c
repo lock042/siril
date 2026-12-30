@@ -161,6 +161,15 @@ static gboolean flis_command_changes_document(const char *name) {
 	return TRUE;
 }
 
+/* Commands that replace the image, or change it without a job */
+static gboolean command_changes_image_itself(const char *name) {
+	static const char *names[] = { "close", "load", "load_seq", "new", "setref", "update_key" };
+	for (int i = 0; i < G_N_ELEMENTS(names); i++)
+		if (!strcmp(name, names[i]))
+			return TRUE;
+	return flis_command_changes_document(name);
+}
+
 /* Commands that read the image to write it to a file, or change something of it
  * without one of the generic workers, which do this themselves. */
 static gboolean command_needs_image_without_preview(const char *name) {
@@ -238,6 +247,10 @@ int execute_command(int wordnb) {
 			return CMD_NOT_FOR_MONO;
 		}
 	}
+
+	/* the other commands are refused, or wait, when they submit their job */
+	if (command_changes_image_itself(commands[i].name) && processing_script_refuses(commands[i].name))
+		return CMD_GENERIC_ERROR;
 
 	/* the generic workers refuse for the other commands */
 	if (flis_command_changes_document(commands[i].name) && nde_amend_refuses_op(commands[i].name))

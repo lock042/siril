@@ -407,6 +407,8 @@ static gpointer threaded_open_worker(gpointer p) {
  * there), otherwise the synchronous open_single_image() return code — so the
  * caller can still honour OPEN_IMAGE_CANCEL.  Takes its own copy of `path`. */
 static int open_image_threaded(const char *path) {
+	if (processing_script_refuses(_("Opening an image")))
+		return 1;
 	set_cursor_waiting(TRUE);
 	/* Sequences load gfit/com.seq directly and aren't handled by the
 	 * decode-into-a-local-fits worker; open them synchronously on the main

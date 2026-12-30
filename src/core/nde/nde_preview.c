@@ -124,6 +124,8 @@ static gboolean replay_conductor_try_start(GThreadFunc fn, gpointer data) {
 static gboolean replay_conductor_start(GThreadFunc fn, gpointer data) {
 	if (replay_conductor_try_start(fn, data))
 		return TRUE;
+	if (processing_script_refuses(_("Changing the edit history")))
+		return FALSE;
 	siril_log_error(_("The processing thread is busy; try again when the "
 	                  "current operation has finished\n"));
 	return FALSE;
@@ -1365,6 +1367,8 @@ gboolean nde_edit_at_refuses_op(const char *what) {
 gboolean nde_amend_refuses_op(const char *what) {
 	if (processing_is_reserved_for_replay())
 		return FALSE;
+	if (processing_script_refuses(what))
+		return TRUE;
 	g_mutex_lock(&apv_mutex);
 	gboolean open = apv.active && !apv.insert;
 	g_mutex_unlock(&apv_mutex);

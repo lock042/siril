@@ -859,7 +859,7 @@ static void apply_drag_motion(const drawingarea_ctx *c) {
 		gui.display_offset.y += delta.y;
 		adjust_vport_size_to_image();
 		redraw(REDRAW_OVERLAY);
-		} else if (gui.flis_layer_dragging) {
+		} else if (gui.flis_layer_dragging && !processing_is_reserved_for_python()) {
 			/* Use evpos (unclamped image-space cursor) so dragging
 			 * past the canvas edge keeps producing meaningful deltas;
 			 * FLIS layers can sit at negative or canvas-overflow
