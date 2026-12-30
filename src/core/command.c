@@ -1089,9 +1089,7 @@ static gpointer rebayer_cmd_worker(gpointer p) {
 	 * glibc, a hard hang where the platform has no such check — after which
 	 * the unlock paired with it releases the lock taken HERE, leaving the
 	 * swap below running unguarded and the final unlock with nothing to
-	 * release.  The close also replaces the struct the lock lives in when a
-	 * FLIS document is open, so the lock has to be taken afterwards, on the
-	 * gfit the copy actually goes into. */
+	 * release. */
 	gui_iface.set_suppress_redraws(TRUE);
 	close_single_image();
 	g_rw_lock_writer_lock(&gfit->rwlock);
@@ -8163,10 +8161,15 @@ int process_new(int nb){
 	close_single_image();
 	close_sequence(FALSE);
 
-	fits *fit = gfit;
-	if (new_fit_image(&fit, width, height, layers, DATA_FLOAT))
+	fits *fit = NULL;
+	if (new_fit_image(&fit, width, height, layers, DATA_FLOAT)) {
+		free(filename);
 		return CMD_GENERIC_ERROR;
-	memset(gfit->fdata, 0, width * height * layers * sizeof(float));
+	}
+	memset(fit->fdata, 0, width * height * layers * sizeof(float));
+	swap_into_gfit(fit);
+	clearfits(fit);
+	free(fit);
 
 	com.seq.current = UNRELATED_IMAGE;
 	create_uniq_from_gfit(filename, FALSE, "generated");

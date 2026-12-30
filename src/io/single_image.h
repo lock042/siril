@@ -15,8 +15,9 @@ void free_image_data();
  * too, leaving no image loaded.
  *
  * They take neither gfit's lock nor wait for the display, so they may be
- * called with gfit's writer lock held; but if the image has layers, the caller
- * must have suppressed redraws and drained the tile workers. */
+ * called with gfit's writer lock held; but they take the lock of the layer
+ * stack, and if the image has layers, the caller must have suppressed redraws
+ * and drained the tile workers. */
 void reset_current_single(void);
 void release_current_single(void);
 /**
@@ -51,6 +52,9 @@ gboolean single_image_path_is_sequence(const char *filename);
 gboolean single_image_path_is_flis(const char *filename);
 fits *read_new_single_image(const char *filename, char **realname_out, int *retval);
 int install_new_single_image(fits *newfit, char *realname);
+/* Exchange everything but the locks of gfit and @src.  The caller must hold no
+ * lock of gfit or of the layer stack. */
+void swap_into_gfit(fits *src);
 gboolean open_single_image_from_gfit(gpointer user_data);
 gboolean update_single_image_from_gfit(gpointer user_data);
 int image_find_minmax(fits *fit);

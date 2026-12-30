@@ -1668,8 +1668,8 @@ void flis_free_layers(single *uniq) {
      * cannot honour it and retiring the active layer's fits would hit the
      * guard and leak the buffer instead.  NULL is the honest answer; the
      * caller installs a valid gfit before anything dereferences it again
-     * (close_single_image allocates a fresh empty fits, load_flis repoints via
-     * uniq_set_active_layer once the new stack is in place).
+     * (load_flis repoints via uniq_set_active_layer once the new stack is in
+     * place; reset_current_single keeps gfit out of this).
      *
      * Atomic for the same reason as the store in uniq_set_active_layer: gfit
      * is read off other threads.  It is not a synchronisation point — callers
@@ -3755,10 +3755,11 @@ int load_flis(const gchar *filename) {
      * ---------------------------------------------------------------- */
     if (!com.uniq)
         nde_checkpoint_attach_current(g_new0(single, 1));
-    else {
+    else
         undo_flush();	/* those states are of the layers being replaced */
-        flis_free_layers(com.uniq);
-    }
+    /* the panel and the display may look at the image at any time */
+    flis_stack_writer_lock();
+    flis_free_layers(com.uniq);
 
     g_free(com.uniq->filename);
     com.uniq->filename  = g_strdup(filename);
@@ -3827,6 +3828,7 @@ int load_flis(const gchar *filename) {
     com.uniq->canvas_bg_r = canvas_bg_r;
     com.uniq->canvas_bg_g = canvas_bg_g;
     com.uniq->canvas_bg_b = canvas_bg_b;
+    flis_stack_writer_unlock();
 
     /* Install the loaded provenance (also clears any previous document's
      * log when nde_hist is NULL — this load path reuses com.uniq). */

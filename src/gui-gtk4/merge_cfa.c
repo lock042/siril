@@ -418,9 +418,7 @@ static gpointer merge_cfa_img_worker(gpointer p) {
 	 * glibc, a hard hang where the platform has no such check — after which
 	 * the unlock paired with it releases the lock taken HERE, leaving the
 	 * swap below running unguarded and the final unlock with nothing to
-	 * release.  The close also replaces the struct the lock lives in when a
-	 * FLIS document is open, so the lock has to be taken afterwards, on the
-	 * gfit the copy actually goes into. */
+	 * release. */
 	gui_iface.set_suppress_redraws(TRUE);
 	close_single_image();
 	g_rw_lock_writer_lock(&gfit->rwlock);
