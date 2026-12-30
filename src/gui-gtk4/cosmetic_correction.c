@@ -86,10 +86,10 @@ static void cosme_prefill_from_amend(void) {
 	siril_toggle_set_active(GTK_WIDGET(cosme_check_cold), cold_on);
 	siril_toggle_set_active(GTK_WIDGET(cosme_check_hot), hot_on);
 	if (cold_on)
-		gtk_spin_button_set_value(cosme_sigma_cold, p->sigma[0]);
+		nde_editor_set_value(cosme_sigma_cold, p->sigma[0]);
 	if (hot_on)
-		gtk_spin_button_set_value(cosme_sigma_hot, p->sigma[1]);
-	gtk_adjustment_set_value(adjCosmeAmount, p->amount);
+		nde_editor_set_value(cosme_sigma_hot, p->sigma[1]);
+	nde_editor_set_value(adjCosmeAmount, p->amount);
 	siril_toggle_set_active(GTK_WIDGET(cosme_cfa), p->is_cfa);
 	gtk_widget_set_sensitive(cosme_apply_btn, cold_on || hot_on);
 	if (p->destroy_fn)
@@ -178,6 +178,8 @@ void on_button_cosmetic_ok_clicked(GtkButton *button, gpointer user_data) {
 				gtk_spin_button_get_value(cosme_sigma_cold) : -1.0;
 		applied.sigma[1] = siril_toggle_get_active(GTK_WIDGET(cosme_check_hot)) ?
 				gtk_spin_button_get_value(cosme_sigma_hot) : -1.0;
+		applied.off[0] = applied.sigma[0] < 0.0;
+		applied.off[1] = applied.sigma[1] < 0.0;
 		applied.is_cfa = siril_toggle_get_active(GTK_WIDGET(cosme_cfa));
 		applied.amount = gtk_adjustment_get_value(adjCosmeAmount);
 		gchar *blob = op_desc_cosmetic.serialize(&applied);
@@ -199,6 +201,8 @@ void on_button_cosmetic_ok_clicked(GtkButton *button, gpointer user_data) {
 		args->sigma[1] = gtk_spin_button_get_value(cosme_sigma_hot);
 	else
 		args->sigma[1] = -1.0;
+	args->off[0] = args->sigma[0] < 0.0;
+	args->off[1] = args->sigma[1] < 0.0;
 
 	args->is_cfa = siril_toggle_get_active(GTK_WIDGET(cosme_cfa));
 	args->amount = gtk_adjustment_get_value(adjCosmeAmount);

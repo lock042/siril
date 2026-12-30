@@ -70,11 +70,11 @@ static int invocation = NO_STRETCH_SET_YET;
  * backup machinery, and Apply/Cancel route through nde_amend_preview_end
  * instead of a worker run + undo save. */
 static gboolean histo_amend_mode = FALSE;
+/* The edited step is an autostretch, which it stays if the values that were
+ * calculated and shown are not changed */
+static gboolean histo_amend_automatic = FALSE;
+static struct mtf_params histo_amend_shown;
 static GtkWidget *histo_amend_note = NULL;
-/* The amended record's auto_display_compensation, captured at prefill and
- * re-serialized on Apply: adc is pixel-affecting but has no widget, so the
- * recorded value must survive the amend round trip. */
-static gboolean histo_amend_adc = FALSE;
 
 static gboolean closing = FALSE;
 /* TRUE between histo_startup() and histo_close() */
@@ -101,8 +101,6 @@ static fits *stats_fit(void) {
 	return stats_on_roi ? &roi_stats_cache : gfit;
 }
 
-static gboolean auto_display_compensation = FALSE;
-
 static double invxpos = -1.0;
 // static float graph_height = 0.f;	// the max value of all bins
 static guint64 clipped[] = { 0, 0 };
@@ -116,6 +114,14 @@ void histogram_icc_changed(void) {
 	if (original_icc)
 		cmsCloseProfile(original_icc);
 	original_icc = copyICCProfile(current_icc_profile());
+}
+
+/* The stretch and the profile assigned for it are part of the image now */
+static void histo_applied(void) {
+	siril_preview_settle();
+	single_image_stretch_applied = TRUE;
+	siril_preview_set_provisional_icc(FALSE);
+	histogram_icc_changed();
 }
 
 // The 4th toggle pointer remains NULL, but it makes the logic easier in redraw_histo()
@@ -331,6 +337,7 @@ static void histo_close(gboolean revert, gboolean update_image_if_needed, gboole
 	if (!revert) {
 		clear_hsl();
 	}
+	siril_preview_set_provisional_icc(FALSE);
 	if (revert_icc_profile && !single_image_stretch_applied) {
 		current_image_set_icc_profile(original_icc
 			? copyICCProfile(original_icc) : NULL);
@@ -378,8 +385,6 @@ static void fit_to_hsl() {
 
 static void histo_recompute(gboolean for_preview) {
 	set_cursor("progress");
-	gboolean auto_comp = auto_display_compensation;
-	auto_display_compensation = FALSE;
 	preview_is_complete = FALSE;
 
 	/* Re-take the region snapshot the DISPLAYED histograms are computed
@@ -406,7 +411,6 @@ static void histo_recompute(gboolean for_preview) {
 		data->params.do_red = do_channel[0];
 		data->params.do_green = do_channel[1];
 		data->params.do_blue = do_channel[2];
-		data->auto_display_compensation = auto_comp;
 		data->is_preview = TRUE;
 
 		args = calloc(1, sizeof(struct generic_img_args));
@@ -454,7 +458,6 @@ static void histo_recompute(gboolean for_preview) {
 		data->params_ght->do_green = do_channel[1];
 		data->params_ght->do_blue = do_channel[2];
 		data->params_ght->clip_mode = _clip_mode;
-		data->auto_display_compensation = auto_comp;
 		data->is_preview = TRUE;
 
 		args = calloc(1, sizeof(struct generic_img_args));
@@ -971,13 +974,16 @@ static void histo_prefill_from_amend(void) {
 		                                            nde_amend_preview_op_version());
 		if (!d)
 			return;
+		if (d->automatic)	/* those of the image before the step, as it is now */
+			mtf_calculate_automatic(d, gfit);
+		histo_amend_automatic = d->automatic;
+		histo_amend_shown = d->params;
 		_shadows    = d->params.shadows;
 		_midtones   = d->params.midtones;
 		_highlights = d->params.highlights;
 		do_channel[0] = d->params.do_red;
 		do_channel[1] = d->params.do_green;
 		do_channel[2] = d->params.do_blue;
-		histo_amend_adc = d->auto_display_compensation;
 		siril_toggle_set_active(GTK_WIDGET(toggles[0]), do_channel[0]);
 		if (toggles[1]) siril_toggle_set_active(GTK_WIDGET(toggles[1]), do_channel[1]);
 		if (toggles[2]) siril_toggle_set_active(GTK_WIDGET(toggles[2]), do_channel[2]);
@@ -998,17 +1004,16 @@ static void histo_prefill_from_amend(void) {
 		do_channel[0] = p->do_red;
 		do_channel[1] = p->do_green;
 		do_channel[2] = p->do_blue;
-		histo_amend_adc = d->auto_display_compensation;
 		siril_toggle_set_active(GTK_WIDGET(toggles[0]), do_channel[0]);
 		if (toggles[1]) siril_toggle_set_active(GTK_WIDGET(toggles[1]), do_channel[1]);
 		if (toggles[2]) siril_toggle_set_active(GTK_WIDGET(toggles[2]), do_channel[2]);
 		/* this widget holds ln(1 + D), see on_spin_ghtD_value_changed() */
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtD")), log1pf(p->D));
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtB")), _B);
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtSP")), _SP);
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtLP")), _LP);
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtHP")), _HP);
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtBP")), _BP);
+		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtD")), log1pf(p->D));
+		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtB")), _B);
+		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtSP")), _SP);
+		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtLP")), _LP);
+		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtHP")), _HP);
+		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtBP")), _BP);
 		gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("combo_payneTyp")), _stretchtype);
 		gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("combo_payne_colour_stretch_model")), _payne_colourstretchmodel);
 		gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("histo_clip_mode")), _clip_mode);
@@ -1189,6 +1194,7 @@ gboolean mtf_single_image_idle(gpointer p) {
 		if (data->is_preview) {
 			preview_is_complete = TRUE;
 		} else if (!closing) {	/* else histo_close() has done it */
+			histo_applied();
 			clear_backup();
 			clear_hist_backup();
 
@@ -1231,6 +1237,7 @@ gboolean ght_single_image_idle(gpointer p) {
 		if (data->is_preview) {
 			preview_is_complete = TRUE;
 		} else if (!closing) {	/* else histo_close() has done it */
+			histo_applied();
 			clear_backup();
 			clear_hist_backup();
 
@@ -1516,10 +1523,13 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 					.do_red = do_channel[0], .do_green = do_channel[1], .do_blue = do_channel[2]
 				},
 				.uparams = {}, .seqEntry = NULL,
-				/* preserve the record's adc — pixel-affecting, no widget */
-				.auto_display_compensation = histo_amend_adc, .is_preview = FALSE
+				.is_preview = FALSE
 			};
-			blob = op_desc_mtf.serialize(&data);
+			const struct mtf_params *was = &histo_amend_shown, *now = &data.params;
+			if (histo_amend_automatic && now->midtones == was->midtones && now->shadows == was->shadows
+					&& now->highlights == was->highlights && now->do_red && now->do_green && now->do_blue)
+				blob = g_strdup(nde_amend_preview_params());
+			else blob = op_desc_mtf.serialize(&data);
 		} else if (invocation == GHT_STRETCH) {
 			struct ght_params params = {
 				.B = _B, .D = _D, .LP = _LP, .SP = _SP, .HP = _HP, .BP = _BP,
@@ -1528,9 +1538,7 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 				.do_red = do_channel[0], .do_green = do_channel[1], .do_blue = do_channel[2],
 				.clip_mode = _clip_mode
 			};
-			struct ght_data data = { .params_ght = &params,
-				/* preserve the record's adc — pixel-affecting, no widget */
-				.auto_display_compensation = histo_amend_adc };
+			struct ght_data data = { .params_ght = &params };
 			blob = op_desc_ghs.serialize(&data);
 		}
 		histo_amend_exit(TRUE, blob);
@@ -1635,6 +1643,7 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 
 	} else {
 		/* Apply to single image */
+		siril_preview_record_limits();
 		stats_on_roi = FALSE;
 
 		// Check if preview is active
@@ -1648,6 +1657,10 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 
 			// Prepare undo state with separate ICC snapshot
 			fits *backup = get_preview_gfit_backup();
+			/* One entry: pre-stretch pixels + pre-stretch ICC
+			 * profile — a single Ctrl-Z reverts both. */
+			historic *undo = undo_prepare_backup(backup);
+			undo_prepared_set_icc(undo, original_icc, original_icc != NULL);
 
 			/* NDE baseline (phase 2): the preview backup holds the pre-stretch
 			 * pixels for this item — the baseline for replaying its chain. */
@@ -1661,7 +1674,7 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 			 * capture) fires here — this undo save is the sole commit
 			 * point.  The preview-off / ROI branch below DOES run the
 			 * worker without skip_generic_undo, so it is captured there,
-			 * NOT here.  Capture before the save (worker order). */
+			 * NOT here.  Capture before the commit (worker order). */
 			gint64 rid = 0;
 
 			if (invocation == HISTO_STRETCH) {
@@ -1711,19 +1724,18 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 			}
 
 			if (log_string) {
-				/* One entry: pre-stretch pixels + pre-stretch ICC
-				 * profile — a single Ctrl-Z reverts both. */
-				if (!undo_save_state_with_icc(backup, original_icc,
-						"%s", log_string))
+				if (!undo_save_prepared(undo, log_string))
 					undo_tag_top_nde_record(rid);
 				siril_log_info("%s\n", log_string);
 				g_free(log_string);
+			} else {
+				undo_discard(undo);
 			}
 
 			// Clear backups and reinitialize
 			clear_backup();
 			clear_hist_backup();
-			single_image_stretch_applied = TRUE;
+			histo_applied();
 
 			// Reinitialize for next use
 			histo_startup();
@@ -1745,59 +1757,6 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 			stats_on_roi = FALSE;
 			clear_hsl();
 			setup_hsl();
-		}
-
-		// Prepare undo state with separate ICC snapshot BEFORE applying stretch
-		fits *backup = get_preview_gfit_backup();
-
-		gchar *log_string = NULL;
-
-		if (invocation == HISTO_STRETCH) {
-			struct mtf_data data = {
-					.destroy_fn = NULL,
-					.fit = NULL,
-					.seq = NULL,
-					.linked = TRUE,
-					.params = {
-						.midtones = _midtones,
-						.shadows = _shadows,
-						.highlights = _highlights,
-						.do_red = do_channel[0],
-						.do_green = do_channel[1],
-						.do_blue = do_channel[2]
-					},
-					.uparams = {},
-					.seqEntry = NULL,
-					.auto_display_compensation = FALSE,
-					.is_preview = FALSE
-			};
-			log_string = generate_mtf_log_message(&data, SUMMARY);
-
-		} else if (invocation == GHT_STRETCH) {
-			struct ght_params params = {
-				.B = _B,
-				.D = _D,
-				.LP = _LP,
-				.SP = _SP,
-				.HP = _HP,
-				.BP = _BP,
-				.stretchtype = _stretchtype,
-				.payne_colourstretchmodel = _payne_colourstretchmodel,
-				.do_red = do_channel[0],
-				.do_green = do_channel[1],
-				.do_blue = do_channel[2],
-				.clip_mode = _clip_mode
-			};
-			log_string = generate_ght_log_message(&params);
-		}
-
-		if (log_string) {
-			/* One entry: pre-stretch pixels + pre-stretch ICC profile —
-			 * a single Ctrl-Z reverts both. */
-			undo_save_state_with_icc(backup, original_icc,
-					"%s", log_string);
-			siril_log_info("%s\n", log_string);
-			g_free(log_string);
 		}
 
 		// Now apply using generic_img_worker
@@ -1886,8 +1845,8 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 		}
 
 		if (args) {
-			single_image_stretch_applied = TRUE;
-			start_in_new_thread(generic_image_worker, args);
+			if (!start_in_new_thread(generic_image_worker, args))
+				free_generic_img_args(args);
 
 			// Note: cleanup and reinitialization now happens in idle function
 		}
@@ -1932,10 +1891,6 @@ void on_histoToolAutoStretch_clicked(GtkButton *button, gpointer user_data) {
 		_highlights = 1.0f;
 		_update_entry_text();
 		update_histo_mtf();
-
-		// Set auto display compensation flag and trigger recompute
-		if (fit_get_color_managed(stats_fit()) && !profiles_identical(fit_get_icc_profile(stats_fit()), com.gui_icc.monitor))
-			auto_display_compensation = TRUE;
 
 		update_image *param = malloc(sizeof(update_image));
 		param->update_preview_fn = histo_update_preview;
@@ -2075,6 +2030,7 @@ void toggle_histogram_window_visibility(int _invocation) {
 				original_icc = NULL;
 			}
 		}
+		siril_preview_set_provisional_icc(!original_icc && current_icc_profile());
 		reset_cursors_and_values(TRUE);
 		copy_gfit_to_backup();
 		//Ensure the colour stretch model is initialised at startup

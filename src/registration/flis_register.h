@@ -171,7 +171,7 @@ int flis_register_solve(fits **fits_in, int n, int ref_index,
 
 /* The same with the place of the top left corner of every layer on the canvas
  * before the registration (@positions, NULL: all at 0,0); @selection is on the
- * canvas. */
+ * canvas, and the part of it that the method can use on these layers is used. */
 int flis_register_solve_at(fits **fits_in, const pointi *positions,
                            int n, int ref_index,
                            registration_function method,

@@ -29,6 +29,11 @@
 #include "core/fits_region.h"
 #include "core/icc_profile.h"
 #include "core/initfile.h"
+#include "core/arithm.h"
+#include "core/nde/nde_checkpoint.h"
+#include "core/nde/nde_history.h"
+#include "core/nde/nde_replay.h"
+#include "core/nde/nde_script_scope.h"
 #include "core/op_descriptor.h"
 #include "core/op_descriptors.h"
 #include "core/OS_utils.h"
@@ -1472,45 +1477,53 @@ void display_filename() {
 	if (concat_base_name) g_string_free(concat_base_name, TRUE);
 }
 
+/* A step of the history, as the steps behind it work with the new pixels */
+static void convert_precision(int bits) {
+	const struct precision_data params = { .bits = bits };
+	gchar *summary = g_strdup_printf(_("Conversion to %d bits"), bits);
+	/* from here on gfit is the image, without preview or unrecorded limits */
+	preview_op_begin();
+	nde_script_step_close();
+	historic *undo = NULL;
+	gboolean changed = FALSE;
+	if (!undo_prepare_state(gfit, FLIS_UNDO_LAYER_AUTO, summary, &undo)
+			|| undo_save_failed_continue(summary, TRUE)) {
+		nde_checkpoint_baseline_ensure(gfit, nde_capture_target_item());
+		changed = !change_precision(gfit, bits);
+	}
+	if (changed) {
+		nde_capture_from_descriptor(&op_desc_precision, &params, summary, gfit, FALSE);
+		if (undo)
+			undo_commit_recorded(undo);
+		else
+			undo_drop_redo();
+		invalidate_gfit_histogram();
+		update_gfit_histogram_if_needed();
+		notify_gfit_data_modified();
+		redraw(REDRAW_ALL);
+	} else {
+		undo_discard(undo);
+	}
+	preview_op_end(changed);
+	g_free(summary);
+}
+
 void on_precision_item_toggled(GtkCheckButton *checkmenuitem, gpointer user_data) {
-	if (processing_script_refuses(_("Changing the precision"))) {
+	if (nde_amend_refuses_op(_("Changing the precision"))) {
 		gui_function(set_precision_switch, NULL);
 		return;
 	}
 	if (!single_image_is_loaded()) {
 		siril_message_dialog(GTK_MESSAGE_WARNING, _("Cannot convert a sequence file"),
 				_("A sequence file cannot be converted to 32 bits. This operation can only be done on a single file."));
-	} else {
-		size_t ndata = gfit->naxes[0] * gfit->naxes[1] * gfit->naxes[2];
-
-		if (gfit->type == DATA_FLOAT) {
-			gboolean convert = siril_confirm_dialog(_("Precision loss"),
-					_("Converting the image from 32 bits to 16 bits may lead to a loss of numerical accuracy. "
-							"Getting back to 32 bits will not recover this loss.\n"
-							"Are you sure you want to convert your data?"), _("Convert to 16 bits"));
-			if (convert) {
-				if (is_preview_active()) {
-					fits *backup_gfit = get_preview_gfit_backup();
-					fit_replace_buffer(backup_gfit, float_buffer_to_ushort(backup_gfit->fdata, ndata), DATA_USHORT);
-				}
-				fit_replace_buffer(gfit, float_buffer_to_ushort(gfit->fdata, ndata), DATA_USHORT);
-				invalidate_gfit_histogram();
-				update_gfit_histogram_if_needed();
-				notify_gfit_data_modified();
-				redraw(REDRAW_ALL);
-			}
-		} else if (gfit->type == DATA_USHORT) {
-			if (is_preview_active()) {
-				fits *backup_gfit = get_preview_gfit_backup();
-				fit_replace_buffer(backup_gfit, ushort_buffer_to_float(backup_gfit->data, ndata), DATA_FLOAT);
-			}
-			fit_replace_buffer(gfit, ushort_buffer_to_float(gfit->data, ndata), DATA_FLOAT);
-			invalidate_gfit_histogram();
-			update_gfit_histogram_if_needed();
-			notify_gfit_data_modified();
-			redraw(REDRAW_ALL);
-		}
-	}
+	} else if (gfit->type == DATA_FLOAT) {
+		if (siril_confirm_dialog(_("Precision loss"),
+				_("Converting the image from 32 bits to 16 bits may lead to a loss of numerical accuracy. "
+						"Getting back to 32 bits will not recover this loss.\n"
+						"Are you sure you want to convert your data?"), _("Convert to 16 bits")))
+			convert_precision(16);
+	} else if (gfit->type == DATA_USHORT)
+		convert_precision(32);
 	gui_function(set_precision_switch, NULL);
 }
 

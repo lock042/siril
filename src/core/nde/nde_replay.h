@@ -54,6 +54,7 @@
  * It is a barrier until its record pins the model.
  */
 
+#include "core/nde/nde_state.h"
 #include <glib.h>
 
 #include "core/settings.h"   /* rectangle */
@@ -126,6 +127,9 @@ typedef struct {
  */
 nde_chain *nde_chain_build(gint item_id);
 
+/* Why the member @idx, which is before the tail, cannot be changed: a later step
+ * that cannot be replayed, or the step itself (heap string) */
+gchar *nde_chain_lock_reason(const nde_chain *chain, guint idx);
 void nde_chain_free(nde_chain *chain);
 
 /**
@@ -206,17 +210,9 @@ gboolean nde_item_is_retained_input(gint item_id);
  */
 struct ffit *nde_chain_replay(const nde_chain *chain, gchar **err);
 
-/**
- * The state of @item_id just BEFORE record @before_record_id's position in
- * the live log (a positional, EXCLUSIVE prefix of the item's chain).  How a
- * joint record (nde_joint.h) resolves its siblings: exclusive because the
- * joint record is itself a member of the sibling's chain — resolving "up to
- * and including" would replay it and recurse — and positional so steps
- * inserted between a sibling's last record and the joint record are
- * honoured.  Caller owns the result.  Job-slot contract as nde_chain_replay.
- */
-struct ffit *nde_replay_resolve_before(gint item_id, gint64 before_record_id,
-                                       gchar **err);
+/** The size of the canvas before all the steps of the history, that each step
+ *  which changes it repeats.  Unchanged if no step has it yet. */
+void nde_canvas_first_size(gint *w, gint *h);
 
 /**
  * The id of the record the replay driver is currently applying, or 0 outside

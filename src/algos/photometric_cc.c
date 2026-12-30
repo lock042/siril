@@ -45,6 +45,7 @@
 #include "core/siril_log.h"
 #include "core/siril_networking.h"
 #include "core/siril_update.h"
+#include "filters/synthstar.h"
 #include "io/healpix/healpix_cat.h"
 
 /* NDE serializers.
@@ -104,6 +105,12 @@ static gchar *photometric_cc_serialize(gconstpointer user) {
 			}
 		}
 	}
+	/* The step ran with the present preferences, or it was read from a history */
+	synthstar_conf_to_kv(kv, d->have_settings ? &d->star_conf : &com.pref.starfinder_conf);
+	nde_kv_add_double(kv, "ph_ap", d->have_settings ? d->aperture_factor : com.pref.phot_set.auto_aperture_factor);
+	nde_kv_add_double(kv, "ph_min", d->have_settings ? d->minval : com.pref.phot_set.minval);
+	nde_kv_add_double(kv, "ph_max", d->have_settings ? d->maxval : com.pref.phot_set.maxval);
+	nde_kv_add_int(kv, "cmf", d->have_settings ? d->cmf : (int)com.pref.icc.cmf);
 	/* effective (computed) values — diagnostics + offline fallback */
 	if (d->have_effective || d->have_fallback) {
 		nde_kv_add_float(kv, "kw0", d->eff_kw[0]);
@@ -174,6 +181,13 @@ static gpointer photometric_cc_deserialize(const gchar *blob, int version) {
 			if (nde_kv_get_int(kv, "sp_fb", &iv))   d->selected_filter_b = (int)iv;
 			if (nde_kv_get_int(kv, "sp_lpf", &iv))  d->selected_filter_lpf = (int)iv;
 			if (nde_kv_get_int(kv, "sp_wref", &iv)) d->selected_white_ref = (int)iv;
+			/* absent in older histories */
+			d->have_settings = synthstar_conf_from_kv(kv, &d->star_conf) &&
+			                   nde_kv_get_double(kv, "ph_ap", &d->aperture_factor) &&
+			                   nde_kv_get_double(kv, "ph_min", &d->minval) &&
+			                   nde_kv_get_double(kv, "ph_max", &d->maxval) &&
+			                   nde_kv_get_int(kv, "cmf", &iv);
+			if (d->have_settings) d->cmf = (int)iv;
 			nde_kv_get_bool(kv, "sp_nb", &d->nb_mode);
 			for (int c = 0; c < 3; c++) {
 				gchar key[8];
@@ -1191,10 +1205,31 @@ void free_photometric_cc_data(void *p) {
  * on success (when the hook returns 0), so a catalog failure never produces a
  * spurious undo entry and no manual history write is needed here.
  */
+static int analyse_with_settings(struct generic_img_args *img_args, fits *fit, int threads);
+
+/* A replay uses the preferences that the step ran with, not the present ones */
+static int photometric_cc_analyse(struct generic_img_args *img_args, fits *fit, int threads) {
+	const struct photometric_cc_data *args = img_args->user;
+	const struct phot_config phot = com.pref.phot_set;
+	const cmf_pref cmf = com.pref.icc.cmf;
+	if (args->have_settings) {
+		com.pref.phot_set.auto_aperture_factor = args->aperture_factor;
+		com.pref.phot_set.minval = args->minval;
+		com.pref.phot_set.maxval = args->maxval;
+		com.pref.icc.cmf = (cmf_pref)args->cmf;
+	}
+	int retval = 1;
+	WITH_STARFINDER_CONF(args->have_settings ? &args->star_conf : NULL,
+			retval = analyse_with_settings(img_args, fit, threads));
+	com.pref.phot_set = phot;
+	com.pref.icc.cmf = cmf;
+	return retval;
+}
+
 /* The full analysis: catalogue (embedded, else queried), projection,
  * photometry, apply.  Factored out of the hook so the v2 replay can fall
  * back to the recorded coefficients when this fails. */
-static int photometric_cc_analyse(struct generic_img_args *img_args, fits *fit, int threads) {
+static int analyse_with_settings(struct generic_img_args *img_args, fits *fit, int threads) {
 	struct photometric_cc_data *args = (struct photometric_cc_data *)img_args->user;
 	(void)threads;
 	if (!has_wcs(fit)) {

@@ -165,6 +165,7 @@ static gboolean nde_edit_done_idle(gpointer p) {
 	gui_iface.remap_all_vports();
 	gui_iface.redraw_image(REDRAW_ALL);
 	gui_iface.flis_gui_update();
+	gui_iface.on_precision_changed();
 	/* The edit flushed the undo stacks (no meta-undo) — refresh the
 	 * undo/redo buttons or they stay sensitive over an empty stack. */
 	gui_iface.update_menu_item();
@@ -270,7 +271,9 @@ static gpointer replay_check_worker(gpointer p) {
 						if (d > max_dev) max_dev = d;
 						sum_dev += d;
 					}
-					siril_log_info(_("Replayed %u record(s) successfully: max deviation %.3g, mean %.3g (small numerical drift is expected)\n"),
+					const gboolean deviates = max_dev > CHECK_TOLERANCE * range;
+					siril_log_info(deviates ? _("Replayed %u record(s): max deviation %.3g, mean %.3g\n") :
+							_("Replayed %u record(s) successfully: max deviation %.3g, mean %.3g (small numerical drift is expected)\n"),
 					               chain->records->len - (chain->replayable ? 0 : chain->tail_start),
 					               max_dev, sum_dev / n);
 					gboolean has_script = FALSE;
@@ -278,7 +281,7 @@ static gpointer replay_check_worker(gpointer p) {
 						const nde_record *r = g_ptr_array_index(chain->records, i);
 						has_script |= r->tier == NDE_TIER_C;
 					}
-					if (max_dev > CHECK_TOLERANCE * range) {
+					if (deviates) {
 						if (has_script) {
 							siril_log_message(_("The deviation is larger than %.3g, which can happen as the history has a step of a Python script\n"),
 							                  CHECK_TOLERANCE * range);
@@ -670,8 +673,7 @@ static gboolean apv_begin_execute(gint64 record_id, gboolean insert, gchar **err
 		*err = self_barrier ?
 			g_strdup_printf(_("record %" G_GINT64_FORMAT " is an opaque step: it cannot be recomputed, so nothing can be inserted before it"),
 			                record_id) :
-			g_strdup_printf(_("record %" G_GINT64_FORMAT " is locked by a later opaque step"),
-			                record_id);
+			nde_chain_lock_reason(chain, (guint)e);
 		nde_chain_free(chain);
 		goto fail_free;
 	}
@@ -891,6 +893,12 @@ static gchar *region_tail_member_reason(const nde_record *rec, guint8 flags,
 	 * is about to run on (background extraction refits from its recorded
 	 * sample positions), and a crop is not that image. */
 	if (op->replay_pre)
+		return g_strdup_printf(_("\"%s\" re-derives its settings from the whole image"), name);
+	GHashTable *kv = nde_kv_parse(rec->params);
+	gboolean automatic = FALSE;
+	nde_kv_get_bool(kv, "auto_replay", &automatic);
+	g_hash_table_unref(kv);
+	if (automatic)
 		return g_strdup_printf(_("\"%s\" re-derives its settings from the whole image"), name);
 
 	gpointer user = op->deserialize(rec->params, rec->op_version);
@@ -1122,6 +1130,7 @@ gboolean nde_region_tail_apply(nde_region_tail *plan, fits *region,
 		nde_replay_set_current_record(outer);
 		free_generic_img_args(args);    /* frees user through its destructor */
 		nde_mask_pin_clear(region);
+		invalidate_stats_from_fit(region);	/* the next step may calculate with them */
 		/* NO nde_snapstore_deposit here, deliberately: these are region-sized
 		 * intermediates and depositing one would let a later FULL replay
 		 * restart from a rectangle.
@@ -1227,6 +1236,11 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 		new_mask = copy_mask(target);
 		apv_swap_into_target(target, saved);
 		put_mask(target, mask, mask_active);
+		/* the steps are replayed on @saved: each installs the mask it needs */
+		if (saved->mask)
+			free_mask(saved->mask);
+		saved->mask = NULL;
+		saved->mask_active = FALSE;
 	} else {
 		if (target)
 			apv_swap_into_target(target, saved);

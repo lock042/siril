@@ -483,14 +483,10 @@ point closest_point_on_line(point in, point p1, point p2) {
 
 /* apply_limits moved to core/utils.c */
 
-gboolean value_check(fits *fit) {
-	if (fit->type == DATA_USHORT)
-		return TRUE;
-
+OverrangeResponse value_check(fits *fit) {
 	double maxval, minval;
-	int retval = quick_minmax(fit, &minval, &maxval);
-	if (retval)
-		return TRUE;
+	if (fit->type == DATA_USHORT || quick_minmax(fit, &minval, &maxval) || (maxval <= 1.0 && minval >= 0.0))
+		return RESPONSE_CANCEL;
 	OverrangeResponse result;
 	if (maxval > 10) {
 		// All FITS files are scaled to [0,1] on opening, so if we have extreme values at this stage then these are highly likely hot pixels and we should clip
@@ -503,8 +499,7 @@ gboolean value_check(fits *fit) {
 		// Small negative values may be legitimate as the result of noise, and in this case we should rescale all
 		result = RESPONSE_RESCALE_ALL;
 	}
-	result = apply_limits(fit, minval, maxval, result);
-	return result == RESPONSE_CANCEL ? FALSE : TRUE;
+	return apply_limits(fit, minval, maxval, result);
 }
 
 GdkRGBA uint32_to_gdk_rgba(uint32_t packed_rgba) {

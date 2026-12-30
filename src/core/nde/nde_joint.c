@@ -33,6 +33,7 @@
 #include "core/nde/nde_op_class.h"
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_replay_internal.h"  /* nde_canvas_moves */
+#include "filters/synthstar.h"
 #include "core/op_descriptors.h"
 #include "core/proto.h"          /* get_normalized_value */
 #include "core/siril.h"
@@ -708,8 +709,16 @@ static gchar *register_serialize(gconstpointer user) {
 	nde_kv_add_int(kv, "sel_y", p->selection.y);
 	nde_kv_add_int(kv, "sel_w", p->selection.w);
 	nde_kv_add_int(kv, "sel_h", p->selection.h);
+	if (p->have_conf)
+		synthstar_conf_to_kv(kv, &p->star_conf);
 	nde_kv_add_int(kv, "cw", p->canvas_w);
 	nde_kv_add_int(kv, "ch", p->canvas_h);
+	if (p->first_w > 0 && p->first_h > 0) {
+		nde_kv_add_int(kv, "w0", p->first_w);
+		nde_kv_add_int(kv, "h0", p->first_h);
+	}
+	if (p->fixed_canvas)
+		nde_kv_add_bool(kv, "fixed", TRUE);
 	for (guint k = 0; k < p->n; k++) {
 		const nde_joint_register_participant *part = &p->parts[k];
 		gchar key[32];
@@ -826,8 +835,12 @@ static gpointer register_deserialize(const gchar *blob, int version) {
 		if (nde_kv_get_int(kv, "sel_y", &v))  p->selection.y = (int)v;
 		if (nde_kv_get_int(kv, "sel_w", &v))  p->selection.w = (int)v;
 		if (nde_kv_get_int(kv, "sel_h", &v))  p->selection.h = (int)v;
+		p->have_conf = synthstar_conf_from_kv(kv, &p->star_conf);   /* absent in older ones */
 		if (nde_kv_get_int(kv, "cw", &v))     p->canvas_w = (gint)v;
 		if (nde_kv_get_int(kv, "ch", &v))     p->canvas_h = (gint)v;
+		if (nde_kv_get_int(kv, "w0", &v))     p->first_w = (gint)v;
+		if (nde_kv_get_int(kv, "h0", &v))     p->first_h = (gint)v;
+		nde_kv_get_bool(kv, "fixed", &p->fixed_canvas);
 		/* The reference must be one of the participants: the re-run builds
 		 * its internal sequence around it, and a reference outside the list
 		 * has no pixels to align to. */
@@ -926,7 +939,9 @@ gboolean nde_joint_register_apply_settings(struct nde_joint_register_data *p,
 	    && sel_req != REQUIRES_NO_SELECTION) {
 		if (flis_register_selection_ok(sel_req, &com.selection, 0, 0, NULL)) {
 			new_sel = com.selection;
-		} else if (!flis_register_selection_ok(sel_req, &p->selection, 0, 0, NULL)) {
+		} else if (!flis_register_selection_ok(p->method == method ? REQUIRES_ANY_SELECTION : sel_req,
+		                                       &p->selection, 0, 0, NULL)) {
+			/* (the method that it was used with made its square itself) */
 			gchar *why = NULL;
 			flis_register_selection_ok(sel_req, &com.selection, 0, 0, &why);
 			if (err)
@@ -987,7 +1002,7 @@ static gboolean resolve_participants_ids(const struct nde_record *rec,
                                          fits *self_scratch, gint self_item,
                                          gboolean require_mono,
                                          fits **pixels, gboolean *owned,
-                                         gchar **err);
+                                         nde_state *places, gchar **err);
 
 /* How many times an analysis has actually run (cache misses), across all three
  * joint ops.  A test counter: each generation cache's whole point is that one
@@ -1053,7 +1068,7 @@ static void register_solutions_from_record(const struct nde_joint_register_data 
  * stand.  FALSE leaves @sol untouched and the caller falls back to L1. */
 static gboolean register_resolve(const struct nde_record *rec,
                                  const struct nde_joint_register_data *p,
-                                 fits *self_scratch, gint self_item,
+                                 const nde_state *self, gint self_item,
                                  flis_reg_solution *sol) {
 	selection_type sel = REQUIRES_NO_SELECTION;
 	transformation_type tx = HOMOGRAPHY_TRANSFORMATION;
@@ -1072,16 +1087,20 @@ static gboolean register_resolve(const struct nde_record *rec,
 	guint n = p->n;
 	fits **pixels = g_new0(fits *, n);
 	gboolean *owned = g_new0(gboolean, n);
+	nde_state *places = g_new0(nde_state, n);
 	gint *ids = g_new0(gint, n);
 	gchar **names = g_new0(gchar *, n);
 	for (guint k = 0; k < n; k++) {
 		ids[k] = p->parts[k].item_id;
 		names[k] = p->parts[k].name;
+		if (self && ids[k] == self_item)
+			places[k] = *self;
 	}
+	pointi *src_pos = g_new(pointi, n);
 	gboolean ok = FALSE;
 	gchar *inner = NULL;
-	if (!resolve_participants_ids(rec, ids, names, n, self_scratch, self_item,
-	                              FALSE, pixels, owned, &inner)) {
+	if (!resolve_participants_ids(rec, ids, names, n, self ? self->pix : NULL, self_item,
+	                              FALSE, pixels, owned, places, &inner)) {
 		siril_log_warning(_("Register layers replay: %s — replaying the "
 		                    "recorded transforms\n"), inner ? inner : "?");
 		g_free(inner);
@@ -1096,38 +1115,24 @@ static gboolean register_resolve(const struct nde_record *rec,
 	 * the origin when it was one of the participants. */
 	flis_layer_t *base = com.uniq && com.uniq->layers ?
 			(flis_layer_t *)com.uniq->layers->data : NULL;
-	if (base && (p->parts[ref_index].pos_x != p->parts[ref_index].src_x
+	if (base && !p->fixed_canvas && (p->parts[ref_index].pos_x != p->parts[ref_index].src_x
 			|| p->parts[ref_index].pos_y != p->parts[ref_index].src_y))
 		for (guint k = 0; k < n; k++)
 			if (p->parts[k].item_id == base->item_id)
 				canvas_index = (gint)k;
-	/* Where the reference sat before the registration, for the no-base-layer
-	 * branch of the origin choice.  The record has it: the reference's own
-	 * capture-time position minus nothing, because a reference that is not
-	 * the base layer keeps whatever offset it already had. */
-	flis_layer_t *ref_lay = flis_layer_get_by_id(p->ref_item);
-	gint ref_pos_x = 0, ref_pos_y = 0;
-	if (nde_checkpoint_baseline_position(p->ref_item, &ref_pos_x, &ref_pos_y)) {
-		/* recorded starting position — the anchor the live path used, on the
-		 * canvas as it stood when the layers were registered */
-		GPtrArray *log = nde_history_snapshot(NULL);
-		nde_canvas_moves(log, p->ref_item, 0, rec->record_id,
-		                 &ref_pos_x, &ref_pos_y);
-		if (log)
-			g_ptr_array_unref(log);
-	} else if (ref_lay) {
-		ref_pos_x = ref_lay->position_x;
-		ref_pos_y = ref_lay->position_y;
-	}
+	/* Where the layers are at this point of the present history: a crop before the
+	 * registration moves a layer, and it can have been edited */
+	for (guint k = 0; k < n; k++)
+		src_pos[k] = places[k].has_pos ? (pointi){ places[k].pos_x, places[k].pos_y } :
+				(pointi){ p->parts[k].src_x, p->parts[k].src_y };
 
 	analysis_runs++;
-	pointi *src_pos = g_new(pointi, n);
-	for (guint k = 0; k < n; k++)
-		src_pos[k] = (pointi){ p->parts[k].src_x, p->parts[k].src_y };
-	const int unsolved = flis_register_solve_at(pixels, src_pos, (int)n, ref_index,
-	                                            method, sel, tx, p->selection,
-	                                            canvas_index, ref_pos_x, ref_pos_y, sol);
-	g_free(src_pos);
+	int unsolved = 1;
+	WITH_STARFINDER_CONF(p->have_conf ? &p->star_conf : NULL,
+			unsolved = flis_register_solve_at(pixels, src_pos, (int)n, ref_index,
+			                                  method, sel, tx, p->selection,
+			                                  canvas_index, src_pos[ref_index].x,
+			                                  src_pos[ref_index].y, sol));
 	if (unsolved) {
 		siril_log_warning(_("Register layers replay: the registration could not "
 		                    "be re-run — replaying the recorded transforms\n"));
@@ -1143,16 +1148,18 @@ out:
 	}
 	g_free(pixels);
 	g_free(owned);
+	g_free(places);
 	g_free(ids);
 	g_free(names);
+	g_free(src_pos);
 	return ok;
 }
 
 /* The transforms of all participants, for the history as it is; to g_free().
- * @self are the pixels of @item_id before the record, NULL to make them. */
+ * @self is the state of @item_id before the record, NULL to make it. */
 static flis_reg_solution *register_solution(const struct nde_record *rec,
                                             const struct nde_joint_register_data *p,
-                                            fits *self, gint item_id) {
+                                            const nde_state *self, gint item_id) {
 	guint64 generation = nde_history_generation();
 	flis_reg_solution *sol = register_solution_get(rec->record_id, generation, p->n);
 	if (!sol) {
@@ -1202,7 +1209,7 @@ gboolean nde_joint_register_apply(const struct nde_record *rec, nde_state *state
 		return FALSE;
 	}
 
-	flis_reg_solution *sol = register_solution(rec, p, scratch, item_id);
+	flis_reg_solution *sol = register_solution(rec, p, state->has_pos ? state : NULL, item_id);
 	const flis_reg_solution *s = &sol[idx];
 	Homography H = { 0 };
 	H.h00 = s->H[0]; H.h01 = s->H[1]; H.h02 = s->H[2];
@@ -1267,8 +1274,8 @@ gboolean nde_joint_register_canvas_size(const struct nde_record *rec, gint *w, g
 	const flis_layer_t *base = com.uniq && com.uniq->layers ? com.uniq->layers->data : NULL;
 	struct nde_joint_register_data *p = register_deserialize(rec->params, rec->op_version);
 	gboolean found = FALSE;
-	for (guint k = 0; base && p && k < p->n && !found; k++) {
-		/* the canvas only follows the base layer if it was that large */
+	for (guint k = 0; base && p && !p->fixed_canvas && k < p->n && !found; k++) {
+		/* older versions: the canvas only follows the base layer if it was that large */
 		if (p->parts[k].item_id != base->item_id || p->parts[k].pos_x || p->parts[k].pos_y
 				|| p->parts[k].out_rx != p->canvas_w || p->parts[k].out_ry != p->canvas_h)
 			continue;
@@ -1298,27 +1305,34 @@ gboolean nde_joint_register_is_as_recorded(const struct nde_record *rec, const G
  * same "the base is already resolved" rule composite_apply follows); every
  * other participant is a live positional edge, replayed strictly up to just
  * before the record.  On success fills @pixels (borrowed for self, owned
- * otherwise, @owned says which); on failure everything owned is freed. */
+ * otherwise, @owned says which); on failure everything owned is freed.
+ * @places, unless NULL, gets where the others were on the canvas (no pixels). */
 /* @item_ids / @names are the participant list flattened out of whichever
  * params struct the caller has (the two scalar joint ops share
  * nde_joint_participant; flis.register has its own).  @require_mono is the
  * colour-model check the SCALAR ops need — their analysis is defined over
  * tinted mono layers — and which registration must not apply, because
- * warping an RGB layer is perfectly well defined. */
+ * warping an RGB layer is perfectly well defined.  @places (nullable) gets the
+ * position of those that were replayed with one. */
 static gboolean resolve_participants_ids(const struct nde_record *rec,
                                          const gint *item_ids,
                                          gchar * const *names, guint n,
                                          fits *self_scratch, gint self_item,
                                          gboolean require_mono,
                                          fits **pixels, gboolean *owned,
-                                         gchar **err) {
+                                         nde_state *places, gchar **err) {
 	for (guint k = 0; k < n; k++) {
 		const char *name = names && names[k] ? names[k] : "?";
 		if (item_ids[k] == self_item && self_scratch) {
 			pixels[k] = self_scratch;
 		} else {
-			pixels[k] = nde_replay_resolve_before(item_ids[k],
-			                                      rec->record_id, err);
+			nde_state *before = nde_replay_resolve_before(item_ids[k],
+			                                              rec->record_id, err);
+			if (before && places) {
+				places[k] = *before;
+				places[k].pix = NULL;
+			}
+			pixels[k] = nde_state_release(before);
 			if (!pixels[k]) {
 				gchar *inner = *err;
 				*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s): "
@@ -1361,7 +1375,7 @@ static gboolean resolve_participants(const struct nde_record *rec,
 		names[k] = parts[k].name;
 	}
 	gboolean ok = resolve_participants_ids(rec, ids, names, n, self_scratch,
-	                                       self_item, TRUE, pixels, owned, err);
+	                                       self_item, TRUE, pixels, owned, NULL, err);
 	g_free(ids);
 	g_free(names);
 	return ok;

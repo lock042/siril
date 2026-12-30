@@ -115,10 +115,10 @@ static void epf_prefill_from_amend(void) {
 	                                            nde_amend_preview_op_version());
 	if (!p)
 		return;
-	gtk_spin_button_set_value(spin_epf_d, p->d);
-	gtk_spin_button_set_value(spin_epf_sigma_col, p->sigma_col);
-	gtk_spin_button_set_value(spin_epf_sigma_spatial, p->sigma_space);
-	gtk_spin_button_set_value(spin_epf_mod, p->mod);
+	nde_editor_set_value(spin_epf_d, p->d);
+	nde_editor_set_value(spin_epf_sigma_col, p->sigma_col);
+	nde_editor_set_value(spin_epf_sigma_spatial, p->sigma_space);
+	nde_editor_set_value(spin_epf_mod, p->mod);
 	gtk_drop_down_set_selected(ep_filter_type, p->filter);
 
 	clearfits(&loaded_fit);

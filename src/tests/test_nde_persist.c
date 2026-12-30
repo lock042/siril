@@ -412,7 +412,7 @@ Test(nde_persist, a_second_session_is_not_an_outside_edit) {
 	}
 	reload();
 	cr_assert(!nde_history_is_stale());
-	const char *keys[] = { "FLIS_ID", "FLIS_TYPE", "EXTNAME", "PIXHASH" };
+	const char *keys[] = { "FLIS_ID", "FLIS_TYPE", "EXTNAME", "PIXXH64" };
 	for (int i = 0; i < 4; i++)
 		cr_assert_eq(count_cards(keys[i]), 1, "%s", keys[i]);
 }
@@ -426,7 +426,7 @@ static void insert_old_cards(gboolean delete_new_hash, gboolean change_pixel) {
 	fits_open_diskfile(&fptr, tmppath, READWRITE, &status);
 	fits_movabs_hdu(fptr, 3, NULL, &status);
 	if (delete_new_hash)
-		fits_delete_key(fptr, "PIXHASH", &status);
+		fits_delete_key(fptr, "PIXXH64", &status);
 	fits_read_card(fptr, "FLIS_ID", card, &status);
 	int nkeys, pos;
 	fits_get_hdrpos(fptr, &nkeys, &pos, &status);
@@ -438,7 +438,8 @@ static void insert_old_cards(gboolean delete_new_hash, gboolean change_pixel) {
 	}
 	fits_close_file(fptr, &status);
 	cr_assert_eq(status, 0);
-	cr_assert_eq(count_cards("PIXHASH"), delete_new_hash ? 1 : 2);
+	cr_assert_eq(count_cards("PIXHASH"), 1);
+	cr_assert_eq(count_cards("PIXXH64"), !delete_new_hash);
 }
 
 Test(nde_persist, files_with_the_hash_of_an_earlier_session_recover) {
@@ -451,7 +452,8 @@ Test(nde_persist, files_with_the_hash_of_an_earlier_session_recover) {
 	cr_assert(!nde_history_is_stale(), "the last hash is right");
 	/* and the next save cleans it */
 	cr_assert_eq(save_flis(tmppath), 0);
-	cr_assert_eq(count_cards("PIXHASH"), 1);
+	cr_assert_eq(count_cards("PIXHASH"), 0);
+	cr_assert_eq(count_cards("PIXXH64"), 1);
 
 	insert_old_cards(FALSE, TRUE);
 	reload();

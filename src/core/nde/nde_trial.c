@@ -33,6 +33,7 @@
 #include "core/nde/nde_replay_internal.h"
 #include "core/nde/nde_trial.h"
 #include "core/op_descriptor.h"
+#include "core/op_descriptors.h"
 #include "core/processing.h"
 #include "core/proto.h"
 #include "core/siril.h"
@@ -59,12 +60,10 @@ struct live_mask {
 struct nde_trial {
 	gint        item_id;
 	struct history before, after;
-	gboolean    lenient;    /* the change is made: what is impossible is only said */
 	gboolean    holds;      /* stored masks that no history names yet */
 	GArray     *live;       /* struct live_mask */
 	GHashTable *made;       /* checksum of a mask in @after -> guint64* state */
 	GArray     *stale_items;    /* gint */
-	GArray     *stale_records;  /* gint64 */
 };
 
 /* The edit that is running; used by its thread only */
@@ -106,7 +105,6 @@ nde_trial *nde_trial_new(gint item_id) {
 	t->live = g_array_new(FALSE, TRUE, sizeof(struct live_mask));
 	t->made = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	t->stale_items = g_array_new(FALSE, FALSE, sizeof(gint));
-	t->stale_records = g_array_new(FALSE, FALSE, sizeof(gint64));
 	return t;
 }
 
@@ -127,7 +125,6 @@ void nde_trial_free(nde_trial *t) {
 		mask_fits_free(g_array_index(t->live, struct live_mask, i).mask);
 	g_array_unref(t->live);
 	g_array_unref(t->stale_items);
-	g_array_unref(t->stale_records);
 	g_hash_table_destroy(t->made);
 	history_free(&t->before);
 	history_free(&t->after);
@@ -163,7 +160,6 @@ void nde_trial_move(nde_trial *t, gint64 record_id, gint64 before_id) {
 }
 
 void nde_trial_is_done(nde_trial *t, const GArray *inserted) {
-	t->lenient = !inserted;
 	history_take(&t->after, nde_history_snapshot(NULL));
 	for (guint i = 0; inserted && i < inserted->len; i++) {
 		const gint k = position_of(&t->before, g_array_index(inserted, gint64, i));
@@ -390,7 +386,6 @@ static void add_stale(nde_trial *t, const nde_record *rec) {
 		if (g_array_index(t->stale_items, gint, i) == rec->target_item_id)
 			return;
 	g_array_append_val(t->stale_items, rec->target_item_id);
-	g_array_append_val(t->stale_records, rec->record_id);
 }
 
 /* The mask of the step number @i of the new history */
@@ -415,6 +410,16 @@ static gboolean prepare_use(nde_trial *t, guint i, nde_pin *pin, gchar **err) {
 	if (pin->origin == NDE_MASK_GIVEN) {
 		if (!other_geometry && !strcmp(own_steps_sum(&t->before, mask_item, was), own_steps_sum(&t->after, mask_item, i)))
 			return TRUE;
+		/* its steps are there, but cannot be replayed */
+		gchar *why = NULL;
+		if (last_step_of(&t->before, mask_item, was))
+			mask_fits_free(make_mask(&t->before, mask_item, was, &why));
+		if (why) {
+			*err = g_strdup_printf(_("the mask of step %" G_GINT64_FORMAT " (%s) cannot be made again: %s"),
+			                       rec->record_id, rec->op_id ? rec->op_id : "?", why);
+			g_free(why);
+			return FALSE;
+		}
 		*err = g_strdup_printf(_("step %" G_GINT64_FORMAT " (%s) uses a mask that was not made by steps "
 		                         "of the history, so it cannot be made again to match this change"),
 		                       rec->record_id, rec->op_id ? rec->op_id : "?");
@@ -428,6 +433,11 @@ static gboolean prepare_use(nde_trial *t, guint i, nde_pin *pin, gchar **err) {
 		fits *mask = make_mask(&t->after, mask_item, i, &why);
 		guint64 stored = mask ? nde_mask_state_store(mask, mask_item, last) : 0;
 		mask_fits_free(mask);
+		const nde_pin place = { .item_id = mask_item, .record_id = last, .state = stored };
+		if (stored && !nde_mask_state_exists(&place)) {
+			stored = 0;
+			why = g_strdup(_("it could not be stored, is there space in the swap folder?"));
+		}
 		if (!stored) {
 			*err = g_strdup_printf(_("the mask of step %" G_GINT64_FORMAT " (%s) cannot be made again: %s"),
 			                       rec->record_id, rec->op_id ? rec->op_id : "?", why ? why : "?");
@@ -505,6 +515,66 @@ static gboolean prepare_live(nde_trial *t, gint host, fits *fit, gint mask_item,
 	return TRUE;
 }
 
+/* The next step of the image from the number @i on, or the end of the log */
+static guint next_step(const struct history *h, gint item_id, guint i) {
+	const gboolean is_flis = is_current_image_flis();
+	while (i < h->log->len && !nde_record_is_pixel_step_of(record_at(h, i), item_id, is_flis))
+		i++;
+	return i;
+}
+
+/* Is there no difference between both histories in the steps of the image and
+ * in what they depend on, until @last (0: the end)?  @common (nullable): set
+ * if the first one that differs is common to several images. */
+static gboolean same_steps(nde_trial *t, gint item_id, gint64 last, gboolean *common) {
+	for (guint i = 0, j = 0;; i++, j++) {
+		i = next_step(&t->before, item_id, i);
+		j = next_step(&t->after, item_id, j);
+		const gboolean end = i == t->before.log->len;
+		if (end && j == t->after.log->len)
+			return !last;
+		const nde_record *rec = end ? record_at(&t->after, j) : record_at(&t->before, i);
+		if (common)
+			*common = nde_joint_is_op(rec->op_id) || nde_composite_is_op(rec->op_id);
+		if (end || j == t->after.log->len || rec->record_id != record_at(&t->after, j)->record_id)
+			return FALSE;
+		GString *a = g_string_new(NULL), *b = g_string_new(NULL);
+		add_step(&t->before, a, i);
+		add_step(&t->after, b, j);
+		const gboolean same = g_string_equal(a, b);
+		g_string_free(a, TRUE);
+		g_string_free(b, TRUE);
+		if (!same)
+			return FALSE;
+		if (last && rec->record_id == last)
+			return TRUE;
+	}
+}
+
+gboolean nde_trial_keeps_steps_until(gint item_id, gint64 barrier_id) {
+	return current && same_steps(current, item_id, barrier_id, NULL);
+}
+
+/* The other layers that the edit changes, through a common step or a merge:
+ * they have to be calculated again too.  (One with an opaque step after the use
+ * of a mask keeps what is stored, see cascade_stale_masks().) */
+static gboolean prepare_other(nde_trial *t, gint item_id, const char *name, gchar **err) {
+	gboolean common = FALSE;
+	if (item_id == t->item_id || same_steps(t, item_id, 0, &common) || !common)
+		return TRUE;
+	nde_history_overlay(t->after.log);
+	nde_chain *chain = nde_chain_build(item_id);
+	nde_history_overlay(NULL);
+	const gboolean possible = nde_chain_recompute_start(chain) >= 0;
+	if (!possible)
+		*err = g_strdup_printf(_("layer '%s' depends on this step, and it cannot be calculated again: %s"),
+		                       name ? name : "?",
+		                       chain->reasons->len ? (const char *)g_ptr_array_index(chain->reasons, 0) :
+		                       _("a later step of it is opaque"));
+	nde_chain_free(chain);
+	return possible;
+}
+
 gboolean nde_trial_prepare(nde_trial *t, gchar **err) {
 	current = t;
 	t->holds = TRUE;
@@ -515,12 +585,8 @@ gboolean nde_trial_prepare(nde_trial *t, gchar **err) {
 		nde_record *rec = record_at(&t->after, i);
 		for (guint k = 0; rec->inputs && k < rec->inputs->len; k++) {
 			nde_pin *pin = g_ptr_array_index(rec->inputs, k);
-			if (nde_pin_is_mask(pin) && !prepare_use(t, i, pin, err)) {
-				if (!t->lenient)
-					return FALSE;
-				siril_log_warning(_("The history edit: %s\n"), *err);
-				g_clear_pointer(err, g_free);
-			}
+			if (nde_pin_is_mask(pin) && !prepare_use(t, i, pin, err))
+				return FALSE;
 		}
 	}
 	GSList *layers = is_current_image_flis() && com.uniq ? com.uniq->layers : NULL;
@@ -535,6 +601,7 @@ gboolean nde_trial_prepare(nde_trial *t, gchar **err) {
 			ok = prepare_live(t, lay->item_id, lay->fit, lay->pmask_item_id, NULL, err);
 		if (ok && lay->lmask && lay->lmask->data)
 			ok = prepare_live(t, lay->item_id, lay->fit, lay->lmask_item_id, lay->lmask, err);
+		ok = ok && prepare_other(t, lay->item_id, lay->layer_name, err);
 	}
 	return ok;
 }
@@ -637,29 +704,44 @@ void nde_trial_install_other_masks(nde_trial *t) {
 	}
 }
 
+static gboolean has_resampling(const struct history *h, gint item_id) {
+	for (guint i = 0; i < h->log->len; i++)
+		if (!g_strcmp0(record_at(h, i)->op_id, op_desc_resample.id) &&
+				nde_record_is_geometry_of(record_at(h, i), item_id))
+			return TRUE;
+	return FALSE;
+}
+
+gboolean nde_trial_changes_scale(gint item_id) {
+	/* the new size is recorded: the factor depends on the steps before it */
+	return current && (has_resampling(&current->before, item_id) || has_resampling(&current->after, item_id)) &&
+			strcmp(geometry_sum(&current->before, item_id, current->before.log->len),
+			       geometry_sum(&current->after, item_id, current->after.log->len));
+}
+
 void nde_trial_settle_canvas(nde_trial *t) {
 	if (!is_current_image_flis() || !com.uniq || !com.uniq->layers)
 		return;
-	/* the last step that decides about the size */
-	guint i = t->after.log->len;
-	while (i > 0 && !g_str_has_prefix(record_at(&t->after, i - 1)->op_id ?: "", "canvas.")
-			&& !nde_joint_is_geometric_op(record_at(&t->after, i - 1)->op_id))
-		i--;
-	const nde_record *rec = i ? record_at(&t->after, i - 1) : NULL;
-	if (!rec || !nde_joint_is_geometric_op(rec->op_id))
-		return;
+	/* only a registration depends on the other steps */
 	const gint base = ((flis_layer_t *)com.uniq->layers->data)->item_id;
-	const gint was = position_of(&t->before, rec->record_id);
-	if (was < 0 || !strcmp(geometry_sum(&t->before, base, was + 1), geometry_sum(&t->after, base, i)))
+	gboolean changed = FALSE;
+	for (guint i = 0; i < t->before.log->len && !changed; i++) {
+		const nde_record *rec = record_at(&t->before, i);
+		if (!nde_joint_is_geometric_op(rec->op_id))
+			continue;
+		const gint now = position_of(&t->after, rec->record_id);
+		changed = now < 0 || strcmp(geometry_sum(&t->before, base, i + 1), geometry_sum(&t->after, base, now + 1));
+	}
+	gint w = 0, h = 0;
+	if (!changed || (!nde_canvas_size_at(t->after.log, G_MAXUINT, &w, &h) &&
+	                 !nde_canvas_size_at(t->before.log, 0, &w, &h)))
 		return;
-	gint w, h;
-	if (!nde_joint_register_canvas_size(rec, &w, &h) ||
-			(com.uniq->canvas_w == (guint)w && com.uniq->canvas_h == (guint)h))
+	if (w <= 0 || h <= 0 || (com.uniq->canvas_w == (guint)w && com.uniq->canvas_h == (guint)h))
 		return;
 	com.uniq->canvas_w = (guint)w;
 	com.uniq->canvas_h = (guint)h;
 	gui_iface.flis_invalidate_composite();
-	siril_log_message(_("Canvas resized to %dx%d to match the registered base layer\n"), w, h);
+	siril_log_message(_("Canvas resized to %dx%d, as the changed history gives it\n"), w, h);
 }
 
 gboolean nde_trial_offer_mask(nde_trial *t, gint item_id, guint rx, guint ry, mask_t *mask) {
@@ -682,9 +764,8 @@ gboolean nde_trial_offer_mask(nde_trial *t, gint item_id, guint rx, guint ry, ma
 	return FALSE;
 }
 
-guint nde_trial_stale_items(const nde_trial *t, gint **items, gint64 **first) {
+guint nde_trial_stale_items(const nde_trial *t, gint **items) {
 	*items = &g_array_index(t->stale_items, gint, 0);
-	*first = &g_array_index(t->stale_records, gint64, 0);
 	return t->stale_items->len;
 }
 

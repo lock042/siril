@@ -142,6 +142,9 @@ typedef struct nde_record {
 	                           * consumes only its chain's implicit image */
 	GPtrArray *outputs;       /* of nde_pin*, or NULL/empty when the record
 	                           * writes target_item_id and nothing else */
+	/* Of an undone record: which undo took it back, and its place before */
+	guint     taken;
+	guint     taken_from;
 } nde_record;
 
 /* Attach an input edge.  @role and the ids are copied; the record owns the
@@ -296,7 +299,7 @@ typedef struct nde_history {
 	GPtrArray *records;      /* of nde_record*, position == order */
 	guint      live_count;   /* records[0..live_count-1] reflect current pixels */
 	gint64     next_record_id;
-	gboolean   stale;        /* load-time PIXHASH mismatch — see §14.4 */
+	gboolean   stale;        /* load-time pixel hash mismatch — see §14.4 */
 
 	/* Edit-at insertion point (graph step 2).  While ins_before is non-zero
 	 * new qualifying records are INSERTED before that record instead of
@@ -335,6 +338,24 @@ gint64 nde_history_append(nde_record *rec);
  */
 void nde_history_on_undo(gint64 record_id);
 void nde_history_on_redo(gint64 record_id);
+
+/* Whether undo also reverts what @rec did.  Called with the history's mutex. */
+typedef gboolean (*nde_record_pred)(const nde_record *rec, gpointer data);
+
+/* The id of the next record */
+gint64 nde_history_next_id(void);
+
+/**
+ * Undo of an entry of the records @first to @last (0: it has none), saved when
+ * the next record was going to be @next_id: these become undone, and of the
+ * later ones, which have no entry of their own, those that @reverted tells.
+ * The others stay live: a layer that was added meanwhile is still there.
+ * Returns the number for nde_history_put_back(), which makes the same records
+ * live again, at their places.
+ */
+guint nde_history_take_back(gint64 first, gint64 last, gint64 next_id,
+                            nde_record_pred reverted, gpointer data);
+void nde_history_put_back(guint taken);
 
 /**
  * Deep-copy the live prefix for saving or display: returns a GPtrArray of
@@ -483,7 +504,7 @@ void     nde_history_drop_records(GArray *ids);
  *  and release their output checkpoints. */
 void     nde_history_truncate_dead(void);
 
-/** Stale flag accessors (load-time PIXHASH mismatch). */
+/** Stale flag accessors (load-time pixel hash mismatch). */
 void     nde_history_set_stale(gboolean stale);
 gboolean nde_history_is_stale(void);
 
@@ -784,17 +805,13 @@ GHashTable *nde_kv_parse(const char *blob);
 gchar *nde_file_sha256(const char *path, gint64 *size_out);
 
 /**
- * Verify a pinned file operand for replay (Convention 1): re-hash the file at
- * @path and check it against @expect_size / @expect_sha256 (lowercase hex).
- * Returns TRUE only when the file exists, its size matches, and its SHA-256
- * matches.  On any failure logs a clear siril_log_error naming @path first
- * ("operand file missing or changed") so the replay driver's generic
- * "replay preparation failed" is preceded by an actionable line.  A NULL or
- * empty @path fails.  @expect_sha256 NULL/empty skips the hash comparison
- * (size-only) but the streamed read still detects unreadable files.
+ * The parameters of a step with the path of its file (Convention 1), checked
+ * for a replay: the file at the recorded path when its size and checksum are
+ * the recorded ones, else the file of that name beside the open image.  A step
+ * without a file gets its parameters unchanged.  Returns NULL and sets @err,
+ * which names the file, when neither is right.  The caller frees both.
  */
-gboolean nde_operand_verify(const char *path, gint64 expect_size,
-                            const char *expect_sha256);
+gchar *nde_operand_resolve(const char *params, gchar **err);
 
 /**
  * Pin an external file operand (Convention 1): writes operand_path plus, when
@@ -808,10 +825,8 @@ gboolean nde_operand_verify(const char *path, gint64 expect_size,
 void nde_kv_add_operand(GString *kv, const char *path);
 
 /**
- * The replay_pre counterpart: verify the pinned operand and hand back its
- * path, or NULL if it is missing, resized or rehashed (nde_operand_verify has
- * already logged which).  The returned string is owned by @kv and stays valid
- * as long as it does.
+ * The path of the file of a step for its replay_pre, or NULL.  The replay has
+ * checked it already (nde_operand_resolve).  Owned by @kv.
  */
 const char *nde_operand_get(GHashTable *kv);
 

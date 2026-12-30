@@ -815,15 +815,21 @@ void remove_green_activate(GSimpleAction *action, GVariant *parameter, gpointer 
 	siril_open_dialog("SCNR_dialog");
 }
 
-/* value_check() may rescale the image, which must not contain the preview of the
- * dialog that this one replaces, or be in use by an operation. */
+/* This may rescale the image, which must not contain the preview of the dialog
+ * that this one replaces, or be in use by an operation. */
 static gboolean prepare_dialog_and_check_values(gchar *id) {
-	return siril_prepare_dialog(id) && value_check(gfit);
+	return siril_prepare_dialog(id) && siril_preview_limit_values();
+}
+
+static void drop_limits_if_not_open(const gchar *id) {
+	if (!gtk_widget_get_visible(lookup_widget(id)))
+		siril_preview_drop_limits();
 }
 
 void saturation_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
 	if (prepare_dialog_and_check_values("satu_dialog"))
 		siril_open_dialog("satu_dialog");
+	drop_limits_if_not_open("satu_dialog");
 }
 
 void color_calib_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
@@ -849,13 +855,16 @@ void split_channel_activate(GSimpleAction *action, GVariant *parameter,gpointer 
 
 void negative_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
 	CHECK_FOR_OPENED_DIALOG;
-	if (value_check(gfit))
+	if (siril_preview_limit_values()) {
+		siril_preview_record_limits();
 		negative_processing();
+	}
 }
 
 void histo_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
 	if (prepare_dialog_and_check_values("histogram_dialog"))
 		toggle_histogram_window_visibility(1);
+	drop_limits_if_not_open("histogram_dialog");
 }
 
 void curves_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
@@ -863,6 +872,7 @@ void curves_activate(GSimpleAction *action, GVariant *parameter, gpointer user_d
 	if (gtk_widget_get_visible(lookup_widget("curves_dialog"))
 			|| prepare_dialog_and_check_values("curves_dialog"))
 		toggle_curves_window_visibility();
+	drop_limits_if_not_open("curves_dialog");
 }
 
 /* Forward declarations for per-dialog init_statics functions that cache
@@ -895,6 +905,7 @@ void background_extr_activate(GSimpleAction *action, GVariant *parameter, gpoint
 void asinh_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
 	if (prepare_dialog_and_check_values("asinh_dialog"))
 		siril_open_dialog("asinh_dialog");
+	drop_limits_if_not_open("asinh_dialog");
 }
 
 void epf_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
@@ -912,6 +923,7 @@ void deconvolution_activate(GSimpleAction *action, GVariant *parameter, gpointer
 void payne_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
 	if (prepare_dialog_and_check_values("histogram_dialog"))
 		toggle_histogram_window_visibility(2);
+	drop_limits_if_not_open("histogram_dialog");
 }
 
 void binning_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {

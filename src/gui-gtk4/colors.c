@@ -322,7 +322,6 @@ void on_calibration_apply_button_clicked(GtkButton *button, gpointer user_data) 
 			siril_log_error(_("Colour calibration: the selected group has no layers\n"));
 			return;
 		}
-		/* before the undo state is saved for nothing */
 		if (flis_locks_refuse_op(members, _("Colour calibration (group)"))) {
 			g_slist_free(members);
 			return;
@@ -332,8 +331,6 @@ void on_calibration_apply_button_clicked(GtkButton *button, gpointer user_data) 
 			g_slist_free(members);
 			return;
 		}
-		if (undo_save_flis_multi_layer(members, _("Colour calibration (group)")))
-			siril_log_warning(_("Colour calibration: could not save undo state\n"));
 		g_slist_free(members);
 
 		struct flis_group_calib_args *p = new_flis_group_calib_args();
@@ -538,15 +535,6 @@ void on_extract_channel_button_ok_clicked(GtkButton *button, gpointer user_data)
 	args->str_type = (args->type < G_N_ELEMENTS(extract_color_ids))
 			? extract_color_ids[args->type] : NULL;
 
-	if (args->type != EXTRACT_RGB) {
-		// Not RGB, so we need to value_check the image to avoid out-of-range pixels
-		if (!value_check(gfit)) {
-			siril_log_error(_("Error in value_check(). This should not happen...\n"));
-			free(args);
-			return;
-		}
-	}
-
 	args->channel[0] = args->channel[1] = args->channel[2] = NULL;
 
 	for (int i = 0; i < 3; i++) {
@@ -569,6 +557,8 @@ void on_extract_channel_button_ok_clicked(GtkButton *button, gpointer user_data)
 		set_cursor_waiting(FALSE);
 	} else {
 		copy_fits_metadata(gfit, args->fit);
+		if (args->type != EXTRACT_RGB)	// it needs an image without out-of-range pixels
+			value_check(args->fit);
 		args->profile = copyICCProfile(current_icc_profile());
 		if (!start_in_new_thread(extract_channels, args)) {
 			if (args->profile)
@@ -855,7 +845,7 @@ static void ccm_prefill_from_amend(void) {
 	if (!spin_ccm_power)
 		spin_ccm_power = GTK_SPIN_BUTTON(gtk_builder_get_object(gui.builder, "spin_ccm_power"));
 	update_ccm_matrix(p->matrix);
-	gtk_spin_button_set_value(spin_ccm_power, p->power);
+	nde_editor_set_value(spin_ccm_power, p->power);
 	if (p->destroy_fn)
 		p->destroy_fn(p);
 	else

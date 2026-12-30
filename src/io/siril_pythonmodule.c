@@ -43,6 +43,7 @@
 #include "core/siril_app_dirs.h"
 #include "core/siril_log.h"
 #include "core/siril_update.h"
+#include "core/undo.h"
 #include "filters/mtf.h"
 #include "gui-gtk4/user_polygons.h"
 #include "io/image_format_fits.h"
@@ -786,7 +787,10 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 	if (resized && fit == gfit && is_current_image_flis() &&
 	    !processing_is_reserved_for_replay()) {
 		flis_stack_writer_lock();
-		flis_layer_drop_unfitting_lmask(flis_layer_get_by_fit(fit));
+		flis_layer_t *lay = flis_layer_get_by_fit(fit);
+		if (lay)
+			undo_layer_resized(lay);
+		flis_layer_drop_unfitting_lmask(lay);
 		flis_stack_writer_unlock();
 	}
 	// Cleanup shared memory
@@ -1834,6 +1838,13 @@ gboolean handle_add_user_polygon_request(Connection* conn, const incoming_image_
 	if (polygon) {
 		int id = get_unused_polygon_id();
 		polygon->id = id;
+		/* the list is on the canvas, scripts use coordinates of the active layer */
+		gint ox, oy;
+		flis_active_layer_offset(&ox, &oy);
+		for (int i = 0; i < polygon->n_points; i++) {
+			polygon->points[i].x += ox;
+			polygon->points[i].y += oy;
+		}
 		gui_iface.add_user_polygon_to_list(polygon);
 		gui_iface.redraw_image(REDRAW_OVERLAY);
 		int id_be = GINT32_TO_BE(id);

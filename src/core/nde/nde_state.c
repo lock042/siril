@@ -89,6 +89,7 @@ void nde_keywords_set(const nde_keywords *k, fits *dst) {
 }
 
 gboolean nde_keywords_known(const fits *f) {
-	return f->keywords.row_order[0] || f->keywords.bayer_pattern[0] ||
-	       f->keywords.instrume[0];
+	/* an image from a file always has a binning; the others can be absent */
+	return f->keywords.binning_x > 0 || f->keywords.row_order[0] ||
+	       f->keywords.bayer_pattern[0] || f->keywords.instrume[0];
 }

@@ -223,6 +223,29 @@ static gchar *not_a_number(const char *old_params, const char *new_params) {
 	return why;
 }
 
+/* The reason if a value was typed that the replay calculates from the image */
+static gchar *calculated_value_changed(const char *op_id, const char *old_params, const char *new_params) {
+	const gboolean mtf = !g_strcmp0(op_id, "stretch.mtf");
+	if (!mtf && g_strcmp0(op_id, "stretch.autoghs"))
+		return NULL;
+	GHashTable *was = nde_kv_parse(old_params), *kv = nde_kv_parse(new_params);
+	gboolean before = FALSE, now = FALSE;
+	nde_kv_get_bool(was, "auto_replay", &before);
+	nde_kv_get_bool(kv, "auto_replay", &now);
+	gchar *why = NULL;
+	GHashTableIter it;
+	gpointer key, value;
+	g_hash_table_iter_init(&it, kv);
+	while (before && now && !why && g_hash_table_iter_next(&it, &key, &value)) {
+		if ((mtf ? g_str_has_prefix(key, "p_") || g_str_has_prefix(key, "u") : !strcmp(key, "SP")) &&
+				g_strcmp0(nde_kv_get_str(was, key), value))
+			why = g_strdup_printf(_("%s is calculated from the image; set auto_replay to 0 to use another value"), (const char *)key);
+	}
+	g_hash_table_unref(was);
+	g_hash_table_unref(kv);
+	return why;
+}
+
 gboolean nde_op_class_params_valid(const char *op_id, int op_version,
                                    const char *old_params,
                                    const char *new_params, gchar **err) {
@@ -262,5 +285,7 @@ gboolean nde_op_class_params_valid(const char *op_id, int op_version,
 	destroy_any_args(trial);
 	if (!*err)
 		*err = not_a_number(old_params, new_params);
+	if (!*err)
+		*err = calculated_value_changed(op_id, old_params, new_params);
 	return !*err;
 }

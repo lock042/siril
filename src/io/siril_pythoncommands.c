@@ -732,6 +732,31 @@ static gboolean selection_in_layer(rectangle *sel) {
 	return flis_display_to_active_layer_rect(sel, sel, TRUE);
 }
 
+/* The polygons of the user are on the canvas like the selection.  @one, or if it
+ * is NULL all in @list, as serialized for a script. */
+static uint8_t *serialize_polygons_in_layer(const UserPolygon *one, GSList *list, size_t *size) {
+	gint ox, oy;
+	flis_active_layer_offset(&ox, &oy);
+	GSList single = { .data = (gpointer)one, .next = NULL };
+	GSList *moved = NULL;
+	for (GSList *l = one ? &single : list; l; l = l->next) {
+		const UserPolygon *p = l->data;
+		UserPolygon *copy = g_new(UserPolygon, 1);
+		*copy = *p;
+		copy->points = g_new(point, MAX(p->n_points, 1));
+		for (int i = 0; i < p->n_points; i++)
+			copy->points[i] = (point){ p->points[i].x - ox, p->points[i].y - oy };
+		moved = g_slist_append(moved, copy);
+	}
+	uint8_t *out = one ? serialize_polygon(moved->data, size) : serialize_polygon_list(moved, size);
+	for (GSList *l = moved; l; l = l->next) {
+		g_free(((UserPolygon *)l->data)->points);
+		g_free(l->data);
+	}
+	g_slist_free(moved);
+	return out;
+}
+
 void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 	/* These change something of the image without claiming the processing
 	 * thread, which can't be done while a dialog shows a preview. */
@@ -1441,6 +1466,8 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				const gboolean resized = gfit->rx != old_rx || gfit->ry != old_ry;
 				g_rw_lock_writer_unlock(&gfit->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
+				if (success)	/* a change without an undo entry */
+					undo_drop_redo();
 				if (resized)	/* it may have lost its masks */
 					gui_iface.on_mask_state_changed();
 				// Writer lock must be released before dispatching the idle:
@@ -2820,6 +2847,8 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				success = handle_set_image_header_request(conn, info);
 				g_rw_lock_writer_unlock(&gfit->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
+				if (success)
+					undo_drop_redo();
 			}
 			break;
 		}
@@ -2875,7 +2904,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 					break;
 				}
 				size_t polygon_size;
-				uint8_t *serialized = serialize_polygon(polygon, &polygon_size);
+				uint8_t *serialized = serialize_polygons_in_layer(polygon, NULL, &polygon_size);
 				if (!serialized) {
 					siril_log_debug("Failed to serialize the user polygon with id %d\n", id);
 					const char* error_msg = _("Failed to serialize user polygon");
@@ -2902,7 +2931,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				const char* error_msg = _("No user polygons to serialize");
 				success = send_response(conn, STATUS_NONE, error_msg, strlen(error_msg));
 			} else {
-				uint8_t *serialized = serialize_polygon_list(polygons, &polygon_list_size);
+				uint8_t *serialized = serialize_polygons_in_layer(NULL, polygons, &polygon_list_size);
 				if (!serialized) {
 					siril_log_debug("Failed to serialize the user polygon list\n");
 					const char* error_msg = _("Failed to serialize user polygon list");
@@ -3308,15 +3337,14 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			break;
 		}
 
-		case CMD_UNDO: {
-			siril_add_pythonsafe_idle(undo_in_thread, processing_origin());
-			success = send_response(conn, STATUS_OK, NULL, 0);
-			break;
-		}
-
+		case CMD_UNDO:
 		case CMD_REDO: {
-			siril_add_pythonsafe_idle(redo_in_thread, processing_origin());
-			success = send_response(conn, STATUS_OK, NULL, 0);
+			if (undo_by_script(header->command == CMD_UNDO ? UNDO : REDO)) {
+				success = send_response(conn, STATUS_OK, NULL, 0);
+			} else {
+				const char *msg = _("Something else is being done with the image, nothing can be undone or redone now");
+				success = send_response(conn, STATUS_ERROR, msg, strlen(msg));
+			}
 			break;
 		}
 
@@ -3342,6 +3370,8 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				success = handle_set_iccprofile_request(conn, info);
 				g_rw_lock_writer_unlock(&gfit->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
+				if (success)
+					undo_drop_redo();
 			}
 			break;
 		}
@@ -3720,6 +3750,8 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				success = handle_set_image_mask_request(conn, gfit, info);
 				g_rw_lock_writer_unlock(&gfit->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
+				if (success)
+					undo_drop_redo();
 				gui_iface.show_or_hide_mask_tab();
 				if (!com.script) {
 					gui_iface.redraw_mask_idle(TRUE); // mask data changed: tints are stale

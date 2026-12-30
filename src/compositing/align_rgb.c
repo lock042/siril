@@ -34,6 +34,7 @@
 #include "core/siril.h"
 #include "core/siril_log.h"
 #include "core/undo.h"
+#include "filters/synthstar.h"
 #include "io/image_format_fits.h"
 #include "io/image_format_flis.h"
 #include "io/sequence.h"
@@ -193,6 +194,13 @@ static int rgb_align_core(fits *target, rgb_align_method m, const rectangle *are
 	regargs.no_output = FALSE;
 	rectangle on_layer;
 	if (area) {
+		/* an edit of the history can have made the image smaller */
+		if (method->sel != REQUIRES_NO_SELECTION && !area_is_in_image(area, target)) {
+			siril_log_error(_("The selection is not entirely inside the image or layer\n"));
+			free_internal_sequence(seq);
+			seq = NULL;
+			return 1;
+		}
 		regargs.selection = *area;
 	} else if (is_current_image_flis() && method->sel != REQUIRES_NO_SELECTION) {
 		/* the selection is on the canvas, where it stays as it is */
@@ -295,6 +303,8 @@ int rgb_align_and_capture(rgb_align_method m, int undo_err, const char *summary)
 	p->method = m;
 	p->area = area_used;
 	p->have_area = TRUE;
+	p->star_conf = com.pref.starfinder_conf;
+	p->have_conf = TRUE;
 	gint64 rid = nde_capture_from_descriptor(&op_desc_rgb_align, p, summary,
 			gfit, FALSE);
 	free_rgb_align_data(p);
@@ -310,8 +320,11 @@ int rgb_align_image_hook(struct generic_img_args *args, fits *fit, int nb_thread
 	const struct rgb_align_data *p = args->user;
 	if (!p)
 		return 1;
-	return rgb_align_core(fit, p->method, p->have_area ? &p->area : NULL,
-	                      NULL, FALSE);
+	int retval = 1;
+	WITH_STARFINDER_CONF(p->have_conf ? &p->star_conf : NULL,
+			retval = rgb_align_core(fit, p->method, p->have_area ? &p->area : NULL,
+			                        NULL, FALSE));
+	return retval;
 }
 
 /* ---- params struct + NDE serializers ------------------------------------ */
@@ -346,6 +359,8 @@ static gchar *rgb_align_serialize(gconstpointer user) {
 		nde_kv_add_int(kv, "sel_w", p->area.w);
 		nde_kv_add_int(kv, "sel_h", p->area.h);
 	}
+	if (p->have_conf)
+		synthstar_conf_to_kv(kv, &p->star_conf);
 	return nde_kv_end(kv);
 }
 
@@ -368,6 +383,8 @@ static gpointer rgb_align_deserialize(const gchar *blob, int version) {
 			p->area.x = (int)x; p->area.y = (int)y;
 			p->area.w = (int)w; p->area.h = (int)h;
 		}
+		/* absent in older histories */
+		p->have_conf = synthstar_conf_from_kv(kv, &p->star_conf);
 	}
 	g_hash_table_unref(kv);
 	return p;

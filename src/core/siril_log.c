@@ -23,23 +23,25 @@
 #include "core/siril.h"
 
 /* This function writes a message on Siril's console/log. It is not thread safe.
- * There is a limit in number of characters that it is able to write in one call: 1023.
  * Return value is the string printed from arguments, or NULL if argument was empty or
  * only newline. It is an allocated string and must not be freed. It can be
  * reused until next call to this function.
  */
 static char* siril_log_internal(const char* format, const char* color, va_list arglist) {
 	static char *msg = NULL;
+	static size_t size = 0;
 
-	if (msg == NULL) {
-		msg = malloc(1024);
-		msg[1023] = '\0';
-	}
-
-	vsnprintf(msg, 1023, format, arglist);
-
-	if (msg == NULL || msg[0] == '\0')
+	va_list copy;
+	va_copy(copy, arglist);
+	const int len = vsnprintf(msg, size, format, copy);
+	va_end(copy);
+	if (len <= 0)
 		return NULL;
+	if ((size_t)len >= size) {
+		size = MAX((size_t)len + 1, 1024);
+		msg = g_realloc(msg, size);
+		vsnprintf(msg, size, format, arglist);
+	}
 
 	if (msg[0] == '\n' && msg[1] == '\0') {
 		fputc('\n', stdout);

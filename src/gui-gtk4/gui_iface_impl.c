@@ -1651,7 +1651,6 @@ static void impl_compute_aberration_inspector(void) {
 
 /* ── Registration ────────────────────────────────────────────────────────── */
 
-static void impl_apply_display_icc_compensation(gpointer p);
 
 void siril_register_gui_iface(void) {
 	gui_iface.set_progress          = impl_set_progress;
@@ -1740,7 +1739,6 @@ void siril_register_gui_iface(void) {
 	gui_iface.copy_gfit_icc_to_backup     = impl_copy_gfit_icc_to_backup;
 	gui_iface.check_icc_identical_to_monitor = impl_check_icc_identical_to_monitor;
 	gui_iface.set_source_information         = impl_set_source_information;
-	gui_iface.apply_display_icc_compensation = impl_apply_display_icc_compensation;
 	gui_iface.data_dialog                 = impl_data_dialog;
 	gui_iface.redraw_previews             = impl_redraw_previews;
 	gui_iface.open_single_image_from_gfit = impl_open_single_image_from_gfit;
@@ -1855,45 +1853,4 @@ void siril_register_gui_iface(void) {
 	/* Last: from here on there is a display, so code that must defer work to
 	 * the main loop rather than doing it inline can tell. */
 	gui_iface.gui_registered = TRUE;
-}
-
-static void impl_apply_display_icc_compensation(gpointer p) {
-	fits *fit = (fits *)p;
-	if (!fit || !com.gui_icc.monitor) return;
-	int depth = fit->naxes[2];
-	if (depth == 1) {
-		fits_change_depth(fit, 3);
-		if (fit->type == DATA_FLOAT) {
-			memcpy(fit->fpdata[1], fit->fdata, fit->rx * fit->ry * sizeof(float));
-			memcpy(fit->fpdata[2], fit->fdata, fit->rx * fit->ry * sizeof(float));
-		} else {
-			memcpy(fit->pdata[1], fit->data, fit->rx * fit->ry * sizeof(WORD));
-			memcpy(fit->pdata[2], fit->data, fit->rx * fit->ry * sizeof(WORD));
-		}
-	}
-	/* Only the current image has profile state to compensate against
-	 * the monitor.  For anything else this operation is a no-op. */
-	if (fit_is_current_image(fit) && current_image_color_managed() && current_icc_profile()) {
-		cmsHPROFILE temp = copyICCProfile(current_icc_profile());
-		current_image_set_icc_profile(copyICCProfile(com.gui_icc.monitor));
-		siril_colorspace_transform(fit, temp);
-		current_image_set_icc_profile(temp);  /* takes ownership */
-	}
-	if (depth == 1) {
-		size_t npixels = fit->rx * fit->ry;
-		if (fit->type == DATA_FLOAT) {
-#ifdef _OPENMP
-#pragma omp parallel for simd num_threads(com.max_thread) schedule(static)
-#endif
-			for (size_t i = 0; i < npixels; i++)
-				fit->fdata[i] = (fit->fpdata[0][i] + fit->fpdata[1][i] + fit->fpdata[2][i]) / 3.f;
-		} else {
-#ifdef _OPENMP
-#pragma omp parallel for simd num_threads(com.max_thread) schedule(static)
-#endif
-			for (size_t i = 0; i < npixels; i++)
-				fit->data[i] = (fit->pdata[0][i] + fit->pdata[1][i] + fit->pdata[2][i]) / 3;
-		}
-		fits_change_depth(fit, 1);
-	}
 }

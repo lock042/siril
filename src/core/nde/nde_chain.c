@@ -290,7 +290,7 @@ nde_chain *nde_chain_build_excluding(gint item_id, gint64 exclude_record_id) {
 			 * on a plain image before the promote is a pixel step of the
 			 * layer (nde_history_rebind_item) and never moved it. */
 			if (geometric && mine && is_flis &&
-			    rec->scope == NDE_SCOPE_CANVAS &&
+			    (rec->scope == NDE_SCOPE_CANVAS || nde_joint_is_geometric_op(rec->op_id)) &&
 			    nde_checkpoint_baseline_has_position(item_id))
 				chain->has_geometry = TRUE;
 			continue;
@@ -533,6 +533,20 @@ gboolean nde_item_has_pixel_history(gint item_id) {
 	if (live)
 		g_ptr_array_unref(live);
 	return found;
+}
+
+gchar *nde_chain_lock_reason(const nde_chain *chain, guint idx) {
+	const nde_record *rec = g_ptr_array_index(chain->records, idx);
+	/* the freeze cause is the last member before the tail, if it is a member */
+	const nde_record *cause = g_ptr_array_index(chain->records, chain->tail_start - 1);
+	gchar *later = member_invalid_reason(cause);
+	if (later && cause == rec)
+		return later;
+	gchar *why = later && cause->tier == NDE_TIER_A ?
+		g_strdup_printf(_("record %" G_GINT64_FORMAT " is locked by a later step: %s"), rec->record_id, later) :
+		g_strdup_printf(_("record %" G_GINT64_FORMAT " is locked by a later opaque step"), rec->record_id);
+	g_free(later);
+	return why;
 }
 
 void nde_chain_free(nde_chain *chain) {

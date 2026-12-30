@@ -203,6 +203,26 @@ static gpointer curves_deserialize(const gchar *blob, int version) {
 	return p;
 }
 
+static gchar *curves_check(gconstpointer user) {
+	const struct curve_params *p = user;
+	if (p->algorithm < CUBIC_SPLINE || p->algorithm > AKIMA_SPLINE)
+		return g_strdup(_("Unknown type of curve."));
+	for (int c = 0; c < CHAN_COUNT; c++) {
+		const curve_channel_config *ch = &p->channels[c];
+		const guint n = g_list_length(ch->points);
+		if (n && (n < 2 || n > MAX_POINTS))
+			return g_strdup_printf(_("A curve must have from 2 to %d points."), MAX_POINTS);
+		for (const GList *l = ch->points; l; l = l->next) {
+			const point *pt = l->data, *next = l->next ? l->next->data : NULL;
+			if (!isfinite(pt->x) || !isfinite(pt->y) || (next && !(next->x > pt->x)))
+				return g_strdup(_("The points of a curve must be numbers in the order of their x coordinate."));
+		}
+		if (!isfinite(ch->lum_min) || !isfinite(ch->lum_max) || !(ch->feather >= 0.f) || !isfinite(ch->feather))
+			return g_strdup(_("The luminance range of a curve must be numbers, and its feather not negative."));
+	}
+	return NULL;
+}
+
 /* Op descriptor — single source of truth for this operation (op_descriptor.h).
  * curve_transform.h (included above) declares the hooks referenced here. */
 const op_descriptor op_desc_curves = {
@@ -215,6 +235,7 @@ const op_descriptor op_desc_curves = {
 	 * mask is well defined — curves_process_with_worker asks for it. */
 	.flags = OP_MASK_CAPABLE | OP_ROI_CAPABLE,
 	.serialize = curves_serialize, .deserialize = curves_deserialize,
+	.check = curves_check,
 };
 
 /*****************************************************************************

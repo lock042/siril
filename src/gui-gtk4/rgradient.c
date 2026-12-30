@@ -77,8 +77,8 @@ static void rgradient_prefill_from_amend(void) {
 			g_ascii_dtostr(buf, sizeof buf, p->xc));
 	gtk_editable_set_text(GTK_EDITABLE(rgradient_yc),
 			g_ascii_dtostr(buf, sizeof buf, p->yc));
-	gtk_range_set_value(rgradient_scale_radial, p->dR);
-	gtk_range_set_value(rgradient_scale_rot, p->da);
+	nde_editor_set_value(rgradient_scale_radial, p->dR);
+	nde_editor_set_value(rgradient_scale_rot, p->da);
 	if (p->destroy_fn)
 		p->destroy_fn(p);
 	else

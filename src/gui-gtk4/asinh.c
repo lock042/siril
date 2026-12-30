@@ -60,14 +60,24 @@ void asinh_icc_changed(void) {
 	original_icc = copyICCProfile(current_icc_profile());
 }
 
+static void asinh_revert_icc(void) {
+	current_image_set_icc_profile(original_icc
+		? copyICCProfile(original_icc) : NULL);
+	current_image_color_manage(original_icc != NULL);
+}
+
 /* Idle function for final application */
 static gboolean asinh_apply_idle(gpointer p) {
 	struct generic_img_args *args = (struct generic_img_args *)p;
 	stop_processing_thread();
+	siril_preview_settle();
 	if (args->retval == 0) {
 		single_image_stretch_applied = TRUE;
 		gfit_modified_update_gui();
+	} else {
+		asinh_revert_icc();
 	}
+	siril_preview_set_provisional_icc(FALSE);
 	free_generic_img_args(args);
 	return FALSE;
 }
@@ -160,42 +170,13 @@ static void asinh_close(gboolean revert, gboolean revert_icc_profile) {
 		}
 	} else {
 		invalidate_stats_from_fit(gfit);
-
-		/* Read the full applied parameter set (the same values the OK
-		 * handler's worker run used) so the provenance record round-trips
-		 * exactly. */
-		asinh_params applied = { 0 };
-		get_asinh_values(&applied.beta, &applied.offset,
-				&applied.human_luminance, &applied.clip_mode);
-
-		gchar *summary = g_strdup_printf(
-				_("Asinh Transformation: (stretch=%6.1f, bp=%7.5f)"),
-				applied.beta, applied.offset);
-
-		/* on_asinh_ok_clicked ran the worker with skip_generic_undo, so
-		 * the worker recorded nothing: this is the sole commit point.
-		 * Capture BEFORE the save (worker order) and tag the fresh entry. */
-		/* NDE baseline (phase 2): the preview backup holds the pre-stretch pixels. */
-		fits *nde_base = get_preview_gfit_backup();
-		if (nde_base)
-			nde_checkpoint_baseline_ensure(nde_base, nde_checkpoint_active_item_id());
-		gint64 rid = nde_capture_from_descriptor(&op_desc_asinh, &applied, summary, gfit, TRUE);
-
-		/* One entry captures the pre-stretch pixels (from the preview
-		 * backup) and the pre-stretch ICC profile together, so a single
-		 * Ctrl-Z reverts the whole operation. */
-		if (!undo_save_state_with_icc(get_preview_gfit_backup(), original_icc,
-				"%s", summary))
-			undo_tag_top_nde_record(rid);
-		g_free(summary);
 	}
 
 	roi_declare_op(NULL);
 	remove_roi_callback(asinh_change_between_roi_and_image);
 	if (revert_icc_profile && !single_image_stretch_applied) {
-		current_image_set_icc_profile(original_icc
-			? copyICCProfile(original_icc) : NULL);
-		current_image_color_manage(original_icc != NULL);
+		siril_preview_set_provisional_icc(FALSE);
+		asinh_revert_icc();
 	}
 	clear_backup();
 	asinh_previewed = FALSE;
@@ -244,8 +225,8 @@ static void asinh_prefill_from_amend(void) {
 	if (!p)
 		return;
 	siril_toggle_set_active(GTK_WIDGET(asinh_toggle_rgb), p->human_luminance);
-	gtk_spin_button_set_value(asinh_spin_stretch, p->beta);
-	gtk_spin_button_set_value(asinh_spin_black, p->offset);
+	nde_editor_set_value(asinh_spin_stretch, p->beta);
+	nde_editor_set_value(asinh_spin_black, p->offset);
 	gtk_drop_down_set_selected(asinh_clipmode_combo, p->clip_mode);
 	if (p->destroy_fn)
 		p->destroy_fn(p);
@@ -308,6 +289,8 @@ void on_asinh_dialog_show(GtkWidget *widget, gpointer user_data) {
 		}
 	}
 
+	siril_preview_set_provisional_icc(!original_icc && current_icc_profile());
+
 	asinh_startup();
 
 	set_notify_block(TRUE);
@@ -350,10 +333,11 @@ void on_asinh_ok_clicked(GtkButton *button, gpointer user_data) {
 		return;
 	}
 
+	siril_preview_record_limits();
 	if (siril_toggle_get_active(GTK_WIDGET(asinh_preview_btn)))
 		copy_backup_to_gfit();
 	else if (!is_preview_active())
-		copy_gfit_to_backup();	/* asinh_close() saves it as the undo state */
+		copy_gfit_to_backup();
 
 	asinh_params *params = calloc(1, sizeof(asinh_params));
 	if (!params) {
@@ -378,7 +362,6 @@ void on_asinh_ok_clicked(GtkButton *button, gpointer user_data) {
 	args->max_threads = com.max_thread;
 	args->mask_aware = TRUE;
 	args->for_preview = FALSE;
-	args->skip_generic_undo = TRUE;
 
 	if (!start_in_new_thread(generic_image_worker, args)) {
 		free_generic_img_args(args);

@@ -18,6 +18,7 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -141,6 +142,13 @@ static gpointer atrous_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *atrous_check(gconstpointer user) {
+	const struct atrous_data *d = user;
+	if (!isfinite(d->denoise.k))
+		return g_strdup(_("The noise threshold must be a finite number."));
+	return NULL;
+}
+
 const op_descriptor op_desc_atrous = {
 	.id = "wavelets.atrous", .version = 1,
 	.image_hook = atrous_image_hook,
@@ -149,6 +157,7 @@ const op_descriptor op_desc_atrous = {
 	.mem_ratio = 0.0f,
 	.flags = 0,
 	.serialize = atrous_serialize, .deserialize = atrous_deserialize,
+	.check = atrous_check,
 };
 
 /************* decomposition held for the tool window's lifetime *************/

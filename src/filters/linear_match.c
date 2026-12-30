@@ -67,6 +67,15 @@ static gpointer linear_match_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *linear_match_check(gconstpointer user) {
+	const struct linear_match_data *d = user;
+	if (!(d->low >= 0.0 && d->low <= 1.0))
+		return g_strdup(_("Low value must be in the [0, 1] range."));
+	if (!(d->high >= 0.0 && d->high <= 1.0))
+		return g_strdup(_("High value must be in the [0, 1] range."));
+	return NULL;
+}
+
 /* replay_pre: verify + readfits the reference into the embedded `ref`.  The
  * struct owns `ref` (freed by free_linear_match_data's clearfits(&data->ref)),
  * so we readfits directly into it. */
@@ -91,6 +100,7 @@ const op_descriptor op_desc_linear_match = {
 	.mem_ratio = 0.0f,
 	.flags = 0,
 	.serialize = linear_match_serialize, .deserialize = linear_match_deserialize,
+	.check = linear_match_check,
 	.replay_pre = linear_match_replay_pre,
 };
 

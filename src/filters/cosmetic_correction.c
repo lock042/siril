@@ -18,6 +18,7 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -46,6 +47,10 @@ static gchar *cosmetic_serialize(gconstpointer user) {
 	GString *kv = nde_kv_start();
 	nde_kv_add_double(kv, "sigma0", d->sigma[0]);
 	nde_kv_add_double(kv, "sigma1", d->sigma[1]);
+	if (d->off[0])
+		nde_kv_add_bool(kv, "no_cold", TRUE);
+	if (d->off[1])
+		nde_kv_add_bool(kv, "no_hot", TRUE);
 	nde_kv_add_double(kv, "amount", d->amount);
 	nde_kv_add_bool(kv, "is_cfa", d->is_cfa);
 	return nde_kv_end(kv);
@@ -66,11 +71,24 @@ static gpointer cosmetic_deserialize(const gchar *blob, int version) {
 		d->destroy_fn = free;
 		d->sigma[0] = sigma0;
 		d->sigma[1] = sigma1;
+		nde_kv_get_bool(kv, "no_cold", &d->off[0]);
+		nde_kv_get_bool(kv, "no_hot", &d->off[1]);
 		d->amount = amount;
 		d->is_cfa = is_cfa;
 	}
 	g_hash_table_unref(kv);
 	return d;
+}
+
+static gchar *cosmetic_check(gconstpointer user) {
+	const struct cosmetic_data *d = user;
+	if (!d->off[0] && !(d->sigma[0] >= 0.0 && isfinite(d->sigma[0])))
+		return g_strdup(_("Sigma low must be positive."));
+	if (!d->off[1] && !(d->sigma[1] >= 0.0 && isfinite(d->sigma[1])))
+		return g_strdup(_("Sigma high must be positive."));
+	if (!(d->amount >= 0.0 && d->amount <= 1.0))
+		return g_strdup(_("The amount must be in the range [0, 1]."));
+	return NULL;
 }
 
 /* Op descriptors — single source of truth for these ops (op_descriptor.h) */
@@ -82,6 +100,7 @@ const op_descriptor op_desc_cosmetic = {
 	.mem_ratio = 0.0f,
 	.flags = 0,
 	.serialize = cosmetic_serialize, .deserialize = cosmetic_deserialize,
+	.check = cosmetic_check,
 };
 
 /* NDE serializers for filters.cosme (phase 4.5 Convention 1 — file operand).

@@ -144,6 +144,11 @@ int display_to_siril(double dx, double dy, double *fx, double *fy, int ry);
 int fits_to_display(double fx, double fy, double *dx, double *dy, int ry);
 int interleave(fits *fit, int max_bitdepth, void **interleaved_buffer, int *bit_depth, gboolean force_even);
 OverrangeResponse apply_limits(fits *fit, double minval, double maxval, OverrangeResponse method);
+/* parameters of op_desc_limit */
+struct limit_data {
+	void (*destroy_fn)(void *);  /* Must be first member */
+	OverrangeResponse method;
+};
 int count_lines_in_textfile(const gchar *filename);
 void copy_filename(const char *filename, char *truncated_filename, size_t max_length);
 gboolean is_string_numeric(const gchar *str);

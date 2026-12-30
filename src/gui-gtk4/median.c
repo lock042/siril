@@ -79,9 +79,9 @@ static void median_prefill_from_amend(void) {
 	gtk_drop_down_set_selected(
 			GTK_DROP_DOWN(gtk_builder_get_object(gui.builder, "combo_ksize_median")),
 			median_ksize_to_combo(p->ksize));
-	gtk_range_set_value(
+	nde_editor_set_value(
 			GTK_RANGE(gtk_builder_get_object(gui.builder, "scale_median")), p->amount);
-	gtk_spin_button_set_value(
+	nde_editor_set_value(
 			GTK_SPIN_BUTTON(gtk_builder_get_object(gui.builder, "median_button_iterations")),
 			p->iterations);
 	if (p->destroy_fn)

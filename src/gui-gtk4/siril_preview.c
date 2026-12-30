@@ -24,9 +24,14 @@
 #include "core/icc_profile.h"
 #include "core/OS_utils.h"
 #include "core/processing_thread.h"
+#include "core/nde/nde_checkpoint.h"
+#include "core/nde/nde_history.h"
 #include "core/nde/nde_script_scope.h"
+#include "core/op_descriptors.h"
+#include "core/proto.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
+#include "core/undo.h"
 #include "gui-gtk4/asinh.h"
 #include "gui-gtk4/callbacks.h"
 #include "gui-gtk4/curves.h"
@@ -136,6 +141,10 @@ static gint preview_was_taken_out = 0;
 static gint profile_was_changed = 0;
 /* The colour profile when the first operation started */
 static cmsHPROFILE op_icc = NULL;
+/* Whether the profile was assigned by a dialog that is not applied yet, and that
+ * profile while the operations run */
+static gint icc_is_provisional = 0;
+static cmsHPROFILE provisional_icc = NULL;
 /* The function of the last preview, to show it again; NULL if there is none */
 static int (*last_preview_fn)(void) = NULL;
 /* For a dialog that keeps results which are not in the history in the image
@@ -143,7 +152,24 @@ static int (*last_preview_fn)(void) = NULL;
 static fits *unrecorded_base = NULL;
 static fits *unrecorded_owner = NULL;
 
+/* The image before siril_preview_limit_values(), that is below the other
+ * unrecorded results, and what it did */
+static fits *unlimited = NULL;
+static fits *unlimited_owner = NULL;
+static OverrangeResponse limits_method = RESPONSE_CANCEL;
+
 static int restore_backup(gboolean with_icc);
+
+/* The image without what is not in the history, NULL if gfit has nothing like that */
+static fits *recorded_image(void) {
+	if (unlimited && unlimited_owner == gfit)
+		return unlimited;
+	return unrecorded_owner == gfit ? unrecorded_base : NULL;
+}
+
+void siril_preview_set_provisional_icc(gboolean is_provisional) {
+	g_atomic_int_set(&icc_is_provisional, is_provisional);
+}
 
 void siril_preview_set_unrecorded(fits *original) {
 	g_mutex_lock(&backup_mutex);
@@ -159,11 +185,10 @@ static gboolean restore_unrecorded_base(void) {
 	gui_iface.set_suppress_redraws(TRUE);
 	g_rw_lock_writer_lock(&gfit->rwlock);
 	g_mutex_lock(&backup_mutex);
-	if (unrecorded_base && unrecorded_owner == gfit
-			&& unrecorded_base->rx == gfit->rx && unrecorded_base->ry == gfit->ry
-			&& unrecorded_base->naxes[2] == gfit->naxes[2]
-			&& unrecorded_base->type == gfit->type) {
-		done = !copyfits(unrecorded_base, gfit, CP_COPYA, -1);
+	fits *base = recorded_image();
+	if (base && base->rx == gfit->rx && base->ry == gfit->ry
+			&& base->naxes[2] == gfit->naxes[2] && base->type == gfit->type) {
+		done = !copyfits(base, gfit, CP_COPYA, -1);
 		invalidate_stats_from_fit(gfit);
 		preview_diff = PREVIEW_DIFF_UNKNOWN;
 	}
@@ -173,13 +198,70 @@ static gboolean restore_unrecorded_base(void) {
 	return done;
 }
 
+static void free_unlimited(void) {
+	g_mutex_lock(&backup_mutex);
+	if (unlimited) {
+		clearfits(unlimited);
+		free(unlimited);
+	}
+	unlimited = NULL;
+	unlimited_owner = NULL;
+	g_mutex_unlock(&backup_mutex);
+}
+
+gboolean siril_preview_limit_values(void) {
+	free_unlimited();
+	fits *original = calloc(1, sizeof(fits));
+	if (!original || copyfits(gfit, original, CP_ALLOC | CP_COPYA | CP_COPYMASK | CP_FORMAT, -1)) {
+		PRINT_ALLOC_ERR;
+		if (original)
+			clearfits(original);
+		free(original);
+		return FALSE;
+	}
+	copy_fits_metadata(gfit, original);
+	limits_method = value_check(gfit);
+	if (limits_method == RESPONSE_CANCEL) {
+		clearfits(original);
+		free(original);
+		return TRUE;
+	}
+	notify_gfit_data_modified();
+	g_mutex_lock(&backup_mutex);
+	unlimited = original;
+	unlimited_owner = gfit;
+	g_mutex_unlock(&backup_mutex);
+	return TRUE;
+}
+
+void siril_preview_record_limits(void) {
+	if (unlimited && unlimited_owner == gfit && !g_atomic_int_get(&ops_running)) {
+		const struct limit_data params = { .method = limits_method };
+		gchar *summary = op_desc_limit.log_hook((gpointer)&params, SUMMARY);
+		nde_checkpoint_baseline_ensure(unlimited, nde_capture_target_item());
+		const gint64 rid = nde_capture_from_descriptor(&op_desc_limit, &params, summary, NULL, FALSE);
+		if (!undo_save_state(unlimited, "%s", summary))
+			undo_tag_top_nde_record(rid);
+		g_free(summary);
+	}
+	free_unlimited();
+}
+
+void siril_preview_drop_limits(void) {
+	if (unlimited && unlimited_owner == gfit && !g_atomic_int_get(&ops_running) && restore_unrecorded_base()) {
+		notify_gfit_data_modified();
+		gfit_modified_update_gui();
+	}
+	free_unlimited();
+}
+
 /* TRUE if gfit is still the image of the backup, or the one without the
  * unrecorded results */
 static gboolean gfit_is_unchanged(gboolean from_base) {
 	gboolean same = FALSE;
 	g_rw_lock_reader_lock(&gfit->rwlock);
 	g_mutex_lock(&backup_mutex);
-	const fits *other = from_base ? unrecorded_base : &preview_gfit_backup;
+	const fits *other = from_base ? recorded_image() : &preview_gfit_backup;
 	if (!other) {
 		g_mutex_unlock(&backup_mutex);
 		g_rw_lock_reader_unlock(&gfit->rwlock);
@@ -220,12 +302,17 @@ void preview_op_begin(void) {
 	if (g_atomic_int_add(&ops_running, 1) == 0) {
 		op_changed = FALSE;
 		op_took_base_out = FALSE;
+		if (g_atomic_int_get(&icc_is_provisional) && com.uniq && current_icc_profile() && !provisional_icc) {
+			provisional_icc = copyICCProfile(current_icc_profile());
+			current_image_set_icc_profile(NULL);
+			com.uniq->color_managed = FALSE;	/* the icon stays as it is */
+		}
 		if (current_icc_profile())
 			op_icc = copyICCProfile(current_icc_profile());
 		if (preview_is_active && preview_backup_owner == gfit && preview_diff != PREVIEW_DIFF_NONE
 				&& !g_atomic_int_get(&backup_is_stale) && !restore_backup(FALSE))
 			g_atomic_int_set(&preview_was_taken_out, 1);
-		if (unrecorded_base && unrecorded_owner == gfit) {
+		if (recorded_image()) {
 			if (!preview_is_active)
 				copy_gfit_to_backup();
 			op_took_base_out = restore_unrecorded_base();
@@ -265,25 +352,43 @@ void siril_preview_note_new_layer(void) {
 	g_atomic_int_set(&image_was_changed, 1);
 }
 
+static void put_provisional_icc_back(void) {
+	g_mutex_lock(&op_mutex);
+	cmsHPROFILE icc = g_atomic_int_get(&ops_running) ? NULL : g_steal_pointer(&provisional_icc);
+	const gboolean back = icc && g_atomic_int_get(&icc_is_provisional) && com.uniq;
+	if (back) {
+		current_image_set_icc_profile(icc);
+		com.uniq->color_managed = TRUE;
+	} else if (icc) {
+		cmsCloseProfile(icc);
+	}
+	g_mutex_unlock(&op_mutex);
+	if (back || icc)
+		refresh_icc_transforms();
+}
+
 void siril_preview_settle(void) {
 	/* the end of the operation comes back here */
 	if (g_atomic_int_get(&ops_running) > 0)
 		return;
+	/* the profile that the dialogs put back when they are closed or undone */
+	if (g_atomic_int_compare_and_exchange(&profile_was_changed, 1, 0)) {
+		g_atomic_int_set(&icc_is_provisional, 0);
+		asinh_icc_changed();
+		histogram_icc_changed();
+		curves_icc_changed();
+	}
+	put_provisional_icc_back();
 	if (preview_is_active && (g_atomic_int_get(&backup_is_stale) || preview_backup_owner != gfit)) {
 		int (*fn)(void) = last_preview_fn;
 		clear_backup();
 		copy_gfit_to_backup();
 		last_preview_fn = fn;
 	}
-	if (g_atomic_int_compare_and_exchange(&profile_was_changed, 1, 0)) {
-		/* the profile that they put back when they are closed or undone */
-		asinh_icc_changed();
-		histogram_icc_changed();
-		curves_icc_changed();
-	}
 	const gboolean changed = g_atomic_int_compare_and_exchange(&image_was_changed, 1, 0);
 	const gboolean taken_out = g_atomic_int_compare_and_exchange(&preview_was_taken_out, 1, 0);
 	if (changed) {
+		free_unlimited();
 		/* What these keep of the image is that of the previous one: its
 		 * histograms, its original pixels, what they computed from it. */
 		wavelets_active_layer_changed();
@@ -407,11 +512,9 @@ static void dispatch_preview(update_image *im) {
 }
 
 void copy_gfit_icc_to_backup() {
-	if (!current_icc_profile())
-		return;
 	if (preview_icc_backup)
 		cmsCloseProfile(preview_icc_backup);
-	preview_icc_backup = copyICCProfile(current_icc_profile());
+	preview_icc_backup = current_icc_profile() ? copyICCProfile(current_icc_profile()) : NULL;
 }
 
 static void copy_backup_icc_to_gfit() {

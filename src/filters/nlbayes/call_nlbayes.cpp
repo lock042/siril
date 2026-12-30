@@ -51,7 +51,10 @@ using std::divides;
 using NlBayes::runNlBayes;
 using da3d::DA3D;
 
-extern "C" int do_nlbayes(fits *fit, const float modulation, unsigned sos, int da3d, const float rho, const gboolean do_anscombe) {
+extern "C" int do_nlbayes(fits *fit, const float modulation, unsigned sos, int da3d, const float rho, const gboolean do_anscombe, int tiles) {
+    if (tiles <= 0)
+      tiles = com.max_thread;
+
     // Parameters
     const unsigned width = fit->naxes[0];
     const unsigned height = fit->naxes[1];
@@ -127,7 +130,7 @@ extern "C" int do_nlbayes(fits *fit, const float modulation, unsigned sos, int d
 
       // Operate the NL-Bayes algorithm directly on the img_t buffers.
       img_t<float> imBasic, imFinal;
-      if (runNlBayes(v, imBasic, imFinal, useArea1, useArea2, fSigma, verbose) != EXIT_SUCCESS) {
+      if (runNlBayes(v, imBasic, imFinal, useArea1, useArea2, fSigma, verbose, tiles) != EXIT_SUCCESS) {
         siril_log_debug("do_nlbayes: runNlBayes returned an error code\n");
         return EXIT_FAILURE;
       }
@@ -174,7 +177,7 @@ extern "C" int do_nlbayes(fits *fit, const float modulation, unsigned sos, int d
         guide = imgops::make_monochrome(guide);
       }
       int retval = 0;
-      img_t<float> output = DA3D(retval, input, guide, lastfSigma);
+      img_t<float> output = DA3D(retval, input, guide, lastfSigma, tiles);
       if (retval != 0) {
         siril_log_debug("do_nlbayes: DA3D returned an error code\n");
         return EXIT_FAILURE;

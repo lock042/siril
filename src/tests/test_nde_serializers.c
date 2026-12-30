@@ -683,7 +683,7 @@ static const char *phase1_ids[] = {
 	"color.saturation",
 	/* Opus batch — remaining mechanically-serializable ops */
 	"arith.thresh", "arith.nozero", "arith.ffill", "arith.fill",
-	"arith.offset", "arith.limit", "arith.neg", "arith.fmul",
+	"arith.offset", "arith.limit", "arith.precision", "arith.neg", "arith.fmul",
 	"filters.gauss", "filters.unsharp", "filters.ddp", "filters.denoise",
 	"color.grey_flat", "cfa.fix_xtrans",
 	"filters.banding", "filters.clahe", "filters.cosmetic",
@@ -704,6 +704,10 @@ static const char *phase1_ids[] = {
 	"mask.clear", "mask.threshold", "mask.blur", "mask.feather",
 	"mask.multiply", "mask.invert", "mask.autostretch", "mask.bitpix",
 	"mask.from_color", "mask.from_gradient",
+	/* Polygons drawn into a mask with the mouse (audit finding RPL-8), and ssr
+	 * (RPL-7).  Both changed the image without a record, so that an edit of an
+	 * earlier step lost them. */
+	"mask.polygon", "star.ssr",
 	/* The last of the direct-apply colour tools.  Background neutralization
 	 * and colour calibration were never routed through generic_image_worker,
 	 * so they had no descriptor and nowhere to hang a serializer; they have

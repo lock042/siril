@@ -753,6 +753,12 @@ int flis_canvas_fit_to_layers(gboolean include_invisible);
  */
 int flis_canvas_crop(const rectangle *area, gboolean crop_layers);
 
+/* What flis_canvas_rotate() does to the size of the canvas and to the position
+ * of a layer, also for the replay of the history. */
+void flis_canvas_turned_size(double angle, gint *w, gint *h);
+void flis_canvas_turned_position(double angle, gint old_w, gint old_h, gint new_w, gint new_h,
+                                 double cx, double cy, guint rx, guint ry, gint *x, gint *y);
+
 /**
  * flis_canvas_rotate_layers:
  * @angle: degrees, clockwise.
@@ -761,8 +767,8 @@ int flis_canvas_crop(const rectangle *area, gboolean crop_layers);
  *
  * Rotate the pixels and the position of all layers around the centre of the
  * canvas, whose size does not change.  The caller saves the undo entry, with
- * pixels, and holds the stack writer lock.  On failure some layers may already
- * be rotated.
+ * pixels, and holds the stack writer lock.  Returns a negative value if it
+ * failed when some layers may already be rotated.
  */
 int flis_canvas_rotate_layers(double angle, gint64 *first, gint64 *last);
 
@@ -775,13 +781,15 @@ int flis_layer_remove_recorded(flis_layer_t *layer);
 flis_layer_t *flis_layer_duplicate_recorded(const flis_layer_t *src);
 
 /**
- * flis_canvas_couple_undo:
+ * flis_canvas_prepare_undo, flis_canvas_conclude_undo:
  *
- * Tie the undo entry the caller saved for one of the operations above, except
- * flis_canvas_crop(), to the history record the call made.  Only when both
- * succeeded.
+ * The undo entry of an operation that changes the size of the canvas or the
+ * places of the layers on it, but no pixels.  Prepare it before and conclude it
+ * with what the operation returned; the former returns non-zero if it could not
+ * be saved.
  */
-void flis_canvas_couple_undo(void);
+int flis_canvas_prepare_undo(const char *label, historic **undo);
+void flis_canvas_conclude_undo(historic *undo, int ret);
 
 /**
  * flis_canvas_rotate:

@@ -94,6 +94,21 @@ static gpointer epf_deserialize(const gchar *blob, int version) {
 	return p;
 }
 
+static gchar *epf_check(gconstpointer user) {
+	const struct epfargs *d = user;
+	if (d->filter != EP_BILATERAL && d->filter != EP_GUIDED)
+		return g_strdup(_("Unknown edge-preserving filter."));
+	if (!(d->sigma_col > 0.0 && d->sigma_col <= 65535.0))
+		return g_strdup(_("-si= value must be > 0.0 and <= 65535"));
+	if (!(d->d >= 0.0 && d->d <= 20.0))
+		return g_strdup(_("-d= value must be >= 0.0 and <= 20.0"));
+	if (!(d->sigma_space > 0.0 && d->sigma_space <= 32.0))
+		return g_strdup(_("-ss= value must be > 0.0 and <= 32.0"));
+	if (!(d->mod > 0.0 && d->mod <= 1.0))
+		return g_strdup(_("-mod= value must be > 0.0 and <= 1.0"));
+	return NULL;
+}
+
 /* replay_pre: bind guidefit for a guided filter.  self → point at the target;
  * file → verify + readfits into a fresh heap fits (guide_needs_freeing so
  * free_epf_args releases it).  Bilateral / no-guide records skip this. */
@@ -166,6 +181,7 @@ const op_descriptor op_desc_epf = {
 	.flags = OP_MASK_CAPABLE | OP_ROI_CAPABLE,
 	.roi_halo = epf_roi_halo, .roi_halo_exact = TRUE,
 	.serialize = epf_serialize, .deserialize = epf_deserialize,
+	.check = epf_check,
 	.replay_pre = epf_replay_pre,
 };
 

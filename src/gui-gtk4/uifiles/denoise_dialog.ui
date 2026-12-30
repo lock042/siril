@@ -106,7 +106,6 @@
                     </child>
                     <child>
                       <object class="GtkCheckButton" id="radio_denoise_vst">
-                        <property name="active">1</property>
                         <property name="group">radio_denoise_nosecondary</property>
                         <property name="halign">start</property>
                         <property name="label" translatable="yes">Anscombe VST with exact unbiased inverse</property>

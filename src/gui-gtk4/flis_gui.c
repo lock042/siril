@@ -4487,6 +4487,12 @@ static void op_payload_free(gpointer p) {
 static int apply_layer_prop(struct op_payload *op, flis_layer_t *lay) {
 	if (!lay) return 1;
 	switch (op->kind) {
+		case OP_SET_NAME:    return flis_layer_set_name(lay, op->str_v);
+		case OP_SET_LMASK_ACTIVE:
+			if (!lay->lmask) return 1;
+			lay->lmask_active = op->bool_v;
+			flis_layer_touch_modified(lay);
+			return 0;
 		case OP_SET_VISIBLE: return flis_layer_set_visible(lay, op->bool_v);
 		case OP_SET_LOCKED:  return flis_layer_set_locked(lay, op->bool_v);
 		case OP_SET_BLEND:   return flis_layer_set_blend_mode(lay, op->blend_v);
@@ -4538,6 +4544,49 @@ static gint64 capture_layer_prop(struct op_payload *op, gint item_id) {
 	}
 }
 
+/* A PROPERTY op on all its layers: one undo entry, if something changed, and one
+ * record per layer. */
+static int layer_props_hook(struct op_payload *op, const char *desc) {
+	GSList *targets = NULL;
+	for (guint i = 0; i <= (op->extra_ids ? op->extra_ids->len : 0); i++) {
+		const gint id = i ? g_array_index(op->extra_ids, gint, i - 1) : op->target_id;
+		flis_layer_t *lay = flis_layer_get_by_id(id);
+		if (lay)
+			targets = g_slist_append(targets, lay);
+		else
+			siril_log_warning(_("FLIS: layer id %d vanished — property not applied\n"), id);
+	}
+	if (!targets)
+		return 1;
+	historic *undo = NULL;
+	if (undo_prepare_flis_layers(targets, NULL, 0, desc, &undo))
+		siril_log_warning(_("%s: could not save undo state\n"), desc);
+	int rc = 0;
+	guint changes = 0;
+	for (GSList *l = targets; l; l = l->next) {
+		flis_layer_t *lay = (flis_layer_t *)l->data;
+		flis_layer_props_t pre;
+		flis_layer_capture_props(lay, &pre);
+		if (apply_layer_prop(op, lay)) {
+			rc = 1;
+			continue;
+		}
+		const guint changed = undo_props_changed(&pre, lay);
+		if (changed)
+			capture_layer_prop(op, lay->item_id);
+		changes |= changed;
+	}
+	g_slist_free(targets);
+	if (changes) {
+		undo_drop_redo();
+		undo_prepared_set_changes(undo, changes);
+		undo_commit_recorded(undo);
+	} else {
+		undo_discard(undo);
+	}
+	return rc;
+}
+
 static int op_hook(struct generic_layer_args *args) {
 	struct op_payload *op = (struct op_payload *)args->user;
 	const gboolean is_group_op =
@@ -4550,19 +4599,20 @@ static int op_hook(struct generic_layer_args *args) {
 
 	int rc;
 	switch (op->kind) {
-		case OP_SET_VISIBLE:  rc = lay ? flis_layer_set_visible (lay, op->bool_v) : 1; break;
-		case OP_SET_LOCKED:   rc = lay ? flis_layer_set_locked  (lay, op->bool_v) : 1; break;
-		case OP_SET_NAME:     rc = lay ? flis_layer_set_name    (lay, op->str_v) : 1; break;
-		case OP_SET_BLEND:    rc = lay ? flis_layer_set_blend_mode(lay, op->blend_v) : 1; break;
-		case OP_SET_OPACITY:  rc = lay ? flis_layer_set_opacity (lay, op->float_v) : 1; break;
-		case OP_SET_TINT:     rc = lay ? flis_layer_set_tint    (lay, op->r, op->g, op->b) : 1; break;
-		case OP_CLEAR_TINT:   rc = lay ? flis_layer_clear_tint(lay) : 1; break;
+		case OP_SET_VISIBLE:
+		case OP_SET_LOCKED:
+		case OP_SET_NAME:
+		case OP_SET_BLEND:
+		case OP_SET_OPACITY:
+		case OP_SET_TINT:
+		case OP_CLEAR_TINT:
 		case OP_SET_LMASK_ACTIVE:
-			if (!lay || !lay->lmask) { rc = 1; break; }
-			lay->lmask_active = op->bool_v;
-			flis_layer_touch_modified(lay);
-			rc = 0; break;
-		case OP_UNGROUP:      rc = lay ? flis_layer_set_group(lay, 0) : 1; break;
+			rc = layer_props_hook(op, args->description); break;
+		case OP_UNGROUP:
+			if (lay && lay->group_id == 0) { rc = 0; break; }
+			rc = lay ? flis_layer_set_group(lay, 0) : 1;
+			if (!rc) undo_changed_without(args->description);
+			break;
 		case OP_GROUP_SET_VISIBLE: rc = grp ? flis_group_set_visible(grp, op->bool_v) : 1; break;
 		case OP_GROUP_SET_NAME:    rc = grp ? flis_group_set_name(grp, op->str_v)    : 1; break;
 		case OP_GROUP_SET_BLEND:   rc = grp ? flis_group_set_blend_mode(grp, op->blend_v) : 1; break;
@@ -4594,51 +4644,20 @@ static int op_hook(struct generic_layer_args *args) {
 	 * in the backend; the rest are display attributes not recorded
 	 * (tint joined the recorded compositing set alongside
 	 * visibility/blend/opacity — sketch §13.2 as extended).
-	 *
-	 * Undo coupling for the three property commits: dispatch_op saved a
-	 * props-only undo entry BEFORE the worker ran (gated on !com.script), so
-	 * by now that entry is on top of the undo stack.  Couple it here with the
-	 * same !com.script guard the undo save used (undo_save_flis_layer_props
-	 * returns 0 WITHOUT pushing when com.script — sketch §13.3), mirroring
-	 * generic_image_worker's post-hook tagging from the worker thread. */
+	 * layer_props_hook() records what it changes. */
 	if (rc == 0) {
 		switch (op->kind) {
-			case OP_SET_OPACITY:
-			case OP_SET_BLEND:
-			case OP_SET_VISIBLE:
-			case OP_SET_LOCKED:
-			case OP_SET_TINT:
-			case OP_CLEAR_TINT: {
-				/* Property kinds: capture the primary, then apply + capture
-				 * the multi-select extras in this same worker op.  One
-				 * compound undo entry (saved by dispatch_op) covers the
-				 * whole selection — couple it to the full record range. */
-				gint64 first_rid = capture_layer_prop(op, op->target_id);
-				gint64 last_rid  = first_rid;
-				if (op->extra_ids) {
-					for (guint i = 0; i < op->extra_ids->len; i++) {
-						gint id = g_array_index(op->extra_ids, gint, i);
-						flis_layer_t *l2 = flis_layer_get_by_id(id);
-						if (!l2) {
-							siril_log_warning(_("FLIS: layer id %d vanished — property not applied\n"), id);
-							continue;
-						}
-						if (apply_layer_prop(op, l2)) {
-							rc = 1;
-							continue;
-						}
-						gint64 rid = capture_layer_prop(op, id);
-						if (rid > 0) {
-							if (!first_rid)
-								first_rid = rid;
-							last_rid = rid;
-						}
-					}
-				}
-				if (!com.script && first_rid)
-					undo_tag_top_nde_record_range(first_rid, last_rid);
+			case OP_GROUP_SET_VISIBLE:
+			case OP_GROUP_SET_NAME:
+			case OP_GROUP_SET_BLEND:
+			case OP_GROUP_SET_OPACITY:
+				/* No group-props undo record type exists yet; until then, at
+				 * least tell the user instead of silently doing nothing on
+				 * Ctrl-Z. */
+				undo_drop_redo();
+				if (!com.script)
+					siril_log_message(_("Note: group property changes cannot be undone yet\n"));
 				break;
-			}
 			default: break;
 		}
 	}
@@ -4670,7 +4689,6 @@ static gboolean op_refused_by_lock(const struct op_payload *op, const char *desc
 
 static void dispatch_op(struct op_payload *op, const char *desc,
                          int invalidate_flags) {
-	/* Before the undo entry is saved */
 	if (nde_amend_refuses_op(desc) || op_refused_by_lock(op, desc)) {
 		/* a new opacity was shown already */
 		gui_iface.flis_display_invalidate(invalidate_flags, op->target_id);
@@ -4679,54 +4697,6 @@ static void dispatch_op(struct op_payload *op, const char *desc,
 		flis_gui_update_from_idle();   /* show the unchanged value again */
 		return;
 	}
-	/* §C.1a: save undo BEFORE the mutation runs.  Pure-property layer
-	 * ops use the props-only undo entry (no swap file, just a
-	 * snapshot of the layer's pre-change props).  The undo function
-	 * already short-circuits when com.script is set, so headless and
-	 * Python script runs see no undo as designed.  Group property
-	 * ops and structural ops (remove / duplicate / move) are not
-	 * undoable here yet — TODO follow-up. */
-	switch (op->kind) {
-		case OP_SET_VISIBLE:
-		case OP_SET_LOCKED:
-		case OP_SET_NAME:
-		case OP_SET_BLEND:
-		case OP_SET_OPACITY:
-		case OP_SET_TINT:
-		case OP_CLEAR_TINT:
-		case OP_SET_LMASK_ACTIVE: {
-			flis_layer_t *lay = flis_layer_get_by_id(op->target_id);
-			if (lay && op->extra_ids && op->extra_ids->len > 0) {
-				/* Multi-select: one compound props entry covering the
-				 * whole selection, so a single Ctrl-Z reverts it. */
-				GSList *targets = g_slist_append(NULL, lay);
-				for (guint i = 0; i < op->extra_ids->len; i++) {
-					flis_layer_t *l2 = flis_layer_get_by_id(
-							g_array_index(op->extra_ids, gint, i));
-					if (l2) targets = g_slist_append(targets, l2);
-				}
-				undo_save_flis_multi_layer_props(targets, "%s",
-				                                 desc ? desc : "Layer op");
-				g_slist_free(targets);
-			} else if (lay) {
-				undo_save_flis_layer_props(lay, desc ? desc : "Layer op");
-			}
-			break;
-		}
-		case OP_GROUP_SET_VISIBLE:
-		case OP_GROUP_SET_NAME:
-		case OP_GROUP_SET_BLEND:
-		case OP_GROUP_SET_OPACITY:
-			/* No group-props undo record type exists yet (TODO above);
-			 * until then, at least tell the user instead of silently
-			 * doing nothing on Ctrl-Z. */
-			if (!com.script)
-				siril_log_message(_("Note: group property changes cannot be undone yet\n"));
-			break;
-		default:
-			break;
-	}
-
 	struct generic_layer_args *args = calloc(1, sizeof(*args));
 	args->layer        = NULL;     /* hook resolves layer from op->target_id */
 	args->layer_hook   = op_hook;
@@ -4735,8 +4705,14 @@ static void dispatch_op(struct op_payload *op, const char *desc,
 	args->verbose      = FALSE;
 	args->invalidate_flags   = invalidate_flags;
 	args->invalidate_item_id = op->target_id;
-	if (!start_in_new_thread(generic_layer_worker, args))
-		free_generic_layer_args(args);   /* busy refusal: nothing ran */
+	if (nde_amend_refuses_op(desc) || !start_in_new_thread(generic_layer_worker, args)) {
+		/* nothing ran: show the unchanged value again, in the image too where
+		 * a new opacity was shown already */
+		gui_iface.flis_display_invalidate(invalidate_flags, op->target_id);
+		flis_drag_tick_refresh();
+		flis_gui_update_from_idle();
+		free_generic_layer_args(args);
+	}
 }
 
 /* Fill op->target_id (and extra_ids for a multi-selection) with the LAYER
@@ -5730,11 +5706,15 @@ static void on_mask_view_radio_toggled(GtkCheckButton *btn, gpointer u) {
 static int op_merge_down_hook(struct generic_layer_args *args) {
 	flis_layer_t *lay = flis_layer_get_by_id(args->invalidate_item_id);
 	if (!lay) return 1;
-	return flis_merge_down_layer(lay);
+	int rv = flis_merge_down_layer(lay);
+	if (!rv) undo_changed_without(args->description);
+	return rv;
 }
 
 static int op_merge_group_hook(struct generic_layer_args *args) {
-	return flis_merge_group(flis_group_get_by_id(args->invalidate_item_id));
+	int rv = flis_merge_group(flis_group_get_by_id(args->invalidate_item_id));
+	if (!rv) undo_changed_without(args->description);
+	return rv;
 }
 
 /* What the question before a merge adds when the picture cannot be kept. */
@@ -5822,12 +5802,16 @@ struct delete_group_ctx {
 
 static int op_group_remove_hook(struct generic_layer_args *args) {
 	flis_group_t *grp = flis_group_get_by_id(args->invalidate_item_id);
-	return grp ? flis_group_remove(grp) : 1;
+	int rv = grp ? flis_group_remove(grp) : 1;
+	if (!rv) undo_changed_without(args->description);
+	return rv;
 }
 
 static int op_group_delete_with_layers_hook(struct generic_layer_args *args) {
 	flis_group_t *grp = flis_group_get_by_id(args->invalidate_item_id);
-	return grp ? flis_group_delete_with_layers(grp) : 1;
+	int rv = grp ? flis_group_delete_with_layers(grp) : 1;
+	if (!rv) undo_changed_without(args->description);
+	return rv;
 }
 
 static void delete_group_dispatch(gint group_id,
@@ -6190,7 +6174,13 @@ static void ctx_layers_match_payload_free(void *p) {
 static int op_layers_match_hook(struct generic_layer_args *args) {
 	struct ctx_layers_match_payload *a =
 	    (struct ctx_layers_match_payload *)args->user;
-	return flis_background_neutralise_layers(a ? a->subset : NULL);
+	GSList *layers = a && a->subset ? a->subset : com.uniq->layers;
+	historic *undo = NULL;
+	if (undo_prepare_flis_layers(layers, layers, UNDO_PIXELS, args->description, &undo))
+		siril_log_warning(_("Layers match: could not save undo state\n"));
+	int rv = flis_background_neutralise_layers(a ? a->subset : NULL);
+	undo_conclude_layers(undo, rv);
+	return rv;
 }
 
 static void on_ctx_layers_match(GSimpleAction *a, GVariant *v, gpointer u) {
@@ -6221,11 +6211,6 @@ static void on_ctx_layers_match(GSimpleAction *a, GVariant *v, gpointer u) {
 		g_slist_free(subset);
 		return;
 	}
-	GSList *snap_target = subset ? subset : com.uniq->layers;
-	if (undo_save_flis_multi_layer(snap_target, _("Layers match"))) {
-		siril_log_warning(_("Layers match: could not save undo state\n"));
-	}
-
 	struct ctx_layers_match_payload *payload = calloc(1, sizeof(*payload));
 	payload->destroy_fn = ctx_layers_match_payload_free;
 	payload->subset     = subset;  /* ownership transferred */
@@ -6244,8 +6229,8 @@ static void on_ctx_layers_match(GSimpleAction *a, GVariant *v, gpointer u) {
  *
  * Tiny procedural dialog: reference layer dropdown + interpolation
  * dropdown + clamp toggle, then Cancel / Register.  On Register, the
- * primitive runs in a worker thread; a multi-layer undo snapshot is
- * taken first so the operation reverts in one step. */
+ * primitive runs in a worker thread, with a multi-layer undo snapshot
+ * so that the operation reverts in one step. */
 
 struct ctx_register_args_dialog {
 	GtkWidget *dialog;
@@ -6298,8 +6283,14 @@ static int op_register_layers_hook(struct generic_layer_args *args) {
 		}
 	}
 
+	/* The places of all layers go with the canvas in the entry */
+	historic *undo = NULL;
+	if (undo_prepare_flis_layers(com.uniq->layers, targets ? targets : com.uniq->layers,
+	                             UNDO_POSITION | UNDO_CANVAS, args->description, &undo))
+		siril_log_warning(_("Register layers: could not save undo state\n"));
 	int rv = flis_register_layers_to(ref, targets, method, sel, tx,
 	                              p->interp, p->clamp, p->method_id);
+	undo_conclude_layers(undo, rv);
 	if (owned) g_slist_free(targets);
 	return rv;
 }
@@ -6395,11 +6386,6 @@ static void on_register_dialog_ok(GtkButton *btn, gpointer ud) {
 		g_slist_free(targets);
 	if (!fits_layers || locked || nde_amend_refuses_op(_("Register layers")))
 		return;
-	/* Snapshot every layer before the resampling pass. */
-	if (undo_save_flis_multi_layer(com.uniq->layers, _("Register layers"))) {
-		siril_log_warning(_("Register layers: could not save undo state\n"));
-	}
-
 	struct ctx_register_payload *payload = calloc(1, sizeof(*payload));
 	payload->destroy_fn = ctx_register_payload_free;
 	payload->ref_item_id = ref_id;
@@ -7152,28 +7138,26 @@ static int canvas_apply_hook(struct generic_layer_args *args) {
 
 	/* Full pixel undo when rotation is involved (each layer's pixel
 	 * data changes); props-only is enough for resize alone. */
-	int undo_ret = want_rotate
-		? undo_save_flis_multi_layer(com.uniq->layers, _("Adjust canvas"))
-		: undo_save_flis_multi_layer_props(com.uniq->layers, _("Adjust canvas"));
+	historic *undo = NULL;
+	if (undo_prepare_flis_layers(com.uniq->layers, want_rotate ? com.uniq->layers : NULL,
+	                             UNDO_POSITION | UNDO_CANVAS, args->description, &undo))
+		siril_log_warning(_("%s: could not save undo state\n"), args->description);
 
-	gint64 resize_id = 0;
 	if (want_resize) {
 		/* Canvas-moves-by-(cx,cy) ⇒ layer-shifts-by-the-opposite, so
 		 * layers visually stay put.  flis_canvas_resize adds its dx/dy
 		 * to each position. */
 		if (flis_canvas_resize((guint)a->cw, (guint)a->ch,
-		                       -a->cx, -a->cy) != 0)
+		                       -a->cx, -a->cy) != 0) {
+			undo_discard(undo);
 			return 1;
-		if (!undo_ret)
-			flis_canvas_couple_undo();
-		resize_id = nde_history_last_record_for_item(-1);
+		}
 	}
 	if (want_rotate) {
 		/* A canvas turning by the angle sees the layers turn the other way. */
 		gint64 first = 0, last = 0;
 		int rotate_ret = flis_canvas_rotate_layers(-a->angle, &first, &last);
-		if (!undo_ret)
-			undo_tag_top_nde_record_range(resize_id ? resize_id : first, last);
+		undo_conclude_layers(undo, want_resize ? MIN(rotate_ret, 0) : rotate_ret);
 		if (rotate_ret) {
 			/* A mid-loop failure leaves some layers already rotated —
 			 * refresh the display anyway so it doesn't show stale
@@ -7182,6 +7166,8 @@ static int canvas_apply_hook(struct generic_layer_args *args) {
 			gui_iface.flis_gui_update();
 			return 1;
 		}
+	} else {
+		flis_canvas_conclude_undo(undo, 0);
 	}
 	return 0;
 }
@@ -7231,10 +7217,10 @@ static void on_canvas_fit_click(GtkButton *btn, gpointer ud) {
 	/* Instant op — runs on the main thread; writer lock against a
 	 * concurrent worker walking the stack (M-F12). */
 	flis_stack_writer_lock();
-	int undo_ret = undo_save_flis_multi_layer_props(com.uniq->layers, _("Fit canvas to layers"));
+	historic *undo = NULL;
+	flis_canvas_prepare_undo(_("Fit canvas to layers"), &undo);
 	int fit_ret = flis_canvas_fit_to_layers(include_invisible);
-	if (!fit_ret && !undo_ret)
-		flis_canvas_couple_undo();
+	flis_canvas_conclude_undo(undo, fit_ret);
 	flis_stack_writer_unlock();
 	if (fit_ret == 0)
 		canvas_dialog_after_op(cd);
@@ -7269,8 +7255,10 @@ static void on_canvas_mirrorx_click(GtkButton *btn, gpointer ud) {
 	if (!is_current_image_flis() || nde_amend_refuses_op(_("Mirror canvas X")) ||
 	    flis_locks_refuse_op(NULL, _("Mirror canvas X"))) return;
 	flis_stack_writer_lock();
-	undo_save_flis_multi_layer_props(com.uniq->layers, _("Mirror canvas X"));
+	historic *undo = NULL;
+	flis_canvas_prepare_undo(_("Mirror canvas X"), &undo);
 	int mx_ret = flis_canvas_mirrorx();
+	flis_canvas_conclude_undo(undo, mx_ret);
 	flis_stack_writer_unlock();
 	if (mx_ret == 0) canvas_dialog_after_op(cd);
 }
@@ -7280,8 +7268,10 @@ static void on_canvas_mirrory_click(GtkButton *btn, gpointer ud) {
 	if (!is_current_image_flis() || nde_amend_refuses_op(_("Mirror canvas Y")) ||
 	    flis_locks_refuse_op(NULL, _("Mirror canvas Y"))) return;
 	flis_stack_writer_lock();
-	undo_save_flis_multi_layer_props(com.uniq->layers, _("Mirror canvas Y"));
+	historic *undo = NULL;
+	flis_canvas_prepare_undo(_("Mirror canvas Y"), &undo);
 	int my_ret = flis_canvas_mirrory();
+	flis_canvas_conclude_undo(undo, my_ret);
 	flis_stack_writer_unlock();
 	if (my_ret == 0) canvas_dialog_after_op(cd);
 }

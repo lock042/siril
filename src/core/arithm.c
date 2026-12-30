@@ -26,6 +26,9 @@
 #include "algos/statistics.h"
 #include "core/fast_math.h"
 #include "core/arithm.h"
+#include "core/nde/nde_history.h"
+#include "core/op_descriptors.h"
+#include "core/processing.h"
 #include "core/proto.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
@@ -830,3 +833,56 @@ int round_down_to_multiple(int value, int multiple) {
     if (value < 0) return 0;
     return (value / multiple) * multiple;
 }
+
+int change_precision(fits *fit, int bits) {
+	const data_type type = bits == 16 ? DATA_USHORT : DATA_FLOAT;
+	if (fit->type == type)
+		return 0;
+	const size_t ndata = fit->naxes[0] * fit->naxes[1] * fit->naxes[2];
+	void *data = type == DATA_USHORT ? (void *)float_buffer_to_ushort(fit->fdata, ndata) :
+		(void *)ushort_buffer_to_float(fit->data, ndata);
+	if (!data)
+		return 1;
+	fit_replace_buffer(fit, data, type);
+	invalidate_stats_from_fit(fit);
+	return 0;
+}
+
+static int precision_image_hook(struct generic_img_args *args, fits *fit, int nb_threads) {
+	return change_precision(fit, ((struct precision_data *)args->user)->bits);
+}
+
+static gchar *precision_serialize(gconstpointer user) {
+	GString *kv = nde_kv_start();
+	nde_kv_add_int(kv, "bits", ((const struct precision_data *)user)->bits);
+	return nde_kv_end(kv);
+}
+
+static gpointer precision_deserialize(const gchar *blob, int version) {
+	if (version > op_desc_precision.version)
+		return NULL;
+	GHashTable *kv = nde_kv_parse(blob);
+	gint64 bits;
+	NDE_KV_REQUIRE(kv, nde_kv_get_int(kv, "bits", &bits));
+	g_hash_table_unref(kv);
+	struct precision_data *d = calloc(1, sizeof *d);
+	if (d) {
+		d->destroy_fn = free;
+		d->bits = (int)bits;
+	}
+	return d;
+}
+
+static gchar *precision_check(gconstpointer user) {
+	const int bits = ((const struct precision_data *)user)->bits;
+	return bits == 16 || bits == 32 ? NULL : g_strdup(_("The precision must be 16 or 32 bits."));
+}
+
+const op_descriptor op_desc_precision = {
+	.id = "arith.precision", .version = 1,
+	.image_hook = precision_image_hook,
+	.description = N_("Precision"),
+	.mem_ratio = 1.0f,
+	.serialize = precision_serialize, .deserialize = precision_deserialize,
+	.check = precision_check,
+};

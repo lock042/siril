@@ -53,6 +53,7 @@ struct background_data {
 	double smoothing;
 	int threads;
 	gboolean dither;
+	guint32 dither_seed;	/* of a single image; recorded so that a replay adds the same */
 	fits *fit;
 	gboolean from_ui;
 	sequence *seq;

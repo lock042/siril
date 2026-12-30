@@ -79,6 +79,13 @@ static gpointer crop_deserialize(const gchar *blob, int version) {
 	return p;
 }
 
+static gchar *crop_check(gconstpointer user) {
+	const struct crop_args *d = user;
+	if (d->area.x < 0 || d->area.y < 0 || d->area.w <= 0 || d->area.h <= 0)
+		return g_strdup(_("The area to keep must have a width and a height, and begin inside the image."));
+	return NULL;
+}
+
 /* geometry.rotation — hook reads area{x,y,w,h}, angle, interpolation,
  * cropped, clamp. */
 static gchar *rotation_serialize(gconstpointer user) {
@@ -126,6 +133,15 @@ static gpointer rotation_deserialize(const gchar *blob, int version) {
 	}
 	g_hash_table_unref(kv);
 	return p;
+}
+
+static gchar *rotation_check(gconstpointer user) {
+	const struct rotation_args *d = user;
+	if (!(d->angle >= -360.0 && d->angle <= 360.0))
+		return g_strdup(_("The angle must be in the range [-360, 360]."));
+	if (d->interpolation < OPENCV_NEAREST || d->interpolation > OPENCV_NONE)
+		return g_strdup(_("Unknown interpolation."));
+	return NULL;
 }
 
 /* geometry.mirrorx / geometry.mirrory — shared mirror_args; hooks call
@@ -178,6 +194,13 @@ static gpointer binning_deserialize(const gchar *blob, int version) {
 	return p;
 }
 
+static gchar *binning_check(gconstpointer user) {
+	const struct binning_args *d = user;
+	if (d->factor <= 0)
+		return g_strdup(_("Factor must be a number greater than 0."));
+	return NULL;
+}
+
 /* geometry.resample — hook reads toX, toY, interpolation, clamp, update_wcs. */
 static gchar *resample_serialize(gconstpointer user) {
 	const struct resample_args *p = user;
@@ -214,6 +237,15 @@ static gpointer resample_deserialize(const gchar *blob, int version) {
 	return p;
 }
 
+static gchar *resample_check(gconstpointer user) {
+	const struct resample_args *d = user;
+	if (d->toX <= 0 || d->toY <= 0)
+		return g_strdup(_("The width and the height must be greater than 0."));
+	if (d->interpolation < OPENCV_NEAREST || d->interpolation > OPENCV_NONE)
+		return g_strdup(_("Unknown interpolation."));
+	return NULL;
+}
+
 /* Op descriptors — single source of truth for the geometry operations.
  * All change image dimensions, hence OP_GEOMETRY_CHANGING (the master worker
  * uses it to reproject annotations, the FLIS branch for more). */
@@ -225,6 +257,7 @@ const op_descriptor op_desc_crop = {
 	.mem_ratio = 1.0f,
 	.flags = OP_GEOMETRY_CHANGING,
 	.serialize = crop_serialize, .deserialize = crop_deserialize,
+	.check = crop_check,
 };
 
 const op_descriptor op_desc_binning = {
@@ -235,6 +268,7 @@ const op_descriptor op_desc_binning = {
 	.mem_ratio = 1.5f,
 	.flags = OP_GEOMETRY_CHANGING,
 	.serialize = binning_serialize, .deserialize = binning_deserialize,
+	.check = binning_check,
 };
 
 /* mem_ratio is always computed per-site (from the scale factors), so the
@@ -247,6 +281,7 @@ const op_descriptor op_desc_resample = {
 	.mem_ratio = 0.0f,
 	.flags = OP_GEOMETRY_CHANGING,
 	.serialize = resample_serialize, .deserialize = resample_deserialize,
+	.check = resample_check,
 };
 
 /* Default mem_ratio 2.0 (arbitrary-angle rotation); the 90°/180° variants
@@ -259,6 +294,7 @@ const op_descriptor op_desc_rotation = {
 	.mem_ratio = 2.0f,
 	.flags = OP_GEOMETRY_CHANGING,
 	.serialize = rotation_serialize, .deserialize = rotation_deserialize,
+	.check = rotation_check,
 };
 
 const op_descriptor op_desc_mirrorx = {

@@ -85,6 +85,7 @@
 #include "core/nde/nde_snapstore.h"
 #include "core/op_descriptor.h"
 #include "core/op_descriptors.h"
+#include "core/pixel_hash.h"
 #include "core/processing_thread.h"
 #include "core/undo.h"
 #include "io/flis_compose.h"
@@ -872,13 +873,21 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
  * The flis_id and flis_type keywords are added after the pixel write.
  */
 /*
- * SHA-256 of a layer's in-memory pixel buffer, as a heap hex string (or NULL
- * for an empty/absent buffer).  Used for the PIXHASH external-edit check
- * (nde sketch §14.4): computed at save and re-checked at load, never at
- * runtime.  The hash covers the raw buffer for the image's data_type, so it
- * only round-trips when the on-disk representation is lossless — callers
- * skip it when tile compression is enabled.
+ * The external-edit check (nde sketch §14.4): a hash of a layer's pixels,
+ * computed at save and compared at load.  It only round-trips when the on-disk
+ * representation is lossless, so there is none under tile compression.
+ * PIXXH64 is fits_pixel_hash() as 16 hexadecimal digits.  The first builds with
+ * a history wrote PIXHASH, a SHA-256; it is still checked, but not written.
  */
+#define KEY_PIXEL_HASH     "PIXXH64"
+#define KEY_PIXEL_HASH_OLD "PIXHASH"
+
+static gchar *flis_pixel_hash(const fits *f) {
+    guint64 v;
+    return fits_pixel_hash(f, &v) ? g_strdup_printf("%016" G_GINT64_MODIFIER "x", v) : NULL;
+}
+
+/* SHA-256 of the raw pixel buffer, as a heap hex string; NULL without pixels */
 static gchar *flis_pixel_sha256(const fits *f) {
     if (!f)
         return NULL;
@@ -902,13 +911,14 @@ static gchar *flis_pixel_sha256(const fits *f) {
 }
 
 /*
- * The PIXHASH that the last save wrote in @fptr's current HDU.  The first
- * builds with a history repeated the FLIS keywords of the file the layer had been
- * loaded from, with the hash of the old pixels, then wrote their own.  So only
- * a hash that follows the last FLIS_ID counts: there is none if that save was
+ * The hash that the last save wrote in @fptr's current HDU; @old: it is a SHA-256.
+ * The first builds with a history repeated the FLIS keywords of the file the
+ * layer had been loaded from, with the hash of the old pixels, then wrote their
+ * own, and they repeat a PIXXH64 because they do not know it.  So only a hash
+ * that follows the last FLIS_ID counts: there is none if that save was
  * compressed.  Returns FALSE if there is none.
  */
-static gboolean read_pixhash(fitsfile *fptr, char *hash) {
+static gboolean read_pixhash(fitsfile *fptr, char *hash, gboolean *old) {
     int status = 0, nkeys = 0;
     gboolean found = FALSE;
     fits_get_hdrspace(fptr, &nkeys, NULL, &status);
@@ -918,8 +928,10 @@ static gboolean read_pixhash(fitsfile *fptr, char *hash) {
             break;
         if (!strcmp(name, "FLIS_ID"))
             found = FALSE;
-        else if (!strcmp(name, "PIXHASH"))
+        else if (!strcmp(name, KEY_PIXEL_HASH) || !strcmp(name, KEY_PIXEL_HASH_OLD)) {
             found = sscanf(value, "'%70[0-9a-fA-F]", hash) == 1;
+            *old = !strcmp(name, KEY_PIXEL_HASH_OLD);
+        }
     }
     return found;
 }
@@ -961,14 +973,14 @@ static int write_layer_hdu(fitsfile *fptr, flis_layer_t *layer) {
     /* the image may come with an EXTNAME of its own */
     fits_update_key(fptr, TSTRING, "EXTNAME",  (void *)name,    "Extension name",        &status);
 
-    /* PIXHASH external-edit check (nde sketch §14.4).  Skipped under tile
+    /* External-edit check (nde sketch §14.4).  Skipped under tile
      * compression: float quantisation is lossy, so the loaded buffer would
      * never hash-match and every file would present as stale. */
     if (!com.pref.comp.fits_enabled) {
-        gchar *hash = flis_pixel_sha256(f);
+        gchar *hash = flis_pixel_hash(f);
         if (hash) {
-            fits_write_key(fptr, TSTRING, "PIXHASH", hash,
-                           "SHA-256 of in-memory pixel buffer", &status);
+            fits_write_key(fptr, TSTRING, KEY_PIXEL_HASH, hash,
+                           "XXH64 of the pixels", &status);
             g_free(hash);
         }
     }
@@ -2044,6 +2056,7 @@ static int save_nde_pixels(fitsfile *fptr, fits *f) {
     int saved_obp = f->orig_bitpix;
     f->fptr = fptr;
     f->orig_bitpix = f->bitpix;
+    f->pixelkey = f->keywords.pixel_size_x > 0.;    /* what the binning changed */
     int ret = save_opened_fits(f);
     f->fptr = saved_fptr;
     f->orig_bitpix = saved_obp;
@@ -2056,6 +2069,14 @@ static void read_orig_bitpix_key(fitsfile *fptr, fits *f) {
     fits_read_key(fptr, TINT, "FLIS_OBPX", &obp, NULL, &status);
     if (!status)
         f->orig_bitpix = obp;
+}
+
+/* Whether the state @f in the current HDU was saved with its keywords: then one
+ * that is absent does not exist, and nde_seed_keywords() must not invent it. */
+static void read_state_keywords(fitsfile *fptr, fits *f) {
+    int binning = 0, status = 0;
+    if (fits_read_key(fptr, TINT, "XBINNING", &binning, NULL, &status) || binning <= 0)
+        f->keywords.binning_x = f->keywords.binning_y = 0;
 }
 
 /* Files written before the states kept them have none of these keywords: the
@@ -2109,14 +2130,18 @@ static int write_nde_base_hdu(fitsfile *fptr, fits *f, gint item_id,
 /* A state that the history needs could not be written to the swap folder, or
  * not be read back.  A file without it has a history that nobody can edit any
  * more, so it must not replace one that is complete. */
+static void log_state_help(void) {
+    siril_log_message(_("Make space or choose another swap folder, open the file again and repeat the last steps. "
+                        "The image without its layers and history can still be saved as FITS, "
+                        "and single layers can be exported.\n"));
+}
+
 static void log_state_missing(gint item_id) {
     const flis_layer_t *lay = flis_layer_get_by_id(item_id);
     siril_log_error(_("FLIS: a stored state of '%s', which its history needs, is not available: "
                       "there was no space in the swap folder, or it cannot be read\n"),
                     lay && lay->layer_name ? lay->layer_name : _("a former layer"));
-    siril_log_message(_("Make space or choose another swap folder, open the file again and repeat the last steps. "
-                        "The image without its layers and history can still be saved as FITS, "
-                        "and single layers can be exported.\n"));
+    log_state_help();
 }
 
 /* Write one NDE_BASE HDU per DISTINCT item_id present in @records, pulling
@@ -2249,11 +2274,14 @@ static int write_nde_ckpt_hdus(fitsfile *fptr, GPtrArray *records) {
     gboolean wrote_any = FALSE;
     for (guint i = 0; i < records->len; i++) {
         nde_record *rec = g_ptr_array_index(records, i);
-        nde_state *ck = nde_checkpoint_output_get(rec->record_id);
+        /* nde_checkpoint_output_get() finds masks too, which are written by
+         * write_nde_mask_hdus() */
+        if (!nde_checkpoint_output_exists(rec->record_id) &&
+            !nde_checkpoint_output_lost(rec->record_id))
+            continue;
+        nde_state *ck = nde_checkpoint_output_lost(rec->record_id) ? NULL :
+                nde_checkpoint_output_get(rec->record_id);
         if (!ck) {
-            if (!nde_checkpoint_output_exists(rec->record_id) &&
-                !nde_checkpoint_output_lost(rec->record_id))
-                continue;
             log_state_missing(rec->target_item_id);
             failures++;
             break;
@@ -2279,7 +2307,9 @@ static int write_nde_ckpt_hdus(fitsfile *fptr, GPtrArray *records) {
 }
 
 /* NDE_MASK — the masks that steps of the history ran through, one HDU for each
- * content, like NDE_CKPT with its checksum in MASKSTAT (nde_mask_state_store). */
+ * content, like NDE_CKPT with its checksum in MASKSTAT (nde_mask_state_store).
+ * One that is gone fails the save, as for the other states, unless the file of
+ * an older version already did not have it for sure (nde_masks_adopt_legacy). */
 static int write_nde_mask_hdus(fitsfile *fptr, GPtrArray *records) {
     int failures = 0;
     gboolean lossless = FALSE;
@@ -2288,18 +2318,38 @@ static int write_nde_mask_hdus(fitsfile *fptr, GPtrArray *records) {
         const nde_record *rec = g_ptr_array_index(records, i);
         for (guint p = 0; rec->inputs && p < rec->inputs->len; p++) {
             const nde_pin *pin = g_ptr_array_index(rec->inputs, p);
-            if (!pin->state || !g_hash_table_add(seen, g_strdup_printf("%d %" G_GINT64_FORMAT " %" G_GUINT64_FORMAT,
-                                                                       pin->item_id, pin->record_id, pin->state)))
+            if (!pin->state)
                 continue;
+            gchar *key = g_strdup_printf("%d %" G_GINT64_FORMAT " %" G_GUINT64_FORMAT,
+                                         pin->item_id, pin->record_id, pin->state);
+            if (!g_hash_table_add(seen, g_strdup(key))) {
+                g_free(key);
+                continue;
+            }
             nde_pin any = *pin;
             any.unsure = FALSE;
             nde_state *mask = nde_mask_state_get(&any);
-            if (!mask)
-                continue;   /* it was not kept: said when a step needs it */
+            if (!mask) {
+                if (pin->unsure) {
+                    /* a step that is sure of it can still name the same one */
+                    g_hash_table_remove(seen, key);
+                    g_free(key);
+                    continue;
+                }
+                siril_log_error(_("FLIS: the mask that step %" G_GINT64_FORMAT " (%s) of the history used is not available: "
+                                  "there was no space in the swap folder, or it cannot be read. "
+                                  "The image can be saved if the step is deleted.\n"),
+                                rec->record_id, rec->op_id ? rec->op_id : "?");
+                log_state_help();
+                g_free(key);
+                failures++;
+                goto done;
+            }
+            g_free(key);
             if (!lossless && nde_base_set_lossless(fptr)) {
                 nde_state_free(mask);
-                g_hash_table_destroy(seen);
-                return failures + 1;
+                failures++;
+                goto done;
             }
             lossless = TRUE;
             if (write_nde_ckpt_hdu(fptr, "NDE_MASK", mask, pin->record_id, pin->item_id, pin->state)) {
@@ -2310,6 +2360,7 @@ static int write_nde_mask_hdus(fitsfile *fptr, GPtrArray *records) {
             nde_state_free(mask);
         }
     }
+done:
     g_hash_table_destroy(seen);
     if (lossless)
         nde_base_restore_compression(fptr);
@@ -2834,6 +2885,7 @@ static GPtrArray *read_nde_base_hdus(fitsfile *fptr, pixel_readers *readers, int
         if (!out)
             out = g_ptr_array_new_with_free_func(nde_base_load_free);
         read_orig_bitpix_key(fptr, f);
+        read_state_keywords(fptr, f);
         nde_base_load_t *b = g_new0(nde_base_load_t, 1);
         b->item_id = item_id;
         b->fit     = f;
@@ -2913,6 +2965,7 @@ static GPtrArray *read_nde_ckpt_hdus(fitsfile *fptr, pixel_readers *readers, int
             continue;
         }
         read_orig_bitpix_key(fptr, f);
+        read_state_keywords(fptr, f);
         if (!out)
             out = g_ptr_array_new_with_free_func(nde_ckpt_load_free);
         nde_ckpt_load_t *c = g_new0(nde_ckpt_load_t, 1);
@@ -3523,7 +3576,7 @@ int load_flis(const gchar *filename) {
         g_hash_table_insert(id_map,
                             GINT_TO_POINTER(row->item_id), layer);
 
-        /* PIXHASH external-edit check (nde sketch §14.4) — only meaningful
+        /* External-edit check (nde sketch §14.4) — only meaningful
          * when the file carries a history.  Absent hashes are legal
          * (compressed saves skip them); mixed presence or a mismatch marks
          * the history stale. */
@@ -3532,9 +3585,10 @@ int load_flis(const gchar *filename) {
             int s2 = 0;
             char stored_hash[FLEN_VALUE] = { 0 };
             fits_movabs_hdu(fptr, row->hdu_index, NULL, &s2);
-            if (!s2 && read_pixhash(fptr, stored_hash)) {
+            gboolean old_hash = FALSE;
+            if (!s2 && read_pixhash(fptr, stored_hash, &old_hash)) {
                 nde_hash_present++;
-                gchar *actual = flis_pixel_sha256(f);
+                gchar *actual = old_hash ? flis_pixel_sha256(f) : flis_pixel_hash(f);
                 if (!actual || g_ascii_strcasecmp(actual, stored_hash))
                     nde_hash_mismatch = TRUE;
                 g_free(actual);
@@ -4234,24 +4288,31 @@ void flis_update_layer_offset_after_mirrory(void) {
  * touched-modified for save bookkeeping.
  * ===================================================================== */
 
-/* NDE provenance (sketch §13.2) of a change of the canvas to @w x @h that
- * shifted every layer by (@dx, @dy).  "placed" names the layers whose replay
- * starts from a position on the old canvas, and so has to repeat the shift
- * (nde_canvas_moves()). */
-static gint64 flis_canvas_record(const char *op_id, guint w, guint h,
-                                 gint dx, gint dy, const char *summary) {
-    GString *placed = g_string_new(NULL);
-    for (GSList *l = com.uniq->layers; l; l = l->next) {
-        const flis_layer_t *lay = (const flis_layer_t *)l->data;
-        if (lay && nde_checkpoint_baseline_has_position(lay->item_id))
-            g_string_append_printf(placed, "%s%d", placed->len ? "," : "",
-                                   lay->item_id);
-    }
+/* Start the parameters of a canvas record: the new size of the canvas, and the
+ * one it had before all the steps of the history (nde_canvas_size_at()).
+ * @old_w x @old_h is the size before this step. */
+static GString *flis_canvas_kv(guint old_w, guint old_h) {
+    gint w = (gint)old_w, h = (gint)old_h;
+    nde_canvas_first_size(&w, &h);
     GString *kv = nde_kv_start();
-    nde_kv_add_int(kv, "w", w);
-    nde_kv_add_int(kv, "h", h);
-    nde_kv_add_int(kv, "dx", dx);
-    nde_kv_add_int(kv, "dy", dy);
+    nde_kv_add_int(kv, "w", com.uniq->canvas_w);
+    nde_kv_add_int(kv, "h", com.uniq->canvas_h);
+    nde_kv_add_int(kv, "w0", w);
+    nde_kv_add_int(kv, "h0", h);
+    return kv;
+}
+
+/* Add @lay to @placed, the layers whose replay starts from a position on the
+ * old canvas, and so has to repeat what the canvas does (nde_canvas_moves()). */
+static void flis_placed_add(GString *placed, const flis_layer_t *lay) {
+    if (nde_checkpoint_baseline_has_position(lay->item_id))
+        g_string_append_printf(placed, "%s%d", placed->len ? "," : "", lay->item_id);
+}
+
+/* NDE provenance (sketch §13.2) of an operation on the canvas.  Takes @kv and
+ * @placed. */
+static gint64 flis_canvas_record(const char *op_id, GString *kv, GString *placed,
+                                 const char *summary) {
     if (placed->len)
         nde_kv_add_str(kv, "placed", placed->str);
     g_string_free(placed, TRUE);
@@ -4259,34 +4320,31 @@ static gint64 flis_canvas_record(const char *op_id, guint w, guint h,
                                   nde_kv_end(kv), summary);
 }
 
-/* Note in @moves that @lay moves by (@dx, @dy), if its replay has to repeat it
- * (see flis_canvas_record()). */
-static void flis_moves_add(GString *moves, const flis_layer_t *lay, gint dx, gint dy) {
-    if ((dx || dy) && nde_checkpoint_baseline_has_position(lay->item_id))
-        g_string_append_printf(moves, "%s%d:%d:%d", moves->len ? "," : "",
-                               lay->item_id, dx, dy);
+/* The same for a change of size that shifted every layer by (@dx, @dy). */
+static gint64 flis_canvas_record_shift(const char *op_id, guint old_w, guint old_h,
+                                       gint dx, gint dy, const char *summary) {
+    GString *kv = flis_canvas_kv(old_w, old_h);
+    nde_kv_add_int(kv, "dx", dx);
+    nde_kv_add_int(kv, "dy", dy);
+    GString *placed = g_string_new(NULL);
+    for (GSList *l = com.uniq->layers; l; l = l->next)
+        if (l->data)
+            flis_placed_add(placed, l->data);
+    return flis_canvas_record(op_id, kv, placed, summary);
 }
 
-/* NDE provenance of an operation that did not shift all the layers equally.
- * Takes @moves.  The shifts are those of the layers at their current size. */
-static gint64 flis_moves_record(const char *op_id, GString *moves,
-                                const char *summary) {
-    GString *kv = nde_kv_start();
-    nde_kv_add_int(kv, "w", com.uniq->canvas_w);
-    nde_kv_add_int(kv, "h", com.uniq->canvas_h);
-    if (moves->len)
-        nde_kv_add_str(kv, "moves", moves->str);
-    g_string_free(moves, TRUE);
-    return nde_capture_structural(op_id, NDE_SCOPE_CANVAS, -1,
-                                  nde_kv_end(kv), summary);
+int flis_canvas_prepare_undo(const char *label, historic **undo) {
+    return undo_prepare_flis_layers(com.uniq->layers, NULL,
+                                    UNDO_POSITION | UNDO_CANVAS, label, undo);
 }
 
-/* The caller has just pushed the undo entry of the canvas operation that made
- * the last canvas record: couple them, or undo would leave a shift in the
- * history that the layers no longer have. */
-void flis_canvas_couple_undo(void) {
-    if (!com.script)
-        undo_tag_top_nde_record(nde_history_last_record_for_item(-1));
+void flis_canvas_conclude_undo(historic *undo, int ret) {
+    if (ret)
+        undo_discard(undo);
+    else if (undo)
+        undo_commit_recorded(undo);
+    else    /* what was saved before is for the old places */
+        undo_forget_placement();
 }
 
 /* Internal canvas-resize primitive: records nothing, each operation built on
@@ -4317,8 +4375,9 @@ static int flis_canvas_resize_impl(guint new_w, guint new_h, gint dx, gint dy) {
 
 int flis_canvas_resize(guint new_w, guint new_h, gint dx, gint dy) {
     if (nde_history_edit_refuses_op(_("Resizing the canvas"))) return 1;
+    const guint old_w = flis_canvas_rx(), old_h = flis_canvas_ry();
     if (flis_canvas_resize_impl(new_w, new_h, dx, dy)) return 1;
-    flis_canvas_record("canvas.resize", new_w, new_h, dx, dy, _("Resize canvas"));
+    flis_canvas_record_shift("canvas.resize", old_w, old_h, dx, dy, _("Resize canvas"));
     return 0;
 }
 
@@ -4356,10 +4415,11 @@ int flis_canvas_fit_to_layers(gboolean include_invisible) {
         return 1;
     }
     /* Shift every layer so the bbox sits at the new canvas origin. */
+    const guint old_w = flis_canvas_rx(), old_h = flis_canvas_ry();
     int rv = flis_canvas_resize_impl((guint)new_w, (guint)new_h, -min_x, -min_y);
     if (rv == 0)
-        flis_canvas_record("canvas.fit", (guint)new_w, (guint)new_h,
-                           -min_x, -min_y, _("Fit canvas to layers"));
+        flis_canvas_record_shift("canvas.fit", old_w, old_h, -min_x, -min_y,
+                                 _("Fit canvas to layers"));
     return rv;
 }
 
@@ -4484,6 +4544,7 @@ int flis_canvas_crop(const rectangle *area, gboolean crop_layers) {
     if (nde_history_edit_refuses_op(what)) return 1;
     if (!is_current_image_flis() || !com.uniq || !com.uniq->layers) return 1;
     const rectangle a = *area;
+    const guint old_w = flis_canvas_rx(), old_h = flis_canvas_ry();
     if (a.w <= 0 || a.h <= 0 || a.x < 0 || a.y < 0 ||
         a.x + a.w > (int)flis_canvas_rx() || a.y + a.h > (int)flis_canvas_ry()) {
         siril_log_error(_("%s: the area must be inside the %ux%u canvas\n"),
@@ -4511,7 +4572,7 @@ int flis_canvas_crop(const rectangle *area, gboolean crop_layers) {
     }
 
     /* The undo entry, before anything is touched. */
-    gboolean undo_saved = FALSE;
+    historic *undo = NULL;
     if (!ret) {
         flis_stack_writer_lock();
         if (crop_parts_current(parts)) {
@@ -4519,11 +4580,10 @@ int flis_canvas_crop(const rectangle *area, gboolean crop_layers) {
             for (guint i = 0; i < parts->len; i++)
                 cropped = g_slist_prepend(cropped, flis_layer_get_by_id(
                     ((crop_part *)g_ptr_array_index(parts, i))->item_id));
-            undo_saved = !undo_save_flis_multi_layer_mixed(com.uniq->layers, cropped,
-                                                           "%s", what);
-            g_slist_free(cropped);
-            if (!undo_saved)
+            if (undo_prepare_flis_layers(com.uniq->layers, cropped,
+                                         UNDO_POSITION | UNDO_CANVAS, what, &undo))
                 siril_log_warning(_("%s: could not save undo state\n"), what);
+            g_slist_free(cropped);
         } else {
             ret = 1;
         }
@@ -4578,13 +4638,13 @@ int flis_canvas_crop(const rectangle *area, gboolean crop_layers) {
     }
     if (ret) {
         siril_log_error(_("%s failed\n"), what);
+        undo_discard(undo);
         g_ptr_array_unref(parts);
         return ret;
     }
 
     /* Provenance: a crop of each layer that lost pixels, then the canvas. */
     if (!processing_is_reserved_for_replay()) {
-        gint64 first = 0;
         for (guint i = 0; i < parts->len; i++) {
             crop_part *p = g_ptr_array_index(parts, i);
             nde_state pre = { .pix = p->pix, .pos_x = p->old_x,
@@ -4599,19 +4659,39 @@ int flis_canvas_crop(const rectangle *area, gboolean crop_layers) {
                 .target_item = p->item_id,
                 .pre         = &pre,
             };
-            gint64 id = nde_capture(&req);
-            if (!first)
-                first = id;
+            nde_capture(&req);
             g_free(summary);
         }
-        gint64 last = flis_canvas_record("canvas.crop", (guint)a.w, (guint)a.h,
-                                         -a.x, -a.y, _("Crop canvas"));
-        if (undo_saved && !com.script)
-            undo_tag_top_nde_record_range(first ? first : last, last);
+        flis_canvas_record_shift("canvas.crop", old_w, old_h, -a.x, -a.y, _("Crop canvas"));
     }
+    if (parts->len)
+        undo_conclude_layers(undo, 0);
+    else
+        flis_canvas_conclude_undo(undo, 0);
     siril_log_message(_("%s (x=%d, y=%d, w=%d, h=%d)\n"), what, a.x, a.y, a.w, a.h);
     g_ptr_array_unref(parts);
     return 0;
+}
+
+/* The bounding box of a canvas rotated by @angle */
+void flis_canvas_turned_size(double angle, gint *w, gint *h) {
+    const double abs_cos = fabs(cos(angle * M_PI / 180.0));
+    const double abs_sin = fabs(sin(angle * M_PI / 180.0));
+    const gint old_w = *w, old_h = *h;
+    *w = (gint)round(old_w * abs_cos + old_h * abs_sin);
+    *h = (gint)round(old_w * abs_sin + old_h * abs_cos);
+}
+
+/* Where a layer of @rx x @ry pixels gets to when its centre, at (@cx, @cy), is
+ * rotated around that of the @old_w x @old_h canvas and put on the new one. */
+void flis_canvas_turned_position(double angle, gint old_w, gint old_h, gint new_w, gint new_h,
+                                 double cx, double cy, guint rx, guint ry, gint *x, gint *y) {
+    const double cos_a = cos(angle * M_PI / 180.0);
+    const double sin_a = sin(angle * M_PI / 180.0);
+    const double dx = cx - old_w / 2.0;
+    const double dy = cy - old_h / 2.0;
+    *x = (gint)round(new_w / 2.0 + dx * cos_a - dy * sin_a - rx / 2.0);
+    *y = (gint)round(new_h / 2.0 + dx * sin_a + dy * cos_a - ry / 2.0);
 }
 
 int flis_canvas_rotate(double angle) {
@@ -4622,41 +4702,27 @@ int flis_canvas_rotate(double angle) {
 
     const gint old_w = (gint)com.uniq->canvas_w;
     const gint old_h = (gint)com.uniq->canvas_h;
-    const double rad   = angle * M_PI / 180.0;
-    const double cos_a = cos(rad);
-    const double sin_a = sin(rad);
-
-    /* New canvas dims = bounding box of the rotated old canvas. */
-    const double abs_cos = fabs(cos_a);
-    const double abs_sin = fabs(sin_a);
-    const gint new_w = (gint)round(old_w * abs_cos + old_h * abs_sin);
-    const gint new_h = (gint)round(old_w * abs_sin + old_h * abs_cos);
+    gint new_w = old_w, new_h = old_h;
+    flis_canvas_turned_size(angle, &new_w, &new_h);
     if (new_w <= 0 || new_h <= 0) return 1;
 
-    const double ocx = old_w / 2.0;
-    const double ocy = old_h / 2.0;
-    const double ncx = new_w / 2.0;
-    const double ncy = new_h / 2.0;
-
-    GString *moves = g_string_new(NULL);
+    GString *placed = g_string_new(NULL);
     for (GSList *l = com.uniq->layers; l; l = l->next) {
         flis_layer_t *lay = (flis_layer_t *)l->data;
         if (!lay || !lay->fit) continue;
-        double cx = lay->position_x + lay->fit->rx / 2.0;
-        double cy = lay->position_y + lay->fit->ry / 2.0;
-        double dx = cx - ocx;
-        double dy = cy - ocy;
-        double new_cx = ncx + dx * cos_a - dy * sin_a;
-        double new_cy = ncy + dx * sin_a + dy * cos_a;
-        const gint old_x = lay->position_x, old_y = lay->position_y;
-        lay->position_x = (gint)round(new_cx - lay->fit->rx / 2.0);
-        lay->position_y = (gint)round(new_cy - lay->fit->ry / 2.0);
-        flis_moves_add(moves, lay, lay->position_x - old_x, lay->position_y - old_y);
+        flis_canvas_turned_position(angle, old_w, old_h, new_w, new_h,
+                                    lay->position_x + lay->fit->rx / 2.0,
+                                    lay->position_y + lay->fit->ry / 2.0,
+                                    lay->fit->rx, lay->fit->ry,
+                                    &lay->position_x, &lay->position_y);
+        flis_placed_add(placed, lay);
         flis_layer_touch_modified(lay);
     }
     com.uniq->canvas_w = (guint)new_w;
     com.uniq->canvas_h = (guint)new_h;
-    flis_moves_record("canvas.rotate", moves, _("Rotate canvas"));
+    GString *kv = flis_canvas_kv(old_w, old_h);
+    nde_kv_add_double(kv, "angle", angle);
+    flis_canvas_record("canvas.rotate", kv, placed, _("Rotate canvas"));
     gui_iface.flis_invalidate_composite();
     siril_debug_print("FLIS: canvas rotated %.2f° (%dx%d -> %dx%d)\n",
                       angle, old_w, old_h, new_w, new_h);
@@ -4665,10 +4731,10 @@ int flis_canvas_rotate(double angle) {
 
 /* One layer of flis_canvas_rotate_layers(), done with the hook of the rotation
  * of a single layer so that the history replays exactly this.  That rotation
- * is around the centre of the layer: the rest of the move goes in @moves.
- * @pivot is at @to afterwards. */
-static int rotate_layer_around(flis_layer_t *lay, double angle, point pivot,
-                               point to, GString *moves, gint64 *record) {
+ * is around the centre of the layer: the canvas record has the rest.  The
+ * canvas gets the size @new_w x @new_h afterwards. */
+static int rotate_layer_around(flis_layer_t *lay, double angle, gint new_w, gint new_h,
+                               GString *placed, gint64 *record) {
     int ret = 1;
     fits *pix = calloc(1, sizeof(fits));
     struct rotation_args *op = new_rotation_args();
@@ -4685,9 +4751,8 @@ static int rotate_layer_around(flis_layer_t *lay, double angle, point pivot,
     op->cropped = 0;    /* expand to the bounding box */
     op->clamp = TRUE;
     gint x = lay->position_x, y = lay->position_y;
-    const double rad = angle * M_PI / 180.0;
-    const double dx = x + 0.5 * pix->rx - pivot.x;
-    const double dy = y + 0.5 * pix->ry - pivot.y;
+    const double cx = x + pix->rx / 2.0;
+    const double cy = y + pix->ry / 2.0;
     struct generic_img_args args = {
         .fit = pix, .user = op, .max_threads = com.max_thread,
         .layer_pos_x = &x, .layer_pos_y = &y, .layer_lmask = &lmask,
@@ -4695,16 +4760,16 @@ static int rotate_layer_around(flis_layer_t *lay, double angle, point pivot,
     if (rotation_image_hook(&args, pix, com.max_thread))
         goto end;
 
-    const gint new_x = (gint)lround(to.x + dx * cos(rad) - dy * sin(rad) - 0.5 * pix->rx);
-    const gint new_y = (gint)lround(to.y + dx * sin(rad) + dy * cos(rad) - 0.5 * pix->ry);
+    flis_canvas_turned_position(angle, flis_canvas_rx(), flis_canvas_ry(), new_w, new_h,
+                                cx, cy, pix->rx, pix->ry, &x, &y);
     nde_state pre = { .pix = pix, .pos_x = lay->position_x,
                       .pos_y = lay->position_y, .has_pos = TRUE };
     fits_swap_all_except_rwlock(lay->fit, pix);
     layermask_t *old = lay->lmask;
     lay->lmask = lmask;
     lmask = old;
-    lay->position_x = new_x;
-    lay->position_y = new_y;
+    lay->position_x = x;
+    lay->position_y = y;
     flis_layer_touch_modified(lay);
 
     gchar *summary = rotation_log_hook(op, SUMMARY);
@@ -4719,7 +4784,7 @@ static int rotate_layer_around(flis_layer_t *lay, double angle, point pivot,
     };
     *record = nde_capture(&req);
     g_free(summary);
-    flis_moves_add(moves, lay, new_x - x, new_y - y);
+    flis_placed_add(placed, lay);
     ret = 0;
 end:
     layermask_free(lmask);
@@ -4738,36 +4803,41 @@ static int rotate_all_layers(double angle, gboolean turn_canvas, gint64 *first, 
     if (flis_locks_refuse_op(NULL, _("Rotating the canvas"))) return 1;
     if (!is_current_image_flis() || !com.uniq || !com.uniq->layers) return 1;
     const guint old_w = flis_canvas_rx(), old_h = flis_canvas_ry();
-    guint new_w = old_w, new_h = old_h;
-    if (turn_canvas) {   /* the size that flis_canvas_rotate() sets */
-        const double c = fabs(cos(angle * M_PI / 180.0)), s = fabs(sin(angle * M_PI / 180.0));
-        new_w = (guint)round(old_w * c + old_h * s);
-        new_h = (guint)round(old_w * s + old_h * c);
-    }
-    const point from = { 0.5 * old_w, 0.5 * old_h }, to = { 0.5 * new_w, 0.5 * new_h };
+    gint new_w = (gint)old_w, new_h = (gint)old_h;
+    if (turn_canvas)
+        flis_canvas_turned_size(angle, &new_w, &new_h);
     const rectangle selection = com.selection;  /* changed by the hook */
-    GString *moves = g_string_new(NULL);
+    GString *placed = g_string_new(NULL);
     int ret = 0;
     for (GSList *l = com.uniq->layers; l && !ret; l = l->next) {
         flis_layer_t *lay = (flis_layer_t *)l->data;
         if (!lay || !lay->fit) continue;
         gint64 id = 0;
-        ret = rotate_layer_around(lay, angle, from, to, moves, &id);
+        ret = rotate_layer_around(lay, angle, new_w, new_h, placed, &id);
         if (!*first)
             *first = id;
     }
     if (ret)
         siril_log_error(_("Canvas rotate: failed to rotate layer pixels.\n"));
     com.selection = selection;
-    if (turn_canvas && !ret) {
-        com.uniq->canvas_w = new_w;
-        com.uniq->canvas_h = new_h;
+    if (ret && !*first) {   /* nothing is changed */
+        g_string_free(placed, TRUE);
+        return 1;
     }
-    *last = flis_moves_record("canvas.rotate", moves, _("Rotate canvas"));
+    if (turn_canvas) {
+        com.uniq->canvas_w = (guint)new_w;
+        com.uniq->canvas_h = (guint)new_h;
+    }
+    GString *kv = flis_canvas_kv(old_w, old_h);
+    nde_kv_add_double(kv, "angle", angle);
+    nde_kv_add_bool(kv, "layers", TRUE);
+    if (turn_canvas)
+        nde_kv_add_bool(kv, "canvas", TRUE);
+    *last = flis_canvas_record("canvas.rotate", kv, placed, _("Rotate canvas"));
     if (!*first)
         *first = *last;
     gui_iface.flis_invalidate_composite();
-    return ret;
+    return ret ? -1 : 0;
 }
 
 int flis_canvas_rotate_layers(double angle, gint64 *first, gint64 *last) {
@@ -4785,19 +4855,21 @@ static int flis_canvas_mirror_axis(gboolean vertical, gboolean horizontal) {
     if (com.uniq->canvas_w == 0 || com.uniq->canvas_h == 0) return 1;
     const gint cw = (gint)com.uniq->canvas_w;
     const gint ch = (gint)com.uniq->canvas_h;
-    GString *moves = g_string_new(NULL);
+    GString *placed = g_string_new(NULL);
     for (GSList *l = com.uniq->layers; l; l = l->next) {
         flis_layer_t *lay = (flis_layer_t *)l->data;
         if (!lay || !lay->fit) continue;
-        const gint old_x = lay->position_x, old_y = lay->position_y;
         if (vertical)
             lay->position_y = ch - lay->position_y - (gint)lay->fit->ry;
         if (horizontal)
             lay->position_x = cw - lay->position_x - (gint)lay->fit->rx;
-        flis_moves_add(moves, lay, lay->position_x - old_x, lay->position_y - old_y);
+        flis_placed_add(placed, lay);
         flis_layer_touch_modified(lay);
     }
-    flis_moves_record("canvas.mirror", moves, _("Mirror canvas"));
+    GString *kv = flis_canvas_kv(cw, ch);
+    nde_kv_add_bool(kv, "vertical", vertical);
+    nde_kv_add_bool(kv, "horizontal", horizontal);
+    flis_canvas_record("canvas.mirror", kv, placed, _("Mirror canvas"));
     gui_iface.flis_invalidate_composite();
     return 0;
 }
@@ -4938,6 +5010,7 @@ int flis_promote_from_gfit(const gchar *name) {
         nde_checkpoint_rebind_item(NDE_ITEM_PLAIN_MASK, pmask);
         nde_snapstore_invalidate_from(NDE_ITEM_PLAIN_MASK, 0);
     }
+    undo_rebind_plain(base);
 
     /* com.uniq->filename and fileexist are already correct from
      * create_uniq_from_gfit().  Mark the composite dirty. */
@@ -5131,7 +5204,6 @@ int flis_group_delete_with_layers(flis_group_t *group) {
     for (GSList *m = members; m; m = m->next) {
         flis_layer_t *lay = (flis_layer_t *)m->data;
         lay->group_id = 0;  /* unassign before removal so flis_layer_remove works */
-        flis_undo_purge_layer(lay->item_id);
         if (flis_layer_remove(lay)) err = 1;
     }
     g_slist_free(members);
@@ -5576,6 +5648,7 @@ int flis_addlayer_hook(struct generic_layer_args *args) {
      * command both route here; load and the flis_test_add_layer fixture use
      * the lower-level flis_layer_add primitive instead — so capture here.
      * No undo entry is saved for add, so the record is uncoupled. */
+    undo_changed_without(_("Add layer"));
     GString *kv = nde_kv_start();
     nde_kv_add_str(kv, "name", added->layer_name ? added->layer_name : "");
     gchar *base = g_path_get_basename(a->filename);
@@ -5702,12 +5775,17 @@ int flis_setmask_hook(struct generic_layer_args *args) {
     }
     /* Pre-op undo: captures the current mask (or its absence) so the
      * overwrite/add can be reverted.  No-op when scripted. */
-    undo_save_flis_lmask(lay, _("Set layer mask"));
+    historic *undo = NULL;
+    if (undo_prepare_flis_lmask(lay, _("Set layer mask"), &undo))
+        siril_log_warning(_("%s: could not save undo state\n"), _("Set layer mask"));
     /* flis_layer_set_lmask transfers ownership of the mask. */
     if (flis_layer_set_lmask(lay, m)) {
+        undo_discard(undo);
         layermask_free(m);
         return 1;
     }
+    undo_drop_redo();
+    undo_commit(undo);
     siril_log_message(_("flis_setmask: layer '%s' mask loaded from '%s'\n"),
                       lay->layer_name ? lay->layer_name : "?",
                       a->filename);
@@ -5754,6 +5832,7 @@ int flis_addgroup_hook(struct generic_layer_args *args) {
     flis_group_t *grp = flis_group_add(name);
     g_free(auto_name);
     if (!grp) return 1;
+    undo_changed_without(_("Create group"));
     args->invalidate_item_id = grp->item_id;   /* for downstream selection */
     return 0;
 }
@@ -5787,7 +5866,9 @@ int flis_setgroup_hook(struct generic_layer_args *args) {
     for (guint i = 0; a->extra_ids && i < a->extra_ids->len; i++)
         if (flis_lock_refuses_op(flis_layer_get_by_id(g_array_index(a->extra_ids, gint, i)), what))
             return 1;
+    gboolean changed = lay->group_id != a->group_id;
     int rc = flis_layer_set_group(lay, a->group_id);
+    changed &= !rc;
     /* Multi-select: move the remaining layers in the same worker op (a
      * dispatch per layer would trip start_in_new_thread's busy guard).
      * Best-effort per layer — a vanished member is reported and skipped
@@ -5800,10 +5881,15 @@ int flis_setgroup_hook(struct generic_layer_args *args) {
                 siril_log_warning(_("flis_setgroup: no layer with id %d — skipped\n"), id);
                 continue;
             }
+            const gboolean other = l2->group_id != a->group_id;
             if (flis_layer_set_group(l2, a->group_id))
                 rc = 1;
+            else
+                changed |= other;
         }
     }
+    if (changed)
+        undo_changed_without(a->group_id ? _("Move to group") : _("Remove from group"));
     return rc;
 }
 
@@ -5888,6 +5974,7 @@ int flis_reorder_hook(struct generic_layer_args *args) {
     nde_kv_add_int(kv, "to_order", src->layer_order);
     nde_capture_structural("layer.reorder", NDE_SCOPE_DOCUMENT, src->item_id,
                            nde_kv_end(kv), _("Reorder layer"));
+    undo_changed_without(_("Reorder layer"));
     return 0;
 }
 
@@ -5914,19 +6001,27 @@ int flis_setposition_hook(struct generic_layer_args *args) {
     if (nde_history_edit_refuses_op(_("Moving a layer"))) return 1;
     if (lay->position_x == a->x && lay->position_y == a->y) return 0;
     if (flis_lock_refuses_op(lay, _("Moving a layer"))) return 1;
-    int undo_ret = undo_save_flis_layer_props(lay, _("Drag layer to new canvas position"));
-    GString *moves = g_string_new(NULL);
-    flis_moves_add(moves, lay, a->x - lay->position_x, a->y - lay->position_y);
+    const char *label = _("Drag layer to new canvas position");
+    historic *undo = NULL;
+    GSList *moved = g_slist_append(NULL, lay);
+    if (undo_prepare_flis_layers(moved, NULL, UNDO_POSITION, label, &undo))
+        siril_log_warning(_("%s: could not save undo state\n"), label);
+    g_slist_free(moved);
+    GString *kv = flis_canvas_kv(flis_canvas_rx(), flis_canvas_ry());
+    nde_kv_add_int(kv, "layer", lay->item_id);
+    nde_kv_add_int(kv, "dx", a->x - lay->position_x);
+    nde_kv_add_int(kv, "dy", a->y - lay->position_y);
+    GString *placed = g_string_new(NULL);
+    flis_placed_add(placed, lay);
     /* §7 canvas decoupling: every layer (including the base) carries its
      * own position on the canvas — no special-case for the base. */
     lay->position_x = a->x;
     lay->position_y = a->y;
     flis_layer_touch_modified(lay);
     gchar *summary = g_strdup_printf(_("Move layer to %d, %d"), a->x, a->y);
-    flis_moves_record("canvas.move_layer", moves, summary);
+    flis_canvas_record("canvas.move_layer", kv, placed, summary);
     g_free(summary);
-    if (!undo_ret)
-        flis_canvas_couple_undo();
+    flis_canvas_conclude_undo(undo, 0);
     return 0;
 }
 
@@ -6057,6 +6152,7 @@ int flis_group_reorder_hook(struct generic_layer_args *args) {
     }
     flis_sort_layer_stack();
     flis_group_touch_modified(grp);
+    undo_changed_without(a->direction_up ? _("Move group up") : _("Move group down"));
     return 0;
 }
 
@@ -6079,15 +6175,17 @@ int flis_movemask_hook(struct generic_layer_args *args) {
     if (flis_lock_refuses_op(from, _("Moving a layer mask")) ||
         flis_lock_refuses_op(to, _("Moving a layer mask")))
         return 1;
-    /* Pre-op undo (no-ops when scripted): the atomic move entry reverses
-     * the transfer.  When the destination already holds a mask — which
-     * the move destroys — a content entry is pushed first, so undo #1
-     * moves the mask back and undo #2 recovers the destination's old
-     * mask. */
-    if (to->lmask)
-        undo_save_flis_lmask(to, _("Move layer mask (destination mask)"));
-    undo_save_flis_lmask_move(from, to, _("Move layer mask"));
-    return flis_layer_move_lmask(from, to);
+    /* The entry has the mask of the destination too, which the move destroys */
+    historic *undo = NULL;
+    if (undo_prepare_flis_lmask_move(from, to, _("Move layer mask"), &undo))
+        siril_log_warning(_("%s: could not save undo state\n"), _("Move layer mask"));
+    if (flis_layer_move_lmask(from, to)) {
+        undo_discard(undo);
+        return 1;
+    }
+    undo_drop_redo();
+    undo_commit(undo);
+    return 0;
 }
 
 int flis_clearmask_hook(struct generic_layer_args *args) {
@@ -6105,8 +6203,16 @@ int flis_clearmask_hook(struct generic_layer_args *args) {
     if (flis_lock_refuses_op(lay, _("Changing the layer mask"))) return 1;
     /* Pre-op undo: the mask is about to be destroyed irreversibly
      * otherwise.  No-op when scripted. */
-    undo_save_flis_lmask(lay, _("Remove layer mask"));
-    return flis_layer_remove_lmask(lay);
+    historic *undo = NULL;
+    if (undo_prepare_flis_lmask(lay, _("Remove layer mask"), &undo))
+        siril_log_warning(_("%s: could not save undo state\n"), _("Remove layer mask"));
+    if (flis_layer_remove_lmask(lay)) {
+        undo_discard(undo);
+        return 1;
+    }
+    undo_drop_redo();
+    undo_commit(undo);
+    return 0;
 }
 
 int flis_layer_remove(flis_layer_t *layer) {
@@ -6139,6 +6245,7 @@ int flis_layer_remove(flis_layer_t *layer) {
                       layer->layer_name ? layer->layer_name : "?");
     /* NDE baseline (phase 2): drop the removed layer's baseline checkpoint. */
     nde_checkpoint_drop(layer->item_id);
+    flis_undo_purge_layer(layer->item_id);
     flis_layer_free(layer);
     return 0;
 }
@@ -6451,8 +6558,8 @@ int flis_merge_down_layer(flis_layer_t *top) {
     g_slist_free(nde_inputs);
 
     /* Destructive operation: purge undo history for both layers */
-    flis_undo_purge_layer(top->item_id);
-    flis_undo_purge_layer(bottom->item_id);
+    undo_forget_layer(top->item_id);
+    undo_forget_layer(bottom->item_id);
 
     /* Clear the bottom layer's masks (consumed by the merge) */
     if (bottom->fit->mask) { free_mask(bottom->fit->mask); bottom->fit->mask = NULL; }
@@ -6618,6 +6725,7 @@ int flis_flatten_all(void) {
     base->item_id = com.uniq->next_item_id++;
     nde_composite_capture_commit(nde_cap, "document.flatten", base->item_id,
                                  _("Flatten image"));
+    undo_changed_without(_("Flatten image"));
     return 0;
 }
 
@@ -6652,6 +6760,7 @@ int flis_layer_remove_recorded(flis_layer_t *layer) {
         nde_kv_add_str(kv, "name", name);
         nde_capture_structural("layer.remove", NDE_SCOPE_DOCUMENT, id,
                                nde_kv_end(kv), _("Remove layer"));
+        undo_changed_without(_("Remove layer"));
     }
     g_free(name);
     return rc;
@@ -6660,11 +6769,13 @@ int flis_layer_remove_recorded(flis_layer_t *layer) {
 flis_layer_t *flis_layer_duplicate_recorded(const flis_layer_t *src) {
     flis_layer_t *dup = flis_layer_duplicate(src);
     if (dup) {
+        undo_forget_layer(src->item_id);   /* the copy is explained by its steps */
         GString *kv = nde_kv_start();
         nde_kv_add_str(kv, "name", "");
         nde_kv_add_int(kv, "src_item", src->item_id);
         nde_capture_structural("layer.duplicate", NDE_SCOPE_DOCUMENT, dup->item_id,
                                nde_kv_end(kv), _("Duplicate layer"));
+        undo_changed_without(_("Duplicate layer"));
     }
     return dup;
 }
@@ -6791,13 +6902,11 @@ int flis_layer_move_up(flis_layer_t *layer) {
     if (!jump)
         jump = g_slist_append(NULL, neighbour);
 
-    /* Pre-op undo covering every layer whose order changes.  Keep the
-     * return value: 0 means an entry was actually pushed (undo_save_* returns
-     * 0 WITHOUT pushing when com.script — see sketch §13.3), so we only tag
-     * the top entry below when both !com.script and undo_ok == 0. */
+    /* Pre-op undo covering every layer whose order changes. */
     GSList *affected = g_slist_copy(jump);
     affected = g_slist_prepend(affected, layer);
-    int undo_ok = undo_save_flis_multi_layer_props(affected, _("Move layer up"));
+    historic *undo = NULL;
+    undo_prepare_flis_layers(affected, NULL, UNDO_ORDER, _("Move layer up"), &undo);
     g_slist_free(affected);
 
     flis_layer_t *old_base = (flis_layer_t *)com.uniq->layers->data;
@@ -6827,11 +6936,9 @@ int flis_layer_move_up(flis_layer_t *layer) {
      * to the undo entry saved above so Ctrl-Z retires this record too. */
     GString *kv = nde_kv_start();
     nde_kv_add_int(kv, "dir", 1);
-    gint64 rid = nde_capture_structural("layer.reorder", NDE_SCOPE_DOCUMENT,
-                                        layer->item_id, nde_kv_end(kv),
-                                        _("Move layer up"));
-    if (!com.script && undo_ok == 0)
-        undo_tag_top_nde_record(rid);
+    nde_capture_structural("layer.reorder", NDE_SCOPE_DOCUMENT,
+                           layer->item_id, nde_kv_end(kv), _("Move layer up"));
+    undo_commit_recorded(undo);
     return 0;
 }
 
@@ -6859,11 +6966,11 @@ int flis_layer_move_down(flis_layer_t *layer) {
     if (!jump)
         jump = g_slist_append(NULL, neighbour);
 
-    /* Pre-op undo covering every layer whose order changes.  See move_up:
-     * keep the return so we only couple when an entry was actually pushed. */
+    /* Pre-op undo covering every layer whose order changes. */
     GSList *affected = g_slist_copy(jump);
     affected = g_slist_prepend(affected, layer);
-    int undo_ok = undo_save_flis_multi_layer_props(affected, _("Move layer down"));
+    historic *undo = NULL;
+    undo_prepare_flis_layers(affected, NULL, UNDO_ORDER, _("Move layer down"), &undo);
     g_slist_free(affected);
 
     flis_layer_t *old_base = (flis_layer_t *)com.uniq->layers->data;
@@ -6895,11 +7002,9 @@ int flis_layer_move_down(flis_layer_t *layer) {
     /* NDE provenance (sketch §13.2): see flis_layer_move_up. */
     GString *kv = nde_kv_start();
     nde_kv_add_int(kv, "dir", -1);
-    gint64 rid = nde_capture_structural("layer.reorder", NDE_SCOPE_DOCUMENT,
-                                        layer->item_id, nde_kv_end(kv),
-                                        _("Move layer down"));
-    if (!com.script && undo_ok == 0)
-        undo_tag_top_nde_record(rid);
+    nde_capture_structural("layer.reorder", NDE_SCOPE_DOCUMENT,
+                           layer->item_id, nde_kv_end(kv), _("Move layer down"));
+    undo_commit_recorded(undo);
     return 0;
 }
 
@@ -7597,7 +7702,7 @@ int flis_background_neutralise_layers(GSList *layer_subset) {
                 sep = ", ";
             }
         }
-        gint64 rid = nde_capture_from_descriptor_pinned(&op_desc_flis_layers_match,
+        nde_capture_from_descriptor_pinned(&op_desc_flis_layers_match,
                 p, summary->str, NULL, layers_arr[0]->item_id, pins, N);
         for (int i = 0; i < N; i++)
             g_free(roles[i]);
@@ -7605,12 +7710,6 @@ int flis_background_neutralise_layers(GSList *layer_subset) {
         g_free(pins);
         g_string_free(summary, TRUE);
         nde_joint_layers_match_data_free(p);
-        /* Couple the caller's compound undo entry to the record so one
-         * Ctrl-Z moves live_count across it — which reverts ALL the layers,
-         * the record being a member of each of their chains (same com.script
-         * gate the undo save used). */
-        if (rid > 0 && !com.script)
-            undo_tag_top_nde_record(rid);
     }
     siril_log_info(
         _("FLIS: predicted composite background  R:%.5f  G:%.5f  B:%.5f  (target %.5f each)\n"), new_bg[0], new_bg[1], new_bg[2], old_bg);
@@ -7967,7 +8066,7 @@ int flis_group_apply_channel_calibration_full(GSList *members, const double K[3]
             p->kind = NDE_JOINT_GROUP_DIRECT;
         }
         gchar *summary = g_strdup_printf("%s (%d %s)", label, N, _("layers"));
-        gint64 rid = nde_capture_from_descriptor_pinned(&op_desc_flis_group_calibration,
+        nde_capture_from_descriptor_pinned(&op_desc_flis_group_calibration,
                 p, summary, NULL, layers_arr[0]->item_id, pins, N);
         for (i = 0; i < N; i++)
             g_free(roles[i]);
@@ -7975,8 +8074,6 @@ int flis_group_apply_channel_calibration_full(GSList *members, const double K[3]
         g_free(pins);
         g_free(summary);
         nde_joint_group_calib_data_free(p);
-        if (rid > 0 && !com.script)
-            undo_tag_top_nde_record(rid);
     }
 
     free(layers_arr); free(medians); free(tints); free(a); free(b);
@@ -8132,7 +8229,13 @@ int flis_group_calibration_hook(struct generic_layer_args *args) {
             p->kind == FLIS_GROUP_CALIB_CC  ? _("Colour calibration (group)") :
             p->kind == FLIS_GROUP_CALIB_PCC ? _("Photometric CC (group)") :
                                               _("Spectrophotometric CC (group)");
+        const gboolean replaying = processing_is_reserved_for_replay();
+        historic *undo = NULL;
+        if (!replaying && undo_prepare_flis_layers(members, members, UNDO_PIXELS, label, &undo))
+            siril_log_warning(_("%s: could not save undo state\n"), label);
         rv = flis_group_apply_channel_calibration_full(members, K, O, label, p);
+        if (!replaying)
+            undo_conclude_layers(undo, rv);
     }
     g_slist_free(members);
     return rv;

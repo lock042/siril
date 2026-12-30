@@ -27,6 +27,7 @@
 #include "core/processing.h"
 #include "core/proto.h"
 #include "core/siril.h"
+#include "core/siril_log.h"
 #include "filters/rgradient.h"
 #include "io/image_format_fits.h"
 
@@ -61,6 +62,13 @@ static gpointer rgradient_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *rgradient_check(gconstpointer user) {
+	const struct rgradient_data *d = user;
+	if (!isfinite(d->xc) || !isfinite(d->yc) || !isfinite(d->dR) || !isfinite(d->da))
+		return g_strdup(_("The centre and the shifts must be finite numbers."));
+	return NULL;
+}
+
 /* Op descriptor — single source of truth for this operation (op_descriptor.h) */
 const op_descriptor op_desc_rgradient = {
 	.id = "filters.rgradient", .version = 1,
@@ -70,6 +78,7 @@ const op_descriptor op_desc_rgradient = {
 	.mem_ratio = 3.0f,
 	.flags = OP_MASK_CAPABLE,
 	.serialize = rgradient_serialize, .deserialize = rgradient_deserialize,
+	.check = rgradient_check,
 };
 
 /*****************************************************************************
@@ -232,6 +241,12 @@ int rgradient_image_hook(struct generic_img_args *args, fits *fit, int nb_thread
 	struct rgradient_data *params = (struct rgradient_data *)args->user;
 	if (!params)
 		return 1;
+	/* the command and the dialog look before they start, an edited history cannot */
+	if (params->xc >= fit->rx || params->yc >= fit->ry) {
+		siril_log_error(_("The coordinates cannot be greater than the size of the image. "
+			"Please change their values and retry.\n"));
+		return 1;
+	}
 	params->fit = fit;
 	return apply_rgradient_filter(params);
 }

@@ -62,8 +62,8 @@ static void clahe_prefill_from_amend(void) {
 	                                            nde_amend_preview_op_version());
 	if (!p)
 		return;
-	gtk_spin_button_set_value(clahe_spin, p->clip);
-	gtk_spin_button_set_value(clahe_tile_spin, p->tileSize);
+	nde_editor_set_value(clahe_spin, p->clip);
+	nde_editor_set_value(clahe_tile_spin, p->tileSize);
 	if (p->destroy_fn)
 		p->destroy_fn(p);
 	else

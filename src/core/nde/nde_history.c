@@ -40,6 +40,7 @@
 #include "core/proto.h"               /* stat_file() */
 #include "core/siril.h"
 #include "core/siril_log.h"
+#include "core/undo.h"
 #include "io/image_format_flis.h"
 
 /* Leaf lock guarding the CURRENT document's log (com.uniq->nde_history and
@@ -482,6 +483,8 @@ gint64 nde_history_append(nde_record *rec) {
 	}
 	g_mutex_unlock(&nde_mutex);
 	drop_output_checkpoints(dropped);
+	/* a new change: what was undone before it cannot be done again */
+	undo_drop_redo();
 	return id;
 }
 
@@ -615,6 +618,75 @@ void nde_history_on_redo(gint64 record_id) {
 			siril_log_debug("nde: redo of unknown record %" G_GINT64_FORMAT "\n", record_id);
 		else if (h->live_count < (guint)idx + 1)
 			h->live_count = (guint)idx + 1;
+	}
+	g_mutex_unlock(&nde_mutex);
+	nde_history_notify_panel();
+}
+
+gint64 nde_history_next_id(void) {
+	gint64 id = 1;
+	g_mutex_lock(&nde_mutex);
+	if (com.uniq && com.uniq->nde_history)
+		id = com.uniq->nde_history->next_record_id;
+	g_mutex_unlock(&nde_mutex);
+	return id;
+}
+
+guint nde_history_take_back(gint64 first, gint64 last, gint64 next_id,
+                            nde_record_pred reverted, gpointer data) {
+	static guint last_taken;
+	if (!com.uniq)
+		return 0;
+	if (nde_history_insert_point()) {
+		nde_history_on_undo(first);
+		return 0;
+	}
+	g_mutex_lock(&nde_mutex);
+	nde_generation++;
+	nde_history *h = com.uniq->nde_history;
+	guint n = 0;
+	if (h) {
+		last_taken++;
+		gint from = first ? find_index_locked(h, first) : -1;
+		gint to = last ? find_index_locked(h, last) : from;
+		GPtrArray *taken = g_ptr_array_new();
+		for (guint i = 0, at = 0; at < h->live_count; at++) {
+			nde_record *rec = g_ptr_array_index(h->records, i);
+			const gboolean own = from >= 0 && (gint)at >= from && (gint)at <= to;
+			if (!own && !(rec->record_id >= next_id && reverted(rec, data))) {
+				i++;
+				continue;
+			}
+			rec->taken = last_taken;
+			rec->taken_from = at;
+			g_ptr_array_add(taken, g_ptr_array_steal_index(h->records, i));
+		}
+		n = taken->len;
+		h->live_count -= n;
+		for (guint i = 0; i < n; i++)
+			g_ptr_array_insert(h->records, h->live_count + i, g_ptr_array_index(taken, i));
+		g_ptr_array_unref(taken);
+	}
+	const guint number = n ? last_taken : 0;
+	g_mutex_unlock(&nde_mutex);
+	nde_history_notify_panel();
+	return number;
+}
+
+void nde_history_put_back(guint taken) {
+	if (!com.uniq || !taken)
+		return;
+	g_mutex_lock(&nde_mutex);
+	nde_generation++;
+	nde_history *h = com.uniq->nde_history;
+	for (guint i = h ? h->live_count : 0; h && i < h->records->len; i++) {
+		nde_record *rec = g_ptr_array_index(h->records, i);
+		if (rec->taken != taken)
+			continue;
+		rec->taken = 0;
+		g_ptr_array_steal_index(h->records, i);
+		g_ptr_array_insert(h->records, MIN(rec->taken_from, h->live_count), rec);
+		h->live_count++;
 	}
 	g_mutex_unlock(&nde_mutex);
 	nde_history_notify_panel();
@@ -1870,27 +1942,46 @@ gchar *nde_file_sha256(const char *path, gint64 *size_out) {
 	return hex;
 }
 
-gboolean nde_operand_verify(const char *path, gint64 expect_size,
-                            const char *expect_sha256) {
-	if (!path || !*path) {
-		siril_log_error(_("operand file missing or changed: (no path recorded)\n"));
-		return FALSE;
-	}
-	gint64 size = 0;
+static gboolean operand_matches(const char *path, GHashTable *kv) {
+	gint64 size = 0, expect_size = 0;
 	gchar *sha = nde_file_sha256(path, &size);
-	if (!sha) {
-		siril_log_error(_("operand file missing or changed: %s\n"), path);
+	if (!sha)
 		return FALSE;
-	}
-	gboolean ok = TRUE;
-	if (size != expect_size)
-		ok = FALSE;
-	if (expect_sha256 && *expect_sha256 && g_ascii_strcasecmp(sha, expect_sha256) != 0)
-		ok = FALSE;
+	const char *expect_sha = nde_kv_get_str(kv, "operand_sha256");
+	nde_kv_get_int(kv, "operand_size", &expect_size);
+	gboolean ok = size == expect_size &&
+			(!expect_sha || !*expect_sha || !g_ascii_strcasecmp(sha, expect_sha));
 	g_free(sha);
-	if (!ok)
-		siril_log_error(_("operand file missing or changed: %s\n"), path);
 	return ok;
+}
+
+gchar *nde_operand_resolve(const char *params, gchar **err) {
+	GHashTable *kv = nde_kv_parse(params);
+	const char *path = nde_kv_get_str(kv, "operand_path");
+	gchar *resolved = NULL;
+	if (!path || !*path || operand_matches(path, kv)) {
+		resolved = g_strdup(params ? params : "");
+	} else {
+		/* the folder of the image was moved */
+		if (com.uniq && com.uniq->filename) {
+			gchar *dir = g_path_get_dirname(com.uniq->filename);
+			gchar *name = g_path_get_basename(path);
+			gchar *beside = g_build_filename(dir, name, NULL);
+			if (operand_matches(beside, kv)) {
+				/* the last one of a name counts */
+				GString *found = g_string_new(params);
+				nde_kv_add_str(found, "operand_path", beside);
+				resolved = nde_kv_end(found);
+			}
+			g_free(beside);
+			g_free(name);
+			g_free(dir);
+		}
+		if (!resolved)
+			*err = g_strdup_printf(_("operand file missing or changed: %s"), path);
+	}
+	g_hash_table_unref(kv);
+	return resolved;
 }
 
 void nde_kv_add_operand(GString *kv, const char *path) {
@@ -1899,7 +1990,10 @@ void nde_kv_add_operand(GString *kv, const char *path) {
 	char *real = NULL;
 	if (path && *path && !stat_file(path, &type, &real) && real && *real)
 		path = real;
-	nde_kv_add_str(kv, "operand_path", path ? path : "");
+	/* The working folder may be another one when the step is repeated */
+	gchar *full = path && *path ? g_canonicalize_filename(path, NULL) : g_strdup("");
+	nde_kv_add_str(kv, "operand_path", full);
+	g_free(full);
 	gint64 size = 0;
 	gchar *sha = nde_file_sha256(path, &size);
 	if (sha) {
@@ -1912,8 +2006,5 @@ void nde_kv_add_operand(GString *kv, const char *path) {
 
 const char *nde_operand_get(GHashTable *kv) {
 	const char *path = nde_kv_get_str(kv, "operand_path");
-	gint64 expect_size = 0;
-	nde_kv_get_int(kv, "operand_size", &expect_size);
-	const char *sha = nde_kv_get_str(kv, "operand_sha256");
-	return nde_operand_verify(path, expect_size, sha) ? path : NULL;
+	return path && *path ? path : NULL;
 }

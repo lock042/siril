@@ -62,6 +62,15 @@ struct ght_data {
 	char *seqEntry;
 	gboolean auto_display_compensation;
 	gboolean is_preview;
+	/* SP was calculated from the image (autoghs -linked); a replay does it
+	 * again, from the image that it has then. */
+	gboolean automatic;
+	float shadows_clipping;
 };
+
+/* The symmetry point of autoghs for all channels of @fit, FALSE on failure */
+gboolean autoghs_linked_SP(fits *fit, float shadows_clipping, float lp, float hp, float *SP);
+/* the symmetry point has to be between the protection limits */
+float autoghs_limit_SP(float SP, float lp, float hp);
 
 #endif

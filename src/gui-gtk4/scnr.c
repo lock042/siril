@@ -78,7 +78,7 @@ static void scnr_prefill_from_amend(void) {
 	if (!p)
 		return;
 	gtk_drop_down_set_selected(scnr_combo, p->type);
-	gtk_range_set_value(GTK_RANGE(scnr_scale), p->amount);
+	nde_editor_set_value(GTK_RANGE(scnr_scale), p->amount);
 	siril_toggle_set_active(GTK_WIDGET(scnr_preserve_light), p->preserve);
 	if (p->destroy_fn)
 		p->destroy_fn(p);

@@ -78,12 +78,27 @@ void nde_replay_arm_position(nde_state *start, const nde_chain *chain, guint fro
 void nde_replay_settle_position(nde_state *state, const nde_chain *chain,
                                 guint upto, gint64 before_id);
 
-/* Add to (@pos_x, @pos_y) every origin shift the canvas operations of @log
- * strictly between @after_id (0 = the start) and @before_id (0 = the end) gave
- * @item_id.  @item_id < 0 takes every recorded shift, for a position that is
- * known to be on the canvas as it was at @after_id. */
+/* Move @state as the canvas operations of @log strictly between @after_id (0 =
+ * the start) and @before_id (0 = the end) moved @item_id.  @item_id < 0 takes
+ * all that move every layer, for a position that is known to be on the canvas
+ * as it was at @after_id. */
 void nde_canvas_moves(const GPtrArray *log, gint item_id, gint64 after_id,
-                      gint64 before_id, gint *pos_x, gint *pos_y);
+                      gint64 before_id, nde_state *state);
+
+/* The size of the canvas before the record number @before of @log.  FALSE if the
+ * history does not say it. */
+gboolean nde_canvas_size_at(const GPtrArray *log, guint before, gint *w, gint *h);
+
+/* The state of @item_id just BEFORE record @before_record_id's position in
+ * the live log (a positional, EXCLUSIVE prefix of the item's chain).  How a
+ * joint record (nde_joint.h) resolves its siblings: exclusive because the
+ * joint record is itself a member of the sibling's chain — resolving "up to
+ * and including" would replay it and recurse — and positional so steps
+ * inserted between a sibling's last record and the joint record are
+ * honoured.  Caller owns the result.  Job-slot contract as nde_chain_replay.
+ */
+nde_state *nde_replay_resolve_before(gint item_id, gint64 before_record_id,
+                                     gchar **err);
 
 /* Replay a MASK item's chain up to member @upto, returning a fits carrying the
  * mask (a mask is a mono image with its own item id and its own history). */
@@ -125,7 +140,7 @@ void nde_commit_layer_position(gint item_id, const nde_state *result);
 
 /* Carry the pre-edit metadata (keywords, header text, FITS HISTORY) back onto
  * @target after a swap, keeping a WCS the replay produced. */
-void nde_commit_restore_metadata(fits *target, fits *old);
+void nde_commit_restore_metadata(gint item_id, fits *target, fits *old);
 
 /* What every successful history edit does once its own work is committed.
  * @target NULL when the edit changed no live pixels of its own. */
@@ -136,6 +151,11 @@ void nde_edit_finish(fits *target, const char *done_msg);
 /* Shared core of amend (@new_params != NULL) and delete (NULL).  Conductor
  * context: the caller holds SLOT_REPLAY. */
 gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err);
+
+/* The first member to replay when something that @chain depends on was changed by
+ * the running edit: 0, or the one after its last opaque step if that is not
+ * affected.  -1: it cannot be replayed. */
+gint nde_chain_recompute_start(const nde_chain *chain);
 
 /* The state to restart an edited chain from, at or before member @e. */
 nde_state *nde_edit_restart_state(const nde_chain *chain, guint e,

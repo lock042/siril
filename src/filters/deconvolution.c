@@ -213,6 +213,21 @@ static gpointer deconvolve_deserialize(const gchar *blob, int version) {
 	return p;
 }
 
+static gchar *deconvolve_check(gconstpointer user) {
+	const estk_data *d = user;
+	if (!isfinite(d->alpha) || d->alpha < 0.f)
+		return g_strdup(_("Error in alpha parameter: must be between 0.001 and 1e5, aborting."));
+	if (d->finaliters < 1 || d->finaliters > 100000)
+		return g_strdup(_("Error in iterations parameter: must be between 1 and 1e5, aborting."));
+	if (!(d->stopcriterion >= 0.f && d->stopcriterion <= 100.f))
+		return g_strdup(_("Error in stop parameter: must be between 0 and 100, aborting."));
+	if (!(d->stepsize >= 0.f && d->stepsize <= 1.f))
+		return g_strdup(_("Error in step size parameter: must be between 0 and 1, aborting."));
+	if (!(d->noise_threshold >= 0.f && d->noise_threshold <= 10.f))
+		return g_strdup(_("Error in sigma parameter: must be between 0 and 10, aborting."));
+	return NULL;
+}
+
 // Orientation of com.kernel, kept between the commands that make the PSF and those that use it
 static orientation_t kernel_orientation = BOTTOM_UP;
 // If the PSF in com.kernel varies across the image: the PSF for each position, com.kernel being the average.
@@ -263,6 +278,7 @@ const op_descriptor op_desc_deconvolve = {
 	.mem_ratio = 4.0f,
 	.flags = OP_MASK_CAPABLE | OP_ROI_CAPABLE,
 	.serialize = deconvolve_serialize, .deserialize = deconvolve_deserialize,
+	.check = deconvolve_check,
 	.replay_pre = deconvolve_replay_pre,
 };
 

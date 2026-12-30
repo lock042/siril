@@ -85,17 +85,72 @@ int  undo_prepare_flis_layer_full(fits *fit_snapshot, flis_layer_t *lay,
                                   const flis_layer_props_t *props_snapshot,
                                   const char *label, historic **out);
 int  undo_prepare_processing_mask(fits *fit, const char *label, historic **out);
+/* Of an operation that changes the processing mask of @fit as well */
+int  undo_prepared_add_processing_mask(historic *h, fits *fit);
 int  undo_prepare_flis_lmask(flis_layer_t *layer, const char *label, historic **out);
+int  undo_prepare_flis_lmask_move(flis_layer_t *source, flis_layer_t *dest,
+                                  const char *label, historic **out);
+
+/* What an operation changes besides pixels and masks: undo puts back only that,
+ * and keeps what was changed since without an entry. */
+typedef enum {
+	UNDO_BLEND        = 1 << 0,
+	UNDO_OPACITY      = 1 << 1,
+	UNDO_VISIBLE      = 1 << 2,
+	UNDO_LOCKED       = 1 << 3,
+	UNDO_TINT         = 1 << 4,
+	UNDO_LMASK_ACTIVE = 1 << 5,
+	UNDO_NAME         = 1 << 6,
+	UNDO_POSITION     = 1 << 7,
+	UNDO_ORDER        = 1 << 8,
+	UNDO_CANVAS       = 1 << 9,   /* its size */
+	UNDO_PIXELS       = 1 << 10,  /* nothing of the above */
+} undo_change;
+
+/* One entry for all of @layers: the ones also in @pixel_layers with their pixels
+ * and masks, all with those properties that are in @changes (0: all of them). */
+int  undo_prepare_flis_layers(GSList *layers, GSList *pixel_layers, guint changes,
+                              const char *label, historic **out);
 /* The label is often only known once the operation has run (log_hook). */
 void undo_prepared_set_label(historic *h, const char *label);
 /* undo_set_top_icc() for an entry not pushed yet: the colour profile the
  * document has before the operation.  @profile is copied; NULL means none. */
 void undo_prepared_set_icc(historic *h, cmsHPROFILE profile, gboolean managed);
+void undo_prepared_set_changes(historic *h, guint changes);
+/* What of @before is different in @now: undo_change flags */
+guint undo_props_changed(const flis_layer_props_t *before, const flis_layer_t *now);
 void undo_commit(historic *h);
+/* undo_commit(), coupled to what the history recorded since @h was prepared;
+ * nothing if @h is NULL */
+void undo_commit_recorded(historic *h);
+/* The end of an operation on the pixels of several layers that returned @ret: 0,
+ * positive if it changed nothing, negative if it failed on the way. */
+void undo_conclude_layers(historic *h, int ret);
+/* The plain image has become the layer @base, and so have its saved states */
+void undo_rebind_plain(const flis_layer_t *base);
+/* For the preview dialogs, which run no worker when the result is already on the
+ * screen: the entry of the image from before the operation (NULL if it cannot be
+ * stored), to be made before the record is captured, so that the starting state
+ * of the history can share its pixels; then after it undo_save_prepared(), which
+ * commits, or drops the redo branch if there is no entry.  0 if there is one. */
+historic *undo_prepare_backup(fits *backup);
+int  undo_save_prepared(historic *h, const char *label);
 void undo_discard(historic *h);
 /* For an operation that goes ahead WITHOUT an entry: the redo branch no
  * longer applies either way. */
 void undo_drop_redo(void);
+/* The same after a change of the user that has no entry; says so if @what, its
+ * name, is given. */
+void undo_changed_without(const char *what);
+/* After a change without entry the saved states do not all fit any more.  Drop
+ * those of the layer @item_id, those that put layers back at their places on the
+ * canvas, or all; with a compound one also the older ones. */
+void undo_forget_layer(gint item_id);
+/* @layer gets pixels of another size without an entry: call it before its layer
+ * mask is changed or dropped, for the undo of the step before. */
+void undo_layer_resized(flis_layer_t *layer);
+void undo_forget_placement(void);
+void undo_forget_all(void);
 
 /* The undo state for @what could not be saved: may the operation go ahead
  * without one?  Asks the user (Continue without undo / Abort / Continue and
@@ -118,8 +173,9 @@ enum {
  * silently.  Tag the entry (undo_tag_top_nde_record) only on UNDO_SAVE_OK. */
 int undo_save_state_or_ask(fits *fit, gboolean may_ask, const char *message, ...);
 
-gboolean undo_in_thread(gpointer user_data);
-gboolean redo_in_thread(gpointer user_data);
+/* undo_display_data() for a script, called in its thread.  FALSE if it is refused,
+ * as in the menu, because something else is being done. */
+gboolean undo_by_script(int dir);
 
 /**
  * undo_tag_top_nde_record:
