@@ -242,3 +242,25 @@ Test(nde_merge_masks, mask_of_a_merged_duplicate_deleted) {
 	expect_layer(below, b, "undone");
 	g_free(b);
 }
+
+/* No step made this mask, so it cannot follow another crop */
+Test(nde_merge_masks, crop_before_a_painted_mask) {
+	two_layers();
+	run("crop 2 3 30 20");
+	flis_layer_t *lay = flis_layer_get_by_id(above);
+	lay->fit->mask = calloc(1, sizeof(mask_t));
+	lay->fit->mask->bitpix = 8;
+	lay->fit->mask->data = calloc(30 * 20, 1);
+	lay->fit->mask_active = TRUE;
+	DO("flis_mergedown %d", above);
+	gchar *was = everything();
+	gchar *line = g_strdup_printf("flis_hist_delete %" G_GINT64_FORMAT, step_of("geometry.crop", 0, 1));
+	do_and_wait(line);
+	g_free(line);
+	gchar *now = everything();
+	cr_expect_str_eq(now, was, "%s", said->str);
+	g_free(now);
+	g_free(was);
+	undo_merge();
+	cr_expect_not_null(flis_layer_get_by_id(above)->fit->mask);
+}
