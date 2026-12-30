@@ -97,6 +97,15 @@ siril-1.5.0
 * Fixed star masks changing when editing the history after another star detection
 * Fixed an ICC profile being assigned to the image by a failed photometric color calibration
 * Fixed editing the history of an image with an ICC profile changing the result of its photometric color calibration
+* Fixed the selection being used at the wrong place, or refused, by commands, tools and Python scripts when the active layer isn't at the origin of the canvas: the part of the selection that is on the layer is used
+* Fixed siril-cli working on the whole layer when the selection was larger than the layer
+* Fixed the intensity profile, stars and background samples being at the wrong place with such a layer
+* Fixed layer registration with KOMBAT reading outside of layers smaller than the reference, and DFT requiring a square selection
+* Fixed coordinates given to crop, fill, ffill and seqpsf being ignored when there was a selection
+* Fixed scripts continuing after layer and history commands failed, and flis_replay_check reporting success for a history that doesn't give the image
+* Fixed layer opacities that aren't numbers, layers without pixels and layers with two channels in damaged FLIS files
+* Fixed images being saved with a history that cannot be edited, when a state it needs could not be stored on the disk
+* Fixed information about the selection, such as the FWHM, possibly not being updated any more after disabling the automatic region of interest
 * Fixed the rotation of an image having the wrong size after editing an earlier crop
 * Fixed scripts continuing and reporting a success after a failed operation when run with siril-cli
 * Fixed a possible crash and wrong values in HISTORY with the ght, invght, modasinh, invmodasinh and linstretch commands
@@ -242,6 +251,8 @@ siril-1.5.0
 * Improved the Curves tool with the VeraLux engine: R, G, B, L*, chroma and saturation curves, Akima splines, luminance range masking and non-destructive stages (!983)
 * Added layered images in the FLIS format, stored in ordinary FITS files: a Layers panel with blend modes, opacity, tints, layer masks, groups and an independent canvas, layer-aware processing, undo and geometry, layer registration and matching, and a full set of `flis_*` commands for scripting (!tbc)
 * The whole of a FLIS layered image can be cropped to the selection, or its canvas set to it: "Crop All Layers" and "Set Canvas to Selection" in the Crop menu, and the `flis_crop` and `flis_canvas_crop` commands (!tbc)
+* The selection of layered images is always on the canvas, also for `boxselect`. Added `layerboxselect` to select with coordinates of the active layer. A warning is given when hidden parts of a layer are left out by crop, rotate, fill or ffill
+* Python scripts get and set the selection of layered images in coordinates of the active layer
 * Sequences are no longer colour managed: sequence frames carry no ICC profile and sequence export does not convert to sRGB. Colour management applies to the loaded single image only (!tbc)
 * Saving a FITS file now offers a choice between a standard FITS image and a FLIS layered image, defaulting to FLIS when the image has more than one layer or any mask; the `save` command follows the same rule and gains `-flis` and `-fits` options (!tbc)
 * Added a nondestructive edit history to FLIS layered images: operations are recorded with their parameters, persisted in FLIS files, shown in the Nondestructive History window and inspectable with the new `flis_history` command (!tbc)
