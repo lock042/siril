@@ -187,6 +187,7 @@ img_t<float> sanitize(img_t<float> input) {
  * @param p_useArea2 : if true, use the homogeneous area trick for the second step;
  * @param p_sigma : standard deviation of the noise;
  * @param p_verbose : if true, print some informations.
+ * @param p_tiles : the image is cut in twice as many parts, whatever the number of threads.
  *
  * @return EXIT_FAILURE if something wrong happens during the whole process.
  **/
@@ -199,6 +200,7 @@ int runNlBayes(
 ,	const bool p_useArea2
 ,	const float p_sigma
 ,   const bool p_verbose
+,	const unsigned p_tiles
 ){
 	//! Only 1, 3 or 4-channels images can be processed.
 	const unsigned chnls = i_imNoisy.d;
@@ -236,7 +238,7 @@ int runNlBayes(
 	transformColorSpace(imNoisy, true);
 
 	//! Divide the noisy image into sub-images in order to easier parallelize the process
-	const unsigned nbParts = 2 * nbThreads;
+	const unsigned nbParts = 2 * p_tiles;
 	vector<img_t<float> > imNoisySub(nbParts), imBasicSub(nbParts), imFinalSub(nbParts);
 	if (subDivide(imNoisy, imNoisySub, paramStep1.boundary, nbParts)
 		!= EXIT_SUCCESS) {
@@ -250,7 +252,7 @@ int runNlBayes(
 	unsigned threadcomplete = 0;
 	//! Process all sub-images
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, nbParts/nbThreads) \
+#pragma omp parallel for schedule(dynamic, nbParts > nbThreads ? nbParts/nbThreads : 1) \
             shared(imNoisySub, imBasicSub, imFinalSub, retval, passset, threadcomplete) \
 			private(thread, pass) firstprivate(paramStep1)
 #endif
@@ -315,7 +317,7 @@ int runNlBayes(
 	threadcomplete = 0;
 	//! Process all sub-images
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, nbParts/nbThreads) \
+#pragma omp parallel for schedule(dynamic, nbParts > nbThreads ? nbParts/nbThreads : 1) \
             shared(imNoisySub, imBasicSub, imFinalSub, retval, threadcomplete, passset) \
 			private(thread, pass) firstprivate(paramStep2)
 #endif

@@ -582,6 +582,7 @@ struct denoise_args *new_denoise_args() {
 		args->do_anscombe = FALSE;
 		args->do_cosme = TRUE;
 		args->suppress_artefacts = FALSE;
+		args->tiles = com.max_thread;
 		args->previewing = FALSE;
 	}
 	return args;
@@ -644,14 +645,14 @@ int denoise_image_hook(struct generic_img_args *args, fits *fit, int nb_threads)
 				for (size_t i = 0; i < 3 && retval == 0; i++) {
 					memcpy(loop->fdata, fit->fpdata[i], npixels * sizeof(float));
 					retval = do_nlbayes(loop, params->modulation, params->sos,
-					                    params->da3d, params->rho, params->do_anscombe);
+					                    params->da3d, params->rho, params->do_anscombe, params->tiles);
 					memcpy(fit->fpdata[i], loop->fdata, npixels * sizeof(float));
 				}
 			} else {
 				for (size_t i = 0; i < 3 && retval == 0; i++) {
 					memcpy(loop->data, fit->pdata[i], npixels * sizeof(WORD));
 					retval = do_nlbayes(loop, params->modulation, params->sos,
-					                    params->da3d, params->rho, params->do_anscombe);
+					                    params->da3d, params->rho, params->do_anscombe, params->tiles);
 					memcpy(fit->pdata[i], loop->data, npixels * sizeof(WORD));
 				}
 			}
@@ -660,7 +661,7 @@ int denoise_image_hook(struct generic_img_args *args, fits *fit, int nb_threads)
 		}
 	} else {
 		retval = do_nlbayes(fit, params->modulation, params->sos, params->da3d,
-		                    params->rho, params->do_anscombe);
+		                    params->rho, params->do_anscombe, params->tiles);
 	}
 
 	if (retval != 0 && args->verbose) {
@@ -683,6 +684,7 @@ static gchar *denoise_serialize(gconstpointer user) {
 	nde_kv_add_bool(kv, "do_anscombe", d->do_anscombe);
 	nde_kv_add_bool(kv, "do_cosme", d->do_cosme);
 	nde_kv_add_bool(kv, "suppress_artefacts", d->suppress_artefacts);
+	nde_kv_add_int(kv, "tiles", d->tiles);
 	return nde_kv_end(kv);
 }
 
@@ -709,6 +711,9 @@ static gpointer denoise_deserialize(const gchar *blob, int version) {
 		d->do_anscombe = do_anscombe;
 		d->do_cosme = do_cosme;
 		d->suppress_artefacts = suppress_artefacts;
+		gint64 tiles = 0;	/* absent in older histories */
+		nde_kv_get_int(kv, "tiles", &tiles);
+		d->tiles = (int)tiles;
 	}
 	g_hash_table_unref(kv);
 	return d;

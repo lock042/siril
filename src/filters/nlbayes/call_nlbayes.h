@@ -17,6 +17,7 @@ typedef struct denoise_args {
 	gboolean do_anscombe;
 	gboolean do_cosme;
 	gboolean suppress_artefacts;
+	int tiles;	// the image is cut for so many threads, which changes the result; 0: the present number
 	gboolean previewing;
 } denoise_args;
 
@@ -34,7 +35,7 @@ EXTERNC gchar *denoise_log_hook(gpointer p, log_hook_detail detail);
 
 /* Core denoising function */
 EXTERNC int do_nlbayes(fits *fit, const float modulation, unsigned sos, int da3d,
-                       const float rho, const gboolean do_anscombe);
+                       const float rho, const gboolean do_anscombe, int tiles);
 
 /* Dialog close function */
 EXTERNC void close_denoise();

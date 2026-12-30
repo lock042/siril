@@ -24,6 +24,7 @@
 #include <gsl/gsl_errno.h>
 #include <gsl/gsl_linalg.h>
 #include <gsl/gsl_multifit.h>
+#include <gsl/gsl_rng.h>
 #include <gsl/gsl_statistics.h>
 
 #include "algos/background_extraction.h"
@@ -101,6 +102,8 @@ static gchar *remove_gradient_serialize(gconstpointer user) {
 	nde_kv_add_int(kv, "degree", p->degree);
 	nde_kv_add_double(kv, "smoothing", p->smoothing);
 	nde_kv_add_bool(kv, "dither", p->dither);
+	if (p->dither)
+		nde_kv_add_int(kv, "dither_seed", p->dither_seed);
 	nde_kv_add_bool(kv, "is_cfa", p->is_cfa);
 	nde_kv_add_bool(kv, "randomize", p->randomize);
 	nde_kv_add_bool(kv, "grad_descent", p->grad_descent);
@@ -159,6 +162,10 @@ static gpointer remove_gradient_deserialize(const gchar *blob, int version) {
 	/* The "samples" key (§15) is intentionally ignored here: struct
 	 * background_data has no field for it.  It survives verbatim in the blob
 	 * and phase 2's replay driver will load it into com.grad_samples. */
+	/* absent in older histories, and when the dithering is switched on later */
+	gint64 seed = 1;
+	nde_kv_get_int(kv, "dither_seed", &seed);
+	tmp.dither_seed = (guint32)seed;
 	tmp.method = (background_method)method;
 	tmp.nb_of_samples = (int)nb_of_samples;
 	tmp.correction = (background_correction)correction;
@@ -694,7 +701,17 @@ static double get_background_mean(GSList *list, int num_channels) {
 	return mean / n / num_channels;
 }
 
-static gboolean convert_fits_to_img(fits *fit, double *image, int channel, gboolean add_dither) {
+/* the first number for the dithering of one channel; other for every image of a sequence */
+static guint32 dither_seed(const struct background_data *args, int channel) {
+	return args->seq ? siril_random_uint() : args->dither_seed + channel;
+}
+
+static gboolean convert_fits_to_img(fits *fit, double *image, int channel, gboolean add_dither, guint32 seed) {
+	gsl_rng *rng = NULL;
+	if (add_dither) {
+		rng = gsl_rng_alloc(gsl_rng_mt19937);
+		gsl_rng_set(rng, seed);
+	}
 
 	double invnorm = 1.0 / USHRT_MAX;
 	const int height = fit->ry;
@@ -705,7 +722,7 @@ static gboolean convert_fits_to_img(fits *fit, double *image, int channel, gbool
 				image[y * width + x] = fit->pdata[channel][(height - y - 1) * width + x] * invnorm;
 				if (add_dither) {
 					/* add dithering in order to avoid colour banding */
-					image[y * width + x] += (siril_random_uint() & 0xFFFFF) * (1.0f / (1ULL << 36));
+					image[y * width + x] += (gsl_rng_get(rng) & 0xFFFFF) * (1.0f / (1ULL << 36));
 				}
 			}
 		}
@@ -715,11 +732,13 @@ static gboolean convert_fits_to_img(fits *fit, double *image, int channel, gbool
 				image[y * width + x] = fit->fpdata[channel][(height - y - 1) * width + x];
 				if (add_dither) {
 					/* add dithering in order to avoid colour banding */
-					image[y * width + x] += (siril_random_uint() & 0xFFFFF) * (1.0f / (1ULL << 36));
+					image[y * width + x] += (gsl_rng_get(rng) & 0xFFFFF) * (1.0f / (1ULL << 36));
 				}
 			}
 		}
 	}
+	if (rng)
+		gsl_rng_free(rng);
 	return TRUE;
 }
 
@@ -1198,7 +1217,7 @@ static GSList *update_median_samples(GSList *orig, fits *fit) {
 	}
 
 	for (int channel = 0; channel < fit->naxes[2]; channel++) {
-		convert_fits_to_img(fit, channelData, channel, FALSE);
+		convert_fits_to_img(fit, channelData, channel, FALSE, 0);
 
 		for (GSList *list = orig; list; list = list->next) {
 			background_sample *sample = (background_sample*) list->data;
@@ -1920,7 +1939,7 @@ static int auto_gradient_image_hook(struct background_data *args, fits *fit, int
 		double span = 1.0 / nchan;
 		if (report)
 			gui_iface.set_progress(base, prog_msg);
-		convert_fits_to_img(fit, image, channel, args->dither);
+		convert_fits_to_img(fit, image, channel, args->dither, dither_seed(args, channel));
 		if (!auto_gradient_channel(image, fit->rx, fit->ry, &args->autograd,
 				args->correction, threads,
 				report ? base : PROGRESS_NONE, report ? span : 0.0, prog_msg)) {
@@ -1942,6 +1961,9 @@ static int auto_gradient_image_hook(struct background_data *args, fits *fit, int
 
 int remove_gradient_image_hook(struct generic_img_args *gargs, fits *fit, int threads) {
 	struct background_data *args = (struct background_data *)gargs->user;
+
+	if (args->dither && !args->dither_seed)
+		args->dither_seed = siril_random_uint() | 1;
 
 	if (args->method == BACKGROUND_METHOD_AUTO)
 		return auto_gradient_image_hook(args, fit, threads);
@@ -2033,7 +2055,7 @@ int remove_gradient_image_hook(struct generic_img_args *gargs, fits *fit, int th
 				gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Not enough samples."), error);
 				return 1;
 			}
-			convert_fits_to_img(subchannel, image, 0, args->dither);
+			convert_fits_to_img(subchannel, image, 0, args->dither, dither_seed(args, i));
 			remove_gradient(image, background, background_mean, n, args->correction, MULTI_THREADED);
 			convert_img_to_fits(image, subchannel, 0);
 			free(image);
@@ -2099,7 +2121,7 @@ int remove_gradient_image_hook(struct generic_img_args *gargs, fits *fit, int th
 			}
 			const char *c_name = fit->naxes[2] > 1 ? channel_number_to_name(channel) : _("monochrome");
 			siril_log_message(_("Background extraction from %s channel.\n"), c_name);
-			convert_fits_to_img(fit, image, channel, args->dither);
+			convert_fits_to_img(fit, image, channel, args->dither, dither_seed(args, channel));
 			remove_gradient(image, background, background_mean, n, args->correction, MULTI_THREADED);
 			convert_img_to_fits(image, fit, channel);
 		}
@@ -2211,7 +2233,7 @@ static int background_image_hook(struct generic_seq_args *args, int o, int i, fi
 			return 1;
 		}
 		/* remove background */
-		convert_fits_to_img(fit, image, channel, b_args->dither);
+		convert_fits_to_img(fit, image, channel, b_args->dither, dither_seed(b_args, channel));
 		remove_gradient(image, background, background_mean, fit->naxes[0] * fit->naxes[1], b_args->correction, (threading_type)threads);
 		convert_img_to_fits(image, fit, channel);
 	}
@@ -2341,7 +2363,7 @@ static int bgcfa_image_hook(struct generic_seq_args *args, int o, int i, fits *f
 			return 1;
 		}
 		/* remove background */
-		convert_fits_to_img(subchannel, image, 0, b_args->dither);
+		convert_fits_to_img(subchannel, image, 0, b_args->dither, dither_seed(b_args, 0));
 		remove_gradient(image, background, background_mean, subchannel->naxes[0] * subchannel->naxes[1], b_args->correction, (threading_type)threads);
 		convert_img_to_fits(image, subchannel, 0);
 		/* free memory */

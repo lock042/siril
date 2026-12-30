@@ -282,18 +282,20 @@ pair<img_t<float>, img_t<float>> DA3D_block(int &retval, const img_t<float> &noi
 }  // namespace
 
 img_t<float> DA3D(int &retval, const img_t<float> &noisy, const img_t<float> &guide, float sigma,
-           int nthreads, int r, float sigma_s, float gamma_r,
+           int ntiles, int r, float sigma_s, float gamma_r,
            float threshold) {
   // padding and color transformation
   const int s = utils::NextPowerOf2(2 * r + 1);
 
+  // the number of tiles changes the result, the number of threads must not
+  if (!ntiles) ntiles = com.max_thread;
 #ifdef _OPENMP
-  if (!nthreads) nthreads = com.max_thread;  // obey Siril max number of threads
+  const int nthreads = min(ntiles, com.max_thread);  // obey Siril max number of threads
 #else
-  nthreads = 1;
+  const int nthreads = 1;
 #endif  // _OPENMP
 
-  imgops::tiling_t tiling = imgops::compute_tiling(guide.h, guide.w, nthreads);
+  imgops::tiling_t tiling = imgops::compute_tiling(guide.h, guide.w, ntiles);
 
   img_t<float> noisy_t = noisy;
   imgops::color_transform(noisy_t, true);
@@ -301,13 +303,13 @@ img_t<float> DA3D(int &retval, const img_t<float> &noisy, const img_t<float> &gu
   imgops::color_transform(guide_t, true);
   vector<img_t<float>> noisy_tiles = imgops::split_tiles(noisy_t, r, s - r - 1, tiling);
   vector<img_t<float>> guide_tiles = imgops::split_tiles(guide_t, r, s - r - 1, tiling);
-  vector<pair<img_t<float>, img_t<float>>> result_tiles(nthreads);
+  vector<pair<img_t<float>, img_t<float>>> result_tiles(ntiles);
 
   unsigned thread;
 #ifdef _OPENMP
 #pragma omp parallel for num_threads(nthreads) private(thread)
 #endif  // _OPENMP
-  for (int i = 0; i < nthreads; ++i) {
+  for (int i = 0; i < ntiles; ++i) {
 #ifdef _OPENMP
     thread = omp_get_thread_num();
 #else
