@@ -5454,11 +5454,9 @@ static void on_drag_toggled(GtkToggleButton *b, gpointer u) {
 	}
 }
 /* Single-layer up/down — go through the slice-4 reorder hook with the
- * immediate visual neighbour as target.  Deliberately bypasses the
- * legacy flis_layer_move_up / _down primitives which jump past entire
- * groups (correct for "promote layer out of group" semantics but
- * wrong for "swap with immediate neighbour" which is what the panel
- * buttons should do — Photoshop / GIMP behaviour). */
+ * immediate visual neighbour as target.  The buttons change the order, never
+ * the group: a member stays among the members, and any other layer goes past a
+ * whole group. */
 static void move_relative(flis_layer_t *lay, gboolean direction_up) {
 	if (!lay || !com.uniq) return;
 	flis_layer_t *neighbour = NULL;
@@ -5478,11 +5476,28 @@ static void move_relative(flis_layer_t *lay, gboolean direction_up) {
 		}
 	}
 	if (!neighbour) return;  /* already at the top/bottom of the visual list */
+	if (neighbour->group_id != lay->group_id) {
+		if (lay->group_id) {
+			siril_log_message(_("Layer '%s' is already at the %s of its group\n"),
+			                  lay->layer_name ? lay->layer_name : "?",
+			                  direction_up ? _("top") : _("bottom"));
+			return;
+		}
+		/* the far end of the group; other layers may be between its members */
+		for (GSList *l = com.uniq->layers; l; l = l->next) {
+			flis_layer_t *cand = (flis_layer_t *)l->data;
+			if (cand && cand != lay && cand->group_id == neighbour->group_id &&
+			    (direction_up ? cand->layer_order > neighbour->layer_order
+			                  : cand->layer_order < neighbour->layer_order))
+				neighbour = cand;
+		}
+	}
 
 	struct flis_reorder_args *payload = calloc(1, sizeof(*payload));
 	payload->destroy_fn  = flis_reorder_args_free;
 	payload->target_id   = neighbour->item_id;
 	payload->place_above = direction_up;
+	payload->force_ungroup = !lay->group_id;
 	struct generic_layer_args *args = calloc(1, sizeof(*args));
 	args->layer_hook         = flis_reorder_hook;
 	args->user               = payload;
