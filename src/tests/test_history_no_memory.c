@@ -73,13 +73,6 @@ static void setup(void) {
 	write_start_image("mono2.fit", 2, 1);
 	write_start_image("mono3.fit", 1, 1);
 }
-/* these need no failing allocations */
-static void setup_unreadable(void) {
-	session_begin(FALSE);
-	write_start_image("a.fit", 0, 3);
-	write_start_image("mono.fit", 3, 1);
-	write_start_image("mono2.fit", 2, 1);
-}
 TestSuite(history_no_memory, .init = setup, .fini = session_end, .timeout = 60);
 
 static void run(const char *lines) {
@@ -208,18 +201,23 @@ Test(history_no_memory, refused_edit_does_not_prevent_saving) {
 
 /* ---- states that cannot be read ------------------------------------------ */
 
+#define MAX_FD 1024
+static gboolean not_ours[MAX_FD];	/* open before the test: the shared memory of Criterion has no name, either */
+
 /* Half of the @nth stored state or mask is cut off.  Most of these files have no
  * name, but they are open; those of steps with several layers have a name and
  * are closed.  FALSE: there are not so many. */
 static gboolean shorten(int nth) {
-	struct stat st;
-	for (int fd = 3; fd < 1024; fd++)
-		if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_nlink == 0 && st.st_size > SW * SH / 4 && !nth--)
-			return !ftruncate(fd, st.st_size / 2);
+	struct stat st, folder;
 	gchar *dir = nde_swapdir_dir(NDE_STORE_FAST);
+	cr_assert(dir && !stat(dir, &folder) && !nde_swapdir_two_tiers(), "setup: the swap folder");
+	gboolean found = FALSE;
+	for (int fd = 0; fd < MAX_FD && !found; fd++)
+		if (!not_ours[fd] && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_nlink == 0 && st.st_dev == folder.st_dev &&
+				st.st_size > SW * SH / 4 && !nth--)
+			found = !ftruncate(fd, st.st_size / 2);
 	GDir *d = g_dir_open(dir, 0, NULL);
 	const gchar *name;
-	gboolean found = FALSE;
 	while (d && !found && (name = g_dir_read_name(d))) {
 		gchar *path = g_build_filename(dir, name, NULL);
 		if (!stat(path, &st) && st.st_size > SW * SH / 4 && !nth--)
@@ -283,6 +281,16 @@ static void too_short(const char *before, const char *what, gboolean redo) {
 	g_free(wanted);
 }
 
+/* these need no failing allocations */
+static void setup_unreadable(void) {
+	struct stat st;
+	for (int fd = 0; fd < MAX_FD; fd++)
+		not_ours[fd] = !fstat(fd, &st);
+	session_begin(FALSE);
+	write_start_image("a.fit", 0, 3);
+	write_start_image("mono.fit", 3, 1);
+	write_start_image("mono2.fit", 2, 1);
+}
 TestSuite(history_unreadable, .init = setup_unreadable, .fini = session_end, .timeout = 60);
 #define TOO_SHORT(name, before) \
 	Test(history_unreadable, undo_##name) { too_short(before, "undo", FALSE); } \
