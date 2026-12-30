@@ -120,6 +120,8 @@ siril-1.5.0
 * Fixed the registration of layers changing a cropped canvas and moving layers against those that could not be aligned: the reference stays in place
 * Fixed plate solutions lost or wrong after a registration of layers with an unsolved reference
 * Changed: photometric colour calibration of a group works with any solved layer, wherever it is on the canvas
+* Fixed the flis commands accepting values that are no numbers, too large or followed by other characters, ids that don't exist, arguments they don't know and empty names; save also refuses unknown arguments. Names of layers and groups that are too long for the file are refused instead of being cut
+* Fixed the CSV output of the flis list commands with quotes in a name, and flis_history not showing the tier C of Python steps
 * Fixed images being saved with a history that cannot be edited, when a state it needs could not be stored on the disk
 * Fixed information about the selection, such as the FWHM, possibly not being updated any more after disabling the automatic region of interest
 * Fixed the rotation of an image having the wrong size after editing an earlier crop

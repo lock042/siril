@@ -9,6 +9,16 @@
 #include "core/op_descriptors.h"
 #include "core/processing.h"
 #include "core/siril.h"
+#include "core/siril_log.h"
+
+gboolean op_descriptor_refuses(const op_descriptor *op, gconstpointer user) {
+	gchar *why = op->check ? op->check(user) : NULL;
+	if (!why)
+		return FALSE;
+	siril_log_error("%s\n", why);
+	g_free(why);
+	return TRUE;
+}
 
 /* Fill args fields from args->op, if set.  Called at the top of
  * generic_image_worker before any of the affected fields are read.  When

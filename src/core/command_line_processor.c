@@ -120,6 +120,11 @@ void parse_line(char *myline, int len, int *nb) {
 			break;
 		word[wordnb++] = myline + i;	// the beginning of the word
 		word[wordnb] = NULL;		// put next word to NULL
+		if (string_starter != '\0' && myline[i] == string_starter) {
+			string_starter = '\0';	// "", an empty word
+			myline[i++] = '\0';
+			continue;
+		}
 		do {
 			i++;
 			if (string_starter != '\0' && myline[i] == string_starter) {

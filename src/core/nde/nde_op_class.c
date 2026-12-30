@@ -18,6 +18,8 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <math.h>
+
 #include "core/nde/nde_composite.h"
 #include "core/nde/nde_compositing.h"
 #include "core/nde/nde_history.h"
@@ -202,6 +204,25 @@ const nde_op_class *nde_op_class_for(const char *op_id) {
 	return cls ? cls : &unknown_class;
 }
 
+/* The reason if a setting that was a number is infinite or no number now.  The
+ * operations calculate with such values without failing. */
+static gchar *not_a_number(const char *old_params, const char *new_params) {
+	GHashTable *was = nde_kv_parse(old_params), *kv = nde_kv_parse(new_params);
+	gchar *why = NULL;
+	GHashTableIter it;
+	gpointer key;
+	g_hash_table_iter_init(&it, kv);
+	while (!why && g_hash_table_iter_next(&it, &key, NULL)) {
+		double before, now;
+		if (nde_kv_get_double(kv, key, &now) && !isfinite(now) &&
+				nde_kv_get_double(was, key, &before) && isfinite(before))
+			why = g_strdup_printf(_("the value of %s must be a finite number"), (const char *)key);
+	}
+	g_hash_table_unref(was);
+	g_hash_table_unref(kv);
+	return why;
+}
+
 gboolean nde_op_class_params_valid(const char *op_id, int op_version,
                                    const char *old_params,
                                    const char *new_params, gchar **err) {
@@ -229,14 +250,17 @@ gboolean nde_op_class_params_valid(const char *op_id, int op_version,
 		                       op_id ? op_id : "?");
 		return FALSE;
 	}
-	/* The round trip IS the validation: a blob the deserializer accepts is one
-	 * the replay can run. */
+	/* A blob the deserializer accepts is one the replay can run, with the
+	 * values that the command of the operation takes. */
 	gpointer trial = cls->desc->deserialize(new_params, op_version);
 	if (!trial) {
 		*err = g_strdup_printf(_("the new parameters for '%s' failed to parse"),
 		                       op_id ? op_id : "?");
 		return FALSE;
 	}
+	*err = cls->desc->check ? cls->desc->check(trial) : NULL;
 	destroy_any_args(trial);
-	return TRUE;
+	if (!*err)
+		*err = not_a_number(old_params, new_params);
+	return !*err;
 }

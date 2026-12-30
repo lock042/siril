@@ -225,7 +225,7 @@ static const char *FLIS_COL_NAMES[FLIS_META_NCOLS] = {
 };
 static const char *FLIS_COL_FMTS[FLIS_META_NCOLS] = {
     "1J", "8A", "1J", "1J", "1J",
-    "32A", "4A", "16A", "1E", "1L",
+    "32A" /* FLIS_NAME_MAX */, "4A", "16A", "1E", "1L",
     "1J", "1J", "1PA", "1J"
 };
 static const char *FLIS_COL_UNITS[FLIS_META_NCOLS] = {
@@ -4867,6 +4867,7 @@ int flis_promote_from_gfit(const gchar *name) {
         siril_log_message(_("FLIS: flis_promote_from_gfit — gfit has no pixel data\n"));
         return 1;
     }
+    if (name && flis_name_refused(name)) return 1;
 
     /* a step of the plain image: it moves to the layer with the others */
     nde_script_step_close();
@@ -5153,8 +5154,31 @@ int flis_layer_set_group(flis_layer_t *layer, gint group_id) {
     return 0;
 }
 
+gboolean flis_name_refused(const gchar *name) {
+    if (!name || !*name) {
+        siril_log_error(_("The name of a layer or group must not be empty\n"));
+        return TRUE;
+    }
+    if (strlen(name) > FLIS_NAME_MAX) {
+        siril_log_error(_("The name '%s' is too long: a FLIS file holds %d bytes\n"), name, FLIS_NAME_MAX);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+gchar *flis_name_shortened(const gchar *name, const gchar *suffix) {
+    gsize n = strlen(name);
+    const gsize room = FLIS_NAME_MAX - strlen(suffix);
+    if (n > room) {
+        const gchar *end = name + room;
+        while (end > name && ((guchar)*end & 0xc0) == 0x80) end--;   /* not inside a character */
+        n = end - name;
+    }
+    return g_strdup_printf("%.*s%s", (int)n, name, suffix);
+}
+
 int flis_group_set_name(flis_group_t *group, const gchar *name) {
-    if (!group) return 1;
+    if (!group || flis_name_refused(name)) return 1;
     g_free(group->name);
     group->name = g_strdup(name ? name : "");
     flis_group_touch_modified(group);
@@ -5465,6 +5489,7 @@ int flis_addlayer_hook(struct generic_layer_args *args) {
         siril_log_error(_("flis_addlayer: no filename\n"));
         return 1;
     }
+    if (a->name && flis_name_refused(a->name)) return 1;
     fits *f = calloc(1, sizeof(fits));
     if (!f) { PRINT_ALLOC_ERR; return 1; }
     struct icc_own_profile icc;
@@ -5503,7 +5528,10 @@ int flis_addlayer_hook(struct generic_layer_args *args) {
         gchar *base = g_path_get_basename(a->filename);
         gchar *dot  = base ? strrchr(base, '.') : NULL;
         if (dot) *dot = '\0';
-        derived = base;
+        derived = flis_name_shortened(base, "");
+        if (strcmp(base, derived))
+            siril_log_message(_("The name of the layer is shortened to '%s'\n"), derived);
+        g_free(base);
         name = derived;
     }
     flis_layer_t *added = flis_layer_add(f, name);
@@ -5684,7 +5712,8 @@ int flis_addgroup_hook(struct generic_layer_args *args) {
     /* If no name was supplied, pick "Group N" for the smallest N not
      * currently in use.  Cheap O(N²) on group count which is tiny. */
     gchar *auto_name = NULL;
-    const char *name = (a && a->name && *a->name) ? a->name : NULL;
+    const char *name = a ? a->name : NULL;
+    if (name && flis_name_refused(name)) return 1;
     if (!name) {
         for (int n = 1; ; n++) {
             auto_name = g_strdup_printf(_("Group %d"), n);
@@ -6594,8 +6623,7 @@ flis_layer_t *flis_layer_duplicate(const flis_layer_t *src) {
      * plate-solve solution needed for future co-registration. */
     copy_fits_metadata(src->fit, new_fit);
 
-    gchar *new_name = g_strdup_printf("%s copy",
-                      src->layer_name ? src->layer_name : "Layer");
+    gchar *new_name = flis_name_shortened(src->layer_name ? src->layer_name : "Layer", " copy");
     flis_layer_t *dup = flis_layer_new(new_fit, new_name);
     g_free(new_name);
     if (!dup) { clearfits(new_fit); free(new_fit); return NULL; }
@@ -6855,7 +6883,7 @@ int flis_layer_set_visible(flis_layer_t *layer, gboolean visible) {
 /* ===================================================================== */
 
 int flis_layer_set_name(flis_layer_t *layer, const gchar *name) {
-    if (!layer) return 1;
+    if (!layer || flis_name_refused(name)) return 1;
     if (flis_lock_refuses_op(layer, _("Renaming a layer"))) return 1;
     g_free(layer->layer_name);
     layer->layer_name = g_strdup(name ? name : "Layer");

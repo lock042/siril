@@ -1026,6 +1026,15 @@ gint flis_group_count(void);
  */
 int flis_layer_set_group(flis_layer_t *layer, gint group_id);
 
+/** The longest name of a layer or group in the file, in bytes */
+#define FLIS_NAME_MAX 32
+/** The largest size of a canvas and place of a layer that commands accept */
+#define FLIS_COORD_MAX (1 << 20)
+/** TRUE, with an error, when @name is empty or too long to be saved */
+gboolean flis_name_refused(const gchar *name);
+/** @name, shortened if needed for FLIS_NAME_MAX, and @suffix; to g_free() */
+gchar *flis_name_shortened(const gchar *name, const gchar *suffix);
+
 /**
  * flis_group_set_name:
  */

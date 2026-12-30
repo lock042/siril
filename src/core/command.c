@@ -18,6 +18,7 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include <errno.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <math.h>
@@ -425,7 +426,7 @@ int process_save(int nb){
 	 * -flis and -fits override it. */
 	gboolean force_flis = FALSE, force_fits = FALSE;
 	for (int i = 2; i < nb; i++) {
-		if (!word[i])
+		if (!word[i] || !*word[i])
 			continue;
 		if (!g_strcmp0(word[i], "-chksum")) {
 			gfit->checksum = TRUE;
@@ -433,6 +434,10 @@ int process_save(int nb){
 			force_flis = TRUE;
 		} else if (!g_strcmp0(word[i], "-fits")) {
 			force_fits = TRUE;
+		} else {
+			siril_log_error(_("save: unknown argument '%s'\n"), word[i]);
+			g_free(filename);
+			return CMD_ARG_ERROR;
 		}
 	}
 	if (force_flis && force_fits) {
@@ -17539,6 +17544,49 @@ static int parse_bool_arg(const char *s) {
 	return -1;
 }
 
+/* A whole number in [@min, @max], and nothing else */
+static gboolean parse_int_arg(const char *s, gint min, gint max, gint *out) {
+	char *end = NULL;
+	errno = 0;
+	const gint64 v = s ? g_ascii_strtoll(s, &end, 10) : 0;
+	if (!s || end == s || *end || errno || v < min || v > max)
+		return FALSE;
+	*out = (gint)v;
+	return TRUE;
+}
+
+/* A number in [@min, @max], and nothing else; not nan */
+static gboolean parse_double_arg(const char *s, double min, double max, double *out) {
+	char *end = NULL;
+	const double v = s ? g_ascii_strtod(s, &end) : 0.;
+	if (!s || end == s || *end || !(v >= min && v <= max))
+		return FALSE;
+	*out = v;
+	return TRUE;
+}
+
+/* TRUE, with an error, if there are arguments after the first @known ones */
+static gboolean flis_refuse_more_args(int nb, int known) {
+	for (int i = known + 1; i < nb; i++) {
+		if (word[i] && *word[i]) {
+			siril_log_error(_("%s: unknown argument '%s'\n"), word[0], word[i]);
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* @s as a field of a CSV file; to g_free() */
+static gchar *csv_quoted(const char *s) {
+	GString *out = g_string_new("\"");
+	for (; s && *s; s++) {
+		if (*s == '"')
+			g_string_append_c(out, '"');
+		g_string_append_c(out, *s);
+	}
+	return g_string_free(g_string_append_c(out, '"'), FALSE);
+}
+
 /* Resolve an argument that is either a positive integer (item_id) or a
  * layer name in double quotes, e.g. `flis_layer_info 3` or
  * `flis_layer_info "Ha Narrowband"`.  Returns the layer or NULL with an
@@ -17603,9 +17651,9 @@ static flis_group_t *resolve_group_arg(const char *arg) {
 		return NULL;
 	}
 	if (flis_ident_all_digits(arg)) {
-		gint id = atoi(arg);
-		flis_group_t *g = flis_group_get_by_id(id);
-		if (!g) siril_log_error(_("flis: no group with id %d\n"), id);
+		gint id = 0;
+		flis_group_t *g = parse_int_arg(arg, 1, G_MAXINT, &id) ? flis_group_get_by_id(id) : NULL;
+		if (!g) siril_log_error(_("flis: no group with id %s\n"), arg);
 		return g;
 	}
 	gchar *trimmed = flis_ident_unquote(arg);
@@ -17654,8 +17702,11 @@ static gboolean resolve_layer_or_group_arg(const char *arg, const char *cmdname,
 /* Parse -format=text|csv option from word[1..nb-1]; default text. */
 static int parse_format_arg(int nb) {
 	for (int i = 1; i < nb; i++) {
-		if (!word[i]) continue;
-		if (!g_str_has_prefix(word[i], "-format=")) continue;
+		if (!word[i] || !*word[i]) continue;
+		if (!g_str_has_prefix(word[i], "-format=")) {
+			siril_log_error(_("%s: unknown argument '%s'\n"), word[0], word[i]);
+			return -1;
+		}
 		const char *v = word[i] + 8;
 		if (!g_ascii_strcasecmp(v, "csv"))  return 1;
 		if (!g_ascii_strcasecmp(v, "text")) return 0;
@@ -17668,7 +17719,7 @@ static int parse_format_arg(int nb) {
 }
 
 int process_flis_info(int nb) {
-	(void)nb;
+	if (flis_refuse_more_args(nb, 0)) return CMD_ARG_ERROR;
 	guint nl = flis_layer_count();
 	guint ng = flis_group_count();
 	guint cw = flis_canvas_rx();
@@ -17699,15 +17750,17 @@ int process_flis_layer_list(int nb) {
 		const char *mdl = (lay->fit && lay->fit->naxes[2] == 3) ? "RGB" : "MONO";
 		const char *blend = flis_blend_mode_name(lay->blend_mode);
 		if (csv) {
-			siril_log_message("%d,%d,\"%s\",%s,%s,%.4f,%d,%d,%d,%.4f,%.4f,%.4f,%d,%d,%d,%d,%d\n",
+			gchar *name = csv_quoted(lay->layer_name);
+			siril_log_message("%d,%d,%s,%s,%s,%.4f,%d,%d,%d,%.4f,%.4f,%.4f,%d,%d,%d,%d,%d\n",
 			                  lay->item_id, lay->layer_order,
-			                  lay->layer_name ? lay->layer_name : "",
+			                  name,
 			                  mdl, blend, (double)lay->opacity,
 			                  lay->visible ? 1 : 0, lay->locked ? 1 : 0,
 			                  lay->has_tint ? 1 : 0,
 			                  lay->layer_tint.r, lay->layer_tint.g, lay->layer_tint.b,
 			                  lay->lmask ? 1 : 0, lay->lmask_active ? 1 : 0,
 			                  lay->group_id, lay->position_x, lay->position_y);
+			g_free(name);
 		} else {
 			siril_log_info(_("%4d %5d %-24.24s %4s %-12s %5.2f %3s %3s %4s %4s %3d\n"),
 			               lay->item_id, lay->layer_order,
@@ -17744,10 +17797,12 @@ int process_flis_group_list(int nb) {
 		}
 		const char *blend = flis_blend_mode_name(grp->blend_mode);
 		if (csv) {
-			siril_log_message("%d,\"%s\",%d,%.4f,%s,%u,%d\n",
-			                  grp->item_id, grp->name ? grp->name : "",
+			gchar *name = csv_quoted(grp->name);
+			siril_log_message("%d,%s,%d,%.4f,%s,%u,%d\n",
+			                  grp->item_id, name,
 			                  grp->visible ? 1 : 0, (double)grp->opacity, blend,
 			                  members, grp->collapsed ? 1 : 0);
+			g_free(name);
 		} else {
 			siril_log_info(_("%4d %-24.24s %3s %5.2f %-12s %7u %3s\n"),
 			               grp->item_id, grp->name ? grp->name : "",
@@ -17784,7 +17839,7 @@ int process_flis_history(int nb) {
 
 	for (guint i = 0; i < snap->len; i++) {
 		nde_record *r = g_ptr_array_index(snap, i);
-		const char *tier = (r->tier == NDE_TIER_A) ? "A" : "B";
+		const char *tier = (r->tier == NDE_TIER_A) ? "A" : (r->tier == NDE_TIER_C) ? "C" : "B";
 		/* Target label: the item id whenever there is one — geometry
 		 * records carry CANVAS scope but do target a layer, and calling
 		 * that "canvas" hid which layer they belong to.  Matches the
@@ -17801,13 +17856,16 @@ int process_flis_history(int nb) {
 		else
 			target = "-1";
 		if (csv) {
-			gchar *pins = nde_pins_to_string(r->inputs);
-			siril_log_message("%" G_GINT64_FORMAT ",%s,%s,%d,%d,%s,\"%s\",\"%s\",\"%s\"\n",
+			gchar *inputs = nde_pins_to_string(r->inputs);
+			gchar *summary = csv_quoted(r->summary), *params = csv_quoted(r->params);
+			gchar *pins = csv_quoted(inputs);
+			siril_log_message("%" G_GINT64_FORMAT ",%s,%s,%d,%d,%s,%s,%s,%s\n",
 			                  r->record_id, tier, r->op_id ? r->op_id : "",
 			                  r->op_version, r->scope, target,
-			                  r->summary ? r->summary : "",
-			                  r->params ? r->params : "",
-			                  pins ? pins : "");
+			                  summary, params, pins);
+			g_free(inputs);
+			g_free(summary);
+			g_free(params);
 			g_free(pins);
 		} else {
 			siril_log_info(_("#%" G_GINT64_FORMAT " [%s] %s v%d target=%s  %s\n"),
@@ -17827,7 +17885,7 @@ int process_flis_history(int nb) {
 }
 
 int process_flis_replay_check(int nb) {
-	(void)nb;
+	if (flis_refuse_more_args(nb, 0)) return CMD_ARG_ERROR;
 	/* Conductor-hosted since nde-phase5 (nde_replay.c): the check replays
 	 * under SLOT_REPLAY like every other replay path, which Tier-C script
 	 * re-runs require.  The reservation refusal is logged there. */
@@ -17855,6 +17913,7 @@ static gboolean parse_record_id_arg(const char *arg, gint64 *out) {
  * logic beyond argument parsing and the python-reservation guard; the
  * _start wrappers spawn the job and own the whole replay+swap+commit. */
 int process_flis_amend(int nb) {
+	if (flis_refuse_more_args(nb, 2)) return CMD_ARG_ERROR;
 	if (nb < 3) {
 		siril_log_error(_("Usage: flis_amend <record_id> <params>\n"));
 		return CMD_WRONG_N_ARG;
@@ -17874,6 +17933,7 @@ int process_flis_amend(int nb) {
 }
 
 int process_flis_editat(int nb) {
+	if (flis_refuse_more_args(nb, 1)) return CMD_ARG_ERROR;
 	if (nb < 2) {
 		siril_log_error(_("Usage: flis_editat <record_id>|done|cancel\n"));
 		return CMD_WRONG_N_ARG;
@@ -17922,6 +17982,7 @@ int process_flis_editat(int nb) {
 }
 
 int process_flis_hist_move(int nb) {
+	if (flis_refuse_more_args(nb, 2)) return CMD_ARG_ERROR;
 	if (nb < 3) {
 		siril_log_error(_("Usage: flis_hist_move <record_id> {-before=<id>|-after=<id>}\n"));
 		return CMD_WRONG_N_ARG;
@@ -17958,6 +18019,7 @@ int process_flis_hist_move(int nb) {
 }
 
 int process_flis_hist_delete(int nb) {
+	if (flis_refuse_more_args(nb, 1)) return CMD_ARG_ERROR;
 	if (nb < 2) {
 		siril_log_error(_("Usage: flis_hist_delete <record_id>\n"));
 		return CMD_WRONG_N_ARG;
@@ -17977,6 +18039,7 @@ int process_flis_hist_delete(int nb) {
 }
 
 int process_flis_layer_info(int nb) {
+	if (flis_refuse_more_args(nb, 1)) return CMD_ARG_ERROR;
 	if (nb < 2) {
 		siril_log_error(_("Usage: flis_layer_info <id|\"name\">\n"));
 		return CMD_WRONG_N_ARG;
@@ -18058,6 +18121,7 @@ int process_flis_promote(int nb) {
 }
 
 int process_flis_active_layer(int nb) {
+	if (flis_refuse_more_args(nb, 1)) return CMD_ARG_ERROR;
 	/* No argument: report the currently active layer's id and name.
 	 * One argument: set the active layer to that id or name. */
 	if (nb < 2) {
@@ -18072,33 +18136,8 @@ int process_flis_active_layer(int nb) {
 		return CMD_OK;
 	}
 
-	/* Resolve <id|"name"> using the same dispatch the introspection
-	 * commands use (positive integer → item_id, anything else → name). */
-	const char *arg = word[1];
-	flis_layer_t *target = NULL;
-	gboolean all_digits = (arg && *arg);
-	for (const char *p = arg; *p; p++) if (!g_ascii_isdigit(*p)) { all_digits = FALSE; break; }
-	if (all_digits) {
-		target = flis_layer_get_by_id(atoi(arg));
-		if (!target) {
-			siril_log_error(_("flis_active_layer: no layer with id %s\n"), arg);
-			return CMD_ARG_ERROR;
-		}
-	} else {
-		gchar *trimmed = g_strdup(arg);
-		size_t len = strlen(trimmed);
-		if (len >= 2 && trimmed[0] == '"' && trimmed[len-1] == '"') {
-			trimmed[len-1] = '\0';
-			memmove(trimmed, trimmed + 1, len - 1);
-		}
-		target = flis_layer_get_by_name(trimmed);
-		if (!target) {
-			siril_log_error(_("flis_active_layer: no layer named \"%s\"\n"), trimmed);
-			g_free(trimmed);
-			return CMD_ARG_ERROR;
-		}
-		g_free(trimmed);
-	}
+	flis_layer_t *target = resolve_layer_arg(word[1]);
+	if (!target) return CMD_ARG_ERROR;
 
 	gint idx = flis_layer_get_index(target);
 	if (idx < 0) {
@@ -18178,8 +18217,7 @@ int process_flis_setmask(int nb) {
 	for (int i = 3; i < nb; i++) {
 		if (!word[i]) continue;
 		if (g_str_has_prefix(word[i], "-bitpix=")) {
-			bitpix = atoi(word[i] + 8);
-			if (bitpix != 8 && bitpix != 32) {
+			if (!parse_int_arg(word[i] + 8, 8, 32, &bitpix) || (bitpix != 8 && bitpix != 32)) {
 				siril_log_error(_("flis_setmask: -bitpix must be 8 or 32\n"));
 				return CMD_ARG_ERROR;
 			}
@@ -18215,6 +18253,7 @@ int process_flis_setmask(int nb) {
 /* flis_clearmask <id|"name"> — strip the layer's mask.  Mirrors the
  * panel's mask Remove… button. */
 int process_flis_clearmask(int nb) {
+	if (flis_refuse_more_args(nb, 1)) return CMD_ARG_ERROR;
 	if (nb < 2) {
 		siril_log_error(_("Usage: flis_clearmask <id|\"name\">\n"));
 		return CMD_WRONG_N_ARG;
@@ -18243,7 +18282,7 @@ int process_flis_clearmask(int nb) {
  * flis_flatten_hook.  This is the scripted counterpart the stacking /
  * livestacking refusal messages direct users to. */
 int process_flis_flatten(int nb) {
-	(void)nb;
+	if (flis_refuse_more_args(nb, 0)) return CMD_ARG_ERROR;
 	struct generic_layer_args *args = calloc(1, sizeof(*args));
 	if (!args) return CMD_ALLOC_ERROR;
 	args->layer_hook       = flis_flatten_hook;
@@ -18273,7 +18312,7 @@ int process_flis_addgroup(int nb) {
 	struct flis_addgroup_args *payload = calloc(1, sizeof(*payload));
 	if (!payload) return CMD_ALLOC_ERROR;
 	payload->destroy_fn = flis_addgroup_args_free;
-	payload->name       = (name && *name) ? g_strdup(name) : NULL;
+	payload->name       = name ? g_strdup(name) : NULL;
 
 	struct generic_layer_args *args = calloc(1, sizeof(*args));
 	if (!args) { flis_addgroup_args_free(payload); return CMD_ALLOC_ERROR; }
@@ -18293,6 +18332,7 @@ int process_flis_addgroup(int nb) {
 
 /* flis_setgroup <layer-id|"name"> { <group-id|"name"> | -clear } */
 int process_flis_setgroup(int nb) {
+	if (flis_refuse_more_args(nb, 2)) return CMD_ARG_ERROR;
 	if (nb < 3) {
 		siril_log_error(_("Usage: flis_setgroup <layer-id|\"name\"> "
 		                  "{ <group-id|\"name\"> | -clear }\n"));
@@ -18333,17 +18373,18 @@ int process_flis_setgroup(int nb) {
 
 /* flis_setposition <id|"name"> <x> <y> — move a layer to canvas (x,y). */
 int process_flis_setposition(int nb) {
+	if (flis_refuse_more_args(nb, 3)) return CMD_ARG_ERROR;
 	if (nb < 4) {
 		siril_log_error(_("Usage: flis_setposition <id|\"name\"> <x> <y>\n"));
 		return CMD_WRONG_N_ARG;
 	}
 	flis_layer_t *target = resolve_layer_arg(word[1]);
 	if (!target) return CMD_ARG_ERROR;
-	char *endx, *endy;
-	gint x = (gint)strtol(word[2], &endx, 10);
-	gint y = (gint)strtol(word[3], &endy, 10);
-	if (*endx || *endy) {
-		siril_log_error(_("flis_setposition: x and y must be integers\n"));
+	gint x, y;
+	if (!parse_int_arg(word[2], -FLIS_COORD_MAX, FLIS_COORD_MAX, &x)
+			|| !parse_int_arg(word[3], -FLIS_COORD_MAX, FLIS_COORD_MAX, &y)) {
+		siril_log_error(_("flis_setposition: x and y must be integers from %d to %d\n"),
+		                -FLIS_COORD_MAX, FLIS_COORD_MAX);
 		return CMD_ARG_ERROR;
 	}
 
@@ -18371,6 +18412,7 @@ int process_flis_setposition(int nb) {
 
 /* flis_exportlayer <id|"name"> <file> — write the named layer to file. */
 int process_flis_exportlayer(int nb) {
+	if (flis_refuse_more_args(nb, 2)) return CMD_ARG_ERROR;
 	if (nb < 3) {
 		siril_log_error(_("Usage: flis_exportlayer <id|\"name\"> <file>\n"));
 		return CMD_WRONG_N_ARG;
@@ -18426,6 +18468,7 @@ static int flis_prop_cmd_finish(const flis_layer_t *target, int rc,
 }
 
 int process_flis_setname(int nb) {
+	if (flis_refuse_more_args(nb, 2)) return CMD_ARG_ERROR;
 	if (nb < 3) {
 		siril_log_error(_("Usage: flis_setname <id|\"name\"> \"<new name>\"\n"));
 		return CMD_WRONG_N_ARG;
@@ -18447,6 +18490,7 @@ int process_flis_setname(int nb) {
 }
 
 int process_flis_setblend(int nb) {
+	if (flis_refuse_more_args(nb, 2)) return CMD_ARG_ERROR;
 	if (nb < 3) {
 		siril_log_error(_("Usage: flis_setblend <layer-or-group-id|\"name\"> <mode>\n"));
 		return CMD_WRONG_N_ARG;
@@ -18495,15 +18539,15 @@ int process_flis_setblend(int nb) {
 }
 
 int process_flis_setopacity(int nb) {
+	if (flis_refuse_more_args(nb, 2)) return CMD_ARG_ERROR;
 	if (nb < 3) {
 		siril_log_error(_("Usage: flis_setopacity <id|\"name\"> <0.0-1.0>\n"));
 		return CMD_WRONG_N_ARG;
 	}
 	flis_layer_t *target = resolve_layer_arg(word[1]);
 	if (!target) return CMD_ARG_ERROR;
-	char *end;
-	double v = g_ascii_strtod(word[2], &end);
-	if (*end || v < 0.0 || v > 1.0) {
+	double v;
+	if (!parse_double_arg(word[2], 0., 1., &v)) {
 		siril_log_error(_("flis_setopacity: opacity must be a float in [0.0, 1.0]\n"));
 		return CMD_ARG_ERROR;
 	}
@@ -18521,6 +18565,7 @@ int process_flis_setopacity(int nb) {
 }
 
 int process_flis_setvisible(int nb) {
+	if (flis_refuse_more_args(nb, 2)) return CMD_ARG_ERROR;
 	if (nb < 3) {
 		siril_log_error(_("Usage: flis_setvisible <id|\"name\"> <on|off>\n"));
 		return CMD_WRONG_N_ARG;
@@ -18546,6 +18591,7 @@ int process_flis_setvisible(int nb) {
 }
 
 int process_flis_setlocked(int nb) {
+	if (flis_refuse_more_args(nb, 2)) return CMD_ARG_ERROR;
 	if (nb < 3) {
 		siril_log_error(_("Usage: flis_setlocked <id|\"name\"> <on|off>\n"));
 		return CMD_WRONG_N_ARG;
@@ -18570,6 +18616,7 @@ int process_flis_settint(int nb) {
 	}
 	flis_layer_t *target = resolve_layer_arg(word[1]);
 	if (!target) return CMD_ARG_ERROR;
+	if (flis_refuse_more_args(nb, g_strcmp0(word[2], "-clear") ? 4 : 2)) return CMD_ARG_ERROR;
 	if (!g_strcmp0(word[2], "-clear")) {
 		/* Use the primitive so the locked-layer check, tint reset and
 		 * modified stamp all apply — mirrors flis_layer_set_tint below. */
@@ -18590,12 +18637,9 @@ int process_flis_settint(int nb) {
 		siril_log_error(_("flis_settint: need three colour components (r g b) or -clear\n"));
 		return CMD_WRONG_N_ARG;
 	}
-	char *er, *eg, *eb;
-	double r = g_ascii_strtod(word[2], &er);
-	double g = g_ascii_strtod(word[3], &eg);
-	double b = g_ascii_strtod(word[4], &eb);
-	if (*er || *eg || *eb ||
-	    r < 0.0 || r > 1.0 || g < 0.0 || g > 1.0 || b < 0.0 || b > 1.0) {
+	double r, g, b;
+	if (!parse_double_arg(word[2], 0., 1., &r) || !parse_double_arg(word[3], 0., 1., &g)
+			|| !parse_double_arg(word[4], 0., 1., &b)) {
 		siril_log_error(_("flis_settint: r g b must each be floats in [0.0, 1.0]\n"));
 		return CMD_ARG_ERROR;
 	}
@@ -18617,6 +18661,7 @@ int process_flis_settint(int nb) {
 }
 
 int process_flis_group_info(int nb) {
+	if (flis_refuse_more_args(nb, 1)) return CMD_ARG_ERROR;
 	if (nb < 2) {
 		siril_log_error(_("Usage: flis_group_info <gid|\"name\">\n"));
 		return CMD_WRONG_N_ARG;
@@ -18848,29 +18893,26 @@ int process_flis_canvas_resize(int nb) {
 	}
 	gint w = 0, h = 0, dx = 0, dy = 0;
 	for (int i = 1; i < nb; i++) {
-		char *end;
 		if (g_str_has_prefix(word[i], "-w=")) {
-			w = (gint)g_ascii_strtoll(word[i] + 3, &end, 10);
-			if (end == word[i] + 3 || w <= 0 || w > (1 << 20)) {
-				siril_log_error(_("flis_canvas_resize: -w= must be a positive integer up to %d\n"), 1 << 20);
+			if (!parse_int_arg(word[i] + 3, 1, FLIS_COORD_MAX, &w)) {
+				siril_log_error(_("flis_canvas_resize: -w= must be a positive integer up to %d\n"), FLIS_COORD_MAX);
 				return CMD_ARG_ERROR;
 			}
 		} else if (g_str_has_prefix(word[i], "-h=")) {
-			h = (gint)g_ascii_strtoll(word[i] + 3, &end, 10);
-			if (end == word[i] + 3 || h <= 0 || h > (1 << 20)) {
-				siril_log_error(_("flis_canvas_resize: -h= must be a positive integer up to %d\n"), 1 << 20);
+			if (!parse_int_arg(word[i] + 3, 1, FLIS_COORD_MAX, &h)) {
+				siril_log_error(_("flis_canvas_resize: -h= must be a positive integer up to %d\n"), FLIS_COORD_MAX);
 				return CMD_ARG_ERROR;
 			}
 		} else if (g_str_has_prefix(word[i], "-dx=")) {
-			dx = (gint)g_ascii_strtoll(word[i] + 4, &end, 10);
-			if (end == word[i] + 4) {
-				siril_log_error(_("flis_canvas_resize: -dx= must be an integer\n"));
+			if (!parse_int_arg(word[i] + 4, -FLIS_COORD_MAX, FLIS_COORD_MAX, &dx)) {
+				siril_log_error(_("flis_canvas_resize: -dx= must be an integer from %d to %d\n"),
+				                -FLIS_COORD_MAX, FLIS_COORD_MAX);
 				return CMD_ARG_ERROR;
 			}
 		} else if (g_str_has_prefix(word[i], "-dy=")) {
-			dy = (gint)g_ascii_strtoll(word[i] + 4, &end, 10);
-			if (end == word[i] + 4) {
-				siril_log_error(_("flis_canvas_resize: -dy= must be an integer\n"));
+			if (!parse_int_arg(word[i] + 4, -FLIS_COORD_MAX, FLIS_COORD_MAX, &dy)) {
+				siril_log_error(_("flis_canvas_resize: -dy= must be an integer from %d to %d\n"),
+				                -FLIS_COORD_MAX, FLIS_COORD_MAX);
 				return CMD_ARG_ERROR;
 			}
 		} else {
@@ -18945,16 +18987,14 @@ static int flis_crop_command(int nb, gboolean crop_layers) {
 	if (nb == 5) {
 		int v[4];
 		for (int i = 0; i < 4; i++) {
-			gchar *end;
-			gint64 n = g_ascii_strtoll(word[i + 1], &end, 10);
-			if (end == word[i + 1] || *end || n < (i < 2 ? 0 : 1) || n > (1 << 20)) {
+			if (!parse_int_arg(word[i + 1], i < 2 ? 0 : 1, FLIS_COORD_MAX, &v[i])) {
 				siril_log_error(_("%s: invalid value '%s'\n"), word[0], word[i + 1]);
 				return CMD_ARG_ERROR;
 			}
-			v[i] = (int)n;
 		}
 		area = (rectangle){ v[0], v[1], v[2], v[3] };
 	} else if (nb != 1) {
+		siril_log_error(_("Usage: %s [x y width height]\n"), word[0]);
 		return CMD_WRONG_N_ARG;
 	} else if (area.w <= 0 || area.h <= 0) {
 		siril_log_error(_("%s: select a region or provide x, y, width, height\n"), word[0]);
@@ -18978,6 +19018,7 @@ int process_flis_canvas_crop(int nb) {
 }
 
 int process_flis_canvas_rotate(int nb) {
+	if (flis_refuse_more_args(nb, 1)) return CMD_ARG_ERROR;
 	if (!is_current_image_flis()) {
 		siril_log_error(_("flis_canvas_rotate: requires a FLIS image\n"));
 		return CMD_GENERIC_ERROR;
@@ -18986,9 +19027,8 @@ int process_flis_canvas_rotate(int nb) {
 		siril_log_error(_("Usage: flis_canvas_rotate <angle-degrees>\n"));
 		return CMD_WRONG_N_ARG;
 	}
-	char *end;
-	double angle = g_ascii_strtod(word[1], &end);
-	if (end == word[1]) {
+	double angle;
+	if (!parse_double_arg(word[1], -G_MAXFLOAT, G_MAXFLOAT, &angle)) {
 		siril_log_error(_("flis_canvas_rotate: angle must be a number\n"));
 		return CMD_ARG_ERROR;
 	}
@@ -19010,7 +19050,7 @@ int process_flis_canvas_rotate(int nb) {
 }
 
 int process_flis_canvas_mirrorx(int nb) {
-	(void)nb;
+	if (flis_refuse_more_args(nb, 0)) return CMD_ARG_ERROR;
 	if (!is_current_image_flis()) {
 		siril_log_error(_("flis_canvas_mirrorx: requires a FLIS image\n"));
 		return CMD_GENERIC_ERROR;
@@ -19033,7 +19073,7 @@ int process_flis_canvas_mirrorx(int nb) {
 }
 
 int process_flis_canvas_mirrory(int nb) {
-	(void)nb;
+	if (flis_refuse_more_args(nb, 0)) return CMD_ARG_ERROR;
 	if (!is_current_image_flis()) {
 		siril_log_error(_("flis_canvas_mirrory: requires a FLIS image\n"));
 		return CMD_GENERIC_ERROR;
