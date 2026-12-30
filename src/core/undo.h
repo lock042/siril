@@ -203,7 +203,7 @@ void undo_tag_top_nde_record_range(gint64 first_id, gint64 last_id);
 
 /* ----------------------------------------------------------------------- */
 /* FLIS undo API — added at stage 1.4.  All functions below save undo      */
-/* state for FLIS layer mutations.  They are no-ops when running headless  */
+/* state for FLIS layer mutations.  They are no-ops in a script file        */
 /* (com.script == TRUE); the gate lives in the worker layer in stage 1.5   */
 /* but each save function also short-circuits if no single image is loaded.*/
 /* All functions return 0 on success, non-zero on failure.                  */

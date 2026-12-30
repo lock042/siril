@@ -133,8 +133,7 @@ static gint use_count = 0;
 *                  python_releases_thread() clears it.  Behaviour is identical
 *                  to the historic python_reserved bool.
 *   SLOT_REPLAY  — the NDE replay conductor owns the slot (see nde_replay.c).
-*                  Reserved for a later commit; the enum value is defined now so
-*                  the reservation surface has a single owner concept.
+*                  Only its own threads can submit jobs (see below).
 *
 * Protected by queue_mutex.
 */

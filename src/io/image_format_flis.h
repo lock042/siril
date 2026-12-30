@@ -135,9 +135,10 @@ typedef struct flis_layer_props_t {
 
 /* -----------------------------------------------------------------------
  * Per-group data.  Groups are organisational containers that hold a subset
- * of layers.  All groups use pass-through compositing in this implementation:
- * member layers blend at their natural layer_order position in the stack, with
- * the group's visibility and opacity applied as modifiers.
+ * of layers.  With the blend mode PASS_THROUGH the members blend at their natural
+ * layer_order position in the stack, with the group's visibility and opacity
+ * applied as modifiers.  With any other mode the group is composited on its own
+ * and the result is blended (flis_compose.c).
  *
  * Ownership:
  *   name     — owned; free with g_free()
@@ -250,7 +251,7 @@ typedef struct _flis_layer_t {
     gboolean          comp_base_tinted;
     flis_tint_t       comp_base_tint;
 
-    /* Sparse layer support — reserved, must be 0 until implemented */
+    /* Where the layer is on the canvas, in display coordinates */
     gint              position_x;    /* X offset relative to canvas.     */
     gint              position_y;    /* Y offset relative to canvas.     */
 
@@ -551,9 +552,8 @@ flis_layer_t *flis_active_layer(void);
  * flis_active_layer_fit:
  *
  * Returns the fits* for the currently active FLIS layer, or NULL.
- * Use this instead of gfit when you need a stable pointer to the active
- * layer's pixel data that is unaffected by the gfit-to-composite swap
- * that redraw() performs during FLIS rendering.
+ * Normally the same as gfit, which points elsewhere while an edit of the history
+ * borrows the display.
  */
 fits *flis_active_layer_fit(void);
 

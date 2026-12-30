@@ -3134,9 +3134,8 @@ the_end:
 	 * landed: an lmask when the op was routed to one, otherwise the layer's
 	 * processing mask, or the plain image's (NDE_ITEM_PLAIN_MASK).
 	 *
-	 * Tier follows the descriptor as everywhere else — no mask op carries a
-	 * serializer yet, so these are all opaque today: the log says what was
-	 * done to the mask, and replaying it is a separate piece of work.
+	 * Tier follows the descriptor as everywhere else: the operations of
+	 * masks.c have serializers, one without is opaque.
 	 *
 	 * Same capture gate as generic_image_worker, replay guard first: a Tier-C
 	 * script re-run's mask commands (cmd("mask_from_lum") etc.) travel through

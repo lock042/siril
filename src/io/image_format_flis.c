@@ -6187,7 +6187,7 @@ int flis_addlayer_hook(struct generic_layer_args *args) {
  * @bitpix (8 or 32).  Caller takes ownership of the returned struct.
  * Returns NULL on read failure or bad bitpix.
  *
- * For bitpix=8: pixel→byte via (WORD >> 8) or (float * 255).
+ * For bitpix=8: pixel→byte, rounded: (WORD + 128) / 257 or float * 255 + 0.5.
  * For bitpix=32: pixel→float in [0,1].
  * ----------------------------------------------------------------------- */
 static layermask_t *flis_layermask_from_fits_file(const char *path, int bitpix,

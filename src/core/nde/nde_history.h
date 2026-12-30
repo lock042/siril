@@ -25,9 +25,9 @@
  * \brief Nondestructive-editing operation log (provenance phase).
  *
  * The current document (com.uniq) carries an ordered log of the operations
- * that produced its pixels.  Phase 1 is provenance-only: records are captured
- * from generic_image_worker and structural FLIS commands, persisted in FLIS
- * files (FLIS_HIST table), and displayed — nothing replays yet.
+ * that produced its pixels.  Records are captured from generic_image_worker and
+ * structural FLIS commands, persisted in FLIS files (FLIS_HIST table), displayed,
+ * and replayed when a step is edited (nde_replay.h).
  *
  * Threading: the canonical log is guarded by an internal GMutex that is a
  * strict LEAF in the lock order — no other lock is acquired and no blocking
