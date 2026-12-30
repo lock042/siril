@@ -1989,8 +1989,12 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				break;
 			}
 			fits *fit = calloc(1, sizeof(fits));
+			// the frame is not the current image, but the script gets the profile of its file
+			struct icc_own_profile own_icc;
+			icc_own_profile_begin(&own_icc, fit);
 			int read_retval = seq_read_frame(&com.seq, index, fit, FALSE, -1);
 			if (read_retval) {
+				icc_own_profile_end(&own_icc);
 				free(fit);
 				const char* error_msg = read_retval == FITS_IS_FLIS ? _(FLIS_FRAME_ERROR) : _("Failed to read frame metadata");
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
@@ -2015,6 +2019,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			if (!response_buffer) {
 				const char* error_message = _("Memory allocation error: response buffer");
 				success = send_response(conn, STATUS_ERROR, error_message, strlen(error_message));
+				icc_own_profile_end(&own_icc);
 				clearfits(fit);
 				free(fit);
 				break;
@@ -2082,7 +2087,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			}
 			ptr += sizeof(shared_memory_info_t);
 
-			// Always handle ICC profile data (if available — only the current image has one)
+			// Always handle ICC profile data (if available)
 			shared_memory_info_t *icc_info = NULL;
 			cmsHPROFILE _icc = fit_get_icc_profile(fit);
 			if (_icc) {
@@ -2090,9 +2095,12 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				unsigned char* profile_data = get_icc_profile_data(_icc, &profile_size);
 				if (profile_data && profile_size > 0) {
 					icc_info = handle_rawdata_request(conn, profile_data, profile_size);
-					if (!icc_info)
+					if (!icc_info) {
+						free(profile_data);
 						goto CLEANUP;
+					}
 				}
+				free(profile_data);
 			}
 			if (icc_info) {
 				// Convert the values to BE
@@ -2112,6 +2120,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 
 		CLEANUP:
 			g_free(response_buffer);
+			icc_own_profile_end(&own_icc);
 			clearfits(fit);
 			free(fit);
 			break;
