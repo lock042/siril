@@ -153,6 +153,7 @@ siril-1.5.0
 * Fixed RGB alignment, registration of layers and photometric calibration using the present star detection settings when they are repeated from the history
 * Fixed noise reduction and dithered background extraction giving another result when they are repeated from the history
 * Fixed steps that read another file (iadd, fdiv, linear_match, epf, cosme, masks): their file is found from every working folder, or beside the image when the folder was moved
+* Fixed the parameters of long steps being cut in the lists of flis_history, and quotes in the names of its CSV tables
 * Reduced the memory used by masks by 8
 * Fixed crash with messages of Python scripts containing a percent sign
 * Fixed stacking ignoring some read errors

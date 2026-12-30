@@ -17684,6 +17684,18 @@ int process_flis_info(int nb) {
 	return CMD_OK;
 }
 
+/* a text field of a table, in quotes; the caller frees it */
+static gchar *csv_quoted(const char *text) {
+	GString *s = g_string_new("\"");
+	for (const char *c = text ? text : ""; *c; c++) {
+		if (*c == '"')
+			g_string_append_c(s, '"');
+		g_string_append_c(s, *c);
+	}
+	g_string_append_c(s, '"');
+	return g_string_free(s, FALSE);
+}
+
 int process_flis_layer_list(int nb) {
 	int fmt = parse_format_arg(nb);
 	if (fmt < 0) return CMD_ARG_ERROR;
@@ -17702,15 +17714,16 @@ int process_flis_layer_list(int nb) {
 		const char *mdl = (lay->fit && lay->fit->naxes[2] == 3) ? "RGB" : "MONO";
 		const char *blend = flis_blend_mode_name(lay->blend_mode);
 		if (csv) {
-			siril_log_message("%d,%d,\"%s\",%s,%s,%.4f,%d,%d,%d,%.4f,%.4f,%.4f,%d,%d,%d,%d,%d\n",
-			                  lay->item_id, lay->layer_order,
-			                  lay->layer_name ? lay->layer_name : "",
+			gchar *name = csv_quoted(lay->layer_name);
+			siril_log_message("%d,%d,%s,%s,%s,%.4f,%d,%d,%d,%.4f,%.4f,%.4f,%d,%d,%d,%d,%d\n",
+			                  lay->item_id, lay->layer_order, name,
 			                  mdl, blend, (double)lay->opacity,
 			                  lay->visible ? 1 : 0, lay->locked ? 1 : 0,
 			                  lay->has_tint ? 1 : 0,
 			                  lay->layer_tint.r, lay->layer_tint.g, lay->layer_tint.b,
 			                  lay->lmask ? 1 : 0, lay->lmask_active ? 1 : 0,
 			                  lay->group_id, lay->position_x, lay->position_y);
+			g_free(name);
 		} else {
 			siril_log_info(_("%4d %5d %-24.24s %4s %-12s %5.2f %3s %3s %4s %4s %3d\n"),
 			               lay->item_id, lay->layer_order,
@@ -17747,10 +17760,12 @@ int process_flis_group_list(int nb) {
 		}
 		const char *blend = flis_blend_mode_name(grp->blend_mode);
 		if (csv) {
-			siril_log_message("%d,\"%s\",%d,%.4f,%s,%u,%d\n",
-			                  grp->item_id, grp->name ? grp->name : "",
+			gchar *name = csv_quoted(grp->name);
+			siril_log_message("%d,%s,%d,%.4f,%s,%u,%d\n",
+			                  grp->item_id, name,
 			                  grp->visible ? 1 : 0, (double)grp->opacity, blend,
 			                  members, grp->collapsed ? 1 : 0);
+			g_free(name);
 		} else {
 			siril_log_info(_("%4d %-24.24s %3s %5.2f %-12s %7u %3s\n"),
 			               grp->item_id, grp->name ? grp->name : "",
@@ -17805,12 +17820,14 @@ int process_flis_history(int nb) {
 			target = "-1";
 		if (csv) {
 			gchar *pins = nde_pins_to_string(r->inputs);
-			siril_log_message("%" G_GINT64_FORMAT ",%s,%s,%d,%d,%s,\"%s\",\"%s\",\"%s\"\n",
+			gchar *summary = csv_quoted(r->summary), *params = csv_quoted(r->params);
+			gchar *inputs = csv_quoted(pins);
+			siril_log_message("%" G_GINT64_FORMAT ",%s,%s,%d,%d,%s,%s,%s,%s\n",
 			                  r->record_id, tier, r->op_id ? r->op_id : "",
-			                  r->op_version, r->scope, target,
-			                  r->summary ? r->summary : "",
-			                  r->params ? r->params : "",
-			                  pins ? pins : "");
+			                  r->op_version, r->scope, target, summary, params, inputs);
+			g_free(summary);
+			g_free(params);
+			g_free(inputs);
 			g_free(pins);
 		} else {
 			siril_log_info(_("#%" G_GINT64_FORMAT " [%s] %s v%d target=%s  %s\n"),
