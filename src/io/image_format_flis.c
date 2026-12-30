@@ -5603,6 +5603,8 @@ int flis_group_remove(flis_group_t *group) {
     return 0;
 }
 
+static int remove_and_record(flis_layer_t *layer);
+
 int flis_group_delete_with_layers(flis_group_t *group) {
     if (!com.uniq || !group) return 1;
     if (nde_history_edit_refuses_op(_("Removing a group"))) return 1;
@@ -5621,7 +5623,7 @@ int flis_group_delete_with_layers(flis_group_t *group) {
     for (GSList *m = members; m; m = m->next) {
         flis_layer_t *lay = (flis_layer_t *)m->data;
         lay->group_id = 0;  /* unassign before removal so flis_layer_remove works */
-        if (flis_layer_remove(lay)) err = 1;
+        if (remove_and_record(lay)) err = 1;
     }
     g_slist_free(members);
     /* Remove the group itself */
@@ -7149,6 +7151,22 @@ int flis_flatten_hook(struct generic_layer_args *args) {
     return flis_flatten_all();
 }
 
+/* flis_layer_remove() with the step in the history */
+static int remove_and_record(flis_layer_t *layer) {
+    /* Remove frees the layer, so snapshot its name before */
+    const gint id = layer->item_id;
+    gchar *name = g_strdup(layer->layer_name ? layer->layer_name : "");
+    const int rc = flis_layer_remove(layer);
+    if (!rc) {
+        GString *kv = nde_kv_start();
+        nde_kv_add_str(kv, "name", name);
+        nde_capture_structural("layer.remove", NDE_SCOPE_DOCUMENT, id,
+                               nde_kv_end(kv), _("Remove layer"));
+    }
+    g_free(name);
+    return rc;
+}
+
 int flis_layer_remove_recorded(flis_layer_t *layer) {
     if (!layer) return 1;
     /* Removing the layer an armed edit-history insertion belongs to would
@@ -7166,18 +7184,9 @@ int flis_layer_remove_recorded(flis_layer_t *layer) {
                           "the insertion first\n"));
         return 1;
     }
-    /* Remove frees the layer, so snapshot its name before */
-    const gint id = layer->item_id;
-    gchar *name = g_strdup(layer->layer_name ? layer->layer_name : "");
-    const int rc = flis_layer_remove(layer);
-    if (!rc) {
-        GString *kv = nde_kv_start();
-        nde_kv_add_str(kv, "name", name);
-        nde_capture_structural("layer.remove", NDE_SCOPE_DOCUMENT, id,
-                               nde_kv_end(kv), _("Remove layer"));
+    const int rc = remove_and_record(layer);
+    if (!rc)
         undo_changed_without(_("Remove layer"));
-    }
-    g_free(name);
     return rc;
 }
 
