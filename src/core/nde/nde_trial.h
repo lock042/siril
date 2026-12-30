@@ -76,7 +76,7 @@ void nde_trial_commit(nde_trial *t);
 void nde_trial_install_masks(gint item_id, fits *old);
 /** The same for all the images that did not get theirs. */
 void nde_trial_install_other_masks(nde_trial *t);
-/** A registration gives the canvas the size of the lowest layer: do it again if
+/** A registration gives the canvas the size of the lowest layer: do it again, or undo it, if
  *  the edit changed the registration. */
 void nde_trial_settle_canvas(nde_trial *t);
 /** @mask (consumed if TRUE) is the present mask of @item_id with the inserted

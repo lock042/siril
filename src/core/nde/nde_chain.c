@@ -290,7 +290,7 @@ nde_chain *nde_chain_build_excluding(gint item_id, gint64 exclude_record_id) {
 			 * on a plain image before the promote is a pixel step of the
 			 * layer (nde_history_rebind_item) and never moved it. */
 			if (geometric && mine && is_flis &&
-			    rec->scope == NDE_SCOPE_CANVAS &&
+			    (rec->scope == NDE_SCOPE_CANVAS || nde_joint_is_geometric_op(rec->op_id)) &&
 			    nde_checkpoint_baseline_has_position(item_id))
 				chain->has_geometry = TRUE;
 			continue;

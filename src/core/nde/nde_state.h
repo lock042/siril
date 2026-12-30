@@ -65,6 +65,8 @@ typedef struct {
 	fits     *pix;            /* the pixels; owned unless the state is a borrow */
 	gint      pos_x, pos_y;   /* where they sit on the canvas */
 	gboolean  has_pos;        /* FALSE = this value has no position at all */
+	gboolean  turned;         /* just rotated, during a replay only: around ... */
+	double    centre_x, centre_y;
 } nde_state;
 
 /** Wrap @pix_taken (taken over) as a positionless state.  NULL in, NULL out. */

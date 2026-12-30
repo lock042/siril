@@ -640,26 +640,26 @@ void nde_trial_install_other_masks(nde_trial *t) {
 void nde_trial_settle_canvas(nde_trial *t) {
 	if (!is_current_image_flis() || !com.uniq || !com.uniq->layers)
 		return;
-	/* the last step that decides about the size */
-	guint i = t->after.log->len;
-	while (i > 0 && !g_str_has_prefix(record_at(&t->after, i - 1)->op_id ?: "", "canvas.")
-			&& !nde_joint_is_geometric_op(record_at(&t->after, i - 1)->op_id))
-		i--;
-	const nde_record *rec = i ? record_at(&t->after, i - 1) : NULL;
-	if (!rec || !nde_joint_is_geometric_op(rec->op_id))
-		return;
+	/* only a registration depends on the other steps */
 	const gint base = ((flis_layer_t *)com.uniq->layers->data)->item_id;
-	const gint was = position_of(&t->before, rec->record_id);
-	if (was < 0 || !strcmp(geometry_sum(&t->before, base, was + 1), geometry_sum(&t->after, base, i)))
+	gboolean changed = FALSE;
+	for (guint i = 0; i < t->before.log->len && !changed; i++) {
+		const nde_record *rec = record_at(&t->before, i);
+		if (!nde_joint_is_geometric_op(rec->op_id))
+			continue;
+		const gint now = position_of(&t->after, rec->record_id);
+		changed = now < 0 || strcmp(geometry_sum(&t->before, base, i + 1), geometry_sum(&t->after, base, now + 1));
+	}
+	gint w = 0, h = 0;
+	if (!changed || (!nde_canvas_size_at(t->after.log, G_MAXUINT, &w, &h) &&
+	                 !nde_canvas_size_at(t->before.log, 0, &w, &h)))
 		return;
-	gint w, h;
-	if (!nde_joint_register_canvas_size(rec, &w, &h) ||
-			(com.uniq->canvas_w == (guint)w && com.uniq->canvas_h == (guint)h))
+	if (w <= 0 || h <= 0 || (com.uniq->canvas_w == (guint)w && com.uniq->canvas_h == (guint)h))
 		return;
 	com.uniq->canvas_w = (guint)w;
 	com.uniq->canvas_h = (guint)h;
 	gui_iface.flis_invalidate_composite();
-	siril_log_message(_("Canvas resized to %dx%d to match the registered base layer\n"), w, h);
+	siril_log_message(_("Canvas resized to %dx%d, as the changed history gives it\n"), w, h);
 }
 
 gboolean nde_trial_offer_mask(nde_trial *t, gint item_id, guint rx, guint ry, mask_t *mask) {

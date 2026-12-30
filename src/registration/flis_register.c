@@ -47,6 +47,7 @@
 #include <string.h>
 
 #include "algos/geometry.h"
+#include "core/gui_iface.h"
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_joint.h"
@@ -352,6 +353,8 @@ int flis_register_layers(flis_layer_t *ref_lay,
 		return 1;
 	}
 
+	gint first_w = (gint)flis_canvas_rx(), first_h = (gint)flis_canvas_ry();
+	nde_canvas_first_size(&first_w, &first_h);
 	const gint ref_orig_x = ref->position_x;
 	const gint ref_orig_y = ref->position_y;
 
@@ -627,7 +630,10 @@ int flis_register_layers(flis_layer_t *ref_lay,
 			siril_log_message(_("flis_register_layers: canvas resized to "
 			                    "%ux%u to match the registered base layer\n"),
 			                  canvas_lay->fit->rx, canvas_lay->fit->ry);
-			flis_canvas_resize(canvas_lay->fit->rx, canvas_lay->fit->ry, 0, 0);
+			/* part of the registration: its record says it */
+			com.uniq->canvas_w = canvas_lay->fit->rx;
+			com.uniq->canvas_h = canvas_lay->fit->ry;
+			gui_iface.flis_invalidate_composite();
 		}
 
 		/* Provenance: ONE joint record for the whole registration
@@ -665,6 +671,8 @@ int flis_register_layers(flis_layer_t *ref_lay,
 			p->selection     = regargs.selection;
 			p->canvas_w      = (gint)com.uniq->canvas_w;
 			p->canvas_h      = (gint)com.uniq->canvas_h;
+			p->first_w       = first_w;
+			p->first_h       = first_h;
 			for (int k = 0; k < n_parts; k++) {
 				flis_layer_t *lay = parts[k].lay;
 				Homography H = { 0 };

@@ -160,6 +160,7 @@ struct nde_joint_register_data {
 	gint        ref_item;       /* reference layer's item id */
 	rectangle   selection;      /* com.selection at capture */
 	gint        canvas_w, canvas_h;  /* canvas AFTER registration */
+	gint        first_w, first_h;    /* before all steps (nde_canvas_size_at()), 0: unknown */
 };
 
 struct nde_joint_register_data *nde_joint_register_data_new(guint n);

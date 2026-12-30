@@ -1340,10 +1340,10 @@ gboolean nde_composite_undo_execute(gint64 record_id, gchar **err) {
 		lay->item_id     = in->item_id;
 		lay->blend_mode  = (flis_blend_mode_t)in->blend_mode;
 		lay->opacity     = (gfloat)in->opacity;
-		lay->position_x  = in->position_x;
-		lay->position_y  = in->position_y;
-		nde_canvas_moves(snap, -1, record_id, 0,
-		                 &lay->position_x, &lay->position_y);
+		nde_state place = { .pix = pix[i], .pos_x = in->position_x, .pos_y = in->position_y };
+		nde_canvas_moves(snap, -1, record_id, 0, &place);
+		lay->position_x  = place.pos_x;
+		lay->position_y  = place.pos_y;
 		lay->visible     = in->visible;
 		/* The tint was recorded with the rest of the input state but never
 		 * restored — an undone flatten/merge came back untinted. */

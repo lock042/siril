@@ -753,6 +753,12 @@ int flis_canvas_fit_to_layers(gboolean include_invisible);
  */
 int flis_canvas_crop(const rectangle *area, gboolean crop_layers);
 
+/* What flis_canvas_rotate() does to the size of the canvas and to the position
+ * of a layer, also for the replay of the history. */
+void flis_canvas_turned_size(double angle, gint *w, gint *h);
+void flis_canvas_turned_position(double angle, gint old_w, gint old_h, gint new_w, gint new_h,
+                                 double cx, double cy, guint rx, guint ry, gint *x, gint *y);
+
 /**
  * flis_canvas_rotate_layers:
  * @angle: degrees, clockwise.
