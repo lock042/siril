@@ -41,6 +41,15 @@ if criterion_dep.found()
      test('siril_world_cs_test', world_cs_exec)
 
 
+     kombat_exec = executable('kombat_test',
+                              'kombat_test.c',
+                              dependencies : [siril_dep, criterion_dep],
+                              link_args : siril_link_arg,
+                              c_args : siril_c_flag,
+                              cpp_args : siril_cpp_flag)
+
+     test('kombat_test', kombat_exec)
+
      imoper_exec = executable('imoper_test',
                               'imoper_test.c',
                               dependencies : [siril_dep, criterion_dep],
