@@ -868,8 +868,11 @@ gboolean main_action_click(mouse_data *data) {
 			case MOUSE_ACTION_DRAW_SAMPLES: {
 				radius = get_background_sample_radius();
 
-				pt.x = (gdouble) data->zoomed.x;
-				pt.y = (gdouble) data->zoomed.y;
+				/* samples are in coordinates of the layer */
+				pointi local;
+				flis_display_to_active_layer_pt(data->zoomed, &local);
+				pt.x = (gdouble) local.x;
+				pt.y = (gdouble) local.y;
 
 				if (pt.x + radius < gfit->rx && pt.y + radius < gfit->ry
 						&& pt.x - radius > 0 && pt.y - radius > 0) {
@@ -1061,8 +1064,10 @@ gboolean second_action_click(mouse_data *data) {
 			point pt;
 			int radius = (int) (25 / 2);
 
-			pt.x = (gdouble) data->zoomed.x;
-			pt.y = (gdouble) data->zoomed.y;
+			pointi local;
+			flis_display_to_active_layer_pt(data->zoomed, &local);
+			pt.x = (gdouble) local.x;
+			pt.y = (gdouble) local.y;
 
 			if (pt.x + radius <= gfit->rx && pt.y + radius <= gfit->ry
 					&& pt.x - radius >= 0 && pt.y - radius >= 0) {

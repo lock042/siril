@@ -36,6 +36,7 @@
 #include "gui-gtk4/message_dialog.h"
 #include "gui-gtk4/PSF_list.h"
 #include "gui-gtk4/utils.h"
+#include "io/image_format_flis.h"
 
 static GtkLabel *psf_statusbar = NULL;
 static GtkScrolledWindow *psf_scrolled = NULL;
@@ -795,8 +796,10 @@ static void on_psf_selection_changed_model(GtkSelectionModel *sm, guint position
 	GtkCheckButton *toggle = psf_toggle_star_centered;
 	if (siril_toggle_get_active(GTK_WIDGET(toggle))) {
 		double z = get_zoom_val();
-		gui.display_offset.x = (gtk_widget_get_width(widget) / 2 - x0 * z);
-		gui.display_offset.y = (gtk_widget_get_height(widget) / 2 - y0 * z);
+		gint ox, oy;
+		flis_active_layer_offset(&ox, &oy);
+		gui.display_offset.x = (gtk_widget_get_width(widget) / 2 - (x0 + ox) * z);
+		gui.display_offset.y = (gtk_widget_get_height(widget) / 2 - (y0 + oy) * z);
 		adjust_vport_size_to_image();
 	}
 	display_status();
