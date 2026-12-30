@@ -5186,7 +5186,9 @@ static void on_selection_changed(GtkSelectionModel *sel, guint pos, guint nitems
 		return;
 	}
 	g_idle_add(show_followed_selection, NULL);
-	tell_busy(refused);
+	/* a script that has the image has a message of its own */
+	if (gui_iface.is_dialog_open() || !processing_script_refuses(_("Selecting another layer")))
+		tell_busy(refused);
 }
 
 /* Press and release on the list.  Never consumes the event. */
