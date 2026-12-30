@@ -135,9 +135,10 @@ typedef struct flis_layer_props_t {
 
 /* -----------------------------------------------------------------------
  * Per-group data.  Groups are organisational containers that hold a subset
- * of layers.  All groups use pass-through compositing in this implementation:
- * member layers blend at their natural layer_order position in the stack, with
- * the group's visibility and opacity applied as modifiers.
+ * of layers.  With the blend mode PASS_THROUGH the members blend at their natural
+ * layer_order position in the stack, with the group's visibility and opacity
+ * applied as modifiers.  With any other mode the group is composited on its own
+ * and the result is blended (flis_compose.c).
  *
  * Ownership:
  *   name     — owned; free with g_free()
@@ -250,7 +251,7 @@ typedef struct _flis_layer_t {
     gboolean          comp_base_tinted;
     flis_tint_t       comp_base_tint;
 
-    /* Sparse layer support — reserved, must be 0 until implemented */
+    /* Where the layer is on the canvas, in display coordinates */
     gint              position_x;    /* X offset relative to canvas.     */
     gint              position_y;    /* Y offset relative to canvas.     */
 
@@ -551,9 +552,8 @@ flis_layer_t *flis_active_layer(void);
  * flis_active_layer_fit:
  *
  * Returns the fits* for the currently active FLIS layer, or NULL.
- * Use this instead of gfit when you need a stable pointer to the active
- * layer's pixel data that is unaffected by the gfit-to-composite swap
- * that redraw() performs during FLIS rendering.
+ * Normally the same as gfit, which points elsewhere while an edit of the history
+ * borrows the display.
  */
 fits *flis_active_layer_fit(void);
 
@@ -979,18 +979,25 @@ gboolean flis_save_proposes_flis(void);
  */
 int flis_save_document(const gchar *filename, gboolean as_flis);
 
+/* What is in the file @filename but could not be read from it when it was opened as
+ * the current image, so that saving there loses it: a list of names to be freed, or
+ * NULL.  A caller that can ask the user does so before saving. */
+gchar *flis_save_would_lose(const gchar *filename);
+
 /**
  * flis_export_image_new:
  *
  * The image to write when the current one is exported to a format that has no
  * layers: what the user sees.  That is gfit for a plain image, and a flattened
  * copy with the document's metadata and colour profile when there are layers
- * (gfit is then only the active layer).
+ * (gfit is then only the active layer).  The log names the hidden layers, which
+ * are left out; flis_export_image_trial() says nothing, for a file that is not kept.
  *
  * Returns: the image, NULL on failure.  Release it with
  *          flis_export_image_free(), which leaves gfit alone.
  */
 fits *flis_export_image_new(void);
+fits *flis_export_image_trial(void);
 void flis_export_image_free(fits *image);
 
 /* -----------------------------------------------------------------------
@@ -1313,6 +1320,13 @@ gboolean flis_stack_reader_trylock(void);
  * only between these two calls. */
 fits *gfit_reader_trylock(void);
 void gfit_reader_unlock(fits *fit);
+
+/* The same for a request of a script: waits, so never on the main thread and never
+ * with a lock held.  The user or another script can make another layer active at
+ * any time: use only the fits that is returned, and unlock that one
+ * (g_rw_lock_reader_unlock(&fit->rwlock), or writer).  It is not freed before. */
+fits *gfit_reader_lock(void);
+fits *gfit_writer_lock(void);
 
 /* Reader locks of the pixels of all @layers, or of none (FALSE).  The caller
  * holds the stack lock. */

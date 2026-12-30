@@ -55,6 +55,9 @@ void nde_trial_free(nde_trial *t);
 /** The change. */
 void nde_trial_amend(nde_trial *t, gint64 record_id, const gchar *new_params);
 void nde_trial_delete(nde_trial *t, gint64 record_id);
+/** The step that built the mask @mask_item is deleted: the steps that ran through
+ *  this mask, and have no other one from steps before it now, run without a mask. */
+void nde_trial_mask_is_gone(nde_trial *t, gint mask_item);
 void nde_trial_move(nde_trial *t, gint64 record_id, gint64 before_id);
 /** Instead: the present history is the new one.  It differs from the old one by
  *  the records @inserted. */

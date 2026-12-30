@@ -2454,10 +2454,11 @@ int icc_convert_to_hook(struct generic_img_args *gargs, fits *fit, int threads) 
 	 * layer worker captures — so no capture here for them. */
 	gboolean save_undo = !com.script && !gargs->for_preview && gargs->fit == gfit;
 	historic *undo = NULL;
+	gboolean stored = TRUE;
+	nde_stored start = { 0 };
 	if (save_undo) {
 		gchar *label = g_strdup_printf(_("Converted to ICC profile: %s"), prof_desc ? prof_desc : "?");
-		if (undo_prepare_state(fit, FLIS_UNDO_LAYER_AUTO, label, &undo))
-			siril_log_warning(_("%s: could not save undo state\n"), label);
+		stored = !undo_prepare_state(fit, FLIS_UNDO_LAYER_AUTO, label, &undo);
 		undo_prepared_set_icc(undo, src_profile, TRUE);
 		g_free(label);
 	}
@@ -2467,8 +2468,15 @@ int icc_convert_to_hook(struct generic_img_args *gargs, fits *fit, int threads) 
 	 * worker's own capture block never fires — capture the baseline here, from
 	 * @fit's pre-op pixels, BEFORE the transform below.  Same condition as the
 	 * provenance capture further down (document image, not a preview copy). */
-	if (!gargs->for_preview && gargs->fit == gfit)
-		nde_checkpoint_baseline_ensure(fit, nde_checkpoint_active_item_id());
+	if (stored && !gargs->for_preview && gargs->fit == gfit)
+		stored = nde_store_baseline(&start, fit, nde_checkpoint_active_item_id());
+	if (!stored) {
+		undo_storage_refused(_("Colour profile conversion"));
+		undo_discard(undo);
+		nde_stored_withdraw(&start);
+		g_free(prof_desc);
+		return 1;
+	}
 
 	int rc = 0;
 	cmsUInt32Number src_ch = cmsChannelsOf(cmsGetColorSpace(src_profile));
@@ -2483,6 +2491,7 @@ int icc_convert_to_hook(struct generic_img_args *gargs, fits *fit, int threads) 
 	if (rc) {
 		siril_log_error(_("Failed to create colorspace transform.\n"));
 		undo_discard(undo);
+		nde_stored_withdraw(&start);
 		g_free(prof_desc);
 		return 1;
 	}
@@ -2499,15 +2508,11 @@ int icc_convert_to_hook(struct generic_img_args *gargs, fits *fit, int threads) 
 	 * on a real apply @fit is gfit's private working copy but gargs->fit IS
 	 * gfit, whereas during replay gargs->fit is a scratch fits — so replay onto
 	 * scratch performs the pixel transform only and leaves com.uniq / the
-	 * display untouched.  The fit->history append targets @fit itself and is
-	 * harmless on scratch, but is gated the same way for symmetry (a replayed
-	 * chain rebuilds HISTORY from the record chain). */
+	 * display untouched. */
 	gboolean swap_path = (gargs->fit == gfit && !gargs->for_preview);
 	gchar *summary = g_strdup_printf(_("Converted to ICC profile: %s"), prof_desc ? prof_desc : "?");
-	if (swap_path) {
+	if (swap_path)
 		current_image_set_icc_profile(copyICCProfile(args->profile));
-		add_card_without_undo(fit, undo != NULL, summary);
-	}
 	g_free(prof_desc);
 	if (swap_path)
 		refresh_icc_transforms();
@@ -2519,9 +2524,12 @@ int icc_convert_to_hook(struct generic_img_args *gargs, fits *fit, int threads) 
 	 * serializer, so a plain-image conversion captures as Tier A (replayable)
 	 * — pass @args so the serializer can read the stashed profile_source. */
 	if (!gargs->for_preview && gargs->fit == gfit) {
-		nde_capture_from_descriptor(&op_desc_icc_convert, args, summary, fit, FALSE);
+		/* the step is the HISTORY card */
+		if (!nde_capture_from_descriptor(&op_desc_icc_convert, args, summary, fit, FALSE))
+			add_card_without_undo(fit, undo != NULL, summary);
 		undo_commit_recorded(undo);
 	}
+	nde_stored_done(&start);
 	g_free(summary);
 	return 0;
 }
@@ -2553,8 +2561,12 @@ int icc_convert_flis_layer_hook(struct generic_layer_args *largs) {
 	 * an ICC-only flavour that re-runs the transform on undo. */
 	gchar *label = g_strdup_printf(_("Converted to ICC profile: %s"), prof_desc ? prof_desc : "?");
 	historic *undo = NULL;
-	if (undo_prepare_flis_layers(com.uniq->layers, com.uniq->layers, UNDO_TINT, label, &undo))
-		siril_log_warning(_("%s: could not save undo state\n"), label);
+	if (undo_prepare_flis_layers(com.uniq->layers, com.uniq->layers, UNDO_TINT, label, &undo)) {
+		undo_storage_refused(label);
+		g_free(label);
+		g_free(prof_desc);
+		return 1;
+	}
 	undo_prepared_set_icc(undo, cur, TRUE);	/* undone together with the pixels */
 
 	note_bpc(args);

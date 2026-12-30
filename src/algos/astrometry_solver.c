@@ -510,6 +510,8 @@ gchar *platesolve_msg(struct astrometry_data *args) {
 			return g_strdup(_("The image could not be aligned with the reference stars\n"));
 		case SOLVE_CANCELLED:
 			return g_strdup(_("Cancelled\n"));
+		case SOLVE_NOT_STORED:
+			return g_strdup(_("The undo state could not be stored in the swap folder, its disk may be full\n"));
 		case SOLVE_DOWNSAMPLE:
 			return g_strdup(_("Not enough memory\n"));
 		case SOLVE_NOTENOUGHSTARS:
@@ -905,6 +907,10 @@ gpointer plate_solver(gpointer p) {
 				nde_script_step_close();
 			else
 				script_undo = !com.script && nde_script_step_needs_undo();
+			if (in_script_step && !nde_script_step_store_start(_("Plate Solve"))) {
+				args->ret = SOLVE_NOT_STORED;
+				goto clearup;
+			}
 		}
 	}
 	if (!args->for_sequence) {
@@ -1064,11 +1070,18 @@ gpointer plate_solver(gpointer p) {
 		args->flip_image = FALSE;
 
 	/* 4. Print and store some results in args->fit*/
+	const gboolean flips = args->flip_image && image_is_flipped_from_wcs(solution.wcslib);
+	// the flip goes in the history of the image as a mirror
+	const gboolean record = flips && !args->for_sequence && args->fit == gfit && !in_script_step &&
+			!processing_is_reserved_for_replay();
+	nde_stored stored = { 0 };
+	if (record && !nde_store_baseline(&stored, args->fit, nde_capture_target_item()))
+		undo_err = 1;
 	// saving state for undo before modifying fit structure
-	if (!com.script && (!in_script_step || script_undo)) {
+	if (!undo_err && !com.script && (!in_script_step || script_undo)) {
 		const char *undo_str = _("Plate Solve");
 		flis_layer_t *lay = flis_layer_get_by_fit(args->fit);
-		if (lay && lay->lmask && args->flip_image && image_is_flipped_from_wcs(solution.wcslib)) {
+		if (lay && lay->lmask && flips) {
 			// the mask of the layer will be flipped too
 			flis_layer_props_t props;
 			flis_layer_capture_props(lay, &props);
@@ -1079,6 +1092,15 @@ gpointer plate_solver(gpointer p) {
 		if (script_undo && !undo_err)
 			undo_tag_top_script_step(nde_script_step_number());
 	}
+	if (undo_err) {
+		undo_storage_refused(_("Plate Solve"));
+		nde_stored_withdraw(&stored);
+		wcsfree(solution.wcslib);
+		free(solution.wcslib);
+		args->ret = SOLVE_NOT_STORED;
+		goto clearup;
+	}
+	nde_stored_done(&stored);
 	// we copy the solution and update wcsdata
 	if (has_wcs(args->fit))
 		wcsfree(args->fit->keywords.wcslib);
@@ -1128,11 +1150,6 @@ gpointer plate_solver(gpointer p) {
 	if (args->flip_image && image_is_flipped_from_wcs(args->fit->keywords.wcslib)) {
 		if (args->verbose)
 			siril_log_warning(_("Flipping image and updating astrometry data.\n"));
-		// it goes in the history of the image as a mirror
-		const gboolean record = !args->for_sequence && args->fit == gfit &&
-				!processing_is_reserved_for_replay();
-		if (record)
-			nde_checkpoint_baseline_ensure(args->fit, nde_capture_target_item());
 		fits_flip_top_to_bottom(args->fit);
 		if (args->fit->mask && mirrorx_mask(args->fit->mask, args->fit->rx, args->fit->ry)) {
 			siril_log_error(_("Error mirroring mask\n"));
@@ -1157,11 +1174,11 @@ gpointer plate_solver(gpointer p) {
 			flis_layer_touch_modified(lay);
 			gui_iface.flis_invalidate_composite();
 		}
-		if (record && !in_script_step) {
+		if (record) {
 			struct mirror_args mirror = { .x_axis = TRUE };
 			gint64 id = nde_capture_from_descriptor(&op_desc_mirrorx, &mirror,
 					_("Plate Solve: mirror"), NULL, FALSE);
-			if (!com.script && !undo_err)
+			if (!com.script)
 				undo_tag_top_nde_record(id);
 		}
 	}

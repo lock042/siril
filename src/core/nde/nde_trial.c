@@ -56,6 +56,7 @@ struct live_mask {
 	gint     host;          /* the image */
 	gint     item_id;       /* the mask, 0 if the history does not know it */
 	gboolean lmask;
+	gboolean deleted;       /* with the step that built it */
 	fits    *mask;          /* the new one, NULL: it is removed */
 	gboolean installed;
 };
@@ -71,6 +72,7 @@ struct remade {
 
 struct nde_trial {
 	gint        item_id;
+	gint        gone;       /* nde_trial_mask_is_gone() */
 	struct history before, after;
 	gboolean    holds;      /* stored masks that no history names yet */
 	GArray     *live;       /* struct live_mask */
@@ -203,6 +205,10 @@ void nde_trial_delete(nde_trial *t, gint64 record_id) {
 	const gint i = position_of(&t->after, record_id);
 	if (i >= 0)
 		g_ptr_array_remove_index(t->after.log, i);
+}
+
+void nde_trial_mask_is_gone(nde_trial *t, gint mask_item) {
+	t->gone = mask_item;
 }
 
 void nde_trial_move(nde_trial *t, gint64 record_id, gint64 before_id) {
@@ -472,6 +478,17 @@ static gboolean prepare_use(nde_trial *t, guint i, nde_pin *pin, gchar **err) {
 	if (was < 0 || pin->unsure)
 		return TRUE;       /* inserted, it has the mask that it ran through */
 	const gint mask_item = pin->item_id;
+	if (t->gone && mask_item == t->gone && !last_step_of(&t->after, mask_item, i)) {
+		if (!last_step_of(&t->before, mask_item, was)) {
+			*err = g_strdup_printf(_("step %" G_GINT64_FORMAT " (%s) uses an earlier mask in this place that was "
+			                         "not made by steps of the history, so the later steps cannot be made to use it"),
+			                       rec->record_id, rec->op_id ? rec->op_id : "?");
+			return FALSE;
+		}
+		nde_record_drop_mask(record_at(&t->after, i));
+		add_stale(t, rec);
+		return TRUE;
+	}
 	const gint host = nde_mask_host(t->after.log, mask_item);
 	const gchar *sum = mask_sum(&t->after, mask_item, i);
 	const gboolean other_geometry = strcmp(geometry_sum(&t->before, host, was), geometry_sum(&t->after, host, i));
@@ -577,7 +594,9 @@ static gboolean prepare_live(nde_trial *t, gint host, fits *fit, gint mask_item,
 	const gboolean derived = mask && (is_known(t, mask_item, old_sum, mask) || is_derived(t, mask_item, was, mask));
 	mask_fits_free(mask);
 	struct live_mask live = { .host = host, .item_id = mask_item, .lmask = lmask != NULL };
-	if (derived) {
+	if (derived && t->gone && mask_item == t->gone && !last_step_of(&t->after, mask_item, is)) {
+		live.deleted = TRUE;
+	} else if (derived) {
 		live.mask = make_mask(&t->after, mask_item, is, err);
 		if (!live.mask)
 			return FALSE;
@@ -806,10 +825,13 @@ static gboolean prepare(nde_trial *t, gchar **err) {
 			return FALSE;
 		if (t->is_undo && !will_be_remade(t, rec->target_item_id))
 			continue;
+		const gboolean masked = rec->mask_active;
 		for (guint k = 0; rec->inputs && k < rec->inputs->len; k++) {
 			nde_pin *pin = g_ptr_array_index(rec->inputs, k);
 			if (nde_pin_is_mask(pin) && !prepare_use(t, i, pin, err))
 				return FALSE;
+			if (masked && !rec->mask_active)
+				break;     /* the pin was removed, and a step has one mask */
 		}
 	}
 	GSList *layers = is_current_image_flis() && com.uniq ? com.uniq->layers : NULL;
@@ -1168,8 +1190,11 @@ static void install_mask(struct live_mask *live) {
 	if (mask) {
 		gui_iface.on_mask_state_changed();
 	} else {
-		siril_log_warning(_("The history edit changed the geometry of the image: its mask no longer "
-		                    "matches and has been removed\n"));
+		if (live->deleted)
+			siril_log_message(_("The mask is removed with the step that built it\n"));
+		else
+			siril_log_warning(_("The history edit changed the geometry of the image: its mask no longer "
+			                    "matches and has been removed\n"));
 		mask_removed(target);
 	}
 }

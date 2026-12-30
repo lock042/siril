@@ -285,21 +285,21 @@ int rgb_align(rgb_align_method m, rectangle *area_used) {
  * The record is Tier A: the method is the user's choice and the registration
  * area is whatever com.selection resolved to, which rgb_align reports back
  * because by replay time the selection is long gone. */
-int rgb_align_and_capture(rgb_align_method m, gboolean may_ask, const char *summary) {
+int rgb_align_and_capture(rgb_align_method m, const char *summary) {
 	gint target = nde_checkpoint_active_item_id();
 	historic *undo = NULL;
+	nde_stored stored = { 0 };
 	if (undo_prepare_state(gfit, FLIS_UNDO_LAYER_AUTO, summary, &undo)
-			&& !undo_save_failed_continue(summary, may_ask))
+			|| !nde_store_baseline(&stored, gfit, target)) {
+		undo_storage_refused(summary);
+		undo_discard(undo);
 		return 1;
-	/* NDE baseline (phase 2): snapshot gfit's pre-op pixels BEFORE the
-	 * direct-apply mutation.  A stray baseline for an item with no live
-	 * record (rgb_align failure) is never persisted — the saver/loader gate
-	 * on live records — so ensuring first is safe. */
-	nde_checkpoint_baseline_ensure(gfit, target);
+	}
 	rectangle area_used = { 0 };
 	int retval = rgb_align(m, &area_used);
 	if (retval) {
 		undo_discard(undo);
+		nde_stored_withdraw(&stored);
 		return retval;   /* failure: pixels unchanged, no provenance */
 	}
 	struct rgb_align_data *p = new_rgb_align_data();
@@ -312,9 +312,10 @@ int rgb_align_and_capture(rgb_align_method m, gboolean may_ask, const char *summ
 		nde_capture_from_descriptor(&op_desc_rgb_align, p, summary, gfit, FALSE);
 		free_rgb_align_data(p);
 	}
+	nde_stored_done(&stored);
 	if (undo)
 		undo_commit_recorded(undo);
-	else
+	else	/* in a script */
 		undo_drop_redo();
 	return 0;
 }

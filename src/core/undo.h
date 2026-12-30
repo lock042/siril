@@ -128,13 +128,6 @@ void undo_commit_recorded(historic *h);
 void undo_conclude_layers(historic *h, int ret);
 /* The plain image has become the layer @base, and so have its saved states */
 void undo_rebind_plain(const flis_layer_t *base);
-/* For the preview dialogs, which run no worker when the result is already on the
- * screen: the entry of the image from before the operation (NULL if it cannot be
- * stored), to be made before the record is captured, so that the starting state
- * of the history can share its pixels; then after it undo_save_prepared(), which
- * commits, or drops the redo branch if there is no entry.  0 if there is one. */
-historic *undo_prepare_backup(fits *backup);
-int  undo_save_prepared(historic *h, const char *label);
 void undo_discard(historic *h);
 /* For an operation that goes ahead WITHOUT an entry: the redo branch no
  * longer applies either way. */
@@ -152,26 +145,21 @@ void undo_layer_resized(flis_layer_t *layer);
 void undo_forget_placement(void);
 void undo_forget_all(void);
 
-/* The undo state for @what could not be saved: may the operation go ahead
- * without one?  Asks the user (Continue without undo / Abort / Continue and
- * don't ask again this session) when @may_ask and the session is
- * interactive; headless, script, python and command-line runs (pass @may_ask
- * FALSE) continue with a logged warning.  FALSE means abort: the caller must
- * leave pixels, history and both stacks untouched. */
-gboolean undo_save_failed_continue(const char *what, gboolean may_ask);
-/* Forget a "don't ask again" answer (tests). */
-void undo_save_failed_reset_session(void);
+/* An operation is only carried out if everything that undo and the history need could
+ * be stored before.  For @what that was not so: tells the user.  Always TRUE. */
+gboolean undo_storage_refused(const char *what);
 
-enum {
-	UNDO_SAVE_ABORT   = -1,  /* not saved, user aborted: do not run the op */
-	UNDO_SAVE_OK      =  0,  /* saved and pushed */
-	UNDO_SAVE_FAILED  =  1,  /* not saved, continuing: redo already cleared */
-	UNDO_SAVE_SKIPPED =  2,  /* nothing to save (no image loaded) */
-};
-/* undo_save_state() for a direct-apply operation that runs right after:
- * on failure asks (undo_save_failed_continue) instead of going ahead
- * silently.  Tag the entry (undo_tag_top_nde_record) only on UNDO_SAVE_OK. */
-int undo_save_state_or_ask(fits *fit, gboolean may_ask, const char *message, ...);
+/* The state of the image or of the layer that has @fit, whose lock is held, to go
+ * back to it with undo_put_back(), without lock, if the result of a step cannot be
+ * stored; else undo_discard().  Also in scripts.  NULL if there is no space. */
+historic *undo_keep_state(fits *fit);
+void undo_put_back(historic *h);
+/* The step of a script ends.  @taken_back: its undo entries go, and what could be
+ * done again before it comes back. */
+void undo_script_step_ends(gint64 step, gboolean taken_back);
+/* Before @layer gets pixels of another size without an entry: its layer mask is
+ * stored for the undo of the step before.  FALSE if there is no space. */
+gboolean undo_keep_lmask(const flis_layer_t *layer);
 
 /* undo_display_data() for a script, called in its thread.  FALSE if it is refused,
  * as in the menu, because something else is being done. */
@@ -203,7 +191,7 @@ void undo_tag_top_nde_record_range(gint64 first_id, gint64 last_id);
 
 /* ----------------------------------------------------------------------- */
 /* FLIS undo API — added at stage 1.4.  All functions below save undo      */
-/* state for FLIS layer mutations.  They are no-ops when running headless  */
+/* state for FLIS layer mutations.  They are no-ops in a script file        */
 /* (com.script == TRUE); the gate lives in the worker layer in stage 1.5   */
 /* but each save function also short-circuits if no single image is loaded.*/
 /* All functions return 0 on success, non-zero on failure.                  */

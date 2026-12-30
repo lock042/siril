@@ -18,8 +18,10 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "core/op_descriptors.h"
 #include "algos/siril_wcs.h"
 #include "core/gui_iface.h"
+#include "core/nde/nde_history.h"
 #include "core/processing.h"
 #include "core/proto.h"
 #include "core/siril.h"
@@ -875,26 +877,63 @@ void header_exclude_undo_labels(gboolean exclude) {
 	g_private_set(&undo_labels_excluded, GINT_TO_POINTER(count + (exclude ? 1 : -1)));
 }
 
+/* A crop of layers by a script writes its card into the layer as well */
+static gboolean is_card_of_a_step(const char *card, const GPtrArray *steps) {
+	for (guint i = 0; i < steps->len; i++) {
+		const nde_record *rec = g_ptr_array_index(steps, i);
+		if (rec->target_item_id != -1 && !g_strcmp0(rec->op_id, op_desc_crop.id)
+				&& !g_strcmp0(card, rec->summary))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static GSList *prepend_steps(GSList *cards, const GPtrArray *steps, guint *next, guint end) {
+	for (; *next < end; (*next)++) {
+		const nde_record *rec = g_ptr_array_index(steps, *next);
+		const char *text = rec->summary && *rec->summary ? rec->summary : rec->op_id;
+		if (text)
+			cards = g_slist_prepend(cards, g_strdup(text));
+	}
+	return cards;
+}
+
+/* The steps of the edit history tell what was done to the image as it is now, also
+ * after an edit of the history, after the document was read from a file, and without
+ * undo.  The labels of the undo entries add what is no step. */
+GSList *history_cards_new(const fits *fit) {
+	GSList *cards = NULL;
+	const gboolean current = !g_private_get(&undo_labels_excluded);
+	GPtrArray *steps = current ? nde_history_snapshot(NULL) : NULL;
+	for (const GSList *l = fit->history; l; l = l->next)
+		if (!steps || !is_card_of_a_step(l->data, steps))
+			cards = g_slist_prepend(cards, g_strdup(l->data));
+	guint next = 0;
+	for (GList *l = current ? g_list_last(undo_get_stack(UNDO)) : NULL; l; l = l->prev) {
+		const historic *h = (historic *)l->data;
+		if (!h->nde_record_id) {
+			if (h->history[0] != '\0')
+				cards = g_slist_prepend(cards, g_strdup(h->history));
+			continue;
+		}
+		const gint64 last = h->nde_record_id_last ? h->nde_record_id_last : h->nde_record_id;
+		for (guint i = next; steps && i < steps->len; i++)
+			if (((nde_record *)g_ptr_array_index(steps, i))->record_id == last)
+				cards = prepend_steps(cards, steps, &next, i + 1);
+	}
+	if (steps) {
+		cards = prepend_steps(cards, steps, &next, steps->len);
+		g_ptr_array_unref(steps);
+	}
+	return g_slist_reverse(cards);
+}
+
 int save_history_keywords(fits *fit) {
 	int status = 0;
-
-	if (fit->history) {
-		GSList *list;
-		for (list = fit->history; list; list = list->next) {
-			fits_write_history(fit->fptr, (char *)list->data, &status);
-		}
-	}
-
-	if (g_private_get(&undo_labels_excluded))
-		return status;
-
-	status = 0;
-	for (GList *l = g_list_last(undo_get_stack(UNDO)); l; l = l->prev) {
-		historic *h = (historic *)l->data;
-		if (h->history[0] != '\0')
-			fits_write_history(fit->fptr, h->history, &status);
-	}
-
+	GSList *cards = history_cards_new(fit);
+	for (GSList *l = cards; l; l = l->next)
+		fits_write_history(fit->fptr, (char *)l->data, &status);
+	g_slist_free_full(cards, g_free);
 	return status;
 }
 

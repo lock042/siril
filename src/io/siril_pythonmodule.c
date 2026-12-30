@@ -645,6 +645,18 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 		return FALSE;
 	}
 
+	if (fit == gfit && (fit->rx != info->width || fit->ry != info->height)
+	    && is_current_image_flis() && !processing_is_reserved_for_replay()) {
+		const flis_layer_t *lay = flis_layer_get_by_fit(fit);
+		if (lay && !undo_keep_lmask(lay)) {
+			undo_storage_refused(_("Changing the pixels"));
+			const char *error_msg = _("The layer mask cannot be stored for undo. The disk of the swap folder may be full");
+			if (!send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg)))
+				siril_log_error("Error in send_response\n");
+			return FALSE;
+		}
+	}
+
 	// Open shared memory
 	void* shm_ptr = NULL;
 	#ifdef _WIN32
@@ -706,42 +718,10 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 		}
 	#endif
 
-	/* NDE baseline (phase 2): a script is about to overwrite the document's
-	 * pixels — snapshot the pre-op pixels NOW, before the free below wipes
-	 * them.  Only for the document image (fit == gfit).  The record captured
-	 * further down is Tier B (opaque), so this baseline is never used for
-	 * replay of the python step itself, but it seeds the item's checkpoint
-	 * for any Tier-A op captured after it. */
-	if (fit == gfit)
-		nde_checkpoint_baseline_ensure(fit, nde_checkpoint_active_item_id());
-
-	// Allocate new image buffer
-	fit->type = DATA_UNSUPPORTED; // prevents a potential crash in on_drawingarea_motion_notify_event while we are messing with gfit
-	free(fit->data);
-	free(fit->fdata);
-	fit->pdata[2] = fit->pdata[1] = fit->pdata[0] = fit->data = NULL;
-	fit->fpdata[2] = fit->fpdata[1] = fit->fpdata[0] = fit->fdata = NULL;
-	gboolean alloc_err = FALSE;
-	if (info->data_type == 0) { // WORD data
-		fit->pdata[2] = fit->pdata[1] = fit->pdata[0] = fit->data = calloc(ncpixels, sizeof(WORD));
-		if (!fit->data) {
-			alloc_err = TRUE;
-		} else {
-			for (int i = 0 ; i < info->channels ; i++) {
-				fit->pdata[i] = fit->data + (size_t)i * info->width * info->height;
-			}
-		}
-	} else { // FLOAT data
-		fit->fpdata[2] = fit->fpdata[1] = fit->fpdata[0] = fit->fdata = calloc(ncpixels, sizeof(float));
-		if (!fit->fdata) {
-			alloc_err = TRUE;
-		} else {
-			for (int i = 0 ; i < info->channels ; i++) {
-				fit->fpdata[i] = fit->fdata + (size_t)i * info->width * info->height;
-			}
-		}
-	}
-	if (alloc_err) {
+	/* The new pixels come first: if there is no memory for them the image stays as
+	 * it is.  Until the old ones are freed below there are both in memory. */
+	void *pixels = malloc(expected_size);
+	if (!pixels) {
 		#ifdef _WIN32
 			UnmapViewOfFile(shm_ptr);
 			CloseHandle(win_handle.mapping);
@@ -755,22 +735,41 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 		return FALSE;
 	}
 
-	// Copy data from shared memory to gfit
-	size_t total_bytes = expected_size;
+	/* NDE baseline (phase 2): a script is about to overwrite the document's
+	 * pixels — snapshot the pre-op pixels NOW, before the free below wipes
+	 * them.  Only for the document image (fit == gfit).  The record captured
+	 * further down is Tier B (opaque), so this baseline is never used for
+	 * replay of the python step itself, but it seeds the item's checkpoint
+	 * for any Tier-A op captured after it.  A script has it already. */
+	if (fit == gfit && !nde_script_is_origin())
+		nde_checkpoint_baseline_ensure(fit, nde_checkpoint_active_item_id());
 
-	if (info->data_type == 0) {  // WORD data
-		memcpy(fit->data, (char*) shm_ptr, total_bytes);
-	} else {  // float data
-		memcpy(fit->fdata, (char*) shm_ptr, total_bytes);
+	fit->type = DATA_UNSUPPORTED; // prevents a potential crash in on_drawingarea_motion_notify_event while we are messing with gfit
+	free(fit->data);
+	free(fit->fdata);
+	fit->data = NULL;
+	fit->fdata = NULL;
+	const size_t plane = (size_t)info->width * info->height;
+	const gboolean colour = info->channels == 3;
+	if (info->data_type == 0) { // WORD data
+		fit->data = pixels;
+		for (int i = 0; i < 3; i++) {
+			fit->pdata[i] = fit->data + (colour ? i * plane : 0);
+			fit->fpdata[i] = NULL;
+		}
+	} else { // FLOAT data
+		fit->fdata = pixels;
+		for (int i = 0; i < 3; i++) {
+			fit->fpdata[i] = fit->fdata + (colour ? i * plane : 0);
+			fit->pdata[i] = NULL;
+		}
 	}
+
+	memcpy(pixels, shm_ptr, expected_size);
 	invalidate_stats_from_fit(fit);
 
-	// Ensure fit->stats is sized correctly
-	if (info->channels != fit->naxes[2]) {
-		siril_log_debug("Resizing stats allocation to match new channels\n");
-		free(fit->stats);
-		fit->stats = calloc(info->channels, sizeof(imstats*));
-	}
+	if (info->channels != fit->naxes[2])
+		full_stats_invalidation_from_fit(fit);	// allocated again with the new number of channels
 	// Update gfit metadata
 	fit->type = info->data_type ? DATA_FLOAT : DATA_USHORT;
 	if (info->data_type)
@@ -1589,7 +1588,7 @@ gboolean handle_set_bgsamples_request(Connection* conn, const incoming_image_inf
 	return send_response(conn, STATUS_OK, NULL, 0);
 }
 
-gboolean handle_set_image_header_request(Connection* conn, const incoming_image_info_t* info) {
+gboolean handle_set_image_header_request(Connection* conn, fits *fit, const incoming_image_info_t* info) {
 	if (!conn->thread_claimed) {
 		const char* error_msg = _("Processing thread is not claimed: unable to update the image header. "
 								"This is a script error: claim_thread() has either not been called or has failed, or "
@@ -1659,7 +1658,7 @@ gboolean handle_set_image_header_request(Connection* conn, const incoming_image_
 	// contain a NUL within info->size bytes, so make a bounded, NUL-terminated
 	// copy rather than scanning shm_ptr directly (which could over-read).
 	char *header = g_strndup((const char*) shm_ptr, info->size);
-	int header_parse_failed = fits_parse_header_str(gfit, header);
+	int header_parse_failed = fits_parse_header_str(fit, header);
 	g_free(header);
 	if (header_parse_failed) {
 		const char* error_msg = _("Error: could not parse FITS header string");
@@ -1667,7 +1666,7 @@ gboolean handle_set_image_header_request(Connection* conn, const incoming_image_
 			siril_log_debug("Error in send_response()\n");
 		goto cleanup;
 	}
-	update_fits_header(gfit);
+	update_fits_header(fit);
 
 	gui_iface.update_menu_item();
 
@@ -1975,16 +1974,22 @@ gboolean handle_mask_update_polygon_request(Connection* conn, const incoming_ima
 	gboolean result = FALSE;
 	if (polygon) {
 		/* a part of the step of the script, like a mask that it sets */
-		if (single_image_is_loaded())
-			nde_script_step_begin(nde_capture_target_item(), FALSE);
-		gui_iface.set_suppress_redraws(TRUE);
-		g_rw_lock_writer_lock(&gfit->rwlock);
-		if (!gfit->mask) { // we need something to add the polygon to, so create a zeroes-like mask
-			mask_create_zeroes_like(gfit, get_default_mask_bitpix());
+		if (single_image_is_loaded()
+		    && nde_script_step_begin(nde_capture_target_item(), FALSE)
+		    && !nde_script_step_store_start(_("Changing the mask"))) {
+			free_user_polygon(polygon);
+			const char *error_msg = _("The mask is not changed, because what the edit history needs could not be stored. "
+					"The disk of the swap folder may be full");
+			return send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 		}
-		set_poly_in_mask(polygon, gfit, adding);
-		record_mask_change(gfit);
-		g_rw_lock_writer_unlock(&gfit->rwlock);
+		gui_iface.set_suppress_redraws(TRUE);
+		fits *fit = gfit_writer_lock();
+		if (!fit->mask) { // we need something to add the polygon to, so create a zeroes-like mask
+			mask_create_zeroes_like(fit, get_default_mask_bitpix());
+		}
+		set_poly_in_mask(polygon, fit, adding);
+		record_mask_change(fit);
+		g_rw_lock_writer_unlock(&fit->rwlock);
 		gui_iface.set_suppress_redraws(FALSE);
 		free_user_polygon(polygon);
 		gui_iface.queue_redraw_mask(TRUE); // mask data changed: tints are stale

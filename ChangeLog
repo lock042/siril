@@ -274,6 +274,24 @@ siril-1.5.0
 * Fixed a possible crash when the statistics of an image were deleted by one operation while the display used them
 * Changed the Hue, Saturation, Color and Luminosity blend modes to the definitions of the W3C when layers are merged, flattened or exported, as they are displayed. Merges with these modes in the history of existing files give another result when they are repeated
 * Files used by history steps (image arithmetic, guide images, bad pixel lists, masks from files) which are in the folder of the FLIS file are saved with their name only, no longer with the names of the folders
+* Fixed a possible crash of Layers match, of Merge down, and when a layer was exported or got a mask from a file, if a script changed the layers while the question or the file chooser was open
+* Merging layers is refused at once while an operation is running or a script uses the image, without asking first, and also if one began while the question was open
+* Fixed possible crashes of the layers panel when a script or an operation changed the layers at the moment of a click; if the layers are in use a message says so, and a selected layer or a new opacity waits until they are free
+* Fitting the canvas to the layers and mirroring it no longer block the window while an operation is working on the layers
+* The histogram and curves dialogs and the list of stars no longer block the window while an operation is working on the image
+* Python scripts: reading the image while another layer is selected or removed could block Siril or make it crash
+* Python: get_image_stats() returned nothing after the command stat
+* Python: set_image_pixeldata() left Siril without an image when there was not enough memory
+* Fixed a crash of the commands flis_crop and flis_canvas_rotate -layers when the swap folder is full
+* Changed: an operation is not carried out if its undo state, or what the edit history needs to repeat it, cannot be stored in the swap folder. The image stays as it is and the reason is given; the question whether to go on without undo is gone. This is also so for commands, scripts, merging and flattening
+* Fixed Apply in the curves, histogram, generalised hyperbolic stretch and background extraction dialogs losing the result, or recording a wrong one, if an operation of a script began during the click, and a crash at that moment through a colour profile that was no longer there
+* A script that stops because an operation failed always says at which line
+* Exporting a layered image names in the log the hidden layers that are left out
+* Saving over a layered file that could not be read completely asks first, since what is still in the file would be lost
+* The HISTORY cards of a saved image are the steps of its edit history: with the values of edited steps, without deleted ones, also for layered images, without undo and after the document was read from a file
+* A command that makes or changes a processing mask can be undone, as in the window
+* The step that made a processing mask can be deleted from the edit history: the steps that used the mask are calculated again without it
+* Flattening an image in the layers panel is refused while an operation is running or a script has the image
 
 **Improvements**
 * Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster

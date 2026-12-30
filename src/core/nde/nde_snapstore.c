@@ -425,6 +425,21 @@ nde_snap *nde_snap_create_shared(const nde_state *st, nde_snap_role role) {
 	return create_snap(st, role, TRUE);
 }
 
+nde_snap *nde_snap_dup(const nde_snap *s) {
+	nde_snap *d = g_memdup2(s, sizeof *s);
+	d->refcount = 1;
+	d->tagged = d->pooled = FALSE;
+	d->compute_us = 0;
+	if (s->wcslib) {
+		int wstatus = -1;
+		d->wcslib = wcs_deepcopy(s->wcslib, &wstatus);
+	}
+	g_mutex_lock(&store_mutex);
+	d->file->users++;
+	g_mutex_unlock(&store_mutex);
+	return d;
+}
+
 nde_snap *nde_snap_ref(nde_snap *s) {
 	if (s)
 		g_atomic_int_inc(&s->refcount);

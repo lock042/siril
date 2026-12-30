@@ -62,7 +62,7 @@ typedef enum {
 
 typedef struct op_descriptor {
 	const char *id;           /* stable identity, "area.op", never reused */
-	int         version;      /* param-format version; 1 for all ops in this MR */
+	int         version;      /* param-format version; raise it when the format of the parameters changes */
 
 	/* per-op invariants; the worker fills args from these */
 	int       (*image_hook)(struct generic_img_args *, fits *, int);

@@ -137,6 +137,11 @@ static gboolean record_names_a_file(const nde_record *rec) {
 	return has;
 }
 
+gboolean nde_record_builds_a_mask(const nde_record *rec) {
+	const op_descriptor *op = op_descriptor_by_id(rec->op_id);
+	return op && op->mask_hook && (nde_record_input(rec, "image") || record_names_a_file(rec));
+}
+
 /* First reason @rec cannot be replayed (heap string, caller frees), or NULL
  * when it replays.  The chain build decides whether an invalid member is a
  * hard blocker (no output checkpoint) or a barrier restart point. */

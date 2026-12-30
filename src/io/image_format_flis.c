@@ -91,6 +91,7 @@
 #include "core/processing_thread.h"
 #include "core/undo.h"
 #include "io/flis_compose.h"
+#include "io/fits_keywords.h"
 #include "io/image_format_fits.h"
 #include "io/single_image.h"
 #include "io/image_format_flis.h"
@@ -214,6 +215,24 @@ void gfit_reader_unlock(fits *fit) {
     g_rw_lock_reader_unlock(&fit->rwlock);
     flis_stack_reader_unlock();
 }
+
+/* The stack lock is given back at once: a request of a script can take long, and
+ * can need the stack for itself.  flis_release_retired() waits for the lock of the
+ * fits, so that it stays valid even if its layer is removed. */
+static fits *gfit_lock(gboolean (*trylock)(GRWLock *)) {
+    for (;;) {
+        flis_stack_reader_lock();
+        fits *fit = g_atomic_pointer_get(&gfit);
+        const gboolean locked = fit && trylock(&fit->rwlock);
+        flis_stack_reader_unlock();
+        if (locked)
+            return fit;
+        g_usleep(1000);
+    }
+}
+
+fits *gfit_reader_lock(void) { return gfit_lock(g_rw_lock_reader_trylock); }
+fits *gfit_writer_lock(void) { return gfit_lock(g_rw_lock_writer_trylock); }
 
 /* Unlock the layers before @end. */
 static void layers_reader_unlock_until(GSList *layers, const GSList *end) {
@@ -1195,7 +1214,10 @@ static int write_layer_hdu(fitsfile *fptr, flis_layer_t *layer) {
     /* Temporarily borrow fptr so save_opened_fits() writes to this HDU */
     fitsfile *saved_fptr = f->fptr;
     f->fptr = fptr;
+    /* its own cards: the steps are in the table of the history, for all layers */
+    header_exclude_undo_labels(TRUE);
     int ret = save_opened_fits(f);
+    header_exclude_undo_labels(FALSE);
     f->fptr = saved_fptr;
 
     if (ret) return 1;
@@ -1887,27 +1909,41 @@ static GSList *flis_retired_fits = NULL;
 /* Take whatever has been retired so far and release it with the pool stopped.
  * Safe to call with an empty queue, and safe to call more than once — each
  * caller takes the whole batch or nothing, so a second one simply finds
- * nothing to do. */
-static void flis_release_retired(void) {
+ * nothing to do.  A fits that a script still reads (gfit_reader_lock()) stays in the
+ * queue; returns TRUE if there is one. */
+static gboolean flis_release_retired(void) {
     g_mutex_lock(&flis_retired_mutex);
     GSList *batch = flis_retired_fits;
     flis_retired_fits = NULL;
     g_mutex_unlock(&flis_retired_mutex);
-    if (!batch) return;
+    if (!batch) return FALSE;
 
+    GSList *in_use = NULL;
     gui_iface.set_suppress_redraws(TRUE);
     gui_iface.drain_tile_workers();
     for (GSList *l = batch; l; l = l->next) {
-        clearfits((fits *)l->data);
-        free(l->data);
+        fits *fit = l->data;
+        if (!g_rw_lock_writer_trylock(&fit->rwlock)) {
+            in_use = g_slist_prepend(in_use, fit);
+            continue;
+        }
+        g_rw_lock_writer_unlock(&fit->rwlock);   /* nobody can find it any more */
+        clearfits(fit);
+        free(fit);
     }
     gui_iface.set_suppress_redraws(FALSE);
     g_slist_free(batch);
+    if (!in_use) return FALSE;
+    g_mutex_lock(&flis_retired_mutex);
+    flis_retired_fits = g_slist_concat(in_use, flis_retired_fits);
+    g_mutex_unlock(&flis_retired_mutex);
+    return TRUE;
 }
 
 static gboolean flis_retire_idle(gpointer unused) {
     (void)unused;
-    flis_release_retired();
+    if (flis_release_retired())
+        g_timeout_add(100, flis_retire_idle, NULL);
     return G_SOURCE_REMOVE;
 }
 
@@ -2410,7 +2446,10 @@ static int save_nde_pixels(fitsfile *fptr, fits *f) {
     f->fptr = fptr;
     f->orig_bitpix = f->bitpix;
     f->pixelkey = f->keywords.pixel_size_x > 0.;    /* what the binning changed */
+    /* a stored state is not the image after all the steps */
+    header_exclude_undo_labels(TRUE);
     int ret = save_opened_fits(f);
+    header_exclude_undo_labels(FALSE);
     f->fptr = saved_fptr;
     f->orig_bitpix = saved_obp;
     return ret;
@@ -4909,6 +4948,25 @@ int flis_canvas_fit_to_layers(gboolean include_invisible) {
     return rv;
 }
 
+/* What replays of @layers start from, before their pixels are changed */
+static gboolean store_baselines(nde_stored *s, GSList *layers) {
+    if (processing_is_reserved_for_replay()) return TRUE;
+    for (GSList *l = layers; l; l = l->next) {
+        const flis_layer_t *lay = (const flis_layer_t *)l->data;
+        if (lay && lay->fit && !nde_store_baseline(s, lay->fit, lay->item_id))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/* Without an undo entry, for the undo of the steps before */
+static gboolean keep_lmasks(GSList *layers) {
+    for (GSList *l = layers; l; l = l->next)
+        if (l->data && !undo_keep_lmask((const flis_layer_t *)l->data))
+            return FALSE;
+    return TRUE;
+}
+
 /* What one layer becomes in a crop of the whole document. */
 typedef struct {
     gint              item_id;
@@ -5059,6 +5117,8 @@ int flis_canvas_crop(const rectangle *area, gboolean crop_layers) {
 
     /* The undo entry, before anything is touched. */
     historic *undo = NULL;
+    nde_stored stored = { 0 };
+    gboolean refused = FALSE;
     if (!ret) {
         flis_stack_writer_lock();
         if (crop_parts_current(parts)) {
@@ -5067,8 +5127,10 @@ int flis_canvas_crop(const rectangle *area, gboolean crop_layers) {
                 cropped = g_slist_prepend(cropped, flis_layer_get_by_id(
                     ((crop_part *)g_ptr_array_index(parts, i))->item_id));
             if (undo_prepare_flis_layers(com.uniq->layers, cropped,
-                                         UNDO_POSITION | UNDO_CANVAS, what, &undo))
-                siril_log_warning(_("%s: could not save undo state\n"), what);
+                                         UNDO_POSITION | UNDO_CANVAS, what, &undo)
+                || !store_baselines(&stored, cropped)
+                || (!undo && !keep_lmasks(cropped)))
+                refused = ret = undo_storage_refused(what);
             g_slist_free(cropped);
         } else {
             ret = 1;
@@ -5123,8 +5185,10 @@ int flis_canvas_crop(const rectangle *area, gboolean crop_layers) {
         gui_iface.set_suppress_redraws(FALSE);
     }
     if (ret) {
-        siril_log_error(_("%s failed\n"), what);
+        if (!refused)
+            siril_log_error(_("%s failed\n"), what);
         undo_discard(undo);
+        nde_stored_withdraw(&stored);
         g_ptr_array_unref(parts);
         return ret;
     }
@@ -5150,6 +5214,7 @@ int flis_canvas_crop(const rectangle *area, gboolean crop_layers) {
         }
         flis_canvas_record_shift("canvas.crop", old_w, old_h, -a.x, -a.y, _("Crop canvas"));
     }
+    nde_stored_done(&stored);
     if (parts->len)
         undo_conclude_layers(undo, 0);
     else
@@ -5292,6 +5357,11 @@ static int rotate_all_layers(double angle, gboolean turn_canvas, gint64 *first, 
     gint new_w = (gint)old_w, new_h = (gint)old_h;
     if (turn_canvas)
         flis_canvas_turned_size(angle, &new_w, &new_h);
+    nde_stored stored = { 0 };
+    if (!store_baselines(&stored, com.uniq->layers) || (com.script && !keep_lmasks(com.uniq->layers))) {
+        nde_stored_withdraw(&stored);
+        return undo_storage_refused(_("Rotating the canvas"));
+    }
     const rectangle selection = com.selection;  /* changed by the hook */
     GString *placed = g_string_new(NULL);
     int ret = 0;
@@ -5307,6 +5377,7 @@ static int rotate_all_layers(double angle, gboolean turn_canvas, gint64 *first, 
         siril_log_error(_("Canvas rotate: failed to rotate layer pixels.\n"));
     com.selection = selection;
     if (ret && !*first) {   /* nothing is changed */
+        nde_stored_withdraw(&stored);
         g_string_free(placed, TRUE);
         return 1;
     }
@@ -5320,6 +5391,7 @@ static int rotate_all_layers(double angle, gboolean turn_canvas, gint64 *first, 
     if (turn_canvas)
         nde_kv_add_bool(kv, "canvas", TRUE);
     *last = flis_canvas_record("canvas.rotate", kv, placed, _("Rotate canvas"));
+    nde_stored_done(&stored);
     if (!*first)
         *first = *last;
     gui_iface.flis_invalidate_composite();
@@ -5881,7 +5953,32 @@ gboolean flis_save_proposes_flis(void) {
     return is_current_image_flis() || flis_save_default_is_flis();
 }
 
+/* What a picture without layers does not show of the document */
+static void log_hidden_layers(void) {
+    GString *names = NULL;
+    flis_stack_reader_lock();
+    for (GSList *l = is_current_image_flis() ? com.uniq->layers : NULL; l; l = l->next) {
+        const flis_layer_t *lay = (const flis_layer_t *)l->data;
+        if (layer_is_shown(lay)) continue;
+        if (!names)
+            names = g_string_new(NULL);
+        g_string_append_printf(names, "%s%s", names->len ? ", " : "", lay->layer_name ? lay->layer_name : "?");
+    }
+    flis_stack_reader_unlock();
+    if (names) {
+        siril_log_info(_("Hidden layers are left out of the exported image: %s\n"), names->str);
+        g_string_free(names, TRUE);
+    }
+}
+
 fits *flis_export_image_new(void) {
+    fits *image = flis_export_image_trial();
+    if (image)
+        log_hidden_layers();
+    return image;
+}
+
+fits *flis_export_image_trial(void) {
     if (nde_history_edit_refuses_op(_("Saving"))) return NULL;
     if (!gfit || !is_current_image_flis())
         return gfit;
@@ -5914,6 +6011,8 @@ fits *flis_export_image_new(void) {
      * and the sample format that of the visible layer with the most precise. */
     const fits *base = ((flis_layer_t *)com.uniq->layers->data)->fit;
     copy_fits_metadata((fits *)base, flat);
+    for (const GSList *l = base->history; l; l = l->next)
+        flat->history = g_slist_append(flat->history, g_strdup(l->data));
     /* options of the save, which the active layer carries as a plain image does */
     flat->checksum    = gfit->checksum;
     if (!com.script) {
@@ -5959,6 +6058,18 @@ void flis_export_image_free(fits *image) {
     free(image);
 }
 
+gchar *flis_save_would_lose(const gchar *filename) {
+    const struct flis_kept *kept = com.uniq ? com.uniq->flis_kept : NULL;
+    if (!kept || !kept->lost || !kept->lost_from || !filename || !*filename)
+        return NULL;
+    gchar *name = set_right_extension(filename);
+    gchar *full = g_canonicalize_filename(name, NULL);
+    gchar *lost = strcmp(full, kept->lost_from) ? NULL : g_strdup(kept->lost->str);
+    g_free(full);
+    g_free(name);
+    return lost;
+}
+
 int flis_save_document(const gchar *filename, gboolean as_flis) {
     if (!filename || !*filename || !gfit)
         return 1;
@@ -5988,9 +6099,17 @@ int flis_save_document(const gchar *filename, gboolean as_flis) {
         }
         ret = savefits(name, flat);
         flis_export_image_free(flat);
+        gchar *lost = ret ? NULL : flis_save_would_lose(name);
+        if (lost) {     /* it is gone, the file is this image now */
+            siril_log_warning(_("FLIS: %s is replaced by an image without what could not be read from it: %s\n"),
+                              name, lost);
+            g_string_free(com.uniq->flis_kept->lost, TRUE);
+            com.uniq->flis_kept->lost = NULL;
+            g_free(lost);
+        }
         if (!ret && (flis_save_default_is_flis() || nde_history_live_count() > 0))
             siril_log_message(_("Saved a flattened standard FITS image; layers, "
-                                "masks and the edit history were not written.\n"));
+                                "masks and the editable history were not written.\n"));
     } else {
         ret = savefits(name, gfit);
     }
@@ -6166,9 +6285,11 @@ int flis_addlayer_hook(struct generic_layer_args *args) {
     g_free(base);
     nde_capture_structural("layer.add", NDE_SCOPE_DOCUMENT, added->item_id,
                            nde_kv_end(kv), _("Add layer"));
-    /* NDE baseline (phase 2): a new layer's baseline is its pixels at add. */
-    if (added->fit)
-        nde_checkpoint_baseline_ensure(added->fit, added->item_id);
+    /* NDE baseline (phase 2): a new layer's baseline is its pixels at add.  Without
+     * space, the first operation on the layer stores it, or is refused. */
+    nde_stored stored = { 0 };
+    nde_store_baseline(&stored, added->fit, added->item_id);
+    nde_stored_done(&stored);
     return 0;
 }
 
@@ -6180,7 +6301,7 @@ int flis_addlayer_hook(struct generic_layer_args *args) {
  * @bitpix (8 or 32).  Caller takes ownership of the returned struct.
  * Returns NULL on read failure or bad bitpix.
  *
- * For bitpix=8: pixel→byte via (WORD >> 8) or (float * 255).
+ * For bitpix=8: pixel→byte, rounded: (WORD + 128) / 257 or float * 255 + 0.5.
  * For bitpix=32: pixel→float in [0,1].
  * ----------------------------------------------------------------------- */
 static layermask_t *flis_layermask_from_fits_file(const char *path, int bitpix,
@@ -6286,8 +6407,10 @@ int flis_setmask_hook(struct generic_layer_args *args) {
     /* Pre-op undo: captures the current mask (or its absence) so the
      * overwrite/add can be reverted.  No-op when scripted. */
     historic *undo = NULL;
-    if (undo_prepare_flis_lmask(lay, _("Set layer mask"), &undo))
-        siril_log_warning(_("%s: could not save undo state\n"), _("Set layer mask"));
+    if (undo_prepare_flis_lmask(lay, _("Set layer mask"), &undo)) {
+        layermask_free(m);
+        return undo_storage_refused(_("Set layer mask"));
+    }
     /* flis_layer_set_lmask transfers ownership of the mask. */
     if (flis_layer_set_lmask(lay, m)) {
         undo_discard(undo);
@@ -6514,9 +6637,9 @@ int flis_setposition_hook(struct generic_layer_args *args) {
     const char *label = _("Drag layer to new canvas position");
     historic *undo = NULL;
     GSList *moved = g_slist_append(NULL, lay);
-    if (undo_prepare_flis_layers(moved, NULL, UNDO_POSITION, label, &undo))
-        siril_log_warning(_("%s: could not save undo state\n"), label);
+    const int failed = undo_prepare_flis_layers(moved, NULL, UNDO_POSITION, label, &undo);
     g_slist_free(moved);
+    if (failed) return undo_storage_refused(label);
     GString *kv = flis_canvas_kv(flis_canvas_rx(), flis_canvas_ry());
     nde_kv_add_int(kv, "layer", lay->item_id);
     nde_kv_add_int(kv, "dx", a->x - lay->position_x);
@@ -6688,7 +6811,7 @@ int flis_movemask_hook(struct generic_layer_args *args) {
     /* The entry has the mask of the destination too, which the move destroys */
     historic *undo = NULL;
     if (undo_prepare_flis_lmask_move(from, to, _("Move layer mask"), &undo))
-        siril_log_warning(_("%s: could not save undo state\n"), _("Move layer mask"));
+        return undo_storage_refused(_("Move layer mask"));
     if (flis_layer_move_lmask(from, to)) {
         undo_discard(undo);
         return 1;
@@ -6715,7 +6838,7 @@ int flis_clearmask_hook(struct generic_layer_args *args) {
      * otherwise.  No-op when scripted. */
     historic *undo = NULL;
     if (undo_prepare_flis_lmask(lay, _("Remove layer mask"), &undo))
-        siril_log_warning(_("%s: could not save undo state\n"), _("Remove layer mask"));
+        return undo_storage_refused(_("Remove layer mask"));
     if (flis_layer_remove_lmask(lay)) {
         undo_discard(undo);
         return 1;
@@ -6941,7 +7064,9 @@ static void merge_reader_unlock(void) {
 gboolean flis_merge_changes_picture(const flis_layer_t *top) {
     if (!merge_reader_trylock())
         return TRUE;
-    const flis_layer_t *bottom = top ? layer_below(top) : NULL;
+    /* it may be gone since the caller has looked */
+    const gboolean is_there = top && g_slist_find(com.uniq->layers, top);
+    const flis_layer_t *bottom = is_there ? layer_below(top) : NULL;
     const gboolean changes = bottom && merge_effect(top, bottom) == MERGE_CHANGES;
     merge_reader_unlock();
     return changes;
@@ -6950,7 +7075,8 @@ gboolean flis_merge_changes_picture(const flis_layer_t *top) {
 gboolean flis_group_merge_changes_picture(flis_group_t *group) {
     if (!merge_reader_trylock())
         return TRUE;
-    GSList *members = group ? flis_group_get_layers(group) : NULL;   /* lowest first */
+    const gboolean is_there = group && g_slist_find(com.uniq->groups, group);
+    GSList *members = is_there ? flis_group_get_layers(group) : NULL;   /* lowest first */
     const guint n = g_slist_length(members);
     gboolean changes = FALSE;
     for (GSList *l = members; l && l->next && !changes; l = l->next) {
@@ -6994,11 +7120,19 @@ int flis_merge_group(flis_group_t *grp) {
         g_slist_free(members);
         return 1;
     }
+    /* for the same reason, all that the merges need is stored before the first */
+    nde_stored stored = { 0 };
+    if (!nde_composite_store(&stored, members)) {
+        nde_stored_withdraw(&stored);
+        g_slist_free(members);
+        return undo_storage_refused(_("Merge group"));
+    }
     flis_layer_t *lowest = members->data;
     GSList *rev = g_slist_reverse(members);
     int rv = 0;
     for (GSList *l = rev; l->next && !rv; l = l->next)
         rv = flis_merge_down_layer((flis_layer_t *)l->data);
+    nde_stored_done(&stored);
     g_slist_free(rev);
     if (rv) return rv;
     if (lowest->group_id) {   /* 0: the group's settings are in the pixels */
@@ -7086,6 +7220,15 @@ int flis_merge_down_layer(flis_layer_t *top) {
      * done. */
     GSList *nde_inputs = g_slist_append(NULL, bottom);
     nde_inputs = g_slist_append(nde_inputs, top);
+    nde_stored stored = { 0 };
+    if (!nde_composite_store(&stored, nde_inputs)) {
+        nde_stored_withdraw(&stored);
+        g_slist_free(nde_inputs);
+        g_free(top_name_copy);
+        clearfits(merged);
+        free(merged);
+        return undo_storage_refused(_("Merge down"));
+    }
     nde_composite_capture *nde_cap =
             nde_composite_capture_begin(nde_inputs, raw);
     g_slist_free(nde_inputs);
@@ -7150,6 +7293,7 @@ int flis_merge_down_layer(flis_layer_t *top) {
     bottom->item_id = com.uniq->next_item_id++;
     nde_composite_capture_commit(nde_cap, "layer.merge_down", bottom->item_id,
                                  _("Merge down"));
+    nde_stored_done(&stored);
     for (int i = 0; i < 2; i++)
         nde_duplicate_source_gone(merged_ids[i]);
 
@@ -7199,6 +7343,13 @@ int flis_flatten_all(void) {
      * layer too, over the canvas background, and then resets the survivor's
      * compositing properties.  Taken here, while every input still exists;
      * appended after the mutation (nde_composite.h). */
+    nde_stored stored = { 0 };
+    if (!nde_composite_store(&stored, com.uniq->layers)) {
+        nde_stored_withdraw(&stored);
+        clearfits(flat);
+        free(flat);
+        return undo_storage_refused(_("Flatten image"));
+    }
     nde_composite_capture *nde_cap =
             nde_composite_capture_begin(com.uniq->layers, FALSE);
 
@@ -7263,6 +7414,7 @@ int flis_flatten_all(void) {
     base->item_id = com.uniq->next_item_id++;
     nde_composite_capture_commit(nde_cap, "document.flatten", base->item_id,
                                  _("Flatten image"));
+    nde_stored_done(&stored);
     undo_changed_without(_("Flatten image"));
     return 0;
 }
@@ -8236,6 +8388,19 @@ int flis_background_neutralise_layers(GSList *layer_subset) {
         old_bg += medians[i] * (tints[i*3] + tints[i*3+1] + tints[i*3+2]);
     old_bg /= 3.0;
 
+    /* Every participant's chain gains the joint record, so every participant needs a
+     * replay starting point — the infeasible ones included (their factor recomputes
+     * at replay and may become feasible after a tint edit). */
+    nde_stored stored = { 0 };
+    gboolean ok = TRUE;
+    for (int i = 0; i < N && ok && !processing_is_reserved_for_replay(); i++)
+        ok = nde_store_baseline(&stored, layers_arr[i]->fit, layers_arr[i]->item_id);
+    if (!ok) {
+        nde_stored_withdraw(&stored);
+        free(layers_arr); free(medians); free(tints); free(s); free(infeasible);
+        return undo_storage_refused(_("Layers match"));
+    }
+
     siril_log_info(_("FLIS: background neutralise scale factors:\n"));
     double new_bg[3] = { 0.0, 0.0, 0.0 };
     /* NDE provenance: ONE Tier-A "flis.layers_match" JOINT record for the
@@ -8247,13 +8412,6 @@ int flis_background_neutralise_layers(GSList *layer_subset) {
     gboolean replaying = processing_is_reserved_for_replay();
     for (int i = 0; i < N; i++) {
         const char *name = layers_arr[i]->layer_name ? layers_arr[i]->layer_name : "?";
-        /* Every participant's chain gains the joint record, so every
-         * participant needs a replay starting point — the infeasible ones
-         * included (their factor recomputes at replay and may become
-         * feasible after a tint edit). */
-        if (!replaying)
-            nde_checkpoint_baseline_ensure(layers_arr[i]->fit,
-                                           layers_arr[i]->item_id);
         if (infeasible[i]) {
             double tr = tints[i*3], tg = tints[i*3+1], tb = tints[i*3+2];
             const char *dom = (tr >= tg && tr >= tb) ? "R" : (tg >= tr && tg >= tb) ? "G" : "B";
@@ -8307,6 +8465,7 @@ int flis_background_neutralise_layers(GSList *layer_subset) {
         g_string_free(summary, TRUE);
         nde_joint_layers_match_data_free(p);
     }
+    nde_stored_done(&stored);
     siril_log_info(
         _("FLIS: predicted composite background  R:%.5f  G:%.5f  B:%.5f  (target %.5f each)\n"), new_bg[0], new_bg[1], new_bg[2], old_bg);
     if (n_skipped)
@@ -8547,6 +8706,7 @@ int flis_group_distribute(const double *tints, const double *medians, int N,
 int flis_group_apply_channel_calibration_full(GSList *members, const double K[3],
                                               const double O[3], const char *label,
                                               const struct flis_group_calib_args *calib) {
+    nde_stored stored = { 0 };
     GSList *eligible = group_calib_eligible(members);
     int N = g_slist_length(eligible);
     if (N == 0) {
@@ -8605,15 +8765,19 @@ int flis_group_apply_channel_calibration_full(GSList *members, const double K[3]
 
     /* Apply + provenance, mirroring flis_background_neutralise_layers. */
     gboolean replaying = processing_is_reserved_for_replay();
+    /* Every participant needs a replay starting point, factors of 1
+     * included — the recompute may derive something else for it. */
+    gboolean ok = TRUE;
+    for (i = 0; i < N && ok && !replaying; i++)
+        ok = nde_store_baseline(&stored, layers_arr[i]->fit, layers_arr[i]->item_id);
+    if (!ok) {
+        undo_storage_refused(label);
+        goto fail;
+    }
     siril_log_info(_("Group calibration per-layer factors:\n"));
     for (i = 0; i < N; i++) {
         const char *name = layers_arr[i]->layer_name ? layers_arr[i]->layer_name : "?";
         siril_log_info("  %-24s  x%.4f %+.5f\n", name, a[i], b[i]);
-        /* Every participant needs a replay starting point, factors of 1
-         * included — the recompute may derive something else for it. */
-        if (!replaying)
-            nde_checkpoint_baseline_ensure(layers_arr[i]->fit,
-                                           layers_arr[i]->item_id);
         if (a[i] == 1.0 && b[i] == 0.0)
             continue;
         affine_layer_pixels(layers_arr[i]->fit, a[i], b[i]);
@@ -8671,6 +8835,7 @@ int flis_group_apply_channel_calibration_full(GSList *members, const double K[3]
         g_free(summary);
         nde_joint_group_calib_data_free(p);
     }
+    nde_stored_done(&stored);
 
     free(layers_arr); free(medians); free(tints); free(a); free(b);
     g_slist_free(eligible);
@@ -8678,6 +8843,7 @@ int flis_group_apply_channel_calibration_full(GSList *members, const double K[3]
     return 0;
 
 fail:
+    nde_stored_withdraw(&stored);
     free(layers_arr); free(medians); free(tints); free(a); free(b);
     g_slist_free(eligible);
     return 1;
@@ -8827,8 +8993,10 @@ int flis_group_calibration_hook(struct generic_layer_args *args) {
                                               _("Spectrophotometric CC (group)");
         const gboolean replaying = processing_is_reserved_for_replay();
         historic *undo = NULL;
-        if (!replaying && undo_prepare_flis_layers(members, members, UNDO_PIXELS, label, &undo))
-            siril_log_warning(_("%s: could not save undo state\n"), label);
+        if (!replaying && undo_prepare_flis_layers(members, members, UNDO_PIXELS, label, &undo)) {
+            g_slist_free(members);
+            return undo_storage_refused(label);
+        }
         rv = flis_group_apply_channel_calibration_full(members, K, O, label, p);
         if (!replaying)
             undo_conclude_layers(undo, rv);

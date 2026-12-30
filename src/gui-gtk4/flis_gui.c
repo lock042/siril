@@ -291,6 +291,7 @@ struct flis_panel {
 	 * dispatch to either flis_layer_set_* or flis_group_set_*. */
 	int        selected_kind;       /* -1, FLIS_ROW_KIND_LAYER, FLIS_ROW_KIND_GROUP */
 	gint       selected_item_id;
+	gchar     *name_shown;          /* what name_entry says without an edit */
 };
 
 static struct flis_panel *g_panel;  /* NULL until first show */
@@ -307,13 +308,30 @@ static GMenu *build_context_menu(void);
 static void   register_panel_actions(void);
 static void   refresh_panel(void);
 static void   refresh_panel_later(void);
-static void   sync_property_widgets(flis_layer_t *lay);
-static void   update_toolbar_sensitivity(void);
-static void   update_action_sensitivity(void);
+struct panel_sel;
+static void   sync_property_widgets(const struct panel_sel *s);
+static void   update_toolbar_sensitivity(const struct panel_sel *s);
+static void   update_action_sensitivity(const struct panel_sel *s);
 static void   ensure_flis_css(void);
 static flis_layer_t *current_selected_layer(void);
 static void dispatch_ungroup(gint layer_id);
 static flis_group_t *current_selected_group(void);
+
+static void tell_layers_in_use(void) {
+	siril_log_warning(_("The layers are in use, try again\n"));
+}
+
+/* The stack for reading, for what the user has just asked for.  FALSE, with a
+ * message, if an operation is working on the layers: the main thread does not
+ * wait for it, and nothing is done.  No dialog is opened, no signal is emitted
+ * and no job is started with the lock held: they can need it themselves.  A log
+ * message only queues an idle. */
+static gboolean stack_trylock_or_tell(void) {
+	if (flis_stack_reader_trylock())
+		return TRUE;
+	tell_layers_in_use();
+	return FALSE;
+}
 
 /* =========================================================================
  * Public entry points
@@ -1255,18 +1273,22 @@ static void bind_row(GtkListItem *item) {
 static gboolean edge_drop_received(GtkDropTarget *tgt, const GValue *value,
                                     double x, double y, gpointer ud) {
 	(void)tgt; (void)x; (void)y;
-	if (!G_VALUE_HOLDS_INT(value) || !com.uniq || !com.uniq->layers)
+	if (!G_VALUE_HOLDS_INT(value) || !stack_trylock_or_tell())
 		return FALSE;
 	const gint src_id = g_value_get_int(value);
 	const gboolean to_top = (ud != NULL);  /* user_data: NULL = bottom, !NULL = top */
 
 	/* Find the topmost / bottommost layer.  com.uniq->layers is sorted
 	 * ascending by layer_order, so head = bottom, tail = top. */
-	GSList *first = com.uniq->layers;
-	GSList *last  = g_slist_last(com.uniq->layers);
-	flis_layer_t *anchor = (flis_layer_t *)(to_top ? last->data : first->data);
-	if (!anchor) return FALSE;
-	if (anchor->item_id == src_id) {
+	GSList *layers = com.uniq ? com.uniq->layers : NULL;
+	const GSList *edge = to_top ? g_slist_last(layers) : layers;
+	const flis_layer_t *anchor = edge ? edge->data : NULL;
+	const gint anchor_id = anchor ? anchor->item_id : 0;
+	const flis_layer_t *src = flis_layer_get_by_id(src_id);
+	const gboolean in_group = src && src->group_id != 0;
+	flis_stack_reader_unlock();
+	if (!anchor_id) return FALSE;
+	if (anchor_id == src_id) {
 		/* Source is already at this edge — anchor would be itself.
 		 * We still need to handle the "drag out of group" case: even
 		 * if the layer is at the right end of the stack, its group_id
@@ -1274,8 +1296,7 @@ static gboolean edge_drop_received(GtkDropTarget *tgt, const GValue *value,
 		 * unset that.  Use the anchor as a self-target with
 		 * force_ungroup; the hook handles src == tgt as a no-op so we
 		 * have to special-case the ungroup here. */
-		flis_layer_t *src = flis_layer_get_by_id(src_id);
-		if (src && src->group_id != 0) {
+		if (in_group) {
 			/* Dispatch through the worker: the lock check in
 			 * flis_layer_set_group, the stack writer lock, and the
 			 * invalidation all come from the shared path (the old
@@ -1287,7 +1308,7 @@ static gboolean edge_drop_received(GtkDropTarget *tgt, const GValue *value,
 
 	struct flis_reorder_args *payload = calloc(1, sizeof(*payload));
 	payload->destroy_fn    = flis_reorder_args_free;
-	payload->target_id     = anchor->item_id;
+	payload->target_id     = anchor_id;
 	payload->place_above   = to_top;
 	payload->force_ungroup = TRUE;
 	struct generic_layer_args *args = calloc(1, sizeof(*args));
@@ -4031,6 +4052,86 @@ static flis_layer_t *current_selected_layer(void) {
 	return lay;
 }
 
+/* What the panel needs of the selected row and of the stack, copied while the
+ * stack is locked: a layer or a group may be gone as soon as it is not. */
+struct panel_sel {
+	int      kind;      /* of the only selected row: FLIS_ROW_KIND_LAYER or _GROUP;
+	                     * -1 if none or several are selected or it is gone */
+	gint     item_id;
+	gchar   *name;      /* can be NULL */
+	guint    n_layers;  /* in the image */
+	guint    n_members; /* in the selected group */
+	/* of the layer */
+	gboolean is_active, is_lowest, is_mono;
+	gboolean has_lmask, lmask_has_data, lmask_active;
+	size_t   lmask_w, lmask_h;
+	/* of the layer or group, or of the first of several selected layers */
+	gboolean has_props;
+	flis_blend_mode_t blend_mode;
+	gfloat   opacity;
+	gboolean has_tint;
+	flis_tint_t tint;
+};
+
+/* The caller holds the stack lock, and calls panel_sel_clear() at the end. */
+static void panel_selection_read(struct panel_sel *s) {
+	memset(s, 0, sizeof *s);
+	s->kind = -1;
+	s->n_layers = com.uniq ? g_slist_length(com.uniq->layers) : 0;
+	const flis_layer_t *lay = current_selected_layer();
+	const flis_group_t *grp = lay ? NULL : current_selected_group();
+	if (lay) {
+		s->kind = FLIS_ROW_KIND_LAYER;
+		s->item_id = lay->item_id;
+		s->name = g_strdup(lay->layer_name);
+		s->is_active = lay == flis_active_layer();
+		s->is_lowest = com.uniq->layers->data == lay;
+		s->is_mono = lay->fit && lay->fit->naxes[2] == 1;
+		s->lmask_active = lay->lmask_active;
+		if (lay->lmask) {
+			s->has_lmask = TRUE;
+			s->lmask_has_data = lay->lmask->data != NULL;
+			s->lmask_w = lay->lmask->w;
+			s->lmask_h = lay->lmask->h;
+		}
+	} else if (grp) {
+		s->kind = FLIS_ROW_KIND_GROUP;
+		s->item_id = grp->item_id;
+		s->name = g_strdup(grp->name);
+		GSList *members = flis_group_get_layers(grp);
+		s->n_members = g_slist_length(members);
+		g_slist_free(members);
+		s->has_props = TRUE;
+		s->blend_mode = grp->blend_mode;
+		s->opacity = grp->opacity;
+	} else if (panel_selected_count() > 1) {
+		GArray *ids = panel_selected_layer_ids();
+		if (ids->len)
+			lay = flis_layer_get_by_id(g_array_index(ids, gint, 0));
+		g_array_unref(ids);
+	}
+	if (lay) {
+		s->has_props = TRUE;
+		s->blend_mode = lay->blend_mode;
+		s->opacity = lay->opacity;
+		s->has_tint = lay->has_tint;
+		s->tint = lay->layer_tint;
+	}
+}
+
+static void panel_sel_clear(struct panel_sel *s) {
+	g_clear_pointer(&s->name, g_free);
+}
+
+/* The same for what the user has just asked for, see stack_trylock_or_tell() */
+static gboolean panel_selection(struct panel_sel *s) {
+	if (!stack_trylock_or_tell())
+		return FALSE;
+	panel_selection_read(s);
+	flis_stack_reader_unlock();
+	return TRUE;
+}
+
 static void panel_action_set_enabled(const char *name, gboolean enabled) {
 	GAction *a = g_action_map_lookup_action(G_ACTION_MAP(g_panel->actions), name);
 	if (a)
@@ -4040,37 +4141,29 @@ static void panel_action_set_enabled(const char *name, gboolean enabled) {
 /* Enable each layer-menu action only where its handler would do something.
  * The conditions mirror the early-outs in the on_ctx_* handlers, which stay
  * as a backstop. */
-static void update_action_sensitivity(void) {
+static void update_action_sensitivity(const struct panel_sel *s) {
 	if (!g_panel || !g_panel->actions) return;
 	const gboolean is_flis = is_current_image_flis();
-	flis_layer_t *sel_lay = is_flis ? current_selected_layer() : NULL;
-	flis_group_t *sel_grp = is_flis ? current_selected_group() : NULL;
-	const guint n_layers = (is_flis && com.uniq) ? g_slist_length(com.uniq->layers) : 0;
-
-	guint n_members = 0;
-	if (sel_grp) {
-		GSList *members = flis_group_get_layers(sel_grp);
-		n_members = g_slist_length(members);
-		g_slist_free(members);
-	}
+	const gboolean sel_lay = is_flis && s->kind == FLIS_ROW_KIND_LAYER;
+	const gboolean sel_grp = is_flis && s->kind == FLIS_ROW_KIND_GROUP;
+	const guint n_layers = is_flis ? s->n_layers : 0;
 	GArray *ids = panel_selected_layer_ids();
 	const gboolean any_layer_selected = is_flis && ids->len > 0;
 	g_array_unref(ids);
 
 	/* Merge Down: a group of two or more, or a layer with one beneath it
 	 * (com.uniq->layers is bottom-first). */
-	const gboolean can_merge = sel_grp ? n_members >= 2
-		: (sel_lay && com.uniq->layers && com.uniq->layers->data != sel_lay);
+	const gboolean can_merge = sel_grp ? s->n_members >= 2 : sel_lay && !s->is_lowest;
 
-	panel_action_set_enabled("flis-export-layer",    sel_lay != NULL);
+	panel_action_set_enabled("flis-export-layer",    sel_lay);
 	const gboolean plain_row = !is_flis && com.uniq && gfit;
 	panel_action_set_enabled("flis-duplicate",       sel_lay || plain_row);
 	panel_action_set_enabled("flis-duplicate-linked", sel_lay || plain_row);
-	panel_action_set_enabled("flis-unlink",          sel_lay && nde_duplicate_linked_to(sel_lay->item_id));
-	panel_action_set_enabled("flis-register-layers", (sel_grp ? n_members : n_layers) >= 2);
+	panel_action_set_enabled("flis-unlink",          sel_lay && nde_duplicate_linked_to(s->item_id));
+	panel_action_set_enabled("flis-register-layers", (sel_grp ? s->n_members : n_layers) >= 2);
 	panel_action_set_enabled("flis-layers-match",    n_layers >= 2);
 	panel_action_set_enabled("flis-move-to-group",   any_layer_selected);
-	panel_action_set_enabled("flis-delete-group",    sel_grp != NULL);
+	panel_action_set_enabled("flis-delete-group",    sel_grp);
 	panel_action_set_enabled("flis-merge-down",      can_merge);
 	panel_action_set_enabled("flis-flatten",         n_layers >= 1);
 }
@@ -4079,27 +4172,26 @@ static void update_action_sensitivity(void) {
  * state.  Called from refresh_panel and on_selection_changed so the
  * buttons re-enable as soon as the user picks a different row, not
  * only after a panel rebuild. */
-static void update_toolbar_sensitivity(void) {
+static void update_toolbar_sensitivity(const struct panel_sel *s) {
 	if (!g_panel) return;
 	const gboolean is_flis  = is_current_image_flis();
-	flis_layer_t  *sel_lay  = current_selected_layer();
-	flis_group_t  *sel_grp  = current_selected_group();
-	const gboolean have_sel = (sel_lay != NULL) || (sel_grp != NULL);
+	const gboolean sel_lay  = s->kind == FLIS_ROW_KIND_LAYER;
+	const gboolean have_sel = sel_lay || s->kind == FLIS_ROW_KIND_GROUP;
 
-	/* The plain-image row has no flis_layer_t behind it, so sel_lay is NULL
+	/* The plain-image row has no flis_layer_t behind it, so sel_lay is FALSE
 	 * for it — but Duplicate is exactly the button that should work there,
 	 * promoting first.  Remove and the move buttons stay off: there is
 	 * nothing to remove it from and nowhere to move it to. */
 	const gboolean plain_row = !is_flis && com.uniq && gfit;
 	gtk_widget_set_sensitive(g_panel->btn_remove,    have_sel);
-	gtk_widget_set_sensitive(g_panel->btn_duplicate, sel_lay != NULL || plain_row);
+	gtk_widget_set_sensitive(g_panel->btn_duplicate, sel_lay || plain_row);
 	gtk_widget_set_sensitive(g_panel->btn_move_up,   have_sel);
 	gtk_widget_set_sensitive(g_panel->btn_move_down, have_sel);
-	gtk_widget_set_sensitive(g_panel->btn_drag,      sel_lay != NULL);
+	gtk_widget_set_sensitive(g_panel->btn_drag,      sel_lay);
 	gtk_widget_set_sensitive(g_panel->btn_add,       com.uniq != NULL);
 	gtk_widget_set_sensitive(g_panel->btn_group,     is_flis);
 
-	update_action_sensitivity();
+	update_action_sensitivity(s);
 
 	/* Resync the drag toggle to the actual mouse mode — the mode can be
 	 * switched away from FLIS drag via the mouse-actions UI, which left
@@ -4140,20 +4232,32 @@ gboolean flis_panel_group_is_selected(void) {
 gint flis_panel_selected_group_id(void) {
 	if (!flis_panel_group_is_selected())
 		return 0;
-	flis_group_t *grp = current_selected_group();
-	return grp ? grp->item_id : 0;
+	if (!flis_stack_reader_trylock())
+		return g_panel->selected_item_id;   /* who uses it looks it up */
+	const flis_group_t *grp = current_selected_group();
+	const gint id = grp ? grp->item_id : 0;
+	flis_stack_reader_unlock();
+	return id;
 }
 
 /* TRUE when the panel selection is a group that plausibly composites to a
  * colour image — drives the colour-calibration menu sensitivity. */
 gboolean flis_panel_selected_colour_group(void) {
+	/* The last answer stands while the layers are in use: the end of the
+	 * operation asks again. */
+	static gboolean colour = FALSE;
 	if (!flis_panel_group_is_selected())
-		return FALSE;
-	return flis_group_composites_to_colour(current_selected_group());
+		return colour = FALSE;
+	if (flis_stack_reader_trylock()) {
+		colour = flis_group_composites_to_colour(current_selected_group());
+		flis_stack_reader_unlock();
+	}
+	return colour;
 }
 
 /* Main thread only, like all of the panel */
 static gboolean refresh_later_pending = FALSE;
+static guint select_source = 0;   /* see select_retry() */
 
 static gboolean refresh_panel_retry(gpointer u) {
 	(void)u;
@@ -4297,11 +4401,12 @@ static void refresh_panel(void) {
 	if (prev_sel->len == 1) {
 		/* One selected layer is the active one.  If a script or a command
 		 * has made another one active, the selection follows: a click on the
-		 * row that is still selected would do nothing. */
+		 * row that is still selected would do nothing.  Not if the user has
+		 * just selected it and it becomes the active one in a moment. */
 		const gint *pair = &g_array_index(prev_sel, gint, 0);
 		const flis_layer_t *act = flis_active_layer();
-		if (act && pair[0] == FLIS_ROW_KIND_LAYER && pair[1] != act->item_id
-				&& flis_layer_get_by_id(pair[1]))
+		if (act && !select_source && pair[0] == FLIS_ROW_KIND_LAYER
+				&& pair[1] != act->item_id && flis_layer_get_by_id(pair[1]))
 			pending_select_new_layer = TRUE;
 	}
 	if (pending_select_new_layer) {
@@ -4345,14 +4450,23 @@ static void refresh_panel(void) {
 	}
 	g_array_unref(prev_sel);
 
+	struct panel_sel s;
+	panel_selection_read(&s);
+	flis_stack_reader_unlock();
+
+	if (s.kind >= 0) {
+		g_panel->selected_kind = s.kind;
+		g_panel->selected_item_id = s.item_id;
+	}
+
 	/* Sync property widgets to selection. */
-	sync_property_widgets(current_selected_layer());
+	sync_property_widgets(&s);
 
 	/* Sensitivity of toolbar buttons. */
-	update_toolbar_sensitivity();
+	update_toolbar_sensitivity(&s);
 
+	panel_sel_clear(&s);
 	g_panel->refreshing = FALSE;
-	flis_stack_reader_unlock();
 
 	/* The mask dialogs' "Target" dropdowns list the same layer stack, and were
 	 * built when each dialog was shown: a dialog left open across an add,
@@ -4367,45 +4481,50 @@ static void refresh_panel(void) {
 	refresh_history();
 }
 
+/* The name in the entry, which on_name_activate() compares with what is there. */
+static void show_name(const gchar *name) {
+	g_free(g_panel->name_shown);
+	g_panel->name_shown = g_strdup(name ? name : "");
+	gtk_editable_set_text(GTK_EDITABLE(g_panel->name_entry), g_panel->name_shown);
+}
+
 /* Set the property panel to a "nothing selected" state. */
 static void sync_property_widgets_empty(void) {
 	gtk_widget_set_sensitive(g_panel->prop_frame, FALSE);
 	gtk_widget_set_sensitive(g_panel->mask_frame, FALSE);
-	gtk_editable_set_text(GTK_EDITABLE(g_panel->name_entry), "");
+	show_name("");
 	gtk_button_set_label(GTK_BUTTON(g_panel->mask_status_btn), _("(no mask)"));
 	gtk_widget_set_sensitive(g_panel->tint_frame, FALSE);
 }
 
 /* Fill the property panel widgets for a selected LAYER. */
-static void sync_property_widgets_for_layer(flis_layer_t *lay) {
+static void sync_property_widgets_for_layer(const struct panel_sel *s) {
 	gtk_widget_set_sensitive(g_panel->prop_frame, TRUE);
 	gtk_widget_set_sensitive(g_panel->mask_frame, TRUE);
 
-	gtk_editable_set_text(GTK_EDITABLE(g_panel->name_entry),
-	                      lay->layer_name ? lay->layer_name : "");
+	show_name(s->name);
 	gtk_drop_down_set_selected(GTK_DROP_DOWN(g_panel->blend_dropdown),
-	                            index_for_blend_mode(lay->blend_mode));
-	gtk_adjustment_set_value(g_panel->opacity_adj, (double)(lay->opacity * 100.0f));
+	                            index_for_blend_mode(s->blend_mode));
+	gtk_adjustment_set_value(g_panel->opacity_adj, (double)(s->opacity * 100.0f));
 
 	/* Tint sub-frame sensitivity: only mono layers can be tinted. */
-	const gboolean is_mono = (lay->fit && lay->fit->naxes[2] == 1);
-	gtk_widget_set_sensitive(g_panel->tint_frame, is_mono);
-	gtk_check_button_set_active(GTK_CHECK_BUTTON(g_panel->tint_check), lay->has_tint);
-	if (lay->has_tint) {
+	gtk_widget_set_sensitive(g_panel->tint_frame, s->is_mono);
+	gtk_check_button_set_active(GTK_CHECK_BUTTON(g_panel->tint_check), s->has_tint);
+	if (s->has_tint) {
 		GdkRGBA rgba = {
-			(float)lay->layer_tint.r,
-			(float)lay->layer_tint.g,
-			(float)lay->layer_tint.b,
+			(float)s->tint.r,
+			(float)s->tint.g,
+			(float)s->tint.b,
 			1.0f
 		};
 		gtk_color_dialog_button_set_rgba(GTK_COLOR_DIALOG_BUTTON(g_panel->tint_color_btn), &rgba);
 	}
 
 	/* Mask sub-frame */
-	if (lay->lmask) {
+	if (s->has_lmask) {
 		gchar *txt = g_strdup_printf(_("Layer mask (%zux%zu, %s)"),
-			lay->lmask->w, lay->lmask->h,
-			lay->lmask_active ? _("active") : _("inactive"));
+			s->lmask_w, s->lmask_h,
+			s->lmask_active ? _("active") : _("inactive"));
 		gtk_button_set_label(GTK_BUTTON(g_panel->mask_status_btn), txt);
 		g_free(txt);
 		gtk_button_set_label(GTK_BUTTON(g_panel->mask_toggle_btn), _("Remove…"));
@@ -4425,8 +4544,7 @@ static void sync_property_widgets_for_layer(flis_layer_t *lay) {
 		gfit_reader_unlock(locked);
 	else
 		refresh_panel_later();
-	const gboolean has_lmask     = (lay->lmask && lay->lmask->data);
-	const gboolean both_masks    = has_proc_mask && has_lmask;
+	const gboolean both_masks    = has_proc_mask && s->lmask_has_data;
 	gtk_widget_set_visible(g_panel->mask_view_row, both_masks);
 
 	/* Sync the radio state to com.uniq's view enum without firing
@@ -4456,15 +4574,14 @@ static void sync_property_widgets_for_layer(flis_layer_t *lay) {
 /* Fill the property panel widgets for a selected GROUP.  Groups support
  * name / blend mode / opacity (the same three widgets as layers).
  * Tint and mask are layer-only concepts — disable / hide them. */
-static void sync_property_widgets_for_group(flis_group_t *grp) {
+static void sync_property_widgets_for_group(const struct panel_sel *s) {
 	gtk_widget_set_sensitive(g_panel->prop_frame, TRUE);
 	gtk_widget_set_sensitive(g_panel->mask_frame, FALSE);
 
-	gtk_editable_set_text(GTK_EDITABLE(g_panel->name_entry),
-	                      grp->name ? grp->name : "");
+	show_name(s->name);
 	gtk_drop_down_set_selected(GTK_DROP_DOWN(g_panel->blend_dropdown),
-	                            index_for_blend_mode(grp->blend_mode));
-	gtk_adjustment_set_value(g_panel->opacity_adj, (double)(grp->opacity * 100.0f));
+	                            index_for_blend_mode(s->blend_mode));
+	gtk_adjustment_set_value(g_panel->opacity_adj, (double)(s->opacity * 100.0f));
 
 	/* Tint sub-frame: not applicable to groups. */
 	gtk_widget_set_sensitive(g_panel->tint_frame, FALSE);
@@ -4478,24 +4595,19 @@ static void sync_property_widgets_for_group(flis_group_t *grp) {
 /* Multi-selection: blend / opacity / tint edits apply to every selected
  * layer, so those widgets stay live.  Name and mask are single-layer
  * concepts.  Values shown are the FIRST selected layer's, as a reference. */
-static void sync_property_widgets_for_multi(void) {
+static void sync_property_widgets_for_multi(const struct panel_sel *s) {
 	gtk_widget_set_sensitive(g_panel->prop_frame, TRUE);
 	gtk_widget_set_sensitive(g_panel->mask_frame, FALSE);
 	gtk_widget_set_sensitive(g_panel->tint_frame, TRUE);
 
-	GArray *ids = panel_selected_layer_ids();
-	flis_layer_t *first = ids->len ?
-			flis_layer_get_by_id(g_array_index(ids, gint, 0)) : NULL;
-	g_array_unref(ids);
-	gtk_editable_set_text(GTK_EDITABLE(g_panel->name_entry),
-	                      _("(multiple layers)"));
-	if (first) {
+	show_name(_("(multiple layers)"));
+	if (s->has_props) {
 		gtk_drop_down_set_selected(GTK_DROP_DOWN(g_panel->blend_dropdown),
-		                            index_for_blend_mode(first->blend_mode));
+		                            index_for_blend_mode(s->blend_mode));
 		gtk_adjustment_set_value(g_panel->opacity_adj,
-		                          (double)(first->opacity * 100.0f));
+		                          (double)(s->opacity * 100.0f));
 		gtk_check_button_set_active(GTK_CHECK_BUTTON(g_panel->tint_check),
-		                             first->has_tint);
+		                             s->has_tint);
 	}
 	gtk_button_set_label(GTK_BUTTON(g_panel->mask_status_btn), _("(no mask)"));
 	gtk_widget_set_visible(g_panel->mask_view_row, FALSE);
@@ -4504,19 +4616,18 @@ static void sync_property_widgets_for_multi(void) {
 /* Sync the property panel to current selection (layer, group, multi, or
  * none).  Guards against the cascade of widget "changed" signals firing
  * dispatch_op while we're updating display state. */
-static void sync_property_widgets(flis_layer_t *lay) {
+static void sync_property_widgets(const struct panel_sel *s) {
 	const gboolean was_refreshing = g_panel->refreshing;
 	g_panel->refreshing = TRUE;
 
-	if (lay) {
-		sync_property_widgets_for_layer(lay);
-	} else if (g_panel->selected_kind == FLIS_SEL_MULTI) {
-		sync_property_widgets_for_multi();
-	} else {
-		flis_group_t *grp = current_selected_group();
-		if (grp) sync_property_widgets_for_group(grp);
-		else     sync_property_widgets_empty();
-	}
+	if (s->kind == FLIS_ROW_KIND_LAYER)
+		sync_property_widgets_for_layer(s);
+	else if (s->kind == FLIS_ROW_KIND_GROUP)
+		sync_property_widgets_for_group(s);
+	else if (g_panel->selected_kind == FLIS_SEL_MULTI)
+		sync_property_widgets_for_multi(s);
+	else
+		sync_property_widgets_empty();
 
 	g_panel->refreshing = was_refreshing;
 }
@@ -4644,8 +4755,10 @@ static int layer_props_hook(struct op_payload *op, const char *desc) {
 	if (!targets)
 		return 1;
 	historic *undo = NULL;
-	if (undo_prepare_flis_layers(targets, NULL, 0, desc, &undo))
-		siril_log_warning(_("%s: could not save undo state\n"), desc);
+	if (undo_prepare_flis_layers(targets, NULL, 0, desc, &undo)) {
+		g_slist_free(targets);
+		return undo_storage_refused(desc);
+	}
 	int rc = 0;
 	guint changes = 0;
 	for (GSList *l = targets; l; l = l->next) {
@@ -4751,7 +4864,8 @@ static int op_hook(struct generic_layer_args *args) {
 	return rc;
 }
 
-/* TRUE if @op changes a layer that is locked, see flis_lock_refuses_op() */
+/* TRUE if @op changes a layer that is locked, see flis_lock_refuses_op(), or if
+ * that cannot be asked now */
 static gboolean op_refused_by_lock(const struct op_payload *op, const char *desc) {
 	switch (op->kind) {
 		case OP_SET_VISIBLE:
@@ -4766,13 +4880,14 @@ static gboolean op_refused_by_lock(const struct op_payload *op, const char *desc
 		default:
 			break;
 	}
-	if (flis_lock_refuses_op(flis_layer_get_by_id(op->target_id), desc))
+	if (!stack_trylock_or_tell())
 		return TRUE;
-	for (guint i = 0; op->extra_ids && i < op->extra_ids->len; i++)
-		if (flis_lock_refuses_op(flis_layer_get_by_id(
-				g_array_index(op->extra_ids, gint, i)), desc))
-			return TRUE;
-	return FALSE;
+	gboolean refused = flis_lock_refuses_op(flis_layer_get_by_id(op->target_id), desc);
+	for (guint i = 0; !refused && op->extra_ids && i < op->extra_ids->len; i++)
+		refused = flis_lock_refuses_op(flis_layer_get_by_id(
+				g_array_index(op->extra_ids, gint, i)), desc);
+	flis_stack_reader_unlock();
+	return refused;
 }
 
 static void dispatch_op(struct op_payload *op, const char *desc,
@@ -4883,10 +4998,13 @@ static void on_group_expander_clicked(GtkButton *btn, gpointer u) {
 	(void)btn;
 	if (g_panel && g_panel->refreshing) return;
 	const gint gid = GPOINTER_TO_INT(u);
+	if (!stack_trylock_or_tell()) return;
 	flis_group_t *grp = flis_group_get_by_id(gid);
-	if (!grp) return;
-	grp->collapsed = !grp->collapsed;
-	refresh_panel();
+	if (grp)
+		grp->collapsed = !grp->collapsed;   /* used by this thread only */
+	flis_stack_reader_unlock();
+	if (grp)
+		refresh_panel();
 }
 
 static gboolean show_active_layer_row(gpointer p) {
@@ -4896,31 +5014,29 @@ static gboolean show_active_layer_row(gpointer p) {
 	return G_SOURCE_REMOVE;
 }
 
-static void on_selection_changed(GtkSelectionModel *sel, guint pos, guint nitems, gpointer u) {
-	(void)sel; (void)pos; (void)nitems; (void)u;
-	if (g_panel && g_panel->refreshing) return;
-	flis_layer_t *wanted = current_selected_layer();
-	if (wanted && wanted != flis_active_layer() && processing_script_refuses(_("Selecting another layer"))) {
+/* Make what the panel shows, and the active layer, follow the selection.  FALSE
+ * if the layers are in use: to be called again. */
+static gboolean follow_selection(void) {
+	if (!flis_stack_reader_trylock())
+		return FALSE;
+	struct panel_sel s;
+	panel_selection_read(&s);
+	flis_stack_reader_unlock();
+	const gboolean other_layer = s.kind == FLIS_ROW_KIND_LAYER && !s.is_active;
+	if (other_layer && processing_script_refuses(_("Selecting another layer"))) {
 		g_idle_add(show_active_layer_row, NULL);
-		return;
+		panel_sel_clear(&s);
+		return TRUE;
 	}
-	/* An opacity edit still settling belongs to the outgoing item:
-	 * commit it now rather than lose it. */
-	opacity_commit(TRUE);
 	/* Several rows selected: single-target state reads as "nothing",
 	 * multi-aware flows read the whole set via panel_selected_layer_ids.
-	 * The sole-row accessors below return NULL in this case already; the
-	 * explicit kind marker is what the worker guard and Move-to-group
+	 * The explicit kind marker is what the worker guard and Move-to-group
 	 * check. */
-	const gboolean multi = panel_selected_count() > 1;
-	flis_layer_t *lay = current_selected_layer();
-	flis_group_t *grp = current_selected_group();
-	if (multi)    { g_panel->selected_kind = FLIS_SEL_MULTI;      g_panel->selected_item_id = 0; }
-	else if (lay) { g_panel->selected_kind = FLIS_ROW_KIND_LAYER; g_panel->selected_item_id = lay->item_id; }
-	else if (grp) { g_panel->selected_kind = FLIS_ROW_KIND_GROUP; g_panel->selected_item_id = grp->item_id; }
-	else          { g_panel->selected_kind = -1;                  g_panel->selected_item_id = 0; }
-	sync_property_widgets(lay);
-	update_toolbar_sensitivity();   /* re-enable Remove/Duplicate/etc. */
+	g_panel->selected_kind = panel_selected_count() > 1 ? FLIS_SEL_MULTI : s.kind;
+	g_panel->selected_item_id = s.item_id;
+	sync_property_widgets(&s);
+	update_toolbar_sensitivity(&s);   /* re-enable Remove/Duplicate/etc. */
+	panel_sel_clear(&s);
 	/* The colour-calibration menu items follow the panel selection (a
 	 * colour group widens their sensitivity); a group selection changes
 	 * no active layer, so refresh the action state explicitly. */
@@ -4932,13 +5048,13 @@ static void on_selection_changed(GtkSelectionModel *sel, guint pos, guint nitems
 	 * Composite cache is intentionally NOT rebuilt; the display still
 	 * shows the composite, so the active-layer switch is invisible
 	 * on screen until a tool touches gfit. */
-	if (lay && com.uniq) {
-		gint index = 0;
-		gboolean found = FALSE;
-		for (GSList *l = com.uniq->layers; l; l = l->next, index++) {
-			if ((flis_layer_t *)l->data == lay) { found = TRUE; break; }
-		}
-		if (found && index != com.uniq->active_layer) {
+	if (other_layer) {
+		if (!flis_stack_reader_trylock())
+			return FALSE;
+		const flis_layer_t *lay = flis_layer_get_by_id(s.item_id);
+		const gint index = lay ? flis_layer_get_index(lay) : -1;
+		flis_stack_reader_unlock();
+		if (index >= 0) {
 			/* Preview/ROI-coherent switch: reverts a live preview on
 			 * the outgoing layer and re-arms it on this one, and
 			 * refreshes the ROI pixel cache (see
@@ -4951,6 +5067,39 @@ static void on_selection_changed(GtkSelectionModel *sel, guint pos, guint nitems
 			refresh_panel();
 		}
 	}
+	/* An opacity edit still settling belongs to the outgoing item: commit it
+	 * now rather than lose it.  Last, because it starts an operation that
+	 * needs the layers for itself. */
+	opacity_commit(TRUE);
+	return TRUE;
+}
+
+/* A selection waits here for an operation on the layers, which is short in most
+ * cases: that of a click just before.  After a second the user is told. */
+#define SELECT_RETRY_MS 50
+static int select_tries = 0;
+
+static gboolean select_retry(gpointer u) {
+	(void)u;
+	if (!follow_selection()) {
+		if (++select_tries < 1000 / SELECT_RETRY_MS)
+			return G_SOURCE_CONTINUE;
+		tell_layers_in_use();
+		refresh_panel_later();   /* selects the active layer again */
+	}
+	select_source = 0;
+	return G_SOURCE_REMOVE;
+}
+
+static void on_selection_changed(GtkSelectionModel *sel, guint pos, guint nitems, gpointer u) {
+	(void)sel; (void)pos; (void)nitems; (void)u;
+	if (g_panel && g_panel->refreshing) return;
+	select_tries = 0;
+	if (follow_selection())
+		return;
+	opacity_commit(TRUE);   /* waits too, with the item that it is for */
+	if (!select_source)
+		select_source = g_timeout_add(SELECT_RETRY_MS, select_retry, NULL);
 }
 
 /* Property handlers */
@@ -4979,15 +5128,8 @@ static gboolean on_name_key_pressed(GtkEventControllerKey *c, guint keyval,
                                     guint keycode, GdkModifierType state, gpointer u) {
 	(void)c; (void)keycode; (void)state; (void)u;
 	if (keyval != GDK_KEY_Escape || !g_panel) return FALSE;
-	const char *cur = NULL;
-	if (g_panel->selected_kind == FLIS_ROW_KIND_GROUP) {
-		flis_group_t *grp = flis_group_get_by_id(g_panel->selected_item_id);
-		cur = grp ? grp->name : NULL;
-	} else if (g_panel->selected_kind == FLIS_ROW_KIND_LAYER) {
-		flis_layer_t *lay = flis_layer_get_by_id(g_panel->selected_item_id);
-		cur = lay ? lay->layer_name : NULL;
-	}
-	gtk_editable_set_text(GTK_EDITABLE(g_panel->name_entry), cur ? cur : "");
+	gtk_editable_set_text(GTK_EDITABLE(g_panel->name_entry),
+	                      g_panel->name_shown ? g_panel->name_shown : "");
 	gtk_widget_grab_focus(g_panel->list_view);
 	return TRUE;
 }
@@ -5005,18 +5147,11 @@ static void on_name_activate(GtkEntry *e, gpointer u) {
 	/* Skip no-op renames — this also runs from the focus-leave
 	 * controller, which fires on every focus change. */
 	const char *txt = gtk_editable_get_text(GTK_EDITABLE(e));
-	const char *cur = NULL;
-	if (g_panel->selected_kind == FLIS_ROW_KIND_GROUP) {
-		flis_group_t *grp = flis_group_get_by_id(g_panel->selected_item_id);
-		cur = grp ? grp->name : NULL;
-	} else {
-		flis_layer_t *lay = flis_layer_get_by_id(g_panel->selected_item_id);
-		cur = lay ? lay->layer_name : NULL;
-	}
-	if (!g_strcmp0(txt, cur ? cur : ""))
+	const char *cur = g_panel->name_shown ? g_panel->name_shown : "";
+	if (!strcmp(txt, cur))
 		return;
 	if (flis_name_refused(txt)) {
-		gtk_editable_set_text(GTK_EDITABLE(e), cur ? cur : "");
+		gtk_editable_set_text(GTK_EDITABLE(e), cur);
 		return;
 	}
 	struct op_payload *op = g_new0(struct op_payload, 1);
@@ -5024,7 +5159,10 @@ static void on_name_activate(GtkEntry *e, gpointer u) {
 	op->target_id = g_panel->selected_item_id;
 	op->kind = (g_panel->selected_kind == FLIS_ROW_KIND_GROUP)
 	             ? OP_GROUP_SET_NAME : OP_SET_NAME;
-	op->str_v = g_strdup(gtk_editable_get_text(GTK_EDITABLE(e)));
+	op->str_v = g_strdup(txt);
+	/* the focus can leave before the panel is refreshed: not again then */
+	g_free(g_panel->name_shown);
+	g_panel->name_shown = g_strdup(txt);
 	dispatch_op(op,
 		(g_panel->selected_kind == FLIS_ROW_KIND_GROUP) ? _("Group name") : _("Layer name"),
 		FLIS_INV_LAYER_PROPS);
@@ -5099,7 +5237,19 @@ static struct {
 	gint     id;
 	gboolean is_group;
 	gfloat   start;      /* property value before the edit, for the undo snapshot */
-} opacity_edit = { 0, FALSE, 0.0f };
+	gfloat   last;       /* the value that is shown */
+} opacity_edit = { 0, FALSE, 0.0f, 0.0f };
+
+/* The opacity of the layer or group @id, or NULL.  The caller has the stack lock.
+ * Only this thread and the operations, which have the writer lock, change it. */
+static gfloat *opacity_of(gint id, gboolean is_group) {
+	if (is_group) {
+		flis_group_t *grp = flis_group_get_by_id(id);
+		return grp ? &grp->opacity : NULL;
+	}
+	flis_layer_t *lay = flis_layer_get_by_id(id);
+	return lay ? &lay->opacity : NULL;
+}
 
 /* A multi-selection has no live preview; this marks that the widget value
  * is waiting to be applied to every selected layer. */
@@ -5126,20 +5276,16 @@ struct opacity_apply {
 
 static gboolean opacity_apply_cb(gpointer p) {
 	struct opacity_apply *a = (struct opacity_apply *)p;
-	if (processing_is_job_active())
+	if (processing_is_job_active() || !flis_stack_reader_trylock())
 		return G_SOURCE_CONTINUE;   /* worker busy: retry, don't drop */
 	/* Restore the pre-edit value so the worker-side undo snapshot
 	 * records it; the worker re-applies the final value under the
 	 * stack lock. */
-	if (a->is_group) {
-		flis_group_t *grp = flis_group_get_by_id(a->id);
-		if (!grp) goto DONE;
-		grp->opacity = a->start;
-	} else {
-		flis_layer_t *lay = flis_layer_get_by_id(a->id);
-		if (!lay) goto DONE;
-		lay->opacity = a->start;
-	}
+	gfloat *opacity = opacity_of(a->id, a->is_group);
+	if (opacity)
+		*opacity = a->start;
+	flis_stack_reader_unlock();
+	if (!opacity) goto DONE;
 	struct op_payload *op = g_new0(struct op_payload, 1);
 	op->destroy_fn = op_payload_free;
 	op->target_id = a->id;
@@ -5174,15 +5320,13 @@ static void opacity_commit(gboolean selection_moved) {
 		return;
 	}
 	if (opacity_edit.id == 0) return;
-	gfloat final_v;
-	if (opacity_edit.is_group) {
-		flis_group_t *grp = flis_group_get_by_id(opacity_edit.id);
-		if (!grp) { opacity_edit_clear(); return; }
-		final_v = grp->opacity;
-	} else {
-		flis_layer_t *lay = flis_layer_get_by_id(opacity_edit.id);
-		if (!lay) { opacity_edit_clear(); return; }
-		final_v = lay->opacity;
+	gfloat final_v = opacity_edit.last;
+	if (flis_stack_reader_trylock()) {
+		const gfloat *opacity = opacity_of(opacity_edit.id, opacity_edit.is_group);
+		if (opacity)
+			final_v = *opacity;
+		flis_stack_reader_unlock();
+		if (!opacity) { opacity_edit_clear(); return; }
 	}
 	if (final_v == opacity_edit.start) {
 		opacity_edit_clear();
@@ -5239,6 +5383,54 @@ static gboolean on_opacity_scale_event(GtkEventControllerLegacy *c, GdkEvent *ev
 	return GDK_EVENT_PROPAGATE;   /* observe only: the scale handles it */
 }
 
+/* A value that waits until the layers are free */
+static struct {
+	gint     id;
+	gboolean is_group;
+	gfloat   value;
+	guint    source;
+} opacity_wanted = { 0, FALSE, 0.0f, 0 };
+
+/* Show the opacity @v and begin or continue the edit.  FALSE if the layers are in
+ * use: to be called again. */
+static gboolean opacity_preview(gint id, gboolean is_group, gfloat v) {
+	/* Shouldn't happen (a selection change commits first), but never let
+	 * an edit of one item adopt another item's start value. */
+	if (opacity_edit.id != 0 &&
+	    (opacity_edit.id != id || opacity_edit.is_group != is_group))
+		opacity_commit(TRUE);
+
+	if (!flis_stack_reader_trylock())
+		return FALSE;
+	gfloat *opacity = opacity_of(id, is_group);
+	const gboolean found = opacity != NULL;
+	if (found) {
+		if (opacity_edit.id == 0)
+			opacity_edit.start = *opacity;
+		*opacity = v;
+	}
+	flis_stack_reader_unlock();
+	if (!found)
+		return TRUE;
+	opacity_edit.id = id;
+	opacity_edit.is_group = is_group;
+	opacity_edit.last = v;
+	gui_iface.flis_display_invalidate(FLIS_INV_LAYER_PROPS, id);
+	flis_drag_tick_refresh();
+	opacity_commit_schedule(OPACITY_COMMIT_DELAY_MS);
+	return TRUE;
+}
+
+static gboolean opacity_retry(gpointer u) {
+	(void)u;
+	if (processing_script_refuses(_("Changing the opacity")))
+		flis_gui_update_from_idle();
+	else if (!opacity_preview(opacity_wanted.id, opacity_wanted.is_group, opacity_wanted.value))
+		return G_SOURCE_CONTINUE;
+	opacity_wanted.source = 0;
+	return G_SOURCE_REMOVE;
+}
+
 static void on_opacity_changed(GtkAdjustment *adj, gpointer u) {
 	(void)u;
 	if (!g_panel || g_panel->refreshing) return;
@@ -5264,30 +5456,13 @@ static void on_opacity_changed(GtkAdjustment *adj, gpointer u) {
 	const gint id = g_panel->selected_item_id;
 	const gfloat v = (gfloat)(gtk_adjustment_get_value(adj) / 100.0);
 
-	/* Shouldn't happen (a selection change commits first), but never let
-	 * an edit of one item adopt another item's start value. */
-	if (opacity_edit.id != 0 &&
-	    (opacity_edit.id != id || opacity_edit.is_group != is_group))
-		opacity_commit(TRUE);
-
-	if (is_group) {
-		flis_group_t *grp = flis_group_get_by_id(id);
-		if (!grp) return;
-		if (opacity_edit.id == 0)
-			opacity_edit.start = grp->opacity;
-		grp->opacity = v;
-	} else {
-		flis_layer_t *lay = flis_layer_get_by_id(id);
-		if (!lay) return;
-		if (opacity_edit.id == 0)
-			opacity_edit.start = lay->opacity;
-		lay->opacity = v;
-	}
-	opacity_edit.id = id;
-	opacity_edit.is_group = is_group;
-	gui_iface.flis_display_invalidate(FLIS_INV_LAYER_PROPS, id);
-	flis_drag_tick_refresh();
-	opacity_commit_schedule(OPACITY_COMMIT_DELAY_MS);
+	if (!opacity_wanted.source && opacity_preview(id, is_group, v))
+		return;
+	opacity_wanted.id = id;
+	opacity_wanted.is_group = is_group;
+	opacity_wanted.value = v;
+	if (!opacity_wanted.source)
+		opacity_wanted.source = g_timeout_add(50, opacity_retry, NULL);
 }
 
 static void on_tint_check_toggled(GtkCheckButton *btn, gpointer u) {
@@ -5404,17 +5579,20 @@ static void on_remove_confirm_resp(GObject *src, GAsyncResult *res, gpointer ud)
 
 static void on_remove_clicked(GtkButton *b, gpointer u) {
 	(void)b; (void)u;
-	flis_layer_t *lay = current_selected_layer();
-	if (!lay) {
+	struct panel_sel s;
+	if (!panel_selection(&s)) return;
+	if (s.kind != FLIS_ROW_KIND_LAYER) {
+		panel_sel_clear(&s);
 		/* A group header is selected: Remove means "delete this group",
 		 * which has its own keep-or-delete-the-members question. */
-		if (current_selected_group())
+		if (s.kind == FLIS_ROW_KIND_GROUP)
 			on_ctx_delete_group(NULL, NULL, NULL);
 		return;
 	}
 	GtkAlertDialog *ad = gtk_alert_dialog_new(
 		_("Remove layer '%s'?"),
-		lay->layer_name ? lay->layer_name : _("(unnamed)"));
+		s.name ? s.name : _("(unnamed)"));
+	panel_sel_clear(&s);
 	gtk_alert_dialog_set_detail(ad,
 		_("This action cannot be undone.  The layer's pixel data and "
 		  "mask will be discarded."));
@@ -5424,18 +5602,21 @@ static void on_remove_clicked(GtkButton *b, gpointer u) {
 	gtk_alert_dialog_set_cancel_button(ad, 1);
 	gtk_alert_dialog_choose(ad,
 		g_panel ? GTK_WINDOW(g_panel->window) : NULL,
-		NULL, on_remove_confirm_resp, GINT_TO_POINTER(lay->item_id));
+		NULL, on_remove_confirm_resp, GINT_TO_POINTER(s.item_id));
 	g_object_unref(ad);
 }
 static void duplicate_selected(gboolean linked) {
-	flis_layer_t *lay = current_selected_layer();
+	struct panel_sel s;
+	if (!panel_selection(&s)) return;
+	panel_sel_clear(&s);
+	const gboolean is_layer = s.kind == FLIS_ROW_KIND_LAYER;
 	/* No layer, but a loaded plain image: the row on screen is that image,
 	 * and target_id 0 tells the hook to promote it and duplicate the result. */
-	if (!lay && !(com.uniq && gfit && !is_current_image_flis()))
+	if (!is_layer && !(com.uniq && gfit && !is_current_image_flis()))
 		return;
 	struct op_payload *op = g_new0(struct op_payload, 1);
 	op->destroy_fn = op_payload_free;
-	op->target_id = lay ? lay->item_id : 0;
+	op->target_id = is_layer ? s.item_id : 0;
 	op->kind = OP_LAYER_DUPLICATE;
 	op->bool_v = linked;
 	dispatch_op(op, _("Duplicate layer"), FLIS_INV_ALL);
@@ -5452,12 +5633,14 @@ static void on_ctx_duplicate_linked(GSimpleAction *a, GVariant *v, gpointer u) {
 	duplicate_selected(TRUE);
 }
 static void on_ctx_unlink(GSimpleAction *a, GVariant *v, gpointer u) {
-	flis_layer_t *lay = current_selected_layer();
-	if (!lay)
+	struct panel_sel s;
+	if (!panel_selection(&s)) return;
+	panel_sel_clear(&s);
+	if (s.kind != FLIS_ROW_KIND_LAYER)
 		return;
 	struct op_payload *op = g_new0(struct op_payload, 1);
 	op->destroy_fn = op_payload_free;
-	op->target_id = lay->item_id;
+	op->target_id = s.item_id;
 	op->kind = OP_LAYER_UNLINK;
 	dispatch_op(op, _("Separate from source"), FLIS_INV_STACK);
 }
@@ -5503,8 +5686,13 @@ static void on_drag_toggled(GtkToggleButton *b, gpointer u) {
  * immediate visual neighbour as target.  The buttons change the order, never
  * the group: a member stays among the members, and any other layer goes past a
  * whole group. */
-static void move_relative(flis_layer_t *lay, gboolean direction_up) {
-	if (!lay || !com.uniq) return;
+static void move_relative(gint layer_id, gboolean direction_up) {
+	if (!stack_trylock_or_tell()) return;
+	const flis_layer_t *lay = flis_layer_get_by_id(layer_id);
+	if (!lay) {
+		flis_stack_reader_unlock();
+		return;
+	}
 	flis_layer_t *neighbour = NULL;
 	for (GSList *l = com.uniq->layers; l; l = l->next) {
 		flis_layer_t *cand = (flis_layer_t *)l->data;
@@ -5521,12 +5709,16 @@ static void move_relative(flis_layer_t *lay, gboolean direction_up) {
 				neighbour = cand;
 		}
 	}
-	if (!neighbour) return;  /* already at the top/bottom of the visual list */
+	if (!neighbour) {  /* already at the top/bottom of the visual list */
+		flis_stack_reader_unlock();
+		return;
+	}
 	if (neighbour->group_id != lay->group_id) {
 		if (lay->group_id) {
 			siril_log_message(_("Layer '%s' is already at the %s of its group\n"),
 			                  lay->layer_name ? lay->layer_name : "?",
 			                  direction_up ? _("top") : _("bottom"));
+			flis_stack_reader_unlock();
 			return;
 		}
 		/* the far end of the group; other layers may be between its members */
@@ -5538,25 +5730,28 @@ static void move_relative(flis_layer_t *lay, gboolean direction_up) {
 				neighbour = cand;
 		}
 	}
+	const gint neighbour_id = neighbour->item_id;
+	const gboolean in_group = lay->group_id != 0;
+	flis_stack_reader_unlock();
 
 	struct flis_reorder_args *payload = calloc(1, sizeof(*payload));
 	payload->destroy_fn  = flis_reorder_args_free;
-	payload->target_id   = neighbour->item_id;
+	payload->target_id   = neighbour_id;
 	payload->place_above = direction_up;
-	payload->force_ungroup = !lay->group_id;
+	payload->force_ungroup = !in_group;
 	struct generic_layer_args *args = calloc(1, sizeof(*args));
 	args->layer_hook         = flis_reorder_hook;
 	args->user               = payload;
 	args->description        = g_strdup(direction_up ? _("Move layer up")
 	                                                  : _("Move layer down"));
 	args->invalidate_flags   = FLIS_INV_STACK;
-	args->invalidate_item_id = lay->item_id;
+	args->invalidate_item_id = layer_id;
 	if (!start_in_new_thread(generic_layer_worker, args))
 		free_generic_layer_args(args);   /* busy refusal: nothing ran */
 }
 
 /* Dispatch a "move group as a whole" op via flis_group_reorder_hook. */
-static void move_group_relative(flis_group_t *grp, gboolean direction_up) {
+static void move_group_relative(gint group_id, gboolean direction_up) {
 	struct flis_group_reorder_args *payload = calloc(1, sizeof(*payload));
 	payload->destroy_fn   = flis_group_reorder_args_free;
 	payload->direction_up = direction_up;
@@ -5566,24 +5761,28 @@ static void move_group_relative(flis_group_t *grp, gboolean direction_up) {
 	args->description        = g_strdup(direction_up ? _("Move group up")
 	                                                  : _("Move group down"));
 	args->invalidate_flags   = FLIS_INV_STACK;
-	args->invalidate_item_id = grp->item_id;
+	args->invalidate_item_id = group_id;
 	if (!start_in_new_thread(generic_layer_worker, args))
 		free_generic_layer_args(args);   /* busy refusal: nothing ran */
 }
 
+static void move_selected(gboolean direction_up) {
+	struct panel_sel s;
+	if (!panel_selection(&s)) return;
+	panel_sel_clear(&s);
+	if (s.kind == FLIS_ROW_KIND_LAYER)
+		move_relative(s.item_id, direction_up);
+	else if (s.kind == FLIS_ROW_KIND_GROUP)
+		move_group_relative(s.item_id, direction_up);
+}
+
 static void on_move_up_clicked(GtkButton *b, gpointer u) {
 	(void)b; (void)u;
-	flis_layer_t *lay = current_selected_layer();
-	if (lay) { move_relative(lay, TRUE); return; }
-	flis_group_t *grp = current_selected_group();
-	if (grp) { move_group_relative(grp, TRUE); }
+	move_selected(TRUE);
 }
 static void on_move_down_clicked(GtkButton *b, gpointer u) {
 	(void)b; (void)u;
-	flis_layer_t *lay = current_selected_layer();
-	if (lay) { move_relative(lay, FALSE); return; }
-	flis_group_t *grp = current_selected_group();
-	if (grp) { move_group_relative(grp, FALSE); }
+	move_selected(FALSE);
 }
 /* Mask sub-frame handlers (slice 2).
  *
@@ -5595,13 +5794,13 @@ static void on_move_down_clicked(GtkButton *b, gpointer u) {
  * Both worker dispatches mirror the flis_setmask / flis_clearmask
  * commands' args so panel and CLI paths produce identical state. */
 
-static void dispatch_clearmask(flis_layer_t *lay) {
+static void dispatch_clearmask(gint layer_id) {
 	struct generic_layer_args *args = calloc(1, sizeof(*args));
 	args->layer_hook         = flis_clearmask_hook;
 	args->description        = g_strdup(_("Remove layer mask"));
 	args->updates_lmask      = TRUE;
 	args->invalidate_flags   = FLIS_INV_LAYER_PIXELS;
-	args->invalidate_item_id = lay->item_id;
+	args->invalidate_item_id = layer_id;
 	if (!start_in_new_thread(generic_layer_worker, args))
 		free_generic_layer_args(args);   /* busy refusal: nothing ran */
 }
@@ -5629,25 +5828,29 @@ static void flis_set_mask_from_path(gint target_id, gchar *path) {
 
 static void on_mask_status_clicked(GtkButton *b, gpointer u) {
 	(void)b; (void)u;
-	flis_layer_t *lay = current_selected_layer();
-	if (!lay || !lay->lmask) return;
+	struct panel_sel s;
+	if (!panel_selection(&s)) return;
+	panel_sel_clear(&s);
+	if (s.kind != FLIS_ROW_KIND_LAYER || !s.has_lmask) return;
 	/* Dispatch through the worker like every other mutation: undo
 	 * (lmask_active is part of the props snapshot), the stack writer
 	 * lock, and invalidation all come from the shared path. */
 	struct op_payload *op = g_new0(struct op_payload, 1);
 	op->destroy_fn = op_payload_free;
-	op->target_id  = lay->item_id;
+	op->target_id  = s.item_id;
 	op->kind       = OP_SET_LMASK_ACTIVE;
-	op->bool_v     = !lay->lmask_active;
+	op->bool_v     = !s.lmask_active;
 	dispatch_op(op, _("Layer mask active"), FLIS_INV_LAYER_PIXELS);
 }
 
 static void on_mask_toggle_clicked(GtkButton *b, gpointer u) {
 	(void)b; (void)u;
-	flis_layer_t *lay = current_selected_layer();
-	if (!lay) return;
-	if (lay->lmask) {
-		dispatch_clearmask(lay);
+	struct panel_sel s;
+	if (!panel_selection(&s)) return;
+	panel_sel_clear(&s);
+	if (s.kind != FLIS_ROW_KIND_LAYER) return;
+	if (s.has_lmask) {
+		dispatch_clearmask(s.item_id);
 		return;
 	}
 	/* A mask is an image too, and picking the wrong one is easy without the
@@ -5661,7 +5864,7 @@ static void on_mask_toggle_clicked(GtkButton *b, gpointer u) {
 	if (com.wd && *com.wd)
 		siril_file_browser_set_initial_folder(fb, com.wd);
 	if (siril_file_browser_run(fb) == GTK_RESPONSE_ACCEPT)
-		flis_set_mask_from_path(lay->item_id, siril_file_browser_get_path(fb));
+		flis_set_mask_from_path(s.item_id, siril_file_browser_get_path(fb));
 }
 
 /* Mask Move dialog — same shape as Move-to-group: small modal with a
@@ -5713,12 +5916,38 @@ static void on_move_mask_cancel(GtkButton *btn, gpointer ud) {
 	g_free(ctx);
 }
 
+/* The names and ids of @layers without the layer @except, for a list to choose
+ * from.  The caller has the stack lock and frees both. */
+static void copy_names_and_ids(GSList *layers, gint except, GStrv *names, GArray **ids) {
+	GPtrArray *strings = g_ptr_array_new();
+	*ids = g_array_new(FALSE, FALSE, sizeof(gint));
+	for (GSList *l = layers; l; l = l->next) {
+		const flis_layer_t *lay = (const flis_layer_t *)l->data;
+		if (!lay || lay->item_id == except) continue;
+		g_ptr_array_add(strings, g_strdup(lay->layer_name ? lay->layer_name : _("(unnamed)")));
+		g_array_append_val(*ids, lay->item_id);
+	}
+	g_ptr_array_add(strings, NULL);
+	*names = (GStrv)g_ptr_array_free(strings, FALSE);
+}
+
 static void on_mask_move_clicked(GtkButton *b, gpointer u) {
 	(void)b; (void)u;
-	flis_layer_t *src = current_selected_layer();
-	if (!src) return;
-	if (!src->lmask) {
-		siril_log_message(_("FLIS: Move mask — selected layer has no mask\n"));
+	if (!stack_trylock_or_tell()) return;
+	struct panel_sel s;
+	panel_selection_read(&s);
+	/* Size mismatch can be enforced at dispatch time but show all
+	 * candidates so the user knows which to fix sizes for. */
+	GStrv names = NULL;
+	GArray *to_ids = NULL;
+	copy_names_and_ids(com.uniq ? com.uniq->layers : NULL, s.item_id, &names, &to_ids);
+	flis_stack_reader_unlock();
+	if (s.kind != FLIS_ROW_KIND_LAYER || !s.has_lmask) {
+		if (s.kind == FLIS_ROW_KIND_LAYER)
+			siril_log_message(_("FLIS: Move mask — selected layer has no mask\n"));
+		g_strfreev(names);
+		g_array_unref(to_ids);
+		panel_sel_clear(&s);
 		return;
 	}
 
@@ -5737,22 +5966,15 @@ static void on_mask_move_clicked(GtkButton *b, gpointer u) {
 	gtk_window_set_child(GTK_WINDOW(dialog), box);
 
 	gchar *prompt = g_strdup_printf(_("Move mask of '%s' to:"),
-		src->layer_name ? src->layer_name : "");
+		s.name ? s.name : "");
+	panel_sel_clear(&s);
 	GtkWidget *label = gtk_label_new(prompt);
 	g_free(prompt);
 	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
 	gtk_box_append(GTK_BOX(box), label);
 
-	GtkStringList *items = gtk_string_list_new(NULL);
-	GArray *to_ids = g_array_new(FALSE, FALSE, sizeof(gint));
-	for (GSList *l = com.uniq ? com.uniq->layers : NULL; l; l = l->next) {
-		flis_layer_t *cand = (flis_layer_t *)l->data;
-		if (!cand || cand == src) continue;     /* skip self */
-		/* Size mismatch can be enforced at dispatch time but show all
-		 * candidates so the user knows which to fix sizes for. */
-		gtk_string_list_append(items, cand->layer_name ? cand->layer_name : _("(unnamed)"));
-		g_array_append_val(to_ids, cand->item_id);
-	}
+	GtkStringList *items = gtk_string_list_new((const char * const *)names);
+	g_strfreev(names);
 	if (to_ids->len == 0) {
 		GtkWidget *no_targets = gtk_label_new(_("(no other layers available)"));
 		gtk_widget_add_css_class(no_targets, "dim-label");
@@ -5783,7 +6005,7 @@ static void on_mask_move_clicked(GtkButton *b, gpointer u) {
 	struct move_mask_ctx *ctx = g_new0(struct move_mask_ctx, 1);
 	ctx->dialog   = dialog;
 	ctx->dropdown = dd;
-	ctx->from_id  = src->item_id;
+	ctx->from_id  = s.item_id;
 	ctx->to_ids   = to_ids;
 	g_signal_connect(ok,     "clicked", G_CALLBACK(on_move_mask_ok),     ctx);
 	g_signal_connect(cancel, "clicked", G_CALLBACK(on_move_mask_cancel), ctx);
@@ -5831,14 +6053,43 @@ static const char *merge_warning(gboolean changes) {
 	                   "Flattening the image does not change the picture.") : "";
 }
 
+/* TRUE, with a message, if an operation is running or a script has the image */
+static gboolean merge_refused_as_busy(const char *what) {
+	if (processing_script_refuses(what))
+		return TRUE;
+	if (!processing_is_job_active() && !processing_is_reserved_for_replay())
+		return FALSE;
+	PRINT_ANOTHER_THREAD_RUNNING;
+	return TRUE;
+}
+
+/* The question before a merge.  What it says about the layers has to be true still
+ * when it is answered: an operation meanwhile refuses the merge, even if it has ended. */
+static gboolean merge_confirmed(const char *what, gchar *title, gchar *msg, gchar *button) {
+	const gint uses = processing_use_count();
+	if (!siril_confirm_dialog(title, msg, button) || merge_refused_as_busy(what))
+		return FALSE;
+	if (uses == processing_use_count())
+		return TRUE;
+	siril_log_warning(_("%s: another operation has used the image in the meantime, try again\n"), what);
+	return FALSE;
+}
+
 static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
 	(void)a; (void)v; (void)u;
+	if (merge_refused_as_busy(_("Merging layers")))
+		return;
+	if (!stack_trylock_or_tell())
+		return;
+	struct panel_sel s;
+	panel_selection_read(&s);
+	/* only compared with those in the image if they are gone when they are used */
+	flis_layer_t *lay = current_selected_layer();
 	flis_group_t *grp = current_selected_group();
+	flis_stack_reader_unlock();
 	if (grp) {
-		GSList *members_tmp = flis_group_get_layers(grp);
-		guint n_members = g_slist_length(members_tmp);
-		g_slist_free(members_tmp);
-		if (n_members < 2) {
+		if (s.n_members < 2) {
+			panel_sel_clear(&s);
 			siril_log_message(
 			    _("FLIS: Merge Down on group — group has fewer than 2 "
 			      "members; nothing to merge\n"));
@@ -5848,9 +6099,10 @@ static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
 		    "Merge all %u layers in group '%s' into the bottom-most "
 		    "member and remove the group?\n\n"
 		    "Undo for the merged layers is purged.%s"),
-		    n_members, grp->name ? grp->name : "?",
+		    s.n_members, s.name ? s.name : "?",
 		    merge_warning(flis_group_merge_changes_picture(grp)));
-		gboolean ok = siril_confirm_dialog(_("Merge Group"), msg, _("Merge"));
+		panel_sel_clear(&s);
+		gboolean ok = merge_confirmed(_("Merging layers"), _("Merge Group"), msg, _("Merge"));
 		g_free(msg);
 		if (!ok) return;
 		struct generic_layer_args *args = calloc(1, sizeof(*args));
@@ -5858,7 +6110,7 @@ static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
 		args->layer_hook = op_merge_group_hook;
 		args->description = g_strdup(_("Merge group"));
 		args->invalidate_flags   = FLIS_INV_ALL;
-		args->invalidate_item_id = grp->item_id;
+		args->invalidate_item_id = s.item_id;
 		if (start_in_new_thread(generic_layer_worker, args)) {
 			/* The group row is about to disappear; select the merge
 			 * RESULT (left active by the hook) instead. */
@@ -5869,7 +6121,7 @@ static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
 		return;
 	}
 
-	flis_layer_t *lay = current_selected_layer();
+	panel_sel_clear(&s);
 	if (!lay) {
 		siril_log_message(_("FLIS: Merge Down — no layer or group selected\n"));
 		return;
@@ -5877,7 +6129,7 @@ static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
 	gchar *msg = g_strconcat(_("Merge the active layer into the one beneath it?\n\n"
 	                           "Undo for both layers is purged after the merge."),
 	                         merge_warning(flis_merge_changes_picture(lay)), NULL);
-	const gboolean ok = siril_confirm_dialog(_("Merge Down"), msg, _("Merge"));
+	const gboolean ok = merge_confirmed(_("Merging layers"), _("Merge Down"), msg, _("Merge"));
 	g_free(msg);
 	if (!ok) return;
 	struct generic_layer_args *args = calloc(1, sizeof(*args));
@@ -5885,7 +6137,7 @@ static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
 	args->layer_hook = op_merge_down_hook;
 	args->description = g_strdup(_("Merge Down"));
 	args->invalidate_flags   = FLIS_INV_ALL;
-	args->invalidate_item_id = lay->item_id;
+	args->invalidate_item_id = s.item_id;
 	if (start_in_new_thread(generic_layer_worker, args)) {
 		/* The merged-away row disappears; select the surviving layer
 		 * (left active by the hook). */
@@ -5949,8 +6201,10 @@ static void on_delete_group_just_remove(GtkButton *btn, gpointer ud) {
 static void on_delete_group_with_members(GtkButton *btn, gpointer ud) {
 	(void)btn;
 	struct delete_group_ctx *ctx = ud;
+	if (!stack_trylock_or_tell()) return;  /* keep the chooser dialog open */
 	flis_group_t *grp = flis_group_get_by_id(ctx->group_id);
 	GSList *members = grp ? flis_group_get_layers(grp) : NULL;
+	flis_stack_reader_unlock();   /* only the number is used */
 	guint n_members = g_slist_length(members);
 	g_slist_free(members);
 	if (n_members > 0) {
@@ -5976,15 +6230,17 @@ static void on_delete_group_cancel(GtkButton *btn, gpointer ud) {
 
 static void on_ctx_delete_group(GSimpleAction *a, GVariant *v, gpointer u) {
 	(void)a; (void)v; (void)u;
-	flis_group_t *grp = current_selected_group();
-	if (!grp) {
+	struct panel_sel s;
+	if (!panel_selection(&s)) return;
+	if (s.kind != FLIS_ROW_KIND_GROUP) {
+		panel_sel_clear(&s);
 		siril_log_message(_("FLIS: Delete group — no group selected "
 		                    "(select a group header row first)\n"));
 		return;
 	}
 
 	struct delete_group_ctx *ctx = g_new0(struct delete_group_ctx, 1);
-	ctx->group_id = grp->item_id;
+	ctx->group_id = s.item_id;
 	ctx->dialog   = gtk_window_new();
 	gtk_window_set_title(GTK_WINDOW(ctx->dialog), _("Delete group"));
 	gtk_window_set_modal(GTK_WINDOW(ctx->dialog), TRUE);
@@ -6001,7 +6257,8 @@ static void on_ctx_delete_group(GSimpleAction *a, GVariant *v, gpointer u) {
 
 	gchar *prompt = g_strdup_printf(
 	    _("How should group '%s' be deleted?"),
-	    grp->name ? grp->name : "?");
+	    s.name ? s.name : "?");
+	panel_sel_clear(&s);
 	GtkWidget *label = gtk_label_new(prompt);
 	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
 	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
@@ -6046,8 +6303,10 @@ static void on_ctx_flatten(GSimpleAction *a, GVariant *v, gpointer u) {
 		siril_log_message(_("FLIS: Flatten — current image is not a FLIS\n"));
 		return;
 	}
+	if (merge_refused_as_busy(_("Flatten Image")))
+		return;
 	/* As destructive as Merge Down / Remove layer, which both confirm. */
-	if (!siril_confirm_dialog(
+	if (!merge_confirmed(_("Flatten Image"),
 	        _("Flatten Image"),
 	        _("Flatten all visible layers into a single layer?\n\n"
 	          "All other layers, masks and groups are removed, and the "
@@ -6140,11 +6399,29 @@ static void on_ctx_move_to_group(GSimpleAction *a, GVariant *v, gpointer u) {
 		g_array_unref(layer_ids);
 		return;
 	}
-	flis_layer_t *lay = flis_layer_get_by_id(g_array_index(layer_ids, gint, 0));
-	if (!lay) {
+	if (!stack_trylock_or_tell()) {
 		g_array_unref(layer_ids);
 		return;
 	}
+	const flis_layer_t *lay = flis_layer_get_by_id(g_array_index(layer_ids, gint, 0));
+	if (!lay) {
+		flis_stack_reader_unlock();
+		g_array_unref(layer_ids);
+		return;
+	}
+	gchar *layer_name = g_strdup(lay->layer_name ? lay->layer_name : "");
+	const gint layer_group = lay->group_id;
+	GPtrArray *group_names = g_ptr_array_new_with_free_func(g_free);
+	GArray *group_ids = g_array_new(FALSE, FALSE, sizeof(gint));
+	gint zero = 0;
+	g_array_append_val(group_ids, zero);
+	for (GSList *g = com.uniq ? com.uniq->groups : NULL; g; g = g->next) {
+		const flis_group_t *grp = (const flis_group_t *)g->data;
+		if (!grp) continue;
+		g_ptr_array_add(group_names, g_strdup(grp->name ? grp->name : _("(unnamed)")));
+		g_array_append_val(group_ids, grp->item_id);
+	}
+	flis_stack_reader_unlock();
 
 	GtkWidget *dialog = gtk_window_new();
 	gtk_window_set_title(GTK_WINDOW(dialog), layer_ids->len > 1
@@ -6164,7 +6441,8 @@ static void on_ctx_move_to_group(GSimpleAction *a, GVariant *v, gpointer u) {
 	gchar *prompt = layer_ids->len > 1
 		? g_strdup_printf(_("Move %u layers to:"), layer_ids->len)
 		: g_strdup_printf(_("Move layer '%s' to:"),
-			lay->layer_name ? lay->layer_name : "");
+			layer_name);
+	g_free(layer_name);
 	GtkWidget *label = gtk_label_new(prompt);
 	g_free(prompt);
 	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
@@ -6172,19 +6450,13 @@ static void on_ctx_move_to_group(GSimpleAction *a, GVariant *v, gpointer u) {
 
 	GtkStringList *items = gtk_string_list_new(NULL);
 	gtk_string_list_append(items, _("(none — remove from group)"));
-	GArray *group_ids = g_array_new(FALSE, FALSE, sizeof(gint));
-	gint zero = 0;
-	g_array_append_val(group_ids, zero);
-	for (GSList *g = com.uniq ? com.uniq->groups : NULL; g; g = g->next) {
-		flis_group_t *grp = (flis_group_t *)g->data;
-		if (!grp) continue;
-		gtk_string_list_append(items, grp->name ? grp->name : _("(unnamed)"));
-		g_array_append_val(group_ids, grp->item_id);
-	}
+	for (guint i = 0; i < group_names->len; i++)
+		gtk_string_list_append(items, g_ptr_array_index(group_names, i));
+	g_ptr_array_unref(group_names);
 	GtkWidget *dd = gtk_drop_down_new(G_LIST_MODEL(items), NULL);
 	/* Pre-select the layer's current group if any. */
 	for (guint i = 0; i < group_ids->len; i++) {
-		if (g_array_index(group_ids, gint, i) == lay->group_id) {
+		if (g_array_index(group_ids, gint, i) == layer_group) {
 			gtk_drop_down_set_selected(GTK_DROP_DOWN(dd), i);
 			break;
 		}
@@ -6233,8 +6505,10 @@ static void flis_export_layer_to_path(gint target_id, gchar *path) {
 
 static void on_ctx_export_layer(GSimpleAction *a, GVariant *v, gpointer u) {
 	(void)a; (void)v; (void)u;
-	flis_layer_t *lay = current_selected_layer();
-	if (!lay) {
+	struct panel_sel s;
+	if (!panel_selection(&s)) return;
+	if (s.kind != FLIS_ROW_KIND_LAYER) {
+		panel_sel_clear(&s);
 		siril_log_message(_("FLIS: Export Layer — no layer selected\n"));
 		return;
 	}
@@ -6246,7 +6520,8 @@ static void on_ctx_export_layer(GSimpleAction *a, GVariant *v, gpointer u) {
 			_("Export layer as FITS file"));
 	siril_file_browser_set_save_mode(fb, TRUE);
 	gchar *suggested = g_strdup_printf("%s.fit",
-		lay->layer_name && *lay->layer_name ? lay->layer_name : "layer");
+		s.name && *s.name ? s.name : "layer");
+	panel_sel_clear(&s);
 	siril_file_browser_set_suggested_name(fb, suggested);
 	g_free(suggested);
 	siril_file_browser_add_filter_pattern(fb,
@@ -6255,7 +6530,7 @@ static void on_ctx_export_layer(GSimpleAction *a, GVariant *v, gpointer u) {
 	if (com.wd && *com.wd)
 		siril_file_browser_set_initial_folder(fb, com.wd);
 	if (siril_file_browser_run(fb) == GTK_RESPONSE_ACCEPT)
-		flis_export_layer_to_path(lay->item_id, siril_file_browser_get_path(fb));
+		flis_export_layer_to_path(s.item_id, siril_file_browser_get_path(fb));
 }
 
 /* ---- Layers match (§5.7 — background neutralise) ---------------------
@@ -6268,25 +6543,38 @@ static void on_ctx_export_layer(GSimpleAction *a, GVariant *v, gpointer u) {
 
 struct ctx_layers_match_payload {
 	destructor destroy_fn;
-	GSList *subset;  /* NULL = all layers.  Owns the list shell only. */
+	gint       group_id;    /* 0 = all layers */
 };
 
 static void ctx_layers_match_payload_free(void *p) {
-	struct ctx_layers_match_payload *a = p;
-	if (!a) return;
-	if (a->subset) g_slist_free(a->subset);
-	free(a);
+	free(p);
+}
+
+/* The layers of the group @group_id, to be freed; NULL if it has none or is gone. */
+static GSList *layers_of_group(gint group_id) {
+	flis_group_t *grp = flis_group_get_by_id(group_id);
+	return grp ? flis_group_get_layers(grp) : NULL;
 }
 
 static int op_layers_match_hook(struct generic_layer_args *args) {
 	struct ctx_layers_match_payload *a =
 	    (struct ctx_layers_match_payload *)args->user;
-	GSList *layers = a && a->subset ? a->subset : com.uniq->layers;
+	if (!is_current_image_flis())
+		return 1;
+	GSList *subset = a->group_id ? layers_of_group(a->group_id) : NULL;
+	if (a->group_id && !subset) {
+		siril_log_error(_("Layers match: the group is not there any more\n"));
+		return 1;
+	}
+	GSList *layers = subset ? subset : com.uniq->layers;
 	historic *undo = NULL;
-	if (undo_prepare_flis_layers(layers, layers, UNDO_PIXELS, args->description, &undo))
-		siril_log_warning(_("Layers match: could not save undo state\n"));
-	int rv = flis_background_neutralise_layers(a ? a->subset : NULL);
+	if (undo_prepare_flis_layers(layers, layers, UNDO_PIXELS, args->description, &undo)) {
+		g_slist_free(subset);
+		return undo_storage_refused(args->description);
+	}
+	int rv = flis_background_neutralise_layers(subset);
 	undo_conclude_layers(undo, rv);
+	g_slist_free(subset);
 	return rv;
 }
 
@@ -6296,7 +6584,13 @@ static void on_ctx_layers_match(GSimpleAction *a, GVariant *v, gpointer u) {
 		siril_log_message(_("FLIS: Layers match — current image is not a FLIS\n"));
 		return;
 	}
-	if (g_slist_length(com.uniq->layers) < 2) {
+	if (!stack_trylock_or_tell())
+		return;
+	const guint n_layers = g_slist_length(com.uniq->layers);
+	const flis_group_t *grp = current_selected_group();
+	const gint group_id = grp ? grp->item_id : 0;   /* only its layers */
+	flis_stack_reader_unlock();
+	if (n_layers < 2) {
 		siril_log_message(_("FLIS: Layers match — need at least two layers\n"));
 		return;
 	}
@@ -6309,18 +6603,17 @@ static void on_ctx_layers_match(GSimpleAction *a, GVariant *v, gpointer u) {
 		return;
 	}
 
-	/* Build subset from the currently selected group, if any. */
-	GSList *subset = NULL;
-	flis_group_t *grp = current_selected_group();
-	if (grp) subset = flis_group_get_layers(grp);
-
-	if (nde_amend_refuses_op(_("Layers match")) || flis_locks_refuse_op(subset, _("Layers match"))) {
-		g_slist_free(subset);
+	if (nde_amend_refuses_op(_("Layers match")) || !stack_trylock_or_tell())
 		return;
-	}
+	GSList *subset = group_id ? layers_of_group(group_id) : NULL;
+	const gboolean locked = flis_locks_refuse_op(subset, _("Layers match"));
+	g_slist_free(subset);
+	flis_stack_reader_unlock();
+	if (locked)
+		return;
 	struct ctx_layers_match_payload *payload = calloc(1, sizeof(*payload));
 	payload->destroy_fn = ctx_layers_match_payload_free;
-	payload->subset     = subset;  /* ownership transferred */
+	payload->group_id   = group_id;
 
 	struct generic_layer_args *gargs = calloc(1, sizeof(*gargs));
 	gargs->layer             = NULL;       /* multi-layer op */
@@ -6383,18 +6676,21 @@ static int op_register_layers_hook(struct generic_layer_args *args) {
 	GSList *targets = NULL;
 	gboolean owned = FALSE;
 	if (p->group_id != 0) {
-		flis_group_t *grp = flis_group_get_by_id(p->group_id);
-		if (grp) {
-			targets = flis_group_get_layers(grp);
-			owned = TRUE;
+		targets = layers_of_group(p->group_id);
+		owned = TRUE;
+		if (!targets) {
+			siril_log_error(_("Register layers: the group is not there any more\n"));
+			return 1;
 		}
 	}
 
 	/* The places of all layers go with the canvas in the entry */
 	historic *undo = NULL;
 	if (undo_prepare_flis_layers(com.uniq->layers, targets ? targets : com.uniq->layers,
-	                             UNDO_POSITION | UNDO_CANVAS, args->description, &undo))
-		siril_log_warning(_("Register layers: could not save undo state\n"));
+	                             UNDO_POSITION | UNDO_CANVAS, args->description, &undo)) {
+		if (owned) g_slist_free(targets);
+		return undo_storage_refused(args->description);
+	}
 	int rv = flis_register_layers_to(ref, targets, method, sel, tx,
 	                              p->interp, p->clamp, p->method_id);
 	undo_conclude_layers(undo, rv);
@@ -6484,13 +6780,16 @@ static void on_register_dialog_ok(GtkButton *btn, gpointer ud) {
 		return;
 	}
 
-	flis_group_t *grp = ctx->group_id ? flis_group_get_by_id(ctx->group_id) : NULL;
-	GSList *targets = grp ? flis_group_get_layers(grp) : com.uniq->layers;
+	if (!stack_trylock_or_tell())
+		return;
+	GSList *targets = ctx->group_id ? layers_of_group(ctx->group_id)
+	                                : com.uniq ? com.uniq->layers : NULL;
 	const gboolean fits_layers = flis_register_check_selection(sel_req,
 			ref_id ? flis_layer_get_by_id(ref_id) : flis_active_layer(), targets);
 	const gboolean locked = fits_layers && flis_locks_refuse_op(targets, _("Register layers"));
-	if (grp)
+	if (ctx->group_id)
 		g_slist_free(targets);
+	flis_stack_reader_unlock();
 	if (!fits_layers || locked || nde_amend_refuses_op(_("Register layers")))
 		return;
 	struct ctx_register_payload *payload = calloc(1, sizeof(*payload));
@@ -6532,22 +6831,36 @@ static void on_ctx_register_layers(GSimpleAction *a, GVariant *v, gpointer u) {
 
 	/* Scope: when a group is currently selected in the panel, register
 	 * only the group's members.  Otherwise register every layer. */
-	flis_group_t *sel_grp = current_selected_group();
-	GSList *scope_layers = sel_grp ? flis_group_get_layers(sel_grp) : com.uniq->layers;
-	const gboolean owned_scope = (sel_grp != NULL);
-	const guint scope_n = g_slist_length(scope_layers);
+	if (!stack_trylock_or_tell())
+		return;
+	struct panel_sel s;
+	panel_selection_read(&s);
+	const gboolean sel_grp = s.kind == FLIS_ROW_KIND_GROUP;
+	GSList *scope_layers = sel_grp ? layers_of_group(s.item_id)
+	                               : com.uniq ? com.uniq->layers : NULL;
+	GStrv names = NULL;
+	GArray *ref_ids = NULL;
+	copy_names_and_ids(scope_layers, 0, &names, &ref_ids);
+	const flis_layer_t *act = flis_active_layer();
+	const gint active_id = act ? act->item_id : 0;
+	if (sel_grp)
+		g_slist_free(scope_layers);
+	flis_stack_reader_unlock();
+	const guint scope_n = ref_ids->len;
 
 	if (scope_n < 2) {
-		if (owned_scope) g_slist_free(scope_layers);
 		siril_log_message(_("FLIS: Register layers — need at least two "
 		                    "layers in %s\n"),
 		                  sel_grp ? _("the selected group") : _("the FLIS"));
+		g_strfreev(names);
+		g_array_unref(ref_ids);
+		panel_sel_clear(&s);
 		return;
 	}
 
 	struct ctx_register_args_dialog *ctx = g_new0(struct ctx_register_args_dialog, 1);
-	ctx->ref_ids  = g_array_new(FALSE, FALSE, sizeof(gint));
-	ctx->group_id = sel_grp ? sel_grp->item_id : 0;
+	ctx->ref_ids  = ref_ids;
+	ctx->group_id = sel_grp ? s.item_id : 0;
 
 	ctx->dialog = gtk_window_new();
 	gtk_window_set_title(GTK_WINDOW(ctx->dialog), _("Register layers"));
@@ -6571,7 +6884,7 @@ static void on_ctx_register_layers(GSimpleAction *a, GVariant *v, gpointer u) {
 	/* Scope indicator — make it obvious which layers will be touched. */
 	gchar *scope_txt = sel_grp
 	    ? g_strdup_printf(_("Scope: %u layers in group '%s'"),
-	                      scope_n, sel_grp->name ? sel_grp->name : "?")
+	                      scope_n, s.name ? s.name : "?")
 	    : g_strdup_printf(_("Scope: all %u layers in the FLIS "
 	                        "(select a group row in the panel before opening "
 	                        "this dialog to register just that group)"),
@@ -6582,6 +6895,7 @@ static void on_ctx_register_layers(GSimpleAction *a, GVariant *v, gpointer u) {
 	gtk_widget_add_css_class(scope_label, "dim-label");
 	gtk_box_append(GTK_BOX(vbox), scope_label);
 	g_free(scope_txt);
+	panel_sel_clear(&s);
 
 	/* Method dropdown — default to single-pass global star alignment so
 	 * the dialog works on a freshly-loaded FLIS without any selection.
@@ -6613,26 +6927,15 @@ static void on_ctx_register_layers(GSimpleAction *a, GVariant *v, gpointer u) {
 	gtk_box_append(GTK_BOX(ref_row), gtk_label_new(_("Reference:")));
 	ctx->ref_dropdown = gtk_drop_down_new(NULL, NULL);
 	gtk_widget_set_hexpand(ctx->ref_dropdown, TRUE);
-	gint active_id = 0;
-	{
-		flis_layer_t *act = flis_active_layer();
-		if (act) active_id = act->item_id;
-	}
 	guint active_idx = 0;
-	guint idx = 0;
-	for (GSList *l = scope_layers; l; l = l->next, idx++) {
-		flis_layer_t *lay = (flis_layer_t *)l->data;
-		if (!lay) continue;
-		const gchar *name = lay->layer_name ? lay->layer_name : "?";
-		siril_drop_down_append_text(GTK_DROP_DOWN(ctx->ref_dropdown), name);
-		g_array_append_val(ctx->ref_ids, lay->item_id);
-		if (lay->item_id == active_id) active_idx = idx;
+	for (guint i = 0; i < ref_ids->len; i++) {
+		siril_drop_down_append_text(GTK_DROP_DOWN(ctx->ref_dropdown), names[i]);
+		if (g_array_index(ref_ids, gint, i) == active_id) active_idx = i;
 	}
+	g_strfreev(names);
 	gtk_drop_down_set_selected(GTK_DROP_DOWN(ctx->ref_dropdown), active_idx);
 	gtk_box_append(GTK_BOX(ref_row), ctx->ref_dropdown);
 	gtk_box_append(GTK_BOX(vbox), ref_row);
-	if (owned_scope) g_slist_free(scope_layers);
-	scope_layers = NULL;
 
 	/* Interpolation dropdown. */
 	GtkWidget *interp_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
@@ -6732,6 +7035,10 @@ struct canvas_dialog {
 	double drag_anchor_rad;           /* pointer→centre at drag begin (rad) */
 
 	gboolean syncing_spins;          /* re-entrancy guard for value-changed */
+
+	/* From the image to the drawing area, as last drawn: what the pointer
+	 * is on.  The layers are not needed for it. */
+	double view_scale, view_ox, view_oy;
 };
 
 static void canvas_dialog_reset_pending(struct canvas_dialog *cd);
@@ -6748,33 +7055,6 @@ static void canvas_dialog_refresh_current(struct canvas_dialog *cd) {
 	    flis_canvas_rx(), flis_canvas_ry());
 	gtk_label_set_text(GTK_LABEL(cd->current_label), txt);
 	g_free(txt);
-}
-
-static void canvas_dialog_after_op(struct canvas_dialog *cd) {
-	gui_iface.flis_invalidate_composite();
-	gui_iface.flis_gui_update();
-	notify_gfit_data_modified();
-	/* notify_gfit_data_modified rebuilds the tile buffers but doesn't
-	 * queue a paint of the image vports — the cvport widget keeps its
-	 * last GtkSnapshot until something invalidates it.  Explicit
-	 * redraw so the canvas op result is visible immediately rather
-	 * than on the next incidental redraw (mouse move, focus change). */
-	gui_iface.redraw_image(REDRAW_ALL);
-	canvas_dialog_refresh_current(cd);
-	/* Resync the spin defaults to the new canvas dims so a follow-up
-	 * resize starts from the just-applied state.  Also reset the
-	 * preview state (canvas back at (0,0), no pending drag). */
-	canvas_dialog_reset_pending(cd);
-	cd->syncing_spins = TRUE;
-	gtk_spin_button_set_value(GTK_SPIN_BUTTON(cd->spin_w),
-	                          (double)cd->pending_cw);
-	gtk_spin_button_set_value(GTK_SPIN_BUTTON(cd->spin_h),
-	                          (double)cd->pending_ch);
-	if (cd->spin_angle)
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(cd->spin_angle), 0.0);
-	cd->syncing_spins = FALSE;
-	if (cd->preview_da)
-		gtk_widget_queue_draw(cd->preview_da);
 }
 
 /* ---- Preview-area helpers --------------------------------------------
@@ -6967,10 +7247,13 @@ canvas_dialog_hit_test(const struct canvas_dialog *cd,
  * showing the user where the layers will end up relative to the
  * fixed canvas frame.  The rotation handle is a blue dot tethered
  * from the canvas centre out into the rotation direction. */
-static void canvas_preview_draw(const struct canvas_dialog *cd, cairo_t *cr,
+static void canvas_preview_draw(struct canvas_dialog *cd, cairo_t *cr,
                                 int width, int height) {
 	double scale, ox, oy;
 	canvas_dialog_compute_transform(cd, width, height, &scale, &ox, &oy);
+	cd->view_scale = scale;
+	cd->view_ox = ox;
+	cd->view_oy = oy;
 	double pcx_img, pcy_img;
 	canvas_dialog_pivot(cd, &pcx_img, &pcy_img);
 
@@ -7096,10 +7379,7 @@ static void on_canvas_preview_drag_begin(GtkGestureDrag *g,
                                           double start_x, double start_y,
                                           gpointer ud) {
 	struct canvas_dialog *cd = ud;
-	int da_w = gtk_widget_get_width (cd->preview_da);
-	int da_h = gtk_widget_get_height(cd->preview_da);
-	double scale, ox, oy;
-	canvas_dialog_compute_transform(cd, da_w, da_h, &scale, &ox, &oy);
+	const double scale = cd->view_scale, ox = cd->view_ox, oy = cd->view_oy;
 	cd->drag_mode = canvas_dialog_hit_test(cd, start_x, start_y, scale, ox, oy);
 	cd->drag_anchor_x = start_x;
 	cd->drag_anchor_y = start_y;
@@ -7128,10 +7408,7 @@ static void on_canvas_preview_drag_update(GtkGestureDrag *g,
 	(void)g;
 	struct canvas_dialog *cd = ud;
 	if (cd->drag_mode == CDRAG_NONE) return;
-	int da_w = gtk_widget_get_width (cd->preview_da);
-	int da_h = gtk_widget_get_height(cd->preview_da);
-	double scale, ox, oy;
-	canvas_dialog_compute_transform(cd, da_w, da_h, &scale, &ox, &oy);
+	const double scale = cd->view_scale, ox = cd->view_ox, oy = cd->view_oy;
 
 	if (cd->drag_mode == CDRAG_ROTATE) {
 		double pcx_img, pcy_img;
@@ -7234,8 +7511,8 @@ static void canvas_dialog_reset_pending(struct canvas_dialog *cd) {
  * worker's busy-guard refuses the op while another job runs, and the
  * hook executes under the FLIS stack writer lock like every other
  * layer mutation.  The default end idle plus the coalesced
- * flis_gui_update → canvas_dialog_refresh_external() reproduce what
- * canvas_dialog_after_op did for the synchronous path. */
+ * flis_gui_update → canvas_dialog_refresh_external() update the image and
+ * the dialog. */
 struct canvas_apply_args {
 	destructor destroy_fn;
 	gint   cw, ch, cx, cy;
@@ -7263,7 +7540,7 @@ static int canvas_apply_hook(struct generic_layer_args *args) {
 	historic *undo = NULL;
 	if (undo_prepare_flis_layers(com.uniq->layers, want_rotate ? com.uniq->layers : NULL,
 	                             UNDO_POSITION | UNDO_CANVAS, args->description, &undo))
-		siril_log_warning(_("%s: could not save undo state\n"), args->description);
+		return undo_storage_refused(args->description);
 
 	if (want_resize) {
 		/* Canvas-moves-by-(cx,cy) ⇒ layer-shifts-by-the-opposite, so
@@ -7330,22 +7607,56 @@ static void on_canvas_apply_click(GtkButton *btn, gpointer ud) {
 	}
 }
 
+/* Fit and mirror: like Apply */
+enum canvas_op { CANVAS_FIT, CANVAS_FIT_ALL, CANVAS_MIRROR_X, CANVAS_MIRROR_Y };
+
+struct canvas_op_args {
+	destructor     destroy_fn;
+	enum canvas_op op;
+};
+
+static int canvas_op_hook(struct generic_layer_args *args) {
+	const enum canvas_op op = ((struct canvas_op_args *)args->user)->op;
+	historic *undo = NULL;
+	if (!is_current_image_flis()) return 1;
+	if (flis_canvas_prepare_undo(args->description, &undo))
+		return undo_storage_refused(args->description);
+	int ret;
+	switch (op) {
+		case CANVAS_MIRROR_X: ret = flis_canvas_mirrorx(); break;
+		case CANVAS_MIRROR_Y: ret = flis_canvas_mirrory(); break;
+		default:              ret = flis_canvas_fit_to_layers(op == CANVAS_FIT_ALL);
+	}
+	flis_canvas_conclude_undo(undo, ret);
+	return ret;
+}
+
+static void dispatch_canvas_op(enum canvas_op op, const char *desc) {
+	if (!is_current_image_flis() || nde_amend_refuses_op(desc)) return;
+	if (op == CANVAS_MIRROR_X || op == CANVAS_MIRROR_Y) {
+		if (!stack_trylock_or_tell()) return;
+		const gboolean locked = flis_locks_refuse_op(NULL, desc);
+		flis_stack_reader_unlock();
+		if (locked) return;
+	}
+	struct canvas_op_args *payload = g_new0(struct canvas_op_args, 1);
+	payload->destroy_fn = g_free;
+	payload->op = op;
+	struct generic_layer_args *args = calloc(1, sizeof(*args));
+	if (!args) { g_free(payload); return; }
+	args->layer_hook       = canvas_op_hook;
+	args->user             = payload;
+	args->description      = g_strdup(desc);
+	args->invalidate_flags = FLIS_INV_ALL;
+	if (!start_in_new_thread(generic_layer_worker, args))
+		free_generic_layer_args(args);   /* busy refusal: nothing ran */
+}
+
 static void on_canvas_fit_click(GtkButton *btn, gpointer ud) {
 	(void)btn;
 	struct canvas_dialog *cd = ud;
-	if (!is_current_image_flis() || nde_amend_refuses_op(_("Fit canvas to layers"))) return;
-	gboolean include_invisible =
-	    siril_toggle_get_active(cd->include_invisible);
-	/* Instant op — runs on the main thread; writer lock against a
-	 * concurrent worker walking the stack (M-F12). */
-	flis_stack_writer_lock();
-	historic *undo = NULL;
-	flis_canvas_prepare_undo(_("Fit canvas to layers"), &undo);
-	int fit_ret = flis_canvas_fit_to_layers(include_invisible);
-	flis_canvas_conclude_undo(undo, fit_ret);
-	flis_stack_writer_unlock();
-	if (fit_ret == 0)
-		canvas_dialog_after_op(cd);
+	dispatch_canvas_op(siril_toggle_get_active(cd->include_invisible) ? CANVAS_FIT_ALL : CANVAS_FIT,
+	                   _("Fit canvas to layers"));
 }
 
 /* Rotation is now staged into pending_angle and previewed live; the
@@ -7372,30 +7683,12 @@ static void on_canvas_angle_spin_changed(GtkSpinButton *sb, gpointer ud) {
 }
 
 static void on_canvas_mirrorx_click(GtkButton *btn, gpointer ud) {
-	(void)btn;
-	struct canvas_dialog *cd = ud;
-	if (!is_current_image_flis() || nde_amend_refuses_op(_("Mirror canvas X")) ||
-	    flis_locks_refuse_op(NULL, _("Mirror canvas X"))) return;
-	flis_stack_writer_lock();
-	historic *undo = NULL;
-	flis_canvas_prepare_undo(_("Mirror canvas X"), &undo);
-	int mx_ret = flis_canvas_mirrorx();
-	flis_canvas_conclude_undo(undo, mx_ret);
-	flis_stack_writer_unlock();
-	if (mx_ret == 0) canvas_dialog_after_op(cd);
+	(void)btn; (void)ud;
+	dispatch_canvas_op(CANVAS_MIRROR_X, _("Mirror canvas X"));
 }
 static void on_canvas_mirrory_click(GtkButton *btn, gpointer ud) {
-	(void)btn;
-	struct canvas_dialog *cd = ud;
-	if (!is_current_image_flis() || nde_amend_refuses_op(_("Mirror canvas Y")) ||
-	    flis_locks_refuse_op(NULL, _("Mirror canvas Y"))) return;
-	flis_stack_writer_lock();
-	historic *undo = NULL;
-	flis_canvas_prepare_undo(_("Mirror canvas Y"), &undo);
-	int my_ret = flis_canvas_mirrory();
-	flis_canvas_conclude_undo(undo, my_ret);
-	flis_stack_writer_unlock();
-	if (my_ret == 0) canvas_dialog_after_op(cd);
+	(void)btn; (void)ud;
+	dispatch_canvas_op(CANVAS_MIRROR_Y, _("Mirror canvas Y"));
 }
 
 static void on_canvas_dialog_close(GtkButton *btn, gpointer ud) {
@@ -7470,6 +7763,7 @@ static void on_canvas_clicked(GtkButton *b, gpointer u) {
 	}
 
 	struct canvas_dialog *cd = g_new0(struct canvas_dialog, 1);
+	cd->view_scale = 1.0;
 	g_canvas_dialog = cd;
 	cd->window = gtk_window_new();
 	g_signal_connect(cd->window, "destroy",

@@ -25,9 +25,9 @@
  * \brief Nondestructive-editing operation log (provenance phase).
  *
  * The current document (com.uniq) carries an ordered log of the operations
- * that produced its pixels.  Phase 1 is provenance-only: records are captured
- * from generic_image_worker and structural FLIS commands, persisted in FLIS
- * files (FLIS_HIST table), and displayed — nothing replays yet.
+ * that produced its pixels.  Records are captured from generic_image_worker and
+ * structural FLIS commands, persisted in FLIS files (FLIS_HIST table), displayed,
+ * and replayed when a step is edited (nde_replay.h).
  *
  * Threading: the canonical log is guarded by an internal GMutex that is a
  * strict LEAF in the lock order — no other lock is acquired and no blocking
@@ -152,6 +152,11 @@ typedef struct nde_record {
  * most one input per role. */
 void nde_record_add_input(nde_record *rec, const char *role,
                           gint item_id, gint64 record_id);
+
+/** Does @rec build a mask, rather than change one that is there? */
+gboolean nde_record_builds_a_mask(const nde_record *rec);
+/** @rec runs without a mask from now on. */
+void nde_record_drop_mask(nde_record *rec);
 
 /** The pin for @role, or NULL.  Borrowed — valid while @rec is. */
 const nde_pin *nde_record_input(const nde_record *rec, const char *role);
@@ -744,6 +749,9 @@ typedef struct {
 	 * stored, which is where the operation has just left it. */
 	const nde_state *pre;
 	const fits      *post;
+	/* What was stored of all this before the operation changed anything, see
+	 * nde_checkpoint.h.  NULL: it is stored now. */
+	struct nde_stored *stored;
 
 	/* ---- the processing mask -------------------------------------------- *
 	 * @mask_active is the CALLER's decision that its run blended through the

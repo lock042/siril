@@ -44,6 +44,7 @@
 #include "gui-gtk4/progress_and_log.h"
 #include "gui-gtk4/siril_preview.h"
 #include "gui-gtk4/utils.h"
+#include "io/image_format_flis.h"
 #include "io/image_format_fits.h"
 #include "io/sequence.h"
 #include "io/single_image.h"
@@ -165,7 +166,7 @@ static gboolean single_image_stretch_applied = FALSE;
 void curves_icc_changed(void) {
 	if (original_icc)
 		cmsCloseProfile(original_icc);
-	original_icc = copyICCProfile(current_icc_profile());
+	original_icc = siril_preview_copy_icc();
 }
 static GtkWidget *curves_amend_note = NULL;
 
@@ -432,48 +433,101 @@ static gboolean params_any_curve_active(const struct curve_params *p) {
 	return FALSE;
 }
 
-/* Append one Tier-A record for @p, extending the [@first_id, @last_id] range
- * the caller will tag its undo entry with. */
-static void curves_capture_one(const struct curve_params *p, const fits *post,
-		gint64 *first_id, gint64 *last_id) {
-	gchar *summary = curves_log_hook((gpointer) p, SUMMARY);
-	gint64 rid = nde_capture_from_descriptor(&op_desc_curves, p, summary, post, TRUE);
-	g_free(summary);
-	if (!rid)
-		return;
-	if (!*first_id)
-		*first_id = rid;
-	*last_id = rid;
+/* What Apply commits: up to N frozen stages followed by the curves still live in the
+ * editor, all applied to the image since the tool was opened (or last applied).  This
+ * is one undo entry and one step per stage in the order they were applied, each
+ * individually amendable, and together replayable from the image before the first
+ * one.  All that undo and the history need is stored before the result is installed. */
+static struct {
+	GList     *steps;      /* struct curve_params */
+	gint       item_id;    /* whose image it is */
+	gint       mask_item;  /* 0: none, or it has no number */
+	gboolean   masked;
+	historic  *undo;
+	nde_stored stored;
+} commit;
+
+static void commit_free(void) {
+	g_list_free_full(commit.steps, free_curve_params);
+	undo_discard(commit.undo);
+	nde_stored_withdraw(&commit.stored);
+	memset(&commit, 0, sizeof commit);
 }
 
-/* Emit the NDE provenance for a completed commit.  A commit is up to N frozen
- * stages followed by the curves still live in the editor, all applied to the
- * image since the tool was opened (or last fully applied), so it captures one
- * Tier-A record per stage in application order plus one for @final_params —
- * each individually amendable, and together replayable from @pre.
- *
- * @pre is the image as it stood before the FIRST stage: the baseline the
- * chain replays from.  @post is the committed result; only the LAST record
- * gets it, since the intermediate pixel states were never retained and a
- * barrier record must not claim the final image as its output.
- *
- * Returns the id range through @first_id / @last_id, for the caller to hand
- * to undo_tag_top_nde_record_range() — the whole commit is ONE undo entry. */
-static void curves_capture_records(const fits *pre, const fits *post,
-		const struct curve_params *final_params,
-		gint64 *first_id, gint64 *last_id) {
-	*first_id = *last_id = 0;
-	if (pre)
-		nde_checkpoint_baseline_ensure(pre, nde_checkpoint_active_item_id());
-
-	for (GList *l = stage_stack; l; l = l->next) {
-		struct curve_params *staged = params_from_snapshot((const curve_state_snapshot *) l->data);
-		if (!staged) { PRINT_ALLOC_ERR; continue; }
-		curves_capture_one(staged, NULL, first_id, last_id);
-		free_curve_params(staged);
+/* GTK thread.  @final: the curves of the editor, taken over. */
+static gboolean commit_prepare(struct curve_params *final) {
+	commit_free();
+	for (GList *l = stage_stack; l; l = l->next)
+		commit.steps = g_list_append(commit.steps, params_from_snapshot(l->data));
+	if (params_any_curve_active(final) || !commit.steps)
+		commit.steps = g_list_append(commit.steps, final);
+	else
+		free_curve_params(final);
+	if (g_list_find(commit.steps, NULL)) {
+		PRINT_ALLOC_ERR;
+		commit.steps = g_list_remove_all(commit.steps, NULL);
+		commit_free();
+		return FALSE;
 	}
-	if (final_params && params_any_curve_active(final_params))
-		curves_capture_one(final_params, post, first_id, last_id);
+	commit.item_id = nde_capture_target_item();
+	commit.masked = gfit->mask && gfit->mask->data && gfit->mask_active;
+	if (commit.masked)
+		commit.mask_item = is_current_image_flis() ? flis_layer_pmask_id(flis_active_layer())
+		                                           : NDE_ITEM_PLAIN_MASK;
+	/* The entry goes back to the image from before the first stage, with the profile
+	 * it had then: one Ctrl-Z reverts the whole commit. */
+	gchar *label = curves_log_hook(g_list_last(commit.steps)->data, SUMMARY);
+	const gboolean ok = !undo_prepare_state(original_fit_copy, FLIS_UNDO_LAYER_AUTO, label, &commit.undo)
+		&& nde_store_baseline(&commit.stored, original_fit_copy, commit.item_id);
+	undo_prepared_set_icc(commit.undo, original_icc, original_icc != NULL);
+	if (!ok) {
+		undo_storage_refused(label);
+		commit_free();
+	}
+	g_free(label);
+	return ok;
+}
+
+/* @now: the image or layer, for its mask.  @result: what it becomes */
+static gboolean commit_store(const fits *now, const fits *result) {
+	if (!commit.masked)
+		return TRUE;
+	return nde_store_mask_of(&commit.stored, now, commit.mask_item)
+		&& (commit.mask_item || nde_store_result(&commit.stored, result));
+}
+
+/* @result is what the image shows now */
+static void commit_record(const fits *result) {
+	gint64 first = 0, last = 0;
+	for (GList *l = commit.steps; l; l = l->next) {
+		gchar *summary = curves_log_hook(l->data, SUMMARY);
+		/* The images between the steps are not kept: only the last one has the result */
+		const nde_capture_req req = {
+			.op = &op_desc_curves, .user = l->data, .summary = summary,
+			.tier = NDE_DERIVE, .scope = NDE_DERIVE, .target_item = commit.item_id,
+			.post = l->next ? NULL : result, .stored = l->next ? NULL : &commit.stored,
+			.mask_active = commit.masked, .mask_item = commit.mask_item, .mask_src = result,
+		};
+		const gint64 id = nde_capture(&req);
+		g_free(summary);
+		if (!first)
+			first = id;
+		if (id)
+			last = id;
+	}
+	nde_stored_done(&commit.stored);
+	undo_commit(g_steal_pointer(&commit.undo));
+	undo_tag_top_nde_record_range(first, last);
+	commit_free();
+}
+
+/* In the processing thread, for an Apply without preview */
+static gboolean curves_store_hook(struct generic_img_args *args, const fits *result) {
+	return commit_store(args->fit, result);
+}
+
+static void curves_record_hook(struct generic_img_args *args) {
+	commit_record(args->fit);
 }
 
 /* Between siril_preview_write_begin() and the end of the writing, which is here */
@@ -1307,6 +1361,14 @@ static void clear_display_histogram() {
 	}
 }
 
+static void curves_free_original(void) {
+	if (original_fit_copy) {
+		clearfits(original_fit_copy);
+		free(original_fit_copy);
+		original_fit_copy = NULL;
+	}
+}
+
 /* The image to go back to, with all that an undo state has of it */
 static void curves_keep_original(void) {
 	if (original_fit_copy)
@@ -1321,7 +1383,7 @@ static void curves_keep_original(void) {
 static void curves_applied(void) {
 	siril_preview_settle();
 	single_image_stretch_applied = TRUE;
-	siril_preview_set_provisional_icc(FALSE);
+	siril_preview_keep_icc();
 	curves_icc_changed();
 }
 
@@ -1363,11 +1425,7 @@ static void curves_close(gboolean update_image_if_needed, gboolean revert_icc_pr
 
 	// Clean up stage stack
 	free_stage_stack();
-	if (original_fit_copy) {
-		clearfits(original_fit_copy);
-		free(original_fit_copy);
-		original_fit_copy = NULL;
-	}
+	curves_free_original();
 
 	/* Ownership of the display histograms transfers to com.layers_hist[];
 	 * take histogram_mutex so no reader sees a half-swapped array.  Released
@@ -1466,9 +1524,12 @@ static int curves_process_with_worker(gboolean for_preview) {
 
 	args->fit = params->fit;
 	args->op = &op_desc_curves;   // supplies image_hook, log_hook, description, mem_ratio
-	/* Undo is handled by curve_apply_idle with the pre-tool image so that
-	 * pending stages and the final curves revert as one entry. */
+	/* The pending stages and the final curves are recorded together, see commit */
 	args->skip_generic_undo = TRUE;
+	if (!for_preview) {
+		args->store_hook = curves_store_hook;
+		args->record_hook = curves_record_hook;
+	}
 	args->idle_function = for_preview ? curve_preview_idle : curve_apply_idle;
 	args->verbose = !for_preview;
 	args->user = params;
@@ -1510,41 +1571,17 @@ gboolean curve_apply_idle(gpointer p) {
 
 	stop_processing_thread();
 	curves_applying = FALSE;
+	commit_free();	/* unless it was recorded */
 	if (args->retval == 0) {
+		free_stage_stack();
 		siril_preview_settle();
 		gfit_modified_update_gui();
 
 		copy_gfit_to_backup();
 
-		/* One undo entry for the whole operation (stages + final curves),
-		 * restoring the image saved when the tool was opened or last
-		 * applied.
-		 *
-		 * The worker ran with skip_generic_undo, so it captured no NDE
-		 * record either: this is the commit point for the preview-off path,
-		 * mirroring the preview-on branch of on_curves_apply_button_clicked.
-		 * Capture before the commit (worker order) and tag the entry.
-		 *
-		 * This used to be skipped when a ROI was active, because the apply
-		 * was then ROI-scoped and saved no undo.  Apply is full-image now
-		 * whether or not a rectangle is drawn, so the commit must happen
-		 * either way — gating it on gui.roi.active would leave a full-image
-		 * apply uncommitted merely because the user had a ROI on screen. */
-		if (original_fit_copy) {
-			gchar *summary = curves_log_hook(args->user, SUMMARY);
-			historic *undo = undo_prepare_backup(original_fit_copy);
-			undo_prepared_set_icc(undo, original_icc, original_icc != NULL);
-			gint64 first_rid = 0, last_rid = 0;
-			curves_capture_records(original_fit_copy, gfit, args->user,
-					&first_rid, &last_rid);
-			if (!undo_save_prepared(undo, summary))
-				undo_tag_top_nde_record_range(first_rid, last_rid);
-			g_free(summary);
-		}
 		curves_applied();
 
-		// Full commit: reset stage stack and update the original reference
-		free_stage_stack();
+		// Full commit: update the original reference
 		curves_keep_original();
 
 		refresh_display_histogram_from_fit();
@@ -1672,6 +1709,33 @@ static void curves_take_reference() {
 	update_stage_buttons();
 }
 
+/* The image could not be read because an operation is working on it: the function
+ * is called again soon.  What the dialog keeps of the image from before is not
+ * used any more until then. */
+static guint retry_source = 0;
+static gboolean retry_is_reset = FALSE;
+
+static gboolean curves_retry(gpointer p) {
+	(void)p;
+	const gboolean reset = retry_is_reset;
+	retry_source = 0;
+	retry_is_reset = FALSE;
+	if (reset)
+		curves_reset_after_undo();
+	else
+		curves_active_layer_changed();
+	return G_SOURCE_REMOVE;
+}
+
+static void curves_retry_later(gboolean reset) {
+	free_stage_stack();
+	curves_free_original();
+	update_stage_buttons();
+	retry_is_reset |= reset;
+	if (!retry_source)
+		retry_source = g_timeout_add(100, curves_retry, NULL);
+}
+
 static void curves_set_channels_sensitive() {
 	// Mono image: only the master curve is meaningful
 	gboolean is_rgb = stats_fit()->naxes[2] == 3;
@@ -1691,9 +1755,13 @@ void curves_active_layer_changed(void) {
 	if (!curves_started || curves_amend_mode || curves_applying)
 		return;
 	preview_is_complete = FALSE;
-	g_rw_lock_reader_lock(&gfit->rwlock);
 	if (stage_stack)
 		siril_log_warning(_("The image or the active layer changed: the curve stages that were not applied yet have been removed.\n"));
+	fits *fit = gfit_reader_trylock();
+	if (!fit) {
+		curves_retry_later(FALSE);
+		return;
+	}
 	curves_take_reference();
 	stats_on_roi = roi_stats_source(&roi_stats_cache) == &roi_stats_cache;
 	g_mutex_lock(&com.histogram_mutex);
@@ -1708,9 +1776,10 @@ void curves_active_layer_changed(void) {
 		hist_input[i] = NULL;
 	}
 	refresh_hist_input_from_fit();
-	g_rw_lock_reader_unlock(&gfit->rwlock);
+	const gboolean is_rgb = fit->naxes[2] == 3;
+	gfit_reader_unlock(fit);
 	curves_set_channels_sensitive();
-	if (gfit->naxes[2] != 3 && current_channel != CHAN_RGB_K)
+	if (!is_rgb && current_channel != CHAN_RGB_K)
 		gtk_toggle_button_set_active(curves_chan_rgb_radio, TRUE);
 	update_display_histogram_from_curve();
 	gtk_widget_queue_draw(curves_drawingarea);
@@ -1728,12 +1797,16 @@ void curves_reset_after_undo() {
 
 	stats_on_roi = FALSE;
 	copy_gfit_to_backup();
-	g_rw_lock_reader_lock(&gfit->rwlock);
+	fits *fit = gfit_reader_trylock();
+	if (!fit) {
+		curves_retry_later(TRUE);
+		return;
+	}
 
 	curves_take_reference();
 	if (original_icc)
 		cmsCloseProfile(original_icc);
-	original_icc = copyICCProfile(current_icc_profile());
+	original_icc = siril_preview_copy_icc();
 
 	clear_display_histogram();
 	refresh_display_histogram_from_fit();
@@ -1746,7 +1819,7 @@ void curves_reset_after_undo() {
 		curves_compute_special_histograms();
 	}
 
-	g_rw_lock_reader_unlock(&gfit->rwlock);
+	gfit_reader_unlock(fit);
 
 	init_all_curves_and_reset_channel();
 	switch_channel_view(CHAN_RGB_K);
@@ -2006,55 +2079,46 @@ void on_curves_apply_button_clicked(GtkButton *button, gpointer user_data) {
 		siril_toggle_set_active(GTK_WIDGET(curves_sequence_check), FALSE);
 		apply_curve_to_sequence(args);
 	} else {
-		siril_preview_record_limits();
+		if (!siril_preview_commit_begin())
+			return;
+		if (!siril_preview_record_limits()) {
+			siril_preview_commit_end();
+			return;
+		}
 		stats_on_roi = FALSE;
 		gboolean preview_active = siril_toggle_get_active(GTK_WIDGET(curves_preview_check));
 		/* If the preview currently displays the mask, gfit does NOT hold
 		 * the curve result: force the worker path below to recompute it. */
 		gboolean mask_shown = mask_preview_shown();
 		disable_mask_preview();
+		struct curve_params *applied = original_fit_copy ? build_curve_params_from_gui() : NULL;
+		if (!applied || !commit_prepare(applied)) {
+			siril_preview_commit_end();
+			if (mask_shown)
+				curves_update_image();
+			return;
+		}
 
 		if (preview_active && !gui.roi.active && !mask_shown && preview_is_complete && siril_preview_is_shown()) {
-			// The curve is already applied to gfit via preview; we are
-			// about to discard the backup that holds the pre-curve
-			// pixels, so push them onto the undo stack first.  Without
-			// this, Undo after Apply (preview-on path) is a no-op
-			// because the worker that would normally call
-			// undo_save_state never runs — the curve was applied
-			// incrementally by the preview pipeline.
-			struct curve_params *undo_params = build_curve_params_from_gui();
-			gchar *summary = curves_log_hook(undo_params, SUMMARY);
-			/* Restore point: the image as it was when the tool was opened
-			 * (or last fully applied) so that all stages plus the final
-			 * curves revert as ONE undo entry; the preview backup only
-			 * holds the last stage.  That same image is the NDE baseline
-			 * the record chain replays from. */
-			fits *pre = original_fit_copy ? original_fit_copy : get_preview_gfit_backup();
-			/* This preview-on / non-ROI branch is one of the two commit
-			 * points: the curve was applied incrementally by the preview
-			 * pipeline, so no generic_image_worker run (which would capture)
-			 * fires here.  The other is curve_apply_idle, for the
-			 * preview-off / ROI runs — the worker itself never captures,
-			 * because curves_process_with_worker sets skip_generic_undo.
-			 * Capture before the commit (worker order) and tag the entry. */
-			/* One entry captures pre-curve pixels + pre-curve ICC
-			 * profile so a single Ctrl-Z reverts the whole commit. */
-			historic *undo = undo_prepare_backup(pre);
-			undo_prepared_set_icc(undo, original_icc, original_icc != NULL);
-			gint64 first_rid = 0, last_rid = 0;
-			curves_capture_records(pre, gfit, undo_params, &first_rid, &last_rid);
-			if (!undo_save_prepared(undo, summary))
-				undo_tag_top_nde_record_range(first_rid, last_rid);
-			g_free(summary);
-			free_curve_params(undo_params);
+			/* The curve is already applied to gfit by the preview, so no
+			 * worker runs that would record it. */
+			if (!commit_store(gfit, gfit)) {
+				undo_storage_refused(op_desc_curves.description);
+				commit_free();
+				siril_preview_commit_end();
+				return;
+			}
+			siril_preview_set_unrecorded(NULL);
+			commit_record(gfit);
 
 			clear_backup();
 			clear_display_histogram();
 			curves_applied();
 			// Full commit: reset stage stack and let curves_startup() save the new original
 			free_stage_stack();
-			if (original_fit_copy) { clearfits(original_fit_copy); free(original_fit_copy); original_fit_copy = NULL; }
+			curves_free_original();
 			curves_startup();
+			siril_preview_commit_end();
 			reset_cursors_and_values(FALSE);
 			update_stage_buttons();
 			set_cursor("default");
@@ -2072,9 +2136,11 @@ void on_curves_apply_button_clicked(GtkButton *button, gpointer user_data) {
 		curves_applying = TRUE;
 		if (curves_process_with_worker(FALSE)) {
 			curves_applying = FALSE;
+			commit_free();
 			if (stage_stack)
 				siril_preview_set_unrecorded(original_fit_copy);
 		}
+		siril_preview_commit_end();
 		set_cursor("default");
 	}
 }
@@ -2184,13 +2250,13 @@ void toggle_curves_window_visibility() {
 		if (single_image_is_loaded()) {
 			if (original_icc)
 				cmsCloseProfile(original_icc);
-			original_icc = copyICCProfile(current_icc_profile());
+			original_icc = siril_preview_copy_icc();
 			icc_auto_assign_or_convert(gfit, ICC_ASSIGN_ON_STRETCH);
 			// If the image had a profile it may just have been converted: the pixels
 			// saved for undo / cancel are now in that space, so cache the new profile.
 			if (original_icc) {
 				cmsCloseProfile(original_icc);
-				original_icc = copyICCProfile(current_icc_profile());
+				original_icc = siril_preview_copy_icc();
 			}
 		} else {
 			if (original_icc) { cmsCloseProfile(original_icc); original_icc = NULL; }

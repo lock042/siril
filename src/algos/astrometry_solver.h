@@ -33,6 +33,7 @@ typedef enum {
 	SOLVE_OK,
 	SOLVE_NO_MATCH, //solution->message = g_strdup(_("Could not match stars from the catalogue"));
 	SOLVE_CANCELLED, //solution->message = g_strdup(_("Cancelled"));
+	SOLVE_NOT_STORED, // no space for the undo state
 	// platesolve common errors
 	SOLVE_DOWNSAMPLE, //args->message = g_strdup(_("Not enough memory"));
 	SOLVE_NOTENOUGHSTARS, //		args->message = g_strdup_printf(_("There are not enough stars picked in the image. least %d are needed."), AT_MATCH_STARTN_LINEAR);

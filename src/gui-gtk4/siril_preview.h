@@ -63,6 +63,14 @@ void preview_op_end(gboolean changed);
  * GTK main thread only. */
 gboolean siril_preview_write_begin(void);
 void siril_preview_write_end(gboolean is_base);
+/* Around the Apply of a dialog that keeps its preview as the result: until it is
+ * recorded and the backup dropped, no operation of another thread starts; one that
+ * comes meanwhile waits, and works on the result.  gfit is not locked.  FALSE, with
+ * a message, if one is running or has just ended: then nothing may be applied.  Can
+ * be nested; between them no dialog may run and nobody be waited for.
+ * GTK main thread only. */
+gboolean siril_preview_commit_begin(void);
+void siril_preview_commit_end(void);
 /* gfit has become another layer.  Any thread, any lock. */
 void siril_preview_note_new_layer(void);
 /* After any of these, bring the backup and the dialogs up to date.  This comes
@@ -78,8 +86,9 @@ void siril_preview_set_unrecorded(fits *original);
  * this range, which only is a step of the history when something is applied.
  * GTK main thread only.  Returns FALSE when out of memory. */
 gboolean siril_preview_limit_values(void);
-/* before something is applied: make it a step */
-void siril_preview_record_limits(void);
+/* Before something is applied: make it a step.  FALSE if that is not possible, which
+ * the user was told: then nothing may be applied. */
+gboolean siril_preview_record_limits(void);
 /* when the dialog is closed: put the values back if it is no step */
 void siril_preview_drop_limits(void);
 /* For a dialog that has assigned a colour profile to an image without one, and
@@ -87,6 +96,10 @@ void siril_preview_drop_limits(void);
  * so, FALSE when it is applied or closed.  Meanwhile operations find the image
  * without it. */
 void siril_preview_set_provisional_icc(gboolean is_provisional);
+/* When it is applied: the profile that it has assigned belongs to the image */
+void siril_preview_keep_icc(void);
+/* The profile of the image, which an operation may be replacing in another thread */
+cmsHPROFILE siril_preview_copy_icc(void);
 void clear_backup();
 
 void siril_preview_hide();

@@ -29,6 +29,7 @@
 #include "core/siril.h"
 #include "core/siril_log.h"
 #include "core/undo.h"
+#include "io/image_format_fits.h"
 #include "io/image_format_flis.h"
 
 /* The image before a step */
@@ -42,6 +43,7 @@ struct before {
 	gboolean mask_changed;     /* the step changed what is not in the pixels */
 	gboolean had_mask;
 	gint     pos_x, pos_y;     /* of a layer */
+	guint    cards;            /* number of its HISTORY cards */
 };
 
 /* An opaque step in the history */
@@ -77,6 +79,8 @@ static struct {
 	struct before before;
 	gboolean not_told;         /* the args do not describe it */
 	gboolean fresh;            /* nothing was done in it yet */
+	historic *start;           /* the image before it, stored before it is changed */
+	gboolean goes_back;        /* it began earlier than now, with a part that had ended */
 } step;
 static gint64 last_number;
 static gint step_is_open;          /* to look without the mutex */
@@ -123,6 +127,7 @@ static gboolean differs(const struct before *a, const struct before *b) {
 /* What only the start of a step can tell */
 static void look_around(struct before *b, const fits *fit) {
 	b->had_mask = fit->mask != NULL;
+	b->cards = g_slist_length(fit->history);
 	const flis_layer_t *lay = is_current_image_flis() ? flis_layer_get_by_id(b->item_id) : NULL;
 	if (lay) {
 		b->pos_x = lay->position_x;
@@ -175,7 +180,7 @@ static gboolean take_past_step(struct script *script, struct before *b, gint64 *
 
 /* @fit: the image as the script left it */
 static gint64 record_step(struct script *script, const struct before *before, const fits *fit,
-                          gboolean told, gint64 number) {
+                          gboolean told, gint64 number, nde_stored *stored) {
 	const gint item_id = before->item_id;
 	const gchar *summary = script->basename ? script->basename : _("Python script");
 	/* The script declared replay support but the launch gave us no stable file
@@ -187,6 +192,11 @@ static gint64 record_step(struct script *script, const struct before *before, co
 		                  summary);
 		told = FALSE;
 	}
+	nde_capture_req req = {
+		.op_id = "python.script", .version = 1, .summary = summary,
+		.tier = told ? NDE_TIER_C : NDE_TIER_B, .scope = NDE_SCOPE_LAYER,
+		.target_item = item_id, .post = fit, .stored = stored,
+	};
 	if (told) {
 		GString *kv = nde_kv_start();
 		nde_kv_add_str(kv, "script", script->path);
@@ -200,13 +210,13 @@ static gint64 record_step(struct script *script, const struct before *before, co
 		look_around(&now, fit);
 		if (now.pos_x != before->pos_x || now.pos_y != before->pos_y)
 			nde_kv_add_bool(kv, "moves", TRUE);
-		return nde_capture_script("python.script", NDE_SCOPE_LAYER, item_id,
-		                          nde_kv_end(kv), summary, fit);
+		req.params = nde_kv_end(kv);
+		return nde_capture(&req);
 	} else {
 		struct past_step *past = g_new(struct past_step, 1);
 		past->before = *before;
 		past->number = number;
-		past->record_id = nde_capture_opaque("python.script", NDE_SCOPE_LAYER, item_id, summary, fit);
+		past->record_id = nde_capture(&req);
 		script->past = g_slist_prepend(script->past, past);
 		return past->record_id;
 	}
@@ -225,13 +235,45 @@ void nde_script_command_works(gboolean is_working) {
 		g_atomic_pointer_set(&working_for, is_working ? script : NULL);
 }
 
+/* step_mutex held, no image lock.  The result of the open step cannot be stored, so
+ * the image gets back to what it was before it. */
+static void take_step_back(void) {
+	const gchar *name = step.script->basename;
+	historic *start = g_steal_pointer(&step.start);
+	const gint64 number = step.number;
+	const guint cards = step.before.cards;
+	fits *fit = step.before.document == g_atomic_int_get(&document_serial) ? image_of(step.before.item_id) : NULL;
+	gchar *what = g_strdup(name ? name : _("Python script"));
+	step.script = NULL;
+	g_atomic_int_set(&step_is_open, 0);
+	if (start) {
+		undo_put_back(start);
+		if (fit) {
+			g_rw_lock_writer_lock(&fit->rwlock);
+			while (g_slist_length(fit->history) > cards) {
+				GSList *last = g_slist_last(fit->history);
+				g_free(last->data);
+				fit->history = g_slist_delete_link(fit->history, last);
+			}
+			update_fits_header(fit);
+			g_rw_lock_writer_unlock(&fit->rwlock);
+		}
+		undo_script_step_ends(number, TRUE);
+		undo_storage_refused(what);
+	}
+	g_free(what);
+}
+
 /* step_mutex held.  @left: what the script left, NULL for the present image, for
  * which the caller holds the lock if @locked.  @to_show: only because the history is
- * shown.  If the script is not ready with the image, another step begins here. */
-static void close_step(const fits *left, gboolean locked, gboolean to_show) {
+ * shown.  If the script is not ready with the image, another step begins here.
+ * FALSE if the result cannot be stored.  Then the image is what it was before the
+ * step; if it cannot be written now, because of @locked or because the script has
+ * it, the step stays open. */
+static gboolean close_step(const fits *left, gboolean locked, gboolean to_show) {
 	if (!step.script)
-		return;
-	const gboolean goes_on = step_is_in_use();
+		return TRUE;
+	const gboolean goes_on = step_is_in_use(), was_locked = locked;
 	struct script *script = step.script;
 	fits *fit = step.before.document == g_atomic_int_get(&document_serial) ? image_of(step.before.item_id) : NULL;
 	locked = !fit || left || locked;
@@ -241,15 +283,25 @@ static void close_step(const fits *left, gboolean locked, gboolean to_show) {
 		step.before.mask_changed = TRUE;
 	struct before before = step.before;
 	gint64 number = step.number;
+	nde_stored result = { 0 };
+	struct before now = { 0 };
+	if (fit) {
+		if (!left)
+			left = fit;
+		if (before.looked && !before.mask_changed)
+			look(&now, left);
+		if ((before.mask_changed || differs(&before, &now)) && !nde_store_result(&result, left) && step.start) {
+			if (!locked)
+				g_rw_lock_reader_unlock(&fit->rwlock);
+			if (!was_locked && !goes_on)
+				take_step_back();
+			return FALSE;
+		}
+	}
 	/* before the capture, which comes back here */
 	step.script = NULL;
 	g_atomic_int_set(&step_is_open, 0);
 	if (fit) {
-		if (!left)
-			left = fit;
-		struct before now = { 0 };
-		if (before.looked && !before.mask_changed)
-			look(&now, left);
 		if (before.mask_changed || differs(&before, &now)) {
 			const gboolean told = script->args && !step.not_told;
 			if (told) {
@@ -267,24 +319,31 @@ static void close_step(const fits *left, gboolean locked, gboolean to_show) {
 			}
 			gint64 record = 0;
 			if (before.mask_changed || differs(&before, &now))
-				record = record_step(script, &before, left, told, number);
+				record = record_step(script, &before, left, told, number, &result);
 			undo_couple_script_step(number, record);
 		}
 	}
+	nde_stored_done(&result);
+	const gboolean had_start = step.start != NULL;
+	g_clear_pointer(&step.start, undo_discard);
+	undo_script_step_ends(step.number, FALSE);
 	g_clear_pointer(&script->args, g_free);
 	if (goes_on && fit) {
 		step.script = script;
 		step.number = ++last_number;
 		step.fresh = FALSE;
 		step.before = (struct before){ .document = before.document, .item_id = before.item_id };
-		step.not_told = FALSE;
+		step.not_told = step.goes_back = FALSE;
 		look_around(&step.before, fit);
+		if (had_start)
+			step.start = undo_keep_state(fit);
 		if (before.looked)
 			look(&step.before, fit);
 		g_atomic_int_set(&step_is_open, 1);
 	}
 	if (!locked)
 		g_rw_lock_reader_unlock(&fit->rwlock);
+	return TRUE;
 }
 
 static gboolean open_step(struct script *script, gint item_id, gboolean pixels) {
@@ -302,7 +361,7 @@ static gboolean open_step(struct script *script, gint item_id, gboolean pixels) 
 		step.script = script;
 		step.number = ++last_number;
 		step.before = (struct before){ .document = document, .item_id = item_id };
-		step.not_told = FALSE;
+		step.not_told = step.goes_back = FALSE;
 		step.fresh = TRUE;
 		g_atomic_int_set(&mask_noted, 0);
 	}
@@ -311,8 +370,6 @@ static gboolean open_step(struct script *script, gint item_id, gboolean pixels) 
 		look_around(&step.before, fit);
 	if (pixels)
 		look(&step.before, fit);
-	/* what a replay of this item starts from, if this is its first step */
-	nde_checkpoint_baseline_ensure(fit, item_id);
 	g_rw_lock_reader_unlock(&fit->rwlock);
 	g_atomic_int_set(&step_is_open, 1);
 	return TRUE;
@@ -348,11 +405,11 @@ void nde_script_end(gpointer owner) {
 	g_rec_mutex_lock(&step_mutex);
 	struct script *script = script_of(owner);
 	if (script) {
-		if (step.script == script)
-			close_step(NULL, FALSE, FALSE);
+		const gboolean closed = step.script != script || close_step(NULL, FALSE, FALSE);
 		if (step.script == script) {     /* it still had the image */
-			step.script = NULL;
-			g_atomic_int_set(&step_is_open, 0);
+			if (closed)
+				g_clear_pointer(&step.start, undo_discard);
+			take_step_back();
 		}
 		g_mutex_lock(&scripts_mutex);
 		scripts = g_slist_remove(scripts, script);
@@ -369,6 +426,33 @@ gboolean nde_script_is_origin(void) {
 	const gboolean r = calling_script() != NULL;
 	g_mutex_unlock(&scripts_mutex);
 	return r;
+}
+
+gboolean nde_script_step_is_mine(void) {
+	return g_atomic_int_get(&step_is_open) && nde_script_is_origin();
+}
+
+gboolean nde_script_step_store_start(const char *what) {
+	gboolean stored = TRUE;
+	g_rec_mutex_lock(&step_mutex);
+	struct script *script = calling_script();
+	fits *fit = script && step.script == script && !step.start ? image_of(step.before.item_id) : NULL;
+	if (script && step.script != script) {
+		stored = FALSE;     /* it was taken back */
+	} else if (fit) {
+		nde_stored start = { 0 };
+		g_rw_lock_reader_lock(&fit->rwlock);
+		/* what a replay of this item starts from, if this is its first step */
+		stored = nde_store_baseline(&start, fit, step.before.item_id)
+			&& (step.goes_back || (step.start = undo_keep_state(fit)));
+		g_rw_lock_reader_unlock(&fit->rwlock);
+		if (stored)
+			nde_stored_done(&start);
+		else
+			nde_stored_withdraw(&start);
+	}
+	g_rec_mutex_unlock(&step_mutex);
+	return stored || !undo_storage_refused(what);
 }
 
 gboolean nde_script_step_begin(gint item_id, gboolean pixels) {
@@ -403,9 +487,9 @@ gboolean nde_script_step_before_undo_save(void) {
 	gboolean r = script && step.script == script;
 	if (r && step_did_something()) {
 		const gint item_id = step.before.item_id;
-		close_step(NULL, FALSE, FALSE);
+		r = close_step(NULL, FALSE, FALSE);
 		/* it goes on at once if the script has the image */
-		r = open_step(script, item_id, TRUE);
+		r = r && open_step(script, item_id, TRUE);
 	}
 	g_rec_mutex_unlock(&step_mutex);
 	return r;
@@ -437,12 +521,13 @@ void nde_script_step_note_mask(void) {
 		g_atomic_int_set(&mask_noted, 1);
 }
 
-void nde_script_step_close(void) {
+gboolean nde_script_step_close(void) {
 	if (!g_atomic_int_get(&step_is_open))
-		return;
+		return TRUE;
 	g_rec_mutex_lock(&step_mutex);
-	close_step(NULL, FALSE, FALSE);
+	const gboolean r = close_step(NULL, FALSE, FALSE);
 	g_rec_mutex_unlock(&step_mutex);
+	return r;
 }
 
 void nde_script_step_close_for_record(void) {
@@ -461,7 +546,12 @@ void nde_script_step_close_late(gint item_id, const fits *pre) {
 		return;
 	fits *fit = step.script ? image_of(step.before.item_id) : NULL;
 	const gboolean locked = fit && g_rw_lock_reader_trylock(&fit->rwlock);
-	close_step(item_id == step.before.item_id ? pre : NULL, TRUE, FALSE);
+	const fits *left = item_id == step.before.item_id ? pre : NULL;
+	if (!close_step(left, TRUE, FALSE)) {
+		/* what comes after it is done already */
+		g_clear_pointer(&step.start, undo_discard);
+		close_step(left, TRUE, FALSE);
+	}
 	if (locked)
 		g_rw_lock_reader_unlock(&fit->rwlock);
 	g_rec_mutex_unlock(&step_mutex);
@@ -526,6 +616,7 @@ void nde_script_scope_record_args(const char *args_kv) {
 				step.script = script;
 				step.number = number;
 				step.fresh = FALSE;
+				step.goes_back = TRUE;
 				step.before = before;
 				g_atomic_int_set(&step_is_open, 1);
 			} else {
@@ -556,6 +647,7 @@ void nde_script_scope_begin(const char *script_path) {
 	} else {
 		nde_script_open(NULL, script_path);
 		open_step(script_of(NULL), nde_capture_target_item(), TRUE);
+		nde_script_step_store_start(script_path);
 	}
 	g_rec_mutex_unlock(&step_mutex);
 }

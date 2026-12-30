@@ -40,6 +40,7 @@
  * undo-owned and pool snapshots — one lookup path for every source.
  */
 
+#include "core/masks.h"
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_replay.h"
@@ -244,16 +245,18 @@ void nde_checkpoint_baseline_ensure(const fits *pre, gint item_id) {
 	nde_checkpoint_baseline_ensure_at(&st, item_id);
 }
 
-void nde_checkpoint_baseline_ensure_at(const nde_state *pre, gint item_id) {
+enum { BASELINE_FAILED = -1, BASELINE_NOT_NEEDED, BASELINE_NEW };
+
+static int baseline_store(const nde_state *pre, gint item_id) {
 	if (!pre || !pre->pix)
-		return;
+		return BASELINE_NOT_NEEDED;
 	/* Fast path: bail without any copy if a baseline already exists, or if
 	 * there is no image (a sequence frame) and so nowhere to keep one. */
 	g_mutex_lock(&cp_mutex);
 	gboolean done = !com.uniq || baseline_locked(item_id);
 	g_mutex_unlock(&cp_mutex);
 	if (done)
-		return;
+		return BASELINE_NOT_NEEDED;
 
 	/* A baseline is the item's ORIGIN: only pixels with no history behind
 	 * them qualify.  Without this, a first attempt that failed (full swap
@@ -268,16 +271,14 @@ void nde_checkpoint_baseline_ensure_at(const nde_state *pre, gint item_id) {
 	 * compositing state still shows its original pixels.  No lock is held
 	 * here, and the predicate takes only the history leaf. */
 	if (nde_item_has_pixel_history(item_id))
-		return;
+		return BASELINE_NOT_NEEDED;
 
 	/* Prepare the (expensive) snapshot OUTSIDE the lock.  The undo entry of
 	 * this operation usually has the pixels already; scripts have none. */
-	nde_snap *s = com.script ? nde_snap_create_as(pre, NDE_SNAP_PIN)
+	nde_snap *s = com.script && !nde_script_is_origin() ? nde_snap_create_as(pre, NDE_SNAP_PIN)
 	                         : nde_snap_create_shared(pre, NDE_SNAP_PIN);
-	if (!s) {
-		baseline_failed(item_id);
-		return;
-	}
+	if (!s)
+		return BASELINE_FAILED;
 	nde_snap_set_keywords_known(s);
 	nde_snap_set_tag(s, item_id, 0, TRUE);   /* baseline = POST(0) */
 
@@ -288,13 +289,98 @@ void nde_checkpoint_baseline_ensure_at(const nde_state *pre, gint item_id) {
 	if (!t || g_hash_table_contains(t->baselines, GINT_TO_POINTER(item_id))) {
 		g_mutex_unlock(&cp_mutex);
 		nde_snap_unref(s);
-		return;
+		return BASELINE_NOT_NEEDED;
 	}
 	g_hash_table_insert(t->baselines, GINT_TO_POINTER(item_id), s);
 	g_hash_table_remove(t->lost_baselines, GINT_TO_POINTER(item_id));
 	g_mutex_unlock(&cp_mutex);
 
 	nde_retention_enforce();   /* outside the lock; reclaims cache only */
+	return BASELINE_NEW;
+}
+
+void nde_checkpoint_baseline_ensure_at(const nde_state *pre, gint item_id) {
+	if (baseline_store(pre, item_id) == BASELINE_FAILED)
+		baseline_failed(item_id);
+}
+
+/* A baseline of an item without a step */
+static void baseline_withdraw(gint item_id) {
+	nde_snap *s = NULL;
+	g_mutex_lock(&cp_mutex);
+	struct nde_checkpoints *t = tables_locked();
+	if (t && (s = baseline_locked(item_id)))
+		g_hash_table_steal(t->baselines, GINT_TO_POINTER(item_id));
+	g_mutex_unlock(&cp_mutex);
+	nde_snap_unref(s);
+}
+
+gboolean nde_store_baseline_at(nde_stored *s, const nde_state *pre, gint item_id) {
+	const int r = baseline_store(pre, item_id);
+	if (r == BASELINE_NEW) {
+		if (!s->baselines)
+			s->baselines = g_array_new(FALSE, FALSE, sizeof(gint));
+		g_array_append_val(s->baselines, item_id);
+	}
+	return r != BASELINE_FAILED;
+}
+
+gboolean nde_store_baseline(nde_stored *s, const fits *pre, gint item_id) {
+	nde_state st = state_here(pre, item_id);
+	return nde_store_baseline_at(s, &st, item_id);
+}
+
+gboolean nde_store_mask(nde_stored *s, const fits *mfit, gint item_id, gint64 record_id) {
+	if (!s->masks)
+		nde_mask_states_hold(TRUE);
+	s->masks = TRUE;
+	const nde_pin pin = { .item_id = item_id, .record_id = record_id,
+		.state = nde_mask_state_store(mfit, item_id, record_id) };
+	return !pin.state || nde_mask_state_exists(&pin);
+}
+
+gboolean nde_store_mask_of(nde_stored *s, const fits *fit, gint item_id) {
+	if (!item_id || !fit || !fit->mask || !fit->mask->data || !fit->mask_active)
+		return TRUE;
+	fits *mfit = mask_to_fits((fits *)fit);
+	if (!mfit)
+		return TRUE;    /* no memory: the step is not editable then */
+	const gboolean r = nde_store_mask(s, mfit, item_id, nde_history_last_record_for_item(item_id));
+	clearfits(mfit);
+	free(mfit);
+	return r;
+}
+
+gboolean nde_store_result(nde_stored *s, const fits *post) {
+	const nde_state st = { .pix = (fits *)post };
+	nde_snap_unref(s->result);
+	s->result = nde_script_is_origin() ? nde_snap_create_shared(&st, NDE_SNAP_PIN)
+	                                   : nde_snap_create_as(&st, NDE_SNAP_PIN);
+	return s->result != NULL;
+}
+
+gboolean nde_store_result_again(nde_stored *s, const nde_snap *snap, const fits *post) {
+	if (!snap)
+		return nde_store_result(s, post);
+	s->result = nde_snap_dup(snap);
+	return TRUE;
+}
+
+void nde_stored_done(nde_stored *s) {
+	nde_snap_unref(s->result);
+	if (s->masks) {
+		nde_mask_states_hold(FALSE);
+		nde_mask_states_collect();
+	}
+	if (s->baselines)
+		g_array_unref(s->baselines);
+	*s = (nde_stored){ 0 };
+}
+
+void nde_stored_withdraw(nde_stored *s) {
+	for (guint i = 0; s->baselines && i < s->baselines->len; i++)
+		baseline_withdraw(g_array_index(s->baselines, gint, i));
+	nde_stored_done(s);
 }
 
 /* Rebind every checkpoint tagged for @from_item to @to_item — the plain →
@@ -526,25 +612,10 @@ static gboolean is_unused_mask(const struct mask_key *key, gconstpointer used) {
 	return !g_hash_table_contains((GHashTable *)used, key);
 }
 
-/* @live: @src is what the document has now, not a state from a file */
-static void output_insert(const nde_state *src, gint64 record_id, gint item_id, gboolean live) {
-	if (!src || !src->pix || record_id <= 0)
-		return;
-	nde_snap *s = nde_snap_create_as(src, NDE_SNAP_PIN);   /* outside the lock */
+/* Takes @s over */
+static void output_insert_snap(nde_snap *s, gint64 record_id, gint item_id) {
 	gint64 *key = g_new(gint64, 1);
 	*key = record_id;
-	if (!s) {
-		g_mutex_lock(&cp_mutex);
-		struct nde_checkpoints *t = tables_ensure_locked();
-		if (t)
-			g_hash_table_insert(t->lost_outputs, key, GINT_TO_POINTER(item_id));
-		else
-			g_free(key);
-		g_mutex_unlock(&cp_mutex);
-		return;
-	}
-	if (live)
-		nde_snap_set_keywords_known(s);
 	nde_snap_set_tag(s, item_id, record_id, TRUE);
 	nde_snap *old = NULL;
 	gpointer old_key = NULL;
@@ -567,9 +638,39 @@ static void output_insert(const nde_state *src, gint64 record_id, gint item_id, 
 	nde_retention_enforce();
 }
 
+/* @live: @src is what the document has now, not a state from a file */
+static void output_insert(const nde_state *src, gint64 record_id, gint item_id, gboolean live) {
+	if (!src || !src->pix || record_id <= 0)
+		return;
+	nde_snap *s = nde_snap_create_as(src, NDE_SNAP_PIN);   /* outside the lock */
+	if (!s) {
+		gint64 *key = g_new(gint64, 1);
+		*key = record_id;
+		g_mutex_lock(&cp_mutex);
+		struct nde_checkpoints *t = tables_ensure_locked();
+		if (t)
+			g_hash_table_insert(t->lost_outputs, key, GINT_TO_POINTER(item_id));
+		else
+			g_free(key);
+		g_mutex_unlock(&cp_mutex);
+		return;
+	}
+	if (live)
+		nde_snap_set_keywords_known(s);
+	output_insert_snap(s, record_id, item_id);
+}
+
 void nde_checkpoint_output_store(const fits *post, gint64 record_id, gint item_id) {
 	nde_state st = state_here(post, item_id);
 	output_insert(&st, record_id, item_id, TRUE);
+}
+
+void nde_checkpoint_output_take(nde_snap *snap, gint64 record_id, gint item_id) {
+	const flis_layer_t *lay = item_id >= 0 ? flis_layer_get_by_id(item_id) : NULL;
+	nde_snap_set_keywords_known(snap);
+	if (lay)
+		nde_snap_place_if_unplaced(snap, lay->position_x, lay->position_y);
+	output_insert_snap(snap, record_id, item_id);
 }
 
 void nde_checkpoint_output_adopt(const nde_state *src, gint64 record_id, gint item_id) {

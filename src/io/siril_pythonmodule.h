@@ -286,7 +286,7 @@ gboolean handle_set_image_mask_request(Connection *conn, fits *fit, incoming_ima
 siril_plot_data* unpack_plot_data(const uint8_t* buffer, size_t buffer_size);
 gboolean handle_plot_request(Connection* conn, const incoming_image_info_t* info);
 gboolean handle_set_bgsamples_request(Connection* conn, const incoming_image_info_t* info, gboolean show_samples, gboolean recalculate);
-gboolean handle_set_image_header_request(Connection* conn, const incoming_image_info_t* info);
+gboolean handle_set_image_header_request(Connection* conn, fits *fit, const incoming_image_info_t* info);
 gboolean handle_add_user_polygon_request(Connection* conn, const incoming_image_info_t* info);
 gboolean handle_mask_update_polygon_request(Connection* conn, const incoming_image_info_t* info);
 gboolean handle_set_iccprofile_request(Connection* conn, const incoming_image_info_t* info);

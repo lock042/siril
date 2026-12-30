@@ -83,11 +83,6 @@ static gboolean stub_confirm_script_run(const char *detail) {
 	return FALSE;   /* there is nobody to agree */
 }
 
-static int stub_undo_save_failed_dialog(const char *what) {
-	(void)what;
-	return UNDO_FAIL_CONTINUE;   /* never block a headless run */
-}
-
 static gboolean stub_confirm_dialog_with_avi_bayer(const char *title, const char *msg,
                                                    const char *button_accept,
                                                    int *avi_bayer_pattern) {
@@ -361,7 +356,6 @@ SirilGuiInterface gui_iface = {
 	.message_dialog_modal = stub_message_dialog_modal,
 	.confirm_dialog       = stub_confirm_dialog,
 	.confirm_script_run   = stub_confirm_script_run,
-	.undo_save_failed_dialog = stub_undo_save_failed_dialog,
 	.confirm_dialog_with_avi_bayer = stub_confirm_dialog_with_avi_bayer,
 	.open_dialog            = stub_open_dialog,
 	.close_dialog           = stub_close_dialog,

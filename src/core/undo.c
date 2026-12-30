@@ -277,8 +277,9 @@ static void snapshot_layer_props(const flis_layer_t *lay, flis_layer_props_t *p)
 }
 
 /* Build a per-layer snapshot inside a compound entry: pixels + pmask +
- * lmask + all metadata + props.  Returns 0 on success, 1 on failure
- * (in which case any partially-built fields are cleaned up). */
+ * lmask + all metadata + props.  Returns 0 on success, 1 on failure.
+ * What it has built belongs to the historic that @e is in, also after a
+ * failure: the caller frees that one, and with it all of its entries. */
 static int build_layer_entry(flis_layer_t *lay, historic_layer_entry_t *e) {
 	memset(e, 0, sizeof(*e));
 	if (!lay || !lay->fit) return 1;
@@ -307,24 +308,18 @@ static int build_layer_entry(flis_layer_t *lay, historic_layer_entry_t *e) {
 	snapshot_layer_props(lay, e->layer_props);
 
 	/* Pixel swap */
-	if (undo_build_swapfile_named(fit, &e->filename)) {
-		free_layer_entry(e);
+	if (undo_build_swapfile_named(fit, &e->filename))
 		return 1;
-	}
 	/* Processing mask swap (NULL filename if fit had no mask) */
-	if (undo_build_mask_swapfile_named(fit, &e->mask_filename)) {
-		free_layer_entry(e);
+	if (undo_build_mask_swapfile_named(fit, &e->mask_filename))
 		return 1;
-	}
 	if (fit->mask) e->mask_bitpix = fit->mask->bitpix;
 
 	/* Layer mask swap */
 	if (undo_build_lmask_swapfile(lay->lmask,
 	                              &e->lmask_filename,
-	                              &e->lmask_w, &e->lmask_h, &e->lmask_bitpix)) {
-		free_layer_entry(e);
+	                              &e->lmask_w, &e->lmask_h, &e->lmask_bitpix))
 		return 1;
-	}
 	return 0;
 }
 
@@ -542,11 +537,12 @@ static void restore_recorded_icc(const historic *hist) {
  * so before its first operation the two share one file, placed for the one that
  * lives longer.  Undo restores pixels into an existing fits and never moves a
  * layer, so the snapshot carries no canvas position (nde_state.h). */
-static nde_snap *undo_snap(fits *fit, gint item_id) {
+static nde_snap *undo_snap(fits *fit, gint item_id, nde_snap_role role) {
 	nde_state pixels = { .pix = fit };
-	if (nde_item_has_pixel_history(item_id))
-		return nde_snap_create_as(&pixels, NDE_SNAP_UNDO);
-	return nde_snap_create_shared(&pixels, NDE_SNAP_UNDO);
+	/* the start of the step of a script has them, too */
+	if (role == NDE_SNAP_UNDO && nde_item_has_pixel_history(item_id) && !nde_script_is_origin())
+		return nde_snap_create_as(&pixels, role);
+	return nde_snap_create_shared(&pixels, role);
 }
 
 /* Snapshot @fit's pixels (+ mask, WCS, ICC when @fit is gfit, layer
@@ -555,7 +551,7 @@ static nde_snap *undo_snap(fits *fit, gint item_id) {
  * FLIS_UNDO_LAYER_AUTO to resolve the layer attribution from @fit's pointer,
  * an explicit item_id captured by the caller, or FLIS_UNDO_LAYER_NONE.
  * NULL on failure. */
-static historic *build_state_entry(fits *fit, const char *label, gint layer_id) {
+static historic *build_state_entry(fits *fit, const char *label, gint layer_id, nde_snap_role role) {
 	/* Record the layer identity: the active layer may change between save
 	 * and restore, and without it a later undo would write these pixels
 	 * into whatever layer is active by then.  AUTO resolves from @fit's
@@ -571,7 +567,7 @@ static historic *build_state_entry(fits *fit, const char *label, gint layer_id) 
 		} else if (layer_id != FLIS_UNDO_LAYER_NONE)
 			lay = flis_layer_get_by_id(layer_id);
 	}
-	nde_snap *snap = undo_snap(fit, lay ? lay->item_id : nde_checkpoint_active_item_id());
+	nde_snap *snap = undo_snap(fit, lay ? lay->item_id : nde_checkpoint_active_item_id(), role);
 	if (!snap)
 		return NULL;
 
@@ -639,7 +635,7 @@ static historic *build_state_entry(fits *fit, const char *label, gint layer_id) 
 /* build_state_entry, pushed onto *stack. */
 static int undo_push_to(GList **stack, fits *fit, const char *label,
                         gint layer_id) {
-	historic *h = build_state_entry(fit, label, layer_id);
+	historic *h = build_state_entry(fit, label, layer_id, NDE_SNAP_UNDO);
 	if (!h)
 		return 1;
 	*stack = g_list_prepend(*stack, h);
@@ -667,10 +663,39 @@ static void free_stack(GList **stack) {
 	g_list_free_full(old, (GDestroyNotify) undo_free_item);
 }
 
+/* What could be done again before the step of a script that is not finished yet:
+ * if its result cannot be stored, this comes back. */
+static GList *redo_set_aside;
+
+static void leave_redo(void) {
+	if (!nde_script_step_is_mine()) {
+		free_stack(&com.uniq->redo_stack);
+	} else if (com.uniq->redo_stack) {
+		free_stack(&redo_set_aside);
+		redo_set_aside = g_steal_pointer(&com.uniq->redo_stack);
+	}
+}
+
+void undo_script_step_ends(gint64 step, gboolean taken_back) {
+	if (taken_back && com.uniq) {
+		for (GList *l = com.uniq->undo_stack, *next; l; l = next) {
+			next = l->next;
+			if (((historic *)l->data)->nde_script_step != step)
+				continue;
+			undo_free_item(l->data);
+			com.uniq->undo_stack = g_list_delete_link(com.uniq->undo_stack, l);
+		}
+		if (!com.uniq->redo_stack)
+			com.uniq->redo_stack = g_steal_pointer(&redo_set_aside);
+		gui_iface.update_menu_state();
+	}
+	free_stack(&redo_set_aside);
+}
+
 void undo_drop_redo(void) {
 	if (!com.uniq)
 		return;
-	free_stack(&com.uniq->redo_stack);
+	leave_redo();
 	gui_iface.update_menu_state();
 }
 
@@ -682,7 +707,7 @@ void undo_commit(historic *h) {
 		return;
 	}
 	/* a new operation invalidates the redo branch */
-	free_stack(&com.uniq->redo_stack);
+	leave_redo();
 	com.uniq->undo_stack = g_list_prepend(com.uniq->undo_stack, h);
 	gui_iface.update_menu_state();
 }
@@ -760,79 +785,30 @@ void undo_prepared_set_icc(historic *h, cmsHPROFILE profile, gboolean managed) {
 		historic_record_icc(h, profile, managed);
 }
 
-int undo_save_prepared(historic *h, const char *label) {
-	if (!h) {
-		undo_drop_redo();
-		return 1;
-	}
-	undo_prepared_set_label(h, label);
-	undo_commit(h);
-	return 0;
-}
-
-historic *undo_prepare_backup(fits *backup) {
-	historic *h = NULL;
-	if (backup)
-		undo_prepare_state(backup, FLIS_UNDO_LAYER_AUTO, NULL, &h);
-	return h;
-}
 
 int undo_prepare_state(fits *fit, gint flis_layer_id, const char *label,
                        historic **out) {
 	*out = NULL;
 	if (!single_image_is_loaded())
 		return 0;
-	*out = build_state_entry(fit, label, flis_layer_id);
+	*out = build_state_entry(fit, label, flis_layer_id, NDE_SNAP_UNDO);
 	return *out ? 0 : 1;
 }
 
-/* Whether the user has said, this session, to stop asking. */
-static gboolean undo_fail_dont_ask;
-
-gboolean undo_save_failed_continue(const char *what, gboolean may_ask) {
+gboolean undo_storage_refused(const char *what) {
 	const char *op = (what && *what) ? what : _("This operation");
-	gboolean interactive = may_ask && !com.headless && !com.script
-	                       && !com.python_command;
-	if (!interactive || undo_fail_dont_ask) {
-		siril_log_warning(_("%s: the undo state could not be saved — this step "
-		                    "cannot be undone.\n"), op);
-		return TRUE;
+	const gchar *folder = com.pref.swap_dir ? com.pref.swap_dir : g_get_tmp_dir();
+	siril_log_error(_("%s: not carried out, because what undo and the edit history need could not be stored "
+	                  "in the swap folder %s. If its disk is full, free some space or choose another "
+	                  "folder in the preferences\n"), op, folder);
+	if (!com.headless && !com.script && !com.python_command && !processing_origin()) {
+		gchar *text = g_strdup_printf(_("%s was not carried out, because what undo and the edit history need "
+		                                "could not be stored in the swap folder %s.\n\nIf its disk is full, free "
+		                                "some space or choose another folder in the preferences."), op, folder);
+		gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Operation not carried out"), text);
+		g_free(text);
 	}
-	int answer = gui_iface.undo_save_failed_dialog(op);
-	if (answer == UNDO_FAIL_ABORT) {
-		siril_log_message(_("%s: aborted, because its undo state could not be saved.\n"), op);
-		return FALSE;
-	}
-	if (answer == UNDO_FAIL_CONTINUE_ALWAYS)
-		undo_fail_dont_ask = TRUE;
-	siril_log_warning(_("%s: continuing without undo — this step cannot be undone.\n"), op);
 	return TRUE;
-}
-
-void undo_save_failed_reset_session(void) {
-	undo_fail_dont_ask = FALSE;
-}
-
-int undo_save_state_or_ask(fits *fit, gboolean may_ask, const char *message, ...) {
-	char histo[FLEN_VALUE] = { 0 };
-	if (message != NULL) {
-		va_list args;
-		va_start(args, message);
-		vsnprintf(histo, FLEN_VALUE, message, args);
-		va_end(args);
-	}
-	historic *h = NULL;
-	if (!undo_prepare_state(fit, FLIS_UNDO_LAYER_AUTO, histo, &h)) {
-		if (!h)
-			return UNDO_SAVE_SKIPPED;
-		undo_commit(h);
-		return UNDO_SAVE_OK;
-	}
-	if (!undo_save_failed_continue(histo, may_ask))
-		return UNDO_SAVE_ABORT;   /* nothing touched */
-	/* Going ahead without an entry: the redo branch no longer applies. */
-	undo_drop_redo();
-	return UNDO_SAVE_FAILED;
 }
 
 /* Restore the entry's main pixels into @fit via the snapshot store
@@ -1436,25 +1412,33 @@ void undo_couple_script_step(gint64 step, gint64 record_id) {
 /* What a script did until now is recorded before something else is undone, or
  * someone else undoes it.  If the script itself undoes what it did in its present
  * step, this is a part of the step. */
-static void close_script_step_before(const historic *top) {
-	if (!top->nde_script_step || !nde_script_is_origin() || top->nde_script_step != nde_script_step_number())
-		nde_script_step_close();
+static gboolean close_script_step_before(const historic *top) {
+	return (top->nde_script_step && nde_script_is_origin() && top->nde_script_step == nde_script_step_number())
+		|| nde_script_step_close();
 }
 
 /* A script undid a part of its step itself, so the history does not have it.  Now
  * someone does it again, and the script is not going to record it. */
-static void record_redone_script_step(void) {
+static gboolean redo_records_script_step(const historic *h) {
+	return h->nde_script_step && !h->nde_record_id && h->nde_script_step != nde_script_step_number();
+}
+
+/* @stored: its result, from before the redo */
+static void record_redone_script_step(nde_stored *stored) {
 	historic *h = com.uniq->undo_stack->data;
-	if (!h->nde_script_step || h->nde_record_id || h->nde_script_step == nde_script_step_number())
-		return;
 	const gboolean is_flis = is_current_image_flis();
 	flis_layer_t *lay = is_flis ? flis_layer_get_by_id(h->flis_layer_id) : NULL;
 	fits *fit = is_flis ? (lay ? lay->fit : NULL) : gfit;
 	if (!fit)
 		return;
+	const nde_capture_req req = {
+		.op_id = "python.script", .version = 1, .summary = h->history,
+		.tier = NDE_TIER_B, .scope = NDE_SCOPE_LAYER,
+		.target_item = is_flis ? lay->item_id : NDE_ITEM_IMAGE,
+		.post = fit, .stored = stored,
+	};
 	g_rw_lock_reader_lock(&fit->rwlock);
-	h->nde_record_id = nde_capture_opaque("python.script", NDE_SCOPE_LAYER,
-	                                      is_flis ? lay->item_id : NDE_ITEM_IMAGE, h->history, fit);
+	h->nde_record_id = nde_capture(&req);
 	g_rw_lock_reader_unlock(&fit->rwlock);
 }
 
@@ -1472,10 +1456,7 @@ int undo_save_state(fits *fit, const char *message, ...) {
 
 	historic *h = NULL;
 	if (undo_prepare_state(fit, FLIS_UNDO_LAYER_AUTO, histo, &h)) {
-		/* The caller goes ahead regardless: the redo branch no longer
-		 * applies, saved or not. */
-		undo_drop_redo();
-		return 1;
+		return 1;	/* the caller does not go ahead */
 	}
 	undo_commit(h);
 	return 0;
@@ -1495,10 +1476,8 @@ int undo_save_state_for_layer(fits *fit, gint flis_layer_id,
 	}
 
 	historic *h = NULL;
-	if (undo_prepare_state(fit, flis_layer_id, histo, &h)) {
-		undo_drop_redo();
+	if (undo_prepare_state(fit, flis_layer_id, histo, &h))
 		return 1;
-	}
 	undo_commit(h);
 	return 0;
 }
@@ -1522,10 +1501,8 @@ int undo_save_state_with_icc(fits *fit, cmsHPROFILE pre_icc,
 	}
 
 	historic *h = NULL;
-	if (undo_prepare_state(fit, FLIS_UNDO_LAYER_AUTO, histo, &h)) {
-		undo_drop_redo();
+	if (undo_prepare_state(fit, FLIS_UNDO_LAYER_AUTO, histo, &h))
 		return 1;
-	}
 
 	/* Override the entry's ICC snapshot with the caller-supplied pre-op
 	 * profile.  @fit is typically a pixel backup rather than gfit, so
@@ -1538,6 +1515,7 @@ int undo_save_state_with_icc(fits *fit, cmsHPROFILE pre_icc,
 }
 
 /* Defined below the FLIS save helpers; used by undo_display_data. */
+enum { NOT_STORED = 2 };	/* there is no space for the present state */
 static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *top);
 static int historic_store_lmask(historic *h, const flis_layer_t *lay);
 
@@ -1562,7 +1540,10 @@ int undo_display_data(int dir) {
 			 * GRWLock makes recursive lock UB and Linux pthread_rwlock
 			 * blocks indefinitely). */
 			gui_iface.preview_op_begin();
-			close_script_step_before(top);
+			if (!close_script_step_before(top)) {
+				gui_iface.preview_op_end(FALSE);
+				return 1;
+			}
 			if (!roi_survives)
 				gui_iface.clear_roi();
 
@@ -1587,10 +1568,13 @@ int undo_display_data(int dir) {
 			/* save current state to redo stack before restoring — the
 			 * counterpart must match the popped entry's flavour, or redo
 			 * would restore the wrong aspect / the wrong layers */
-			if (undo_push_counterpart_to(&com.uniq->redo_stack, gfit, top)) {
+			const int unstored = undo_push_counterpart_to(&com.uniq->redo_stack, gfit, top);
+			if (unstored) {
 				g_rw_lock_writer_unlock(&locked->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
 				gui_iface.preview_op_end(FALSE);
+				if (unstored == NOT_STORED)
+					undo_storage_refused(_("Undo"));
 				return 1;
 			}
 			/* the counterpart inherits the provenance coupling so a later
@@ -1668,11 +1652,21 @@ int undo_display_data(int dir) {
 			if (!roi_survives)
 				gui_iface.clear_roi();
 			gui_iface.preview_op_begin();
-			close_script_step_before(top);
+			if (!close_script_step_before(top)) {
+				gui_iface.preview_op_end(FALSE);
+				return 1;
+			}
 			if (!is_redo_available()) {
 				/* The script had changed something since */
 				gui_iface.preview_op_end(FALSE);
 				break;
+			}
+			nde_stored stored = { 0 };
+			const gboolean records = redo_records_script_step(top);
+			if (records && !nde_store_result_again(&stored, top->snap, gfit)) {
+				gui_iface.preview_op_end(FALSE);
+				undo_storage_refused(_("Redo"));
+				return 1;
 			}
 
 			/* Writer lock: undo_push_to (reads pixels) and undo_restore
@@ -1687,10 +1681,14 @@ int undo_display_data(int dir) {
 
 			/* save current state to undo stack before restoring — must
 			 * match the popped entry's flavour (see UNDO case) */
-			if (undo_push_counterpart_to(&com.uniq->undo_stack, gfit, top)) {
+			const int unstored = undo_push_counterpart_to(&com.uniq->undo_stack, gfit, top);
+			if (unstored) {
 				g_rw_lock_writer_unlock(&locked->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
 				gui_iface.preview_op_end(FALSE);
+				if (unstored == NOT_STORED)
+					undo_storage_refused(_("Redo"));
+				nde_stored_done(&stored);
 				return 1;
 			}
 			/* see UNDO case: keep the provenance coupling round-trippable.
@@ -1704,6 +1702,7 @@ int undo_display_data(int dir) {
 			nde_trial *followers;
 			if (!followers_of_redo(top, &followers)) {
 				undo_refused(&com.uniq->undo_stack, cp, locked);
+				nde_stored_done(&stored);
 				return 1;
 			}
 
@@ -1724,7 +1723,9 @@ int undo_display_data(int dir) {
 
 			gui_iface.invalidate_histogram();
 			g_rw_lock_writer_unlock(&locked->rwlock); // Finished with writer lock
-			record_redone_script_step();
+			if (records && !failed)
+				record_redone_script_step(&stored);
+			nde_stored_done(&stored);
 			nde_follow_undo(followers);
 			undo_free_item(top);
 			gui_iface.set_suppress_redraws(FALSE);
@@ -1795,6 +1796,7 @@ gboolean undo_by_script(int dir) {
 }
 
 int undo_flush() {
+	free_stack(&redo_set_aside);
 	if (com.uniq) {
 		free_stack(&com.uniq->undo_stack);
 		free_stack(&com.uniq->redo_stack);
@@ -1890,7 +1892,7 @@ static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *to
 				ne->position_y = lay->position_y;
 			} else if (build_layer_entry(lay, ne)) {
 				undo_free_item(h);
-				return 1;
+				return NOT_STORED;
 			}
 			idx++;
 		}
@@ -1913,7 +1915,7 @@ static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *to
 		}
 		historic *h = flis_alloc_historic(top->history);
 		h->pmask_only  = TRUE;
-		if (undo_prepared_add_processing_mask(h, src)) { undo_free_item(h); return 1; }
+		if (undo_prepared_add_processing_mask(h, src)) { undo_free_item(h); return NOT_STORED; }
 		*stack = g_list_prepend(*stack, h);
 		return 0;
 	}
@@ -1950,15 +1952,15 @@ static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *to
 			historic_record_icc(h, current_icc_profile(), current_image_color_managed());
 		h->mask_bitpix  = (lay->fit->mask && lay->fit->mask->data)
 		                  ? lay->fit->mask->bitpix : 0;
-		h->snap = undo_snap(lay->fit, lay->item_id);
-		if (!h->snap) { undo_free_item(h); return 1; }
+		h->snap = undo_snap(lay->fit, lay->item_id, NDE_SNAP_UNDO);
+		if (!h->snap) { undo_free_item(h); return NOT_STORED; }
 		int mfd = undo_build_mask_swapfile(lay->fit);
-		if (mfd == -2) { undo_free_item(h); return 1; }
+		if (mfd == -2) { undo_free_item(h); return NOT_STORED; }
 		h->mask_fd = mfd;
 		h->pmask_item_id = lay->pmask_item_id;
 		if (historic_store_lmask(h, lay)) {
 			undo_free_item(h);
-			return 1;
+			return NOT_STORED;
 		}
 		h->layer_props = g_new0(flis_layer_props_t, 1);
 		snapshot_layer_props(lay, h->layer_props);
@@ -1991,7 +1993,7 @@ static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *to
 		historic *h = flis_alloc_historic(top->history);
 		if (historic_store_lmask(h, lay)) {
 			undo_free_item(h);
-			return 1;
+			return NOT_STORED;
 		}
 		h->lmask_layer_id      = top->lmask_dest_layer_id;
 		h->lmask_dest_layer_id = top->lmask_layer_id;
@@ -2027,7 +2029,7 @@ static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *to
 		if (historic_store_lmask(h, flis_layer_get_by_id(top->lmask_layer_id)) ||
 		    (lay && undo_prepared_add_processing_mask(h, lay->fit))) {
 			undo_free_item(h);
-			return 1;
+			return NOT_STORED;
 		}
 		*stack = g_list_prepend(*stack, h);
 		return 0;
@@ -2044,11 +2046,14 @@ static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *to
 		src_fit = lay->fit;
 	}
 	if (undo_push_to(stack, src_fit, top->history, FLIS_UNDO_LAYER_AUTO))
-		return 1;
+		return NOT_STORED;
 	/* A mask that does not fit the size to come is dropped with this step. */
 	if (lay && lay->lmask && (lay->lmask->w != top->rx || lay->lmask->h != top->ry)
-	    && historic_store_lmask((historic *)(*stack)->data, lay))
-		siril_log_warning(_("The layer mask could not be saved, undo will not bring it back\n"));
+	    && historic_store_lmask((historic *)(*stack)->data, lay)) {
+		undo_free_item((*stack)->data);
+		*stack = g_list_delete_link(*stack, *stack);
+		return NOT_STORED;
+	}
 	/* Also when the entry's layer is no longer the active one. */
 	if (top->icc_recorded)
 		historic_record_icc((historic *)(*stack)->data, current_icc_profile(),
@@ -2337,6 +2342,10 @@ int undo_save_flis_layer_full(fits *fit_snapshot,
 	return rc;
 }
 
+static int full_layer_entry(fits *fit_snapshot, flis_layer_t *lay, layermask_t *lmask_snapshot,
+                            const flis_layer_props_t *props_snapshot, const char *msg_buf,
+                            nde_snap_role role, historic **out);
+
 int undo_prepare_flis_layer_full(fits *fit_snapshot,
                                  flis_layer_t *lay,
                                  layermask_t *lmask_snapshot,
@@ -2347,7 +2356,12 @@ int undo_prepare_flis_layer_full(fits *fit_snapshot,
 	if (!fit_snapshot || !lay || !props_snapshot
 	    || !is_current_image_flis() || !single_image_is_loaded())
 		return 1;
+	return full_layer_entry(fit_snapshot, lay, lmask_snapshot, props_snapshot, msg_buf, NDE_SNAP_UNDO, out);
+}
 
+static int full_layer_entry(fits *fit_snapshot, flis_layer_t *lay, layermask_t *lmask_snapshot,
+                            const flis_layer_props_t *props_snapshot, const char *msg_buf,
+                            nde_snap_role role, historic **out) {
 	historic *h = flis_alloc_historic(msg_buf);
 	h->full_layer       = TRUE;
 	h->flis_layer_id    = lay->item_id;
@@ -2366,7 +2380,7 @@ int undo_prepare_flis_layer_full(fits *fit_snapshot,
 
 	/* Pixels via the snapshot store so undo_restore_plain can read them;
 	 * pmask keeps the legacy fd path. */
-	h->snap = undo_snap(fit_snapshot, lay->item_id);
+	h->snap = undo_snap(fit_snapshot, lay->item_id, role);
 	if (!h->snap) { undo_free_item(h); return 1; }
 	int mfd = undo_build_mask_swapfile(fit_snapshot);
 	if (mfd == -2) { undo_free_item(h); return 1; }
@@ -2390,6 +2404,68 @@ int undo_prepare_flis_layer_full(fits *fit_snapshot,
 
 	*out = h;
 	return 0;
+}
+
+historic *undo_keep_state(fits *fit) {
+	historic *h = NULL;
+	flis_layer_t *lay = is_current_image_flis() ? flis_layer_get_by_fit(fit) : NULL;
+	if (lay) {
+		flis_layer_props_t props;
+		snapshot_layer_props(lay, &props);
+		if (full_layer_entry(fit, lay, lay->lmask, &props, NULL, NDE_SNAP_PIN, &h))
+			return NULL;
+	} else {
+		h = build_state_entry(fit, NULL, FLIS_UNDO_LAYER_AUTO, NDE_SNAP_PIN);
+	}
+	if (h) {
+		historic_record_icc(h, current_icc_profile(), current_image_color_managed());
+		h->changes = UNDO_POSITION | UNDO_TINT | UNDO_LMASK_ACTIVE;
+	}
+	return h;
+}
+
+/* This runs in the GTK thread */
+static gboolean show_state_put_back(gpointer p) {
+	(void)p;
+	if (!single_image_is_loaded())
+		return FALSE;
+	gui_iface.invalidate_histogram();
+	g_rw_lock_reader_lock(&gfit->rwlock);
+	gui_iface.update_histogram();
+	gui_iface.on_channel_count_changed();
+	g_rw_lock_reader_unlock(&gfit->rwlock);
+	refresh_annotations(TRUE);
+	gui_iface.update_icc_status_icon(NULL, current_image_color_managed());
+	gui_iface.reset_display_transform();
+	notify_gfit_data_modified();
+	gui_iface.redraw_image(REDRAW_ALL);
+	gui_iface.redraw_mask_idle(FALSE);
+	gui_iface.update_mask_enable(gfit->mask_active);
+	gui_iface.flis_gui_update();
+	gui_iface.show_or_hide_mask_tab();
+	return FALSE;
+}
+
+void undo_put_back(historic *h) {
+	flis_layer_t *lay = h->flis_layer_id != FLIS_UNDO_LAYER_NONE && is_current_image_flis() ?
+			flis_layer_get_by_id(h->flis_layer_id) : NULL;
+	fits *fit = lay ? lay->fit : gfit;
+	if (h->icc_recorded) {	/* the icon follows: that waits for the GTK thread */
+		current_image_set_icc_profile(h->icc_profile ? copyICCProfile(h->icc_profile) : NULL);
+		com.uniq->color_managed = h->icc_was_managed;
+		h->icc_recorded = FALSE;
+	}
+	gui_iface.set_suppress_redraws(TRUE);
+	gui_iface.drain_tile_workers();
+	g_rw_lock_writer_lock(&fit->rwlock);
+	if (undo_restore(fit, h))
+		siril_log_error(_("The saved state could not be restored\n"));
+	invalidate_stats_from_fit(fit);
+	update_fits_header(fit);
+	g_rw_lock_writer_unlock(&fit->rwlock);
+	gui_iface.set_suppress_redraws(FALSE);
+	undo_free_item(h);
+	siril_add_idle(show_state_put_back, NULL);
 }
 
 /* =====================================================================
@@ -2490,10 +2566,21 @@ void undo_forget_layer(gint item_id) {
 	gui_iface.update_menu_state();
 }
 
+gboolean undo_keep_lmask(const flis_layer_t *layer) {
+	for (GList *l = layer->lmask ? undo_get_stack(UNDO) : NULL; l; l = l->next) {
+		historic *h = l->data;
+		if (!entry_addresses_layer(h, layer->item_id))
+			continue;
+		return !h->snap || h->full_layer || h->lmask_filename || h->flis_layer_id != layer->item_id
+			|| layer->lmask->w != h->rx || layer->lmask->h != h->ry || !historic_store_lmask(h, layer);
+	}
+	return TRUE;
+}
+
 void undo_layer_resized(flis_layer_t *layer) {
 	if (!com.uniq)
 		return;
-	free_stack(&com.uniq->redo_stack);
+	leave_redo();
 	/* The mask it had when the last pixel entry was saved: the present one, or
 	 * the one saved before the next change of it */
 	historic *mask = NULL;

@@ -1157,6 +1157,10 @@ class SirilInterface:
         Saves an undo state. The maximum message length is 70 bytes: longer
         messages will be truncated.
 
+        Note:
+            Call this before set_image_pixeldata(). Without it the change is a
+            step of the edit history, but there is no undo entry.
+
         Args:
             my_string: The message to log in FITS HISTORY
 
@@ -2341,6 +2345,9 @@ class SirilInterface:
             thread to be claimed: call it inside a ``with image_lock():`` block
             (or between ``claim_thread()`` and ``release_thread()``), otherwise
             Siril will refuse the request with an error.
+
+            Makes no undo entry: call undo_save_state() first. If the size of the
+            image changes, its masks are removed.
 
         Args:
             image_data: numpy.ndarray containing the image data.
@@ -4276,6 +4283,8 @@ class SirilInterface:
             (or between ``claim_thread()`` and ``release_thread()``), otherwise
             Siril will refuse the request with an error.
 
+            This is not recorded in the edit history and makes no undo entry.
+
         Args:
             header: string containing the FITS header data
 
@@ -4736,6 +4745,10 @@ class SirilInterface:
         autostretched rendering of the image more quickly than is possible using astropy
         and applying an autostretch using numpy.
 
+        Note:
+            Primarily intended for FITS images; does not provide full FLIS
+            capabilities.
+
         Args:
             filepath: String specifying the path to the image file to load.
             with_pixels: bool specifying whether or not to return the pixel data for the
@@ -5088,6 +5101,10 @@ class SirilInterface:
         supported by Siril is supported, except FLIS files. An ImageAnalysis object is returned, containing
         parameters that may be used to assess the quality of an image for use in culling.
 
+        Note:
+            Primarily intended for FITS images; does not provide full FLIS
+            capabilities.
+
         Args:
             filepath: String specifying the path to the image file to load.
 
@@ -5176,6 +5193,8 @@ class SirilInterface:
             (or between ``claim_thread()`` and ``release_thread()``), otherwise
             Siril will refuse the request with an error.
 
+            This is not recorded in the edit history and makes no undo entry.
+
         Args:
             iccprofile (bytes): The ICC profile to send to Siril. This will
                 replace an existing ICC profile, if one is set. If None,
@@ -5191,7 +5210,7 @@ class SirilInterface:
         """
         try:
             if not self.is_image_loaded():
-                raise NoImageError(_("Error in set_image_bgsamples(): no image loaded"))
+                raise NoImageError(_("Error in set_image_iccprofile(): no image loaded"))
 
             if iccprofile is None: # Remove the ICC profile
                 return self.cmd("icc_remove")
@@ -6015,6 +6034,9 @@ class SirilInterface:
             (or between ``claim_thread()`` and ``release_thread()``), otherwise
             Siril will refuse the request with an error.
 
+            Recorded as a step of the edit history that cannot be repeated; makes
+            no undo entry.
+
         Args:
             mask_data: numpy.ndarray containing the image data.
                        Must be a 2D array with dtype either np.uint8,
@@ -6114,6 +6136,9 @@ class SirilInterface:
         """
         Set the state of the mask in Siril to either active or inactive.
         Added: v1.1.0
+
+        Note:
+            This is not recorded in the edit history and makes no undo entry.
 
         Args:
             state: bool. If True, the mask will be set active; if False,
@@ -6254,6 +6279,9 @@ class SirilInterface:
             ``release_thread()``), otherwise Siril will refuse the request
             with an error.
 
+            Recorded as a step of the edit history that cannot be repeated; makes
+            no undo entry.
+
         Args:
             polygon: Polygon defining the polygon to be added
 
@@ -6275,6 +6303,9 @@ class SirilInterface:
             ``with image_lock():`` block (or between ``claim_thread()`` and
             ``release_thread()``), otherwise Siril will refuse the request
             with an error.
+
+            Recorded as a step of the edit history that cannot be repeated; makes
+            no undo entry.
 
         Args:
             polygon: Polygon defining the polygon to be added

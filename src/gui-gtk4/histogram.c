@@ -113,14 +113,14 @@ static gboolean single_image_stretch_applied = FALSE;
 void histogram_icc_changed(void) {
 	if (original_icc)
 		cmsCloseProfile(original_icc);
-	original_icc = copyICCProfile(current_icc_profile());
+	original_icc = siril_preview_copy_icc();
 }
 
 /* The stretch and the profile assigned for it are part of the image now */
 static void histo_applied(void) {
 	siril_preview_settle();
 	single_image_stretch_applied = TRUE;
-	siril_preview_set_provisional_icc(FALSE);
+	siril_preview_keep_icc();
 	histogram_icc_changed();
 }
 
@@ -1134,18 +1134,28 @@ void update_gfit_histogram_if_needed() {
 /* Called when gfit has become another layer or was changed: the histograms, the
  * HSL buffers and the preview of the dialog are those of the image it was
  * before, which may not exist any more. */
+static guint retry_source = 0;
+
+static gboolean histogram_retry(gpointer p) {
+	(void)p;
+	retry_source = 0;
+	histogram_active_layer_changed();
+	return G_SOURCE_REMOVE;
+}
+
 void histogram_active_layer_changed(void) {
 	if (!started || histo_amend_mode)
 		return;
 	preview_is_complete = FALSE;
-	if (gfit->naxes[2] != 3 && _payne_colourstretchmodel == COL_SAT) {
-		GObject *combo = G_OBJECT(lookup_widget("combo_payne_colour_stretch_model"));
-		_payne_colourstretchmodel = COL_INDEP;
-		g_signal_handlers_block_matched(combo, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, on_payne_colour_stretch_model_changed, NULL);
-		gtk_drop_down_set_selected(GTK_DROP_DOWN(combo), COL_INDEP);
-		g_signal_handlers_unblock_matched(combo, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, on_payne_colour_stretch_model_changed, NULL);
+	fits *fit = gfit_reader_trylock();
+	if (!fit) {	/* an operation is working on it: again soon */
+		if (!retry_source)
+			retry_source = g_timeout_add(100, histogram_retry, NULL);
+		return;
 	}
-	g_rw_lock_reader_lock(&gfit->rwlock);
+	const gboolean no_saturation = fit->naxes[2] != 3 && _payne_colourstretchmodel == COL_SAT;
+	if (no_saturation)
+		_payne_colourstretchmodel = COL_INDEP;
 	stats_on_roi = roi_stats_source(&roi_stats_cache) == &roi_stats_cache;
 	g_mutex_lock(&com.histogram_mutex);
 	invalidate_gfit_histogram();
@@ -1155,7 +1165,13 @@ void histogram_active_layer_changed(void) {
 	if (_payne_colourstretchmodel == COL_SAT)
 		setup_hsl();
 	take_hist_backup();
-	g_rw_lock_reader_unlock(&gfit->rwlock);
+	gfit_reader_unlock(fit);
+	if (no_saturation) {
+		GObject *combo = G_OBJECT(lookup_widget("combo_payne_colour_stretch_model"));
+		g_signal_handlers_block_matched(combo, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, on_payne_colour_stretch_model_changed, NULL);
+		gtk_drop_down_set_selected(GTK_DROP_DOWN(combo), COL_INDEP);
+		g_signal_handlers_unblock_matched(combo, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, on_payne_colour_stretch_model_changed, NULL);
+	}
 	if (invocation == GHT_STRETCH)
 		updateGHTcontrols();
 	update_histo_mtf();
@@ -1643,7 +1659,12 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 
 	} else {
 		/* Apply to single image */
-		siril_preview_record_limits();
+		if (!siril_preview_commit_begin())
+			return;
+		if (!siril_preview_record_limits()) {
+			siril_preview_commit_end();
+			return;
+		}
 		stats_on_roi = FALSE;
 
 		// Check if preview is active
@@ -1657,16 +1678,6 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 
 			// Prepare undo state with separate ICC snapshot
 			fits *backup = get_preview_gfit_backup();
-			/* One entry: pre-stretch pixels + pre-stretch ICC
-			 * profile — a single Ctrl-Z reverts both. */
-			historic *undo = undo_prepare_backup(backup);
-			undo_prepared_set_icc(undo, original_icc, original_icc != NULL);
-
-			/* NDE baseline (phase 2): the preview backup holds the pre-stretch
-			 * pixels for this item — the baseline for replaying its chain. */
-			if (backup)
-				nde_checkpoint_baseline_ensure(backup, nde_checkpoint_active_item_id());
-
 			gchar *log_string = NULL;
 			/* NDE provenance capture for this preview-on / non-ROI
 			 * branch: the stretch was applied incrementally by the preview
@@ -1675,7 +1686,11 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 			 * point.  The preview-off / ROI branch below DOES run the
 			 * worker without skip_generic_undo, so it is captured there,
 			 * NOT here.  Capture before the commit (worker order). */
-			gint64 rid = 0;
+			nde_capture_req req = {
+				.tier = NDE_DERIVE, .scope = NDE_DERIVE, .target_item = NDE_TARGET_AUTO,
+				.post = gfit, .mask_item = NDE_MASK_LIVE, .mask_src = gfit,
+				.mask_active = gfit->mask && gfit->mask_active,
+			};
 
 			if (invocation == HISTO_STRETCH) {
 				struct mtf_data data = {
@@ -1697,7 +1712,8 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 					.is_preview = FALSE
 				};
 				log_string = generate_mtf_log_message(&data, SUMMARY);
-				rid = nde_capture_from_descriptor(&op_desc_mtf, &data, log_string, gfit, TRUE);
+				req.op = &op_desc_mtf;
+				req.params = op_desc_mtf.serialize(&data);
 
 			} else if (invocation == GHT_STRETCH) {
 				struct ght_params params = {
@@ -1720,17 +1736,39 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 					.params_ght = &params,
 					.auto_display_compensation = FALSE
 				};
-				rid = nde_capture_from_descriptor(&op_desc_ghs, &data, log_string, gfit, TRUE);
+				req.op = &op_desc_ghs;
+				req.params = op_desc_ghs.serialize(&data);
 			}
 
-			if (log_string) {
-				if (!undo_save_prepared(undo, log_string))
-					undo_tag_top_nde_record(rid);
-				siril_log_info("%s\n", log_string);
-				g_free(log_string);
-			} else {
+			req.summary = log_string;
+			/* One entry: pre-stretch pixels + pre-stretch ICC profile, so that a
+			 * single Ctrl-Z reverts both. */
+			const gint mask_item = is_current_image_flis() ? flis_layer_pmask_id(flis_active_layer())
+			                                               : NDE_ITEM_PLAIN_MASK;
+			historic *undo = NULL;
+			nde_stored stored = { 0 };
+			gboolean ok = !undo_prepare_state(backup, FLIS_UNDO_LAYER_AUTO, log_string, &undo)
+				&& nde_store_baseline(&stored, backup, nde_capture_target_item())
+				&& (!req.mask_active || nde_store_mask_of(&stored, gfit, mask_item));
+			if (ok && req.mask_active && !mask_item)
+				ok = nde_store_result(&stored, gfit);
+			if (!ok) {
+				siril_preview_commit_end();
+				undo_storage_refused(log_string);
 				undo_discard(undo);
+				nde_stored_withdraw(&stored);
+				g_free(req.params);
+				g_free(log_string);
+				set_cursor("default");
+				return;
 			}
+			undo_prepared_set_icc(undo, original_icc, original_icc != NULL);
+			req.stored = &stored;
+			nde_capture(&req);
+			nde_stored_done(&stored);
+			undo_commit_recorded(undo);
+			siril_log_info("%s\n", log_string);
+			g_free(log_string);
 
 			// Clear backups and reinitialize
 			clear_backup();
@@ -1739,6 +1777,7 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 
 			// Reinitialize for next use
 			histo_startup();
+			siril_preview_commit_end();
 			reset_cursors_and_values(FALSE);
 
 			set_cursor("default");
@@ -1766,6 +1805,7 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 			struct mtf_data *data = create_mtf_data();
 			if (!data) {
 				siril_log_error(_("Memory allocation failed.\n"));
+				siril_preview_commit_end();
 				return;
 			}
 
@@ -1783,6 +1823,7 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 			if (!args) {
 				destroy_mtf_data(data);
 				siril_log_error(_("Memory allocation failed.\n"));
+				siril_preview_commit_end();
 				return;
 			}
 
@@ -1800,6 +1841,7 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 			struct ght_data *data = create_ght_data();
 			if (!data) {
 				siril_log_error(_("Memory allocation failed.\n"));
+				siril_preview_commit_end();
 				return;
 			}
 
@@ -1808,6 +1850,7 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 			if (!data->params_ght) {
 				destroy_ght_data(data);
 				siril_log_error(_("Memory allocation failed.\n"));
+				siril_preview_commit_end();
 				return;
 			}
 
@@ -1830,6 +1873,7 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 			if (!args) {
 				destroy_ght_data(data);
 				siril_log_error(_("Memory allocation failed.\n"));
+				siril_preview_commit_end();
 				return;
 			}
 
@@ -1851,6 +1895,7 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 			// Note: cleanup and reinitialization now happens in idle function
 		}
 
+		siril_preview_commit_end();
 		set_cursor("default");
 	}
 }
@@ -2012,7 +2057,7 @@ void toggle_histogram_window_visibility(int _invocation) {
 		stats_on_roi = FALSE;
 		if (original_icc)
 			cmsCloseProfile(original_icc);
-		original_icc = copyICCProfile(current_icc_profile());
+		original_icc = siril_preview_copy_icc();
 		icc_auto_assign_or_convert(gfit, ICC_ASSIGN_ON_STRETCH);
 		single_image_stretch_applied = FALSE;
 		// When opening the dialog with a single image loaded, we cache the original ICC
@@ -2021,7 +2066,7 @@ void toggle_histogram_window_visibility(int _invocation) {
 		if (single_image_is_loaded()) {
 			if (original_icc) {
 				cmsCloseProfile(original_icc);
-				original_icc = copyICCProfile(current_icc_profile());
+				original_icc = siril_preview_copy_icc();
 			}
 			icc_auto_assign_or_convert(gfit, ICC_ASSIGN_ON_STRETCH);
 		} else {

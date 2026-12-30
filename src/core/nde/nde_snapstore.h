@@ -89,6 +89,10 @@ nde_snap *nde_snap_create_as(const nde_state *st, nde_snap_role role);
  *  file, placed as for a pin, stays until the last of them is gone. */
 nde_snap *nde_snap_create_shared(const nde_state *st, nde_snap_role role);
 
+/** One more snapshot of the same value, without a tag, for another owner.  Nothing is
+ *  written. */
+nde_snap *nde_snap_dup(const nde_snap *s);
+
 /** The tier @s was stored in.  FALSE for NULL. */
 gboolean nde_snap_tier(const nde_snap *s, nde_store_tier *tier);
 
