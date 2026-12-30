@@ -508,6 +508,11 @@ flis_selection_part flis_selection_on_active_layer(rectangle *area);
  * that in the fields of a dialog. */
 flis_selection_part flis_area_on_active_layer(const rectangle *canvas_area, rectangle *area);
 
+/* The other way: the area on the canvas to select for an area of the active layer
+ * that is inside it.  A layer can go on beyond the canvas, the selection cannot:
+ * it is clipped, with a message, or refused with one (FALSE) if nothing is left. */
+gboolean flis_active_layer_to_canvas_rect(const rectangle *layer_area, rectangle *canvas);
+
 /* To be called as well by operations that change or remove the pixels of the
  * selection: warns if the selection ends at an edge of the canvas, as 'select
  * all' does, and the active layer goes on beyond it.  That part would show the

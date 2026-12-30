@@ -13418,36 +13418,22 @@ static int set_or_print_selection(int nb, gboolean on_layer) {
 		siril_log_error(_("Please specify x, y, w and h, aborting\n"));
 		return CMD_ARG_ERROR;
 	}
-	const int canvas_w = flis_canvas_rx(), canvas_h = flis_canvas_ry();
-	const int limit_w = on_layer ? gfit->rx : canvas_w, limit_h = on_layer ? gfit->ry : canvas_h;
+	const int limit_w = on_layer ? gfit->rx : flis_canvas_rx(), limit_h = on_layer ? gfit->ry : flis_canvas_ry();
 	if (x < 0 || y < 0 || w < 0 || h < 0 || x >= limit_w || y >= limit_h || w > limit_w - x || h > limit_h - y) {
 		siril_log_message(_("The provided coordinates are outside the dimension of the currently loaded image (%d x %d).\n"), limit_w, limit_h);
 		return CMD_ARG_ERROR;
 	}
-	/* a layer can go beyond the canvas, the selection cannot */
-	const int x0 = MAX(0, x + ox), y0 = MAX(0, y + oy);
-	const int x1 = MIN(canvas_w, x + ox + w), y1 = MIN(canvas_h, y + oy + h);
-	if (x0 >= x1 || y0 >= y1) {
-		siril_log_error(_("No part of this area of the layer is on the canvas, it cannot be selected\n"));
+	rectangle area = { x, y, w, h };
+	if (on_layer && !flis_active_layer_to_canvas_rect(&area, &area))
 		return CMD_ARG_ERROR;
-	}
-	if (x1 - x0 != w || y1 - y0 != h)
-		siril_log_warning(_("Only a part of this area of the layer is on the canvas, selecting that part\n"));
-	x = x0;
-	y = y0;
-	w = x1 - x0;
-	h = y1 - y0;
 
 	if (com.selection.w > 0 && com.selection.h > 0)
 		siril_log_message(_("Overriding previous selection\n"));
 
 	g_mutex_lock(&com.mutex);
-	com.selection.x = x;
-	com.selection.y = y;
-	com.selection.w = w;
-	com.selection.h = h;
+	com.selection = area;
 	g_mutex_unlock(&com.mutex);
-	siril_log_message(_("Current selection [x, y, w, h]: %d %d %d %d\n"), x - ox, y - oy, w, h);
+	siril_log_message(_("Current selection [x, y, w, h]: %d %d %d %d\n"), area.x - ox, area.y - oy, area.w, area.h);
 	if (!com.script)
 		gui_iface.new_selection_zone();
 	return CMD_OK;

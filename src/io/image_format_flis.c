@@ -1761,6 +1761,19 @@ flis_selection_part flis_selection_on_active_layer(rectangle *area) {
     return flis_area_on_active_layer(&com.selection, area);
 }
 
+gboolean flis_active_layer_to_canvas_rect(const rectangle *layer_area, rectangle *canvas) {
+    const rectangle local = *layer_area;   /* @canvas can be the same */
+    gint ox, oy;
+    flis_active_layer_offset(&ox, &oy);
+    if (!flis_visible_part(local.x + ox, local.y + oy, local.w, local.h, canvas)) {
+        siril_log_error(_("No part of this area of the layer is on the canvas, it cannot be selected\n"));
+        return FALSE;
+    }
+    if (canvas->w != local.w || canvas->h != local.h)
+        siril_log_warning(_("Only a part of this area of the layer is on the canvas, selecting that part\n"));
+    return TRUE;
+}
+
 void flis_warn_hidden_part(void) {
     const rectangle s = com.selection;
     if (s.w <= 0 || s.h <= 0 || !is_current_image_flis())
