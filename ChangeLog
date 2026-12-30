@@ -112,6 +112,8 @@ siril-1.5.0
 * Fixed flattening an image with a single layer, which ignored its opacity, mask, tint and place
 * Fixed matching layers and calibrating groups of layers: pixels without data keep the value 0, 16-bit values are rounded, black layers are left alone, and a warning is given for layers which are hidden or not opaque
 * Fixed Merge Down changing the picture without a word: it is kept where a layer can hold it, and the question before the merge says when it can change
+* Fixed the metadata, plate solution, row order and sample format of a flattened export, which were those of the active layer
+* Changed: a document of mono layers without a tint is exported as a mono image
 * Fixed images being saved with a history that cannot be edited, when a state it needs could not be stored on the disk
 * Fixed information about the selection, such as the FWHM, possibly not being updated any more after disabling the automatic region of interest
 * Fixed the rotation of an image having the wrong size after editing an earlier crop

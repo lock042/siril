@@ -5223,6 +5223,47 @@ gboolean flis_save_default_is_flis(void) {
     return flis_layer_count() > 1 || flis_document_has_mask();
 }
 
+/* TRUE when @lay reaches the composite: it and its group are visible. */
+static gboolean layer_is_shown(const flis_layer_t *lay) {
+    if (!lay || !lay->fit || !lay->visible) return FALSE;
+    const flis_group_t *grp = lay->group_id ? flis_group_get_by_id(lay->group_id) : NULL;
+    return !grp || grp->visible;
+}
+
+/* TRUE when the three channels of the composite are equal. */
+static gboolean composite_is_mono(void) {
+    if (com.uniq->canvas_bg_r != com.uniq->canvas_bg_g
+        || com.uniq->canvas_bg_g != com.uniq->canvas_bg_b) return FALSE;
+    gboolean shown = FALSE;
+    for (GSList *l = com.uniq->layers; l; l = l->next) {
+        const flis_layer_t *lay = (const flis_layer_t *)l->data;
+        if (!layer_is_shown(lay)) continue;
+        shown = TRUE;
+        if (lay->fit->naxes[2] != 1) return FALSE;
+        if (lay->has_tint && (lay->layer_tint.r != lay->layer_tint.g
+                              || lay->layer_tint.g != lay->layer_tint.b)) return FALSE;
+    }
+    return shown;
+}
+
+/* The larger, the more precise: floats (negative) above integers. */
+static int bitpix_rank(int bitpix) {
+    return bitpix < 0 ? 100 - bitpix : bitpix;
+}
+
+/* @f has the plate solution of @lay, whose image is @layer_ry high, but its
+ * pixels are those of the canvas, @canvas_ry high. */
+static void wcs_from_layer_to_canvas(fits *f, const flis_layer_t *lay,
+                                     guint layer_ry, guint canvas_ry) {
+    Homography H = { 0 };
+    const gint y = (gint)canvas_ry - lay->position_y - (gint)layer_ry;
+    if ((!lay->position_x && !y) || !has_wcs(f)) return;
+    cvGetEye(&H);
+    H.h02 = lay->position_x;
+    H.h12 = y;
+    reframe_astrometry_data(f, &H);
+}
+
 fits *flis_export_image_new(void) {
     if (nde_history_edit_refuses_op(_("Saving"))) return NULL;
     if (!gfit || !is_current_image_flis())
@@ -5230,38 +5271,60 @@ fits *flis_export_image_new(void) {
 
     /* A flattened COPY: the in-memory layer stack must survive.  Reader lock:
      * this may run on a save worker thread (M-F12). */
-    gint x = 0, y = 0;
     flis_stack_reader_lock();
     const flis_layer_t *plain = flis_compose_passthrough_layer(com.uniq->layers, NULL);
-    const gboolean is_gfit = plain && plain->fit == gfit;
-    fits *flat = is_gfit ? NULL : flis_render_layers(com.uniq->layers);
-    const flis_layer_t *active = flis_layer_get_by_fit(gfit);
-    if (flat && active) {
-        x = active->position_x;
-        y = (gint)flat->ry - active->position_y - (gint)gfit->ry;
-    }
-    flis_stack_reader_unlock();
-    if (is_gfit)
+    cmsHPROFILE profile = current_icc_profile();
+    const gboolean mono = composite_is_mono();
+    const gboolean other_profile = mono && profile && siril_color_profile_is_rgb(profile);
+    if (plain && plain->fit == gfit && !other_profile) {
+        flis_stack_reader_unlock();
         return gfit;    /* the layer is the composite: keep its sample type */
+    }
+    fits *flat = flis_render_layers(com.uniq->layers);
+    if (flat && mono && fits_change_depth(flat, 1)) {
+        clearfits(flat);
+        free(flat);
+        flat = NULL;
+    }
     if (!flat) {
+        flis_stack_reader_unlock();
         siril_log_error(_("Save: flatten failed.\n"));
         return NULL;
     }
 
-    copy_fits_metadata(gfit, flat);
-    flat->bitpix      = gfit->bitpix;
-    flat->orig_bitpix = gfit->orig_bitpix;
-    flat->checksum    = gfit->checksum;
-    /* The metadata is the active layer's.  Its plate solution is relative to
-     * that layer's corner, which need not be the canvas's. */
-    if ((x || y) && has_wcs(flat)) {
-        Homography H = { 0 };
-        cvGetEye(&H);
-        H.h02 = x;
-        H.h12 = y;
-        reframe_astrometry_data(flat, &H);
+    /* The document is the same whichever layer is active: the metadata is that
+     * of the base, the plate solution that of the lowest layer that has one,
+     * and the sample format that of the visible layer with the most precise. */
+    const fits *base = ((flis_layer_t *)com.uniq->layers->data)->fit;
+    copy_fits_metadata((fits *)base, flat);
+    flat->bitpix      = base->bitpix;
+    flat->orig_bitpix = base->orig_bitpix;
+    flat->checksum    = base->checksum;
+    for (GSList *l = com.uniq->layers; l; l = l->next) {
+        const flis_layer_t *lay = (const flis_layer_t *)l->data;
+        if (layer_is_shown(lay) && bitpix_rank(lay->fit->bitpix) > bitpix_rank(flat->bitpix)) {
+            flat->bitpix      = lay->fit->bitpix;
+            flat->orig_bitpix = lay->fit->orig_bitpix;
+        }
     }
-    icc_profile_add_stand_in(flat);
+    for (GSList *l = com.uniq->layers; l; l = l->next) {
+        const flis_layer_t *lay = (const flis_layer_t *)l->data;
+        if (!lay->fit || !has_wcs(lay->fit)) continue;
+        if (lay->fit != base) {
+            int status = -1;
+            flat->keywords.wcslib = wcs_deepcopy(lay->fit->keywords.wcslib, &status);
+            if (status) {
+                wcsfree(flat->keywords.wcslib);
+                flat->keywords.wcslib = NULL;
+            } else {
+                flat->keywords.wcsdata = lay->fit->keywords.wcsdata;
+            }
+        }
+        wcs_from_layer_to_canvas(flat, lay, lay->fit->ry, flat->ry);
+        break;
+    }
+    flis_stack_reader_unlock();
+    icc_profile_add_stand_in(flat, other_profile ? icc_profile_gray_like(profile) : NULL);
     return flat;
 }
 
@@ -6315,6 +6378,7 @@ int flis_merge_down_layer(flis_layer_t *top) {
     bottom->pmask_item_id = 0;
 
     /* Install merged pixels into the bottom layer */
+    wcs_from_layer_to_canvas(bottom->fit, bottom, bottom->fit->ry, merged->ry);
     flis_layer_install_render(bottom, merged);
 
     /* The merged render is canvas-sized and canvas-aligned, and any mono
@@ -6446,6 +6510,7 @@ int flis_flatten_all(void) {
     base->group_id   = 0;
 
     /* Install the flattened pixels */
+    wcs_from_layer_to_canvas(base->fit, base, base->fit->ry, flat->ry);
     flis_layer_install_render(base, flat);
 
     /* The flattened render is canvas-sized and canvas-aligned; a previous

@@ -310,22 +310,35 @@ void current_image_color_manage(gboolean active) {
  * handful at most (one job, one save), so a small fixed table is enough. */
 #define ICC_STAND_INS 8
 static const fits *_icc_stand_ins[ICC_STAND_INS];
+static cmsHPROFILE _icc_stand_in_profiles[ICC_STAND_INS];	// NULL: the one of the image
 
-void icc_profile_add_stand_in(const fits *fit) {
-	if (!fit)
-		return;
-	for (int i = 0; i < ICC_STAND_INS; i++)
-		if (g_atomic_pointer_compare_and_exchange(&_icc_stand_ins[i], NULL, fit))
+/* Takes ownership of @profile, the profile of @fit if it is not that of the
+ * current image, or NULL. */
+void icc_profile_add_stand_in(const fits *fit, cmsHPROFILE profile) {
+	for (int i = 0; fit && i < ICC_STAND_INS; i++) {
+		if (g_atomic_pointer_compare_and_exchange(&_icc_stand_ins[i], NULL, fit)) {
+			_icc_stand_in_profiles[i] = profile;
 			return;
-	siril_log_debug("no free colour profile stand-in slot\n");
+		}
+	}
+	if (profile)
+		cmsCloseProfile(profile);
+	if (fit)
+		siril_log_debug("no free colour profile stand-in slot\n");
 }
 
 void icc_profile_remove_stand_in(const fits *fit) {
 	if (!fit)
 		return;
-	for (int i = 0; i < ICC_STAND_INS; i++)
-		if (g_atomic_pointer_compare_and_exchange(&_icc_stand_ins[i], fit, NULL))
+	for (int i = 0; i < ICC_STAND_INS; i++) {
+		if (g_atomic_pointer_get(&_icc_stand_ins[i]) == fit) {
+			if (_icc_stand_in_profiles[i])
+				cmsCloseProfile(_icc_stand_in_profiles[i]);
+			_icc_stand_in_profiles[i] = NULL;
+			g_atomic_pointer_set(&_icc_stand_ins[i], NULL);
 			return;
+		}
+	}
 }
 
 /* Returns TRUE iff @fit holds the current image, so that the profile state on
@@ -349,6 +362,9 @@ static gboolean fit_is_pending_image(const fits *fit) {
 }
 
 cmsHPROFILE fit_get_icc_profile(const fits *fit) {
+	for (int i = 0; fit && i < ICC_STAND_INS; i++)
+		if (g_atomic_pointer_get(&_icc_stand_ins[i]) == fit && _icc_stand_in_profiles[i])
+			return _icc_stand_in_profiles[i];
 	if (fit_is_current_image(fit))
 		return current_icc_profile();
 	if (fit_is_pending_image(fit))
@@ -1798,6 +1814,57 @@ void siril_colorspace_transform(fits *fit, cmsHPROFILE profile) {
 	} else {
 		gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Error"), _("Failed to create colorspace transform."));
 	}
+}
+
+/* The Gray profile with the tone curve of the RGB profile @rgb, for an image
+ * whose three channels are equal; NULL if it has no curves. */
+cmsHPROFILE icc_profile_gray_like(cmsHPROFILE rgb) {
+	const cmsToneCurve *curve = cmsReadTag(rgb, cmsSigGreenTRCTag);
+	cmsHPROFILE gray = curve ? cmsCreateGrayProfile(cmsD50_xyY(), curve) : NULL;
+	if (!gray)
+		return NULL;
+	char *desc = siril_color_profile_get_description(rgb);
+	gchar *name = g_strdup_printf("Gray, tone curve of %s", desc ? desc : "?");
+	icc_profile_set_tag(gray, cmsSigProfileDescriptionTag, name);
+	g_free(name);
+	g_free(desc);
+	return gray;
+}
+
+/* Convert the pixels of @fit, read from @path with the profile @src (or NULL),
+ * to the colour space of the current image, which it is to become a part of.
+ * Returns 0 if they are in it now. */
+int icc_convert_to_document(fits *fit, cmsHPROFILE src, const char *path) {
+	cmsHPROFILE dst = current_image_color_managed() ? current_icc_profile() : NULL;
+	if (!src)
+		return 0;	// nothing is known about it
+	gchar *from = siril_color_profile_get_description(src);
+	if (!dst) {
+		siril_log_message(_("'%s' has the colour profile '%s' and the image has none: "
+				"it is added as it is\n"), path, from ? from : "?");
+		g_free(from);
+		return 0;
+	}
+	/* a mono document that gets a colour layer becomes an RGB one */
+	if (fit->naxes[2] == 3 && !siril_color_profile_is_rgb(dst))
+		dst = com.icc.working_standard;
+	if (profiles_identical(src, dst)) {
+		g_free(from);
+		return 0;
+	}
+	const int channels = fit->naxes[2];
+	/* a mono image in an RGB colour space has three equal channels */
+	const int failed = icc_transform_fit_pixels(fit, src, dst) || fits_change_depth(fit, channels);
+	gchar *to = siril_color_profile_get_description(dst);
+	if (failed)
+		siril_log_error(_("Could not convert '%s' from the colour profile '%s' to that of the image, '%s'\n"),
+				path, from ? from : "?", to ? to : "?");
+	else
+		siril_log_message(_("Converted '%s' from the colour profile '%s' to that of the image, '%s'\n"),
+				path, from ? from : "?", to ? to : "?");
+	g_free(from);
+	g_free(to);
+	return failed;
 }
 
 /* This function converts the current image to the working color space.

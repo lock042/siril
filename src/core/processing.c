@@ -2049,7 +2049,7 @@ gpointer generic_image_worker(gpointer p) {
 		hook_fit = orig;
 		/* The copy IS the current image as far as the hook is concerned, so
 		 * the document's colour profile must be found from it. */
-		icc_profile_add_stand_in(orig);
+		icc_profile_add_stand_in(orig, NULL);
 	} else if (for_roi) {
 		/* Region path: crop the region out of the pre-op image.  The
 		 * source is get_preop_gfit(), not gfit, and that is what makes a

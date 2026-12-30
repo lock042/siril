@@ -104,6 +104,8 @@ cmsHPROFILE copyICCProfile(cmsHPROFILE profile);
 void fits_initialize_icc(fits *fit, cmsUInt8Number* EmbedBuffer, cmsUInt32Number EmbedLen);
 cmsBool profiles_identical(cmsHPROFILE a, cmsHPROFILE b);
 void siril_colorspace_transform(fits *fit, cmsHPROFILE profile);
+cmsHPROFILE icc_profile_gray_like(cmsHPROFILE rgb);
+int icc_convert_to_document(fits *fit, cmsHPROFILE src, const char *path);
 void icc_auto_assign_or_convert(fits *fit, icc_assign_type occasion);
 void icc_auto_assign(fits *fit, icc_assign_type occasion);
 const char* default_system_icc_path();
@@ -152,7 +154,7 @@ gboolean    fit_is_current_image(const fits *fit);
 /* Declare that @fit holds the current image for the time being (an image
  * worker's private copy, the flattened composite being exported).  Always
  * remove it before freeing the buffer. */
-void        icc_profile_add_stand_in(const fits *fit);
+void        icc_profile_add_stand_in(const fits *fit, cmsHPROFILE profile);
 void        icc_profile_remove_stand_in(const fits *fit);
 
 /* During the (brief) window between close_single_image() and
