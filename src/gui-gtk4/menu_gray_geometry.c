@@ -172,6 +172,9 @@ static void rotate_gui(fits *fit) {
 	}
 	gboolean clamp = siril_toggle_get_active(GTK_WIDGET(mgm_rot_clamp_toggle));
 
+	if (!default_selection)
+		flis_warn_hidden_part();
+
 	/* Arbitrary-angle rotation can't be cheaply applied to the cached
 	 * star coordinates, so fall back to clearing the list — the user
 	 * will need to re-run star detection after a free-angle rotation. */
@@ -778,6 +781,7 @@ void siril_crop() {
 	rectangle area;
 	if (flis_selection_on_active_layer(&area) != SELECTION_ON_LAYER)
 		return;
+	flis_warn_hidden_part();
 	clear_stars_list(TRUE);
 
 	set_cursor_waiting(TRUE);

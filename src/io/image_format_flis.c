@@ -1761,6 +1761,20 @@ flis_selection_part flis_selection_on_active_layer(rectangle *area) {
     return flis_area_on_active_layer(&com.selection, area);
 }
 
+void flis_warn_hidden_part(void) {
+    const rectangle s = com.selection;
+    if (s.w <= 0 || s.h <= 0 || !is_current_image_flis())
+        return;
+    gint ox, oy;
+    flis_active_layer_offset(&ox, &oy);
+    const gint cw = (gint)flis_canvas_rx(), ch = (gint)flis_canvas_ry();
+    if ((s.x <= 0 && ox < 0) || (s.y <= 0 && oy < 0)
+            || (s.x + s.w >= cw && ox + (gint)gfit->rx > cw)
+            || (s.y + s.h >= ch && oy + (gint)gfit->ry > ch))
+        siril_log_warning(_("The active layer goes on beyond the canvas: its part outside the canvas "
+                            "is not in the selection and is left out\n"));
+}
+
 gboolean flis_visible_part(gint x, gint y, gint w, gint h, rectangle *area) {
     const gint x0 = MAX(0, x), y0 = MAX(0, y);
     const gint x1 = MIN((gint)flis_canvas_rx(), x + w);

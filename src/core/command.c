@@ -5599,6 +5599,7 @@ int process_crop(int nb) {
 		siril_log_message(_("Crop: select a region or provide x, y, width, height\n"));
 		return CMD_ARG_ERROR;
 	}
+	flis_warn_hidden_part();
 
 	return start_crop(area);
 }
@@ -5674,6 +5675,7 @@ int process_rotate(int nb) {
 	}
 	if (angle != 90.0 && angle != 180.0 && angle != 270.0)
 		image_cfa_warning_check();
+	flis_warn_hidden_part();
 
 	// Allocate parameters
 	struct rotation_args *params = new_rotation_args();
@@ -8208,6 +8210,7 @@ int process_ffill(int nb) {
 			siril_log_message(_("Fill2: select a region or provide x, y, width, height\n"));
 			return CMD_ARG_ERROR;
 		}
+		flis_warn_hidden_part();
 	}
 
 	/* Allocate and initialize user data */
@@ -8878,8 +8881,11 @@ int process_fill(int nb) {
 		return CMD_ARG_ERROR;
 
 	/* a typed area wins over the selection; without both it is the whole image */
-	if (!typed && flis_selection_on_active_layer(&area) == SELECTION_OFF_LAYER)
-		return CMD_SELECTION_ERROR;
+	if (!typed) {
+		if (flis_selection_on_active_layer(&area) == SELECTION_OFF_LAYER)
+			return CMD_SELECTION_ERROR;
+		flis_warn_hidden_part();
+	}
 
 	/* Allocate and initialize user data */
 	struct fill_data *data = calloc(1, sizeof(struct fill_data));

@@ -508,6 +508,12 @@ flis_selection_part flis_selection_on_active_layer(rectangle *area);
  * that in the fields of a dialog. */
 flis_selection_part flis_area_on_active_layer(const rectangle *canvas_area, rectangle *area);
 
+/* To be called as well by operations that change or remove the pixels of the
+ * selection: warns if the selection ends at an edge of the canvas, as 'select
+ * all' does, and the active layer goes on beyond it.  That part would show the
+ * difference when the layer is moved. */
+void flis_warn_hidden_part(void);
+
 /* The part of the canvas that pixels of the size @w x @h with their corner at
  * (@x, @y) cover.  FALSE, and @area unchanged, if they are outside of it. */
 gboolean flis_visible_part(gint x, gint y, gint w, gint h, rectangle *area);
