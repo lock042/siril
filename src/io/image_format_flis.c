@@ -3761,8 +3761,7 @@ int save_flis(const gchar *filename) {
         g_ptr_array_unref(nde_records);
     g_slist_free_full(cards, g_free);
 
-    status = 0;
-    fits_close_file(fptr, &status);
+    status = siril_fits_close_written(fptr, tmppath);
     g_slist_free(sorted);
 
     if (status) {
