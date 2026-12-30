@@ -38,10 +38,8 @@
  *                                                                         *
  *  Fields serialized: linked; the linked params (prefix p_); and when     *
  *  !linked the three per-channel uparams (u0_/u1_/u2_).  auto_display_     *
- *  compensation (adc) is serialized because mtf_single_image_hook reads    *
- *  it and, when set, applies display ICC compensation to the output       *
- *  pixels (verified in mtf_single_image_hook).  The inverse hook ignores   *
- *  adc but shares the struct, so the field round-trips harmlessly.        *
+ *  compensation (adc) is kept for the versions that need the key; the     *
+ *  pixels do not depend on the monitor any more.                          *
  *  Runtime context (fit/seq/seqEntry/is_preview) is skipped.              *
  * ---------------------------------------------------------------------- */
 
@@ -696,8 +694,6 @@ int mtf_single_image_hook(struct generic_img_args *args, fits *fit, int threads)
 		apply_linked_mtf_to_fits(fit, fit, data->params, TRUE);
 	else
 		apply_unlinked_mtf_to_fits(fit, fit, data->uparams);
-	if (data->auto_display_compensation)
-		gui_iface.apply_display_icc_compensation((gpointer)fit);
 	return 0;
 }
 

@@ -37,9 +37,8 @@
  *  NDE serializers (flis-nde-sketch.md §11-§12).  Shared by the GHS and   *
  *  AutoGHS descriptors — both take struct ght_data with a heap            *
  *  *params_ght, which the deserializer allocates; destroy_ght_data frees   *
- *  it.  auto_display_compensation (adc) is serialized because             *
- *  ght_single_image_hook reads it and, when set, applies display ICC      *
- *  compensation to the output pixels (verified in ght_single_image_hook).  *
+ *  it.  auto_display_compensation (adc) is kept for the versions that     *
+ *  need the key; the pixels do not depend on the monitor any more.        *
  *  Runtime context (fit/seq/seqEntry/is_preview) is skipped.              *
  * ---------------------------------------------------------------------- */
 
@@ -1197,8 +1196,6 @@ int ght_single_image_hook(struct generic_img_args *args, fits *fit, int threads)
 		apply_sat_ght_to_fits(fit, data->params_ght, TRUE);
 	else
 		apply_linked_ght_to_fits(fit, fit, data->params_ght, TRUE);
-	if (data->auto_display_compensation)
-		gui_iface.apply_display_icc_compensation((gpointer)fit);
 	return 0;
 }
 

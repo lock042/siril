@@ -71,10 +71,6 @@ static int invocation = NO_STRETCH_SET_YET;
  * instead of a worker run + undo save. */
 static gboolean histo_amend_mode = FALSE;
 static GtkWidget *histo_amend_note = NULL;
-/* The amended record's auto_display_compensation, captured at prefill and
- * re-serialized on Apply: adc is pixel-affecting but has no widget, so the
- * recorded value must survive the amend round trip. */
-static gboolean histo_amend_adc = FALSE;
 
 static gboolean closing = FALSE;
 /* TRUE between histo_startup() and histo_close() */
@@ -100,8 +96,6 @@ static gboolean stats_on_roi = FALSE;
 static fits *stats_fit(void) {
 	return stats_on_roi ? &roi_stats_cache : gfit;
 }
-
-static gboolean auto_display_compensation = FALSE;
 
 static double invxpos = -1.0;
 // static float graph_height = 0.f;	// the max value of all bins
@@ -378,8 +372,6 @@ static void fit_to_hsl() {
 
 static void histo_recompute(gboolean for_preview) {
 	set_cursor("progress");
-	gboolean auto_comp = auto_display_compensation;
-	auto_display_compensation = FALSE;
 	preview_is_complete = FALSE;
 
 	/* Re-take the region snapshot the DISPLAYED histograms are computed
@@ -406,7 +398,6 @@ static void histo_recompute(gboolean for_preview) {
 		data->params.do_red = do_channel[0];
 		data->params.do_green = do_channel[1];
 		data->params.do_blue = do_channel[2];
-		data->auto_display_compensation = auto_comp;
 		data->is_preview = TRUE;
 
 		args = calloc(1, sizeof(struct generic_img_args));
@@ -454,7 +445,6 @@ static void histo_recompute(gboolean for_preview) {
 		data->params_ght->do_green = do_channel[1];
 		data->params_ght->do_blue = do_channel[2];
 		data->params_ght->clip_mode = _clip_mode;
-		data->auto_display_compensation = auto_comp;
 		data->is_preview = TRUE;
 
 		args = calloc(1, sizeof(struct generic_img_args));
@@ -979,7 +969,6 @@ static void histo_prefill_from_amend(void) {
 		do_channel[0] = d->params.do_red;
 		do_channel[1] = d->params.do_green;
 		do_channel[2] = d->params.do_blue;
-		histo_amend_adc = d->auto_display_compensation;
 		siril_toggle_set_active(GTK_WIDGET(toggles[0]), do_channel[0]);
 		if (toggles[1]) siril_toggle_set_active(GTK_WIDGET(toggles[1]), do_channel[1]);
 		if (toggles[2]) siril_toggle_set_active(GTK_WIDGET(toggles[2]), do_channel[2]);
@@ -1002,7 +991,6 @@ static void histo_prefill_from_amend(void) {
 		do_channel[0] = p->do_red;
 		do_channel[1] = p->do_green;
 		do_channel[2] = p->do_blue;
-		histo_amend_adc = d->auto_display_compensation;
 		siril_toggle_set_active(GTK_WIDGET(toggles[0]), do_channel[0]);
 		if (toggles[1]) siril_toggle_set_active(GTK_WIDGET(toggles[1]), do_channel[1]);
 		if (toggles[2]) siril_toggle_set_active(GTK_WIDGET(toggles[2]), do_channel[2]);
@@ -1520,8 +1508,7 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 					.do_red = do_channel[0], .do_green = do_channel[1], .do_blue = do_channel[2]
 				},
 				.uparams = {}, .seqEntry = NULL,
-				/* preserve the record's adc — pixel-affecting, no widget */
-				.auto_display_compensation = histo_amend_adc, .is_preview = FALSE
+				.is_preview = FALSE
 			};
 			blob = op_desc_mtf.serialize(&data);
 		} else if (invocation == GHT_STRETCH) {
@@ -1532,9 +1519,7 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 				.do_red = do_channel[0], .do_green = do_channel[1], .do_blue = do_channel[2],
 				.clip_mode = _clip_mode
 			};
-			struct ght_data data = { .params_ght = &params,
-				/* preserve the record's adc — pixel-affecting, no widget */
-				.auto_display_compensation = histo_amend_adc };
+			struct ght_data data = { .params_ght = &params };
 			blob = op_desc_ghs.serialize(&data);
 		}
 		histo_amend_exit(TRUE, blob);
@@ -1936,10 +1921,6 @@ void on_histoToolAutoStretch_clicked(GtkButton *button, gpointer user_data) {
 		_highlights = 1.0f;
 		_update_entry_text();
 		update_histo_mtf();
-
-		// Set auto display compensation flag and trigger recompute
-		if (fit_get_color_managed(stats_fit()) && !profiles_identical(fit_get_icc_profile(stats_fit()), com.gui_icc.monitor))
-			auto_display_compensation = TRUE;
 
 		update_image *param = malloc(sizeof(update_image));
 		param->update_preview_fn = histo_update_preview;
