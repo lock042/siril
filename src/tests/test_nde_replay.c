@@ -3468,6 +3468,13 @@ Test(nde_replay, a_merge_after_a_document_crop_rerenders_in_place) {
 	gfit = NULL;
 }
 
+/* Whether a state is stored depends on what making it and writing it took.  With
+ * this clock every step takes a millisecond, on any machine. */
+static gint64 steady_clock(void) {
+	static gint64 now;
+	return now += 1000;
+}
+
 /* A chain that moves the layer can restart from a CACHED state, now that a
  * cached state is a whole value — pixels and canvas position together.  While
  * the cache held pixels alone, a geometry chain had to replay from the
@@ -3492,6 +3499,9 @@ Test(nde_replay, a_geometry_chain_restarts_from_the_cache) {
 	cr_assert_eq(lay->position_x, 28);
 	cr_assert_eq(lay->position_y, 36);
 
+	nde_set_clock_for_tests(steady_clock);
+	nde_snapstore_set_write_rate_for_tests(NDE_STORE_FAST, 1e12);
+	nde_snapstore_set_write_rate_for_tests(NDE_STORE_DISK, 1e12);
 	gchar *err = NULL;
 	cr_assert(reserve_thread());
 	/* Nothing is cached yet — live ops deposit nothing — so this one replays
@@ -3516,6 +3526,8 @@ Test(nde_replay, a_geometry_chain_restarts_from_the_cache) {
 	cr_assert_eq(lay->fit->rx, 32u);
 	cr_assert_eq(lay->fit->ry, 24u);
 
+	nde_set_clock_for_tests(NULL);
+	nde_snapstore_set_write_rate_for_tests(NDE_STORE_FAST, 0);
 	nde_history_attach(NULL);
 	gfit = NULL;
 }
