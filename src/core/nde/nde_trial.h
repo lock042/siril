@@ -58,6 +58,9 @@ void nde_trial_delete(nde_trial *t, gint64 record_id);
 /** The step that built the mask @mask_item is deleted: the steps that ran through
  *  this mask, and have no other one from steps before it now, run without a mask. */
 void nde_trial_mask_is_gone(nde_trial *t, gint mask_item);
+/** With it: the source of the linked duplicate made by the step @record_id had no
+ *  processing mask then.  The mask of the duplicate is gone too. */
+void nde_trial_copies_no_mask(nde_trial *t, gint64 record_id);
 void nde_trial_move(nde_trial *t, gint64 record_id, gint64 before_id);
 /** Instead: the present history is the new one.  It differs from the old one by
  *  the records @inserted. */

@@ -157,6 +157,8 @@ void nde_record_add_input(nde_record *rec, const char *role,
 gboolean nde_record_builds_a_mask(const nde_record *rec);
 /** @rec runs without a mask from now on. */
 void nde_record_drop_mask(nde_record *rec);
+/** Remove its pin with this role, if it has one. */
+void nde_record_drop_input(nde_record *rec, const char *role);
 
 /** The pin for @role, or NULL.  Borrowed — valid while @rec is. */
 const nde_pin *nde_record_input(const nde_record *rec, const char *role);
@@ -219,9 +221,9 @@ const nde_pin *nde_record_output(const nde_record *rec, guint i);
  */
 guint nde_history_drop_mask_input(gint64 record_id, gint mask_item_id);
 
-/** Remove all the pins of @record_id on what it was made from: its parameters
- *  stay (nde_duplicate.h). */
-void nde_history_drop_inputs(gint64 record_id);
+/** Remove the pins of @record_id on what it was made from, or only the one with this
+ *  @role: its parameters stay (nde_duplicate.h). */
+void nde_history_drop_inputs(gint64 record_id, const char *role);
 
 /** Is there a linked duplicate? */
 gboolean nde_history_has_links(void);

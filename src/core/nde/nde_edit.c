@@ -720,25 +720,44 @@ static gchar *carry_binning_setting(const nde_record *rec, const gchar *new_para
 /* Delete the step number @first of @log, which built the mask @mask_item from
  * nothing earlier.  The steps that change this mask have nothing to change then and
  * go with it, up to the next one that builds a mask.  What ran through the mask runs
- * without one (nde_trial_mask_is_gone()). */
+ * without one (nde_trial_mask_is_gone()).  The same for the masks that linked
+ * duplicates have from it. */
 static gboolean delete_mask(GPtrArray *log, guint first, gint mask_item, gchar **err) {
-	GArray *ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	GArray *ids = g_array_new(FALSE, FALSE, sizeof(gint64)), *links = g_array_new(FALSE, FALSE, sizeof(gint64));
 	nde_trial *trial = nde_trial_new(mask_item);
+	GHashTable *gone = g_hash_table_new(g_direct_hash, g_direct_equal);  /* at this place of the history */
+	g_hash_table_add(gone, GINT_TO_POINTER(mask_item));
+	nde_trial_mask_is_gone(trial, mask_item);
 	for (guint i = first; i < log->len; i++) {
 		const nde_record *rec = g_ptr_array_index(log, i);
-		if (rec->target_item_id != mask_item)
+		if (nde_duplicate_source(rec)) {
+			const gint copy = nde_duplicate_mask_item(rec, FALSE);
+			const nde_pin *source = nde_duplicate_mask_source(rec, copy);
+			if (!source || !g_hash_table_contains(gone, GINT_TO_POINTER(source->item_id)))
+				continue;
+			g_array_append_val(links, rec->record_id);
+			nde_trial_copies_no_mask(trial, rec->record_id);
+			nde_trial_mask_is_gone(trial, copy);
+			g_hash_table_add(gone, GINT_TO_POINTER(copy));
 			continue;
-		if (i > first && nde_record_builds_a_mask(rec))
-			break;
+		}
+		if (!g_hash_table_contains(gone, GINT_TO_POINTER(rec->target_item_id)))
+			continue;
+		if (i > first && nde_record_builds_a_mask(rec)) {
+			g_hash_table_remove(gone, GINT_TO_POINTER(rec->target_item_id));
+			continue;
+		}
 		g_array_append_val(ids, rec->record_id);
 		nde_trial_delete(trial, rec->record_id);
 	}
-	nde_trial_mask_is_gone(trial, mask_item);
+	g_hash_table_destroy(gone);
 	gui_iface.set_progress(0.f, _("Recomputing edit history..."));
 	gboolean ok = nde_trial_prepare(trial, err);
 	for (guint i = 0; ok && i < ids->len; i++)
 		ok = nde_history_delete(g_array_index(ids, gint64, i), err);
 	if (ok) {
+		for (guint i = 0; i < links->len; i++)
+			nde_history_drop_inputs(g_array_index(links, gint64, i), "source_pmask");
 		nde_trial_commit(trial);
 		nde_cascade_from(mask_item, trial, NULL, FALSE);
 		if (ids->len > 1)
@@ -746,6 +765,7 @@ static gboolean delete_mask(GPtrArray *log, guint first, gint mask_item, gchar *
 	}
 	nde_trial_free(trial);
 	g_array_unref(ids);
+	g_array_unref(links);
 	if (ok)
 		nde_edit_finish(NULL, _("Edit history updated"));
 	else
@@ -758,16 +778,26 @@ static gboolean delete_mask(GPtrArray *log, guint first, gint mask_item, gchar *
 static gint origin_of_mask(GPtrArray *log, gint64 record_id, gint mask_item) {
 	for (guint i = 0; log && i < log->len; i++) {
 		const nde_record *rec = g_ptr_array_index(log, i);
+		if (nde_duplicate_mask_source(rec, mask_item))
+			return -1;      /* the one of its source */
 		if (rec->target_item_id == mask_item)
 			return rec->record_id == record_id && nde_record_builds_a_mask(rec) ? (gint)i : -1;
 	}
 	return -1;
 }
 
-static gboolean is_layer_mask(gint item_id) {
+/* Also that of a linked duplicate of its layer */
+static gboolean is_layer_mask(GPtrArray *log, gint item_id) {
 	for (GSList *l = is_current_image_flis() ? com.uniq->layers : NULL; l; l = l->next)
 		if (((flis_layer_t *)l->data)->lmask_item_id == item_id)
 			return TRUE;
+	for (guint i = 0; log && i < log->len; i++) {
+		const nde_pin *source = nde_duplicate_source(g_ptr_array_index(log, i)) ?
+				nde_record_input(g_ptr_array_index(log, i), "source_lmask") : NULL;
+		if (source && source->item_id == item_id &&
+				is_layer_mask(log, nde_duplicate_mask_item(g_ptr_array_index(log, i), TRUE)))
+			return TRUE;
+	}
 	return FALSE;
 }
 
@@ -957,9 +987,9 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 	for (guint i = 0; i < pos->records->len; i++)
 		own += ((nde_record *)g_ptr_array_index(pos->records, i))->target_item_id == item_id ||
 				nde_duplicate_source(g_ptr_array_index(pos->records, i));
-	if (!new_params && pos->is_mask && !nde_item_is_retained_input(item_id) && !is_layer_mask(item_id)) {
+	if (!new_params && pos->is_mask && !nde_item_is_retained_input(item_id)) {
 		GPtrArray *log = nde_history_snapshot(NULL);
-		const gint first = origin_of_mask(log, record_id, item_id);
+		const gint first = is_layer_mask(log, item_id) ? -1 : origin_of_mask(log, record_id, item_id);
 		const gboolean ok = first >= 0 && delete_mask(log, (guint)first, item_id, err);
 		if (log)
 			g_ptr_array_unref(log);

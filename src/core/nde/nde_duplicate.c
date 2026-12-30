@@ -71,7 +71,7 @@ static guint unlink_duplicates(gint item_id, gint source) {
 		const nde_pin *pin = nde_duplicate_source(rec);
 		if (!pin || (item_id ? rec->target_item_id != item_id : pin->item_id != source))
 			continue;
-		nde_history_drop_inputs(rec->record_id);
+		nde_history_drop_inputs(rec->record_id, NULL);
 		n++;
 		const flis_layer_t *lay = flis_layer_get_by_id(rec->target_item_id);
 		if (source && lay)

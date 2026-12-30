@@ -72,7 +72,7 @@ struct remade {
 
 struct nde_trial {
 	gint        item_id;
-	gint        gone;       /* nde_trial_mask_is_gone() */
+	GArray     *gone;       /* gint, nde_trial_mask_is_gone() */
 	struct history before, after;
 	gboolean    holds;      /* stored masks that no history names yet */
 	GArray     *live;       /* struct live_mask */
@@ -142,6 +142,7 @@ static nde_trial *trial_new(gint item_id, GPtrArray *after) {
 	t->live = g_array_new(FALSE, TRUE, sizeof(struct live_mask));
 	t->made = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	t->stale_items = g_array_new(FALSE, FALSE, sizeof(gint));
+	t->gone = g_array_new(FALSE, FALSE, sizeof(gint));
 	t->image_is_canvas = lone_image() != NULL;
 	return t;
 }
@@ -177,6 +178,7 @@ void nde_trial_free(nde_trial *t) {
 		mask_fits_free(g_array_index(t->live, struct live_mask, i).mask);
 	g_array_unref(t->live);
 	g_array_unref(t->stale_items);
+	g_array_unref(t->gone);
 	for (guint i = 0; i < t->copies->len; i++)
 		nde_state_free(copy_at(t, i)->result);
 	g_array_unref(t->copies);
@@ -208,7 +210,13 @@ void nde_trial_delete(nde_trial *t, gint64 record_id) {
 }
 
 void nde_trial_mask_is_gone(nde_trial *t, gint mask_item) {
-	t->gone = mask_item;
+	g_array_append_val(t->gone, mask_item);
+}
+
+void nde_trial_copies_no_mask(nde_trial *t, gint64 record_id) {
+	const gint i = position_of(&t->after, record_id);
+	if (i >= 0)
+		nde_record_drop_input(record_at(&t->after, i), "source_pmask");
 }
 
 void nde_trial_move(nde_trial *t, gint64 record_id, gint64 before_id) {
@@ -464,6 +472,22 @@ static gint64 last_step_of(const struct history *h, gint item_id, guint before) 
 	return id;
 }
 
+/* Does the history have a mask of this item before the step number @before? */
+static gboolean has_mask(const struct history *h, gint mask_item, guint before) {
+	for (guint i = 0; i < before; i++)
+		if (record_at(h, i)->target_item_id == mask_item || nde_duplicate_mask_source(record_at(h, i), mask_item))
+			return TRUE;
+	return FALSE;
+}
+
+/* Is it one that goes with the step that built it? */
+static gboolean is_gone(const nde_trial *t, gint mask_item, guint before) {
+	for (guint i = 0; i < t->gone->len; i++)
+		if (g_array_index(t->gone, gint, i) == mask_item)
+			return !has_mask(&t->after, mask_item, before);
+	return FALSE;
+}
+
 static void add_stale(nde_trial *t, const nde_record *rec) {
 	for (guint i = 0; i < t->stale_items->len; i++)
 		if (g_array_index(t->stale_items, gint, i) == rec->target_item_id)
@@ -478,8 +502,8 @@ static gboolean prepare_use(nde_trial *t, guint i, nde_pin *pin, gchar **err) {
 	if (was < 0 || pin->unsure)
 		return TRUE;       /* inserted, it has the mask that it ran through */
 	const gint mask_item = pin->item_id;
-	if (t->gone && mask_item == t->gone && !last_step_of(&t->after, mask_item, i)) {
-		if (!last_step_of(&t->before, mask_item, was)) {
+	if (is_gone(t, mask_item, i)) {
+		if (!has_mask(&t->before, mask_item, was)) {
 			*err = g_strdup_printf(_("step %" G_GINT64_FORMAT " (%s) uses an earlier mask in this place that was "
 			                         "not made by steps of the history, so the later steps cannot be made to use it"),
 			                       rec->record_id, rec->op_id ? rec->op_id : "?");
@@ -594,7 +618,7 @@ static gboolean prepare_live(nde_trial *t, gint host, fits *fit, gint mask_item,
 	const gboolean derived = mask && (is_known(t, mask_item, old_sum, mask) || is_derived(t, mask_item, was, mask));
 	mask_fits_free(mask);
 	struct live_mask live = { .host = host, .item_id = mask_item, .lmask = lmask != NULL };
-	if (derived && t->gone && mask_item == t->gone && !last_step_of(&t->after, mask_item, is)) {
+	if (derived && is_gone(t, mask_item, is)) {
 		live.deleted = TRUE;
 	} else if (derived) {
 		live.mask = make_mask(&t->after, mask_item, is, err);

@@ -224,6 +224,12 @@ void nde_record_drop_mask(nde_record *rec) {
 	rec->mask_active = FALSE;
 }
 
+void nde_record_drop_input(nde_record *rec, const char *role) {
+	for (guint i = rec->inputs ? rec->inputs->len : 0; i > 0; i--)
+		if (!g_strcmp0(((nde_pin *)g_ptr_array_index(rec->inputs, i - 1))->role, role))
+			g_ptr_array_remove_index(rec->inputs, i - 1);
+}
+
 void nde_record_copy_mask_pins(const nde_record *from, nde_record *to) {
 	if (to->mask_active && !from->mask_active)
 		nde_record_drop_mask(to);
@@ -728,7 +734,7 @@ gboolean nde_history_has_links(void) {
 	return found;
 }
 
-void nde_history_drop_inputs(gint64 record_id) {
+void nde_history_drop_inputs(gint64 record_id, const char *role) {
 	if (!com.uniq)
 		return;
 	GPtrArray *old = NULL;
@@ -737,7 +743,11 @@ void nde_history_drop_inputs(gint64 record_id) {
 	const gint idx = h ? find_index_locked(h, record_id) : -1;
 	if (idx >= 0) {
 		nde_generation++;
-		old = g_steal_pointer(&((nde_record *)g_ptr_array_index(h->records, idx))->inputs);
+		nde_record *rec = g_ptr_array_index(h->records, idx);
+		if (role)
+			nde_record_drop_input(rec, role);
+		else
+			old = g_steal_pointer(&rec->inputs);
 	}
 	g_mutex_unlock(&nde_mutex);
 	if (old)
