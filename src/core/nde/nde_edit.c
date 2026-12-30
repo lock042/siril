@@ -671,6 +671,60 @@ static gchar *carry_binning_setting(const nde_record *rec, const gchar *new_para
 	return kv ? g_string_free(kv, FALSE) : g_strdup(new_params);
 }
 
+/* Delete the step number @first of @log, which built the mask @mask_item from
+ * nothing earlier.  The steps that change this mask have nothing to change then and
+ * go with it, up to the next one that builds a mask.  What ran through the mask runs
+ * without one (nde_trial_mask_is_gone()). */
+static gboolean delete_mask(GPtrArray *log, guint first, gint mask_item, gchar **err) {
+	GArray *ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	nde_trial *trial = nde_trial_new(mask_item);
+	for (guint i = first; i < log->len; i++) {
+		const nde_record *rec = g_ptr_array_index(log, i);
+		if (rec->target_item_id != mask_item)
+			continue;
+		if (i > first && nde_record_builds_a_mask(rec))
+			break;
+		g_array_append_val(ids, rec->record_id);
+		nde_trial_delete(trial, rec->record_id);
+	}
+	nde_trial_mask_is_gone(trial, mask_item);
+	gui_iface.set_progress(0.f, _("Recomputing edit history..."));
+	gboolean ok = nde_trial_prepare(trial, err);
+	for (guint i = 0; ok && i < ids->len; i++)
+		ok = nde_history_delete(g_array_index(ids, gint64, i), err);
+	if (ok) {
+		nde_trial_commit(trial);
+		nde_cascade_from(mask_item, trial, NULL, FALSE);
+		if (ids->len > 1)
+			siril_log_message(_("%u later steps that changed this mask were deleted with it\n"), ids->len - 1);
+	}
+	nde_trial_free(trial);
+	g_array_unref(ids);
+	if (ok)
+		nde_edit_finish(NULL, _("Edit history updated"));
+	else
+		gui_iface.set_progress(PROGRESS_RESET, _("Edit failed — nothing was changed"));
+	return ok;
+}
+
+/* The number of the step @record_id in @log if there is no mask @mask_item before
+ * it and it builds one, or -1 */
+static gint origin_of_mask(GPtrArray *log, gint64 record_id, gint mask_item) {
+	for (guint i = 0; log && i < log->len; i++) {
+		const nde_record *rec = g_ptr_array_index(log, i);
+		if (rec->target_item_id == mask_item)
+			return rec->record_id == record_id && nde_record_builds_a_mask(rec) ? (gint)i : -1;
+	}
+	return -1;
+}
+
+static gboolean is_layer_mask(gint item_id) {
+	for (GSList *l = is_current_image_flis() ? com.uniq->layers : NULL; l; l = l->next)
+		if (((flis_layer_t *)l->data)->lmask_item_id == item_id)
+			return TRUE;
+	return FALSE;
+}
+
 gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err) {
 	g_return_val_if_fail(err != NULL, FALSE);
 	*err = NULL;
@@ -855,6 +909,17 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 	guint own = 0;	/* not the geometry steps of the image */
 	for (guint i = 0; i < pos->records->len; i++)
 		own += ((nde_record *)g_ptr_array_index(pos->records, i))->target_item_id == item_id;
+	if (!new_params && pos->is_mask && !nde_item_is_retained_input(item_id) && !is_layer_mask(item_id)) {
+		GPtrArray *log = nde_history_snapshot(NULL);
+		const gint first = origin_of_mask(log, record_id, item_id);
+		const gboolean ok = first >= 0 && delete_mask(log, (guint)first, item_id, err);
+		if (log)
+			g_ptr_array_unref(log);
+		if (first >= 0) {
+			nde_chain_free(pos);
+			return ok;
+		}
+	}
 	if (!new_params && pos->is_mask && own == 1) {
 		nde_chain_free(pos);
 		/* A mask a composite kept a copy of: deleting the step that built it

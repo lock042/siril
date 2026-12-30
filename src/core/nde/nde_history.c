@@ -216,7 +216,16 @@ gboolean nde_pin_is_mask(const nde_pin *pin) {
 	return pin && pin->role && g_str_has_prefix(pin->role, "mask");
 }
 
+void nde_record_drop_mask(nde_record *rec) {
+	for (guint i = rec->inputs ? rec->inputs->len : 0; i > 0; i--)
+		if (nde_pin_is_mask(g_ptr_array_index(rec->inputs, i - 1)))
+			g_ptr_array_remove_index(rec->inputs, i - 1);
+	rec->mask_active = FALSE;
+}
+
 void nde_record_copy_mask_pins(const nde_record *from, nde_record *to) {
+	if (to->mask_active && !from->mask_active)
+		nde_record_drop_mask(to);
 	for (guint i = 0; from->inputs && i < from->inputs->len; i++) {
 		const nde_pin *p = g_ptr_array_index(from->inputs, i);
 		nde_pin *q = nde_pin_is_mask(p) ? (nde_pin *)nde_record_input_by_item(to, p->item_id) : NULL;

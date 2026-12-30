@@ -153,6 +153,11 @@ typedef struct nde_record {
 void nde_record_add_input(nde_record *rec, const char *role,
                           gint item_id, gint64 record_id);
 
+/** Does @rec build a mask, rather than change one that is there? */
+gboolean nde_record_builds_a_mask(const nde_record *rec);
+/** @rec runs without a mask from now on. */
+void nde_record_drop_mask(nde_record *rec);
+
 /** The pin for @role, or NULL.  Borrowed — valid while @rec is. */
 const nde_pin *nde_record_input(const nde_record *rec, const char *role);
 
