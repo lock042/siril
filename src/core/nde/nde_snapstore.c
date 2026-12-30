@@ -583,6 +583,10 @@ int nde_snap_read_into(const nde_snap *s, fits *dst) {
 	return 0;
 }
 
+gboolean nde_snap_is_8bit(const nde_snap *s) {
+	return s && s->type == DATA_USHORT && s->orig_bitpix == BYTE_IMG;
+}
+
 gint64 nde_snap_size(const nde_snap *s) {
 	return s ? s->bytes : 0;
 }

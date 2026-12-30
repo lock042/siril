@@ -103,6 +103,8 @@ nde_state *nde_checkpoint_baseline_get(gint item_id);
 
 /** TRUE when a baseline is recorded for @item_id. */
 gboolean nde_checkpoint_baseline_exists(gint item_id);
+/** TRUE when it is that of an 8-bit image, whatever the image is now. */
+gboolean nde_checkpoint_baseline_is_8bit(gint item_id);
 
 /** TRUE when there should be one, but it could not be stored (no space in the
  *  swap folder).  A file saved without it could never be edited again. */

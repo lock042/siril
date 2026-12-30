@@ -165,6 +165,9 @@ void free_linear_match_data(void *p) {
 int linear_match_image_hook(struct generic_img_args *args, fits *fit, int threads) {
 	struct linear_match_data *data = (struct linear_match_data *)args->user;
 	double a[3] = { 0.0 }, b[3] = { 0.0 };
+	const gboolean ref_is_8bit = fits_is_8bit(&data->ref);
+	if (data->ref.type == DATA_USHORT && !ref_is_8bit)
+		fits_widen_8bit(fit);
 	/* The limits and the coefficients are for the range of 16 bits */
 	fits_widen_8bit(&data->ref);
 	if (find_linear_coeff(fit, &data->ref, data->low, data->high, a, b, NULL))

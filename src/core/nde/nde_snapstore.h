@@ -115,6 +115,9 @@ nde_state *nde_snap_read(const nde_snap *s);
  */
 int nde_snap_read_into(const nde_snap *s, fits *dst);
 
+/** Whether @s has the values 0 to 255 of an 8-bit image (fits_is_8bit()). */
+gboolean nde_snap_is_8bit(const nde_snap *s);
+
 /** On-disk payload size in bytes (for budgets/diagnostics). */
 gint64 nde_snap_size(const nde_snap *s);
 

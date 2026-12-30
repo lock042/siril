@@ -26,6 +26,7 @@
 #include <math.h>
 
 #include "algos/statistics.h"
+#include "core/arithm.h"
 #include "core/fits_region.h"
 #include "core/gui_iface.h"
 #include "core/masks.h"
@@ -1069,6 +1070,7 @@ void nde_commit_restore_metadata(gint item_id, fits *target, fits *old) {
 	/* ...plus whichever WCS is being superseded (none, when we keep @rich's). */
 	old->keywords.wcslib = replay_solved ? rich.wcslib : NULL;
 	target->keywords = rich;
+	fits_limits_follow(target, fits_is_8bit(old));
 	if (replay_solved) {
 		target->keywords.wcsdata      = replay_wcsdata;
 		target->keywords.wcslib       = replay_wcslib;

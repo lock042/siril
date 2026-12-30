@@ -283,6 +283,7 @@ static int stub_get_sliders_mode(void) { return 0; } /* MIPSLOHI */
 static void stub_update_display_range_after_load(int sliders, int lo, int hi) {
 	(void)sliders; (void)lo; (void)hi;
 }
+static void stub_follow_sample_range(void) {}
 
 /* Phase 3 – Display / slider state */
 static void stub_sliders_mode_set_state(int mode) { (void)mode; }
@@ -512,6 +513,7 @@ SirilGuiInterface gui_iface = {
 	.get_display_lo_hi               = stub_get_display_lo_hi,
 	.get_sliders_mode                = stub_get_sliders_mode,
 	.update_display_range_after_load = stub_update_display_range_after_load,
+	.follow_sample_range             = stub_follow_sample_range,
 
 	/* Phase 3 */
 	.sliders_mode_set_state          = stub_sliders_mode_set_state,

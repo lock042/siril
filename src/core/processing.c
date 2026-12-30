@@ -32,6 +32,7 @@
 
 #include "algos/siril_wcs.h"
 #include "algos/statistics.h"
+#include "core/arithm.h"
 #include "core/fits_region.h"
 #include "core/icc_profile.h"
 #include "core/gui_iface.h"
@@ -1682,7 +1683,8 @@ static int apply_mask_to_result(fits *fit, fits *orig) {
 		siril_log_error(_("The operation changed the size of the image, the mask can't be applied\n"));
 		return 1;
 	}
-	if (fit->type == orig->type) {
+	const gboolean widened = fits_is_8bit(orig) && fit->type == DATA_USHORT && !fits_is_8bit(fit);
+	if (fit->type == orig->type && !widened) {
 		blend_fits_with_mask(fit, orig);
 		return 0;
 	}
@@ -1694,7 +1696,11 @@ static int apply_mask_to_result(fits *fit, fits *orig) {
 		converted.fdata = orig->orig_bitpix == BYTE_IMG ?
 			ushort8_buffer_to_float(orig->data, ndata) :
 			ushort_buffer_to_float(orig->data, ndata);
-	else converted.data = float_buffer_to_ushort(orig->fdata, ndata);
+	else if (widened) {
+		converted.data = malloc(ndata * sizeof(WORD));
+		if (converted.data)
+			memcpy(converted.data, orig->data, ndata * sizeof(WORD));
+	} else converted.data = float_buffer_to_ushort(orig->fdata, ndata);
 	if (!converted.fdata && !converted.data) {
 		PRINT_ALLOC_ERR;
 		return 1;
@@ -1703,6 +1709,11 @@ static int apply_mask_to_result(fits *fit, fits *orig) {
 		if (fit->type == DATA_FLOAT)
 			converted.fpdata[chan] = converted.fdata + chan * npixels;
 		else converted.pdata[chan] = converted.data + chan * npixels;
+	}
+	if (widened) {
+		memcpy(converted.naxes, orig->naxes, sizeof orig->naxes);
+		converted.orig_bitpix = BYTE_IMG;
+		fits_widen_8bit(&converted);
 	}
 	blend_fits_with_mask(fit, &converted);
 	free(converted.fdata);
@@ -2252,7 +2263,10 @@ gpointer generic_image_worker(gpointer p) {
 
 	/* Run the image processing hook on hook_fit (orig on the swap path,
 	 * args->fit on the non-swap path). */
-	if (args->image_hook(args, hook_fit, args->max_threads)) {
+	const gboolean was_8bit = fits_is_8bit(hook_fit);
+	const int hook_failed = args->image_hook(args, hook_fit, args->max_threads);
+	fits_limits_follow(hook_fit, was_8bit);
+	if (hook_failed) {
 		preview_cancelled = args->for_preview && processing_in_worker_thread()
 			&& !processing_should_continue();
 		if (preview_cancelled)

@@ -31,6 +31,7 @@
 #include "algos/background_extraction.h"
 #include "algos/ccd-inspector.h"
 #include "algos/siril_wcs.h"
+#include "core/arithm.h"
 #include "core/gui_iface.h"
 #include "core/icc_profile.h"
 #include "core/processing.h"
@@ -1399,6 +1400,24 @@ static void impl_update_display_range_after_load(int sliders, int lo, int hi) {
 	gui.sliders = (sliders_mode)sliders;
 	gui.lo = (WORD)lo;
 	gui.hi = (WORD)hi;
+	gui.range_is_8bit = fits_is_8bit(gfit);
+}
+
+static void sliders_follow(void) {
+	set_cutoff_sliders_max_values();
+	set_cutoff_sliders_values();
+}
+
+static void impl_follow_sample_range(void) {
+	const gboolean is_8bit = fits_is_8bit(gfit);
+	g_mutex_lock(&com.mutex);
+	const gboolean other = gui.range_is_8bit != is_8bit;
+	if (other)
+		display_limits_follow(gui.range_is_8bit, is_8bit, &gui.lo, &gui.hi);
+	gui.range_is_8bit = is_8bit;
+	g_mutex_unlock(&com.mutex);
+	if (other)
+		dispatch_void_gui_helper(sliders_follow);
 }
 
 /* ── Phase 3: display / slider / sequence state slots ────────────────────── */
@@ -1786,6 +1805,7 @@ void siril_register_gui_iface(void) {
 	gui_iface.get_display_lo_hi               = impl_get_display_lo_hi;
 	gui_iface.get_sliders_mode                = impl_get_sliders_mode;
 	gui_iface.update_display_range_after_load = impl_update_display_range_after_load;
+	gui_iface.follow_sample_range             = impl_follow_sample_range;
 
 	/* Phase 3 */
 	gui_iface.sliders_mode_set_state          = impl_sliders_mode_set_state;

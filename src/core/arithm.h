@@ -54,10 +54,16 @@ int change_precision(fits *fit, int bits);
 gboolean fits_is_8bit(const fits *fit);
 /** Gives such an image, and the limits of its display, the range of 16 bits */
 void fits_widen_8bit(fits *fit);
-/** Brings @operand to the range of @fit, if one of them is an 8-bit image and
- *  both have integers.  To be called before an operation between the two, and
- *  fits_clip_8bit(@fit) after it. */
-void fits_match_8bit(const fits *fit, fits *operand);
+/** The limits of the display are 0 to 255 for an 8-bit image and 0 to 65535 for all
+ *  others: bring them to the new range if this has changed.  Those of 8 bits that
+ *  are outside of their range, as the stretch dialogs set them, stay. */
+void display_limits_follow(gboolean was_8bit, gboolean is_8bit, WORD *lo, WORD *hi);
+/** The same for those that @fit has as keywords */
+void fits_limits_follow(fits *fit, gboolean was_8bit);
+/** Before an operation between two images: if both have integers and only one of
+ *  them is an 8-bit image, it gets the range of 16 bits, and so does the result.
+ *  fits_clip_8bit(@fit) after it, for the result of two 8-bit images. */
+void fits_match_8bit(fits *fit, fits *operand);
 void fits_clip_8bit(fits *fit);
 
 int soper(fits *a, float scalar, image_operator oper, gboolean conv_to_float);

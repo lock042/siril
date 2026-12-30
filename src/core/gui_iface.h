@@ -634,6 +634,10 @@ typedef struct {
 	 * sliders is cast to sliders_mode in the implementation.
 	 * Pure state write — no widget update is triggered; callers handle that. */
 	void     (*update_display_range_after_load)(int sliders, int lo, int hi);
+	/* The samples of gfit may have another range than when lo and hi were set, 0
+	 * to 255 for an 8-bit image and 0 to 65535 for others: bring lo, hi and the
+	 * limits of the sliders to it.  Any thread, but not with com.mutex held. */
+	void     (*follow_sample_range)(void);
 
 	/* Phase 3 – Display / slider state (Group B new slots) ---------------- */
 	/* Sync the sliders-mode radio buttons to the given mode (direct/sync). */

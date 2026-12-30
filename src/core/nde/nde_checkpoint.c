@@ -463,6 +463,13 @@ gboolean nde_checkpoint_baseline_has_position(gint item_id) {
 	return nde_checkpoint_baseline_position(item_id, NULL, NULL);
 }
 
+gboolean nde_checkpoint_baseline_is_8bit(gint item_id) {
+	g_mutex_lock(&cp_mutex);
+	const gboolean is = nde_snap_is_8bit(baseline_locked(item_id));
+	g_mutex_unlock(&cp_mutex);
+	return is;
+}
+
 gboolean nde_checkpoint_baseline_exists(gint item_id) {
 	g_mutex_lock(&cp_mutex);
 	gboolean e = trial_start_locked(item_id) || baseline_locked(item_id);

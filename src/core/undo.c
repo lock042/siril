@@ -926,6 +926,7 @@ static int undo_get_mask_data(fits *fit, historic *hist) {
  * that backs undo_save_state.  Split out of undo_restore so the dispatcher
  * (added below) can call it for plain-FITS entries. */
 static int undo_restore_plain(fits *fit, historic *hist) {
+	const gboolean was_8bit = fits_is_8bit(fit);
 	restore_recorded_icc(hist);
 	fits_change_depth(fit, hist->nchans);
 
@@ -958,6 +959,7 @@ static int undo_restore_plain(fits *fit, historic *hist) {
 	/* a state from before the image became a layer */
 	if (retval == 0 && is_current_image_flis())
 		fits_widen_8bit(fit);
+	fits_limits_follow(fit, was_8bit);
 
 	return retval;
 }

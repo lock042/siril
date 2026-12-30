@@ -844,6 +844,21 @@ static size_t fits_samples(const fits *fit) {
 	return (size_t)fit->naxes[0] * fit->naxes[1] * fit->naxes[2];
 }
 
+void display_limits_follow(gboolean was_8bit, gboolean is_8bit, WORD *lo, WORD *hi) {
+	if (was_8bit && !is_8bit && *hi <= UCHAR_MAX) {
+		*lo = min(*lo, UCHAR_MAX) * FROM_8BIT;
+		*hi *= FROM_8BIT;
+	} else if (!was_8bit && is_8bit) {
+		*lo = (*lo + FROM_8BIT / 2) / FROM_8BIT;
+		*hi = (*hi + FROM_8BIT / 2) / FROM_8BIT;
+	}
+}
+
+void fits_limits_follow(fits *fit, gboolean was_8bit) {
+	if (fit->keywords.hi)
+		display_limits_follow(was_8bit, fits_is_8bit(fit), &fit->keywords.lo, &fit->keywords.hi);
+}
+
 void fits_widen_8bit(fits *fit) {
 	if (!fits_is_8bit(fit) || !fit->data)
 		return;
@@ -851,24 +866,16 @@ void fits_widen_8bit(fits *fit) {
 	for (size_t i = 0; i < n; i++)
 		fit->data[i] = truncate_to_WORD(fit->data[i] * FROM_8BIT);
 	fit->bitpix = fit->orig_bitpix = USHORT_IMG;
-	fit->keywords.lo = truncate_to_WORD(fit->keywords.lo * FROM_8BIT);
-	fit->keywords.hi = truncate_to_WORD(fit->keywords.hi * FROM_8BIT);
+	fits_limits_follow(fit, TRUE);
 	full_stats_invalidation_from_fit(fit);
 }
 
-void fits_match_8bit(const fits *fit, fits *operand) {
+void fits_match_8bit(fits *fit, fits *operand) {
 	if (fit->type != DATA_USHORT || operand->type != DATA_USHORT ||
 			fits_is_8bit(fit) == fits_is_8bit(operand))
 		return;
-	if (fits_is_8bit(operand)) {
-		fits_widen_8bit(operand);
-		return;
-	}
-	const size_t n = fits_samples(operand);
-	for (size_t i = 0; i < n; i++)
-		operand->data[i] = (operand->data[i] + FROM_8BIT / 2) / FROM_8BIT;
-	operand->bitpix = operand->orig_bitpix = BYTE_IMG;
-	full_stats_invalidation_from_fit(operand);
+	fits_widen_8bit(fit);
+	fits_widen_8bit(operand);
 }
 
 void fits_clip_8bit(fits *fit) {
@@ -896,7 +903,12 @@ int change_precision(fits *fit, int bits) {
 }
 
 static int precision_image_hook(struct generic_img_args *args, fits *fit, int nb_threads) {
-	return change_precision(fit, ((struct precision_data *)args->user)->bits);
+	const struct precision_data *d = args->user;
+	if (d->from) {	/* only the range, if the steps before have not changed it */
+		fits_widen_8bit(fit);
+		return 0;
+	}
+	return change_precision(fit, d->bits);
 }
 
 static gchar *precision_serialize(gconstpointer user) {

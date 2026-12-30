@@ -243,6 +243,7 @@ struct guiinf {
 
 	/*** colour mapping ***/
 	WORD              lo, hi;           /* cutoff slider values */
+	gboolean          range_is_8bit;    /* they are of 0 to 255, for an 8-bit image */
 	gboolean          cut_over;         /* show values > hi as inverted */
 	sliders_mode      sliders;
 	display_mode      rendering_mode;

@@ -938,6 +938,7 @@ static void notify_data_modified(gboolean only_active_layer) {
 		 *              different image than the one on screen, producing
 		 *              "too dark" / "too bright" wherever the composite
 		 *              range differed from the active layer's. */
+		gui_iface.follow_sample_range();
 		g_mutex_lock(&com.mutex);
 		sliders_mode sm = (sliders_mode)gui_iface.get_sliders_mode();
 		/* With MIPS-LO/HI disabled in preferences, init falls back to

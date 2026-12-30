@@ -125,7 +125,7 @@ siril-1.5.0
 * Fixed the metadata, plate solution, row order and sample format of a flattened export, which were those of the active layer
 * Changed: a document of mono layers without a tint is exported as a mono image
 * Fixed 8-bit images being almost black as layers with images of 16 bits set in the preferences, or if they were opened before layers were added: they get the range of 16 bits
-* Fixed iadd, isub, imul, idiv, fdiv, addmax and linear_match between an 8-bit and a 16-bit image, where the values of the 8-bit image were taken for those of a 16-bit one
+* Fixed iadd, isub, imul, idiv, fdiv, addmax and linear_match between an 8-bit and a 16-bit image, where the values of the 8-bit image were taken for those of a 16-bit one: the result has 16 bits
 * Fixed adding files as layers: they are converted to the colour profile of the image, and a warning is given if their row order is another one
 * Fixed flis_setmask taking the red channel of a colour image, and flis_info reporting the colour profile only with the base layer active
 * Fixed the registration of layers replacing the chosen reference layer by another one: it is kept, or refused if it cannot be aligned
