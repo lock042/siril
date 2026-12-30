@@ -1570,7 +1570,7 @@
                                     <property name="active">1</property>
                                     <property name="focusable">1</property>
                                     <property name="label" translatable="yes">Noise grows with brightness</property>
-                                    <property name="tooltip-text" translatable="yes">Bright nebulae have more noise than the sky, mostly in narrowband images. With this, the growth of the noise is measured in the image and the noise threshold follows it, for the noise of nebulae not to be sharpened. Stars are not affected. Uncheck it if fine details of bright nebulae are not sharpened enough.</property>
+                                    <property name="tooltip-text" translatable="yes">Bright nebulae have more noise than the sky, mostly in narrowband images. With this, the growth of the noise is measured in the image and the noise threshold follows it, for the noise of nebulae not to be sharpened. Most stars are not affected. Uncheck it if fine details of bright nebulae are not sharpened enough.</property>
                                     <layout>
                                       <property name="column">0</property>
                                       <property name="column-span">4</property>
