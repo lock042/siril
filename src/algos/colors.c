@@ -1348,9 +1348,14 @@ int color_calib_image_hook(struct generic_img_args *args, fits *fit, int nb_thre
 			siril_log_error(_("The selection is not entirely inside the image or layer\n"));
 			return 1;
 		}
-		if (!p->is_manual)
+		if (!p->is_manual) {
+			/* get_coeff_for_wb() adds to kw, and a replay starts with the
+			 * recorded values in it */
+			memset(p->kw, 0, sizeof p->kw);
+			memset(p->bg, 0, sizeof p->bg);
 			get_coeff_for_wb(fit, p->white_selection, p->black_selection,
 					p->kw, p->bg, norm, p->low, p->high);
+		}
 		p->have_effective = TRUE;
 	}
 #ifdef _OPENMP
