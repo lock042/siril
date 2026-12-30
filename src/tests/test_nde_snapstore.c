@@ -19,6 +19,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <signal.h>
 #include <string.h>
 #include <sys/resource.h>
@@ -544,4 +545,66 @@ Test(nde_snapstore, a_partly_written_buffer_is_a_failure) {
 	setrlimit(RLIMIT_FSIZE, &old);
 	cr_assert(!written);
 	close(fd);
+}
+
+/* The undo entry and the baseline of a first operation share one file, in either
+ * order: each keeps its own tag, position and metadata, and the pixels stay
+ * until the last one is gone. */
+Test(nde_snapstore, undo_and_baseline_share_a_file) {
+	const nde_snap_role roles[] = { NDE_SNAP_UNDO, NDE_SNAP_PIN };
+	for (int k = 0; k < 4; k++) {
+		const gboolean undo_first = k & 1, first_goes_first = (k & 2) != 0;
+		fits *f = make_fixture(16, 8, 0.2f);
+		const gint64 one = 16 * 8 * sizeof(float), before = nde_snapstore_total_bytes();
+		f->keywords.focal_length = 100.;
+		nde_snap *a = nde_snap_create_shared(&(nde_state){ .pix = f }, roles[!undo_first]);
+		f->keywords.focal_length = 200.;
+		nde_swap_inject_write_failure_for_tests(ENOSPC, 1);	/* nothing is to be written */
+		nde_snap *b = nde_snap_create_shared(&(nde_state){ .pix = f, .pos_x = 3, .pos_y = 4, .has_pos = TRUE }, roles[undo_first]);
+		nde_swap_inject_write_failure_for_tests(0, 0);
+		cr_assert_not_null(a);
+		cr_assert_not_null(b);
+		cr_assert_eq(nde_snapstore_total_bytes() - before, one, "it is counted once");
+		nde_snap_set_tag(a, 1, 7, FALSE);
+		nde_snap_set_tag(b, 1, 0, TRUE);
+		cr_assert(!nde_snap_position(a, NULL, NULL));
+
+		nde_snap *left = first_goes_first ? b : a;
+		nde_snap_unref(first_goes_first ? a : b);
+		cr_assert_eq(nde_snapstore_total_bytes() - before, one);
+		cr_assert_eq(nde_snapstore_has(1, 7, FALSE), !first_goes_first);
+		cr_assert_eq(nde_snapstore_has(1, 0, TRUE), first_goes_first);
+		fits *back = nde_state_release(nde_snap_read(left));
+		cr_assert_not_null(back);
+		cr_assert_eq(memcmp(back->fdata, f->fdata, one), 0);
+		cr_assert_eq(back->keywords.focal_length, first_goes_first ? 200. : 100.);
+		clearfits(back); free(back);
+		nde_snap_unref(left);
+		cr_assert_eq(nde_snapstore_total_bytes(), before, "nothing stays");
+		clearfits(f); free(f);
+	}
+}
+
+/* Other pixels, another size, or two undo entries: a file for each */
+Test(nde_snapstore, what_does_not_share_a_file) {
+	fits *f = make_fixture(16, 8, 0.2f), *g = make_fixture(16, 8, 0.2f), *h = make_fixture(8, 16, 0.2f);
+	g->fdata[127] = nextafterf(g->fdata[127], 1.f);
+	const gint64 one = 16 * 8 * sizeof(float), before = nde_snapstore_total_bytes();
+	nde_snap *s[] = {
+		nde_snap_create_shared(&(nde_state){ .pix = f }, NDE_SNAP_UNDO),
+		nde_snap_create_shared(&(nde_state){ .pix = f }, NDE_SNAP_UNDO),
+		nde_snap_create_shared(&(nde_state){ .pix = g }, NDE_SNAP_PIN),
+		nde_snap_create_shared(&(nde_state){ .pix = h }, NDE_SNAP_PIN),
+		nde_snap_create(&(nde_state){ .pix = f }),
+	};
+	cr_assert_eq(nde_snapstore_total_bytes() - before, 5 * one);
+	fits *back = nde_state_release(nde_snap_read(s[2]));
+	cr_assert_eq(memcmp(back->fdata, g->fdata, one), 0);
+	clearfits(back); free(back);
+	for (int i = 0; i < 5; i++)
+		nde_snap_unref(s[i]);
+	cr_assert_eq(nde_snapstore_total_bytes(), before);
+	clearfits(f); free(f);
+	clearfits(g); free(g);
+	clearfits(h); free(h);
 }
