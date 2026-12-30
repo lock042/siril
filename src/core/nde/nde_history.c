@@ -75,6 +75,7 @@ static GPtrArray *copy_records(const GPtrArray *records, guint n) {
 nde_record *nde_record_new(void) {
 	nde_record *rec = g_new0(nde_record, 1);
 	rec->target_item_id = -1;
+	rec->cards_before = G_MAXUINT;
 	return rec;
 }
 
@@ -193,6 +194,7 @@ nde_record *nde_record_copy(const nde_record *rec) {
 	copy->op_id     = g_strdup(rec->op_id);
 	copy->params    = g_strdup(rec->params);
 	copy->summary   = g_strdup(rec->summary);
+	copy->cards     = g_strdup(rec->cards);
 	copy->timestamp = g_strdup(rec->timestamp);
 	copy->impl      = g_strdup(rec->impl);
 	copy->mask_ref  = g_strdup(rec->mask_ref);
@@ -251,6 +253,7 @@ void nde_record_free(nde_record *rec) {
 	g_free(rec->op_id);
 	g_free(rec->params);
 	g_free(rec->summary);
+	g_free(rec->cards);
 	g_free(rec->timestamp);
 	g_free(rec->impl);
 	g_free(rec->mask_ref);
@@ -1151,7 +1154,7 @@ guint nde_history_drop_mask_input(gint64 record_id, gint mask_item_id) {
 }
 
 static gboolean amend_commit(gint64 record_id, const gchar *new_params,
-                             gchar *new_summary, GPtrArray *new_pins,
+                             gchar *new_summary, gchar *new_cards, GPtrArray *new_pins,
                              GPtrArray *new_outputs, gchar **err) {
 	/* Strings prepared before locking (§6a discipline).  @new_pins and
 	 * @new_outputs (owned by this function, NULL = keep) replace the record's
@@ -1182,6 +1185,9 @@ static gboolean amend_commit(gint64 record_id, const gchar *new_params,
 				rec->summary = new_summary;   /* ownership transferred */
 				new_summary = NULL;
 			}
+			/* those of the commands of a script have the old values */
+			g_free(rec->cards);
+			rec->cards = g_steal_pointer(&new_cards);
 			if (new_pins) {
 				if (rec->inputs)
 					g_ptr_array_unref(rec->inputs);
@@ -1209,6 +1215,7 @@ static gboolean amend_commit(gint64 record_id, const gchar *new_params,
 		g_free(ts);
 		g_free(impl);
 		g_free(new_summary);
+		g_free(new_cards);
 		return FALSE;
 	}
 	nde_history_notify_panel();
@@ -1258,7 +1265,7 @@ gboolean nde_history_amend(gint64 record_id, const gchar *new_params, gchar **er
 		                                        new_params, err);
 		g_free(op_id);
 		g_free(old_params);
-		return ok ? amend_commit(record_id, new_params, NULL, NULL, NULL, err)
+		return ok ? amend_commit(record_id, new_params, NULL, NULL, NULL, NULL, err)
 		          : FALSE;
 	}
 	gpointer trial = op->deserialize(new_params, op_version);
@@ -1319,6 +1326,7 @@ gboolean nde_history_amend(gint64 record_id, const gchar *new_params, gchar **er
 	 * param-independent description that does not go stale, so leave theirs
 	 * untouched (new_summary == NULL). */
 	gchar *new_summary = op->log_hook ? op->log_hook(trial, SUMMARY) : NULL;
+	gchar *new_cards = op->log_hook && !nde_joint_is_op(op_id) ? op->log_hook(trial, DETAILED) : NULL;
 	/* destructor-first convention */
 	void (*destroy)(void *) = *(void (**)(void *))trial;
 	if (destroy)
@@ -1327,7 +1335,7 @@ gboolean nde_history_amend(gint64 record_id, const gchar *new_params, gchar **er
 		free(trial);
 	g_free(op_id);
 
-	return amend_commit(record_id, new_params, new_summary, new_pins,
+	return amend_commit(record_id, new_params, new_summary, new_cards, new_pins,
 	                    new_outputs, err);
 }
 
@@ -1657,6 +1665,17 @@ gboolean nde_history_is_kept(void) {
 		|| nde_script_step_is_open() || history_has_begun();
 }
 
+fits *nde_image_with_cards(void) {
+	if (!com.uniq)
+		return NULL;
+	return is_current_image_flis() ? ((flis_layer_t *)com.uniq->layers->data)->fit : gfit;
+}
+
+guint nde_image_cards_count(void) {
+	const fits *fit = nde_image_with_cards();
+	return fit ? g_slist_length(fit->history) : 0;
+}
+
 gint64 nde_capture(const nde_capture_req *req) {
 	g_return_val_if_fail(req != NULL, 0);
 	const op_descriptor *op = req->op;
@@ -1686,6 +1705,12 @@ gint64 nde_capture(const nde_capture_req *req) {
 	                : ((op && (op->flags & OP_GEOMETRY_CHANGING))
 	                   ? NDE_SCOPE_CANVAS : NDE_SCOPE_LAYER);
 	rec->target_item_id = target;
+	/* The summary of an operation on several layers names them */
+	if (req->cards)
+		rec->cards = g_strdup(req->cards);
+	else if (op && op->log_hook && req->user && !nde_joint_is_op(op->id))
+		rec->cards = op->log_hook((gpointer)req->user, DETAILED);
+	rec->cards_before = nde_image_cards_count();
 
 	for (guint i = 0; i < req->n_pins; i++) {
 		nde_record_add_input(rec, req->pins[i].role, req->pins[i].item_id,

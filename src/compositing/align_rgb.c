@@ -302,6 +302,7 @@ int rgb_align_and_capture(rgb_align_method m, const char *summary) {
 		nde_stored_withdraw(&stored);
 		return retval;   /* failure: pixels unchanged, no provenance */
 	}
+	gint64 step = 0;
 	struct rgb_align_data *p = new_rgb_align_data();
 	if (p) {
 		p->method = m;
@@ -309,9 +310,11 @@ int rgb_align_and_capture(rgb_align_method m, const char *summary) {
 		p->have_area = TRUE;
 		p->star_conf = com.pref.starfinder_conf;
 		p->have_conf = TRUE;
-		nde_capture_from_descriptor(&op_desc_rgb_align, p, summary, gfit, FALSE);
+		step = nde_capture_from_descriptor(&op_desc_rgb_align, p, summary, gfit, FALSE);
 		free_rgb_align_data(p);
 	}
+	if (!step)
+		gfit->history = g_slist_append(gfit->history, g_strdup(summary));
 	nde_stored_done(&stored);
 	if (undo)
 		undo_commit_recorded(undo);

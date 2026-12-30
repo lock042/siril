@@ -1190,7 +1190,8 @@ static int write_sums(fitsfile *fptr, gboolean wanted) {
     return 0;
 }
 
-static int write_layer_hdu(fitsfile *fptr, flis_layer_t *layer) {
+/* @cards: the HISTORY to write if it is not that of the layer, or NULL */
+static int write_layer_hdu(fitsfile *fptr, flis_layer_t *layer, const GSList *cards) {
     int status = 0;
     fits *f = layer->fit;
 
@@ -1216,7 +1217,9 @@ static int write_layer_hdu(fitsfile *fptr, flis_layer_t *layer) {
     f->fptr = fptr;
     /* its own cards: the steps are in the table of the history, for all layers */
     header_exclude_undo_labels(TRUE);
+    header_give_history(cards);
     int ret = save_opened_fits(f);
+    header_give_history(NULL);
     header_exclude_undo_labels(FALSE);
     f->fptr = saved_fptr;
 
@@ -2255,10 +2258,10 @@ static gint layer_order_cmp(gconstpointer a, gconstpointer b) {
  * A v3 file read by a v2 build sees TARGET and no OUTPUTS, so a multi-output
  * record degrades to its primary output — the same graceful degradation
  * INPUTS already relies on. */
-#define FLIS_HIST_NCOLS 14
+#define FLIS_HIST_NCOLS 15
 #define FLIS_HIST_NCOLS_V1 12   /* what a version-1 table has */
-#define FLIS_HIST_VER 3         /* 1 = the original 12 columns; 2 = + INPUTS;
-                                 * 3 = + OUTPUTS */
+#define FLIS_HIST_VER 4         /* 1 = the original 12 columns; 2 = + INPUTS;
+                                 * 3 = + OUTPUTS; 4 = + CARDS */
 
 /*
  * Write the FLIS_HIST binary table from a history snapshot.  Appended after
@@ -2286,12 +2289,33 @@ static void hist_write_str_cell(fitsfile *fptr, int col, long row, const char *f
         fits_write_col(fptr, TBYTE, col, row, 1, strlen(value), value, status);
 }
 
+/* What the HISTORY cards of a step are.  Unknown in tables of older versions: then all
+ * steps come after the other cards, with their summaries. */
+static gchar *cards_to_cell(const nde_record *rec) {
+    GString *kv = nde_kv_start();
+    if (rec->cards_before != G_MAXUINT)
+        nde_kv_add_int(kv, "before", rec->cards_before);
+    if (rec->cards && g_strcmp0(rec->cards, rec->summary))
+        nde_kv_add_str(kv, "text", rec->cards);
+    return nde_kv_end(kv);
+}
+
+static void cards_from_cell(nde_record *rec, const gchar *cell) {
+    GHashTable *kv = nde_kv_parse(cell);
+    gint64 before;
+    if (nde_kv_get_int(kv, "before", &before) && before >= 0)
+        rec->cards_before = MIN(before, G_MAXUINT);
+    rec->cards = g_strdup(nde_kv_get_str(kv, "text"));
+    g_hash_table_unref(kv);
+}
+
 /* @flis: the name that the file will have */
 static int write_flis_hist_hdu(fitsfile *fptr, GPtrArray *records, gint64 next_id, const char *flis) {
     int status = 0;
     GPtrArray *params = g_ptr_array_new_with_free_func(g_free);
     size_t w_op = 1, w_par = 1, w_sum = 1, w_ts = 1, w_impl = 1, w_mref = 1,
-           w_in = 1, w_out = 1;
+           w_in = 1, w_out = 1, w_card = 1;
+    GPtrArray *cards = g_ptr_array_new_with_free_func(g_free);
     for (guint i = 0; i < records->len; i++) {
         nde_record *rec = g_ptr_array_index(records, i);
         if (rec->op_id)     w_op   = MAX(w_op,   strlen(rec->op_id));
@@ -2302,6 +2326,8 @@ static int write_flis_hist_hdu(fitsfile *fptr, GPtrArray *records, gint64 next_i
         if (rec->timestamp) w_ts   = MAX(w_ts,   strlen(rec->timestamp));
         if (rec->impl)      w_impl = MAX(w_impl, strlen(rec->impl));
         if (rec->mask_ref)  w_mref = MAX(w_mref, strlen(rec->mask_ref));
+        g_ptr_array_add(cards, cards_to_cell(rec));
+        w_card = MAX(w_card, strlen(cards->pdata[i]));
         gchar *pins = nde_pins_serialize(rec->inputs);
         if (pins) w_in = MAX(w_in, strlen(pins));
         g_free(pins);
@@ -2310,7 +2336,7 @@ static int write_flis_hist_hdu(fitsfile *fptr, GPtrArray *records, gint64 next_i
         g_free(outs);
     }
     char f_op[24], f_par[24], f_sum[24], f_ts[24], f_impl[24], f_mref[24],
-         f_in[24], f_out[24];
+         f_in[24], f_out[24], f_card[24];
     hist_str_format(f_op, sizeof(f_op), w_op);
     hist_str_format(f_par, sizeof(f_par), w_par);
     hist_str_format(f_sum, sizeof(f_sum), w_sum);
@@ -2319,21 +2345,24 @@ static int write_flis_hist_hdu(fitsfile *fptr, GPtrArray *records, gint64 next_i
     hist_str_format(f_mref, sizeof(f_mref), w_mref);
     hist_str_format(f_in, sizeof(f_in), w_in);
     hist_str_format(f_out, sizeof(f_out), w_out);
+    hist_str_format(f_card, sizeof(f_card), w_card);
 
     const char *names[FLIS_HIST_NCOLS] = {
         "RECORD_ID", "OP_ID", "OP_VER", "SCOPE", "TARGET", "TIER",
         "MASKACT", "PARAMS", "SUMMARY", "TSTAMP", "IMPL", "MASKREF", "INPUTS",
-        "OUTPUTS"
+        "OUTPUTS", "CARDS"
     };
     const char *fmts[FLIS_HIST_NCOLS] = {
         "1K", f_op, "1J", "1J", "1J", "1J",
-        "1L", f_par, f_sum, f_ts, f_impl, f_mref, f_in, f_out
+        "1L", f_par, f_sum, f_ts, f_impl, f_mref, f_in, f_out,
+        f_card
     };
 
     if (fits_create_tbl(fptr, BINARY_TBL, records->len, FLIS_HIST_NCOLS,
                         (char **)names, (char **)fmts, NULL, "FLIS_HIST", &status)) {
         report_fits_error(status);
         g_ptr_array_unref(params);
+        g_ptr_array_unref(cards);
         return 1;
     }
     int hver = FLIS_HIST_VER;
@@ -2379,8 +2408,10 @@ static int write_flis_hist_hdu(fitsfile *fptr, GPtrArray *records, gint64 next_i
         char *s_out = outs ? outs : (char *)"";
         hist_write_str_cell(fptr, 14, row, f_out, s_out, &status);
         g_free(outs);
+        hist_write_str_cell(fptr, 15, row, f_card, cards->pdata[i], &status);
     }
     g_ptr_array_unref(params);
+    g_ptr_array_unref(cards);
     if (status) { report_fits_error(status); return 1; }
     return 0;
 }
@@ -3139,7 +3170,7 @@ static nde_history *read_flis_hist(fitsfile *fptr, int nhdus, const char *flis) 
     static const char *colnames[FLIS_HIST_NCOLS] = {
         "RECORD_ID", "OP_ID", "OP_VER", "SCOPE", "TARGET", "TIER",
         "MASKACT", "PARAMS", "SUMMARY", "TSTAMP", "IMPL", "MASKREF", "INPUTS",
-        "OUTPUTS"
+        "OUTPUTS", "CARDS"
     };
     /* Columns beyond the v1 set are OPTIONAL: a table written before they
      * existed is not malformed, it is older.  Their absence leaves cols[c]
@@ -3193,6 +3224,11 @@ static nde_history *read_flis_hist(fitsfile *fptr, int nhdus, const char *flis) 
             gchar *outs = hist_read_str_cell(fptr, cols[13], r, widths[13], &status);
             rec->outputs = nde_pins_parse(outs);
             g_free(outs);
+        }
+        if (cols[14] > 0) {
+            gchar *cell = hist_read_str_cell(fptr, cols[14], r, widths[14], &status);
+            cards_from_cell(rec, cell);
+            g_free(cell);
         }
         if (status) {
             nde_record_free(rec);
@@ -3561,11 +3597,14 @@ int save_flis(const gchar *filename) {
      * load with layers and masks mismatched, so any such failure aborts the
      * save rather than being downgraded to a warning. */
     int saved_ok = 1;
+    /* The labels of undo entries are cards of the image, too: they go to the lowest
+     * layer, which has the cards of the image. */
+    GSList *cards = history_cards_beside(nde_records);
     for (GSList *l = sorted; l && saved_ok; l = l->next) {
         flis_layer_t *lay = (flis_layer_t *)l->data;
 
         /* --- Layer pixel data HDU --- */
-        if (write_layer_hdu(fptr, lay) || write_layer_hash(fptr, lay) || write_sums(fptr, sums)) {
+        if (write_layer_hdu(fptr, lay, lay->fit == nde_image_with_cards() ? cards : NULL) || write_layer_hash(fptr, lay) || write_sums(fptr, sums)) {
             siril_log_error(_("FLIS: failed writing layer '%s'\n"),
                                     lay->layer_name ? lay->layer_name : "?");
             saved_ok = 0;
@@ -3701,6 +3740,7 @@ int save_flis(const gchar *filename) {
     }
     if (nde_records)
         g_ptr_array_unref(nde_records);
+    g_slist_free_full(cards, g_free);
 
     status = 0;
     fits_close_file(fptr, &status);

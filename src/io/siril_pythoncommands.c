@@ -1390,8 +1390,10 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 					if (!saved)
 						undo_storage_refused(log_msg);
 				}
-				if (saved && own_step)
+				if (saved && own_step) {
 					undo_tag_top_script_step(nde_script_step_number());
+					nde_script_add_label(log_msg);
+				}
 				g_free(log_msg);
 				if (!saved) {
 					success = refuse_for_storage(conn);

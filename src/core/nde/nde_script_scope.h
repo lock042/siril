@@ -92,6 +92,27 @@ gboolean nde_script_step_is_mine(void);
  * Needed for those that do not run in the processing thread. */
 void     nde_script_command_works(gboolean is_working);
 
+/* What the calling script did, for the HISTORY cards: @card, or NULL if the script
+ * changed something itself, of which its name tells.  It is kept with the open step.
+ * Without a step it goes to the cards of @fit, which the caller has locked to write;
+ * @fit NULL: FALSE then. */
+gboolean nde_script_add_card(fits *fit, const char *card);
+
+/* The same with what the script itself says that it is going to do, instead of its name */
+void     nde_script_add_label(const char *label);
+
+/* The cards of the open step, one in each line; NULL: none. */
+gchar   *nde_script_step_cards(void);
+
+/* The same if it is one of the calling script, which gets @cards (owned) for them: it
+ * undoes or redoes a part of its step */
+gchar   *nde_script_step_swap_cards(gchar *cards);
+
+/* Something that is no step but has a card is going to happen: what the script did
+ * before becomes a step of its own, so that the cards are in order.  Not if it can be
+ * repeated: two steps could not. */
+void     nde_script_step_before_card(void);
+
 /* The calling script changed something that is not in the pixels, the mask: the
  * open step is recorded whatever the pixels are. */
 void     nde_script_step_note_mask(void);

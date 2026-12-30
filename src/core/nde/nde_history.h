@@ -130,6 +130,10 @@ typedef struct nde_record {
 	gint      scope;          /* nde_scope */
 	gchar    *params;         /* serialized key=value blob (NULL for Tier B) */
 	gchar    *summary;        /* human label (log_hook SUMMARY / description) */
+	gchar    *cards;          /* the HISTORY cards of the step with all values, one in
+	                           * each line; NULL: the summary says all */
+	guint     cards_before;   /* how many cards of the image itself are older
+	                           * (nde_image_cards_count()); G_MAXUINT: all */
 	gchar    *timestamp;      /* ISO 8601 UTC, matching layer CREATED/MODIFIED style */
 	gchar    *impl;           /* producing implementation, FLISIMPL-style string */
 	gint      tier;           /* nde_tier */
@@ -551,6 +555,11 @@ void nde_history_rebind_item(gint from_item, gint to_item);
  */
 gboolean nde_history_is_kept(void);
 
+/** The fits with the HISTORY cards of the image itself, those that are no step: with
+ *  layers it is that of the lowest one.  NULL if there is no image. */
+fits *nde_image_with_cards(void);
+guint nde_image_cards_count(void);
+
 /**
  * Build+append a structural (Tier A) record in one call and return the new
  * record id (0 = nothing recorded, e.g. no document loaded).  Structural ops
@@ -742,6 +751,8 @@ typedef struct {
 	gchar        *params;
 
 	const char   *summary;      /* copied */
+	const char   *cards;        /* nde_record.cards, copied.  NULL: what the descriptor
+	                             * says about @user */
 	gint          tier;         /* NDE_DERIVE = op->serialize ? Tier A : Tier B */
 	gint          scope;        /* NDE_DERIVE = OP_GEOMETRY_CHANGING ? CANVAS : LAYER */
 	gint          target_item;  /* or NDE_TARGET_AUTO */

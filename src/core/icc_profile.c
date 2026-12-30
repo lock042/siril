@@ -42,6 +42,7 @@
 
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
+#include "core/nde/nde_script_scope.h"
 #include "core/op_descriptors.h"
 #include "core/undo.h"
 #include "io/image_format_flis.h"
@@ -2330,7 +2331,7 @@ static gboolean end_icc_state(gpointer p) {
  * the entry (save_history_keywords()).  Only an operation without one, as in a
  * script, has to write the card itself. */
 static void add_card_without_undo(fits *fit, gboolean undo_entry, const char *text) {
-	if (!undo_entry)
+	if (!undo_entry && fit)
 		fit->history = g_slist_append(fit->history, g_strdup(text));
 }
 
@@ -2339,6 +2340,7 @@ gpointer icc_state_worker(gpointer p) {
 	args->retval = 0;
 	/* the profile of an open stretch dialog is not that of the image */
 	gui_iface.preview_op_begin();
+	nde_script_step_before_card();
 
 	if (!com.uniq || !gfit || !single_image_is_loaded()) {
 		siril_log_error(_("No image loaded.\n"));
@@ -2365,7 +2367,7 @@ gpointer icc_state_worker(gpointer p) {
 			const gboolean entry = !com.script && !undo_save_icc_state("%s", label);
 			current_image_set_icc_profile(copyICCProfile(args->profile));
 			current_image_color_manage(TRUE);
-			add_card_without_undo(gfit, entry, label);
+			add_card_without_undo(nde_image_with_cards(), entry, label);
 			g_free(label);
 			siril_log_message(_("Assigned ICC profile: %s\n"), desc ? desc : "?");
 			g_free(desc);
@@ -2375,7 +2377,7 @@ gpointer icc_state_worker(gpointer p) {
 		/* Remove */
 		if (current_image_color_managed() && current_icc_profile()) {
 			const gboolean entry = !com.script && !undo_save_icc_state(_("ICC profile removed"));
-			add_card_without_undo(gfit, entry, _("ICC profile removed"));
+			add_card_without_undo(nde_image_with_cards(), entry, _("ICC profile removed"));
 		}
 		current_image_clear_icc_profile();
 		siril_log_message(_("ICC profile removed.\n"));
@@ -2581,8 +2583,6 @@ int icc_convert_flis_layer_hook(struct generic_layer_args *largs) {
 	 * forbidden while the layer worker holds the stack writer lock
 	 * (M-F12 rule 1). */
 	current_image_set_icc_profile(copyICCProfile(args->profile));
-	if (gfit)
-		add_card_without_undo(gfit, undo != NULL, label);
 	g_free(label);
 	g_free(prof_desc);
 	refresh_icc_transforms();

@@ -22,6 +22,7 @@
 #include "algos/siril_wcs.h"
 #include "core/gui_iface.h"
 #include "core/nde/nde_history.h"
+#include "core/nde/nde_script_scope.h"
 #include "core/processing.h"
 #include "core/proto.h"
 #include "core/siril.h"
@@ -871,6 +872,11 @@ int save_fits_unknown_keywords(fits *fit) {
 }
 
 static GPrivate undo_labels_excluded;	// nesting count, for this thread
+static GPrivate cards_given;		// header_give_history(), for this thread
+
+void header_give_history(const GSList *cards) {
+	g_private_set(&cards_given, (gpointer)cards);
+}
 
 void header_exclude_undo_labels(gboolean exclude) {
 	int count = GPOINTER_TO_INT(g_private_get(&undo_labels_excluded));
@@ -888,50 +894,111 @@ static gboolean is_card_of_a_step(const char *card, const GPtrArray *steps) {
 	return FALSE;
 }
 
-static GSList *prepend_steps(GSList *cards, const GPtrArray *steps, guint *next, guint end) {
-	for (; *next < end; (*next)++) {
-		const nde_record *rec = g_ptr_array_index(steps, *next);
-		const char *text = rec->summary && *rec->summary ? rec->summary : rec->op_id;
-		if (text)
-			cards = g_slist_prepend(cards, g_strdup(text));
+struct walk {
+	GSList *cards;		// the last one is the first
+	guint count;		// how many of them are not steps
+	const GSList *own;	// the next card of the image itself
+	guint own_done;
+	const GPtrArray *steps;
+	guint next;		// step
+	guint *before;		// for each step: value of count.  Then the steps are left out
+};
+
+static void walk_own(struct walk *w, guint end) {
+	for (; w->own && w->own_done < end; w->own = w->own->next, w->own_done++) {
+		if (w->steps && is_card_of_a_step(w->own->data, w->steps))
+			continue;
+		w->cards = g_slist_prepend(w->cards, g_strdup(w->own->data));
+		w->count++;
 	}
-	return cards;
+}
+
+static void walk_text(struct walk *w, const char *text) {
+	gchar **lines = g_strsplit(text, "\n", -1);
+	for (gchar **l = lines; *l; l++)
+		w->cards = g_slist_prepend(w->cards, *l);
+	g_free(lines);
+}
+
+static void walk_steps(struct walk *w, guint end) {
+	for (; w->next < end; w->next++) {
+		const nde_record *rec = g_ptr_array_index(w->steps, w->next);
+		/* a step that was put before others has a larger number than they have */
+		guint own = rec->cards_before;
+		for (guint i = w->next + 1; i < w->steps->len; i++)
+			own = MIN(own, ((nde_record *)g_ptr_array_index(w->steps, i))->cards_before);
+		walk_own(w, own);
+		if (w->before) {
+			w->before[w->next] = w->count;
+			continue;
+		}
+		if (!g_strcmp0(rec->op_id, NDE_OP_IMAGE_ORIGIN))
+			continue;	// nothing was done to the image
+		const char *text = rec->cards ? rec->cards : rec->summary && *rec->summary ? rec->summary : rec->op_id;
+		if (text)
+			walk_text(w, text);
+	}
 }
 
 /* The steps of the edit history tell what was done to the image as it is now, also
  * after an edit of the history, after the document was read from a file, and without
- * undo.  The labels of the undo entries add what is no step. */
-GSList *history_cards_new(const fits *fit) {
-	GSList *cards = NULL;
-	const gboolean current = !g_private_get(&undo_labels_excluded);
-	GPtrArray *steps = current ? nde_history_snapshot(NULL) : NULL;
-	for (const GSList *l = fit->history; l; l = l->next)
-		if (!steps || !is_card_of_a_step(l->data, steps))
-			cards = g_slist_prepend(cards, g_strdup(l->data));
-	guint next = 0;
-	for (GList *l = current ? g_list_last(undo_get_stack(UNDO)) : NULL; l; l = l->prev) {
+ * undo.  The labels of the undo entries add what is no step, the cards of the image
+ * what was done before or without a history.  All in the order in which it was done. */
+static void walk_history(struct walk *w) {
+	gchar *open_cards = nde_script_step_cards();
+	for (GList *l = g_list_last(undo_get_stack(UNDO)); l; l = l->prev) {
 		const historic *h = (historic *)l->data;
 		if (!h->nde_record_id) {
-			if (h->history[0] != '\0')
-				cards = g_slist_prepend(cards, g_strdup(h->history));
+			/* the step of a script has the cards, or it changed nothing */
+			if (h->history[0] == '\0' || h->nde_script_step)
+				continue;
+			walk_own(w, h->cards_before);
+			w->cards = g_slist_prepend(w->cards, g_strdup(h->history));
+			w->count++;
 			continue;
 		}
 		const gint64 last = h->nde_record_id_last ? h->nde_record_id_last : h->nde_record_id;
-		for (guint i = next; steps && i < steps->len; i++)
-			if (((nde_record *)g_ptr_array_index(steps, i))->record_id == last)
-				cards = prepend_steps(cards, steps, &next, i + 1);
+		for (guint i = w->next; w->steps && i < w->steps->len; i++)
+			if (((nde_record *)g_ptr_array_index(w->steps, i))->record_id == last)
+				walk_steps(w, i + 1);
 	}
-	if (steps) {
-		cards = prepend_steps(cards, steps, &next, steps->len);
-		g_ptr_array_unref(steps);
+	if (w->steps)
+		walk_steps(w, w->steps->len);
+	walk_own(w, G_MAXUINT);
+	if (open_cards && !w->before)
+		walk_text(w, open_cards);
+	g_free(open_cards);
+}
+
+GSList *history_cards_new(const fits *fit) {
+	struct walk w = { .own = fit->history };
+	if (g_private_get(&undo_labels_excluded)) {
+		walk_own(&w, G_MAXUINT);
+	} else {
+		GPtrArray *steps = nde_history_snapshot(NULL);
+		w.steps = steps;
+		walk_history(&w);
+		if (steps)
+			g_ptr_array_unref(steps);
 	}
-	return g_slist_reverse(cards);
+	return g_slist_reverse(w.cards);
+}
+
+GSList *history_cards_beside(GPtrArray *steps) {
+	const fits *fit = nde_image_with_cards();
+	struct walk w = { .own = fit ? fit->history : NULL, .steps = steps, .before = g_new0(guint, steps ? steps->len + 1 : 1) };
+	walk_history(&w);
+	for (guint i = 0; steps && i < steps->len; i++)
+		((nde_record *)g_ptr_array_index(steps, i))->cards_before = w.before[i];
+	g_free(w.before);
+	return g_slist_reverse(w.cards);
 }
 
 int save_history_keywords(fits *fit) {
 	int status = 0;
 	GSList *cards = history_cards_new(fit);
-	for (GSList *l = cards; l; l = l->next)
+	const GSList *given = g_private_get(&cards_given);
+	for (const GSList *l = given ? given : cards; l; l = l->next)
 		fits_write_history(fit->fptr, (char *)l->data, &status);
 	g_slist_free_full(cards, g_free);
 	return status;
