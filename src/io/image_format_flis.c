@@ -2365,6 +2365,10 @@ static int write_flis_hist_hdu(fitsfile *fptr, GPtrArray *records, gint64 next_i
     LONGLONG seq = next_id;
     fits_write_key(fptr, TINT,      "FLISHVER", &hver, "FLIS_HIST format version", &status);
     fits_write_key(fptr, TLONGLONG, "FLISHSEQ", &seq,  "Next NDE record id",       &status);
+    /* to find out if a part is missing; the second is known at the end */
+    int nb_rows = records->len, nb_hdus = 0;
+    fits_write_key(fptr, TINT, "FLISHROW", &nb_rows, "Number of records",             &status);
+    fits_write_key(fptr, TINT, "FLISHEXT", &nb_hdus, "Number of HDUs with its states", &status);
 
     for (guint i = 0; i < records->len; i++) {
         nde_record *rec = g_ptr_array_index(records, i);
@@ -3136,8 +3140,8 @@ static gchar *hist_read_str_cell(fitsfile *fptr, int col, long row, long width,
  * table is absent or unreadable.  Unknown OP_IDs load fine — op identity is
  * just a string (§14.3).  Leaves the file positioned at an arbitrary HDU.
  */
-static nde_history *read_flis_hist(fitsfile *fptr, int nhdus, const char *flis) {
-    int status = 0;
+static nde_history *read_flis_hist(fitsfile *fptr, int nhdus, const char *flis, struct flis_kept *kept) {
+    int status = 0, hist_hdu = 0;
     gboolean found = FALSE;
     for (int h = 2; h <= nhdus; h++) {
         char extname[FLEN_VALUE] = { 0 };
@@ -3145,6 +3149,7 @@ static nde_history *read_flis_hist(fitsfile *fptr, int nhdus, const char *flis) 
         fits_read_key(fptr, TSTRING, "EXTNAME", extname, NULL, &status); status = 0;
         if (!g_ascii_strcasecmp(extname, "FLIS_HIST")) {
             found = TRUE;
+            hist_hdu = h;
             break;
         }
     }
@@ -3161,6 +3166,14 @@ static nde_history *read_flis_hist(fitsfile *fptr, int nhdus, const char *flis) 
 
     long nrows = 0;
     fits_get_num_rows(fptr, &nrows, &status);
+    /* files of older versions do not have these */
+    int wanted_rows = 0, wanted_hdus = 0, kstatus = 0;
+    fits_read_key(fptr, TINT, "FLISHROW", &wanted_rows, NULL, &kstatus); kstatus = 0;
+    fits_read_key(fptr, TINT, "FLISHEXT", &wanted_hdus, NULL, &kstatus);
+    if (nrows < wanted_rows || nhdus - hist_hdu < wanted_hdus) {
+        siril_log_warning(_("FLIS: the file is damaged, a part of the edit history is missing\n"));
+        kept_note_lost(kept, _("a part of the edit history"));
+    }
     int cols[FLIS_HIST_NCOLS];
     long widths[FLIS_HIST_NCOLS] = { 0 };
     static const char *colnames[FLIS_HIST_NCOLS] = {
@@ -3230,6 +3243,7 @@ static nde_history *read_flis_hist(fitsfile *fptr, int nhdus, const char *flis) 
             nde_record_free(rec);
             report_fits_error(status);
             siril_log_warning(_("FLIS: error reading FLIS_HIST row %ld, dropping the rest\n"), r);
+            kept_note_lost(kept, _("a part of the edit history"));
             break;
         }
         rec->record_id      = rid;
@@ -3728,8 +3742,17 @@ int save_flis(const gchar *filename) {
             saved_ok = 0;
         int nb_hdus = 0;
         status = 0;
-        if (saved_ok && sums)
+        if (saved_ok) {
             fits_get_num_hdus(fptr, &nb_hdus, &status);
+            const int nb_states = nb_hdus - first_hist_hdu;
+            fits_movabs_hdu(fptr, first_hist_hdu, NULL, &status);
+            if (fits_modify_key_lng(fptr, "FLISHEXT", nb_states, NULL, &status)) {
+                report_fits_error(status);
+                saved_ok = 0;
+            }
+        }
+        if (!sums)
+            nb_hdus = 0;
         for (int h = first_hist_hdu; h <= nb_hdus; h++)
             if (fits_movabs_hdu(fptr, h, NULL, &status) || write_sums(fptr, sums))
                 saved_ok = 0;
@@ -3968,7 +3991,7 @@ int load_flis(const gchar *filename) {
     /* NDE provenance table (nde sketch §14.3): located by EXTNAME scan, like
      * FLIS_META itself.  Unknown OP_IDs load fine; a declared-but-missing
      * table degrades to a warning and an empty history. */
-    nde_history *nde_hist = read_flis_hist(fptr, nhdus, filename);
+    nde_history *nde_hist = read_flis_hist(fptr, nhdus, filename, kept);
     if (nde_flag && !nde_hist) {
         kept_note_lost(kept, _("the edit history"));
         siril_log_warning(_("FLIS: file declares an NDE history (FLISNDE) but no readable FLIS_HIST table was found\n"));
