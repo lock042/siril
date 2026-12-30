@@ -556,6 +556,30 @@ if criterion_dep.found()
                args: ['--filter', 'nde_scratch_' + suite + '/*', '-j2'], timeout: 180)
      endforeach
 
+     test_nde_preferences_exec = executable('test_nde_preferences',
+                                'test_nde_preferences.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_nde_preferences', test_nde_preferences_exec, suite: 'flis', args: ['-j2'], timeout: 300)
+
+     test_script_steps_exec = executable('test_script_steps',
+                                'test_script_steps.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_script_steps', test_script_steps_exec, suite: 'flis', args: ['-j2'], timeout: 120)
+
+     test_command_values_exec = executable('test_command_values',
+                                'test_command_values.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_command_values', test_command_values_exec, suite: 'flis', args: ['-j2'], timeout: 240)
+
      test_nde_batches_together_exec = executable('test_nde_batches_together',
                                 'test_nde_batches_together.c',
                                 dependencies : [siril_dep, criterion_dep],
