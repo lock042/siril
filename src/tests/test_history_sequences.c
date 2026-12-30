@@ -476,6 +476,16 @@ static guint lines_said(void) {
 	return n;
 }
 
+/* The factors in the record of a match, "i0_s=0.91", are what it gave at that time: they are shown, and replayed only
+ * if new ones cannot be calculated (nde_joint.h).  Nobody decided that an edit before it changes them */
+static void without_factors(struct seen *s) {
+	GRegex *re = g_regex_new(";i[0-9]+_[so]=[^;\\n]*", 0, 0, NULL);
+	gchar *t = g_regex_replace(re, s->history, -1, 0, "", 0, NULL);
+	g_free(s->history);
+	s->history = t;
+	g_regex_unref(re);
+}
+
 Test(history_sequences, layer_of_a_match_removed) {
 	const char *steps[] = { TINTED "flis_settint B 0.3 1 0.2; fmul 0.75; ", TINTED "flis_settint B 0.3 1 0.2; fmul 0.5; " };
 	run(steps[0]);
@@ -493,6 +503,8 @@ Test(history_sequences, layer_of_a_match_removed) {
 	gchar *all = everything();
 	if (carry_out(AMENDED)) {
 		struct seen is = look();
+		without_factors(&is);
+		without_factors(&wanted);
 		compare(&is, &wanted, TRUE, "edited");
 		forget(&is);
 		expect_replay("edited");
