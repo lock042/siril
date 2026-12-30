@@ -255,7 +255,9 @@ static void free_layer_entry(historic_layer_entry_t *e) {
 	g_free(e->layer_props);
 	if (e->wcslib) { wcsfree(e->wcslib); free(e->wcslib); }
 	if (e->icc_profile) cmsCloseProfile(e->icc_profile);
-	/* note: callers free the array of entries; we only free contents. */
+	/* note: callers free the array of entries; we only free contents.  The
+	 * entry of an operation that failed is freed again with the others. */
+	memset(e, 0, sizeof(*e));
 }
 
 /* Fill a flis_layer_props_t from a layer's live state.  Shared by every
