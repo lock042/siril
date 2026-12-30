@@ -18,7 +18,9 @@
  * belongs to an item, 4.3; HDUs and rows of unknown types are preserved, 4.4
  * and 12.2; unknown metadata keys are preserved, 8; the preview is the
  * flattened composite, 6.5), from NDE.rst (PIXHASH) and from the FITS
- * standard (CHECKSUM and DATASUM).  Files are changed here with cfitsio only.
+ * standard (CHECKSUM and DATASUM).  Decisions of the maintainer: only the names
+ * of the specification are written, the old ones stay readable; layer masks are
+ * stored at their own depth.  Files are changed here with cfitsio only.
  */
 
 #include <math.h>
@@ -224,12 +226,47 @@ Test(flis_files, the_canvas_is_written_with_the_keywords_of_the_specification) {
 	fits_movabs_hdu(f, 1, NULL, &status);
 	fits_read_key(f, TLONG, "FLISSIZX", &w, NULL, &status);
 	fits_read_key(f, TLONG, "FLISSIZY", &h, NULL, &status);
-	int found = status;
-	status = 0;
-	done(f, status);
+	int found = status, none_w = 0, none_h = 0;
+	long old = 0;
+	fits_read_key(f, TLONG, "CANVASW", &old, NULL, &none_w);
+	fits_read_key(f, TLONG, "CANVASH", &old, NULL, &none_h);
+	done(f, 0);
+	cr_expect_eq(none_w, KEY_NO_EXIST, "CANVASW is written");
+	cr_expect_eq(none_h, KEY_NO_EXIST, "CANVASH is written");
 	cr_assert_eq(found, 0, "no FLISSIZX and FLISSIZY");
 	cr_expect_eq(w, 40);
 	cr_expect_eq(h, 30);
+}
+
+/* The size of the canvas with both spellings in the file, 0: not written */
+static void open_with_sizes(long new_w, long new_h, long old_w, long old_h) {
+	add("base", 0.25f);
+	cr_assert_eq(save_flis(path), 0);
+	fitsfile *f = edit(path);
+	int status = 0;
+	const char *names[4] = { "FLISSIZX", "FLISSIZY", "CANVASW", "CANVASH" };
+	long values[4] = { new_w, new_h, old_w, old_h };
+	fits_movabs_hdu(f, 1, NULL, &status);
+	for (int i = 0; i < 4; i++) {
+		int none = 0;
+		fits_delete_key(f, names[i], &none);
+		if (values[i])
+			fits_update_key(f, TLONG, names[i], &values[i], NULL, &status);
+	}
+	done(f, status);
+	reload(path);
+}
+
+Test(flis_files, the_keywords_of_the_specification_win_over_the_old_ones) {
+	open_with_sizes(40, 30, 50, 45);
+	cr_expect_eq(flis_canvas_rx(), 40, "width %u", flis_canvas_rx());
+	cr_expect_eq(flis_canvas_ry(), 30, "height %u", flis_canvas_ry());
+}
+
+Test(flis_files, control_the_old_keywords_of_the_canvas_are_read) {
+	open_with_sizes(0, 0, 50, 45);
+	cr_expect_eq(flis_canvas_rx(), 50, "width %u", flis_canvas_rx());
+	cr_expect_eq(flis_canvas_ry(), 45, "height %u", flis_canvas_ry());
 }
 
 /* ---- FMT-11: nothing of another program gets lost ------------------------- */
@@ -264,6 +301,28 @@ Test(flis_files, an_image_of_another_program_is_kept) {
 	cr_assert(found, "the HDU with an unknown FLIS_TYPE is lost");
 	for (int i = 0; i < 20; i++)
 		cr_expect_float_eq(back[i], px[i], 1e-7);
+}
+
+Test(flis_files, an_image_without_keywords_of_flis_is_kept) {
+	add("base", 0.25f);
+	add("top", 0.5f);
+	cr_assert_eq(save_flis(path), 0);
+	insert_foreign_image(path);
+	reload(path);
+	cr_assert_eq(save_flis(path2), 0);
+	fitsfile *f = edit(path2);
+	int status = 0;
+	gboolean found = to_hdu(f, "WEIGHTS");
+	float px = 0.f;
+	char owner[FLEN_VALUE] = "";
+	if (found) {
+		fits_read_img(f, TFLOAT, W * H, 1, NULL, &px, NULL, &status);
+		fits_read_key(f, TSTRING, "OWNER", owner, NULL, &status);
+	}
+	done(f, status);
+	cr_assert(found, "the image of another program is lost");
+	cr_expect_float_eq(px, 0.875f, 1e-7);
+	cr_expect_str_eq(owner, "another program");
 }
 
 /* ---- FMT-12, LAY-08: the preview ------------------------------------------ */
@@ -362,8 +421,8 @@ Test(flis_files, a_long_name_is_not_cut_inside_a_character) {
 	const gchar *back = ((flis_layer_t *)com.uniq->layers->data)->layer_name;
 	cr_assert_not_null(back);
 	cr_expect(g_utf8_validate(back, -1, NULL), "invalid UTF-8");
-	cr_expect(g_str_has_prefix(name, back));
-	cr_expect_geq(strlen(back), 28);
+	/* 31 bytes: the letter that follows would need bytes 32 and 33 */
+	cr_expect_str_eq(back, "NGC 7000 H-alpha 300 s stack 01");
 }
 
 Test(flis_files, control_a_name_of_32_bytes_is_kept) {
@@ -373,6 +432,109 @@ Test(flis_files, control_a_name_of_32_bytes_is_kept) {
 	reload(path);
 	cr_expect_str_eq(((flis_layer_t *)com.uniq->layers->data)->layer_name, name);
 }
+
+/* ---- LAY-17: layer masks at their own depth -------------------------------- */
+
+/* Every pixel has another value, which 8 bits cannot hold */
+static layermask_t *fine_mask(guint8 bits) {
+	layermask_t *m = flis_test_make_const_lmask(W, H, bits, 0.);
+	for (int i = 0; i < W * H; i++) {
+		if (bits == 8)
+			((uint8_t *)m->data)[i] = (uint8_t)(i * 7);
+		else if (bits == 16)
+			((uint16_t *)m->data)[i] = (uint16_t)(i * 169 + 1);
+		else
+			((float *)m->data)[i] = (i + 0.3f) / (W * H);
+	}
+	return m;
+}
+
+static void expect_mask(const flis_layer_t *l, guint8 bits, const char *when) {
+	cr_assert_not_null(l);
+	cr_assert_not_null(l->lmask, "%s: no mask", when);
+	cr_assert_eq(l->lmask->w, W);
+	cr_assert_eq(l->lmask->h, H);
+	cr_assert_eq(l->lmask->bitpix, bits, "%s: the mask has %d bits", when, l->lmask->bitpix);
+	layermask_t *want = fine_mask(bits);
+	cr_expect_arr_eq(l->lmask->data, want->data, W * H * bits / 8, "%s: other values", when);
+	layermask_free(want);
+}
+
+/* With compression the file may get another name */
+static void save_and_open(const char *file) {
+	gchar *packed = g_strconcat(file, ".fz", NULL);
+	cr_assert_eq(save_flis(file), 0);
+	reload(g_file_test(packed, G_FILE_TEST_EXISTS) ? packed : file);
+	g_unlink(packed);
+	g_free(packed);
+}
+
+static void two_rounds(guint8 bits, gboolean pack) {
+	com.pref.comp.fits_enabled = pack;
+	com.pref.comp.fits_method = RICE_COMP;
+	com.pref.comp.fits_quantization = 16.;
+	add("base", 0.25f);
+	cr_assert_eq(flis_layer_set_lmask(add("top", 0.5f), fine_mask(bits)), 0);
+	save_and_open(path);
+	expect_mask(by_name("top"), bits, "first round");
+	save_and_open(path2);
+	expect_mask(by_name("top"), bits, "second round");
+	cr_expect_null(by_name("base")->lmask);
+}
+
+Test(flis_files, a_layer_mask_of_32_bits_is_exact) { two_rounds(32, FALSE); }
+Test(flis_files, a_layer_mask_of_16_bits_is_exact) { two_rounds(16, FALSE); }
+Test(flis_files, control_a_layer_mask_of_8_bits_is_exact) { two_rounds(8, FALSE); }
+Test(flis_files, a_layer_mask_of_32_bits_is_exact_with_compression) { two_rounds(32, TRUE); }
+Test(flis_files, a_layer_mask_of_16_bits_is_exact_with_compression) { two_rounds(16, TRUE); }
+Test(flis_files, control_a_layer_mask_of_8_bits_is_exact_with_compression) { two_rounds(8, TRUE); }
+
+/* The mask in the file is replaced with cfitsio by one of another depth */
+static void foreign_mask(guint8 bits) {
+	add("base", 0.25f);
+	cr_assert_eq(flis_layer_set_lmask(add("top", 0.5f), fine_mask(8)), 0);
+	cr_assert_eq(save_flis(path), 0);
+	fitsfile *f = edit(path);
+	int status = 0, n = 0, changed = 0;
+	long naxes[2] = { W, H };
+	layermask_t *m = fine_mask(bits);
+	fits_get_num_hdus(f, &n, &status);
+	for (int i = 2; i <= n && !status; i++) {
+		char type[FLEN_VALUE] = "";
+		int s = 0;
+		fits_movabs_hdu(f, i, NULL, &status);
+		fits_read_key(f, TSTRING, "FLIS_TYPE", type, NULL, &s);
+		if (s || strcmp(type, "LMASK"))
+			continue;
+		fits_resize_img(f, bits == 16 ? USHORT_IMG : FLOAT_IMG, 2, naxes, &status);
+		fits_write_img(f, bits == 16 ? TUSHORT : TFLOAT, 1, W * H, m->data, &status);
+		changed++;
+	}
+	layermask_free(m);
+	done(f, status);
+	cr_assert_eq(changed, 1, "setup: %d masks", changed);
+	reload(path);
+	expect_mask(by_name("top"), bits, "opened");
+}
+
+Test(flis_files, a_layer_mask_of_16_bits_of_another_program_is_read) { foreign_mask(16); }
+Test(flis_files, a_layer_mask_of_32_bits_of_another_program_is_read) { foreign_mask(32); }
+
+static void duplicated(guint8 bits) {
+	flis_layer_t *l = add("top", 0.5f);
+	cr_assert_eq(flis_layer_set_lmask(l, fine_mask(bits)), 0);
+	flis_layer_t *copy = flis_layer_duplicate(l);
+	cr_assert_not_null(copy);
+	cr_assert_neq(copy->lmask, l->lmask);
+	gint id = copy->item_id;
+	expect_mask(copy, bits, "the copy");
+	save_and_open(path);
+	expect_mask(flis_layer_get_by_id(id), bits, "the copy in the file");
+}
+
+Test(flis_files, a_duplicated_layer_keeps_a_mask_of_32_bits) { duplicated(32); }
+Test(flis_files, a_duplicated_layer_keeps_a_mask_of_16_bits) { duplicated(16); }
+Test(flis_files, control_a_duplicated_layer_keeps_a_mask_of_8_bits) { duplicated(8); }
 
 /* ---- FMT-17: states before the history of every layer a step wrote -------- */
 
