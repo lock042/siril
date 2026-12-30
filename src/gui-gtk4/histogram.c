@@ -1659,6 +1659,10 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 
 			// Prepare undo state with separate ICC snapshot
 			fits *backup = get_preview_gfit_backup();
+			/* One entry: pre-stretch pixels + pre-stretch ICC
+			 * profile — a single Ctrl-Z reverts both. */
+			historic *undo = undo_prepare_backup(backup);
+			undo_prepared_set_icc(undo, original_icc, original_icc != NULL);
 
 			/* NDE baseline (phase 2): the preview backup holds the pre-stretch
 			 * pixels for this item — the baseline for replaying its chain. */
@@ -1672,7 +1676,7 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 			 * capture) fires here — this undo save is the sole commit
 			 * point.  The preview-off / ROI branch below DOES run the
 			 * worker without skip_generic_undo, so it is captured there,
-			 * NOT here.  Capture before the save (worker order). */
+			 * NOT here.  Capture before the commit (worker order). */
 			gint64 rid = 0;
 
 			if (invocation == HISTO_STRETCH) {
@@ -1722,13 +1726,12 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 			}
 
 			if (log_string) {
-				/* One entry: pre-stretch pixels + pre-stretch ICC
-				 * profile — a single Ctrl-Z reverts both. */
-				if (!undo_save_state_with_icc(backup, original_icc,
-						"%s", log_string))
+				if (!undo_save_prepared(undo, log_string))
 					undo_tag_top_nde_record(rid);
 				siril_log_info("%s\n", log_string);
 				g_free(log_string);
+			} else {
+				undo_discard(undo);
 			}
 
 			// Clear backups and reinitialize

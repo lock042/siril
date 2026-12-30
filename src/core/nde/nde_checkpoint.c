@@ -252,8 +252,10 @@ void nde_checkpoint_baseline_ensure_at(const nde_state *pre, gint item_id) {
 	if (nde_item_has_pixel_history(item_id))
 		return;
 
-	/* Prepare the (expensive) snapshot OUTSIDE the lock. */
-	nde_snap *s = nde_snap_create_as(pre, NDE_SNAP_PIN);
+	/* Prepare the (expensive) snapshot OUTSIDE the lock.  The undo entry of
+	 * this operation usually has the pixels already; scripts have none. */
+	nde_snap *s = com.script ? nde_snap_create_as(pre, NDE_SNAP_PIN)
+	                         : nde_snap_create_shared(pre, NDE_SNAP_PIN);
 	if (!s) {
 		baseline_failed(item_id);
 		return;

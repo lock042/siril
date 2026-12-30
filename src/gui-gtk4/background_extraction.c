@@ -722,7 +722,7 @@ void on_background_ok_button_clicked(GtkButton *button, gpointer user_data) {
 			/* NDE provenance capture: the Compute invocations ran the worker
 			 * with skip_generic_undo, so nothing was recorded there — this
 			 * Apply is the sole commit point.  Record what Compute ran with,
-			 * not what the dialog shows now, and capture before the save
+			 * not what the dialog shows now, and capture before the commit
 			 * (worker order). */
 			struct background_data *applied = op_desc_remove_gradient.deserialize(
 					bkg_computed_params, op_desc_remove_gradient.version);
@@ -734,12 +734,13 @@ void on_background_ok_button_clicked(GtkButton *button, gpointer user_data) {
 			}
 			/* NDE baseline (phase 2): the preview backup holds the pre-op pixels. */
 			fits *nde_base = get_preview_gfit_backup();
+			historic *undo = undo_prepare_backup(nde_base);
 			if (nde_base)
 				nde_checkpoint_baseline_ensure(nde_base, nde_checkpoint_active_item_id());
 			gint64 rid = nde_capture_from_descriptor(&op_desc_remove_gradient,
 					applied, summary, gfit, FALSE);
 			free_background_data(applied);
-			if (!undo_save_state(get_preview_gfit_backup(), "%s", summary))
+			if (!undo_save_prepared(undo, summary))
 				undo_tag_top_nde_record(rid);
 			g_free(summary);
 			background_computed = FALSE;

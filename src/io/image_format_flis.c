@@ -85,6 +85,7 @@
 #include "core/nde/nde_snapstore.h"
 #include "core/op_descriptor.h"
 #include "core/op_descriptors.h"
+#include "core/pixel_hash.h"
 #include "core/processing_thread.h"
 #include "core/undo.h"
 #include "io/flis_compose.h"
@@ -872,13 +873,21 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
  * The flis_id and flis_type keywords are added after the pixel write.
  */
 /*
- * SHA-256 of a layer's in-memory pixel buffer, as a heap hex string (or NULL
- * for an empty/absent buffer).  Used for the PIXHASH external-edit check
- * (nde sketch §14.4): computed at save and re-checked at load, never at
- * runtime.  The hash covers the raw buffer for the image's data_type, so it
- * only round-trips when the on-disk representation is lossless — callers
- * skip it when tile compression is enabled.
+ * The external-edit check (nde sketch §14.4): a hash of a layer's pixels,
+ * computed at save and compared at load.  It only round-trips when the on-disk
+ * representation is lossless, so there is none under tile compression.
+ * PIXXH64 is fits_pixel_hash() as 16 hexadecimal digits.  The first builds with
+ * a history wrote PIXHASH, a SHA-256; it is still checked, but not written.
  */
+#define KEY_PIXEL_HASH     "PIXXH64"
+#define KEY_PIXEL_HASH_OLD "PIXHASH"
+
+static gchar *flis_pixel_hash(const fits *f) {
+    guint64 v;
+    return fits_pixel_hash(f, &v) ? g_strdup_printf("%016" G_GINT64_MODIFIER "x", v) : NULL;
+}
+
+/* SHA-256 of the raw pixel buffer, as a heap hex string; NULL without pixels */
 static gchar *flis_pixel_sha256(const fits *f) {
     if (!f)
         return NULL;
@@ -902,13 +911,14 @@ static gchar *flis_pixel_sha256(const fits *f) {
 }
 
 /*
- * The PIXHASH that the last save wrote in @fptr's current HDU.  The first
- * builds with a history repeated the FLIS keywords of the file the layer had been
- * loaded from, with the hash of the old pixels, then wrote their own.  So only
- * a hash that follows the last FLIS_ID counts: there is none if that save was
+ * The hash that the last save wrote in @fptr's current HDU; @old: it is a SHA-256.
+ * The first builds with a history repeated the FLIS keywords of the file the
+ * layer had been loaded from, with the hash of the old pixels, then wrote their
+ * own, and they repeat a PIXXH64 because they do not know it.  So only a hash
+ * that follows the last FLIS_ID counts: there is none if that save was
  * compressed.  Returns FALSE if there is none.
  */
-static gboolean read_pixhash(fitsfile *fptr, char *hash) {
+static gboolean read_pixhash(fitsfile *fptr, char *hash, gboolean *old) {
     int status = 0, nkeys = 0;
     gboolean found = FALSE;
     fits_get_hdrspace(fptr, &nkeys, NULL, &status);
@@ -918,8 +928,10 @@ static gboolean read_pixhash(fitsfile *fptr, char *hash) {
             break;
         if (!strcmp(name, "FLIS_ID"))
             found = FALSE;
-        else if (!strcmp(name, "PIXHASH"))
+        else if (!strcmp(name, KEY_PIXEL_HASH) || !strcmp(name, KEY_PIXEL_HASH_OLD)) {
             found = sscanf(value, "'%70[0-9a-fA-F]", hash) == 1;
+            *old = !strcmp(name, KEY_PIXEL_HASH_OLD);
+        }
     }
     return found;
 }
@@ -961,14 +973,14 @@ static int write_layer_hdu(fitsfile *fptr, flis_layer_t *layer) {
     /* the image may come with an EXTNAME of its own */
     fits_update_key(fptr, TSTRING, "EXTNAME",  (void *)name,    "Extension name",        &status);
 
-    /* PIXHASH external-edit check (nde sketch §14.4).  Skipped under tile
+    /* External-edit check (nde sketch §14.4).  Skipped under tile
      * compression: float quantisation is lossy, so the loaded buffer would
      * never hash-match and every file would present as stale. */
     if (!com.pref.comp.fits_enabled) {
-        gchar *hash = flis_pixel_sha256(f);
+        gchar *hash = flis_pixel_hash(f);
         if (hash) {
-            fits_write_key(fptr, TSTRING, "PIXHASH", hash,
-                           "SHA-256 of in-memory pixel buffer", &status);
+            fits_write_key(fptr, TSTRING, KEY_PIXEL_HASH, hash,
+                           "XXH64 of the pixels", &status);
             g_free(hash);
         }
     }
@@ -3553,7 +3565,7 @@ int load_flis(const gchar *filename) {
         g_hash_table_insert(id_map,
                             GINT_TO_POINTER(row->item_id), layer);
 
-        /* PIXHASH external-edit check (nde sketch §14.4) — only meaningful
+        /* External-edit check (nde sketch §14.4) — only meaningful
          * when the file carries a history.  Absent hashes are legal
          * (compressed saves skip them); mixed presence or a mismatch marks
          * the history stale. */
@@ -3562,9 +3574,10 @@ int load_flis(const gchar *filename) {
             int s2 = 0;
             char stored_hash[FLEN_VALUE] = { 0 };
             fits_movabs_hdu(fptr, row->hdu_index, NULL, &s2);
-            if (!s2 && read_pixhash(fptr, stored_hash)) {
+            gboolean old_hash = FALSE;
+            if (!s2 && read_pixhash(fptr, stored_hash, &old_hash)) {
                 nde_hash_present++;
-                gchar *actual = flis_pixel_sha256(f);
+                gchar *actual = old_hash ? flis_pixel_sha256(f) : flis_pixel_hash(f);
                 if (!actual || g_ascii_strcasecmp(actual, stored_hash))
                     nde_hash_mismatch = TRUE;
                 g_free(actual);

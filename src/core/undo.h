@@ -128,6 +128,13 @@ void undo_commit_recorded(historic *h);
 void undo_conclude_layers(historic *h, int ret);
 /* The plain image has become the layer @base, and so have its saved states */
 void undo_rebind_plain(const flis_layer_t *base);
+/* For the preview dialogs, which run no worker when the result is already on the
+ * screen: the entry of the image from before the operation (NULL if it cannot be
+ * stored), to be made before the record is captured, so that the starting state
+ * of the history can share its pixels; then after it undo_save_prepared(), which
+ * commits, or drops the redo branch if there is no entry.  0 if there is one. */
+historic *undo_prepare_backup(fits *backup);
+int  undo_save_prepared(historic *h, const char *label);
 void undo_discard(historic *h);
 /* For an operation that goes ahead WITHOUT an entry: the redo branch no
  * longer applies either way. */

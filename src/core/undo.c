@@ -37,6 +37,7 @@
 #include "algos/statistics.h"
 #include "core/gui_iface.h"
 #include "core/icc_profile.h"
+#include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_op_class.h"
 #include "core/nde/nde_replay.h"
@@ -535,6 +536,17 @@ static void restore_recorded_icc(const historic *hist) {
 	}
 }
 
+/* The pixels of an entry.  @item_id has its starting state in the history as well,
+ * so before its first operation the two share one file, placed for the one that
+ * lives longer.  Undo restores pixels into an existing fits and never moves a
+ * layer, so the snapshot carries no canvas position (nde_state.h). */
+static nde_snap *undo_snap(fits *fit, gint item_id) {
+	nde_state pixels = { .pix = fit };
+	if (nde_item_has_pixel_history(item_id))
+		return nde_snap_create_as(&pixels, NDE_SNAP_UNDO);
+	return nde_snap_create_shared(&pixels, NDE_SNAP_UNDO);
+}
+
 /* Snapshot @fit's pixels (+ mask, WCS, ICC when @fit is gfit, layer
  * attribution) into a new historic entry, touching neither stack.  label is
  * the operation name (may be empty, not NULL).  @layer_id:
@@ -542,10 +554,22 @@ static void restore_recorded_icc(const historic *hist) {
  * an explicit item_id captured by the caller, or FLIS_UNDO_LAYER_NONE.
  * NULL on failure. */
 static historic *build_state_entry(fits *fit, const char *label, gint layer_id) {
-	/* Undo restores pixels into an existing fits and never moves a layer, so
-	 * the snapshot it takes carries no canvas position (nde_state.h). */
-	nde_state pixels = { .pix = fit };
-	nde_snap *snap = nde_snap_create_as(&pixels, NDE_SNAP_UNDO);
+	/* Record the layer identity: the active layer may change between save
+	 * and restore, and without it a later undo would write these pixels
+	 * into whatever layer is active by then.  AUTO resolves from @fit's
+	 * pointer (only meaningful when @fit is a live layer fit); an explicit
+	 * id comes from a caller that captured it at job start, because its
+	 * @fit is a private snapshot no pointer walk can attribute. */
+	flis_layer_t *lay = NULL;
+	if (is_current_image_flis()) {
+		if (layer_id == FLIS_UNDO_LAYER_AUTO) {
+			lay = flis_layer_get_by_fit(fit);
+			if (!lay)	/* a copy that a dialog made of the image */
+				lay = flis_active_layer();
+		} else if (layer_id != FLIS_UNDO_LAYER_NONE)
+			lay = flis_layer_get_by_id(layer_id);
+	}
+	nde_snap *snap = undo_snap(fit, lay ? lay->item_id : nde_checkpoint_active_item_id());
 	if (!snap)
 		return NULL;
 
@@ -587,21 +611,7 @@ static historic *build_state_entry(fits *fit, const char *label, gint layer_id) 
 	h->reorder_layer_a_id  = FLIS_UNDO_LAYER_NONE;
 	h->reorder_layer_b_id  = FLIS_UNDO_LAYER_NONE;
 	h->nde_next_id         = nde_history_next_id();
-	/* Record the layer identity: the active layer may change between save
-	 * and restore, and without it a later undo would write these pixels
-	 * into whatever layer is active by then.  AUTO resolves from @fit's
-	 * pointer (only meaningful when @fit is a live layer fit); an explicit
-	 * id comes from a caller that captured it at job start, because its
-	 * @fit is a private snapshot no pointer walk can attribute. */
 	if (is_current_image_flis()) {
-		flis_layer_t *lay = NULL;
-		if (layer_id == FLIS_UNDO_LAYER_AUTO) {
-			lay = flis_layer_get_by_fit(fit);
-			if (!lay)	/* a copy that a dialog made of the image */
-				lay = flis_active_layer();
-		}
-		else if (layer_id != FLIS_UNDO_LAYER_NONE)
-			lay = flis_layer_get_by_id(layer_id);
 		if (lay) {
 			h->flis_layer_id   = lay->item_id;
 			h->flis_position_x = lay->position_x;
@@ -742,6 +752,23 @@ guint undo_props_changed(const flis_layer_props_t *before, const flis_layer_t *n
 void undo_prepared_set_icc(historic *h, cmsHPROFILE profile, gboolean managed) {
 	if (h)
 		historic_record_icc(h, profile, managed);
+}
+
+int undo_save_prepared(historic *h, const char *label) {
+	if (!h) {
+		undo_drop_redo();
+		return 1;
+	}
+	undo_prepared_set_label(h, label);
+	undo_commit(h);
+	return 0;
+}
+
+historic *undo_prepare_backup(fits *backup) {
+	historic *h = NULL;
+	if (backup)
+		undo_prepare_state(backup, FLIS_UNDO_LAYER_AUTO, NULL, &h);
+	return h;
 }
 
 int undo_prepare_state(fits *fit, gint flis_layer_id, const char *label,
@@ -1852,8 +1879,7 @@ static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *to
 			historic_record_icc(h, current_icc_profile(), current_image_color_managed());
 		h->mask_bitpix  = (lay->fit->mask && lay->fit->mask->data)
 		                  ? lay->fit->mask->bitpix : 0;
-		nde_state pixels = { .pix = lay->fit };
-		h->snap = nde_snap_create_as(&pixels, NDE_SNAP_UNDO);
+		h->snap = undo_snap(lay->fit, lay->item_id);
 		if (!h->snap) { undo_free_item(h); return 1; }
 		int mfd = undo_build_mask_swapfile(lay->fit);
 		if (mfd == -2) { undo_free_item(h); return 1; }
@@ -2269,8 +2295,7 @@ int undo_prepare_flis_layer_full(fits *fit_snapshot,
 
 	/* Pixels via the snapshot store so undo_restore_plain can read them;
 	 * pmask keeps the legacy fd path. */
-	nde_state pixels = { .pix = fit_snapshot };
-	h->snap = nde_snap_create_as(&pixels, NDE_SNAP_UNDO);
+	h->snap = undo_snap(fit_snapshot, lay->item_id);
 	if (!h->snap) { undo_free_item(h); return 1; }
 	int mfd = undo_build_mask_swapfile(fit_snapshot);
 	if (mfd == -2) { undo_free_item(h); return 1; }

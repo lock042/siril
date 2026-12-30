@@ -1416,19 +1416,11 @@ static int default_mask_mem_hook(struct generic_mask_args *args) {
 		required_mem = (gint64) (args->mem_ratio * args->fit->rx * args->fit->ry * 4); // worst case
 	}
 
-	/* The worker's swap path (fit == gfit) snapshots the WHOLE fit — pixels
-	 * and mask — before the hook runs.  That cost scales with the image,
-	 * not the mask, so it cannot be folded into mem_ratio (whose basis is
-	 * the mask size): add it explicitly.  The ratio keeps describing the
-	 * hook's own working set on top. */
-	if (args->fit == gfit) {
+	/* The worker's swap path (fit == gfit) copies the mask before the hook
+	 * runs; the ratio describes the hook's own working set. */
+	if (args->fit == gfit && args->fit->mask)
 		required_mem += (gint64) args->fit->rx * args->fit->ry
-			* args->fit->naxes[2]
-			* (args->fit->type == DATA_FLOAT ? sizeof(float) : sizeof(WORD));
-		if (args->fit->mask)
-			required_mem += (gint64) args->fit->rx * args->fit->ry
-				* (args->fit->mask->bitpix >> 3);
-	}
+			* (args->fit->mask->bitpix >> 3);
 
 	gint64 available_mem = get_available_memory();
 
@@ -2504,12 +2496,12 @@ the_end:;
 	 * pointer read): a refresh that slips through is redundant work, not
 	 * a correctness problem, which is why the bookkeeping below does NOT
 	 * use this check — it relies on the identity captured at job start. */
-	gboolean still_current = (!use_swap && !for_roi)
+	gboolean still_current = (!use_swap && !for_roi && !args->not_shown)
 			|| (gfit == argfit && !flis_gfit_retarget_in_progress());
 	if (!retval) {
 		if (still_current) {
 			notify_active_layer_modified();
-		} else if (!argpreview) {
+		} else if (!argpreview && !args->not_shown) {
 			siril_log_message(_("%s: applied to the layer on which it was started\n"),
 					desc ? desc : _("Operation"));
 			notify_gfit_data_modified();	/* a part of the composite */
@@ -2722,6 +2714,25 @@ static gint mask_route_and_activate(struct generic_mask_args *args, fits *fit) {
 	return routed_to_layer;
 }
 
+/* Lends the pixels of @from to @to, which has its metadata.  The caller holds
+ * @from's reader lock until return_pixels(). */
+static void lend_pixels(const fits *from, fits *to) {
+	to->data = from->data;
+	to->fdata = from->fdata;
+	memcpy(to->pdata, from->pdata, sizeof to->pdata);
+	memcpy(to->fpdata, from->fpdata, sizeof to->fpdata);
+	for (int i = 0; from->stats && i < from->naxes[2]; i++)
+		if (from->stats[i])
+			add_stats_to_fit(to, i, from->stats[i]);
+}
+
+static void return_pixels(fits *to) {
+	to->data = NULL;
+	to->fdata = NULL;
+	memset(to->pdata, 0, sizeof to->pdata);
+	memset(to->fpdata, 0, sizeof to->fpdata);
+}
+
 gpointer generic_mask_worker(gpointer p) {
 	struct generic_mask_args *args = (struct generic_mask_args *)p;
 	struct timeval t_start, t_end;
@@ -2739,8 +2750,9 @@ gpointer generic_mask_worker(gpointer p) {
 	gboolean takes_preview_out = FALSE;
 
 	/* Swap-path state (mirrors generic_image_worker): when the job targets
-	 * gfit, the hook runs on a private snapshot (`orig`) with no lock held,
-	 * and the result is installed — or discarded on a mid-job layer
+	 * gfit, the hook runs on a private fits (`orig`) with its own mask and
+	 * the pixels of gfit, which it only reads, under gfit's reader lock,
+	 * and the new mask is installed — or discarded on a mid-job layer
 	 * retarget — in a microsecond writer-lock window at the end.  Declared
 	 * up here because the guard gotos below jump over the point of use and
 	 * the cleanup at the end must see initialised values. */
@@ -2875,9 +2887,8 @@ gpointer generic_mask_worker(gpointer p) {
 	if (args->max_threads < 1)
 		args->max_threads = com.max_thread;
 
-	/* Memory check.  Ratio-0 ops used to skip it entirely; on the swap path
-	 * they still pay the full-fit snapshot, so run the hook for them too —
-	 * it adds the snapshot term on its own. */
+	/* Memory check.  On the swap path ratio-0 ops still pay the copy of the
+	 * mask, which the hook adds on its own. */
 	if (args->mem_ratio > 0.0f || use_swap) {
 		if (default_mask_mem_hook(args)) {
 			args->retval = 1;
@@ -2895,9 +2906,9 @@ gpointer generic_mask_worker(gpointer p) {
 	gui_iface.set_progress(0.1f, _("Processing mask..."));
 
 	if (use_swap) {
-		/* Swap path: snapshot gfit → orig (CP_DEEPCOPY includes the mask)
-		 * under a brief reader lock, then drop it — the hook runs on the
-		 * snapshot with GUI readers unblocked.  The pre-hook undo saves
+		/* Swap path: orig gets a copy of the metadata and the mask, and
+		 * borrows the pixels: the reader lock is kept until the hook is
+		 * done, which leaves GUI readers unblocked.  The pre-hook undo saves
 		 * happen under the same reader lock: they only READ the fits (the
 		 * writer lock the old in-place flow held around them was for the
 		 * hook's benefit), and saving from the LIVE fit is load-bearing —
@@ -2912,7 +2923,7 @@ gpointer generic_mask_worker(gpointer p) {
 			args->retval = 1;
 			goto the_end;
 		}
-		g_rw_lock_reader_lock(&gfit->rwlock);
+		g_rw_lock_reader_lock(&argfit->rwlock);
 		gchar *undo_msg = NULL;
 		/* The processing mask made by a command has no entry, a layer mask has */
 		if (!args->command || script_undo ||
@@ -2941,24 +2952,27 @@ gpointer generic_mask_worker(gpointer p) {
 				undo_unsaved = TRUE;
 			}
 		}
-		int rc = copyfits(gfit, orig, CP_DEEPCOPY | CP_ALLOC, -1);
-		g_rw_lock_reader_unlock(&gfit->rwlock);
 		/* The dialog runs on the main thread and waits for the user: gfit's
-		 * lock is already dropped, and the pref lock is let go while it is
-		 * open (Preferences takes it as a writer), then taken back before the
-		 * hook, which is the only reader of prefs here; the_end releases it. */
+		 * lock and the pref lock are let go while it is open (Preferences
+		 * takes that as a writer), then taken back before the hook, which is
+		 * the only reader of prefs here; the_end releases it. */
 		gboolean abort_op = FALSE;
 		if (undo_unsaved) {
+			g_rw_lock_reader_unlock(&argfit->rwlock);
 			g_rw_lock_reader_unlock(&com.pref_rwlock);
 			abort_op = !undo_save_failed_continue(undo_msg, !args->command);
 			g_rw_lock_reader_lock(&com.pref_rwlock);
+			g_rw_lock_reader_lock(&argfit->rwlock);
 		}
 		g_free(undo_msg);
 		if (abort_op) {
+			g_rw_lock_reader_unlock(&argfit->rwlock);
 			args->retval = 1;
 			goto the_end;
 		}
-		if (rc) {
+		if (copyfits(argfit, orig, CP_DEEPCOPY & ~CP_COPYA, -1)
+				|| (argfit->mask && !orig->mask)) {
+			g_rw_lock_reader_unlock(&argfit->rwlock);
 			siril_log_error(_("Failed to copy original image.\n"));
 			args->retval = 1;
 			goto the_end;
@@ -2976,14 +2990,21 @@ gpointer generic_mask_worker(gpointer p) {
 		rwlocked = TRUE;
 	}
 
-	/* Run the mask processing hook — on the snapshot (swap path) or in
+	/* Run the mask processing hook — on orig (swap path) or in
 	 * place (non-swap).  Mask hooks receive only args, so the redirect
 	 * repoints args->fit for the call; the hook audit (all 13 hooks in
-	 * core/masks.c) confirmed they operate on args->fit alone. */
-	if (use_swap)
+	 * core/masks.c) confirmed they operate on args->fit alone, and change
+	 * nothing in it but the mask. */
+	if (use_swap) {
+		lend_pixels(argfit, orig);
 		args->fit = orig;
+	}
 	int hook_failed = args->mask_hook(args);
 	args->fit = argfit;
+	if (use_swap) {
+		return_pixels(orig);
+		g_rw_lock_reader_unlock(&argfit->rwlock);
+	}
 	if (hook_failed) {
 		siril_log_error(_("%s mask processing failed.\n"), args->description);
 		args->retval = 1;
@@ -3011,7 +3032,7 @@ the_end:
 
 	/* Install the result.  Swap path: one writer-lock window that mirrors
 	 * generic_image_worker's swap point — re-check the target under the
-	 * lock, swap the snapshot in, and route/activate the mask inside the
+	 * lock, put the new mask in, and route/activate the mask inside the
 	 * same window so no reader observes the intermediate processing-mask
 	 * state.  As there, the mask goes to the layer that the job was started
 	 * on, or was routed to, also if another one is active by now.  Non-swap
@@ -3023,9 +3044,13 @@ the_end:
 			/* Quiesced micro swap window (writer-starvation protocol). */
 			gui_iface.set_suppress_redraws(TRUE);
 			g_rw_lock_writer_lock(&argfit->rwlock);
-			const gboolean retargeted = !job_target_exists(argfit);
+			const gboolean retargeted = !job_target_exists(argfit)
+					|| argfit->rx != orig->rx || argfit->ry != orig->ry;
 			if (!retargeted) {
-				fits_swap_all_except_rwlock(argfit, orig);
+				mask_t *old = argfit->mask;
+				argfit->mask = orig->mask;
+				orig->mask = old;
+				argfit->mask_active = orig->mask_active;
 				routed_to_layer = mask_route_and_activate(args, argfit);
 			}
 			g_rw_lock_writer_unlock(&argfit->rwlock);
@@ -3210,8 +3235,7 @@ the_end:
 		siril_add_idle(end_generic_mask, args);
 	}
 
-	/* After a successful swap, orig holds the pre-op image; on failure or
-	 * discard it holds the (dead) hook result.  Either way it is ours. */
+	/* orig holds the old mask, or on failure or discard the (dead) result */
 	if (orig) {
 		clearfits(orig);
 		free(orig);

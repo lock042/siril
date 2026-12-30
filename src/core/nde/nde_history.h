@@ -299,7 +299,7 @@ typedef struct nde_history {
 	GPtrArray *records;      /* of nde_record*, position == order */
 	guint      live_count;   /* records[0..live_count-1] reflect current pixels */
 	gint64     next_record_id;
-	gboolean   stale;        /* load-time PIXHASH mismatch — see §14.4 */
+	gboolean   stale;        /* load-time pixel hash mismatch — see §14.4 */
 
 	/* Edit-at insertion point (graph step 2).  While ins_before is non-zero
 	 * new qualifying records are INSERTED before that record instead of
@@ -504,7 +504,7 @@ void     nde_history_drop_records(GArray *ids);
  *  and release their output checkpoints. */
 void     nde_history_truncate_dead(void);
 
-/** Stale flag accessors (load-time PIXHASH mismatch). */
+/** Stale flag accessors (load-time pixel hash mismatch). */
 void     nde_history_set_stale(gboolean stale);
 gboolean nde_history_is_stale(void);
 
