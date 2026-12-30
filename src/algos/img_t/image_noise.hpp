@@ -29,6 +29,7 @@
 
 #include "algos/img_t/image.hpp"
 #include "algos/img_t/image_fft.hpp"
+#include "algos/img_t/image_ops.hpp"
 
 // Noise estimation
 namespace imgops {
@@ -47,6 +48,101 @@ namespace imgops {
             return 0.0;
         std::nth_element(diffs.begin(), diffs.begin() + diffs.size() / 2, diffs.end());
         return 1.4826 / std::sqrt(2.0) * diffs[diffs.size() / 2];
+    }
+
+    // Variance of the noise as a function of the level of the image, relative to that of the sky: shot noise makes
+    // it a linear function
+    struct noise_growth {
+        double sky = 0.0, slope = 0.0; // slope for a unit level
+        double variance(double level) const { return 1.0 + slope * std::max(0.0, level - sky); }
+    };
+
+    // Measured with second differences, in the flattest places of each range of levels. Structures can only add to
+    // these differences, and in star fields they do nearly everywhere above the sky: the lowest slope is the right one.
+    inline noise_growth measure_noise_growth(const img_t<float>& f) {
+        assert(f.d == 1);
+        static constexpr int BOX = 2, REACH = 5, MARGIN = REACH + BOX, NB_RANGES = 16;
+        // the first range starts at FIRST sigmas: closer to the sky the growth is within the error of the measure
+        static constexpr double FIRST = 6.0, RATIO = 1.6, FLAT_PART = 0.01;
+        static constexpr size_t FEWEST = 300, MOST = 2000000;
+        noise_growth result;
+        const int w = f.w, h = f.h;
+        const double sigma = noise_level(f);
+        if (w < 64 || h < 64 || !(sigma > 0.0))
+            return result;
+        img_t<float> mean(w, h);
+        mean.set_value(0.f);
+        for_each_band(h - 2 * BOX, [&](int start, int end) {
+            std::vector<float> column(w);
+            for (int y = start + BOX; y < end + BOX; y++) {
+                std::fill(column.begin(), column.end(), 0.f);
+                for (int j = -BOX; j <= BOX; j++)
+                    for (int x = 0; x < w; x++)
+                        column[x] += f(x, y + j);
+                for (int x = BOX; x < w - BOX; x++)
+                    mean(x, y) = (column[x - 2] + column[x - 1] + column[x] + column[x + 1] + column[x + 2]) / 25.f;
+            }
+        });
+        std::vector<float> levels;
+        const int step = std::max(1, f.size / 1000000);
+        for (int i = 0; i < f.size; i += step)
+            if (f[i] != 0.f) // ignore blank areas
+                levels.push_back(f[i]);
+        std::nth_element(levels.begin(), levels.begin() + levels.size() / 2, levels.end());
+        const double sky = levels[levels.size() / 2];
+
+        struct sample { float unevenness, level, dx, dy; };
+        std::vector<std::vector<sample>> ranges(NB_RANGES + 1); // the first one is the sky
+        for (int y = MARGIN; y < h - MARGIN; y++)
+            for (int x = MARGIN; x < w - MARGIN; x++) {
+                const double level = (mean(x, y) - sky) / sigma;
+                int range = 0;
+                if (level >= FIRST)
+                    range = 1 + (int) (std::log(level / FIRST) / std::log(RATIO));
+                else if (std::fabs(level) > 1.0 || (y * w + x) % step)
+                    continue;
+                if (range > NB_RANGES || ranges[range].size() >= MOST || f(x, y) == 0.f)
+                    continue;
+                const float left = mean(x - REACH, y), right = mean(x + REACH, y), up = mean(x, y - REACH), down = mean(x, y + REACH);
+                const float centre = 2.f * mean(x, y);
+                const float unevenness = std::max({ std::fabs(right - left), std::fabs(down - up),
+                        std::fabs(left + right - centre), std::fabs(up + down - centre) });
+                ranges[range].push_back({ unevenness, mean(x, y), std::fabs(f(x - 2, y) - 2.f * f(x, y) + f(x + 2, y)),
+                        std::fabs(f(x, y - 2) - 2.f * f(x, y) + f(x, y + 2)) });
+            }
+        double reference = 0.0, slope = -1.0;
+        for (int k = 0; k <= NB_RANGES; k++) {
+            std::vector<sample>& r = ranges[k];
+            const size_t n = std::max(std::min(r.size(), FEWEST), (size_t) (r.size() * FLAT_PART));
+            if (n < FEWEST) {
+                if (k == 0)
+                    return result;
+                continue;
+            }
+            std::nth_element(r.begin(), r.begin() + n, r.end(), [](const sample& a, const sample& b) { return a.unevenness < b.unevenness; });
+            r.resize(n);
+            double level = 0.0;
+            for (const sample& s : r)
+                level += s.level / n;
+            std::nth_element(r.begin(), r.begin() + n / 2, r.end(), [](const sample& a, const sample& b) { return a.dx < b.dx; });
+            const double dx = r[n / 2].dx;
+            std::nth_element(r.begin(), r.begin() + n / 2, r.end(), [](const sample& a, const sample& b) { return a.dy < b.dy; });
+            const double deviation = std::min(dx, (double) r[n / 2].dy), variance = deviation * deviation;
+            if (k == 0) {
+                if (!(variance > 0.0))
+                    return result;
+                reference = variance;
+                continue;
+            }
+            // with the error of the variance, for ranges that have few pixels not to be favoured
+            const double highest = variance / reference * (1.0 + 2.4 / std::sqrt((double) n));
+            const double s = std::max(0.0, highest - 1.0) / (level - sky);
+            if (slope < 0.0 || s < slope)
+                slope = s;
+        }
+        result.sky = sky;
+        result.slope = std::max(0.0, slope);
+        return result;
     }
 
     // Standard deviation of the noise of an image blurred by K. Unlike noise_level(), details of the image

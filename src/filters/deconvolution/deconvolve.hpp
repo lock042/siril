@@ -34,6 +34,7 @@
 #include "core/siril_log.h" // for siril_log_message()
 #include "filters/deconvolution/deconvolution.h"
 #include "algos/img_t/image_fft.hpp"
+#include "algos/img_t/image_noise.hpp"
 #include "filters/deconvolution/regularization.hpp"
 #include "filters/deconvolution/varying_psf.hpp"
 
@@ -384,9 +385,31 @@ namespace deconvolve {
         return true;
     }
 
+    // Thresholds of the wavelet regularization for each scale and pixel, as the noise of f grows with its brightness.
+    template <typename T>
+    std::vector<img_t<T>> detail_limits(const img_t<T>& f, double significance, double noise, const imgops::noise_growth& growth) {
+        typedef regularization::significant_residual<T> wavelets;
+        const int w = f.w, h = f.h;
+        std::vector<img_t<T>> limits;
+        img_t<T> variance(w, h), tmp(w, h);
+        smooth(f, variance, 1.5);
+        variance.map(T(noise * noise) * (T(1) + T(growth.slope) * img::max(T(0), variance - T(growth.sky))));
+        for (int scale = 0; scale < wavelets::SCALES; scale++) {
+            const T unit = std::pow(wavelets::noise[scale], 2.0);
+            limits.emplace_back(w, h);
+            img_t<T>& limit = limits.back();
+            // the variance of the noise in the area that the scale covers
+            wavelets::smooth(variance, 1 << scale, [&](int y, const T *row) { std::copy_n(row, w, &tmp[(size_t) y * w]); });
+            std::swap(variance, tmp);
+            for (int i = 0; i < limit.size; i++)
+                limit[i] = significance * std::sqrt(unit * variance[i]);
+        }
+        return limits;
+    }
+
     // blur is the convolution by the PSF if it varies. Then K is only used for the size of rings
     template <typename T>
-    void rl_deconvolve_fft(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, regtype_t regtype, float stepsize, T noise_threshold = T(0), ringing_criterion<T> *ringing = nullptr, double protection_noise = -1.0, std::unique_ptr<blur_operator<T>> blur = nullptr, bool keep_flux = false, double sky = 0.0) {
+    void rl_deconvolve_fft(img_t<T>& x, const img_t<T>& f, const img_t<T>& K, T lambda, int maxiter, regtype_t regtype, float stepsize, T noise_threshold = T(0), ringing_criterion<T> *ringing = nullptr, double protection_noise = -1.0, std::unique_ptr<blur_operator<T>> blur = nullptr, bool keep_flux = false, double sky = 0.0, const std::vector<img_t<T>> *limits = nullptr) {
         assert(K.w % 2);
         assert(K.h % 2);
         double sliceprogress = (double) f.slices_complete / f.total_slices;
@@ -418,7 +441,7 @@ namespace deconvolve {
             w.resize(f);
         std::unique_ptr<regularization::significant_residual<T>> significant;
         if (wavelet)
-            significant = std::make_unique<regularization::significant_residual<T>>(f, keep_flux);
+            significant = std::make_unique<regularization::significant_residual<T>>(f, keep_flux, limits);
         if (keep_previous)
             previous.resize(f);
 

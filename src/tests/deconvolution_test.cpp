@@ -242,6 +242,43 @@ Test(deconvolution, wavelet_noise) {
 		cr_assert(wavelet[i] >= 0.f && wavelet[i] < 5.f, "value %g at %d", wavelet[i], i);
 }
 
+// The growth of the noise with the brightness must be found, and stars not be taken for it
+Test(deconvolution, noise_growth) {
+	const int size = 1000;
+	const double sigma = 1e-3, sky = 0.05;
+	for (double growth : { 0.0, 0.1 }) { // of the variance, for each standard deviation above the sky
+		std::mt19937 generator(3);
+		std::normal_distribution<float> gaussian;
+		img_t<float> f(size, size);
+		f.set_value(sky);
+		for (int y = 0; y < size; y++)
+			for (int x = 0; x < size; x++) {
+				const double nebula = 30.0 * sigma * std::exp(-(std::pow(x - 500.0, 2.0) + std::pow(y - 500.0, 2.0)) / (2.0 * 120.0 * 120.0));
+				const int u = x % 50 - 25, v = y % 50 - 25; // a star in each square of 50 pixels
+				f(x, y) += nebula + 0.2 * std::exp(-(u * u + v * v) / 4.0);
+				f(x, y) += sigma * std::sqrt(1.0 + growth * (f(x, y) - sky) / sigma) * gaussian(generator);
+			}
+		const double found = imgops::measure_noise_growth(f).slope * sigma;
+		cr_assert(std::fabs(found - growth) < 0.04, "growth %g instead of %g", found, growth);
+	}
+}
+
+// Without growth, thresholds for each pixel are the same as a single one
+Test(deconvolution, detail_limits) {
+	const img_t<float> f = make_noisy_star();
+	const auto limits = deconvolve::detail_limits<float>(f, 2.5, 0.001, imgops::noise_growth());
+	cr_assert(limits.size() == 5);
+	for (int scale = 0; scale < 5; scale++) {
+		const float expected = 2.5 * 0.001 * regularization::significant_residual<float>::noise[scale];
+		for (int i = 0; i < f.size; i++)
+			cr_assert(std::fabs(limits[scale][i] / expected - 1.f) < 1e-3f);
+	}
+	// they grow where the image is brighter
+	const auto growing = deconvolve::detail_limits<float>(f, 2.5, 0.001, { 0.1, 100.0 });
+	cr_assert(growing[0](64, 60) > 3.f * limits[0](64, 60));
+	cr_assert(std::fabs(growing[0](110, 15) / limits[0](110, 15) - 1.f) < 0.1f);
+}
+
 // Strong total variation must smooth the noise instead of making the image oscillate
 Test(deconvolution, total_variation_is_stable) {
 	const img_t<float> f = make_noisy_star(), K = make_psf(true);
@@ -644,7 +681,7 @@ Test(deconvolution, rl_negative_pixels) {
 	f(10, 10) = -0.5f; // an outlier
 	for (regtype_t reg : { REG_NONE_MULT, REG_TV_MULT, REG_FH_MULT, REG_WAVELET_MULT }) {
 		img_t<float> x(f);
-		cr_assert(fft_richardson_lucy(&x[0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 60, 0.f, 1, reg, 0.001f, 0, 2.5f, 0, 0, nullptr, 0, 0) == 0);
+		cr_assert(fft_richardson_lucy(&x[0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 60, 0.f, 1, reg, 0.001f, 0, 2.5f, 0, 0, nullptr, 0, 0, 0) == 0);
 		cr_assert(x.min() > -0.2f && x.max() < 6.f, "regularization %d: from %g to %g", reg, x.min(), x.max());
 		cr_assert(std::fabs(x.sum() - f.sum()) < 0.05f * f.sum() + 1.f, "regularization %d: sum %g instead of %g", reg, x.sum(), f.sum());
 	}
@@ -698,7 +735,7 @@ Test(deconvolution, slices) {
 				split_bregman(&x[0], w, h, 1, &K[0], ks, 1, 0.f, 3, 1);
 			else
 				fft_richardson_lucy(&x[0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 5, 0.f, 1,
-						REG_WAVELET_MULT, 0.001f, 0, 2.5f, 0, 0, nullptr, 0, 0);
+						REG_WAVELET_MULT, 0.001f, 0, 2.5f, 0, 0, nullptr, 0, 0, 0);
 		}
 		// the borders of the image depend on its opposite side
 		const double d = max_diff(results[0], results[1], 2 * ks);
@@ -775,7 +812,7 @@ Test(deconvolution, borders) {
 			else if (method == 1)
 				split_bregman(&x[0], x.w, x.h, 1, &K[0], ks, 1, 1.f / 2000.f, 3, 1);
 			else
-				fft_richardson_lucy(&x[0], x.w, x.h, 1, &K[0], ks, 1, 1.f, 30, 0.f, 1, REG_NONE_MULT, 0.f, 0, 0.f, 0, 0, nullptr, 0, 0);
+				fft_richardson_lucy(&x[0], x.w, x.h, 1, &K[0], ks, 1, 1.f, 30, 0.f, 1, REG_NONE_MULT, 0.f, 0, 0.f, 0, 0, nullptr, 0, 0, 0);
 			return x;
 		};
 		const double best = border_error(crop(solve(blurred), x0, y0, w, h), sharp, ks / 2);
@@ -817,7 +854,7 @@ Test(deconvolution, stopping_criterion_slices) {
 		results[i] = f;
 		com.pref.max_slice_size = i ? 512 : 0;
 		cr_assert((count_slices(f, 2 * ks) > 1) == (i > 0), "wrong number of slices");
-		fft_richardson_lucy(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f, 12, 1.f, 1, REG_NONE_MULT, 0.f, i < 2, 0.f, 0, 0, nullptr, 0, 0);
+		fft_richardson_lucy(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f, 12, 1.f, 1, REG_NONE_MULT, 0.f, i < 2, 0.f, 0, 0, nullptr, 0, 0, 0);
 	}
 	const double d = max_diff(results[0], results[1], 2 * ks);
 	cr_assert(d < 0.01, "slices differ from the whole image by %g", d);
@@ -827,7 +864,7 @@ Test(deconvolution, stopping_criterion_slices) {
 	bool same = false;
 	for (int iterations = 1; iterations < 12 && !same; iterations++) {
 		img_t<float> x(f);
-		fft_richardson_lucy(&x[0], w, h, 1, &K[0], ks, 1, 1.f, iterations, 1.f, 1, REG_NONE_MULT, 0.f, 0, 0.f, 0, 0, nullptr, 0, 0);
+		fft_richardson_lucy(&x[0], w, h, 1, &K[0], ks, 1, 1.f, iterations, 1.f, 1, REG_NONE_MULT, 0.f, 0, 0.f, 0, 0, nullptr, 0, 0, 0);
 		same = max_diff(x, results[1]) == 0.0;
 	}
 	cr_assert(same, "slices have different numbers of iterations");
@@ -860,7 +897,7 @@ Test(deconvolution, star_protection) {
 		results[i] = f;
 		com.pref.max_slice_size = i == 2 ? 512 : 0;
 		cr_assert((count_slices(f, 2 * ks) > 1) == (i == 2), "wrong number of slices");
-		fft_richardson_lucy(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 8, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, 0, i > 0, nullptr, 0, 0);
+		fft_richardson_lucy(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 8, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, 0, i > 0, nullptr, 0, 0, 0);
 		long count = 0;
 		for (int j = 0; j < f.size; j++) {
 			flux[i] += results[i][j] - background;
@@ -933,7 +970,7 @@ Test(deconvolution, psf_from_stars) {
 	long dark[2] = { 0 };
 	for (int k = 0; k < 2; k++) {
 		img_t<float> x(f);
-		fft_richardson_lucy(&x[0], w, h, 1, k ? &exact[0] : &K[0], ks, 1, 1.f / 1000.f, 30, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, 0, 0, nullptr, 0, 0);
+		fft_richardson_lucy(&x[0], w, h, 1, k ? &exact[0] : &K[0], ks, 1, 1.f / 1000.f, 30, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, 0, 0, nullptr, 0, 0, 0);
 		cr_assert(x.max() > 1.2f, "stars were not sharpened");
 		for (int y = 0; y < h; y++)
 			for (int i = 0; i < w; i++) {
@@ -1023,7 +1060,7 @@ Test(deconvolution, channels) {
 		makegaussian(&K[c * ks * ks], ks, widths[c] * 2.3548f, 1.f, 0.f, 0.f, 1.f, 0.f);
 	}
 	auto solve = [&](std::vector<float> x, int iterations, bool stop) {
-		fft_richardson_lucy(x.data(), w, h, 3, K.data(), ks, 3, 1.f, iterations, 1.f, 1, REG_NONE_MULT, 0.f, stop, 0.f, 0, 0, nullptr, 0, 0);
+		fft_richardson_lucy(x.data(), w, h, 3, K.data(), ks, 3, 1.f, iterations, 1.f, 1, REG_NONE_MULT, 0.f, stop, 0.f, 0, 0, nullptr, 0, 0, 0);
 		return x;
 	};
 	const std::vector<float> stopped = solve(image, 15, true);
@@ -1055,7 +1092,7 @@ Test(deconvolution, saturated_stars) {
 	img_t<float> results[2];
 	for (int i = 0; i < 2; i++) {
 		results[i] = f;
-		fft_richardson_lucy(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 20, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, 0, i, nullptr, 0, 0);
+		fft_richardson_lucy(&results[i][0], w, h, 1, &K[0], ks, 1, 1.f / 1000.f, 20, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, 0, i, nullptr, 0, 0, 0);
 	}
 	// brightness of the centre relatively to the brightest pixel of the star
 	double centre[2];
@@ -1091,7 +1128,7 @@ Test(deconvolution, no_bright_star) {
 		double flux[2] = { 0.0 };
 		for (int i = 0; i < 2; i++) { // without protection of stars, and with it
 			img_t<float> x(f);
-			fft_richardson_lucy(&x[0], size, size, 1, &K[0], ks, 1, 1.f / 1000.f, 30, 0.f, 1, REG_NONE_MULT, 0.f, 0, 0.f, 0, i, nullptr, 0, 0);
+			fft_richardson_lucy(&x[0], size, size, 1, &K[0], ks, 1, 1.f / 1000.f, 30, 0.f, 1, REG_NONE_MULT, 0.f, 0, 0.f, 0, i, nullptr, 0, 0, 0);
 			for (int j = 0; j < x.size; j++) {
 				const int dx = j % size % spacing - spacing / 2, dy = j / size % spacing - spacing / 2;
 				if (dx * dx + dy * dy <= 64)
@@ -1264,7 +1301,7 @@ Test(deconvolution, varying_psf_from_stars) {
 		average[i % average.size()] += field.kernels[i] / (field.nx * field.ny);
 	img_t<float> x[2] = { f, f };
 	for (int k = 0; k < 2; k++)
-		fft_richardson_lucy(&x[k][0], w, h, 1, average.data(), field.ks, 1, 1.f / 1000.f, 40, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, 0, 1, k ? &field : nullptr, 0, 0);
+		fft_richardson_lucy(&x[k][0], w, h, 1, average.data(), field.ks, 1, 1.f / 1000.f, 40, 0.f, 1, REG_WAVELET_MULT, 0.f, 0, 2.5f, 0, 1, k ? &field : nullptr, 0, 0, 0);
 	double elongation[3];
 	for (int k = 0; k < 3; k++) {
 		const star_psf::profile_model result(k < 2 ? x[k] : f, positions, k < 2 ? 2.5 : 3.8);
@@ -1319,7 +1356,7 @@ Test(deconvolution, out_of_memory) {
 	cr_assert_eq(setrlimit(RLIMIT_AS, &memory), 0);
 	cr_assert_neq(wienerdec(image.data(), w, h, 1, kernel.data(), ks, 1, 0.01f, 1), 0);
 	cr_assert_neq(split_bregman(image.data(), w, h, 1, kernel.data(), ks, 1, 0.01f, 1, 1), 0);
-	cr_assert_neq(fft_richardson_lucy(image.data(), w, h, 1, kernel.data(), ks, 1, 0.01f, 2, 0.f, 1, REG_NONE_MULT, 0.f, 0, 0.f, 0, 0, nullptr, 0, 0), 0);
+	cr_assert_neq(fft_richardson_lucy(image.data(), w, h, 1, kernel.data(), ks, 1, 0.01f, 2, 0.f, 1, REG_NONE_MULT, 0.f, 0, 0.f, 0, 0, nullptr, 0, 0, 0), 0);
 	cr_assert_eq(image[12345], 0.5f, "the image must not be modified");
 #endif
 }

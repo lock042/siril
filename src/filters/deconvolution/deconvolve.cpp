@@ -225,13 +225,14 @@ extern "C" int wienerdec(float *fdata, unsigned rx, unsigned ry, unsigned nchans
     return 0;
 } CATCH_OUT_OF_MEMORY(1)
 
-extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold, int keep_flux, int protect_stars, const psf_field *field, int field_x, int field_y) try {
+extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsigned nchans, float *kernel, int kernelsize, unsigned kchans, float lambda, int maxiter, float stopcriterion, int max_threads, regtype_t regtype, float stepsize, int stopcriterion_active, float noise_threshold, int keep_flux, int protect_stars, const psf_field *field, int field_x, int field_y, int noise_growth) try {
     const bool varying = field && field->channels == (int) nchans;
     const bool regularized = regtype != REG_NONE_GRAD && regtype != REG_NONE_MULT;
     const bool wavelet = regtype == REG_WAVELET_GRAD || regtype == REG_WAVELET_MULT;
     // slice, est, ratio, 2 half spectra and FFTW's work buffer, then the buffers of the regularisation, stopping criterion and protection of stars
     // A PSF that varies needs the spectra of blocks and temporary images
-    const int num_copies_required = 6 + (varying ? 3 : 0) + (regularized ? 1 : 0) + (wavelet ? (keep_flux ? 4 : 2) : 0) + (stopcriterion_active == 1 ? 2 : 0) + (protect_stars ? 2 : 0);
+    const bool use_limits = wavelet && noise_growth;
+    const int num_copies_required = 6 + (use_limits ? 6 : 0) + (varying ? 3 : 0) + (regularized ? 1 : 0) + (wavelet ? (keep_flux ? 4 : 2) : 0) + (stopcriterion_active == 1 ? 2 : 0) + (protect_stars ? 2 : 0);
     img_t<float>::use_threading(max_threads);
     img_t<float> u;
     const size_t npixels = (size_t) rx * ry;
@@ -253,6 +254,12 @@ extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsig
         const double noise = imgops::noise_level(f);
         const img_t<float> ring_psf = varying ? field->profile(c) : K; // for the size of rings
         const float threshold = wavelet ? noise_threshold * noise : 0.f;
+        imgops::noise_growth growth;
+        if (use_limits) {
+            growth = imgops::measure_noise_growth(f);
+            if (sequence_is_running == 0)
+                siril_log_message(_("The variance of the noise doubles %.0f standard deviations above the sky\n"), growth.slope > 0.0 ? 1.0 / (growth.slope * noise) : INFINITY);
+        }
 
         typedef img_t<float>::SliceRegion region;
         const double protection_noise = protect_stars ? noise : -1.0;
@@ -266,10 +273,13 @@ extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsig
         deconvolve::ringing_criterion<float> ringing = { stopcriterion, noise, max_iterations };
         auto solve = [&](img_t<float>& x, const region& counted, int iterations, deconvolve::ringing_criterion<float> *criterion) {
             std::unique_ptr<deconvolve::blur_operator<float>> blur;
+            std::vector<img_t<float>> limits;
+            if (use_limits)
+                limits = deconvolve::detail_limits<float>(x, noise_threshold, noise, growth);
             if (varying)
                 blur = std::make_unique<deconvolve::varying_blur<float>>(*field, c, x.w, x.h,
                         field_x + counted.image_x - counted.x, field_y + counted.image_y - counted.y);
-            deconvolve::rl_deconvolve_fft<float>(x, x, ring_psf, 2.f / lambda, iterations, regtype, stepsize, threshold, criterion, protection_noise, std::move(blur), keep_flux, sky);
+            deconvolve::rl_deconvolve_fft<float>(x, x, ring_psf, 2.f / lambda, iterations, regtype, stepsize, threshold, criterion, protection_noise, std::move(blur), keep_flux, sky, use_limits ? &limits : nullptr);
         };
         if (stop_early) {
             // The limit is relative to the whole image: if there are slices, start by measuring all of them

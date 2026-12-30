@@ -161,13 +161,20 @@ namespace regularization {
     // This leaves more noise and slight dark marks around stars.
     template <typename T>
     class significant_residual {
+    public:
         static constexpr int SCALES = 5;
+        // standard deviation of each scale for a noise with a standard deviation of 1
+        static constexpr double noise[SCALES] = { 0.889, 0.200, 0.0857, 0.0413, 0.0204 };
+
+    private:
         const bool keep_flux;
+        const std::vector<img_t<T>> *limits; // for each scale and pixel, or null
         img_t<T> residual, smoothed, removed; // the last one is only used by keep_flux, like the next line
         std::vector<uint8_t> significant; // for each pixel: is there a significant detail close to it on its row?
 
         // Convolution by the B3 spline (1 4 6 4 1) / 16 in both directions, with holes: its points
         // are step pixels apart. Calls use_row(y, row) with the rows of the result.
+    public:
         template <typename F>
         static void smooth(const img_t<T>& in, int step, F use_row) {
             const int w = in.w, h = in.h, margin = 2 * step;
@@ -205,10 +212,22 @@ namespace regularization {
             });
         }
 
+    private:
+        // Threshold of a row: its own values if limits is not null, or the same one everywhere
+        static const T *row_limits(const img_t<T> *limits, int y, T factor, std::vector<T>& buffer) {
+            if (limits)
+                for (int x = 0; x < limits->w; x++)
+                    buffer[x] = (*limits)[y * limits->w + x] * factor;
+            return buffer.data();
+        }
+
         // Splits in into out, which is smoother, and details. Adds what is significant in them to sum.
-        static void split_scale(const img_t<T>& in, img_t<T>& out, img_t<T>& sum, int step, T threshold) {
+        static void split_scale(const img_t<T>& in, img_t<T>& out, img_t<T>& sum, int step, T threshold, const img_t<T> *limits) {
             const int w = in.w;
             smooth(in, step, [&](int y, const T *smooth_row) {
+                thread_local std::vector<T> buffer;
+                buffer.assign(w, threshold);
+                const T *limit = row_limits(limits, y, T(1), buffer);
                 const T *row = &in[y * w];
                 T *dst = &out[y * w], *acc = &sum[y * w];
 #ifdef _OPENMP
@@ -217,16 +236,19 @@ namespace regularization {
                 for (int x = 0; x < w; x++) {
                     const T detail = row[x] - smooth_row[x];
                     dst[x] = smooth_row[x];
-                    acc[x] += std::abs(detail) > threshold ? detail : T(0);
+                    acc[x] += std::abs(detail) > limit[x] ? detail : T(0);
                 }
             });
         }
 
         // The same with keep_flux. Also adds the light of the other details to out.
-        void split_scale_keep_flux(const img_t<T>& in, img_t<T>& out, img_t<T>& sum, int step, T threshold) {
+        void split_scale_keep_flux(const img_t<T>& in, img_t<T>& out, img_t<T>& sum, int step, T threshold, const img_t<T> *limits) {
             const int w = in.w, h = in.h, margin = 2 * step;
             smooth(in, step, [&](int y, const T *smooth_row) {
                 const T *row = &in[y * w];
+                thread_local std::vector<T> buffer;
+                buffer.assign(w, threshold);
+                const T *limit = row_limits(limits, y, KEEP_FLUX_FACTOR, buffer);
                 T *dst = &out[y * w], *detail = &removed[y * w];
 #ifdef _OPENMP
 #pragma omp simd
@@ -238,7 +260,7 @@ namespace regularization {
                 uint8_t *near = &significant[(size_t) y * w];
                 std::fill(near, near + w, 0);
                 for (int x = 0, done = 0; x < w; x++) {
-                    if (std::abs(detail[x]) > threshold) {
+                    if (std::abs(detail[x]) > limit[x]) {
                         const int end = std::min(w, x + margin + 1);
                         for (int i = std::max(done, x - margin); i < end; i++)
                             near[i] = 1;
@@ -246,10 +268,11 @@ namespace regularization {
                     }
                 }
             });
-            const T weak = threshold / (T(2.5) * KEEP_FLUX_FACTOR); // the noise level with the default threshold
+            const T weak = T(1) / (T(2.5) * KEEP_FLUX_FACTOR); // of the threshold: the noise level with the default one
             imgops::for_each_band(h, [&](int start, int end) {
                 // for each column: the number of rows with something significant, from y - margin to y + margin
                 std::vector<int> count(w, 0);
+                std::vector<T> buffer(w, threshold);
                 auto add_row = [&](int y, int sign) {
                     if (y < 0 || y >= h)
                         return;
@@ -265,11 +288,12 @@ namespace regularization {
                 for (int y = start; y < end; y++) {
                     add_row(y + margin, 1);
                     T *detail = &removed[y * w], *acc = &sum[y * w];
+                    const T *limit = row_limits(limits, y, KEEP_FLUX_FACTOR, buffer);
 #ifdef _OPENMP
 #pragma omp simd
 #endif
                     for (int x = 0; x < w; x++) {
-                        const T kept = (count[x] > 0) & (std::abs(detail[x]) > weak) ? detail[x] : T(0);
+                        const T kept = (count[x] > 0) & (std::abs(detail[x]) > limit[x] * weak) ? detail[x] : T(0);
                         acc[x] += kept;
                         detail[x] -= kept;
                     }
@@ -290,7 +314,9 @@ namespace regularization {
         // keep_flux needs a higher threshold for the same noise in the background
         static constexpr T KEEP_FLUX_FACTOR = T(1.4);
 
-        significant_residual(const img_t<T>& f, bool keep_flux) : keep_flux(keep_flux), residual(f.w, f.h), smoothed(f.w, f.h) {
+        // limits: thresholds for each scale and pixel, used instead of the one given to ratio()
+        significant_residual(const img_t<T>& f, bool keep_flux, const std::vector<img_t<T>> *limits = nullptr) :
+                keep_flux(keep_flux), limits(limits), residual(f.w, f.h), smoothed(f.w, f.h) {
             assert(f.d == 1);
             if (keep_flux) {
                 removed.resize(f.w, f.h);
@@ -302,16 +328,15 @@ namespace regularization {
         // residuals below threshold, which is the noise level times the wanted significance.
         // tmp is a temporary image.
         void ratio(img_t<T>& blurred, const img_t<T>& f, img_t<T>& tmp, T threshold) {
-            // standard deviation of each scale for a noise with a standard deviation of 1
-            static constexpr double noise[SCALES] = { 0.889, 0.200, 0.0857, 0.0413, 0.0204 };
             residual.map(f - blurred);
             tmp.set_value(T(0));
             img_t<T> *in = &residual, *out = &smoothed;
             for (int scale = 0; scale < SCALES; scale++) {
+                const img_t<T> *own = limits ? &(*limits)[scale] : nullptr;
                 if (keep_flux)
-                    split_scale_keep_flux(*in, *out, tmp, 1 << scale, T(noise[scale]) * threshold * KEEP_FLUX_FACTOR);
+                    split_scale_keep_flux(*in, *out, tmp, 1 << scale, T(noise[scale]) * threshold * KEEP_FLUX_FACTOR, own);
                 else
-                    split_scale(*in, *out, tmp, 1 << scale, T(noise[scale]) * threshold);
+                    split_scale(*in, *out, tmp, 1 << scale, T(noise[scale]) * threshold, own);
                 std::swap(in, out);
             }
             // don't amplify what is left where there is no signal
