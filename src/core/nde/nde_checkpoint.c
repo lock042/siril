@@ -295,6 +295,12 @@ void nde_checkpoint_rebind_item(gint from_item, gint to_item) {
 		}
 		if (g_hash_table_remove(t->lost_baselines, GINT_TO_POINTER(from_item)))
 			g_hash_table_add(t->lost_baselines, GINT_TO_POINTER(to_item));
+		GHashTableIter lost;
+		gpointer item;
+		g_hash_table_iter_init(&lost, t->lost_outputs);
+		while (g_hash_table_iter_next(&lost, NULL, &item))
+			if (item == GINT_TO_POINTER(from_item))
+				g_hash_table_iter_replace(&lost, GINT_TO_POINTER(to_item));
 		GHashTableIter it;
 		gpointer k, v;
 		g_hash_table_iter_init(&it, t->outputs);
