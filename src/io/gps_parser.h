@@ -37,6 +37,8 @@ void apply_crop_to_gps_data(fits *fit, rectangle *bounds);
 void apply_flip_to_gps_data(fits *fit);
 void apply_binning_to_gps_data(fits *fit);
 
+int gps_extract_to_header(fits *fit);
+rectangle gps_crop_area(const fits *fit, int nb_rows_to_remove);
 int gps_extract_image_hook(struct generic_seq_args *args, int o, int i, fits *fit,
                 rectangle *_, int threads);
 #endif

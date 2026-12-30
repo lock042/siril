@@ -5525,7 +5525,8 @@ int process_resample(int nb) {
 	return CMD_OK;
 }
 
-static int start_crop(rectangle area) {
+/* @gps: see struct crop_args */
+static int start_crop(rectangle area, gboolean gps) {
 	// Allocate parameters
 	struct crop_args *params = new_crop_args();
 	if (!params) {
@@ -5534,6 +5535,7 @@ static int start_crop(rectangle area) {
 	}
 
 	params->area = area;
+	params->gps = gps;
 
 	// Allocate worker args
 	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
@@ -5600,7 +5602,7 @@ int process_crop(int nb) {
 		}
 	}
 
-	return start_crop(area);
+	return start_crop(area, FALSE);
 }
 
 int process_rotate(int nb) {
@@ -16554,15 +16556,8 @@ int process_gps(int nb) {
 		return CMD_ARG_ERROR;
 	}
 	// else, no argument, extract metadata and crop
-	struct generic_seq_args args = { 0 };
-	args.user = GINT_TO_POINTER(crop_rows);
-	int retval = gps_extract_image_hook(&args, 0, 0, gfit, NULL, MULTI_THREADED);
-	if (!retval) {
-		siril_log_message(_("Successfully extracted metadata and cropped %d row(s) of the image\n"), crop_rows);
-		notify_gfit_data_modified();
-	}
-	else retval = CMD_INVALID_IMAGE;
-	return retval;
+	siril_log_message(_("Extracting the metadata and cropping %d row(s) of the image\n"), crop_rows);
+	return start_crop(gps_crop_area(gfit, crop_rows), TRUE);
 }
 
 int process_seq_gps_extract(int nb) {
@@ -16684,7 +16679,7 @@ int process_eqcrop(int nb) {
 	rectangle area;
 	if (eqcrop_area(ra1, dec1, ra2, dec2, margin_px, margin_asec, minsize, gfit, &area))
 		return CMD_GENERIC_ERROR;
-	return start_crop(area);
+	return start_crop(area, FALSE);
 }
 
 int process_catmag_mono(int nb) {
@@ -19100,17 +19095,85 @@ int process_detect_streaks(int nb) {
 	return CMD_OK;
 }
 
+/* Simple star removal.  The stars are detected again at each run, with the
+ * parameters of the detection that were in force for the first one. */
+struct ssr_data {
+	destructor destroy_fn;
+	double knoise;
+	star_finder_params star_conf;
+};
+
+static int ssr_image_hook(struct generic_img_args *args, fits *fit, int threads) {
+	struct ssr_data *d = args->user;
+	if (!d)
+		return 1;
+	const int layer = (fit->naxes[2] == 3) ? 1 : 0;
+	WITH_STARFINDER_CONF(&d->star_conf,
+			simple_star_removal(fit, layer, d->knoise, NULL, &d->star_conf));
+	return 0;
+}
+
+static gchar *ssr_log_hook(gpointer p, log_hook_detail detail) {
+	const struct ssr_data *d = p;
+	return g_strdup_printf(_("Simple star removal: noise factor %g"), d->knoise);
+}
+
+static gchar *ssr_serialize(gconstpointer user) {
+	const struct ssr_data *d = user;
+	GString *kv = nde_kv_start();
+	nde_kv_add_double(kv, "knoise", d->knoise);
+	synthstar_conf_to_kv(kv, &d->star_conf);
+	return nde_kv_end(kv);
+}
+
+static gpointer ssr_deserialize(const gchar *blob, int version) {
+	if (version > op_desc_ssr.version)
+		return NULL;
+	GHashTable *kv = nde_kv_parse(blob);
+	double knoise;
+	star_finder_params conf = { 0 };
+	NDE_KV_REQUIRE(kv, nde_kv_get_double(kv, "knoise", &knoise) &&
+	                   synthstar_conf_from_kv(kv, &conf));
+	struct ssr_data *d = calloc(1, sizeof(*d));
+	if (d) {
+		d->destroy_fn = free;
+		d->knoise = knoise;
+		d->star_conf = conf;
+	}
+	g_hash_table_unref(kv);
+	return d;
+}
+
 int process_ssr(int nb) {
 	double knoise = -0.1;
 	if (nb == 2)
 		knoise = g_ascii_strtod(word[1], NULL);
 
 	clear_stars_list(FALSE);
-	int layer = (gfit->naxes[2] == 3) ? 1 : 0;
-	simple_star_removal(gfit, layer, knoise, NULL, &com.pref.starfinder_conf);
+	struct ssr_data *data = calloc(1, sizeof(struct ssr_data));
+	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
+	if (!data || !args) {
+		PRINT_ALLOC_ERR;
+		free(data);
+		free(args);
+		return CMD_ALLOC_ERROR;
+	}
+	data->destroy_fn = free;
+	data->knoise = knoise;
+	data->star_conf = com.pref.starfinder_conf;
 
-	notify_gfit_data_modified();
-	return 0;
+	args->fit = gfit;
+	args->op = &op_desc_ssr;
+	args->verbose = TRUE;
+	args->command_updates_gfit = TRUE;
+	args->command = TRUE;
+	args->user = data;
+	args->max_threads = com.max_thread;
+	if (!start_in_new_thread(generic_image_worker, args)) {
+		free_generic_img_args(args);
+		return CMD_GENERIC_ERROR;
+	}
+	return CMD_OK;
 }
 
 /* ==========================================================================
@@ -19164,6 +19227,12 @@ const op_descriptor op_desc_fmul = {
 	.log_hook = fmul_log_hook, .description = N_("Scalar multiplication"),
 	.mem_ratio = 1.0f, .flags = OP_MASK_CAPABLE,
 	.serialize = fmul_serialize, .deserialize = fmul_deserialize,
+};
+const op_descriptor op_desc_ssr = {
+	.id = "star.ssr", .version = 1, .image_hook = ssr_image_hook,
+	.log_hook = ssr_log_hook, .description = N_("Simple star removal"),
+	.mem_ratio = 1.0f, .flags = 0,
+	.serialize = ssr_serialize, .deserialize = ssr_deserialize,
 };
 const op_descriptor op_desc_thresh = {
 	.id = "arith.thresh", .version = 1, .image_hook = thresh_image_hook,

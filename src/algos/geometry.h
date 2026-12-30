@@ -14,6 +14,10 @@ struct binning_args {
 struct crop_args {
 	destructor destroy_fn;  // Must be first member
 	rectangle area;
+	/* The command gps: read the GPS metadata of the camera from the pixels
+	 * before the crop removes them.  Not recorded: a history edit keeps the
+	 * header of the image. */
+	gboolean gps;
 };
 
 struct mirror_args {

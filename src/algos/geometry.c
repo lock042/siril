@@ -1969,6 +1969,8 @@ int crop_image_hook_single(struct generic_img_args *args, fits *fit, int nb_thre
 	if (!params)
 		return 1;
 	const int old_rx = (int)fit->rx, old_ry = (int)fit->ry;
+	if (params->gps && gps_extract_to_header(fit))
+		return 1;
 	int retval = crop(fit, &params->area);
 	if (!retval) {
 		if (lmask_present(args->layer_lmask)) {

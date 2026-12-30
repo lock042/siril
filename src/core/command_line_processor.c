@@ -164,7 +164,7 @@ static gboolean flis_command_changes_document(const char *name) {
 /* Commands that read the image to write it to a file, or change something of it
  * without one of the generic workers, which do this themselves. */
 static gboolean command_needs_image_without_preview(const char *name) {
-	static const char *names[] = { "addwcs", "gps", "platesolve", "rgbalign", "ssr" };
+	static const char *names[] = { "addwcs", "platesolve", "rgbalign" };
 	if (g_str_has_prefix(name, "save") || flis_command_changes_document(name))
 		return TRUE;
 	for (int i = 0; i < G_N_ELEMENTS(names); i++)

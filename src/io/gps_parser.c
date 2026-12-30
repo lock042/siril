@@ -442,25 +442,36 @@ struct gps_rs_data *clone_gps_data(struct gps_rs_data *in) {
 	return out;
 }
 
+/* updates the header with the QHY GPS metadata of the first image row */
+int gps_extract_to_header(fits *fit) {
+	struct _qhy_struct qhy_header = { 0 };
+	int retval = parse_gps_image(fit, &qhy_header);
+	if (!retval)
+		retval = update_fit_from_qhy_header(fit, &qhy_header);
+	release_qhy_struct(&qhy_header);
+	return retval;
+}
+
+/* what remains of the image without the rows of the metadata */
+rectangle gps_crop_area(const fits *fit, int nb_rows_to_remove) {
+	rectangle area = { .x = 0, .y = 0,
+		.w = fit->rx, .h = fit->ry - nb_rows_to_remove };
+	if (g_strcmp0(fit->keywords.row_order, "TOP-DOWN"))
+		area.y = nb_rows_to_remove;
+	return area;
+}
+
 /* gets QHY GPS metadata from first image row and updates the header with extracted data */
 int gps_extract_image_hook(struct generic_seq_args *args, int o, int i, fits *fit,
                 rectangle *_, int threads) {
-        int retval = 1;
-        struct _qhy_struct qhy_header = { 0 };
-        if (!parse_gps_image(fit, &qhy_header)) {
+        int retval = gps_extract_to_header(fit);
+        if (!retval) {
+                // crop the metadata lines
                 int nb_rows_to_remove = GPOINTER_TO_INT(args->user);
                 if (nb_rows_to_remove < 0)
                         nb_rows_to_remove = 6;
-                retval = update_fit_from_qhy_header(fit, &qhy_header);
-                release_qhy_struct(&qhy_header);
-                // crop the metadata lines
-                if (!retval) {
-                        rectangle new_dimensions = { .x = 0, .y = 0,
-                                .w = fit->rx, .h = fit->ry - nb_rows_to_remove };
-                        if (g_strcmp0(fit->keywords.row_order, "TOP-DOWN"))
-                                new_dimensions.y = nb_rows_to_remove;
-                        retval = crop(fit, &new_dimensions);
-                }
+                rectangle new_dimensions = gps_crop_area(fit, nb_rows_to_remove);
+                retval = crop(fit, &new_dimensions);
         }
         return retval;
 }
