@@ -831,14 +831,14 @@ nde_state *nde_replay_apply_records(nde_state *state, const nde_chain *chain,
 		const gboolean last = (i + 1 == upto);
 		fits *scratch = state ? state->pix : NULL;
 		gboolean deposit = TRUE;
-		if (state)
-			state->turned = FALSE;
 		gint *pos_x = (state && state->has_pos) ? &state->pos_x : NULL;
 		gint *pos_y = (state && state->has_pos) ? &state->pos_y : NULL;
 		const nde_record *rec = g_ptr_array_index(chain->records, i);
 		replay_current_record = rec->record_id;
 		/* what the canvas did between the previous member and this one */
 		nde_replay_settle_position(state, chain, i, rec->record_id);
+		if (state)
+			state->turned = FALSE;
 		if (!processing_should_continue()) {
 			*err = g_strdup(_("cancelled"));
 			goto fail;
