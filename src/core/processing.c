@@ -1064,6 +1064,8 @@ void kill_child_process(GPid pid, gboolean onexit) {
 		GSList *next = iter->next;
 
 		if (child->childpid == pid || onexit) {
+			/* the user wants it, so it also stops a replay */
+			processing_request_cancel();
 			if (child->program == INT_PROC_THREAD) {
 				stop_processing_thread();
 			} else {
@@ -1173,6 +1175,7 @@ void on_processes_button_cancel_clicked(GtkButton *button, gpointer user_data) {
 	} else {
 		child_mutex_unlock();
 		com.stop_script = TRUE;
+		processing_request_cancel();
 		stop_processing_thread();
 		wait_for_script_thread();
 	}

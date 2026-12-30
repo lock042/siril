@@ -261,6 +261,7 @@ int enqueue_command(char *command) {
 	if (!strncmp(command, "cancel", 6)) {
 		if (processing_is_job_active()) {
 			pipe_send_message(PIPE_STATUS, PIPE_BUSY, NULL);
+			processing_request_cancel();
 			stop_processing_thread();
 		} else {
 			pipe_send_message(PIPE_STATUS, PIPE_SUCCESS, "cancel\n");
@@ -364,6 +365,7 @@ void *read_pipe(void *p) {
 				hPipe_r = INVALID_HANDLE_VALUE;
 				empty_command_queue();
 				if (processing_is_job_active()) {
+					processing_request_cancel();
 					stop_processing_thread();
 					pipe_send_message(PIPE_STATUS, PIPE_ERROR, _("command interrupted\n"));
 				}
@@ -451,6 +453,7 @@ void *read_pipe(void *p) {
 				if (read_return == PIPE_READ_ERROR) {
 					empty_command_queue();
 					if (processing_is_job_active()) {
+						processing_request_cancel();
 						stop_processing_thread();
 						pipe_send_message(PIPE_STATUS, PIPE_ERROR, _("command interrupted\n"));
 					}

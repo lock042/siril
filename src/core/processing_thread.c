@@ -101,6 +101,13 @@ static gpointer  current_job_origin = NULL;
 static gint cancel_flag = 0;
 
 /*
+* replay_cancel_flag — atomic int, 1 when the cancellation was requested while
+* the slot is reserved for a replay.  It counts for the whole replay, also for
+* the commands that its script starts later, until the slot is reserved again.
+*/
+static gint replay_cancel_flag = 0;
+
+/*
 * job_active_flag — atomic int, 1 while a job is executing or the slot has
 * been reserved via reserve_thread().  Distinct from cancel_flag: a job can
 * be active without a cancel being requested, and vice versa after the job
@@ -271,6 +278,9 @@ static gpointer worker_thread_main(gpointer user_data G_GNUC_UNUSED) {
 
         /* Clear any stale cancellation from the previous job. */
         g_atomic_int_set(&cancel_flag, 0);
+        /* but not that of the replay to which this job belongs */
+        if (g_atomic_int_get(&replay_cancel_flag))
+            g_atomic_int_set(&cancel_flag, 1);
 
         /* Mark slot occupied. */
         g_atomic_int_set(&job_active_flag, 1);
@@ -589,6 +599,9 @@ gboolean processing_submit_job(ProcessingFunc func, gpointer data) {
 *****************************************************************************/
 
 void processing_request_cancel(void) {
+    /* first, see the worker loop */
+    if (processing_is_reserved_for_replay())
+        g_atomic_int_set(&replay_cancel_flag, 1);
     g_atomic_int_set(&cancel_flag, 1);
 }
 
@@ -763,6 +776,7 @@ gboolean replay_reserve_slot(void) {
      * cancel_flag reset, so clear it here (as reserve_thread does): a stale
      * cancel from a prior aborted op would otherwise abort the replay on its
      * first processing_should_continue() check. */
+    g_atomic_int_set(&replay_cancel_flag, 0);
     g_atomic_int_set(&cancel_flag, 0);
     gui_iface.set_busy(TRUE);
     return TRUE;
@@ -783,6 +797,7 @@ void replay_release_slot(void) {
         slot_owner = SLOT_FREE;
         replay_conductor_thread = NULL;
         replay_script_thread = NULL;
+        g_atomic_int_set(&replay_cancel_flag, 0);
     }
     g_cond_broadcast(&queue_cond);   /* wake GUI / other-script waiters */
     g_mutex_unlock(&queue_mutex);
@@ -1024,7 +1039,11 @@ void stop_processing_thread(void) {
     *
     * In the new design the persistent worker thread is never stopped between
     * jobs.  This function's only responsibilities are:
-    *   1. Signal cancellation so the running job aborts its frame loop.
+    *   1. Signal cancellation so the running job aborts its frame loop.  Not
+    *      during a replay: this is also how every job ends, at once or in an
+    *      idle that runs later, and the end of a command of a replayed script
+    *      must not cancel the replay.  Who stops something for the user calls
+    *      processing_request_cancel() too.
     *   2. Remove the processing-thread entry from the child list.
     *   3. Reset the wait cursor.
     *
@@ -1032,7 +1051,8 @@ void stop_processing_thread(void) {
     * including the worker itself (end_generic is called from within jobs in
     * the !run_idle / script-mode fallback path).
     */
-    processing_request_cancel();
+    if (!processing_is_reserved_for_replay())
+        processing_request_cancel();
     remove_child_from_children(PROCESSING_THREAD_PSEUDO_PID);
     if (!com.headless) {
         gui_iface.set_busy(FALSE);
