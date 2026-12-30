@@ -17591,7 +17591,10 @@ static gchar *flis_ident_unquote(const char *arg) {
 		trimmed[len-1] = '\0';
 		memmove(trimmed, trimmed + 1, len - 1);
 	}
-	return trimmed;
+	/* the layer has the name as it fits in the file */
+	gchar *stored = flis_stored_name(trimmed);
+	g_free(trimmed);
+	return stored;
 }
 
 static flis_group_t *flis_group_get_by_name(const char *name) {

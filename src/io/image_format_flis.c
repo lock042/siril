@@ -335,6 +335,38 @@ static void kept_note_lost(struct flis_kept *kept, const char *what) {
 }
 
 /* ===================================================================== */
+/* Names                                                                 */
+/* ===================================================================== */
+
+#define FLIS_NAME_LEN 32    /* bytes in the column LAYER_NAME */
+
+/* @name as it can be stored: cut before the character that does not fit, and
+ * without the rest of one that an earlier version cut in the middle */
+gchar *flis_stored_name(const gchar *name) {
+    size_t n = strlen(name);
+    if (n > FLIS_NAME_LEN) {
+        n = FLIS_NAME_LEN;
+        while (n > 0 && ((guchar)name[n] & 0xc0) == 0x80)
+            n--;
+    }
+    const gchar *bad;
+    if (!g_utf8_validate(name, n, &bad) && name + n - bad < 4
+            && g_utf8_get_char_validated(bad, name + n - bad) == (gunichar)-2)
+        n = bad - name;
+    return g_strndup(name, n);
+}
+
+/* The same for a name that is given to a layer or group: what the user sees is
+ * what will be in the file */
+static gchar *given_name(const gchar *name) {
+    gchar *stored = flis_stored_name(name);
+    if (strlen(name) > FLIS_NAME_LEN)
+        siril_log_warning(_("FLIS: the name '%s' is longer than the %d bytes that a file has for it, it was cut to '%s'\n"),
+                          name, FLIS_NAME_LEN, stored);
+    return stored;
+}
+
+/* ===================================================================== */
 /* Blend mode string conversion                                          */
 /* ===================================================================== */
 
@@ -789,7 +821,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             int vis  = lay->visible ? 1 : 0;
             const char *blend = blend_mode_to_str(lay->blend_mode);
             gchar *meta = build_metadata_string(lay);
-            const char *name = lay->layer_name ? lay->layer_name : "Layer";
+            gchar *name = flis_stored_name(lay->layer_name ? lay->layer_name : "Layer");
 
             fits_write_col(fptr, TINT,     COL_ITEM_ID,     row, 1, 1, &id,              &status);
             fits_write_col(fptr, TSTRING,  COL_ITEM_TYPE,   row, 1, 1, &(char*){FLIS_TYPE_LAYER}, &status);
@@ -810,6 +842,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
                 fits_write_col(fptr, TSTRING, COL_METADATA, row, 1, 1, &empty,           &status);
             }
             g_free(meta);
+            g_free(name);
             {
                 gint gid = lay->group_id;
                 fits_write_col(fptr, TINT, COL_GROUP_ID, row, 1, 1, &gid, &status);
@@ -826,8 +859,10 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             gint px  = 0, py = 0;
             gfloat op = 1.0f;
             int vis = 1;
-            gchar *lname = g_strdup_printf("%s Layer Mask",
+            gchar *full = g_strdup_printf("%s Layer Mask",
                            lay->layer_name ? lay->layer_name : "Layer");
+            gchar *lname = flis_stored_name(full);
+            g_free(full);
             const char *empty = "";
 
             fits_write_col(fptr, TINT,     COL_ITEM_ID,     row, 1, 1, &id,              &status);
@@ -861,8 +896,10 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             gint px  = 0, py = 0;
             gfloat op = 1.0f;
             int vis = 1;
-            gchar *mname = g_strdup_printf("%s Processing Mask",
+            gchar *full = g_strdup_printf("%s Processing Mask",
                            lay->layer_name ? lay->layer_name : "Layer");
+            gchar *mname = flis_stored_name(full);
+            g_free(full);
             const char *empty = "";
 
             fits_write_col(fptr, TINT,     COL_ITEM_ID,     row, 1, 1, &id,              &status);
@@ -902,7 +939,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             gint zero = 0;
             gfloat op = grp->opacity;
             int vis   = grp->visible ? 1 : 0;
-            const char *name = grp->name ? grp->name : "Group";
+            gchar *name = flis_stored_name(grp->name ? grp->name : "Group");
             /* Build metadata string for group: COLLAPSED + timestamps +
              * §6.3 forward-compat re-emit of unrecognised keys. */
             GString *gms = g_string_new(NULL);
@@ -934,6 +971,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             }
             fits_write_col(fptr, TINT,     COL_GROUP_ID,    row, 1, 1, &zero,                      &status);
             g_free(meta);
+            g_free(name);
 
             if (status) { report_fits_error(status); return 1; }
             row++;
@@ -1676,7 +1714,7 @@ flis_layer_t *flis_layer_new(fits *fit, const gchar *name) {
     if (!layer) return NULL;
 
     layer->fit          = fit;
-    layer->layer_name   = g_strdup(name ? name : "Layer");
+    layer->layer_name   = given_name(name ? name : "Layer");
     layer->blend_mode   = FLIS_BLEND_NORMAL;
     layer->opacity      = 1.0f;
     layer->visible      = TRUE;
@@ -5364,7 +5402,7 @@ gint flis_layer_count(void) {
 flis_group_t *flis_group_new(const gchar *name) {
     flis_group_t *grp = g_new0(flis_group_t, 1);
     if (!grp) { PRINT_ALLOC_ERR; return NULL; }
-    grp->name       = g_strdup(name ? name : _("Group"));
+    grp->name       = given_name(name ? name : _("Group"));
     grp->visible    = TRUE;
     grp->opacity    = 1.0f;
     grp->blend_mode = FLIS_BLEND_PASS_THROUGH;
@@ -5476,7 +5514,7 @@ int flis_layer_set_group(flis_layer_t *layer, gint group_id) {
 int flis_group_set_name(flis_group_t *group, const gchar *name) {
     if (!group) return 1;
     g_free(group->name);
-    group->name = g_strdup(name ? name : "");
+    group->name = given_name(name ? name : "");
     flis_group_touch_modified(group);
     return 0;
 }
@@ -6917,7 +6955,7 @@ int flis_layer_set_name(flis_layer_t *layer, const gchar *name) {
     if (!layer) return 1;
     if (flis_check_locked(layer, "rename layer")) return 1;
     g_free(layer->layer_name);
-    layer->layer_name = g_strdup(name ? name : "Layer");
+    layer->layer_name = given_name(name ? name : "Layer");
     flis_layer_touch_modified(layer);
     return 0;
 }
