@@ -413,6 +413,14 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_flis_register_colour', test_flis_register_colour_exec, suite: 'flis')
 
+     test_flis_register_colour_more_exec = executable('test_flis_register_colour_more',
+                                'test_flis_register_colour_more.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_flis_register_colour_more', test_flis_register_colour_more_exec, suite: 'flis')
+
      test_flis_canvas_exec = executable('test_flis_canvas',
                                 'test_flis_canvas.c',
                                 dependencies : [siril_dep, criterion_dep],
