@@ -164,8 +164,7 @@ static void see(struct history *h) {
 
 static void mask_fits_free(fits *mask) {
 	if (mask) {
-		clearfits(mask);
-		free(mask);
+		nde_fits_free(mask);
 	}
 }
 

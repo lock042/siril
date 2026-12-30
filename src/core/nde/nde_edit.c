@@ -1251,8 +1251,7 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 			nde_trial_leave(trial);
 			ok = built != NULL;
 			if (built) {
-				clearfits(built);
-				free(built);
+				nde_fits_free(built);
 			}
 		}
 		nde_chain_free(chain);

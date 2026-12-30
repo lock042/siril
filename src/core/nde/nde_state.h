@@ -78,6 +78,9 @@ nde_state *nde_state_new_at(fits *pix_taken, gint pos_x, gint pos_y);
 /** Free @s and the pixels it owns.  NULL-safe. */
 void nde_state_free(nde_state *s);
 
+/** Free an image that only this caller has, with its lock. */
+void nde_fits_free(fits *fit);
+
 /** The header keywords that some operations read or change along with the pixels:
  *  row order, CFA pattern, camera, binning and pixel size.  They belong to the
  *  value of an item like its WCS does. */

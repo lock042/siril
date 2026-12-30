@@ -298,8 +298,7 @@ static gpointer replay_check_worker(gpointer p) {
 				}
 				g_rw_lock_reader_unlock(&current->rwlock);
 			}
-			clearfits(result);
-			free(result);
+			nde_fits_free(result);
 		}
 		g_free(errmsg);
 	}
@@ -563,8 +562,7 @@ void nde_amend_preview_discard(void) {
 		saved = NULL, mask = NULL;
 	g_mutex_unlock(&apv_mutex);
 	if (saved) {
-		clearfits(saved);
-		free(saved);
+		nde_fits_free(saved);
 	}
 	if (mask)
 		free_mask(mask);
@@ -780,8 +778,7 @@ static gboolean apv_begin_execute(gint64 record_id, gboolean insert, gchar **err
 	fits *target = borrow ? gfit : nde_edit_target_fits(item_id);
 	if (!target) {
 		*err = g_strdup(_("the record's target layer no longer exists"));
-		clearfits(pre_k);
-		free(pre_k);
+		nde_fits_free(pre_k);
 		goto fail_free;
 	}
 
@@ -790,8 +787,7 @@ static gboolean apv_begin_execute(gint64 record_id, gboolean insert, gchar **err
 	 * before the point was armed would append to the end instead. */
 	if (insert) {
 		if (!nde_history_insert_point_set(record_id, item_id, err)) {
-			clearfits(pre_k);
-			free(pre_k);
+			nde_fits_free(pre_k);
 			goto fail_free;
 		}
 		/* The undo stack describes the true lineage, which is about to leave
@@ -873,8 +869,7 @@ gboolean nde_amend_preview_end_execute(gboolean apply, const gchar *new_params, 
 			 * edits are blocked while installed).  Nothing to restore into. */
 			siril_log_error(_("Amend preview: the target layer no longer exists\n"));
 		}
-		clearfits(saved);
-		free(saved);
+		nde_fits_free(saved);
 	}
 
 	if (apply)
@@ -1298,8 +1293,7 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 	if (!commit) {
 		if (new_mask)
 			free_mask(new_mask);
-		clearfits(saved);
-		free(saved);
+		nde_fits_free(saved);
 		/* Nothing is committed, so the inserted records describe pixels that
 		 * no longer exist anywhere.  Drop them. */
 		nde_history_drop_records(inserted);
@@ -1384,8 +1378,7 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 		 * the recomputed merge. */
 		gui_iface.set_progress(0.f, _("Recomputing edit history..."));
 		nde_snapstore_invalidate_from(item_id, inval_floor);
-		clearfits(saved);
-		free(saved);
+		nde_fits_free(saved);
 		saved = NULL;
 		/* Joint records after the insertion read this item's changed prefix —
 		 * their other participants need recomputing too. */
@@ -1416,8 +1409,7 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 
 	if (!result) {
 		if (saved) {
-			clearfits(saved);
-			free(saved);
+			nde_fits_free(saved);
 		}
 		nde_snapstore_invalidate_from(item_id, inval_floor);
 		/* The target already holds the true pixels; take the log back to

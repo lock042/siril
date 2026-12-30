@@ -1142,8 +1142,7 @@ static gboolean register_resolve(const struct nde_record *rec,
 out:
 	for (guint k = 0; k < n; k++) {
 		if (owned[k] && pixels[k]) {
-			clearfits(pixels[k]);
-			free(pixels[k]);
+			nde_fits_free(pixels[k]);
 		}
 	}
 	g_free(pixels);
@@ -1355,8 +1354,7 @@ static gboolean resolve_participants_ids(const struct nde_record *rec,
 fail:
 	for (guint k = 0; k < n; k++) {
 		if (owned[k] && pixels[k]) {
-			clearfits(pixels[k]);
-			free(pixels[k]);
+			nde_fits_free(pixels[k]);
 			pixels[k] = NULL;
 			owned[k] = FALSE;
 		}
@@ -1481,8 +1479,7 @@ static fits *render_group_composite(const struct nde_record *rec,
 	g_slist_free(list);
 	g_free(lays);
 	if (out && out->naxes[2] != 3) {
-		clearfits(out);
-		free(out);
+		nde_fits_free(out);
 		out = NULL;
 	}
 	/* For the photometric pipeline, as in the live analysis */
@@ -1524,8 +1521,7 @@ static void group_calib_derive_KO(const struct nde_record *rec,
 		double kw[3] = { 0 }, bg[3] = { 0 };
 		get_coeff_for_wb(composite, p->white_sel, p->black_sel, kw, bg,
 		                 get_normalized_value(composite), p->low, p->high);
-		clearfits(composite);
-		free(composite);
+		nde_fits_free(composite);
 		if (kw[0] > 0.0 && kw[1] > 0.0 && kw[2] > 0.0) {
 			/* calibrate(): C' = (C - bg)*kw + bg  ==  kw*C + bg*(1-kw) */
 			for (int c = 0; c < 3; c++) {
@@ -1564,8 +1560,7 @@ static void group_calib_derive_KO(const struct nde_record *rec,
 					}
 					derived = TRUE;
 				}
-				clearfits(composite);
-				free(composite);
+				nde_fits_free(composite);
 			}
 		}
 		if (pcc && pcc->destroy_fn)
@@ -1631,8 +1626,7 @@ static gboolean group_factors_compute(const struct nde_record *rec,
 out:
 	for (guint k = 0; k < n; k++) {
 		if (owned[k] && pixels[k]) {
-			clearfits(pixels[k]);
-			free(pixels[k]);
+			nde_fits_free(pixels[k]);
 		}
 	}
 	g_free(pixels);
@@ -1709,8 +1703,7 @@ gboolean nde_joint_factors(const struct nde_record *rec, fits *self_scratch,
 out:
 	for (guint k = 0; k < n; k++) {
 		if (owned[k] && pixels[k]) {
-			clearfits(pixels[k]);
-			free(pixels[k]);
+			nde_fits_free(pixels[k]);
 		}
 	}
 	g_free(pixels);

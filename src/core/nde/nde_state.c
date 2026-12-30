@@ -42,12 +42,19 @@ nde_state *nde_state_new_at(fits *pix_taken, gint pos_x, gint pos_y) {
 	return s;
 }
 
+void nde_fits_free(fits *fit) {
+	clearfits(fit);
+	/* GLib allocates a lock when it is used first, as by the worker of a replay */
+	if (fit->rwlock.p)
+		g_rw_lock_clear(&fit->rwlock);
+	free(fit);
+}
+
 void nde_state_free(nde_state *s) {
 	if (!s)
 		return;
 	if (s->pix) {
-		clearfits(s->pix);
-		free(s->pix);
+		nde_fits_free(s->pix);
 	}
 	g_free(s);
 }

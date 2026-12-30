@@ -744,8 +744,7 @@ static nde_state *composite_apply(nde_state *base, const nde_record *rec,
 	for (guint i = 0; i < n; i++) {
 		nde_state_free(resolved[i]);
 		if (masks[i]) {
-			clearfits(masks[i]);
-			free(masks[i]);
+			nde_fits_free(masks[i]);
 		}
 	}
 	g_free(pixels);
@@ -1314,8 +1313,7 @@ static int mask_chain_geometry(fits **scratch, const nde_record *rec, gpointer u
 		warped->mask = fit->mask;
 		warped->mask_active = fit->mask_active;
 		fit->mask = NULL;
-		clearfits(fit);
-		free(fit);
+		nde_fits_free(fit);
 		*scratch = warped;
 		gchar *err = NULL;
 		const gboolean ok = nde_joint_register_apply_to_mask(rec, warped, host, &err);
@@ -1332,8 +1330,7 @@ static int mask_chain_geometry(fits **scratch, const nde_record *rec, gpointer u
 		blank->mask = fit->mask;
 		blank->mask_active = fit->mask_active;
 		fit->mask = NULL;
-		clearfits(fit);
-		free(fit);
+		nde_fits_free(fit);
 		*scratch = fit = blank;
 	}
 	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
@@ -1451,8 +1448,7 @@ fits *nde_mask_chain_replay(const nde_chain *chain, guint upto, gchar **err) {
 				next->mask_active = scratch->mask_active;
 			}
 			if (scratch) {
-				clearfits(scratch);
-				free(scratch);
+				nde_fits_free(scratch);
 			}
 			scratch  = next;
 			src_item = img->item_id;
@@ -1503,8 +1499,7 @@ fits *nde_mask_chain_replay(const nde_chain *chain, guint upto, gchar **err) {
 
 fail:
 	if (scratch) {
-		clearfits(scratch);
-		free(scratch);
+		nde_fits_free(scratch);
 	}
 	return NULL;
 }
