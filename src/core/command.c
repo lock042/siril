@@ -907,6 +907,17 @@ int process_savejpg(int nb){
 }
 #endif
 
+/* Whether @text is a number from @min to @max.  Tells it to the user if not; @what
+ * is the argument as it was typed. */
+static gboolean number_in_range(const char *text, const char *what, double min, double max, double *value) {
+	gchar *end;
+	*value = g_ascii_strtod(text, &end);
+	if (end != text && *value >= min && *value <= max)	/* not for nan */
+		return TRUE;
+	siril_log_error(_("Invalid argument %s: it must be a number from %g to %g.\n"), what, min, max);
+	return FALSE;
+}
+
 #ifdef HAVE_LIBJXL
 int process_savejxl(int nb){
 	int effort = 7;
@@ -15296,8 +15307,12 @@ cut_struct *parse_cut_args(int nb, sequence *seq, cmd_errors *err) {
 			cut_args->pref_as = TRUE;
 		}
 		else if (g_str_has_prefix(word[i], "-width=")) {
-			arg += 7;
-			cut_args->width = g_ascii_strtod(arg, &end);
+			double width;
+			if (!number_in_range(arg + 7, arg, 1.0, 100000.0, &width)) {
+				*err = CMD_ARG_ERROR;
+				break;
+			}
+			cut_args->width = width;
 		}
 		else if (g_str_has_prefix(arg, "-spacing=")) {
 			arg += 9;
