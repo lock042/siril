@@ -18155,7 +18155,7 @@ msgstr ""
 
 #: src/core/command.c:13375
 #, c-format
-msgid "SPCC will use mono senor \"%s\" and filters \"%s\", \"%s\" and \"%s\n"
+msgid "SPCC will use mono sensor \"%s\" and filters \"%s\", \"%s\" and \"%s\"\n"
 msgstr ""
 
 #: src/core/command.c:13448
