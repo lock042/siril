@@ -85,6 +85,16 @@ siril-1.5.0
 * Fixed curves reverting the colour profile of the image when it is closed twice
 * Fixed the region preview of the unpurple filter using the wrong part of the star mask
 * Fixed undo, redo and opening another image not being handled while a history step is being edited
+* Fixed undo and the history getting out of step on layered images: undoing an operation no longer removes later steps that are still in the image, for example an added layer, and a new change always ends the redo list
+* Fixed operations that fail or are refused leaving an undo step that does nothing, and setting a property of a layer to the value it has doing so
+* Fixed one undo not being enough for one action: moving a layer mask onto a layer that has one, histogram and GHT stretches applied with the preview off, and masks sent to a layer
+* Fixed undo of a property of a layer reverting its other properties and its position too if they were changed since
+* Fixed the undo list showing names of commands for the changes of layer properties
+* Fixed undo of a script that resizes a layer not bringing back its layer mask
+* Fixed the result of an operation being discarded when another layer is selected while it runs: it is applied to the layer on which it was started
+* Fixed undo and redo from the mouse and from Python scripts being carried out while an operation runs. SirilInterface.undo() and .redo() now return when it is done, and raise an exception if it is refused
+* Fixed a colour profile that is assigned, removed or converted while the asinh, histogram, GHT or curves tool is open being lost on Cancel, and undo while one of them is open leaving its temporary profile in the redo step
+* Commands that create a layer mask (-layermask=) can now be undone, and changes that cannot be undone say so in the log
 * Fixed layers jumping back to an earlier position when editing their history after moving them or rotating or mirroring the canvas
 * Fixed the rotation done in the canvas dialog being lost when editing an earlier step of the history
 * Fixed history steps that use another image failing to replay if its name was given without extension

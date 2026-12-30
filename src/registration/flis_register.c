@@ -57,7 +57,6 @@
 #include "core/processing_thread.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
-#include "core/undo.h"
 #include "io/fits_keywords.h"
 #include "io/image_format_fits.h"
 #include "io/image_format_flis.h"
@@ -752,7 +751,7 @@ int flis_register_layers(flis_layer_t *ref_lay,
 			}
 			gchar *summary = g_strdup_printf("%s (%d %s)", _("Register layers"),
 			                                 n_parts, _("layers"));
-			gint64 rid = nde_capture_from_descriptor_pinned(&op_desc_flis_register,
+			nde_capture_from_descriptor_pinned(&op_desc_flis_register,
 					p, summary, NULL, ref_used->item_id, pins, (guint)n_parts);
 			for (int k = 0; k < n_parts; k++)
 				g_free(roles[k]);
@@ -760,10 +759,6 @@ int flis_register_layers(flis_layer_t *ref_lay,
 			g_free(pins);
 			g_free(summary);
 			nde_joint_register_data_free(p);
-			/* Couple the undo entry the caller pushed ("Register layers") to
-			 * the record, so undo and history stay one step. */
-			if (rid > 0 && !com.script)
-				undo_tag_top_nde_record(rid);
 		}
 	}
 
@@ -773,7 +768,7 @@ int flis_register_layers(flis_layer_t *ref_lay,
 	g_free(out_of_slot);
 	g_free(parts);
 	if (reserved) unreserve_thread();
-	return ret;
+	return ret ? -1 : 0;	/* some layers may be done */
 }
 
 /* ======================================================================= */

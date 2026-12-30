@@ -1471,6 +1471,17 @@ gboolean end_generic_mask(gpointer p) {
 	return FALSE;
 }
 
+/* A job that was started on @fit is ready to install its result there: is this
+ * still an image of the document?  It may have ceased to be the active layer. */
+static gboolean job_target_exists(const fits *fit) {
+	if (fit == gfit)
+		return TRUE;
+	flis_stack_reader_lock();
+	const gboolean found = is_current_image_flis() && flis_layer_get_by_fit(fit);
+	flis_stack_reader_unlock();
+	return found;
+}
+
 gboolean end_generic_image_update_gfit(gpointer p) {
 	struct generic_img_args *args = (struct generic_img_args*) p;
 	stop_processing_thread();
@@ -1895,10 +1906,8 @@ gpointer generic_image_worker(gpointer p) {
 	gchar *summary = NULL;
 	gboolean undo_state = FALSE;
 	/* The undo entry, built BEFORE the hook from the live fits and pushed only
-	 * once the result is installed (undo.h, prepare / commit).  undo_unsaved:
-	 * it could not be built and the op is going ahead without one. */
+	 * once the result is installed (undo.h, prepare / commit). */
 	historic *undo_prep = NULL;
-	gboolean undo_unsaved = FALSE;
 	/* Assigned below once hook_fit's mask state is known; declared here so
 	 * the guard gotos above the assignment don't leave it indeterminate at
 	 * the_end (never read on those paths — retval gates it — but the
@@ -2189,6 +2198,7 @@ gpointer generic_image_worker(gpointer p) {
 			perr = undo_prepare_flis_layer_full(argfit, geom_active,
 			                                    geom_pre_lmask, &geom_pre_props,
 			                                    desc, &undo_prep);
+			undo_prepared_set_changes(undo_prep, UNDO_POSITION);
 			if (perr)
 				perr = undo_prepare_state(argfit, job_undo_layer, desc, &undo_prep);
 		} else {
@@ -2209,7 +2219,6 @@ gpointer generic_image_worker(gpointer p) {
 			 * value that the hook relies on; the hook reads prefs only after
 			 * the lock is taken back.  the_end releases it, so it must be held
 			 * again on every path out of here. */
-			undo_unsaved = TRUE;
 			g_rw_lock_reader_unlock(&com.pref_rwlock);
 			gboolean go_on = undo_save_failed_continue(desc, !args->command);
 			g_rw_lock_reader_lock(&com.pref_rwlock);
@@ -2313,20 +2322,13 @@ the_end:;
 	 * the writer lock deadlocks. */
 	if (use_swap) {
 		if (!retval) {
-			/* Re-check the swap target: on a FLIS image the active-layer
-			 * switch can retarget gfit while the hook runs on the snapshot
-			 * of the previous layer (nothing gates the layers panel during
-			 * processing).  Swapping blindly would install the previous
-			 * layer's result — and its geometry — into the new layer, and
-			 * send the new layer's pixels to orig's clearfits below.
-			 * Lock argfit (the fits this job was started on), NOT the
-			 * possibly-retargeted gfit: the switch path's preview restore
-			 * writer-locks the outgoing fits, so this serialises with it.
-			 * The retarget flag covers the remainder of the switch body
-			 * (restore→repoint), where gfit still equals argfit but is
-			 * about to stop being current.  A discarded result is the
-			 * right outcome either way: the job ran against a layer the
-			 * user is leaving. */
+			/* On a FLIS image the active layer can be switched while the
+			 * hook runs (nothing gates the layers panel during processing).
+			 * The result belongs to the layer that this job was started on:
+			 * lock argfit and swap into it, NOT into the possibly
+			 * retargeted gfit.  Only what goes on with gfit when the job is
+			 * over must be discarded then: a preview, and an operation whose
+			 * caller records it. */
 			/* Quiesce around the micro swap window too: the swap-path
 			 * suppression above is skipped for script/python-driven jobs,
 			 * whose GUI can still have the pool churning.  Counting —
@@ -2334,10 +2336,9 @@ the_end:;
 			 * harmless. */
 			gui_iface.set_suppress_redraws(TRUE);
 			g_rw_lock_writer_lock(&argfit->rwlock);
-			gboolean retargeted = (gfit != argfit) || flis_gfit_retarget_in_progress();
-			/* Swap into argfit, not gfit: the check just proved them equal,
-			 * and argfit is a local the switch path cannot repoint between
-			 * the check and the swap. */
+			gboolean retargeted = !job_target_exists(argfit) ||
+				((argpreview || arg_skip_undo) &&
+				 (gfit != argfit || flis_gfit_retarget_in_progress()));
 			layermask_t *old_lmask = NULL;
 			if (!retargeted) {
 				fits_swap_all_except_rwlock(argfit, orig);
@@ -2348,6 +2349,8 @@ the_end:;
 					if (lay) {
 						/* As a move, so that the layer being dragged
 						 * during the job is not undone. */
+						if (!undo_prep)
+							undo_layer_resized(lay);
 						lay->position_x += geom_new_x - geom_old_x;
 						lay->position_y += geom_new_y - geom_old_y;
 						old_lmask = lay->lmask;
@@ -2361,7 +2364,10 @@ the_end:;
 					/* Not a geometry operation, so it should not have
 					 * resized the layer. */
 					flis_stack_writer_lock();
-					flis_layer_drop_unfitting_lmask(flis_layer_get_by_fit(argfit));
+					flis_layer_t *lay = flis_layer_get_by_fit(argfit);
+					if (lay && (orig->rx != argfit->rx || orig->ry != argfit->ry) && !undo_prep)
+						undo_layer_resized(lay);
+					flis_layer_drop_unfitting_lmask(lay);
 					flis_stack_writer_unlock();
 				}
 			}
@@ -2500,8 +2506,14 @@ the_end:;
 	 * use this check — it relies on the identity captured at job start. */
 	gboolean still_current = (!use_swap && !for_roi)
 			|| (gfit == argfit && !flis_gfit_retarget_in_progress());
-	if (!retval && still_current) {
-		notify_active_layer_modified();
+	if (!retval) {
+		if (still_current) {
+			notify_active_layer_modified();
+		} else if (!argpreview) {
+			siril_log_message(_("%s: applied to the layer on which it was started\n"),
+					desc ? desc : _("Operation"));
+			notify_gfit_data_modified();	/* a part of the composite */
+		}
 	}
 
 	/* NDE provenance capture (nde sketch §13.1).  Same gate as undo below
@@ -2611,7 +2623,7 @@ the_end:;
 			undo_discard(undo_prep);
 		}
 		undo_prep = NULL;
-	} else if (!retval && undo_unsaved) {
+	} else if (!retval && use_swap && !argpreview && !arg_skip_undo) {
 		/* Went ahead without an entry: the redo branch no longer applies,
 		 * and there is no entry to couple the record to. */
 		undo_drop_redo();
@@ -2755,10 +2767,9 @@ gpointer generic_mask_worker(gpointer p) {
 	 * a switch between the two would tag an unrelated top-of-stack entry
 	 * (or skip a tag the entry needs). */
 	gboolean pushed_undo = FALSE;
-	/* Undo entries built before the hook, pushed after a successful install
-	 * (undo.h): up to two for a routed op — the processing mask, then the
-	 * target layer's lmask, which ends on top. */
-	historic *undo_prep[2] = { NULL, NULL };
+	/* Undo entry built before the hook, pushed after a successful install
+	 * (undo.h). */
+	historic *undo_prep = NULL;
 	gboolean undo_unsaved = FALSE;
 
 	gui_iface.set_progress(PROGRESS_RESET, NULL);
@@ -2903,7 +2914,9 @@ gpointer generic_mask_worker(gpointer p) {
 		}
 		g_rw_lock_reader_lock(&gfit->rwlock);
 		gchar *undo_msg = NULL;
-		if (!args->command || script_undo) {
+		/* The processing mask made by a command has no entry, a layer mask has */
+		if (!args->command || script_undo ||
+		    (args->target_layer_id != 0 && !com.script && !in_script_step)) {
 			undo_msg = args->log_hook ? args->log_hook(args->user, SUMMARY) : g_strdup(args->description);
 			int perr = 0;
 			if (args->target_layer_id != 0 && is_current_image_flis()) {
@@ -2913,21 +2926,18 @@ gpointer generic_mask_worker(gpointer p) {
 				 * generating, if one exists.  A flavour-blind pixel
 				 * snapshot here left undo restoring identical pixels while
 				 * the freshly routed lmask survived untouched. */
-				if (argfit->mask && argfit->mask->data)
-					perr |= undo_prepare_processing_mask(argfit, undo_msg, &undo_prep[0]);
 				flis_layer_t *undo_target =
 					flis_layer_get_by_id(args->target_layer_id);
-				if (undo_target && !perr)
-					perr |= undo_prepare_flis_lmask(undo_target, undo_msg, &undo_prep[1]);
+				perr = undo_prepare_flis_lmask(undo_target, undo_msg, &undo_prep);
+				if (!perr && argfit->mask && argfit->mask->data)
+					perr = undo_prepared_add_processing_mask(undo_prep, argfit);
 			} else {
-				perr = undo_prepare_state(argfit, FLIS_UNDO_LAYER_AUTO, undo_msg, &undo_prep[0]);
+				perr = undo_prepare_state(argfit, FLIS_UNDO_LAYER_AUTO, undo_msg, &undo_prep);
 			}
 			if (perr) {
-				/* All or nothing: half an entry pair would undo half the op. */
-				for (int k = 0; k < 2; k++) {
-					undo_discard(undo_prep[k]);
-					undo_prep[k] = NULL;
-				}
+				/* All or nothing: half an entry would undo half the op. */
+				undo_discard(undo_prep);
+				undo_prep = NULL;
 				undo_unsaved = TRUE;
 			}
 		}
@@ -2940,7 +2950,7 @@ gpointer generic_mask_worker(gpointer p) {
 		gboolean abort_op = FALSE;
 		if (undo_unsaved) {
 			g_rw_lock_reader_unlock(&com.pref_rwlock);
-			abort_op = !undo_save_failed_continue(undo_msg, TRUE);
+			abort_op = !undo_save_failed_continue(undo_msg, !args->command);
 			g_rw_lock_reader_lock(&com.pref_rwlock);
 		}
 		g_free(undo_msg);
@@ -3003,19 +3013,17 @@ the_end:
 	 * generic_image_worker's swap point — re-check the target under the
 	 * lock, swap the snapshot in, and route/activate the mask inside the
 	 * same window so no reader observes the intermediate processing-mask
-	 * state.  A layer switch that retargeted gfit while the hook ran means
-	 * the result is discarded: the job ran against a layer the user is
-	 * leaving.  (That covers routed ops too — the routing target is an
-	 * explicit layer, but the mask was derived from the departed layer's
-	 * pixels, and one discard rule beats two.)  Non-swap path: route and
-	 * activate in place under the still-held writer lock, as before. */
+	 * state.  As there, the mask goes to the layer that the job was started
+	 * on, or was routed to, also if another one is active by now.  Non-swap
+	 * path: route and activate in place under the still-held writer lock, as
+	 * before. */
 	gint routed_to_layer = 0;   /* layer whose lmask received the mask, if any */
 	if (use_swap) {
 		if (!retval) {
 			/* Quiesced micro swap window (writer-starvation protocol). */
 			gui_iface.set_suppress_redraws(TRUE);
 			g_rw_lock_writer_lock(&argfit->rwlock);
-			gboolean retargeted = (gfit != argfit) || flis_gfit_retarget_in_progress();
+			const gboolean retargeted = !job_target_exists(argfit);
 			if (!retargeted) {
 				fits_swap_all_except_rwlock(argfit, orig);
 				routed_to_layer = mask_route_and_activate(args, argfit);
@@ -3038,24 +3046,20 @@ the_end:
 	}
 	g_rw_lock_reader_unlock(&com.pref_rwlock);
 
-	/* The result is installed (or not): push the entries built before the
-	 * hook, or drop them.  Before the provenance block, which tags the top
+	/* The result is installed (or not): push the entry built before the
+	 * hook, or drop it.  Before the provenance block, which tags the top
 	 * entry with the record it captures. */
-	for (int k = 0; k < 2; k++) {
-		if (!undo_prep[k])
-			continue;
-		if (!retval) {
-			undo_commit(undo_prep[k]);
-			pushed_undo = TRUE;
-			if (script_undo)
-				undo_tag_top_script_step(nde_script_step_number());
-		} else {
-			undo_discard(undo_prep[k]);
-		}
-		undo_prep[k] = NULL;
+	if (retval) {
+		undo_discard(undo_prep);
+	} else if (undo_prep) {
+		undo_commit(undo_prep);
+		pushed_undo = TRUE;
+		if (script_undo)
+			undo_tag_top_script_step(nde_script_step_number());
+	} else if (use_swap) {
+		/* went ahead without one: redo no longer applies */
+		undo_changed_without(undo_unsaved ? NULL : args->description);
 	}
-	if (!retval && undo_unsaved)
-		undo_drop_redo();   /* went ahead without one: redo no longer applies */
 
 	/* NDE provenance.  A mask is an item in its own right (step 3 gave it a
 	 * real id), so a mask operation is recorded against the MASK, not against
@@ -3110,6 +3114,7 @@ the_end:
 		gboolean forget = FALSE;
 		if (mask_item != 0 && !routed_to_layer &&
 		    !g_strcmp0(args->op->id, "mask.clear") &&
+		    !pushed_undo &&	/* undo brings it back, with its records */
 		    !nde_history_item_is_pinned(mask_item) &&
 		    !nde_edit_at_active()) {
 			/* Clearing a mask nothing ever consumed: no step pins it, so its
@@ -3182,6 +3187,9 @@ the_end:
 			 * entry sits on top of the undo stack. */
 			if (pushed_undo)
 				undo_tag_top_nde_record(mask_rec_id);
+			else if (routed_to_layer && pin_image)
+				/* it stays, so must the image that it was made from */
+				undo_forget_layer(job_layer_item);
 		}
 	}
 
@@ -3244,7 +3252,8 @@ static gboolean end_generic_layer(gpointer p) {
 	struct generic_layer_args *args = (struct generic_layer_args *)p;
 	stop_processing_thread();
 
-	if (!args->retval && is_current_image_flis() && !args->read_only) {
+	/* also if it failed: what was tried may be on the screen */
+	if (is_current_image_flis() && !args->read_only) {
 		int inv = args->invalidate_flags ? args->invalidate_flags : FLIS_INV_ALL;
 		gui_iface.flis_display_invalidate(inv, args->invalidate_item_id);
 		if (args->updates_lmask)

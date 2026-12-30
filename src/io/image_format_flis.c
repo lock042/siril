@@ -4285,11 +4285,14 @@ static void flis_moves_add(GString *moves, const flis_layer_t *lay, gint dx, gin
                                lay->item_id, dx, dy);
 }
 
-/* NDE provenance of an operation that did not shift all the layers equally.
- * Takes @moves.  The shifts are those of the layers at their current size. */
-static gint64 flis_moves_record(const char *op_id, GString *moves,
+/* NDE provenance of an operation that did not shift all the layers equally, or
+ * only @layer if not 0.  Takes @moves.  The shifts are those of the layers at
+ * their current size. */
+static gint64 flis_moves_record(const char *op_id, GString *moves, gint layer,
                                 const char *summary) {
     GString *kv = nde_kv_start();
+    if (layer)
+        nde_kv_add_int(kv, "layer", layer);
     nde_kv_add_int(kv, "w", com.uniq->canvas_w);
     nde_kv_add_int(kv, "h", com.uniq->canvas_h);
     if (moves->len)
@@ -4299,12 +4302,18 @@ static gint64 flis_moves_record(const char *op_id, GString *moves,
                                   nde_kv_end(kv), summary);
 }
 
-/* The caller has just pushed the undo entry of the canvas operation that made
- * the last canvas record: couple them, or undo would leave a shift in the
- * history that the layers no longer have. */
-void flis_canvas_couple_undo(void) {
-    if (!com.script)
-        undo_tag_top_nde_record(nde_history_last_record_for_item(-1));
+int flis_canvas_prepare_undo(const char *label, historic **undo) {
+    return undo_prepare_flis_layers(com.uniq->layers, NULL,
+                                    UNDO_POSITION | UNDO_CANVAS, label, undo);
+}
+
+void flis_canvas_conclude_undo(historic *undo, int ret) {
+    if (ret)
+        undo_discard(undo);
+    else if (undo)
+        undo_commit_recorded(undo);
+    else    /* what was saved before is for the old places */
+        undo_forget_placement();
 }
 
 /* Internal canvas-resize primitive: records nothing, each operation built on
@@ -4527,7 +4536,7 @@ int flis_canvas_crop(const rectangle *area, gboolean crop_layers) {
     }
 
     /* The undo entry, before anything is touched. */
-    gboolean undo_saved = FALSE;
+    historic *undo = NULL;
     if (!ret) {
         flis_stack_writer_lock();
         if (crop_parts_current(parts)) {
@@ -4535,11 +4544,10 @@ int flis_canvas_crop(const rectangle *area, gboolean crop_layers) {
             for (guint i = 0; i < parts->len; i++)
                 cropped = g_slist_prepend(cropped, flis_layer_get_by_id(
                     ((crop_part *)g_ptr_array_index(parts, i))->item_id));
-            undo_saved = !undo_save_flis_multi_layer_mixed(com.uniq->layers, cropped,
-                                                           "%s", what);
-            g_slist_free(cropped);
-            if (!undo_saved)
+            if (undo_prepare_flis_layers(com.uniq->layers, cropped,
+                                         UNDO_POSITION | UNDO_CANVAS, what, &undo))
                 siril_log_warning(_("%s: could not save undo state\n"), what);
+            g_slist_free(cropped);
         } else {
             ret = 1;
         }
@@ -4594,13 +4602,13 @@ int flis_canvas_crop(const rectangle *area, gboolean crop_layers) {
     }
     if (ret) {
         siril_log_error(_("%s failed\n"), what);
+        undo_discard(undo);
         g_ptr_array_unref(parts);
         return ret;
     }
 
     /* Provenance: a crop of each layer that lost pixels, then the canvas. */
     if (!processing_is_reserved_for_replay()) {
-        gint64 first = 0;
         for (guint i = 0; i < parts->len; i++) {
             crop_part *p = g_ptr_array_index(parts, i);
             nde_state pre = { .pix = p->pix, .pos_x = p->old_x,
@@ -4615,16 +4623,16 @@ int flis_canvas_crop(const rectangle *area, gboolean crop_layers) {
                 .target_item = p->item_id,
                 .pre         = &pre,
             };
-            gint64 id = nde_capture(&req);
-            if (!first)
-                first = id;
+            nde_capture(&req);
             g_free(summary);
         }
-        gint64 last = flis_canvas_record("canvas.crop", (guint)a.w, (guint)a.h,
-                                         -a.x, -a.y, _("Crop canvas"));
-        if (undo_saved && !com.script)
-            undo_tag_top_nde_record_range(first ? first : last, last);
+        flis_canvas_record("canvas.crop", (guint)a.w, (guint)a.h,
+                           -a.x, -a.y, _("Crop canvas"));
     }
+    if (parts->len)
+        undo_conclude_layers(undo, 0);
+    else
+        flis_canvas_conclude_undo(undo, 0);
     siril_log_message(_("%s (x=%d, y=%d, w=%d, h=%d)\n"), what, a.x, a.y, a.w, a.h);
     g_ptr_array_unref(parts);
     return 0;
@@ -4671,7 +4679,7 @@ int flis_canvas_rotate(double angle) {
     }
     com.uniq->canvas_w = (guint)new_w;
     com.uniq->canvas_h = (guint)new_h;
-    flis_moves_record("canvas.rotate", moves, _("Rotate canvas"));
+    flis_moves_record("canvas.rotate", moves, 0, _("Rotate canvas"));
     gui_iface.flis_invalidate_composite();
     siril_debug_print("FLIS: canvas rotated %.2f° (%dx%d -> %dx%d)\n",
                       angle, old_w, old_h, new_w, new_h);
@@ -4766,11 +4774,11 @@ int flis_canvas_rotate_layers(double angle, gint64 *first, gint64 *last) {
     if (ret)
         siril_log_error(_("Canvas rotate: failed to rotate layer pixels.\n"));
     com.selection = selection;
-    *last = flis_moves_record("canvas.rotate", moves, _("Rotate canvas"));
+    *last = flis_moves_record("canvas.rotate", moves, 0, _("Rotate canvas"));
     if (!*first)
         *first = *last;
     gui_iface.flis_invalidate_composite();
-    return ret;
+    return ret ? -1 : 0;
 }
 
 static int flis_canvas_mirror_axis(gboolean vertical, gboolean horizontal) {
@@ -4791,7 +4799,7 @@ static int flis_canvas_mirror_axis(gboolean vertical, gboolean horizontal) {
         flis_moves_add(moves, lay, lay->position_x - old_x, lay->position_y - old_y);
         flis_layer_touch_modified(lay);
     }
-    flis_moves_record("canvas.mirror", moves, _("Mirror canvas"));
+    flis_moves_record("canvas.mirror", moves, 0, _("Mirror canvas"));
     gui_iface.flis_invalidate_composite();
     return 0;
 }
@@ -4931,6 +4939,7 @@ int flis_promote_from_gfit(const gchar *name) {
         nde_checkpoint_rebind_item(NDE_ITEM_PLAIN_MASK, pmask);
         nde_snapstore_invalidate_from(NDE_ITEM_PLAIN_MASK, 0);
     }
+    undo_rebind_plain(base);
 
     /* com.uniq->filename and fileexist are already correct from
      * create_uniq_from_gfit().  Mark the composite dirty. */
@@ -5106,7 +5115,6 @@ int flis_group_delete_with_layers(flis_group_t *group) {
         flis_layer_t *lay = (flis_layer_t *)m->data;
         lay->group_id = 0;  /* unassign before removal so flis_layer_remove works */
         if (flis_layer_count() > 1) {
-            flis_undo_purge_layer(lay->item_id);
             if (flis_layer_remove(lay)) err = 1;
         } else {
             siril_log_warning(
@@ -5439,6 +5447,7 @@ int flis_addlayer_hook(struct generic_layer_args *args) {
      * command both route here; load and the flis_test_add_layer fixture use
      * the lower-level flis_layer_add primitive instead — so capture here.
      * No undo entry is saved for add, so the record is uncoupled. */
+    undo_changed_without(_("Add layer"));
     GString *kv = nde_kv_start();
     nde_kv_add_str(kv, "name", added->layer_name ? added->layer_name : "");
     gchar *base = g_path_get_basename(a->filename);
@@ -5556,12 +5565,17 @@ int flis_setmask_hook(struct generic_layer_args *args) {
     }
     /* Pre-op undo: captures the current mask (or its absence) so the
      * overwrite/add can be reverted.  No-op when scripted. */
-    undo_save_flis_lmask(lay, _("Set layer mask"));
+    historic *undo = NULL;
+    if (undo_prepare_flis_lmask(lay, _("Set layer mask"), &undo))
+        siril_log_warning(_("%s: could not save undo state\n"), _("Set layer mask"));
     /* flis_layer_set_lmask transfers ownership of the mask. */
     if (flis_layer_set_lmask(lay, m)) {
+        undo_discard(undo);
         layermask_free(m);
         return 1;
     }
+    undo_drop_redo();
+    undo_commit(undo);
     siril_log_message(_("flis_setmask: layer '%s' mask loaded from '%s'\n"),
                       lay->layer_name ? lay->layer_name : "?",
                       a->filename);
@@ -5607,6 +5621,7 @@ int flis_addgroup_hook(struct generic_layer_args *args) {
     flis_group_t *grp = flis_group_add(name);
     g_free(auto_name);
     if (!grp) return 1;
+    undo_changed_without(_("Create group"));
     args->invalidate_item_id = grp->item_id;   /* for downstream selection */
     return 0;
 }
@@ -5635,7 +5650,9 @@ int flis_setgroup_hook(struct generic_layer_args *args) {
             return 1;
         }
     }
+    gboolean changed = lay->group_id != a->group_id;
     int rc = flis_layer_set_group(lay, a->group_id);
+    changed &= !rc;
     /* Multi-select: move the remaining layers in the same worker op (a
      * dispatch per layer would trip start_in_new_thread's busy guard).
      * Best-effort per layer — a locked or vanished member is reported
@@ -5648,10 +5665,15 @@ int flis_setgroup_hook(struct generic_layer_args *args) {
                 siril_log_warning(_("flis_setgroup: no layer with id %d — skipped\n"), id);
                 continue;
             }
+            const gboolean other = l2->group_id != a->group_id;
             if (flis_layer_set_group(l2, a->group_id))
                 rc = 1;
+            else
+                changed |= other;
         }
     }
+    if (changed)
+        undo_changed_without(a->group_id ? _("Move to group") : _("Remove from group"));
     return rc;
 }
 
@@ -5736,6 +5758,7 @@ int flis_reorder_hook(struct generic_layer_args *args) {
     nde_kv_add_int(kv, "to_order", src->layer_order);
     nde_capture_structural("layer.reorder", NDE_SCOPE_DOCUMENT, src->item_id,
                            nde_kv_end(kv), _("Reorder layer"));
+    undo_changed_without(_("Reorder layer"));
     return 0;
 }
 
@@ -5764,7 +5787,12 @@ int flis_setposition_hook(struct generic_layer_args *args) {
     }
     if (nde_history_edit_refuses_op(_("Moving a layer"))) return 1;
     if (lay->position_x == a->x && lay->position_y == a->y) return 0;
-    int undo_ret = undo_save_flis_layer_props(lay, _("Drag layer to new canvas position"));
+    const char *label = _("Drag layer to new canvas position");
+    historic *undo = NULL;
+    GSList *moved = g_slist_append(NULL, lay);
+    if (undo_prepare_flis_layers(moved, NULL, UNDO_POSITION, label, &undo))
+        siril_log_warning(_("%s: could not save undo state\n"), label);
+    g_slist_free(moved);
     GString *moves = g_string_new(NULL);
     flis_moves_add(moves, lay, a->x - lay->position_x, a->y - lay->position_y);
     /* §7 canvas decoupling: every layer (including the base) carries its
@@ -5773,10 +5801,9 @@ int flis_setposition_hook(struct generic_layer_args *args) {
     lay->position_y = a->y;
     flis_layer_touch_modified(lay);
     gchar *summary = g_strdup_printf(_("Move layer to %d, %d"), a->x, a->y);
-    flis_moves_record("canvas.move_layer", moves, summary);
+    flis_moves_record("canvas.move_layer", moves, lay->item_id, summary);
     g_free(summary);
-    if (!undo_ret)
-        flis_canvas_couple_undo();
+    flis_canvas_conclude_undo(undo, 0);
     return 0;
 }
 
@@ -5905,6 +5932,7 @@ int flis_group_reorder_hook(struct generic_layer_args *args) {
     }
     flis_sort_layer_stack();
     flis_group_touch_modified(grp);
+    undo_changed_without(a->direction_up ? _("Move group up") : _("Move group down"));
     return 0;
 }
 
@@ -5924,15 +5952,17 @@ int flis_movemask_hook(struct generic_layer_args *args) {
     flis_layer_t *to   = flis_layer_get_by_id(a->to_layer_id);
     if (!from || !to) return 1;
     if (from == to) return 0;     /* trivially no-op */
-    /* Pre-op undo (no-ops when scripted): the atomic move entry reverses
-     * the transfer.  When the destination already holds a mask — which
-     * the move destroys — a content entry is pushed first, so undo #1
-     * moves the mask back and undo #2 recovers the destination's old
-     * mask. */
-    if (to->lmask)
-        undo_save_flis_lmask(to, _("Move layer mask (destination mask)"));
-    undo_save_flis_lmask_move(from, to, _("Move layer mask"));
-    return flis_layer_move_lmask(from, to);
+    /* The entry has the mask of the destination too, which the move destroys */
+    historic *undo = NULL;
+    if (undo_prepare_flis_lmask_move(from, to, _("Move layer mask"), &undo))
+        siril_log_warning(_("%s: could not save undo state\n"), _("Move layer mask"));
+    if (flis_layer_move_lmask(from, to)) {
+        undo_discard(undo);
+        return 1;
+    }
+    undo_drop_redo();
+    undo_commit(undo);
+    return 0;
 }
 
 int flis_clearmask_hook(struct generic_layer_args *args) {
@@ -5949,8 +5979,16 @@ int flis_clearmask_hook(struct generic_layer_args *args) {
     }
     /* Pre-op undo: the mask is about to be destroyed irreversibly
      * otherwise.  No-op when scripted. */
-    undo_save_flis_lmask(lay, _("Remove layer mask"));
-    return flis_layer_remove_lmask(lay);
+    historic *undo = NULL;
+    if (undo_prepare_flis_lmask(lay, _("Remove layer mask"), &undo))
+        siril_log_warning(_("%s: could not save undo state\n"), _("Remove layer mask"));
+    if (flis_layer_remove_lmask(lay)) {
+        undo_discard(undo);
+        return 1;
+    }
+    undo_drop_redo();
+    undo_commit(undo);
+    return 0;
 }
 
 int flis_layer_remove(flis_layer_t *layer) {
@@ -5983,6 +6021,7 @@ int flis_layer_remove(flis_layer_t *layer) {
                       layer->layer_name ? layer->layer_name : "?");
     /* NDE baseline (phase 2): drop the removed layer's baseline checkpoint. */
     nde_checkpoint_drop(layer->item_id);
+    flis_undo_purge_layer(layer->item_id);
     flis_layer_free(layer);
     return 0;
 }
@@ -6115,8 +6154,8 @@ int flis_merge_down_layer(flis_layer_t *top) {
     g_slist_free(nde_inputs);
 
     /* Destructive operation: purge undo history for both layers */
-    flis_undo_purge_layer(top->item_id);
-    flis_undo_purge_layer(bottom->item_id);
+    undo_forget_layer(top->item_id);
+    undo_forget_layer(bottom->item_id);
 
     /* Clear the bottom layer's masks (consumed by the merge) */
     if (bottom->fit->mask) { free_mask(bottom->fit->mask); bottom->fit->mask = NULL; }
@@ -6265,6 +6304,7 @@ int flis_flatten_all(void) {
     base->item_id = com.uniq->next_item_id++;
     nde_composite_capture_commit(nde_cap, "document.flatten", base->item_id,
                                  _("Flatten image"));
+    undo_changed_without(_("Flatten image"));
     return 0;
 }
 
@@ -6404,13 +6444,11 @@ int flis_layer_move_up(flis_layer_t *layer) {
         }
     }
 
-    /* Pre-op undo covering every layer whose order changes.  Keep the
-     * return value: 0 means an entry was actually pushed (undo_save_* returns
-     * 0 WITHOUT pushing when com.script — see sketch §13.3), so we only tag
-     * the top entry below when both !com.script and undo_ok == 0. */
+    /* Pre-op undo covering every layer whose order changes. */
     GSList *affected = g_slist_copy(jump);
     affected = g_slist_prepend(affected, layer);
-    int undo_ok = undo_save_flis_multi_layer_props(affected, _("Move layer up"));
+    historic *undo = NULL;
+    undo_prepare_flis_layers(affected, NULL, UNDO_ORDER, _("Move layer up"), &undo);
     g_slist_free(affected);
 
     flis_layer_t *old_base = (flis_layer_t *)com.uniq->layers->data;
@@ -6440,11 +6478,9 @@ int flis_layer_move_up(flis_layer_t *layer) {
      * to the undo entry saved above so Ctrl-Z retires this record too. */
     GString *kv = nde_kv_start();
     nde_kv_add_int(kv, "dir", 1);
-    gint64 rid = nde_capture_structural("layer.reorder", NDE_SCOPE_DOCUMENT,
-                                        layer->item_id, nde_kv_end(kv),
-                                        _("Move layer up"));
-    if (!com.script && undo_ok == 0)
-        undo_tag_top_nde_record(rid);
+    nde_capture_structural("layer.reorder", NDE_SCOPE_DOCUMENT,
+                           layer->item_id, nde_kv_end(kv), _("Move layer up"));
+    undo_commit_recorded(undo);
     return 0;
 }
 
@@ -6480,11 +6516,11 @@ int flis_layer_move_down(flis_layer_t *layer) {
         }
     }
 
-    /* Pre-op undo covering every layer whose order changes.  See move_up:
-     * keep the return so we only couple when an entry was actually pushed. */
+    /* Pre-op undo covering every layer whose order changes. */
     GSList *affected = g_slist_copy(jump);
     affected = g_slist_prepend(affected, layer);
-    int undo_ok = undo_save_flis_multi_layer_props(affected, _("Move layer down"));
+    historic *undo = NULL;
+    undo_prepare_flis_layers(affected, NULL, UNDO_ORDER, _("Move layer down"), &undo);
     g_slist_free(affected);
 
     flis_layer_t *old_base = (flis_layer_t *)com.uniq->layers->data;
@@ -6516,11 +6552,9 @@ int flis_layer_move_down(flis_layer_t *layer) {
     /* NDE provenance (sketch §13.2): see flis_layer_move_up. */
     GString *kv = nde_kv_start();
     nde_kv_add_int(kv, "dir", -1);
-    gint64 rid = nde_capture_structural("layer.reorder", NDE_SCOPE_DOCUMENT,
-                                        layer->item_id, nde_kv_end(kv),
-                                        _("Move layer down"));
-    if (!com.script && undo_ok == 0)
-        undo_tag_top_nde_record(rid);
+    nde_capture_structural("layer.reorder", NDE_SCOPE_DOCUMENT,
+                           layer->item_id, nde_kv_end(kv), _("Move layer down"));
+    undo_commit_recorded(undo);
     return 0;
 }
 
@@ -7204,7 +7238,7 @@ int flis_background_neutralise_layers(GSList *layer_subset) {
                 sep = ", ";
             }
         }
-        gint64 rid = nde_capture_from_descriptor_pinned(&op_desc_flis_layers_match,
+        nde_capture_from_descriptor_pinned(&op_desc_flis_layers_match,
                 p, summary->str, NULL, layers_arr[0]->item_id, pins, N);
         for (int i = 0; i < N; i++)
             g_free(roles[i]);
@@ -7212,12 +7246,6 @@ int flis_background_neutralise_layers(GSList *layer_subset) {
         g_free(pins);
         g_string_free(summary, TRUE);
         nde_joint_layers_match_data_free(p);
-        /* Couple the caller's compound undo entry to the record so one
-         * Ctrl-Z moves live_count across it — which reverts ALL the layers,
-         * the record being a member of each of their chains (same com.script
-         * gate the undo save used). */
-        if (rid > 0 && !com.script)
-            undo_tag_top_nde_record(rid);
     }
     siril_log_info(
         _("FLIS: predicted composite background  R:%.5f  G:%.5f  B:%.5f  (target %.5f each)\n"), new_bg[0], new_bg[1], new_bg[2], old_bg);
@@ -7579,7 +7607,7 @@ int flis_group_apply_channel_calibration_full(GSList *members, const double K[3]
             p->kind = NDE_JOINT_GROUP_DIRECT;
         }
         gchar *summary = g_strdup_printf("%s (%d %s)", label, N, _("layers"));
-        gint64 rid = nde_capture_from_descriptor_pinned(&op_desc_flis_group_calibration,
+        nde_capture_from_descriptor_pinned(&op_desc_flis_group_calibration,
                 p, summary, NULL, layers_arr[0]->item_id, pins, N);
         for (i = 0; i < N; i++)
             g_free(roles[i]);
@@ -7587,8 +7615,6 @@ int flis_group_apply_channel_calibration_full(GSList *members, const double K[3]
         g_free(pins);
         g_free(summary);
         nde_joint_group_calib_data_free(p);
-        if (rid > 0 && !com.script)
-            undo_tag_top_nde_record(rid);
     }
 
     free(layers_arr); free(medians); free(tints); free(a); free(b);
@@ -7740,7 +7766,13 @@ int flis_group_calibration_hook(struct generic_layer_args *args) {
             p->kind == FLIS_GROUP_CALIB_CC  ? _("Colour calibration (group)") :
             p->kind == FLIS_GROUP_CALIB_PCC ? _("Photometric CC (group)") :
                                               _("Spectrophotometric CC (group)");
+        const gboolean replaying = processing_is_reserved_for_replay();
+        historic *undo = NULL;
+        if (!replaying && undo_prepare_flis_layers(members, members, UNDO_PIXELS, label, &undo))
+            siril_log_warning(_("%s: could not save undo state\n"), label);
         rv = flis_group_apply_channel_calibration_full(members, K, O, label, p);
+        if (!replaying)
+            undo_conclude_layers(undo, rv);
     }
     g_slist_free(members);
     return rv;

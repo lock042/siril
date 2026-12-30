@@ -18447,16 +18447,40 @@ int process_flis_exportlayer(int nb) {
  * GUI users see the panel's own widget feedback).
  * ----------------------------------------------------------------- */
 
-/* Shared tail for the flis_set* property commands: push a props-only undo
- * entry (captured before the mutation; no-op when scripted) and refresh
- * the composite / layers panel / display, so a property change is undoable
- * and visible immediately — matching the panel's dispatch path. */
-static int flis_prop_cmd_finish(const flis_layer_t *target, int rc,
-                                const flis_layer_props_t *pre,
-                                const char *cmdname) {
-	if (rc)
-		return CMD_GENERIC_ERROR;
-	undo_save_flis_layer_props_snapshot(target->item_id, pre, cmdname);
+/* A change of one property by the flis_set* commands: what goes in the undo entry
+ * and, for a property that is part of the picture, in the history. */
+struct layer_prop_cmd {
+	flis_layer_t *target;
+	flis_layer_props_t pre;
+	historic *undo;
+};
+
+static void flis_prop_cmd_begin(struct layer_prop_cmd *c, flis_layer_t *target,
+                                const char *label) {
+	c->target = target;
+	flis_layer_capture_props(target, &c->pre);
+	GSList *layers = g_slist_append(NULL, target);
+	undo_prepare_flis_layers(layers, NULL, 0, label, &c->undo);
+	g_slist_free(layers);
+}
+
+/* @rc: what the setter returned.  Takes @kv, NULL if @op_id is.  Refreshes the
+ * composite, the panel and the display as the panel does. */
+static int flis_prop_cmd_finish(struct layer_prop_cmd *c, int rc, const char *op_id,
+                                GString *kv, const char *summary) {
+	gchar *params = kv ? nde_kv_end(kv) : NULL;
+	const guint changes = undo_props_changed(&c->pre, c->target);
+	if (rc || !changes) {
+		g_free(params);
+		undo_discard(c->undo);
+		return rc ? CMD_GENERIC_ERROR : CMD_OK;
+	}
+	if (op_id)
+		nde_capture_structural(op_id, NDE_SCOPE_LAYER, c->target->item_id, params, summary);
+	else
+		undo_drop_redo();
+	undo_prepared_set_changes(c->undo, changes);
+	undo_commit_recorded(c->undo);
 	notify_gfit_data_modified();
 	return CMD_OK;
 }
@@ -18475,11 +18499,11 @@ int process_flis_setname(int nb) {
 		name[len-1] = '\0';
 		memmove(name, name + 1, len - 1);
 	}
-	flis_layer_props_t pre;
-	flis_layer_capture_props(target, &pre);
+	struct layer_prop_cmd c;
+	flis_prop_cmd_begin(&c, target, _("Layer name"));
 	int rv = flis_layer_set_name(target, name);
 	g_free(name);
-	return flis_prop_cmd_finish(target, rv, &pre, "flis_setname");
+	return flis_prop_cmd_finish(&c, rv, NULL, NULL, NULL);
 }
 
 int process_flis_setblend(int nb) {
@@ -18503,6 +18527,7 @@ int process_flis_setblend(int nb) {
 		 * second answer for the same operation. */
 		if (flis_group_set_blend_mode(group, mode))
 			return CMD_GENERIC_ERROR;
+		undo_drop_redo();
 		if (!com.script)
 			siril_log_message(_("Note: group property changes cannot be undone yet\n"));
 		notify_gfit_data_modified();
@@ -18514,19 +18539,12 @@ int process_flis_setblend(int nb) {
 		siril_log_error(_("flis_setblend: PASS_THROUGH applies to groups, not layers\n"));
 		return CMD_ARG_ERROR;
 	}
-	flis_layer_props_t pre;
-	flis_layer_capture_props(target, &pre);
-	int rc = flis_prop_cmd_finish(target,
-			flis_layer_set_blend_mode(target, mode), &pre, "flis_setblend");
-	if (rc == CMD_OK) {
-		/* NDE provenance (sketch §13.2).  Uncoupled: command undo is
-		 * headless-gated; coupling lives in the GUI dispatch path only. */
-		GString *kv = nde_kv_start();
-		nde_kv_add_int(kv, "blend", mode);
-		nde_capture_structural("layer.set_blend", NDE_SCOPE_LAYER,
-		                       target->item_id, nde_kv_end(kv), _("Set blend mode"));
-	}
-	return rc;
+	struct layer_prop_cmd c;
+	flis_prop_cmd_begin(&c, target, _("Layer blend mode"));
+	GString *kv = nde_kv_start();
+	nde_kv_add_int(kv, "blend", mode);
+	return flis_prop_cmd_finish(&c, flis_layer_set_blend_mode(target, mode),
+	                            "layer.set_blend", kv, _("Set blend mode"));
 }
 
 int process_flis_setopacity(int nb) {
@@ -18542,17 +18560,12 @@ int process_flis_setopacity(int nb) {
 		siril_log_error(_("flis_setopacity: opacity must be a float in [0.0, 1.0]\n"));
 		return CMD_ARG_ERROR;
 	}
-	flis_layer_props_t pre;
-	flis_layer_capture_props(target, &pre);
-	int rc = flis_prop_cmd_finish(target,
-			flis_layer_set_opacity(target, (gfloat)v), &pre, "flis_setopacity");
-	if (rc == CMD_OK) {
-		GString *kv = nde_kv_start();
-		nde_kv_add_float(kv, "opacity", (gfloat)v);
-		nde_capture_structural("layer.set_opacity", NDE_SCOPE_LAYER,
-		                       target->item_id, nde_kv_end(kv), _("Set opacity"));
-	}
-	return rc;
+	struct layer_prop_cmd c;
+	flis_prop_cmd_begin(&c, target, _("Layer opacity"));
+	GString *kv = nde_kv_start();
+	nde_kv_add_float(kv, "opacity", (gfloat)v);
+	return flis_prop_cmd_finish(&c, flis_layer_set_opacity(target, (gfloat)v),
+	                            "layer.set_opacity", kv, _("Set opacity"));
 }
 
 int process_flis_setvisible(int nb) {
@@ -18567,17 +18580,12 @@ int process_flis_setvisible(int nb) {
 		siril_log_error(_("flis_setvisible: expected on/off/true/false/1/0\n"));
 		return CMD_ARG_ERROR;
 	}
-	flis_layer_props_t pre;
-	flis_layer_capture_props(target, &pre);
-	int rc = flis_prop_cmd_finish(target,
-			flis_layer_set_visible(target, b), &pre, "flis_setvisible");
-	if (rc == CMD_OK) {
-		GString *kv = nde_kv_start();
-		nde_kv_add_bool(kv, "visible", b);
-		nde_capture_structural("layer.set_visible", NDE_SCOPE_LAYER,
-		                       target->item_id, nde_kv_end(kv), _("Set visibility"));
-	}
-	return rc;
+	struct layer_prop_cmd c;
+	flis_prop_cmd_begin(&c, target, _("Layer visibility"));
+	GString *kv = nde_kv_start();
+	nde_kv_add_bool(kv, "visible", b);
+	return flis_prop_cmd_finish(&c, flis_layer_set_visible(target, b),
+	                            "layer.set_visible", kv, _("Set visibility"));
 }
 
 int process_flis_setlocked(int nb) {
@@ -18592,10 +18600,9 @@ int process_flis_setlocked(int nb) {
 		siril_log_error(_("flis_setlocked: expected on/off/true/false/1/0\n"));
 		return CMD_ARG_ERROR;
 	}
-	flis_layer_props_t pre;
-	flis_layer_capture_props(target, &pre);
-	return flis_prop_cmd_finish(target,
-			flis_layer_set_locked(target, b), &pre, "flis_setlocked");
+	struct layer_prop_cmd c;
+	flis_prop_cmd_begin(&c, target, _("Layer locked"));
+	return flis_prop_cmd_finish(&c, flis_layer_set_locked(target, b), NULL, NULL, NULL);
 }
 
 int process_flis_settint(int nb) {
@@ -18608,18 +18615,12 @@ int process_flis_settint(int nb) {
 	if (!g_strcmp0(word[2], "-clear")) {
 		/* Use the primitive so the locked-layer check, tint reset and
 		 * modified stamp all apply — mirrors flis_layer_set_tint below. */
-		flis_layer_props_t pre_clear;
-		flis_layer_capture_props(target, &pre_clear);
-		int rc_clear = flis_prop_cmd_finish(target,
-				flis_layer_clear_tint(target), &pre_clear, "flis_settint");
-		if (rc_clear == CMD_OK) {
-			/* NDE provenance — tint is a recorded compositing property. */
-			GString *kv = nde_kv_start();
-			nde_kv_add_bool(kv, "tinted", FALSE);
-			nde_capture_structural("layer.set_tint", NDE_SCOPE_LAYER,
-			                       target->item_id, nde_kv_end(kv), _("Clear tint"));
-		}
-		return rc_clear;
+		struct layer_prop_cmd c;
+		flis_prop_cmd_begin(&c, target, _("Layer tint"));
+		GString *kv = nde_kv_start();
+		nde_kv_add_bool(kv, "tinted", FALSE);
+		return flis_prop_cmd_finish(&c, flis_layer_clear_tint(target),
+		                            "layer.set_tint", kv, _("Clear tint"));
 	}
 	if (nb < 5) {
 		siril_log_error(_("flis_settint: need three colour components (r g b) or -clear\n"));
@@ -18634,21 +18635,15 @@ int process_flis_settint(int nb) {
 		siril_log_error(_("flis_settint: r g b must each be floats in [0.0, 1.0]\n"));
 		return CMD_ARG_ERROR;
 	}
-	flis_layer_props_t pre;
-	flis_layer_capture_props(target, &pre);
-	int rc = flis_prop_cmd_finish(target,
-			flis_layer_set_tint(target, r, g, b), &pre, "flis_settint");
-	if (rc == CMD_OK) {
-		/* NDE provenance — tint is a recorded compositing property. */
-		GString *kv = nde_kv_start();
-		nde_kv_add_bool(kv, "tinted", TRUE);
-		nde_kv_add_double(kv, "r", r);
-		nde_kv_add_double(kv, "g", g);
-		nde_kv_add_double(kv, "b", b);
-		nde_capture_structural("layer.set_tint", NDE_SCOPE_LAYER,
-		                       target->item_id, nde_kv_end(kv), _("Set tint"));
-	}
-	return rc;
+	struct layer_prop_cmd c;
+	flis_prop_cmd_begin(&c, target, _("Layer tint"));
+	GString *kv = nde_kv_start();
+	nde_kv_add_bool(kv, "tinted", TRUE);
+	nde_kv_add_double(kv, "r", r);
+	nde_kv_add_double(kv, "g", g);
+	nde_kv_add_double(kv, "b", b);
+	return flis_prop_cmd_finish(&c, flis_layer_set_tint(target, r, g, b),
+	                            "layer.set_tint", kv, _("Set tint"));
 }
 
 int process_flis_group_info(int nb) {
@@ -18732,11 +18727,13 @@ int process_flis_layers_match(int nb) {
 	flis_stack_writer_lock();
 	/* Snapshot every affected layer for one-step undo. */
 	GSList *snap_target = subset ? subset : com.uniq->layers;
-	if (undo_save_flis_multi_layer(snap_target, _("Layers match"))) {
+	historic *undo = NULL;
+	if (undo_prepare_flis_layers(snap_target, snap_target, UNDO_PIXELS, _("Layers match"), &undo)) {
 		siril_log_warning(_("flis_layers_match: could not save undo state\n"));
 	}
 
 	int ret = flis_background_neutralise_layers(subset);
+	undo_conclude_layers(undo, ret);
 	flis_stack_writer_unlock();
 	if (owned_subset) g_slist_free(subset);
 
@@ -18831,17 +18828,19 @@ int process_flis_register_layers(int nb) {
 	if (!flis_register_check_selection(sel_req, ref, com.uniq->layers))
 		return CMD_SELECTION_ERROR;
 
-	/* Snapshot every layer for one-step undo (pixels change). */
-	if (undo_save_flis_multi_layer(com.uniq->layers, _("Register layers"))) {
-		siril_log_warning(_("flis_register_layers: could not save undo state\n"));
-	}
-
 	/* M-F12: direct mutation on the calling thread — same exclusive
 	 * discipline as the panel path (whose hook runs under the layer
 	 * worker's stack writer lock). */
 	flis_stack_writer_lock();
+	/* Snapshot every layer for one-step undo (pixels change). */
+	historic *undo = NULL;
+	if (undo_prepare_flis_layers(com.uniq->layers, com.uniq->layers,
+	                             UNDO_POSITION | UNDO_CANVAS, _("Register layers"), &undo)) {
+		siril_log_warning(_("flis_register_layers: could not save undo state\n"));
+	}
 	int ret = flis_register_layers(ref, NULL, method, sel_req, tx, interp, clamp,
 	                               method_id);
+	undo_conclude_layers(undo, ret);
 	flis_stack_writer_unlock();
 	if (ret) {
 		siril_log_error(_("flis_register_layers failed\n"));
@@ -18858,11 +18857,8 @@ int process_flis_register_layers(int nb) {
  * (com.uniq->canvas_w/h) and shift every layer's position to track
  * the change.  Layer pixel data is never touched.
  *
- * Each command snapshots every layer's props for one-step undo via
- * undo_save_flis_multi_layer_props (positions change, pixels don't,
- * so the props-only variant is sufficient).  The compound entry also
- * captures com.uniq->canvas_w/h, so undo restores the canvas
- * dimensions together with the layer positions.
+ * Each command snapshots the positions of all layers and the size of
+ * the canvas for one-step undo (flis_canvas_prepare_undo()).
  * ===================================================================== */
 
 int process_flis_canvas_resize(int nb) {
@@ -18909,12 +18905,12 @@ int process_flis_canvas_resize(int nb) {
 	/* M-F12: direct mutation on the calling thread — writer lock over
 	 * the undo snapshot and the canvas op together. */
 	flis_stack_writer_lock();
-	int undo_ret = undo_save_flis_multi_layer_props(com.uniq->layers, _("Resize canvas"));
-	if (undo_ret) {
+	historic *undo = NULL;
+	if (flis_canvas_prepare_undo(_("Resize canvas"), &undo)) {
 		siril_log_warning(_("flis_canvas_resize: could not save undo state\n"));
 	}
 	int canvas_ret = flis_canvas_resize((guint)w, (guint)h, dx, dy);
-	if (!canvas_ret && !undo_ret) flis_canvas_couple_undo();
+	flis_canvas_conclude_undo(undo, canvas_ret);
 	flis_stack_writer_unlock();
 	if (canvas_ret) return CMD_GENERIC_ERROR;
 	gui_iface.flis_invalidate_composite();
@@ -18939,12 +18935,12 @@ int process_flis_canvas_fit(int nb) {
 	/* M-F12: direct mutation on the calling thread — writer lock over
 	 * the undo snapshot and the canvas op together. */
 	flis_stack_writer_lock();
-	int undo_ret = undo_save_flis_multi_layer_props(com.uniq->layers, _("Fit canvas to layers"));
-	if (undo_ret) {
+	historic *undo = NULL;
+	if (flis_canvas_prepare_undo(_("Fit canvas to layers"), &undo)) {
 		siril_log_warning(_("flis_canvas_fit: could not save undo state\n"));
 	}
 	int canvas_ret = flis_canvas_fit_to_layers(include_invisible);
-	if (!canvas_ret && !undo_ret) flis_canvas_couple_undo();
+	flis_canvas_conclude_undo(undo, canvas_ret);
 	flis_stack_writer_unlock();
 	if (canvas_ret) return CMD_GENERIC_ERROR;
 	gui_iface.flis_invalidate_composite();
@@ -19017,12 +19013,12 @@ int process_flis_canvas_rotate(int nb) {
 	/* M-F12: direct mutation on the calling thread — writer lock over
 	 * the undo snapshot and the canvas op together. */
 	flis_stack_writer_lock();
-	int undo_ret = undo_save_flis_multi_layer_props(com.uniq->layers, _("Rotate canvas"));
-	if (undo_ret) {
+	historic *undo = NULL;
+	if (flis_canvas_prepare_undo(_("Rotate canvas"), &undo)) {
 		siril_log_warning(_("flis_canvas_rotate: could not save undo state\n"));
 	}
 	int canvas_ret = flis_canvas_rotate(angle);
-	if (!canvas_ret && !undo_ret) flis_canvas_couple_undo();
+	flis_canvas_conclude_undo(undo, canvas_ret);
 	flis_stack_writer_unlock();
 	if (canvas_ret) return CMD_GENERIC_ERROR;
 	gui_iface.flis_invalidate_composite();
@@ -19039,12 +19035,12 @@ int process_flis_canvas_mirrorx(int nb) {
 	/* M-F12: direct mutation on the calling thread — writer lock over
 	 * the undo snapshot and the canvas op together. */
 	flis_stack_writer_lock();
-	int undo_ret = undo_save_flis_multi_layer_props(com.uniq->layers, _("Mirror canvas X"));
-	if (undo_ret) {
+	historic *undo = NULL;
+	if (flis_canvas_prepare_undo(_("Mirror canvas X"), &undo)) {
 		siril_log_warning(_("flis_canvas_mirrorx: could not save undo state\n"));
 	}
 	int canvas_ret = flis_canvas_mirrorx();
-	if (!canvas_ret && !undo_ret) flis_canvas_couple_undo();
+	flis_canvas_conclude_undo(undo, canvas_ret);
 	flis_stack_writer_unlock();
 	if (canvas_ret) return CMD_GENERIC_ERROR;
 	gui_iface.flis_invalidate_composite();
@@ -19061,12 +19057,12 @@ int process_flis_canvas_mirrory(int nb) {
 	/* M-F12: direct mutation on the calling thread — writer lock over
 	 * the undo snapshot and the canvas op together. */
 	flis_stack_writer_lock();
-	int undo_ret = undo_save_flis_multi_layer_props(com.uniq->layers, _("Mirror canvas Y"));
-	if (undo_ret) {
+	historic *undo = NULL;
+	if (flis_canvas_prepare_undo(_("Mirror canvas Y"), &undo)) {
 		siril_log_warning(_("flis_canvas_mirrory: could not save undo state\n"));
 	}
 	int canvas_ret = flis_canvas_mirrory();
-	if (!canvas_ret && !undo_ret) flis_canvas_couple_undo();
+	flis_canvas_conclude_undo(undo, canvas_ret);
 	flis_stack_writer_unlock();
 	if (canvas_ret) return CMD_GENERIC_ERROR;
 	gui_iface.flis_invalidate_composite();

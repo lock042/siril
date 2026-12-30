@@ -5130,14 +5130,15 @@ class SirilInterface:
     def undo(self):
         """
         Undoes the last operation, if there is an undo history available.
+
+        Raises:
+            SirilError: if it is refused, because an operation is running or a
+            step of the edit history is being edited.
         """
 
         try:
-            retval = self._execute_command(_Command.UNDO, None)
-            if retval == True or retval is None: # None covers the headless case
-                return True
-            else:
-                raise SirilError(f"Error in undo(): {e}") from e
+            self._execute_command(_Command.UNDO, None, timeout=60)
+            return True
 
         except Exception as e:
             raise SirilError(f"Error in undo(): {e}") from e
@@ -5146,14 +5147,15 @@ class SirilInterface:
         """
         Redoes the last undone operation, if there is an undo history and
         an undone operation available to be redone.
+
+        Raises:
+            SirilError: if it is refused, because an operation is running or a
+            step of the edit history is being edited.
         """
 
         try:
-            retval = self._execute_command(_Command.REDO, None)
-            if retval == True or retval is None: # None covers the headless case
-                return True
-            else:
-                raise SirilError(f"Error in redo(): {e}") from e
+            self._execute_command(_Command.REDO, None, timeout=60)
+            return True
 
         except Exception as e:
             raise SirilError(f"Error in redo(): {e}") from e
@@ -5164,10 +5166,8 @@ class SirilInterface:
         """
 
         try:
-            if self._execute_command(_Command.CLEAR_UNDO_HISTORY, None):
-                return True
-            else:
-                raise SirilError(f"Error in clear_undo_history(): {e}") from e
+            self._execute_command(_Command.CLEAR_UNDO_HISTORY, None)
+            return True
 
         except Exception as e:
             raise SirilError(f"Error in clear_undo_history(): {e}") from e

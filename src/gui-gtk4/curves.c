@@ -480,7 +480,7 @@ static void curves_rebuild_from_stages() {
 	if (!original_fit_copy) return;
 
 	set_cursor_waiting(TRUE);
-	copyfits(original_fit_copy, gfit, CP_ALLOC | CP_FORMAT | CP_COPYA, 0);
+	copyfits(original_fit_copy, gfit, CP_COPYA, -1);
 	for (GList *l = stage_stack; l; l = l->next)
 		apply_snapshot_to_fit(gfit, (curve_state_snapshot *) l->data);
 
@@ -1307,6 +1307,24 @@ static void clear_display_histogram() {
 	}
 }
 
+/* The image to go back to, with all that an undo state has of it */
+static void curves_keep_original(void) {
+	if (original_fit_copy)
+		clearfits(original_fit_copy);
+	else
+		original_fit_copy = calloc(1, sizeof(fits));
+	copyfits(gfit, original_fit_copy, CP_ALLOC | CP_FORMAT | CP_COPYA | CP_COPYMASK, -1);
+	copy_fits_metadata(gfit, original_fit_copy);
+}
+
+/* The curves and the profile assigned for them are part of the image now */
+static void curves_applied(void) {
+	siril_preview_settle();
+	single_image_stretch_applied = TRUE;
+	siril_preview_set_provisional_icc(FALSE);
+	curves_icc_changed();
+}
+
 static void curves_startup() {
 	curves_started = TRUE;
 	preview_is_complete = FALSE;
@@ -1317,8 +1335,7 @@ static void curves_startup() {
 
 	// Save a copy of the original image for stage-stack undo (only at first open)
 	if (!original_fit_copy) {
-		original_fit_copy = calloc(1, sizeof(fits));
-		copyfits(gfit, original_fit_copy, CP_ALLOC | CP_FORMAT | CP_COPYA, 0);
+		curves_keep_original();
 		free_stage_stack();
 	}
 
@@ -1373,6 +1390,7 @@ static void curves_close(gboolean update_image_if_needed, gboolean revert_icc_pr
 		notify_gfit_data_modified();
 		gfit_modified_update_gui();
 	}
+	siril_preview_set_provisional_icc(FALSE);
 	if (revert_icc_profile && !single_image_stretch_applied) {
 		current_image_set_icc_profile(original_icc
 			? copyICCProfile(original_icc) : NULL);
@@ -1493,7 +1511,7 @@ gboolean curve_apply_idle(gpointer p) {
 	stop_processing_thread();
 	curves_applying = FALSE;
 	if (args->retval == 0) {
-		single_image_stretch_applied = TRUE;
+		siril_preview_settle();
 		gfit_modified_update_gui();
 
 		copy_gfit_to_backup();
@@ -1522,12 +1540,11 @@ gboolean curve_apply_idle(gpointer p) {
 				undo_tag_top_nde_record_range(first_rid, last_rid);
 			g_free(summary);
 		}
+		curves_applied();
 
 		// Full commit: reset stage stack and update the original reference
 		free_stage_stack();
-		if (original_fit_copy) { clearfits(original_fit_copy); free(original_fit_copy); original_fit_copy = NULL; }
-		original_fit_copy = calloc(1, sizeof(fits));
-		copyfits(gfit, original_fit_copy, CP_ALLOC | CP_FORMAT | CP_COPYA, 0);
+		curves_keep_original();
 
 		refresh_display_histogram_from_fit();
 
@@ -1650,9 +1667,7 @@ void update_gfit_curves_histogram_if_needed() {
  * next Apply or stage rebuild would restore the pixels of the previous one. */
 static void curves_take_reference() {
 	free_stage_stack();
-	if (original_fit_copy) { clearfits(original_fit_copy); free(original_fit_copy); }
-	original_fit_copy = calloc(1, sizeof(fits));
-	copyfits(gfit, original_fit_copy, CP_ALLOC | CP_FORMAT | CP_COPYA, 0);
+	curves_keep_original();
 	update_stage_buttons();
 }
 
@@ -2031,7 +2046,7 @@ void on_curves_apply_button_clicked(GtkButton *button, gpointer user_data) {
 
 			clear_backup();
 			clear_display_histogram();
-			single_image_stretch_applied = TRUE;
+			curves_applied();
 			// Full commit: reset stage stack and let curves_startup() save the new original
 			free_stage_stack();
 			if (original_fit_copy) { clearfits(original_fit_copy); free(original_fit_copy); original_fit_copy = NULL; }
@@ -2176,6 +2191,7 @@ void toggle_curves_window_visibility() {
 		} else {
 			if (original_icc) { cmsCloseProfile(original_icc); original_icc = NULL; }
 		}
+		siril_preview_set_provisional_icc(!original_icc && current_icc_profile());
 		reset_cursors_and_values(TRUE);
 		setup_curve_dialog();
 		if (gui.rendering_mode == LINEAR_DISPLAY) setup_stretch_sliders();
