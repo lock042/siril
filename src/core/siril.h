@@ -552,6 +552,8 @@ typedef struct {
 				// bound to `fit` / gfit.  0 when no FLIS loaded.
 	gint next_item_id;	// next ITEM_ID to assign to a new layer/group.
 				// Initialised to 1; never reused.
+	struct flis_kept *flis_kept;	// what the file has that is not known here, to
+				// save it again (image_format_flis.c), or NULL
 
 	/* ---- Channel count of the active layer --------------------------- */
 	int chans;		// channels in the active layer: 1 for mono,

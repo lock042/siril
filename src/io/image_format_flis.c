@@ -277,6 +277,55 @@ typedef struct {
     gint    group_id;
 } flis_meta_row_t;
 
+/* What the opened file has that this version does not know, to write it again
+ * (specification 4.4, 8 and 12), and what could not be read from it. */
+struct flis_kept {
+    fitsfile   *hdus;       /* in memory: an empty primary HDU, then the HDUs in their order */
+    int         nb_hdus;    /* without the primary one */
+    GArray     *rows;       /* flis_meta_row_t of items of unknown type; hdu_index counts in hdus, from 1 */
+    GHashTable *mask_meta;  /* METADATA of the masks, by their ITEM_ID */
+    GString    *lost;       /* names of what is missing, or NULL */
+    gchar      *lost_from;  /* and the file it is missing in */
+};
+
+static void kept_free(struct flis_kept *kept) {
+    if (!kept) return;
+    int status = 0;
+    if (kept->hdus)
+        fits_close_file(kept->hdus, &status);
+    for (guint i = 0; i < kept->rows->len; i++)
+        g_free(g_array_index(kept->rows, flis_meta_row_t, i).metadata);
+    g_array_free(kept->rows, TRUE);
+    g_hash_table_destroy(kept->mask_meta);
+    if (kept->lost)
+        g_string_free(kept->lost, TRUE);
+    g_free(kept->lost_from);
+    g_free(kept);
+}
+
+static struct flis_kept *kept_new(void) {
+    struct flis_kept *kept = g_new0(struct flis_kept, 1);
+    kept->rows = g_array_new(FALSE, FALSE, sizeof(flis_meta_row_t));
+    kept->mask_meta = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
+    return kept;
+}
+
+/* Copy @fptr's current HDU as it is.  Returns its place in kept->hdus, 0 on error. */
+static int kept_add_hdu(struct flis_kept *kept, fitsfile *fptr) {
+    int status = 0;
+    if (!kept->hdus) {
+        fits_create_file(&kept->hdus, "mem://", &status);
+        fits_create_img(kept->hdus, BYTE_IMG, 0, NULL, &status);
+    }
+    if (!status)
+        fits_copy_hdu(fptr, kept->hdus, 0, &status);
+    if (status) {
+        report_fits_error(status);
+        return 0;
+    }
+    return ++kept->nb_hdus;
+}
+
 /* ===================================================================== */
 /* Blend mode string conversion                                          */
 /* ===================================================================== */
@@ -361,9 +410,17 @@ static gchar *build_metadata_string(const flis_layer_t *layer) {
     return g_string_free(s, FALSE);
 }
 
+static void add_unknown_metadata(GString **unknown, const char *key, const char *value) {
+    if (!*unknown) *unknown = g_string_new(NULL);
+    if ((*unknown)->len) g_string_append_c(*unknown, ';');
+    g_string_append(*unknown, key);
+    if (value)
+        g_string_append_printf(*unknown, "=%s", value);
+}
+
 /*
  * Parse a METADATA string into the relevant fields of a flis_layer_t.
- * Unknown keys are silently ignored (per spec Section 8).
+ * Unknown entries are kept (per spec Section 8).
  */
 static void parse_metadata_string(const char *meta, flis_layer_t *layer) {
     if (!meta || meta[0] == '\0')
@@ -377,7 +434,11 @@ static void parse_metadata_string(const char *meta, flis_layer_t *layer) {
     for (int i = 0; pairs[i]; i++) {
         if (!pairs[i][0]) continue;  /* skip empty fragment (trailing ;) */
         gchar **kv = g_strsplit(pairs[i], "=", 2);
-        if (!kv[0] || !kv[1]) { g_strfreev(kv); continue; }
+        if (!kv[1]) {   /* not a pair: kept as it is */
+            add_unknown_metadata(&unknown, pairs[i], NULL);
+            g_strfreev(kv);
+            continue;
+        }
 
         const char *k = g_strstrip(kv[0]);
         const char *v = g_strstrip(kv[1]);
@@ -400,9 +461,7 @@ static void parse_metadata_string(const char *meta, flis_layer_t *layer) {
             }
         } else {
             /* Unrecognised key — preserve verbatim for re-emit on save. */
-            if (!unknown) unknown = g_string_new(NULL);
-            if (unknown->len) g_string_append_c(unknown, ';');
-            g_string_append_printf(unknown, "%s=%s", k, v);
+            add_unknown_metadata(&unknown, k, v);
         }
         g_strfreev(kv);
     }
@@ -425,7 +484,11 @@ static void parse_group_metadata_string(const char *meta, flis_group_t *group) {
     for (int i = 0; pairs[i]; i++) {
         if (!pairs[i][0]) continue;
         gchar **kv = g_strsplit(pairs[i], "=", 2);
-        if (!kv[0] || !kv[1]) { g_strfreev(kv); continue; }
+        if (!kv[1]) {   /* not a pair: kept as it is */
+            add_unknown_metadata(&unknown, pairs[i], NULL);
+            g_strfreev(kv);
+            continue;
+        }
         const char *k = g_strstrip(kv[0]);
         const char *v = g_strstrip(kv[1]);
 
@@ -438,9 +501,7 @@ static void parse_group_metadata_string(const char *meta, flis_group_t *group) {
             g_free(group->modified);
             group->modified = g_strdup(v);
         } else {
-            if (!unknown) unknown = g_string_new(NULL);
-            if (unknown->len) g_string_append_c(unknown, ';');
-            g_string_append_printf(unknown, "%s=%s", k, v);
+            add_unknown_metadata(&unknown, k, v);
         }
         g_strfreev(kv);
     }
@@ -685,6 +746,9 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
     /* Also count group rows */
     if (com.uniq && com.uniq->groups)
         nrows += (int)g_slist_length(com.uniq->groups);
+    const struct flis_kept *kept = com.uniq ? com.uniq->flis_kept : NULL;
+    if (kept)
+        nrows += (int)kept->rows->len;
 
     /* Create the binary table — cast away const for cfitsio API */
     if (fits_create_tbl(fptr, BINARY_TBL, nrows, FLIS_META_NCOLS,
@@ -770,7 +834,8 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             fits_write_col(fptr, TLOGICAL, COL_VISIBLE,     row, 1, 1, &vis,             &status);
             fits_write_col(fptr, TINT,     COL_POSITION_X,  row, 1, 1, &px,              &status);
             fits_write_col(fptr, TINT,     COL_POSITION_Y,  row, 1, 1, &py,              &status);
-            fits_write_col(fptr, TSTRING,  COL_METADATA,    row, 1, 1, &empty,           &status);
+            const char *meta = kept ? g_hash_table_lookup(kept->mask_meta, GINT_TO_POINTER(id)) : NULL;
+            fits_write_col(fptr, TSTRING,  COL_METADATA,    row, 1, 1, meta ? &meta : &empty, &status);
             {
                 gint gid = 0;
                 fits_write_col(fptr, TINT, COL_GROUP_ID, row, 1, 1, &gid, &status);
@@ -804,7 +869,8 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             fits_write_col(fptr, TLOGICAL, COL_VISIBLE,     row, 1, 1, &vis,             &status);
             fits_write_col(fptr, TINT,     COL_POSITION_X,  row, 1, 1, &px,              &status);
             fits_write_col(fptr, TINT,     COL_POSITION_Y,  row, 1, 1, &py,              &status);
-            fits_write_col(fptr, TSTRING,  COL_METADATA,    row, 1, 1, &empty,           &status);
+            const char *meta = kept ? g_hash_table_lookup(kept->mask_meta, GINT_TO_POINTER(id)) : NULL;
+            fits_write_col(fptr, TSTRING,  COL_METADATA,    row, 1, 1, meta ? &meta : &empty, &status);
             {
                 gint gid = 0;
                 fits_write_col(fptr, TINT, COL_GROUP_ID, row, 1, 1, &gid, &status);
@@ -864,6 +930,30 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             if (status) { report_fits_error(status); return 1; }
             row++;
         }
+    }
+
+    /* Items of a type that is not known here, whose HDUs follow the others */
+    for (guint i = 0; kept && i < kept->rows->len; i++, row++) {
+        flis_meta_row_t *r = &g_array_index(kept->rows, flis_meta_row_t, i);
+        gint idx = r->hdu_index ? next_hdu - 1 + r->hdu_index : 0;
+        int vis = r->visible ? 1 : 0;
+        const char *type = r->item_type, *name = r->layer_name, *model = r->color_mdl;
+        const char *blend = r->blend_mode, *meta = r->metadata ? r->metadata : "";
+        fits_write_col(fptr, TINT,     COL_ITEM_ID,     row, 1, 1, &r->item_id,     &status);
+        fits_write_col(fptr, TSTRING,  COL_ITEM_TYPE,   row, 1, 1, &type,           &status);
+        fits_write_col(fptr, TINT,     COL_HDU_INDEX,   row, 1, 1, &idx,            &status);
+        fits_write_col(fptr, TINT,     COL_PARENT_ID,   row, 1, 1, &r->parent_id,   &status);
+        fits_write_col(fptr, TINT,     COL_LAYER_ORDER, row, 1, 1, &r->layer_order, &status);
+        fits_write_col(fptr, TSTRING,  COL_LAYER_NAME,  row, 1, 1, &name,           &status);
+        fits_write_col(fptr, TSTRING,  COL_COLOR_MDL,   row, 1, 1, &model,          &status);
+        fits_write_col(fptr, TSTRING,  COL_BLEND_MODE,  row, 1, 1, &blend,          &status);
+        fits_write_col(fptr, TFLOAT,   COL_OPACITY,     row, 1, 1, &r->opacity,     &status);
+        fits_write_col(fptr, TLOGICAL, COL_VISIBLE,     row, 1, 1, &vis,            &status);
+        fits_write_col(fptr, TINT,     COL_POSITION_X,  row, 1, 1, &r->position_x,  &status);
+        fits_write_col(fptr, TINT,     COL_POSITION_Y,  row, 1, 1, &r->position_y,  &status);
+        fits_write_col(fptr, TSTRING,  COL_METADATA,    row, 1, 1, &meta,           &status);
+        fits_write_col(fptr, TINT,     COL_GROUP_ID,    row, 1, 1, &r->group_id,    &status);
+        if (status) { report_fits_error(status); return 1; }
     }
 
     return 0;
@@ -1221,7 +1311,7 @@ typedef struct {
 } hdu_info;
 
 /* The FLIS_ID and the role of every HDU, the first at index 1 */
-static hdu_info *scan_hdus(fitsfile *fptr, int nhdus) {
+static hdu_info *scan_hdus(fitsfile *fptr, int nhdus, gboolean has_icc) {
     static const char *own[] = { "FLIS_META", "FLIS_HIST", "FLIS_NDE_CAT",
                                  "NDE_BASE", "NDE_CKPT", "NDE_MASK", "ICCProfile" };
     hdu_info *map = g_new0(hdu_info, nhdus + 1);
@@ -1239,7 +1329,7 @@ static hdu_info *scan_hdus(fitsfile *fptr, int nhdus) {
             fits_read_key(fptr, TSTRING, "EXTNAME", kind, NULL, &status);
             status = 0;
         }
-        for (int i = 0; i < G_N_ELEMENTS(own); i++)
+        for (int i = 0; i < G_N_ELEMENTS(own) - !has_icc; i++)
             if (!g_ascii_strcasecmp(kind, own[i]))
                 map[h].role = HDU_OWN;
         /* the last FLIS_ID counts, see read_pixhash() */
@@ -1427,6 +1517,7 @@ static layermask_t *load_mask_from_hdu(fitsfile *fptr, pixel_readers *readers, i
     fits_get_img_param(fptr, 2, &bitpix, &naxis, naxes, &status);
     if (status || naxis != 2) {
         report_fits_error(status);
+        status = 0;
         fits_movabs_hdu(fptr, orig_hdu, NULL, &status);
         return NULL;
     }
@@ -1690,6 +1781,8 @@ void flis_layer_free(flis_layer_t *layer) {
 
 void flis_free_layers(single *uniq) {
     if (!uniq) return;
+    kept_free(uniq->flis_kept);
+    uniq->flis_kept = NULL;
     /* Detach gfit before the stack goes.  Every OTHER path that frees a layer
      * — flis_layer_remove, flis_merge_down_layer, flis_flatten — retargets
      * gfit at a surviving layer first, which is the contract flis_retire_fits
@@ -3330,6 +3423,17 @@ int save_flis(const gchar *filename) {
         }
     }
 
+    const struct flis_kept *kept = com.uniq->flis_kept;
+    for (int i = 1; kept && saved_ok && i <= kept->nb_hdus; i++) {
+        status = 0;
+        fits_movabs_hdu(kept->hdus, i + 1, NULL, &status);
+        if (fits_copy_hdu(kept->hdus, fptr, 0, &status)) {
+            report_fits_error(status);
+            siril_log_error(_("FLIS: failed writing the data of another program that the file had\n"));
+            saved_ok = 0;
+        }
+    }
+
     /* FLIS_HIST rides after the data HDUs (located by EXTNAME on load).  The
      * primary HDU already advertises FLISNDE=T, and a history without its
      * baselines / checkpoints is not replayable, so a failure in any of
@@ -3598,11 +3702,13 @@ int load_flis(const gchar *filename) {
      * ---------------------------------------------------------------- */
 
     /* FLIS_ID links an item to its HDU, not HDU_INDEX (specification 4.3) */
-    hdu_info *hdu_map = scan_hdus(fptr, nhdus);
+    hdu_info *hdu_map = scan_hdus(fptr, nhdus, icc_present);
     for (long r = 0; r < nrows; r++) {
         if (g_ascii_strcasecmp(meta_rows[r].item_type, FLIS_TYPE_GROUP))
             meta_rows[r].hdu_index = find_item_hdu(hdu_map, nhdus, &meta_rows[r]);
     }
+
+    struct flis_kept *kept = kept_new();
 
     /* Map from item_id -> flis_layer_t* for parent lookup */
     GHashTable *id_map = g_hash_table_new(g_direct_hash, g_direct_equal);
@@ -3718,6 +3824,9 @@ int load_flis(const gchar *filename) {
          * flis_layer_set_lmask() here. */
         if (is_lmask) {
             layermask_t *lm = load_mask_from_hdu(fptr, &readers, row->hdu_index, FALSE);
+            if (!lm)
+                siril_log_warning(_("FLIS: failed to load layer mask '%s' (HDU %d), skipping\n"),
+                                  row->layer_name, row->hdu_index);
             if (lm && parent->fit &&
                 (lm->w != (size_t)parent->fit->rx ||
                  lm->h != (size_t)parent->fit->ry)) {
@@ -3737,10 +3846,14 @@ int load_flis(const gchar *filename) {
                  * and would push next_item_id past 10000 for nothing.  Left
                  * at 0 it is renumbered on the next save. */
                 parent->lmask_item_id =
-                    (row->item_id == parent->item_id + 10000) ? 0 : row->item_id;
+                    (row->item_id == parent->item_id + 10000 && !row->metadata[0]) ? 0 : row->item_id;
+                g_hash_table_insert(kept->mask_meta, GINT_TO_POINTER(row->item_id), g_strdup(row->metadata));
             }
         } else { /* MASK — processing mask, float */
             layermask_t *pm = load_mask_from_hdu(fptr, &readers, row->hdu_index, TRUE);
+            if (!pm)
+                siril_log_warning(_("FLIS: failed to load processing mask '%s' (HDU %d), skipping\n"),
+                                  row->layer_name, row->hdu_index);
             if (pm && parent->fit &&
                 (pm->w != (size_t)parent->fit->rx ||
                  pm->h != (size_t)parent->fit->ry)) {
@@ -3764,7 +3877,8 @@ int load_flis(const gchar *filename) {
                     pm->data             = NULL; /* transfer ownership */
                     parent->fit->mask    = siril_mask;
                     parent->pmask_item_id =
-                        (row->item_id == parent->item_id + 20000) ? 0 : row->item_id;
+                        (row->item_id == parent->item_id + 20000 && !row->metadata[0]) ? 0 : row->item_id;
+                    g_hash_table_insert(kept->mask_meta, GINT_TO_POINTER(row->item_id), g_strdup(row->metadata));
                 }
                 parent->fit->mask_active = read_mask_act_from_hdu(fptr, row->hdu_index);
                 layermask_free(pm);
@@ -3773,6 +3887,43 @@ int load_flis(const gchar *filename) {
             }
         }
     }
+
+    /* Whatever else is in the file is written again as it is */
+    gint kept_max_id = 0;
+    int *kept_at = g_new0(int, nhdus + 1);
+    for (long r = 0; r < nrows; r++) {
+        const char *type = meta_rows[r].item_type;
+        if (meta_rows[r].hdu_index && g_ascii_strcasecmp(type, FLIS_TYPE_LAYER)
+                && g_ascii_strcasecmp(type, FLIS_TYPE_LMASK) && g_ascii_strcasecmp(type, FLIS_TYPE_MASK)
+                && g_ascii_strcasecmp(type, FLIS_TYPE_GROUP))
+            hdu_map[meta_rows[r].hdu_index].used = FALSE;
+    }
+    for (int h = 2; h <= nhdus; h++) {
+        if (hdu_map[h].role != HDU_OTHER || hdu_map[h].used)
+            continue;
+        status = 0;
+        if (!fits_movabs_hdu(fptr, h, NULL, &status))
+            kept_at[h] = kept_add_hdu(kept, fptr);
+        if (!kept_at[h])
+            siril_log_warning(_("FLIS: HDU %d is not of a known type and could not be read, it will be missing in a file saved from this image\n"), h);
+        else if (hdu_map[h].has_id)
+            kept_max_id = MAX(kept_max_id, hdu_map[h].flis_id);
+    }
+    status = 0;
+    for (long r = 0; r < nrows; r++) {
+        flis_meta_row_t *row = &meta_rows[r];
+        if (!g_ascii_strcasecmp(row->item_type, FLIS_TYPE_LAYER) || !g_ascii_strcasecmp(row->item_type, FLIS_TYPE_GROUP)
+                || !g_ascii_strcasecmp(row->item_type, FLIS_TYPE_LMASK) || !g_ascii_strcasecmp(row->item_type, FLIS_TYPE_MASK))
+            continue;
+        siril_log_message(_("FLIS: '%s' is of the unknown type %s, it is not shown but kept in the file\n"),
+                          row->layer_name, row->item_type);
+        flis_meta_row_t copy = *row;
+        row->metadata = NULL;
+        copy.hdu_index = kept_at[row->hdu_index];
+        g_array_append_val(kept->rows, copy);
+        kept_max_id = MAX(kept_max_id, row->item_id);
+    }
+    g_free(kept_at);
 
     g_hash_table_destroy(id_map);
     g_free(hdu_map);
@@ -3788,6 +3939,7 @@ int load_flis(const gchar *filename) {
         /* Group rows may have parsed even though every layer HDU
          * failed — free them or they leak on this path. */
         g_slist_free_full(groups, (GDestroyNotify)flis_group_free);
+        kept_free(kept);
         nde_history_free(nde_hist);
         if (nde_baselines) g_ptr_array_unref(nde_baselines);
         if (nde_ckpts) g_ptr_array_unref(nde_ckpts);
@@ -3812,6 +3964,7 @@ int load_flis(const gchar *filename) {
     com.uniq->file_is_flis = TRUE;
     com.uniq->layers    = layers;
     com.uniq->groups    = groups;
+    com.uniq->flis_kept = kept;
     /* What each layer looks like now is where its history starts, unless
      * the history loaded below says otherwise (nde_compositing.h). */
     for (GSList *l = layers; l; l = l->next)
@@ -3834,7 +3987,7 @@ int load_flis(const gchar *filename) {
     }
 
     /* Find the highest item_id to seed next_item_id */
-    gint max_id = 0;
+    gint max_id = kept_max_id;
     for (GSList *l = layers; l; l = l->next) {
         flis_layer_t *lay = (flis_layer_t *)l->data;
         if (lay->item_id > max_id) max_id = lay->item_id;
