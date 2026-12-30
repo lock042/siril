@@ -287,6 +287,20 @@ static int copy_header_from_hdu(fitsfile *fptr, char **header, int *strsize, int
 	return 0;
 }
 
+/* we need to test if text is utf8
+ * indeed some header are not.
+ *
+ */
+static char *make_header_valid(char *header) {
+	if (header && !g_utf8_validate(header, -1, NULL)) {
+		gchar *str = g_utf8_make_valid(header, -1);
+		free(header);
+		header = strdup(str);
+		g_free(str);
+	}
+	return header;
+}
+
 /* copy the complete header in a heap-allocated string */
 char *copy_header(fits *fit) {
 	int strsize, strlength;
@@ -334,17 +348,7 @@ char *copy_header(fits *fit) {
 	if (!header)
 		return NULL;
 
-	/* we need to test if text is utf8
-	 * indeed some header are not.
-	 *
-	 */
-	if (!g_utf8_validate(header, -1, NULL)) {
-		gchar *str = g_utf8_make_valid(header, -1);
-		free(header);
-		header = strdup(str);
-		g_free(str);
-	}
-	return header;
+	return make_header_valid(header);
 }
 
 /***** data reading and transformation ******/
@@ -1060,7 +1064,17 @@ void update_fits_header(fits *fit) {
 	save_fits_header(&tmpfit);
 	if (fit->header)
 		free(fit->header);
-	fit->header = copy_header(&tmpfit);
+	/* copy_header() and closing would make room for all the pixels: read the
+	 * only HDU, then say that it has none */
+	int strsize = 1620, strlength = 0;
+	fit->header = malloc(strsize);
+	if (!fit->header)
+		PRINT_ALLOC_ERR;
+	else if (copy_header_from_hdu(fptr, &fit->header, &strsize, &strlength))
+		fit->header = NULL;
+	fit->header = make_header_valid(fit->header);
+	int naxis = 0;
+	fits_update_key(fptr, TINT, "NAXIS", &naxis, NULL, &status);
 	fits_close_file(fptr, &status);
 	clearfits(&tmpfit);
 	free(memptr);

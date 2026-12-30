@@ -111,6 +111,7 @@ siril-1.5.0
 * Fixed a possible crash and wrong values in HISTORY with the ght, invght, modasinh, invmodasinh and linstretch commands
 * Fixed the asinh and satu commands sometimes reporting a failure after a success
 * Fixed masks needing the time and the memory of a copy of the whole image
+* Fixed each operation allocating memory for a second image to update the header
 * Fixed the epf command aborting Siril with its default parameters, and duplicate lines in HISTORY after some commands
 * Fixed a crash when using a mask with an operation that changes a 16-bit image to 32 bits, like fmul
 * Fixed operations with a mask decreasing 16-bit pixels by 1, even fully protected ones
