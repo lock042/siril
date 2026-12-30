@@ -556,98 +556,143 @@ static void parse_group_metadata_string(const char *meta, flis_group_t *group) {
 /* Thumbnail generation                                                  */
 /* ===================================================================== */
 
+/* @lay as it is seen on a canvas of @cw x @ch reduced to @tw x @th: an image of
+ * that size, empty where the layer is not.  Its pixels are picked, not averaged.
+ * Free with preview_layer_free(). */
+static flis_layer_t *preview_layer(const flis_layer_t *lay, long cw, long ch, long tw, long th) {
+    const fits *f = lay->fit;
+    const int planes = f->naxes[2] >= 3 ? 3 : 1;
+    const size_t npix = (size_t)f->rx * f->ry, n = (size_t)tw * th;
+    const layermask_t *lm = lay->lmask_active ? lay->lmask : NULL;
+    if (lm && (!lm->data || lm->w != f->rx || lm->h != f->ry))
+        lm = NULL;
+
+    flis_layer_t *out = g_new0(flis_layer_t, 1);
+    out->fit = calloc(1, sizeof(fits));
+    out->fit->fdata = calloc(n * planes, sizeof(float));
+    if (lm) {
+        out->lmask = calloc(1, sizeof(layermask_t));
+        *out->lmask = (layermask_t){ .w = tw, .h = th, .bitpix = 32, .data = calloc(n, sizeof(float)) };
+    }
+    if (!out->fit->fdata || (lm && !out->lmask->data)) {
+        PRINT_ALLOC_ERR;
+        out->visible = FALSE;
+        return out;
+    }
+    fits *small = out->fit;
+    small->type = DATA_FLOAT;
+    small->bitpix = small->orig_bitpix = FLOAT_IMG;
+    small->naxis = planes == 3 ? 3 : 2;
+    small->rx = small->naxes[0] = tw;
+    small->ry = small->naxes[1] = th;
+    small->naxes[2] = planes;
+    for (int c = 0; c < 3; c++)
+        small->fpdata[c] = small->fdata + (planes == 3 ? c * n : 0);
+    out->visible      = TRUE;
+    out->opacity      = lay->opacity;
+    out->blend_mode   = lay->blend_mode;
+    out->group_id     = lay->group_id;
+    out->has_tint     = lay->has_tint;
+    out->layer_tint   = lay->layer_tint;
+    out->lmask_active = lm != NULL;
+
+    /* the rows of the images go up, position_y goes down from the top */
+    const long y0 = ch - lay->position_y - (long)f->ry;
+    for (long y = 0; y < th; y++) {
+        const long ly = (long)((y + 0.5) * ch / th) - y0;
+        if (ly < 0 || ly >= f->ry)
+            continue;
+        for (long x = 0; x < tw; x++) {
+            const long lx = (long)((x + 0.5) * cw / tw) - lay->position_x;
+            if (lx < 0 || lx >= f->rx)
+                continue;
+            const size_t from = (size_t)ly * f->rx + lx, to = (size_t)y * tw + x;
+            for (int c = 0; c < planes; c++)
+                small->fdata[c * n + to] = f->type == DATA_FLOAT ? f->fdata[c * npix + from]
+                                                                 : f->data[c * npix + from] * INV_USHRT_MAX_SINGLE;
+            if (lm)
+                ((float *)out->lmask->data)[to] =
+                        lm->bitpix == 32 ? ((const float *)lm->data)[from] :
+                        lm->bitpix == 16 ? ((const uint16_t *)lm->data)[from] * INV_USHRT_MAX_SINGLE :
+                                           ((const uint8_t *)lm->data)[from] * INV_UCHAR_MAX_SINGLE;
+        }
+    }
+    return out;
+}
+
+static void preview_layer_free(gpointer p) {
+    flis_layer_t *lay = p;
+    layermask_free(lay->lmask);
+    free(lay->fit->fdata);
+    free(lay->fit);
+    g_free(lay);
+}
+
 /*
- * Generate an 8-bit RGB or greyscale thumbnail from the base layer.
+ * Generate the 8-bit preview: the visible layers on the canvas, reduced to at
+ * most FLIS_THUMBNAIL_MAX pixels and stretched from the darkest to the
+ * brightest value.  The layers are reduced before they are composited, which
+ * takes little time and memory.  Written bottom-to-top (FITS convention) so
+ * that FITS viewers display it correctly.
  *
- * A proper composite thumbnail (all visible layers, layer masks applied)
- * requires a compositor that does not yet exist.  For now we use the base
- * layer as the thumbnail source.  The thumbnail is written bottom-to-top
- * (FITS convention) so that FITS viewers display it correctly.
- *
- * @fit:       source layer (base layer, lowest layer_order)
- * @out_w:     populated with thumbnail width
- * @out_h:     populated with thumbnail height
+ * @layers:    sorted by layer_order
+ * @out_w, @out_h, @out_chans: populated with the size; one channel if nothing has a colour
  * Returns:    heap-allocated uint8_t array (caller must free()), or NULL.
  */
-static uint8_t *generate_thumbnail(const fits *fit,
-                                   long *out_w, long *out_h) {
-    if (!fit) return NULL;
+static uint8_t *generate_thumbnail(GSList *layers, long canvas_w, long canvas_h,
+                                   long *out_w, long *out_h, long *out_chans) {
+    if (canvas_w <= 0 || canvas_h <= 0) return NULL;
+    const double scale = MIN(1.0, (double)FLIS_THUMBNAIL_MAX / MAX(canvas_w, canvas_h));
+    const long tw = MAX(1, (long)round(canvas_w * scale));
+    const long th = MAX(1, (long)round(canvas_h * scale));
 
-    /* Compute scale factor to fit within FLIS_THUMBNAIL_MAX x FLIS_THUMBNAIL_MAX */
-    double scale = 1.0;
-    if (fit->rx > FLIS_THUMBNAIL_MAX || fit->ry > FLIS_THUMBNAIL_MAX) {
-        double sx = (double)FLIS_THUMBNAIL_MAX / fit->rx;
-        double sy = (double)FLIS_THUMBNAIL_MAX / fit->ry;
-        scale = MIN(sx, sy);
+    flis_render_ctx ctx = {
+        .canvas_w = tw, .canvas_h = th,
+        .bg_r = com.uniq->canvas_bg_r, .bg_g = com.uniq->canvas_bg_g, .bg_b = com.uniq->canvas_bg_b,
+        .groups = com.uniq->groups
+    };
+    gboolean colour = ctx.bg_r != ctx.bg_g || ctx.bg_r != ctx.bg_b;
+    GSList *small = NULL;
+    for (GSList *l = layers; l; l = l->next) {
+        const flis_layer_t *lay = l->data;
+        if (!lay->visible || !lay->fit || !(lay->fit->type == DATA_FLOAT ? (void *)lay->fit->fdata : (void *)lay->fit->data))
+            continue;
+        small = g_slist_prepend(small, preview_layer(lay, canvas_w, canvas_h, tw, th));
+        colour |= lay->has_tint || lay->fit->naxes[2] >= 3;
     }
+    if (!small)     /* only the background */
+        small = g_slist_prepend(NULL, g_new0(flis_layer_t, 1));
+    small = g_slist_reverse(small);
+    fits *image = flis_render_layers_ctx(small, &ctx, FALSE, FALSE);
+    for (GSList *l = small; l; l = l->next) {
+        if (((flis_layer_t *)l->data)->fit)
+            preview_layer_free(l->data);
+        else
+            g_free(l->data);
+    }
+    g_slist_free(small);
+    if (!image) return NULL;
 
-    long tw = (long)round(fit->rx * scale);
-    long th = (long)round(fit->ry * scale);
-    if (tw < 1) tw = 1;
-    if (th < 1) th = 1;
-
-    long nchans = fit->naxes[2] > 0 ? fit->naxes[2] : 1;
-    /* FLIS thumbnail is always RGB (3 channels) in FITS convention:
-     * planes stored as separate planes in a 3D array. */
-    long out_chans = (nchans >= 3) ? 3 : 1;
-    size_t npix_thumb = (size_t)(tw * th);
-
-    uint8_t *thumb = malloc(npix_thumb * out_chans);
-    if (!thumb) { PRINT_ALLOC_ERR; return NULL; }
-
-    /* Compute min/max for auto-stretch — sample every pixel */
-    double fmin = DBL_MAX, fmax = -DBL_MAX;
-    size_t npix_src = (size_t)(fit->rx * fit->ry);
-
-    if (fit->type == DATA_FLOAT && fit->fdata) {
-        for (size_t i = 0; i < npix_src; i++) {
-            if (fit->fdata[i] < fmin) fmin = fit->fdata[i];
-            if (fit->fdata[i] > fmax) fmax = fit->fdata[i];
+    const long nchans = colour ? 3 : 1;
+    const size_t n = (size_t)tw * th * nchans;
+    uint8_t *thumb = malloc(n);
+    if (thumb) {
+        float lo = FLT_MAX, hi = -FLT_MAX;
+        for (size_t i = 0; i < n; i++) {
+            lo = MIN(lo, image->fdata[i]);
+            hi = MAX(hi, image->fdata[i]);
         }
-    } else if (fit->type == DATA_USHORT && fit->data) {
-        for (size_t i = 0; i < npix_src; i++) {
-            if (fit->data[i] < fmin) fmin = fit->data[i];
-            if (fit->data[i] > fmax) fmax = fit->data[i];
-        }
+        const float range = hi > lo ? hi - lo : 1.f;
+        for (size_t i = 0; i < n; i++)
+            thumb[i] = (uint8_t)((image->fdata[i] - lo) / range * 255.f);
     } else {
-        free(thumb);
-        return NULL;
+        PRINT_ALLOC_ERR;
     }
-    if (fmax <= fmin) fmax = fmin + 1.0;
-    double range = fmax - fmin;
-
-    /* Nearest-neighbour downscale into output buffer */
-    for (long c = 0; c < out_chans; c++) {
-        /* Choose source channel: if mono source and RGB output, use ch 0 */
-        long src_chan = (nchans >= 3) ? c : 0;
-        size_t chan_off_src = (size_t)(src_chan * npix_src);
-        size_t chan_off_dst = (size_t)(c * npix_thumb);
-
-        for (long y = 0; y < th; y++) {
-            long sy = (long)((y / scale) + 0.5);
-            if (sy >= fit->ry) sy = fit->ry - 1;
-            for (long x = 0; x < tw; x++) {
-                long sx = (long)((x / scale) + 0.5);
-                if (sx >= fit->rx) sx = fit->rx - 1;
-
-                double v;
-                size_t src_idx = chan_off_src + (size_t)(sy * fit->rx + sx);
-                if (fit->type == DATA_FLOAT)
-                    v = fit->fdata[src_idx];
-                else
-                    v = (double)fit->data[src_idx];
-
-                /* Stretch to [0,255] */
-                double stretched = (v - fmin) / range * 255.0;
-                if (stretched < 0.0)   stretched = 0.0;
-                if (stretched > 255.0) stretched = 255.0;
-                thumb[chan_off_dst + (size_t)(y * tw + x)] = (uint8_t)stretched;
-            }
-        }
-    }
-
+    clearfits(image);
+    free(image);
     *out_w = tw;
     *out_h = th;
+    *out_chans = nchans;
     return thumb;
 }
 
@@ -660,20 +705,16 @@ static uint8_t *generate_thumbnail(const fits *fit,
  * The fptr must be positioned at HDU 1 (the primary HDU) on entry;
  * it remains there on successful return.
  */
-static int write_thumbnail_hdu(fitsfile *fptr, const fits *base_fit,
+static int write_thumbnail_hdu(fitsfile *fptr, GSList *layers,
                                long canvas_w, long canvas_h,
                                gboolean icc_present, gboolean nde_present) {
     int status = 0;
-    long tw = 0, th = 0;
+    long tw = 0, th = 0, nchans = 1;
 
-    long nchans = (base_fit && base_fit->naxes[2] >= 3) ? 3 : 1;
-
-    uint8_t *thumb = generate_thumbnail(base_fit, &tw, &th);
+    uint8_t *thumb = generate_thumbnail(layers, canvas_w, canvas_h, &tw, &th, &nchans);
     if (!thumb) {
         siril_log_warning(_("FLIS: thumbnail generation failed, writing empty HDU\n"));
-        /* Fall through to write a degenerate 1x1 placeholder — sized for
-         * the channel count: the write below covers tw*th*nchans pixels,
-         * so an RGB base needs 3 bytes here, not 1. */
+        /* Fall through to write a degenerate 1x1 placeholder */
         tw = 1; th = 1;
         thumb = calloc(nchans, 1);
         if (!thumb) return 1;
@@ -3353,7 +3394,7 @@ int save_flis(const gchar *filename) {
      * ---------------------------------------------------------------- */
     /* the option of the save, which the active layer carries as a plain image does */
     const gboolean sums = gfit && gfit->checksum;
-    if (write_thumbnail_hdu(fptr, base->fit, canvas_w, canvas_h, icc_present,
+    if (write_thumbnail_hdu(fptr, sorted, canvas_w, canvas_h, icc_present,
                             nde_records != NULL) || write_sums(fptr, sums)) {
         siril_log_error(_("FLIS: failed to write thumbnail HDU\n"));
         fits_close_file(fptr, &status);

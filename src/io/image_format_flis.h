@@ -311,7 +311,7 @@ gboolean flis_fptr_is_flis(fitsfile *fptr);
  *            carries a FITS extension; flis_save_document() adds it.
  *
  * Writes all layers in com.uniq->layers to a new FLIS file.
- * The composite thumbnail in HDU 0 is generated from the base layer.
+ * The composite thumbnail in HDU 0 is the visible layers on the canvas, reduced.
  * Compression follows the same CFITSIO settings as standard FITS saves.
  *
  * Returns: 0 on success, non-zero on error.
