@@ -1502,7 +1502,11 @@ static void convert_precision(int bits) {
 	if (!undo_prepare_state(gfit, FLIS_UNDO_LAYER_AUTO, summary, &undo)
 			|| undo_save_failed_continue(summary, TRUE)) {
 		nde_checkpoint_baseline_ensure(gfit, nde_capture_target_item());
+		gui_iface.set_suppress_redraws(TRUE);
+		g_rw_lock_writer_lock(&gfit->rwlock);
 		changed = !change_precision(gfit, bits);
+		g_rw_lock_writer_unlock(&gfit->rwlock);
+		gui_iface.set_suppress_redraws(FALSE);
 	}
 	if (changed) {
 		nde_capture_from_descriptor(&op_desc_precision, &params, summary, gfit, FALSE);
