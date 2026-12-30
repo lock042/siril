@@ -70,6 +70,10 @@ static int invocation = NO_STRETCH_SET_YET;
  * backup machinery, and Apply/Cancel route through nde_amend_preview_end
  * instead of a worker run + undo save. */
 static gboolean histo_amend_mode = FALSE;
+/* The edited step is an autostretch, which it stays if the values that were
+ * calculated and shown are not changed */
+static gboolean histo_amend_automatic = FALSE;
+static struct mtf_params histo_amend_shown;
 static GtkWidget *histo_amend_note = NULL;
 
 static gboolean closing = FALSE;
@@ -963,6 +967,8 @@ static void histo_prefill_from_amend(void) {
 			return;
 		if (d->automatic)	/* those of the image before the step, as it is now */
 			mtf_calculate_automatic(d, gfit);
+		histo_amend_automatic = d->automatic;
+		histo_amend_shown = d->params;
 		_shadows    = d->params.shadows;
 		_midtones   = d->params.midtones;
 		_highlights = d->params.highlights;
@@ -981,8 +987,6 @@ static void histo_prefill_from_amend(void) {
 			if (d) destroy_ght_data(d);
 			return;
 		}
-		if (d->automatic)	/* that of the image before the step, as it is now */
-			autoghs_linked_SP(gfit, d->shadows_clipping, d->params_ght->LP, d->params_ght->HP, &d->params_ght->SP);
 		const ght_params *p = d->params_ght;
 		_B  = p->B;  _D = p->D;  _LP = p->LP;  _SP = p->SP;  _HP = p->HP;  _BP = p->BP;
 		_stretchtype = p->stretchtype;
@@ -1510,7 +1514,11 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 				.uparams = {}, .seqEntry = NULL,
 				.is_preview = FALSE
 			};
-			blob = op_desc_mtf.serialize(&data);
+			const struct mtf_params *was = &histo_amend_shown, *now = &data.params;
+			if (histo_amend_automatic && now->midtones == was->midtones && now->shadows == was->shadows
+					&& now->highlights == was->highlights && now->do_red && now->do_green && now->do_blue)
+				blob = g_strdup(nde_amend_preview_params());
+			else blob = op_desc_mtf.serialize(&data);
 		} else if (invocation == GHT_STRETCH) {
 			struct ght_params params = {
 				.B = _B, .D = _D, .LP = _LP, .SP = _SP, .HP = _HP, .BP = _BP,
