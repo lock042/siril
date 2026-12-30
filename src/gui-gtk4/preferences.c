@@ -386,8 +386,7 @@ static void update_color_management_preferences() {
 	com.pref.icc.soft_proofing_profile_active = siril_toggle_get_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("custom_proofing_profile_active"))));
 	com.pref.icc.rendering_bpc = siril_toggle_get_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("checkbutton_rendering_bpc"))));
 	com.pref.icc.pedantic_linear = siril_toggle_get_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("pref_icc_pedantic_linear"))));
-	com.icc.rendering_flags = ((com.pref.icc.rendering_bpc * cmsFLAGS_BLACKPOINTCOMPENSATION) & !(com.pref.icc.rendering_intent == INTENT_ABSOLUTE_COLORIMETRIC));
-	com.gui_icc.proofing_flags = ((com.pref.icc.rendering_bpc * cmsFLAGS_BLACKPOINTCOMPENSATION) & !(com.pref.icc.rendering_intent == INTENT_ABSOLUTE_COLORIMETRIC)) | cmsFLAGS_SOFTPROOFING;
+	icc_update_rendering_flags();
 	com.pref.icc.autoassignment = 	((siril_toggle_get_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("pref_icc_assign_on_load")))) * ICC_ASSIGN_ON_LOAD) +
 									(siril_toggle_get_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("pref_icc_assign_on_stack")))) * ICC_ASSIGN_ON_STACK) +
 									(siril_toggle_get_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("pref_icc_assign_on_stretch")))) * ICC_ASSIGN_ON_STRETCH) +
@@ -1022,6 +1021,7 @@ void on_reset_settings_button_clicked(GtkButton *button, gpointer user_data) {
 	if (confirm) {
 		g_rw_lock_writer_lock(&com.pref_rwlock);
 		initialize_default_settings();
+		icc_update_rendering_flags();
 		g_rw_lock_writer_unlock(&com.pref_rwlock);
 		update_preferences_from_model();
 		update_custom_gamut = FALSE;

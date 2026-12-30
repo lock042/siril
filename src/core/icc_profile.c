@@ -61,6 +61,8 @@ static gchar *icc_convert_serialize(gconstpointer user) {
 	const struct icc_data *d = user;
 	GString *kv = nde_kv_start();
 	nde_kv_add_int(kv, "intent", (gint64)d->intent);
+	if (d->bpc_known)
+		nde_kv_add_bool(kv, "bpc", d->bpc);
 	if (d && d->profile_source)
 		nde_kv_add_str(kv, "profile_source", d->profile_source);
 	/* For a file source, pin the file bytes so replay refuses a changed file. */
@@ -98,6 +100,8 @@ static gpointer icc_convert_deserialize(const gchar *blob, int version) {
 		d->destroy_fn = free_icc_data;
 		d->profile = profile;
 		d->intent = (cmsUInt32Number)intent;
+		/* absent in older records */
+		d->bpc_known = nde_kv_get_bool(kv, "bpc", &d->bpc);
 		d->profile_source = g_strdup(source);
 		const char *src = nde_kv_get_str(kv, "src_profile_source");
 		if (src && *src)
@@ -1064,6 +1068,18 @@ void validate_custom_profiles() {
 	g_mutex_unlock(&default_profiles_mutex);
 }
 
+/* lcms2 itself ignores the flag for the absolute intent.  The flags are used with
+ * several intents, not only with that of the display. */
+gboolean icc_update_rendering_flags(void) {
+	const cmsUInt32Number bpc = com.pref.icc.rendering_bpc ? cmsFLAGS_BLACKPOINTCOMPENSATION : 0;
+	const cmsUInt32Number rendering = (com.icc.rendering_flags & ~cmsFLAGS_BLACKPOINTCOMPENSATION) | bpc;
+	const cmsUInt32Number proofing = cmsFLAGS_SOFTPROOFING | bpc;
+	const gboolean changed = rendering != com.icc.rendering_flags || proofing != com.gui_icc.proofing_flags;
+	com.icc.rendering_flags = rendering;
+	com.gui_icc.proofing_flags = proofing;
+	return changed;
+}
+
 void initialize_profiles_and_transforms() {
 	// Enable the fast float plugin (as long as the OS / lcms2 version blacklist isn't triggered)
 #ifndef EXCLUDE_FF
@@ -1082,8 +1098,7 @@ void initialize_profiles_and_transforms() {
 	cmsUInt16Number alarmcodes[16] = { 65535, 0, 65535, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 	cmsSetAlarmCodesTHR(com.icc.context_single, alarmcodes); // Out of gamut colours will be shown in magenta
 
-	com.icc.rendering_flags |= ((com.pref.icc.rendering_bpc * cmsFLAGS_BLACKPOINTCOMPENSATION) & !(com.pref.icc.rendering_intent == INTENT_ABSOLUTE_COLORIMETRIC));
-	com.gui_icc.proofing_flags = ((com.pref.icc.rendering_bpc * cmsFLAGS_BLACKPOINTCOMPENSATION) & !(com.pref.icc.rendering_intent == INTENT_ABSOLUTE_COLORIMETRIC)) | cmsFLAGS_SOFTPROOFING;
+	icc_update_rendering_flags();
 
 	// Working profiles
 	com.icc.mono_linear = gray_linear();
@@ -1668,7 +1683,8 @@ ERROR_OR_FINISH:
  * vice versa).  Returns 0 on success, 1 if the transform could not be
  * created. */
 static int icc_transform_fit_pixels(fits *fit, cmsHPROFILE src_profile,
-                                    cmsHPROFILE dst_profile, cmsUInt32Number intent) {
+                                    cmsHPROFILE dst_profile, cmsUInt32Number intent,
+                                    cmsUInt32Number flags) {
 	cmsUInt32Number src_cs = cmsGetColorSpace(src_profile);
 	cmsUInt32Number dst_cs = cmsGetColorSpace(dst_profile);
 	cmsUInt32Number src_ch = cmsChannelsOf(src_cs);
@@ -1680,7 +1696,7 @@ static int icc_transform_fit_pixels(fits *fit, cmsHPROFILE src_profile,
 	cmsHTRANSFORM transform = cmsCreateTransformTHR(
 			(threaded ? com.icc.context_threaded : com.icc.context_single),
 			src_profile, srctype, dst_profile, desttype,
-			intent, com.icc.rendering_flags);
+			intent, flags);
 	if (!transform)
 		return 1;
 	if (src_ch < dst_ch)
@@ -1785,7 +1801,7 @@ void siril_colorspace_transform(fits *fit, cmsHPROFILE profile) {
 		gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Error"), _("Siril only supports representing the image in Gray or RGB color spaces. You cannot assign or convert to non-RGB color profiles"));
 		return;
 	}
-	if (!icc_transform_fit_pixels(fit, src_profile, profile, com.pref.icc.export_intent)) {
+	if (!icc_transform_fit_pixels(fit, src_profile, profile, com.pref.icc.export_intent, com.icc.rendering_flags)) {
 		set_fit_icc_profile(fit, copyICCProfile(profile));
 		gchar *desc = siril_color_profile_get_description(profile);
 		fit->history = g_slist_append(fit->history, g_strdup_printf(_("Converted to ICC profile: %s"), desc));
@@ -2289,6 +2305,22 @@ gpointer icc_state_worker(gpointer p) {
 	return GINT_TO_POINTER(retval);
 }
 
+/* A conversion follows the setting of the moment when it was made, also when it
+ * is computed again. */
+static cmsUInt32Number conversion_flags(struct icc_data *args) {
+	const cmsUInt32Number now = com.icc.rendering_flags;
+	if (!args->bpc_known)
+		return now;
+	return (now & ~cmsFLAGS_BLACKPOINTCOMPENSATION) | (args->bpc ? cmsFLAGS_BLACKPOINTCOMPENSATION : 0);
+}
+
+static void note_bpc(struct icc_data *args) {
+	if (!args->bpc_known) {
+		args->bpc = (com.icc.rendering_flags & cmsFLAGS_BLACKPOINTCOMPENSATION) != 0;
+		args->bpc_known = TRUE;
+	}
+}
+
 /* Hook for color space conversion of a plain (non-FLIS) image.
  *
  * Runs on generic_image_worker's swap path: @fit is the private working
@@ -2313,6 +2345,7 @@ int icc_convert_to_hook(struct generic_img_args *gargs, fits *fit, int threads) 
 	 * from the right source.  Done at the live apply only (src_override unset). */
 	if (!args->src_override && !args->src_profile_source)
 		args->src_profile_source = icc_source_blob_from_profile(src_profile);
+	note_bpc(args);
 	gchar *prof_desc = siril_color_profile_get_description(args->profile);
 
 	/* Pixels and profile must revert together: save the combined entry
@@ -2348,7 +2381,7 @@ int icc_convert_to_hook(struct generic_img_args *gargs, fits *fit, int threads) 
 		 * safety net in siril_colorspace_transform. */
 		siril_log_message(_("Profile/data channel mismatch — re-tagging only.\n"));
 	} else {
-		rc = icc_transform_fit_pixels(fit, src_profile, args->profile, args->intent);
+		rc = icc_transform_fit_pixels(fit, src_profile, args->profile, args->intent, conversion_flags(args));
 	}
 	if (rc) {
 		siril_log_error(_("Failed to create colorspace transform.\n"));
@@ -2426,12 +2459,10 @@ int icc_convert_flis_layer_hook(struct generic_layer_args *largs) {
 	undo_prepared_set_icc(undo, cur, TRUE);	/* undone together with the pixels */
 	g_free(label);
 
-	cmsUInt32Number temp_intent = com.pref.icc.processing_intent;
-	com.pref.icc.processing_intent = args->intent;
+	note_bpc(args);
 	cmsHPROFILE old = copyICCProfile(cur);
-	flis_convert_layers_icc(old, args->profile);
+	flis_convert_layers_icc(old, args->profile, args->intent, conversion_flags(args));
 	cmsCloseProfile(old);
-	com.pref.icc.processing_intent = temp_intent;
 
 	/* Land the new document profile.  No current_image_color_manage()
 	 * here: the image is already managed (the guard above requires it),

@@ -4462,12 +4462,12 @@ static void collapse_rgb_to_mono_word(WORD *r, WORD *g, WORD *b,
         out[i] = (WORD)(0.2126f * r[i] + 0.7152f * g[i] + 0.0722f * b[i] + 0.5f);
 }
 
-void flis_convert_layers_icc(cmsHPROFILE old_profile, cmsHPROFILE new_profile) {
+void flis_convert_layers_icc(cmsHPROFILE old_profile, cmsHPROFILE new_profile,
+                             cmsUInt32Number intent, cmsUInt32Number flags) {
     if (!is_current_image_flis() || !com.uniq || !com.uniq->layers) return;
     if (!old_profile || !new_profile) return;
 
     gboolean threaded = !processing_is_job_active();
-    cmsUInt32Number intent = com.pref.icc.processing_intent;
 
     cmsUInt32Number rgb_float_type = get_planar_formatter_type(cmsSigRgbData, DATA_FLOAT, FALSE);
     cmsUInt32Number rgb_word_type  = get_planar_formatter_type(cmsSigRgbData, DATA_USHORT, FALSE);
@@ -4476,11 +4476,11 @@ void flis_convert_layers_icc(cmsHPROFILE old_profile, cmsHPROFILE new_profile) {
     cmsHTRANSFORM xform_float = cmsCreateTransformTHR(
         threaded ? com.icc.context_threaded : com.icc.context_single,
         old_profile, rgb_float_type, new_profile, rgb_float_type,
-        intent, com.icc.rendering_flags);
+        intent, flags);
     cmsHTRANSFORM xform_word = cmsCreateTransformTHR(
         threaded ? com.icc.context_threaded : com.icc.context_single,
         old_profile, rgb_word_type, new_profile, rgb_word_type,
-        intent, com.icc.rendering_flags);
+        intent, flags);
     /* Packed interleaved transform for tint vectors (3 floats, single pixel).
      * The tint is defined as linear-light values, but we feed it through the
      * same ICC transform as the image data.  For values at 0.0 and 1.0 this
@@ -4489,7 +4489,7 @@ void flis_convert_layers_icc(cmsHPROFILE old_profile, cmsHPROFILE new_profile) {
     cmsHTRANSFORM xform_tint = cmsCreateTransformTHR(
         threaded ? com.icc.context_threaded : com.icc.context_single,
         old_profile, TYPE_RGB_FLT, new_profile, TYPE_RGB_FLT,
-        intent, com.icc.rendering_flags);
+        intent, flags);
 
     for (GSList *l = com.uniq->layers; l; l = l->next) {
         flis_layer_t *lay = (flis_layer_t *)l->data;

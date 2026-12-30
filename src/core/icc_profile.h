@@ -85,6 +85,9 @@ gboolean same_primaries(cmsHPROFILE a, cmsHPROFILE b, cmsHPROFILE c);
 void reset_icc_transforms();
 void validate_custom_profiles();
 void initialize_profiles_and_transforms();
+/* To be called when com.pref.icc.rendering_bpc changed.  TRUE if that changes
+ * something: then the display has to be made again. */
+gboolean icc_update_rendering_flags(void);
 cmsUInt32Number get_planar_formatter_type(cmsColorSpaceSignature tgt, data_type t, gboolean force_16);
 cmsHTRANSFORM initialize_export8_transform(fits* fit, gboolean threaded);
 void refresh_icc_transforms();
@@ -211,6 +214,8 @@ struct icc_data {
 	destructor destroy_fn;      /* Must be first member */
 	cmsHPROFILE profile;        /* owned; freed by free_icc_data */
 	cmsUInt32Number intent;     /* rendering intent for convert_to */
+	gboolean bpc;               /* black point compensation, if bpc_known; else */
+	gboolean bpc_known;         /* the hook uses the setting, and notes it here */
 	/* NDE (phase 4.5 Convention 4): how @profile was obtained, stashed at the
 	 * construction site BEFORE the profile was created, so the conversion can
 	 * be replayed.  One of "builtin:<name>", "file:<abs path>" or "blob:<base64

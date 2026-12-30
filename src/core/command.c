@@ -5885,6 +5885,17 @@ int process_rgradient(int nb) {
 	return CMD_OK;
 }
 
+/* Settings that are kept in another form too */
+static void settings_changed(void) {
+	if (!icc_update_rendering_flags())
+		return;
+	if (!com.headless && single_image_is_loaded()) {
+		refresh_icc_transforms();
+		gui_iface.remap_all_vports();
+		gui_iface.redraw_image_async(REDRAW_ALL);
+	}
+}
+
 int process_set(int nb) {
 	gboolean is_get = word[0][0] == 'g' || word[0][0] == 'G';
 	char *input = word[1];
@@ -5903,7 +5914,10 @@ int process_set(int nb) {
 					siril_log_error(_("Missing argument to %s, aborting.\n"), input);
 					return CMD_ARG_ERROR;
 				}
-				return readinitfile(filename);
+				int retval = readinitfile(filename);
+				g_free(filename);
+				settings_changed();
+				return retval;
 			}
 			else return CMD_ARG_ERROR;
 		}
@@ -5930,6 +5944,7 @@ int process_set(int nb) {
 		g_rw_lock_writer_lock(&com.pref_rwlock);
 		int nb_read = read_keyfile(kf);
 		g_rw_lock_writer_unlock(&com.pref_rwlock);
+		settings_changed();
 		return nb_read == 0 ? CMD_ARG_ERROR : CMD_OK;
 	}
 	return 0;
