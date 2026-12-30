@@ -1074,6 +1074,16 @@ static gboolean read_pixhash(fitsfile *fptr, char *hash, gboolean *old) {
     return found;
 }
 
+/* CHECKSUM and DATASUM of the current HDU, once nothing is added to it any more */
+static int write_sums(fitsfile *fptr, gboolean wanted) {
+    int status = 0;
+    if (wanted && fits_write_chksum(fptr, &status)) {
+        report_fits_error(status);
+        return 1;
+    }
+    return 0;
+}
+
 static int write_layer_hdu(fitsfile *fptr, flis_layer_t *layer) {
     int status = 0;
     fits *f = layer->fit;
@@ -3315,8 +3325,10 @@ int save_flis(const gchar *filename) {
     /* ----------------------------------------------------------------
      * HDU 1 (index 0): primary thumbnail HDU
      * ---------------------------------------------------------------- */
+    /* the option of the save, which the active layer carries as a plain image does */
+    const gboolean sums = gfit && gfit->checksum;
     if (write_thumbnail_hdu(fptr, base->fit, canvas_w, canvas_h, icc_present,
-                            nde_records != NULL)) {
+                            nde_records != NULL) || write_sums(fptr, sums)) {
         siril_log_error(_("FLIS: failed to write thumbnail HDU\n"));
         fits_close_file(fptr, &status);
         g_slist_free(sorted);
@@ -3335,6 +3347,8 @@ int save_flis(const gchar *filename) {
         if (write_icc_profile_to_fptr(fptr, save_profile)) {
             siril_log_warning(_("FLIS: warning — ICC profile write failed, continuing\n"));
             icc_present = FALSE;
+        } else {
+            write_sums(fptr, sums);
         }
     }
 
@@ -3345,7 +3359,7 @@ int save_flis(const gchar *filename) {
      * ---------------------------------------------------------------- */
     int first_data_hdu = icc_present ? 4 : 3;
 
-    if (write_flis_meta_hdu(fptr, sorted, first_data_hdu)) {
+    if (write_flis_meta_hdu(fptr, sorted, first_data_hdu) || write_sums(fptr, sums)) {
         siril_log_error(_("FLIS: failed to write FLIS_META table\n"));
         fits_close_file(fptr, &status);
         g_slist_free(sorted);
@@ -3378,7 +3392,7 @@ int save_flis(const gchar *filename) {
         flis_layer_t *lay = (flis_layer_t *)l->data;
 
         /* --- Layer pixel data HDU --- */
-        if (write_layer_hdu(fptr, lay)) {
+        if (write_layer_hdu(fptr, lay) || write_sums(fptr, sums)) {
             siril_log_error(_("FLIS: failed writing layer '%s'\n"),
                                     lay->layer_name ? lay->layer_name : "?");
             saved_ok = 0;
@@ -3395,10 +3409,10 @@ int save_flis(const gchar *filename) {
             const layermask_t *lm = lay->lmask;
             if (com.pref.comp.fits_enabled && nde_base_set_lossless(fptr))
                 saved_ok = 0;
-            if (saved_ok && write_mask_hdu(fptr, lm, lmask_id, FLIS_TYPE_LMASK, lname,
+            if (saved_ok && (write_mask_hdu(fptr, lm, lmask_id, FLIS_TYPE_LMASK, lname,
                                lm->bitpix == 32 ? FLOAT_IMG : lm->bitpix == 16 ? USHORT_IMG : BYTE_IMG,
                                lm->bitpix == 32 ? TFLOAT : lm->bitpix == 16 ? TUSHORT : TBYTE,
-                               lay->lmask_active)) {
+                               lay->lmask_active) || write_sums(fptr, sums))) {
                 siril_log_error(_("FLIS: failed writing layer mask for '%s'\n"), lay->layer_name ? lay->layer_name : "?");
                 saved_ok = 0;
             }
@@ -3455,7 +3469,7 @@ int save_flis(const gchar *filename) {
             };
             if (write_mask_hdu(fptr, &tmp_lm, pmask_id,
                                FLIS_TYPE_MASK, mname,
-                               FLOAT_IMG, TFLOAT, lay->fit->mask_active)) {
+                               FLOAT_IMG, TFLOAT, lay->fit->mask_active) || write_sums(fptr, sums)) {
                 siril_log_error(_("FLIS: failed writing processing mask for '%s'\n"), lay->layer_name ? lay->layer_name : "?");
                 saved_ok = 0;
             }
@@ -3467,7 +3481,7 @@ int save_flis(const gchar *filename) {
     for (int i = 1; kept && saved_ok && i <= kept->nb_hdus; i++) {
         status = 0;
         fits_movabs_hdu(kept->hdus, i + 1, NULL, &status);
-        if (fits_copy_hdu(kept->hdus, fptr, 0, &status)) {
+        if (fits_copy_hdu(kept->hdus, fptr, 0, &status) || write_sums(fptr, sums)) {
             report_fits_error(status);
             siril_log_error(_("FLIS: failed writing the data of another program that the file had\n"));
             saved_ok = 0;
@@ -3480,6 +3494,10 @@ int save_flis(const gchar *filename) {
      * these fails the save: the file is written to a temporary path, so the
      * user keeps the previous document rather than getting one that has
      * silently lost its edit history. */
+    int first_hist_hdu = 0;
+    status = 0;
+    fits_get_num_hdus(fptr, &first_hist_hdu, &status);
+    first_hist_hdu++;
     if (saved_ok && nde_records) {
         if (write_flis_hist_hdu(fptr, nde_records, nde_next_id)) {
             siril_log_error(_("FLIS: failed to write the NDE history table\n"));
@@ -3500,6 +3518,13 @@ int save_flis(const gchar *filename) {
          * offline, on any machine. */
         if (saved_ok && write_flis_nde_cat_hdus(fptr, nde_records))
             saved_ok = 0;
+        int nb_hdus = 0;
+        status = 0;
+        if (saved_ok && sums)
+            fits_get_num_hdus(fptr, &nb_hdus, &status);
+        for (int h = first_hist_hdu; h <= nb_hdus; h++)
+            if (fits_movabs_hdu(fptr, h, NULL, &status) || write_sums(fptr, sums))
+                saved_ok = 0;
     }
     if (nde_records)
         g_ptr_array_unref(nde_records);
