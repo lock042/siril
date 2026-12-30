@@ -223,6 +223,7 @@ struct guiinf {
 	gint              flis_drag_layer_id;
 	point             flis_drag_start_image;
 	pointi            flis_drag_start_layer;
+	pointi            flis_drag_last;	// where the drag has put the layer
 
 	gboolean          show_excluded;    /* show excluded images in sequences */
 

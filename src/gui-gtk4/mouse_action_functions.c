@@ -567,6 +567,10 @@ static gboolean flis_drag_layer_release(mouse_data *data) {
 	if (lay->position_x == gui.flis_drag_start_layer.x &&
 	    lay->position_y == gui.flis_drag_start_layer.y)
 		return TRUE;
+	/* An operation that came in between has moved it: that position is the
+	 * right one */
+	if (lay->position_x != gui.flis_drag_last.x || lay->position_y != gui.flis_drag_last.y)
+		return TRUE;
 	const gint final_x = lay->position_x;
 	const gint final_y = lay->position_y;
 	/* Restore the start position so the worker sees a real change
@@ -805,12 +809,15 @@ gboolean main_action_click(mouse_data *data) {
 		 * and is draggable. */
 		if (is_current_image_flis() && com.uniq && com.uniq->layers) {
 			flis_layer_t *act = flis_active_layer();
-			if (act && !processing_script_refuses(_("Moving a layer")) &&
+			if (act && !processing_script_refuses(_("Moving a layer")) && processing_is_used_by_another())
+				siril_log_warning(_("Cannot move a layer while an operation is in progress\n"));
+			else if (act && !processing_is_used_by_another() &&
 			    !flis_lock_refuses_op(act, _("Moving a layer"))) {
 				gui.flis_drag_layer_id      = act->item_id;
 				gui.flis_drag_start_image   = data->evpos;
 				gui.flis_drag_start_layer.x = act->position_x;
 				gui.flis_drag_start_layer.y = act->position_y;
+				gui.flis_drag_last          = gui.flis_drag_start_layer;
 				gui.flis_layer_dragging     = TRUE;
 				register_release_callback(flis_drag_layer_release, data->button);
 			}

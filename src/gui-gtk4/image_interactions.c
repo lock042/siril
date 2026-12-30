@@ -859,17 +859,20 @@ static void apply_drag_motion(const drawingarea_ctx *c) {
 		gui.display_offset.y += delta.y;
 		adjust_vport_size_to_image();
 		redraw(REDRAW_OVERLAY);
-		} else if (gui.flis_layer_dragging && !processing_is_reserved_for_python()) {
+		} else if (gui.flis_layer_dragging && !processing_is_used_by_another()) {
 			/* Use evpos (unclamped image-space cursor) so dragging
 			 * past the canvas edge keeps producing meaningful deltas;
 			 * FLIS layers can sit at negative or canvas-overflow
 			 * positions (sparse layers per the spec). */
 			flis_layer_t *_lay = flis_layer_get_by_id(gui.flis_drag_layer_id);
-			if (_lay) {
+			/* unless an operation has moved it meanwhile */
+			if (_lay && _lay->position_x == gui.flis_drag_last.x &&
+					_lay->position_y == gui.flis_drag_last.y) {
 				const int _dx = (int)(c->evpos.x - gui.flis_drag_start_image.x);
 				const int _dy = (int)(c->evpos.y - gui.flis_drag_start_image.y);
 				_lay->position_x = gui.flis_drag_start_layer.x + _dx;
 				_lay->position_y = gui.flis_drag_start_layer.y + _dy;
+				gui.flis_drag_last = (pointi){ _lay->position_x, _lay->position_y };
 				gui_iface.flis_display_invalidate(FLIS_INV_STACK, _lay->item_id);
 				/* Coalesced: full pipeline once per event burst, paint
 				 * per tick (see flis_drag_tick_refresh). */
