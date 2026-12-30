@@ -1244,6 +1244,7 @@ int mask_create_from_image(fits *fit, gchar *filename, int chan, uint8_t bitpix,
 
 		gi_args->fit = source;
 		gi_args->op = &op_desc_mask_mtf_autostretch;
+		gi_args->not_shown = TRUE;
 		gi_args->idle_function = end_generic_image;
 		gi_args->user = gi_data;
 		gi_args->max_threads = com.max_thread;
@@ -2055,6 +2056,7 @@ int mask_from_channel_hook(struct generic_mask_args *args) {
 
 			gi_args->fit = ffit;
 			gi_args->op = &op_desc_mask_mtf_autostretch;
+			gi_args->not_shown = TRUE;
 			gi_args->idle_function = end_embedded_autostretch;
 			gi_args->user = gi_data;
 			gi_args->max_threads = com.max_thread;
@@ -2134,6 +2136,7 @@ int mask_from_lum_hook(struct generic_mask_args *args) {
 
 			gi_args->fit = ffit;
 			gi_args->op = &op_desc_mask_mtf_autostretch;
+			gi_args->not_shown = TRUE;
 			gi_args->idle_function = end_embedded_autostretch;
 			gi_args->user = gi_data;
 			gi_args->max_threads = com.max_thread;

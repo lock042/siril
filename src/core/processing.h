@@ -217,6 +217,9 @@ struct generic_img_args {
 	gboolean skip_generic_undo;
 	/* The result is only shown, as a preview is, until the dialog commits it */
 	gboolean uncommitted;
+	/* fit is a working copy of the caller, who may hold gfit's lock: the display
+	 * is left alone */
+	gboolean not_shown;
 	gboolean mask_aware; // Whether the operation is mask-aware or not
 	gboolean has_mask;   // Captured from fit->mask before writer unlock; used by end_generic_image_update_gfit
 	/* When TRUE, this op resizes / rotates / mirrors the layer fit, so when
