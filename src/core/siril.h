@@ -588,7 +588,7 @@ typedef struct {
 	 * composited at its own dimensions, positioned at position_x/y on
 	 * the canvas; pixels not covered by any layer take canvas_bg.
 	 *
-	 * Populated on FLIS load (from CANVASW/H/BG, defaulting from the
+	 * Populated on FLIS load (from FLISSIZX/Y and CANVASBG, defaulting from the
 	 * base layer when those keys are absent — see §7.1 leniency) and
 	 * on flis_promote_from_gfit (canvas = the promoted fits dims).
 	 * Zero on non-FLIS images. */

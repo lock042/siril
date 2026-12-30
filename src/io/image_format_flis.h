@@ -65,7 +65,7 @@ typedef enum {
      * Colour direction from the source (top) layer, luminance from the
      * destination canvas.  Suitable for combining a narrowband colour layer
      * with a luminance layer: place the colour layer on top in this mode.
-     * See FLIS spec Section 6.4 (mode name "CHROMA"). */
+     * See FLIS spec Section 6.4 (mode name "LRGB_COLOR"). */
     FLIS_BLEND_CHROMA      = 65536,
     FLIS_BLEND_PASS_THROUGH = 131072,   /* Groups only: members composite directly at natural z-order */
 } flis_blend_mode_t;
@@ -290,20 +290,20 @@ int load_flis(const gchar *filename);
  * is_flis_file:
  * @filename: path to probe (must already resolve to an existing file).
  *
- * Returns TRUE when the primary HDU carries the FLIS=T marker.  Cheap
- * header-only probe used by the open path to route FLIS files to the
+ * Returns TRUE when the primary HDU carries the FLIS=T marker and the file
+ * has the table of the layers.  Cheap header-only probe used by the open path to route FLIS files to the
  * gfit-targeting loader instead of the threaded private-fits decode worker.
  */
 gboolean is_flis_file(const gchar *filename);
-
-/* @name as a FLIS can store it, in 32 bytes, for a layer or group that is looked
- * up by the name it was given.  Free with g_free(). */
-gchar *flis_stored_name(const gchar *name);
 
 /* The same for an opened file, at its primary HDU, where it is left.  The
  * keyword FLIS alone is not enough: programs copy it into the plain images that
  * they make from a FLIS.  There must also be the table of the layers. */
 gboolean flis_fptr_is_flis(fitsfile *fptr);
+
+/* @name as a FLIS can store it, in 32 bytes, for a layer or group that is looked
+ * up by the name it was given.  Free with g_free(). */
+gchar *flis_stored_name(const gchar *name);
 
 /**
  * save_flis:
