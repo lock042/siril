@@ -658,6 +658,14 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_mask_steps', test_mask_steps_exec, suite: 'flis', args: ['-j2'], timeout: 240)
 
+     test_merge_while_busy_exec = executable('test_merge_while_busy',
+                                'test_merge_while_busy.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_merge_while_busy', test_merge_while_busy_exec, suite: 'flis', args: ['-j2'], timeout: 240)
+
      test_command_values_exec = executable('test_command_values',
                                 'test_command_values.c',
                                 dependencies : [siril_dep, criterion_dep],
