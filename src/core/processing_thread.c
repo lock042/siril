@@ -118,6 +118,8 @@ static gint replay_cancel_flag = 0;
 * so waiters that re-read it after waking will always see the current value.
 */
 static gint job_active_flag = 0;
+/* Jobs started and claims of scripts so far, see processing_use_count() */
+static gint use_count = 0;
 
 /* ── Slot reservation (owner) ────────────────────────────────────────────
 *
@@ -284,6 +286,7 @@ static gpointer worker_thread_main(gpointer user_data G_GNUC_UNUSED) {
 
         /* Mark slot occupied. */
         g_atomic_int_set(&job_active_flag, 1);
+        g_atomic_int_inc(&use_count);
 
         /* Publish active-job flag so waiting_for_thread() can find us. */
         g_mutex_lock(&queue_mutex);
@@ -618,6 +621,10 @@ gboolean processing_should_continue(void) {
     return g_atomic_int_get(&cancel_flag) == 0;
 }
 
+gint processing_use_count(void) {
+    return g_atomic_int_get(&use_count);
+}
+
 gboolean processing_is_job_active(void) {
     return g_atomic_int_get(&job_active_flag) != 0;
 }
@@ -702,6 +709,7 @@ int claim_thread_for_python(void) {
 
     slot_owner = SLOT_PYTHON;
     python_claimer = processing_origin();
+    g_atomic_int_inc(&use_count);
     g_mutex_unlock(&queue_mutex);
     gui_iface.set_busy(TRUE);
     gui_iface.preview_op_begin();

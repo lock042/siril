@@ -5805,8 +5805,32 @@ static const char *merge_warning(gboolean changes) {
 	                   "Flattening the image does not change the picture.") : "";
 }
 
+/* TRUE, with a message, if an operation is running or a script has the image */
+static gboolean merge_refused_as_busy(void) {
+	if (processing_script_refuses(_("Merging layers")))
+		return TRUE;
+	if (!processing_is_job_active() && !processing_is_reserved_for_replay())
+		return FALSE;
+	PRINT_ANOTHER_THREAD_RUNNING;
+	return TRUE;
+}
+
+/* The question before a merge.  What it says about the layers has to be true still
+ * when it is answered: an operation meanwhile refuses the merge, even if it has ended. */
+static gboolean merge_confirmed(gchar *title, gchar *msg) {
+	const gint uses = processing_use_count();
+	if (!siril_confirm_dialog(title, msg, _("Merge")) || merge_refused_as_busy())
+		return FALSE;
+	if (uses == processing_use_count())
+		return TRUE;
+	siril_log_warning(_("Merging layers: another operation has used the image in the meantime, try again\n"));
+	return FALSE;
+}
+
 static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
 	(void)a; (void)v; (void)u;
+	if (merge_refused_as_busy())
+		return;
 	flis_group_t *grp = current_selected_group();
 	if (grp) {
 		GSList *members_tmp = flis_group_get_layers(grp);
@@ -5825,7 +5849,7 @@ static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
 		    "Undo for the merged layers is purged.%s"),
 		    n_members, grp->name ? grp->name : "?",
 		    merge_warning(flis_group_merge_changes_picture(grp)));
-		gboolean ok = siril_confirm_dialog(_("Merge Group"), msg, _("Merge"));
+		gboolean ok = merge_confirmed(_("Merge Group"), msg);
 		g_free(msg);
 		if (!ok) return;
 		struct generic_layer_args *args = calloc(1, sizeof(*args));
@@ -5853,7 +5877,7 @@ static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
 	gchar *msg = g_strconcat(_("Merge the active layer into the one beneath it?\n\n"
 	                           "Undo for both layers is purged after the merge."),
 	                         merge_warning(flis_merge_changes_picture(lay)), NULL);
-	const gboolean ok = siril_confirm_dialog(_("Merge Down"), msg, _("Merge"));
+	const gboolean ok = merge_confirmed(_("Merge Down"), msg);
 	g_free(msg);
 	if (!ok) return;
 	struct generic_layer_args *args = calloc(1, sizeof(*args));

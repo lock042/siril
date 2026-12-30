@@ -104,6 +104,9 @@ void processing_system_shutdown (void);
  */
 void     processing_request_cancel (void);
 gboolean processing_is_job_active (void);
+/* Changes each time a job starts or a script claims the thread: compared with what
+ * it was before, it tells whether that happened meanwhile. */
+gint     processing_use_count (void);
 void     cancel_and_wait_for_preview (void);
 
 
