@@ -3812,18 +3812,30 @@ static gchar *flis_now_iso8601(void) {
     return s;
 }
 
-/*
- * Return TRUE and log a warning if the layer is locked.
- * @op: short operation name for the log message.
- */
-static gboolean flis_check_locked(const flis_layer_t *layer, const char *op) {
-    if (layer->locked) {
-        siril_log_warning(
-            _("FLIS: cannot %s — layer '%s' is locked\n"),
-            op, layer->layer_name ? layer->layer_name : "?");
-        return TRUE;
-    }
+gboolean flis_lock_refuses_op(const flis_layer_t *layer, const char *what) {
+    if (!layer || !layer->locked || processing_is_reserved_for_replay())
+        return FALSE;
+    siril_log_error(_("%s: layer '%s' is locked, unlock it first\n"),
+                    what ? what : _("This operation"),
+                    layer->layer_name ? layer->layer_name : "?");
+    return TRUE;
+}
+
+gboolean flis_locks_refuse_op(GSList *layers, const char *what) {
+    if (!is_current_image_flis() || !com.uniq)
+        return FALSE;
+    for (GSList *l = layers ? layers : com.uniq->layers; l; l = l->next)
+        if (flis_lock_refuses_op((const flis_layer_t *)l->data, what))
+            return TRUE;
     return FALSE;
+}
+
+gboolean flis_fit_lock_refuses_op(const fits *fit, const char *what) {
+    /* An insertion asked when it started, and may show an image that is not
+     * the one of the active layer. */
+    if (!is_current_image_flis() || nde_edit_at_active())
+        return FALSE;
+    return flis_lock_refuses_op(flis_layer_get_by_fit(fit), what);
 }
 
 /*
@@ -4479,6 +4491,8 @@ int flis_canvas_crop(const rectangle *area, gboolean crop_layers) {
         return 1;
     }
 
+    if (crop_layers && flis_locks_refuse_op(NULL, what)) return 1;
+
     GPtrArray *parts = g_ptr_array_new_with_free_func(crop_part_free);
     int ret = 0;
     if (crop_layers) {
@@ -4602,6 +4616,7 @@ int flis_canvas_crop(const rectangle *area, gboolean crop_layers) {
 
 int flis_canvas_rotate(double angle) {
     if (nde_history_edit_refuses_op(_("Rotating the canvas"))) return 1;
+    if (flis_locks_refuse_op(NULL, _("Rotating the canvas"))) return 1;
     if (!is_current_image_flis() || !com.uniq || !com.uniq->layers) return 1;
     if (com.uniq->canvas_w == 0 || com.uniq->canvas_h == 0) return 1;
 
@@ -4719,6 +4734,7 @@ end:
 int flis_canvas_rotate_layers(double angle, gint64 *first, gint64 *last) {
     *first = *last = 0;
     if (nde_history_edit_refuses_op(_("Rotating the canvas"))) return 1;
+    if (flis_locks_refuse_op(NULL, _("Rotating the canvas"))) return 1;
     if (!is_current_image_flis() || !com.uniq || !com.uniq->layers) return 1;
     const double pivot_x = 0.5 * flis_canvas_rx();
     const double pivot_y = 0.5 * flis_canvas_ry();
@@ -4745,6 +4761,7 @@ int flis_canvas_rotate_layers(double angle, gint64 *first, gint64 *last) {
 
 static int flis_canvas_mirror_axis(gboolean vertical, gboolean horizontal) {
     if (nde_history_edit_refuses_op(_("Mirroring the canvas"))) return 1;
+    if (flis_locks_refuse_op(NULL, _("Mirroring the canvas"))) return 1;
     if (!is_current_image_flis() || !com.uniq || !com.uniq->layers) return 1;
     if (com.uniq->canvas_w == 0 || com.uniq->canvas_h == 0) return 1;
     const gint cw = (gint)com.uniq->canvas_w;
@@ -5052,8 +5069,17 @@ flis_group_t *flis_group_add(const gchar *name) {
     return grp;
 }
 
+/* flis_locks_refuse_op() for the layers of @group */
+static gboolean flis_group_lock_refuses_op(const flis_group_t *group, const char *what) {
+    GSList *members = flis_group_get_layers(group);
+    const gboolean refused = members && flis_locks_refuse_op(members, what);
+    g_slist_free(members);
+    return refused;
+}
+
 int flis_group_remove(flis_group_t *group) {
     if (!com.uniq || !group) return 1;
+    if (flis_group_lock_refuses_op(group, _("Removing a group"))) return 1;
     /* Unassign all member layers */
     for (GSList *l = com.uniq->layers; l; l = l->next) {
         flis_layer_t *lay = (flis_layer_t *)l->data;
@@ -5069,6 +5095,7 @@ int flis_group_remove(flis_group_t *group) {
 
 int flis_group_delete_with_layers(flis_group_t *group) {
     if (!com.uniq || !group) return 1;
+    if (flis_group_lock_refuses_op(group, _("Removing a group"))) return 1;
     /* Collect members first (flis_layer_remove modifies the list) */
     GSList *members = flis_group_get_layers(group);
     int err = 0;
@@ -5119,6 +5146,8 @@ gint flis_group_count(void) {
 
 int flis_layer_set_group(flis_layer_t *layer, gint group_id) {
     if (!layer) return 1;
+    if (layer->group_id == group_id) return 0;
+    if (flis_lock_refuses_op(layer, _("Changing the group of a layer"))) return 1;
     layer->group_id = group_id;
     flis_layer_touch_modified(layer);
     return 0;
@@ -5512,6 +5541,7 @@ int flis_setmask_hook(struct generic_layer_args *args) {
         siril_log_error(_("flis_setmask: bitpix must be 8 or 32 (got %d)\n"), bitpix);
         return 1;
     }
+    if (flis_lock_refuses_op(lay, _("Changing the layer mask"))) return 1;
     layermask_t *m = flis_layermask_from_fits_file(a->filename, bitpix);
     if (!m) return 1;
     /* Reject if mask dimensions don't match the layer. */
@@ -5605,11 +5635,16 @@ int flis_setgroup_hook(struct generic_layer_args *args) {
             return 1;
         }
     }
+    const char *what = _("Changing the group of a layer");
+    if (flis_lock_refuses_op(lay, what)) return 1;
+    for (guint i = 0; a->extra_ids && i < a->extra_ids->len; i++)
+        if (flis_lock_refuses_op(flis_layer_get_by_id(g_array_index(a->extra_ids, gint, i)), what))
+            return 1;
     int rc = flis_layer_set_group(lay, a->group_id);
     /* Multi-select: move the remaining layers in the same worker op (a
      * dispatch per layer would trip start_in_new_thread's busy guard).
-     * Best-effort per layer — a locked or vanished member is reported
-     * and skipped rather than failing the batch halfway. */
+     * Best-effort per layer — a vanished member is reported and skipped
+     * rather than failing the batch halfway. */
     if (a->extra_ids) {
         for (guint i = 0; i < a->extra_ids->len; i++) {
             gint id = g_array_index(a->extra_ids, gint, i);
@@ -5645,7 +5680,7 @@ int flis_reorder_hook(struct generic_layer_args *args) {
     flis_layer_t *tgt = flis_layer_get_by_id(a->target_id);
     if (!src || !tgt) return 1;
     if (src == tgt) return 0;            /* no-op */
-    if (flis_check_locked(src, "reorder layer")) return 1;
+    if (flis_lock_refuses_op(src, _("Reordering a layer"))) return 1;
 
     /* Compute the new layer_order: just above or just below target.
      * To make room, bump any layer already sitting at that order
@@ -5711,10 +5746,7 @@ int flis_reorder_hook(struct generic_layer_args *args) {
 
 /* -----------------------------------------------------------------------
  * flis_setposition_hook (§4.3 slice 6) — set a layer's position_x/y for
- * sparse-layer placement.  Bypasses flis_check_locked because position
- * is a display attribute, not pixel content (matches the existing
- * panel convention for "drag layer in canvas" which the user may want
- * to do even on a layer they've locked against pixel edits).
+ * sparse-layer placement.  A locked layer stays where it is.
  * ----------------------------------------------------------------------- */
 
 void flis_setposition_args_free(gpointer p) {
@@ -5734,6 +5766,7 @@ int flis_setposition_hook(struct generic_layer_args *args) {
     }
     if (nde_history_edit_refuses_op(_("Moving a layer"))) return 1;
     if (lay->position_x == a->x && lay->position_y == a->y) return 0;
+    if (flis_lock_refuses_op(lay, _("Moving a layer"))) return 1;
     int undo_ret = undo_save_flis_layer_props(lay, _("Drag layer to new canvas position"));
     GString *moves = g_string_new(NULL);
     flis_moves_add(moves, lay, a->x - lay->position_x, a->y - lay->position_y);
@@ -5835,6 +5868,8 @@ int flis_group_reorder_hook(struct generic_layer_args *args) {
         }
     }
     if (!external) return 0;   /* already at top/bottom edge, no-op success */
+    if (flis_group_lock_refuses_op(grp, a->direction_up ? _("Move group up") : _("Move group down")))
+        return 1;
 
     /* Swap the external layer with the entire group block via a slot-
      * shift.  In the "up" case we want the external layer (currently
@@ -5894,6 +5929,9 @@ int flis_movemask_hook(struct generic_layer_args *args) {
     flis_layer_t *to   = flis_layer_get_by_id(a->to_layer_id);
     if (!from || !to) return 1;
     if (from == to) return 0;     /* trivially no-op */
+    if (flis_lock_refuses_op(from, _("Moving a layer mask")) ||
+        flis_lock_refuses_op(to, _("Moving a layer mask")))
+        return 1;
     /* Pre-op undo (no-ops when scripted): the atomic move entry reverses
      * the transfer.  When the destination already holds a mask — which
      * the move destroys — a content entry is pushed first, so undo #1
@@ -5917,6 +5955,7 @@ int flis_clearmask_hook(struct generic_layer_args *args) {
                           lay->layer_name ? lay->layer_name : "?");
         return 0;
     }
+    if (flis_lock_refuses_op(lay, _("Changing the layer mask"))) return 1;
     /* Pre-op undo: the mask is about to be destroyed irreversibly
      * otherwise.  No-op when scripted. */
     undo_save_flis_lmask(lay, _("Remove layer mask"));
@@ -5925,7 +5964,7 @@ int flis_clearmask_hook(struct generic_layer_args *args) {
 
 int flis_layer_remove(flis_layer_t *layer) {
     if (!com.uniq || !layer) return 1;
-    if (flis_check_locked(layer, "remove layer")) return 1;
+    if (flis_lock_refuses_op(layer, _("Removing a layer"))) return 1;
 
     gint count = flis_layer_count();
     if (count <= 1) {
@@ -6026,7 +6065,7 @@ static void flis_layer_install_render(flis_layer_t *lay, fits *rendered) {
 int flis_merge_down_layer(flis_layer_t *top) {
     if (nde_history_edit_refuses_op(_("Merging layers down"))) return 1;
     if (!com.uniq || !top) return 1;
-    if (flis_check_locked(top, _("merge down"))) return 1;
+    if (flis_lock_refuses_op(top, _("Merge down"))) return 1;
 
     /* Find the layer with the highest layer_order below top */
     flis_layer_t *bottom = NULL;
@@ -6042,7 +6081,7 @@ int flis_merge_down_layer(flis_layer_t *top) {
         siril_log_warning(_("Merge Down: no layer below the current layer.\n"));
         return 1;
     }
-    if (flis_check_locked(bottom, _("merge down"))) return 1;
+    if (flis_lock_refuses_op(bottom, _("Merge down"))) return 1;
     /* The render leaves hidden layers out, and both layers are replaced by it:
      * a hidden one would be destroyed without contributing anything. */
     if (!top->visible || !bottom->visible) {
@@ -6158,6 +6197,8 @@ int flis_flatten_all(void) {
     if (!com.uniq || !com.uniq->layers) return 1;
     gint n_before = flis_layer_count();
     if (n_before <= 1) return 0; /* already flat — no mutation, no record */
+
+    if (flis_locks_refuse_op(NULL, _("Flattening the image"))) return 1;
 
     /* Render all visible layers */
     fits *flat = flis_render_layers(com.uniq->layers);
@@ -6340,7 +6381,7 @@ static void flis_transfer_icc_to_new_base(flis_layer_t *old_base,
 
 int flis_layer_move_up(flis_layer_t *layer) {
     if (!com.uniq || !layer) return -1;
-    if (flis_check_locked(layer, "move layer up")) return -1;
+    if (flis_lock_refuses_op(layer, _("Move layer up"))) return -1;
 
     /* The list is sorted ascending by layer_order; "up" = towards end */
     GSList *node = g_slist_find(com.uniq->layers, layer);
@@ -6365,14 +6406,6 @@ int flis_layer_move_up(flis_layer_t *layer) {
     }
     if (!jump)
         jump = g_slist_append(NULL, neighbour);
-
-    for (GSList *l = jump; l; l = l->next) {
-        if (flis_check_locked((flis_layer_t *)l->data,
-                              "swap with locked layer above")) {
-            g_slist_free(jump);
-            return -1;
-        }
-    }
 
     /* Pre-op undo covering every layer whose order changes.  Keep the
      * return value: 0 means an entry was actually pushed (undo_save_* returns
@@ -6420,7 +6453,7 @@ int flis_layer_move_up(flis_layer_t *layer) {
 
 int flis_layer_move_down(flis_layer_t *layer) {
     if (!com.uniq || !layer) return -1;
-    if (flis_check_locked(layer, "move layer down")) return -1;
+    if (flis_lock_refuses_op(layer, _("Move layer down"))) return -1;
 
     gint idx = flis_layer_get_index(layer);
     if (idx < 0) return -1;
@@ -6441,14 +6474,6 @@ int flis_layer_move_down(flis_layer_t *layer) {
     }
     if (!jump)
         jump = g_slist_append(NULL, neighbour);
-
-    for (GSList *l = jump; l; l = l->next) {
-        if (flis_check_locked((flis_layer_t *)l->data,
-                              "swap with locked layer below")) {
-            g_slist_free(jump);
-            return -1;
-        }
-    }
 
     /* Pre-op undo covering every layer whose order changes.  See move_up:
      * keep the return so we only couple when an entry was actually pushed. */
@@ -6500,7 +6525,7 @@ int flis_layer_move_down(flis_layer_t *layer) {
 
 int flis_layer_set_blend_mode(flis_layer_t *layer, flis_blend_mode_t mode) {
     if (!layer) return 1;
-    if (flis_check_locked(layer, "set blend mode")) return 1;
+    if (flis_lock_refuses_op(layer, _("Setting the blend mode"))) return 1;
     layer->blend_mode = mode;
     flis_layer_touch_modified(layer);
     return 0;
@@ -6519,7 +6544,7 @@ void flis_layer_mark_compositing_base(flis_layer_t *layer) {
 
 int flis_layer_set_opacity(flis_layer_t *layer, gfloat opacity) {
     if (!layer) return 1;
-    if (flis_check_locked(layer, "set opacity")) return 1;
+    if (flis_lock_refuses_op(layer, _("Setting the opacity"))) return 1;
     if (opacity < 0.0f) opacity = 0.0f;
     if (opacity > 1.0f) opacity = 1.0f;
     layer->opacity = opacity;
@@ -6540,7 +6565,7 @@ int flis_layer_set_visible(flis_layer_t *layer, gboolean visible) {
 
 int flis_layer_set_name(flis_layer_t *layer, const gchar *name) {
     if (!layer) return 1;
-    if (flis_check_locked(layer, "rename layer")) return 1;
+    if (flis_lock_refuses_op(layer, _("Renaming a layer"))) return 1;
     g_free(layer->layer_name);
     layer->layer_name = g_strdup(name ? name : "Layer");
     flis_layer_touch_modified(layer);
@@ -6561,7 +6586,7 @@ int flis_layer_set_locked(flis_layer_t *layer, gboolean locked) {
 
 int flis_layer_set_lmask(flis_layer_t *layer, layermask_t *lmask) {
     if (!layer) return 1;
-    if (flis_check_locked(layer, "set layer mask")) return 1;
+    if (flis_lock_refuses_op(layer, _("Changing the layer mask"))) return 1;
 
     if (lmask) {
         /* Dimensions must match the layer's pixel data */
@@ -6617,8 +6642,8 @@ int flis_layer_move_lmask(flis_layer_t *from, flis_layer_t *to) {
             from->layer_name ? from->layer_name : "?");
         return 1;
     }
-    if (flis_check_locked(from, "detach layer mask")) return 1;
-    if (flis_check_locked(to,   "attach layer mask")) return 1;
+    if (flis_lock_refuses_op(from, _("Moving a layer mask"))) return 1;
+    if (flis_lock_refuses_op(to, _("Moving a layer mask"))) return 1;
 
     /* Size check against destination */
     if ((size_t)to->fit->rx != from->lmask->w ||
@@ -6651,7 +6676,7 @@ int flis_layer_move_lmask(flis_layer_t *from, flis_layer_t *to) {
 
 int flis_layer_set_tint(flis_layer_t *layer, double r, double g, double b) {
     if (!layer) return 1;
-    if (flis_check_locked(layer, "set tint")) return 1;
+    if (flis_lock_refuses_op(layer, _("Setting the tint"))) return 1;
 
     if (!layer->fit || layer->fit->naxes[2] != 1) {
         siril_log_warning(
@@ -6670,7 +6695,7 @@ int flis_layer_set_tint(flis_layer_t *layer, double r, double g, double b) {
 
 int flis_layer_clear_tint(flis_layer_t *layer) {
     if (!layer) return 1;
-    if (flis_check_locked(layer, "clear tint")) return 1;
+    if (flis_lock_refuses_op(layer, _("Clearing the tint"))) return 1;
     layer->has_tint   = FALSE;
     layer->layer_tint = (flis_tint_t){ 1.0, 1.0, 1.0 };
     flis_layer_touch_modified(layer);
@@ -7037,6 +7062,7 @@ int flis_background_neutralise_layers(GSList *layer_subset) {
      * reproducing a record that already exists and captures nothing. */
     if (!processing_is_reserved_for_replay() &&
         nde_history_edit_refuses_op(_("Matching layers"))) return 1;
+    if (flis_locks_refuse_op(layer_subset, _("Matching layers"))) return 1;
     GSList *target = layer_subset ? layer_subset : com.uniq->layers;
 
     int total = g_slist_length(target);
@@ -7628,6 +7654,10 @@ int flis_group_calibration_hook(struct generic_layer_args *args) {
      * tinted mono layers — so rendering it from the whole group would let an
      * RGB member's light set a correction the mono layers then absorb on its
      * behalf, over-correcting them by that member's share. */
+    if (flis_locks_refuse_op(members, _("Calibrating a layer group"))) {
+        g_slist_free(members);
+        return 1;
+    }
     GSList *members_owned = members;
     members = group_calib_eligible(members_owned);
     g_slist_free(members_owned);

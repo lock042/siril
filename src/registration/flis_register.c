@@ -327,6 +327,8 @@ int flis_register_layers(flis_layer_t *ref_lay,
 	if (!processing_is_reserved_for_replay() &&
 	    nde_history_edit_refuses_op(_("Registering layers")))
 		return 1;
+	if (flis_locks_refuse_op(target_layers, _("Registering layers")))
+		return 1;
 
 	/* Method defaults: single-pass global star alignment — the safest
 	 * choice for a freshly-loaded FLIS (no selection required, works on

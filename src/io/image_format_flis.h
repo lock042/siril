@@ -1483,6 +1483,27 @@ int flis_layer_set_name(flis_layer_t *layer, const gchar *name);
  */
 int flis_layer_set_locked(flis_layer_t *layer, gboolean locked);
 
+/**
+ * flis_lock_refuses_op:
+ * @what: what is refused, for the message ("Setting the opacity").
+ *
+ * The one check of the lock.  Everything that changes what a layer is made of
+ * asks it before it changes anything or saves an undo state: pixels, masks,
+ * position, order, group, name and compositing properties.  The visibility and
+ * the lock itself can always be changed, and undo, redo and a replay put back
+ * or repeat what was done while the layer was not locked.
+ *
+ * Returns: TRUE if the caller must refuse; the error is logged.
+ */
+gboolean flis_lock_refuses_op(const flis_layer_t *layer, const char *what);
+
+/** The same for an operation on several layers, all if @layers is NULL: one
+ *  locked layer is enough to refuse it. */
+gboolean flis_locks_refuse_op(GSList *layers, const char *what);
+
+/** The same for the layer whose pixels are @fit; FALSE if it is none. */
+gboolean flis_fit_lock_refuses_op(const fits *fit, const char *what);
+
 /* -----------------------------------------------------------------------
  * Layer mask (LMASK) operations
  * ----------------------------------------------------------------------- */

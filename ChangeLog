@@ -105,6 +105,7 @@ siril-1.5.0
 * Fixed coordinates given to crop, fill, ffill and seqpsf being ignored when there was a selection
 * Fixed scripts continuing after layer and history commands failed, and flis_replay_check reporting success for a history that doesn't give the image
 * Fixed layer opacities that aren't numbers, layers without pixels and layers with two channels in damaged FLIS files
+* Fixed locked layers being changed by most operations: a lock now refuses every change of the pixels, masks, place, order, group, name and compositing of a layer, whether it comes from a menu, a dialog, the mouse, a command, the history or a Python script. An operation on several layers is refused as a whole when one of them is locked
 * Fixed images being saved with a history that cannot be edited, when a state it needs could not be stored on the disk
 * Fixed information about the selection, such as the FWHM, possibly not being updated any more after disabling the automatic region of interest
 * Fixed the rotation of an image having the wrong size after editing an earlier crop

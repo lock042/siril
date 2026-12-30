@@ -44,6 +44,7 @@
 #include "gui-gtk4/saturation.h"
 #include "gui-gtk4/scnr.h"
 #include "gui-gtk4/wavelets.h"
+#include "io/image_format_flis.h"
 
 static gboolean dialog_is_opened = FALSE;
 static gboolean processing_dialog_is_opened = FALSE;
@@ -298,6 +299,12 @@ gboolean siril_prepare_dialog(gchar *id) {
 									"Wait for the Python script to finish processing first."));
 		return FALSE;
 	}
+
+	/* A preview would be drawn on the locked layer.  The dialog of a history step
+	 * shows the image of that step. */
+	if (entry.type == IMAGE_PROCESSING_DIALOG && entry.has_preview &&
+	    !nde_amend_preview_active() && flis_fit_lock_refuses_op(gfit, _("Processing")))
+		return FALSE;
 
 	if (entry.type != INFORMATION_DIALOG)
 		siril_close_other_dialog();

@@ -311,6 +311,8 @@ gboolean nde_replay_check_start(gint item_id) {
 }
 
 static gboolean nde_edit_start(gint64 record_id, const gchar *new_params) {
+	if (nde_edit_refused_by_lock(record_id, 0))
+		return FALSE;
 	if (!nde_script_consent_ask(record_id, 0, new_params != NULL))
 		return FALSE;
 	struct nde_edit_job *job = g_new0(struct nde_edit_job, 1);
@@ -343,6 +345,8 @@ static gpointer nde_composite_undo_worker(gpointer p) {
 }
 
 gboolean nde_composite_undo_start(gint64 record_id) {
+	if (nde_edit_refused_by_lock(record_id, 0))
+		return FALSE;
 	if (!nde_script_consent_ask(record_id, 0, FALSE))
 		return FALSE;
 	gint64 *id = g_new(gint64, 1);
@@ -365,6 +369,8 @@ gboolean nde_delete_start(gint64 record_id) {
 }
 
 gboolean nde_reorder_start(gint64 record_id, gint64 anchor_id, gboolean after) {
+	if (nde_edit_refused_by_lock(record_id, anchor_id))
+		return FALSE;
 	if (!nde_script_consent_ask(record_id, anchor_id, TRUE))
 		return FALSE;
 	struct nde_edit_job *job = g_new0(struct nde_edit_job, 1);
@@ -1478,6 +1484,8 @@ gboolean nde_amend_preview_start(gint64 record_id,
 		siril_log_error(_("Another history step is already being edited\n"));
 		return FALSE;
 	}
+	if (nde_edit_refused_by_lock(record_id, 0))
+		return FALSE;
 	/* Asked now for the end as well, which replays the later steps. */
 	if (!nde_script_consent_ask(record_id, 0, TRUE))
 		return FALSE;
@@ -1586,6 +1594,8 @@ gboolean nde_edit_at_start(gint64 record_id,
 		siril_log_error(_("Another history step is already being edited\n"));
 		return FALSE;
 	}
+	if (nde_edit_refused_by_lock(record_id, 0))
+		return FALSE;
 	/* Asked now for the end as well, which replays the later steps. */
 	if (!nde_script_consent_ask(record_id, 0, TRUE))
 		return FALSE;

@@ -6338,6 +6338,10 @@ int process_unset_mag_seq(int nb) {
 }
 
 int process_pm(int nb) {
+	/* the result replaces the active layer */
+	if (flis_fit_lock_refuses_op(gfit, _("Pixel Math")))
+		return CMD_GENERIC_ERROR;
+
 	/* First we want to replace all variable by filename if exist. Return error if not
 	 * Variables start and end by $ token.
 	 */
@@ -13478,6 +13482,9 @@ int process_rgbalign(int nb) {
 	if (!rgb_align_prerequisites_met(method))
 		return CMD_ARG_ERROR;
 
+	if (flis_fit_lock_refuses_op(gfit, _("RGB alignment")))
+		return CMD_GENERIC_ERROR;
+
 	gchar *summary = g_strdup_printf(_("RGB alignment (%s)"), rgb_align_method_name(method));
 	/* A command never asks: a failed save is logged and the command goes on
 	 * (undo_save_failed_continue). */
@@ -18690,6 +18697,10 @@ int process_flis_layers_match(int nb) {
 	 * (script / console), not through the layer worker — take the stack
 	 * writer lock over the undo snapshot (which reads layer pixels) and
 	 * the mutation together. */
+	if (flis_locks_refuse_op(subset, _("Matching layers"))) {
+		if (owned_subset) g_slist_free(subset);
+		return CMD_GENERIC_ERROR;
+	}
 	flis_stack_writer_lock();
 	/* Snapshot every affected layer for one-step undo. */
 	GSList *snap_target = subset ? subset : com.uniq->layers;
@@ -18791,6 +18802,9 @@ int process_flis_register_layers(int nb) {
 
 	if (!flis_register_check_selection(sel_req, ref, com.uniq->layers))
 		return CMD_SELECTION_ERROR;
+
+	if (flis_locks_refuse_op(NULL, _("Registering layers")))
+		return CMD_GENERIC_ERROR;
 
 	/* Snapshot every layer for one-step undo (pixels change). */
 	if (undo_save_flis_multi_layer(com.uniq->layers, _("Register layers"))) {

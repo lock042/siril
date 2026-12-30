@@ -4686,10 +4686,33 @@ static int op_hook(struct generic_layer_args *args) {
 	return rc;
 }
 
+/* TRUE if @op changes a layer that is locked, see flis_lock_refuses_op() */
+static gboolean op_refused_by_lock(const struct op_payload *op, const char *desc) {
+	switch (op->kind) {
+		case OP_SET_VISIBLE:
+		case OP_SET_LOCKED:
+		case OP_LAYER_DUPLICATE:
+		case OP_GROUP_SET_VISIBLE:
+		case OP_GROUP_SET_NAME:
+		case OP_GROUP_SET_BLEND:
+		case OP_GROUP_SET_OPACITY:
+			return FALSE;
+		default:
+			break;
+	}
+	if (flis_lock_refuses_op(flis_layer_get_by_id(op->target_id), desc))
+		return TRUE;
+	for (guint i = 0; op->extra_ids && i < op->extra_ids->len; i++)
+		if (flis_lock_refuses_op(flis_layer_get_by_id(
+				g_array_index(op->extra_ids, gint, i)), desc))
+			return TRUE;
+	return FALSE;
+}
+
 static void dispatch_op(struct op_payload *op, const char *desc,
                          int invalidate_flags) {
 	/* Before the undo entry is saved */
-	if (nde_amend_refuses_op(desc)) {
+	if (nde_amend_refuses_op(desc) || op_refused_by_lock(op, desc)) {
 		/* a new opacity was shown already */
 		gui_iface.flis_display_invalidate(invalidate_flags, op->target_id);
 		flis_drag_tick_refresh();
@@ -6257,7 +6280,7 @@ static void on_ctx_layers_match(GSimpleAction *a, GVariant *v, gpointer u) {
 	flis_group_t *grp = current_selected_group();
 	if (grp) subset = flis_group_get_layers(grp);
 
-	if (nde_amend_refuses_op(_("Layers match"))) {
+	if (nde_amend_refuses_op(_("Layers match")) || flis_locks_refuse_op(subset, _("Layers match"))) {
 		g_slist_free(subset);
 		return;
 	}
@@ -6430,12 +6453,10 @@ static void on_register_dialog_ok(GtkButton *btn, gpointer ud) {
 	GSList *targets = grp ? flis_group_get_layers(grp) : com.uniq->layers;
 	const gboolean fits_layers = flis_register_check_selection(sel_req,
 			ref_id ? flis_layer_get_by_id(ref_id) : flis_active_layer(), targets);
+	const gboolean locked = fits_layers && flis_locks_refuse_op(targets, _("Register layers"));
 	if (grp)
 		g_slist_free(targets);
-	if (!fits_layers)
-		return;
-
-	if (nde_amend_refuses_op(_("Register layers")))
+	if (!fits_layers || locked || nde_amend_refuses_op(_("Register layers")))
 		return;
 	/* Snapshot every layer before the resampling pass. */
 	if (undo_save_flis_multi_layer(com.uniq->layers, _("Register layers"))) {
@@ -7189,6 +7210,9 @@ static int canvas_apply_hook(struct generic_layer_args *args) {
 	gboolean want_rotate = (fabs(a->angle) >= 1e-9);
 	if (!want_resize && !want_rotate) return 0;
 
+	if (want_rotate && flis_locks_refuse_op(NULL, _("Rotating the canvas")))
+		return 1;
+
 	/* Full pixel undo when rotation is involved (each layer's pixel
 	 * data changes); props-only is enough for resize alone. */
 	int undo_ret = want_rotate
@@ -7305,7 +7329,8 @@ static void on_canvas_angle_spin_changed(GtkSpinButton *sb, gpointer ud) {
 static void on_canvas_mirrorx_click(GtkButton *btn, gpointer ud) {
 	(void)btn;
 	struct canvas_dialog *cd = ud;
-	if (!is_current_image_flis() || nde_amend_refuses_op(_("Mirror canvas X"))) return;
+	if (!is_current_image_flis() || nde_amend_refuses_op(_("Mirror canvas X")) ||
+	    flis_locks_refuse_op(NULL, _("Mirror canvas X"))) return;
 	flis_stack_writer_lock();
 	undo_save_flis_multi_layer_props(com.uniq->layers, _("Mirror canvas X"));
 	int mx_ret = flis_canvas_mirrorx();
@@ -7315,7 +7340,8 @@ static void on_canvas_mirrorx_click(GtkButton *btn, gpointer ud) {
 static void on_canvas_mirrory_click(GtkButton *btn, gpointer ud) {
 	(void)btn;
 	struct canvas_dialog *cd = ud;
-	if (!is_current_image_flis() || nde_amend_refuses_op(_("Mirror canvas Y"))) return;
+	if (!is_current_image_flis() || nde_amend_refuses_op(_("Mirror canvas Y")) ||
+	    flis_locks_refuse_op(NULL, _("Mirror canvas Y"))) return;
 	flis_stack_writer_lock();
 	undo_save_flis_multi_layer_props(com.uniq->layers, _("Mirror canvas Y"));
 	int my_ret = flis_canvas_mirrory();

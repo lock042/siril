@@ -323,6 +323,10 @@ void on_calibration_apply_button_clicked(GtkButton *button, gpointer user_data) 
 			return;
 		}
 		/* before the undo state is saved for nothing */
+		if (flis_locks_refuse_op(members, _("Colour calibration (group)"))) {
+			g_slist_free(members);
+			return;
+		}
 		if (processing_is_job_active()) {
 			PRINT_ANOTHER_THREAD_RUNNING;
 			g_slist_free(members);
@@ -431,7 +435,8 @@ void on_checkbutton_manual_calibration_toggled(GtkCheckButton *togglebutton,
 }
 
 void negative_processing() {
-	if (nde_amend_refuses_op(_("Negative Transformation")))
+	if (nde_amend_refuses_op(_("Negative Transformation")) ||
+	    flis_fit_lock_refuses_op(gfit, _("Negative Transformation")))
 		return;
 	set_cursor_waiting(TRUE);
 	/* Direct-apply of the same op as the neg command's hook (arith.neg): no

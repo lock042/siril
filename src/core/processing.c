@@ -1950,6 +1950,14 @@ gpointer generic_image_worker(gpointer p) {
 		return img_worker_refuse(args, use_swap, desc);
 	}
 
+	/* A preview shows what the locked layer will not get, and a command may
+	 * keep it. */
+	if (!args->nde_replay && argfit == gfit
+	    && nde_op_class_for(args->op ? args->op->id : NULL)->family != NDE_OPC_ANALYSIS
+	    && flis_fit_lock_refuses_op(argfit, desc)) {
+		return img_worker_refuse(args, use_swap, desc);
+	}
+
 	/* Same shape, different reason: canvas geometry on a layered document is
 	 * not part of any one layer's lineage, so it cannot join an open edit
 	 * history insertion point — and closing the point restores the true
@@ -2816,6 +2824,13 @@ gpointer generic_mask_worker(gpointer p) {
 		goto the_end;
 	}
 
+	/* The processing mask is a part of the layer */
+	if (args->fit == gfit && args->target_layer_id == 0
+	    && flis_fit_lock_refuses_op(args->fit, args->description)) {
+		args->retval = 1;
+		goto the_end;
+	}
+
 	/* As in generic_image_worker: not on the preview of an open dialog */
 	if (args->fit == gfit) {
 		gui_iface.preview_op_begin();
@@ -2850,11 +2865,7 @@ gpointer generic_mask_worker(gpointer p) {
 			args->retval = 1;
 			goto the_end;
 		}
-		if (pre_target->locked) {
-			siril_log_error(_("%s: cannot create a layer mask for '%s' — the layer "
-			                  "is locked.  No mask was created.\n"),
-			                args->description ? args->description : _("Mask operation"),
-			                pre_target->layer_name ? pre_target->layer_name : "?");
+		if (flis_lock_refuses_op(pre_target, args->description)) {
 			args->retval = 1;
 			goto the_end;
 		}

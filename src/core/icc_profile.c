@@ -2413,6 +2413,8 @@ int icc_convert_flis_layer_hook(struct generic_layer_args *largs) {
 		siril_log_error(_("Image has no color profile assigned to convert from. Assign a profile first.\n"));
 		return 1;
 	}
+	if (flis_locks_refuse_op(NULL, _("Converting the colour profile")))
+		return 1;
 	gchar *prof_desc = siril_color_profile_get_description(args->profile);
 	/* Multi-layer undo: pixels + tints of every layer in one entry
 	 * (gated on com.script internally).  Task 20 may replace this with

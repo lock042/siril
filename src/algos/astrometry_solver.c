@@ -1058,6 +1058,11 @@ gpointer plate_solver(gpointer p) {
 	if (args->ret > 0) // positive error codes indicate failed process
 		goto clearup;
 
+	/* The solution is only metadata, but a locked layer is not flipped */
+	if (args->flip_image && !args->for_sequence && image_is_flipped_from_wcs(solution.wcslib) &&
+			flis_fit_lock_refuses_op(args->fit, _("Flipping the image")))
+		args->flip_image = FALSE;
+
 	/* 4. Print and store some results in args->fit*/
 	// saving state for undo before modifying fit structure
 	if (!com.script && (!in_script_step || script_undo)) {

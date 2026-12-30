@@ -40,6 +40,7 @@
 #include "gui-gtk4/utils.h"
 #include "io/conversion.h"
 #include "io/image_format_fits.h"
+#include "io/image_format_flis.h"
 #include "pixelMath/pixel_math_runner.h"
 
 /* ── Operator / function tables (GUI-side; used by tooltips and list views) */
@@ -813,6 +814,12 @@ static int pixel_math_evaluate(gchar *expression1, gchar *expression2, gchar *ex
 	gboolean handed_off = FALSE;
 
 	int max_images = pm_get_max_images();
+
+	/* the result replaces the active layer */
+	if (flis_fit_lock_refuses_op(gfit, _("Pixel Math"))) {
+		retval = 1;
+		goto free_expressions;
+	}
 
 	while (nb_rows < get_pixel_math_number_of_rows() && nb_rows < max_images) {
 		const gchar *path = get_pixel_math_var_paths(nb_rows);
