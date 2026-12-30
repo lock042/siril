@@ -58,6 +58,7 @@ struct wavelet_transform_data {
 	 * ownership of this struct and must free it; when NULL the generic idle is
 	 * used and the worker frees the struct itself. */
 	GSourceFunc idle;
+	int retval; /* for the idle */
 };
 
 int get_wavelet_layers(fits *fit, int Nbr_Plan, int Plan, int Type, int reqlayer,

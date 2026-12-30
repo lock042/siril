@@ -463,7 +463,18 @@ static gboolean wavelet_compute_idle(gpointer p) {
 	stop_processing_thread();
 	wavelets_job_running = FALSE;
 	siril_preview_settle();
-	if (wavelets_outdated) {
+	if (args->retval) {
+		/* what was there before is gone too */
+		gtk_widget_set_sensitive(wavelets_frame, FALSE);
+		gtk_widget_set_sensitive(wavelets_reset_btn, FALSE);
+		gtk_widget_set_sensitive(denoise_frame, FALSE);
+		nb_computed_layers = 0;
+		refresh_layer_visibility();
+		siril_log_error(_("The wavelet layers could not be computed: is there enough memory, and space in %s?\n"),
+				g_get_tmp_dir());
+		queue_error_message_dialog(_("Error"), _("The wavelet layers could not be computed. See the log for more information."));
+	}
+	if (wavelets_outdated || args->retval) {
 		wavelets_outdated = FALSE;
 		wavelet_session_release();
 		set_cursor_waiting(FALSE);

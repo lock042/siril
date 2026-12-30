@@ -33,6 +33,7 @@
 #include "core/siril.h"
 #include "core/siril_log.h"
 #include "filters/wavelets.h"
+#include "io/image_format_flis.h"
 #include "io/image_format_fits.h"
 #include "io/sequence.h"
 
@@ -236,9 +237,9 @@ gpointer wavelet_transform_worker(gpointer p) {
 			"b_rawdata.wave" };
 	const char *tmpdir = g_get_tmp_dir();
 	int retval = 0;
-	g_rw_lock_reader_lock(&gfit->rwlock);
-	int nb_chan = gfit->naxes[2];
-	const int Nl = gfit->ry, Nc = gfit->rx;
+	fits *fit = gfit_reader_lock();
+	int nb_chan = fit->naxes[2];
+	const int Nl = fit->ry, Nc = fit->rx;
 	const size_t n = (size_t) Nl * (size_t) Nc;
 
 	/* whatever was held describes the previous decomposition, so it is stale
@@ -246,35 +247,35 @@ gpointer wavelet_transform_worker(gpointer p) {
 	g_mutex_lock(&wsession_mutex);
 	wsession_drop();
 	const gboolean keep = args->keep_in_memory
-			&& wsession_affordable(gfit, args->Nbr_Plan);
+			&& wsession_affordable(fit, args->Nbr_Plan);
 	g_mutex_unlock(&wsession_mutex);
 
 	float *Imag = NULL;
-	if (gfit->type == DATA_USHORT || args->anscombe) {
+	if (fit->type == DATA_USHORT || args->anscombe) {
 		Imag = malloc(n * sizeof(float));
 		if (!Imag) {
 			PRINT_ALLOC_ERR;
 			retval = 1;
 		}
 	}
-	if (gfit->type != DATA_USHORT && gfit->type != DATA_FLOAT)
+	if (fit->type != DATA_USHORT && fit->type != DATA_FLOAT)
 		retval = 1;
 
 	for (int i = 0; i < nb_chan && !retval; i++) {
 		wave_transf_des wavelet = { 0 };
 		float *src;
 
-		if (gfit->type == DATA_USHORT) {
-			prepare_rawdata(Imag, Nl, Nc, gfit->pdata[i], com.max_thread);
+		if (fit->type == DATA_USHORT) {
+			prepare_rawdata(Imag, Nl, Nc, fit->pdata[i], com.max_thread);
 			if (args->anscombe)
 				anscombe_forward(Imag, n, ANSCOMBE_USHORT_SCALE, com.max_thread);
 			src = Imag;
 		} else if (args->anscombe) {
-			memcpy(Imag, gfit->fpdata[i], n * sizeof(float));
+			memcpy(Imag, fit->fpdata[i], n * sizeof(float));
 			anscombe_forward(Imag, n, ANSCOMBE_FLOAT_SCALE, com.max_thread);
 			src = Imag;
 		} else {
-			src = gfit->fpdata[i];
+			src = fit->fpdata[i];
 		}
 
 		if (wavelet_transform_data(src, Nl, Nc, &wavelet, args->Type_Transform,
@@ -308,13 +309,14 @@ gpointer wavelet_transform_worker(gpointer p) {
 		wavelet_session_release();
 	else
 		siril_log_message(_("Wavelet decomposition computed (%d plans)\n"), args->Nbr_Plan);
-	g_rw_lock_reader_unlock(&gfit->rwlock);
+	gfit_reader_unlock(fit);
 
 	/* The .wave files are now written and gfit is unlocked. Hand off to the
-	 * caller's completion idle (the GUI re-enables its widgets there); it owns
-	 * args. Without one (command line, or on failure) free args and run the
+	 * caller's completion idle (the GUI re-enables its widgets there), also on
+	 * failure; it owns args. Without one (command line) free args and run the
 	 * generic idle. */
-	if (!retval && args->idle) {
+	args->retval = retval;
+	if (args->idle) {
 		siril_add_idle(args->idle, args);
 	} else {
 		free(args);
