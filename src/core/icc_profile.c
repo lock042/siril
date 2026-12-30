@@ -2237,6 +2237,14 @@ static gboolean end_icc_state(gpointer p) {
 	return FALSE;
 }
 
+/* The label of an undo entry is a HISTORY card in the saved file, and goes with
+ * the entry (save_history_keywords()).  Only an operation without one, as in a
+ * script, has to write the card itself. */
+static void add_card_without_undo(fits *fit, gboolean undo_entry, const char *text) {
+	if (!undo_entry)
+		fit->history = g_slist_append(fit->history, g_strdup(text));
+}
+
 gpointer icc_state_worker(gpointer p) {
 	struct icc_state_args *args = (struct icc_state_args *)p;
 	args->retval = 0;
@@ -2264,11 +2272,12 @@ gpointer icc_state_worker(gpointer p) {
 			gchar *desc = siril_color_profile_get_description(args->profile);
 			/* Lightweight ICC-only undo: snapshot of com.uniq's state
 			 * (gated on com.script internally). */
-			undo_save_icc_state(_("Assigned ICC profile: %s"), desc ? desc : "?");
+			gchar *label = g_strdup_printf(_("Assigned ICC profile: %s"), desc ? desc : "?");
+			const gboolean entry = !com.script && !undo_save_icc_state("%s", label);
 			current_image_set_icc_profile(copyICCProfile(args->profile));
 			current_image_color_manage(TRUE);
-			gfit->history = g_slist_append(gfit->history,
-					g_strdup_printf(_("Assigned ICC profile: %s"), desc ? desc : "?"));
+			add_card_without_undo(gfit, entry, label);
+			g_free(label);
 			siril_log_message(_("Assigned ICC profile: %s\n"), desc ? desc : "?");
 			g_free(desc);
 			refresh_icc_transforms();
@@ -2276,9 +2285,8 @@ gpointer icc_state_worker(gpointer p) {
 	} else {
 		/* Remove */
 		if (current_image_color_managed() && current_icc_profile()) {
-			undo_save_icc_state(_("ICC profile removed"));
-			gfit->history = g_slist_append(gfit->history,
-					g_strdup(_("ICC profile removed")));
+			const gboolean entry = !com.script && !undo_save_icc_state(_("ICC profile removed"));
+			add_card_without_undo(gfit, entry, _("ICC profile removed"));
 		}
 		current_image_clear_icc_profile();
 		siril_log_message(_("ICC profile removed.\n"));
@@ -2409,7 +2417,7 @@ int icc_convert_to_hook(struct generic_img_args *gargs, fits *fit, int threads) 
 	gchar *summary = g_strdup_printf(_("Converted to ICC profile: %s"), prof_desc ? prof_desc : "?");
 	if (swap_path) {
 		current_image_set_icc_profile(copyICCProfile(args->profile));
-		fit->history = g_slist_append(fit->history, g_strdup(summary));
+		add_card_without_undo(fit, undo != NULL, summary);
 	}
 	g_free(prof_desc);
 	if (swap_path)
@@ -2457,7 +2465,6 @@ int icc_convert_flis_layer_hook(struct generic_layer_args *largs) {
 	if (undo_prepare_flis_layers(com.uniq->layers, com.uniq->layers, UNDO_TINT, label, &undo))
 		siril_log_warning(_("%s: could not save undo state\n"), label);
 	undo_prepared_set_icc(undo, cur, TRUE);	/* undone together with the pixels */
-	g_free(label);
 
 	note_bpc(args);
 	cmsHPROFILE old = copyICCProfile(cur);
@@ -2472,8 +2479,8 @@ int icc_convert_flis_layer_hook(struct generic_layer_args *largs) {
 	 * (M-F12 rule 1). */
 	current_image_set_icc_profile(copyICCProfile(args->profile));
 	if (gfit)
-		gfit->history = g_slist_append(gfit->history,
-				g_strdup_printf(_("Converted to ICC profile: %s"), prof_desc ? prof_desc : "?"));
+		add_card_without_undo(gfit, undo != NULL, label);
+	g_free(label);
 	g_free(prof_desc);
 	refresh_icc_transforms();
 	undo_conclude_layers(undo, 0);	/* the worker records it and couples the entry */
