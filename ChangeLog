@@ -239,6 +239,7 @@ siril-1.5.0
 * Fixed meaningless normalization on overlaps when some images don't overlap with the others
 * Fixed possible crashes with percent signs in file names or error messages
 * Fixed unclipstars, which barely changed the core of the clipped stars: it is now rebuilt from the wings of the star and from the profile measured on the unclipped stars of the image, including for very bright stars of which only the far wings are visible. 16-bit images are converted to 32 bits, even if the preferences ask for 16 bits
+* Fixed the binning, the pixel size and the row order staying in the header after a binning or a mirror was deleted from the history of an image that does not come from a file
 
 **Improvements**
 * Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster

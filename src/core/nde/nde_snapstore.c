@@ -646,6 +646,12 @@ void nde_snap_place_if_unplaced(nde_snap *s, gint pos_x, gint pos_y) {
 	g_mutex_unlock(&store_mutex);
 }
 
+void nde_snap_set_keywords_known(nde_snap *s) {
+	/* 0 and 1 both mean "not binned", and 1 is written to files */
+	s->keys.binning_x = MAX(s->keys.binning_x, 1);
+	s->keys.binning_y = MAX(s->keys.binning_y, 1);
+}
+
 gboolean nde_snap_tag_get(const nde_snap *s, gint *item_id, gint64 *record_id, gboolean *post) {
 	if (!s || !s->tagged)
 		return FALSE;
