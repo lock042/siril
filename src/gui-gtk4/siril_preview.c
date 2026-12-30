@@ -136,6 +136,10 @@ static gint preview_was_taken_out = 0;
 static gint profile_was_changed = 0;
 /* The colour profile when the first operation started */
 static cmsHPROFILE op_icc = NULL;
+/* Whether the profile was assigned by a dialog that is not applied yet, and that
+ * profile while the operations run */
+static gint icc_is_provisional = 0;
+static cmsHPROFILE provisional_icc = NULL;
 /* The function of the last preview, to show it again; NULL if there is none */
 static int (*last_preview_fn)(void) = NULL;
 /* For a dialog that keeps results which are not in the history in the image
@@ -144,6 +148,10 @@ static fits *unrecorded_base = NULL;
 static fits *unrecorded_owner = NULL;
 
 static int restore_backup(gboolean with_icc);
+
+void siril_preview_set_provisional_icc(gboolean is_provisional) {
+	g_atomic_int_set(&icc_is_provisional, is_provisional);
+}
 
 void siril_preview_set_unrecorded(fits *original) {
 	g_mutex_lock(&backup_mutex);
@@ -220,6 +228,11 @@ void preview_op_begin(void) {
 	if (g_atomic_int_add(&ops_running, 1) == 0) {
 		op_changed = FALSE;
 		op_took_base_out = FALSE;
+		if (g_atomic_int_get(&icc_is_provisional) && com.uniq && current_icc_profile() && !provisional_icc) {
+			provisional_icc = copyICCProfile(current_icc_profile());
+			current_image_set_icc_profile(NULL);
+			com.uniq->color_managed = FALSE;	/* the icon stays as it is */
+		}
 		if (current_icc_profile())
 			op_icc = copyICCProfile(current_icc_profile());
 		if (preview_is_active && preview_backup_owner == gfit && preview_diff != PREVIEW_DIFF_NONE
@@ -265,21 +278,38 @@ void siril_preview_note_new_layer(void) {
 	g_atomic_int_set(&image_was_changed, 1);
 }
 
+static void put_provisional_icc_back(void) {
+	g_mutex_lock(&op_mutex);
+	cmsHPROFILE icc = g_atomic_int_get(&ops_running) ? NULL : g_steal_pointer(&provisional_icc);
+	const gboolean back = icc && g_atomic_int_get(&icc_is_provisional) && com.uniq;
+	if (back) {
+		current_image_set_icc_profile(icc);
+		com.uniq->color_managed = TRUE;
+	} else if (icc) {
+		cmsCloseProfile(icc);
+	}
+	g_mutex_unlock(&op_mutex);
+	if (back || icc)
+		refresh_icc_transforms();
+}
+
 void siril_preview_settle(void) {
 	/* the end of the operation comes back here */
 	if (g_atomic_int_get(&ops_running) > 0)
 		return;
+	/* the profile that the dialogs put back when they are closed or undone */
+	if (g_atomic_int_compare_and_exchange(&profile_was_changed, 1, 0)) {
+		g_atomic_int_set(&icc_is_provisional, 0);
+		asinh_icc_changed();
+		histogram_icc_changed();
+		curves_icc_changed();
+	}
+	put_provisional_icc_back();
 	if (preview_is_active && (g_atomic_int_get(&backup_is_stale) || preview_backup_owner != gfit)) {
 		int (*fn)(void) = last_preview_fn;
 		clear_backup();
 		copy_gfit_to_backup();
 		last_preview_fn = fn;
-	}
-	if (g_atomic_int_compare_and_exchange(&profile_was_changed, 1, 0)) {
-		/* the profile that they put back when they are closed or undone */
-		asinh_icc_changed();
-		histogram_icc_changed();
-		curves_icc_changed();
 	}
 	const gboolean changed = g_atomic_int_compare_and_exchange(&image_was_changed, 1, 0);
 	const gboolean taken_out = g_atomic_int_compare_and_exchange(&preview_was_taken_out, 1, 0);
@@ -407,11 +437,9 @@ static void dispatch_preview(update_image *im) {
 }
 
 void copy_gfit_icc_to_backup() {
-	if (!current_icc_profile())
-		return;
 	if (preview_icc_backup)
 		cmsCloseProfile(preview_icc_backup);
-	preview_icc_backup = copyICCProfile(current_icc_profile());
+	preview_icc_backup = current_icc_profile() ? copyICCProfile(current_icc_profile()) : NULL;
 }
 
 static void copy_backup_icc_to_gfit() {

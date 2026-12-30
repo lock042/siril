@@ -2225,6 +2225,8 @@ static gboolean end_icc_state(gpointer p) {
 gpointer icc_state_worker(gpointer p) {
 	struct icc_state_args *args = (struct icc_state_args *)p;
 	args->retval = 0;
+	/* the profile of an open stretch dialog is not that of the image */
+	gui_iface.preview_op_begin();
 
 	if (!com.uniq || !gfit || !single_image_is_loaded()) {
 		siril_log_error(_("No image loaded.\n"));
@@ -2270,6 +2272,7 @@ gpointer icc_state_worker(gpointer p) {
 		 * siril_colorspace_transform's removal path). */
 		refresh_icc_transforms();
 	}
+	gui_iface.preview_op_end(!args->retval);
 
 	int retval = args->retval;
 	if (args->command) {
