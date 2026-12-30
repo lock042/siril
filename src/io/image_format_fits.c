@@ -1526,12 +1526,7 @@ file_opened:
 			                  filename);
 			int rv = load_flis(name);
 			free(name);
-			/* load_flis repointed the global gfit at the active layer's
-			 * fits; the (clearfits'd, pixel-less) struct the caller
-			 * passed in is deliberately left allocated: another thread
-			 * may still hold the old gfit pointer (python bridge, a
-			 * blocked rwlock waiter), and freeing it here would turn a
-			 * ~500-byte one-off leak into a use-after-free. */
+			/* fit is the active layer now */
 			return rv;
 		}
 		int flag = 0;

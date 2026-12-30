@@ -90,6 +90,7 @@
 #include "core/undo.h"
 #include "io/flis_compose.h"
 #include "io/image_format_fits.h"
+#include "io/single_image.h"
 #include "io/image_format_flis.h"
 #include "opencv/opencv.h"
 
@@ -4170,6 +4171,18 @@ int load_flis(const gchar *filename) {
         nde_checkpoint_attach_current(g_new0(single, 1));
     else
         undo_flush();	/* those states are of the layers being replaced */
+    /* The structure that gfit points at stays, with its lock: other threads may
+     * have the pointer, or wait for the lock.  Unless it is a layer that goes
+     * with the stack, the active layer moves into it. */
+    fits *kept_gfit = g_atomic_pointer_get(&gfit);
+    if (kept_gfit && !flis_layer_get_by_fit(kept_gfit)) {
+        flis_layer_t *active = layers->data;
+        fits *spare = active->fit;
+        swap_into_gfit(spare);
+        active->fit = kept_gfit;
+        clearfits(spare);
+        free(spare);
+    }
     /* the panel and the display may look at the image at any time */
     flis_stack_writer_lock();
     flis_free_layers(com.uniq);
