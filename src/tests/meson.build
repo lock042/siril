@@ -651,6 +651,14 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_plain_regressions', test_plain_regressions_exec)
 
+     test_plain_regressions_more_exec = executable('test_plain_regressions_more',
+                                'test_plain_regressions_more.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_plain_regressions_more', test_plain_regressions_more_exec)
+
      fits_header_exec = executable('fits_header_test',
                                    'fits_header_test.c',
                                    dependencies : [siril_dep, criterion_dep],
