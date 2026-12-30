@@ -645,6 +645,18 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 		return FALSE;
 	}
 
+	if (fit == gfit && (fit->rx != info->width || fit->ry != info->height)
+	    && is_current_image_flis() && !processing_is_reserved_for_replay()) {
+		const flis_layer_t *lay = flis_layer_get_by_fit(fit);
+		if (lay && !undo_keep_lmask(lay)) {
+			undo_storage_refused(_("Changing the pixels"));
+			const char *error_msg = _("The layer mask cannot be stored for undo. The disk of the swap folder may be full");
+			if (!send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg)))
+				siril_log_error("Error in send_response\n");
+			return FALSE;
+		}
+	}
+
 	// Open shared memory
 	void* shm_ptr = NULL;
 	#ifdef _WIN32
@@ -728,8 +740,8 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 	 * them.  Only for the document image (fit == gfit).  The record captured
 	 * further down is Tier B (opaque), so this baseline is never used for
 	 * replay of the python step itself, but it seeds the item's checkpoint
-	 * for any Tier-A op captured after it. */
-	if (fit == gfit)
+	 * for any Tier-A op captured after it.  A script has it already. */
+	if (fit == gfit && !nde_script_is_origin())
 		nde_checkpoint_baseline_ensure(fit, nde_checkpoint_active_item_id());
 
 	fit->type = DATA_UNSUPPORTED; // prevents a potential crash in on_drawingarea_motion_notify_event while we are messing with gfit
@@ -1962,8 +1974,14 @@ gboolean handle_mask_update_polygon_request(Connection* conn, const incoming_ima
 	gboolean result = FALSE;
 	if (polygon) {
 		/* a part of the step of the script, like a mask that it sets */
-		if (single_image_is_loaded())
-			nde_script_step_begin(nde_capture_target_item(), FALSE);
+		if (single_image_is_loaded()
+		    && nde_script_step_begin(nde_capture_target_item(), FALSE)
+		    && !nde_script_step_store_start(_("Changing the mask"))) {
+			free_user_polygon(polygon);
+			const char *error_msg = _("The mask is not changed, because what the edit history needs could not be stored. "
+					"The disk of the swap folder may be full");
+			return send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
+		}
 		gui_iface.set_suppress_redraws(TRUE);
 		fits *fit = gfit_writer_lock();
 		if (!fit->mask) { // we need something to add the polygon to, so create a zeroes-like mask

@@ -720,7 +720,10 @@ void on_background_ok_button_clicked(GtkButton *button, gpointer user_data) {
 		if (background_computed) {
 			/* the view selector may be showing the background model or the
 			 * original, so restore the corrected result into gfit before saving */
+			if (!siril_preview_commit_begin())
+				return;
 			if (!siril_preview_write_begin()) {
+				siril_preview_commit_end();
 				PRINT_ANOTHER_THREAD_RUNNING;
 				return;
 			}
@@ -746,19 +749,34 @@ void on_background_ok_button_clicked(GtkButton *button, gpointer user_data) {
 				applied->effective_samples = g_strdup(nde_kv_get_str(kv, "samples"));
 				g_hash_table_unref(kv);
 			}
-			/* NDE baseline (phase 2): the preview backup holds the pre-op pixels. */
-			fits *nde_base = get_preview_gfit_backup();
-			historic *undo = undo_prepare_backup(nde_base);
-			if (nde_base)
-				nde_checkpoint_baseline_ensure(nde_base, nde_checkpoint_active_item_id());
-			gint64 rid = nde_capture_from_descriptor(&op_desc_remove_gradient,
-					applied, summary, gfit, FALSE);
+			/* The preview backup holds the pre-op pixels. */
+			fits *base = get_preview_gfit_backup();
+			historic *undo = NULL;
+			nde_stored stored = { 0 };
+			if (undo_prepare_state(base, FLIS_UNDO_LAYER_AUTO, summary, &undo)
+					|| !nde_store_baseline(&stored, base, nde_capture_target_item())
+					|| (!applied && !nde_store_result(&stored, gfit))) {
+				siril_preview_commit_end();
+				undo_storage_refused(summary);
+				undo_discard(undo);
+				nde_stored_withdraw(&stored);
+				free_background_data(applied);
+				g_free(summary);
+				return;
+			}
+			const nde_capture_req req = {
+				.op = &op_desc_remove_gradient, .user = applied, .summary = summary,
+				.tier = NDE_DERIVE, .scope = NDE_DERIVE, .target_item = NDE_TARGET_AUTO,
+				.post = gfit, .stored = &stored,
+			};
+			nde_capture(&req);
+			nde_stored_done(&stored);
+			undo_commit_recorded(undo);
 			free_background_data(applied);
-			if (!undo_save_prepared(undo, summary))
-				undo_tag_top_nde_record(rid);
 			g_free(summary);
 			background_computed = FALSE;
 			clear_backup();
+			siril_preview_commit_end();
 			siril_close_dialog("background_extraction_dialog");
 		} else if (bkg_is_outdated) {
 			siril_log_warning(_("The background was not applied: the image or the active layer changed after it "

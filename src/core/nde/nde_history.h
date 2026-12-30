@@ -731,6 +731,9 @@ typedef struct {
 	 * stored, which is where the operation has just left it. */
 	const nde_state *pre;
 	const fits      *post;
+	/* What was stored of all this before the operation changed anything, see
+	 * nde_checkpoint.h.  NULL: it is stored now. */
+	struct nde_stored *stored;
 
 	/* ---- the processing mask -------------------------------------------- *
 	 * @mask_active is the CALLER's decision that its run blended through the

@@ -612,6 +612,24 @@ fits *nde_composite_render(const nde_composite_state *st,
 
 /* ---- capture ------------------------------------------------------------ */
 
+gboolean nde_composite_store(nde_stored *s, GSList *layers) {
+	gboolean ok = TRUE;
+	for (GSList *l = layers; l && ok; l = l->next) {
+		flis_layer_t *lay = l->data;
+		if (!lay)
+			continue;
+		ok = nde_store_baseline(s, lay->fit, lay->item_id);
+		fits *mfit = ok && lay->lmask && lay->lmask_active ? lmask_to_fits(lay) : NULL;
+		if (mfit) {
+			const gint id = flis_layer_lmask_id(lay);
+			ok = nde_store_mask(s, mfit, id, nde_history_last_record_for_item(id));
+			clearfits(mfit);
+			free(mfit);
+		}
+	}
+	return ok;
+}
+
 struct _nde_composite_capture {
 	gchar        *params;
 	nde_pin_spec *pins;

@@ -13654,9 +13654,7 @@ int process_rgbalign(int nb) {
 		return CMD_GENERIC_ERROR;
 
 	gchar *summary = g_strdup_printf(_("RGB alignment (%s)"), rgb_align_method_name(method));
-	/* A command never asks: a failed save is logged and the command goes on
-	 * (undo_save_failed_continue). */
-	int retval = rgb_align_and_capture(method, FALSE, summary);
+	int retval = rgb_align_and_capture(method, summary);
 	g_free(summary);
 	if (retval)
 		return CMD_GENERIC_ERROR;
@@ -19197,7 +19195,10 @@ int process_flis_layers_match(int nb) {
 	GSList *snap_target = subset ? subset : com.uniq->layers;
 	historic *undo = NULL;
 	if (undo_prepare_flis_layers(snap_target, snap_target, UNDO_PIXELS, _("Layers match"), &undo)) {
-		siril_log_warning(_("flis_layers_match: could not save undo state\n"));
+		flis_stack_writer_unlock();
+		if (owned_subset) g_slist_free(subset);
+		undo_storage_refused(_("Layers match"));
+		return CMD_GENERIC_ERROR;
 	}
 
 	int ret = flis_background_neutralise_layers(subset);
@@ -19310,7 +19311,9 @@ int process_flis_register_layers(int nb) {
 	historic *undo = NULL;
 	if (undo_prepare_flis_layers(com.uniq->layers, com.uniq->layers,
 	                             UNDO_POSITION | UNDO_CANVAS, _("Register layers"), &undo)) {
-		siril_log_warning(_("flis_register_layers: could not save undo state\n"));
+		flis_stack_writer_unlock();
+		undo_storage_refused(_("Register layers"));
+		return CMD_GENERIC_ERROR;
 	}
 	int ret = (ref_chosen ? flis_register_layers_to : flis_register_layers)
 			(ref, NULL, method, sel_req, tx, interp, clamp, method_id);
@@ -19379,7 +19382,9 @@ int process_flis_canvas_resize(int nb) {
 	flis_stack_writer_lock();
 	historic *undo = NULL;
 	if (flis_canvas_prepare_undo(_("Resize canvas"), &undo)) {
-		siril_log_warning(_("flis_canvas_resize: could not save undo state\n"));
+		flis_stack_writer_unlock();
+		undo_storage_refused(_("Resize canvas"));
+		return CMD_GENERIC_ERROR;
 	}
 	int canvas_ret = flis_canvas_resize((guint)w, (guint)h, dx, dy);
 	flis_canvas_conclude_undo(undo, canvas_ret);
@@ -19410,7 +19415,9 @@ int process_flis_canvas_fit(int nb) {
 	flis_stack_writer_lock();
 	historic *undo = NULL;
 	if (flis_canvas_prepare_undo(_("Fit canvas to layers"), &undo)) {
-		siril_log_warning(_("flis_canvas_fit: could not save undo state\n"));
+		flis_stack_writer_unlock();
+		undo_storage_refused(_("Fit canvas to layers"));
+		return CMD_GENERIC_ERROR;
 	}
 	int canvas_ret = flis_canvas_fit_to_layers(include_invisible);
 	flis_canvas_conclude_undo(undo, canvas_ret);
@@ -19491,7 +19498,9 @@ int process_flis_canvas_rotate(int nb) {
 	if (with_layers ? undo_prepare_flis_layers(com.uniq->layers, com.uniq->layers,
 	                                           UNDO_POSITION | UNDO_CANVAS, _("Rotate canvas"), &undo)
 			: flis_canvas_prepare_undo(_("Rotate canvas"), &undo)) {
-		siril_log_warning(_("flis_canvas_rotate: could not save undo state\n"));
+		flis_stack_writer_unlock();
+		undo_storage_refused(_("Rotate canvas"));
+		return CMD_GENERIC_ERROR;
 	}
 	int canvas_ret;
 	if (with_layers) {   /* counter-clockwise in the command */
@@ -19521,7 +19530,9 @@ int process_flis_canvas_mirrorx(int nb) {
 	flis_stack_writer_lock();
 	historic *undo = NULL;
 	if (flis_canvas_prepare_undo(_("Mirror canvas X"), &undo)) {
-		siril_log_warning(_("flis_canvas_mirrorx: could not save undo state\n"));
+		flis_stack_writer_unlock();
+		undo_storage_refused(_("Mirror canvas X"));
+		return CMD_GENERIC_ERROR;
 	}
 	int canvas_ret = flis_canvas_mirrorx();
 	flis_canvas_conclude_undo(undo, canvas_ret);
@@ -19544,7 +19555,9 @@ int process_flis_canvas_mirrory(int nb) {
 	flis_stack_writer_lock();
 	historic *undo = NULL;
 	if (flis_canvas_prepare_undo(_("Mirror canvas Y"), &undo)) {
-		siril_log_warning(_("flis_canvas_mirrory: could not save undo state\n"));
+		flis_stack_writer_unlock();
+		undo_storage_refused(_("Mirror canvas Y"));
+		return CMD_GENERIC_ERROR;
 	}
 	int canvas_ret = flis_canvas_mirrory();
 	flis_canvas_conclude_undo(undo, canvas_ret);

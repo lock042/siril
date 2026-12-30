@@ -128,7 +128,7 @@ static void dispatch_preview(update_image *im);
 
 /* Held where operations begin and end and where the main thread must not meet
  * one, before gfit->rwlock */
-static GMutex op_mutex;
+static GRecMutex op_mutex;
 /* Protects the backup itself, taken after gfit->rwlock */
 static GMutex backup_mutex;
 static gint ops_running = 0;
@@ -147,6 +147,9 @@ static cmsHPROFILE op_icc = NULL;
  * profile while the operations run */
 static gint icc_is_provisional = 0;
 static cmsHPROFILE provisional_icc = NULL;
+/* It is part of the image now, and comes back when no operation runs */
+static gboolean icc_is_kept = FALSE;
+static void put_provisional_icc_back(void);
 /* The function of the last preview, to show it again; NULL if there is none */
 static int (*last_preview_fn)(void) = NULL;
 /* For a dialog that keeps results which are not in the history in the image
@@ -171,6 +174,25 @@ static fits *recorded_image(void) {
 
 void siril_preview_set_provisional_icc(gboolean is_provisional) {
 	g_atomic_int_set(&icc_is_provisional, is_provisional);
+}
+
+void siril_preview_keep_icc(void) {
+	g_rec_mutex_lock(&op_mutex);
+	icc_is_kept = provisional_icc != NULL;
+	g_atomic_int_set(&icc_is_provisional, 0);
+	put_provisional_icc_back();
+	g_rec_mutex_unlock(&op_mutex);
+}
+
+cmsHPROFILE siril_preview_copy_icc(void) {
+	g_rec_mutex_lock(&op_mutex);
+	/* The profile of the image, not the provisional one of the dialog.  A running
+	 * operation may replace it.  Then the end of it comes with the new one, see
+	 * siril_preview_settle(). */
+	cmsHPROFILE copy = copyICCProfile(!g_atomic_int_get(&ops_running) ? current_icc_profile()
+			: icc_is_kept && provisional_icc ? provisional_icc : op_icc);
+	g_rec_mutex_unlock(&op_mutex);
+	return copy;
 }
 
 void siril_preview_set_unrecorded(fits *original) {
@@ -236,17 +258,33 @@ gboolean siril_preview_limit_values(void) {
 	return TRUE;
 }
 
-void siril_preview_record_limits(void) {
-	if (unlimited && unlimited_owner == gfit && !g_atomic_int_get(&ops_running)) {
-		const struct limit_data params = { .method = limits_method };
-		gchar *summary = op_desc_limit.log_hook((gpointer)&params, SUMMARY);
-		nde_checkpoint_baseline_ensure(unlimited, nde_capture_target_item());
-		const gint64 rid = nde_capture_from_descriptor(&op_desc_limit, &params, summary, NULL, FALSE);
-		if (!undo_save_state(unlimited, "%s", summary))
-			undo_tag_top_nde_record(rid);
-		g_free(summary);
+gboolean siril_preview_record_limits(void) {
+	if (!unlimited || unlimited_owner != gfit) {
+		free_unlimited();
+		return TRUE;
 	}
-	free_unlimited();
+	if (!siril_preview_commit_begin())
+		return FALSE;
+	const struct limit_data params = { .method = limits_method };
+	gchar *summary = op_desc_limit.log_hook((gpointer)&params, SUMMARY);
+	historic *undo = NULL;
+	nde_stored stored = { 0 };
+	const gboolean ok = !undo_prepare_state(unlimited, FLIS_UNDO_LAYER_AUTO, summary, &undo)
+		&& nde_store_baseline(&stored, unlimited, nde_capture_target_item());
+	if (ok) {
+		const gint64 rid = nde_capture_from_descriptor(&op_desc_limit, &params, summary, NULL, FALSE);
+		nde_stored_done(&stored);
+		undo_commit(undo);
+		undo_tag_top_nde_record(rid);
+		free_unlimited();
+	} else {
+		undo_storage_refused(summary);
+		undo_discard(undo);
+		nde_stored_withdraw(&stored);
+	}
+	siril_preview_commit_end();
+	g_free(summary);
+	return ok;
 }
 
 void siril_preview_drop_limits(void) {
@@ -303,7 +341,7 @@ static gboolean settle_idle(gpointer p) {
 }
 
 void preview_op_begin(void) {
-	g_mutex_lock(&op_mutex);
+	g_rec_mutex_lock(&op_mutex);
 	if (g_atomic_int_add(&ops_running, 1) == 0) {
 		op_changed = FALSE;
 		op_took_base_out = FALSE;
@@ -323,11 +361,11 @@ void preview_op_begin(void) {
 			op_took_base_out = restore_unrecorded_base();
 		}
 	}
-	g_mutex_unlock(&op_mutex);
+	g_rec_mutex_unlock(&op_mutex);
 }
 
 void preview_op_end(gboolean changed) {
-	g_mutex_lock(&op_mutex);
+	g_rec_mutex_lock(&op_mutex);
 	op_changed |= changed;
 	if (g_atomic_int_get(&ops_running) == 1) {
 		const gboolean owned = preview_is_active && preview_backup_owner == gfit;
@@ -349,12 +387,26 @@ void preview_op_end(gboolean changed) {
 			cmsCloseProfile(op_icc);
 		op_icc = NULL;
 	}
-	g_mutex_unlock(&op_mutex);
+	g_rec_mutex_unlock(&op_mutex);
 	g_idle_add(settle_idle, NULL);
 }
 
+gboolean siril_preview_commit_begin(void) {
+	g_rec_mutex_lock(&op_mutex);
+	if (!g_atomic_int_get(&ops_running) && !g_atomic_int_get(&backup_is_stale)
+			&& !g_atomic_int_get(&image_was_changed))
+		return TRUE;
+	g_rec_mutex_unlock(&op_mutex);
+	PRINT_ANOTHER_THREAD_RUNNING;
+	return FALSE;
+}
+
+void siril_preview_commit_end(void) {
+	g_rec_mutex_unlock(&op_mutex);
+}
+
 gboolean siril_preview_write_begin(void) {
-	g_mutex_lock(&op_mutex);
+	g_rec_mutex_lock(&op_mutex);
 	if (!g_atomic_int_get(&ops_running) && !g_atomic_int_get(&backup_is_stale)
 			&& !g_atomic_int_get(&image_was_changed)) {
 		/* in the order of restore_backup() */
@@ -363,7 +415,7 @@ gboolean siril_preview_write_begin(void) {
 		return TRUE;
 	}
 	g_atomic_int_set(&preview_was_taken_out, 1);
-	g_mutex_unlock(&op_mutex);
+	g_rec_mutex_unlock(&op_mutex);
 	return FALSE;
 }
 
@@ -374,7 +426,7 @@ void siril_preview_write_end(gboolean is_base) {
 	gui_iface.set_suppress_redraws(FALSE);
 	if (is_base)
 		copy_gfit_to_backup();
-	g_mutex_unlock(&op_mutex);
+	g_rec_mutex_unlock(&op_mutex);
 }
 
 void siril_preview_note_new_layer(void) {
@@ -382,24 +434,32 @@ void siril_preview_note_new_layer(void) {
 }
 
 static void put_provisional_icc_back(void) {
-	g_mutex_lock(&op_mutex);
+	g_rec_mutex_lock(&op_mutex);
 	cmsHPROFILE icc = g_atomic_int_get(&ops_running) ? NULL : g_steal_pointer(&provisional_icc);
-	const gboolean back = icc && g_atomic_int_get(&icc_is_provisional) && com.uniq;
+	const gboolean back = icc && com.uniq && (g_atomic_int_get(&icc_is_provisional)
+			|| (icc_is_kept && !current_icc_profile()));
+	if (icc)
+		icc_is_kept = FALSE;
 	if (back) {
 		current_image_set_icc_profile(icc);
 		com.uniq->color_managed = TRUE;
 	} else if (icc) {
 		cmsCloseProfile(icc);
 	}
-	g_mutex_unlock(&op_mutex);
+	g_rec_mutex_unlock(&op_mutex);
 	if (back || icc)
 		refresh_icc_transforms();
 }
 
 void siril_preview_settle(void) {
-	/* the end of the operation comes back here */
-	if (g_atomic_int_get(&ops_running) > 0)
+	/* The end of the operation comes back here.  None may start meanwhile: it could
+	 * replace the profile that is read here, and its result would be taken for the
+	 * image from before it. */
+	g_rec_mutex_lock(&op_mutex);
+	if (g_atomic_int_get(&ops_running) > 0) {
+		g_rec_mutex_unlock(&op_mutex);
 		return;
+	}
 	/* the profile that the dialogs put back when they are closed or undone */
 	if (g_atomic_int_compare_and_exchange(&profile_was_changed, 1, 0)) {
 		g_atomic_int_set(&icc_is_provisional, 0);
@@ -408,13 +468,6 @@ void siril_preview_settle(void) {
 		curves_icc_changed();
 	}
 	put_provisional_icc_back();
-	/* No operation may start while the image is copied: its result would be
-	 * taken for the image from before it.  If one did, its end comes back. */
-	g_mutex_lock(&op_mutex);
-	if (g_atomic_int_get(&ops_running) > 0) {
-		g_mutex_unlock(&op_mutex);
-		return;
-	}
 	if (preview_is_active && (g_atomic_int_get(&backup_is_stale) || preview_backup_owner != gfit)) {
 		int (*fn)(void) = last_preview_fn;
 		clear_backup();
@@ -423,7 +476,7 @@ void siril_preview_settle(void) {
 	}
 	const gboolean changed = g_atomic_int_compare_and_exchange(&image_was_changed, 1, 0);
 	const gboolean taken_out = g_atomic_int_compare_and_exchange(&preview_was_taken_out, 1, 0);
-	g_mutex_unlock(&op_mutex);
+	g_rec_mutex_unlock(&op_mutex);
 	if (changed) {
 		free_unlimited();
 		/* What these keep of the image is that of the previous one: its
@@ -601,21 +654,21 @@ fits *get_preview_backup_owner(void) {
 }
 
 int copy_backup_to_gfit() {
-	g_mutex_lock(&op_mutex);
+	g_rec_mutex_lock(&op_mutex);
 	/* an operation is working on gfit, which is without preview */
 	if (g_atomic_int_get(&ops_running) > 0) {
-		g_mutex_unlock(&op_mutex);
+		g_rec_mutex_unlock(&op_mutex);
 		return 0;
 	}
 	/* the backup is older than gfit */
 	if (g_atomic_int_get(&backup_is_stale)) {
-		g_mutex_unlock(&op_mutex);
+		g_rec_mutex_unlock(&op_mutex);
 		if (g_main_context_is_owner(g_main_context_default()))
 			siril_preview_settle();
 		return 0;
 	}
 	const int retval = restore_backup(TRUE);
-	g_mutex_unlock(&op_mutex);
+	g_rec_mutex_unlock(&op_mutex);
 	return retval;
 }
 

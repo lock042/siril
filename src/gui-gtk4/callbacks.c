@@ -1498,10 +1498,12 @@ static void convert_precision(int bits) {
 	preview_op_begin();
 	nde_script_step_close();
 	historic *undo = NULL;
+	nde_stored stored = { 0 };
 	gboolean changed = FALSE;
-	if (!undo_prepare_state(gfit, FLIS_UNDO_LAYER_AUTO, summary, &undo)
-			|| undo_save_failed_continue(summary, TRUE)) {
-		nde_checkpoint_baseline_ensure(gfit, nde_capture_target_item());
+	if (undo_prepare_state(gfit, FLIS_UNDO_LAYER_AUTO, summary, &undo)
+			|| !nde_store_baseline(&stored, gfit, nde_capture_target_item())) {
+		undo_storage_refused(summary);
+	} else {
 		gui_iface.set_suppress_redraws(TRUE);
 		g_rw_lock_writer_lock(&gfit->rwlock);
 		changed = !change_precision(gfit, bits);
@@ -1510,16 +1512,15 @@ static void convert_precision(int bits) {
 	}
 	if (changed) {
 		nde_capture_from_descriptor(&op_desc_precision, &params, summary, gfit, FALSE);
-		if (undo)
-			undo_commit_recorded(undo);
-		else
-			undo_drop_redo();
+		nde_stored_done(&stored);
+		undo_commit_recorded(undo);
 		invalidate_gfit_histogram();
 		update_gfit_histogram_if_needed();
 		notify_gfit_data_modified();
 		redraw(REDRAW_ALL);
 	} else {
 		undo_discard(undo);
+		nde_stored_withdraw(&stored);
 	}
 	preview_op_end(changed);
 	g_free(summary);

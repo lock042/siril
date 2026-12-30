@@ -57,7 +57,7 @@ static gboolean single_image_stretch_applied = FALSE;
 void asinh_icc_changed(void) {
 	if (original_icc)
 		cmsCloseProfile(original_icc);
-	original_icc = copyICCProfile(current_icc_profile());
+	original_icc = siril_preview_copy_icc();
 }
 
 static void asinh_revert_icc(void) {
@@ -75,9 +75,10 @@ static gboolean asinh_apply_idle(gpointer p) {
 		single_image_stretch_applied = TRUE;
 		gfit_modified_update_gui();
 	} else {
+		siril_preview_set_provisional_icc(FALSE);
 		asinh_revert_icc();
 	}
-	siril_preview_set_provisional_icc(FALSE);
+	siril_preview_keep_icc();
 	free_generic_img_args(args);
 	return FALSE;
 }
@@ -272,14 +273,14 @@ void on_asinh_dialog_show(GtkWidget *widget, gpointer user_data) {
 
 	if (original_icc)
 		cmsCloseProfile(original_icc);
-	original_icc = copyICCProfile(current_icc_profile());
+	original_icc = siril_preview_copy_icc();
 	icc_auto_assign_or_convert(gfit, ICC_ASSIGN_ON_STRETCH);
 	single_image_stretch_applied = FALSE;
 
 	if (single_image_is_loaded()) {
 		if (original_icc) {
 			cmsCloseProfile(original_icc);
-			original_icc = copyICCProfile(current_icc_profile());
+			original_icc = siril_preview_copy_icc();
 		}
 		icc_auto_assign_or_convert(gfit, ICC_ASSIGN_ON_STRETCH);
 	} else {
@@ -333,7 +334,8 @@ void on_asinh_ok_clicked(GtkButton *button, gpointer user_data) {
 		return;
 	}
 
-	siril_preview_record_limits();
+	if (!siril_preview_record_limits())
+		return;
 	if (siril_toggle_get_active(GTK_WIDGET(asinh_preview_btn)))
 		copy_backup_to_gfit();
 	else if (!is_preview_active())

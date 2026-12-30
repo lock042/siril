@@ -94,6 +94,34 @@ void nde_checkpoint_baseline_ensure(const fits *pre, gint item_id);
  */
 void nde_checkpoint_baseline_ensure_at(const nde_state *pre, gint item_id);
 
+/* ---- before an operation changes something ------------------------------- *
+ * An operation is carried out only if what the history needs of it could be
+ * stored.  So it stores this first, adding it up in an nde_stored = { 0 }; if one
+ * of these functions returns FALSE, or the operation fails for another reason,
+ * nde_stored_withdraw() removes it again and nothing may be changed.  Afterwards
+ * nde_stored_done().  The record finds the starting state and the mask where they
+ * are; the result is handed over by nde_capture_req.stored. */
+struct nde_snap;
+typedef struct nde_stored {
+	GArray          *baselines;     /* of these items they are new */
+	struct nde_snap *result;
+	gboolean         masks;         /* nde_mask_states_hold() */
+} nde_stored;
+
+/** What a replay of @item_id starts from, if there is nothing yet: @pre. */
+gboolean nde_store_baseline_at(nde_stored *s, const nde_state *pre, gint item_id);
+gboolean nde_store_baseline(nde_stored *s, const fits *pre, gint item_id);
+/** The mask @mfit (as from mask_to_fits()) that the operation goes through. */
+gboolean nde_store_mask(nde_stored *s, const fits *mfit, gint item_id, gint64 record_id);
+/** The same of the processing mask of @fit, if it is active.  @item_id: 0 for none. */
+gboolean nde_store_mask_of(nde_stored *s, const fits *fit, gint item_id);
+/** The result, for a step that cannot be calculated again. */
+gboolean nde_store_result(nde_stored *s, const fits *post);
+/** The same if @snap has it already; NULL: then it is @post. */
+gboolean nde_store_result_again(nde_stored *s, const struct nde_snap *snap, const fits *post);
+void nde_stored_withdraw(nde_stored *s);
+void nde_stored_done(nde_stored *s);
+
 /**
  * Load @item_id's baseline value (caller nde_state_free()s), or NULL when none
  * is recorded.  Pixel-exact with what was passed to ensure()/adopt() —
@@ -172,6 +200,9 @@ void nde_checkpoint_output_adopt(const nde_state *src, gint64 record_id, gint it
 
 /** Load a copy of @record_id's output checkpoint (caller nde_state_free()s). */
 nde_state *nde_checkpoint_output_get(gint64 record_id);
+
+/** nde_checkpoint_output_store() of a snapshot, which is taken over. */
+void nde_checkpoint_output_take(struct nde_snap *snap, gint64 record_id, gint item_id);
 
 gboolean nde_checkpoint_output_exists(gint64 record_id);
 

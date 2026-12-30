@@ -74,6 +74,15 @@ gboolean nde_script_is_origin(void);
  * records the change itself. */
 gboolean nde_script_step_begin(gint item_id, gboolean pixels);
 
+/* After this, and before each change: stores the image as it was before the step, for
+ * the history and to go back to it if the result of the step cannot be stored when it
+ * ends.  FALSE if there is no space, or the step was taken back for that reason: the
+ * user was told that @what is not carried out. */
+gboolean nde_script_step_store_start(const char *what);
+
+/* Whether a step of the calling script is open */
+gboolean nde_script_step_is_mine(void);
+
 /* A command of the calling script works on the image from now on: nobody else ends
  * its step, which would lose what the command does.  @is_working FALSE: it is ready.
  * Needed for those that do not run in the processing thread. */
@@ -84,8 +93,9 @@ void     nde_script_command_works(gboolean is_working);
 void     nde_script_step_note_mask(void);
 
 /* Something other than the open step is going to change the image or its history,
- * or to save it: record what the script has done until now. */
-void     nde_script_step_close(void);
+ * or to save it: record what the script has done until now.  FALSE if the result
+ * cannot be stored: the image is then what it was before the step. */
+gboolean nde_script_step_close(void);
 
 /* The same before an operation that records itself, also when a script runs it.
  * That script cannot be Tier C for what it did together with this: running it again

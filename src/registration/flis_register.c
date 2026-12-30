@@ -54,6 +54,7 @@
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_joint.h"
 #include "core/nde/nde_replay.h"
+#include "core/undo.h"
 #include "core/masks.h"
 #include "core/processing.h"
 #include "core/processing_thread.h"
@@ -488,9 +489,18 @@ static int register_layers(flis_layer_t *ref_lay, gboolean ref_required,
 	 * when we go on to skip capture: a replay run may itself be the thing
 	 * that first needs the baseline, and ensure() is a no-op if it exists. */
 	const gboolean nde_replaying = processing_is_reserved_for_replay();
-	if (!nde_replaying) {
-		for (int k = 0; k < n_parts; k++)
-			nde_checkpoint_baseline_ensure(parts[k].lay->fit, parts[k].lay->item_id);
+	nde_stored stored = { 0 };
+	gboolean ok = TRUE;
+	for (int k = 0; k < n_parts && ok && !nde_replaying; k++)
+		ok = nde_store_baseline(&stored, parts[k].lay->fit, parts[k].lay->item_id)
+			&& (!com.script || undo_keep_lmask(parts[k].lay));
+	if (!ok) {
+		undo_storage_refused(_("Register layers"));
+		nde_stored_withdraw(&stored);
+		free_sequence(seq, TRUE);
+		g_free(parts);
+		if (reserved) unreserve_thread();
+		return 1;
 	}
 
 	/* Registration arguments. */
@@ -550,6 +560,7 @@ static int register_layers(flis_layer_t *ref_lay, gboolean ref_required,
 	if (ret) {
 		siril_log_error(_("flis_register_layers: alignment step failed\n"));
 		free(regargs.imgparam); regargs.imgparam = NULL;
+		nde_stored_withdraw(&stored);
 		free(regargs.regparam); regargs.regparam = NULL;
 		free_sequence(seq, TRUE);
 		g_free(parts);
@@ -570,6 +581,7 @@ static int register_layers(flis_layer_t *ref_lay, gboolean ref_required,
 		siril_log_error(_("flis_register_layers: the reference layer '%s' cannot be aligned "
 		                  "with the others, choose another one\n"),
 		                ref->layer_name ? ref->layer_name : "?");
+		nde_stored_withdraw(&stored);
 		free(regargs.regparam); regargs.regparam = NULL;
 		free_sequence(seq, TRUE);
 		g_free(parts);
@@ -614,6 +626,7 @@ static int register_layers(flis_layer_t *ref_lay, gboolean ref_required,
 		                  "layer or alignment method\n"), n_registered);
 		if (unaligned) g_string_free(unaligned, TRUE);
 		g_free(out_of_slot);
+		nde_stored_withdraw(&stored);
 		free(regargs.regparam); regargs.regparam = NULL;
 		free_sequence(seq, TRUE);
 		g_free(parts);
@@ -802,6 +815,7 @@ static int register_layers(flis_layer_t *ref_lay, gboolean ref_required,
 	free_sequence(seq, TRUE);
 	g_free(out_of_slot);
 	g_free(parts);
+	nde_stored_done(&stored);
 	if (reserved) unreserve_thread();
 	return ret ? -1 : 0;	/* some layers may be done */
 }

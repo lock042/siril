@@ -62,10 +62,10 @@ gboolean rgb_align_prerequisites_met(rgb_align_method m);
 int rgb_align(rgb_align_method m, rectangle *area_used);
 
 /* rgb_align + undo entry + NDE provenance capture, shared by the RGB align menu
- * entries and the rgbalign command.  @may_ask: if the undo state cannot be saved,
- * ask whether to go on; @summary is the label of the undo entry and of the step.
+ * entries and the rgbalign command.  @summary is the label of the undo entry and of
+ * the step.  Not done, with a message, if the undo state cannot be stored.
  * Returns 0 on success; non-zero if nothing was changed. */
-int rgb_align_and_capture(rgb_align_method m, gboolean may_ask, const char *summary);
+int rgb_align_and_capture(rgb_align_method m, const char *summary);
 
 int rgb_align_image_hook(struct generic_img_args *args, fits *fit, int nb_threads);
 

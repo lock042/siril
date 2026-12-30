@@ -215,6 +215,13 @@ struct generic_img_args {
 	 *  - measurement-only commands that don't modify the image (bgnoise, bg,
 	 *    stat, entropy, cdg), for which an undo state would be meaningless. */
 	gboolean skip_generic_undo;
+	/* With skip_generic_undo, for a dialog whose Apply is more than one step.  Called
+	 * in this thread when the hook has succeeded, before the image is changed, to
+	 * store what is needed to record it, with fit locked for reading: FALSE if there
+	 * is no space, nothing is changed then.  And when the image is changed, to record
+	 * it.  NULL if not needed. */
+	gboolean (*store_hook)(struct generic_img_args *, const fits *result);
+	void (*record_hook)(struct generic_img_args *);
 	/* The result is only shown, as a preview is, until the dialog commits it */
 	gboolean uncommitted;
 	/* fit is a working copy of the caller, who may hold gfit's lock: the display

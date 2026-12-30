@@ -862,8 +862,10 @@ void split_channel_activate(GSimpleAction *action, GVariant *parameter,gpointer 
 void negative_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
 	CHECK_FOR_OPENED_DIALOG;
 	if (siril_preview_limit_values()) {
-		siril_preview_record_limits();
-		negative_processing();
+		if (siril_preview_record_limits())
+			negative_processing();
+		else
+			siril_preview_drop_limits();
 	}
 }
 
@@ -1104,7 +1106,7 @@ static void align_activate(rgb_align_method m, const char *summary) {
 		return;
 	preview_op_begin();
 	nde_script_step_close();
-	const int retval = rgb_align_and_capture(m, TRUE, summary);
+	const int retval = rgb_align_and_capture(m, summary);
 	preview_op_end(!retval);
 }
 

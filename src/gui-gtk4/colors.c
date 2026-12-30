@@ -440,24 +440,31 @@ void negative_processing() {
 	 * worker runs here, so this is the sole commit point.  pos_to_neg is void
 	 * — capture after it and tag the entry saved just above.  The op is
 	 * serializer-less/paramless, so params NULL yields a Tier B record. */
-	/* Saved BEFORE the op: if it cannot be, the user decides whether the op
-	 * runs at all (UNDO_SAVE_ABORT leaves everything as it was). */
+	/* The undo state and what the history needs are stored before the image is
+	 * changed.  The step can be calculated again, so its result is not stored. */
 	preview_op_begin();
 	nde_script_step_close();
-	int undo_err = undo_save_state_or_ask(gfit, TRUE, _("Negative Transformation"));
-	if (undo_err == UNDO_SAVE_ABORT) {
+	historic *undo = NULL;
+	nde_stored stored = { 0 };
+	if (undo_prepare_state(gfit, FLIS_UNDO_LAYER_AUTO, _("Negative Transformation"), &undo)
+			|| !nde_store_baseline(&stored, gfit, nde_capture_target_item())) {
+		undo_storage_refused(_("Negative Transformation"));
+		undo_discard(undo);
+		nde_stored_withdraw(&stored);
 		preview_op_end(FALSE);
 		set_cursor_waiting(FALSE);
 		return;
 	}
-	siril_log_info(_("Negative Transformation\n"));
-	/* NDE baseline (phase 2): direct-apply — snapshot pre-op pixels first. */
-	nde_checkpoint_baseline_ensure(gfit, nde_capture_target_item());
 	pos_to_neg(gfit);
-	gint64 rid = nde_capture_from_descriptor(&op_desc_neg, NULL,
-			_("Negative Transformation"), gfit, FALSE);
-	if (!undo_err)
-		undo_tag_top_nde_record(rid);
+	siril_log_info(_("Negative Transformation\n"));
+	const nde_capture_req req = {
+		.op = &op_desc_neg, .summary = _("Negative Transformation"),
+		.tier = NDE_DERIVE, .scope = NDE_DERIVE, .target_item = NDE_TARGET_AUTO,
+		.post = gfit, .stored = &stored,
+	};
+	nde_capture(&req);
+	nde_stored_done(&stored);
+	undo_commit_recorded(undo);
 	invalidate_stats_from_fit(gfit);
 	invalidate_gfit_histogram();
 	update_gfit_histogram_if_needed();

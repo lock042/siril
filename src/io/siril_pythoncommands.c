@@ -782,6 +782,13 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 		gui_iface.preview_op_end(TRUE);
 }
 
+/* The user was told already */
+static gboolean refuse_for_storage(Connection *conn) {
+	const char *error_msg = _("The image is not changed, because what undo and the edit history need could not "
+			"be stored in the swap folder. Its disk may be full");
+	return send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
+}
+
 /* What readers of plain images find in a FLIS file is its thumbnail, in 8 bits.  The
  * layers can only be put together in the open image. */
 static gboolean refused_flis_file(Connection *conn, const char *filepath, gboolean *success) {
@@ -1370,14 +1377,25 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				char* log_msg = g_strndup(payload, payload_length);
 				/* it says that the script is going to change the image */
 				gboolean own_step = nde_script_step_begin(nde_capture_target_item(), TRUE);
-				if (own_step)
+				gboolean saved = TRUE;
+				if (own_step) {
 					own_step = nde_script_step_before_undo_save();
-				fits *fit = gfit_reader_lock();
-				const gboolean saved = !undo_save_state(fit, "%s", log_msg);
-				g_rw_lock_reader_unlock(&fit->rwlock);
+					saved = nde_script_step_store_start(log_msg);
+				}
+				if (saved) {
+					fits *fit = gfit_reader_lock();
+					saved = !undo_save_state(fit, "%s", log_msg);
+					g_rw_lock_reader_unlock(&fit->rwlock);
+					if (!saved)
+						undo_storage_refused(log_msg);
+				}
 				if (saved && own_step)
 					undo_tag_top_script_step(nde_script_step_number());
 				g_free(log_msg);
+				if (!saved) {
+					success = refuse_for_storage(conn);
+					break;
+				}
 
 				// Send success response
 				success = send_response(conn, STATUS_OK, NULL, 0);
@@ -1466,8 +1484,12 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				const char* error_msg = _("Invalid payload length");
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 			} else {
-				if (conn->thread_claimed && single_image_is_loaded())
-					nde_script_step_begin(nde_capture_target_item(), TRUE);
+				if (conn->thread_claimed && single_image_is_loaded()
+				    && nde_script_step_begin(nde_capture_target_item(), TRUE)
+				    && !nde_script_step_store_start(_("Changing the pixels"))) {
+					success = refuse_for_storage(conn);
+					break;
+				}
 				/* Quiesce the materialise pool before gfit's writer lock
 				 * (writer-starvation protocol, gui_iface_impl.c). */
 				gui_iface.set_suppress_redraws(TRUE);
@@ -3767,8 +3789,12 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				incoming_image_info_t* info = (incoming_image_info_t*)payload;
 				info->shm_name[sizeof(info->shm_name) - 1] = '\0';
 				info->size = GUINT64_FROM_BE(info->size);
-				if (conn->thread_claimed && single_image_is_loaded())
-					nde_script_step_begin(nde_capture_target_item(), FALSE);
+				if (conn->thread_claimed && single_image_is_loaded()
+				    && nde_script_step_begin(nde_capture_target_item(), FALSE)
+				    && !nde_script_step_store_start(_("Changing the mask"))) {
+					success = refuse_for_storage(conn);
+					break;
+				}
 				gui_iface.set_suppress_redraws(TRUE);
 				fits *fit = gfit_writer_lock();
 				success = handle_set_image_mask_request(conn, fit, info);

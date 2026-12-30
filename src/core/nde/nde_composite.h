@@ -224,6 +224,11 @@ struct ffit *nde_composite_render(const nde_composite_state *st,
                                   struct ffit *const *pixels,
                                   struct ffit *const *masks, gchar **err);
 
+/** Before a composite consumes @layers: stores their baselines and layer masks, which
+ *  _begin() then finds.  FALSE: there is no space, see nde_store_baseline(). */
+struct nde_stored;
+gboolean nde_composite_store(struct nde_stored *s, GSList *layers);
+
 /**
  * Capture, in two halves.
  *

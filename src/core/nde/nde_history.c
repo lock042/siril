@@ -1504,7 +1504,7 @@ static gboolean record_is_barrier(const nde_record *rec) {
  * record's output checkpoint (nde-phase4 P4.3) — done AFTER append so the id
  * is assigned, and OUTSIDE the history mutex (append has already unlocked). */
 static gint64 capture_finish(nde_record *rec, const char *summary,
-                             const fits *post) {
+                             const fits *post, nde_stored *stored) {
 	rec->summary   = g_strdup(summary);
 	rec->timestamp = nde_iso8601_now();
 	rec->impl      = nde_impl_string();
@@ -1515,7 +1515,9 @@ static gint64 capture_finish(nde_record *rec, const char *summary,
 	/* A restart point is a layer VALUE, not pixels: the store records where
 	 * @target_id's layer is standing along with them, so a tail replay
 	 * starting here has its anchor (nde_state.h). */
-	if (id > 0 && barrier && post)
+	if (id > 0 && barrier && stored && stored->result)
+		nde_checkpoint_output_take(g_steal_pointer(&stored->result), id, target_id);
+	else if (id > 0 && barrier && post)
 		nde_checkpoint_output_store(post, id, target_id);
 	/* Claim (or discard as stale) any star catalogue the photometric
 	 * pipeline stashed for this capture (nde_cat.h). */
@@ -1602,7 +1604,7 @@ gint64 nde_capture(const nde_capture_req *req) {
 	 * the offset below is a no-op unless this call actually created it. */
 	if (req->pre)
 		nde_checkpoint_baseline_ensure_at(req->pre, rec->target_item_id);
-	return capture_finish(rec, req->summary, req->post);
+	return capture_finish(rec, req->summary, req->post, req->stored);
 }
 
 gint64 nde_capture_structural(const char *op_id, gint scope,

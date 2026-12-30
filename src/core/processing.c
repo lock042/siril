@@ -1907,6 +1907,8 @@ gpointer generic_image_worker(gpointer p) {
 	/* The undo entry, built BEFORE the hook from the live fits and pushed only
 	 * once the result is installed (undo.h, prepare / commit). */
 	historic *undo_prep = NULL;
+	/* The same for the history: before the result is installed */
+	nde_stored stored = { 0 };
 	/* Assigned below once hook_fit's mask state is known; declared here so
 	 * the guard gotos above the assignment don't leave it indeterminate at
 	 * the_end (never read on those paths — retval gates it — but the
@@ -2190,6 +2192,10 @@ gpointer generic_image_worker(gpointer p) {
 	 * after the first one (its step covers all its commands), or during an NDE
 	 * replay (a replayed Tier-C script's cmd() ops reproduce existing
 	 * history). */
+	if (in_script_step && !nde_script_step_store_start(desc)) {
+		args->retval = 1;
+		goto the_end;
+	}
 	undo_state = use_swap && !(args->skip_generic_undo || args->for_preview
 	                           || com.script
 	                           || (in_script_step && !script_undo)
@@ -2204,14 +2210,11 @@ gpointer generic_image_worker(gpointer p) {
 		g_rw_lock_reader_lock(&argfit->rwlock);
 		if (geom_flis && geom_active) {
 			/* Active-layer geometry: pixels + pmask + lmask + props
-			 * together.  On failure fall back to the pixels-only entry so
-			 * there is still SOMETHING to undo. */
+			 * together. */
 			perr = undo_prepare_flis_layer_full(argfit, geom_active,
 			                                    geom_pre_lmask, &geom_pre_props,
 			                                    desc, &undo_prep);
 			undo_prepared_set_changes(undo_prep, UNDO_POSITION);
-			if (perr)
-				perr = undo_prepare_state(argfit, job_undo_layer, desc, &undo_prep);
 		} else {
 			/* Explicit layer attribution, captured at job start: a layer
 			 * switch during the hook cannot misattribute the entry. */
@@ -2223,20 +2226,9 @@ gpointer generic_image_worker(gpointer p) {
 		undo_prepared_set_icc(undo_prep, current_icc_profile(),
 		                      current_image_color_managed());
 		if (perr) {
-			/* The dialog runs on the main thread and waits for the user, so
-			 * hold no lock this job took while it is open: gfit's was dropped
-			 * above, and the pref lock is let go for the duration (Preferences
-			 * takes it as a writer).  Nothing before this point keeps a pref
-			 * value that the hook relies on; the hook reads prefs only after
-			 * the lock is taken back.  the_end releases it, so it must be held
-			 * again on every path out of here. */
-			g_rw_lock_reader_unlock(&com.pref_rwlock);
-			gboolean go_on = undo_save_failed_continue(desc, !args->command);
-			g_rw_lock_reader_lock(&com.pref_rwlock);
-			if (!go_on) {
-				args->retval = 1;
-				goto the_end;
-			}
+			undo_storage_refused(desc);
+			args->retval = 1;
+			goto the_end;
 		}
 	}
 
@@ -2335,7 +2327,34 @@ the_end:;
 	 * notify_gfit_data_modified() reaches the display remap, which takes
 	 * gfit's rwlock as a reader — re-entering it from the thread holding
 	 * the writer lock deadlocks. */
+	const gboolean records = use_swap && !in_script_step && !arg_skip_undo && !argpreview
+			&& !processing_is_reserved_for_replay();
+	const gint mask_item = is_current_image_flis() ? job_pmask_id : NDE_ITEM_PLAIN_MASK;
 	if (use_swap) {
+		if (!retval && !argpreview) {
+			gboolean ok = TRUE;
+			g_rw_lock_reader_lock(&argfit->rwlock);
+			if (records) {
+				nde_pre.pix = argfit;
+				ok = nde_store_baseline_at(&stored, &nde_pre, job_item_id)
+					&& (!using_mask || nde_store_mask_of(&stored, argfit, mask_item));
+				/* A step without parameters cannot be calculated again */
+				if (ok && (!args->op || !args->op->serialize || (using_mask && !mask_item)))
+					ok = nde_store_result(&stored, hook_fit);
+			}
+			if (ok && !undo_prep && !lent && is_current_image_flis()
+			    && (hook_fit->rx != argfit->rx || hook_fit->ry != argfit->ry)) {
+				const flis_layer_t *lay = flis_layer_get_by_fit(argfit);
+				ok = !lay || undo_keep_lmask(lay);
+			}
+			if (ok && args->store_hook)
+				ok = args->store_hook(args, hook_fit);
+			g_rw_lock_reader_unlock(&argfit->rwlock);
+			if (!ok) {
+				undo_storage_refused(desc);
+				args->retval = retval = 1;
+			}
+		}
 		if (!retval) {
 			/* On a FLIS image the active layer can be switched while the
 			 * hook runs (nothing gates the layers panel during processing).
@@ -2553,13 +2572,10 @@ the_end:;
 	 * prepared here; the append itself is a few pointer ops under the
 	 * leaf mutex. */
 	gint64 nde_rec_id = 0;
-	if (!retval && use_swap && !arg_skip_undo && !argpreview
-	    && processing_is_reserved_for_replay()) {
-		/* The replay guard: a Tier-C script re-run issues cmd() ops on gfit;
-		 * they reproduce an existing record and must not capture new ones. */
-	} else if (in_script_step) {
-		/* recorded with the rest of what the script does */
-	} else if (!retval && use_swap && !arg_skip_undo && !argpreview) {
+	/* Not in a replay: the commands of a script that runs again work on gfit, and
+	 * reproduce existing records.  A command of a script is recorded with the rest of
+	 * what the script does. */
+	if (!retval && records) {
 		const op_descriptor *op = args->op;
 		/* An analysis op measures the image and reports; it must never write a
 		 * record, and today that holds only because every one of its call sites
@@ -2596,15 +2612,22 @@ the_end:;
 			 * mid-job layer switch cannot retarget the pin.  This is the one
 			 * place that differs from the dialog captures, which pass
 			 * NDE_MASK_LIVE. */
-			.mask_item   = is_current_image_flis() ? job_pmask_id
-			                                       : NDE_ITEM_PLAIN_MASK,
+			.mask_item   = mask_item,
 			/* hook_fit carries the mask the op actually ran under — not
 			 * necessarily argfit, and not gfit. */
 			.mask_src    = hook_fit,
+			.stored      = &stored,
 		};
 		nde_rec_id = nde_capture(&req);
 		g_free(nde_summary);
 	}
+
+	if (!retval && args->record_hook)
+		args->record_hook(args);
+	if (retval)
+		nde_stored_withdraw(&stored);
+	else
+		nde_stored_done(&stored);
 
 	/* Cairo buffers are up to date; re-enable full viewport redraws so the
 	 * completion idle paints the updated image.  Same gate as the matching
@@ -2824,7 +2847,6 @@ gpointer generic_mask_worker(gpointer p) {
 	/* Undo entry built before the hook, pushed after a successful install
 	 * (undo.h). */
 	historic *undo_prep = NULL;
-	gboolean undo_unsaved = FALSE;
 
 	gui_iface.set_progress(PROGRESS_RESET, NULL);
 	gettimeofday(&t_start, NULL);
@@ -2948,6 +2970,11 @@ gpointer generic_mask_worker(gpointer p) {
 		}
 	}
 
+	if (in_script_step && !nde_script_step_store_start(args->description)) {
+		args->retval = 1;
+		goto the_end;
+	}
+
 	// Output print of operation description
 	if (args->description && verbose) {
 		gchar *desc = g_strdup_printf(_("%s: processing mask...\n"), args->description);
@@ -3001,27 +3028,14 @@ gpointer generic_mask_worker(gpointer p) {
 				/* All or nothing: half an entry would undo half the op. */
 				undo_discard(undo_prep);
 				undo_prep = NULL;
-				undo_unsaved = TRUE;
+				g_rw_lock_reader_unlock(&argfit->rwlock);
+				undo_storage_refused(undo_msg);
+				g_free(undo_msg);
+				args->retval = 1;
+				goto the_end;
 			}
 		}
-		/* The dialog runs on the main thread and waits for the user: gfit's
-		 * lock and the pref lock are let go while it is open (Preferences
-		 * takes that as a writer), then taken back before the hook, which is
-		 * the only reader of prefs here; the_end releases it. */
-		gboolean abort_op = FALSE;
-		if (undo_unsaved) {
-			g_rw_lock_reader_unlock(&argfit->rwlock);
-			g_rw_lock_reader_unlock(&com.pref_rwlock);
-			abort_op = !undo_save_failed_continue(undo_msg, !args->command);
-			g_rw_lock_reader_lock(&com.pref_rwlock);
-			g_rw_lock_reader_lock(&argfit->rwlock);
-		}
 		g_free(undo_msg);
-		if (abort_op) {
-			g_rw_lock_reader_unlock(&argfit->rwlock);
-			args->retval = 1;
-			goto the_end;
-		}
 		if (copyfits(argfit, orig, CP_DEEPCOPY & ~CP_COPYA, -1)
 				|| (argfit->mask && !orig->mask)) {
 			g_rw_lock_reader_unlock(&argfit->rwlock);
@@ -3135,7 +3149,7 @@ the_end:
 			undo_tag_top_script_step(nde_script_step_number());
 	} else if (use_swap) {
 		/* went ahead without one: redo no longer applies */
-		undo_changed_without(undo_unsaved ? NULL : args->description);
+		undo_changed_without(args->description);
 	}
 
 	/* NDE provenance.  A mask is an item in its own right (step 3 gave it a

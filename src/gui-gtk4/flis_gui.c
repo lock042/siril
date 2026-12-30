@@ -4738,8 +4738,10 @@ static int layer_props_hook(struct op_payload *op, const char *desc) {
 	if (!targets)
 		return 1;
 	historic *undo = NULL;
-	if (undo_prepare_flis_layers(targets, NULL, 0, desc, &undo))
-		siril_log_warning(_("%s: could not save undo state\n"), desc);
+	if (undo_prepare_flis_layers(targets, NULL, 0, desc, &undo)) {
+		g_slist_free(targets);
+		return undo_storage_refused(desc);
+	}
 	int rc = 0;
 	guint changes = 0;
 	for (GSList *l = targets; l; l = l->next) {
@@ -6523,8 +6525,10 @@ static int op_layers_match_hook(struct generic_layer_args *args) {
 	}
 	GSList *layers = subset ? subset : com.uniq->layers;
 	historic *undo = NULL;
-	if (undo_prepare_flis_layers(layers, layers, UNDO_PIXELS, args->description, &undo))
-		siril_log_warning(_("Layers match: could not save undo state\n"));
+	if (undo_prepare_flis_layers(layers, layers, UNDO_PIXELS, args->description, &undo)) {
+		g_slist_free(subset);
+		return undo_storage_refused(args->description);
+	}
 	int rv = flis_background_neutralise_layers(subset);
 	undo_conclude_layers(undo, rv);
 	g_slist_free(subset);
@@ -6640,8 +6644,10 @@ static int op_register_layers_hook(struct generic_layer_args *args) {
 	/* The places of all layers go with the canvas in the entry */
 	historic *undo = NULL;
 	if (undo_prepare_flis_layers(com.uniq->layers, targets ? targets : com.uniq->layers,
-	                             UNDO_POSITION | UNDO_CANVAS, args->description, &undo))
-		siril_log_warning(_("Register layers: could not save undo state\n"));
+	                             UNDO_POSITION | UNDO_CANVAS, args->description, &undo)) {
+		if (owned) g_slist_free(targets);
+		return undo_storage_refused(args->description);
+	}
 	int rv = flis_register_layers_to(ref, targets, method, sel, tx,
 	                              p->interp, p->clamp, p->method_id);
 	undo_conclude_layers(undo, rv);
@@ -7491,7 +7497,7 @@ static int canvas_apply_hook(struct generic_layer_args *args) {
 	historic *undo = NULL;
 	if (undo_prepare_flis_layers(com.uniq->layers, want_rotate ? com.uniq->layers : NULL,
 	                             UNDO_POSITION | UNDO_CANVAS, args->description, &undo))
-		siril_log_warning(_("%s: could not save undo state\n"), args->description);
+		return undo_storage_refused(args->description);
 
 	if (want_resize) {
 		/* Canvas-moves-by-(cx,cy) ⇒ layer-shifts-by-the-opposite, so
@@ -7571,7 +7577,7 @@ static int canvas_op_hook(struct generic_layer_args *args) {
 	historic *undo = NULL;
 	if (!is_current_image_flis()) return 1;
 	if (flis_canvas_prepare_undo(args->description, &undo))
-		siril_log_warning(_("%s: could not save undo state\n"), args->description);
+		return undo_storage_refused(args->description);
 	int ret;
 	switch (op) {
 		case CANVAS_MIRROR_X: ret = flis_canvas_mirrorx(); break;
