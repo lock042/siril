@@ -1208,6 +1208,78 @@ static flis_meta_row_t *read_flis_meta(fitsfile *fptr, long *nrows_out) {
     return rows;
 }
 
+/* What an HDU is for this version */
+typedef enum {
+    HDU_OTHER,      /* an item of the table, or something that is not known here */
+    HDU_OWN         /* the table, the profile and the history */
+} hdu_role;
+
+typedef struct {
+    hdu_role role;
+    gboolean has_id, used;
+    gint     flis_id;
+} hdu_info;
+
+/* The FLIS_ID and the role of every HDU, the first at index 1 */
+static hdu_info *scan_hdus(fitsfile *fptr, int nhdus) {
+    static const char *own[] = { "FLIS_META", "FLIS_HIST", "FLIS_NDE_CAT",
+                                 "NDE_BASE", "NDE_CKPT", "NDE_MASK", "ICCProfile" };
+    hdu_info *map = g_new0(hdu_info, nhdus + 1);
+    map[0].role = map[1].role = HDU_OWN;
+    for (int h = 2; h <= nhdus; h++) {
+        int status = 0, nkeys = 0;
+        char kind[FLEN_VALUE] = { 0 };
+        if (fits_movabs_hdu(fptr, h, NULL, &status)) {
+            map[h].role = HDU_OWN;      /* unreadable */
+            continue;
+        }
+        /* the name of a layer is free: what an item is, FLIS_TYPE says */
+        if (fits_read_key(fptr, TSTRING, "FLIS_TYPE", kind, NULL, &status)) {
+            status = 0;
+            fits_read_key(fptr, TSTRING, "EXTNAME", kind, NULL, &status);
+            status = 0;
+        }
+        for (int i = 0; i < G_N_ELEMENTS(own); i++)
+            if (!g_ascii_strcasecmp(kind, own[i]))
+                map[h].role = HDU_OWN;
+        /* the last FLIS_ID counts, see read_pixhash() */
+        fits_get_hdrspace(fptr, &nkeys, NULL, &status);
+        for (int k = nkeys; k > 0 && !status && !map[h].has_id; k--) {
+            char name[FLEN_KEYWORD], value[FLEN_VALUE];
+            if (!fits_read_keyn(fptr, k, name, value, NULL, &status) && !strcmp(name, "FLIS_ID")) {
+                map[h].flis_id = (gint)g_ascii_strtoll(value, NULL, 10);
+                map[h].has_id = TRUE;
+            }
+        }
+    }
+    return map;
+}
+
+/* The HDU of the item of a row: the one with its FLIS_ID.  HDU_INDEX only
+ * decides between several, as a program that inserts or removes HDUs does not
+ * update it.  Returns 0 if the item is not in the file. */
+static int find_item_hdu(hdu_info *map, int nhdus, const flis_meta_row_t *row) {
+    const int idx = row->hdu_index;
+    int found = 0;
+    gboolean no_ids = TRUE;
+    if (idx > 1 && idx <= nhdus && map[idx].role == HDU_OTHER
+            && map[idx].has_id && map[idx].flis_id == row->item_id)
+        found = idx;
+    for (int h = 2; h <= nhdus && !found; h++) {
+        if (map[h].role != HDU_OTHER || !map[h].has_id)
+            continue;
+        no_ids = FALSE;
+        if (map[h].flis_id == row->item_id)
+            found = h;
+    }
+    /* nothing to compare with in the whole file */
+    if (!found && no_ids && idx > 1 && idx <= nhdus && map[idx].role == HDU_OTHER)
+        found = idx;
+    if (found)
+        map[found].used = TRUE;
+    return found;
+}
+
 /*
  * The handles to read compressed pixels with, one for each kind of image.
  * cfitsio (seen in 4.6.3) does not reset all of a handle's decompression state
@@ -3525,6 +3597,13 @@ int load_flis(const gchar *filename) {
      * Pass 2: attach LMASK and MASK items to their parent layers.
      * ---------------------------------------------------------------- */
 
+    /* FLIS_ID links an item to its HDU, not HDU_INDEX (specification 4.3) */
+    hdu_info *hdu_map = scan_hdus(fptr, nhdus);
+    for (long r = 0; r < nrows; r++) {
+        if (g_ascii_strcasecmp(meta_rows[r].item_type, FLIS_TYPE_GROUP))
+            meta_rows[r].hdu_index = find_item_hdu(hdu_map, nhdus, &meta_rows[r]);
+    }
+
     /* Map from item_id -> flis_layer_t* for parent lookup */
     GHashTable *id_map = g_hash_table_new(g_direct_hash, g_direct_equal);
     GSList *layers = NULL;
@@ -3553,6 +3632,10 @@ int load_flis(const gchar *filename) {
         if (g_ascii_strcasecmp(row->item_type, FLIS_TYPE_LAYER))
             continue; /* not a LAYER row */
 
+        if (!row->hdu_index) {
+            siril_log_warning(_("FLIS: the image of layer '%s' is missing in the file, skipping\n"), row->layer_name);
+            continue;
+        }
         fits *f = load_layer_from_hdu(fptr, &readers, row->hdu_index);
         if (!f) {
             siril_log_warning(
@@ -3623,6 +3706,11 @@ int load_flis(const gchar *filename) {
             continue;
         }
 
+        if (!row->hdu_index) {
+            siril_log_warning(_("FLIS: the image of mask '%s' is missing in the file, skipping\n"), row->layer_name);
+            continue;
+        }
+
         /* The compose kernel and the display overlay index masks with
          * layer-local indices and carry no per-pixel bounds check, so a
          * wrong-size mask HDU in a corrupt or crafted file would cause
@@ -3687,6 +3775,7 @@ int load_flis(const gchar *filename) {
     }
 
     g_hash_table_destroy(id_map);
+    g_free(hdu_map);
     for (long r = 0; r < nrows; r++)
         g_free(meta_rows[r].metadata);
     free(meta_rows);
