@@ -391,6 +391,24 @@ void nde_joint_cache_invalidate(void) {
 	nde_memo_invalidate(&register_solution_memo);
 }
 
+static void nde_memo_renew(nde_memo *m, guint64 generation) {
+	g_mutex_lock(&m->mutex);
+	GHashTableIter it;
+	gpointer e;
+	if (m->table) {
+		g_hash_table_iter_init(&it, m->table);
+		while (g_hash_table_iter_next(&it, NULL, &e))
+			((nde_memo_entry *)e)->generation = generation;
+	}
+	g_mutex_unlock(&m->mutex);
+}
+
+void nde_joint_cache_renew(void) {
+	const guint64 generation = nde_history_generation();
+	nde_memo_renew(&joint_factors_memo, generation);
+	nde_memo_renew(&register_solution_memo, generation);
+}
+
 /* The two arrays go in as one 2n-double blob, a then b, so n comes back out of
  * the stored size — which matters because the lookup happens before the
  * record's params are parsed, i.e. before n is known. */

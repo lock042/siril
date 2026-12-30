@@ -300,6 +300,10 @@ gint *nde_joint_record_participants(const struct nde_record *rec, guint *n_out);
  */
 void nde_joint_cache_invalidate(void);
 
+/** All that is cached holds for the history as it is now: it was calculated for a
+ *  trial of it that has just been carried out. */
+void nde_joint_cache_renew(void);
+
 /**
  * The factors the joint record @rec derives for ALL its participants, in
  * recorded participant order: on success *a_out / *b_out are heap arrays of

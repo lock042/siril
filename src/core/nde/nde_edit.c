@@ -953,21 +953,25 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 			nde_trial_delete(t, record_id);
 		gboolean ok = !jt->len || nde_trial_prepare(t, err);
 		if (ok && jt->len) {
+			nde_joint_cache_invalidate();
 			nde_trial_enter(t);
 			ok = joint_steps_work(jt, position, err);
 			nde_trial_leave(t);
-			nde_joint_cache_invalidate();
 		}
 		if (!ok) {
+			nde_joint_cache_invalidate();
 			nde_trial_free(t);
 			g_array_unref(jt);
 			return FALSE;
 		}
 		if (!edit_log_commit(&log_change, err)) {
+			nde_joint_cache_invalidate();
 			nde_trial_free(t);
 			g_array_unref(jt);
 			return FALSE;
 		}
+		/* a merged layer changes the steps of the merge, too */
+		const gboolean retained = nde_item_is_retained_input(item_id);
 		if (item_id >= 0 && !flis_layer_get_by_id(item_id)
 		    && nde_item_is_retained_input(item_id)) {
 			/* The layer was consumed by a composite (flatten / merge), so
@@ -990,6 +994,10 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 		}
 		if (jt->len) {
 			nde_trial_commit(t);
+			if (retained)
+				nde_joint_cache_invalidate();
+			else
+				nde_joint_cache_renew();
 			cascade_copies(t);
 			cascade_stale_masks(t, 0);
 		}
