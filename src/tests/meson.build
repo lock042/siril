@@ -558,6 +558,14 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_nde_composite', test_nde_composite_exec, suite: 'flis')
 
+     test_nde_merge_masks_exec = executable('test_nde_merge_masks',
+                                'test_nde_merge_masks.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_nde_merge_masks', test_nde_merge_masks_exec, suite: 'flis', args: ['-j2'], timeout: 240)
+
      test_nde_retention_exec = executable('test_nde_retention',
                                 'test_nde_retention.c',
                                 dependencies : [siril_dep, criterion_dep],
