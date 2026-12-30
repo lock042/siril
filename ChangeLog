@@ -245,6 +245,7 @@ siril-1.5.0
 * Fixed images losing their pixels when a rotation, a resize, a registration transform or a filter failed, for example for want of memory
 * Fixed the HISTORY of the FITS header still naming mirrors and changes of the ICC profile after they were undone, or naming them twice
 * Fixed a possible crash when the statistics of an image were deleted by one operation while the display used them
+* Changed the Hue, Saturation, Color and Luminosity blend modes to the definitions of the W3C when layers are merged, flattened or exported, as they are displayed. Merges with these modes in the history of existing files give another result when they are repeated
 
 **Improvements**
 * Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster
