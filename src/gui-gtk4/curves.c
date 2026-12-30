@@ -476,16 +476,16 @@ static void curves_capture_records(const fits *pre, const fits *post,
 		curves_capture_one(final_params, post, first_id, last_id);
 }
 
+/* Between siril_preview_write_begin() and the end of the writing, which is here */
 static void curves_rebuild_from_stages() {
-	if (!original_fit_copy) return;
-
 	set_cursor_waiting(TRUE);
 	copyfits(original_fit_copy, gfit, CP_COPYA, -1);
 	for (GList *l = stage_stack; l; l = l->next)
 		apply_snapshot_to_fit(gfit, (curve_state_snapshot *) l->data);
 
-	copy_gfit_to_backup();
+	invalidate_stats_from_fit(gfit);
 	siril_preview_set_unrecorded(stage_stack ? original_fit_copy : NULL);
+	siril_preview_write_end(TRUE);
 	clear_display_histogram();
 	refresh_display_histogram_from_fit();
 	if (stats_fit()->naxes[2] == 3) {
@@ -2465,22 +2465,29 @@ void on_curves_apply_stage_clicked(GtkButton *button, gpointer user_data) {
 	gboolean mask_shown = mask_preview_shown();
 	disable_mask_preview();
 
-	if (preview_active && !gui.roi.active && !mask_shown && preview_is_complete && siril_preview_is_shown()) {
-		// gfit already has backup + current curves; just freeze it
-		stage_stack = g_list_append(stage_stack, snapshot_current_state());
-		copy_gfit_to_backup();
-	} else {
-		// No live preview: apply synchronously to build the new backup
-		curve_state_snapshot *snap = snapshot_current_state();
-		stage_stack = g_list_append(stage_stack, snap);
+	// With a live preview gfit already has backup + current curves; just freeze it
+	const gboolean freeze = preview_active && !gui.roi.active && !mask_shown
+			&& preview_is_complete && siril_preview_is_shown();
+	if (!freeze)
 		copy_backup_to_gfit();
+	if (!siril_preview_write_begin()) {
+		PRINT_ANOTHER_THREAD_RUNNING;
+		set_cursor_waiting(FALSE);
+		return;
+	}
+	curve_state_snapshot *snap = snapshot_current_state();
+	stage_stack = g_list_append(stage_stack, snap);
+	if (!freeze) {
+		// No live preview: apply synchronously to build the new backup
 		apply_snapshot_to_fit(gfit, snap);
-		copy_gfit_to_backup();
+		invalidate_stats_from_fit(gfit);
+	}
+	siril_preview_set_unrecorded(original_fit_copy);
+	siril_preview_write_end(TRUE);
+	if (!freeze) {
 		notify_gfit_data_modified();
 		gfit_modified_update_gui();
 	}
-
-	siril_preview_set_unrecorded(original_fit_copy);
 
 	// Refresh histograms from the new backup
 	clear_display_histogram();
@@ -2507,9 +2514,9 @@ void on_curves_apply_stage_clicked(GtkButton *button, gpointer user_data) {
 }
 
 void on_curves_undo_stage_clicked(GtkButton *button, gpointer user_data) {
-	if (!stage_stack || !siril_preview_stop())
+	if (!stage_stack || !original_fit_copy || !siril_preview_stop())
 		return;
-	if (processing_is_job_active()) {
+	if (processing_is_job_active() || !siril_preview_write_begin()) {
 		PRINT_ANOTHER_THREAD_RUNNING;
 		return;
 	}

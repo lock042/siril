@@ -430,6 +430,38 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_flis_register_colour_more', test_flis_register_colour_more_exec, suite: 'flis')
 
+     test_flis_colour_rules_exec = executable('test_flis_colour_rules',
+                                'test_flis_colour_rules.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_flis_colour_rules', test_flis_colour_rules_exec, suite: 'flis')
+
+     test_flis_merge_picture_exec = executable('test_flis_merge_picture',
+                                'test_flis_merge_picture.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_flis_merge_picture', test_flis_merge_picture_exec, suite: 'flis')
+
+     test_flis_panel_functions_exec = executable('test_flis_panel_functions',
+                                'test_flis_panel_functions.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_flis_panel_functions', test_flis_panel_functions_exec, suite: 'flis')
+
+     test_flis_interplay_exec = executable('test_flis_interplay',
+                                'test_flis_interplay.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_flis_interplay', test_flis_interplay_exec, suite: 'flis', timeout: 240)
+
      test_flis_canvas_exec = executable('test_flis_canvas',
                                 'test_flis_canvas.c',
                                 dependencies : [siril_dep, criterion_dep],

@@ -120,6 +120,7 @@ static void collect_groups(nde_composite_state *st, GSList *layers) {
 static nde_composite_state *state_from_layers(GSList *layers, gboolean raw_first) {
 	nde_composite_state *st = state_new();
 	st->raw_first = raw_first;
+	st->group_opacity = TRUE;
 	if (com.uniq) {
 		st->canvas_w = com.uniq->canvas_w;
 		st->canvas_h = com.uniq->canvas_h;
@@ -164,7 +165,7 @@ static nde_composite_state *state_from_layers(GSList *layers, gboolean raw_first
 static gchar *state_encode(const nde_composite_state *st) {
 	char k[KEYBUF];
 	GString *kv = nde_kv_start();
-	nde_kv_add_int(kv, "v", 2);
+	nde_kv_add_int(kv, "v", st->group_opacity ? 3 : 2);
 	nde_kv_add_bool(kv, "raw_first", st->raw_first);
 	nde_kv_add_int(kv, "canvas_w", st->canvas_w);
 	nde_kv_add_int(kv, "canvas_h", st->canvas_h);
@@ -274,6 +275,7 @@ nde_composite_state *nde_composite_state_parse(const char *params) {
 	           && nde_kv_get_int(kv, "n", &n)
 	           && nde_kv_get_int(kv, "ng", &ng)
 	           && n > 0;
+	st->group_opacity = version >= 3;
 	st->canvas_w = (guint)MAX(cw, 0);
 	st->canvas_h = (guint)MAX(ch, 0);
 	for (gint64 i = 0; ok && i < n; i++) {
@@ -582,7 +584,7 @@ fits *nde_composite_render(const nde_composite_state *st,
 			.canvas_w = st->canvas_w,
 			.canvas_h = st->canvas_h,
 			.bg_r = st->bg_r, .bg_g = st->bg_g, .bg_b = st->bg_b,
-			.groups = glist,
+			.groups = st->raw_first && !st->group_opacity ? NULL : glist,
 		};
 		/* raw_first also selects the sub-composite contract, and for the same
 		 * reason: merge-down composites two layers in isolation — no canvas

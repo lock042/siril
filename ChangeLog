@@ -115,6 +115,28 @@ siril-1.5.0
 * Fixed coordinates given to crop, fill, ffill and seqpsf being ignored when there was a selection
 * Fixed scripts continuing after layer and history commands failed, and flis_replay_check reporting success for a history that doesn't give the image
 * Fixed layer opacities that aren't numbers, layers without pixels and layers with two channels in damaged FLIS files
+* Fixed locked layers being changed by most operations: a lock now refuses every change of the pixels, masks, place, order, group, name and compositing of a layer, whether it comes from a menu, a dialog, the mouse, a command, the history or a Python script. An operation on several layers is refused as a whole when one of them is locked
+* Fixed the display not being refreshed after `flis_setopacity`, `flis_setblend` and other commands that change properties of layers or the canvas
+* Fixed pixels of layers with negative channels being taken as pixels without data: only 0 in all channels is no data
+* Fixed Move up and Move down of the Layers panel putting layers into a group or out of it: they only change the order
+* Fixed flattening an image with a single layer, which ignored its opacity, mask, tint and place
+* Fixed matching layers and calibrating groups of layers: pixels without data keep the value 0, 16-bit values are rounded, black layers are left alone, and a warning is given for layers which are hidden or not opaque
+* Fixed Merge Down changing the picture without a word: it is kept where a layer can hold it, and the question before the merge says when it can change
+* Fixed the metadata, plate solution, row order and sample format of a flattened export, which were those of the active layer
+* Changed: a document of mono layers without a tint is exported as a mono image
+* Fixed adding files as layers: they are converted to the colour profile of the image, and a warning is given if their row order is another one
+* Fixed flis_setmask taking the red channel of a colour image, and flis_info reporting the colour profile only with the base layer active
+* Fixed the registration of layers replacing the chosen reference layer by another one: it is kept, or refused if it cannot be aligned
+* Fixed the registration of layers changing a cropped canvas and moving layers against those that could not be aligned: the reference stays in place
+* Fixed plate solutions lost or wrong after a registration of layers with an unsolved reference
+* Changed: photometric colour calibration of a group works with any solved layer, wherever it is on the canvas
+* Fixed the flis commands accepting values that are no numbers, too large or followed by other characters, ids that don't exist, arguments they don't know and empty names; save also refuses unknown arguments.
+* Fixed flis_history not showing the tier C of Python steps
+* Added commands for what only the layers panel could do: flis_removelayer, flis_duplicate, flis_movelayer, flis_mergedown, flis_mergegroup, flis_removegroup, flis_movemask, flis_setmaskactive, and flis_canvas_rotate -layers to turn the layers with the canvas. flis_setname, flis_setopacity and flis_setvisible also take groups, and flis_hist_delete undoes a merge
+* Removing a group with its layers is refused if there is no other layer, instead of keeping one of them
+* Fixed the history not showing the layers that were removed with their group
+* Fixed the result shown by the background extraction and curves dialogs sometimes staying in the image, or an outdated one being applied, when another operation started at the same moment
+* Fixed the bit depth and the checksum chosen in the save dialog being ignored for layered images saved as standard FITS
 * FLIS files name the canvas size FLISSIZX and FLISSIZY and the blend modes PASS_THROUGH and LRGB_COLOR, as in the specification. Files with the former names are still read
 * Fixed FLIS files rearranged by other programs: images are found by their identifiers, keywords, table rows and extensions of other programs are kept, and what cannot be read is reported when opening the file and before saving over it
 * Fixed layer masks losing their depth in FLIS files, checksums missing for some of the images, false warnings of external changes after saving with another bit depth, and names longer than the file can store

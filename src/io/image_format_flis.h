@@ -301,10 +301,6 @@ gboolean is_flis_file(const gchar *filename);
  * they make from a FLIS.  There must also be the table of the layers. */
 gboolean flis_fptr_is_flis(fitsfile *fptr);
 
-/* @name as a FLIS can store it, in 32 bytes, for a layer or group that is looked
- * up by the name it was given.  Free with g_free(). */
-gchar *flis_stored_name(const gchar *name);
-
 /**
  * save_flis:
  * @filename: output path, used verbatim.  A FLIS is a FITS file and
@@ -782,6 +778,14 @@ void flis_canvas_turned_position(double angle, gint old_w, gint old_h, gint new_
  */
 int flis_canvas_rotate_layers(double angle, gint64 *first, gint64 *last);
 
+/** The same, and the canvas gets the size of the turned one */
+int flis_canvas_rotate_with_layers(double angle, gint64 *first, gint64 *last);
+
+/** flis_layer_remove() and flis_layer_duplicate() for a request of the user:
+ *  with the step in the history, and refused where a history edit needs the layer */
+int flis_layer_remove_recorded(flis_layer_t *layer);
+flis_layer_t *flis_layer_duplicate_recorded(const flis_layer_t *src);
+
 /**
  * flis_canvas_prepare_undo, flis_canvas_conclude_undo:
  *
@@ -1052,6 +1056,16 @@ gint flis_group_count(void);
  */
 int flis_layer_set_group(flis_layer_t *layer, gint group_id);
 
+/** The longest name of a layer or group in the file, in bytes */
+#define FLIS_NAME_MAX 32
+/** The largest size of a canvas and place of a layer that commands accept */
+#define FLIS_COORD_MAX (1 << 20)
+/** TRUE, with an error, when @name is empty.  A name that is too long for the
+ * file is cut where it is set, with a message. */
+gboolean flis_name_refused(const gchar *name);
+/** @name, shortened if needed for FLIS_NAME_MAX, and @suffix; to g_free() */
+gchar *flis_name_shortened(const gchar *name, const gchar *suffix);
+
 /**
  * flis_group_set_name:
  */
@@ -1188,6 +1202,10 @@ int flis_group_apply_channel_calibration(GSList *members, const double K[3],
 /* Sensitivity predicates for the calibration menu items. */
 gboolean flis_group_composites_to_colour(const flis_group_t *grp);
 gboolean flis_document_has_wcs_donor(void);
+
+/** Give @composite, an image of the canvas, the metadata and plate solution of
+ *  the first solved layer of @members, or else of the document. */
+void flis_composite_take_solution(fits *composite, GSList *members);
 
 /**
  * is_current_image_flis:
@@ -1399,14 +1417,32 @@ int flis_layer_remove(flis_layer_t *layer);
  * @top: the layer to merge downward.
  *
  * Composites @top onto the layer directly below it, stores the result in the
- * lower layer, and deletes @top.  The lower layer retains its own blend mode,
- * opacity, and masks.  @top's layer mask and processing mask are consumed by
- * the render and removed with the layer.
+ * lower layer, and deletes @top.  The lower layer retains its own blend mode
+ * and opacity, unless it is the lowest one and the picture can only be kept by
+ * applying them.  The masks of both layers are consumed by the render.
  *
  * This is a destructive operation that purges the undo history for both layers.
  * Returns: 0 on success, 1 on failure.
  */
 int flis_merge_down_layer(flis_layer_t *top);
+
+/**
+ * TRUE when merging @top down can change the picture: the merged layer has no
+ * transparency of its own, so what shows through partly cannot be kept.  Asked
+ * before the merge, to tell the user.  Also TRUE when the layers cannot be read
+ * now because an operation works on them.  Takes the stack lock and those of the
+ * layers.
+ */
+gboolean flis_merge_changes_picture(const flis_layer_t *top);
+gboolean flis_group_merge_changes_picture(flis_group_t *group);
+
+/**
+ * Merge all the layers of @group into the lowest one and remove the group.
+ * The layer takes over the opacity and blend mode of the group.  Refused, with
+ * nothing done, when a member is locked or hidden or the members are not next
+ * to each other.  Returns 0 on success.
+ */
+int flis_merge_group(flis_group_t *group);
 
 /**
  * flis_flatten_all:
@@ -1522,6 +1558,27 @@ int flis_layer_set_name(flis_layer_t *layer, const gchar *name);
  * Returns: 0 on success.
  */
 int flis_layer_set_locked(flis_layer_t *layer, gboolean locked);
+
+/**
+ * flis_lock_refuses_op:
+ * @what: what is refused, for the message ("Setting the opacity").
+ *
+ * The one check of the lock.  Everything that changes what a layer is made of
+ * asks it before it changes anything or saves an undo state: pixels, masks,
+ * position, order, group, name and compositing properties.  The visibility and
+ * the lock itself can always be changed, and undo, redo and a replay put back
+ * or repeat what was done while the layer was not locked.
+ *
+ * Returns: TRUE if the caller must refuse; the error is logged.
+ */
+gboolean flis_lock_refuses_op(const flis_layer_t *layer, const char *what);
+
+/** The same for an operation on several layers, all if @layers is NULL: one
+ *  locked layer is enough to refuse it. */
+gboolean flis_locks_refuse_op(GSList *layers, const char *what);
+
+/** The same for the layer whose pixels are @fit; FALSE if it is none. */
+gboolean flis_fit_lock_refuses_op(const fits *fit, const char *what);
 
 /* -----------------------------------------------------------------------
  * Layer mask (LMASK) operations

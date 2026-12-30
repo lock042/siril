@@ -384,8 +384,10 @@ static void start_photometric_cc(gboolean spcc) {
 			set_cursor_waiting(FALSE);
 			return;
 		}
-		if (processing_is_job_active()) {
-			PRINT_ANOTHER_THREAD_RUNNING;
+		const gboolean locked = flis_locks_refuse_op(members, label);
+		if (locked || processing_is_job_active()) {
+			if (!locked)
+				PRINT_ANOTHER_THREAD_RUNNING;
 			g_slist_free(members);
 			free_photometric_cc_data(pcc_args);
 			set_cursor_waiting(FALSE);

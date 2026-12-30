@@ -292,11 +292,22 @@ static void bkg_compute_failed(void) {
 /* Called on the GTK thread once a background has been computed and applied to
  * gfit. Stashes the result and arms the view selector (reset to "Processed"). */
 static void bkg_on_computed(void) {
-	background_computed = TRUE;
+	/* an operation that began since then has put the original image back */
+	const gboolean locked = siril_preview_write_begin();
+	const gboolean shown = locked && (!is_preview_active() || siril_preview_is_shown());
 	clearfits(&bkg_processed);
+	background_computed = shown && !copyfits(gfit, &bkg_processed, CP_ALLOC | CP_COPYA | CP_FORMAT, -1);
+	if (locked)
+		siril_preview_write_end(FALSE);
+	if (!background_computed) {
+		if (!shown)
+			siril_log_warning(_("Another operation used the image just when the background was computed, "
+					"please compute it again.\n"));
+		bkg_compute_failed();
+		return;
+	}
 	bkg_view_correction = get_correction_type();
 	g_rw_lock_reader_lock(&gfit->rwlock);
-	copyfits(gfit, &bkg_processed, CP_ALLOC | CP_COPYA | CP_FORMAT, -1);
 	gfit_modified_update_gui();
 	g_rw_lock_reader_unlock(&gfit->rwlock);
 	gtk_widget_set_sensitive(bkg_ok_button, TRUE);
@@ -711,12 +722,17 @@ void on_background_ok_button_clicked(GtkButton *button, gpointer user_data) {
 		if (background_computed) {
 			/* the view selector may be showing the background model or the
 			 * original, so restore the corrected result into gfit before saving */
-			if (((bkg_view_combo && gtk_drop_down_get_selected(bkg_view_combo) != 0)
-					|| !siril_preview_is_shown()) && bkg_processed.naxes[0] == gfit->naxes[0]) {
-				copyfits(&bkg_processed, gfit, CP_COPYA, -1);
-				preview_note_gfit_change(NULL);
-				notify_gfit_data_modified();
+			if (!siril_preview_write_begin()) {
+				PRINT_ANOTHER_THREAD_RUNNING;
+				return;
 			}
+			const gboolean show = ((bkg_view_combo && gtk_drop_down_get_selected(bkg_view_combo) != 0)
+					|| !siril_preview_is_shown()) && bkg_processed.naxes[0] == gfit->naxes[0];
+			if (show)
+				copyfits(&bkg_processed, gfit, CP_COPYA, -1);
+			siril_preview_write_end(FALSE);
+			if (show)
+				notify_gfit_data_modified();
 			gchar *summary = g_strdup_printf(_("Background extraction (Correction: %s)"),
 					bkg_view_correction == BACKGROUND_CORRECTION_DIVIDE ? "Division" : "Subtraction");
 			/* NDE provenance capture: the Compute invocations ran the worker
@@ -937,12 +953,14 @@ void on_bkg_view_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
 		return;
 	switch (gtk_drop_down_get_selected(bkg_view_combo)) {
 		case 0:  /* processed result */
-			copyfits(&bkg_processed, gfit, CP_COPYA, -1);
-			preview_note_gfit_change(NULL);
-			break;
 		case 1:  /* background model (reconstructed) */
-			bkg_build_background_view();
-			preview_note_gfit_change(NULL);
+			if (!siril_preview_write_begin())
+				return;
+			if (gtk_drop_down_get_selected(bkg_view_combo) == 0)
+				copyfits(&bkg_processed, gfit, CP_COPYA, -1);
+			else
+				bkg_build_background_view();
+			siril_preview_write_end(FALSE);
 			break;
 		default: /* original image */
 			copy_backup_to_gfit();

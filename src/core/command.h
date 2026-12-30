@@ -322,6 +322,14 @@ int process_flis_setopacity(int nb);
 int process_flis_setvisible(int nb);
 int process_flis_setlocked(int nb);
 int process_flis_settint(int nb);
+int process_flis_duplicate(int nb);
+int process_flis_mergedown(int nb);
+int process_flis_mergegroup(int nb);
+int process_flis_movelayer(int nb);
+int process_flis_movemask(int nb);
+int process_flis_removegroup(int nb);
+int process_flis_removelayer(int nb);
+int process_flis_setmaskactive(int nb);
 
 /* FLIS multi-layer integration ops (stage 5.6 / 5.7) */
 int process_flis_layers_match(int nb);

@@ -640,7 +640,6 @@ static void on_selection_changed    (GtkSelectionModel *sel, guint pos, guint ni
  * only, invisible for layers), visibility toggle, lock toggle,
  * thumbnail, and name label. */
 #define THUMB_SIZE 32
-#define FLIS_NAME_MAX_CHARS 32   /* flis_layer_props_t::name is [33] */
 
 typedef struct {
 	GtkWidget *row_box;
@@ -1492,7 +1491,7 @@ static void build_property(GtkWidget *box) {
 	/* Name */
 	gtk_grid_attach(GTK_GRID(grid), gtk_label_new(_("Name")), 0, row, 1, 1);
 	g_panel->name_entry = gtk_entry_new();
-	gtk_entry_set_max_length(GTK_ENTRY(g_panel->name_entry), FLIS_NAME_MAX_CHARS);
+	gtk_entry_set_max_length(GTK_ENTRY(g_panel->name_entry), FLIS_NAME_MAX);
 	g_signal_connect(g_panel->name_entry, "changed", G_CALLBACK(on_name_changed), NULL);
 	{
 		/* Escape abandons a rename in progress. */
@@ -4056,7 +4055,7 @@ static void update_action_sensitivity(void) {
 	panel_action_set_enabled("flis-move-to-group",   any_layer_selected);
 	panel_action_set_enabled("flis-delete-group",    sel_grp != NULL);
 	panel_action_set_enabled("flis-merge-down",      can_merge);
-	panel_action_set_enabled("flis-flatten",         n_layers >= 2);
+	panel_action_set_enabled("flis-flatten",         n_layers >= 1);
 }
 
 /* Compute toolbar button sensitivity from current selection + image
@@ -4537,7 +4536,6 @@ struct op_payload {
 	flis_blend_mode_t blend_v;
 	gfloat        float_v;
 	double        r, g, b;
-	gint          dup_item_id;   /* out: new layer id set by OP_LAYER_DUPLICATE */
 	GArray       *extra_ids;     /* multi-select: further layer item_ids the
 	                              * same PROPERTY op applies to (owned, may be
 	                              * NULL).  Only the property kinds honour it. */
@@ -4667,27 +4665,6 @@ static int op_hook(struct generic_layer_args *args) {
 	flis_layer_t *lay = is_group_op ? NULL : flis_layer_get_by_id(op->target_id);
 	flis_group_t *grp = is_group_op ? flis_group_get_by_id(op->target_id) : NULL;
 
-	/* Removing the layer an armed edit-history insertion belongs to would
-	 * silently discard the inserted work and free the saved pre-insertion
-	 * pixels with nowhere to restore them.  Only THIS layer is refused:
-	 * other structural ops, and removing an unrelated layer, append their
-	 * records past the insertion harmlessly (insert_qualifies_locked). */
-	gint ins_item = 0;
-	if (op->kind == OP_LAYER_REMOVE && lay
-	    && nde_history_insert_point_target(&ins_item)
-	    && (lay->item_id == ins_item
-	        || (lay->lmask_item_id && lay->lmask_item_id == ins_item)
-	        || (lay->pmask_item_id && lay->pmask_item_id == ins_item))) {
-		siril_log_error(_("This layer cannot be removed while a step is being "
-		                  "inserted into its edit history — finish or cancel "
-		                  "the insertion first\n"));
-		return 1;
-	}
-
-	/* Remove frees the layer, so snapshot its name before running the op. */
-	gchar *removed_name = (op->kind == OP_LAYER_REMOVE && lay && lay->layer_name)
-	                      ? g_strdup(lay->layer_name) : NULL;
-
 	int rc;
 	switch (op->kind) {
 		case OP_SET_VISIBLE:
@@ -4708,7 +4685,7 @@ static int op_hook(struct generic_layer_args *args) {
 		case OP_GROUP_SET_NAME:    rc = grp ? flis_group_set_name(grp, op->str_v)    : 1; break;
 		case OP_GROUP_SET_BLEND:   rc = grp ? flis_group_set_blend_mode(grp, op->blend_v) : 1; break;
 		case OP_GROUP_SET_OPACITY: rc = grp ? flis_group_set_opacity(grp, op->float_v)   : 1; break;
-		case OP_LAYER_REMOVE: rc = lay ? flis_layer_remove(lay) : 1; break;
+		case OP_LAYER_REMOVE: rc = lay ? flis_layer_remove_recorded(lay) : 1; break;
 		case OP_LAYER_DUPLICATE: {
 			/* target_id 0 is the plain-image row: promote first, then
 			 * duplicate the base layer that promotion just made.  Same
@@ -4719,12 +4696,7 @@ static int op_hook(struct generic_layer_args *args) {
 				lay = flis_active_layer();
 			}
 			if (!lay) { rc = 1; break; }
-			const gint src_id = lay->item_id;
-			flis_layer_t *dup = flis_layer_duplicate(lay);
-			op->dup_item_id = dup ? dup->item_id : 0;
-			if (dup)
-				undo_forget_layer(src_id);	/* the copy is explained by its steps */
-			rc = dup ? 0 : 1; break;
+			rc = flis_layer_duplicate_recorded(lay) ? 0 : 1; break;
 		}
 		case OP_LAYER_MOVE_UP:   rc = lay ? flis_layer_move_up(lay)   : 1; break;
 		case OP_LAYER_MOVE_DOWN: rc = lay ? flis_layer_move_down(lay) : 1; break;
@@ -4743,23 +4715,6 @@ static int op_hook(struct generic_layer_args *args) {
 	 * layer_props_hook() records what it changes. */
 	if (rc == 0) {
 		switch (op->kind) {
-			case OP_LAYER_DUPLICATE: {
-				GString *kv = nde_kv_start();
-				nde_kv_add_str(kv, "name", "");
-				nde_kv_add_int(kv, "src_item", op->target_id);
-				nde_capture_structural("layer.duplicate", NDE_SCOPE_DOCUMENT,
-				                       op->dup_item_id, nde_kv_end(kv), _("Duplicate layer"));
-				undo_changed_without(args->description);
-				break;
-			}
-			case OP_LAYER_REMOVE: {
-				GString *kv = nde_kv_start();
-				nde_kv_add_str(kv, "name", removed_name ? removed_name : "");
-				nde_capture_structural("layer.remove", NDE_SCOPE_DOCUMENT,
-				                       op->target_id, nde_kv_end(kv), _("Remove layer"));
-				undo_changed_without(args->description);
-				break;
-			}
 			case OP_GROUP_SET_VISIBLE:
 			case OP_GROUP_SET_NAME:
 			case OP_GROUP_SET_BLEND:
@@ -4774,12 +4729,42 @@ static int op_hook(struct generic_layer_args *args) {
 			default: break;
 		}
 	}
-	g_free(removed_name);
 	return rc;
+}
+
+/* TRUE if @op changes a layer that is locked, see flis_lock_refuses_op() */
+static gboolean op_refused_by_lock(const struct op_payload *op, const char *desc) {
+	switch (op->kind) {
+		case OP_SET_VISIBLE:
+		case OP_SET_LOCKED:
+		case OP_LAYER_DUPLICATE:
+		case OP_GROUP_SET_VISIBLE:
+		case OP_GROUP_SET_NAME:
+		case OP_GROUP_SET_BLEND:
+		case OP_GROUP_SET_OPACITY:
+			return FALSE;
+		default:
+			break;
+	}
+	if (flis_lock_refuses_op(flis_layer_get_by_id(op->target_id), desc))
+		return TRUE;
+	for (guint i = 0; op->extra_ids && i < op->extra_ids->len; i++)
+		if (flis_lock_refuses_op(flis_layer_get_by_id(
+				g_array_index(op->extra_ids, gint, i)), desc))
+			return TRUE;
+	return FALSE;
 }
 
 static void dispatch_op(struct op_payload *op, const char *desc,
                          int invalidate_flags) {
+	if (nde_amend_refuses_op(desc) || op_refused_by_lock(op, desc)) {
+		/* a new opacity was shown already */
+		gui_iface.flis_display_invalidate(invalidate_flags, op->target_id);
+		flis_drag_tick_refresh();
+		op_payload_free(op);
+		flis_gui_update_from_idle();   /* show the unchanged value again */
+		return;
+	}
 	struct generic_layer_args *args = calloc(1, sizeof(*args));
 	args->layer        = NULL;     /* hook resolves layer from op->target_id */
 	args->layer_hook   = op_hook;
@@ -4956,13 +4941,13 @@ static void on_selection_changed(GtkSelectionModel *sel, guint pos, guint nitems
 static void on_name_changed(GtkEditable *e, gpointer u) {
 	(void)u;
 	const gboolean full =
-		g_utf8_strlen(gtk_editable_get_text(e), -1) >= FLIS_NAME_MAX_CHARS;
+		strlen(gtk_editable_get_text(e)) >= FLIS_NAME_MAX;   /* bytes */
 	gtk_entry_set_icon_from_icon_name(GTK_ENTRY(e), GTK_ENTRY_ICON_SECONDARY,
 	                                  full ? "dialog-warning-symbolic" : NULL);
 	if (full) {
 		gchar *tip = g_strdup_printf(
 			_("Layer and group names are limited to %d characters"),
-			FLIS_NAME_MAX_CHARS);
+			FLIS_NAME_MAX);
 		gtk_entry_set_icon_tooltip_text(GTK_ENTRY(e), GTK_ENTRY_ICON_SECONDARY, tip);
 		g_free(tip);
 	}
@@ -5010,6 +4995,10 @@ static void on_name_activate(GtkEntry *e, gpointer u) {
 	}
 	if (!g_strcmp0(txt, cur ? cur : ""))
 		return;
+	if (flis_name_refused(txt)) {
+		gtk_editable_set_text(GTK_EDITABLE(e), cur ? cur : "");
+		return;
+	}
 	struct op_payload *op = g_new0(struct op_payload, 1);
 	op->destroy_fn = op_payload_free;
 	op->target_id = g_panel->selected_item_id;
@@ -5472,11 +5461,9 @@ static void on_drag_toggled(GtkToggleButton *b, gpointer u) {
 	}
 }
 /* Single-layer up/down — go through the slice-4 reorder hook with the
- * immediate visual neighbour as target.  Deliberately bypasses the
- * legacy flis_layer_move_up / _down primitives which jump past entire
- * groups (correct for "promote layer out of group" semantics but
- * wrong for "swap with immediate neighbour" which is what the panel
- * buttons should do — Photoshop / GIMP behaviour). */
+ * immediate visual neighbour as target.  The buttons change the order, never
+ * the group: a member stays among the members, and any other layer goes past a
+ * whole group. */
 static void move_relative(flis_layer_t *lay, gboolean direction_up) {
 	if (!lay || !com.uniq) return;
 	flis_layer_t *neighbour = NULL;
@@ -5496,11 +5483,28 @@ static void move_relative(flis_layer_t *lay, gboolean direction_up) {
 		}
 	}
 	if (!neighbour) return;  /* already at the top/bottom of the visual list */
+	if (neighbour->group_id != lay->group_id) {
+		if (lay->group_id) {
+			siril_log_message(_("Layer '%s' is already at the %s of its group\n"),
+			                  lay->layer_name ? lay->layer_name : "?",
+			                  direction_up ? _("top") : _("bottom"));
+			return;
+		}
+		/* the far end of the group; other layers may be between its members */
+		for (GSList *l = com.uniq->layers; l; l = l->next) {
+			flis_layer_t *cand = (flis_layer_t *)l->data;
+			if (cand && cand != lay && cand->group_id == neighbour->group_id &&
+			    (direction_up ? cand->layer_order > neighbour->layer_order
+			                  : cand->layer_order < neighbour->layer_order))
+				neighbour = cand;
+		}
+	}
 
 	struct flis_reorder_args *payload = calloc(1, sizeof(*payload));
 	payload->destroy_fn  = flis_reorder_args_free;
 	payload->target_id   = neighbour->item_id;
 	payload->place_above = direction_up;
+	payload->force_ungroup = !lay->group_id;
 	struct generic_layer_args *args = calloc(1, sizeof(*args));
 	args->layer_hook         = flis_reorder_hook;
 	args->user               = payload;
@@ -5775,60 +5779,17 @@ static int op_merge_down_hook(struct generic_layer_args *args) {
 	return rv;
 }
 
-/* Hook for "merge group": collapse every member into the bottom-most,
- * then remove the group so the surviving layer is ungrouped.  Members
- * are iterated top-down so each merge_down has a target underneath.
- * Group members must be at adjacent layer_order slots for the merge
- * sequence to be unambiguous; if a non-member layer is interleaved it
- * gets absorbed by mistake, so the user should reorder their stack
- * first.  Returns non-zero on any merge_down failure. */
 static int op_merge_group_hook(struct generic_layer_args *args) {
-	gint group_id = args->invalidate_item_id;
-	flis_group_t *grp = flis_group_get_by_id(group_id);
-	if (!grp) return 1;
-	GSList *members = flis_group_get_layers(grp);  /* asc by layer_order */
-	if (!members || !members->next) {
-		/* 0 or 1 members — nothing to merge; just remove the group. */
-		g_slist_free(members);
-		flis_group_remove(grp);
-		undo_changed_without(args->description);
-		return 0;
-	}
-	/* Each merge consumes a layer for good, so find out beforehand whether
-	 * one of them would be refused half-way, or would take in a layer that
-	 * is not a member. */
-	GSList *at = g_slist_find(com.uniq->layers, members->data);
-	for (GSList *l = members; l; l = l->next, at = at ? at->next : NULL) {
-		const flis_layer_t *lay = (const flis_layer_t *)l->data;
-		const char *why = NULL;
-		if (!at || at->data != lay)
-			why = _("the members are not next to each other in the stack");
-		else if (lay->locked)
-			why = _("a member is locked");
-		else if (!lay->visible)
-			why = _("a member is hidden");
-		if (why) {
-			siril_log_warning(_("FLIS: cannot merge group '%s': %s\n"),
-			                  grp->name ? grp->name : "?", why);
-			g_slist_free(members);
-			return 1;
-		}
-	}
-	/* Process from topmost member down to (and excluding) the bottom-
-	 * most.  Reverse the list so we iterate top-first. */
-	GSList *rev = g_slist_reverse(g_slist_copy(members));
-	g_slist_free(members);
-	int rv = 0;
-	for (GSList *l = rev; l && l->next; l = l->next) {
-		flis_layer_t *lay = (flis_layer_t *)l->data;
-		if (flis_merge_down_layer(lay)) { rv = 1; break; }
-	}
-	g_slist_free(rev);
-	if (!rv) {
-		flis_group_remove(grp);
-		undo_changed_without(args->description);
-	}
+	int rv = flis_merge_group(flis_group_get_by_id(args->invalidate_item_id));
+	if (!rv) undo_changed_without(args->description);
 	return rv;
+}
+
+/* What the question before a merge adds when the picture cannot be kept. */
+static const char *merge_warning(gboolean changes) {
+	return changes ? _("\n\nThe picture can change: the layers are partly transparent or "
+	                   "blended with what is below them, and the merged layer cannot keep that. "
+	                   "Flattening the image does not change the picture.") : "";
 }
 
 static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
@@ -5847,8 +5808,9 @@ static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
 		gchar *msg = g_strdup_printf(_(
 		    "Merge all %u layers in group '%s' into the bottom-most "
 		    "member and remove the group?\n\n"
-		    "Undo for the merged layers is purged."),
-		    n_members, grp->name ? grp->name : "?");
+		    "Undo for the merged layers is purged.%s"),
+		    n_members, grp->name ? grp->name : "?",
+		    merge_warning(flis_group_merge_changes_picture(grp)));
 		gboolean ok = siril_confirm_dialog(_("Merge Group"), msg, _("Merge"));
 		g_free(msg);
 		if (!ok) return;
@@ -5873,13 +5835,12 @@ static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
 		siril_log_message(_("FLIS: Merge Down — no layer or group selected\n"));
 		return;
 	}
-	if (!siril_confirm_dialog(
-	        _("Merge Down"),
-	        _("Merge the active layer into the one beneath it?\n\n"
-	          "Undo for both layers is purged after the merge."),
-	        _("Merge"))) {
-		return;
-	}
+	gchar *msg = g_strconcat(_("Merge the active layer into the one beneath it?\n\n"
+	                           "Undo for both layers is purged after the merge."),
+	                         merge_warning(flis_merge_changes_picture(lay)), NULL);
+	const gboolean ok = siril_confirm_dialog(_("Merge Down"), msg, _("Merge"));
+	g_free(msg);
+	if (!ok) return;
 	struct generic_layer_args *args = calloc(1, sizeof(*args));
 	args->layer = NULL;
 	args->layer_hook = op_merge_down_hook;
@@ -5916,9 +5877,9 @@ static int op_group_remove_hook(struct generic_layer_args *args) {
 
 static int op_group_delete_with_layers_hook(struct generic_layer_args *args) {
 	flis_group_t *grp = flis_group_get_by_id(args->invalidate_item_id);
-	if (!grp) return 1;
-	undo_changed_without(args->description);
-	return flis_group_delete_with_layers(grp);
+	int rv = grp ? flis_group_delete_with_layers(grp) : 1;
+	if (!rv) undo_changed_without(args->description);
+	return rv;
 }
 
 static void delete_group_dispatch(gint group_id,
@@ -6314,7 +6275,7 @@ static void on_ctx_layers_match(GSimpleAction *a, GVariant *v, gpointer u) {
 	flis_group_t *grp = current_selected_group();
 	if (grp) subset = flis_group_get_layers(grp);
 
-	if (nde_amend_refuses_op(_("Layers match"))) {
+	if (nde_amend_refuses_op(_("Layers match")) || flis_locks_refuse_op(subset, _("Layers match"))) {
 		g_slist_free(subset);
 		return;
 	}
@@ -6390,12 +6351,12 @@ static int op_register_layers_hook(struct generic_layer_args *args) {
 		}
 	}
 
-	/* The places of all layers: the canvas may change with the base layer */
+	/* The places of all layers go with the canvas in the entry */
 	historic *undo = NULL;
 	if (undo_prepare_flis_layers(com.uniq->layers, targets ? targets : com.uniq->layers,
 	                             UNDO_POSITION | UNDO_CANVAS, args->description, &undo))
 		siril_log_warning(_("Register layers: could not save undo state\n"));
-	int rv = flis_register_layers(ref, targets, method, sel, tx,
+	int rv = flis_register_layers_to(ref, targets, method, sel, tx,
 	                              p->interp, p->clamp, p->method_id);
 	undo_conclude_layers(undo, rv);
 	if (owned) g_slist_free(targets);
@@ -6488,12 +6449,10 @@ static void on_register_dialog_ok(GtkButton *btn, gpointer ud) {
 	GSList *targets = grp ? flis_group_get_layers(grp) : com.uniq->layers;
 	const gboolean fits_layers = flis_register_check_selection(sel_req,
 			ref_id ? flis_layer_get_by_id(ref_id) : flis_active_layer(), targets);
+	const gboolean locked = fits_layers && flis_locks_refuse_op(targets, _("Register layers"));
 	if (grp)
 		g_slist_free(targets);
-	if (!fits_layers)
-		return;
-
-	if (nde_amend_refuses_op(_("Register layers")))
+	if (!fits_layers || locked || nde_amend_refuses_op(_("Register layers")))
 		return;
 	struct ctx_register_payload *payload = calloc(1, sizeof(*payload));
 	payload->destroy_fn = ctx_register_payload_free;
@@ -7257,6 +7216,9 @@ static int canvas_apply_hook(struct generic_layer_args *args) {
 	gboolean want_rotate = (fabs(a->angle) >= 1e-9);
 	if (!want_resize && !want_rotate) return 0;
 
+	if (want_rotate && flis_locks_refuse_op(NULL, _("Rotating the canvas")))
+		return 1;
+
 	/* Full pixel undo when rotation is involved (each layer's pixel
 	 * data changes); props-only is enough for resize alone. */
 	historic *undo = NULL;
@@ -7373,7 +7335,8 @@ static void on_canvas_angle_spin_changed(GtkSpinButton *sb, gpointer ud) {
 static void on_canvas_mirrorx_click(GtkButton *btn, gpointer ud) {
 	(void)btn;
 	struct canvas_dialog *cd = ud;
-	if (!is_current_image_flis() || nde_amend_refuses_op(_("Mirror canvas X"))) return;
+	if (!is_current_image_flis() || nde_amend_refuses_op(_("Mirror canvas X")) ||
+	    flis_locks_refuse_op(NULL, _("Mirror canvas X"))) return;
 	flis_stack_writer_lock();
 	historic *undo = NULL;
 	flis_canvas_prepare_undo(_("Mirror canvas X"), &undo);
@@ -7385,7 +7348,8 @@ static void on_canvas_mirrorx_click(GtkButton *btn, gpointer ud) {
 static void on_canvas_mirrory_click(GtkButton *btn, gpointer ud) {
 	(void)btn;
 	struct canvas_dialog *cd = ud;
-	if (!is_current_image_flis() || nde_amend_refuses_op(_("Mirror canvas Y"))) return;
+	if (!is_current_image_flis() || nde_amend_refuses_op(_("Mirror canvas Y")) ||
+	    flis_locks_refuse_op(NULL, _("Mirror canvas Y"))) return;
 	flis_stack_writer_lock();
 	historic *undo = NULL;
 	flis_canvas_prepare_undo(_("Mirror canvas Y"), &undo);

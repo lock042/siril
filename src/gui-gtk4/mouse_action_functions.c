@@ -805,7 +805,8 @@ gboolean main_action_click(mouse_data *data) {
 		 * and is draggable. */
 		if (is_current_image_flis() && com.uniq && com.uniq->layers) {
 			flis_layer_t *act = flis_active_layer();
-			if (act && !processing_script_refuses(_("Moving a layer"))) {
+			if (act && !processing_script_refuses(_("Moving a layer")) &&
+			    !flis_lock_refuses_op(act, _("Moving a layer"))) {
 				gui.flis_drag_layer_id      = act->item_id;
 				gui.flis_drag_start_image   = data->evpos;
 				gui.flis_drag_start_layer.x = act->position_x;

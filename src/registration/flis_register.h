@@ -99,7 +99,7 @@ gboolean flis_register_check_selection(selection_type sel_req, const flis_layer_
  * Builds an internal sequence from @target_layers and runs @method
  * followed by register_apply_reg with FRAMING_MAX.  Layer pixel data
  * is resampled in place; canvas offsets are written back to each
- * layer's position_x / position_y.  Captures ONE joint NDE record
+ * layer's position_x / position_y, the reference stays where it is.  Captures ONE joint NDE record
  * (flis.register, nde_joint.h) spanning every participant.  Synchronous —
  * wrap in a worker thread for async dispatch.  Returns 0 on success,
  * non-zero on failure (logged).
@@ -112,6 +112,22 @@ int flis_register_layers(flis_layer_t *ref_lay,
                          opencv_interpolation interpolation,
                          gboolean       clamp,
                          flis_reg_method_id method_id);
+
+/* The same for a reference that the user chose: when it cannot be aligned with
+ * the others, nothing is done and an error returned, where flis_register_layers()
+ * takes the reference that the method prefers. */
+int flis_register_layers_to(flis_layer_t *ref_lay,
+                            GSList       *target_layers,
+                            registration_function method,
+                            selection_type        sel_req,
+                            transformation_type   tx_type,
+                            opencv_interpolation interpolation,
+                            gboolean       clamp,
+                            flis_reg_method_id method_id);
+
+/* Move the plate solution of @fit, whose pixels were warped with @H by
+ * cvTransformImage() and which was @src_ry high. */
+void flis_register_move_wcs(fits *fit, Homography H, int src_ry);
 
 /* One participant's registration RESULT: the transform the warp needs, the
  * size it warps into and where the layer lands on the canvas.  Produced by
@@ -136,10 +152,10 @@ typedef struct {
  * register_apply_reg with FRAMING_MAX) on an internal sequence built over
  * COPIES of @fits_in, then reads the transforms back out.
  *
- * @canvas_index is the participant index of the document's base layer, or
- * -1 when the base layer is not a participant; together with @ref_pos_x /
- * @ref_pos_y (where the reference layer sat before the registration) it
- * reproduces the live path's choice of canvas origin exactly.
+ * The reference is placed at @ref_pos_x / @ref_pos_y, where it sat before the
+ * registration, and the others against it.  In records of older versions the
+ * base layer was placed at the corner of the canvas instead: @canvas_index is
+ * its participant index then, else -1.
  *
  * Returns 0 on success.  Non-zero means the solve did not run — the caller
  * is expected to fall back to whatever it recorded (L3).

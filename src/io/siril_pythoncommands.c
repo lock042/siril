@@ -710,6 +710,18 @@ static gboolean refused_during_step_edit(Connection *conn, const char *what, gbo
 	return TRUE;
 }
 
+/* The same for the pixels and the mask, which also belong to a layer that may be
+ * locked. */
+static gboolean refused_on_active_layer(Connection *conn, const char *what, gboolean *sent) {
+	if (refused_during_step_edit(conn, what, sent))
+		return TRUE;
+	if (!flis_fit_lock_refuses_op(gfit, what))
+		return FALSE;
+	const char *msg = _("The active layer is locked, its pixels and its mask cannot be changed");
+	*sent = send_response(conn, STATUS_ERROR, msg, strlen(msg));
+	return TRUE;
+}
+
 static void process_request(Connection* conn, const gchar* buffer, gsize length);
 
 /* The selection is on the canvas, scripts use coordinates of the active layer, as
@@ -1447,7 +1459,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 		}
 
 		case CMD_SET_PIXELDATA: {
-			if (refused_during_step_edit(conn, _("Changing the pixels"), &success))
+			if (refused_on_active_layer(conn, _("Changing the pixels"), &success))
 				break;
 			if (payload_length != sizeof(incoming_image_info_t)) {
 				siril_log_debug("Invalid payload length for SET_PIXELDATA: %u\n", payload_length);
@@ -3749,7 +3761,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 		}
 
 		case CMD_SET_IMAGE_MASK: {
-			if (refused_during_step_edit(conn, _("Changing the mask"), &success))
+			if (refused_on_active_layer(conn, _("Changing the mask"), &success))
 				break;
 			if (payload_length != sizeof(incoming_image_info_t)) {
 				siril_log_debug("Invalid payload length for SET_IMAGE_MASK: %u\n", payload_length);
@@ -3832,7 +3844,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 		}
 
 		case CMD_MASK_UPDATE_POLYGON: {
-			if (refused_during_step_edit(conn, _("Changing the mask"), &success))
+			if (refused_on_active_layer(conn, _("Changing the mask"), &success))
 				break;
 			if (payload_length != sizeof(incoming_image_info_t)) {
 				siril_log_debug("Invalid payload length for ADD_USER_POLYGON: %u\n", payload_length);

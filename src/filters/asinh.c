@@ -57,8 +57,8 @@ static gchar *asinh_check(gconstpointer user) {
 	const asinh_params *d = user;
 	if (!(d->beta >= 0.f) || !isfinite(d->beta))
 		return g_strdup(_("The stretch must not be negative."));
-	if (!isfinite(d->offset))
-		return g_strdup(_("The black point must be a finite number."));
+	if (!(fabsf(d->offset) <= 1.f))
+		return g_strdup(_("The black point must be from -1 to 1."));
 	if (d->clip_mode < CLIP || d->clip_mode > RESCALEGLOBAL)
 		return g_strdup(_("Unknown clip mode."));
 	return NULL;

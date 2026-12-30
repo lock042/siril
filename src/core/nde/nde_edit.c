@@ -486,6 +486,63 @@ static void cascade_joint_targets(GArray *targets) {
 	}
 }
 
+/* The items @rec writes, added to @items */
+static void add_written_items(GHashTable *items, const nde_record *rec) {
+	g_hash_table_add(items, GINT_TO_POINTER(rec->target_item_id));
+	for (guint i = 0; rec->outputs && i < rec->outputs->len; i++)
+		g_hash_table_add(items, GINT_TO_POINTER(((const nde_pin *)g_ptr_array_index(rec->outputs, i))->item_id));
+}
+
+static gboolean uses_an_item(GHashTable *items, const nde_record *rec) {
+	if (g_hash_table_contains(items, GINT_TO_POINTER(rec->target_item_id)))
+		return TRUE;
+	for (guint i = 0; rec->outputs && i < rec->outputs->len; i++)
+		if (g_hash_table_contains(items, GINT_TO_POINTER(((const nde_pin *)g_ptr_array_index(rec->outputs, i))->item_id)))
+			return TRUE;
+	for (guint i = 0; rec->inputs && i < rec->inputs->len; i++)
+		if (g_hash_table_contains(items, GINT_TO_POINTER(((const nde_pin *)g_ptr_array_index(rec->inputs, i))->item_id)))
+			return TRUE;
+	return FALSE;
+}
+
+gboolean nde_edit_refused_by_lock(gint64 record_id, gint64 other_id) {
+	GPtrArray *live = is_current_image_flis() ? nde_history_snapshot(NULL) : NULL;
+	if (!live)
+		return FALSE;
+	/* The items that get another value: what the step writes, and what later
+	 * steps make of it */
+	GHashTable *changed = g_hash_table_new(g_direct_hash, g_direct_equal);
+	gboolean pixels = TRUE;
+	guint first = live->len;
+	for (guint i = 0; i < live->len; i++) {
+		const nde_record *rec = g_ptr_array_index(live, i);
+		if (rec->record_id == record_id) {
+			add_written_items(changed, rec);
+			/* a calibration of several layers depends on their tint only */
+			pixels = !nde_compositing_is_op(rec->op_id) || !g_strcmp0(rec->op_id, "layer.set_tint");
+		}
+		if (rec->record_id == record_id || (other_id && rec->record_id == other_id))
+			first = MIN(first, i);
+	}
+	for (guint i = first; i < live->len; i++) {
+		const nde_record *rec = g_ptr_array_index(live, i);
+		if (uses_an_item(changed, rec) && (pixels || !nde_joint_is_op(rec->op_id)))
+			add_written_items(changed, rec);
+	}
+	gboolean refused = FALSE;
+	GHashTableIter it;
+	gpointer id;
+	g_hash_table_iter_init(&it, changed);
+	while (!refused && g_hash_table_iter_next(&it, &id, NULL)) {
+		flis_layer_t *lay = NULL;
+		flis_item_lookup(GPOINTER_TO_INT(id), &lay);
+		refused = flis_lock_refuses_op(lay, _("Editing the history"));
+	}
+	g_hash_table_destroy(changed);
+	g_ptr_array_unref(live);
+	return refused;
+}
+
 /* ---- the shared tail of every history edit ------------------------------ */
 /*
  * An edit that changed @item_id's pixels has three consequences, and they are

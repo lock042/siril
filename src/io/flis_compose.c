@@ -219,13 +219,13 @@ gboolean flis_compose_bake_tile_bgra8(const flis_layer_t *lay,
              * black, which the compositor treats as no data too. */
             const float v0 = fit->type == DATA_USHORT ? (float)fit->pdata[0][src_i]
                                                       : fit->fpdata[0][src_i];
-            float sum;
+            float sum;    /* as FLIS_HAS_DATA() */
             if (is_rgb)
                 sum = fit->type == DATA_USHORT
                     ? v0 + (float)fit->pdata[1][src_i] + (float)fit->pdata[2][src_i]
-                    : v0 + fit->fpdata[1][src_i] + fit->fpdata[2][src_i];
+                    : fabsf(v0) + fabsf(fit->fpdata[1][src_i]) + fabsf(fit->fpdata[2][src_i]);
             else
-                sum = v0 * tr + v0 * tg + v0 * tb;
+                sum = fabsf(v0 * tr) + fabsf(v0 * tg) + fabsf(v0 * tb);
             if (!(sum > 0.f)) {
                 memset(out_bgra + dst_i, 0, 4);
                 continue;
@@ -416,8 +416,11 @@ static inline float flis_burn(float s, float d) {
  * branchlessly for such pixels, leaving the destination unchanged.  It
  * applies to LAYERS (valid_min = 0).  A group composite carries a real alpha
  * plane, so there black is a colour and valid_min is negative.
+ * Negative channels are data; a NaN is not.
  * FLIS_BASE_LOOP is exempt — it paints the raw base of a merge-down.
  * ------------------------------------------------------------------------- */
+#define FLIS_HAS_DATA(R, G, B) (fabsf(R) + fabsf(G) + fabsf(B) > valid_min)
+
 #define FLIS_BASE_LOOP(TR, TG, TB) \
 do { \
     for (gint _y = y0; _y < y1; _y++) { \
@@ -446,7 +449,7 @@ do { \
             const float sr = pre_r[_li] * (TR); \
             const float sg = pre_g[_li] * (TG); \
             const float sb = pre_b[_li] * (TB); \
-            const float _valid = flis_pick((sr + sg + sb) > valid_min, 1.f, 0.f); \
+            const float _valid = flis_pick(FLIS_HAS_DATA(sr, sg, sb), 1.f, 0.f); \
             const float _alpha = global_opacity * _valid; \
             const float dr = out_r[_i]; \
             const float dg = out_g[_i]; \
@@ -471,7 +474,7 @@ do { \
             const float sr = pre_r[_li] * (TR); \
             const float sg = pre_g[_li] * (TG); \
             const float sb = pre_b[_li] * (TB); \
-            const float _valid = flis_pick((sr + sg + sb) > valid_min, 1.f, 0.f); \
+            const float _valid = flis_pick(FLIS_HAS_DATA(sr, sg, sb), 1.f, 0.f); \
             const float _alpha = global_opacity * mask_data[_mrow + (size_t)_dx] \
                                  * _valid; \
             const float dr = out_r[_i]; \
@@ -499,7 +502,7 @@ do { \
             const float sr = pre_r[_li] * (TR); \
             const float sg = pre_g[_li] * (TG); \
             const float sb = pre_b[_li] * (TB); \
-            const float _valid = flis_pick((sr + sg + sb) > valid_min, 1.f, 0.f); \
+            const float _valid = flis_pick(FLIS_HAS_DATA(sr, sg, sb), 1.f, 0.f); \
             const float _alpha = global_opacity * _valid; \
             const float dr = out_r[_i]; \
             const float dg = out_g[_i]; \
@@ -524,7 +527,7 @@ do { \
             const float sr = pre_r[_li] * (TR); \
             const float sg = pre_g[_li] * (TG); \
             const float sb = pre_b[_li] * (TB); \
-            const float _valid = flis_pick((sr + sg + sb) > valid_min, 1.f, 0.f); \
+            const float _valid = flis_pick(FLIS_HAS_DATA(sr, sg, sb), 1.f, 0.f); \
             const float _alpha = global_opacity * mask_data[_mrow + (size_t)_dx] \
                                  * _valid; \
             const float dr = out_r[_i]; \
@@ -551,7 +554,7 @@ do { \
             const float sr = pre_r[_li] * (TR); \
             const float sg = pre_g[_li] * (TG); \
             const float sb = pre_b[_li] * (TB); \
-            const float _valid = flis_pick((sr + sg + sb) > valid_min, 1.f, 0.f); \
+            const float _valid = flis_pick(FLIS_HAS_DATA(sr, sg, sb), 1.f, 0.f); \
             const float _alpha = global_opacity * _valid; \
             const float dr = out_r[_i]; \
             const float dg = out_g[_i]; \
@@ -576,7 +579,7 @@ do { \
             const float sr = pre_r[_li] * (TR); \
             const float sg = pre_g[_li] * (TG); \
             const float sb = pre_b[_li] * (TB); \
-            const float _valid = flis_pick((sr + sg + sb) > valid_min, 1.f, 0.f); \
+            const float _valid = flis_pick(FLIS_HAS_DATA(sr, sg, sb), 1.f, 0.f); \
             const float _alpha = global_opacity * mask_data[_mrow + (size_t)_dx] \
                                  * _valid; \
             const float dr = out_r[_i]; \
@@ -972,7 +975,7 @@ static void blend_source(const blend_src *src, guint W, gint b0,
             const float sr = pre_r[li] * tr, sg = pre_g[li] * tg, sb = pre_b[li] * tb;
             const float cover = mask_data ? global_opacity * mask_data[mrow + (size_t)dx]
                                           : global_opacity;
-            const float as = flis_pick((sr + sg + sb) > valid_min, cover, 0.f);
+            const float as = flis_pick(FLIS_HAS_DATA(sr, sg, sb), cover, 0.f);
             const float ao = as + ab * (1.f - as);
             const float kf = ab / ao, ks = as * (1.f - ab) / ao;
             const float r = FLIS_C01(kf * out_r[i] + ks * sr);
@@ -1165,6 +1168,7 @@ static void render_merge_band(const render_job *job, GSList *layers,
                               float *out_r, float *out_g, float *out_b) {
     const guint W = job->W;
     gboolean first = TRUE;
+    gint first_group = 0;
     for (GSList *l = layers; l; l = l->next) {
         const flis_layer_t *lay = (const flis_layer_t *)l->data;
         if (!lay || !lay->fit || !lay->visible) continue;
@@ -1188,8 +1192,15 @@ static void render_merge_band(const render_job *job, GSList *layers,
                 }
             }
         } else if (inside) {
+            /* it leaves its group, unless the first one is in there too */
+            const flis_group_t *grp = lay->group_id && lay->group_id != first_group ?
+                    ctx_group_by_id(job->ctx, lay->group_id) : NULL;
+            if (grp)
+                src.global_opacity *= grp->opacity;
             blend_source(&src, W, b0, out_r, out_g, out_b, NULL);
         }
+        if (first)
+            first_group = lay->group_id;
         first = FALSE;
     }
 }

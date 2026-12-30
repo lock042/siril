@@ -381,6 +381,15 @@ static gboolean turns_layers(const nde_record *rec) {
 	return layers;
 }
 
+/* Did the canvas get the size of the turned one?  With the layers only if the
+ * record says so: the dialog of the canvas keeps its size. */
+static gboolean turns_canvas(GHashTable *kv) {
+	gboolean layers = FALSE, canvas = FALSE;
+	nde_kv_get_bool(kv, "layers", &layers);
+	nde_kv_get_bool(kv, "canvas", &canvas);
+	return !layers || canvas;
+}
+
 /* The size of the canvas before the record number @before of @log.  FALSE if the
  * history does not say it. */
 gboolean nde_canvas_size_at(const GPtrArray *log, guint before, gint *w, gint *h) {
@@ -403,9 +412,7 @@ gboolean nde_canvas_size_at(const GPtrArray *log, guint before, gint *w, gint *h
 			if (registration)
 				nde_joint_register_canvas_size(rec, w, h);
 			else if (nde_kv_get_double(kv, "angle", &angle)) {
-				gboolean layers = FALSE;
-				nde_kv_get_bool(kv, "layers", &layers);
-				if (!layers)
+				if (turns_canvas(kv))
 					flis_canvas_turned_size(angle, w, h);
 			} else if (g_strcmp0(rec->op_id, "canvas.mirror") &&
 			           g_strcmp0(rec->op_id, "canvas.move_layer") &&
@@ -470,14 +477,12 @@ static void canvas_move(const GPtrArray *log, guint i, gint item_id, nde_state *
 		if (nde_kv_get_double(kv, "angle", &angle)) {
 			gint new_w = w, new_h = h;
 			double cx = state->pos_x + rx / 2.0, cy = state->pos_y + ry / 2.0;
-			if (nde_kv_get_bool(kv, "layers", &flag) && flag) {
-				if (state->turned) {
-					cx = state->centre_x;
-					cy = state->centre_y;
-				}
-			} else {
-				flis_canvas_turned_size(angle, &new_w, &new_h);
+			if (nde_kv_get_bool(kv, "layers", &flag) && flag && state->turned) {
+				cx = state->centre_x;
+				cy = state->centre_y;
 			}
+			if (turns_canvas(kv))
+				flis_canvas_turned_size(angle, &new_w, &new_h);
 			flis_canvas_turned_position(angle, w, h, new_w, new_h, cx, cy, rx, ry,
 			                            &state->pos_x, &state->pos_y);
 		} else {

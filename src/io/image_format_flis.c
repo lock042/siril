@@ -271,7 +271,7 @@ static const char *FLIS_COL_NAMES[FLIS_META_NCOLS] = {
 };
 static const char *FLIS_COL_FMTS[FLIS_META_NCOLS] = {
     "1J", "8A", "1J", "1J", "1J",
-    "32A", "4A", "16A", "1E", "1L",
+    "32A" /* FLIS_NAME_MAX */, "4A", "16A", "1E", "1L",
     "1J", "1J", "1PA", "1J"
 };
 static const char *FLIS_COL_UNITS[FLIS_META_NCOLS] = {
@@ -383,31 +383,29 @@ static void kept_note_lost(struct flis_kept *kept, const char *what) {
 /* Names                                                                 */
 /* ===================================================================== */
 
-#define FLIS_NAME_LEN 32    /* bytes in the column LAYER_NAME */
-
-/* @name as it can be stored: cut before the character that does not fit, and
- * without the rest of one that an earlier version cut in the middle */
-gchar *flis_stored_name(const gchar *name) {
+gchar *flis_name_shortened(const gchar *name, const gchar *suffix) {
     size_t n = strlen(name);
-    if (n > FLIS_NAME_LEN) {
-        n = FLIS_NAME_LEN;
-        while (n > 0 && ((guchar)name[n] & 0xc0) == 0x80)
+    const size_t room = FLIS_NAME_MAX - strlen(suffix);
+    if (n > room) {
+        n = room;
+        while (n > 0 && ((guchar)name[n] & 0xc0) == 0x80)   /* not inside a character */
             n--;
     }
+    /* without the rest of one that an earlier version cut in the middle */
     const gchar *bad;
     if (!g_utf8_validate(name, n, &bad) && name + n - bad < 4
             && g_utf8_get_char_validated(bad, name + n - bad) == (gunichar)-2)
         n = bad - name;
-    return g_strndup(name, n);
+    return g_strdup_printf("%.*s%s", (int)n, name, suffix);
 }
 
 /* The same for a name that is given to a layer or group: what the user sees is
  * what will be in the file */
 static gchar *given_name(const gchar *name) {
-    gchar *stored = flis_stored_name(name);
-    if (strlen(name) > FLIS_NAME_LEN)
+    gchar *stored = flis_name_shortened(name, "");
+    if (strlen(name) > FLIS_NAME_MAX)
         siril_log_warning(_("FLIS: the name '%s' is longer than the %d bytes that a file has for it, it was cut to '%s'\n"),
-                          name, FLIS_NAME_LEN, stored);
+                          name, FLIS_NAME_MAX, stored);
     return stored;
 }
 
@@ -907,7 +905,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             int vis  = lay->visible ? 1 : 0;
             const char *blend = blend_mode_to_str(lay->blend_mode);
             gchar *meta = build_metadata_string(lay);
-            gchar *name = flis_stored_name(lay->layer_name ? lay->layer_name : "Layer");
+            gchar *name = flis_name_shortened(lay->layer_name ? lay->layer_name : "Layer", "");
 
             fits_write_col(fptr, TINT,     COL_ITEM_ID,     row, 1, 1, &id,              &status);
             fits_write_col(fptr, TSTRING,  COL_ITEM_TYPE,   row, 1, 1, &(char*){FLIS_TYPE_LAYER}, &status);
@@ -947,7 +945,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             int vis = 1;
             gchar *full = g_strdup_printf("%s Layer Mask",
                            lay->layer_name ? lay->layer_name : "Layer");
-            gchar *lname = flis_stored_name(full);
+            gchar *lname = flis_name_shortened(full, "");
             g_free(full);
             const char *empty = "";
 
@@ -984,7 +982,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             int vis = 1;
             gchar *full = g_strdup_printf("%s Processing Mask",
                            lay->layer_name ? lay->layer_name : "Layer");
-            gchar *mname = flis_stored_name(full);
+            gchar *mname = flis_name_shortened(full, "");
             g_free(full);
             const char *empty = "";
 
@@ -1025,7 +1023,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             gint zero = 0;
             gfloat op = grp->opacity;
             int vis   = grp->visible ? 1 : 0;
-            gchar *name = flis_stored_name(grp->name ? grp->name : "Group");
+            gchar *name = flis_name_shortened(grp->name ? grp->name : "Group", "");
             /* Build metadata string for group: COLLAPSED + timestamps +
              * §6.3 forward-compat re-emit of unrecognised keys. */
             GString *gms = g_string_new(NULL);
@@ -4332,18 +4330,30 @@ static gchar *flis_now_iso8601(void) {
     return s;
 }
 
-/*
- * Return TRUE and log a warning if the layer is locked.
- * @op: short operation name for the log message.
- */
-static gboolean flis_check_locked(const flis_layer_t *layer, const char *op) {
-    if (layer->locked) {
-        siril_log_warning(
-            _("FLIS: cannot %s — layer '%s' is locked\n"),
-            op, layer->layer_name ? layer->layer_name : "?");
-        return TRUE;
-    }
+gboolean flis_lock_refuses_op(const flis_layer_t *layer, const char *what) {
+    if (!layer || !layer->locked || processing_is_reserved_for_replay())
+        return FALSE;
+    siril_log_error(_("%s: layer '%s' is locked, unlock it first\n"),
+                    what ? what : _("This operation"),
+                    layer->layer_name ? layer->layer_name : "?");
+    return TRUE;
+}
+
+gboolean flis_locks_refuse_op(GSList *layers, const char *what) {
+    if (!is_current_image_flis() || !com.uniq)
+        return FALSE;
+    for (GSList *l = layers ? layers : com.uniq->layers; l; l = l->next)
+        if (flis_lock_refuses_op((const flis_layer_t *)l->data, what))
+            return TRUE;
     return FALSE;
+}
+
+gboolean flis_fit_lock_refuses_op(const fits *fit, const char *what) {
+    /* An insertion asked when it started, and may show an image that is not
+     * the one of the active layer. */
+    if (!is_current_image_flis() || nde_edit_at_active())
+        return FALSE;
+    return flis_lock_refuses_op(flis_layer_get_by_fit(fit), what);
 }
 
 /*
@@ -5006,6 +5016,8 @@ int flis_canvas_crop(const rectangle *area, gboolean crop_layers) {
         return 1;
     }
 
+    if (crop_layers && flis_locks_refuse_op(NULL, what)) return 1;
+
     GPtrArray *parts = g_ptr_array_new_with_free_func(crop_part_free);
     int ret = 0;
     if (crop_layers) {
@@ -5148,6 +5160,7 @@ void flis_canvas_turned_position(double angle, gint old_w, gint old_h, gint new_
 
 int flis_canvas_rotate(double angle) {
     if (nde_history_edit_refuses_op(_("Rotating the canvas"))) return 1;
+    if (flis_locks_refuse_op(NULL, _("Rotating the canvas"))) return 1;
     if (!is_current_image_flis() || !com.uniq || !com.uniq->layers) return 1;
     if (com.uniq->canvas_w == 0 || com.uniq->canvas_h == 0) return 1;
 
@@ -5182,8 +5195,10 @@ int flis_canvas_rotate(double angle) {
 
 /* One layer of flis_canvas_rotate_layers(), done with the hook of the rotation
  * of a single layer so that the history replays exactly this.  That rotation
- * is around the centre of the layer: the canvas record has the rest. */
-static int rotate_layer_around(flis_layer_t *lay, double angle, GString *placed, gint64 *record) {
+ * is around the centre of the layer: the canvas record has the rest.  The
+ * canvas gets the size @new_w x @new_h afterwards. */
+static int rotate_layer_around(flis_layer_t *lay, double angle, gint new_w, gint new_h,
+                               GString *placed, gint64 *record) {
     int ret = 1;
     fits *pix = calloc(1, sizeof(fits));
     struct rotation_args *op = new_rotation_args();
@@ -5209,8 +5224,8 @@ static int rotate_layer_around(flis_layer_t *lay, double angle, GString *placed,
     if (rotation_image_hook(&args, pix, com.max_thread))
         goto end;
 
-    const gint w = flis_canvas_rx(), h = flis_canvas_ry();
-    flis_canvas_turned_position(angle, w, h, w, h, cx, cy, pix->rx, pix->ry, &x, &y);
+    flis_canvas_turned_position(angle, flis_canvas_rx(), flis_canvas_ry(), new_w, new_h,
+                                cx, cy, pix->rx, pix->ry, &x, &y);
     nde_state pre = { .pix = pix, .pos_x = lay->position_x,
                       .pos_y = lay->position_y, .has_pos = TRUE };
     fits_swap_all_except_rwlock(lay->fit, pix);
@@ -5246,10 +5261,15 @@ end:
     return ret;
 }
 
-int flis_canvas_rotate_layers(double angle, gint64 *first, gint64 *last) {
+static int rotate_all_layers(double angle, gboolean turn_canvas, gint64 *first, gint64 *last) {
     *first = *last = 0;
     if (nde_history_edit_refuses_op(_("Rotating the canvas"))) return 1;
+    if (flis_locks_refuse_op(NULL, _("Rotating the canvas"))) return 1;
     if (!is_current_image_flis() || !com.uniq || !com.uniq->layers) return 1;
+    const guint old_w = flis_canvas_rx(), old_h = flis_canvas_ry();
+    gint new_w = (gint)old_w, new_h = (gint)old_h;
+    if (turn_canvas)
+        flis_canvas_turned_size(angle, &new_w, &new_h);
     const rectangle selection = com.selection;  /* changed by the hook */
     GString *placed = g_string_new(NULL);
     int ret = 0;
@@ -5257,16 +5277,26 @@ int flis_canvas_rotate_layers(double angle, gint64 *first, gint64 *last) {
         flis_layer_t *lay = (flis_layer_t *)l->data;
         if (!lay || !lay->fit) continue;
         gint64 id = 0;
-        ret = rotate_layer_around(lay, angle, placed, &id);
+        ret = rotate_layer_around(lay, angle, new_w, new_h, placed, &id);
         if (!*first)
             *first = id;
     }
     if (ret)
         siril_log_error(_("Canvas rotate: failed to rotate layer pixels.\n"));
     com.selection = selection;
-    GString *kv = flis_canvas_kv(flis_canvas_rx(), flis_canvas_ry());
+    if (ret && !*first) {   /* nothing is changed */
+        g_string_free(placed, TRUE);
+        return 1;
+    }
+    if (turn_canvas) {
+        com.uniq->canvas_w = (guint)new_w;
+        com.uniq->canvas_h = (guint)new_h;
+    }
+    GString *kv = flis_canvas_kv(old_w, old_h);
     nde_kv_add_double(kv, "angle", angle);
     nde_kv_add_bool(kv, "layers", TRUE);
+    if (turn_canvas)
+        nde_kv_add_bool(kv, "canvas", TRUE);
     *last = flis_canvas_record("canvas.rotate", kv, placed, _("Rotate canvas"));
     if (!*first)
         *first = *last;
@@ -5274,8 +5304,17 @@ int flis_canvas_rotate_layers(double angle, gint64 *first, gint64 *last) {
     return ret ? -1 : 0;
 }
 
+int flis_canvas_rotate_layers(double angle, gint64 *first, gint64 *last) {
+    return rotate_all_layers(angle, FALSE, first, last);
+}
+
+int flis_canvas_rotate_with_layers(double angle, gint64 *first, gint64 *last) {
+    return rotate_all_layers(angle, TRUE, first, last);
+}
+
 static int flis_canvas_mirror_axis(gboolean vertical, gboolean horizontal) {
     if (nde_history_edit_refuses_op(_("Mirroring the canvas"))) return 1;
+    if (flis_locks_refuse_op(NULL, _("Mirroring the canvas"))) return 1;
     if (!is_current_image_flis() || !com.uniq || !com.uniq->layers) return 1;
     if (com.uniq->canvas_w == 0 || com.uniq->canvas_h == 0) return 1;
     const gint cw = (gint)com.uniq->canvas_w;
@@ -5383,6 +5422,7 @@ int flis_promote_from_gfit(const gchar *name) {
         siril_log_message(_("FLIS: flis_promote_from_gfit — gfit has no pixel data\n"));
         return 1;
     }
+    if (name && flis_name_refused(name)) return 1;
 
     /* a step of the plain image: it moves to the layer with the others */
     nde_script_step_close();
@@ -5586,8 +5626,17 @@ flis_group_t *flis_group_add(const gchar *name) {
     return grp;
 }
 
+/* flis_locks_refuse_op() for the layers of @group */
+static gboolean flis_group_lock_refuses_op(const flis_group_t *group, const char *what) {
+    GSList *members = flis_group_get_layers(group);
+    const gboolean refused = members && flis_locks_refuse_op(members, what);
+    g_slist_free(members);
+    return refused;
+}
+
 int flis_group_remove(flis_group_t *group) {
     if (!com.uniq || !group) return 1;
+    if (flis_group_lock_refuses_op(group, _("Removing a group"))) return 1;
     /* Unassign all member layers */
     for (GSList *l = com.uniq->layers; l; l = l->next) {
         flis_layer_t *lay = (flis_layer_t *)l->data;
@@ -5601,21 +5650,27 @@ int flis_group_remove(flis_group_t *group) {
     return 0;
 }
 
+static int remove_and_record(flis_layer_t *layer);
+
 int flis_group_delete_with_layers(flis_group_t *group) {
     if (!com.uniq || !group) return 1;
+    if (nde_history_edit_refuses_op(_("Removing a group"))) return 1;
+    if (flis_group_lock_refuses_op(group, _("Removing a group"))) return 1;
+    gint outside = 0;
+    for (GSList *l = com.uniq->layers; l; l = l->next)
+        outside += ((flis_layer_t *)l->data)->group_id != group->item_id;
+    if (!outside) {
+        siril_log_error(_("FLIS: cannot remove group '%s' with its layers, there is no other layer\n"),
+                        group->name ? group->name : "?");
+        return 1;
+    }
     /* Collect members first (flis_layer_remove modifies the list) */
     GSList *members = flis_group_get_layers(group);
     int err = 0;
     for (GSList *m = members; m; m = m->next) {
         flis_layer_t *lay = (flis_layer_t *)m->data;
         lay->group_id = 0;  /* unassign before removal so flis_layer_remove works */
-        if (flis_layer_count() > 1) {
-            if (flis_layer_remove(lay)) err = 1;
-        } else {
-            siril_log_warning(
-                _("FLIS: cannot delete last layer — keeping it\n"));
-            err = 1;
-        }
+        if (remove_and_record(lay)) err = 1;
     }
     g_slist_free(members);
     /* Remove the group itself */
@@ -5652,15 +5707,26 @@ gint flis_group_count(void) {
 
 int flis_layer_set_group(flis_layer_t *layer, gint group_id) {
     if (!layer) return 1;
+    if (layer->group_id == group_id) return 0;
+    if (flis_lock_refuses_op(layer, _("Changing the group of a layer"))) return 1;
     layer->group_id = group_id;
     flis_layer_touch_modified(layer);
     return 0;
 }
 
+gboolean flis_name_refused(const gchar *name) {
+    if (!name || !*name) {
+        siril_log_error(_("The name of a layer or group must not be empty\n"));
+        return TRUE;
+    }
+    return FALSE;
+}
+
 int flis_group_set_name(flis_group_t *group, const gchar *name) {
-    if (!group) return 1;
+    if (!group || flis_name_refused(name)) return 1;
+    gchar *stored = given_name(name);
     g_free(group->name);
-    group->name = given_name(name ? name : "");
+    group->name = stored;
     flis_group_touch_modified(group);
     return 0;
 }
@@ -5727,6 +5793,47 @@ gboolean flis_save_default_is_flis(void) {
     return flis_layer_count() > 1 || flis_document_has_mask();
 }
 
+/* TRUE when @lay reaches the composite: it and its group are visible. */
+static gboolean layer_is_shown(const flis_layer_t *lay) {
+    if (!lay || !lay->fit || !lay->visible) return FALSE;
+    const flis_group_t *grp = lay->group_id ? flis_group_get_by_id(lay->group_id) : NULL;
+    return !grp || grp->visible;
+}
+
+/* TRUE when the three channels of the composite are equal. */
+static gboolean composite_is_mono(void) {
+    if (com.uniq->canvas_bg_r != com.uniq->canvas_bg_g
+        || com.uniq->canvas_bg_g != com.uniq->canvas_bg_b) return FALSE;
+    gboolean shown = FALSE;
+    for (GSList *l = com.uniq->layers; l; l = l->next) {
+        const flis_layer_t *lay = (const flis_layer_t *)l->data;
+        if (!layer_is_shown(lay)) continue;
+        shown = TRUE;
+        if (lay->fit->naxes[2] != 1) return FALSE;
+        if (lay->has_tint && (lay->layer_tint.r != lay->layer_tint.g
+                              || lay->layer_tint.g != lay->layer_tint.b)) return FALSE;
+    }
+    return shown;
+}
+
+/* The larger, the more precise: floats (negative) above integers. */
+static int bitpix_rank(int bitpix) {
+    return bitpix < 0 ? 100 - bitpix : bitpix;
+}
+
+/* @f has the plate solution of @lay, whose image is @layer_ry high, but its
+ * pixels are those of the canvas, @canvas_ry high. */
+static void wcs_from_layer_to_canvas(fits *f, const flis_layer_t *lay,
+                                     guint layer_ry, guint canvas_ry) {
+    Homography H = { 0 };
+    const gint y = (gint)canvas_ry - lay->position_y - (gint)layer_ry;
+    if ((!lay->position_x && !y) || !has_wcs(f)) return;
+    cvGetEye(&H);
+    H.h02 = lay->position_x;
+    H.h12 = y;
+    reframe_astrometry_data(f, &H);
+}
+
 gboolean flis_save_proposes_flis(void) {
     return is_current_image_flis() || flis_save_default_is_flis();
 }
@@ -5738,38 +5845,66 @@ fits *flis_export_image_new(void) {
 
     /* A flattened COPY: the in-memory layer stack must survive.  Reader lock:
      * this may run on a save worker thread (M-F12). */
-    gint x = 0, y = 0;
     flis_stack_reader_lock();
     const flis_layer_t *plain = flis_compose_passthrough_layer(com.uniq->layers, NULL);
-    const gboolean is_gfit = plain && plain->fit == gfit;
-    fits *flat = is_gfit ? NULL : flis_render_layers(com.uniq->layers);
-    const flis_layer_t *active = flis_layer_get_by_fit(gfit);
-    if (flat && active) {
-        x = active->position_x;
-        y = (gint)flat->ry - active->position_y - (gint)gfit->ry;
-    }
-    flis_stack_reader_unlock();
-    if (is_gfit)
+    cmsHPROFILE profile = current_icc_profile();
+    const gboolean mono = composite_is_mono();
+    const gboolean other_profile = mono && profile && siril_color_profile_is_rgb(profile);
+    if (plain && plain->fit == gfit && !other_profile) {
+        flis_stack_reader_unlock();
         return gfit;    /* the layer is the composite: keep its sample type */
+    }
+    fits *flat = flis_render_layers(com.uniq->layers);
+    if (flat && mono && fits_change_depth(flat, 1)) {
+        clearfits(flat);
+        free(flat);
+        flat = NULL;
+    }
     if (!flat) {
+        flis_stack_reader_unlock();
         siril_log_error(_("Save: flatten failed.\n"));
         return NULL;
     }
 
-    copy_fits_metadata(gfit, flat);
-    flat->bitpix      = gfit->bitpix;
-    flat->orig_bitpix = gfit->orig_bitpix;
+    /* The document is the same whichever layer is active: the metadata is that
+     * of the base, the plate solution that of the lowest layer that has one,
+     * and the sample format that of the visible layer with the most precise. */
+    const fits *base = ((flis_layer_t *)com.uniq->layers->data)->fit;
+    copy_fits_metadata((fits *)base, flat);
+    /* options of the save, which the active layer carries as a plain image does */
     flat->checksum    = gfit->checksum;
-    /* The metadata is the active layer's.  Its plate solution is relative to
-     * that layer's corner, which need not be the canvas's. */
-    if ((x || y) && has_wcs(flat)) {
-        Homography H = { 0 };
-        cvGetEye(&H);
-        H.h02 = x;
-        H.h12 = y;
-        reframe_astrometry_data(flat, &H);
+    if (!com.script) {
+        flat->keywords.lo = gfit->keywords.lo;
+        flat->keywords.hi = gfit->keywords.hi;
     }
-    icc_profile_add_stand_in(flat);
+    const fits *precise = NULL;
+    for (GSList *l = com.uniq->layers; l; l = l->next) {
+        const flis_layer_t *lay = (const flis_layer_t *)l->data;
+        if (layer_is_shown(lay) && (!precise || bitpix_rank(lay->fit->bitpix) > bitpix_rank(precise->bitpix)))
+            precise = lay->fit;
+    }
+    if (!precise)
+        precise = base;
+    flat->bitpix      = precise->bitpix;
+    flat->orig_bitpix = precise->orig_bitpix;
+    for (GSList *l = com.uniq->layers; l; l = l->next) {
+        const flis_layer_t *lay = (const flis_layer_t *)l->data;
+        if (!lay->fit || !has_wcs(lay->fit)) continue;
+        if (lay->fit != base) {
+            int status = -1;
+            flat->keywords.wcslib = wcs_deepcopy(lay->fit->keywords.wcslib, &status);
+            if (status) {
+                wcsfree(flat->keywords.wcslib);
+                flat->keywords.wcslib = NULL;
+            } else {
+                flat->keywords.wcsdata = lay->fit->keywords.wcsdata;
+            }
+        }
+        wcs_from_layer_to_canvas(flat, lay, lay->fit->ry, flat->ry);
+        break;
+    }
+    flis_stack_reader_unlock();
+    icc_profile_add_stand_in(flat, other_profile ? icc_profile_gray_like(profile) : NULL);
     return flat;
 }
 
@@ -5893,19 +6028,49 @@ void flis_addlayer_args_free(gpointer p) {
     g_free(a);
 }
 
+/* Say so when @f, read from @path, and @ref give two different orders of their
+ * rows.  Not more: files saved from a TIFF or PNG image say TOP-DOWN although
+ * their rows are bottom-up, so only the user can see if one is upside down. */
+static void warn_row_order(const fits *f, const fits *ref, const char *path, gboolean is_mask) {
+    const char *a = f->keywords.row_order, *b = ref->keywords.row_order;
+    if ((strcmp(a, "TOP-DOWN") || strcmp(b, "BOTTOM-UP"))
+        && (strcmp(a, "BOTTOM-UP") || strcmp(b, "TOP-DOWN"))) return;
+    siril_log_warning(is_mask ?
+            _("'%s' has the row order %s and the image %s: the mask may be upside down against "
+              "the image. If it is, open the file, turn it with mirrorx, save it and set the mask again\n") :
+            _("'%s' has the row order %s and the image %s: the layer may be upside down against "
+              "the image. If it is, turn it with the mirrorx command while it is the active layer\n"),
+            path, a, b);
+}
+
 int flis_addlayer_hook(struct generic_layer_args *args) {
     struct flis_addlayer_args *a = (struct flis_addlayer_args *)args->user;
     if (!a || !a->filename || !*a->filename) {
         siril_log_error(_("flis_addlayer: no filename\n"));
         return 1;
     }
+    if (a->name && flis_name_refused(a->name)) return 1;
     fits *f = calloc(1, sizeof(fits));
     if (!f) { PRINT_ALLOC_ERR; return 1; }
+    struct icc_own_profile icc;
+    icc_own_profile_begin(&icc, f);
     if (readfits(a->filename, f, NULL, com.pref.force_16bit ? FALSE : TRUE)) {
+        icc_own_profile_end(&icc);
         siril_log_error(_("flis_addlayer: could not read '%s'\n"), a->filename);
         free(f);
         return 1;
     }
+    /* All layers are in the colour space of the document */
+    const int icc_failed = icc_convert_to_document(f, icc.profile, a->filename);
+    icc_own_profile_end(&icc);
+    if (icc_failed) {
+        clearfits(f);
+        free(f);
+        return 1;
+    }
+    const flis_layer_t *lowest = com.uniq && com.uniq->layers ? com.uniq->layers->data : NULL;
+    if (lowest || gfit)
+        warn_row_order(f, lowest ? lowest->fit : gfit, a->filename, FALSE);
     /* Adding a layer to a plain FITS can only mean one thing, so do it rather
      * than refuse: the image becomes the base layer and the new one lands on
      * top.  On the worker, where the stack writer lock is already held — and
@@ -5923,7 +6088,10 @@ int flis_addlayer_hook(struct generic_layer_args *args) {
         gchar *base = g_path_get_basename(a->filename);
         gchar *dot  = base ? strrchr(base, '.') : NULL;
         if (dot) *dot = '\0';
-        derived = base;
+        derived = flis_name_shortened(base, "");
+        if (strcmp(base, derived))
+            siril_log_message(_("The name of the layer is shortened to '%s'\n"), derived);
+        g_free(base);
         name = derived;
     }
     flis_layer_t *added = flis_layer_add(f, name);
@@ -5971,7 +6139,8 @@ int flis_addlayer_hook(struct generic_layer_args *args) {
  * For bitpix=8: pixel→byte via (WORD >> 8) or (float * 255).
  * For bitpix=32: pixel→float in [0,1].
  * ----------------------------------------------------------------------- */
-static layermask_t *flis_layermask_from_fits_file(const char *path, int bitpix) {
+static layermask_t *flis_layermask_from_fits_file(const char *path, int bitpix,
+                                                  const flis_layer_t *lay) {
     if (bitpix != 8 && bitpix != 32) return NULL;
     fits *f = calloc(1, sizeof(fits));
     if (!f) { PRINT_ALLOC_ERR; return NULL; }
@@ -5980,6 +6149,13 @@ static layermask_t *flis_layermask_from_fits_file(const char *path, int bitpix) 
         free(f);
         return NULL;
     }
+    if (f->naxes[2] != 1) {
+        siril_log_error(_("flis: '%s' cannot be a mask, it is a colour image: a mask has one channel\n"), path);
+        clearfits(f);
+        free(f);
+        return NULL;
+    }
+    warn_row_order(f, lay->fit, path, TRUE);
     const size_t w = (size_t)f->rx;
     const size_t h = (size_t)f->ry;
     const size_t n = w * h;
@@ -6050,7 +6226,8 @@ int flis_setmask_hook(struct generic_layer_args *args) {
         siril_log_error(_("flis_setmask: bitpix must be 8 or 32 (got %d)\n"), bitpix);
         return 1;
     }
-    layermask_t *m = flis_layermask_from_fits_file(a->filename, bitpix);
+    if (flis_lock_refuses_op(lay, _("Changing the layer mask"))) return 1;
+    layermask_t *m = flis_layermask_from_fits_file(a->filename, bitpix, lay);
     if (!m) return 1;
     /* Reject if mask dimensions don't match the layer. */
     if ((size_t)lay->fit->rx != m->w || (size_t)lay->fit->ry != m->h) {
@@ -6101,7 +6278,8 @@ int flis_addgroup_hook(struct generic_layer_args *args) {
     /* If no name was supplied, pick "Group N" for the smallest N not
      * currently in use.  Cheap O(N²) on group count which is tiny. */
     gchar *auto_name = NULL;
-    const char *name = (a && a->name && *a->name) ? a->name : NULL;
+    const char *name = a ? a->name : NULL;
+    if (name && flis_name_refused(name)) return 1;
     if (!name) {
         for (int n = 1; ; n++) {
             auto_name = g_strdup_printf(_("Group %d"), n);
@@ -6149,13 +6327,18 @@ int flis_setgroup_hook(struct generic_layer_args *args) {
             return 1;
         }
     }
+    const char *what = _("Changing the group of a layer");
+    if (flis_lock_refuses_op(lay, what)) return 1;
+    for (guint i = 0; a->extra_ids && i < a->extra_ids->len; i++)
+        if (flis_lock_refuses_op(flis_layer_get_by_id(g_array_index(a->extra_ids, gint, i)), what))
+            return 1;
     gboolean changed = lay->group_id != a->group_id;
     int rc = flis_layer_set_group(lay, a->group_id);
     changed &= !rc;
     /* Multi-select: move the remaining layers in the same worker op (a
      * dispatch per layer would trip start_in_new_thread's busy guard).
-     * Best-effort per layer — a locked or vanished member is reported
-     * and skipped rather than failing the batch halfway. */
+     * Best-effort per layer — a vanished member is reported and skipped
+     * rather than failing the batch halfway. */
     if (a->extra_ids) {
         for (guint i = 0; i < a->extra_ids->len; i++) {
             gint id = g_array_index(a->extra_ids, gint, i);
@@ -6196,7 +6379,7 @@ int flis_reorder_hook(struct generic_layer_args *args) {
     flis_layer_t *tgt = flis_layer_get_by_id(a->target_id);
     if (!src || !tgt) return 1;
     if (src == tgt) return 0;            /* no-op */
-    if (flis_check_locked(src, "reorder layer")) return 1;
+    if (flis_lock_refuses_op(src, _("Reordering a layer"))) return 1;
 
     /* Compute the new layer_order: just above or just below target.
      * To make room, bump any layer already sitting at that order
@@ -6263,10 +6446,7 @@ int flis_reorder_hook(struct generic_layer_args *args) {
 
 /* -----------------------------------------------------------------------
  * flis_setposition_hook (§4.3 slice 6) — set a layer's position_x/y for
- * sparse-layer placement.  Bypasses flis_check_locked because position
- * is a display attribute, not pixel content (matches the existing
- * panel convention for "drag layer in canvas" which the user may want
- * to do even on a layer they've locked against pixel edits).
+ * sparse-layer placement.  A locked layer stays where it is.
  * ----------------------------------------------------------------------- */
 
 void flis_setposition_args_free(gpointer p) {
@@ -6286,6 +6466,7 @@ int flis_setposition_hook(struct generic_layer_args *args) {
     }
     if (nde_history_edit_refuses_op(_("Moving a layer"))) return 1;
     if (lay->position_x == a->x && lay->position_y == a->y) return 0;
+    if (flis_lock_refuses_op(lay, _("Moving a layer"))) return 1;
     const char *label = _("Drag layer to new canvas position");
     historic *undo = NULL;
     GSList *moved = g_slist_append(NULL, lay);
@@ -6395,6 +6576,8 @@ int flis_group_reorder_hook(struct generic_layer_args *args) {
         }
     }
     if (!external) return 0;   /* already at top/bottom edge, no-op success */
+    if (flis_group_lock_refuses_op(grp, a->direction_up ? _("Move group up") : _("Move group down")))
+        return 1;
 
     /* Swap the external layer with the entire group block via a slot-
      * shift.  In the "up" case we want the external layer (currently
@@ -6455,6 +6638,9 @@ int flis_movemask_hook(struct generic_layer_args *args) {
     flis_layer_t *to   = flis_layer_get_by_id(a->to_layer_id);
     if (!from || !to) return 1;
     if (from == to) return 0;     /* trivially no-op */
+    if (flis_lock_refuses_op(from, _("Moving a layer mask")) ||
+        flis_lock_refuses_op(to, _("Moving a layer mask")))
+        return 1;
     /* The entry has the mask of the destination too, which the move destroys */
     historic *undo = NULL;
     if (undo_prepare_flis_lmask_move(from, to, _("Move layer mask"), &undo))
@@ -6480,6 +6666,7 @@ int flis_clearmask_hook(struct generic_layer_args *args) {
                           lay->layer_name ? lay->layer_name : "?");
         return 0;
     }
+    if (flis_lock_refuses_op(lay, _("Changing the layer mask"))) return 1;
     /* Pre-op undo: the mask is about to be destroyed irreversibly
      * otherwise.  No-op when scripted. */
     historic *undo = NULL;
@@ -6496,7 +6683,7 @@ int flis_clearmask_hook(struct generic_layer_args *args) {
 
 int flis_layer_remove(flis_layer_t *layer) {
     if (!com.uniq || !layer) return 1;
-    if (flis_check_locked(layer, "remove layer")) return 1;
+    if (flis_lock_refuses_op(layer, _("Removing a layer"))) return 1;
 
     gint count = flis_layer_count();
     if (count <= 1) {
@@ -6584,6 +6771,199 @@ static void flis_layer_install_render(flis_layer_t *lay, fits *rendered) {
     free(rendered);
 }
 
+/* ---- does a merge keep the picture? ---------------------------------------
+ *
+ * The merged layer has pixels but no transparency of its own, and it keeps the
+ * blend mode and opacity of the lower layer.  So what the two layers let through
+ * from below can be kept only if it is all or nothing at each pixel. */
+
+static flis_layer_t *layer_below(const flis_layer_t *top) {
+    flis_layer_t *bottom = NULL;
+    for (GSList *l = com.uniq->layers; l; l = l->next) {
+        flis_layer_t *lay = (flis_layer_t *)l->data;
+        if (lay && lay != top && lay->layer_order < top->layer_order
+            && (!bottom || lay->layer_order > bottom->layer_order))
+            bottom = lay;
+    }
+    return bottom;
+}
+
+/* The opacity of @lay as its mask and its pixels have it, at canvas pixel
+ * (@x, @y) with y from the top; 0 outside and where it has no data. */
+static float layer_alpha_at(const flis_layer_t *lay, gint x, gint y) {
+    const fits *f = lay->fit;
+    x -= lay->position_x;
+    y -= lay->position_y;
+    if (x < 0 || y < 0 || x >= f->rx || y >= f->ry) return 0.f;
+    const size_t i = (size_t)(f->ry - 1 - y) * f->rx + x;
+    const int planes = f->naxes[2] == 3 ? 3 : 1;
+    gboolean data = FALSE;
+    for (int c = 0; c < planes && !data; c++)
+        data = f->type == DATA_FLOAT ? f->fpdata[c][i] != 0.f : f->pdata[c][i] != 0;
+    if (!data) return 0.f;
+    const layermask_t *m = lay->lmask;
+    if (!m || !lay->lmask_active || !m->data || m->w != f->rx || m->h != f->ry)
+        return 1.f;
+    return m->bitpix == 32 ? CLAMP(((const float *)m->data)[i], 0.f, 1.f)
+         : m->bitpix == 16 ? ((const uint16_t *)m->data)[i] * INV_USHRT_MAX_SINGLE
+         : ((const uint8_t *)m->data)[i] * INV_UCHAR_MAX_SINGLE;
+}
+
+/* TRUE when @grp composites the layers @a and @b (NULL for none) and nothing
+ * else, or leaves its members as they are. */
+static gboolean group_holds_only(const flis_group_t *grp, const flis_layer_t *a,
+                                 const flis_layer_t *b) {
+    if (!grp || grp->blend_mode == FLIS_BLEND_PASS_THROUGH) return TRUE;
+    for (GSList *l = com.uniq->layers; l; l = l->next)
+        if (l->data != a && l->data != b
+            && ((const flis_layer_t *)l->data)->group_id == grp->item_id)
+            return FALSE;
+    return TRUE;
+}
+
+typedef enum { MERGE_KEEPS, MERGE_NEEDS_BACKGROUND, MERGE_CHANGES } merge_result;
+
+/* What merging @top into @bottom does to the picture.
+ * MERGE_NEEDS_BACKGROUND: it stays only if the canvas is merged with them, which
+ * is possible for the lowest layer. */
+static merge_result merge_effect(const flis_layer_t *top, const flis_layer_t *bottom) {
+    const flis_group_t *gt = top->group_id ? flis_group_get_by_id(top->group_id) : NULL;
+    const flis_group_t *gb = bottom->group_id ? flis_group_get_by_id(bottom->group_id) : NULL;
+    const gboolean lowest = com.uniq->layers->data == bottom;
+    const merge_result otherwise = lowest && bottom->blend_mode == FLIS_BLEND_NORMAL
+            && group_holds_only(gt, top, bottom) && group_holds_only(gb, top, bottom)
+            ? MERGE_NEEDS_BACKGROUND : MERGE_CHANGES;
+
+    float ob = bottom->opacity, ot = top->opacity;
+    if (gb && gb->blend_mode == FLIS_BLEND_PASS_THROUGH) ob *= gb->opacity;
+    if (gt && gt->blend_mode == FLIS_BLEND_PASS_THROUGH) ot *= gt->opacity;
+    if (gt != gb) {
+        /* the merged layer is in the group of the lower one */
+        if (gt && gt->blend_mode != FLIS_BLEND_PASS_THROUGH
+            && (gt->blend_mode != FLIS_BLEND_NORMAL || gt->opacity < 1.f
+                || top->blend_mode != FLIS_BLEND_NORMAL || !group_holds_only(gt, top, NULL)))
+            return otherwise;
+        if (gb && gb->blend_mode != FLIS_BLEND_PASS_THROUGH
+            && (gb->blend_mode != FLIS_BLEND_NORMAL || gb->opacity < 1.f
+                || !group_holds_only(gb, bottom, NULL)))
+            return otherwise;
+    }
+    if (bottom->blend_mode != FLIS_BLEND_NORMAL || ob < 1.f) return otherwise;
+
+    const gboolean top_plain = top->blend_mode == FLIS_BLEND_NORMAL && ot >= 1.f;
+    /* over an empty black canvas a transparent pixel is a darker one */
+    const gboolean on_black = lowest && top->blend_mode == FLIS_BLEND_NORMAL
+            && (!gb || gb->blend_mode == FLIS_BLEND_PASS_THROUGH)
+            && com.uniq->canvas_bg_r == 0.0 && com.uniq->canvas_bg_g == 0.0
+            && com.uniq->canvas_bg_b == 0.0;
+    if (on_black) return MERGE_KEEPS;
+    const gint W = com.uniq->canvas_w ? com.uniq->canvas_w : bottom->fit->rx;
+    const gint H = com.uniq->canvas_h ? com.uniq->canvas_h : bottom->fit->ry;
+    int partial = 0;
+#ifdef _OPENMP
+#pragma omp parallel for num_threads(com.max_thread) schedule(static) reduction(|:partial)
+#endif
+    for (gint y = 0; y < H; y++) {
+        for (gint x = 0; x < W && !partial; x++) {
+            const float ab = layer_alpha_at(bottom, x, y);
+            if (ab > 0.f && ab < 1.f)
+                partial = 1;
+            else if (ab == 0.f) {
+                const float at = layer_alpha_at(top, x, y);
+                if (at > 0.f && (at < 1.f || !top_plain))
+                    partial = 1;
+            }
+        }
+    }
+    return partial ? otherwise : MERGE_KEEPS;
+}
+
+/* Asked on the main thread, which does not wait for an operation */
+static gboolean merge_reader_trylock(void) {
+    if (!flis_stack_reader_trylock())
+        return FALSE;
+    if (com.uniq && flis_layers_reader_trylock(com.uniq->layers))
+        return TRUE;
+    flis_stack_reader_unlock();
+    return FALSE;
+}
+
+static void merge_reader_unlock(void) {
+    flis_layers_reader_unlock(com.uniq->layers);
+    flis_stack_reader_unlock();
+}
+
+gboolean flis_merge_changes_picture(const flis_layer_t *top) {
+    if (!merge_reader_trylock())
+        return TRUE;
+    const flis_layer_t *bottom = top ? layer_below(top) : NULL;
+    const gboolean changes = bottom && merge_effect(top, bottom) == MERGE_CHANGES;
+    merge_reader_unlock();
+    return changes;
+}
+
+gboolean flis_group_merge_changes_picture(flis_group_t *group) {
+    if (!merge_reader_trylock())
+        return TRUE;
+    GSList *members = group ? flis_group_get_layers(group) : NULL;   /* lowest first */
+    const guint n = g_slist_length(members);
+    gboolean changes = FALSE;
+    for (GSList *l = members; l && l->next && !changes; l = l->next) {
+        const merge_result r = merge_effect(l->next->data, l->data);
+        changes = r == MERGE_CHANGES || (r == MERGE_NEEDS_BACKGROUND && n > 2);
+    }
+    g_slist_free(members);
+    merge_reader_unlock();
+    return changes;
+}
+
+/* Collapse every member into the lowest one, which takes over the opacity and
+ * blend mode of the group, and remove the group. */
+int flis_merge_group(flis_group_t *grp) {
+    if (nde_history_edit_refuses_op(_("Merging a group"))) return 1;
+    if (!com.uniq || !grp) return 1;
+    GSList *members = flis_group_get_layers(grp);  /* asc by layer_order */
+    if (!members || !members->next) {
+        siril_log_error(_("FLIS: cannot merge group '%s': it has fewer than two layers\n"),
+                          grp->name ? grp->name : "?");
+        g_slist_free(members);
+        return 1;
+    }
+    /* Each merge consumes a layer for good, so find out beforehand whether
+     * one of them would be refused half-way, or would take in a layer that
+     * is not a member. */
+    const char *why = grp->visible ? NULL : _("the group is hidden");
+    GSList *at = g_slist_find(com.uniq->layers, members->data);
+    for (GSList *l = members; l && !why; l = l->next, at = at ? at->next : NULL) {
+        const flis_layer_t *lay = (const flis_layer_t *)l->data;
+        if (!at || at->data != lay)
+            why = _("the members are not next to each other in the stack");
+        else if (lay->locked)
+            why = _("a member is locked");
+        else if (!lay->visible)
+            why = _("a member is hidden");
+    }
+    if (why) {
+        siril_log_error(_("FLIS: cannot merge group '%s': %s\n"),
+                          grp->name ? grp->name : "?", why);
+        g_slist_free(members);
+        return 1;
+    }
+    flis_layer_t *lowest = members->data;
+    GSList *rev = g_slist_reverse(members);
+    int rv = 0;
+    for (GSList *l = rev; l->next && !rv; l = l->next)
+        rv = flis_merge_down_layer((flis_layer_t *)l->data);
+    g_slist_free(rev);
+    if (rv) return rv;
+    if (lowest->group_id) {   /* 0: the group's settings are in the pixels */
+        lowest->opacity *= grp->opacity;
+        if (grp->blend_mode != FLIS_BLEND_PASS_THROUGH && lowest->blend_mode == FLIS_BLEND_NORMAL)
+            lowest->blend_mode = grp->blend_mode;
+    }
+    return flis_group_remove(grp);
+}
+
 /* -------------------------------------------------------------------------
  * flis_merge_down_layer
  *
@@ -6598,31 +6978,38 @@ static void flis_layer_install_render(flis_layer_t *lay, fits *rendered) {
 int flis_merge_down_layer(flis_layer_t *top) {
     if (nde_history_edit_refuses_op(_("Merging layers down"))) return 1;
     if (!com.uniq || !top) return 1;
-    if (flis_check_locked(top, _("merge down"))) return 1;
+    if (flis_lock_refuses_op(top, _("Merge down"))) return 1;
 
-    /* Find the layer with the highest layer_order below top */
-    flis_layer_t *bottom = NULL;
-    for (GSList *l = com.uniq->layers; l; l = l->next) {
-        flis_layer_t *lay = (flis_layer_t *)l->data;
-        if (!lay || lay == top) continue;
-        if (lay->layer_order < top->layer_order) {
-            if (!bottom || lay->layer_order > bottom->layer_order)
-                bottom = lay;
-        }
-    }
+    flis_layer_t *bottom = layer_below(top);
     if (!bottom) {
         siril_log_warning(_("Merge Down: no layer below the current layer.\n"));
         return 1;
     }
-    if (flis_check_locked(bottom, _("merge down"))) return 1;
+    if (flis_lock_refuses_op(bottom, _("Merge down"))) return 1;
     /* The render leaves hidden layers out, and both layers are replaced by it:
      * a hidden one would be destroyed without contributing anything. */
     if (!top->visible || !bottom->visible) {
         const flis_layer_t *hidden = top->visible ? bottom : top;
-        siril_log_warning(_("Merge Down: layer '%s' is hidden; show it first.\n"),
+        siril_log_warning(_("Merge Down: cannot merge, layer '%s' is hidden; show it first.\n"),
                           hidden->layer_name ? hidden->layer_name : "?");
         return 1;
     }
+    for (int i = 0; i < 2; i++) {
+        const gint gid = i ? bottom->group_id : top->group_id;
+        const flis_group_t *grp = gid ? flis_group_get_by_id(gid) : NULL;
+        if (grp && !grp->visible) {
+            siril_log_warning(_("Merge Down: cannot merge, group '%s' is hidden; show it first.\n"),
+                              grp->name ? grp->name : "?");
+            return 1;
+        }
+    }
+    const merge_result effect = merge_effect(top, bottom);
+    const gboolean raw = effect != MERGE_NEEDS_BACKGROUND;
+    if (effect == MERGE_CHANGES)
+        siril_log_warning(_("Merge Down: the picture can change, because '%s' and '%s' are partly "
+                            "transparent or blended with what is below them\n"),
+                          top->layer_name ? top->layer_name : "?",
+                          bottom->layer_name ? bottom->layer_name : "?");
 
     /* Render [bottom, top] as a 2-layer composite.  The merge variant
      * paints the bottom layer raw (tint baked, but no blend mode or
@@ -6630,10 +7017,12 @@ int flis_merge_down_layer(flis_layer_t *top) {
      * rendering them here would apply them twice (and a MULTIPLY bottom
      * would merge against the background to black).  Its layer mask IS
      * applied: the mask cannot survive, since it would then hide parts of
-     * the top layer, and without it what it hid would come back. */
+     * the top layer, and without it what it hid would come back.
+     * The lowest layer of the document can be rendered as the display does it
+     * instead, onto the canvas, when the picture would change otherwise. */
     GSList *tmp = g_slist_append(NULL, bottom);
     tmp = g_slist_append(tmp, top);
-    fits *merged = flis_render_layers_merge(tmp);
+    fits *merged = raw ? flis_render_layers_merge(tmp) : flis_render_layers(tmp);
     g_slist_free(tmp);
     if (!merged) {
         siril_log_error(_("Merge Down: rendering failed.\n"));
@@ -6653,7 +7042,7 @@ int flis_merge_down_layer(flis_layer_t *top) {
     GSList *nde_inputs = g_slist_append(NULL, bottom);
     nde_inputs = g_slist_append(nde_inputs, top);
     nde_composite_capture *nde_cap =
-            nde_composite_capture_begin(nde_inputs, TRUE /* merge paints raw */);
+            nde_composite_capture_begin(nde_inputs, raw);
     g_slist_free(nde_inputs);
 
     /* Destructive operation: purge undo history for both layers */
@@ -6668,6 +7057,7 @@ int flis_merge_down_layer(flis_layer_t *top) {
     bottom->pmask_item_id = 0;
 
     /* Install merged pixels into the bottom layer */
+    wcs_from_layer_to_canvas(bottom->fit, bottom, bottom->fit->ry, merged->ry);
     flis_layer_install_render(bottom, merged);
 
     /* The merged render is canvas-sized and canvas-aligned, and any mono
@@ -6677,6 +7067,10 @@ int flis_merge_down_layer(flis_layer_t *top) {
     bottom->position_y = 0;
     bottom->has_tint   = FALSE;
     bottom->layer_tint = (flis_tint_t){ 1.0, 1.0, 1.0 };
+    if (!raw) {   /* these are in the pixels too */
+        bottom->opacity  = 1.f;
+        bottom->group_id = 0;
+    }
 
     /* Make bottom the active layer BEFORE freeing top: if top was the
      * active layer, gfit would otherwise point at freed memory until the
@@ -6728,8 +7122,19 @@ int flis_merge_down_layer(flis_layer_t *top) {
 int flis_flatten_all(void) {
     if (nde_history_edit_refuses_op(_("Flattening the image"))) return 1;
     if (!com.uniq || !com.uniq->layers) return 1;
-    gint n_before = flis_layer_count();
-    if (n_before <= 1) return 0; /* already flat — no mutation, no record */
+    /* Already flat — no mutation, no record.  A single layer may still have an
+     * opacity, a mask, a tint or a place to apply. */
+    const flis_layer_t *only = flis_compose_passthrough_layer(com.uniq->layers, NULL);
+    if (only && !only->lmask) return 0;
+
+    if (flis_locks_refuse_op(NULL, _("Flattening the image"))) return 1;
+    gboolean any_visible = FALSE;
+    for (GSList *l = com.uniq->layers; l && !any_visible; l = l->next)
+        any_visible = ((const flis_layer_t *)l->data)->visible;
+    if (!any_visible) {
+        siril_log_error(_("Flattening the image: all the layers are hidden\n"));
+        return 1;
+    }
 
     /* Render all visible layers */
     fits *flat = flis_render_layers(com.uniq->layers);
@@ -6784,6 +7189,7 @@ int flis_flatten_all(void) {
     base->group_id   = 0;
 
     /* Install the flattened pixels */
+    wcs_from_layer_to_canvas(base->fit, base, base->fit->ry, flat->ry);
     flis_layer_install_render(base, flat);
 
     /* The flattened render is canvas-sized and canvas-aligned; a previous
@@ -6816,6 +7222,59 @@ int flis_flatten_hook(struct generic_layer_args *args) {
     return flis_flatten_all();
 }
 
+/* flis_layer_remove() with the step in the history */
+static int remove_and_record(flis_layer_t *layer) {
+    /* Remove frees the layer, so snapshot its name before */
+    const gint id = layer->item_id;
+    gchar *name = g_strdup(layer->layer_name ? layer->layer_name : "");
+    const int rc = flis_layer_remove(layer);
+    if (!rc) {
+        GString *kv = nde_kv_start();
+        nde_kv_add_str(kv, "name", name);
+        nde_capture_structural("layer.remove", NDE_SCOPE_DOCUMENT, id,
+                               nde_kv_end(kv), _("Remove layer"));
+    }
+    g_free(name);
+    return rc;
+}
+
+int flis_layer_remove_recorded(flis_layer_t *layer) {
+    if (!layer) return 1;
+    /* Removing the layer an armed edit-history insertion belongs to would
+     * silently discard the inserted work and free the saved pre-insertion
+     * pixels with nowhere to restore them.  Only THIS layer is refused:
+     * other structural ops, and removing an unrelated layer, append their
+     * records past the insertion harmlessly (insert_qualifies_locked). */
+    gint ins_item = 0;
+    if (nde_history_insert_point_target(&ins_item)
+        && (layer->item_id == ins_item
+            || (layer->lmask_item_id && layer->lmask_item_id == ins_item)
+            || (layer->pmask_item_id && layer->pmask_item_id == ins_item))) {
+        siril_log_error(_("This layer cannot be removed while a step is being "
+                          "inserted into its edit history — finish or cancel "
+                          "the insertion first\n"));
+        return 1;
+    }
+    const int rc = remove_and_record(layer);
+    if (!rc)
+        undo_changed_without(_("Remove layer"));
+    return rc;
+}
+
+flis_layer_t *flis_layer_duplicate_recorded(const flis_layer_t *src) {
+    flis_layer_t *dup = flis_layer_duplicate(src);
+    if (dup) {
+        undo_forget_layer(src->item_id);   /* the copy is explained by its steps */
+        GString *kv = nde_kv_start();
+        nde_kv_add_str(kv, "name", "");
+        nde_kv_add_int(kv, "src_item", src->item_id);
+        nde_capture_structural("layer.duplicate", NDE_SCOPE_DOCUMENT, dup->item_id,
+                               nde_kv_end(kv), _("Duplicate layer"));
+        undo_changed_without(_("Duplicate layer"));
+    }
+    return dup;
+}
+
 flis_layer_t *flis_layer_duplicate(const flis_layer_t *src) {
     if (!com.uniq || !src) return NULL;
 
@@ -6835,8 +7294,7 @@ flis_layer_t *flis_layer_duplicate(const flis_layer_t *src) {
      * plate-solve solution needed for future co-registration. */
     copy_fits_metadata(src->fit, new_fit);
 
-    gchar *new_name = g_strdup_printf("%s copy",
-                      src->layer_name ? src->layer_name : "Layer");
+    gchar *new_name = flis_name_shortened(src->layer_name ? src->layer_name : "Layer", " copy");
     flis_layer_t *dup = flis_layer_new(new_fit, new_name);
     g_free(new_name);
     if (!dup) { clearfits(new_fit); free(new_fit); return NULL; }
@@ -6913,7 +7371,7 @@ static void flis_transfer_icc_to_new_base(flis_layer_t *old_base,
 
 int flis_layer_move_up(flis_layer_t *layer) {
     if (!com.uniq || !layer) return -1;
-    if (flis_check_locked(layer, "move layer up")) return -1;
+    if (flis_lock_refuses_op(layer, _("Move layer up"))) return -1;
 
     /* The list is sorted ascending by layer_order; "up" = towards end */
     GSList *node = g_slist_find(com.uniq->layers, layer);
@@ -6938,14 +7396,6 @@ int flis_layer_move_up(flis_layer_t *layer) {
     }
     if (!jump)
         jump = g_slist_append(NULL, neighbour);
-
-    for (GSList *l = jump; l; l = l->next) {
-        if (flis_check_locked((flis_layer_t *)l->data,
-                              "swap with locked layer above")) {
-            g_slist_free(jump);
-            return -1;
-        }
-    }
 
     /* Pre-op undo covering every layer whose order changes. */
     GSList *affected = g_slist_copy(jump);
@@ -6989,7 +7439,7 @@ int flis_layer_move_up(flis_layer_t *layer) {
 
 int flis_layer_move_down(flis_layer_t *layer) {
     if (!com.uniq || !layer) return -1;
-    if (flis_check_locked(layer, "move layer down")) return -1;
+    if (flis_lock_refuses_op(layer, _("Move layer down"))) return -1;
 
     gint idx = flis_layer_get_index(layer);
     if (idx < 0) return -1;
@@ -7010,14 +7460,6 @@ int flis_layer_move_down(flis_layer_t *layer) {
     }
     if (!jump)
         jump = g_slist_append(NULL, neighbour);
-
-    for (GSList *l = jump; l; l = l->next) {
-        if (flis_check_locked((flis_layer_t *)l->data,
-                              "swap with locked layer below")) {
-            g_slist_free(jump);
-            return -1;
-        }
-    }
 
     /* Pre-op undo covering every layer whose order changes. */
     GSList *affected = g_slist_copy(jump);
@@ -7067,7 +7509,7 @@ int flis_layer_move_down(flis_layer_t *layer) {
 
 int flis_layer_set_blend_mode(flis_layer_t *layer, flis_blend_mode_t mode) {
     if (!layer) return 1;
-    if (flis_check_locked(layer, "set blend mode")) return 1;
+    if (flis_lock_refuses_op(layer, _("Setting the blend mode"))) return 1;
     layer->blend_mode = mode;
     flis_layer_touch_modified(layer);
     return 0;
@@ -7086,7 +7528,7 @@ void flis_layer_mark_compositing_base(flis_layer_t *layer) {
 
 int flis_layer_set_opacity(flis_layer_t *layer, gfloat opacity) {
     if (!layer) return 1;
-    if (flis_check_locked(layer, "set opacity")) return 1;
+    if (flis_lock_refuses_op(layer, _("Setting the opacity"))) return 1;
     if (opacity < 0.0f) opacity = 0.0f;
     if (opacity > 1.0f) opacity = 1.0f;
     layer->opacity = opacity;
@@ -7106,16 +7548,19 @@ int flis_layer_set_visible(flis_layer_t *layer, gboolean visible) {
 /* ===================================================================== */
 
 int flis_layer_set_name(flis_layer_t *layer, const gchar *name) {
-    if (!layer) return 1;
-    if (flis_check_locked(layer, "rename layer")) return 1;
+    if (!layer || flis_name_refused(name)) return 1;
+    if (flis_lock_refuses_op(layer, _("Renaming a layer"))) return 1;
+    gchar *stored = given_name(name);
     g_free(layer->layer_name);
-    layer->layer_name = given_name(name ? name : "Layer");
+    layer->layer_name = stored;
     flis_layer_touch_modified(layer);
     return 0;
 }
 
 int flis_layer_set_locked(flis_layer_t *layer, gboolean locked) {
     if (!layer) return 1;
+    /* the end of the edit changes the layer */
+    if (locked && nde_history_edit_refuses_op(_("Locking a layer"))) return 1;
     layer->locked = locked;
     /* Deliberately does not update the modified timestamp: locking is
      * an editorial state, not a data change. */
@@ -7128,7 +7573,7 @@ int flis_layer_set_locked(flis_layer_t *layer, gboolean locked) {
 
 int flis_layer_set_lmask(flis_layer_t *layer, layermask_t *lmask) {
     if (!layer) return 1;
-    if (flis_check_locked(layer, "set layer mask")) return 1;
+    if (flis_lock_refuses_op(layer, _("Changing the layer mask"))) return 1;
 
     if (lmask) {
         /* Dimensions must match the layer's pixel data */
@@ -7184,8 +7629,8 @@ int flis_layer_move_lmask(flis_layer_t *from, flis_layer_t *to) {
             from->layer_name ? from->layer_name : "?");
         return 1;
     }
-    if (flis_check_locked(from, "detach layer mask")) return 1;
-    if (flis_check_locked(to,   "attach layer mask")) return 1;
+    if (flis_lock_refuses_op(from, _("Moving a layer mask"))) return 1;
+    if (flis_lock_refuses_op(to, _("Moving a layer mask"))) return 1;
 
     /* Size check against destination */
     if ((size_t)to->fit->rx != from->lmask->w ||
@@ -7218,7 +7663,7 @@ int flis_layer_move_lmask(flis_layer_t *from, flis_layer_t *to) {
 
 int flis_layer_set_tint(flis_layer_t *layer, double r, double g, double b) {
     if (!layer) return 1;
-    if (flis_check_locked(layer, "set tint")) return 1;
+    if (flis_lock_refuses_op(layer, _("Setting the tint"))) return 1;
 
     if (!layer->fit || layer->fit->naxes[2] != 1) {
         siril_log_warning(
@@ -7237,7 +7682,7 @@ int flis_layer_set_tint(flis_layer_t *layer, double r, double g, double b) {
 
 int flis_layer_clear_tint(flis_layer_t *layer) {
     if (!layer) return 1;
-    if (flis_check_locked(layer, "clear tint")) return 1;
+    if (flis_lock_refuses_op(layer, _("Clearing the tint"))) return 1;
     layer->has_tint   = FALSE;
     layer->layer_tint = (flis_tint_t){ 1.0, 1.0, 1.0 };
     flis_layer_touch_modified(layer);
@@ -7352,41 +7797,41 @@ cleanup_gt3:
     return ret;
 }
 
-/*
- * Scale every pixel in a mono layer by the given factor, clamping to [0, 1]
- * for float data or [0, USHRT_MAX] for uint16.
- */
-static void scale_layer_pixels(fits *fit, double scale) {
-    size_t n = fit->rx * fit->ry;
-    if (fit->type == DATA_FLOAT && fit->fdata) {
-        float s = (float)scale;
-        float *p = fit->fpdata[0];
-        for (size_t i = 0; i < n; i++)
-            p[i] = CLAMP(p[i] * s, 0.0f, 1.0f);
-    } else if (fit->type == DATA_USHORT && fit->data) {
-        WORD *p = fit->pdata[0];
-        for (size_t i = 0; i < n; i++) {
-            double v = p[i] * scale;
-            p[i] = (WORD)(v >= USHRT_MAX ? USHRT_MAX : (v < 0.0 ? 0 : (WORD)v));
-        }
-    }
-}
-
-/* Apply x' = clamp(scale*x + offset) to every pixel of a layer fits.
- * @offset is in [0,1] normalised units for both storage types. */
+/* Apply x' = clamp(scale*x + offset) to every pixel of a layer fits that has
+ * data, and round to the nearest value.  @offset is in [0,1] normalised units
+ * for both storage types.  Pixels without data, 0 in all channels, stay so: an
+ * offset would make them opaque.  Those with data that would become 0 get the
+ * smallest value instead, or they would be transparent. */
 static void affine_layer_pixels(fits *fit, double scale, double offset) {
-    size_t n = fit->rx * fit->ry * fit->naxes[2];
+    const size_t n = fit->rx * fit->ry;
+    const gboolean rgb = fit->naxes[2] == 3;
     if (fit->type == DATA_FLOAT && fit->fdata) {
-        float s = (float)scale, o = (float)offset;
-        float *p = fit->fdata;
-        for (size_t i = 0; i < n; i++)
-            p[i] = CLAMP(p[i] * s + o, 0.0f, 1.0f);
-    } else if (fit->type == DATA_USHORT && fit->data) {
-        double o = offset * USHRT_MAX_DOUBLE;
-        WORD *p = fit->data;
+        const float s = (float)scale, o = (float)offset;
+        float *r = fit->fpdata[0], *g = fit->fpdata[1], *b = fit->fpdata[2];
         for (size_t i = 0; i < n; i++) {
-            double v = p[i] * scale + o;
-            p[i] = (WORD)(v >= USHRT_MAX ? USHRT_MAX : (v < 0.0 ? 0 : (WORD)v));
+            if (r[i] == 0.f && (!rgb || (g[i] == 0.f && b[i] == 0.f)))
+                continue;
+            r[i] = CLAMP(r[i] * s + o, 0.f, 1.f);
+            if (rgb) {
+                g[i] = CLAMP(g[i] * s + o, 0.f, 1.f);
+                b[i] = CLAMP(b[i] * s + o, 0.f, 1.f);
+            }
+            if (r[i] == 0.f && (!rgb || (g[i] == 0.f && b[i] == 0.f)))
+                r[i] = FLT_MIN;
+        }
+    } else if (fit->type == DATA_USHORT && fit->data) {
+        const double o = offset * USHRT_MAX_DOUBLE;
+        WORD *r = fit->pdata[0], *g = fit->pdata[1], *b = fit->pdata[2];
+        for (size_t i = 0; i < n; i++) {
+            if (r[i] == 0 && (!rgb || (g[i] == 0 && b[i] == 0)))
+                continue;
+            r[i] = round_to_WORD(r[i] * scale + o);
+            if (rgb) {
+                g[i] = round_to_WORD(g[i] * scale + o);
+                b[i] = round_to_WORD(b[i] * scale + o);
+            }
+            if (r[i] == 0 && (!rgb || (g[i] == 0 && b[i] == 0)))
+                r[i] = 1;
         }
     }
 }
@@ -7592,6 +8037,20 @@ int flis_layers_match_solve(const double *tints, const double *medians, int N,
     return 0;
 }
 
+/* The factors for several layers are calculated as if each of them were added in
+ * full to the others: say which one is not. */
+static void warn_partial_layer(const flis_layer_t *lay, const char *what) {
+    const char *name = lay->layer_name ? lay->layer_name : "?";
+    const flis_group_t *grp = lay->group_id ? flis_group_get_by_id(lay->group_id) : NULL;
+    if (!lay->visible || (grp && !grp->visible))
+        siril_log_warning(_("%s: layer '%s' is hidden but counts as if it were visible, "
+                            "the result will be right when it is shown\n"), what, name);
+    if (lay->opacity < 1.f || (grp && grp->opacity < 1.f))
+        siril_log_warning(_("%s: layer '%s' counts as if its opacity were 1, the "
+                            "background will not be neutral with its opacity of %.2f\n"),
+                          what, name, lay->opacity * (grp ? grp->opacity : 1.f));
+}
+
 /*
  * flis_background_neutralise_layers — same as flis_background_neutralise but
  * operates only on the specified layer subset (a GSList of flis_layer_t*).
@@ -7604,6 +8063,7 @@ int flis_background_neutralise_layers(GSList *layer_subset) {
      * reproducing a record that already exists and captures nothing. */
     if (!processing_is_reserved_for_replay() &&
         nde_history_edit_refuses_op(_("Matching layers"))) return 1;
+    if (flis_locks_refuse_op(layer_subset, _("Matching layers"))) return 1;
     GSList *target = layer_subset ? layer_subset : com.uniq->layers;
 
     int total = g_slist_length(target);
@@ -7637,12 +8097,16 @@ int flis_background_neutralise_layers(GSList *layer_subset) {
                     "and is treated as neutral white\n"),
                     lay->layer_name ? lay->layer_name : "?");
 
+        imstats *st = statistics(NULL, -1, lay->fit, 0, NULL, STATS_BASIC, SINGLE_THREADED);
+        if (!st) {   /* an empty layer adds nothing to the background */
+            siril_log_warning(_("FLIS: layers match — layer '%s' is black and is left alone\n"),
+                    lay->layer_name ? lay->layer_name : "?");
+            continue;
+        }
+        warn_partial_layer(lay, _("Layers match"));
         tints[N * 3 + 0] = lay->has_tint ? lay->layer_tint.r : 1.0;
         tints[N * 3 + 1] = lay->has_tint ? lay->layer_tint.g : 1.0;
         tints[N * 3 + 2] = lay->has_tint ? lay->layer_tint.b : 1.0;
-
-        imstats *st = statistics(NULL, -1, lay->fit, 0, NULL, STATS_BASIC, SINGLE_THREADED);
-        if (!st) { free(layers_arr); free(medians); free(tints); return 1; }
         double med = st->median;
         free_stats(st);
         if (lay->fit->type == DATA_USHORT)
@@ -7707,7 +8171,7 @@ int flis_background_neutralise_layers(GSList *layer_subset) {
         } else {
             siril_log_info("  %-24s  x%.4f  (median %.5f -> %.5f)\n",
                 name, s[i], medians[i], medians[i] * s[i]);
-            scale_layer_pixels(layers_arr[i]->fit, s[i]);
+            affine_layer_pixels(layers_arr[i]->fit, s[i], 0.0);
             invalidate_stats_from_fit(layers_arr[i]->fit);
         }
         for (int c = 0; c < 3; c++)
@@ -7828,19 +8292,16 @@ gboolean flis_group_composites_to_colour(const flis_group_t *grp) {
 
 /*
  * flis_document_has_wcs_donor — TRUE when some layer can donate a plate
- * solve to the group composite (canvas geometry, canvas origin, solved).
+ * solve to the group composite.
  * Drives PCC/SPCC sensitivity for the group-calibration path; mirrors the
- * donor search in flis_group_render_calib_composite.
+ * donor search in flis_composite_take_solution.
  */
 gboolean flis_document_has_wcs_donor(void) {
     if (!com.uniq)
         return FALSE;
     for (GSList *l = com.uniq->layers; l; l = l->next) {
         flis_layer_t *lay = l->data;
-        if (lay && lay->fit && lay->fit->keywords.wcslib &&
-                lay->fit->rx == com.uniq->canvas_w &&
-                lay->fit->ry == com.uniq->canvas_h &&
-                lay->position_x == 0 && lay->position_y == 0)
+        if (lay && lay->fit && has_wcs(lay->fit))
             return TRUE;
     }
     return FALSE;
@@ -7867,10 +8328,22 @@ static GSList *group_calib_eligible(GSList *members) {
     return out;
 }
 
+void flis_composite_take_solution(fits *composite, GSList *members) {
+    flis_layer_t *donor = NULL;
+    for (int i = 0; i < 2 && !donor; i++)
+        for (GSList *l = i ? com.uniq->layers : members; l && !donor; l = l->next) {
+            flis_layer_t *lay = l->data;
+            if (lay && lay->fit && has_wcs(lay->fit))
+                donor = lay;
+        }
+    if (!donor) return;
+    copy_fits_metadata(donor->fit, composite);
+    wcs_from_layer_to_canvas(composite, donor, donor->fit->ry, composite->ry);
+}
+
 /* Render the colour composite of @members (group sub-composite: screen
- * stack over black, no canvas background) and transplant WCS metadata
- * from the first plate-solved layer whose geometry matches, so PCC/SPCC
- * can run photometry on it.  Caller owns the returned fits. */
+ * stack over black, no canvas background) with the plate solution of a
+ * layer, so PCC/SPCC can run photometry on it.  Caller owns the returned fits. */
 static fits *flis_group_render_calib_composite(GSList *members, gchar **err) {
     flis_render_ctx ctx = { 0 };
     ctx.canvas_w = com.uniq->canvas_w;
@@ -7887,25 +8360,7 @@ static fits *flis_group_render_calib_composite(GSList *members, gchar **err) {
         free(composite);
         return NULL;
     }
-    /* WCS donor: a solved member first, then any solved document layer at
-     * the canvas origin with matching geometry. */
-    flis_layer_t *donor = NULL;
-    for (GSList *l = members; l && !donor; l = l->next) {
-        flis_layer_t *lay = l->data;
-        if (lay && lay->fit && lay->fit->keywords.wcslib &&
-                lay->fit->rx == composite->rx && lay->fit->ry == composite->ry &&
-                lay->position_x == 0 && lay->position_y == 0)
-            donor = lay;
-    }
-    for (GSList *l = com.uniq->layers; l && !donor; l = l->next) {
-        flis_layer_t *lay = l->data;
-        if (lay && lay->fit && lay->fit->keywords.wcslib &&
-                lay->fit->rx == composite->rx && lay->fit->ry == composite->ry &&
-                lay->position_x == 0 && lay->position_y == 0)
-            donor = lay;
-    }
-    if (donor)
-        copy_fits_metadata(donor->fit, composite);
+    flis_composite_take_solution(composite, members);
     return composite;
 }
 
@@ -8035,8 +8490,12 @@ int flis_group_apply_channel_calibration_full(GSList *members, const double K[3]
                     lay->layer_name ? lay->layer_name : "?");
         imstats *st = statistics(NULL, -1, lay->fit, 0, NULL, STATS_BASIC,
                                  SINGLE_THREADED);
-        if (!st)
+        if (!st) {
+            siril_log_error(_("Group calibration: layer '%s' is black, hide it or take it "
+                              "out of the group\n"), lay->layer_name ? lay->layer_name : "?");
             goto fail;
+        }
+        warn_partial_layer(lay, _("Group calibration"));
         double med = st->median;
         free_stats(st);
         if (lay->fit->type == DATA_USHORT)
@@ -8187,6 +8646,10 @@ int flis_group_calibration_hook(struct generic_layer_args *args) {
      * tinted mono layers — so rendering it from the whole group would let an
      * RGB member's light set a correction the mono layers then absorb on its
      * behalf, over-correcting them by that member's share. */
+    if (flis_locks_refuse_op(members, _("Calibrating a layer group"))) {
+        g_slist_free(members);
+        return 1;
+    }
     GSList *members_owned = members;
     members = group_calib_eligible(members_owned);
     g_slist_free(members_owned);

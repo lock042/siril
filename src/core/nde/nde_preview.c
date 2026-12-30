@@ -318,7 +318,21 @@ gboolean nde_replay_check_start(gint item_id) {
 	return replay_conductor_start(replay_check_worker, GINT_TO_POINTER(item_id), &ok) && ok;
 }
 
+/* What refuses an edit whatever it changes: before the user is asked for the
+ * consent to repeat scripts.  FALSE if nothing does. */
+static gboolean edit_refused(gint64 record_id, gint64 other_id) {
+	gchar *stale = nde_edit_refused_stale();
+	if (stale) {
+		siril_log_error(_("Edit history change failed: %s\n"), stale);
+		g_free(stale);
+		return TRUE;
+	}
+	return nde_edit_refused_by_lock(record_id, other_id);
+}
+
 static gboolean nde_edit_start(gint64 record_id, const gchar *new_params) {
+	if (edit_refused(record_id, 0))
+		return FALSE;
 	if (!nde_script_consent_ask(record_id, 0, new_params != NULL))
 		return FALSE;
 	struct nde_edit_job *job = g_new0(struct nde_edit_job, 1);
@@ -351,6 +365,8 @@ static gpointer nde_composite_undo_worker(gpointer p) {
 }
 
 gboolean nde_composite_undo_start(gint64 record_id) {
+	if (edit_refused(record_id, 0))
+		return FALSE;
 	if (!nde_script_consent_ask(record_id, 0, FALSE))
 		return FALSE;
 	gint64 *id = g_new(gint64, 1);
@@ -373,6 +389,8 @@ gboolean nde_delete_start(gint64 record_id) {
 }
 
 gboolean nde_reorder_start(gint64 record_id, gint64 anchor_id, gboolean after) {
+	if (edit_refused(record_id, anchor_id))
+		return FALSE;
 	if (!nde_script_consent_ask(record_id, anchor_id, TRUE))
 		return FALSE;
 	struct nde_edit_job *job = g_new0(struct nde_edit_job, 1);
@@ -1499,6 +1517,8 @@ gboolean nde_amend_preview_start(gint64 record_id,
 		siril_log_error(_("Another history step is already being edited\n"));
 		return FALSE;
 	}
+	if (edit_refused(record_id, 0))
+		return FALSE;
 	/* Asked now for the end as well, which replays the later steps. */
 	if (!nde_script_consent_ask(record_id, 0, TRUE))
 		return FALSE;
@@ -1607,6 +1627,8 @@ gboolean nde_edit_at_start(gint64 record_id,
 		siril_log_error(_("Another history step is already being edited\n"));
 		return FALSE;
 	}
+	if (edit_refused(record_id, 0))
+		return FALSE;
 	/* Asked now for the end as well, which replays the later steps. */
 	if (!nde_script_consent_ask(record_id, 0, TRUE))
 		return FALSE;

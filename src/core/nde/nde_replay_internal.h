@@ -190,6 +190,11 @@ void nde_cascade_from(gint item_id, nde_trial *t,
 
 /* The participants a joint record at or after @from_record_id derives factors
  * for, collected BEFORE the log is touched. */
+/** TRUE, having logged it, if an edit of @record_id, or a move of it to
+ *  @other_id if that is not 0, would change a locked layer: its own, or one with
+ *  a later step that uses the result. */
+gboolean nde_edit_refused_by_lock(gint64 record_id, gint64 other_id);
+
 GArray *nde_edit_joint_targets(gint item_id, gint64 from_record_id,
                                gboolean include_self);
 

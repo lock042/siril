@@ -733,7 +733,7 @@ gpointer extract_plans(gpointer p) {
 		/* with the profile of the image, if it is the current one */
 		const gboolean current = fit_is_current_image(args->fit);
 		if (current)
-			icc_profile_add_stand_in(&fit);
+			icc_profile_add_stand_in(&fit, NULL);
 		savefits(filename, &fit);
 		if (current)
 			icc_profile_remove_stand_in(&fit);

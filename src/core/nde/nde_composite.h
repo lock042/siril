@@ -45,7 +45,8 @@
  * surviving layer and baking them in would apply them twice.  Flatten blends
  * every input, including the bottom one, over the canvas background, and then
  * resets the survivor's properties to the defaults.  That is @raw_first, and it
- * is the only thing separating the two.
+ * is the only thing separating the two.  A merge into the lowest layer is
+ * rendered as a flatten when the picture would change otherwise.
  *
  * LIVE EDGES, NOT PINNED COPIES.  Inputs are resolved by replaying their chains
  * at replay time rather than read from a stored copy.  That costs a replay per
@@ -139,6 +140,8 @@ typedef struct {
 /** Everything a composite record consumed, decoded. */
 typedef struct {
 	gboolean raw_first;            /* the merge-down contract (see above) */
+	gboolean group_opacity;        /* a merge-down applied the opacity of the group
+	                                * of its upper layer: records from version 3 */
 	guint    canvas_w, canvas_h;
 	gdouble  bg_r, bg_g, bg_b;
 	GArray  *inputs;               /* nde_composite_input, bottom-first */

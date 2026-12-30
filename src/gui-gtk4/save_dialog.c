@@ -632,7 +632,15 @@ static gpointer mini_save_dialog(gpointer p) {
 		default:
 			type_of_image = TYPEFITS;
 			/* no break */
-		case TYPEFITS:
+		case TYPEFITS:;
+			/* A flattened copy leaves the depth of the layers alone */
+			const gboolean layered = is_current_image_flis();
+			GArray *depths = NULL;
+			if (layered && args->flis_save_choice != FLIS_SAVE_AS_FLIS) {
+				depths = g_array_new(FALSE, FALSE, sizeof(int));
+				for (GSList *l = com.uniq->layers; l; l = l->next)
+					g_array_append_val(depths, ((flis_layer_t *)l->data)->fit->bitpix);
+			}
 			gfit->bitpix = args->bitpix;
 			/* Check if MIPS-HI and MIPS-LO must be updated. If yes,
 			 * Values are taken from the layer 0 */
@@ -658,7 +666,7 @@ static gpointer mini_save_dialog(gpointer p) {
 			}
 			gfit->checksum = args->checksum;
 			/* the depth was chosen for the file, not for the active layer */
-			if (args->flis_save_choice == FLIS_SAVE_AS_FLIS && is_current_image_flis()) {
+			if (layered) {
 				for (GSList *l = com.uniq->layers; l; l = l->next)
 					((flis_layer_t *)l->data)->fit->bitpix = args->bitpix;
 			}
@@ -673,6 +681,12 @@ static gpointer mini_save_dialog(gpointer p) {
 						args->flis_save_choice == FLIS_SAVE_AS_FLIS);
 			else
 				args->retval = savefits(args->filename, gfit);
+			if (depths) {
+				guint i = 0;
+				for (GSList *l = com.uniq->layers; l; l = l->next, i++)
+					((flis_layer_t *)l->data)->fit->bitpix = g_array_index(depths, int, i);
+				g_array_free(depths, TRUE);
+			}
 			break;
 		case TYPEPNM:
 			args->retval = saveNetPBM(args->filename, image);
