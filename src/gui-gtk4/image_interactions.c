@@ -194,10 +194,10 @@ void unregister_selection_update_callback(const selection_update_callback f) {
 	int i;
 	for (i = 0; i < _nb_selection_callbacks; ++i) {
 		if (_registered_selection_callbacks[i] == f) {
+			_nb_selection_callbacks--;
 			_registered_selection_callbacks[i] =
 				_registered_selection_callbacks[_nb_selection_callbacks];
 			_registered_selection_callbacks[_nb_selection_callbacks] = NULL;
-			_nb_selection_callbacks--;
 			return;
 		}
 	}
