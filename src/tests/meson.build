@@ -778,6 +778,14 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_plain_files', test_plain_files_exec, suite: 'flis', args: ['-j2'], timeout: 120)
 
+     test_plain_later_exec = executable('test_plain_later',
+                                'test_plain_later.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_plain_later', test_plain_later_exec, suite: 'flis', args: ['-j2'], timeout: 120)
+
      test_mask_steps_exec = executable('test_mask_steps',
                                 'test_mask_steps.c',
                                 dependencies : [siril_dep, criterion_dep],
