@@ -621,6 +621,14 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_flis_undo', test_flis_undo_exec, suite: 'flis')
 
+     test_undo_steps_exec = executable('test_undo_steps',
+                                'test_undo_steps.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_undo_steps', test_undo_steps_exec, suite: 'flis', timeout: 120)
+
      test_flis_active_layer_exec = executable('test_flis_active_layer',
                                 'test_flis_active_layer.c',
                                 dependencies : [siril_dep, criterion_dep],
