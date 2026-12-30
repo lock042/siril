@@ -1471,6 +1471,17 @@ gboolean end_generic_mask(gpointer p) {
 	return FALSE;
 }
 
+/* A job that was started on @fit is ready to install its result there: is this
+ * still an image of the document?  It may have ceased to be the active layer. */
+static gboolean job_target_exists(const fits *fit) {
+	if (fit == gfit)
+		return TRUE;
+	flis_stack_reader_lock();
+	const gboolean found = is_current_image_flis() && flis_layer_get_by_fit(fit);
+	flis_stack_reader_unlock();
+	return found;
+}
+
 gboolean end_generic_image_update_gfit(gpointer p) {
 	struct generic_img_args *args = (struct generic_img_args*) p;
 	stop_processing_thread();
@@ -2311,20 +2322,13 @@ the_end:;
 	 * the writer lock deadlocks. */
 	if (use_swap) {
 		if (!retval) {
-			/* Re-check the swap target: on a FLIS image the active-layer
-			 * switch can retarget gfit while the hook runs on the snapshot
-			 * of the previous layer (nothing gates the layers panel during
-			 * processing).  Swapping blindly would install the previous
-			 * layer's result — and its geometry — into the new layer, and
-			 * send the new layer's pixels to orig's clearfits below.
-			 * Lock argfit (the fits this job was started on), NOT the
-			 * possibly-retargeted gfit: the switch path's preview restore
-			 * writer-locks the outgoing fits, so this serialises with it.
-			 * The retarget flag covers the remainder of the switch body
-			 * (restore→repoint), where gfit still equals argfit but is
-			 * about to stop being current.  A discarded result is the
-			 * right outcome either way: the job ran against a layer the
-			 * user is leaving. */
+			/* On a FLIS image the active layer can be switched while the
+			 * hook runs (nothing gates the layers panel during processing).
+			 * The result belongs to the layer that this job was started on:
+			 * lock argfit and swap into it, NOT into the possibly
+			 * retargeted gfit.  Only what goes on with gfit when the job is
+			 * over must be discarded then: a preview, and an operation whose
+			 * caller records it. */
 			/* Quiesce around the micro swap window too: the swap-path
 			 * suppression above is skipped for script/python-driven jobs,
 			 * whose GUI can still have the pool churning.  Counting —
@@ -2332,10 +2336,9 @@ the_end:;
 			 * harmless. */
 			gui_iface.set_suppress_redraws(TRUE);
 			g_rw_lock_writer_lock(&argfit->rwlock);
-			gboolean retargeted = (gfit != argfit) || flis_gfit_retarget_in_progress();
-			/* Swap into argfit, not gfit: the check just proved them equal,
-			 * and argfit is a local the switch path cannot repoint between
-			 * the check and the swap. */
+			gboolean retargeted = !job_target_exists(argfit) ||
+				((argpreview || arg_skip_undo) &&
+				 (gfit != argfit || flis_gfit_retarget_in_progress()));
 			layermask_t *old_lmask = NULL;
 			if (!retargeted) {
 				fits_swap_all_except_rwlock(argfit, orig);
@@ -2346,6 +2349,8 @@ the_end:;
 					if (lay) {
 						/* As a move, so that the layer being dragged
 						 * during the job is not undone. */
+						if (!undo_prep)
+							undo_layer_resized(lay);
 						lay->position_x += geom_new_x - geom_old_x;
 						lay->position_y += geom_new_y - geom_old_y;
 						old_lmask = lay->lmask;
@@ -2359,7 +2364,10 @@ the_end:;
 					/* Not a geometry operation, so it should not have
 					 * resized the layer. */
 					flis_stack_writer_lock();
-					flis_layer_drop_unfitting_lmask(flis_layer_get_by_fit(argfit));
+					flis_layer_t *lay = flis_layer_get_by_fit(argfit);
+					if (lay && (orig->rx != argfit->rx || orig->ry != argfit->ry) && !undo_prep)
+						undo_layer_resized(lay);
+					flis_layer_drop_unfitting_lmask(lay);
 					flis_stack_writer_unlock();
 				}
 			}
@@ -2498,8 +2506,14 @@ the_end:;
 	 * use this check — it relies on the identity captured at job start. */
 	gboolean still_current = (!use_swap && !for_roi)
 			|| (gfit == argfit && !flis_gfit_retarget_in_progress());
-	if (!retval && still_current) {
-		notify_active_layer_modified();
+	if (!retval) {
+		if (still_current) {
+			notify_active_layer_modified();
+		} else if (!argpreview) {
+			siril_log_message(_("%s: applied to the layer on which it was started\n"),
+					desc ? desc : _("Operation"));
+			notify_gfit_data_modified();	/* a part of the composite */
+		}
 	}
 
 	/* NDE provenance capture (nde sketch §13.1).  Same gate as undo below
@@ -3001,19 +3015,17 @@ the_end:
 	 * generic_image_worker's swap point — re-check the target under the
 	 * lock, swap the snapshot in, and route/activate the mask inside the
 	 * same window so no reader observes the intermediate processing-mask
-	 * state.  A layer switch that retargeted gfit while the hook ran means
-	 * the result is discarded: the job ran against a layer the user is
-	 * leaving.  (That covers routed ops too — the routing target is an
-	 * explicit layer, but the mask was derived from the departed layer's
-	 * pixels, and one discard rule beats two.)  Non-swap path: route and
-	 * activate in place under the still-held writer lock, as before. */
+	 * state.  As there, the mask goes to the layer that the job was started
+	 * on, or was routed to, also if another one is active by now.  Non-swap
+	 * path: route and activate in place under the still-held writer lock, as
+	 * before. */
 	gint routed_to_layer = 0;   /* layer whose lmask received the mask, if any */
 	if (use_swap) {
 		if (!retval) {
 			/* Quiesced micro swap window (writer-starvation protocol). */
 			gui_iface.set_suppress_redraws(TRUE);
 			g_rw_lock_writer_lock(&argfit->rwlock);
-			gboolean retargeted = (gfit != argfit) || flis_gfit_retarget_in_progress();
+			const gboolean retargeted = !job_target_exists(argfit);
 			if (!retargeted) {
 				fits_swap_all_except_rwlock(argfit, orig);
 				routed_to_layer = mask_route_and_activate(args, argfit);
