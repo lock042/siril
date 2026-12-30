@@ -18050,9 +18050,7 @@ int process_flis_layer_info(int nb) {
 
 /* Strip one leading and one trailing quote (single or double) from an
  * -opt= value, in place (word[] points into the mutable command line).
- * The tokenizer keeps the opening quote of a -opt="..." value embedded
- * in the word and eats the closing one at end-of-word; values typed
- * without spaces may still carry both. */
+ * The tokenizer keeps both quotes of a -opt="..." value in the word. */
 static char *strip_optval_quotes(char *v) {
 	if (!v) return v;
 	if (*v == '"' || *v == '\'')

@@ -107,11 +107,13 @@ const char *cmd_err_to_str(cmd_errors err) {
 void parse_line(char *myline, int len, int *nb) {
 	int i = 0, wordnb = 0;
 	char string_starter = '\0';	// quotes don't split words on spaces
+	gboolean inside_word;		// the quotes are around a part of the word only
 	word[0] = NULL;
 
 	do {
 		while (i < len && isblank(myline[i]))
 			i++;
+		inside_word = FALSE;
 		if (myline[i] == '"' || myline[i] == '\'')
 			string_starter = myline[i++];
 		if (myline[i] == '\0' || myline[i] == '\n' || myline[i] == '\r')
@@ -122,17 +124,22 @@ void parse_line(char *myline, int len, int *nb) {
 			i++;
 			if (string_starter != '\0' && myline[i] == string_starter) {
 				string_starter = '\0';
-				break;
+				if (!inside_word)
+					break;
+				inside_word = FALSE;
 			}
 			/* Support -opt="value with spaces": a quote immediately
 			 * following '=' inside a word opens string mode, so the
-			 * quoted value (spaces included) stays in one word.  The
-			 * opening quote remains embedded in the word; option
-			 * parsers strip it from the extracted value. */
-			if (string_starter == '\0'
+			 * quoted value (spaces included) stays in one word.  Both
+			 * quotes remain in the word, which ends at the next blank:
+			 * it is for the option parsers to remove them, for example
+			 * with g_shell_unquote(), which needs the pair. */
+			else if (string_starter == '\0'
 					&& (myline[i] == '"' || myline[i] == '\'')
-					&& myline[i - 1] == '=')
+					&& myline[i - 1] == '=') {
 				string_starter = myline[i];
+				inside_word = TRUE;
+			}
 		} while (i < len && (!isblank(myline[i]) || string_starter != '\0')
 				&& myline[i] != '\r' && myline[i] != '\n');
 		if (myline[i] == '\0')	// the end of the word and line (i == len)
