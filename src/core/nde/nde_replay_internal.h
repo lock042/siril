@@ -89,6 +89,11 @@ void nde_canvas_moves(const GPtrArray *log, gint item_id, gint64 after_id,
  * as one whose replay repeats them, because it had no baseline yet. */
 void nde_canvas_moves_unplaced(const GPtrArray *log, gint item_id, gint64 after_id, nde_state *state);
 
+/* Is @rec an operation on the canvas, and one that turned the pixels of all layers
+ * with it? */
+gboolean nde_is_canvas_record(const nde_record *rec);
+gboolean nde_canvas_turns_layers(const nde_record *rec);
+
 /* The size of the canvas before the record number @before of @log.  FALSE if the
  * history does not say it. */
 gboolean nde_canvas_size_at(const GPtrArray *log, guint before, gint *w, gint *h);

@@ -1511,6 +1511,39 @@ GArray *nde_history_insert_point_clear(void) {
 	return out;
 }
 
+void nde_history_replace_placed(gint64 after_id, gint item_id, const gchar *by) {
+	const gchar key[] = ";placed=";
+	gchar *id = g_strdup_printf("%d", item_id);
+	g_mutex_lock(&nde_mutex);
+	nde_history *h = com.uniq ? com.uniq->nde_history : NULL;
+	const gint from = h ? find_index_locked(h, after_id) : -1;
+	for (guint i = from + 1; from >= 0 && i < h->live_count; i++) {
+		nde_record *rec = g_ptr_array_index(h->records, i);
+		gchar *at = rec->scope == NDE_SCOPE_CANVAS && rec->params ? strstr(rec->params, key) : NULL;
+		if (!at)
+			continue;
+		at += strlen(key);
+		const size_t len = strcspn(at, ";");
+		gchar *list = g_strndup(at, len), **ids = g_strsplit(list, ",", -1);
+		GString *s = g_string_new_len(rec->params, at - rec->params);
+		gboolean first = TRUE;
+		for (gchar **p = ids; *p; p++) {
+			const gchar *put = strcmp(*p, id) ? *p : by;
+			if (*put)
+				g_string_append_printf(s, "%s%s", first ? "" : ",", put);
+			first = first && !*put;
+		}
+		g_string_append(s, at + len);
+		g_strfreev(ids);
+		g_free(list);
+		g_free(rec->params);
+		rec->params = g_string_free(s, FALSE);
+	}
+	nde_generation++;
+	g_mutex_unlock(&nde_mutex);
+	g_free(id);
+}
+
 void nde_history_drop_records(GArray *ids) {
 	if (!ids || !ids->len || !com.uniq)
 		return;

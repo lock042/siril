@@ -1333,6 +1333,16 @@ gboolean nde_amend_execute(gint64 record_id, const gchar *new_params, gchar **er
 /* Undoing a composite: bringing the consumed layers back                  */
 /* ======================================================================= */
 
+static gboolean moves_layer(const nde_record *rec, gint item) {
+	if (g_strcmp0(rec->op_id, "canvas.move_layer"))
+		return FALSE;
+	GHashTable *kv = nde_kv_parse(rec->params);
+	gint64 layer = 0;
+	const gboolean moves = nde_kv_get_int(kv, "layer", &layer) && layer == item;
+	g_hash_table_unref(kv);
+	return moves;
+}
+
 /* Everything the log holds against @item at or after @from_pos, plus anything
  * held against that item's masks — all of it describes an image that is about
  * to stop existing.  Positions, because ids do not order the log. */
@@ -1346,12 +1356,84 @@ static GArray *records_from(GPtrArray *snap, guint from_pos, gint item) {
 	}
 	for (guint i = from_pos; i < snap->len; i++) {
 		const nde_record *r = g_ptr_array_index(snap, i);
-		if (r->target_item_id == item ||
+		if (r->target_item_id == item || moves_layer(r, item) ||
 		    (lmask && r->target_item_id == lmask) ||
 		    (pmask && r->target_item_id == pmask))
 			g_array_append_val(ids, r->record_id);
 	}
 	return ids;
+}
+
+/* The steps that go with the merge at @pos when it is undone.  NULL + @err if one of
+ * them was also done to layers that stay. */
+static GArray *unmerged_steps(GPtrArray *snap, guint pos, gint produced, gchar **err) {
+	const gboolean alone = flis_layer_count() == 1;
+	gboolean turned = FALSE;
+	for (guint i = pos + 1; i < snap->len; i++) {
+		const nde_record *r = g_ptr_array_index(snap, i);
+		if (alone)
+			break;
+		if (nde_joint_is_op(r->op_id) && nde_record_writes_item(r, produced)) {
+			*err = g_strdup_printf(_("step %" G_GINT64_FORMAT " (%s) was done to the result and to other "
+			                         "layers together: delete it first"), r->record_id,
+			                       r->summary ? r->summary : r->op_id);
+			return NULL;
+		}
+		if (nde_canvas_turns_layers(r)) {
+			*err = g_strdup(_("the canvas was rotated afterwards with all its layers, "
+			                  "and there are other layers now"));
+			return NULL;
+		}
+	}
+	GArray *ids = records_from(snap, pos, produced);
+	/* The layers that come back are not turned, so the canvas gets back to what it was
+	 * before the rotation, too. */
+	for (guint i = pos + 1; alone && i < snap->len; i++) {
+		const nde_record *r = g_ptr_array_index(snap, i);
+		turned = turned || nde_canvas_turns_layers(r);
+		if ((turned && nde_is_canvas_record(r) && !moves_layer(r, produced)) ||
+		    (nde_joint_is_op(r->op_id) && r->target_item_id != produced && nde_record_writes_item(r, produced)))
+			g_array_append_val(ids, r->record_id);
+	}
+	return ids;
+}
+
+/* The layers that come back are next to each other, where the lowest of them was:
+ * what was above it gets above all of them. */
+static void make_room_for(const nde_composite_state *st) {
+	gint lowest = G_MAXINT, highest = 0, next = G_MAXINT;
+	for (guint i = 0; i < st->inputs->len; i++) {
+		const gint order = g_array_index(st->inputs, nde_composite_input, i).layer_order;
+		if (!order)
+			return;
+		lowest = MIN(lowest, order);
+		highest = MAX(highest, order);
+	}
+	for (GSList *l = com.uniq->layers; l; l = l->next) {
+		const gint order = ((flis_layer_t *)l->data)->layer_order;
+		if (order >= lowest)
+			next = MIN(next, order);
+	}
+	for (GSList *l = com.uniq->layers; l && next <= highest; l = l->next) {
+		flis_layer_t *lay = l->data;
+		if (lay->layer_order >= lowest)
+			lay->layer_order += highest + 1 - next;
+	}
+}
+
+static layermask_t *lmask_from_fits(fits *mfit) {
+	mask_t *m = fits_to_mask(mfit);
+	layermask_t *lm = m ? calloc(1, sizeof(layermask_t)) : NULL;
+	if (lm) {
+		lm->w      = mfit->rx;
+		lm->h      = mfit->ry;
+		lm->bitpix = m->bitpix;
+		lm->data   = m->data;   /* moved */
+		free(m);
+	} else if (m) {
+		free_mask(m);
+	}
+	return lm;
 }
 
 /* Locate the composite and check that undoing it is possible at all.  Every
@@ -1436,7 +1518,12 @@ gchar *nde_composite_undo_describe(gint64 record_id, guint *n_layers,
 		g_ptr_array_unref(snap);
 		return NULL;
 	}
-	GArray *doomed = records_from(snap, pos, rec->target_item_id);
+	GArray *doomed = unmerged_steps(snap, pos, rec->target_item_id, err);
+	if (!doomed) {
+		nde_composite_state_free(st);
+		g_ptr_array_unref(snap);
+		return NULL;
+	}
 	GString *s = g_string_new(NULL);
 	for (guint i = 0; i < doomed->len; i++) {
 		const gint64 id = g_array_index(doomed, gint64, i);
@@ -1475,7 +1562,12 @@ gboolean nde_composite_undo_execute(gint64 record_id, gchar **err) {
 		return FALSE;
 	}
 	const gint produced = rec->target_item_id;
-	GArray *doomed = records_from(snap, pos, produced);
+	GArray *doomed = unmerged_steps(snap, pos, produced, err);
+	if (!doomed) {
+		nde_composite_state_free(st);
+		g_ptr_array_unref(snap);
+		return FALSE;
+	}
 
 	/* Rebuild every consumed layer's pixels — and fetch every recorded layer
 	 * mask's stored copy — BEFORE touching the document, so a failure half
@@ -1484,45 +1576,67 @@ gboolean nde_composite_undo_execute(gint64 record_id, gchar **err) {
 	 * refuses the undo the same way an unbuildable layer does, because
 	 * restoring the layer without its mask would not restore the document. */
 	guint n = st->inputs->len;
-	fits **pix = g_new0(fits *, n);
-	fits **msk = g_new0(fits *, n);
+	nde_state **back_as = g_new0(nde_state *, n);
+	layermask_t **lmasks = g_new0(layermask_t *, n);
 	gboolean ok = TRUE;
 	for (guint i = 0; i < n && ok; i++) {
-		const nde_composite_input *in = &g_array_index(st->inputs, nde_composite_input, i);
-		nde_chain *c = nde_chain_build(in->item_id);
-		/* A layer that was never edited has no chain, only the baseline the
-		 * merge took of it — which is exactly its pixels at that moment. */
-		pix[i] = c->records->len ? nde_chain_replay(c, err)
-		                         : nde_state_release(nde_checkpoint_baseline_get(in->item_id));
-		if (!pix[i]) {
-			if (!*err)
-				*err = g_strdup_printf(_("'%s' could not be rebuilt"),
-				                       in->name ? in->name : _("a consumed layer"));
-			ok = FALSE;
+		nde_composite_input *in = &g_array_index(st->inputs, nde_composite_input, i);
+		fits *header = NULL;
+		back_as[i] = nde_replay_resolve_before(in->item_id, record_id, err);
+		ok = back_as[i] && nde_checkpoint_header_get(in->item_id, &header);
+		if (!ok && !*err)
+			*err = g_strdup_printf(_("'%s' could not be rebuilt"),
+			                       in->name ? in->name : _("a consumed layer"));
+		if (header) {
+			/* a replay gives only a few of the keywords */
+			nde_commit_restore_metadata(in->item_id, back_as[i]->pix, header);
+			clearfits(header);
+			free(header);
 		}
-		nde_chain_free(c);
+		if (ok && back_as[i]->has_pos) {
+			/* an edit can have changed its place, as in composite_apply() */
+			in->position_x = back_as[i]->pos_x;
+			in->position_y = back_as[i]->pos_y;
+		}
 		if (ok && in->mask_item_id) {
 			const nde_pin *mp = nde_record_input_by_item(rec, in->mask_item_id);
-			msk[i] = nde_state_release(nde_mask_state_get(mp));
-			if (!msk[i]) {
+			nde_state *mask = nde_mask_state_get(mp);
+			lmasks[i] = mask ? lmask_from_fits(mask->pix) : NULL;
+			nde_state_free(mask);
+			ok = lmasks[i] && lmasks[i]->w == back_as[i]->pix->rx && lmasks[i]->h == back_as[i]->pix->ry;
+			if (!ok)
 				*err = g_strdup_printf(_("the stored layer mask of '%s' is no "
 				                         "longer available"),
 				                       in->name ? in->name : _("a consumed layer"));
-				ok = FALSE;
-			}
 		}
 	}
 	if (!ok) {
 		for (guint i = 0; i < n; i++) {
-			if (pix[i]) { clearfits(pix[i]); free(pix[i]); }
-			if (msk[i]) { clearfits(msk[i]); free(msk[i]); }
+			nde_state_free(back_as[i]);
+			layermask_free(lmasks[i]);
 		}
-		g_free(pix);
-		g_free(msk);
+		g_free(back_as);
+		g_free(lmasks);
 		g_array_unref(doomed);
 		nde_composite_state_free(st);
 		g_ptr_array_unref(snap);
 		return FALSE;
+	}
+
+	/* The steps that stay.  The canvas is as they left it. */
+	GPtrArray *log = g_ptr_array_new();
+	gboolean canvas_changed = FALSE;
+	for (guint i = 0; i < snap->len; i++) {
+		nde_record *r = g_ptr_array_index(snap, i);
+		gboolean goes = FALSE;
+		for (guint k = 0; k < doomed->len && !goes; k++)
+			goes = g_array_index(doomed, gint64, k) == r->record_id;
+		/* the merge itself is where they come back */
+		if (goes && i != pos)
+			continue;
+		g_ptr_array_add(log, r);
+		canvas_changed = canvas_changed || (i > pos &&
+				(nde_is_canvas_record(r) || nde_joint_is_geometric_op(r->op_id)));
 	}
 
 	/* The document: out with the flattened layer, back with the ones it ate. */
@@ -1530,8 +1644,11 @@ gboolean nde_composite_undo_execute(gint64 record_id, gchar **err) {
 	gui_iface.drain_tile_workers();
 	flis_layer_t *flat = flis_layer_get_by_id(produced);
 	if (com.uniq) {
-		com.uniq->canvas_w = st->canvas_w ? st->canvas_w : com.uniq->canvas_w;
-		com.uniq->canvas_h = st->canvas_h ? st->canvas_h : com.uniq->canvas_h;
+		gint w = st->canvas_w, h = st->canvas_h;
+		if (canvas_changed)
+			nde_canvas_size_at(log, G_MAXUINT, &w, &h);
+		com.uniq->canvas_w = w ? w : com.uniq->canvas_w;
+		com.uniq->canvas_h = h ? h : com.uniq->canvas_h;
 		com.uniq->canvas_bg_r = st->bg_r;
 		com.uniq->canvas_bg_g = st->bg_g;
 		com.uniq->canvas_bg_b = st->bg_b;
@@ -1565,20 +1682,15 @@ gboolean nde_composite_undo_execute(gint64 record_id, gchar **err) {
 	}
 	for (guint i = 0; i < n; i++) {
 		const nde_composite_input *in = &g_array_index(st->inputs, nde_composite_input, i);
-		flis_layer_t *lay = flis_layer_add(pix[i], in->name ? in->name : _("Layer"));
-		if (!lay) {
-			clearfits(pix[i]);
-			free(pix[i]);
-			if (msk[i]) { clearfits(msk[i]); free(msk[i]); msk[i] = NULL; }
-			continue;
-		}
+		fits *pix = nde_state_release(back_as[i]);
+		flis_layer_t *lay = flis_layer_add(pix, in->name ? in->name : _("Layer"));
 		/* The identity is restored, not reissued: the layer's own history is
 		 * keyed on it and would otherwise be orphaned by its own undo. */
 		lay->item_id     = in->item_id;
 		lay->blend_mode  = (flis_blend_mode_t)in->blend_mode;
 		lay->opacity     = (gfloat)in->opacity;
-		nde_state place = { .pix = pix[i], .pos_x = in->position_x, .pos_y = in->position_y };
-		nde_canvas_moves(snap, -1, record_id, 0, &place);
+		nde_state place = { .pix = pix, .pos_x = in->position_x, .pos_y = in->position_y };
+		nde_canvas_moves(log, -1, record_id, 0, &place);
 		lay->position_x  = place.pos_x;
 		lay->position_y  = place.pos_y;
 		lay->visible     = in->visible;
@@ -1588,43 +1700,14 @@ gboolean nde_composite_undo_execute(gint64 record_id, gchar **err) {
 		lay->layer_tint.r = in->tint_r;
 		lay->layer_tint.g = in->tint_g;
 		lay->layer_tint.b = in->tint_b;
-		/* Back into its recorded stacking slot, not on top of layers the
-		 * composite never consumed — a merge-down undo in a 3+ layer document
-		 * would otherwise reorder the stack and change the render.  0 = an
-		 * older record that carried no order: keep flis_layer_add's top slot,
-		 * as before.  The list is re-sorted after the loop. */
-		if (in->layer_order)
-			lay->layer_order = in->layer_order;
 		if (in->group_id && g_hash_table_contains(group_map, GINT_TO_POINTER(in->group_id)))
 			flis_layer_set_group(lay, in->group_id);
 		/* Reinstall the layer mask from its stored copy — same unwrapping as
 		 * nde_composite_render — and re-link the mask ITEM, so records that
 		 * target it name a mask a layer carries again. */
-		if (msk[i]) {
-			mask_t *m = fits_to_mask(msk[i]);
-			layermask_t *lm = m ? calloc(1, sizeof(layermask_t)) : NULL;
-			if (lm) {
-				lm->w      = msk[i]->rx;
-				lm->h      = msk[i]->ry;
-				lm->bitpix = m->bitpix;
-				lm->data   = m->data;   /* moved */
-				free(m);
-				if (flis_layer_set_lmask(lay, lm)) {
-					/* Cannot happen for a copy stored with the layer's own
-					 * dimensions; degrade rather than abort mid-restore. */
-					layermask_free(lm);
-					siril_log_warning(_("the layer mask of '%s' could not be "
-					                    "restored\n"),
-					                  in->name ? in->name : "?");
-				} else {
-					lay->lmask_item_id = in->mask_item_id;
-					lay->lmask_active  = TRUE;
-				}
-			} else if (m) {
-				free_mask(m);
-			}
-			clearfits(msk[i]);
-			free(msk[i]);
+		if (lmasks[i] && !flis_layer_set_lmask(lay, lmasks[i])) {
+			lay->lmask_item_id = in->mask_item_id;
+			lay->lmask_active  = TRUE;
 		}
 		/* The layer took the fits POINTER (flis_layer_new: layer->fit = fit),
 		 * so there is nothing here left to free — freeing it left the layer
@@ -1632,13 +1715,32 @@ gboolean nde_composite_undo_execute(gint64 record_id, gchar **err) {
 		 * test teardown under MALLOC_PERTURB_. */
 	}
 	g_hash_table_destroy(group_map);
-	g_free(pix);
-	g_free(msk);
+	g_free(back_as);
+	g_free(lmasks);
+	g_ptr_array_unref(log);
 	if (flat)
 		flis_layer_remove(flat);
+	/* Back into their recorded stacking slots, not on top of layers the
+	 * composite never consumed: that would change the render.  An older record
+	 * has no order: then they stay at the top. */
+	make_room_for(st);
+	for (guint i = 0; i < n; i++) {
+		const nde_composite_input *in = &g_array_index(st->inputs, nde_composite_input, i);
+		flis_layer_t *lay = flis_layer_get_by_id(in->item_id);
+		if (lay && in->layer_order)
+			lay->layer_order = in->layer_order;
+	}
 	flis_sort_layer_stack();
 
 	/* The log last, so a failure above leaves it describing what is there. */
+	GString *placed = g_string_new(NULL);
+	for (guint i = 0; i < n; i++) {
+		const gint id = g_array_index(st->inputs, nde_composite_input, i).item_id;
+		if (nde_item_starts_at_place(id))
+			g_string_append_printf(placed, "%s%d", placed->len ? "," : "", id);
+	}
+	nde_history_replace_placed(record_id, produced, placed->str);
+	g_string_free(placed, TRUE);
 	nde_history_drop_records(doomed);
 	guint discarded = doomed->len;
 	g_array_unref(doomed);

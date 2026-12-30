@@ -520,6 +520,10 @@ GArray  *nde_history_insert_point_clear(void);
  *  Does not touch the dead tail. */
 void     nde_history_drop_records(GArray *ids);
 
+/** @item_id is replaced by the items @by (ids separated by commas) where the canvas
+ *  steps after the record @after_id say whose replay repeats them ("placed"). */
+void nde_history_replace_placed(gint64 after_id, gint item_id, const gchar *by);
+
 /** Drop the dead tail (records undone but not yet superseded by an append)
  *  and release their output checkpoints. */
 void     nde_history_truncate_dead(void);

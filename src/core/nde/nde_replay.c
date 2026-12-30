@@ -366,15 +366,15 @@ static gboolean list_has_item(const gchar *list, gint item_id) {
 	return found;
 }
 
-static gboolean is_canvas_record(const nde_record *rec) {
+gboolean nde_is_canvas_record(const nde_record *rec) {
 	return rec->scope == NDE_SCOPE_CANVAS && rec->target_item_id == -1 &&
 	       rec->op_id && g_str_has_prefix(rec->op_id, "canvas.");
 }
 
 /* A canvas rotation that also rotated the pixels of the layers: each of them
  * turned around the centre it had before that rotation. */
-static gboolean turns_layers(const nde_record *rec) {
-	if (!is_canvas_record(rec) || strcmp(rec->op_id, "canvas.rotate"))
+gboolean nde_canvas_turns_layers(const nde_record *rec) {
+	if (!nde_is_canvas_record(rec) || strcmp(rec->op_id, "canvas.rotate"))
 		return FALSE;
 	GHashTable *kv = nde_kv_parse(rec->params);
 	gboolean layers = FALSE;
@@ -399,7 +399,7 @@ gboolean nde_canvas_size_at(const GPtrArray *log, guint before, gint *w, gint *h
 	for (guint i = 0; log && i < log->len; i++) {
 		const nde_record *rec = g_ptr_array_index(log, i);
 		const gboolean registration = nde_joint_is_geometric_op(rec->op_id);
-		if (!registration && !is_canvas_record(rec))
+		if (!registration && !nde_is_canvas_record(rec))
 			continue;
 		GHashTable *kv = nde_kv_parse(rec->params);
 		gint64 a, b;
@@ -447,7 +447,7 @@ void nde_canvas_first_size(gint *w, gint *h) {
  * which an edit can change, so it is calculated again. */
 static void canvas_move(const GPtrArray *log, guint i, gint item_id, nde_state *state) {
 	const nde_record *rec = g_ptr_array_index(log, i);
-	if (!is_canvas_record(rec))
+	if (!nde_is_canvas_record(rec))
 		return;
 	GHashTable *kv = nde_kv_parse(rec->params);
 	gint64 dx, dy;
@@ -516,7 +516,7 @@ void nde_canvas_moves_unplaced(const GPtrArray *log, gint item_id, gint64 after_
 	gboolean on = FALSE;
 	for (guint i = 0; log && i < log->len; i++) {
 		const nde_record *rec = g_ptr_array_index(log, i);
-		if (on && is_canvas_record(rec)) {
+		if (on && nde_is_canvas_record(rec)) {
 			GHashTable *kv = nde_kv_parse(rec->params);
 			gint64 moved = 0, dx = 0, dy = 0;
 			if (list_has_item(g_hash_table_lookup(kv, "placed"), item_id)) {
@@ -543,7 +543,7 @@ static gboolean layers_turned_after(const GPtrArray *log, const nde_record *rec)
 		if (r == rec)
 			on = TRUE;
 		else if (on && strcmp(r->op_id ? r->op_id : "", op_desc_rotation.id))
-			return turns_layers(r);
+			return nde_canvas_turns_layers(r);
 	}
 	return FALSE;
 }
