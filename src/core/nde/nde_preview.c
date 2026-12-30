@@ -293,6 +293,8 @@ static gpointer replay_check_worker(gpointer p) {
 							failed = TRUE;
 							siril_log_error(_("The history does not give the current image: the deviation is larger than %.3g\n"),
 							                CHECK_TOLERANCE * range);
+							if (flis_pixels_were_lossy())
+								siril_log_message(_("The file was saved with lossy compression, which is the likely reason\n"));
 						}
 					}
 				}

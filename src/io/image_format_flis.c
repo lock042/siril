@@ -353,7 +353,12 @@ struct flis_kept {
     GHashTable *mask_meta;  /* METADATA of the masks, by their ITEM_ID */
     GString    *lost;       /* names of what is missing, or NULL */
     gchar      *lost_from;  /* and the file it is missing in */
+    gboolean    lossy;      /* the pixels of a layer or mask were compressed with loss */
 };
+
+gboolean flis_pixels_were_lossy(void) {
+    return com.uniq && com.uniq->flis_kept && com.uniq->flis_kept->lossy;
+}
 
 static void kept_free(struct flis_kept *kept) {
     if (!kept) return;
@@ -4274,6 +4279,7 @@ int load_flis(const gchar *filename) {
     for (long r = 0; r < nrows; r++)
         g_free(meta_rows[r].metadata);
     free(meta_rows);
+    kept->lossy = readers.by_kind[PIXELS_QUANTISED] != NULL;
     pixel_readers_close(&readers);
     fits_close_file(fptr, &status);
 
