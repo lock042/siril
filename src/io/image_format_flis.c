@@ -5448,6 +5448,17 @@ void flis_addlayer_args_free(gpointer p) {
     g_free(a);
 }
 
+/* Lay the rows of @f, read from @path, in the order of those of @ref when both
+ * say which order they have and it is not the same. */
+static void match_row_order(fits *f, const fits *ref, const char *path) {
+    const char *a = f->keywords.row_order, *b = ref->keywords.row_order;
+    if ((strcmp(a, "TOP-DOWN") || strcmp(b, "BOTTOM-UP"))
+        && (strcmp(a, "BOTTOM-UP") || strcmp(b, "TOP-DOWN"))) return;
+    siril_log_message(_("'%s' has the row order %s and the image %s: it was flipped "
+                        "top to bottom to match\n"), path, a, b);
+    mirrorx(f, FALSE);
+}
+
 int flis_addlayer_hook(struct generic_layer_args *args) {
     struct flis_addlayer_args *a = (struct flis_addlayer_args *)args->user;
     if (!a || !a->filename || !*a->filename) {
@@ -5456,11 +5467,25 @@ int flis_addlayer_hook(struct generic_layer_args *args) {
     }
     fits *f = calloc(1, sizeof(fits));
     if (!f) { PRINT_ALLOC_ERR; return 1; }
+    struct icc_own_profile icc;
+    icc_own_profile_begin(&icc, f);
     if (readfits(a->filename, f, NULL, com.pref.force_16bit ? FALSE : TRUE)) {
+        icc_own_profile_end(&icc);
         siril_log_error(_("flis_addlayer: could not read '%s'\n"), a->filename);
         free(f);
         return 1;
     }
+    /* All layers are in the colour space and the row order of the document */
+    const int icc_failed = icc_convert_to_document(f, icc.profile, a->filename);
+    icc_own_profile_end(&icc);
+    if (icc_failed) {
+        clearfits(f);
+        free(f);
+        return 1;
+    }
+    const flis_layer_t *lowest = com.uniq && com.uniq->layers ? com.uniq->layers->data : NULL;
+    if (lowest || gfit)
+        match_row_order(f, lowest ? lowest->fit : gfit, a->filename);
     /* Adding a layer to a plain FITS can only mean one thing, so do it rather
      * than refuse: the image becomes the base layer and the new one lands on
      * top.  On the worker, where the stack writer lock is already held — and
@@ -5525,7 +5550,8 @@ int flis_addlayer_hook(struct generic_layer_args *args) {
  * For bitpix=8: pixel→byte via (WORD >> 8) or (float * 255).
  * For bitpix=32: pixel→float in [0,1].
  * ----------------------------------------------------------------------- */
-static layermask_t *flis_layermask_from_fits_file(const char *path, int bitpix) {
+static layermask_t *flis_layermask_from_fits_file(const char *path, int bitpix,
+                                                  const flis_layer_t *lay) {
     if (bitpix != 8 && bitpix != 32) return NULL;
     fits *f = calloc(1, sizeof(fits));
     if (!f) { PRINT_ALLOC_ERR; return NULL; }
@@ -5534,6 +5560,13 @@ static layermask_t *flis_layermask_from_fits_file(const char *path, int bitpix) 
         free(f);
         return NULL;
     }
+    if (f->naxes[2] != 1) {
+        siril_log_error(_("flis: '%s' cannot be a mask, it is a colour image: a mask has one channel\n"), path);
+        clearfits(f);
+        free(f);
+        return NULL;
+    }
+    match_row_order(f, lay->fit, path);
     const size_t w = (size_t)f->rx;
     const size_t h = (size_t)f->ry;
     const size_t n = w * h;
@@ -5605,7 +5638,7 @@ int flis_setmask_hook(struct generic_layer_args *args) {
         return 1;
     }
     if (flis_lock_refuses_op(lay, _("Changing the layer mask"))) return 1;
-    layermask_t *m = flis_layermask_from_fits_file(a->filename, bitpix);
+    layermask_t *m = flis_layermask_from_fits_file(a->filename, bitpix, lay);
     if (!m) return 1;
     /* Reject if mask dimensions don't match the layer. */
     if ((size_t)lay->fit->rx != m->w || (size_t)lay->fit->ry != m->h) {

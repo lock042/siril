@@ -17673,12 +17673,7 @@ int process_flis_info(int nb) {
 	guint ng = flis_group_count();
 	guint cw = flis_canvas_rx();
 	guint ch = flis_canvas_ry();
-	flis_layer_t *base = NULL;
-	gboolean icc = FALSE;
-	if (com.uniq->layers) {
-		base = (flis_layer_t *)com.uniq->layers->data;
-		if (base && base->fit && fit_get_icc_profile(base->fit)) icc = TRUE;
-	}
+	const gboolean icc = current_icc_profile() != NULL;
 	siril_log_info(_("FLIS image: canvas %ux%u, layers=%u, groups=%u, ICC=%s\n"),
 	               cw, ch, nl, ng, icc ? "yes" : "no");
 	if (com.uniq->filename)
