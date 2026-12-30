@@ -1834,6 +1834,13 @@ gboolean handle_add_user_polygon_request(Connection* conn, const incoming_image_
 	if (polygon) {
 		int id = get_unused_polygon_id();
 		polygon->id = id;
+		/* the list is on the canvas, scripts use coordinates of the active layer */
+		gint ox, oy;
+		flis_active_layer_offset(&ox, &oy);
+		for (int i = 0; i < polygon->n_points; i++) {
+			polygon->points[i].x += ox;
+			polygon->points[i].y += oy;
+		}
 		gui_iface.add_user_polygon_to_list(polygon);
 		gui_iface.redraw_image(REDRAW_OVERLAY);
 		int id_be = GINT32_TO_BE(id);

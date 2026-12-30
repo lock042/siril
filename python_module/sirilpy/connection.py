@@ -4276,6 +4276,10 @@ class SirilInterface:
     def overlay_add_polygon(self, polygon: Polygon) -> Polygon:
         """
         Adds a user polygon to the Siril display overlay
+
+        With a layered image (FLIS) the coordinates are those of the active
+        layer, like the ones of its pixels and of the mask methods.
+
         Args:
             polygon: Polygon defining the polygon to be added
         Returns:
@@ -4425,6 +4429,9 @@ class SirilInterface:
         """
         Gets a single user polygon from the Siril overlay, specified by ID
 
+        With a layered image (FLIS) the coordinates are those of the active
+        layer, like the ones of its pixels and of the mask methods.
+
         Args:
             id: int specifying the polygon ID to be retrieved. The special ID -1 will
         retrieve the most recently added polygon.
@@ -4496,6 +4503,9 @@ class SirilInterface:
     def overlay_get_polygons_list(self) -> List['Polygon']:
         """
         Gets a List of all user polygons from the Siril overlay
+
+        With a layered image (FLIS) the coordinates are those of the active
+        layer, like the ones of its pixels and of the mask methods.
 
         Returns:
             List[Polygon]: the list of Polygon if some exist, None otherwise

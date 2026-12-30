@@ -720,6 +720,31 @@ static gboolean selection_in_layer(rectangle *sel) {
 	return flis_display_to_active_layer_rect(sel, sel, TRUE);
 }
 
+/* The polygons of the user are on the canvas like the selection.  @one, or if it
+ * is NULL all in @list, as serialized for a script. */
+static uint8_t *serialize_polygons_in_layer(const UserPolygon *one, GSList *list, size_t *size) {
+	gint ox, oy;
+	flis_active_layer_offset(&ox, &oy);
+	GSList single = { .data = (gpointer)one, .next = NULL };
+	GSList *moved = NULL;
+	for (GSList *l = one ? &single : list; l; l = l->next) {
+		const UserPolygon *p = l->data;
+		UserPolygon *copy = g_new(UserPolygon, 1);
+		*copy = *p;
+		copy->points = g_new(point, MAX(p->n_points, 1));
+		for (int i = 0; i < p->n_points; i++)
+			copy->points[i] = (point){ p->points[i].x - ox, p->points[i].y - oy };
+		moved = g_slist_append(moved, copy);
+	}
+	uint8_t *out = one ? serialize_polygon(moved->data, size) : serialize_polygon_list(moved, size);
+	for (GSList *l = moved; l; l = l->next) {
+		g_free(((UserPolygon *)l->data)->points);
+		g_free(l->data);
+	}
+	g_slist_free(moved);
+	return out;
+}
+
 void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 	/* These change something of the image without claiming the processing
 	 * thread, which can't be done while a dialog shows a preview. */
@@ -2863,7 +2888,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 					break;
 				}
 				size_t polygon_size;
-				uint8_t *serialized = serialize_polygon(polygon, &polygon_size);
+				uint8_t *serialized = serialize_polygons_in_layer(polygon, NULL, &polygon_size);
 				if (!serialized) {
 					siril_log_debug("Failed to serialize the user polygon with id %d\n", id);
 					const char* error_msg = _("Failed to serialize user polygon");
@@ -2890,7 +2915,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				const char* error_msg = _("No user polygons to serialize");
 				success = send_response(conn, STATUS_NONE, error_msg, strlen(error_msg));
 			} else {
-				uint8_t *serialized = serialize_polygon_list(polygons, &polygon_list_size);
+				uint8_t *serialized = serialize_polygons_in_layer(NULL, polygons, &polygon_list_size);
 				if (!serialized) {
 					siril_log_debug("Failed to serialize the user polygon list\n");
 					const char* error_msg = _("Failed to serialize user polygon list");
