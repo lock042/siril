@@ -136,6 +136,7 @@ siril-1.5.0
 * Removing a group with its layers is refused if there is no other layer, instead of keeping one of them
 * Fixed the history not showing the layers that were removed with their group
 * Fixed the background shown by its dialog sometimes staying in the image when a step of the history was edited meanwhile
+* Fixed the bit depth and the checksum chosen in the save dialog being ignored for layered images saved as standard FITS
 * FLIS files name the canvas size FLISSIZX and FLISSIZY and the blend modes PASS_THROUGH and LRGB_COLOR, as in the specification. Files with the former names are still read
 * Fixed FLIS files rearranged by other programs: images are found by their identifiers, keywords, table rows and extensions of other programs are kept, and what cannot be read is reported when opening the file and before saving over it
 * Fixed layer masks losing their depth in FLIS files, checksums missing for some of the images, false warnings of external changes after saving with another bit depth, and names longer than the file can store

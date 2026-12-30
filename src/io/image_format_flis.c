@@ -5827,7 +5827,12 @@ fits *flis_export_image_new(void) {
      * and the sample format that of the visible layer with the most precise. */
     const fits *base = ((flis_layer_t *)com.uniq->layers->data)->fit;
     copy_fits_metadata((fits *)base, flat);
-    flat->checksum    = base->checksum;
+    /* options of the save, which the active layer carries as a plain image does */
+    flat->checksum    = gfit->checksum;
+    if (!com.script) {
+        flat->keywords.lo = gfit->keywords.lo;
+        flat->keywords.hi = gfit->keywords.hi;
+    }
     const fits *precise = NULL;
     for (GSList *l = com.uniq->layers; l; l = l->next) {
         const flis_layer_t *lay = (const flis_layer_t *)l->data;
