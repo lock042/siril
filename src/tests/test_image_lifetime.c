@@ -58,7 +58,7 @@ static void setup(void) {
 	memset(&com, 0, sizeof(com));
 	com.max_thread = 1;
 	com.max_images = 1;
-	com.headless = TRUE;
+	com.headless = FALSE;
 	com.pref.ext = g_strdup(".fit");
 	com.pref.swap_dir = g_strdup(g_get_tmp_dir());
 	com.pref.nde_disk_dir = g_strdup(g_get_tmp_dir());
@@ -303,8 +303,10 @@ Test(image_lifetime, stacking_over_another_image) {
 	args->nb_images_to_stack = 3;
 	args->description = strdup("fake");
 	args->output_filename = "result.fit";
+	com.headless = TRUE;	/* there is no window to show the result in */
 	stack_function_handler(args);
 	bgnoise_await();
+	com.headless = FALSE;
 	cr_assert_eq(args->retval, ST_OK);
 
 	cr_expect_eq(com.uniq, before, "the main thread may be reading it");

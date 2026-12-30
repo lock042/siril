@@ -65,6 +65,7 @@ enum { PIXELS = SW * SH * sizeof(float), MASK = SW * SH };
 
 static void setup(void) {
 	session_begin(FALSE);
+	com.headless = TRUE;	/* waits for the replay of the linked duplicates; all images have layers */
 	write_start_image("below.fit", 3, 1);
 	write_start_image("a.fit", 0, 1);
 }

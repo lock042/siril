@@ -57,7 +57,7 @@ static void session_begin(gboolean script) {
 	g_free(com.pref.nde_disk_dir);
 	com.pref.nde_disk_dir = g_strdup(g_get_tmp_dir());
 	com.pref.nde_cache_mb = 256;
-	com.headless = TRUE;
+	com.headless = FALSE;
 	com.script = script;
 	com.max_thread = 2;
 	free(com.uniq);

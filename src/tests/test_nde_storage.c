@@ -96,7 +96,7 @@ static void start(void) {
 	g_free(com.pref.nde_disk_dir);
 	com.pref.nde_disk_dir = g_strdup(disk_dir);
 	nde_swapdir_reset_for_tests();
-	com.headless = TRUE;	/* no window, but undo works as in the window: */
+	com.headless = FALSE;	/* no window, but undo works as in the window: */
 	com.script = FALSE;
 	com.max_thread = 2;
 	com.pref.nde_cache_mb = 0;	/* no replay cache: it is not what is counted here */

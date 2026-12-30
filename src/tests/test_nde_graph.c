@@ -78,7 +78,7 @@ static int run_op(const op_descriptor *op, gpointer user, gboolean masked) {
 	args->max_threads = com.max_thread;
 	args->mem_ratio = -1.0f;
 	gboolean prev = com.headless;
-	com.headless = TRUE;
+	com.headless = FALSE;
 	int rc = GPOINTER_TO_INT(generic_image_worker(args));
 	com.headless = prev;
 	return rc;
@@ -91,7 +91,7 @@ static int run_mask_op(const op_descriptor *op, gpointer user) {
 	args->user = user;
 	args->max_threads = com.max_thread;
 	gboolean prev = com.headless;
-	com.headless = TRUE;
+	com.headless = FALSE;
 	int rc = GPOINTER_TO_INT(generic_mask_worker(args));
 	com.headless = prev;
 	return rc;

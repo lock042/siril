@@ -333,7 +333,7 @@ static int apply_op_real(const op_descriptor *op, gpointer user_heap) {
 	args->mem_ratio = -1.0f;          /* skip the memory check in the harness */
 	args->verbose = FALSE;
 	gboolean prev_headless = com.headless;
-	com.headless = TRUE;              /* worker owns + frees args */
+	com.headless = FALSE;             /* worker owns + frees args */
 	int rc = GPOINTER_TO_INT(generic_image_worker(args));
 	com.headless = prev_headless;
 	return rc;
@@ -2951,7 +2951,7 @@ static int apply_op_masked(const op_descriptor *op, gpointer user_heap) {
 	args->max_threads = com.max_thread;
 	args->mem_ratio = -1.0f;
 	gboolean prev = com.headless;
-	com.headless = TRUE;
+	com.headless = FALSE;
 	int rc = GPOINTER_TO_INT(generic_image_worker(args));
 	com.headless = prev;
 	return rc;
@@ -3718,7 +3718,7 @@ static int apply_mask_op(const op_descriptor *op, gpointer user_heap) {
 	args->mask_creation = (op->flags & OP_MASK_FROM_IMAGE) != 0;
 	args->max_threads = 1;
 	gboolean prev = com.headless;
-	com.headless = TRUE;
+	com.headless = FALSE;
 	int rc = GPOINTER_TO_INT(generic_mask_worker(args));
 	com.headless = prev;
 	return rc;
@@ -4777,7 +4777,7 @@ Test(nde_replay, deposit_rule_in_the_replay) {
 Test(nde_replay, closing_a_plain_image_releases_every_snapshot) {
 	com.pref.nde_cache_mb = 256;
 	com.script = FALSE;     /* undo entries too */
-	com.headless = TRUE;
+	com.headless = FALSE;
 	fits *f = flis_test_make_mono_fits(16, 12, 0.f);
 	fill_mono_gradient(f);
 	gfit = f;
@@ -4799,7 +4799,7 @@ Test(nde_replay, closing_a_plain_image_releases_every_snapshot) {
 Test(nde_replay, closing_a_flis_releases_every_snapshot) {
 	com.pref.nde_cache_mb = 256;
 	com.script = FALSE;
-	com.headless = TRUE;
+	com.headless = FALSE;
 	fits *a = flis_test_make_mono_fits(16, 12, 0.f);
 	fill_mono_gradient(a);
 	flis_layer_t *la = flis_test_add_layer(a, "A");
