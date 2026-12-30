@@ -18044,8 +18044,8 @@ int process_flis_group_list(int nb) {
 	return CMD_OK;
 }
 
-/* The parameters without recorded data, such as a PSF or a colour profile, which
- * can take a million characters */
+/* The parameters without the colour profiles in them, which can take a million
+ * characters.  All else is complete: flis_amend needs it so. */
 static gchar *params_to_show(const char *params) {
 	const size_t max_shown = 1024;
 	GString *s = g_string_new(NULL);
@@ -18056,7 +18056,7 @@ static gchar *params_to_show(const char *params) {
 		const char *value = memchr(p, '=', end - p);
 		if (s->len)
 			g_string_append_c(s, ';');
-		if (value && (size_t)(end - value) > max_shown) {
+		if (value && g_str_has_prefix(value, "=blob:") && (size_t)(end - value) > max_shown) {
 			g_string_append_len(s, p, value + 1 - p);
 			g_string_append_printf(s, _("(%zu characters)"), (size_t)(end - value - 1));
 		} else {
