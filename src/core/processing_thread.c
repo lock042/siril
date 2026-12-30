@@ -130,6 +130,9 @@ static gint job_active_flag = 0;
 /* Operations of the user that have ended, but not yet in the GTK main thread:
  * what they still have to do there is about the layer that was active. */
 static gint ends_pending = 0;
+/* Commands that are being carried out, by any thread, and those of this thread */
+static gint commands_running = 0;
+static GPrivate commands_tls = G_PRIVATE_INIT(NULL);
 /* Jobs started and claims of scripts so far, see processing_use_count() */
 static gint use_count = 0;
 
@@ -684,6 +687,16 @@ gboolean processing_is_job_active(void) {
     return g_atomic_int_get(&job_active_flag) != 0;
 }
 
+void processing_command_begin(void) {
+    g_private_set(&commands_tls, GINT_TO_POINTER(GPOINTER_TO_INT(g_private_get(&commands_tls)) + 1));
+    g_atomic_int_inc(&commands_running);
+}
+
+void processing_command_end(void) {
+    g_private_set(&commands_tls, GINT_TO_POINTER(GPOINTER_TO_INT(g_private_get(&commands_tls)) - 1));
+    g_atomic_int_add(&commands_running, -1);
+}
+
 gboolean processing_is_used_by_another(void) {
     if (processing_in_worker_thread())
         return FALSE;
@@ -695,6 +708,7 @@ gboolean processing_is_used_by_another(void) {
     if (own)
         return FALSE;
     return owner != SLOT_FREE || processing_is_job_active() || g_atomic_int_get(&ends_pending)
+        || g_atomic_int_get(&commands_running) > GPOINTER_TO_INT(g_private_get(&commands_tls))
         || (com.script && processing_script_kind() != COMMAND_SCRIPT);
 }
 

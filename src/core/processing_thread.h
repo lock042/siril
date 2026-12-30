@@ -107,6 +107,9 @@ gboolean processing_is_job_active (void);
  * or has not ended in the GTK main thread yet, another script has claimed the
  * thread, or a .ssf script runs, also between two of its commands. */
 gboolean processing_is_used_by_another (void);
+/* Around a command: it looks at the image before its operation starts */
+void     processing_command_begin (void);
+void     processing_command_end (void);
 /* Changes each time a job starts or a script claims the thread: compared with what
  * it was before, it tells whether that happened meanwhile. */
 gint     processing_use_count (void);

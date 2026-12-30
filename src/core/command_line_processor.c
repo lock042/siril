@@ -287,9 +287,13 @@ int execute_command(int wordnb) {
 		}
 	}
 
-	/* the other commands are refused, or wait, when they submit their job */
-	if (command_changes_image_itself(commands[i].name) &&
-			(!processing_wait_for_other_script() || processing_script_refuses(commands[i].name)))
+	/* before anything is read from the image: the script that has claimed the
+	 * thread can still change it, or select another layer */
+	if ((command_changes_image_itself(commands[i].name) || (commands[i].prerequires & (REQ_CMD_SINGLE_IMAGE | REQ_CMD_SEQUENCE | REQ_CMD_NO_THREAD))) &&
+			!processing_wait_for_other_script())
+		return CMD_GENERIC_ERROR;
+	/* the other commands are refused when they submit their job */
+	if (command_changes_image_itself(commands[i].name) && processing_script_refuses(commands[i].name))
 		return CMD_GENERIC_ERROR;
 
 	/* a script that runs again for the history has the pixels of a step in the
@@ -341,7 +345,9 @@ int execute_command(int wordnb) {
 		/* what a script did until now is saved, or comes before this */
 		nde_script_step_close();
 	}
+	processing_command_begin();
 	int retval = commands[i].process(wordnb);
+	processing_command_end();
 	if (takes_preview_out)
 		gui_iface.preview_op_end(!g_str_has_prefix(commands[i].name, "save"));
 	if (retval & CMD_NOTIFY_GFIT_MODIFIED) {
