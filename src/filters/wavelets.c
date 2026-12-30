@@ -309,7 +309,7 @@ gpointer wavelet_transform_worker(gpointer p) {
 		wavelet_session_release();
 	else
 		siril_log_message(_("Wavelet decomposition computed (%d plans)\n"), args->Nbr_Plan);
-	gfit_reader_unlock(fit);
+	g_rw_lock_reader_unlock(&fit->rwlock);
 
 	/* The .wave files are now written and gfit is unlocked. Hand off to the
 	 * caller's completion idle (the GUI re-enables its widgets there), also on

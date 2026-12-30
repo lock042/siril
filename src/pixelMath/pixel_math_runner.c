@@ -270,13 +270,13 @@ gpointer apply_pixel_math_operation(gpointer p) {
 	 * Headless mode is excluded: the Python module does not run headless, and
 	 * memcpy(gfit, args->fit, sizeof(fits)) in the headless path below would
 	 * overwrite gfit->rwlock while it is held. */
-	gboolean rwlocked = FALSE;
+	fits *locked_fit = NULL;
 	if (!com.headless) {
 		/* Quiesce the lazy-tile materialise pool before gfit's writer
 		 * lock (writer-starvation protocol, gui_iface_impl.c). */
 		gui_iface.set_suppress_redraws(TRUE);
-		g_rw_lock_writer_lock(&gfit->rwlock);
-		rwlocked = TRUE;
+		locked_fit = gfit;
+		g_rw_lock_writer_lock(&locked_fit->rwlock);
 	}
 
 	if (args->single_rgb && args->fit->naxes[2] > 1) {
@@ -509,8 +509,8 @@ failure:
 		} else {
 			clearfits(args->fit);
 		}
-		if (rwlocked) {
-			g_rw_lock_writer_unlock(&gfit->rwlock);
+		if (locked_fit) {
+			g_rw_lock_writer_unlock(&locked_fit->rwlock);
 			gui_iface.set_suppress_redraws(FALSE);
 		}
 		if (!failed)

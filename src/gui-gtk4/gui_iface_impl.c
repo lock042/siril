@@ -250,7 +250,8 @@ static void impl_on_stack_complete(void) {
 	 * already have the pool churning reader-locked tile fills, which would
 	 * starve this writer (writer-starvation protocol, counting suppression). */
 	impl_set_suppress_redraws(TRUE);
-	g_rw_lock_writer_lock(&gfit->rwlock);
+	fits *locked_fit = gfit;
+	g_rw_lock_writer_lock(&locked_fit->rwlock);
 	display_filename();
 	gui_function(set_precision_switch, NULL);
 	set_cutoff_sliders_max_values();
@@ -265,7 +266,7 @@ static void impl_on_stack_complete(void) {
 	init_layers_hi_and_lo_values(MIPSLOHI);
 	gfit->keywords.hi = gui.hi;
 	gfit->keywords.lo = gui.lo;
-	g_rw_lock_writer_unlock(&gfit->rwlock);
+	g_rw_lock_writer_unlock(&locked_fit->rwlock);
 	impl_set_suppress_redraws(FALSE);
 	gfit_modified_update_gui();
 	set_display_mode();

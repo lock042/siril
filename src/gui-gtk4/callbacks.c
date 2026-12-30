@@ -1508,9 +1508,10 @@ static void convert_precision(int bits) {
 		undo_storage_refused(summary);
 	} else {
 		gui_iface.set_suppress_redraws(TRUE);
-		g_rw_lock_writer_lock(&gfit->rwlock);
+		fits *locked_fit = gfit;
+		g_rw_lock_writer_lock(&locked_fit->rwlock);
 		changed = !change_precision(gfit, bits);
-		g_rw_lock_writer_unlock(&gfit->rwlock);
+		g_rw_lock_writer_unlock(&locked_fit->rwlock);
 		gui_iface.set_suppress_redraws(FALSE);
 	}
 	if (changed) {

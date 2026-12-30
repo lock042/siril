@@ -1614,10 +1614,11 @@ int undo_display_data(int dir) {
 			nde_follow_undo(followers);
 			undo_free_item(top);	/* the duplicates may use its stored pixels */
 			gui_iface.set_suppress_redraws(FALSE);
-			g_rw_lock_reader_lock(&gfit->rwlock);   // But still need reader lock
+			fits *locked_fit = gfit;
+			g_rw_lock_reader_lock(&locked_fit->rwlock);   // But still need reader lock
 			gui_iface.update_histogram();
 			gui_iface.on_channel_count_changed(); // These 2 lines account for possible change from mono to RGB
-			g_rw_lock_reader_unlock(&gfit->rwlock);
+			g_rw_lock_reader_unlock(&locked_fit->rwlock);
 			gui_iface.curves_reset_after_undo();    // takes the reader lock
 			gui_iface.update_menu_state();
 			gui_iface.reset_display_transform();
@@ -1632,9 +1633,10 @@ int undo_display_data(int dir) {
 			gui_iface.redraw_mask_idle(FALSE);
 			gui_iface.update_mask_enable(gfit->mask_active);
 			gui_iface.preview_op_end(TRUE);
-			g_rw_lock_reader_lock(&gfit->rwlock);
+			locked_fit = gfit;
+			g_rw_lock_reader_lock(&locked_fit->rwlock);
 			update_fits_header(gfit);
-			g_rw_lock_reader_unlock(&gfit->rwlock);
+			g_rw_lock_reader_unlock(&locked_fit->rwlock);
 			/* FLIS panel + canvas-properties dialog snapshot layer
 			 * geometry on draw; an undo that restored layer positions
 			 * or dims needs them to repaint. */
@@ -1739,9 +1741,10 @@ int undo_display_data(int dir) {
 			nde_follow_undo(followers);
 			undo_free_item(top);
 			gui_iface.set_suppress_redraws(FALSE);
-			g_rw_lock_reader_lock(&gfit->rwlock);   // But still need reader lock
+			fits *locked_fit = gfit;
+			g_rw_lock_reader_lock(&locked_fit->rwlock);   // But still need reader lock
 			gui_iface.update_histogram();
-			g_rw_lock_reader_unlock(&gfit->rwlock);
+			g_rw_lock_reader_unlock(&locked_fit->rwlock);
 			gui_iface.curves_reset_after_undo();    // takes the reader lock
 			gui_iface.update_menu_state();
 			refresh_annotations(TRUE);
@@ -1757,9 +1760,10 @@ int undo_display_data(int dir) {
 			gui_iface.redraw_mask_idle(FALSE);
 			gui_iface.update_mask_enable(gfit->mask_active);
 			gui_iface.preview_op_end(TRUE);
-			g_rw_lock_reader_lock(&gfit->rwlock);
+			locked_fit = gfit;
+			g_rw_lock_reader_lock(&locked_fit->rwlock);
 			update_fits_header(gfit);
-			g_rw_lock_reader_unlock(&gfit->rwlock);
+			g_rw_lock_reader_unlock(&locked_fit->rwlock);
 			/* See UNDO case — mirror the notification so the FLIS panel
 			 * and canvas dialog repaint after a redo. */
 			gui_iface.flis_gui_update();
@@ -2440,10 +2444,11 @@ static gboolean show_state_put_back(gpointer p) {
 	if (!single_image_is_loaded())
 		return FALSE;
 	gui_iface.invalidate_histogram();
-	g_rw_lock_reader_lock(&gfit->rwlock);
+	fits *locked_fit = gfit;
+	g_rw_lock_reader_lock(&locked_fit->rwlock);
 	gui_iface.update_histogram();
 	gui_iface.on_channel_count_changed();
-	g_rw_lock_reader_unlock(&gfit->rwlock);
+	g_rw_lock_reader_unlock(&locked_fit->rwlock);
 	refresh_annotations(TRUE);
 	gui_iface.update_icc_status_icon(NULL, current_image_color_managed());
 	gui_iface.reset_display_transform();

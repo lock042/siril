@@ -519,7 +519,8 @@ int remixer() {
 	/* screen() replaces the buffer of a 16-bit result, that the display may be
 	 * reading */
 	gui_iface.set_suppress_redraws(TRUE);
-	g_rw_lock_writer_lock(&gfit->rwlock);
+	fits *locked_fit = gfit;
+	g_rw_lock_writer_lock(&locked_fit->rwlock);
 	if (left_loaded && right_loaded) {
 		if (gfit->naxes[2] == 1 && gfit->type == fit_left_calc.type)
 			combine_mono();
@@ -528,7 +529,7 @@ int remixer() {
 	} else {
 		copy_side_to_result(left_loaded ? &fit_left_calc : &fit_right_calc);
 	}
-	g_rw_lock_writer_unlock(&gfit->rwlock);
+	g_rw_lock_writer_unlock(&locked_fit->rwlock);
 	gui_iface.set_suppress_redraws(FALSE);
 
 	notify_gfit_data_modified();

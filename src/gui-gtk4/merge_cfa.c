@@ -363,7 +363,8 @@ static gboolean merge_cfa_img_idle(gpointer p) {
 	struct merge_cfa_img_data *data = (struct merge_cfa_img_data *)p;
 	stop_processing_thread();
 	if (data->success) {
-		g_rw_lock_reader_lock(&gfit->rwlock);
+		fits *locked_fit = gfit;
+		g_rw_lock_reader_lock(&locked_fit->rwlock);
 		gui_function(open_single_image_from_gfit, NULL);
 		initialize_display_mode();
 		update_zoom_label();
@@ -371,7 +372,7 @@ static gboolean merge_cfa_img_idle(gpointer p) {
 		gui_function(set_precision_switch, NULL);
 		sliders_mode_set_state(gui.sliders);
 		set_cutoff_sliders_max_values();
-		g_rw_lock_reader_unlock(&gfit->rwlock);
+		g_rw_lock_reader_unlock(&locked_fit->rwlock);
 		set_cutoff_sliders_values();
 		set_display_mode();
 		redraw(REDRAW_ALL);
@@ -421,14 +422,15 @@ static gpointer merge_cfa_img_worker(gpointer p) {
 	 * release. */
 	gui_iface.set_suppress_redraws(TRUE);
 	close_single_image();
-	g_rw_lock_writer_lock(&gfit->rwlock);
+	fits *locked_fit = gfit;
+	g_rw_lock_writer_lock(&locked_fit->rwlock);
 	copyfits(out, gfit, CP_ALLOC | CP_COPYA | CP_FORMAT, -1);
 	copy_fits_metadata(out, gfit);
 	update_sampling_information(gfit, 0.5f);
 	update_bayer_pattern_information(gfit, data->pattern);
 	free_wcs(gfit);
 	update_fits_header(gfit);
-	g_rw_lock_writer_unlock(&gfit->rwlock);
+	g_rw_lock_writer_unlock(&locked_fit->rwlock);
 	gui_iface.set_suppress_redraws(FALSE);
 	clearfits(out);
 	free(out);

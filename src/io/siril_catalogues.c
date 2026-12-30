@@ -1260,7 +1260,7 @@ gpointer conesearch_worker(gpointer p) {
 	double stardiam = 0.0;
 	gboolean hide_display_tag = FALSE;
 	gboolean free_dx = TRUE;
-	gboolean rwlocked = FALSE;
+	fits *locked_fit = NULL;
 
 	// Check initial args
 	if (!siril_cat) {
@@ -1291,8 +1291,8 @@ gpointer conesearch_worker(gpointer p) {
 
 	// Project using WCS
 	if (args->fit == gfit) {
-		g_rw_lock_reader_lock(&gfit->rwlock);
-		rwlocked = TRUE;
+		locked_fit = args->fit;
+		g_rw_lock_reader_lock(&locked_fit->rwlock);
 	}
 	if (siril_catalog_project_with_WCS(siril_cat, args->fit, TRUE, TRUE)) {
 		if (siril_cat->projected == CAT_PROJ_WCS)
@@ -1527,8 +1527,8 @@ gpointer conesearch_worker(gpointer p) {
 
 exit_conesearch:
 	{
-		if (rwlocked)
-			g_rw_lock_reader_unlock(&gfit->rwlock);
+		if (locked_fit)
+			g_rw_lock_reader_unlock(&locked_fit->rwlock);
 		gboolean go_idle = args->has_GUI;
 		if ((retval || !args->has_GUI) && temp_cat) {
 			siril_catalog_free(temp_cat);

@@ -1455,10 +1455,10 @@ gpointer findstar_worker(gpointer p) {
 	 * only — never the composite.  The caller passes gfit which the data
 	 * model guarantees IS the active layer's fit, so the contract is met by
 	 * construction.  Log it once per run so the behaviour is visible. */
-	if (args->im.fit == gfit && is_current_image_flis()) {
-		flis_layer_t *active = flis_active_layer();
+	const flis_layer_t *layer = is_current_image_flis() ? flis_layer_get_by_fit(args->im.fit) : NULL;
+	if (layer) {
 		siril_log_info(_("FLIS: star detection running on active layer '%s'\n"),
-		               (active && active->layer_name) ? active->layer_name : "?");
+		               layer->layer_name ? layer->layer_name : "?");
 	}
 	if (fit_is_cfa(args->im.fit)) {
 		green_fit = calloc(1, sizeof(fits));

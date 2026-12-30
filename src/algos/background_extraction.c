@@ -1411,7 +1411,7 @@ int generate_background_samples(int nb_of_samples, double tolerance, gboolean ra
 	}
 	if (!com.grad_samples) {
 		siril_log_error(_("Failed to generate background samples for image: %s\n"), err ? _(err) : _("unknown error"));
-		gfit_reader_unlock(fit);
+		g_rw_lock_reader_unlock(&fit->rwlock);
 		g_mutex_unlock(&bgsamples_mutex);
 		return 1;
 	}
@@ -1420,7 +1420,7 @@ int generate_background_samples(int nb_of_samples, double tolerance, gboolean ra
 		/* If RGB we need to update all local median, not only the first one */
 		com.grad_samples = update_median_samples(com.grad_samples, fit);
 	}
-	gfit_reader_unlock(fit);
+	g_rw_lock_reader_unlock(&fit->rwlock);
 	g_mutex_unlock(&bgsamples_mutex);
 	return 0;
 }

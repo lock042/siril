@@ -1800,10 +1800,11 @@ static void paint_mpp_ref_frame_into_gfit(const int32_t *src, int rows, int cols
 	/* The image displayed so far may be a stacking result made a FLIS, whose
 	 * layers the display must have finished with */
 	gui_iface.drain_tile_workers();
-	g_rw_lock_writer_lock(&gfit->rwlock);
+	fits *locked_fit = gfit;
+	g_rw_lock_writer_lock(&locked_fit->rwlock);
 	clearfits(gfit);
 	memcpy(gfit, &ref_fits, offsetof(fits, rwlock));
-	g_rw_lock_writer_unlock(&gfit->rwlock);
+	g_rw_lock_writer_unlock(&locked_fit->rwlock);
 	reset_current_single();
 	gui_iface.set_suppress_redraws(FALSE);
 

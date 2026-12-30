@@ -138,7 +138,8 @@ gpointer stack_function_handler(gpointer p) {
 		 * display the pool's back-to-back reader-locked tile fills starve
 		 * this writer indefinitely (counting suppression, gui_iface_impl). */
 		gui_iface.set_suppress_redraws(TRUE);
-		g_rw_lock_writer_lock(&gfit->rwlock);
+		fits *locked_fit = gfit;
+		g_rw_lock_writer_lock(&locked_fit->rwlock);
 		clearfits(gfit);
 		memcpy(gfit, &args->result, offsetof(fits, rwlock));
 		/* Set com.seq.current before icc_auto_assign so that any
@@ -255,7 +256,7 @@ gpointer stack_function_handler(gpointer p) {
 				}
 			}
 		}
-		g_rw_lock_writer_unlock(&gfit->rwlock);
+		g_rw_lock_writer_unlock(&locked_fit->rwlock);
 		gui_iface.set_suppress_redraws(FALSE);
 		/* notify_gfit_data_modified must run with the writer lock released:
 		 * it reaches the display remap, which takes gfit's rwlock as a

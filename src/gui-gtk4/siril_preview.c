@@ -207,7 +207,8 @@ void siril_preview_set_unrecorded(fits *original) {
 static gboolean restore_unrecorded_base(void) {
 	gboolean done = FALSE;
 	gui_iface.set_suppress_redraws(TRUE);
-	g_rw_lock_writer_lock(&gfit->rwlock);
+	fits *locked_fit = gfit;
+	g_rw_lock_writer_lock(&locked_fit->rwlock);
 	g_mutex_lock(&backup_mutex);
 	fits *base = recorded_image();
 	if (base && base->rx == gfit->rx && base->ry == gfit->ry
@@ -217,7 +218,7 @@ static gboolean restore_unrecorded_base(void) {
 		preview_diff = PREVIEW_DIFF_UNKNOWN;
 	}
 	g_mutex_unlock(&backup_mutex);
-	g_rw_lock_writer_unlock(&gfit->rwlock);
+	g_rw_lock_writer_unlock(&locked_fit->rwlock);
 	gui_iface.set_suppress_redraws(FALSE);
 	return done;
 }
@@ -405,13 +406,17 @@ void siril_preview_commit_end(void) {
 	g_rec_mutex_unlock(&op_mutex);
 }
 
+/* the image that siril_preview_write_begin() has locked, op_mutex is held */
+static fits *write_locked = NULL;
+
 gboolean siril_preview_write_begin(void) {
 	g_rec_mutex_lock(&op_mutex);
 	if (!g_atomic_int_get(&ops_running) && !g_atomic_int_get(&backup_is_stale)
 			&& !g_atomic_int_get(&image_was_changed)) {
 		/* in the order of restore_backup() */
 		gui_iface.set_suppress_redraws(TRUE);
-		g_rw_lock_writer_lock(&gfit->rwlock);
+		write_locked = gfit;
+		g_rw_lock_writer_lock(&write_locked->rwlock);
 		return TRUE;
 	}
 	g_atomic_int_set(&preview_was_taken_out, 1);
@@ -422,7 +427,7 @@ gboolean siril_preview_write_begin(void) {
 void siril_preview_write_end(gboolean is_base) {
 	if (!is_base)
 		preview_note_gfit_change(NULL);
-	g_rw_lock_writer_unlock(&gfit->rwlock);
+	g_rw_lock_writer_unlock(&write_locked->rwlock);
 	gui_iface.set_suppress_redraws(FALSE);
 	if (is_base)
 		copy_gfit_to_backup();
@@ -705,7 +710,8 @@ static int restore_backup(gboolean with_icc) {
 	/* Counting suppression (gui_iface_impl.c): safe to bracket even when an
 	 * outer section (generic worker swap path) already suppressed. */
 	gui_iface.set_suppress_redraws(TRUE);
-	g_rw_lock_writer_lock(&gfit->rwlock);
+	fits *locked_fit = gfit;
+	g_rw_lock_writer_lock(&locked_fit->rwlock);
 	g_mutex_lock(&backup_mutex);
 	if (!gfit->data && !gfit->fdata)
 		retval = 1;
@@ -757,7 +763,7 @@ static int restore_backup(gboolean with_icc) {
 	}
 	preview_diff = retval ? PREVIEW_DIFF_UNKNOWN : PREVIEW_DIFF_NONE;
 	g_mutex_unlock(&backup_mutex);
-	g_rw_lock_writer_unlock(&gfit->rwlock);
+	g_rw_lock_writer_unlock(&locked_fit->rwlock);
 	gui_iface.set_suppress_redraws(FALSE);
 	return retval;
 }

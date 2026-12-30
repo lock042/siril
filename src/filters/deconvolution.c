@@ -677,11 +677,12 @@ static float *varying_kernel_from_stars(estk_data *args, int channels, psf_field
 		fits *image = gui_iface.get_preop_gfit();
 		if (!image)
 			return NULL;
-		if (image == gfit)
-			g_rw_lock_reader_lock(&gfit->rwlock);
+		const gboolean locked = image == gfit;
+		if (locked)
+			g_rw_lock_reader_lock(&image->rwlock);
 		const int error = copyfits(image, &copy, CP_ALLOC | CP_FORMAT | CP_COPYA, -1);
-		if (image == gfit)
-			g_rw_lock_reader_unlock(&gfit->rwlock);
+		if (locked)
+			g_rw_lock_reader_unlock(&image->rwlock);
 		whole.fdata = error ? NULL : copy_pixels(&copy);
 		if (!whole.fdata) {
 			clearfits(&copy);

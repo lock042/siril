@@ -586,12 +586,13 @@ int seq_check_basic_data(sequence *seq, gboolean load_ref_into_gfit) {
 		int image_to_load = open_refimage(seq, &opened);
 		if (image_to_load == -1)
 			return -1;
-		fits tmpfit = { 0 }, *fit;
+		fits tmpfit = { 0 }, *fit, *locked_fit = NULL;
 
 		if (load_ref_into_gfit) {
 			/* as in set_seq() */
 			gui_iface.set_suppress_redraws(TRUE);
-			g_rw_lock_writer_lock(&gfit->rwlock);
+			locked_fit = gfit;
+			g_rw_lock_writer_lock(&locked_fit->rwlock);
 			clearfits(gfit);
 			fit = gfit;
 		} else {
@@ -601,7 +602,7 @@ int seq_check_basic_data(sequence *seq, gboolean load_ref_into_gfit) {
 
 		if (load_ref_into_gfit) {
 			int retval = read_frame(seq, image_to_load, fit, FALSE, -1, opened);
-			g_rw_lock_writer_unlock(&gfit->rwlock);
+			g_rw_lock_writer_unlock(&locked_fit->rwlock);
 			gui_iface.set_suppress_redraws(FALSE);
 			if (retval) {
 				fprintf(stderr, "could not load first image from sequence\n");
@@ -729,16 +730,17 @@ gboolean set_seq(gpointer user_data){
 		/* Quiesce the materialise pool before the writer lock
 		 * (writer-starvation protocol, gui_iface_impl.c). */
 		gui_iface.set_suppress_redraws(TRUE);
-		g_rw_lock_writer_lock(&gfit->rwlock);
+		fits *locked_fit = gfit;
+		g_rw_lock_writer_lock(&locked_fit->rwlock);
 		if (read_frame(seq, image_to_load, gfit, FALSE, -1, opened)) {
-			g_rw_lock_writer_unlock(&gfit->rwlock);
+			g_rw_lock_writer_unlock(&locked_fit->rwlock);
 			gui_iface.set_suppress_redraws(FALSE);
 			siril_log_error(_("could not load reference image from sequence\n"));
 			free_sequence(seq, TRUE);
 			return TRUE;
 		}
 		seq->current = image_to_load;
-		g_rw_lock_writer_unlock(&gfit->rwlock);
+		g_rw_lock_writer_unlock(&locked_fit->rwlock);
 		gui_iface.set_suppress_redraws(FALSE);
 	}
 	if (seq->type == SEQ_SER)
@@ -834,7 +836,8 @@ int seq_load_image(sequence *seq, int index, gboolean load_it) {
 	/* Redraws are also suppressed to quiesce the materialise pool before the
 	 * writer lock: with a large frame on display its reader-locked tile fills
 	 * would starve this writer (writer-starvation protocol, gui_iface_impl.c). */
-	g_rw_lock_writer_lock(&gfit->rwlock);
+	fits *locked_fit = gfit;
+	g_rw_lock_writer_lock(&locked_fit->rwlock);
 	clearfits(gfit);
 	if (seq->current == SCALED_IMAGE) {
 		gfit->rx = seq->rx;
@@ -845,12 +848,12 @@ int seq_load_image(sequence *seq, int index, gboolean load_it) {
 	if (load_it && !com.script) {
 		gui_iface.set_busy(TRUE);
 		if (read_frame(seq, index, gfit, FALSE, -1, opened)) {
-			g_rw_lock_writer_unlock(&gfit->rwlock);
+			g_rw_lock_writer_unlock(&locked_fit->rwlock);
 			gui_iface.set_suppress_redraws(FALSE);
 			gui_iface.set_busy(FALSE);
 			return 1;
 		}
-		g_rw_lock_writer_unlock(&gfit->rwlock);
+		g_rw_lock_writer_unlock(&locked_fit->rwlock);
 		gui_iface.set_suppress_redraws(FALSE);
 		set_fwhm_star_as_star_list(seq);// display the fwhm star if possible
 
@@ -897,7 +900,7 @@ int seq_load_image(sequence *seq, int index, gboolean load_it) {
 		gui_iface.reset_3stars_gui();
 	} else {
 		/* clearfits was done above; if we're not loading, release the lock now */
-		g_rw_lock_writer_unlock(&gfit->rwlock);
+		g_rw_lock_writer_unlock(&locked_fit->rwlock);
 		gui_iface.set_suppress_redraws(FALSE);
 	}
 

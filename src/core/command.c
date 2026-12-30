@@ -1113,14 +1113,15 @@ static gpointer rebayer_cmd_worker(gpointer p) {
 	 * release. */
 	gui_iface.set_suppress_redraws(TRUE);
 	close_single_image();
-	g_rw_lock_writer_lock(&gfit->rwlock);
+	fits *locked_fit = gfit;
+	g_rw_lock_writer_lock(&locked_fit->rwlock);
 	copyfits(out, gfit, CP_ALLOC | CP_COPYA | CP_FORMAT, -1);
 	copy_fits_metadata(out, gfit);
 	update_sampling_information(gfit, 0.5f);
 	update_bayer_pattern_information(gfit, data->pattern);
 	free_wcs(gfit);
 	update_fits_header(gfit);
-	g_rw_lock_writer_unlock(&gfit->rwlock);
+	g_rw_lock_writer_unlock(&locked_fit->rwlock);
 	gui_iface.set_suppress_redraws(FALSE);
 	clearfits(out);
 	free(out);

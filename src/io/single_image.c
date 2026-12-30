@@ -207,9 +207,10 @@ static gboolean free_image_data_idle(gpointer user_data) {
 	 *
 	 * Keep this BELOW on_image_closed(): free_image_data_gui() may read gfit, so
 	 * taking the writer lock first would deadlock. */
-	g_rw_lock_writer_lock(&gfit->rwlock);
+	fits *locked_fit = gfit;
+	g_rw_lock_writer_lock(&locked_fit->rwlock);
 	clearfits(gfit);
-	g_rw_lock_writer_unlock(&gfit->rwlock);
+	g_rw_lock_writer_unlock(&locked_fit->rwlock);
 	gui_iface.set_suppress_redraws(FALSE);
 	siril_log_debug("free_image_data() complete\n");
 	return FALSE;
@@ -303,9 +304,10 @@ int read_single_image(const char *filename, fits *dest, char **realname_out,
 gboolean end_open_single_image(gpointer arg) {
 	com.icc.srgb_hint = FALSE;
 	if (!com.headless) {
-		g_rw_lock_reader_lock(&gfit->rwlock);
+		fits *locked_fit = gfit;
+		g_rw_lock_reader_lock(&locked_fit->rwlock);
 		gui_iface.on_image_loaded();
-		g_rw_lock_reader_unlock(&gfit->rwlock);
+		g_rw_lock_reader_unlock(&locked_fit->rwlock);
 	}
 	return FALSE;
 }
@@ -527,9 +529,10 @@ fits *read_new_single_image(const char *filename, char **realname_out, int *retv
  * further locks — matching generic_image_worker()'s install window. */
 static gboolean swap_into_gfit_idle(gpointer src) {
 	gui_iface.set_suppress_redraws(TRUE);
-	g_rw_lock_writer_lock(&gfit->rwlock);
+	fits *locked_fit = gfit;
+	g_rw_lock_writer_lock(&locked_fit->rwlock);
 	fits_swap_all_except_rwlock(gfit, src);
-	g_rw_lock_writer_unlock(&gfit->rwlock);
+	g_rw_lock_writer_unlock(&locked_fit->rwlock);
 	gui_iface.set_suppress_redraws(FALSE);
 	return FALSE;
 }
