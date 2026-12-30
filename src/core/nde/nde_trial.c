@@ -64,6 +64,7 @@ struct nde_trial {
 	GArray     *live;       /* struct live_mask */
 	GHashTable *made;       /* checksum of a mask in @after -> guint64* state */
 	GArray     *stale_items;    /* gint */
+	gboolean    image_is_canvas;    /* before the edit, see lone_image() */
 };
 
 /* The edit that is running; used by its thread only */
@@ -97,6 +98,15 @@ static gint position_of(const struct history *h, gint64 record_id) {
 	return -1;
 }
 
+/* The layer of a document that is one image filling its canvas, or NULL */
+static const flis_layer_t *lone_image(void) {
+	if (!is_current_image_flis() || !com.uniq || !com.uniq->layers || com.uniq->layers->next)
+		return NULL;
+	const flis_layer_t *lay = com.uniq->layers->data;
+	return lay->fit && !lay->position_x && !lay->position_y && lay->fit->rx == com.uniq->canvas_w
+			&& lay->fit->ry == com.uniq->canvas_h ? lay : NULL;
+}
+
 nde_trial *nde_trial_new(gint item_id) {
 	nde_trial *t = g_new0(nde_trial, 1);
 	t->item_id = item_id;
@@ -105,6 +115,7 @@ nde_trial *nde_trial_new(gint item_id) {
 	t->live = g_array_new(FALSE, TRUE, sizeof(struct live_mask));
 	t->made = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	t->stale_items = g_array_new(FALSE, FALSE, sizeof(gint));
+	t->image_is_canvas = lone_image() != NULL;
 	return t;
 }
 
@@ -719,9 +730,28 @@ gboolean nde_trial_changes_scale(gint item_id) {
 			       geometry_sum(&current->after, item_id, current->after.log->len));
 }
 
+static void set_canvas(gint w, gint h) {
+	if (w <= 0 || h <= 0 || (com.uniq->canvas_w == (guint)w && com.uniq->canvas_h == (guint)h))
+		return;
+	com.uniq->canvas_w = (guint)w;
+	com.uniq->canvas_h = (guint)h;
+	gui_iface.flis_invalidate_composite();
+	siril_log_message(_("Canvas resized to %dx%d, as the changed history gives it\n"), w, h);
+}
+
 void nde_trial_settle_canvas(nde_trial *t) {
 	if (!is_current_image_flis() || !com.uniq || !com.uniq->layers)
 		return;
+	gint w = 0, h = 0;
+	if (t->image_is_canvas && !nde_canvas_size_at(t->before.log, 0, &w, &h)
+			&& !nde_canvas_size_at(t->after.log, 0, &w, &h)) {
+		/* A plain image is its canvas.  Saved with its history it has a canvas
+		 * of the size that it had then, which no step tells. */
+		const flis_layer_t *lay = com.uniq->layers->data;
+		if (lay->fit && !lay->position_x && !lay->position_y)
+			set_canvas(lay->fit->rx, lay->fit->ry);
+		return;
+	}
 	/* only a registration depends on the other steps */
 	const gint base = ((flis_layer_t *)com.uniq->layers->data)->item_id;
 	gboolean changed = FALSE;
@@ -732,16 +762,10 @@ void nde_trial_settle_canvas(nde_trial *t) {
 		const gint now = position_of(&t->after, rec->record_id);
 		changed = now < 0 || strcmp(geometry_sum(&t->before, base, i + 1), geometry_sum(&t->after, base, now + 1));
 	}
-	gint w = 0, h = 0;
 	if (!changed || (!nde_canvas_size_at(t->after.log, G_MAXUINT, &w, &h) &&
 	                 !nde_canvas_size_at(t->before.log, 0, &w, &h)))
 		return;
-	if (w <= 0 || h <= 0 || (com.uniq->canvas_w == (guint)w && com.uniq->canvas_h == (guint)h))
-		return;
-	com.uniq->canvas_w = (guint)w;
-	com.uniq->canvas_h = (guint)h;
-	gui_iface.flis_invalidate_composite();
-	siril_log_message(_("Canvas resized to %dx%d, as the changed history gives it\n"), w, h);
+	set_canvas(w, h);
 }
 
 gboolean nde_trial_offer_mask(nde_trial *t, gint item_id, guint rx, guint ry, mask_t *mask) {
