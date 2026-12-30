@@ -340,8 +340,8 @@ Test(undo_steps, control_a_mask_is_moved) {
 
 Test(undo_steps, layers_match_that_fails) {
 	cr_assert_eq(flis_layer_set_tint(a, 0, 0, 0), 0);
-	b->locked = a->locked = TRUE;
 	one_step_to_redo();
+	b->locked = a->locked = TRUE;     /* not earlier: a locked layer cannot be multiplied */
 	const float value = a->fit->fdata[5];
 	const int ret = run(process_flis_layers_match, "flis_layers_match -subset=A");
 	cr_assert_neq(ret, CMD_OK);
