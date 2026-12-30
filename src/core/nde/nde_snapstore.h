@@ -110,13 +110,15 @@ nde_state *nde_snap_read(const nde_snap *s);
 /**
  * Read the snapshot's pixels INTO @dst, undo-restore style.  When type and
  * dimensions match, straight into @dst's own buffer (no second full-size
- * image in memory; a failed read then leaves the pixels damaged); otherwise
+ * image in memory; a failed read then leaves the pixels damaged, and the result
+ * is NDE_SNAP_HALF_READ); otherwise
  * into a new buffer installed only once the read succeeded.  Sets dims/type,
  * bitpix, pdata/fpdata and the keywords of nde_keywords, and invalidates the
  * stats.  Other header metadata (WCS, ICC, focal length) is deliberately NOT
  * touched — undo's historic_struct carries and restores those itself.  0 on
  * success.
  */
+#define NDE_SNAP_HALF_READ 2
 int nde_snap_read_into(const nde_snap *s, fits *dst);
 
 /** Whether @s has the values 0 to 255 of an 8-bit image (fits_is_8bit()). */

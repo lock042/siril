@@ -526,8 +526,7 @@ int nde_snap_read_into(const nde_snap *s, fits *dst) {
 	 * @dst's own buffer.  A second full-size buffer would double peak memory
 	 * for every undo, which is what runs a small machine out of RAM.  A read
 	 * that fails part-way leaves @dst's dimensions alone but its pixels mixed;
-	 * undo has already saved the current state as the redo entry before
-	 * restoring, so Redo gets it back. */
+	 * undo has saved the current state before, and puts it back. */
 	void *cur = (dst->type == DATA_USHORT) ? (void *)dst->data :
 	            (dst->type == DATA_FLOAT)  ? (void *)dst->fdata : NULL;
 	size_t cur_bytes = (size_t)dst->naxes[0] * dst->naxes[1] * dst->naxes[2] *
@@ -535,11 +534,9 @@ int nde_snap_read_into(const nde_snap *s, fits *dst) {
 	if (cur && dst->type == s->type && cur_bytes == (size_t)s->bytes &&
 	    dst->rx == s->rx && dst->ry == s->ry && (guint)dst->naxes[2] == s->nchans) {
 		if (!swap_read_all(s->file->fd, cur, (size_t)s->bytes)) {
-			siril_log_error(_("nde snapstore: read failed with error [%s]; "
-			                  "the image may be damaged — Redo restores it\n"),
-			                strerror(errno));
+			siril_log_error(_("nde snapstore: read failed with error [%s]\n"), strerror(errno));
 			full_stats_invalidation_from_fit(dst);
-			return 1;
+			return NDE_SNAP_HALF_READ;
 		}
 		dst->orig_bitpix = s->orig_bitpix;
 		dst->bitpix = snap_bitpix(s);
@@ -574,8 +571,13 @@ int nde_snap_read_into(const nde_snap *s, fits *dst) {
 	dst->bitpix = snap_bitpix(s);
 	nde_keywords_set(&s->keys, dst);
 
+	free(dst->data);
+	free(dst->fdata);
+	dst->data = NULL;
+	dst->fdata = NULL;
+	memset(dst->pdata, 0, sizeof(dst->pdata));
+	memset(dst->fpdata, 0, sizeof(dst->fpdata));
 	if (s->type == DATA_USHORT) {
-		free(dst->data);
 		dst->data = buf;
 		dst->pdata[RLAYER] = dst->data;
 		if (dst->naxes[2] > 1) {
@@ -585,7 +587,6 @@ int nde_snap_read_into(const nde_snap *s, fits *dst) {
 			dst->pdata[GLAYER] = dst->pdata[BLAYER] = dst->pdata[RLAYER];
 		}
 	} else {
-		free(dst->fdata);
 		dst->fdata = buf;
 		dst->fpdata[RLAYER] = dst->fdata;
 		if (dst->naxes[2] > 1) {
