@@ -2109,14 +2109,18 @@ static int write_nde_base_hdu(fitsfile *fptr, fits *f, gint item_id,
 /* A state that the history needs could not be written to the swap folder, or
  * not be read back.  A file without it has a history that nobody can edit any
  * more, so it must not replace one that is complete. */
+static void log_state_help(void) {
+    siril_log_message(_("Make space or choose another swap folder, open the file again and repeat the last steps. "
+                        "The image without its layers and history can still be saved as FITS, "
+                        "and single layers can be exported.\n"));
+}
+
 static void log_state_missing(gint item_id) {
     const flis_layer_t *lay = flis_layer_get_by_id(item_id);
     siril_log_error(_("FLIS: a stored state of '%s', which its history needs, is not available: "
                       "there was no space in the swap folder, or it cannot be read\n"),
                     lay && lay->layer_name ? lay->layer_name : _("a former layer"));
-    siril_log_message(_("Make space or choose another swap folder, open the file again and repeat the last steps. "
-                        "The image without its layers and history can still be saved as FITS, "
-                        "and single layers can be exported.\n"));
+    log_state_help();
 }
 
 /* Write one NDE_BASE HDU per DISTINCT item_id present in @records, pulling
@@ -2282,7 +2286,9 @@ static int write_nde_ckpt_hdus(fitsfile *fptr, GPtrArray *records) {
 }
 
 /* NDE_MASK — the masks that steps of the history ran through, one HDU for each
- * content, like NDE_CKPT with its checksum in MASKSTAT (nde_mask_state_store). */
+ * content, like NDE_CKPT with its checksum in MASKSTAT (nde_mask_state_store).
+ * One that is gone fails the save, as for the other states, unless the file of
+ * an older version already did not have it for sure (nde_masks_adopt_legacy). */
 static int write_nde_mask_hdus(fitsfile *fptr, GPtrArray *records) {
     int failures = 0;
     gboolean lossless = FALSE;
@@ -2291,18 +2297,38 @@ static int write_nde_mask_hdus(fitsfile *fptr, GPtrArray *records) {
         const nde_record *rec = g_ptr_array_index(records, i);
         for (guint p = 0; rec->inputs && p < rec->inputs->len; p++) {
             const nde_pin *pin = g_ptr_array_index(rec->inputs, p);
-            if (!pin->state || !g_hash_table_add(seen, g_strdup_printf("%d %" G_GINT64_FORMAT " %" G_GUINT64_FORMAT,
-                                                                       pin->item_id, pin->record_id, pin->state)))
+            if (!pin->state)
                 continue;
+            gchar *key = g_strdup_printf("%d %" G_GINT64_FORMAT " %" G_GUINT64_FORMAT,
+                                         pin->item_id, pin->record_id, pin->state);
+            if (!g_hash_table_add(seen, g_strdup(key))) {
+                g_free(key);
+                continue;
+            }
             nde_pin any = *pin;
             any.unsure = FALSE;
             nde_state *mask = nde_mask_state_get(&any);
-            if (!mask)
-                continue;   /* it was not kept: said when a step needs it */
+            if (!mask) {
+                if (pin->unsure) {
+                    /* a step that is sure of it can still name the same one */
+                    g_hash_table_remove(seen, key);
+                    g_free(key);
+                    continue;
+                }
+                siril_log_error(_("FLIS: the mask that step %" G_GINT64_FORMAT " (%s) of the history used is not available: "
+                                  "there was no space in the swap folder, or it cannot be read. "
+                                  "The image can be saved if the step is deleted.\n"),
+                                rec->record_id, rec->op_id ? rec->op_id : "?");
+                log_state_help();
+                g_free(key);
+                failures++;
+                goto done;
+            }
+            g_free(key);
             if (!lossless && nde_base_set_lossless(fptr)) {
                 nde_state_free(mask);
-                g_hash_table_destroy(seen);
-                return failures + 1;
+                failures++;
+                goto done;
             }
             lossless = TRUE;
             if (write_nde_ckpt_hdu(fptr, "NDE_MASK", mask, pin->record_id, pin->item_id, pin->state)) {
@@ -2313,6 +2339,7 @@ static int write_nde_mask_hdus(fitsfile *fptr, GPtrArray *records) {
             nde_state_free(mask);
         }
     }
+done:
     g_hash_table_destroy(seen);
     if (lossless)
         nde_base_restore_compression(fptr);
