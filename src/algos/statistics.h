@@ -53,6 +53,7 @@ imstats* free_stats(imstats *stat);
 void clear_stats(sequence *seq, int layer);
 void clear_stats_bkp(sequence *seq, int layer);
 
+imstats *get_stats_of_fit(const fits *fit, int layer);
 void add_stats_to_fit(fits *fit, int layer, imstats *stat);
 void add_stats_to_seq(sequence *seq, int image_index, int layer, imstats *stat);
 void add_stats_to_seq_backup(sequence *seq, int image_index, int layer, imstats *stat);

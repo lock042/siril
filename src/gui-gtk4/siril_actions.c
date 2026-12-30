@@ -1098,21 +1098,14 @@ void star_synthetic_activate(GSimpleAction *action, GVariant *parameter, gpointe
 		free_generic_img_args(args);
 }
 
-/* the undo state must only be pushed once the prerequisites are known to be
- * met, otherwise an aborted alignment leaves a no-op entry on the undo stack.
- * rgb_align_and_capture (align_rgb.c) records the NDE provenance for the
- * direct-apply path and tags the undo entry saved here. */
 static void align_activate(rgb_align_method m, const char *summary) {
 	if (nde_amend_refuses_op(summary) || flis_fit_lock_refuses_op(gfit, summary) ||
 	    !rgb_align_prerequisites_met(m))
 		return;
 	preview_op_begin();
 	nde_script_step_close();
-	int undo_err = undo_save_state_or_ask(gfit, TRUE, "%s", summary);
-	/* UNDO_SAVE_ABORT: the user chose not to run it without undo */
-	if (undo_err != UNDO_SAVE_ABORT)
-		rgb_align_and_capture(m, undo_err, summary);
-	preview_op_end(undo_err != UNDO_SAVE_ABORT);
+	const int retval = rgb_align_and_capture(m, TRUE, summary);
+	preview_op_end(!retval);
 }
 
 void align_dft_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {

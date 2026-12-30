@@ -429,6 +429,8 @@ gpointer execute_script(gpointer p) {
 			continue;
 		};
 
+		/* the commands of a Python script are parsed into word[] too */
+		gchar *name = g_strdup(word[0]);
 		retval = execute_command(wordnb);
 		remove_child_from_children((GPid) -2); // remove the processing thread child
 		// reference (speculative - not always necessary, but simplest to
@@ -437,15 +439,18 @@ gpointer execute_script(gpointer p) {
 			siril_log_error(_("Error in line %d ('%s'): %s.\n"), line, buffer, cmd_err_to_str(retval));
 			siril_log_message(_("Exiting batch processing.\n"));
 			g_free (buffer);
+			g_free(name);
 			break;
 		}
 		if (retval != CMD_NO_WAIT && waiting_for_thread()) {
 			retval = 1;
 			g_free (buffer);
+			g_free(name);
 			break;	// abort script on command failure
 		}
 		endmem = get_available_memory() / BYTES_IN_A_MB;
-		siril_log_debug("End of command %s, memory difference: %d MB\n", word[0], startmem - endmem);
+		siril_log_debug("End of command %s, memory difference: %d MB\n", name, startmem - endmem);
+		g_free(name);
 		startmem = endmem;
 		memset(word, 0, sizeof word);
 		g_free (buffer);

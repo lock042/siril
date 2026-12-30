@@ -618,6 +618,70 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_nde_preferences', test_nde_preferences_exec, suite: 'flis', args: ['-j2'], timeout: 300)
 
+     test_icc_blackpoint_exec = executable('test_icc_blackpoint',
+                                'test_icc_blackpoint.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_icc_blackpoint', test_icc_blackpoint_exec, suite: 'flis', args: ['-j2'], timeout: 120)
+
+     test_undone_binning_exec = executable('test_undone_binning',
+                                'test_undone_binning.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_undone_binning', test_undone_binning_exec, suite: 'flis', args: ['-j2'], timeout: 180)
+
+     test_rgb_align_undo_exec = executable('test_rgb_align_undo',
+                                'test_rgb_align_undo.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_rgb_align_undo', test_rgb_align_undo_exec, suite: 'flis', args: ['-j2'], timeout: 400)
+
+     test_opencv_failure_exec = executable('test_opencv_failure',
+                                'test_opencv_failure.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_opencv_failure', test_opencv_failure_exec, suite: 'flis', args: ['-j2'], timeout: 120)
+
+     test_history_cards_exec = executable('test_history_cards',
+                                'test_history_cards.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_history_cards', test_history_cards_exec, suite: 'flis', args: ['-j2'], timeout: 300)
+
+     test_document_memory_exec = executable('test_document_memory',
+                                'test_document_memory.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_document_memory', test_document_memory_exec, suite: 'flis', args: ['-j2'], timeout: 300)
+
+     test_merge_w3c_exec = executable('test_merge_w3c',
+                                'test_merge_w3c.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_merge_w3c', test_merge_w3c_exec, suite: 'flis', args: ['-j2'], timeout: 180)
+
+     test_operand_paths_exec = executable('test_operand_paths',
+                                'test_operand_paths.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_operand_paths', test_operand_paths_exec, suite: 'flis', args: ['-j2'], timeout: 300)
+
      test_script_steps_exec = executable('test_script_steps',
                                 'test_script_steps.c',
                                 dependencies : [siril_dep, criterion_dep],

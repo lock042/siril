@@ -501,16 +501,13 @@ imstats* statistics(sequence *seq, int image_index, fits *fit, int super_layer, 
 	} else if (!seq || image_index < 0) {
 		// we have a single image, store in the fits
 		g_assert(layer < fit->naxes[2]);
-		if (fit->stats && fit->stats[layer]) {
-			oldstat = fit->stats[layer];
-			g_atomic_int_inc(&oldstat->_nb_refs);
-		}
+		oldstat = get_stats_of_fit(fit, layer);
 		stat = statistics_internal(fit, layer, NULL, option, oldstat, fit->bitpix, threads);
 		if (!stat) {
 			fprintf(stderr, "- stats failed for fit %p (%d)\n", fit, layer);
 			if (oldstat) {
 				stats_set_default_values(oldstat);
-				g_atomic_int_dec_and_test(&oldstat->_nb_refs);
+				free_stats(oldstat);
 			}
 			return NULL;
 		}
@@ -589,23 +586,47 @@ int compute_means_from_flat_cfa(fits *fit, double mean[36]) {
 
 /****************** statistics caching and data management *****************/
 
+/* Protects the stats array of every fits and the references in it, nothing else
+ * is locked while it is held.  The lock of the image is not enough: those who
+ * only read the image store statistics too, and notify_gfit_data_modified() has
+ * to invalidate them whether or not its caller holds that lock.  The statistics
+ * themselves stay valid for whoever has a reference. */
+static GMutex fit_stats_mutex;
+
+/* The statistics that @fit has for this layer, to be released with free_stats(),
+ * or NULL */
+imstats *get_stats_of_fit(const fits *fit, int layer) {
+	g_mutex_lock(&fit_stats_mutex);
+	imstats *stat = fit->stats ? fit->stats[layer] : NULL;
+	if (stat)
+		g_atomic_int_inc(&stat->_nb_refs);
+	g_mutex_unlock(&fit_stats_mutex);
+	return stat;
+}
+
 /* reference an imstats struct to a fits, creates the stats array if needed */
 void add_stats_to_fit(fits *fit, int layer, imstats *stat) {
+	g_mutex_lock(&fit_stats_mutex);
 	if (!fit->stats) {
 		fit->stats = calloc(fit->naxes[2], sizeof(imstats *));
 		if (!fit->stats) {
+			g_mutex_unlock(&fit_stats_mutex);
 			PRINT_ALLOC_ERR;
 			return;
 		}
 	}
-	if (fit->stats[layer]) {
-		if (fit->stats[layer] != stat) {
-			siril_log_debug("- stats %p in fit %p (%d) is being replaced\n", fit->stats[layer], fit, layer);
-			free_stats(fit->stats[layer]);
-		} else return;
+	imstats *old = fit->stats[layer];
+	if (old != stat) {
+		fit->stats[layer] = stat;
+		g_atomic_int_inc(&stat->_nb_refs);
 	}
-	fit->stats[layer] = stat;
-	g_atomic_int_inc(&stat->_nb_refs);
+	g_mutex_unlock(&fit_stats_mutex);
+	if (old == stat)
+		return;
+	if (old) {
+		siril_log_debug("- stats %p in fit %p (%d) is being replaced\n", old, fit, layer);
+		free_stats(old);
+	}
 	siril_log_debug("- stats %p saved to fit %p (%d)\n", stat, fit, layer);
 }
 
@@ -645,16 +666,26 @@ void add_stats_to_seq_backup(sequence *seq, int image_index, int layer, imstats 
 	add_stats_to_stats(seq, 3, &seq->stats_bkp, image_index, layer, stat);
 }
 
-/* saves cached stats from the fits to its sequence, and clears the cache of the fits */
-void save_stats_from_fit(fits *fit, sequence *seq, int index) {
-	int layer;
-	if (!fit || !fit->stats || !seq || index < 0) return;
-	for (layer = 0; layer < fit->naxes[2]; layer++) {
-		if (fit->stats[layer])
-			add_stats_to_seq(seq, index, layer, fit->stats[layer]);
+static void clear_stats_of_fit(fits *fit) {
+	g_mutex_lock(&fit_stats_mutex);
+	for (int layer = 0; fit->stats && layer < fit->naxes[2]; layer++) {
+		siril_log_debug("- stats %p cleared from fit (%d)\n", fit->stats[layer], layer);
 		free_stats(fit->stats[layer]);
 		fit->stats[layer] = NULL;
 	}
+	g_mutex_unlock(&fit_stats_mutex);
+}
+
+/* saves cached stats from the fits to its sequence, and clears the cache of the fits */
+void save_stats_from_fit(fits *fit, sequence *seq, int index) {
+	if (!fit || !seq || index < 0) return;
+	for (int layer = 0; layer < fit->naxes[2]; layer++) {
+		imstats *stat = get_stats_of_fit(fit, layer);
+		if (stat)
+			add_stats_to_seq(seq, index, layer, stat);
+		free_stats(stat);
+	}
+	clear_stats_of_fit(fit);
 }
 
 /* fit must be already read from disk or have naxes set at least */
@@ -672,14 +703,7 @@ void copy_seq_stats_to_fit(sequence *seq, int index, fits *fit) {
 
 /* if image data has changed, use this to force recomputation of the stats */
 void invalidate_stats_from_fit(fits *fit) {
-	if (fit->stats) {
-		int layer;
-		for (layer = 0; layer < fit->naxes[2]; layer++) {
-			siril_log_debug("- stats %p cleared from fit (%d)\n", fit->stats[layer], layer);
-			free_stats(fit->stats[layer]);
-			fit->stats[layer] = NULL;
-		}
-	}
+	clear_stats_of_fit(fit);
 	fit->maxi = -1;
 }
 
@@ -687,8 +711,10 @@ void invalidate_stats_from_fit(fits *fit) {
 void full_stats_invalidation_from_fit(fits *fit) {
 	if (fit->stats) {
 		invalidate_stats_from_fit(fit);
+		g_mutex_lock(&fit_stats_mutex);
 		free(fit->stats);
 		fit->stats = NULL;
+		g_mutex_unlock(&fit_stats_mutex);
 	}
 }
 

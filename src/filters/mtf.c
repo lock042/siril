@@ -542,8 +542,10 @@ int find_midtones_balance_for_display(fits *fit, gboolean linked, float shadows_
 	const int nb_channels = (int)fit->naxes[2];
 	float median[3], mad[3];
 	for (int i = 0; i < nb_channels; i++) {
-		const imstats *known = fit->stats ? fit->stats[i] : NULL;
-		if ((known && known->median != NULL_STATS && known->mad != NULL_STATS)
+		imstats *stat = get_stats_of_fit(fit, i);
+		const gboolean known = stat && stat->median != NULL_STATS && stat->mad != NULL_STATS;
+		free_stats(stat);
+		if (known
 				|| !display_median_and_mad(fit, i, com.max_thread, &median[i], &mad[i]))
 			return linked
 				? find_linked_midtones_balance(fit, shadows_clipping, target_bg, results)

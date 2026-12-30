@@ -176,7 +176,8 @@ int unsharp(fits *fit, double sigma, double amount, gboolean verbose) {
 		gettimeofday(&t_start, NULL);
 	}
 
-	cvUnsharpFilter(fit, sigma, amount);
+	if (cvUnsharpFilter(fit, sigma, amount))
+		return 1;
 
 	if (verbose) {
 		gettimeofday(&t_end, NULL);

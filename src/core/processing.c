@@ -2748,9 +2748,12 @@ static void lend_pixels(const fits *from, fits *to) {
 	to->fdata = from->fdata;
 	memcpy(to->pdata, from->pdata, sizeof to->pdata);
 	memcpy(to->fpdata, from->fpdata, sizeof to->fpdata);
-	for (int i = 0; from->stats && i < from->naxes[2]; i++)
-		if (from->stats[i])
-			add_stats_to_fit(to, i, from->stats[i]);
+	for (int i = 0; i < from->naxes[2]; i++) {
+		imstats *stat = get_stats_of_fit(from, i);
+		if (stat)
+			add_stats_to_fit(to, i, stat);
+		free_stats(stat);
+	}
 }
 
 static void return_pixels(fits *to) {

@@ -90,6 +90,7 @@
 #include "core/undo.h"
 #include "io/flis_compose.h"
 #include "io/image_format_fits.h"
+#include "io/single_image.h"
 #include "io/image_format_flis.h"
 #include "opencv/opencv.h"
 
@@ -2247,14 +2248,18 @@ static void hist_write_str_cell(fitsfile *fptr, int col, long row, const char *f
         fits_write_col(fptr, TBYTE, col, row, 1, strlen(value), value, status);
 }
 
-static int write_flis_hist_hdu(fitsfile *fptr, GPtrArray *records, gint64 next_id) {
+/* @flis: the name that the file will have */
+static int write_flis_hist_hdu(fitsfile *fptr, GPtrArray *records, gint64 next_id, const char *flis) {
     int status = 0;
+    GPtrArray *params = g_ptr_array_new_with_free_func(g_free);
     size_t w_op = 1, w_par = 1, w_sum = 1, w_ts = 1, w_impl = 1, w_mref = 1,
            w_in = 1, w_out = 1;
     for (guint i = 0; i < records->len; i++) {
         nde_record *rec = g_ptr_array_index(records, i);
         if (rec->op_id)     w_op   = MAX(w_op,   strlen(rec->op_id));
-        if (rec->params)    w_par  = MAX(w_par,  strlen(rec->params));
+        gchar *par = nde_operand_to_file(rec->params, flis);
+        g_ptr_array_add(params, par);
+        if (par)            w_par  = MAX(w_par,  strlen(par));
         if (rec->summary)   w_sum  = MAX(w_sum,  strlen(rec->summary));
         if (rec->timestamp) w_ts   = MAX(w_ts,   strlen(rec->timestamp));
         if (rec->impl)      w_impl = MAX(w_impl, strlen(rec->impl));
@@ -2290,6 +2295,7 @@ static int write_flis_hist_hdu(fitsfile *fptr, GPtrArray *records, gint64 next_i
     if (fits_create_tbl(fptr, BINARY_TBL, records->len, FLIS_HIST_NCOLS,
                         (char **)names, (char **)fmts, NULL, "FLIS_HIST", &status)) {
         report_fits_error(status);
+        g_ptr_array_unref(params);
         return 1;
     }
     int hver = FLIS_HIST_VER;
@@ -2307,7 +2313,7 @@ static int write_flis_hist_hdu(fitsfile *fptr, GPtrArray *records, gint64 next_i
         int tier = rec->tier;
         int act  = rec->mask_active ? 1 : 0;
         char *s_op   = rec->op_id     ? rec->op_id     : (char *)"";
-        char *s_par  = rec->params    ? rec->params    : (char *)"";
+        char *s_par  = params->pdata[i] ? params->pdata[i] : (char *)"";
         char *s_sum  = rec->summary   ? rec->summary   : (char *)"";
         char *s_ts   = rec->timestamp ? rec->timestamp : (char *)"";
         char *s_impl = rec->impl      ? rec->impl      : (char *)"";
@@ -2336,6 +2342,7 @@ static int write_flis_hist_hdu(fitsfile *fptr, GPtrArray *records, gint64 next_i
         hist_write_str_cell(fptr, 14, row, f_out, s_out, &status);
         g_free(outs);
     }
+    g_ptr_array_unref(params);
     if (status) { report_fits_error(status); return 1; }
     return 0;
 }
@@ -3061,7 +3068,7 @@ static gchar *hist_read_str_cell(fitsfile *fptr, int col, long row, long width,
  * table is absent or unreadable.  Unknown OP_IDs load fine — op identity is
  * just a string (§14.3).  Leaves the file positioned at an arbitrary HDU.
  */
-static nde_history *read_flis_hist(fitsfile *fptr, int nhdus) {
+static nde_history *read_flis_hist(fitsfile *fptr, int nhdus, const char *flis) {
     int status = 0;
     gboolean found = FALSE;
     for (int h = 2; h <= nhdus; h++) {
@@ -3131,7 +3138,7 @@ static nde_history *read_flis_hist(fitsfile *fptr, int nhdus) {
         fits_read_col(fptr, TINT,     cols[4], r, 1, 1, &(int){-1}, &tgt,  &anynul, &status);
         fits_read_col(fptr, TINT,     cols[5], r, 1, 1, &(int){1},  &tier, &anynul, &status);
         fits_read_col(fptr, TLOGICAL, cols[6], r, 1, 1, &(int){0},  &act,  &anynul, &status);
-        rec->params    = hist_read_str_cell(fptr, cols[7],  r, widths[7],  &status);
+        rec->params    = nde_operand_from_file(hist_read_str_cell(fptr, cols[7],  r, widths[7],  &status), flis);
         rec->summary   = hist_read_str_cell(fptr, cols[8],  r, widths[8],  &status);
         rec->timestamp = hist_read_str_cell(fptr, cols[9],  r, widths[9],  &status);
         rec->impl      = hist_read_str_cell(fptr, cols[10], r, widths[10], &status);
@@ -3624,7 +3631,7 @@ int save_flis(const gchar *filename) {
     fits_get_num_hdus(fptr, &first_hist_hdu, &status);
     first_hist_hdu++;
     if (saved_ok && nde_records) {
-        if (write_flis_hist_hdu(fptr, nde_records, nde_next_id)) {
+        if (write_flis_hist_hdu(fptr, nde_records, nde_next_id, filename)) {
             siril_log_error(_("FLIS: failed to write the NDE history table\n"));
             saved_ok = 0;
         }
@@ -3860,7 +3867,7 @@ int load_flis(const gchar *filename) {
     /* NDE provenance table (nde sketch §14.3): located by EXTNAME scan, like
      * FLIS_META itself.  Unknown OP_IDs load fine; a declared-but-missing
      * table degrades to a warning and an empty history. */
-    nde_history *nde_hist = read_flis_hist(fptr, nhdus);
+    nde_history *nde_hist = read_flis_hist(fptr, nhdus, filename);
     if (nde_flag && !nde_hist) {
         kept_note_lost(kept, _("the edit history"));
         siril_log_warning(_("FLIS: file declares an NDE history (FLISNDE) but no readable FLIS_HIST table was found\n"));
@@ -4168,6 +4175,18 @@ int load_flis(const gchar *filename) {
         nde_checkpoint_attach_current(g_new0(single, 1));
     else
         undo_flush();	/* those states are of the layers being replaced */
+    /* The structure that gfit points at stays, with its lock: other threads may
+     * have the pointer, or wait for the lock.  Unless it is a layer that goes
+     * with the stack, the active layer moves into it. */
+    fits *kept_gfit = g_atomic_pointer_get(&gfit);
+    if (kept_gfit && !flis_layer_get_by_fit(kept_gfit)) {
+        flis_layer_t *active = layers->data;
+        fits *spare = active->fit;
+        swap_into_gfit(spare);
+        active->fit = kept_gfit;
+        clearfits(spare);
+        free(spare);
+    }
     /* the panel and the display may look at the image at any time */
     flis_stack_writer_lock();
     flis_free_layers(com.uniq);
@@ -4472,12 +4491,12 @@ static void collapse_rgb_to_mono_word(WORD *r, WORD *g, WORD *b,
         out[i] = (WORD)(0.2126f * r[i] + 0.7152f * g[i] + 0.0722f * b[i] + 0.5f);
 }
 
-void flis_convert_layers_icc(cmsHPROFILE old_profile, cmsHPROFILE new_profile) {
+void flis_convert_layers_icc(cmsHPROFILE old_profile, cmsHPROFILE new_profile,
+                             cmsUInt32Number intent, cmsUInt32Number flags) {
     if (!is_current_image_flis() || !com.uniq || !com.uniq->layers) return;
     if (!old_profile || !new_profile) return;
 
     gboolean threaded = !processing_is_job_active();
-    cmsUInt32Number intent = com.pref.icc.processing_intent;
 
     cmsUInt32Number rgb_float_type = get_planar_formatter_type(cmsSigRgbData, DATA_FLOAT, FALSE);
     cmsUInt32Number rgb_word_type  = get_planar_formatter_type(cmsSigRgbData, DATA_USHORT, FALSE);
@@ -4486,11 +4505,11 @@ void flis_convert_layers_icc(cmsHPROFILE old_profile, cmsHPROFILE new_profile) {
     cmsHTRANSFORM xform_float = cmsCreateTransformTHR(
         threaded ? com.icc.context_threaded : com.icc.context_single,
         old_profile, rgb_float_type, new_profile, rgb_float_type,
-        intent, com.icc.rendering_flags);
+        intent, flags);
     cmsHTRANSFORM xform_word = cmsCreateTransformTHR(
         threaded ? com.icc.context_threaded : com.icc.context_single,
         old_profile, rgb_word_type, new_profile, rgb_word_type,
-        intent, com.icc.rendering_flags);
+        intent, flags);
     /* Packed interleaved transform for tint vectors (3 floats, single pixel).
      * The tint is defined as linear-light values, but we feed it through the
      * same ICC transform as the image data.  For values at 0.0 and 1.0 this
@@ -4499,7 +4518,7 @@ void flis_convert_layers_icc(cmsHPROFILE old_profile, cmsHPROFILE new_profile) {
     cmsHTRANSFORM xform_tint = cmsCreateTransformTHR(
         threaded ? com.icc.context_threaded : com.icc.context_single,
         old_profile, TYPE_RGB_FLT, new_profile, TYPE_RGB_FLT,
-        intent, com.icc.rendering_flags);
+        intent, flags);
 
     for (GSList *l = com.uniq->layers; l; l = l->next) {
         flis_layer_t *lay = (flis_layer_t *)l->data;

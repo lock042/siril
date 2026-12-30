@@ -1955,6 +1955,75 @@ static gboolean operand_matches(const char *path, GHashTable *kv) {
 	return ok;
 }
 
+/* @params with operand_path=@path in the place of the one it has */
+static gchar *params_with_operand(const char *params, const char *path) {
+	GString *kv = nde_kv_start();
+	gboolean done = FALSE;
+	for (const char *p = params; *p; ) {
+		const char *end = p;
+		while (*end && *end != ';')
+			end += *end == '\\' && end[1] ? 2 : 1;
+		if (!g_str_has_prefix(p, "operand_path=")) {
+			if (kv->len)
+				g_string_append_c(kv, ';');
+			g_string_append_len(kv, p, end - p);
+		} else if (!done) {
+			nde_kv_add_str(kv, "operand_path", path);
+			done = TRUE;
+		}
+		p = *end ? end + 1 : end;
+	}
+	return nde_kv_end(kv);
+}
+
+static gboolean same_folder(const char *a, const char *b) {
+	GStatBuf sa, sb;
+	return !strcmp(a, b) || (!g_stat(a, &sa) && !g_stat(b, &sb) && sa.st_ino &&
+			sa.st_ino == sb.st_ino && sa.st_dev == sb.st_dev);
+}
+
+gchar *nde_operand_to_file(const char *params, const char *flis) {
+	if (!params || !strstr(params, "operand_path="))
+		return g_strdup(params);
+	GHashTable *kv = nde_kv_parse(params);
+	const char *path = nde_kv_get_str(kv, "operand_path");
+	gchar *out = NULL;
+	if (path && g_path_is_absolute(path)) {
+		gchar *full = g_canonicalize_filename(flis, NULL);
+		gchar *dir = g_path_get_dirname(full), *of = g_path_get_dirname(path);
+		gchar *name = g_path_get_basename(path), *beside = g_build_filename(dir, name, NULL);
+		/* or it was moved together with the image since it was recorded */
+		if (same_folder(dir, of) || (!g_file_test(path, G_FILE_TEST_EXISTS) && operand_matches(beside, kv)))
+			out = params_with_operand(params, name);
+		g_free(beside);
+		g_free(name);
+		g_free(of);
+		g_free(dir);
+		g_free(full);
+	}
+	g_hash_table_unref(kv);
+	return out ? out : g_strdup(params);
+}
+
+gchar *nde_operand_from_file(gchar *params, const char *flis) {
+	if (!params || !strstr(params, "operand_path="))
+		return params;
+	GHashTable *kv = nde_kv_parse(params);
+	const char *path = nde_kv_get_str(kv, "operand_path");
+	if (path && *path && !strpbrk(path, "/\\")) {
+		gchar *full = g_canonicalize_filename(flis, NULL);
+		gchar *dir = g_path_get_dirname(full), *beside = g_build_filename(dir, path, NULL);
+		gchar *with = params_with_operand(params, beside);
+		g_free(params);
+		params = with;
+		g_free(beside);
+		g_free(dir);
+		g_free(full);
+	}
+	g_hash_table_unref(kv);
+	return params;
+}
+
 gchar *nde_operand_resolve(const char *params, gchar **err) {
 	GHashTable *kv = nde_kv_parse(params);
 	const char *path = nde_kv_get_str(kv, "operand_path");

@@ -173,6 +173,10 @@ gboolean nde_snap_position(const nde_snap *s, gint *pos_x, gint *pos_y);
  *  for an image with no canvas become a layer's. */
 void nde_snap_place_if_unplaced(nde_snap *s, gint pos_x, gint pos_y);
 
+/** @s was taken from the document: a keyword that it does not have does not
+ *  exist there (nde_keywords_known()).  Before it is published only. */
+void nde_snap_set_keywords_known(nde_snap *s);
+
 /** Read @s's tag (immutable once set).  FALSE when untagged. */
 gboolean nde_snap_tag_get(const nde_snap *s, gint *item_id, gint64 *record_id, gboolean *post);
 

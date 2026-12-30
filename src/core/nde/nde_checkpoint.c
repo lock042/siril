@@ -260,6 +260,7 @@ void nde_checkpoint_baseline_ensure_at(const nde_state *pre, gint item_id) {
 		baseline_failed(item_id);
 		return;
 	}
+	nde_snap_set_keywords_known(s);
 	nde_snap_set_tag(s, item_id, 0, TRUE);   /* baseline = POST(0) */
 
 	/* Re-check under the lock: first writer keeps its snapshot — the
@@ -472,7 +473,8 @@ static gboolean is_unused_mask(const struct mask_key *key, gconstpointer used) {
 	return !g_hash_table_contains((GHashTable *)used, key);
 }
 
-static void output_insert(const nde_state *src, gint64 record_id, gint item_id) {
+/* @live: @src is what the document has now, not a state from a file */
+static void output_insert(const nde_state *src, gint64 record_id, gint item_id, gboolean live) {
 	if (!src || !src->pix || record_id <= 0)
 		return;
 	nde_snap *s = nde_snap_create_as(src, NDE_SNAP_PIN);   /* outside the lock */
@@ -488,6 +490,8 @@ static void output_insert(const nde_state *src, gint64 record_id, gint item_id) 
 		g_mutex_unlock(&cp_mutex);
 		return;
 	}
+	if (live)
+		nde_snap_set_keywords_known(s);
 	nde_snap_set_tag(s, item_id, record_id, TRUE);
 	nde_snap *old = NULL;
 	gpointer old_key = NULL;
@@ -512,11 +516,11 @@ static void output_insert(const nde_state *src, gint64 record_id, gint item_id) 
 
 void nde_checkpoint_output_store(const fits *post, gint64 record_id, gint item_id) {
 	nde_state st = state_here(post, item_id);
-	output_insert(&st, record_id, item_id);
+	output_insert(&st, record_id, item_id, TRUE);
 }
 
 void nde_checkpoint_output_adopt(const nde_state *src, gint64 record_id, gint item_id) {
-	output_insert(src, record_id, item_id);
+	output_insert(src, record_id, item_id, FALSE);
 }
 
 nde_state *nde_checkpoint_output_get(gint64 record_id) {

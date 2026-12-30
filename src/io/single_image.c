@@ -277,10 +277,14 @@ int read_single_image(const char *filename, fits *dest, char **realname_out,
 		set_read_progress_active(FALSE);
 		/* no_debayer lets a caller (e.g. the Python module) suppress debayering
 		 * without mutating the global com.pref.debayer.open_debayer. */
-		if (!retval && !no_debayer)
-			debayer_if_needed(imagetype, dest, FALSE);
-		if ((com.pref.debayer.open_debayer && !no_debayer) || imagetype != TYPEFITS)
-			update_fits_header(dest);
+		/* A layered image was opened as it is: dest is its active layer */
+		const gboolean layered = !retval && dest == gfit && imagetype == TYPEFITS && is_current_image_flis();
+		if (!layered) {
+			if (!retval && !no_debayer)
+				debayer_if_needed(imagetype, dest, FALSE);
+			if ((com.pref.debayer.open_debayer && !no_debayer) || imagetype != TYPEFITS)
+				update_fits_header(dest);
+		}
 	}
 	if (is_sequence) {
 		*is_sequence = single_sequence;
@@ -664,13 +668,12 @@ int image_find_minmax(fits *fit) {
 	fit->mini = DBL_MAX;
 	fit->maxi = -DBL_MAX;
 	for (layer = 0; layer < fit->naxes[2]; ++layer) {
-		// calling statistics() saves stats in the fit already, we don't need
-		// to use the returned handle
-		free_stats(statistics(NULL, -1, fit, layer, NULL, STATS_MINMAX, SINGLE_THREADED));
-		if (!fit->stats || !fit->stats[layer])
+		imstats *stat = statistics(NULL, -1, fit, layer, NULL, STATS_MINMAX, SINGLE_THREADED);
+		if (!stat)
 			return -1;
-		fit->maxi = max(fit->maxi, fit->stats[layer]->max);
-		fit->mini = min(fit->mini, fit->stats[layer]->min);
+		fit->maxi = max(fit->maxi, stat->max);
+		fit->mini = min(fit->mini, stat->min);
+		free_stats(stat);
 	}
 	return 0;
 }

@@ -26,6 +26,7 @@
 #include <criterion/criterion.h>
 
 #include "tests/flis_test_helpers.h"
+#include "tests/w3c_blend.h"
 
 cominfo com;
 fits *gfit;
@@ -115,67 +116,67 @@ BLEND_TEST(difference,  FLIS_BLEND_DIFFERENCE,  ref_difference)
 BLEND_TEST(exclusion,   FLIS_BLEND_EXCLUSION,   ref_exclusion)
 
 /* ---- non-separable modes -------------------------------------------------
- * HUE / SATURATION / COLOR / LUMINOSITY are defined in HSL: the result takes
- * the named component(s) from the top layer and the rest from the base.  The
- * reference below is the textbook hue2rgb formulation, deliberately a
- * different derivation from the kernel's chroma/x/m one, so an error in
- * either shows up as a disagreement.  The colours are chosen so every result
- * is in gamut and the kernel's clip step is the identity. */
-static void ref_rgb_to_hsl(const float c[3], float *h, float *s, float *l) {
-	const float mx = fmaxf(c[0], fmaxf(c[1], c[2]));
-	const float mn = fminf(c[0], fminf(c[1], c[2]));
-	*l = (mx + mn) / 2.f;
-	if (mx == mn) { *h = *s = 0.f; return; }
-	const float d = mx - mn;
-	*s = (*l > 0.5f) ? d / (2.f - mx - mn) : d / (mx + mn);
-	if (mx == c[0])      *h = (c[1] - c[2]) / d + (c[1] < c[2] ? 6.f : 0.f);
-	else if (mx == c[1]) *h = (c[2] - c[0]) / d + 2.f;
-	else                 *h = (c[0] - c[1]) / d + 4.f;
-	*h /= 6.f;
-}
-
-static float ref_hue2rgb(float p, float q, float t) {
-	if (t < 0.f) t += 1.f;
-	if (t > 1.f) t -= 1.f;
-	if (t < 1.f / 6.f) return p + (q - p) * 6.f * t;
-	if (t < 1.f / 2.f) return q;
-	if (t < 2.f / 3.f) return p + (q - p) * (2.f / 3.f - t) * 6.f;
-	return p;
-}
-
-static void ref_hsl_to_rgb(float h, float s, float l, float out[3]) {
-	if (s == 0.f) { out[0] = out[1] = out[2] = l; return; }
-	const float q = (l < 0.5f) ? l * (1.f + s) : l + s - l * s;
-	const float p = 2.f * l - q;
-	out[0] = ref_hue2rgb(p, q, h + 1.f / 3.f);
-	out[1] = ref_hue2rgb(p, q, h);
-	out[2] = ref_hue2rgb(p, q, h - 1.f / 3.f);
-}
-
+ * HUE / SATURATION / COLOR / LUMINOSITY are the W3C modes, as FLIS.rst says and
+ * as GSK draws them on the screen: luminosity 0.3 R + 0.59 G + 0.11 B, ClipColor,
+ * SetLum and SetSat (w3c_blend.h).  First with results worked out by hand, so
+ * that the reference is tested too. */
 static const float NS_BASE[3] = { 0.20f, 0.40f, 0.60f };
 static const float NS_TOP[3]  = { 0.70f, 0.30f, 0.50f };
 
-static void check_hsl_mode(flis_blend_mode_t mode, gboolean take_h,
-                           gboolean take_s, gboolean take_l) {
-	float bh, bs, bl, th, ts, tl, expect[3];
-	ref_rgb_to_hsl(NS_BASE, &bh, &bs, &bl);
-	ref_rgb_to_hsl(NS_TOP, &th, &ts, &tl);
-	ref_hsl_to_rgb(take_h ? th : bh, take_s ? ts : bs, take_l ? tl : bl, expect);
-
-	fits *out = run_compose_two(NS_BASE[0], NS_BASE[1], NS_BASE[2],
-	                            NS_TOP[0], NS_TOP[1], NS_TOP[2], mode, 1.0f);
+static void check_colours(flis_blend_mode_t mode, const float base[3], const float top[3], const float expect[3]) {
+	float ref[3];
+	w3c_blend(mode, 1., top, base, ref);
+	fits *out = run_compose_two(base[0], base[1], base[2], top[0], top[1], top[2], mode, 1.0f);
 	cr_assert_not_null(out, "compose returned NULL");
-	for (int c = 0; c < 3; c++)
+	for (int c = 0; c < 3; c++) {
+		cr_assert_float_eq(ref[c], expect[c], 1e-4, "the reference itself: channel %d is %g, expected %g", c, ref[c], expect[c]);
 		cr_assert_float_eq(out->fpdata[c][0], expect[c], 1e-4,
-		                   "channel %d: got %g, expected %g",
+		                   "mode %d, channel %d: got %g, expected %g", (int)mode,
 		                   c, out->fpdata[c][0], expect[c]);
+	}
 	clearfits(out); free(out);
+	flis_free_layers(com.uniq);
+}
+#define C3(r, g, b) (const float[3]){ r, g, b }
+
+/* luminosity 0.362 below, 0.502 above; saturation 0.4 and 0.6 */
+#define BELOW C3(0.2f, 0.4f, 0.6f)
+#define ABOVE C3(0.9f, 0.3f, 0.5f)
+Test(flis_compose, blend_hue)        { check_colours(FLIS_BLEND_HUE,        BELOW, ABOVE, C3(0.627333f, 0.227333f, 0.360667f)); }
+Test(flis_compose, blend_saturation) { check_colours(FLIS_BLEND_SATURATION, BELOW, ABOVE, C3(0.119f, 0.419f, 0.719f)); }
+Test(flis_compose, blend_color)      { check_colours(FLIS_BLEND_COLOR,      BELOW, ABOVE, C3(0.76f, 0.16f, 0.36f)); }
+Test(flis_compose, blend_luminosity) { check_colours(FLIS_BLEND_LUMINOSITY, BELOW, ABOVE, C3(0.34f, 0.54f, 0.74f)); }
+
+/* ClipColor: above 1 and below 0 the colour moves towards its luminosity */
+Test(flis_compose, blend_luminosity_clips_above_one) {
+	check_colours(FLIS_BLEND_LUMINOSITY, C3(0.1f, 0.2f, 0.95f), C3(0.9f, 0.9f, 0.9f), C3(0.878136f, 0.892473f, 1.f));
+}
+Test(flis_compose, blend_luminosity_clips_below_zero) {
+	check_colours(FLIS_BLEND_LUMINOSITY, C3(0.9f, 0.2f, 0.1f), C3(0.1f, 0.1f, 0.1f), C3(0.267559f, 0.033445f, 0.f));
 }
 
-Test(flis_compose, blend_hue)        { check_hsl_mode(FLIS_BLEND_HUE,        TRUE,  FALSE, FALSE); }
-Test(flis_compose, blend_saturation) { check_hsl_mode(FLIS_BLEND_SATURATION, FALSE, TRUE,  FALSE); }
-Test(flis_compose, blend_color)      { check_hsl_mode(FLIS_BLEND_COLOR,      TRUE,  TRUE,  FALSE); }
-Test(flis_compose, blend_luminosity) { check_hsl_mode(FLIS_BLEND_LUMINOSITY, FALSE, FALSE, TRUE);  }
+/* Grey has neither hue nor saturation.  Under a saturation layer it stays grey
+ * whatever the colour above is; in HSL it became red. */
+Test(flis_compose, saturation_of_a_colour_over_grey_stays_grey) {
+	const float grey[] = { 0.f, 0.25f, 0.5f, 0.8f, 1.f };
+	for (int i = 0; i < G_N_ELEMENTS(grey); i++) {
+		const float *g = C3(grey[i], grey[i], grey[i]);
+		check_colours(FLIS_BLEND_SATURATION, g, C3(0.f, 0.f, 1.f), g);
+		check_colours(FLIS_BLEND_SATURATION, g, C3(0.9f, 0.3f, 0.5f), g);
+		check_colours(FLIS_BLEND_HUE, g, C3(0.f, 0.f, 1.f), g);
+	}
+}
+Test(flis_compose, grey_over_a_colour_leaves_its_luminosity) {
+	const float *l = C3(0.362f, 0.362f, 0.362f), *grey = C3(0.7f, 0.7f, 0.7f);
+	check_colours(FLIS_BLEND_HUE, BELOW, grey, l);
+	check_colours(FLIS_BLEND_SATURATION, BELOW, grey, l);
+	check_colours(FLIS_BLEND_COLOR, BELOW, grey, l);
+	check_colours(FLIS_BLEND_LUMINOSITY, BELOW, C3(1.f, 1.f, 1.f), C3(1.f, 1.f, 1.f));
+}
+/* blue: luminosity 0.11, of which ClipColor makes 0.5 */
+Test(flis_compose, color_of_a_primary_over_grey) {
+	check_colours(FLIS_BLEND_COLOR, C3(0.5f, 0.5f, 0.5f), C3(0.f, 0.f, 1.f), C3(0.438202f, 0.438202f, 1.f));
+}
 
 /* A non-separable mode at zero opacity leaves the base untouched. */
 Test(flis_compose, blend_color_at_zero_opacity_is_the_base) {
@@ -275,21 +276,7 @@ static void ref_pixel(flis_blend_mode_t mode, float a, const float s[3],
 		}
 		return;
 	}
-	float sh, ss, sl, dh, ds, dl;
-	ref_rgb_to_hsl(s, &sh, &ss, &sl);
-	ref_rgb_to_hsl(d, &dh, &ds, &dl);
-	if (mode == FLIS_BLEND_HUE || mode == FLIS_BLEND_COLOR) {
-		float step = sh - dh;
-		if (step > 0.5f) step -= 1.f;
-		if (step < -0.5f) step += 1.f;
-		dh += step * a;
-		dh -= floorf(dh);
-	}
-	if (mode == FLIS_BLEND_SATURATION || mode == FLIS_BLEND_COLOR)
-		ds += (ss - ds) * a;
-	if (mode == FLIS_BLEND_LUMINOSITY)
-		dl += (sl - dl) * a;
-	ref_hsl_to_rgb(dh, ds, dl, o);
+	w3c_blend(mode, a, s, d, o);
 }
 
 static void check_whole_image(flis_blend_mode_t mode, float opacity, gboolean masked) {
@@ -312,6 +299,8 @@ static void check_whole_image(flis_blend_mode_t mode, float opacity, gboolean ma
 			s[c] = top->fpdata[c][i];
 			d[c] = base->fpdata[c][i];
 		}
+		if (w3c_non_separable(mode) && (w3c_unstable(s) || w3c_unstable(d)))
+			continue;
 		float a = s[0] + s[1] + s[2] > 0.f ? opacity : 0.f;
 		if (masked)
 			a *= varied(i, 31);
@@ -327,13 +316,17 @@ static void check_whole_image(flis_blend_mode_t mode, float opacity, gboolean ma
 	flis_free_layers(com.uniq);
 }
 
-Test(flis_compose, every_mode_over_a_whole_image) {
+static void check_modes(gboolean non_separable) {
 	for (int mode = FLIS_BLEND_NORMAL; mode <= FLIS_BLEND_CHROMA; mode <<= 1) {
+		if (w3c_non_separable(mode) != non_separable)
+			continue;
 		check_whole_image(mode, 1.f, FALSE);
 		check_whole_image(mode, 0.6f, FALSE);
 		check_whole_image(mode, 0.8f, TRUE);
 	}
 }
+Test(flis_compose, separable_modes_and_chroma_over_a_whole_image) { check_modes(FALSE); }
+Test(flis_compose, non_separable_modes_over_a_whole_image) { check_modes(TRUE); }
 
 /* A stretch can leave values outside of [0,1], and a division a NaN: neither
  * may reach the screen or a flattened file as something else than a colour. */
@@ -351,6 +344,61 @@ Test(flis_compose, no_mode_lets_a_wild_value_through) {
 		for (int i = 0; i < 3 * VW * VH; i++)
 			cr_assert(out->fdata[i] >= 0.f && out->fdata[i] <= 1.f,
 			          "mode %d value %d: %g", mode, i, out->fdata[i]);
+		clearfits(out); free(out);
+		flis_free_layers(com.uniq);
+	}
+}
+
+/* A NaN in one pixel of a layer changes no other pixel, wherever it is in the
+ * row: the kernel works on several at a time. */
+static void check_nan(gboolean non_separable) {
+	for (int mode = FLIS_BLEND_NORMAL; mode <= FLIS_BLEND_CHROMA; mode <<= 1) {
+		if (w3c_non_separable(mode) != non_separable)
+			continue;
+		fits *base = varied_fits(1), *top = varied_fits(11);
+		for (int i = 5; i < VW * VH; i += 29)
+			top->fpdata[i % 3][i] = NAN;
+		flis_test_add_layer(base, "base");
+		flis_layer_set_blend_mode(flis_test_add_layer(top, "top"), mode);
+		fits *out = flis_render_layers(com.uniq->layers);
+		cr_assert_not_null(out);
+		for (int i = 0; i < VW * VH; i++) {
+			float s[3], d[3], o[3];
+			for (int c = 0; c < 3; c++) {
+				s[c] = top->fpdata[c][i];
+				d[c] = base->fpdata[c][i];
+				cr_assert(out->fpdata[c][i] >= 0.f && out->fpdata[c][i] <= 1.f, "mode %d pixel %d: %g", mode, i, out->fpdata[c][i]);
+			}
+			if (i % 29 == 5 || (w3c_non_separable(mode) && (w3c_unstable(s) || w3c_unstable(d))))
+				continue;
+			ref_pixel(mode, s[0] + s[1] + s[2] > 0.f ? 1.f : 0.f, s, d, o);
+			for (int c = 0; c < 3; c++)
+				cr_assert_float_eq(out->fpdata[c][i], o[c], 2e-4, "mode %d pixel %d channel %d: got %g, expected %g", mode, i, c, out->fpdata[c][i], o[c]);
+		}
+		clearfits(out); free(out);
+		flis_free_layers(com.uniq);
+	}
+}
+
+Test(flis_compose, a_nan_stays_where_it_is_separable_modes_and_chroma) { check_nan(FALSE); }
+Test(flis_compose, a_nan_stays_where_it_is_non_separable_modes) { check_nan(TRUE); }
+
+/* A grey layer with a tint is a coloured one, also in the modes that need all
+ * three channels. */
+Test(flis_compose, tint_with_the_non_separable_modes) {
+	const flis_blend_mode_t modes[] = { FLIS_BLEND_HUE, FLIS_BLEND_SATURATION, FLIS_BLEND_COLOR, FLIS_BLEND_LUMINOSITY };
+	for (int m = 0; m < 4; m++) {
+		flis_test_add_layer(flis_test_make_rgb_fits(3, 3, 0.2f, 0.4f, 0.6f), "base");
+		flis_layer_t *top = flis_test_add_layer(flis_test_make_mono_fits(3, 3, 0.8f), "Ha");
+		flis_layer_set_blend_mode(top, modes[m]);
+		flis_layer_set_opacity(top, 0.7f);
+		flis_layer_set_tint(top, 1.0, 0.25, 0.5);
+		fits *out = flis_render_layers(com.uniq->layers);
+		cr_assert_not_null(out);
+		float o[3];
+		w3c_blend(modes[m], 0.7, C3(0.8f, 0.2f, 0.4f), C3(0.2f, 0.4f, 0.6f), o);
+		for (int c = 0; c < 3; c++)
+			cr_assert_float_eq(out->fpdata[c][4], o[c], 1e-4, "mode %d channel %d: got %g, expected %g", (int)modes[m], c, out->fpdata[c][4], o[c]);
 		clearfits(out); free(out);
 		flis_free_layers(com.uniq);
 	}

@@ -31,7 +31,8 @@
 
 #include "core/siril.h"
 #include "algos/noise.h"
-#include "compositing/align_rgb.h"
+#include "core/command.h"
+#include "core/command_line_processor.h"
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
 #include "core/processing.h"
@@ -382,8 +383,9 @@ Test(image_lifetime, rgb_alignment_can_be_undone) {
 	memcpy(before, gfit->fdata, bytes);
 	com.selection = (rectangle){ 0, 0, size, size };
 
-	int err = undo_save_state(gfit, LABEL);
-	cr_assert_eq(rgb_align_and_capture(RGBALIGN_DFT, err, LABEL), 0);
+	/* with the command: who saves the undo state is not the subject here */
+	char line[] = "rgbalign -dft";
+	cr_assert_eq(processcommand(line, TRUE), CMD_OK);
 	cr_assert(memcmp(before, gfit->fdata, bytes), "nothing was aligned");
 	cr_assert_eq(g_list_length(undo_get_stack(UNDO)), 1);
 	undo_display_data(UNDO);

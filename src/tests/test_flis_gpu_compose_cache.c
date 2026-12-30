@@ -171,6 +171,50 @@ Test(flis_gpu_cache, group_matches_the_cpu_compositor) {
 	cr_assert(d <= 2, "differs by %d", d);
 }
 
+/* The blend modes as GSK draws them, against the compositor that merging and
+ * exporting use.  The colours are whole numbers of 1/255 and far from grey, so
+ * that 8 bits are enough. */
+static void modes_difference(gboolean non_separable, float opacity, gboolean masked) {
+	for (int mode = FLIS_BLEND_NORMAL; mode < FLIS_BLEND_CHROMA; mode <<= 1) {
+		const gboolean ns = mode == FLIS_BLEND_HUE || mode == FLIS_BLEND_SATURATION ||
+				mode == FLIS_BLEND_COLOR || mode == FLIS_BLEND_LUMINOSITY;
+		if (ns != non_separable)
+			continue;
+		fits *f[2];
+		guint32 r = 12345;
+		for (int k = 0; k < 2; k++) {
+			f[k] = flis_test_make_rgb_fits(16, 16, 0.f, 0.f, 0.f);
+			for (int i = 0; i < 256; i++) {
+				r = r * 1664525u + 1013904223u;
+				const int v[3] = { 13 + (r >> 8) % 60, 100 + (r >> 14) % 50, 180 + (r >> 20) % 60 };
+				for (int c = 0; c < 3; c++)
+					f[k]->fpdata[c][i] = v[(c + (r >> 27)) % 3] / 255.f;
+			}
+		}
+		flis_test_add_layer(f[0], "base");
+		flis_layer_t *top = flis_test_add_layer(f[1], "top");
+		cr_assert_eq(flis_layer_set_blend_mode(top, mode), 0);
+		cr_assert_eq(flis_layer_set_opacity(top, opacity), 0);
+		if (masked) {
+			cr_assert_eq(flis_layer_set_lmask(top, flis_test_make_const_lmask(16, 16, 8, 0.4)), 0);
+			top->lmask_active = TRUE;
+		}
+		const int d = difference_to_cpu(16, 16);
+		/* these two divide, which enlarges the rounding to 8 bits on the screen */
+		const int allowed = mode == FLIS_BLEND_COLOR_DODGE || mode == FLIS_BLEND_COLOR_BURN ? 4 : 2;
+		cr_expect(d <= allowed, "mode %d, opacity %g, mask %d: screen and compositor differ by %d of 255", mode, opacity, masked, d);
+		flis_gpu_compose_drain();
+		flis_gpu_compose_free_all();
+		flis_free_layers(com.uniq);
+	}
+}
+Test(flis_gpu_cache, separable_modes_match_the_cpu_compositor) { modes_difference(FALSE, 1.f, FALSE); }
+Test(flis_gpu_cache, separable_modes_with_opacity_match_the_cpu_compositor) { modes_difference(FALSE, 0.6f, FALSE); }
+Test(flis_gpu_cache, separable_modes_with_a_mask_match_the_cpu_compositor) { modes_difference(FALSE, 1.f, TRUE); }
+Test(flis_gpu_cache, non_separable_modes_match_the_cpu_compositor) { modes_difference(TRUE, 1.f, FALSE); }
+Test(flis_gpu_cache, non_separable_modes_with_opacity_match_the_cpu_compositor) { modes_difference(TRUE, 0.6f, FALSE); }
+Test(flis_gpu_cache, non_separable_modes_with_a_mask_match_the_cpu_compositor) { modes_difference(TRUE, 1.f, TRUE); }
+
 Test(flis_gpu_cache, hidden_layers_leave_the_background) {
 	flis_layer_t *a = flis_test_add_layer(flis_test_make_rgb_fits(8, 8, 1.f, 1.f, 1.f), "a");
 	a->visible = FALSE;

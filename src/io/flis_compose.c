@@ -487,10 +487,9 @@ do { \
     } \
 } while (0)
 
-/* HSL loop: opacity is passed into flis_blend_hsl_pixel and consumed there
- * (component-space interpolation).  No outer FLIS_OVER is applied.  MODE is a
- * constant, so that the choice of component is made outside of the loop. */
-#define FLIS_HSL_LOOP(MODE, TR, TG, TB) \
+/* W3C loop: flis_blend_w3c_pixel applies the opacity.  MODE is a constant, so
+ * that the choice of component is made outside of the loop. */
+#define FLIS_W3C_LOOP(MODE, TR, TG, TB) \
 do { \
     for (gint _y = y0; _y < y1; _y++) { \
         const size_t _srow = (size_t)(_y - y0) * src_stride; \
@@ -507,14 +506,14 @@ do { \
             const float dr = out_r[_i]; \
             const float dg = out_g[_i]; \
             const float db = out_b[_i]; \
-            flis_blend_hsl_pixel(MODE, _alpha, \
+            flis_blend_w3c_pixel(MODE, _alpha, \
                                  sr, sg, sb, dr, dg, db, \
                                  &out_r[_i], &out_g[_i], &out_b[_i]); \
         } \
     } \
 } while (0)
 
-#define FLIS_HSL_LOOP_MASKED(MODE, TR, TG, TB) \
+#define FLIS_W3C_LOOP_MASKED(MODE, TR, TG, TB) \
 do { \
     for (gint _y = y0; _y < y1; _y++) { \
         const size_t _srow = (size_t)(_y - y0) * src_stride; \
@@ -533,7 +532,7 @@ do { \
             const float dr = out_r[_i]; \
             const float dg = out_g[_i]; \
             const float db = out_b[_i]; \
-            flis_blend_hsl_pixel(MODE, _alpha, \
+            flis_blend_w3c_pixel(MODE, _alpha, \
                                  sr, sg, sb, dr, dg, db, \
                                  &out_r[_i], &out_g[_i], &out_b[_i]); \
         } \
@@ -710,112 +709,65 @@ do { \
     } \
 } while (0)
 
-/* =========================================================================
- * HSL helper functions
- * ========================================================================= */
-
-static FLIS_INLINE void flis_rgb_to_hsl(float r, float g, float b,
-                                    float *h, float *s, float *l) {
-    const float maxc = flis_max(r, flis_max(g, b));
-    const float minc = flis_min(r, flis_min(g, b));
-    const float delta = maxc - minc;
-    const float lum = (maxc + minc) * 0.5f;
-    const float range = 1.f - fabsf(2.f * lum - 1.f);
-    const float sat = delta / range;
-    const float hr = (g - b) / delta / 6.f;
-    const float hg = ((b - r) / delta + 2.f) / 6.f;
-    const float hb = ((r - g) / delta + 4.f) / 6.f;
-    float hue = flis_pick(maxc == r, hr, flis_pick(maxc == g, hg, hb));
-    hue = flis_pick(hue < 0.f, hue + 1.f, hue);
-    /* The second only happens to values outside of [0,1], which have no HSL */
-    const gboolean grey = (delta < 1e-6f) | (range < 1e-6f);
-    *h = flis_pick(grey, 0.f, hue);
-    *s = flis_pick(grey, 0.f, sat);
-    *l = lum;
-}
-
-/* @h is in [0,1] */
-static FLIS_INLINE void flis_hsl_to_rgb(float h, float s, float l,
-                                    float *r, float *g, float *b) {
-    const float h6 = h * 6.f;
-    const float mod2 = h6 - 2.f * (float)(int)(h6 * 0.5f);
-    const float c = (1.f - fabsf(2.f * l - 1.f)) * s;
-    const float x = c * (1.f - fabsf(mod2 - 1.f));
-    const float m = l - c * 0.5f;
-    const int   sextant = (int)h6;
-    const int   seg = sextant == 6 ? 0 : sextant;
-    /* seg      0  1  2  3  4  5
-     * red      c  x  0  0  x  c
-     * green    x  c  c  x  0  0
-     * blue     0  0  x  c  c  x */
-    const float r1 = flis_pick((seg == 0) | (seg == 5), c, flis_pick((seg == 1) | (seg == 4), x, 0.f));
-    const float g1 = flis_pick((seg == 1) | (seg == 2), c, flis_pick((seg == 0) | (seg == 3), x, 0.f));
-    const float b1 = flis_pick((seg == 3) | (seg == 4), c, flis_pick((seg == 2) | (seg == 5), x, 0.f));
-    *r = r1 + m; *g = g1 + m; *b = b1 + m;
-}
-
+/* Rec. 709 luma, for FLIS_BLEND_CHROMA */
 static inline float flis_lum(float r, float g, float b) {
     return 0.2126f * r + 0.7152f * g + 0.0722f * b;
 }
 
-/* Pull @v towards the luminance @l so that the channel which is @d away from
- * it ends up @room away.  @d can reach 0 when the out-of-range channel equals
- * the luminance (e.g. r=g=b < 0 after a saturation transfer); dividing would
- * put NaNs in the composite, so collapse to the luminance grey instead -- the
- * limit of the scaling as d -> 0. */
-static inline float flis_clip_channel(gboolean out_of_range, float v, float l,
-                                      float room, float d) {
-    const float scaled = l + (v - l) * room / d;
-    return flis_pick(out_of_range, flis_pick(d > 1e-6f, scaled, l), v);
+/* =========================================================================
+ * The non-separable modes of the W3C, "Compositing and Blending Level 1":
+ * hue, saturation, color and luminosity.  GSK has the same ones.
+ * ========================================================================= */
+
+/* Lum() */
+static inline float flis_w3c_lum(float r, float g, float b) {
+    return 0.3f * r + 0.59f * g + 0.11f * b;
 }
 
-static FLIS_INLINE void flis_clip_color(float *r, float *g, float *b) {
-    const float l = flis_lum(*r, *g, *b);
+/* SetLum() with its ClipColor(): (@r, @g, @b) at the luminosity @l.
+ * As the pseudo code does, both limits are those of the colour before clipping.
+ * Where nothing is out of range a factor is 1. */
+static FLIS_INLINE void flis_set_lum(float *r, float *g, float *b, float l) {
+    /* relative to the luminosity: clipping is a multiplication then */
+    const float lum = flis_w3c_lum(*r, *g, *b);
+    const float r0 = *r - lum, g0 = *g - lum, b0 = *b - lum;
+    const float below = -flis_min(r0, flis_min(g0, b0));
+    const float above = flis_max(r0, flis_max(g0, b0));
+    const float low = flis_pick(below > l, l / below, 1.f);
+    const float high = flis_pick(above > 1.f - l, (1.f - l) / above, 1.f);
+    const float k = low * high;
+    *r = l + r0 * k; *g = l + g0 * k; *b = l + b0 * k;
+}
+
+/* SetSat(): the lowest channel becomes 0, the highest @s; grey becomes black */
+static FLIS_INLINE void flis_set_sat(float *r, float *g, float *b, float s) {
     const float n = flis_min(*r, flis_min(*g, *b));
-    const float x = flis_max(*r, flis_max(*g, *b));
-    const gboolean low = n < 0.f, high = x > 1.f;
-    const float r1 = flis_clip_channel(low, *r, l, l, l - n);
-    const float g1 = flis_clip_channel(low, *g, l, l, l - n);
-    const float b1 = flis_clip_channel(low, *b, l, l, l - n);
-    *r = flis_clip_channel(high, r1, l, 1.f - l, x - l);
-    *g = flis_clip_channel(high, g1, l, 1.f - l, x - l);
-    *b = flis_clip_channel(high, b1, l, 1.f - l, x - l);
+    const float range = flis_max(*r, flis_max(*g, *b)) - n;
+    const float k = flis_pick(range > 0.f, s / range, 0.f);
+    *r = (*r - n) * k; *g = (*g - n) * k; *b = (*b - n) * k;
 }
 
-/* Shortest-path hue interpolation on the colour circle [0, 1). */
-static inline float flis_lerp_hue(float h0, float h1, float t) {
-    float d = h1 - h0;
-    d = flis_pick(d > 0.5f, d - 1.f, d);
-    d = flis_pick(d < -0.5f, d + 1.f, d);
-    float h = h0 + d * t;
-    h = flis_pick(h < 0.f, h + 1.f, h);
-    return flis_pick(h >= 1.f, h - 1.f, h);
+static inline float flis_sat(float r, float g, float b) {
+    return flis_max(r, flis_max(g, b)) - flis_min(r, flis_min(g, b));
 }
 
-/* HSL blend modes — opacity is interpolated in HSL component space so that
- * partial opacity gives a genuine mix of the HSL component rather than an
- * RGB-space blend of the fully-replaced result.  At opacity == 1.0 the
- * output is identical to the classical "replace one component" definition.
- *
- * The function writes the final composited pixel directly; the caller must
- * NOT apply a further FLIS_OVER afterwards. */
-static FLIS_INLINE void flis_blend_hsl_pixel(flis_blend_mode_t mode, float opacity,
+/* @mode is a constant.  Writes the composited pixel: no FLIS_OVER afterwards. */
+static FLIS_INLINE void flis_blend_w3c_pixel(flis_blend_mode_t mode, float opacity,
                                          float sr, float sg, float sb,
                                          float dr, float dg, float db,
                                          float *or, float *og, float *ob) {
-    float sh, ss, sl, dh, ds, dl;
-    flis_rgb_to_hsl(sr, sg, sb, &sh, &ss, &sl);
-    flis_rgb_to_hsl(dr, dg, db, &dh, &ds, &dl);
-    const gboolean hue = mode == FLIS_BLEND_HUE || mode == FLIS_BLEND_COLOR;
-    const gboolean sat = mode == FLIS_BLEND_SATURATION || mode == FLIS_BLEND_COLOR;
-    const float rh = hue ? flis_lerp_hue(dh, sh, opacity) : dh;
-    const float rs = sat ? ds + (ss - ds) * opacity : ds;
-    const float rl = mode == FLIS_BLEND_LUMINOSITY ? dl + (sl - dl) * opacity : dl;
-    float r, g, b;
-    flis_hsl_to_rgb(rh, rs, rl, &r, &g, &b);
-    flis_clip_color(&r, &g, &b);
-    /* Only for the sake of a NaN in the source or the destination */
-    *or = FLIS_C01(r); *og = FLIS_C01(g); *ob = FLIS_C01(b);
+    /* the colour to change, and the layer that gives the luminosity */
+    const gboolean from_top = mode == FLIS_BLEND_HUE || mode == FLIS_BLEND_COLOR;
+    float r = from_top ? sr : dr, g = from_top ? sg : dg, b = from_top ? sb : db;
+    if (mode == FLIS_BLEND_HUE)
+        flis_set_sat(&r, &g, &b, flis_sat(dr, dg, db));
+    if (mode == FLIS_BLEND_SATURATION)
+        flis_set_sat(&r, &g, &b, flis_sat(sr, sg, sb));
+    flis_set_lum(&r, &g, &b, mode == FLIS_BLEND_LUMINOSITY ?
+                 flis_w3c_lum(sr, sg, sb) : flis_w3c_lum(dr, dg, db));
+    *or = FLIS_OVER(r, dr, opacity);
+    *og = FLIS_OVER(g, dg, opacity);
+    *ob = FLIS_OVER(b, db, opacity);
 }
 
 /* LRGB chroma-transfer blend mode (FLIS_BLEND_CHROMA).
@@ -920,27 +872,27 @@ static void blend_source(const blend_src *src, guint W, gint b0,
     switch (mode) {
         case FLIS_BLEND_HUE:
             if (mask_data)
-                FLIS_HSL_LOOP_MASKED(FLIS_BLEND_HUE, tr, tg, tb);
+                FLIS_W3C_LOOP_MASKED(FLIS_BLEND_HUE, tr, tg, tb);
             else
-                FLIS_HSL_LOOP(FLIS_BLEND_HUE, tr, tg, tb);
+                FLIS_W3C_LOOP(FLIS_BLEND_HUE, tr, tg, tb);
             break;
         case FLIS_BLEND_SATURATION:
             if (mask_data)
-                FLIS_HSL_LOOP_MASKED(FLIS_BLEND_SATURATION, tr, tg, tb);
+                FLIS_W3C_LOOP_MASKED(FLIS_BLEND_SATURATION, tr, tg, tb);
             else
-                FLIS_HSL_LOOP(FLIS_BLEND_SATURATION, tr, tg, tb);
+                FLIS_W3C_LOOP(FLIS_BLEND_SATURATION, tr, tg, tb);
             break;
         case FLIS_BLEND_COLOR:
             if (mask_data)
-                FLIS_HSL_LOOP_MASKED(FLIS_BLEND_COLOR, tr, tg, tb);
+                FLIS_W3C_LOOP_MASKED(FLIS_BLEND_COLOR, tr, tg, tb);
             else
-                FLIS_HSL_LOOP(FLIS_BLEND_COLOR, tr, tg, tb);
+                FLIS_W3C_LOOP(FLIS_BLEND_COLOR, tr, tg, tb);
             break;
         case FLIS_BLEND_LUMINOSITY:
             if (mask_data)
-                FLIS_HSL_LOOP_MASKED(FLIS_BLEND_LUMINOSITY, tr, tg, tb);
+                FLIS_W3C_LOOP_MASKED(FLIS_BLEND_LUMINOSITY, tr, tg, tb);
             else
-                FLIS_HSL_LOOP(FLIS_BLEND_LUMINOSITY, tr, tg, tb);
+                FLIS_W3C_LOOP(FLIS_BLEND_LUMINOSITY, tr, tg, tb);
             break;
         case FLIS_BLEND_CHROMA:
             if (mask_data)

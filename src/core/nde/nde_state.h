@@ -92,7 +92,8 @@ void nde_keywords_get(nde_keywords *k, const fits *src);
 void nde_keywords_set(const nde_keywords *k, fits *dst);
 
 /** FALSE if @f says nothing about them: a state that was rendered (merge), or
- *  one saved before they were kept. */
+ *  one saved before they were kept.  A stored state of an image that has none of
+ *  them has a binning of 1 (nde_snap_set_keywords_known()). */
 gboolean nde_keywords_known(const fits *f);
 
 /** Hand the pixels out and free the wrapper — for a caller that wants only

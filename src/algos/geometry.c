@@ -1300,7 +1300,7 @@ int verbose_rotate_image(fits *image, rectangle area, double angle, int interpol
 	return rotate_image_with_lmask(image, NULL, area, angle, interpolation, cropped, clamp);
 }
 
-void mirrorx(fits *fit, gboolean verbose) {
+static void mirrorx_no_card(fits *fit, gboolean verbose) {
 	gui_iface.on_geometry_changed(); // ROI is cleared on geometry-altering operations
 	gboolean tmp_mask_active = fit->mask_active;
 	set_mask_active(fit, FALSE);
@@ -1334,7 +1334,6 @@ void mirrorx(fits *fit, gboolean verbose) {
 	fit->debayer_checked = FALSE; // the pattern now depends on the row order
 	apply_flip_to_gps_data(fit);
 
-	fit->history = g_slist_append(fit->history, g_strdup("Top-down mirror"));
 	if (has_wcs(fit)) {
 		Homography H = { 0 };
 		cvGetEye(&H);
@@ -1346,7 +1345,7 @@ void mirrorx(fits *fit, gboolean verbose) {
 	}
 }
 
-void mirrory(fits *fit, gboolean verbose) {
+static void mirrory_no_card(fits *fit, gboolean verbose) {
 	gui_iface.on_geometry_changed(); // ROI is cleared on geometry-altering operations
 	gboolean tmp_mask_active = fit->mask_active;
 	set_mask_active(fit, FALSE);
@@ -1382,7 +1381,6 @@ void mirrory(fits *fit, gboolean verbose) {
 		show_time(t_start, t_end);
 	}
 
-	fit->history = g_slist_append(fit->history, g_strdup("Left-right mirror"));
 	if (has_wcs(fit)) {
 		Homography H = { 0 };
 		cvGetEye(&H);
@@ -1392,6 +1390,16 @@ void mirrory(fits *fit, gboolean verbose) {
 		update_wcsdata_from_wcs(fit);
 		update_fits_header(fit);
 	}
+}
+
+void mirrorx(fits *fit, gboolean verbose) {
+	mirrorx_no_card(fit, verbose);
+	fit->history = g_slist_append(fit->history, g_strdup("Top-down mirror"));
+}
+
+void mirrory(fits *fit, gboolean verbose) {
+	mirrory_no_card(fit, verbose);
+	fit->history = g_slist_append(fit->history, g_strdup("Left-right mirror"));
 }
 
 static int crop_ushort(fits *fit, rectangle *bounds) {
@@ -2044,8 +2052,10 @@ void mirrorx_lmask(layermask_t **lmask, int rx, int ry) {
 	lmask_finish(lmask, &m, failed, rx, ry);
 }
 
+/* The worker writes the HISTORY card, or it is the label of the undo entry and
+ * goes with it. */
 int mirrorx_image_hook(struct generic_img_args *args, fits *fit, int nb_threads) {
-	mirrorx(fit, FALSE);
+	mirrorx_no_card(fit, FALSE);
 	mirrorx_lmask(args->layer_lmask, fit->rx, fit->ry);
 	if (op_is_active_layer_in_flis(args))
 		flis_update_layer_offset_after_mirrorx();
@@ -2053,7 +2063,7 @@ int mirrorx_image_hook(struct generic_img_args *args, fits *fit, int nb_threads)
 }
 
 int mirrory_image_hook(struct generic_img_args *args, fits *fit, int nb_threads) {
-	mirrory(fit, FALSE);
+	mirrory_no_card(fit, FALSE);
 	if (lmask_present(args->layer_lmask)) {
 		mask_t m = LMASK_AS_MASK(args->layer_lmask);
 		int failed = mirrorx_mask(&m, fit->rx, fit->ry) ||
