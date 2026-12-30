@@ -73,3 +73,57 @@ Test(document_memory, layered_after_plain) { grows(L("load a.fit", "load doc.fit
 Test(document_memory, layered_opened_and_closed) { grows(L("load doc.fit", "close")); }
 Test(document_memory, control_plain_images) { grows(L("load a.fit", "load b.fit")); }
 Test(document_memory, control_plain_opened_and_closed) { grows(L("load a.fit", "close")); }
+
+/* ---- statistics ------------------------------------------------------------ */
+
+static gint stop;
+static double wrong;
+
+/* as a worker, a dialog or a Python script reads them */
+static gpointer reader(gpointer p) {
+	while (!g_atomic_int_get(&stop)) {
+		g_rw_lock_reader_lock(&gfit->rwlock);
+		imstats *s = statistics(NULL, -1, gfit, 0, NULL, STATS_BASIC, SINGLE_THREADED);
+		if (s && (s->max < 0. || s->max > 1.))
+			wrong = s->max;
+		free_stats(s);
+		g_rw_lock_reader_unlock(&gfit->rwlock);
+	}
+	return NULL;
+}
+
+static void race(gboolean notify) {
+	DO("load a.fit");
+	GThread *t = g_thread_new("reader", reader, NULL);
+	const gint64 end = g_get_monotonic_time() + 6 * G_TIME_SPAN_SECOND;
+	while (g_get_monotonic_time() < end) {
+		if (notify)
+			notify_gfit_data_modified();
+		else {
+			g_rw_lock_writer_lock(&gfit->rwlock);
+			invalidate_stats_from_fit(gfit);
+			g_rw_lock_writer_unlock(&gfit->rwlock);
+		}
+	}
+	g_atomic_int_set(&stop, 1);
+	g_thread_join(t);
+	cr_expect_eq(wrong, 0., "a maximum of %g was read", wrong);
+}
+Test(document_memory, statistics_while_the_image_is_reported_as_changed) { race(TRUE); }
+Test(document_memory, control_statistics_invalidated_under_the_lock) { race(FALSE); }
+
+/* and they are calculated again afterwards, at once */
+Test(document_memory, control_statistics_follow_the_pixels) {
+	DO("load a.fit");
+	imstats *s = statistics(NULL, -1, gfit, 0, NULL, STATS_BASIC, SINGLE_THREADED);
+	const double max = s->max;
+	free_stats(s);
+	g_rw_lock_writer_lock(&gfit->rwlock);
+	gfit->fdata[5] = 0.9f;
+	g_rw_lock_writer_unlock(&gfit->rwlock);
+	notify_gfit_data_modified();
+	s = statistics(NULL, -1, gfit, 0, NULL, STATS_BASIC, SINGLE_THREADED);
+	cr_expect(max < 0.89);
+	cr_expect_float_eq(s->max, 0.9, 1e-5, "the maximum is %g, expected 0.9", s->max);
+	free_stats(s);
+}
