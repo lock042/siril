@@ -144,6 +144,24 @@ Test(flis_duplicate_mask, own_mask_deleted) {
 	expect(&want, "deleted");
 }
 
+/* The mask or the pixels of a locked duplicate would change: refused as a whole */
+static void locked(const char *own) {
+	document(MASK "; fmul 0.5 -mask", own);
+	DO("flis_setlocked %d on", item[1]);
+	DO("flis_active_layer %d", item[0]);
+	const gint64 id = first_step("mask.from_channel");
+	gchar *before = everything();
+	gchar *line = g_strdup_printf("flis_hist_delete %" G_GINT64_FORMAT, id);
+	do_and_wait(line);
+	g_free(line);
+	gchar *after = everything();
+	cr_expect_str_eq(after, before, "before:\n%s\nafter:\n%s", before, after);
+	g_free(before);
+	g_free(after);
+}
+Test(flis_duplicate_mask, locked_duplicate) { locked(""); }
+Test(flis_duplicate_mask, locked_duplicate_used_it) { locked("fmul 0.7 -mask"); }
+
 /* A layer mask goes in the panel only, that of a duplicate as well */
 Test(flis_duplicate_mask, layer_mask_of_the_duplicate) {
 	document("mask_from_channel -channel=0 -layermask=Nebula", "");
