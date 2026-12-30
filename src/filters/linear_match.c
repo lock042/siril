@@ -22,6 +22,7 @@
 
 #include "algos/fitting.h"
 #include "algos/statistics.h"
+#include "core/arithm.h"
 #include "core/nde/nde_history.h"
 #include "core/op_descriptors.h"
 #include "core/processing.h"
@@ -164,9 +165,18 @@ void free_linear_match_data(void *p) {
 int linear_match_image_hook(struct generic_img_args *args, fits *fit, int threads) {
 	struct linear_match_data *data = (struct linear_match_data *)args->user;
 	double a[3] = { 0.0 }, b[3] = { 0.0 };
+	/* The limits and the coefficients are for the range of 16 bits */
+	fits_widen_8bit(&data->ref);
 	if (find_linear_coeff(fit, &data->ref, data->low, data->high, a, b, NULL))
 		return 1;
+	if (fits_is_8bit(fit)) {
+		for (int i = 0; i < 3; i++) {
+			a[i] *= UCHAR_MAX_DOUBLE / USHRT_MAX_DOUBLE;
+			b[i] *= UCHAR_MAX_DOUBLE / USHRT_MAX_DOUBLE;
+		}
+	}
 	apply_linear_to_fits(fit, a, b);
+	fits_clip_8bit(fit);
 	return 0;
 }
 

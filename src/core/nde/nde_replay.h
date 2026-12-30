@@ -194,6 +194,10 @@ gboolean nde_record_amendable(const struct nde_record *rec);
  *  resurrect what they destroyed and so cannot be deleted from the log. */
 gboolean nde_record_deletable(const struct nde_record *rec);
 
+/** Whether @rec is the step that gave an 8-bit image the range of 16 bits as it
+ *  became a layer.  An undo to a state before it does not take it back. */
+gboolean nde_record_widens_8bit(const struct nde_record *rec);
+
 /**
  * TRUE when @item_id names nothing in the document any more but is still an
  * input to a composite — a RETAINED INPUT (nde_composite.h).  Its steps stay

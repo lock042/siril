@@ -1317,7 +1317,9 @@ static int imoper_image_hook(struct generic_img_args *args, fits *fit, int threa
 	}
 
 	// Perform the operation
+	fits_match_8bit(fit, &operand);
 	int retval = imoper(fit, &operand, data->oper, data->force_to_float);
+	fits_clip_8bit(fit);
 
 	clearfits(&operand);
 	return retval;
@@ -1474,6 +1476,7 @@ static void addmax_destructor(void *p) {
 
 static int addmax_image_hook(struct generic_img_args *args, fits *fit, int threads) {
 	struct addmax_data *data = (struct addmax_data *)args->user;
+	fits_match_8bit(fit, data->operand_fit);
 	return addmax(fit, data->operand_fit);
 }
 
@@ -1626,7 +1629,10 @@ static void fdiv_destructor(void *p) {
 
 static int fdiv_image_hook(struct generic_img_args *args, fits *fit, int threads) {
 	struct fdiv_data *data = (struct fdiv_data *)args->user;
-	return siril_fdiv(fit, data->operand_fit, data->norm, data->force_to_float || fit->type == DATA_FLOAT);
+	fits_match_8bit(fit, data->operand_fit);
+	const int retval = siril_fdiv(fit, data->operand_fit, data->norm, data->force_to_float || fit->type == DATA_FLOAT);
+	fits_clip_8bit(fit);
+	return retval;
 }
 
 static gchar *fdiv_log_hook(gpointer p, log_hook_detail detail) {

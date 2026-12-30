@@ -46,8 +46,19 @@ typedef struct blend_data {
 struct precision_data {
 	void (*destroy_fn)(void *);	/* Must be first member */
 	int bits;
+	int from;	/* 8 if this is the widening of an 8-bit image that became a layer, or 0 */
 };
 int change_precision(fits *fit, int bits);
+
+/** TRUE if @fit has the values 0 to 255 of an 8-bit image in its 16-bit samples */
+gboolean fits_is_8bit(const fits *fit);
+/** Gives such an image, and the limits of its display, the range of 16 bits */
+void fits_widen_8bit(fits *fit);
+/** Brings @operand to the range of @fit, if one of them is an 8-bit image and
+ *  both have integers.  To be called before an operation between the two, and
+ *  fits_clip_8bit(@fit) after it. */
+void fits_match_8bit(const fits *fit, fits *operand);
+void fits_clip_8bit(fits *fit);
 
 int soper(fits *a, float scalar, image_operator oper, gboolean conv_to_float);
 int imoper(fits *a, fits *b, image_operator oper, gboolean allow_32bits);

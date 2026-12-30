@@ -834,8 +834,55 @@ int round_down_to_multiple(int value, int multiple) {
     return (value / multiple) * multiple;
 }
 
+#define FROM_8BIT (USHRT_MAX / UCHAR_MAX)
+
+gboolean fits_is_8bit(const fits *fit) {
+	return fit->type == DATA_USHORT && fit->orig_bitpix == BYTE_IMG;
+}
+
+static size_t fits_samples(const fits *fit) {
+	return (size_t)fit->naxes[0] * fit->naxes[1] * fit->naxes[2];
+}
+
+void fits_widen_8bit(fits *fit) {
+	if (!fits_is_8bit(fit) || !fit->data)
+		return;
+	const size_t n = fits_samples(fit);
+	for (size_t i = 0; i < n; i++)
+		fit->data[i] = truncate_to_WORD(fit->data[i] * FROM_8BIT);
+	fit->bitpix = fit->orig_bitpix = USHORT_IMG;
+	fit->keywords.lo = truncate_to_WORD(fit->keywords.lo * FROM_8BIT);
+	fit->keywords.hi = truncate_to_WORD(fit->keywords.hi * FROM_8BIT);
+	full_stats_invalidation_from_fit(fit);
+}
+
+void fits_match_8bit(const fits *fit, fits *operand) {
+	if (fit->type != DATA_USHORT || operand->type != DATA_USHORT ||
+			fits_is_8bit(fit) == fits_is_8bit(operand))
+		return;
+	if (fits_is_8bit(operand)) {
+		fits_widen_8bit(operand);
+		return;
+	}
+	const size_t n = fits_samples(operand);
+	for (size_t i = 0; i < n; i++)
+		operand->data[i] = (operand->data[i] + FROM_8BIT / 2) / FROM_8BIT;
+	operand->bitpix = operand->orig_bitpix = BYTE_IMG;
+	full_stats_invalidation_from_fit(operand);
+}
+
+void fits_clip_8bit(fits *fit) {
+	if (!fits_is_8bit(fit) || !fit->data)
+		return;
+	const size_t n = fits_samples(fit);
+	for (size_t i = 0; i < n; i++)
+		fit->data[i] = min(fit->data[i], UCHAR_MAX);
+	invalidate_stats_from_fit(fit);
+}
+
 int change_precision(fits *fit, int bits) {
 	const data_type type = bits == 16 ? DATA_USHORT : DATA_FLOAT;
+	fits_widen_8bit(fit);
 	if (fit->type == type)
 		return 0;
 	const size_t ndata = fit->naxes[0] * fit->naxes[1] * fit->naxes[2];
@@ -854,7 +901,10 @@ static int precision_image_hook(struct generic_img_args *args, fits *fit, int nb
 
 static gchar *precision_serialize(gconstpointer user) {
 	GString *kv = nde_kv_start();
-	nde_kv_add_int(kv, "bits", ((const struct precision_data *)user)->bits);
+	const struct precision_data *d = user;
+	nde_kv_add_int(kv, "bits", d->bits);
+	if (d->from)
+		nde_kv_add_int(kv, "from", d->from);
 	return nde_kv_end(kv);
 }
 
@@ -862,13 +912,15 @@ static gpointer precision_deserialize(const gchar *blob, int version) {
 	if (version > op_desc_precision.version)
 		return NULL;
 	GHashTable *kv = nde_kv_parse(blob);
-	gint64 bits;
+	gint64 bits, from = 0;
 	NDE_KV_REQUIRE(kv, nde_kv_get_int(kv, "bits", &bits));
+	nde_kv_get_int(kv, "from", &from);
 	g_hash_table_unref(kv);
 	struct precision_data *d = calloc(1, sizeof *d);
 	if (d) {
 		d->destroy_fn = free;
 		d->bits = (int)bits;
+		d->from = (int)from;
 	}
 	return d;
 }

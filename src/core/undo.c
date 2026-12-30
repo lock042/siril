@@ -35,6 +35,7 @@
 
 #include "algos/siril_wcs.h"
 #include "algos/statistics.h"
+#include "core/arithm.h"
 #include "core/gui_iface.h"
 #include "core/icc_profile.h"
 #include "core/nde/nde_checkpoint.h"
@@ -953,6 +954,10 @@ static int undo_restore_plain(fits *fit, historic *hist) {
 	if (retval == 0)
 		retval = undo_get_mask_data(fit, hist);
 
+	/* a state from before the image became a layer */
+	if (retval == 0 && is_current_image_flis())
+		fits_widen_8bit(fit);
+
 	return retval;
 }
 
@@ -1277,6 +1282,9 @@ static gboolean is_reverted(const nde_record *rec, gpointer data) {
 	const historic *h = r->to;
 	const gint id = rec->target_item_id;
 	const nde_op_family family = nde_op_class_for(rec->op_id)->family;
+	/* undo_restore_plain() does the same with the older state */
+	if (nde_record_widens_8bit(rec))
+		return FALSE;
 	if (!r->flis && id == NDE_ITEM_PLAIN_MASK)
 		return h->snap || h->pmask_only;
 	if (family == NDE_OPC_COMPOSITING)

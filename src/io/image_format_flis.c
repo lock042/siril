@@ -70,6 +70,7 @@
 #include "algos/photometric_cc.h"
 #include "algos/siril_wcs.h"
 #include "algos/statistics.h"
+#include "core/arithm.h"
 #include "core/gui_iface.h"
 #include "core/icc_profile.h"
 #include "core/masks.h"
@@ -3954,6 +3955,7 @@ int load_flis(const gchar *filename) {
             continue;
         }
 
+        fits_widen_8bit(f);
         flis_layer_t *layer = flis_layer_new(f, row->layer_name);
         if (!layer) { clearfits(f); free(f); continue; }
 
@@ -5428,6 +5430,31 @@ gboolean flis_canvas_to_pixel_index(gint cx, gint cy_disp, guint canvas_ry,
     return TRUE;
 }
 
+/* The compositor and everything else that works with layers takes 65535 as
+ * white: an 8-bit image, that has the values 0 to 255, is widened when it
+ * becomes the layer @base.  Its history goes on with the values that its steps
+ * worked with, and gets a step for this.  The samples are changed in place, so
+ * the threads that draw the image can at worst draw both ranges in one tile,
+ * and the promote has everything drawn again. */
+static void widen_promoted(flis_layer_t *base) {
+    if (!fits_is_8bit(base->fit)) return;
+    fits_widen_8bit(base->fit);
+
+    int lo, hi;
+    gui_iface.get_display_lo_hi(&lo, &hi);
+    gui_iface.update_display_range_after_load(gui_iface.get_sliders_mode(),
+                                              MIN(lo * 257, USHRT_MAX), MIN(hi * 257, USHRT_MAX));
+    gui_iface.set_cutoff_sliders_max_values();
+    gui_iface.set_cutoff_sliders_values();
+
+    if (nde_checkpoint_baseline_exists(base->item_id)) {
+        const struct precision_data params = { .bits = 16, .from = 8 };
+        undo_drop_redo();
+        nde_capture_from_descriptor(&op_desc_precision, &params, _("Conversion to 16 bits"),
+                                    base->fit, FALSE);
+    }
+}
+
 int flis_promote_from_gfit(const gchar *name) {
     if (!com.uniq) {
         siril_log_message(_("FLIS: flis_promote_from_gfit — no image loaded\n"));
@@ -5494,6 +5521,7 @@ int flis_promote_from_gfit(const gchar *name) {
         nde_snapstore_invalidate_from(NDE_ITEM_PLAIN_MASK, 0);
     }
     undo_rebind_plain(base);
+    widen_promoted(base);
 
     /* com.uniq->filename and fileexist are already correct from
      * create_uniq_from_gfit().  Mark the composite dirty. */
@@ -6003,6 +6031,7 @@ flis_layer_t *flis_layer_add(fits *fit, const gchar *name) {
         return NULL;
     }
 
+    fits_widen_8bit(fit);
     flis_layer_t *layer = flis_layer_new(fit, name);
     if (!layer) return NULL;
 

@@ -214,7 +214,18 @@ gboolean nde_record_deletable(const nde_record *rec) {
 		return FALSE;
 	if (rec->scope == NDE_SCOPE_DOCUMENT)
 		return FALSE;
-	return TRUE;
+	/* a layer cannot have the values 0 to 255 */
+	return !nde_record_widens_8bit(rec);
+}
+
+gboolean nde_record_widens_8bit(const nde_record *rec) {
+	if (g_strcmp0(rec->op_id, "arith.precision"))
+		return FALSE;
+	GHashTable *kv = nde_kv_parse(rec->params);
+	gint64 from = 0;
+	nde_kv_get_int(kv, "from", &from);
+	g_hash_table_unref(kv);
+	return from == 8;
 }
 
 gboolean nde_record_is_geometry_of(const nde_record *rec, gint item_id) {
