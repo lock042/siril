@@ -54,6 +54,7 @@
  * It is a barrier until its record pins the model.
  */
 
+#include "core/nde/nde_state.h"
 #include <glib.h>
 
 #include "core/settings.h"   /* rectangle */
@@ -215,8 +216,8 @@ struct ffit *nde_chain_replay(const nde_chain *chain, gchar **err);
  * inserted between a sibling's last record and the joint record are
  * honoured.  Caller owns the result.  Job-slot contract as nde_chain_replay.
  */
-struct ffit *nde_replay_resolve_before(gint item_id, gint64 before_record_id,
-                                       gchar **err);
+nde_state *nde_replay_resolve_before(gint item_id, gint64 before_record_id,
+                                     gchar **err);
 
 /**
  * The id of the record the replay driver is currently applying, or 0 outside

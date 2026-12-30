@@ -1078,11 +1078,9 @@ static nde_state *resolve_item_state(gint item_id, gint64 upto_record_id,
 	return resolve_item_state_bound(item_id, upto_record_id, FALSE, err);
 }
 
-fits *nde_replay_resolve_before(gint item_id, gint64 before_record_id, gchar **err) {
+nde_state *nde_replay_resolve_before(gint item_id, gint64 before_record_id, gchar **err) {
 	g_return_val_if_fail(before_record_id != 0, NULL);
-	/* The caller wants a sibling's pixels to measure, not to place. */
-	return nde_state_release(resolve_item_state_bound(item_id, before_record_id,
-	                                                  TRUE, err));
+	return resolve_item_state_bound(item_id, before_record_id, TRUE, err);
 }
 
 /* Replay members [0..upto) of a MASK chain.  The result is a fits carrying

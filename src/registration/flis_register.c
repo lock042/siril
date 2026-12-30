@@ -152,15 +152,23 @@ static gboolean area_fits_layer(selection_type sel_req, rectangle area, const po
 	return flis_register_selection_ok(sel_req, &area, (int)fit->rx, (int)fit->ry, err);
 }
 
-/* Reduce @area to its part on a layer, both on the canvas.  FALSE if none. */
-static gboolean area_clip_to_layer(rectangle *area, const flis_layer_t *lay) {
-	const int x0 = MAX(area->x, lay->position_x), y0 = MAX(area->y, lay->position_y);
-	const int x1 = MIN(area->x + area->w, lay->position_x + (int)lay->fit->rx);
-	const int y1 = MIN(area->y + area->h, lay->position_y + (int)lay->fit->ry);
+/* Reduce @area to its part on a layer at @pos, both on the canvas.  FALSE if none. */
+static gboolean area_clip_to_layer(rectangle *area, const pointi *pos, const fits *fit) {
+	const int x0 = MAX(area->x, pos->x), y0 = MAX(area->y, pos->y);
+	const int x1 = MIN(area->x + area->w, pos->x + (int)fit->rx);
+	const int y1 = MIN(area->y + area->h, pos->y + (int)fit->ry);
 	if (x0 >= x1 || y0 >= y1)
 		return FALSE;
 	*area = (rectangle){ x0, y0, x1 - x0, y1 - y0 };
 	return TRUE;
+}
+
+/* The largest square in the centre of @area */
+static void area_make_square(rectangle *area) {
+	const int size = MIN(area->w, area->h);
+	area->x += (area->w - size) / 2;
+	area->y += (area->h - size) / 2;
+	area->w = area->h = size;
 }
 
 /* The part of the selection a method works on, on the canvas like the
@@ -183,7 +191,8 @@ static gboolean registration_area(selection_type sel_req, const flis_layer_t *re
 		const flis_layer_t *lay = l->data;
 		if (!lay || !lay->fit || (sel_req == REQUIRES_ANY_SELECTION && lay != ref))
 			continue;
-		if (!area_clip_to_layer(area, lay)) {
+		const pointi pos = { lay->position_x, lay->position_y };
+		if (!area_clip_to_layer(area, &pos, lay->fit)) {
 			siril_log_error(sel_req == REQUIRES_ANY_SELECTION ?
 			                _("flis_register_layers: no part of the selection is on the reference layer '%s'\n") :
 			                _("flis_register_layers: no part of the selection is on all the layers, '%s' has none\n"),
@@ -191,12 +200,8 @@ static gboolean registration_area(selection_type sel_req, const flis_layer_t *re
 			return FALSE;
 		}
 	}
-	if (sel_req == REQUIRES_SQUARED_SELECTION) {
-		const int size = MIN(area->w, area->h);
-		area->x += (area->w - size) / 2;
-		area->y += (area->h - size) / 2;
-		area->w = area->h = size;
-	}
+	if (sel_req == REQUIRES_SQUARED_SELECTION)
+		area_make_square(area);
 	for (GSList *l = layers; l; l = l->next) {
 		const flis_layer_t *lay = l->data;
 		if (!lay || !lay->fit)
@@ -317,6 +322,9 @@ int flis_register_layers(flis_layer_t *ref_lay,
 		tx_type = t;
 	}
 
+	/* The record gets what was selected and not the part that is used: this
+	 * depends on the layers, which an edit of the steps before can change. */
+	const rectangle selected = com.selection;
 	rectangle area;
 	if (!registration_area(sel_req, ref_lay ? ref_lay : targets->data, targets, &area))
 		return 1;
@@ -662,7 +670,8 @@ int flis_register_layers(flis_layer_t *ref_lay,
 			p->interpolation = (gint)interpolation;
 			p->clamp         = clamp;
 			p->ref_item      = ref_used->item_id;
-			p->selection     = regargs.selection;
+			if (sel_req != REQUIRES_NO_SELECTION)
+				p->selection = selected;
 			p->canvas_w      = (gint)com.uniq->canvas_w;
 			p->canvas_h      = (gint)com.uniq->canvas_h;
 			for (int k = 0; k < n_parts; k++) {
@@ -753,6 +762,19 @@ int flis_register_solve_at(fits **fits_in, const pointi *positions,
 	for (int k = 0; k < n; k++)
 		if (!fits_in[k])
 			return 1;
+
+	/* As registration_area() does for the live layers */
+	for (int k = 0; positions && sel_req != REQUIRES_NO_SELECTION && k < n; k++) {
+		if (sel_req == REQUIRES_ANY_SELECTION && k != ref_index)
+			continue;
+		if (!area_clip_to_layer(&selection, &positions[k], fits_in[k])) {
+			siril_log_error(_("Register layers: cannot solve the alignment — "
+			                  "no part of the selection is on layer %d\n"), k + 1);
+			return 1;
+		}
+	}
+	if (positions && sel_req == REQUIRES_SQUARED_SELECTION)
+		area_make_square(&selection);
 
 	/* A record's selection and its method can disagree, and by the time the
 	 * disagreement reaches OpenCV it is an abort, not an error return: the
