@@ -179,6 +179,7 @@ gboolean nde_snap_position(const nde_snap *s, gint *pos_x, gint *pos_y);
  *  has a position keeps it.  For the plain → FLIS promote, where pixels stored
  *  for an image with no canvas become a layer's. */
 void nde_snap_place_if_unplaced(nde_snap *s, gint pos_x, gint pos_y);
+void nde_snap_shift(nde_snap *s, gint dx, gint dy);
 
 /** @s was taken from the document: a keyword that it does not have does not
  *  exist there (nde_keywords_known()).  Before it is published only. */

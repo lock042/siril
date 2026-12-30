@@ -497,30 +497,40 @@ void nde_checkpoint_rebind_item(gint from_item, gint to_item) {
 	g_ptr_array_unref(retag);
 }
 
-void nde_checkpoint_place_item(gint item_id, gint pos_x, gint pos_y) {
-	GPtrArray *snaps = g_ptr_array_new();
+/* The baseline and the outputs of @item_id, each with a reference */
+static GPtrArray *snaps_of_item(gint item_id) {
+	GPtrArray *snaps = g_ptr_array_new_with_free_func((GDestroyNotify)nde_snap_unref);
 	g_mutex_lock(&cp_mutex);
 	struct nde_checkpoints *t = tables_locked();
 	if (t) {
 		nde_snap *s = baseline_locked(item_id);
 		if (s)
-			g_ptr_array_add(snaps, s);
+			g_ptr_array_add(snaps, nde_snap_ref(s));
 		GHashTableIter it;
-		gpointer k, v;
+		gpointer v;
+		gint item;
 		g_hash_table_iter_init(&it, t->outputs);
-		while (g_hash_table_iter_next(&it, &k, &v))
-			g_ptr_array_add(snaps, v);
+		while (g_hash_table_iter_next(&it, NULL, &v))
+			if (nde_snap_tag_get(v, &item, NULL, NULL) && item == item_id)
+				g_ptr_array_add(snaps, nde_snap_ref(v));
 	}
 	g_mutex_unlock(&cp_mutex);
+	return snaps;
+}
 
-	/* Outside cp_mutex, as the rebind above: the snapstore takes its own
-	 * lock, and the caller is the promote, with no jobs running. */
-	for (guint i = 0; i < snaps->len; i++) {
-		nde_snap *s = g_ptr_array_index(snaps, i);
-		gint item = 0;
-		if (nde_snap_tag_get(s, &item, NULL, NULL) && item == item_id)
-			nde_snap_place_if_unplaced(s, pos_x, pos_y);
-	}
+void nde_checkpoint_shift_item(gint item_id, gint dx, gint dy) {
+	GPtrArray *snaps = snaps_of_item(item_id);
+	for (guint i = 0; i < snaps->len; i++)
+		nde_snap_shift(g_ptr_array_index(snaps, i), dx, dy);
+	g_ptr_array_unref(snaps);
+	nde_snapstore_invalidate_from(item_id, 0);
+}
+
+void nde_checkpoint_place_item(gint item_id, gint pos_x, gint pos_y) {
+	/* Outside cp_mutex, as the rebind above: the snapstore takes its own lock */
+	GPtrArray *snaps = snaps_of_item(item_id);
+	for (guint i = 0; i < snaps->len; i++)
+		nde_snap_place_if_unplaced(g_ptr_array_index(snaps, i), pos_x, pos_y);
 	g_ptr_array_unref(snaps);
 }
 

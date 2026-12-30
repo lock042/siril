@@ -665,6 +665,13 @@ void nde_snap_place_if_unplaced(nde_snap *s, gint pos_x, gint pos_y) {
 	g_mutex_unlock(&store_mutex);
 }
 
+void nde_snap_shift(nde_snap *s, gint dx, gint dy) {
+	g_mutex_lock(&store_mutex);
+	s->pos_x += dx;
+	s->pos_y += dy;
+	g_mutex_unlock(&store_mutex);
+}
+
 void nde_snap_set_keywords_known(nde_snap *s) {
 	/* 0 and 1 both mean "not binned", and 1 is written to files */
 	s->keys.binning_x = MAX(s->keys.binning_x, 1);

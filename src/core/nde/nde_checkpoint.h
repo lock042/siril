@@ -158,6 +158,8 @@ gboolean nde_checkpoint_baseline_has_position(gint item_id);
  *  image carry no position, because a plain image has no canvas, and without
  *  one no geometry step of the layer could be replayed afterwards. */
 void nde_checkpoint_place_item(gint item_id, gint pos_x, gint pos_y);
+/** All stored states of @item_id move: a canvas step before them was undone or redone. */
+void nde_checkpoint_shift_item(gint item_id, gint dx, gint dy);
 
 /**
  * Adopt @src as the baseline for @item_id, replacing any existing one.  Used

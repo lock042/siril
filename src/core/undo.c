@@ -1300,6 +1300,35 @@ static void history_take_back(const historic *to, historic *from, gboolean resiz
 		nde_snap_set_tag(from->snap, from->flis_layer_id, r.last, TRUE);
 }
 
+static GArray *places_of_layers(void) {
+	GArray *places = g_array_new(FALSE, FALSE, sizeof(pointi));
+	for (GSList *l = is_current_image_flis() ? com.uniq->layers : NULL; l; l = l->next) {
+		const flis_layer_t *lay = l->data;
+		const pointi p = { lay->position_x, lay->position_y };
+		g_array_append_val(places, p);
+	}
+	return places;
+}
+
+/* The undo or redo of @h moved layers, which were at @before, without their pixels.
+ * If a step without entry stored the start of the history of one of them after the
+ * operation of @h, this start is at the wrong place now.  To be called while the
+ * records of @h are live. */
+static void starts_follow(const historic *h, GArray *before) {
+	guint i = 0;
+	GSList *l = is_current_image_flis() && h->nde_record_id ? com.uniq->layers : NULL;
+	for (; l && i < before->len; l = l->next, i++) {
+		const flis_layer_t *lay = l->data;
+		const pointi p = g_array_index(before, pointi, i);
+		if ((lay->position_x != p.x || lay->position_y != p.y) && !puts_pixels_back(h, lay->item_id) &&
+				nde_item_starts_at_place(lay->item_id) &&
+				!nde_canvas_step_is_repeated(h->nde_record_id_last ? h->nde_record_id_last : h->nde_record_id,
+				                             lay->item_id))
+			nde_checkpoint_shift_item(lay->item_id, lay->position_x - p.x, lay->position_y - p.y);
+	}
+	g_array_unref(before);
+}
+
 /* Before an undo to @to: the linked duplicates that change with it, NULL if there
  * are none.  FALSE if one of them cannot. */
 static gboolean followers_of_undo(const historic *to, const historic *from, gboolean resized, nde_trial **out) {
@@ -1591,10 +1620,13 @@ int undo_display_data(int dir) {
 
 			/* pop and restore */
 			com.uniq->undo_stack = g_list_delete_link(com.uniq->undo_stack, com.uniq->undo_stack);
+			GArray *places = places_of_layers();
 			if (undo_restore(gfit, top)) {
+				g_array_unref(places);
 				restore_failed(&com.uniq->redo_stack, cp);
 				g_clear_pointer(&followers, nde_trial_free);
 			} else {
+				starts_follow(top, places);
 				history_take_back(top, cp, cp->rx != top->rx || cp->ry != top->ry);
 			}
 
@@ -1710,6 +1742,7 @@ int undo_display_data(int dir) {
 
 			/* pop and restore */
 			com.uniq->redo_stack = g_list_delete_link(com.uniq->redo_stack, com.uniq->redo_stack);
+			GArray *places = places_of_layers();
 			const gboolean failed = undo_restore(gfit, top) != 0;
 			if (failed)
 				restore_failed(&com.uniq->undo_stack, cp);
@@ -1718,8 +1751,12 @@ int undo_display_data(int dir) {
 			else	/* while steps are being inserted */
 				nde_history_on_redo(top->nde_record_id_last ?
 				                    top->nde_record_id_last : top->nde_record_id);
-			if (failed)
+			if (failed) {
+				g_array_unref(places);
 				g_clear_pointer(&followers, nde_trial_free);
+			} else {
+				starts_follow(top, places);
+			}
 
 			gui_iface.invalidate_histogram();
 			g_rw_lock_writer_unlock(&locked->rwlock); // Finished with writer lock
@@ -2577,7 +2614,19 @@ gboolean undo_keep_lmask(const flis_layer_t *layer) {
 	return TRUE;
 }
 
-void undo_layer_resized(flis_layer_t *layer) {
+/* The place of the layer @id in @h moves with a change that stays when @h is undone */
+static void shift_place(historic *h, gint id, gint dx, gint dy) {
+	flis_layer_props_t *props = h->flis_layer_id == id ? h->layer_props : NULL;
+	for (guint i = 0; !props && i < h->n_multi_entries; i++)
+		if (h->multi_entries[i].flis_layer_id == id)
+			props = h->multi_entries[i].layer_props;
+	if (props) {
+		props->position_x += dx;
+		props->position_y += dy;
+	}
+}
+
+void undo_layer_resized(flis_layer_t *layer, gint dx, gint dy) {
 	if (!com.uniq)
 		return;
 	leave_redo();
@@ -2622,6 +2671,8 @@ void undo_layer_resized(flis_layer_t *layer) {
 				h->lmask_active = mask->lmask_active;
 			}
 			break;
+		} else {
+			shift_place(h, layer->item_id, dx, dy);
 		}
 	}
 	undo_discard(mask);

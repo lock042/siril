@@ -152,6 +152,10 @@ gboolean nde_item_has_pixel_history(gint item_id);
  *  canvas: that of its baseline, or the origin for the result of a merge? */
 gboolean nde_item_starts_at_place(gint item_id);
 
+/** Does a replay of @item_id repeat what the canvas step @record_id does to its place?
+ *  If not, the start of the history of the item is from after that step. */
+gboolean nde_canvas_step_is_repeated(gint64 record_id, gint item_id);
+
 /* ---- the deposit rule ---------------------------------------------------
  * A replay deposits a step's state into the pool when the compute since its
  * last deposit exceeds NDE_DEPOSIT_K times the estimated time to write it to

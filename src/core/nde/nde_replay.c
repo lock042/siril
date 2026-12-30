@@ -366,6 +366,22 @@ static gboolean list_has_item(const gchar *list, gint item_id) {
 	return found;
 }
 
+gboolean nde_canvas_step_is_repeated(gint64 record_id, gint item_id) {
+	GPtrArray *log = nde_history_snapshot(NULL);
+	gboolean found = FALSE;
+	for (guint i = 0; log && i < log->len && !found; i++) {
+		const nde_record *rec = g_ptr_array_index(log, i);
+		if (rec->record_id != record_id || rec->scope != NDE_SCOPE_CANVAS)
+			continue;
+		GHashTable *kv = nde_kv_parse(rec->params);
+		found = list_has_item(g_hash_table_lookup(kv, "placed"), item_id);
+		g_hash_table_unref(kv);
+	}
+	if (log)
+		g_ptr_array_unref(log);
+	return found;
+}
+
 gboolean nde_is_canvas_record(const nde_record *rec) {
 	return rec->scope == NDE_SCOPE_CANVAS && rec->target_item_id == -1 &&
 	       rec->op_id && g_str_has_prefix(rec->op_id, "canvas.");
