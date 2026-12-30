@@ -266,17 +266,25 @@ Test(deconvolution, noise_growth) {
 // Without growth, thresholds for each pixel are the same as a single one
 Test(deconvolution, detail_limits) {
 	const img_t<float> f = make_noisy_star();
-	const auto limits = deconvolve::detail_limits<float>(f, 2.5, 0.001, imgops::noise_growth());
+	const auto limits = deconvolve::detail_limits<float>(f, 2.5, 0.001, imgops::noise_growth(), make_psf(true));
 	cr_assert(limits.size() == 5);
 	for (int scale = 0; scale < 5; scale++) {
 		const float expected = 2.5 * 0.001 * regularization::significant_residual<float>::noise[scale];
 		for (int i = 0; i < f.size; i++)
 			cr_assert(std::fabs(limits[scale][i] / expected - 1.f) < 1e-3f);
 	}
-	// they grow where the image is brighter
-	const auto growing = deconvolve::detail_limits<float>(f, 2.5, 0.001, { 0.1, 100.0 });
-	cr_assert(growing[0](64, 60) > 3.f * limits[0](64, 60));
-	cr_assert(std::fabs(growing[0](110, 15) / limits[0](110, 15) - 1.f) < 0.1f);
+	// they grow where the background is brighter, but not on stars
+	img_t<float> g = f;
+	const int right = g.w / 2;
+	for (int y = 0; y < g.h; y++)
+		for (int x = right; x < g.w; x++)
+			g(x, y) += 0.05f;
+	const imgops::noise_growth growth = { 0.1, 100.0 }; // sky and slope
+	const auto star = deconvolve::detail_limits<float>(f, 2.5, 0.001, growth, make_psf(true));
+	const auto nebula = deconvolve::detail_limits<float>(g, 2.5, 0.001, growth, make_psf(true));
+	cr_assert(std::fabs(star[0](64, 60) / limits[0](64, 60) - 1.f) < 0.15f);
+	cr_assert(nebula[0](g.w - 3, 15) > 2.f * limits[0](g.w - 3, 15));
+	cr_assert(std::fabs(nebula[0](3, 15) / limits[0](3, 15) - 1.f) < 0.15f);
 }
 
 // Strong total variation must smooth the noise instead of making the image oscillate

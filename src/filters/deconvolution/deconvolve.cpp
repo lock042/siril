@@ -275,7 +275,7 @@ extern "C" int fft_richardson_lucy(float *fdata, unsigned rx, unsigned ry, unsig
             std::unique_ptr<deconvolve::blur_operator<float>> blur;
             std::vector<img_t<float>> limits;
             if (use_limits)
-                limits = deconvolve::detail_limits<float>(x, noise_threshold, noise, growth);
+                limits = deconvolve::detail_limits<float>(x, noise_threshold, noise, growth, ring_psf);
             if (varying)
                 blur = std::make_unique<deconvolve::varying_blur<float>>(*field, c, x.w, x.h,
                         field_x + counted.image_x - counted.x, field_y + counted.image_y - counted.y);

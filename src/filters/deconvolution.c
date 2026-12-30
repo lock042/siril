@@ -189,7 +189,7 @@ void reset_conv_args(estk_data* args) {
 	args->noise_threshold = 2.5f;
 	args->keep_flux = FALSE;
 	args->protect_stars = TRUE;
-	args->noise_growth = FALSE;
+	args->noise_growth = TRUE;
 }
 
 void reset_conv_kernel() {

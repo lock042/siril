@@ -386,13 +386,22 @@ namespace deconvolve {
     }
 
     // Thresholds of the wavelet regularization for each scale and pixel, as the noise of f grows with its brightness.
+    // Only the brightness of the background counts, nebulae included: stars and other structures that are small
+    // compared to the rings of the PSF K are removed first, as higher thresholds would leave them less sharpened.
     template <typename T>
-    std::vector<img_t<T>> detail_limits(const img_t<T>& f, double significance, double noise, const imgops::noise_growth& growth) {
+    std::vector<img_t<T>> detail_limits(const img_t<T>& f, double significance, double noise, const imgops::noise_growth& growth, const img_t<T>& K) {
         typedef regularization::significant_residual<T> wavelets;
         const int w = f.w, h = f.h;
         std::vector<img_t<T>> limits;
         img_t<T> variance(w, h), tmp(w, h);
         smooth(f, variance, 1.5);
+        {
+            const int r = 2 * (ring_radius(K) + 1);
+            img_t<T> lowest(w, h), background(w, h);
+            local_extremum(variance, tmp, lowest, r, [](T a, T b) { return b < a ? b : a; });
+            local_extremum(lowest, tmp, background, r, [](T a, T b) { return b > a ? b : a; });
+            smooth(background, variance, r / 2.0);
+        }
         variance.map(T(noise * noise) * (T(1) + T(growth.slope) * img::max(T(0), variance - T(growth.sky))));
         for (int scale = 0; scale < wavelets::SCALES; scale++) {
             const T unit = std::pow(wavelets::noise[scale], 2.0);

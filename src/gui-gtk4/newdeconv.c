@@ -66,7 +66,7 @@ static GtkGrid *bdeconv_manual_stars = NULL, *bdeconv_manual_airy = NULL;
 static GtkLabel *bdeconv_starprofile_text = NULL, *bdeconv_starfwhm_text = NULL, *bdeconv_starratio_text = NULL, *bdeconv_starangle_text = NULL, *bdeconv_starbeta_text = NULL, *bdeconv_iterlabel = NULL, *bdeconv_noiselabel = NULL;
 static GtkCheckButton *bdeconv_psfblind = NULL, *bdeconv_psfstars = NULL, *bdeconv_psfmanual = NULL, *bdeconv_psfprevious = NULL, *bdeconv_psfselection = NULL;
 static GtkSpinButton *bdeconv_ks = NULL, *bdeconv_psfratio = NULL, *bdeconv_psfwhm = NULL, *bdeconv_psfangle = NULL, *bdeconv_psfbeta = NULL, *airy_pixelsize = NULL, *airy_wl = NULL, *airy_fl = NULL, *airy_diameter = NULL, *airy_obstruction = NULL, *bdeconv_gflambda = NULL, *bdeconv_gamma = NULL, *bdeconv_iters = NULL, *bdeconv_lambdaratio = NULL, *bdeconv_lambdamin = NULL, *bdeconv_scalefactor = NULL, *bdeconv_upsampleblur = NULL, *bdeconv_downsampleblur = NULL, *bdeconv_kthresh = NULL, *bdeconv_kl1 = NULL, *bdeconv_finaliters = NULL, *bdeconv_alpha = NULL, *bdeconv_stopcriterion = NULL, *bdeconv_stepsize = NULL, *bdeconv_noisethreshold = NULL;
-static GtkCheckButton *bdeconv_multiscale = NULL, *bdeconv_betterkernel = NULL, *bdeconv_symkern = NULL, *bdeconv_varying = NULL, *bdeconv_stopping_toggle = NULL, *bdeconv_auto_alpha = NULL, *bdeconv_protect_stars = NULL, *bdeconv_seqapply = NULL, *bdeconv_independent = NULL, *bdeconv_keepflux = NULL;
+static GtkCheckButton *bdeconv_multiscale = NULL, *bdeconv_betterkernel = NULL, *bdeconv_symkern = NULL, *bdeconv_varying = NULL, *bdeconv_stopping_toggle = NULL, *bdeconv_auto_alpha = NULL, *bdeconv_protect_stars = NULL, *bdeconv_seqapply = NULL, *bdeconv_independent = NULL, *bdeconv_keepflux = NULL, *bdeconv_noisegrowth = NULL;
 static GtkWidget *bdeconv_control_window = NULL, *bdeconv_advanced = NULL;
 
 // Types of image in the dialog, in the order of the list
@@ -165,6 +165,7 @@ void bdeconv_dialog_init_statics() {
 		bdeconv_protect_stars = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_protect_stars"));
 		bdeconv_independent = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_independent"));
 		bdeconv_keepflux = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_keepflux"));
+		bdeconv_noisegrowth = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_noisegrowth"));
 		bdeconv_seqapply = GTK_CHECK_BUTTON(gtk_builder_get_object(gui.builder, "bdeconv_seqapply"));
 		bdeconv_advanced = GTK_WIDGET(gtk_builder_get_object(gui.builder, "bdeconv_advanced"));
 		bdeconv_control_window = GTK_WIDGET(gtk_builder_get_object(gui.builder, "control_window"));
@@ -234,6 +235,7 @@ estk_data *bdeconv_fill_estk_from_gui() {
 	args->protect_stars = siril_toggle_get_active(GTK_WIDGET(bdeconv_protect_stars));
 	args->noise_threshold = gtk_spin_button_get_value(bdeconv_noisethreshold);
 	args->keep_flux = siril_toggle_get_active(GTK_WIDGET(bdeconv_keepflux));
+	args->noise_growth = siril_toggle_get_active(GTK_WIDGET(bdeconv_noisegrowth));
 
 	// PSF Type Logic
 	args->blindtype = BLIND_L0;
@@ -294,6 +296,7 @@ gboolean reset_conv_controls(gpointer user_data) {
 	siril_toggle_set_active(GTK_WIDGET(bdeconv_protect_stars), args_ptr->protect_stars);
 	gtk_spin_button_set_value(bdeconv_noisethreshold, args_ptr->noise_threshold);
 	siril_toggle_set_active(GTK_WIDGET(bdeconv_keepflux), args_ptr->keep_flux);
+	siril_toggle_set_active(GTK_WIDGET(bdeconv_noisegrowth), args_ptr->noise_growth);
 
 	return FALSE;
 }
@@ -381,6 +384,7 @@ void on_bdeconv_rl_regularization_changed(GObject *obj, GParamSpec *pspec, gpoin
 	gtk_widget_set_visible(GTK_WIDGET(bdeconv_noiselabel), visible);
 	gtk_widget_set_visible(GTK_WIDGET(bdeconv_noisethreshold), visible);
 	gtk_widget_set_visible(GTK_WIDGET(bdeconv_keepflux), visible);
+	gtk_widget_set_visible(GTK_WIDGET(bdeconv_noisegrowth), visible);
 }
 
 // Richardson-Lucy can't set alpha automatically

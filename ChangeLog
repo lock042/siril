@@ -54,7 +54,7 @@ siril-1.5.0
 * Fixed automatic debayering being disabled after failing to load a deconvolution PSF
 * Fixed sequences being refused for deconvolution when there was enough memory to process images in slices
 * Added a button to reset the settings of the deconvolution dialog
-* Added the -noisegrowth option to the rl and seqrl commands, for the wavelet regularization not to amplify the noise of bright nebulae, mostly in narrowband images
+* The wavelet regularization of Richardson-Lucy deconvolution takes into account that noise grows with brightness, not to amplify the noise of bright nebulae, mostly in narrowband images. It can be disabled in the dialog or with -uniformnoise
 * Fixed siril-cli continuing scripts and reporting success after a command failed during processing
 * Fixed Richardson-Lucy deconvolution of sequences with the multiplicative method ignoring regularization after the first image
 * Fixed strong Total Variation regularization of Richardson-Lucy deconvolution adding artefacts to smooth areas
