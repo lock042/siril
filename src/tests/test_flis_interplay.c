@@ -573,3 +573,29 @@ Test(flis_interplay, depth_of_an_export_without_the_base) {
 		flis_export_image_free(flat);
 	}
 }
+
+/* The question before a merge does not wait for an operation, and does not say
+ * that the picture is kept when it could not look */
+Test(flis_interplay, question_during_an_operation) {
+	cr_assert(!flis_merge_changes_picture(b));
+	flis_stack_writer_lock();
+	cr_expect(flis_merge_changes_picture(b));
+	flis_stack_writer_unlock();
+	g_rw_lock_writer_lock(&a->fit->rwlock);
+	cr_expect(flis_merge_changes_picture(b));
+	g_rw_lock_writer_unlock(&a->fit->rwlock);
+	cr_expect(!flis_merge_changes_picture(b));
+	/* all locks are free again */
+	flis_stack_writer_lock();
+	flis_stack_writer_unlock();
+	cr_expect(g_rw_lock_writer_trylock(&a->fit->rwlock) && g_rw_lock_writer_trylock(&b->fit->rwlock));
+}
+
+/* The options of a save are those of the active layer, whichever it is */
+Test(flis_interplay, options_of_an_export) {
+	gfit->checksum = TRUE;
+	fits *flat = flis_export_image_new();
+	cr_assert_not_null(flat);
+	cr_expect(flat->checksum);
+	flis_export_image_free(flat);
+}
