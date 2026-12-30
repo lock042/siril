@@ -1392,6 +1392,7 @@ typedef enum {
 typedef struct {
     hdu_role role;
     gboolean has_id, used;
+    gboolean known;     /* a layer or mask */
     gint     flis_id;
 } hdu_info;
 
@@ -1413,6 +1414,9 @@ static hdu_info *scan_hdus(fitsfile *fptr, int nhdus, gboolean has_icc) {
             status = 0;
             fits_read_key(fptr, TSTRING, "EXTNAME", kind, NULL, &status);
             status = 0;
+        } else {
+            map[h].known = !g_ascii_strcasecmp(kind, FLIS_TYPE_LAYER) || !g_ascii_strcasecmp(kind, FLIS_TYPE_LMASK)
+                    || !g_ascii_strcasecmp(kind, FLIS_TYPE_MASK);
         }
         for (int i = 0; i < G_N_ELEMENTS(own) - !has_icc; i++)
             if (!g_ascii_strcasecmp(kind, own[i]))
@@ -4042,11 +4046,19 @@ int load_flis(const gchar *filename) {
         if (meta_rows[r].hdu_index && g_ascii_strcasecmp(type, FLIS_TYPE_LAYER)
                 && g_ascii_strcasecmp(type, FLIS_TYPE_LMASK) && g_ascii_strcasecmp(type, FLIS_TYPE_MASK)
                 && g_ascii_strcasecmp(type, FLIS_TYPE_GROUP))
-            hdu_map[meta_rows[r].hdu_index].used = FALSE;
+            hdu_map[meta_rows[r].hdu_index].used = hdu_map[meta_rows[r].hdu_index].known = FALSE;
     }
     for (int h = 2; h <= nhdus; h++) {
         if (hdu_map[h].role != HDU_OTHER || hdu_map[h].used)
             continue;
+        if (hdu_map[h].known) {
+            /* the table is damaged: a file with an image of nothing would be, too */
+            gchar *what = g_strdup_printf(_("the image in HDU %d"), h);
+            siril_log_warning(_("FLIS: the table of layers has no entry for the image in HDU %d, it is not read\n"), h);
+            kept_note_lost(kept, what);
+            g_free(what);
+            continue;
+        }
         status = 0;
         if (!fits_movabs_hdu(fptr, h, NULL, &status))
             kept_at[h] = kept_add_hdu(kept, fptr);
