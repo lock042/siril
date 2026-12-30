@@ -895,7 +895,7 @@ gpointer plate_solver(gpointer p) {
 	int undo_err = 0;
 	/* before the lock: the image is solved and changed, not its preview */
 	const gboolean takes_preview_out = !args->for_sequence && args->fit == gfit;
-	gboolean in_script_step = FALSE;
+	gboolean in_script_step = FALSE, script_undo = FALSE;
 	if (takes_preview_out) {
 		gui_iface.preview_op_begin();
 		/* it can flip the image */
@@ -903,6 +903,8 @@ gpointer plate_solver(gpointer p) {
 			in_script_step = nde_script_step_begin(nde_capture_target_item(), TRUE);
 			if (!in_script_step)
 				nde_script_step_close();
+			else
+				script_undo = !com.script && nde_script_step_needs_undo();
 		}
 	}
 	if (!args->for_sequence) {
@@ -1058,7 +1060,7 @@ gpointer plate_solver(gpointer p) {
 
 	/* 4. Print and store some results in args->fit*/
 	// saving state for undo before modifying fit structure
-	if (!com.script) {
+	if (!com.script && (!in_script_step || script_undo)) {
 		const char *undo_str = _("Plate Solve");
 		flis_layer_t *lay = flis_layer_get_by_fit(args->fit);
 		if (lay && lay->lmask && args->flip_image && image_is_flipped_from_wcs(solution.wcslib)) {
@@ -1069,6 +1071,8 @@ gpointer plate_solver(gpointer p) {
 		} else {
 			undo_err = undo_save_state(args->fit, undo_str);
 		}
+		if (script_undo && !undo_err)
+			undo_tag_top_script_step(nde_script_step_number());
 	}
 	// we copy the solution and update wcsdata
 	if (has_wcs(args->fit))

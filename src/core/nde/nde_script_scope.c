@@ -28,6 +28,7 @@
 #include "core/processing_thread.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
+#include "core/undo.h"
 #include "io/image_format_flis.h"
 
 /* The image before a step */
@@ -45,6 +46,7 @@ struct before {
 struct past_step {
 	struct before before;
 	gint64   record_id;
+	gint64   number;           /* of its undo entry, if it has one */
 };
 
 struct script {
@@ -57,6 +59,7 @@ struct script {
 	gboolean untold;           /* it changed more than the args told so far */
 	gboolean shown;            /* its last step was recorded only to show it: the
 	                            * args can still be told */
+	gboolean repeatable;       /* it declared that it can be run again */
 	GSList  *past;             /* its last opaque step of each item */
 };
 
@@ -71,6 +74,7 @@ static struct {
 	gint64   number;
 	struct before before;
 	gboolean not_told;         /* the args do not describe it */
+	gboolean fresh;            /* nothing was done in it yet */
 } step;
 static gint64 last_number;
 static gint step_is_open;          /* to look without the mutex */
@@ -120,21 +124,35 @@ static struct past_step *past_step_of(struct script *script, gint item_id) {
 	return NULL;
 }
 
+/* An undo entry takes back the step that it was saved for and all after it, so a
+ * step has one at most, from its beginning, and it must be the next to undo when
+ * the step moves to the end of the history. */
+static gboolean undo_allows_one_step(const struct past_step *past, gint64 number) {
+	return !undo_has_script_step(number, FALSE)
+			&& (!undo_has_script_step(past->number, FALSE) || undo_has_script_step(past->number, TRUE));
+}
+
+static gboolean is_last_step(const struct past_step *past, const struct before *b) {
+	return past->before.document == b->document
+			&& nde_history_last_record_for_item(b->item_id) == past->record_id
+			&& !nde_history_item_is_pinned(b->item_id);
+}
+
 /* If the last step of the item is an opaque one of this script, @b goes on from
- * there: nobody else changed the item in between, so both are one step. */
-static gboolean take_past_step(struct script *script, struct before *b) {
+ * there: nobody else changed the item in between, so both are one step.  @number: of
+ * the present step, it becomes that of the past one. */
+static gboolean take_past_step(struct script *script, struct before *b, gint64 *number) {
 	struct past_step *past = past_step_of(script, b->item_id);
 	if (!past)
 		return FALSE;
 	gchar *err = NULL;
-	const gboolean taken = past->before.document == b->document
-			&& nde_history_last_record_for_item(b->item_id) == past->record_id
-			&& !nde_history_item_is_pinned(b->item_id)
+	const gboolean taken = is_last_step(past, b) && undo_allows_one_step(past, *number)
 			&& nde_history_delete(past->record_id, &err);
 	if (taken) {
 		const gboolean mask_changed = b->mask_changed || past->before.mask_changed;
 		*b = past->before;
 		b->mask_changed = mask_changed;
+		*number = past->number;
 	}
 	g_free(err);
 	script->past = g_slist_remove(script->past, past);
@@ -143,7 +161,8 @@ static gboolean take_past_step(struct script *script, struct before *b) {
 }
 
 /* @fit: the image as the script left it */
-static void record_step(struct script *script, const struct before *before, const fits *fit, gboolean told) {
+static gint64 record_step(struct script *script, const struct before *before, const fits *fit,
+                          gboolean told, gint64 number) {
 	const gint item_id = before->item_id;
 	const gchar *summary = script->basename ? script->basename : _("Python script");
 	/* The script declared replay support but the launch gave us no stable file
@@ -161,13 +180,15 @@ static void record_step(struct script *script, const struct before *before, cons
 		nde_kv_add_str(kv, "sha256", script->sha256);
 		if (*script->args)
 			nde_kv_add_str(kv, "args", script->args);
-		nde_capture_script("python.script", NDE_SCOPE_LAYER, item_id,
-		                   nde_kv_end(kv), summary, fit);
+		return nde_capture_script("python.script", NDE_SCOPE_LAYER, item_id,
+		                          nde_kv_end(kv), summary, fit);
 	} else {
 		struct past_step *past = g_new(struct past_step, 1);
 		past->before = *before;
+		past->number = number;
 		past->record_id = nde_capture_opaque("python.script", NDE_SCOPE_LAYER, item_id, summary, fit);
 		script->past = g_slist_prepend(script->past, past);
+		return past->record_id;
 	}
 }
 
@@ -192,6 +213,7 @@ static void close_step(const fits *left, gboolean locked, gboolean to_show) {
 	if (g_atomic_int_compare_and_exchange(&mask_noted, 1, 0))
 		step.before.mask_changed = TRUE;
 	struct before before = step.before;
+	gint64 number = step.number;
 	/* before the capture, which comes back here */
 	step.script = NULL;
 	g_atomic_int_set(&step_is_open, 0);
@@ -206,7 +228,7 @@ static void close_step(const fits *left, gboolean locked, gboolean to_show) {
 			if (told) {
 				script->shown = FALSE;
 			} else {
-				const gboolean same_step = take_past_step(script, &before);
+				const gboolean same_step = take_past_step(script, &before, &number);
 				if (step.not_told)
 					script->shown = FALSE;
 				else if (to_show && !script->untold && (same_step || !script->shown))
@@ -216,13 +238,17 @@ static void close_step(const fits *left, gboolean locked, gboolean to_show) {
 				if (before.looked && !now.looked)
 					look(&now, left);
 			}
+			gint64 record = 0;
 			if (before.mask_changed || differs(&before, &now))
-				record_step(script, &before, left, told);
+				record = record_step(script, &before, left, told, number);
+			undo_couple_script_step(number, record);
 		}
 	}
 	g_clear_pointer(&script->args, g_free);
 	if (goes_on && fit) {
 		step.script = script;
+		step.number = ++last_number;
+		step.fresh = FALSE;
 		step.before = (struct before){ .document = before.document, .item_id = before.item_id };
 		step.not_told = FALSE;
 		if (before.looked)
@@ -237,6 +263,8 @@ static gboolean open_step(struct script *script, gint item_id, gboolean pixels) 
 	const gint document = g_atomic_int_get(&document_serial);
 	if (step.script && (step.script != script || step.before.item_id != item_id || step.before.document != document))
 		close_step(NULL, FALSE, FALSE);
+	if (step.script)
+		step.fresh = FALSE;
 	if (step.script && (!pixels || step.before.looked))
 		return TRUE;
 	fits *fit = image_of(item_id);
@@ -247,6 +275,7 @@ static gboolean open_step(struct script *script, gint item_id, gboolean pixels) 
 		step.number = ++last_number;
 		step.before = (struct before){ .document = document, .item_id = item_id };
 		step.not_told = FALSE;
+		step.fresh = TRUE;
 		g_atomic_int_set(&mask_noted, 0);
 	}
 	g_rw_lock_reader_lock(&fit->rwlock);
@@ -324,6 +353,54 @@ gboolean nde_script_step_begin(gint item_id, gboolean pixels) {
 	return r;
 }
 
+/* Whether the open step has changed the image so far */
+static gboolean step_did_something(void) {
+	if (step.fresh)
+		return FALSE;
+	fits *fit = image_of(step.before.item_id);
+	if (!fit || step.before.mask_changed || g_atomic_int_get(&mask_noted))
+		return TRUE;
+	struct before now = { 0 };
+	g_rw_lock_reader_lock(&fit->rwlock);
+	look(&now, fit);
+	g_rw_lock_reader_unlock(&fit->rwlock);
+	return differs(&step.before, &now);
+}
+
+gboolean nde_script_step_before_undo_save(void) {
+	g_rec_mutex_lock(&step_mutex);
+	struct script *script = calling_script();
+	gboolean r = script && step.script == script;
+	if (r && step_did_something()) {
+		const gint item_id = step.before.item_id;
+		close_step(NULL, FALSE, FALSE);
+		/* it goes on at once if the script has the image */
+		r = open_step(script, item_id, TRUE);
+	}
+	g_rec_mutex_unlock(&step_mutex);
+	return r;
+}
+
+gboolean nde_script_step_needs_undo(void) {
+	if (com.headless)
+		return FALSE;
+	g_rec_mutex_lock(&step_mutex);
+	struct script *script = calling_script();
+	gboolean r = script && step.script == script && !undo_has_script_step(step.number, FALSE);
+	if (r) {
+		/* one step with the one before it? */
+		const struct past_step *past = past_step_of(script, step.before.item_id);
+		if (past && is_last_step(past, &step.before) && undo_has_script_step(past->number, TRUE))
+			r = FALSE;
+		else if (script->repeatable && step_did_something())
+			r = FALSE;     /* two steps could not be repeated */
+		else
+			r = nde_script_step_before_undo_save();
+	}
+	g_rec_mutex_unlock(&step_mutex);
+	return r;
+}
+
 void nde_script_step_note_mask(void) {
 	/* the step was opened before, and stays open while the script has the image */
 	if (nde_script_is_origin())
@@ -386,8 +463,13 @@ gint64 nde_script_step_number(void) {
 }
 
 void nde_script_scope_declare_replayable(const char *schema) {
-	/* the declaration counts when the arguments are told */
+	/* the step can be repeated when the arguments are told */
 	(void)schema;
+	g_rec_mutex_lock(&step_mutex);
+	struct script *script = calling_script();
+	if (script)
+		script->repeatable = TRUE;
+	g_rec_mutex_unlock(&step_mutex);
 }
 
 void nde_script_scope_record_args(const char *args_kv) {
@@ -398,17 +480,22 @@ void nde_script_scope_record_args(const char *args_kv) {
 			/* The step that the args are for is already in the history: go
 			 * on with it, if it is still the last one. */
 			struct before before = { 0 };
+			gint64 number = step.script == script ? step.number : 0;
 			if (step.script == script)
 				before = step.before;
 			else if (!step.script && script->past)
 				before = ((struct past_step *)script->past->data)->before;
-			if (before.item_id && take_past_step(script, &before)) {
+			const struct past_step *past = before.item_id ? past_step_of(script, before.item_id) : NULL;
+			if (past && !nde_history_is_live(past->record_id)) {
+				/* the script undid it itself: only the open step counts */
+			} else if (before.item_id && take_past_step(script, &before, &number)) {
 				if (!step.script) {
-					step.number = ++last_number;
 					step.not_told = FALSE;
 					g_atomic_int_set(&mask_noted, 0);
 				}
 				step.script = script;
+				step.number = number;
+				step.fresh = FALSE;
 				step.before = before;
 				g_atomic_int_set(&step_is_open, 1);
 			} else {

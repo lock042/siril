@@ -1998,6 +1998,7 @@ gpointer generic_image_worker(gpointer p) {
 	 * itself.  Any other one, a preview too, ends the step of the script that
 	 * changed the image last. */
 	gboolean in_script_step = FALSE;
+	gboolean script_undo = FALSE;   /* save an undo entry for the step */
 	if (argfit == gfit && !args->nde_replay && !processing_is_reserved_for_replay()
 			&& nde_op_class_for(args->op ? args->op->id : NULL)->family != NDE_OPC_ANALYSIS) {
 		if (use_swap && !argpreview && !arg_skip_undo)
@@ -2007,6 +2008,8 @@ gpointer generic_image_worker(gpointer p) {
 				nde_script_step_close();
 			else
 				nde_script_step_close_for_record();
+		} else {
+			script_undo = !com.script && nde_script_step_needs_undo();
 		}
 	}
 
@@ -2164,12 +2167,12 @@ gpointer generic_image_worker(gpointer p) {
 
 	/* Undo only applies on the swap path (argfit == gfit), not
 	 * when previewing, running from a script, for a command of a python script
-	 * (its step in the history covers all its commands), or during an NDE
+	 * after the first one (its step covers all its commands), or during an NDE
 	 * replay (a replayed Tier-C script's cmd() ops reproduce existing
 	 * history). */
 	undo_state = use_swap && !(args->skip_generic_undo || args->for_preview
 	                           || com.script
-	                           || in_script_step
+	                           || (in_script_step && !script_undo)
 	                           || processing_is_reserved_for_replay());
 	if (undo_state) {
 		/* Built BEFORE the hook, from the LIVE fits under its reader lock,
@@ -2600,6 +2603,8 @@ the_end:;
 			undo_prepared_set_label(undo_prep, summary);
 			undo_commit(undo_prep);
 			undo_tag_top_nde_record(nde_rec_id);
+			if (script_undo)
+				undo_tag_top_script_step(nde_script_step_number());
 		} else {
 			/* Hook failed, job cancelled or result discarded: nothing
 			 * changed, so neither stack may. */
@@ -2761,10 +2766,13 @@ gpointer generic_mask_worker(gpointer p) {
 	args->retval = 0;
 	/* As in generic_image_worker */
 	gboolean in_script_step = FALSE;
+	gboolean script_undo = FALSE;
 	if (args->fit == gfit && !processing_is_reserved_for_replay()) {
 		in_script_step = nde_script_step_begin(nde_capture_target_item(), FALSE);
 		if (!in_script_step)
 			nde_script_step_close();
+		else if (args->target_layer_id == 0)
+			script_undo = !com.script && nde_script_step_needs_undo();
 	}
 	g_rw_lock_reader_lock(&com.pref_rwlock);
 
@@ -2887,7 +2895,7 @@ gpointer generic_mask_worker(gpointer p) {
 		}
 		g_rw_lock_reader_lock(&gfit->rwlock);
 		gchar *undo_msg = NULL;
-		if (!args->command) {
+		if (!args->command || script_undo) {
 			undo_msg = args->log_hook ? args->log_hook(args->user, SUMMARY) : g_strdup(args->description);
 			int perr = 0;
 			if (args->target_layer_id != 0 && is_current_image_flis()) {
@@ -3031,6 +3039,8 @@ the_end:
 		if (!retval) {
 			undo_commit(undo_prep[k]);
 			pushed_undo = TRUE;
+			if (script_undo)
+				undo_tag_top_script_step(nde_script_step_number());
 		} else {
 			undo_discard(undo_prep[k]);
 		}

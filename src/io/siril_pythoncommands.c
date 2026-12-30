@@ -1301,7 +1301,9 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				// Ensure null-terminated string for undo message
 				char* log_msg = g_strndup(payload, payload_length);
 				/* it says that the script is going to change the image */
-				const gboolean own_step = nde_script_step_begin(nde_capture_target_item(), TRUE);
+				gboolean own_step = nde_script_step_begin(nde_capture_target_item(), TRUE);
+				if (own_step)
+					own_step = nde_script_step_before_undo_save();
 				g_rw_lock_reader_lock(&gfit->rwlock);
 				const gboolean saved = !undo_save_state(gfit, "%s", log_msg);
 				g_rw_lock_reader_unlock(&gfit->rwlock);
@@ -3269,13 +3271,13 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 		}
 
 		case CMD_UNDO: {
-			siril_add_pythonsafe_idle(undo_in_thread, NULL);
+			siril_add_pythonsafe_idle(undo_in_thread, processing_origin());
 			success = send_response(conn, STATUS_OK, NULL, 0);
 			break;
 		}
 
 		case CMD_REDO: {
-			siril_add_pythonsafe_idle(redo_in_thread, NULL);
+			siril_add_pythonsafe_idle(redo_in_thread, processing_origin());
 			success = send_response(conn, STATUS_OK, NULL, 0);
 			break;
 		}

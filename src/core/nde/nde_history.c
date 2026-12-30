@@ -827,6 +827,17 @@ guint64 nde_history_generation(void) {
 	return gen;
 }
 
+gboolean nde_history_is_live(gint64 record_id) {
+	if (!com.uniq)
+		return FALSE;
+	g_mutex_lock(&nde_mutex);
+	nde_history *h = com.uniq->nde_history;
+	const gint idx = h ? find_index_locked(h, record_id) : -1;
+	const gboolean live = idx >= 0 && (guint)idx < h->live_count;
+	g_mutex_unlock(&nde_mutex);
+	return live;
+}
+
 guint nde_history_live_count(void) {
 	if (!com.uniq)
 		return 0;

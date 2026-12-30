@@ -261,6 +261,9 @@ GPtrArray *nde_history_mask_pins(void);
  */
 gint64 nde_history_last_record_for_item(gint item_id);
 
+/** Whether this record is there and not undone. */
+gboolean nde_history_is_live(gint64 record_id);
+
 /**
  * The coordinates of every stored mask state some record still reads: each
  * mask-role pin ("mask", composite "mask0", "mask1"…) in the log.  Fills

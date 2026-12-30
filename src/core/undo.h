@@ -131,6 +131,10 @@ gboolean redo_in_thread(gpointer user_data);
 void undo_tag_top_nde_record(gint64 record_id);
 /* The entry just saved belongs to this step of a script (nde_script_step_number()) */
 void undo_tag_top_script_step(gint64 step);
+/* Whether there is an entry of this step to undo; @on_top: and it is the next one */
+gboolean undo_has_script_step(gint64 step, gboolean on_top);
+/* This step is in the history now, as @record_id; 0: it left nothing there */
+void undo_couple_script_step(gint64 step, gint64 record_id);
 
 /**
  * undo_tag_top_nde_record_range:

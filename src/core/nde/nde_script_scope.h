@@ -102,8 +102,18 @@ void     nde_script_step_close_to_show(void);
 /* The document has been replaced or closed: the open step is void. */
 void     nde_script_document_changed(void);
 
-/* Number of the open step, 0 if there is none.  An undo entry that a script saves
- * during its step carries it: undoing that is a part of the step. */
+/* The calling script is going to save an undo entry in the step that it has begun:
+ * what it did before in this step becomes a step of its own.  So undoing the entry
+ * takes back exactly one step.  FALSE if there is no step of it. */
+gboolean nde_script_step_before_undo_save(void);
+
+/* The same for a command that the script runs: TRUE if an entry has to be saved,
+ * because undoing the step would not bring back the image otherwise. */
+gboolean nde_script_step_needs_undo(void);
+
+/* Number of the open step, 0 if there is none.  An undo entry that is saved during a
+ * step carries it.  If the script undoes that during the step, this is a part of the
+ * step; anyone else undoes the step. */
 gint64   nde_script_step_number(void);
 
 /* Replay declaration (CMD_DECLARE_REPLAYABLE / CMD_RECORD_REPLAY_ARGS), of the

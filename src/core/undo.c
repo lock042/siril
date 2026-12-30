@@ -41,6 +41,7 @@
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_script_scope.h"
 #include "core/nde/nde_snapstore.h"
+#include "core/processing_thread.h"
 #include "core/proto.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
@@ -1128,11 +1129,50 @@ void undo_tag_top_script_step(gint64 step) {
 		((historic *) com.uniq->undo_stack->data)->nde_script_step = step;
 }
 
-/* What a script did until now is recorded before something else is undone.
- * Undoing what it saved itself during its present step is a part of the step. */
+static historic *entry_of_script_step(gint64 step) {
+	for (GList *l = step ? undo_get_stack(UNDO) : NULL; l; l = l->next)
+		if (((historic *) l->data)->nde_script_step == step)
+			return l->data;
+	return NULL;
+}
+
+gboolean undo_has_script_step(gint64 step, gboolean on_top) {
+	const historic *h = entry_of_script_step(step);
+	return h && (!on_top || h == com.uniq->undo_stack->data);
+}
+
+void undo_couple_script_step(gint64 step, gint64 record_id) {
+	historic *h = entry_of_script_step(step);
+	if (!h)
+		return;
+	h->nde_record_id = record_id;
+	if (h->snap && record_id)
+		nde_snap_set_tag(h->snap, h->flis_layer_id, record_id, FALSE);
+}
+
+/* What a script did until now is recorded before something else is undone, or
+ * someone else undoes it.  If the script itself undoes what it did in its present
+ * step, this is a part of the step. */
 static void close_script_step_before(const historic *top) {
-	if (!top->nde_script_step || top->nde_script_step != nde_script_step_number())
+	if (!top->nde_script_step || !nde_script_is_origin() || top->nde_script_step != nde_script_step_number())
 		nde_script_step_close();
+}
+
+/* A script undid a part of its step itself, so the history does not have it.  Now
+ * someone does it again, and the script is not going to record it. */
+static void record_redone_script_step(void) {
+	historic *h = com.uniq->undo_stack->data;
+	if (!h->nde_script_step || h->nde_record_id || h->nde_script_step == nde_script_step_number())
+		return;
+	const gboolean is_flis = is_current_image_flis();
+	flis_layer_t *lay = is_flis ? flis_layer_get_by_id(h->flis_layer_id) : NULL;
+	fits *fit = is_flis ? (lay ? lay->fit : NULL) : gfit;
+	if (!fit)
+		return;
+	g_rw_lock_reader_lock(&fit->rwlock);
+	h->nde_record_id = nde_capture_opaque("python.script", NDE_SCOPE_LAYER,
+	                                      is_flis ? lay->item_id : NDE_ITEM_IMAGE, h->history, fit);
+	g_rw_lock_reader_unlock(&fit->rwlock);
 }
 
 int undo_save_state(fits *fit, const char *message, ...) {
@@ -1393,6 +1433,7 @@ int undo_display_data(int dir) {
 
 			gui_iface.invalidate_histogram();
 			g_rw_lock_writer_unlock(&locked->rwlock); // Finished with writer lock
+			record_redone_script_step();
 			gui_iface.set_suppress_redraws(FALSE);
 			g_rw_lock_reader_lock(&gfit->rwlock);   // But still need reader lock
 			gui_iface.update_histogram();
@@ -1429,18 +1470,22 @@ int undo_display_data(int dir) {
 	return 0;
 }
 
-gboolean undo_in_thread(gpointer user_data) {
-	if (nde_amend_refuses_op(_("Undo")))
+/* These run in the GTK thread for the script @user_data (processing_origin()) */
+static gboolean undo_for_script(gpointer script, int dir, const char *what) {
+	if (nde_amend_refuses_op(what))
 		return FALSE;
-	undo_display_data(UNDO);
+	processing_mark_python_comm_thread_of(script);
+	undo_display_data(dir);
+	processing_mark_python_comm_thread_of(NULL);
 	return FALSE;
 }
 
+gboolean undo_in_thread(gpointer user_data) {
+	return undo_for_script(user_data, UNDO, _("Undo"));
+}
+
 gboolean redo_in_thread(gpointer user_data) {
-	if (nde_amend_refuses_op(_("Redo")))
-		return FALSE;
-	undo_display_data(REDO);
-	return FALSE;
+	return undo_for_script(user_data, REDO, _("Redo"));
 }
 
 int undo_flush() {
