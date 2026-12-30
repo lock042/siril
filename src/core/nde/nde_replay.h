@@ -116,8 +116,8 @@ typedef struct {
  * scope records on plain images (the image IS the layer).  Blockers:
  * Tier-B records, records whose mask input no longer resolves, unknown ops /
  * missing deserializers / newer-version params / unparsable params,
- * canvas-scope records targeting a FLIS layer whose baseline recorded no
- * starting position (there is nothing to anchor the moves to), a flatten or an
+ * canvas-scope records targeting a FLIS layer without a known starting
+ * position (there is nothing to anchor the moves to), a flatten or an
  * un-re-runnable merge-down that replaced the item's pixels, and a missing
  * baseline checkpoint.  DOCUMENT-scope property/structure records are ignored
  * (they do not touch the item's pixels; layer.add is embodied in the
@@ -147,6 +147,10 @@ void nde_chain_free(nde_chain *chain);
  * origin only while this is FALSE.
  */
 gboolean nde_item_has_pixel_history(gint item_id);
+
+/** Does a replay of @item_id start from a known place on the canvas: that of its
+ *  baseline, or the origin for the result of a merge? */
+gboolean nde_item_starts_at_place(gint item_id);
 
 /* ---- the deposit rule ---------------------------------------------------
  * A replay deposits a step's state into the pool when the compute since its

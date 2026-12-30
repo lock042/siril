@@ -583,8 +583,14 @@ void nde_replay_arm_position(nde_state *start, const nde_chain *chain, guint fro
 		start->has_pos = nde_checkpoint_baseline_position(chain->item_id,
 		                                                  &start->pos_x,
 		                                                  &start->pos_y);
+		gint64 since = 0;
+		if (!start->has_pos && chain->from_composite) {
+			start->has_pos = TRUE;
+			start->pos_x = start->pos_y = 0;
+			since = chain_member_id(chain, 0);
+		}
 		if (start->has_pos && from > 0 && from <= chain->records->len)
-			nde_canvas_moves(chain->snapshot, chain->item_id, 0,
+			nde_canvas_moves(chain->snapshot, chain->item_id, since,
 			                 chain_member_id(chain, from - 1), start);
 	}
 }
@@ -645,7 +651,8 @@ static nde_state *resolve_item_state_bound(gint item_id, gint64 upto_record_id,
  * merge and flatten perform.
  */
 static nde_state *composite_apply(nde_state *base, const nde_record *rec,
-                                  gint item_id, gchar **err) {
+                                  const nde_chain *chain, gchar **err) {
+	const gint item_id = chain->item_id;
 	nde_composite_state *st = nde_composite_state_parse(rec->params);
 	if (!st) {
 		*err = g_strdup_printf(_("record %" G_GINT64_FORMAT ": the composite's inputs were not recorded"),
@@ -736,8 +743,8 @@ static nde_state *composite_apply(nde_state *base, const nde_record *rec,
 	/* Canvas-sized and canvas-aligned: the same origin reset the live merge and
 	 * flatten perform.  Only meaningful for a chain that carries a position at
 	 * all — one that does not leaves the layer where the user put it. */
-	return (base && base->has_pos) ? nde_state_new_at(out, 0, 0)
-	                               : nde_state_new(out);
+	const gboolean placed = base ? base->has_pos : chain->has_geometry || joint_geometry_reanchor;
+	return placed ? nde_state_new_at(out, 0, 0) : nde_state_new(out);
 }
 
 /* The parameters of @rec with the path of its file, if it has one.  NULL + @err
@@ -899,7 +906,7 @@ nde_state *nde_replay_apply_records(nde_state *state, const nde_chain *chain,
 			continue;
 		}
 		case NDE_OPC_COMPOSITE: {
-			nde_state *merged = composite_apply(state, rec, chain->item_id, err);
+			nde_state *merged = composite_apply(state, rec, chain, err);
 			if (!merged)
 				goto fail;   /* state untouched — the fail path frees it */
 			/* NULL when this composite is the item's origin: an item born of
@@ -1221,6 +1228,8 @@ static nde_state *resolve_item_state_bound(gint item_id, gint64 upto_record_id,
 			return NULL;
 		}
 		nde_state *out = nde_replay_apply_records(NULL, c, 0, upto, err);
+		if (anchored)
+			nde_replay_settle_position(out, c, upto, upto_record_id);
 		nde_chain_free(c);
 		return out;
 	}

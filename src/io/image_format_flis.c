@@ -4830,7 +4830,7 @@ static GString *flis_canvas_kv(guint old_w, guint old_h) {
 /* Add @lay to @placed, the layers whose replay starts from a position on the
  * old canvas, and so has to repeat what the canvas does (nde_canvas_moves()). */
 static void flis_placed_add(GString *placed, const flis_layer_t *lay) {
-    if (nde_checkpoint_baseline_has_position(lay->item_id))
+    if (nde_item_starts_at_place(lay->item_id))
         g_string_append_printf(placed, "%s%d", placed->len ? "," : "", lay->item_id);
 }
 
