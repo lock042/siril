@@ -1122,8 +1122,12 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 					nde_chain *pc = nde_chain_build(nparts[k]);
 					gboolean no_pixel_history = pc->records->len == 0;
 					nde_chain_free(pc);
-					if (no_pixel_history)
-						nde_checkpoint_baseline_ensure(lay->fit, nparts[k]);
+					nde_stored stored = { 0 };
+					if (no_pixel_history && !nde_store_baseline(&stored, lay->fit, nparts[k]))
+						*err = g_strdup_printf(_("the starting state of layer '%s' could not be stored: "
+						                         "is there space in the swap folder?"),
+						                       lay->layer_name ? lay->layer_name : "?");
+					nde_stored_done(&stored);
 				}
 			}
 			g_free(nparts);
