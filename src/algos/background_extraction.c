@@ -42,7 +42,6 @@
 #include "core/siril.h"
 #include "core/siril_log.h"
 #include "filters/mtf.h"
-#include "io/image_format_flis.h"
 #include "io/image_format_fits.h"
 #include "io/sequence.h"
 #include "opencv/opencv.h"
@@ -1399,7 +1398,8 @@ int generate_background_samples(int nb_of_samples, double tolerance, gboolean ra
 	g_mutex_lock(&bgsamples_mutex);
 	free_background_sample_list(com.grad_samples);
 	const char *err = NULL;
-	fits *fit = gfit_reader_lock();
+	fits *fit = gfit;
+	g_rw_lock_reader_lock(&fit->rwlock);
 	const rectangle *sel = (override_bbox && override_bbox->w > 0 && override_bbox->h > 0) ? override_bbox : NULL;
 	if (sel)
 		siril_log_debug("BGE: constraining sample placement to region (%d,%d %dx%d)\n",

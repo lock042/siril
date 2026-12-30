@@ -33,7 +33,6 @@
 #include "core/siril.h"
 #include "core/siril_log.h"
 #include "filters/wavelets.h"
-#include "io/image_format_flis.h"
 #include "io/image_format_fits.h"
 #include "io/sequence.h"
 
@@ -237,7 +236,8 @@ gpointer wavelet_transform_worker(gpointer p) {
 			"b_rawdata.wave" };
 	const char *tmpdir = g_get_tmp_dir();
 	int retval = 0;
-	fits *fit = gfit_reader_lock();
+	fits *fit = gfit;
+	g_rw_lock_reader_lock(&fit->rwlock);
 	int nb_chan = fit->naxes[2];
 	const int Nl = fit->ry, Nc = fit->rx;
 	const size_t n = (size_t) Nl * (size_t) Nc;
