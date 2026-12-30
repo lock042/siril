@@ -714,6 +714,14 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_flis_duplicate_history', test_flis_duplicate_history_exec, suite: 'flis', args: ['-j2'], timeout: 240)
 
+     test_flis_duplicate_follow_exec = executable('test_flis_duplicate_follow',
+                                'test_flis_duplicate_follow.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_flis_duplicate_follow', test_flis_duplicate_follow_exec, suite: 'flis', args: ['-j2'], timeout: 240)
+
      test_storage_refused_exec = executable('test_storage_refused',
                                 'test_storage_refused.c',
                                 dependencies : [siril_dep, criterion_dep],
