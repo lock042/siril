@@ -1869,7 +1869,7 @@ int icc_convert_to_document(fits *fit, cmsHPROFILE src, const char *path) {
 	}
 	const int channels = fit->naxes[2];
 	/* a mono image in an RGB colour space has three equal channels */
-	const int failed = icc_transform_fit_pixels(fit, src, dst, com.pref.icc.export_intent) || fits_change_depth(fit, channels);
+	const int failed = icc_transform_fit_pixels(fit, src, dst, com.pref.icc.export_intent, com.icc.rendering_flags) || fits_change_depth(fit, channels);
 	gchar *to = siril_color_profile_get_description(dst);
 	if (failed)
 		siril_log_error(_("Could not convert '%s' from the colour profile '%s' to that of the image, '%s'\n"),
