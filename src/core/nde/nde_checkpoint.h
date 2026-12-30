@@ -232,7 +232,8 @@ gboolean nde_checkpoint_output_exists(gint64 record_id);
 /** As nde_checkpoint_baseline_lost(), for an output checkpoint. */
 gboolean nde_checkpoint_output_lost(gint64 record_id);
 
-/** Drop one output checkpoint (its record was deleted or truncated). */
+/** Drop one output checkpoint (its record was deleted or truncated).  Not the masks
+ *  that the record made: another step can still use them (nde_mask_states_collect). */
 void nde_checkpoint_output_drop(gint64 record_id);
 
 /* ---- pin coordinates ----------------------------------------------------
