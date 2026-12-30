@@ -440,6 +440,8 @@ int process_save(int nb){
 			force_flis = TRUE;
 		} else if (!g_strcmp0(word[i], "-fits")) {
 			force_fits = TRUE;
+		} else if (word[i][0] == '-') {	// ignored before, so scripts may have some
+			siril_log_warning(_("save: the unknown option '%s' has no effect\n"), word[i]);
 		} else {
 			siril_log_error(_("save: unknown argument '%s'\n"), word[i]);
 			g_free(filename);
