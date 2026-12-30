@@ -187,7 +187,8 @@ static void add_card_before(const char *card) {
 	g_mutex_unlock(&scripts_mutex);
 }
 
-/* NULL if the image got a card after this step, which would be before it then */
+/* NULL if the image got a card after this step, or all layers were changed, which would
+ * be before it then */
 static nde_record *last_step_of_image(gint64 record_id) {
 	nde_record *rec = NULL;
 	GPtrArray *a = nde_history_snapshot(NULL);
@@ -195,6 +196,8 @@ static nde_record *last_step_of_image(gint64 record_id) {
 		const nde_record *r = g_ptr_array_index(a, i);
 		if (r->record_id == record_id && r->cards_before == nde_image_cards_count())
 			rec = nde_record_copy(r);
+		else if (rec && r->target_item_id < 0)
+			g_clear_pointer(&rec, nde_record_free);
 	}
 	if (a)
 		g_ptr_array_unref(a);
