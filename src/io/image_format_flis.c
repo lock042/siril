@@ -8141,6 +8141,8 @@ cleanup_gt3:
 static void affine_layer_pixels(fits *fit, double scale, double offset) {
     const size_t n = fit->rx * fit->ry;
     const gboolean rgb = fit->naxes[2] == 3;
+    if (scale == 1.0 && offset == 0.0)
+        return;    /* a layer that is left alone keeps its values above 1, too */
     if (fit->type == DATA_FLOAT && fit->fdata) {
         const float s = (float)scale, o = (float)offset;
         float *r = fit->fpdata[0], *g = fit->fpdata[1], *b = fit->fpdata[2];
