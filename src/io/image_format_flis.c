@@ -6915,7 +6915,9 @@ static void merge_reader_unlock(void) {
 gboolean flis_merge_changes_picture(const flis_layer_t *top) {
     if (!merge_reader_trylock())
         return TRUE;
-    const flis_layer_t *bottom = top ? layer_below(top) : NULL;
+    /* it may be gone since the caller has looked */
+    const gboolean is_there = top && g_slist_find(com.uniq->layers, top);
+    const flis_layer_t *bottom = is_there ? layer_below(top) : NULL;
     const gboolean changes = bottom && merge_effect(top, bottom) == MERGE_CHANGES;
     merge_reader_unlock();
     return changes;
@@ -6924,7 +6926,8 @@ gboolean flis_merge_changes_picture(const flis_layer_t *top) {
 gboolean flis_group_merge_changes_picture(flis_group_t *group) {
     if (!merge_reader_trylock())
         return TRUE;
-    GSList *members = group ? flis_group_get_layers(group) : NULL;   /* lowest first */
+    const gboolean is_there = group && g_slist_find(com.uniq->groups, group);
+    GSList *members = is_there ? flis_group_get_layers(group) : NULL;   /* lowest first */
     const guint n = g_slist_length(members);
     gboolean changes = FALSE;
     for (GSList *l = members; l && l->next && !changes; l = l->next) {
