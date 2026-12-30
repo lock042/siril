@@ -42,6 +42,7 @@
 #include "core/siril.h"
 #include "core/siril_log.h"
 #include "filters/mtf.h"
+#include "io/image_format_flis.h"
 #include "io/image_format_fits.h"
 #include "io/sequence.h"
 #include "opencv/opencv.h"
@@ -1398,28 +1399,28 @@ int generate_background_samples(int nb_of_samples, double tolerance, gboolean ra
 	g_mutex_lock(&bgsamples_mutex);
 	free_background_sample_list(com.grad_samples);
 	const char *err = NULL;
-	g_rw_lock_reader_lock(&gfit->rwlock);
+	fits *fit = gfit_reader_lock();
 	const rectangle *sel = (override_bbox && override_bbox->w > 0 && override_bbox->h > 0) ? override_bbox : NULL;
 	if (sel)
 		siril_log_debug("BGE: constraining sample placement to region (%d,%d %dx%d)\n",
 			sel->x, sel->y, sel->w, sel->h);
 	if (randomize) {
-		com.grad_samples = generate_samples_random(gfit, nb_of_samples, SAMPLE_SIZE, grad_descent, &err, MULTI_THREADED, sel);
+		com.grad_samples = generate_samples_random(fit, nb_of_samples, SAMPLE_SIZE, grad_descent, &err, MULTI_THREADED, sel);
 	} else {
-		com.grad_samples = generate_samples(gfit, nb_of_samples, tolerance, SAMPLE_SIZE, grad_descent, &err, MULTI_THREADED, sel);
+		com.grad_samples = generate_samples(fit, nb_of_samples, tolerance, SAMPLE_SIZE, grad_descent, &err, MULTI_THREADED, sel);
 	}
 	if (!com.grad_samples) {
 		siril_log_error(_("Failed to generate background samples for image: %s\n"), err ? _(err) : _("unknown error"));
-		g_rw_lock_reader_unlock(&gfit->rwlock);
+		gfit_reader_unlock(fit);
 		g_mutex_unlock(&bgsamples_mutex);
 		return 1;
 	}
 
-	if (com.grad_samples && gfit->naxes[2] > 1) {
+	if (com.grad_samples && fit->naxes[2] > 1) {
 		/* If RGB we need to update all local median, not only the first one */
-		com.grad_samples = update_median_samples(com.grad_samples, gfit);
+		com.grad_samples = update_median_samples(com.grad_samples, fit);
 	}
-	g_rw_lock_reader_unlock(&gfit->rwlock);
+	gfit_reader_unlock(fit);
 	g_mutex_unlock(&bgsamples_mutex);
 	return 0;
 }

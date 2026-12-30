@@ -657,9 +657,10 @@ gpointer light_curve_worker(gpointer arg) {
 gpointer catmag_mono_worker(gpointer arg) {
 	int enough_stars = 20; // make configurable?
 	struct catmag_data *args = (struct catmag_data *)arg;
+	fits *fit = args->fit;
 	/* configure for current stars */
 	int nb_stars_in_image = 0;
-	g_rw_lock_reader_lock(&gfit->rwlock);
+	g_rw_lock_reader_lock(&fit->rwlock);
 	double fwhm = measure_image_FWHM(args->fit, -1, &nb_stars_in_image);
 	if (nb_stars_in_image < 1 || fwhm == 0.0) {
 		fwhm = 6.0;
@@ -676,7 +677,7 @@ gpointer catmag_mono_worker(gpointer arg) {
 		siril_log_error(_("Failed to initialize the catalogue query\n"));
 		siril_catalog_free(cat);
 		free(pset); free(args);
-		g_rw_lock_reader_unlock(&gfit->rwlock);
+		g_rw_lock_reader_unlock(&fit->rwlock);
 		siril_add_idle(end_generic, NULL);
 		return GINT_TO_POINTER(1);
 	}
@@ -697,18 +698,18 @@ gpointer catmag_mono_worker(gpointer arg) {
 		siril_log_error(_("Failed to get stars from catalog\n"));
 		siril_catalog_free(cat);
 		free(pset); free(args);
-		g_rw_lock_reader_unlock(&gfit->rwlock);
+		g_rw_lock_reader_unlock(&fit->rwlock);
 		siril_add_idle(end_generic, NULL);
 		return GINT_TO_POINTER(1);
 	}
 	siril_log_debug("Found %d stars in the catalog\n", retval);
 	sort_cat_items_by_mag(cat);
-	retval = siril_catalog_project_with_WCS(cat, gfit, TRUE, FALSE);
+	retval = siril_catalog_project_with_WCS(cat, fit, TRUE, FALSE);
 	if (retval || cat->nbitems < 1) {
 		siril_log_error(_("Failed to project stars from catalog\n"));
 		siril_catalog_free(cat);
 		free(pset); free(args);
-		g_rw_lock_reader_unlock(&gfit->rwlock);
+		g_rw_lock_reader_unlock(&fit->rwlock);
 		siril_add_idle(end_generic, NULL);
 		return GINT_TO_POINTER(1);
 	}
@@ -720,7 +721,7 @@ gpointer catmag_mono_worker(gpointer arg) {
 		siril_catalog_free(cat);
 		free(distances); free(magnitudes); free(pset); free(args);
 		PRINT_ALLOC_ERR;
-		g_rw_lock_reader_unlock(&gfit->rwlock);
+		g_rw_lock_reader_unlock(&fit->rwlock);
 		siril_add_idle(end_generic, NULL);
 		return GINT_TO_POINTER(1);
 	}
@@ -805,7 +806,7 @@ gpointer catmag_mono_worker(gpointer arg) {
 	free(magnitudes);
 	free(pset);
 	free(args);
-	g_rw_lock_reader_unlock(&gfit->rwlock);
+	g_rw_lock_reader_unlock(&fit->rwlock);
 	siril_add_idle(end_generic, NULL);
 	return GINT_TO_POINTER(retval);
 }

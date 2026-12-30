@@ -61,7 +61,7 @@ gpointer noise_worker(gpointer p) {
 	 * self-deadlock or corrupt the lock state. */
 	gboolean rwlocked = FALSE;
 	if (args->lock_gfit) {
-		g_rw_lock_reader_lock(&gfit->rwlock);
+		g_rw_lock_reader_lock(&args->fit->rwlock);
 		rwlocked = TRUE;
 	}
 
@@ -98,7 +98,7 @@ gpointer noise_worker(gpointer p) {
 	}
 
 	if (rwlocked)
-		g_rw_lock_reader_unlock(&gfit->rwlock);
+		g_rw_lock_reader_unlock(&args->fit->rwlock);
 
 	if (args->use_idle) {
 		siril_add_idle(end_noise, args);

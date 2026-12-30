@@ -1656,6 +1656,17 @@ static void img_worker_complete(struct generic_img_args *args) {
 	}
 }
 
+/* An operation works on the image or layer on which it was started.  Nothing can
+ * select another one while it runs; if that happened before it came here, as a
+ * command can wait a long time for its turn, it is not carried out at all. */
+static gboolean target_was_left(const fits *fit, const char *desc) {
+	if (fit == gfit || !job_target_exists(fit))
+		return FALSE;
+	siril_log_error(_("%s: not carried out, because another layer was selected before it could start\n"),
+			desc ? desc : _("Operation"));
+	return TRUE;
+}
+
 /* The exit shared by generic_image_worker's pre-flight guards.  They all run
  * before any lock is taken and before the hook, the undo save and the NDE
  * capture, so refusing here leaves the image and its history untouched;
@@ -1749,6 +1760,14 @@ gpointer generic_image_worker(gpointer p) {
 	gboolean verbose = (args->verbose || !args->for_preview) && !args->nde_replay;
 	gchar* desc = g_strdup(args->description);
 
+	if (!args->nde_replay && !args->not_shown && target_was_left(argfit, desc)) {
+		args->retval = 1;
+		return img_worker_refuse(args, FALSE, desc);
+	}
+	/* From here on, only this says whether the job is about the image: neither
+	 * gfit nor the active layer are asked again */
+	const gboolean on_image = argfit == gfit;
+
 	/* Region preview (the ROI model, core/siril.h).  DERIVED here, never
 	 * passed in: an op declares only that it CAN be computed on a
 	 * sub-rectangle (OP_ROI_CAPABLE), and this is the single place that
@@ -1769,7 +1788,7 @@ gpointer generic_image_worker(gpointer p) {
 	 * would make the outline a lie. */
 	rectangle roi_rect = { 0 };
 	args->for_roi = FALSE;
-	if (args->for_preview && !args->nde_replay && argfit == gfit
+	if (args->for_preview && !args->nde_replay && on_image
 	    && op_descriptor_is_roi_capable(args->op)
 	    && !com.headless && processing_script_kind() == NOT_A_SCRIPT
 	    && gui_iface.roi_is_active()
@@ -1796,7 +1815,7 @@ gpointer generic_image_worker(gpointer p) {
 	 * active layer's pixels, pmask, lmask and props are reverted together.
 	 * The pre-op lmask and props are captured below (before the hook mutates
 	 * them) and consumed in the post-hook undo block. */
-	gboolean geom_flis = args->geometry_changing && args->fit == gfit
+	gboolean geom_flis = args->geometry_changing && on_image
 	                     && is_current_image_flis()
 	                     && !args->skip_generic_undo && !args->for_preview && !com.script;
 	flis_layer_t      *geom_active     = NULL;
@@ -1810,12 +1829,12 @@ gpointer generic_image_worker(gpointer p) {
 	gboolean     geom_carried = FALSE;
 	/* The pixels in gfit are those of a history step for a script that runs
 	 * again, not of the layer: its position and masks stay as they are. */
-	const gboolean lent = argfit == gfit && !args->nde_replay
+	const gboolean lent = on_image && !args->nde_replay
 			&& processing_is_reserved_for_replay();
 	gint         geom_old_x = 0, geom_old_y = 0;
 	gint         geom_new_x = 0, geom_new_y = 0;
 	layermask_t *geom_lmask = NULL;
-	if (args->geometry_changing && argfit == gfit && !args->for_preview
+	if (args->geometry_changing && on_image && !args->for_preview
 	    && !args->nde_replay && is_current_image_flis()) {
 		flis_stack_reader_lock();
 		const flis_layer_t *lay = flis_layer_get_by_fit(argfit);
@@ -1838,8 +1857,8 @@ gpointer generic_image_worker(gpointer p) {
 	 * not this run saved an undo entry, scripts included.  Its pixels are
 	 * attached at capture time, below, once `orig` holds them. */
 	nde_state nde_pre = { 0 };
-	if (argfit == gfit && !for_roi && !args->nde_replay && is_current_image_flis()) {
-		flis_layer_t *pos_lay = flis_active_layer();
+	if (on_image && !for_roi && !args->nde_replay && is_current_image_flis()) {
+		flis_layer_t *pos_lay = flis_layer_get_by_fit(argfit);
 		if (pos_lay) {
 			nde_pre.pos_x   = pos_lay->position_x;
 			nde_pre.pos_y   = pos_lay->position_y;
@@ -1863,7 +1882,7 @@ gpointer generic_image_worker(gpointer p) {
 	gint job_item_id    = -1;                    /* NDE target (edit-at borrow aware) */
 	gint job_undo_layer = FLIS_UNDO_LAYER_NONE;  /* undo attribution */
 	gint job_pmask_id   = 0;                     /* mask-pin item id */
-	if (argfit == gfit && !for_roi && !args->nde_replay) {
+	if (on_image && !for_roi && !args->nde_replay) {
 		job_item_id = nde_capture_target_item();
 		if (is_current_image_flis()) {
 			flis_layer_t *job_lay = flis_layer_get_by_fit(argfit);
@@ -1873,7 +1892,7 @@ gpointer generic_image_worker(gpointer p) {
 			 * under the same effective condition (a mask the op will run
 			 * under exists now, pre-hook, or not at all). */
 			if (args->mask_aware && argfit->mask && argfit->mask_active)
-				job_pmask_id = flis_layer_pmask_id(flis_active_layer());
+				job_pmask_id = flis_layer_pmask_id(job_lay);
 		}
 	}
 
@@ -1903,7 +1922,7 @@ gpointer generic_image_worker(gpointer p) {
 	 * The 87-of-94 hook audit confirmed every image_hook operates only
 	 * on its `fit` parameter, so passing `orig` instead of gfit on the
 	 * swap path is safe. */
-	gboolean use_swap = (argfit == gfit) && !for_roi;
+	gboolean use_swap = on_image && !for_roi;
 
 	fits *orig = NULL;        /* original backup + (swap path) hook
 	                           * working buffer.  After the swap it
@@ -1966,14 +1985,14 @@ gpointer generic_image_worker(gpointer p) {
 
 	/* The dialog of a history step shows a preview, only its own previews may
 	 * work on it. */
-	if (!args->for_preview && !args->nde_replay && argfit == gfit
+	if (!args->for_preview && !args->nde_replay && on_image
 	    && nde_amend_refuses_op(desc)) {
 		return img_worker_refuse(args, use_swap, desc);
 	}
 
 	/* A preview shows what the locked layer will not get, and a command may
 	 * keep it. */
-	if (!args->nde_replay && argfit == gfit
+	if (!args->nde_replay && on_image
 	    && nde_op_class_for(args->op ? args->op->id : NULL)->family != NDE_OPC_ANALYSIS
 	    && flis_fit_lock_refuses_op(argfit, desc)) {
 		return img_worker_refuse(args, use_swap, desc);
@@ -1983,7 +2002,7 @@ gpointer generic_image_worker(gpointer p) {
 	 * not part of any one layer's lineage, so it cannot join an open edit
 	 * history insertion point — and closing the point restores the true
 	 * image, which would silently revert it (nde_replay.h). */
-	if (args->geometry_changing && !args->nde_replay && argfit == gfit
+	if (args->geometry_changing && !args->nde_replay && on_image
 	    && is_current_image_flis() && nde_edit_at_refuses_op(desc)) {
 		return img_worker_refuse(args, use_swap, desc);
 	}
@@ -2017,7 +2036,7 @@ gpointer generic_image_worker(gpointer p) {
 
 	/* The operation works on the image, not on the preview of an open dialog.
 	 * One that only measures shows the values of what is on the screen. */
-	const gboolean takes_preview_out = argfit == gfit && !argpreview && !args->uncommitted
+	const gboolean takes_preview_out = on_image && !argpreview && !args->uncommitted
 		&& !args->nde_replay
 		&& nde_op_class_for(args->op ? args->op->id : NULL)->family != NDE_OPC_ANALYSIS;
 	if (takes_preview_out)
@@ -2028,7 +2047,7 @@ gpointer generic_image_worker(gpointer p) {
 	 * changed the image last. */
 	gboolean in_script_step = FALSE;
 	gboolean script_undo = FALSE;   /* save an undo entry for the step */
-	if (argfit == gfit && !args->nde_replay && !processing_is_reserved_for_replay()
+	if (on_image && !args->nde_replay && !processing_is_reserved_for_replay()
 			&& nde_op_class_for(args->op ? args->op->id : NULL)->family != NDE_OPC_ANALYSIS) {
 		if (use_swap && !argpreview && !arg_skip_undo) {
 			nde_script_command_works(TRUE);
@@ -2058,14 +2077,14 @@ gpointer generic_image_worker(gpointer p) {
 			args->retval = 1;
 			goto the_end;
 		}
-		g_rw_lock_reader_lock(&gfit->rwlock);
+		g_rw_lock_reader_lock(&argfit->rwlock);
 		/* CP_DEEPCOPY gives the hook a fully independent snapshot,
 		 * including WCS — WCS-dependent hooks (e.g. SPCC/PCC) read it
 		 * via has_wcs(). A plain CP_COPYA copy would leave it NULL.
 		 * CP_DEEPCOPY omits CP_ALLOC, so OR it in: orig is freshly
 		 * calloc'd and its data buffer still needs allocating. */
-		int rc = copyfits(gfit, orig, CP_DEEPCOPY | CP_ALLOC, -1);
-		g_rw_lock_reader_unlock(&gfit->rwlock);
+		int rc = copyfits(argfit, orig, CP_DEEPCOPY | CP_ALLOC, -1);
+		g_rw_lock_reader_unlock(&argfit->rwlock);
 		if (rc) {
 			siril_log_error(_("Failed to copy original image.\n"));
 			args->retval = 1;
@@ -2103,10 +2122,10 @@ gpointer generic_image_worker(gpointer p) {
 		}
 		args->roi_rect = roi_grown;   /* what the hook is about to receive */
 		int rc;
-		if (roi_src == gfit) {
-			g_rw_lock_reader_lock(&gfit->rwlock);
+		if (roi_src == argfit) {
+			g_rw_lock_reader_lock(&argfit->rwlock);
 			rc = crop_fits_region(roi_src, &roi_grown, roi_work);
-			g_rw_lock_reader_unlock(&gfit->rwlock);
+			g_rw_lock_reader_unlock(&argfit->rwlock);
 		} else {
 			/* The preview backup is written only from the GTK main
 			 * thread, and only while no job is in flight. */
@@ -2147,7 +2166,7 @@ gpointer generic_image_worker(gpointer p) {
 		 * back-to-back reader-locked tile fills on a large image.
 		 * Counting suppression — nests safely inside the swap-path
 		 * suppression above.  Released at the non-swap unlock below. */
-		nonswap_quiesced = (argfit == gfit);
+		nonswap_quiesced = on_image;
 		if (nonswap_quiesced)
 			gui_iface.set_suppress_redraws(TRUE);
 		g_rw_lock_writer_lock(&argfit->rwlock);
@@ -2173,7 +2192,7 @@ gpointer generic_image_worker(gpointer p) {
 	 * has not run yet, so the active layer's lmask and props still hold their
 	 * pre-op values; orig holds the pre-op pixel snapshot (swap path). */
 	if (geom_flis && orig) {
-		geom_active = flis_active_layer();
+		geom_active = flis_layer_get_by_fit(argfit);
 		if (geom_active) {
 			flis_layer_capture_props(geom_active, &geom_pre_props);
 			geom_pre_lmask = layermask_clone(geom_active->lmask);
@@ -2277,13 +2296,13 @@ gpointer generic_image_worker(gpointer p) {
 			siril_log_debug("Applying mask blend...\n");
 			if (use_swap) {
 				/* hook_fit (orig) now has the processed result; the
-				 * "before" pixels live in gfit (still original since
+				 * "before" pixels live in argfit (still original since
 				 * the snapshot above).  Brief reader lock just for
 				 * the blend duration. */
-				g_rw_lock_reader_lock(&gfit->rwlock);
-				if (apply_mask_to_result(hook_fit, gfit))
+				g_rw_lock_reader_lock(&argfit->rwlock);
+				if (apply_mask_to_result(hook_fit, argfit))
 					args->retval = 1;
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				g_rw_lock_reader_unlock(&argfit->rwlock);
 			} else if (orig) {
 				/* On the non-swap path orig is the pre-hook backup, allocated
 				 * exactly when masking is active (preview_using_mask), which is
@@ -2457,9 +2476,9 @@ the_end:;
 			 * given (deconvolution normalises to float internally).  A
 			 * region preview replaces a rectangle, so it cannot change
 			 * gfit's type the way a swap can — coerce the result back. */
-			if (roi_work->type != gfit->type) {
+			if (roi_work->type != argfit->type) {
 				const size_t n = (size_t)roi_work->rx * roi_work->ry * roi_work->naxes[2];
-				if (gfit->type == DATA_FLOAT) {
+				if (argfit->type == DATA_FLOAT) {
 					fit_replace_buffer(roi_work,
 					        roi_work->bitpix == BYTE_IMG ?
 					            ushort8_buffer_to_float(roi_work->data, n) :
@@ -2468,7 +2487,7 @@ the_end:;
 				} else {
 					fit_replace_buffer(roi_work,
 					        float_buffer_to_ushort(roi_work->fdata, n), DATA_USHORT);
-					if (gfit->bitpix == BYTE_IMG) {
+					if (argfit->bitpix == BYTE_IMG) {
 						for (size_t i = 0; i < n; i++)
 							roi_work->data[i] >>= 8;
 						roi_work->bitpix = BYTE_IMG;
@@ -2500,7 +2519,7 @@ the_end:;
 			if (!to_paste)
 				siril_log_error(_("%s image processing failed.\n"), args->description);
 			else if (gfit == argfit && !flis_gfit_retarget_in_progress())
-				pasted = !paste_fits_region(to_paste, gfit, &roi_rect);
+				pasted = !paste_fits_region(to_paste, argfit, &roi_rect);
 			else
 				siril_log_debug("region preview discarded: the active layer changed\n");
 			clearfits(&roi_inner);
@@ -2543,7 +2562,7 @@ the_end:;
 	 * After the swap, orig holds the pre-op image. */
 	if (use_swap && !retval && args->op && (args->op->flags & OP_GEOMETRY_CHANGING)
 			&& has_wcs(orig)) {
-		refresh_annotations(!has_wcs(gfit));
+		refresh_annotations(!has_wcs(argfit));
 	}
 
 	/* Carry out data updates (statistics, histograms, update Cairo
@@ -2844,7 +2863,9 @@ gpointer generic_mask_worker(gpointer p) {
 	 * up here because the guard gotos below jump over the point of use and
 	 * the cleanup at the end must see initialised values. */
 	fits *argfit = args->fit;
-	gboolean use_swap = (argfit == gfit);
+	const gboolean left = target_was_left(argfit, args->description);
+	const gboolean on_image = argfit == gfit;
+	gboolean use_swap = on_image;
 	fits *orig = NULL;
 
 	/* Job identity, resolved ONCE at job start (same rationale as
@@ -2857,7 +2878,7 @@ gpointer generic_mask_worker(gpointer p) {
 	gint job_layer_item = 0;
 	gint job_image_item = NDE_ITEM_IMAGE;
 	if (is_current_image_flis()) {
-		flis_layer_t *job_lay = flis_active_layer();
+		flis_layer_t *job_lay = flis_layer_get_by_fit(argfit);
 		job_layer_item = job_lay ? job_lay->item_id : 0;
 		job_image_item = nde_checkpoint_active_item_id();
 	}
@@ -2876,7 +2897,7 @@ gpointer generic_mask_worker(gpointer p) {
 	/* As in generic_image_worker */
 	gboolean in_script_step = FALSE;
 	gboolean script_undo = FALSE;
-	if (args->fit == gfit && !processing_is_reserved_for_replay()) {
+	if (on_image && !processing_is_reserved_for_replay()) {
 		in_script_step = nde_script_step_begin(nde_capture_target_item(), FALSE);
 		if (!in_script_step)
 			nde_script_step_close();
@@ -2884,6 +2905,11 @@ gpointer generic_mask_worker(gpointer p) {
 			script_undo = !com.script && nde_script_step_needs_undo();
 	}
 	g_rw_lock_reader_lock(&com.pref_rwlock);
+
+	if (left) {
+		args->retval = 1;
+		goto the_end;
+	}
 
 	/* See the matching guard in generic_image_worker: mask ops are also
 	 * per-layer and must not run while a group row — or several rows —
@@ -2914,26 +2940,26 @@ gpointer generic_mask_worker(gpointer p) {
 	 * record and its pin is not re-captured. */
 	if (args->op && ((args->op->flags & OP_MASK_FROM_IMAGE)
 	                 || (!g_strcmp0(args->op->id, "mask.polygon") && !args->fit->mask))
-	    && args->fit == gfit && !processing_is_reserved_for_replay()
+	    && on_image && !processing_is_reserved_for_replay()
 	    && nde_edit_at_refuses_op(args->description)) {
 		args->retval = 1;
 		goto the_end;
 	}
 
-	if (args->fit == gfit && nde_amend_refuses_op(args->description)) {
+	if (on_image && nde_amend_refuses_op(args->description)) {
 		args->retval = 1;
 		goto the_end;
 	}
 
 	/* The processing mask is a part of the layer */
-	if (args->fit == gfit && args->target_layer_id == 0
+	if (on_image && args->target_layer_id == 0
 	    && flis_fit_lock_refuses_op(args->fit, args->description)) {
 		args->retval = 1;
 		goto the_end;
 	}
 
 	/* As in generic_image_worker: not on the preview of an open dialog */
-	if (args->fit == gfit) {
+	if (on_image) {
 		gui_iface.preview_op_begin();
 		takes_preview_out = TRUE;
 	}
@@ -3070,7 +3096,7 @@ gpointer generic_mask_worker(gpointer p) {
 		 * the job to target gfit, which is exactly use_swap.
 		 * Quiesce the materialise pool first when this IS the displayed
 		 * fits (writer-starvation protocol, see generic_image_worker). */
-		mask_nonswap_quiesced = (argfit == gfit);
+		mask_nonswap_quiesced = on_image;
 		if (mask_nonswap_quiesced)
 			gui_iface.set_suppress_redraws(TRUE);
 		g_rw_lock_writer_lock(&argfit->rwlock);

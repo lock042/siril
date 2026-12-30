@@ -4174,11 +4174,8 @@ int process_mtf(int nb) {
 	args->max_threads = com.max_thread;
 	args->for_preview = FALSE;
 
-	// Run worker synchronously - cleanup happens via destructor
-	gpointer result = generic_image_worker(args);
-	int retval = GPOINTER_TO_INT(result);
-
-	if (retval != 0) {
+	if (!start_in_new_thread(generic_image_worker, args)) {
+		free_generic_img_args(args);
 		return CMD_GENERIC_ERROR;
 	}
 
@@ -4240,15 +4237,12 @@ int process_ghs(int nb, int stretchtype) {
 	args->max_threads = com.max_thread;
 	args->for_preview = FALSE;
 
-	// Run worker synchronously - cleanup happens via destructor
-	gpointer result = generic_image_worker(args);
-	retval = GPOINTER_TO_INT(result);
-
-	if (retval != 0) {
+	if (!start_in_new_thread(generic_image_worker, args)) {
+		free_generic_img_args(args);
 		return CMD_GENERIC_ERROR;
 	}
 
-	/* The worker filled HISTORY, and freed params */
+	/* The worker fills HISTORY, and frees params */
 
 	return CMD_OK;
 }
@@ -4611,10 +4605,8 @@ int process_autostretch(int nb) {
 	args->max_threads = com.max_thread;
 	args->for_preview = FALSE;
 
-	/* Run worker synchronously - cleanup happens via destructor */
-	gpointer result = generic_image_worker(args);
-	int retval = GPOINTER_TO_INT(result);
-	if (retval != 0) {
+	if (!start_in_new_thread(generic_image_worker, args)) {
+		free_generic_img_args(args);
 		return CMD_GENERIC_ERROR;
 	}
 	return CMD_OK;
@@ -6687,6 +6679,7 @@ int process_pm(int nb) {
 }
 
 struct psf_cmd_data {
+	fits *fit;
 	int channel;
 	rectangle selection;
 };
@@ -6695,16 +6688,17 @@ static gpointer psf_cmd_worker(gpointer p) {
 	struct psf_cmd_data *args = (struct psf_cmd_data *)p;
 	starprofile profile = com.pref.starfinder_conf.profile;
 	psf_error error = PSF_NO_ERR;
-	g_rw_lock_reader_lock(&gfit->rwlock);
-	struct phot_config *ps = phot_set_adjusted_for_image(gfit);
-	psf_star *result = psf_get_minimisation(gfit, args->channel, &args->selection, TRUE, FALSE, ps, TRUE, profile, &error);
+	fits *fit = args->fit;
+	g_rw_lock_reader_lock(&fit->rwlock);
+	struct phot_config *ps = phot_set_adjusted_for_image(fit);
+	psf_star *result = psf_get_minimisation(fit, args->channel, &args->selection, TRUE, FALSE, ps, TRUE, profile, &error);
 	free(ps);
 	if (result) {
-		gchar *str = format_psf_result(result, &args->selection, gfit, NULL);
+		gchar *str = format_psf_result(result, &args->selection, fit, NULL);
 		siril_log_message("%s\n", str);
 		g_free(str);
 	}
-	g_rw_lock_reader_unlock(&gfit->rwlock);
+	g_rw_lock_reader_unlock(&fit->rwlock);
 	free_psf(result);
 	free(args);
 	siril_add_idle(end_generic, NULL);
@@ -6732,6 +6726,7 @@ int process_psf(int nb){
 	}
 
 	struct psf_cmd_data *args = calloc(1, sizeof(struct psf_cmd_data));
+	args->fit = gfit;
 	args->channel = channel;
 	args->selection = area;
 	if (!start_in_new_thread(psf_cmd_worker, args)) {
@@ -7570,6 +7565,7 @@ int process_bgnoise(int nb) {
 }
 
 struct histo_cmd_data {
+	fits *fit;
 	int nlayer;
 };
 
@@ -7578,14 +7574,15 @@ static gpointer histo_cmd_worker(gpointer p) {
 	GError *error = NULL;
 	const gchar *clayer;
 
-	g_rw_lock_reader_lock(&gfit->rwlock);
+	fits *fit = args->fit;
+	g_rw_lock_reader_lock(&fit->rwlock);
 	image_cfa_warning_check();
-	gsl_histogram *histo = computeHisto(gfit, args->nlayer);
-	if (!isrgb(gfit))
+	gsl_histogram *histo = computeHisto(fit, args->nlayer);
+	if (!isrgb(fit))
 		clayer = "bw";		//if B&W
 	else
 		clayer = channel_number_to_name(args->nlayer);
-	g_rw_lock_reader_unlock(&gfit->rwlock);
+	g_rw_lock_reader_unlock(&fit->rwlock);
 	gchar *filename = g_strdup_printf("histo_%s.dat", clayer);
 
 	GFile *file = g_file_new_for_path(filename);
@@ -7652,6 +7649,7 @@ int process_histo(int nb) {
 		return CMD_INVALID_IMAGE;
 
 	struct histo_cmd_data *args = calloc(1, sizeof(struct histo_cmd_data));
+	args->fit = gfit;
 	args->nlayer = nlayer;
 	if (!start_in_new_thread(histo_cmd_worker, args)) {
 		free(args);
