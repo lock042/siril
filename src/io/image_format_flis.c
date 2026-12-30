@@ -5566,15 +5566,19 @@ void flis_addlayer_args_free(gpointer p) {
     g_free(a);
 }
 
-/* Lay the rows of @f, read from @path, in the order of those of @ref when both
- * say which order they have and it is not the same. */
-static void match_row_order(fits *f, const fits *ref, const char *path) {
+/* Say so when @f, read from @path, and @ref give two different orders of their
+ * rows.  Not more: files saved from a TIFF or PNG image say TOP-DOWN although
+ * their rows are bottom-up, so only the user can see if one is upside down. */
+static void warn_row_order(const fits *f, const fits *ref, const char *path, gboolean is_mask) {
     const char *a = f->keywords.row_order, *b = ref->keywords.row_order;
     if ((strcmp(a, "TOP-DOWN") || strcmp(b, "BOTTOM-UP"))
         && (strcmp(a, "BOTTOM-UP") || strcmp(b, "TOP-DOWN"))) return;
-    siril_log_message(_("'%s' has the row order %s and the image %s: it was flipped "
-                        "top to bottom to match\n"), path, a, b);
-    mirrorx(f, FALSE);
+    siril_log_warning(is_mask ?
+            _("'%s' has the row order %s and the image %s: the mask may be upside down against "
+              "the image. If it is, open the file, turn it with mirrorx, save it and set the mask again\n") :
+            _("'%s' has the row order %s and the image %s: the layer may be upside down against "
+              "the image. If it is, turn it with the mirrorx command while it is the active layer\n"),
+            path, a, b);
 }
 
 int flis_addlayer_hook(struct generic_layer_args *args) {
@@ -5594,7 +5598,7 @@ int flis_addlayer_hook(struct generic_layer_args *args) {
         free(f);
         return 1;
     }
-    /* All layers are in the colour space and the row order of the document */
+    /* All layers are in the colour space of the document */
     const int icc_failed = icc_convert_to_document(f, icc.profile, a->filename);
     icc_own_profile_end(&icc);
     if (icc_failed) {
@@ -5604,7 +5608,7 @@ int flis_addlayer_hook(struct generic_layer_args *args) {
     }
     const flis_layer_t *lowest = com.uniq && com.uniq->layers ? com.uniq->layers->data : NULL;
     if (lowest || gfit)
-        match_row_order(f, lowest ? lowest->fit : gfit, a->filename);
+        warn_row_order(f, lowest ? lowest->fit : gfit, a->filename, FALSE);
     /* Adding a layer to a plain FITS can only mean one thing, so do it rather
      * than refuse: the image becomes the base layer and the new one lands on
      * top.  On the worker, where the stack writer lock is already held — and
@@ -5689,7 +5693,7 @@ static layermask_t *flis_layermask_from_fits_file(const char *path, int bitpix,
         free(f);
         return NULL;
     }
-    match_row_order(f, lay->fit, path);
+    warn_row_order(f, lay->fit, path, TRUE);
     const size_t w = (size_t)f->rx;
     const size_t h = (size_t)f->ry;
     const size_t n = w * h;
