@@ -1663,8 +1663,9 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 
 			// If there are no stats available we return NONE, the script can use
 			// cmd("stat") to generate them if required
-			if (!fit->stats || !fit->stats[channel]) {
-				g_rw_lock_reader_unlock(&fit->rwlock);
+			imstats *stats = get_stats_of_fit(fit, channel);
+			g_rw_lock_reader_unlock(&fit->rwlock);
+			if (!stats) {
 				const char* error_message = _("No stats");
 				success = send_response(conn, STATUS_NONE, error_message, strlen(error_message));
 				break;
@@ -1676,9 +1677,8 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			unsigned char *response_buffer = g_try_malloc0(total_size);
 			unsigned char *ptr = response_buffer;
 
-			imstats *stats = fit->stats[channel];
 			int stats_copy_err = imstats_to_py(stats, ptr, total_size);
-			g_rw_lock_reader_unlock(&fit->rwlock);
+			free_stats(stats);
 			if (stats_copy_err) {
 				const char* error_message = _("Memory allocation error");
 				success = send_response(conn, STATUS_ERROR, error_message, strlen(error_message));

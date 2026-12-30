@@ -765,12 +765,8 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 	}
 	invalidate_stats_from_fit(fit);
 
-	// Ensure fit->stats is sized correctly
-	if (info->channels != fit->naxes[2]) {
-		siril_log_debug("Resizing stats allocation to match new channels\n");
-		free(fit->stats);
-		fit->stats = calloc(info->channels, sizeof(imstats*));
-	}
+	if (info->channels != fit->naxes[2])
+		full_stats_invalidation_from_fit(fit);	// allocated again with the new number of channels
 	// Update gfit metadata
 	fit->type = info->data_type ? DATA_FLOAT : DATA_USHORT;
 	if (info->data_type)
