@@ -444,6 +444,10 @@ gpointer execute_script(gpointer p) {
 		}
 		if (retval != CMD_NO_WAIT && waiting_for_thread()) {
 			retval = 1;
+			if (!com.stop_script) {
+				siril_log_error(_("Error in line %d ('%s'): %s.\n"), line, buffer, cmd_err_to_str(CMD_GENERIC_ERROR));
+				siril_log_message(_("Exiting batch processing.\n"));
+			}
 			g_free (buffer);
 			g_free(name);
 			break;	// abort script on command failure

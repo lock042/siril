@@ -280,6 +280,7 @@ siril-1.5.0
 * Fixed a crash of the commands flis_crop and flis_canvas_rotate -layers when the swap folder is full
 * Changed: an operation is not carried out if its undo state, or what the edit history needs to repeat it, cannot be stored in the swap folder. The image stays as it is and the reason is given; the question whether to go on without undo is gone. This is also so for commands, scripts, merging and flattening
 * Fixed Apply in the curves, histogram, generalised hyperbolic stretch and background extraction dialogs losing the result, or recording a wrong one, if an operation of a script began during the click, and a crash at that moment through a colour profile that was no longer there
+* A script that stops because an operation failed always says at which line
 
 **Improvements**
 * Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster
