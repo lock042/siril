@@ -50,6 +50,7 @@ int	process_blur_mask(int nb);
 int	process_denoise(int nb);
 
 int	process_boxselect(int nb);
+int	process_layerboxselect(int nb);
 
 int	process_calibrate(int nb);
 int	process_calibrate_single(int nb);
