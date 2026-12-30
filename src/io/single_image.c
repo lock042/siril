@@ -634,7 +634,13 @@ gboolean update_single_image_from_gfit(gpointer user_data) {
 	 does the things necessary when key aspects may have
 	 changed (eg changed number of channels, bitpix etc.)*/
 
-	g_rw_lock_reader_lock(&gfit->rwlock);
+	/* Not waiting: this is the main thread, and the operation may take long. */
+	fits *locked = gfit_reader_trylock();
+	if (!locked) {
+		if (!com.quitting)
+			g_timeout_add(100, update_single_image_from_gfit, NULL);
+		return FALSE;
+	}
 	init_layers_hi_and_lo_values(MIPSLOHI); // If MIPS-LO/HI exist we load these values. If not it is min/max
 
 	gui_iface.sliders_mode_set_state(gui_iface.get_sliders_mode());
@@ -648,7 +654,8 @@ gboolean update_single_image_from_gfit(gpointer user_data) {
 
 	gui_iface.remap_all_vports();
 	gui_iface.update_histogram();
-	g_rw_lock_reader_unlock(&gfit->rwlock);
+	gfit_reader_unlock(locked);
+	gui_iface.flis_gui_update();	/* its thumbnails are of the old pixels */
 	gui_iface.redraw_image(REDRAW_ALL);
 	return FALSE;
 }
@@ -784,6 +791,15 @@ void gfit_modified_update_gui() {
  * again after clearing com.script so the final result is displayed correctly. */
 static void notify_data_modified(gboolean only_active_layer);
 
+static gboolean layers_are_chromatic(void) {
+	/* if the layers are in use, their operation notifies again */
+	if (!flis_stack_reader_trylock())
+		return FALSE;
+	const gboolean chromatic = flis_composite_is_chromatic();
+	flis_stack_reader_unlock();
+	return chromatic;
+}
+
 void notify_gfit_data_modified() {
 	notify_data_modified(FALSE);
 }
@@ -792,6 +808,34 @@ void notify_gfit_data_modified() {
  * the display then keeps what it has cached for the other layers. */
 void notify_active_layer_modified() {
 	notify_data_modified(TRUE);
+}
+
+static gint later_pending = 0;
+
+static gboolean modified_later(gpointer user_data) {
+	if (!com.quitting) {
+		fits *fit = gfit_reader_trylock();
+		if (!fit)
+			return G_SOURCE_CONTINUE;
+		gfit_reader_unlock(fit);
+	}
+	/* before the work, which may meet the next operation */
+	g_atomic_int_set(&later_pending, 0);
+	if (com.quitting)
+		return G_SOURCE_REMOVE;
+	/* notify_data_modified() leaves the drawing to the job if there is one, but
+	 * this may be another job than the one that was in the way. */
+	if (processing_is_job_active())
+		gui_iface.remap_all_vports();
+	else
+		notify_gfit_data_modified();
+	gui_iface.redraw_image(REDRAW_ALL);
+	return G_SOURCE_REMOVE;
+}
+
+void notify_gfit_data_modified_later(void) {
+	if (!com.headless && !com.quitting && g_atomic_int_compare_and_exchange(&later_pending, 0, 1))
+		g_timeout_add(100, modified_later, NULL);
 }
 
 static void notify_data_modified(gboolean only_active_layer) {
@@ -811,7 +855,6 @@ static void notify_data_modified(gboolean only_active_layer) {
 			gui_iface.flis_display_invalidate(FLIS_INV_LAYER_PIXELS, active->item_id);
 		else
 			gui_iface.flis_invalidate_composite();
-		gui_iface.flis_gui_update();   /* layers panel sees new stack */
 		/* A colour-managed document promoted from a mono image keeps its
 		 * Gray profile even after tinted layers turn the composite
 		 * chromatic; the display then pushes the colour composite through
@@ -823,7 +866,7 @@ static void notify_data_modified(gboolean only_active_layer) {
 		 * the colorspace test no longer matches. */
 		if (com.uniq->color_managed && com.uniq->icc_profile
 		    && cmsGetColorSpace(com.uniq->icc_profile) == cmsSigGrayData
-		    && flis_composite_is_chromatic()) {
+		    && layers_are_chromatic()) {
 			siril_log_message(_("FLIS: the composite is now colour — replacing the "
 					"mono document ICC profile with the RGB working profile\n"));
 			current_image_set_icc_profile(copyICCProfile(com.icc.working_standard));
@@ -836,6 +879,7 @@ static void notify_data_modified(gboolean only_active_layer) {
 		 * than at each of the places one can be made. */
 		gui_iface.sync_colour_vports();
 	}
+	gui_iface.flis_gui_update();	/* the layers panel shows a plain image too */
 	// The following are only required in GUI mode
 	if (!com.headless) {
 		/* Hold histogram_mutex across the invalidate+recompute pair so the
@@ -857,6 +901,13 @@ static void notify_data_modified(gboolean only_active_layer) {
 		 * subsequent end_gfit_operation idle, will update the display correctly. */
 		if (!processing_in_worker_thread() && processing_is_job_active()) {
 			g_mutex_unlock(&com.histogram_mutex);
+			return;
+		}
+		/* An operation that started meanwhile, on another thread */
+		fits *locked = gfit_reader_trylock();
+		if (!locked) {
+			g_mutex_unlock(&com.histogram_mutex);
+			notify_gfit_data_modified_later();
 			return;
 		}
 		/* For FLIS the histogram dialog should show the composite's
@@ -906,6 +957,7 @@ static void notify_data_modified(gboolean only_active_layer) {
 		}
 		g_mutex_unlock(&com.mutex);
 		flis_composite_unref(composite);
+		gfit_reader_unlock(locked);
 		gui_iface.remap_all_vports(); // Updates the Cairo image buffers based on applying the remap LUT to gfit
 	}
 }

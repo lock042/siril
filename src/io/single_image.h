@@ -66,6 +66,9 @@ gboolean end_gfit_operation(gpointer data);
 void gfit_modified_update_gui();		// to be called after all gfit modifications
 void notify_gfit_data_modified();
 void notify_active_layer_modified();
+/* The same a little later, when the image can be read: for whoever had to skip a
+ * drawing because an operation was working on it.  Any thread, any lock. */
+void notify_gfit_data_modified_later(void);
 
 gboolean enforce_area_in_fits(fits *fit, rectangle *area);
 

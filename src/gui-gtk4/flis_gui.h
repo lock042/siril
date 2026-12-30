@@ -42,6 +42,9 @@
 void flis_gui_toggle_visible(void);
 void flis_gui_update_from_idle(void);
 
+/* The image is closed: its thumbnails must not appear for the next one. */
+void flis_gui_forget_thumbs(void);
+
 /* Nondestructive History window, shown from the header-bar clock button
  * (nde_history_button).  _init builds it and wires the button at startup
  * (initialize_all_GUI); _toggle_visible is the programmatic toggle behind

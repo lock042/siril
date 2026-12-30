@@ -27,6 +27,7 @@
 #include "core/command.h"
 #include "core/command_line_processor.h"
 #include "core/fits_region.h"
+#include "core/gui_iface.h"
 #include "core/icc_profile.h"
 #include "core/initfile.h"
 #include "core/arithm.h"
@@ -556,14 +557,11 @@ gboolean set_cutoff_sliders_values_idle(gpointer p) {
 }
 
 /* Remap gfit with the new display mode during a sequence operation.
- * Uses trylock so it never blocks the GTK thread; if the lock fails the
- * completion idle will repaint when the job finishes. */
+ * remap_all() never blocks the GTK thread: if gfit is being written, it does its
+ * work later. */
 static gboolean try_remap_for_mode_change_idle(gpointer p) {
-	if (g_rw_lock_reader_trylock(&gfit->rwlock)) {
-		remap_all();
-		g_rw_lock_reader_unlock(&gfit->rwlock);
-		redraw(REDRAW_ALL);
-	}
+	remap_all();
+	redraw(REDRAW_ALL);
 	return FALSE;
 }
 
@@ -1380,6 +1378,14 @@ void update_roi_config() {
 	gtk_widget_set_visible(lookup_widget("submenu_gray_roi"), com.pref.gui.roi_mode == ROI_MANUAL);
 }
 
+static gboolean fwhm_later_pending = FALSE;
+
+static gboolean update_display_fwhm_later(gpointer p) {
+	fwhm_later_pending = FALSE;
+	update_display_fwhm();
+	return FALSE;
+}
+
 void update_display_fwhm() {
 	if (gui.cvport == MASK_VPORT) return;
 	static const gchar *label_fwhm[] = { "labelfwhm_red", "labelfwhm_green", "labelfwhm_blue", "labelfwhm_rgb" };
@@ -1394,7 +1400,8 @@ void update_display_fwhm() {
 		 * by a single-channel one. Fitting a PSF on that stale layer would
 		 * abort in statistics' layer < naxes[2] assertion. */
 		rectangle area;
-		if (flis_display_to_active_layer_rect(&com.selection, &area, is_current_image_flis())
+		fits *locked = gfit_reader_trylock();
+		if (locked && flis_display_to_active_layer_rect(&com.selection, &area, is_current_image_flis())
 				&& area.w < 300 && area.h < 300 && area.w > 5 && area.h > 5
 				&& select_vport(gui.cvport) < (int)gfit->naxes[2]) {
 			double roundness;
@@ -1402,6 +1409,12 @@ void update_display_fwhm() {
 			g_sprintf(fwhm_buffer, _("fwhm: %.2f px, r: %.2f"), fwhm_val, roundness);
 		} else
 			g_sprintf(fwhm_buffer, _("fwhm: N/A"));
+		if (locked) {
+			gfit_reader_unlock(locked);
+		} else if (!fwhm_later_pending) {
+			fwhm_later_pending = TRUE;
+			g_timeout_add(200, update_display_fwhm_later, NULL);
+		}
 	} else {
 		g_sprintf(fwhm_buffer, _("fwhm: N/A"));
 	}
@@ -1744,11 +1757,14 @@ void set_output_filename_to_sequence_name() {
 gboolean show_or_hide_mask_tab_idle(gpointer p) {
 	if (com.headless) return FALSE;
 	/* Use trylock: if a processing job holds the write lock (e.g. during
-	 * application shutdown) we skip the update rather than deadlocking. */
-	if (!g_rw_lock_reader_trylock(&gfit->rwlock))
+	 * application shutdown) we do it later rather than deadlocking. */
+	fits *locked = gfit_reader_trylock();
+	if (!locked) {
+		if (!com.quitting)
+			g_timeout_add(100, show_or_hide_mask_tab_idle, p);
 		return FALSE;
-	gboolean has_mask = (gfit->mask != NULL);
-	g_rw_lock_reader_unlock(&gfit->rwlock);
+	}
+	gboolean has_mask = (locked->mask != NULL);
 	/* FLIS: the tab can also display the active layer's layer mask (the
 	 * mask-view radios switch between the two sources), so it must show
 	 * when either exists — checking only gfit->mask kept the tab hidden
@@ -1757,6 +1773,7 @@ gboolean show_or_hide_mask_tab_idle(gpointer p) {
 		flis_layer_t *act = flis_active_layer();
 		has_mask = (act && act->lmask && act->lmask->data);
 	}
+	gfit_reader_unlock(locked);
 	GtkNotebook* Color_Layers = GTK_NOTEBOOK(lookup_widget("notebook1"));
 	GtkWidget *page = gtk_notebook_get_nth_page(Color_Layers, MASK_VPORT);
 	if (has_mask) {
@@ -3057,8 +3074,8 @@ void on_maxscale_changed(GtkRange *range, gpointer user_data) {
  * we must NOT call gfit_modified_update_gui()/end_gfit_operation(), which
  * would call stop_processing_thread() and cancel any running background job
  * (e.g. an in-progress registration/analysis).  remap_all() rebuilds the
- * Cairo buffers from gfit using the current gui.lo/gui.hi; the reader trylock
- * mirrors try_remap_for_mode_change_idle() and lets the restretch work even
+ * Cairo buffers from gfit using the current gui.lo/gui.hi; it takes the lock by
+ * itself, as in try_remap_for_mode_change_idle(), and works even
  * while a job that only reads gfit is active. (REDRAW_ALL no longer remaps
  * since the REMAP_ALL->REDRAW_ALL rename, so the explicit remap is required.) */
 static void apply_display_slider_change(void) {
@@ -3066,10 +3083,7 @@ static void apply_display_slider_change(void) {
 		gui.sliders = USER;
 		sliders_mode_set_state(gui.sliders);
 	}
-	if (g_rw_lock_reader_trylock(&gfit->rwlock)) {
-		remap_all();
-		g_rw_lock_reader_unlock(&gfit->rwlock);
-	}
+	remap_all();
 	redraw(REDRAW_ALL);
 	gui_function(redraw_previews, NULL);
 }

@@ -45,6 +45,7 @@
 #include "gui-gtk4/histogram.h"
 #include "gui-gtk4/histogram_utils.h"
 #include "gui-gtk4/icc_profile.h"
+#include "gui-gtk4/flis_gui.h"
 #include "gui-gtk4/image_display.h"
 #include "gui-gtk4/image_interactions.h"
 #include "gui-gtk4/keywords_tree.h"
@@ -279,10 +280,7 @@ static void impl_on_stack_complete(void) {
 	 * REDRAW_ALL no longer remaps (post REMAP_ALL->REDRAW_ALL rename). Re-remap
 	 * now that init_layers_hi_and_lo_values() has set the correct range,
 	 * otherwise the first paint shows white until the user nudges a slider. */
-	if (g_rw_lock_reader_trylock(&gfit->rwlock)) {
-		remap_all();
-		g_rw_lock_reader_unlock(&gfit->rwlock);
-	}
+	remap_all();
 	redraw(REDRAW_ALL);
 	gui_function(redraw_previews, NULL);
 	sequence_list_change_current();
@@ -619,6 +617,7 @@ static gboolean free_image_data_gui(gpointer p) {
 	delete_selected_area();
 	reset_plot();
 	document_serial++;
+	flis_gui_forget_thumbs();
 	siril_close_preview_dialogs();
 	remixer_image_closed();
 	display_filename();

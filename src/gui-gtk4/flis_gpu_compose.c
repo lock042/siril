@@ -490,6 +490,8 @@ static int choose_mip(GSList *layers, float zoom, const graphene_rect_t *visible
 	return wanted;
 }
 
+static void queue_frame(guint delay_ms);
+
 /* Look up the slot for @lay and bring it in line with the frame being drawn:
  * (re)allocate the tile grid if the extent changed, start a new version of the
  * tiles if the stretch or tint did, and note the mip stride to bake at (see
@@ -503,8 +505,19 @@ static struct cache_slot *ensure_layer_cache_ready(flis_layer_t *lay,
 	if (!s) return NULL;
 	if (!lay->fit) return NULL;
 
-	const guint cur_w = (guint)lay->fit->rx;
-	const guint cur_h = (guint)lay->fit->ry;
+	/* While the image is being replaced its size may be that of neither the old
+	 * nor the new one: go on with the tiles there are.  A grid made for a wrong
+	 * size is harmless, as tiles are only baked when it is that of the image. */
+	guint cur_w = s->layer_w, cur_h = s->layer_h;
+	const gboolean locked = g_rw_lock_reader_trylock(&lay->fit->rwlock);
+	if (locked || !s->tiles) {
+		cur_w = (guint)lay->fit->rx;
+		cur_h = (guint)lay->fit->ry;
+	}
+	if (locked)
+		g_rw_lock_reader_unlock(&lay->fit->rwlock);
+	else
+		queue_frame(200);
 
 	gboolean stretch_changed = (s->stretch_lo != lo || s->stretch_hi != hi
 	                            || s->lut_stamp != (guint)g_atomic_int_get(&g_lut_stamp));
@@ -623,8 +636,18 @@ static GdkTexture *tile_for_frame(struct cache_slot *s, flis_layer_t *lay,
 			tw = cw;
 			th = ch;
 		}
-		GdkTexture *tex = materialise_layer_tile(lay, tx, ty, tw, th, mip);
-		if (!tex) return NULL;
+		/* The stack lock alone does not protect the pixels.  A tile left out
+		 * now is drawn in a later frame. */
+		GdkTexture *tex = NULL;
+		if (g_rw_lock_reader_trylock(&lay->fit->rwlock)) {
+			if (s->layer_w == (guint)lay->fit->rx && s->layer_h == (guint)lay->fit->ry)
+				tex = materialise_layer_tile(lay, tx, ty, tw, th, mip);
+			g_rw_lock_reader_unlock(&lay->fit->rwlock);
+		}
+		if (!tex) {
+			queue_frame(200);
+			return NULL;
+		}
 		tile_assign(s, idx, tex, tile_texture_bytes(tw, th, mip), mip, s->version, 0);
 	}
 	s->last_used[idx] = ++g_epoch;
@@ -721,14 +744,15 @@ static void render_item_free(struct render_item *it) {
  * (origin = layer's display position; size = layer extent × xx/yy).
  * See companion comment in slice 1 commit for the position_y
  * convention (top-down display offset, matches CPU compose oracle). */
-static void layer_dst_rect(const flis_layer_t *lay,
+static void layer_dst_rect(const flis_layer_t *lay, const struct cache_slot *slot,
                             guint canvas_w, guint canvas_h,
                             const graphene_rect_t *canvas_dst,
                             graphene_rect_t *out) {
 	const float xx = canvas_dst->size.width  / (float)canvas_w;
 	const float yy = canvas_dst->size.height / (float)canvas_h;
-	const guint lw = (guint)lay->fit->rx;
-	const guint lh = (guint)lay->fit->ry;
+	/* the size of the tiles, which the image may just be about to change */
+	const guint lw = slot->layer_w;
+	const guint lh = slot->layer_h;
 	const float dx = (float)lay->position_x * xx;
 	const float dy = (float)lay->position_y * yy;
 	*out = (graphene_rect_t)GRAPHENE_RECT_INIT(
@@ -764,7 +788,7 @@ static void emit_layer_tiles(GtkSnapshot *snap,
 	 * which would otherwise show as duplicated edge pixels beyond
 	 * the layer's canonical area. */
 	graphene_rect_t layer_clip;
-	layer_dst_rect(lay, canvas_w, canvas_h, canvas_dst, &layer_clip);
+	layer_dst_rect(lay, slot, canvas_w, canvas_h, canvas_dst, &layer_clip);
 	/* A layer can extend past the canvas (sparse / dragged beyond bounds).
 	 * The canvas is the document's visible region, so clamp the clip to
 	 * the canvas rect — anything outside must not paint. */
@@ -827,7 +851,7 @@ static void emit_layer(GtkSnapshot *snap,
 		/* push_mask() records the MASK up to the first pop, then the source.
 		 * The mask spans the layer's full rect. */
 		graphene_rect_t lr;
-		layer_dst_rect(lay, canvas_w, canvas_h, canvas_dst, &lr);
+		layer_dst_rect(lay, slot, canvas_w, canvas_h, canvas_dst, &lr);
 		gtk_snapshot_push_mask(snap, GSK_MASK_MODE_LUMINANCE);
 		gtk_snapshot_append_scaled_texture(snap, slot->lmask_tex, filter, &lr);
 		gtk_snapshot_pop(snap);
