@@ -42,6 +42,13 @@ typedef struct blend_data {
 	const gboolean *do_channel; // Whether or not to do each channel
 } blend_data;
 
+/* The precision button: the pixels in 16 or 32 bits */
+struct precision_data {
+	void (*destroy_fn)(void *);	/* Must be first member */
+	int bits;
+};
+int change_precision(fits *fit, int bits);
+
 int soper(fits *a, float scalar, image_operator oper, gboolean conv_to_float);
 int imoper(fits *a, fits *b, image_operator oper, gboolean allow_32bits);
 int descreen(fits *a, fits *b, gboolean allow_32bits, int threads);

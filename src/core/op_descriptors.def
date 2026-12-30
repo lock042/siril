@@ -45,6 +45,7 @@ OP_DESC(op_desc_limit)                   /* arith.limit */
 OP_DESC(op_desc_neg)                     /* arith.neg */
 OP_DESC(op_desc_nozero)                  /* arith.nozero */
 OP_DESC(op_desc_offset)                  /* arith.offset */
+OP_DESC(op_desc_precision)               /* arith.precision */
 OP_DESC(op_desc_thresh)                  /* arith.thresh */
 OP_DESC(op_desc_remove_gradient)         /* bkg.remove_gradient */
 OP_DESC(op_desc_catsearch)               /* catalog.search */

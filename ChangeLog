@@ -158,6 +158,7 @@ siril-1.5.0
 * Fixed autostretch and autoghs -linked keeping the values of the old image when an earlier step of the history is edited
 * Fixed misleading reasons for refused edits of the history
 * Fixed flis_replay_check calling a replay successful that deviates too much
+* Fixed edits of the history undoing a change of the precision (16 or 32 bits), which is a step that can be undone now
 * Reduced the memory used by masks by 8
 * Fixed crash with messages of Python scripts containing a percent sign
 * Fixed stacking ignoring some read errors
