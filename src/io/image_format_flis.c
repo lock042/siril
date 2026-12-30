@@ -356,9 +356,31 @@ struct flis_kept {
     GHashTable *lossy;      /* ITEM_IDs of the layers whose pixels were compressed with loss */
 };
 
+/* Also if the layer was made from such a layer (duplicated, merged, ...).  A mask is no
+ * input here: the masks of the steps are stored exactly. */
 gboolean flis_layer_was_lossy(int item_id) {
-    return com.uniq && com.uniq->flis_kept
-        && g_hash_table_contains(com.uniq->flis_kept->lossy, GINT_TO_POINTER(item_id));
+    if (!com.uniq || !com.uniq->flis_kept || !g_hash_table_size(com.uniq->flis_kept->lossy))
+        return FALSE;
+    GHashTable *lossy = g_hash_table_new(g_direct_hash, g_direct_equal);
+    GHashTableIter it;
+    gpointer id;
+    g_hash_table_iter_init(&it, com.uniq->flis_kept->lossy);
+    while (g_hash_table_iter_next(&it, &id, NULL))
+        g_hash_table_add(lossy, id);
+    GPtrArray *records = nde_history_snapshot(NULL);
+    for (guint i = 0; records && i < records->len; i++) {
+        const nde_record *r = g_ptr_array_index(records, i);
+        for (guint k = 0; r->inputs && k < r->inputs->len; k++) {
+            const nde_pin *pin = g_ptr_array_index(r->inputs, k);
+            if (!g_str_has_prefix(pin->role ? pin->role : "", "mask") && g_hash_table_contains(lossy, GINT_TO_POINTER(pin->item_id)))
+                g_hash_table_add(lossy, GINT_TO_POINTER(r->target_item_id));
+        }
+    }
+    if (records)
+        g_ptr_array_unref(records);
+    const gboolean found = g_hash_table_contains(lossy, GINT_TO_POINTER(item_id));
+    g_hash_table_destroy(lossy);
+    return found;
 }
 
 static void kept_free(struct flis_kept *kept) {

@@ -202,21 +202,9 @@ static gpointer nde_edit_worker(gpointer p) {
  * range of the pixels are not: the threads can add numbers in another order,
  * and integer images are rounded.  Nor are those of a Python script, which may
  * be repeated with another version of itself or of its models; those of pixels from
- * a file with lossy compression give a warning. */
+ * a file with lossy compression give a warning, as the stored starting copies are
+ * exact. */
 #define CHECK_TOLERANCE 1e-4
-
-/* The stored starting copies are exact, so the pixels read from a file with lossy
- * compression are not what the history gives.  Also those of a layer that was merged
- * with this one. */
-static gboolean read_with_loss(const nde_chain *chain, gint item_id) {
-	gboolean lossy = flis_layer_was_lossy(item_id);
-	for (guint i = 0; !lossy && i < chain->records->len; i++) {
-		const nde_record *r = g_ptr_array_index(chain->records, i);
-		for (guint k = 0; !lossy && r->inputs && k < r->inputs->len; k++)
-			lossy = flis_layer_was_lossy(((const nde_pin *)g_ptr_array_index(r->inputs, k))->item_id);
-	}
-	return lossy;
-}
 
 static gpointer replay_check_worker(gpointer p) {
 	gint item_id = GPOINTER_TO_INT(p);
@@ -303,7 +291,7 @@ static gpointer replay_check_worker(gpointer p) {
 						if (has_script) {
 							siril_log_message(_("The deviation is larger than %.3g, which can happen as the history has a step of a Python script\n"),
 							                  CHECK_TOLERANCE * range);
-						} else if (read_with_loss(chain, item_id)) {
+						} else if (flis_layer_was_lossy(item_id)) {
 							siril_log_warning(_("The history does not give the current image exactly: the deviation is %.3g. The file was saved with lossy compression, which is the likely reason\n"),
 							                  max_dev);
 						} else {
