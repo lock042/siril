@@ -1221,6 +1221,11 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 		new_mask = copy_mask(target);
 		apv_swap_into_target(target, saved);
 		put_mask(target, mask, mask_active);
+		/* the steps are replayed on @saved: each installs the mask it needs */
+		if (saved->mask)
+			free_mask(saved->mask);
+		saved->mask = NULL;
+		saved->mask_active = FALSE;
 	} else {
 		if (target)
 			apv_swap_into_target(target, saved);
