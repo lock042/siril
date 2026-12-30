@@ -4235,14 +4235,6 @@ int process_ghs(int nb, int stretchtype) {
 	return CMD_OK;
 }
 
-/* the symmetry point has to be between the protection limits */
-static float autoghs_limit_SP(float SP, float lp, float hp) {
-	if (SP >= lp && SP <= hp)
-		return SP;
-	siril_log_warning(_("Symmetry point %f is out of the limits, using the nearest one\n"), SP);
-	return SP >= lp ? hp : lp;	// also for NaN
-}
-
 /* Data, hook, and log_hook for the unlinked autoghs path */
 struct autoghs_unlinked_data {
 	void (*destroy_fn)(void *);  /* Must be first member */
@@ -4422,32 +4414,12 @@ int process_autoghs(int nb) {
 	if (op_descriptor_refuses(&op_desc_autoghs_unlinked, &typed))
 		return CMD_ARG_ERROR;
 
-	int nb_channels = (int)gfit->naxes[2];
-	imstats *stats[3] = { NULL };
-	int ret = compute_all_channels_statistics_single_image(gfit, STATS_BASIC, MULTI_THREADED, stats);
-	if (ret) {
-		for (int i = 0; i < nb_channels; ++i) {
-			free_stats(stats[i]);
-		}
-		return CMD_GENERIC_ERROR;
-	}
-
 	image_cfa_warning_check();
 
 	if (linked) {
-		double median = 0.0, sigma = 0.0;
-		for (int i = 0; i < nb_channels; ++i) {
-			median += stats[i]->median;
-			sigma += stats[i]->sigma;
-			free_stats(stats[i]);
-		}
-		median /= nb_channels;
-		sigma /= nb_channels;
-		float SP = median + shadows_clipping * sigma;
-		if (gfit->type == DATA_USHORT)
-			SP *= (gfit->orig_bitpix == BYTE_IMG) ? INV_UCHAR_MAX_SINGLE : INV_USHRT_MAX_SINGLE;
-		SP = autoghs_limit_SP(SP, lp, hp);
-		siril_log_message(_("Symmetry point SP=%f\n"), SP);
+		float SP;
+		if (!autoghs_linked_SP(gfit, shadows_clipping, lp, hp, &SP))
+			return CMD_GENERIC_ERROR;
 
 		// Create data structure for linked processing
 		struct ght_data *data = create_ght_data();
@@ -4474,6 +4446,8 @@ int process_autoghs(int nb) {
 		data->params_ght->do_green = TRUE;
 		data->params_ght->do_blue = TRUE;
 		data->params_ght->clip_mode = clip_mode;
+		data->automatic = TRUE;
+		data->shadows_clipping = shadows_clipping;
 		data->auto_display_compensation = FALSE;
 		data->is_preview = FALSE;
 
@@ -4500,11 +4474,8 @@ int process_autoghs(int nb) {
 		}
 
 	} else {
-		/* Unlinked mode: free the pre-computed stats (the hook recomputes them
-		 * on the image it receives, keeping all gfit access inside the worker) */
-		for (int i = 0; i < nb_channels; ++i)
-			free_stats(stats[i]);
-
+		/* Unlinked mode: the hook computes the statistics of the image it
+		 * receives, keeping all gfit access inside the worker */
 		struct autoghs_unlinked_data *data = calloc(1, sizeof(struct autoghs_unlinked_data));
 		if (!data)
 			return CMD_ALLOC_ERROR;
@@ -4571,11 +4542,14 @@ int process_autostretch(int nb) {
 	float target_bg = AS_DEFAULT_TARGET_BACKGROUND;
 	if (nb > arg_index) {
 		target_bg = g_ascii_strtod(word[arg_index], &end);
-		if (end == word[arg_index] || target_bg < 0.0f || target_bg > 1.0f) {
-			siril_log_message(_("The target background value must be in the [0, 1] range\n"));
+		if (end == word[arg_index]) {
+			siril_log_error(_("Invalid argument %s, aborting.\n"), word[arg_index]);
 			return CMD_ARG_ERROR;
 		}
 	}
+	const struct mtf_data typed = { .automatic = TRUE, .shadows_clipping = shadows_clipping, .target_bg = target_bg };
+	if (op_descriptor_refuses(&op_desc_mtf, &typed))
+		return CMD_ARG_ERROR;
 
 	siril_log_message(_("Computing %s auto-stretch with values %f and %f\n"),
 			linked ? _("linked") : _("unlinked"), shadows_clipping, target_bg);
@@ -4600,15 +4574,10 @@ int process_autostretch(int nb) {
 	}
 
 	/* Compute the autostretch parameters */
-	if (linked) {
-		find_linked_midtones_balance(gfit, shadows_clipping, target_bg, &data->params);
-		data->params.do_red = data->params.do_green = data->params.do_blue = TRUE;
-	} else {
-		find_unlinked_midtones_balance(gfit, shadows_clipping, target_bg, data->uparams);
-		data->uparams[0].do_red = data->uparams[0].do_green = data->uparams[0].do_blue = TRUE;
-		data->uparams[1].do_red = data->uparams[1].do_green = data->uparams[1].do_blue = TRUE;
-		data->uparams[2].do_red = data->uparams[2].do_green = data->uparams[2].do_blue = TRUE;
-	}
+	data->automatic = TRUE;
+	data->shadows_clipping = shadows_clipping;
+	data->target_bg = target_bg;
+	mtf_calculate_automatic(data, gfit);
 
 	args->fit = gfit;
 	args->op = &op_desc_mtf;

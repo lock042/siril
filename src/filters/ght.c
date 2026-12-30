@@ -19,6 +19,7 @@
  */
 
 #include <glib.h>
+#include <math.h>
 
 #include "algos/colors.h"
 #include "algos/statistics.h"
@@ -61,6 +62,10 @@ static gchar *ght_serialize(gconstpointer user) {
 	/* on-disk value: enum order is frozen by the NDE format — do not reorder */
 	nde_kv_add_int(kv, "clip_mode", p->clip_mode);
 	nde_kv_add_bool(kv, "adc", d->auto_display_compensation);
+	if (d->automatic) {
+		nde_kv_add_bool(kv, "auto_replay", TRUE);
+		nde_kv_add_float(kv, "clipping", d->shadows_clipping);
+	}
 	return nde_kv_end(kv);
 }
 
@@ -97,6 +102,11 @@ static gpointer ght_deserialize(const gchar *blob, int version) {
 		}
 		*d->params_ght = p;
 		d->auto_display_compensation = adc;
+		nde_kv_get_bool(kv, "auto_replay", &d->automatic);
+		if (d->automatic && !nde_kv_get_float(kv, "clipping", &d->shadows_clipping)) {
+			destroy_ght_data(d);
+			d = NULL;
+		}
 	}
 	g_hash_table_unref(kv);
 	return d;
@@ -115,6 +125,8 @@ static gchar *ght_check(gconstpointer user) {
 		return g_strdup(_("Error: B must be >= -5.0 and <= 15.0."));
 	if (!(p->D >= 0.f && p->D <= 22100.f))
 		return g_strdup(_("Error: D must be in the range [0, 22026], which is exp(10) - 1."));
+	if (d->automatic && !isfinite(d->shadows_clipping))
+		return g_strdup(_("The shadows clipping must be a finite number."));
 	if (!(p->SP >= 0.f && p->SP <= 1.f))
 		return g_strdup(_("Error: SP must be >= 0.0 and <= 1.0."));
 	if (!(p->LP >= 0.f && p->LP <= p->SP))
@@ -1140,10 +1152,47 @@ gchar *ght_log_hook(gpointer p, log_hook_detail detail) {
 	return generate_ght_log_message(args->params_ght);
 }
 
+float autoghs_limit_SP(float SP, float lp, float hp) {
+	if (SP >= lp && SP <= hp)
+		return SP;
+	siril_log_warning(_("Symmetry point %f is out of the limits, using the nearest one\n"), SP);
+	return SP >= lp ? hp : lp;	// also for NaN
+}
+
+gboolean autoghs_linked_SP(fits *fit, float shadows_clipping, float lp, float hp, float *SP) {
+	const int nb_channels = (int)fit->naxes[2];
+	imstats *stats[3] = { NULL };
+	const int ret = compute_all_channels_statistics_single_image(fit, STATS_BASIC, MULTI_THREADED, stats);
+	double median = 0.0, sigma = 0.0;
+	for (int i = 0; i < nb_channels; ++i) {
+		if (!ret) {
+			median += stats[i]->median;
+			sigma += stats[i]->sigma;
+		}
+		free_stats(stats[i]);
+	}
+	if (ret)
+		return FALSE;
+	median /= nb_channels;
+	sigma /= nb_channels;
+	*SP = median + shadows_clipping * sigma;
+	if (fit->type == DATA_USHORT)
+		*SP *= (fit->orig_bitpix == BYTE_IMG) ? INV_UCHAR_MAX_SINGLE : INV_USHRT_MAX_SINGLE;
+	*SP = autoghs_limit_SP(*SP, lp, hp);
+	siril_log_message(_("Symmetry point SP=%f\n"), *SP);
+	return TRUE;
+}
+
 int ght_single_image_hook(struct generic_img_args *args, fits *fit, int threads) {
 	(void)threads;
 	struct ght_data *data = (struct ght_data *)args->user;
 	if (!data || !data->params_ght) return 1;
+	ght_params *p = data->params_ght;
+	if (data->automatic && args->nde_replay) {
+		invalidate_stats_from_fit(fit);
+		if (!autoghs_linked_SP(fit, data->shadows_clipping, p->LP, p->HP, &p->SP))
+			return 1;
+	}
 	if (data->params_ght->payne_colourstretchmodel == COL_SAT)
 		apply_sat_ght_to_fits(fit, data->params_ght, TRUE);
 	else

@@ -886,6 +886,12 @@ static gchar *region_tail_member_reason(const nde_record *rec, guint8 flags,
 	 * sample positions), and a crop is not that image. */
 	if (op->replay_pre)
 		return g_strdup_printf(_("\"%s\" re-derives its settings from the whole image"), name);
+	GHashTable *kv = nde_kv_parse(rec->params);
+	gboolean automatic = FALSE;
+	nde_kv_get_bool(kv, "auto_replay", &automatic);
+	g_hash_table_unref(kv);
+	if (automatic)
+		return g_strdup_printf(_("\"%s\" re-derives its settings from the whole image"), name);
 
 	gpointer user = op->deserialize(rec->params, rec->op_version);
 	if (!user)

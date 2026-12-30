@@ -63,6 +63,13 @@ struct mtf_data {
 	char *seqEntry;
 	gboolean auto_display_compensation;
 	gboolean is_preview;
+	/* The values are those of an automatic stretch of the image; a replay
+	 * calculates them again, from the image that it has then. */
+	gboolean automatic;
+	float shadows_clipping, target_bg;
 };
+
+/* Calculate the values of an automatic stretch from @fit */
+void mtf_calculate_automatic(struct mtf_data *data, fits *fit);
 
 #endif

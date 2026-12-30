@@ -19,6 +19,7 @@
  */
 
 #include <glib.h>
+#include <math.h>
 
 #include "algos/statistics.h"
 #include "core/display_remap.h"
@@ -93,6 +94,11 @@ static gchar *mtf_serialize(gconstpointer user) {
 		mtf_params_serialize(kv, "u2_", &d->uparams[2]);
 	}
 	nde_kv_add_bool(kv, "adc", d->auto_display_compensation);
+	if (d->automatic) {
+		nde_kv_add_bool(kv, "auto_replay", TRUE);
+		nde_kv_add_float(kv, "clipping", d->shadows_clipping);
+		nde_kv_add_float(kv, "target_bg", d->target_bg);
+	}
 	return nde_kv_end(kv);
 }
 
@@ -118,6 +124,12 @@ static gpointer mtf_deserialize(const gchar *blob, int version) {
 		d->uparams[1] = uparams[1];
 		d->uparams[2] = uparams[2];
 		d->auto_display_compensation = adc;
+		nde_kv_get_bool(kv, "auto_replay", &d->automatic);
+		if (d->automatic && !(nde_kv_get_float(kv, "clipping", &d->shadows_clipping) &&
+				nde_kv_get_float(kv, "target_bg", &d->target_bg))) {
+			destroy_mtf_data(d);
+			d = NULL;
+		}
 	}
 	g_hash_table_unref(kv);
 	return d;
@@ -125,6 +137,13 @@ static gpointer mtf_deserialize(const gchar *blob, int version) {
 
 static gchar *mtf_check(gconstpointer user) {
 	const struct mtf_data *d = user;
+	if (d->automatic) {
+		if (!isfinite(d->shadows_clipping))
+			return g_strdup(_("The shadows clipping must be a finite number."));
+		if (!(d->target_bg >= 0.f && d->target_bg <= 1.f))
+			return g_strdup(_("The target background value must be in the [0, 1] range"));
+		return NULL;
+	}
 	/* the channels of an unlinked stretch; those that a mono image has not are 0 */
 	for (int c = 0; c < (d->linked ? 1 : 3); c++) {
 		const struct mtf_params *p = d->linked ? &d->params : &d->uparams[c];
@@ -654,10 +673,25 @@ gchar *invmtf_log_hook(gpointer p, log_hook_detail detail) {
 		data->params.shadows, data->params.midtones, data->params.highlights);
 }
 
+void mtf_calculate_automatic(struct mtf_data *data, fits *fit) {
+	if (data->linked) {
+		find_linked_midtones_balance(fit, data->shadows_clipping, data->target_bg, &data->params);
+		data->params.do_red = data->params.do_green = data->params.do_blue = TRUE;
+	} else {
+		find_unlinked_midtones_balance(fit, data->shadows_clipping, data->target_bg, data->uparams);
+		for (int c = 0; c < 3; c++)
+			data->uparams[c].do_red = data->uparams[c].do_green = data->uparams[c].do_blue = TRUE;
+	}
+}
+
 int mtf_single_image_hook(struct generic_img_args *args, fits *fit, int threads) {
 	(void)threads;
 	struct mtf_data *data = (struct mtf_data *)args->user;
 	if (!data) return 1;
+	if (data->automatic && args->nde_replay) {
+		invalidate_stats_from_fit(fit);
+		mtf_calculate_automatic(data, fit);
+	}
 	if (data->linked)
 		apply_linked_mtf_to_fits(fit, fit, data->params, TRUE);
 	else

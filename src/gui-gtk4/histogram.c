@@ -971,6 +971,8 @@ static void histo_prefill_from_amend(void) {
 		                                            nde_amend_preview_op_version());
 		if (!d)
 			return;
+		if (d->automatic)	/* those of the image before the step, as it is now */
+			mtf_calculate_automatic(d, gfit);
 		_shadows    = d->params.shadows;
 		_midtones   = d->params.midtones;
 		_highlights = d->params.highlights;
@@ -990,6 +992,8 @@ static void histo_prefill_from_amend(void) {
 			if (d) destroy_ght_data(d);
 			return;
 		}
+		if (d->automatic)	/* that of the image before the step, as it is now */
+			autoghs_linked_SP(gfit, d->shadows_clipping, d->params_ght->LP, d->params_ght->HP, &d->params_ght->SP);
 		const ght_params *p = d->params_ght;
 		_B  = p->B;  _D = p->D;  _LP = p->LP;  _SP = p->SP;  _HP = p->HP;  _BP = p->BP;
 		_stretchtype = p->stretchtype;
