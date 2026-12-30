@@ -260,6 +260,11 @@ gboolean nde_history_is_overlaid(void);
 
 gboolean nde_pin_is_mask(const nde_pin *pin);
 
+/** Is it the processing mask of a merged layer (nde_composite.h)?  It is only kept
+ *  for undoing the merge, the result does not depend on it. */
+#define NDE_ROLE_KEPT_MASK "maskp"
+gboolean nde_pin_is_kept_mask(const nde_pin *pin);
+
 /** Give the mask pins of @to the values of those of @from, a copy of it. */
 void nde_record_copy_mask_pins(const nde_record *from, nde_record *to);
 

@@ -201,6 +201,12 @@ static gboolean recompute_item(gint item_id, gchar **err) {
  * "Names nothing" rather than "has no layer": a layer consumed by a composite
  * takes its layer mask with it, and that mask item is retained on exactly the
  * same terms — the composite pins it too. */
+/* Does the result of the merge @rec depend on this item? */
+static gboolean merges_item(const nde_record *rec, gint item_id) {
+	const nde_pin *pin = nde_record_input_by_item(rec, item_id);
+	return pin && !nde_pin_is_kept_mask(pin);
+}
+
 gboolean nde_item_is_retained_input(gint item_id) {
 	if (item_id < 0 || flis_item_lookup(item_id, NULL) != FLIS_ITEM_NONE)
 		return FALSE;
@@ -212,8 +218,7 @@ gboolean nde_item_is_retained_input(gint item_id) {
 			continue;
 		/* The composite's own target still has a layer to commit into, so it
 		 * is not what makes an input retained. */
-		found = rec->target_item_id != item_id &&
-		        nde_record_input_by_item(rec, item_id) != NULL;
+		found = rec->target_item_id != item_id && merges_item(rec, item_id);
 	}
 	if (live)
 		g_ptr_array_unref(live);
@@ -240,7 +245,7 @@ static void cascade_composite_consumers(gint item_id) {
 			const nde_record *rec = g_ptr_array_index(live, i);
 			if (rec->target_item_id == src ||
 			    !nde_composite_record_replayable(rec) ||
-			    !nde_record_input_by_item(rec, src))
+			    !merges_item(rec, src))
 				continue;
 			gint consumer = rec->target_item_id;
 			if (!g_hash_table_add(seen, GINT_TO_POINTER(consumer)))
@@ -1647,6 +1652,7 @@ gboolean nde_composite_undo_execute(gint64 record_id, gchar **err) {
 	guint n = st->inputs->len;
 	nde_state **back_as = g_new0(nde_state *, n);
 	layermask_t **lmasks = g_new0(layermask_t *, n);
+	mask_t **pmasks = g_new0(mask_t *, n);
 	gboolean ok = TRUE;
 	for (guint i = 0; i < n && ok; i++) {
 		nde_composite_input *in = &g_array_index(st->inputs, nde_composite_input, i);
@@ -1678,14 +1684,26 @@ gboolean nde_composite_undo_execute(gint64 record_id, gchar **err) {
 				                         "longer available"),
 				                       in->name ? in->name : _("a consumed layer"));
 		}
+		if (ok && in->pmask_item_id) {
+			nde_state *mask = nde_mask_state_get(nde_record_input_by_item(rec, in->pmask_item_id));
+			ok = mask && mask->pix->rx == back_as[i]->pix->rx && mask->pix->ry == back_as[i]->pix->ry &&
+			     (pmasks[i] = fits_to_mask(mask->pix));
+			nde_state_free(mask);
+			if (!ok)
+				*err = g_strdup_printf(_("the stored mask of '%s' is no longer available"),
+				                       in->name ? in->name : _("a consumed layer"));
+		}
 	}
 	if (!ok) {
 		for (guint i = 0; i < n; i++) {
 			nde_state_free(back_as[i]);
 			layermask_free(lmasks[i]);
+			if (pmasks[i])
+				free_mask(pmasks[i]);
 		}
 		g_free(back_as);
 		g_free(lmasks);
+		g_free(pmasks);
 		g_array_unref(doomed);
 		nde_composite_state_free(st);
 		g_ptr_array_unref(snap);
@@ -1776,7 +1794,14 @@ gboolean nde_composite_undo_execute(gint64 record_id, gchar **err) {
 		 * target it name a mask a layer carries again. */
 		if (lmasks[i] && !flis_layer_set_lmask(lay, lmasks[i])) {
 			lay->lmask_item_id = in->mask_item_id;
-			lay->lmask_active  = TRUE;
+			lay->lmask_active  = !in->mask_off;
+		}
+		if (pmasks[i]) {
+			if (pix->mask)
+				free_mask(pix->mask);
+			pix->mask = pmasks[i];
+			pix->mask_active = in->pmask_active;
+			lay->pmask_item_id = in->pmask_item_id;
 		}
 		/* The layer took the fits POINTER (flis_layer_new: layer->fit = fit),
 		 * so there is nothing here left to free — freeing it left the layer
@@ -1786,6 +1811,7 @@ gboolean nde_composite_undo_execute(gint64 record_id, gchar **err) {
 	g_hash_table_destroy(group_map);
 	g_free(back_as);
 	g_free(lmasks);
+	g_free(pmasks);
 	g_ptr_array_unref(log);
 	if (flat)
 		flis_layer_remove(flat);

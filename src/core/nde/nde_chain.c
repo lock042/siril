@@ -274,7 +274,7 @@ gint nde_mask_host(const GPtrArray *log, gint mask_item) {
 		nde_composite_state *st = nde_composite_state_parse(rec->params);
 		for (guint k = 0; st && k < st->inputs->len; k++) {
 			const nde_composite_input *in = &g_array_index(st->inputs, nde_composite_input, k);
-			if (in->mask_item_id == mask_item)
+			if (in->mask_item_id == mask_item || in->pmask_item_id == mask_item)
 				host = in->item_id;
 		}
 		nde_composite_state_free(st);

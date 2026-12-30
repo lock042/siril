@@ -74,9 +74,11 @@
  * nobody wrote down.  Likewise a masked input whose stored mask has been
  * evicted or was never taken.
  *
- * The layer's PROCESSING mask (fit->mask) is not part of this: the compositor
- * never reads it — it restricts operations, not compositing — so it neither
- * needs storing nor stands in the way.
+ * KEPT FOR THE UNDO ONLY.  The compositor never reads the layer's PROCESSING
+ * mask (fit->mask) or a layer mask that is switched off, but undoing the merge
+ * has to give them back.  They are stored in the same way, and the merge is
+ * refused if that is not possible.  The pin of a processing mask has a role of
+ * its own (nde_pin_is_kept_mask()): the result does not depend on it.
  *
  * Threading: the render is pure.  Capture reads live layer and document state,
  * so it runs at the capture site; parsing and rendering run on the replay
@@ -93,7 +95,8 @@ struct ffit;
 struct nde_record;
 
 /** Role names for a merge-down's two input pins.  Flatten uses "in0", "in1", …
- *  and a masked input adds "mask0", "mask1", …  Roles are labels for the graph
+ *  and a masked input adds "mask0", "mask1", …, a processing mask "maskp0", …
+ *  Except for nde_pin_is_kept_mask(), roles are labels for the graph
  *  view: the replay matches pins to recorded inputs by item id (which the
  *  params carry for both the layer and its mask), so a role is never parsed. */
 #define NDE_COMPOSITE_ROLE_BASE    "base"
@@ -118,6 +121,10 @@ typedef struct {
 	gint     group_id;      /* 0 = ungrouped */
 	gboolean was_masked;    /* carried an active layer mask into the composite */
 	gint     mask_item_id;  /* the LMASK item it came from; 0 if unmasked */
+	gboolean mask_off;      /* the layer mask was there, but switched off */
+	gint     pmask_item_id; /* the processing mask; 0 if it had none (or an older
+	                         * record) */
+	gboolean pmask_active;
 	gint     layer_order;   /* stacking slot at capture time, so an undo puts
 	                         * the layer back where it sat among layers the
 	                         * composite did not consume.  0 = not recorded

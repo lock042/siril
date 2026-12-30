@@ -217,6 +217,10 @@ gboolean nde_pin_is_mask(const nde_pin *pin) {
 	return pin && pin->role && g_str_has_prefix(pin->role, "mask");
 }
 
+gboolean nde_pin_is_kept_mask(const nde_pin *pin) {
+	return pin && pin->role && g_str_has_prefix(pin->role, NDE_ROLE_KEPT_MASK);
+}
+
 void nde_record_drop_mask(nde_record *rec) {
 	for (guint i = rec->inputs ? rec->inputs->len : 0; i > 0; i--)
 		if (nde_pin_is_mask(g_ptr_array_index(rec->inputs, i - 1)))

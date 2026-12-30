@@ -138,7 +138,7 @@ siril-1.5.0
 * Removing a group with its layers is refused if there is no other layer, instead of keeping one of them
 * Fixed the history not showing the layers that were removed with their group
 * Fixed layers losing the steps after a merge, landing in the wrong place or getting a wrong size when the history was edited or the merge undone after a rotation, crop, binning or another merge. Where a merge cannot be undone any more because of later steps, it is refused
-* Undoing a merge gives the layers back with all their keywords, their mask and their place in the stack
+* Undoing a merge gives the layers back with all their keywords, their masks and their place in the stack
 * Fixed editing the history after a layer that took part in a colour match was removed, after an undo at an insertion point, and after a script moved or resized a layer
 * Fixed a wrong result of a history edit that made a later match of layers impossible: it is now refused
 * A linked duplicate of a layer is refused while an insertion point is open

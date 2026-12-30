@@ -293,6 +293,8 @@ static void add_step(struct history *h, GString *s, guint i) {
 		g_string_append_printf(s, "%" G_GINT64_FORMAT "\n", rec->record_id);
 	for (guint k = 0; rec->inputs && k < rec->inputs->len; k++) {
 		const nde_pin *pin = g_ptr_array_index(rec->inputs, k);
+		if (nde_pin_is_kept_mask(pin))
+			continue;
 		if (nde_pin_is_mask(pin))
 			g_string_append_printf(s, "through %s\n", mask_sum(h, pin->item_id, i));
 		else if (nde_composite_is_op(rec->op_id))
@@ -516,6 +518,12 @@ static gboolean prepare_use(nde_trial *t, guint i, nde_pin *pin, gchar **err) {
 			                       rec->record_id, rec->op_id ? rec->op_id : "?");
 			return FALSE;
 		}
+		if (nde_pin_is_kept_mask(pin)) {
+			/* the merge has others too; see nde_trial_commit() for its parameters */
+			g_autofree gchar *role = g_strdup(pin->role);
+			nde_record_drop_input(record_at(&t->after, i), role);
+			return TRUE;
+		}
 		nde_record_drop_mask(record_at(&t->after, i));
 		add_stale(t, rec);
 		return TRUE;
@@ -585,7 +593,8 @@ static gboolean prepare_use(nde_trial *t, guint i, nde_pin *pin, gchar **err) {
 	pin->record_id = last;
 	if (pin->state != *state) {
 		pin->state = *state;
-		add_stale(t, rec);
+		if (!nde_pin_is_kept_mask(pin))
+			add_stale(t, rec);
 	}
 	return TRUE;
 }
@@ -1202,6 +1211,11 @@ void nde_trial_commit(nde_trial *t) {
 		return;
 	nde_trial_leave(t);
 	nde_history_set_mask_pins(t->after.log);
+	/* merged layers whose processing mask is gone */
+	for (guint i = 0; i < t->after.log->len; i++)
+		for (guint k = 0; nde_composite_is_op(record_at(&t->after, i)->op_id) && k < t->gone->len; k++)
+			if (is_gone(t, g_array_index(t->gone, gint, k), i))
+				nde_history_drop_mask_input(record_at(&t->after, i)->record_id, g_array_index(t->gone, gint, k));
 }
 
 static void mask_removed(const fits *target) {
