@@ -602,6 +602,14 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_undone_binning', test_undone_binning_exec, suite: 'flis', args: ['-j2'], timeout: 180)
 
+     test_rgb_align_undo_exec = executable('test_rgb_align_undo',
+                                'test_rgb_align_undo.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_rgb_align_undo', test_rgb_align_undo_exec, suite: 'flis', args: ['-j2'], timeout: 400)
+
      test_script_steps_exec = executable('test_script_steps',
                                 'test_script_steps.c',
                                 dependencies : [siril_dep, criterion_dep],
