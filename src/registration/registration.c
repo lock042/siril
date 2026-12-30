@@ -227,28 +227,29 @@ void compute_fitting_selection(rectangle *area, int hsteps, int vsteps, int pres
 	return compute_fitting_selection(area, hsteps, vsteps, preserve_square);
 }
 
+/* The area for a registration method, from the selection in coordinates of
+ * gfit */
+void registration_area_from_selection(const rectangle *selection, selection_type sel, rectangle *area) {
+	*area = *selection;
+	if (sel == REQUIRES_SQUARED_SELECTION) {
+		/* the square with the same centre */
+		const int max = selection->w > selection->h ? selection->w : selection->h;
+		area->x = selection->x + selection->w / 2 - max / 2;
+		area->w = max;
+		area->y = selection->y + selection->h / 2 - max / 2;
+		area->h = max;
+		compute_fitting_selection(area, 2, 2, 1);
+	}
+}
+
 void get_the_registration_area(struct registration_args *regargs, const struct registration_method *method) {
-	int max;
+	registration_area_from_selection(&com.selection, method->sel, &regargs->selection);
 	switch (method->sel) {
 		/* even in the case of REQUIRES_NO_SELECTION selection is needed for MatchSelection of starAlignment */
 		case REQUIRES_NO_SELECTION:
 		case REQUIRES_ANY_SELECTION:
-			memcpy(&regargs->selection, &com.selection, sizeof(rectangle));
 			break;
 		case REQUIRES_SQUARED_SELECTION:
-			/* Passed arguments are X,Y of the center of the square and the size of
-			 * the square. */
-			if (com.selection.w > com.selection.h)
-				max = com.selection.w;
-			else
-				max = com.selection.h;
-
-			regargs->selection.x = com.selection.x + com.selection.w / 2 - max / 2;
-			regargs->selection.w = max;
-			regargs->selection.y = com.selection.y + com.selection.h / 2 - max / 2;
-			regargs->selection.h = max;
-			compute_fitting_selection(&regargs->selection, 2, 2, 1);
-
 			/* save it back to com.selection do display it properly */
 			memcpy(&com.selection, &regargs->selection, sizeof(rectangle));
 			fprintf(stdout, "final area: %d,%d,\t%dx%d\n", regargs->selection.x,

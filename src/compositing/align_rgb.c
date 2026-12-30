@@ -35,6 +35,7 @@
 #include "core/siril_log.h"
 #include "core/undo.h"
 #include "io/image_format_fits.h"
+#include "io/image_format_flis.h"
 #include "io/sequence.h"
 #include "io/single_image.h"
 #include "registration/registration.h"
@@ -84,12 +85,18 @@ gboolean rgb_align_prerequisites_met(rgb_align_method m) {
 	}
 	/* the global star method registers on the whole image, the others all
 	 * need an area to work on */
-	if (m != RGBALIGN_GLOBAL && (com.selection.w <= 0 || com.selection.h <= 0)) {
+	if (m == RGBALIGN_GLOBAL)
+		return TRUE;
+	rectangle area;
+	flis_selection_part part = flis_selection_on_active_layer(&area);
+	if (part == SELECTION_OFF_LAYER)
+		return FALSE;
+	if (part == SELECTION_NONE) {
 		siril_log_message(_("The %s alignment method requires a selection. Make one in the "
 					"image or use the boxselect command.\n"), rgb_align_method_name(m));
 		return FALSE;
 	}
-	if (m == RGBALIGN_PSF && (com.selection.w > MAX_PSF_SELECTION || com.selection.h > MAX_PSF_SELECTION)) {
+	if (m == RGBALIGN_PSF && (area.w > MAX_PSF_SELECTION || area.h > MAX_PSF_SELECTION)) {
 		siril_log_message(_("Current selection is too large. To determine the PSF, please make a selection around a single star.\n"));
 		return FALSE;
 	}
@@ -184,10 +191,20 @@ static int rgb_align_core(fits *target, rgb_align_method m, const rectangle *are
 	method = reg_methods[m];
 	regargs.seq = seq;
 	regargs.no_output = FALSE;
-	if (area)
+	rectangle on_layer;
+	if (area) {
 		regargs.selection = *area;
-	else
+	} else if (is_current_image_flis() && method->sel != REQUIRES_NO_SELECTION) {
+		/* the selection is on the canvas, where it stays as it is */
+		if (!flis_display_to_active_layer_rect(&com.selection, &on_layer, TRUE)) {
+			free_internal_sequence(seq);
+			seq = NULL;
+			return 1;
+		}
+		registration_area_from_selection(&on_layer, method->sel, &regargs.selection);
+	} else {
 		get_the_registration_area(&regargs, method);
+	}
 	if (area_used)
 		*area_used = regargs.selection;
 	regargs.layer = REGLAYER;
