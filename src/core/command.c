@@ -1948,10 +1948,14 @@ static gpointer gauss_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+/* The time for a blur grows with sigma, and beyond the size of an image it does
+ * not change the result any more. */
+#define MAX_BLUR_SIGMA 10000.0
+
 static gchar *gauss_check(gconstpointer user) {
 	const struct gauss_data *d = user;
-	if (!(d->sigma > 0.0) || !isfinite(d->sigma))
-		return g_strdup(_("Sigma must be greater than 0."));
+	if (!(d->sigma > 0.0 && d->sigma <= MAX_BLUR_SIGMA))
+		return g_strdup_printf(_("Sigma must be greater than 0 and at most %g."), MAX_BLUR_SIGMA);
 	return NULL;
 }
 
@@ -3234,10 +3238,10 @@ static gpointer unsharp_deserialize(const gchar *blob, int version) {
 
 static gchar *unsharp_check(gconstpointer user) {
 	const struct unsharp_data *d = user;
-	if (!(d->sigma > 0.0) || !isfinite(d->sigma))
-		return g_strdup(_("Sigma must be greater than 0."));
-	if (!isfinite(d->multi))
-		return g_strdup(_("The amount must be a finite number."));
+	if (!(d->sigma > 0.0 && d->sigma <= MAX_BLUR_SIGMA))
+		return g_strdup_printf(_("Sigma must be greater than 0 and at most %g."), MAX_BLUR_SIGMA);
+	if (!(fabs(d->multi) <= 1e6))
+		return g_strdup(_("The amount must be a number from -1e6 to 1e6."));
 	return NULL;
 }
 
@@ -4326,8 +4330,10 @@ static gpointer autoghs_unlinked_deserialize(const gchar *blob, int version) {
 
 static gchar *autoghs_unlinked_check(gconstpointer user) {
 	const struct autoghs_unlinked_data *d = user;
-	if (!isfinite(d->shadows_clipping) || !isfinite(d->amount))
-		return g_strdup(_("The shadows clipping and the stretch amount must be finite numbers."));
+	if (!isfinite(d->shadows_clipping))
+		return g_strdup(_("The shadows clipping must be a finite number."));
+	if (!(d->amount >= 0.f && d->amount <= 22100.f))
+		return g_strdup(_("The stretch amount must be in the range [0, 22026], which is exp(10) - 1."));
 	if (!(d->b >= -5.f && d->b <= 15.f))
 		return g_strdup(_("Error: B must be >= -5.0 and <= 15.0."));
 	if (!(d->lp >= 0.f && d->lp <= 1.f && d->hp >= 0.f && d->hp <= 1.f))

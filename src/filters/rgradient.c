@@ -64,8 +64,8 @@ static gpointer rgradient_deserialize(const gchar *blob, int version) {
 
 static gchar *rgradient_check(gconstpointer user) {
 	const struct rgradient_data *d = user;
-	if (!isfinite(d->xc) || !isfinite(d->yc) || !isfinite(d->dR) || !isfinite(d->da))
-		return g_strdup(_("The centre and the shifts must be finite numbers."));
+	if (!(fabs(d->xc) <= 1e6 && fabs(d->yc) <= 1e6 && fabs(d->dR) <= 1e6 && fabs(d->da) <= 1e6))
+		return g_strdup(_("The centre and the shifts must be numbers from -1e6 to 1e6."));
 	return NULL;
 }
 
