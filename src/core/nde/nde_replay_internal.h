@@ -152,6 +152,11 @@ void nde_edit_finish(fits *target, const char *done_msg);
  * context: the caller holds SLOT_REPLAY. */
 gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err);
 
+/* The first member to replay when something that @chain depends on was changed by
+ * the running edit: 0, or the one after its last opaque step if that is not
+ * affected.  -1: it cannot be replayed. */
+gint nde_chain_recompute_start(const nde_chain *chain);
+
 /* The state to restart an edited chain from, at or before member @e. */
 nde_state *nde_edit_restart_state(const nde_chain *chain, guint e,
                                   gint64 boundary_pre_id,

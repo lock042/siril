@@ -57,7 +57,7 @@ void nde_trial_amend(nde_trial *t, gint64 record_id, const gchar *new_params);
 void nde_trial_delete(nde_trial *t, gint64 record_id);
 void nde_trial_move(nde_trial *t, gint64 record_id, gint64 before_id);
 /** Instead: the present history is the new one.  It differs from the old one by
- *  the records @inserted; with NULL by what was done since nde_trial_new(). */
+ *  the records @inserted. */
 void nde_trial_is_done(nde_trial *t, const GArray *inserted);
 
 /** Work out the masks.  FALSE with @err if the edit is not possible. */
@@ -76,6 +76,9 @@ void nde_trial_commit(nde_trial *t);
 void nde_trial_install_masks(gint item_id, fits *old);
 /** The same for all the images that did not get theirs. */
 void nde_trial_install_other_masks(nde_trial *t);
+/** Are all the steps of @item_id up to @barrier_id, an opaque one, left alone by
+ *  the running edit?  Then its stored result is a valid start. */
+gboolean nde_trial_keeps_steps_until(gint item_id, gint64 barrier_id);
 /** Does the running edit change by how much @item_id was resampled? */
 gboolean nde_trial_changes_scale(gint item_id);
 /** A registration gives the canvas the size of the lowest layer: do it again, or undo it, if
@@ -85,8 +88,8 @@ void nde_trial_settle_canvas(nde_trial *t);
  *  geometry steps applied: take it if it cannot be made from the history. */
 gboolean nde_trial_offer_mask(nde_trial *t, gint item_id, guint rx, guint ry, mask_t *mask);
 
-/** The images with steps whose mask is another one now, and the first such step. */
-guint nde_trial_stale_items(const nde_trial *t, gint **items, gint64 **first);
+/** The images with steps whose mask is another one now. */
+guint nde_trial_stale_items(const nde_trial *t, gint **items);
 /** Whether the mask @item_id was made again */
 gboolean nde_trial_made_mask(const nde_trial *t, gint item_id);
 

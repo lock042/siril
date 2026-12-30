@@ -60,12 +60,10 @@ struct live_mask {
 struct nde_trial {
 	gint        item_id;
 	struct history before, after;
-	gboolean    lenient;    /* the change is made: what is impossible is only said */
 	gboolean    holds;      /* stored masks that no history names yet */
 	GArray     *live;       /* struct live_mask */
 	GHashTable *made;       /* checksum of a mask in @after -> guint64* state */
 	GArray     *stale_items;    /* gint */
-	GArray     *stale_records;  /* gint64 */
 };
 
 /* The edit that is running; used by its thread only */
@@ -107,7 +105,6 @@ nde_trial *nde_trial_new(gint item_id) {
 	t->live = g_array_new(FALSE, TRUE, sizeof(struct live_mask));
 	t->made = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	t->stale_items = g_array_new(FALSE, FALSE, sizeof(gint));
-	t->stale_records = g_array_new(FALSE, FALSE, sizeof(gint64));
 	return t;
 }
 
@@ -128,7 +125,6 @@ void nde_trial_free(nde_trial *t) {
 		mask_fits_free(g_array_index(t->live, struct live_mask, i).mask);
 	g_array_unref(t->live);
 	g_array_unref(t->stale_items);
-	g_array_unref(t->stale_records);
 	g_hash_table_destroy(t->made);
 	history_free(&t->before);
 	history_free(&t->after);
@@ -164,7 +160,6 @@ void nde_trial_move(nde_trial *t, gint64 record_id, gint64 before_id) {
 }
 
 void nde_trial_is_done(nde_trial *t, const GArray *inserted) {
-	t->lenient = !inserted;
 	history_take(&t->after, nde_history_snapshot(NULL));
 	for (guint i = 0; inserted && i < inserted->len; i++) {
 		const gint k = position_of(&t->before, g_array_index(inserted, gint64, i));
@@ -391,7 +386,6 @@ static void add_stale(nde_trial *t, const nde_record *rec) {
 		if (g_array_index(t->stale_items, gint, i) == rec->target_item_id)
 			return;
 	g_array_append_val(t->stale_items, rec->target_item_id);
-	g_array_append_val(t->stale_records, rec->record_id);
 }
 
 /* The mask of the step number @i of the new history */
@@ -506,6 +500,66 @@ static gboolean prepare_live(nde_trial *t, gint host, fits *fit, gint mask_item,
 	return TRUE;
 }
 
+/* The next step of the image from the number @i on, or the end of the log */
+static guint next_step(const struct history *h, gint item_id, guint i) {
+	const gboolean is_flis = is_current_image_flis();
+	while (i < h->log->len && !nde_record_is_pixel_step_of(record_at(h, i), item_id, is_flis))
+		i++;
+	return i;
+}
+
+/* Is there no difference between both histories in the steps of the image and
+ * in what they depend on, until @last (0: the end)?  @common (nullable): set
+ * if the first one that differs is common to several images. */
+static gboolean same_steps(nde_trial *t, gint item_id, gint64 last, gboolean *common) {
+	for (guint i = 0, j = 0;; i++, j++) {
+		i = next_step(&t->before, item_id, i);
+		j = next_step(&t->after, item_id, j);
+		const gboolean end = i == t->before.log->len;
+		if (end && j == t->after.log->len)
+			return !last;
+		const nde_record *rec = end ? record_at(&t->after, j) : record_at(&t->before, i);
+		if (common)
+			*common = nde_joint_is_op(rec->op_id) || nde_composite_is_op(rec->op_id);
+		if (end || j == t->after.log->len || rec->record_id != record_at(&t->after, j)->record_id)
+			return FALSE;
+		GString *a = g_string_new(NULL), *b = g_string_new(NULL);
+		add_step(&t->before, a, i);
+		add_step(&t->after, b, j);
+		const gboolean same = g_string_equal(a, b);
+		g_string_free(a, TRUE);
+		g_string_free(b, TRUE);
+		if (!same)
+			return FALSE;
+		if (last && rec->record_id == last)
+			return TRUE;
+	}
+}
+
+gboolean nde_trial_keeps_steps_until(gint item_id, gint64 barrier_id) {
+	return current && same_steps(current, item_id, barrier_id, NULL);
+}
+
+/* The other layers that the edit changes, through a common step or a merge:
+ * they have to be calculated again too.  (One with an opaque step after the use
+ * of a mask keeps what is stored, see cascade_stale_masks().) */
+static gboolean prepare_other(nde_trial *t, gint item_id, const char *name, gchar **err) {
+	gboolean common = FALSE;
+	if (item_id == t->item_id || same_steps(t, item_id, 0, &common) || !common)
+		return TRUE;
+	nde_history_overlay(t->after.log);
+	nde_chain *chain = nde_chain_build(item_id);
+	nde_history_overlay(NULL);
+	const gboolean possible = nde_chain_recompute_start(chain) >= 0;
+	if (!possible)
+		*err = g_strdup_printf(_("layer '%s' depends on this step, and it cannot be calculated again: %s"),
+		                       name ? name : "?",
+		                       chain->reasons->len ? (const char *)g_ptr_array_index(chain->reasons, 0) :
+		                       _("a later step of it is opaque"));
+	nde_chain_free(chain);
+	return possible;
+}
+
 gboolean nde_trial_prepare(nde_trial *t, gchar **err) {
 	current = t;
 	t->holds = TRUE;
@@ -516,12 +570,8 @@ gboolean nde_trial_prepare(nde_trial *t, gchar **err) {
 		nde_record *rec = record_at(&t->after, i);
 		for (guint k = 0; rec->inputs && k < rec->inputs->len; k++) {
 			nde_pin *pin = g_ptr_array_index(rec->inputs, k);
-			if (nde_pin_is_mask(pin) && !prepare_use(t, i, pin, err)) {
-				if (!t->lenient)
-					return FALSE;
-				siril_log_warning(_("The history edit: %s\n"), *err);
-				g_clear_pointer(err, g_free);
-			}
+			if (nde_pin_is_mask(pin) && !prepare_use(t, i, pin, err))
+				return FALSE;
 		}
 	}
 	GSList *layers = is_current_image_flis() && com.uniq ? com.uniq->layers : NULL;
@@ -536,6 +586,7 @@ gboolean nde_trial_prepare(nde_trial *t, gchar **err) {
 			ok = prepare_live(t, lay->item_id, lay->fit, lay->pmask_item_id, NULL, err);
 		if (ok && lay->lmask && lay->lmask->data)
 			ok = prepare_live(t, lay->item_id, lay->fit, lay->lmask_item_id, lay->lmask, err);
+		ok = ok && prepare_other(t, lay->item_id, lay->layer_name, err);
 	}
 	return ok;
 }
@@ -698,9 +749,8 @@ gboolean nde_trial_offer_mask(nde_trial *t, gint item_id, guint rx, guint ry, ma
 	return FALSE;
 }
 
-guint nde_trial_stale_items(const nde_trial *t, gint **items, gint64 **first) {
+guint nde_trial_stale_items(const nde_trial *t, gint **items) {
 	*items = &g_array_index(t->stale_items, gint, 0);
-	*first = &g_array_index(t->stale_records, gint64, 0);
 	return t->stale_items->len;
 }
 

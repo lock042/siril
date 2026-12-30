@@ -148,6 +148,7 @@ siril-1.5.0
 * Fixed masks created from stars being shifted by one pixel
 * Fixed layers landing in a wrong place when a step that changes their size, or the registration of the layers, is edited or deleted, and the canvas keeping the size a deleted registration gave it
 * Fixed the focal length, the pixel size, the binning and the row order of an image being lost or wrong after editing its history
+* Fixed layers not following an edited step of the history that they depend on, if they have a step that cannot be repeated
 * Reduced the memory used by masks by 8
 * Fixed crash with messages of Python scripts containing a percent sign
 * Fixed stacking ignoring some read errors

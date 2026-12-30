@@ -123,21 +123,23 @@ nde_state *nde_edit_restart_state(const nde_chain *chain, guint e,
  * index to maintain — the pins are few and the log is short, so the consumers
  * are found by scanning it, which cannot go out of date.                    */
 
+gint nde_chain_recompute_start(const nde_chain *chain) {
+	if (chain->replayable)
+		return 0;
+	if (!chain->tail_replayable || !chain->tail_start)
+		return -1;
+	const nde_record *barrier = g_ptr_array_index(chain->records, chain->tail_start - 1);
+	return nde_trial_keeps_steps_until(chain->item_id, barrier->record_id) ? (gint)chain->tail_start : -1;
+}
+
 /* Recompute an item's pixels from its (unchanged) log and commit them.  For
  * when something the item DEPENDS ON changed: the log is already right, only
- * the pixels are stale.
- *
- * @first_changed: the first step whose result differs, 0 if this is not known.
- * If an opaque step comes before it, the steps after that one are enough. */
-static gboolean recompute_item(gint item_id, gint64 first_changed, gchar **err) {
+ * the pixels are stale. */
+static gboolean recompute_item(gint item_id, gchar **err) {
 	nde_chain *chain = nde_chain_build(item_id);
-	guint from = 0;
-	if (!chain->replayable && chain->tail_replayable && first_changed)
-		for (guint i = chain->tail_start; i < chain->records->len; i++)
-			if (((nde_record *)g_ptr_array_index(chain->records, i))->record_id == first_changed)
-				from = chain->tail_start;
-	if (!chain->replayable && !from) {
-		GString *m = g_string_new(NULL);
+	const gint start_at = nde_chain_recompute_start(chain);
+	if (start_at < 0) {
+		GString *m = g_string_new(chain->reasons->len ? NULL : _("a later step of it is opaque"));
 		for (guint i = 0; i < chain->reasons->len; i++) {
 			if (i)
 				g_string_append(m, "; ");
@@ -147,6 +149,7 @@ static gboolean recompute_item(gint item_id, gint64 first_changed, gchar **err) 
 		nde_chain_free(chain);
 		return FALSE;
 	}
+	const guint from = (guint)start_at;
 	/* An item born of a merge or flatten has no baseline: its first record IS
 	 * its origin, and the replay starts by rendering that composite's inputs
 	 * (nde_chain_replay does the same). */
@@ -249,7 +252,7 @@ static void cascade_composite_consumers(gint item_id) {
 				continue;
 			}
 			gchar *cerr = NULL;
-			if (recompute_item(consumer, 0, &cerr)) {
+			if (recompute_item(consumer, &cerr)) {
 				redone++;
 			} else {
 				siril_log_warning(_("The layer this was merged into could not be recomputed, so it still shows the old result: %s\n"),
@@ -322,8 +325,7 @@ static gboolean delete_retained_mask(gint64 record_id, gint mask_item, gchar **e
  * recomputed. */
 static void cascade_stale_masks(nde_trial *t, gint done) {
 	gint *items;
-	gint64 *first;
-	const guint n = nde_trial_stale_items(t, &items, &first);
+	const guint n = nde_trial_stale_items(t, &items);
 	guint redone = 0;
 	for (guint i = 0; i < n; i++) {
 		if (items[i] == done)
@@ -336,7 +338,7 @@ static void cascade_stale_masks(nde_trial *t, gint done) {
 			continue;
 		}
 		gchar *err = NULL;
-		if (recompute_item(items[i], first[i], &err)) {
+		if (recompute_item(items[i], &err)) {
 			redone++;
 			cascade_composite_consumers(items[i]);
 			/* The host's pixels changed, so a joint record it participates
@@ -468,7 +470,7 @@ static void cascade_joint_targets(GArray *targets) {
 			continue;
 		}
 		gchar *cerr = NULL;
-		if (recompute_item(p, 0, &cerr)) {
+		if (recompute_item(p, &cerr)) {
 			redone++;
 			cascade_composite_consumers(p);
 		} else {
@@ -681,7 +683,18 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 		 * derives, for ALL participants including this layer itself (whose
 		 * own chain this cheap path never replays). */
 		GArray *jt = nde_edit_joint_targets(item_id, record_id, TRUE);
+		/* the masks made from the layers that a joint record calibrates, and
+		 * whether these layers can be calculated again */
 		nde_trial *t = nde_trial_new(0);
+		if (new_params)
+			nde_trial_amend(t, record_id, log_change.new_params);
+		else
+			nde_trial_delete(t, record_id);
+		if (jt->len && !nde_trial_prepare(t, err)) {
+			nde_trial_free(t);
+			g_array_unref(jt);
+			return FALSE;
+		}
 		if (!edit_log_commit(&log_change, err)) {
 			nde_trial_free(t);
 			g_array_unref(jt);
@@ -707,16 +720,10 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 			g_array_unref(jt);
 			return FALSE;
 		}
-		/* the masks made from the layers that a joint record calibrates */
-		gchar *why = NULL;
 		if (jt->len) {
-			nde_trial_is_done(t, NULL);
-			if (!nde_trial_prepare(t, &why))
-				siril_log_warning(_("The history edit: %s\n"), why);
 			nde_trial_commit(t);
 			cascade_stale_masks(t, 0);
 		}
-		g_free(why);
 		cascade_joint_targets(jt);
 		g_array_unref(jt);
 		nde_trial_install_other_masks(t);
