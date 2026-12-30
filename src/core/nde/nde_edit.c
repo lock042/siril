@@ -437,6 +437,41 @@ GArray *nde_edit_joint_targets(gint item_id, gint64 from_record_id,
 	return out;
 }
 
+/* Can the joint records from number @from of the history on that write one of @items
+ * still be calculated?  Asked in the trial history, before the edit is committed: the
+ * recomputation of their layers would fail afterwards. */
+static gboolean joint_steps_work(const GArray *items, guint from, gchar **err) {
+	GPtrArray *log = nde_history_snapshot(NULL);
+	gboolean ok = TRUE;
+	for (guint i = from; log && i < log->len && ok; i++) {
+		const nde_record *rec = g_ptr_array_index(log, i);
+		if (!nde_joint_is_op(rec->op_id) || nde_joint_is_geometric_op(rec->op_id))
+			continue;
+		gboolean concerned = FALSE;
+		for (guint k = 0; k < items->len && !concerned; k++)
+			concerned = nde_record_writes_item(rec, g_array_index(items, gint, k));
+		if (!concerned)
+			continue;
+		double *a = NULL, *b = NULL;
+		ok = nde_joint_factors(rec, NULL, 0, &a, &b, err);
+		g_free(a);
+		g_free(b);
+	}
+	if (log)
+		g_ptr_array_unref(log);
+	return ok;
+}
+
+static guint position_in_history(gint64 record_id) {
+	GPtrArray *log = record_id ? nde_history_snapshot(NULL) : NULL;
+	guint i = 0;
+	while (log && i < log->len && ((nde_record *)g_ptr_array_index(log, i))->record_id != record_id)
+		i++;
+	if (log)
+		g_ptr_array_unref(log);
+	return i;
+}
+
 /* A subset amend ADDS participants the pre-commit collection could not see
  * (they were not named by any live record then): merge a post-commit
  * collection into @targets, deduplicated. */
@@ -891,7 +926,12 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 	 * as "does not affect this image's pixels"), no pixel swap, no snapstore
 	 * invalidation.  Undo is still flushed: the coupled props-only entries
 	 * would redo the pre-edit value (nde_compositing.h). */
+	const guint position = position_in_history(record_id);
 	if (is_compositing) {
+		if (item_id >= 0 && !flis_layer_get_by_id(item_id) && !nde_item_is_retained_input(item_id)) {
+			*err = g_strdup(_("the record's target layer no longer exists"));
+			return FALSE;
+		}
 		/* Collected while the edited record's position is still measurable:
 		 * a tint edit changes what every joint record downstream of it
 		 * derives, for ALL participants including this layer itself (whose
@@ -904,7 +944,14 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 			nde_trial_amend(t, record_id, log_change.new_params);
 		else
 			nde_trial_delete(t, record_id);
-		if (jt->len && !nde_trial_prepare(t, err)) {
+		gboolean ok = !jt->len || nde_trial_prepare(t, err);
+		if (ok && jt->len) {
+			nde_trial_enter(t);
+			ok = joint_steps_work(jt, position, err);
+			nde_trial_leave(t);
+			nde_joint_cache_invalidate();
+		}
+		if (!ok) {
 			nde_trial_free(t);
 			g_array_unref(jt);
 			return FALSE;
@@ -1244,6 +1291,7 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 	 * tail start — the frozen prefix's effect is embodied in the restart
 	 * pixels either way. */
 	guint start_idx = 0;
+	GArray *joined = nde_edit_joint_targets(item_id, record_id, FALSE);
 	nde_trial_enter(trial);
 	nde_state *start = nde_edit_restart_state(chain, boundary, record_id, &start_idx, err);
 	nde_replay_arm_position(start, chain, start_idx);
@@ -1255,6 +1303,9 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 			nde_replay_apply_records(start, chain, start_idx,
 			                         chain->records->len, err);
 	nde_replay_settle_position(result, chain, chain->records->len, 0);
+	if (result && !joint_steps_work(joined, position, err))
+		g_clear_pointer(&result, nde_state_free);
+	g_array_unref(joined);
 	nde_trial_leave(trial);
 	nde_chain_free(chain);
 	if (!result) {
@@ -1948,6 +1999,8 @@ gboolean nde_reorder_execute(gint64 record_id, gint64 anchor_id, gboolean after,
 		return FALSE;
 	}
 	nde_trial_update_chain(trial, chain);
+	GArray *joined = nde_edit_joint_targets(item_id, boundary_pre_id, FALSE);
+	const guint position = position_in_history(boundary_pre_id);
 	nde_trial_enter(trial);
 	nde_snapstore_invalidate_from(item_id, inval_min);
 	nde_joint_cache_invalidate();
@@ -1963,6 +2016,9 @@ gboolean nde_reorder_execute(gint64 record_id, gint64 anchor_id, gboolean after,
 			nde_replay_apply_records(start, chain, start_idx,
 			                         chain->records->len, err);
 	nde_replay_settle_position(result, chain, chain->records->len, 0);
+	if (result && !joint_steps_work(joined, position, err))
+		g_clear_pointer(&result, nde_state_free);
+	g_array_unref(joined);
 	nde_trial_leave(trial);
 	nde_chain_free(chain);
 	if (!result) {
