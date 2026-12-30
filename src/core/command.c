@@ -9884,7 +9884,10 @@ int process_split(int nb){
 
 	args->fit->keywords.bayer_pattern[0] = '\0'; // Mark this as no longer having a Bayer pattern
 
+	args->profile = copyICCProfile(current_icc_profile());
 	if (!start_in_new_thread(extract_channels, args)) {
+		if (args->profile)
+			cmsCloseProfile(args->profile);
 		clearfits(args->fit);
 		free(args->fit);
 		free(args->channel[0]);

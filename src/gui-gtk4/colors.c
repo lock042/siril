@@ -554,7 +554,10 @@ void on_extract_channel_button_ok_clicked(GtkButton *button, gpointer user_data)
 		set_cursor_waiting(FALSE);
 	} else {
 		copy_fits_metadata(gfit, args->fit);
+		args->profile = copyICCProfile(current_icc_profile());
 		if (!start_in_new_thread(extract_channels, args)) {
+			if (args->profile)
+				cmsCloseProfile(args->profile);
 			clearfits(args->fit);
 			free(args->fit);
 			free(args->channel[0]);
