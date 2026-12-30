@@ -714,17 +714,11 @@ void open_compositing_window() {
 		/* not the first load, update the CWD just in case it changed in the meantime */
 		/* No need to update siril_file_chooser_set_current_folder_path since we're using
 		GtkFileChooserNative which gets the folder on-demand */
-		i = 0;
-		if (reference) {
+		/* reference is still the profile of the images that are loaded */
+		if (reference && !number_of_images_loaded()) {
 			cmsCloseProfile(reference);
 			reference = NULL;
 		}
-		do {
-			/* Per-fits ICC removed: compositing layers no longer carry
-			 * their own profile, so the reference-profile lookup is
-			 * unavailable.  reference stays NULL. */
-			i++;
-		} while (layers[i]);
 		gui_function(update_MenuItem, NULL);
 	}
 	siril_log_message(_("Starting a RGB composition\n"));
@@ -914,6 +908,9 @@ static void load_layer_image(layer *target_layer, const char *filename) {
 		clearfits(&layers[layer]->the_fit);
 	}
 
+	/* the layers have no colour profile, but it is needed until the image matches the others */
+	struct icc_own_profile own_icc;
+	icc_own_profile_begin(&own_icc, &layers[layer]->the_fit);
 	if ((retval = read_single_image(filename, &layers[layer]->the_fit,
 	                                NULL, FALSE, NULL, FALSE, TRUE, FALSE))) {
 		gtk_label_set_markup(layers[layer]->label, _("<span foreground=\"red\">ERROR</span>"));
@@ -941,18 +938,19 @@ static void load_layer_image(layer *target_layer, const char *filename) {
 					cmsCloseProfile(reference);
 					reference = NULL;
 				}
-				/* Per-fits ICC removed: no reference profile to capture. */
+				if (own_icc.profile)
+					reference = copyICCProfile(own_icc.profile);
 			}
-			/* Per-fits ICC removed: cross-layer profile matching is no
-			 * longer available; inputs are treated as raw pixel data.
-			 * Say so once per composition so the change from older
-			 * versions (which converted mismatched inputs) is not
-			 * silent. */
-			if (number_of_images_loaded() == 1)
-				siril_log_message(_("RGB composition treats all input "
-						"images as raw pixel data: no colour profile "
-						"matching or conversion is performed between "
-						"inputs.\n"));
+			if (number_of_images_loaded() > 1 && !profiles_identical(reference, own_icc.profile)) {
+				if (reference) {
+					siril_log_warning(_("ICC profile differs to that of the first image loaded. "
+						"Converting this image to match the first one loaded.\n"));
+					siril_colorspace_transform(&layers[layer]->the_fit, reference);
+				} else {
+					siril_log_warning(_("Input images have inconsistent ICC profiles. First image "
+						"had no ICC profile. All input layers will be treated as raw data.\n"));
+				}
+			}
 			if (number_of_images_loaded() > 1 &&
 			    (gfit->rx != layers[layer]->the_fit.rx ||
 			     gfit->ry != layers[layer]->the_fit.ry)) {
@@ -986,6 +984,8 @@ static void load_layer_image(layer *target_layer, const char *filename) {
 			}
 		}
 	}
+
+	icc_own_profile_end(&own_icc);
 
 	/* Special case of luminance selected */
 	if (layer == 0) {
