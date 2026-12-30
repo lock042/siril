@@ -3028,7 +3028,8 @@ gpointer generic_mask_worker(gpointer p) {
 				if (!perr && argfit->mask && argfit->mask->data)
 					perr = undo_prepared_add_processing_mask(undo_prep, argfit);
 			} else {
-				perr = undo_prepare_state(argfit, FLIS_UNDO_LAYER_AUTO, undo_msg, &undo_prep);
+				/* the pixels stay as they are */
+				perr = undo_prepare_processing_mask(argfit, undo_msg, &undo_prep);
 			}
 			if (perr) {
 				/* All or nothing: half an entry would undo half the op. */
