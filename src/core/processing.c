@@ -2767,10 +2767,9 @@ gpointer generic_mask_worker(gpointer p) {
 	 * a switch between the two would tag an unrelated top-of-stack entry
 	 * (or skip a tag the entry needs). */
 	gboolean pushed_undo = FALSE;
-	/* Undo entries built before the hook, pushed after a successful install
-	 * (undo.h): up to two for a routed op — the processing mask, then the
-	 * target layer's lmask, which ends on top. */
-	historic *undo_prep[2] = { NULL, NULL };
+	/* Undo entry built before the hook, pushed after a successful install
+	 * (undo.h). */
+	historic *undo_prep = NULL;
 	gboolean undo_unsaved = FALSE;
 
 	gui_iface.set_progress(PROGRESS_RESET, NULL);
@@ -2915,7 +2914,9 @@ gpointer generic_mask_worker(gpointer p) {
 		}
 		g_rw_lock_reader_lock(&gfit->rwlock);
 		gchar *undo_msg = NULL;
-		if (!args->command || script_undo) {
+		/* The processing mask made by a command has no entry, a layer mask has */
+		if (!args->command || script_undo ||
+		    (args->target_layer_id != 0 && !com.script && !in_script_step)) {
 			undo_msg = args->log_hook ? args->log_hook(args->user, SUMMARY) : g_strdup(args->description);
 			int perr = 0;
 			if (args->target_layer_id != 0 && is_current_image_flis()) {
@@ -2925,21 +2926,18 @@ gpointer generic_mask_worker(gpointer p) {
 				 * generating, if one exists.  A flavour-blind pixel
 				 * snapshot here left undo restoring identical pixels while
 				 * the freshly routed lmask survived untouched. */
-				if (argfit->mask && argfit->mask->data)
-					perr |= undo_prepare_processing_mask(argfit, undo_msg, &undo_prep[0]);
 				flis_layer_t *undo_target =
 					flis_layer_get_by_id(args->target_layer_id);
-				if (undo_target && !perr)
-					perr |= undo_prepare_flis_lmask(undo_target, undo_msg, &undo_prep[1]);
+				perr = undo_prepare_flis_lmask(undo_target, undo_msg, &undo_prep);
+				if (!perr && argfit->mask && argfit->mask->data)
+					perr = undo_prepared_add_processing_mask(undo_prep, argfit);
 			} else {
-				perr = undo_prepare_state(argfit, FLIS_UNDO_LAYER_AUTO, undo_msg, &undo_prep[0]);
+				perr = undo_prepare_state(argfit, FLIS_UNDO_LAYER_AUTO, undo_msg, &undo_prep);
 			}
 			if (perr) {
-				/* All or nothing: half an entry pair would undo half the op. */
-				for (int k = 0; k < 2; k++) {
-					undo_discard(undo_prep[k]);
-					undo_prep[k] = NULL;
-				}
+				/* All or nothing: half an entry would undo half the op. */
+				undo_discard(undo_prep);
+				undo_prep = NULL;
 				undo_unsaved = TRUE;
 			}
 		}
@@ -2952,7 +2950,7 @@ gpointer generic_mask_worker(gpointer p) {
 		gboolean abort_op = FALSE;
 		if (undo_unsaved) {
 			g_rw_lock_reader_unlock(&com.pref_rwlock);
-			abort_op = !undo_save_failed_continue(undo_msg, TRUE);
+			abort_op = !undo_save_failed_continue(undo_msg, !args->command);
 			g_rw_lock_reader_lock(&com.pref_rwlock);
 		}
 		g_free(undo_msg);
@@ -3048,24 +3046,20 @@ the_end:
 	}
 	g_rw_lock_reader_unlock(&com.pref_rwlock);
 
-	/* The result is installed (or not): push the entries built before the
-	 * hook, or drop them.  Before the provenance block, which tags the top
+	/* The result is installed (or not): push the entry built before the
+	 * hook, or drop it.  Before the provenance block, which tags the top
 	 * entry with the record it captures. */
-	for (int k = 0; k < 2; k++) {
-		if (!undo_prep[k])
-			continue;
-		if (!retval) {
-			undo_commit(undo_prep[k]);
-			pushed_undo = TRUE;
-			if (script_undo)
-				undo_tag_top_script_step(nde_script_step_number());
-		} else {
-			undo_discard(undo_prep[k]);
-		}
-		undo_prep[k] = NULL;
+	if (retval) {
+		undo_discard(undo_prep);
+	} else if (undo_prep) {
+		undo_commit(undo_prep);
+		pushed_undo = TRUE;
+		if (script_undo)
+			undo_tag_top_script_step(nde_script_step_number());
+	} else if (use_swap) {
+		/* went ahead without one: redo no longer applies */
+		undo_changed_without(undo_unsaved ? NULL : args->description);
 	}
-	if (!retval && undo_unsaved)
-		undo_drop_redo();   /* went ahead without one: redo no longer applies */
 
 	/* NDE provenance.  A mask is an item in its own right (step 3 gave it a
 	 * real id), so a mask operation is recorded against the MASK, not against
@@ -3120,6 +3114,7 @@ the_end:
 		gboolean forget = FALSE;
 		if (mask_item != 0 && !routed_to_layer &&
 		    !g_strcmp0(args->op->id, "mask.clear") &&
+		    !pushed_undo &&	/* undo brings it back, with its records */
 		    !nde_history_item_is_pinned(mask_item) &&
 		    !nde_edit_at_active()) {
 			/* Clearing a mask nothing ever consumed: no step pins it, so its
@@ -3192,6 +3187,9 @@ the_end:
 			 * entry sits on top of the undo stack. */
 			if (pushed_undo)
 				undo_tag_top_nde_record(mask_rec_id);
+			else if (routed_to_layer && pin_image)
+				/* it stays, so must the image that it was made from */
+				undo_forget_layer(job_layer_item);
 		}
 	}
 
