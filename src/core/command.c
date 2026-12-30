@@ -1400,7 +1400,10 @@ int process_imoper(int nb) {
 	args->mask_aware = mask_aware;
 
 	/* Start the worker thread */
-	start_in_new_thread(generic_image_worker, args);
+	if (!start_in_new_thread(generic_image_worker, args)) {
+		free_generic_img_args(args);
+		return CMD_GENERIC_ERROR;
+	}
 
 	return CMD_OK;
 }
@@ -16719,7 +16722,10 @@ int process_catmag_mono(int nb) {
 		args->catalogue = CAT_GAIADR3;
 	}
 	args->fit = gfit;
-	start_in_new_thread(catmag_mono_worker, args);
+	if (!start_in_new_thread(catmag_mono_worker, args)) {
+		free(args);
+		return CMD_GENERIC_ERROR;
+	}
 	return 0;
 }
 
@@ -16805,7 +16811,10 @@ int process_mask_from_stars(int nb) {
 	args->max_threads = com.max_thread;
 	args->target_layer_id = target_layer_id;
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args)) {
+		free_generic_mask_args(args);
+		return CMD_GENERIC_ERROR;
+	}
 	return CMD_OK;
 }
 
@@ -16878,7 +16887,10 @@ int process_mask_from_channel(int nb) {
 	args->max_threads = com.max_thread;
 	args->target_layer_id = target_layer_id;
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args)) {
+		free_generic_mask_args(args);
+		return CMD_GENERIC_ERROR;
+	}
 	return CMD_OK;
 }
 
@@ -17006,7 +17018,10 @@ int process_mask_from_lum(int nb) {
 	args->max_threads = com.max_thread;
 	args->target_layer_id = target_layer_id;
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args)) {
+		free_generic_mask_args(args);
+		return CMD_GENERIC_ERROR;
+	}
 	return CMD_OK;
 }
 
@@ -17107,7 +17122,10 @@ int process_mask_threshold(int nb) {
 	args->user = data;
 	args->max_threads = com.max_thread;
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args)) {
+		free_generic_mask_args(args);
+		return CMD_GENERIC_ERROR;
+	}
 	return CMD_OK;
 }
 
@@ -17151,7 +17169,10 @@ int process_blur_mask(int nb) {
 	args->user = data;
 	args->max_threads = com.max_thread;
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args)) {
+		free_generic_mask_args(args);
+		return CMD_GENERIC_ERROR;
+	}
 	return CMD_OK;
 }
 
@@ -17213,7 +17234,10 @@ int process_feather_mask(int nb) {
 	args->user = data;
 	args->max_threads = com.max_thread;
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args)) {
+		free_generic_mask_args(args);
+		return CMD_GENERIC_ERROR;
+	}
 	return CMD_OK;
 }
 
@@ -17246,7 +17270,10 @@ int process_mask_fmul(int nb) {
 	args->user = data;
 	args->max_threads = com.max_thread;
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args)) {
+		free_generic_mask_args(args);
+		return CMD_GENERIC_ERROR;
+	}
 	return CMD_OK;
 }
 
@@ -17265,7 +17292,10 @@ int process_invert_mask(int nb) {
 	args->user = NULL;
 	args->max_threads = com.max_thread;
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args)) {
+		free_generic_mask_args(args);
+		return CMD_GENERIC_ERROR;
+	}
 	return CMD_OK;
 }
 
@@ -17284,7 +17314,10 @@ int process_autostretch_mask(int nb) {
 	args->user = NULL;
 	args->max_threads = com.max_thread;
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args)) {
+		free_generic_mask_args(args);
+		return CMD_GENERIC_ERROR;
+	}
 	return CMD_OK;
 }
 
@@ -17318,7 +17351,10 @@ int process_mask_bitpix(int nb) {
 	args->user = data;
 	args->max_threads = com.max_thread;
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args)) {
+		free_generic_mask_args(args);
+		return CMD_GENERIC_ERROR;
+	}
 	return CMD_OK;
 }
 
@@ -17446,7 +17482,10 @@ int process_mask_from_color(int nb) {
 	args->max_threads = com.max_thread;
 	args->target_layer_id = target_layer_id;
 
-	start_in_new_thread(generic_mask_worker, args);
+	if (!start_in_new_thread(generic_mask_worker, args)) {
+		free_generic_mask_args(args);
+		return CMD_GENERIC_ERROR;
+	}
 	return CMD_OK;
 }
 
