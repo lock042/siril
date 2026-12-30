@@ -65,7 +65,7 @@ static int median_ksize_to_combo(int ksize) {
 		case 11: return 4;
 		case 13: return 5;
 		case 15: return 6;
-		default: return -1;
+		default: return 0;
 	}
 }
 
@@ -297,15 +297,6 @@ static void median_amend_ready(gboolean ok, gpointer user) {
 }
 
 gboolean median_open_amend(gint64 record_id) {
-	/* the command allows sizes that are not in the list: edit these as text */
-	gchar *text = nde_editor_params_of(record_id);
-	struct median_filter_data *p = op_desc_median.deserialize(text, op_desc_median.version);
-	const gboolean listed = !p || median_ksize_to_combo(p->ksize) >= 0;
-	if (p)
-		p->destroy_fn(p);
-	g_free(text);
-	if (!listed)
-		return FALSE;
 	/* The dialog opens from the ready callback, once the pre-record state
 	 * has been synthesized and installed. */
 	nde_amend_preview_start(record_id, median_amend_ready, NULL);
