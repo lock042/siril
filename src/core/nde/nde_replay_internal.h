@@ -85,6 +85,10 @@ void nde_replay_settle_position(nde_state *state, const nde_chain *chain,
 void nde_canvas_moves(const GPtrArray *log, gint item_id, gint64 after_id,
                       gint64 before_id, nde_state *state);
 
+/* The same for the canvas operations after @after_id that do not name @item_id
+ * as one whose replay repeats them, because it had no baseline yet. */
+void nde_canvas_moves_unplaced(const GPtrArray *log, gint item_id, gint64 after_id, nde_state *state);
+
 /* The size of the canvas before the record number @before of @log.  FALSE if the
  * history does not say it. */
 gboolean nde_canvas_size_at(const GPtrArray *log, guint before, gint *w, gint *h);
@@ -182,6 +186,15 @@ typedef struct {
 gboolean nde_commit_replayed(nde_commit_ctx *c,
                              gboolean (*log_commit)(gpointer, gchar **),
                              gpointer log_user, gchar **err);
+
+/* Give the item @item_id the value that a replay of its unchanged steps gave,
+ * with the masks of the running edit.  FALSE: it is no longer there.  Takes
+ * @result. */
+gboolean nde_commit_result(gint item_id, nde_state *result);
+
+/* The linked duplicates after an undo that nde_trial_follow_source() was not
+ * enough for.  Takes @t. */
+gboolean nde_follow_execute(nde_trial *t);
 
 /* Everything derived from @item_id's pixels, rebuilt in dependency order.
  * Runs AFTER the pixel and log commits — see the definition. */

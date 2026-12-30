@@ -46,6 +46,7 @@
 #include "core/initfile.h"                 /* writeinitfile — persist "don't ask again" */
 #include "core/nde/nde_composite.h"    /* the composite node's own editor */
 #include "core/nde/nde_compositing.h"  /* nde_compositing_is_op */
+#include "core/nde/nde_duplicate.h"
 #include "core/nde/nde_graph.h"    /* nodes + edges behind the per-item step lists */
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_joint.h"    /* joint records route to their own graph node */
@@ -3902,13 +3903,22 @@ static void on_ctx_export_layer  (GSimpleAction *a, GVariant *v, gpointer u);
 static void on_ctx_layers_match  (GSimpleAction *a, GVariant *v, gpointer u);
 static void on_ctx_register_layers(GSimpleAction *a, GVariant *v, gpointer u);
 static void on_ctx_delete_group  (GSimpleAction *a, GVariant *v, gpointer u);
+static void on_ctx_duplicate     (GSimpleAction *a, GVariant *v, gpointer u);
+static void on_ctx_duplicate_linked(GSimpleAction *a, GVariant *v, gpointer u);
+static void on_ctx_unlink        (GSimpleAction *a, GVariant *v, gpointer u);
 
 /* Labels follow the capitalisation of Siril's existing menus (title case).
- * Sections: export / alignment / grouping / destructive. */
+ * Sections: export / duplicates / alignment / grouping / destructive. */
 static GMenu *build_context_menu(void) {
 	GMenu *m = g_menu_new();
 	GMenu *sec = g_menu_new();
 	g_menu_append(sec, _("Export Current Layer as FITS…"), "win.flis-export-layer");
+	g_menu_append_section(m, NULL, G_MENU_MODEL(sec));
+	g_object_unref(sec);
+	sec = g_menu_new();
+	g_menu_append(sec, _("Duplicate"),                     "win.flis-duplicate");
+	g_menu_append(sec, _("Duplicate (linked)"),            "win.flis-duplicate-linked");
+	g_menu_append(sec, _("Separate from source"),          "win.flis-unlink");
 	g_menu_append_section(m, NULL, G_MENU_MODEL(sec));
 	g_object_unref(sec);
 	sec = g_menu_new();
@@ -3931,6 +3941,9 @@ static GMenu *build_context_menu(void) {
 
 static const GActionEntry flis_panel_actions[] = {
 	{ "flis-export-layer",   on_ctx_export_layer, NULL, NULL, NULL },
+	{ "flis-duplicate",      on_ctx_duplicate,        NULL, NULL, NULL },
+	{ "flis-duplicate-linked", on_ctx_duplicate_linked, NULL, NULL, NULL },
+	{ "flis-unlink",         on_ctx_unlink,           NULL, NULL, NULL },
 	{ "flis-register-layers",on_ctx_register_layers, NULL, NULL, NULL },
 	{ "flis-layers-match",   on_ctx_layers_match,    NULL, NULL, NULL },
 	{ "flis-move-to-group",  on_ctx_move_to_group, NULL, NULL, NULL },
@@ -4050,6 +4063,10 @@ static void update_action_sensitivity(void) {
 		: (sel_lay && com.uniq->layers && com.uniq->layers->data != sel_lay);
 
 	panel_action_set_enabled("flis-export-layer",    sel_lay != NULL);
+	const gboolean plain_row = !is_flis && com.uniq && gfit;
+	panel_action_set_enabled("flis-duplicate",       sel_lay || plain_row);
+	panel_action_set_enabled("flis-duplicate-linked", sel_lay || plain_row);
+	panel_action_set_enabled("flis-unlink",          sel_lay && nde_duplicate_linked_to(sel_lay->item_id));
 	panel_action_set_enabled("flis-register-layers", (sel_grp ? n_members : n_layers) >= 2);
 	panel_action_set_enabled("flis-layers-match",    n_layers >= 2);
 	panel_action_set_enabled("flis-move-to-group",   any_layer_selected);
@@ -4523,7 +4540,7 @@ enum op_kind {
 	OP_SET_OPACITY, OP_SET_TINT, OP_CLEAR_TINT,
 	OP_SET_LMASK_ACTIVE, OP_UNGROUP,
 	OP_GROUP_SET_VISIBLE, OP_GROUP_SET_NAME, OP_GROUP_SET_BLEND, OP_GROUP_SET_OPACITY,
-	OP_LAYER_REMOVE, OP_LAYER_DUPLICATE,
+	OP_LAYER_REMOVE, OP_LAYER_DUPLICATE, OP_LAYER_UNLINK,
 	OP_LAYER_MOVE_UP, OP_LAYER_MOVE_DOWN,
 };
 
@@ -4696,8 +4713,10 @@ static int op_hook(struct generic_layer_args *args) {
 				lay = flis_active_layer();
 			}
 			if (!lay) { rc = 1; break; }
-			rc = flis_layer_duplicate_recorded(lay) ? 0 : 1; break;
+			rc = (op->bool_v ? flis_layer_duplicate_linked(lay) : flis_layer_duplicate_recorded(lay)) ? 0 : 1;
+			break;
 		}
+		case OP_LAYER_UNLINK: rc = lay ? flis_layer_unlink(lay) : 1; break;
 		case OP_LAYER_MOVE_UP:   rc = lay ? flis_layer_move_up(lay)   : 1; break;
 		case OP_LAYER_MOVE_DOWN: rc = lay ? flis_layer_move_down(lay) : 1; break;
 		default: rc = 1; break;
@@ -4738,6 +4757,7 @@ static gboolean op_refused_by_lock(const struct op_payload *op, const char *desc
 		case OP_SET_VISIBLE:
 		case OP_SET_LOCKED:
 		case OP_LAYER_DUPLICATE:
+		case OP_LAYER_UNLINK:
 		case OP_GROUP_SET_VISIBLE:
 		case OP_GROUP_SET_NAME:
 		case OP_GROUP_SET_BLEND:
@@ -5407,8 +5427,7 @@ static void on_remove_clicked(GtkButton *b, gpointer u) {
 		NULL, on_remove_confirm_resp, GINT_TO_POINTER(lay->item_id));
 	g_object_unref(ad);
 }
-static void on_duplicate_clicked(GtkButton *b, gpointer u) {
-	(void)b; (void)u;
+static void duplicate_selected(gboolean linked) {
 	flis_layer_t *lay = current_selected_layer();
 	/* No layer, but a loaded plain image: the row on screen is that image,
 	 * and target_id 0 tells the hook to promote it and duplicate the result. */
@@ -5418,9 +5437,29 @@ static void on_duplicate_clicked(GtkButton *b, gpointer u) {
 	op->destroy_fn = op_payload_free;
 	op->target_id = lay ? lay->item_id : 0;
 	op->kind = OP_LAYER_DUPLICATE;
+	op->bool_v = linked;
 	dispatch_op(op, _("Duplicate layer"), FLIS_INV_ALL);
 	/* Select the copy (the hook activates it) on the follow-up refresh. */
 	pending_select_new_layer = TRUE;
+}
+static void on_duplicate_clicked(GtkButton *b, gpointer u) {
+	duplicate_selected(FALSE);
+}
+static void on_ctx_duplicate(GSimpleAction *a, GVariant *v, gpointer u) {
+	duplicate_selected(FALSE);
+}
+static void on_ctx_duplicate_linked(GSimpleAction *a, GVariant *v, gpointer u) {
+	duplicate_selected(TRUE);
+}
+static void on_ctx_unlink(GSimpleAction *a, GVariant *v, gpointer u) {
+	flis_layer_t *lay = current_selected_layer();
+	if (!lay)
+		return;
+	struct op_payload *op = g_new0(struct op_payload, 1);
+	op->destroy_fn = op_payload_free;
+	op->target_id = lay->item_id;
+	op->kind = OP_LAYER_UNLINK;
+	dispatch_op(op, _("Separate from source"), FLIS_INV_STACK);
 }
 static void on_group_clicked(GtkButton *b, gpointer u) {
 	(void)b; (void)u;

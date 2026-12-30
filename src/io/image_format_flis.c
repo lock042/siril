@@ -78,6 +78,7 @@
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_composite.h"
 #include "core/nde/nde_compositing.h"
+#include "core/nde/nde_duplicate.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_joint.h"
 #include "core/nde/nde_replay.h"
@@ -6759,6 +6760,7 @@ int flis_layer_remove(flis_layer_t *layer) {
                       layer->layer_name ? layer->layer_name : "?");
     /* NDE baseline (phase 2): drop the removed layer's baseline checkpoint. */
     nde_checkpoint_drop(layer->item_id);
+    nde_duplicate_source_gone(layer->item_id);
     flis_undo_purge_layer(layer->item_id);
     flis_layer_free(layer);
     return 0;
@@ -7132,6 +7134,7 @@ int flis_merge_down_layer(flis_layer_t *top) {
         uniq_set_active_layer(com.uniq, idx);
 
     /* Remove the top layer from the stack (flis_layer_free handles its masks) */
+    const gint merged_ids[] = { top->item_id, bottom->item_id };
     com.uniq->layers = g_slist_remove(com.uniq->layers, top);
     flis_layer_free(top);
 
@@ -7152,6 +7155,8 @@ int flis_merge_down_layer(flis_layer_t *top) {
     bottom->item_id = com.uniq->next_item_id++;
     nde_composite_capture_commit(nde_cap, "layer.merge_down", bottom->item_id,
                                  _("Merge down"));
+    for (int i = 0; i < 2; i++)
+        nde_duplicate_source_gone(merged_ids[i]);
 
     g_free(top_name_copy);
     return 0;
@@ -7214,9 +7219,11 @@ int flis_flatten_all(void) {
         flis_layer_t *lay = (flis_layer_t *)l->data;
         flis_undo_purge_layer(lay->item_id);
         com.uniq->layers = g_slist_remove(com.uniq->layers, lay);
+        nde_duplicate_source_gone(lay->item_id);
         flis_layer_free(lay);
     }
     g_slist_free(rest);
+    nde_duplicate_source_gone(base->item_id);
 
     /* Purge base's undo history too */
     flis_undo_purge_layer(base->item_id);
@@ -7309,18 +7316,61 @@ int flis_layer_remove_recorded(flis_layer_t *layer) {
     return rc;
 }
 
-flis_layer_t *flis_layer_duplicate_recorded(const flis_layer_t *src) {
+static flis_layer_t *duplicate_and_record(const flis_layer_t *src, gboolean linked) {
     flis_layer_t *dup = flis_layer_duplicate(src);
-    if (dup) {
-        undo_forget_layer(src->item_id);   /* the copy is explained by its steps */
-        GString *kv = nde_kv_start();
-        nde_kv_add_str(kv, "name", "");
-        nde_kv_add_int(kv, "src_item", src->item_id);
-        nde_capture_structural("layer.duplicate", NDE_SCOPE_DOCUMENT, dup->item_id,
-                               nde_kv_end(kv), _("Duplicate layer"));
-        undo_changed_without(_("Duplicate layer"));
+    if (!dup)
+        return NULL;
+    GString *kv = nde_kv_start();
+    nde_kv_add_str(kv, "name", "");
+    nde_kv_add_int(kv, "src_item", src->item_id);
+    /* What the duplicate is linked to (nde_duplicate.h), with the masks whose
+     * steps the history has */
+    nde_pin_spec pins[3];
+    guint n = 0;
+    if (linked) {
+        pins[n++] = (nde_pin_spec){ "source", src->item_id, nde_history_last_record_for_item(src->item_id) };
+        if (dup->lmask && src->lmask_item_id) {
+            dup->lmask_item_id = com.uniq->next_item_id++;
+            nde_kv_add_int(kv, "lmask", dup->lmask_item_id);
+            pins[n++] = (nde_pin_spec){ "source_lmask", src->lmask_item_id,
+                                        nde_history_last_record_for_item(src->lmask_item_id) };
+        }
+        if (dup->fit->mask && src->pmask_item_id) {
+            dup->pmask_item_id = com.uniq->next_item_id++;
+            nde_kv_add_int(kv, "pmask", dup->pmask_item_id);
+            pins[n++] = (nde_pin_spec){ "source_pmask", src->pmask_item_id,
+                                        nde_history_last_record_for_item(src->pmask_item_id) };
+        }
     }
+    gchar *summary = g_strdup_printf(linked ? _("Duplicate of '%s', linked to it") : _("Duplicate of '%s'"),
+                                     src->layer_name ? src->layer_name : "?");
+    nde_capture_structural_pinned("layer.duplicate", NDE_SCOPE_DOCUMENT, dup->item_id,
+                                  nde_kv_end(kv), summary, pins, n);
+    undo_changed_without(summary);
+    g_free(summary);
     return dup;
+}
+
+flis_layer_t *flis_layer_duplicate_recorded(const flis_layer_t *src) {
+    return duplicate_and_record(src, FALSE);
+}
+
+flis_layer_t *flis_layer_duplicate_linked(const flis_layer_t *src) {
+    return duplicate_and_record(src, TRUE);
+}
+
+int flis_layer_unlink(flis_layer_t *layer) {
+    /* a locked one too: its pixels are safer afterwards */
+    if (!layer || nde_history_edit_refuses_op(_("Separating a layer from its source")))
+        return 1;
+    if (!nde_duplicate_unlink(layer->item_id)) {
+        siril_log_error(_("Layer '%s' is not linked to another one\n"),
+                        layer->layer_name ? layer->layer_name : "?");
+        return 1;
+    }
+    siril_log_message(_("Layer '%s' is separate now: changes of the layer that it was made from no longer change it\n"),
+                      layer->layer_name ? layer->layer_name : "?");
+    return 0;
 }
 
 flis_layer_t *flis_layer_duplicate(const flis_layer_t *src) {

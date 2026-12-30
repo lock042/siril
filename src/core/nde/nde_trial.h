@@ -88,6 +88,28 @@ void nde_trial_settle_canvas(nde_trial *t);
  *  geometry steps applied: take it if it cannot be made from the history. */
 gboolean nde_trial_offer_mask(nde_trial *t, gint item_id, guint rx, guint ry, mask_t *mask);
 
+/** Linked duplicates (nde_duplicate.h).  nde_trial_prepare() has worked out which
+ *  of them start from other pixels in the new history, and made these and what
+ *  their own steps give: it refuses an edit for which one of them cannot be made.
+ *  Once the history is changed, put all that in place. */
+void nde_trial_commit_copies(nde_trial *t);
+/** The duplicate number @i of these, 0 after the last one. */
+gint nde_trial_copy(const nde_trial *t, guint i);
+
+/** Undo and redo put stored pixels back, and only the duplicates have to be
+ *  worked out.  Before one that will make the history @after (taken): NULL if
+ *  no duplicate changes, or with @err if one that has to cannot. */
+nde_trial *nde_trial_of_undo(GPtrArray *after, gchar **err);
+/** When it is done: copy what the source is now into the duplicates.  No step is
+ *  replayed.  FALSE, and nothing is changed, if that is not enough because one
+ *  has own steps now: then nde_trial_prepare() and the rest are needed. */
+gboolean nde_trial_follow_source(nde_trial *t);
+/** Do either of these, on the conductor if steps have to be replayed: the caller,
+ *  which may be the main thread, does not wait for it.  Takes @t, may be NULL. */
+void nde_follow_undo(nde_trial *t);
+/** If it fails, the undo is done already. */
+void nde_trial_separate_copies(const nde_trial *t);
+
 /** The images with steps whose mask is another one now. */
 guint nde_trial_stale_items(const nde_trial *t, gint **items);
 /** Whether the mask @item_id was made again */

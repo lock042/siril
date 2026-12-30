@@ -788,6 +788,14 @@ int flis_canvas_rotate_with_layers(double angle, gint64 *first, gint64 *last);
 int flis_layer_remove_recorded(flis_layer_t *layer);
 flis_layer_t *flis_layer_duplicate_recorded(const flis_layer_t *src);
 
+/** The same, but the duplicate is linked to @src: it is made again when a step
+ *  of @src from before the duplication changes (nde_duplicate.h). */
+flis_layer_t *flis_layer_duplicate_linked(const flis_layer_t *src);
+
+/** Separate a linked duplicate from its source; its pixels stay.  Not
+ *  reversible.  0 if it is done, 1 with a message if @layer is not linked. */
+int flis_layer_unlink(flis_layer_t *layer);
+
 /**
  * flis_canvas_prepare_undo, flis_canvas_conclude_undo:
  *

@@ -101,6 +101,7 @@
 #include "core/command_list.h"
 #include "core/nde/nde_composite.h"
 #include "core/nde/nde_checkpoint.h"
+#include "core/nde/nde_duplicate.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_replay.h"
 #include "filters/asinh.h"
@@ -18988,6 +18989,15 @@ static int duplicate_hook(struct generic_layer_args *args) {
 	return lay && flis_layer_duplicate_recorded(lay) ? 0 : 1;
 }
 
+static int duplicate_linked_hook(struct generic_layer_args *args) {
+	flis_layer_t *lay = flis_layer_get_by_id(args->invalidate_item_id);
+	return lay && flis_layer_duplicate_linked(lay) ? 0 : 1;
+}
+
+static int unlink_hook(struct generic_layer_args *args) {
+	return flis_layer_unlink(flis_layer_get_by_id(args->invalidate_item_id));
+}
+
 static int mergedown_hook(struct generic_layer_args *args) {
 	return changed_without_undo(args, flis_merge_down_layer(flis_layer_get_by_id(args->invalidate_item_id)));
 }
@@ -19032,11 +19042,26 @@ int process_flis_removelayer(int nb) {
 	return lay ? start_flis_layer_job(removelayer_hook, lay->item_id, FLIS_INV_ALL, NULL) : CMD_ARG_ERROR;
 }
 
-/* flis_duplicate <id|"name"> */
+/* flis_duplicate <id|"name"> [-linked] */
 int process_flis_duplicate(int nb) {
+	const gboolean linked = nb > 2 && !g_strcmp0(word[2], "-linked");
+	if (flis_refuse_more_args(nb, linked ? 2 : 1)) return CMD_ARG_ERROR;
+	flis_layer_t *lay = resolve_layer_arg(word[1]);
+	return lay ? start_flis_layer_job(linked ? duplicate_linked_hook : duplicate_hook, lay->item_id,
+	                                  FLIS_INV_ALL, NULL) : CMD_ARG_ERROR;
+}
+
+/* flis_unlink <id|"name"> */
+int process_flis_unlink(int nb) {
 	if (flis_refuse_more_args(nb, 1)) return CMD_ARG_ERROR;
 	flis_layer_t *lay = resolve_layer_arg(word[1]);
-	return lay ? start_flis_layer_job(duplicate_hook, lay->item_id, FLIS_INV_ALL, NULL) : CMD_ARG_ERROR;
+	if (!lay) return CMD_ARG_ERROR;
+	if (!nde_duplicate_linked_to(lay->item_id)) {
+		siril_log_error(_("flis_unlink: layer '%s' is not linked to another one\n"),
+		                lay->layer_name ? lay->layer_name : "?");
+		return CMD_ARG_ERROR;
+	}
+	return start_flis_layer_job(unlink_hook, lay->item_id, FLIS_INV_STACK, NULL);
 }
 
 /* flis_mergedown <id|"name"> */

@@ -32,6 +32,7 @@
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_composite.h"
 #include "core/nde/nde_compositing.h"
+#include "core/nde/nde_duplicate.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_joint.h"
 #include "core/nde/nde_op_class.h"
@@ -140,6 +141,8 @@ static gboolean record_names_a_file(const nde_record *rec) {
  * when it replays.  The chain build decides whether an invalid member is a
  * hard blocker (no output checkpoint) or a barrier restart point. */
 static gchar *member_invalid_reason(const nde_record *rec) {
+	if (nde_duplicate_source(rec))	/* in the chain of a mask */
+		return NULL;
 	if (rec->tier == NDE_TIER_C)
 		return nde_tier_c_refusal(rec, processing_is_replay_conductor(), NULL);
 	/* A composite node's params are read by nde_composite_state_parse rather
@@ -247,6 +250,11 @@ gint nde_mask_host(const GPtrArray *log, gint mask_item) {
 	gint source = 0;
 	for (guint i = 0; log && i < log->len; i++) {
 		const nde_record *rec = g_ptr_array_index(log, i);
+		if (nde_duplicate_source(rec)) {	/* names the masks of its source */
+			if (nde_duplicate_mask_source(rec, mask_item))
+				return rec->target_item_id;
+			continue;
+		}
 		if (rec->target_item_id == mask_item) {
 			const nde_pin *image = nde_record_input(rec, "image");
 			if (image && !source)
@@ -378,7 +386,10 @@ nde_chain *nde_chain_build_excluding(gint item_id, gint64 exclude_record_id) {
 		case NDE_SCOPE_DOCUMENT: {
 			const nde_op_class *cls = nde_op_class_for(rec->op_id);
 			gboolean destructive = cls->traits & NDE_OPT_DESTRUCTIVE;
-			if (destructive && rec->target_item_id == item_id) {
+			if (nde_duplicate_mask_source(rec, item_id)) {
+				/* a mask that begins as a copy of another one */
+				member = TRUE;
+			} else if (destructive && rec->target_item_id == item_id) {
 				if (nde_composite_record_replayable(rec)) {
 					/* A composite node (graph step 7): its inputs are
 					 * pinned and its per-input state recorded, so the
@@ -445,7 +456,7 @@ nde_chain *nde_chain_build_excluding(gint item_id, gint64 exclude_record_id) {
 			g_array_append_val(chain->member_flags, flags);
 			if (chain->records->len == 1 && is_flis) {
 				const op_descriptor *op = op_descriptor_by_id(rec->op_id);
-				of_mask = op && op->mask_hook;
+				of_mask = (op && op->mask_hook) || nde_duplicate_source(rec);
 				if (of_mask)
 					mask_host = nde_mask_host(chain->snapshot, item_id);
 			}
@@ -461,7 +472,7 @@ nde_chain *nde_chain_build_excluding(gint item_id, gint64 exclude_record_id) {
 	if (chain->records->len) {
 		const nde_record *first = g_ptr_array_index(chain->records, 0);
 		const op_descriptor *fop = op_descriptor_by_id(first->op_id);
-		chain->is_mask = fop && fop->mask_hook;
+		chain->is_mask = (fop && fop->mask_hook) || nde_duplicate_source(first);
 		/* An item whose first record is the composite that produced it was
 		 * born of a merge or a flatten.  Like a mask, it has no baseline of
 		 * its own — its origin is the composite's inputs. */
@@ -469,7 +480,7 @@ nde_chain *nde_chain_build_excluding(gint item_id, gint64 exclude_record_id) {
 	}
 	if (chain->is_mask) {
 		const nde_record *first = g_ptr_array_index(chain->records, 0);
-		if (!nde_record_input(first, "image") && !record_names_a_file(first)) {
+		if (!nde_record_input(first, "image") && !record_names_a_file(first) && !nde_duplicate_source(first)) {
 			add_reason(chain, _("record %" G_GINT64_FORMAT " (%s) does not say what this mask was built from — not replayable"),
 			           first->record_id, first->op_id ? first->op_id : "?");
 			chain->first_block = 0;   /* the origin itself: no prefix survives */

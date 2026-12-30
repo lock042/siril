@@ -32,6 +32,7 @@
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_composite.h"
 #include "core/nde/nde_compositing.h"
+#include "core/nde/nde_duplicate.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_joint.h"
 #include "core/nde/nde_op_class.h"
@@ -505,6 +506,29 @@ void nde_canvas_moves(const GPtrArray *log, gint item_id, gint64 after_id,
 			return;
 		if (on)
 			canvas_move(log, i, item_id, state);
+		if (rec->record_id == after_id)
+			on = TRUE;
+	}
+}
+
+void nde_canvas_moves_unplaced(const GPtrArray *log, gint item_id, gint64 after_id, nde_state *state) {
+	gboolean on = FALSE;
+	for (guint i = 0; log && i < log->len; i++) {
+		const nde_record *rec = g_ptr_array_index(log, i);
+		if (on && is_canvas_record(rec)) {
+			GHashTable *kv = nde_kv_parse(rec->params);
+			gint64 moved = 0, dx = 0, dy = 0;
+			if (list_has_item(g_hash_table_lookup(kv, "placed"), item_id)) {
+				;
+			} else if (strcmp(rec->op_id, "canvas.move_layer")) {
+				canvas_move(log, i, -1, state);
+			} else if (nde_kv_get_int(kv, "layer", &moved) && moved == item_id
+					&& nde_kv_get_int(kv, "dx", &dx) && nde_kv_get_int(kv, "dy", &dy)) {
+				state->pos_x += (gint)dx;
+				state->pos_y += (gint)dy;
+			}
+			g_hash_table_unref(kv);
+		}
 		if (rec->record_id == after_id)
 			on = TRUE;
 	}
@@ -1316,6 +1340,29 @@ static gint64 last_pixel_step_before(const GPtrArray *log, gint item_id, const n
 	return id;
 }
 
+/* The mask that the duplicated layer had at the step @rec, the first one of the
+ * mask of the duplicate */
+static fits *duplicated_mask(const nde_record *rec, gint mask_item, gchar **err) {
+	nde_chain *chain = nde_chain_build(nde_duplicate_mask_source(rec, mask_item)->item_id);
+	guint upto = 0;
+	for (guint i = 0; chain->snapshot && i < chain->snapshot->len && upto < chain->records->len; i++) {
+		const nde_record *r = g_ptr_array_index(chain->snapshot, i);
+		if (r->record_id == rec->record_id)
+			break;
+		if (r == g_ptr_array_index(chain->records, upto))
+			upto++;
+	}
+	gboolean possible = chain->is_mask && upto > 0 && upto <= chain->first_block;
+	for (guint i = 0; possible && i < upto; i++)
+		possible = !(g_array_index(chain->member_flags, guint8, i) & NDE_CHAIN_MEMBER_BARRIER);
+	fits *out = possible ? nde_mask_chain_replay(chain, upto, err) : NULL;
+	if (!out && !*err)
+		*err = g_strdup(chain->reasons->len ? g_ptr_array_index(chain->reasons, 0)
+		                                    : _("the steps of the mask do not give it"));
+	nde_chain_free(chain);
+	return out;
+}
+
 fits *nde_mask_chain_replay(const nde_chain *chain, guint upto, gchar **err) {
 	g_return_val_if_fail(chain->records->len > 0, NULL);
 	fits *scratch = NULL;
@@ -1331,6 +1378,12 @@ fits *nde_mask_chain_replay(const nde_chain *chain, guint upto, gchar **err) {
 		if (!processing_should_continue()) {
 			*err = g_strdup(_("cancelled"));
 			goto fail;
+		}
+		if (nde_duplicate_source(rec)) {	/* the first one */
+			scratch = duplicated_mask(rec, chain->item_id, err);
+			if (!scratch)
+				return NULL;
+			continue;
 		}
 		/* EVERY record that reads the image reads it AT ITS OWN recorded
 		 * point.  Only the first record's pin used to be resolved, so a mask

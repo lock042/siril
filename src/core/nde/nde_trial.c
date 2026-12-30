@@ -21,16 +21,19 @@
 /* The history that an edit is going to make: see nde_trial.h. */
 
 #include <math.h>
+#include <string.h>
 
 #include "core/gui_iface.h"
 #include "core/masks.h"
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_composite.h"
 #include "core/nde/nde_compositing.h"
+#include "core/nde/nde_duplicate.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_joint.h"
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_replay_internal.h"
+#include "core/nde/nde_snapstore.h"
 #include "core/nde/nde_trial.h"
 #include "core/op_descriptor.h"
 #include "core/op_descriptors.h"
@@ -57,6 +60,15 @@ struct live_mask {
 	gboolean installed;
 };
 
+/* A linked duplicate whose starting state is another one now */
+struct remade {
+	gint       item_id;
+	gint64     record_id;    /* its duplication */
+	gboolean   geometry;     /* the size or the place of the source changed */
+	gboolean   live;         /* it is a layer, not one that was merged */
+	nde_state *result;       /* its new pixels */
+};
+
 struct nde_trial {
 	gint        item_id;
 	struct history before, after;
@@ -64,6 +76,10 @@ struct nde_trial {
 	GArray     *live;       /* struct live_mask */
 	GHashTable *made;       /* checksum of a mask in @after -> guint64* state */
 	GArray     *stale_items;    /* gint */
+	GArray     *copies;         /* struct remade, in the order of the history */
+	GHashTable *starts;         /* what the copies start from: item_id -> nde_start* */
+	gboolean    preparing;
+	gboolean    is_undo;        /* the duplicates only, see nde_trial_of_undo() */
 	gboolean    image_is_canvas;    /* before the edit, see lone_image() */
 };
 
@@ -107,16 +123,39 @@ static const flis_layer_t *lone_image(void) {
 			&& lay->fit->ry == com.uniq->canvas_h ? lay : NULL;
 }
 
-nde_trial *nde_trial_new(gint item_id) {
+static void start_free(gpointer p) {
+	nde_start *start = p;
+	nde_snap_unref(start->snap);
+	nde_state_free(start->state);
+	g_free(start);
+}
+
+static nde_trial *trial_new(gint item_id, GPtrArray *after) {
 	nde_trial *t = g_new0(nde_trial, 1);
 	t->item_id = item_id;
 	history_take(&t->before, nde_history_snapshot(NULL));
-	history_take(&t->after, nde_history_snapshot(NULL));
+	history_take(&t->after, after);
+	t->copies = g_array_new(FALSE, TRUE, sizeof(struct remade));
+	t->starts = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, start_free);
 	t->live = g_array_new(FALSE, TRUE, sizeof(struct live_mask));
 	t->made = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	t->stale_items = g_array_new(FALSE, FALSE, sizeof(gint));
 	t->image_is_canvas = lone_image() != NULL;
 	return t;
+}
+
+nde_trial *nde_trial_new(gint item_id) {
+	return trial_new(item_id, nde_history_snapshot(NULL));
+}
+
+static struct remade *copy_at(const nde_trial *t, guint i) {
+	return &g_array_index(t->copies, struct remade, i);
+}
+
+/* Make the calling thread see one of the histories, NULL: the real one again */
+static void see(struct history *h) {
+	nde_history_overlay(h ? h->log : NULL);
+	nde_checkpoint_overlay_baselines(h && current && h == &current->after ? current->starts : NULL);
 }
 
 static void mask_fits_free(fits *mask) {
@@ -136,6 +175,10 @@ void nde_trial_free(nde_trial *t) {
 		mask_fits_free(g_array_index(t->live, struct live_mask, i).mask);
 	g_array_unref(t->live);
 	g_array_unref(t->stale_items);
+	for (guint i = 0; i < t->copies->len; i++)
+		nde_state_free(copy_at(t, i)->result);
+	g_array_unref(t->copies);
+	g_hash_table_destroy(t->starts);
 	g_hash_table_destroy(t->made);
 	history_free(&t->before);
 	history_free(&t->after);
@@ -180,17 +223,17 @@ void nde_trial_is_done(nde_trial *t, const GArray *inserted) {
 }
 
 void nde_trial_enter(nde_trial *t) {
-	nde_history_overlay(t->after.log);
+	see(&t->after);
 }
 
 void nde_trial_leave(nde_trial *t) {
 	(void)t;
 	if (nde_history_is_overlaid())
-		nde_history_overlay(NULL);
+		see(NULL);
 }
 
 gboolean nde_trial_may_deposit(gint item_id) {
-	return !nde_history_is_overlaid() || (current && current->item_id == item_id);
+	return !nde_history_is_overlaid() || (current && current->item_id == item_id && !current->preparing);
 }
 
 /* ---- what a value depends on --------------------------------------------- */
@@ -212,6 +255,18 @@ static const gchar *remember(struct history *h, gchar *key, GString *s) {
 	g_string_free(s, TRUE);
 	g_hash_table_insert(h->known, key, sum);
 	return sum;
+}
+
+/* The step that made @item_id if it is a linked duplicate, NULL if not */
+static const nde_record *link_of(const struct history *h, gint item_id, guint *where) {
+	for (guint i = 0; i < h->log->len; i++) {
+		const nde_record *rec = record_at(h, i);
+		if (rec->target_item_id == item_id && nde_duplicate_source(rec)) {
+			*where = i;
+			return rec;
+		}
+	}
+	return NULL;
 }
 
 /* Everything that the step number @i depends on, except the image itself */
@@ -258,6 +313,10 @@ static const gchar *image_sum(struct history *h, gint item_id, guint before) {
 		return sum;
 	GString *s = g_string_new(NULL);
 	g_string_append_printf(s, "%d\n", item_id);
+	guint where;
+	const nde_record *link = link_of(h, item_id, &where);
+	if (link)
+		g_string_append_printf(s, "copy of %s\n", image_sum(h, nde_duplicate_source(link)->item_id, where));
 	for (guint i = 0; i < before; i++) {
 		const nde_record *rec = record_at(h, i);
 		if (!nde_record_is_pixel_step_of(rec, item_id, is_flis))
@@ -279,6 +338,10 @@ static const gchar *geometry_sum(struct history *h, gint item_id, guint before) 
 	if (sum)
 		return sum;
 	GString *s = g_string_new(NULL);
+	guint where;
+	const nde_record *link = link_of(h, item_id, &where);
+	if (link)
+		g_string_append_printf(s, "copy of %s\n", geometry_sum(h, nde_duplicate_source(link)->item_id, where));
 	for (guint i = 0; i < before; i++)
 		if (nde_record_is_geometry_of(record_at(h, i), item_id))
 			add_step(h, s, i);
@@ -318,6 +381,9 @@ static const gchar *mask_sum(struct history *h, gint mask_item, guint before) {
 			const nde_pin *image = nde_record_input(rec, "image");
 			if (image)
 				g_string_append_printf(s, "from %s\n", image_sum(h, image->item_id, i));
+		} else if (nde_duplicate_mask_source(rec, mask_item)) {
+			exists = TRUE;
+			g_string_append_printf(s, "copy of %s\n", mask_sum(h, nde_duplicate_mask_source(rec, mask_item)->item_id, i));
 		} else if (exists && host && nde_record_is_geometry_of(rec, host)) {
 			add_step(h, s, i);
 		}
@@ -330,7 +396,7 @@ static const gchar *mask_sum(struct history *h, gint mask_item, guint before) {
 /* The mask before the step number @before, from its steps in the history @h, as
  * an image; NULL with @err. */
 static fits *make_mask(struct history *h, gint mask_item, guint before, gchar **err) {
-	nde_history_overlay(h->log);
+	see(h);
 	nde_chain *chain = nde_chain_build(mask_item);
 	guint upto = 0;
 	for (guint i = 0; i < before && upto < chain->records->len; i++)
@@ -350,7 +416,7 @@ static fits *make_mask(struct history *h, gint mask_item, guint before, gchar **
 		*err = g_strdup(chain->reasons->len ? g_ptr_array_index(chain->reasons, 0)
 		                                    : _("the steps of the mask do not give it"));
 	nde_chain_free(chain);
-	nde_history_overlay(NULL);
+	see(NULL);
 	return out;
 }
 
@@ -573,9 +639,9 @@ static gboolean prepare_other(nde_trial *t, gint item_id, const char *name, gcha
 	gboolean common = FALSE;
 	if (item_id == t->item_id || same_steps(t, item_id, 0, &common) || !common)
 		return TRUE;
-	nde_history_overlay(t->after.log);
+	see(&t->after);
 	nde_chain *chain = nde_chain_build(item_id);
-	nde_history_overlay(NULL);
+	see(NULL);
 	const gboolean possible = nde_chain_recompute_start(chain) >= 0;
 	if (!possible)
 		*err = g_strdup_printf(_("layer '%s' depends on this step, and it cannot be calculated again: %s"),
@@ -586,14 +652,160 @@ static gboolean prepare_other(nde_trial *t, gint item_id, const char *name, gcha
 	return possible;
 }
 
-gboolean nde_trial_prepare(nde_trial *t, gchar **err) {
-	current = t;
-	t->holds = TRUE;
-	nde_mask_states_hold(TRUE);
+/* ---- linked duplicates --------------------------------------------------- */
+
+static gboolean will_be_remade(const nde_trial *t, gint item_id) {
+	for (guint i = 0; i < t->copies->len; i++)
+		if (copy_at(t, i)->item_id == item_id)
+			return TRUE;
+	return FALSE;
+}
+
+/* Find the linked duplicates that have to start from other pixels, and see
+ * whether their own steps can be replayed on them: all of these, a stored
+ * result would not have the change.  @locks: a locked one is refused too. */
+static gboolean find_copies(nde_trial *t, gboolean locks, gchar **err) {
+	for (guint i = 0; i < t->after.log->len; i++) {
+		const nde_record *rec = record_at(&t->after, i);
+		const nde_pin *source = nde_duplicate_source(rec);
+		const gint was = source ? position_of(&t->before, rec->record_id) : -1;
+		if (was < 0 || !strcmp(image_sum(&t->before, source->item_id, was), image_sum(&t->after, source->item_id, i)))
+			continue;
+		const flis_layer_t *lay = flis_layer_get_by_id(rec->target_item_id);
+		if (!lay && !nde_item_is_retained_input(rec->target_item_id))
+			continue;   /* it was removed */
+		const char *name = lay && lay->layer_name ? lay->layer_name : "?";
+		if (locks && lay && lay->locked) {
+			*err = g_strdup_printf(_("layer '%s' is a linked duplicate and would change, but it is locked"), name);
+			return FALSE;
+		}
+		see(&t->after);
+		nde_chain *chain = nde_chain_build(rec->target_item_id);
+		see(NULL);
+		const gboolean possible = !chain->records->len || chain->replayable;
+		if (!possible)
+			*err = g_strdup_printf(_("layer '%s' is a linked duplicate and would change, but its own steps cannot be "
+			                         "calculated again: %s"), name,
+			                       chain->reasons->len ? (const char *)g_ptr_array_index(chain->reasons, 0) :
+			                       _("one of them is opaque"));
+		nde_chain_free(chain);
+		if (!possible)
+			return FALSE;
+		const struct remade copy = { .item_id = rec->target_item_id, .record_id = rec->record_id, .live = lay != NULL,
+			.geometry = strcmp(geometry_sum(&t->before, source->item_id, was), geometry_sum(&t->after, source->item_id, i)) };
+		g_array_append_val(t->copies, copy);
+	}
+	return TRUE;
+}
+
+static gboolean copy_failed(gint item_id, gchar *why, gchar **err) {
+	const flis_layer_t *lay = flis_layer_get_by_id(item_id);
+	*err = g_strdup_printf(_("the linked duplicate '%s' cannot be made again: %s"),
+	                       lay && lay->layer_name ? lay->layer_name : "?", why ? why : "?");
+	g_free(why);
+	return FALSE;
+}
+
+/* The state that the duplicate made by @rec starts from in the new history */
+static gboolean prepare_start(nde_trial *t, const nde_record *rec, gchar **err) {
+	const struct remade *copy = NULL;
+	for (guint i = 0; i < t->copies->len && !copy; i++)
+		if (copy_at(t, i)->record_id == rec->record_id)
+			copy = copy_at(t, i);
+	if (!copy)
+		return TRUE;
+	gchar *why = NULL;
+	see(&t->after);
+	/* without its geometry steps the source is where its own start was */
+	nde_replay_set_joint_reanchor(copy->geometry);
+	nde_state *start = nde_replay_resolve_before(nde_duplicate_source(rec)->item_id, rec->record_id, &why);
+	nde_replay_set_joint_reanchor(FALSE);
+	see(NULL);
+	if (!start)
+		return copy_failed(copy->item_id, why, err);
+	if (start->pix->mask) {
+		free_mask(start->pix->mask);
+		start->pix->mask = NULL;
+		start->pix->mask_active = FALSE;
+	}
+	if (start->has_pos)
+		nde_canvas_moves_unplaced(t->after.log, copy->item_id, rec->record_id, start);
+	else
+		start->has_pos = nde_checkpoint_baseline_position(copy->item_id, &start->pos_x, &start->pos_y);
+	nde_start *value = g_new0(nde_start, 1);
+	value->state = start;
+	/* one without own steps is what it starts from, nothing has to be stored */
+	if (nde_checkpoint_baseline_exists(copy->item_id)) {
+		value->snap = nde_snap_create_shared(start, NDE_SNAP_PIN);
+		g_clear_pointer(&value->state, nde_state_free);
+		if (!value->snap) {
+			g_free(value);
+			return copy_failed(copy->item_id, g_strdup(_("it could not be stored, is there space in the swap folder?")), err);
+		}
+	}
+	g_hash_table_insert(t->starts, GINT_TO_POINTER(copy->item_id), value);
+	return TRUE;
+}
+
+/* The new pixels of a duplicate; the last thing that needs the starting states */
+static gboolean prepare_result(nde_trial *t, struct remade *copy, gchar **err) {
+	if (!copy->live)
+		return TRUE;
+	gchar *why = NULL;
+	see(&t->after);
+	nde_chain *chain = nde_chain_build(copy->item_id);
+	nde_start *value = g_hash_table_lookup(t->starts, GINT_TO_POINTER(copy->item_id));
+	nde_state *start = value->snap ? nde_checkpoint_baseline_get(copy->item_id) : g_steal_pointer(&value->state);
+	if (!value->snap)
+		g_hash_table_remove(t->starts, GINT_TO_POINTER(copy->item_id));
+	if (chain->records->len) {
+		nde_replay_set_joint_reanchor(copy->geometry);
+		nde_replay_arm_position(start, chain, 0);
+		nde_replay_set_joint_reanchor(FALSE);
+	} else if (start) {
+		start->has_pos = start->has_pos && copy->geometry;
+	}
+	if (start) {
+		copy->result = nde_replay_apply_records(start, chain, 0, chain->records->len, &why);
+		nde_replay_settle_position(copy->result, chain, chain->records->len, 0);
+	}
+	nde_chain_free(chain);
+	see(NULL);
+	return copy->result || copy_failed(copy->item_id, why, err);
+}
+
+void nde_trial_commit_copies(nde_trial *t) {
+	GHashTableIter it;
+	gpointer item, value;
+	g_hash_table_iter_init(&it, t->starts);
+	while (g_hash_table_iter_next(&it, &item, &value))
+		if (((nde_start *)value)->snap)
+			nde_checkpoint_baseline_replace(g_steal_pointer(&((nde_start *)value)->snap), GPOINTER_TO_INT(item));
+	g_hash_table_remove_all(t->starts);
+	for (guint i = 0; i < t->copies->len; i++) {
+		struct remade *copy = copy_at(t, i);
+		nde_snapstore_invalidate_from(copy->item_id, 0);
+		if (copy->result && !nde_commit_result(copy->item_id, g_steal_pointer(&copy->result)))
+			copy->live = FALSE;
+	}
+}
+
+gint nde_trial_copy(const nde_trial *t, guint i) {
+	return i < t->copies->len ? copy_at(t, i)->item_id : 0;
+}
+
+static gboolean prepare(nde_trial *t, gchar **err) {
+	/* what cannot be done at all first, before anything is calculated */
+	if (!t->is_undo && !find_copies(t, FALSE, err))
+		return FALSE;
 	/* in this order, because the mask of a step can depend on those of the
 	 * steps before it */
 	for (guint i = 0; i < t->after.log->len; i++) {
 		nde_record *rec = record_at(&t->after, i);
+		if (nde_duplicate_source(rec) && !prepare_start(t, rec, err))
+			return FALSE;
+		if (t->is_undo && !will_be_remade(t, rec->target_item_id))
+			continue;
 		for (guint k = 0; rec->inputs && k < rec->inputs->len; k++) {
 			nde_pin *pin = g_ptr_array_index(rec->inputs, k);
 			if (nde_pin_is_mask(pin) && !prepare_use(t, i, pin, err))
@@ -606,15 +818,221 @@ gboolean nde_trial_prepare(nde_trial *t, gchar **err) {
 		ok = prepare_live(t, NDE_ITEM_IMAGE, gfit, NDE_ITEM_PLAIN_MASK, NULL, err);
 	for (GSList *l = layers; l && ok; l = l->next) {
 		flis_layer_t *lay = l->data;
-		if (!lay->fit)
+		guint where;
+		/* the undone step has its own masks */
+		if (!lay->fit || (t->is_undo && !link_of(&t->after, lay->item_id, &where)))
 			continue;
 		if (lay->fit->mask && lay->fit->mask->data)
 			ok = prepare_live(t, lay->item_id, lay->fit, lay->pmask_item_id, NULL, err);
 		if (ok && lay->lmask && lay->lmask->data)
 			ok = prepare_live(t, lay->item_id, lay->fit, lay->lmask_item_id, lay->lmask, err);
-		ok = ok && prepare_other(t, lay->item_id, lay->layer_name, err);
+		ok = ok && (t->is_undo || prepare_other(t, lay->item_id, lay->layer_name, err));
 	}
+	for (guint i = 0; i < t->copies->len && ok; i++)
+		ok = prepare_result(t, copy_at(t, i), err);
 	return ok;
+}
+
+gboolean nde_trial_prepare(nde_trial *t, gchar **err) {
+	current = t;
+	t->holds = TRUE;
+	nde_mask_states_hold(TRUE);
+	t->preparing = TRUE;
+	const gboolean ok = prepare(t, err);
+	t->preparing = FALSE;
+	return ok;
+}
+
+/* ---- linked duplicates after undo and redo ------------------------------- */
+
+static fits *layer_fit(const flis_layer_t *lay) {
+	return lay ? lay->fit : NULL;
+}
+
+/* Does the undo change the mask that the duplicate @lay made by the step number
+ * @i of the new history has from its source? */
+static gboolean mask_changes(nde_trial *t, guint i, const flis_layer_t *lay, gboolean lmask) {
+	const nde_record *rec = record_at(&t->after, i);
+	const guint was = position_of(&t->before, rec->record_id);
+	const gint mask_item = nde_duplicate_mask_item(rec, lmask);
+	const nde_pin *source = nde_duplicate_mask_source(rec, mask_item);
+	const gboolean has = lmask ? lay->lmask != NULL : lay->fit->mask != NULL;
+	if (!source)
+		return FALSE;
+	/* it can have been removed from the duplicate */
+	if (!has && last_step_of(&t->before, source->item_id, was))
+		return FALSE;
+	return strcmp(mask_sum(&t->before, source->item_id, was), mask_sum(&t->after, source->item_id, i)) != 0;
+}
+
+nde_trial *nde_trial_of_undo(GPtrArray *after, gchar **err) {
+	gboolean linked = FALSE;
+	for (guint i = 0; after && i < after->len && !linked; i++)
+		linked = nde_duplicate_source(g_ptr_array_index(after, i)) != NULL;
+	if (!linked) {
+		if (after)
+			g_ptr_array_unref(after);
+		return NULL;
+	}
+	nde_trial *t = trial_new(0, after);
+	t->is_undo = TRUE;
+	gboolean ok = find_copies(t, TRUE, err);
+	gboolean changes = t->copies->len > 0;
+	for (guint i = 0; i < t->after.log->len && ok; i++) {
+		const nde_record *rec = record_at(&t->after, i);
+		const flis_layer_t *lay = nde_duplicate_source(rec) ? flis_layer_get_by_id(rec->target_item_id) : NULL;
+		if (!layer_fit(lay) || (!mask_changes(t, i, lay, TRUE) && !mask_changes(t, i, lay, FALSE)))
+			continue;
+		changes = TRUE;
+		if (lay->locked) {
+			*err = g_strdup_printf(_("layer '%s' is a linked duplicate and would change, but it is locked"),
+			                       lay->layer_name ? lay->layer_name : "?");
+			ok = FALSE;
+		}
+	}
+	if (ok && changes)
+		return t;
+	nde_trial_free(t);
+	return NULL;
+}
+
+/* Is the duplicate made by the step number @i what its source is now?  Yes if
+ * the undo went back over all that both got since. */
+static gboolean is_like_source(nde_trial *t, guint i) {
+	const gboolean is_flis = is_current_image_flis();
+	const nde_record *link = record_at(&t->after, i);
+	const gint copy = link->target_item_id, source = nde_duplicate_source(link)->item_id;
+	const flis_layer_t *lay = flis_layer_get_by_id(copy), *src = flis_layer_get_by_id(source);
+	if (!layer_fit(lay) || !layer_fit(src))
+		return FALSE;
+	const gint masks[] = { src->lmask_item_id, src->pmask_item_id, lay->lmask_item_id, lay->pmask_item_id };
+	for (guint k = i + 1; k < t->after.log->len; k++) {
+		const nde_record *rec = record_at(&t->after, k);
+		if (nde_record_is_pixel_step_of(rec, copy, is_flis) || nde_record_is_pixel_step_of(rec, source, is_flis))
+			return FALSE;
+		for (guint m = 0; m < G_N_ELEMENTS(masks); m++)
+			if (masks[m] && rec->target_item_id == masks[m])
+				return FALSE;
+	}
+	return TRUE;
+}
+
+static mask_t *mask_copied(const fits *fit) {
+	mask_t *m = fit->mask ? calloc(1, sizeof(mask_t)) : NULL;
+	const size_t n = m ? (size_t)fit->rx * fit->ry * (fit->mask->bitpix / 8) : 0;
+	if (!m || !(m->data = malloc(n))) {
+		free(m);
+		return NULL;
+	}
+	m->bitpix = fit->mask->bitpix;
+	memcpy(m->data, fit->mask->data, n);
+	return m;
+}
+
+static layermask_t *lmask_copied(const layermask_t *from) {
+	layermask_t *m = from ? calloc(1, sizeof(layermask_t)) : NULL;
+	if (!m)
+		return NULL;
+	*m = *from;
+	const size_t n = m->w * m->h * (m->bitpix / 8);
+	m->data = malloc(n);
+	if (!m->data) {
+		free(m);
+		return NULL;
+	}
+	memcpy(m->data, from->data, n);
+	return m;
+}
+
+/* The pixels of the layer @src for @copy, which has no steps of its own now */
+static gboolean copy_pixels(const flis_layer_t *src, const struct remade *copy) {
+	nde_state *state = nde_state_new(calloc(1, sizeof(fits)));
+	if (!state)
+		return FALSE;
+	g_rw_lock_reader_lock(&src->fit->rwlock);
+	const int ret = copyfits(src->fit, state->pix, CP_ALLOC | CP_COPYA | CP_FORMAT, -1);
+	if (!ret)
+		copy_fits_metadata(src->fit, state->pix);
+	g_rw_lock_reader_unlock(&src->fit->rwlock);
+	if (ret) {
+		nde_state_free(state);
+		return FALSE;
+	}
+	/* where the duplicate is: only the geometry of its source moves it */
+	const flis_layer_t *lay = flis_layer_get_by_id(copy->item_id);
+	state->has_pos = TRUE;
+	state->pos_x = copy->geometry ? src->position_x : lay->position_x;
+	state->pos_y = copy->geometry ? src->position_y : lay->position_y;
+	/* for the steps that redo brings back */
+	if (nde_checkpoint_baseline_exists(copy->item_id))
+		nde_checkpoint_baseline_replace_by(state, copy->item_id);
+	nde_snapstore_invalidate_from(copy->item_id, 0);
+	return nde_commit_result(copy->item_id, state);
+}
+
+static void copy_masks(nde_trial *t, guint i) {
+	const nde_record *rec = record_at(&t->after, i);
+	flis_layer_t *lay = flis_layer_get_by_id(rec->target_item_id);
+	const flis_layer_t *src = flis_layer_get_by_id(nde_duplicate_source(rec)->item_id);
+	if (mask_changes(t, i, lay, TRUE)) {
+		layermask_t *m = lmask_copied(src->lmask);
+		flis_stack_writer_lock();
+		layermask_t *old = lay->lmask;
+		lay->lmask = m;
+		lay->lmask_item_id = m ? nde_duplicate_mask_item(rec, TRUE) : 0;
+		flis_stack_writer_unlock();
+		layermask_free_deferred(old);
+	}
+	if (mask_changes(t, i, lay, FALSE)) {
+		mask_t *m = mask_copied(src->fit);
+		const gboolean quiesced = nde_commit_lock(lay->fit);
+		mask_t *old = lay->fit->mask;
+		lay->fit->mask = m;
+		lay->fit->mask_active = m && src->fit->mask_active;
+		lay->pmask_item_id = m ? nde_duplicate_mask_item(rec, FALSE) : 0;
+		nde_commit_unlock(lay->fit, quiesced);
+		if (old)
+			free_mask(old);
+		gui_iface.on_mask_state_changed();
+	}
+}
+
+gboolean nde_trial_follow_source(nde_trial *t) {
+	for (guint pass = 0; pass < 2; pass++) {
+		guint k = 0;
+		for (guint i = 0; i < t->after.log->len; i++) {
+			const nde_record *rec = record_at(&t->after, i);
+			if (!nde_duplicate_source(rec))
+				continue;
+			const struct remade *copy = k < t->copies->len && copy_at(t, k)->record_id == rec->record_id ?
+					copy_at(t, k++) : NULL;
+			const flis_layer_t *lay = flis_layer_get_by_id(rec->target_item_id);
+			if (!copy && (!layer_fit(lay) || (!mask_changes(t, i, lay, TRUE) && !mask_changes(t, i, lay, FALSE))))
+				continue;
+			if (!pass) {
+				if (!is_like_source(t, i))
+					return FALSE;
+				continue;
+			}
+			current = t;
+			const flis_layer_t *src = flis_layer_get_by_id(nde_duplicate_source(rec)->item_id);
+			if (copy && !copy_pixels(src, copy))
+				siril_log_error(_("There is not enough memory to make the linked duplicate '%s' again\n"),
+				                lay->layer_name ? lay->layer_name : "?");
+			copy_masks(t, i);
+		}
+	}
+	gui_iface.flis_invalidate_composite();
+	return TRUE;
+}
+
+void nde_trial_separate_copies(const nde_trial *t) {
+	for (guint i = 0; i < t->copies->len; i++) {
+		const flis_layer_t *lay = flis_layer_get_by_id(copy_at(t, i)->item_id);
+		nde_duplicate_unlink(copy_at(t, i)->item_id);
+		siril_log_warning(_("The linked duplicate '%s' could not follow its source: it stays as it is, and is separate now\n"),
+		                  lay && lay->layer_name ? lay->layer_name : "?");
+	}
 }
 
 void nde_trial_update_chain(const nde_trial *t, nde_chain *chain) {

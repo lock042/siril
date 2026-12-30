@@ -48,8 +48,10 @@
 #include "core/nde/nde_snapstore.h"
 #include "core/nde/nde_state.h"
 #include "core/pixel_hash.h"
+#include "core/proto.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
+#include "io/image_format_fits.h"
 #include "io/image_format_flis.h"
 
 /* ======================================================================= */
@@ -132,6 +134,22 @@ static struct nde_checkpoints *tables_ensure_locked(void) {
 static nde_snap *baseline_locked(gint item_id) {
 	struct nde_checkpoints *t = tables_locked();
 	return t ? g_hash_table_lookup(t->baselines, GINT_TO_POINTER(item_id)) : NULL;
+}
+
+/* What an edit is going to replace baselines by, seen by its thread only */
+static GHashTable *trial_starts;
+static GThread *trial_thread;
+
+void nde_checkpoint_overlay_baselines(GHashTable *starts) {
+	g_mutex_lock(&cp_mutex);
+	trial_starts = starts;
+	trial_thread = starts ? g_thread_self() : NULL;
+	g_mutex_unlock(&cp_mutex);
+}
+
+static const nde_start *trial_start_locked(gint item_id) {
+	return trial_starts && trial_thread == g_thread_self() ?
+			g_hash_table_lookup(trial_starts, GINT_TO_POINTER(item_id)) : NULL;
 }
 
 static nde_snap *output_locked(gint64 record_id) {
@@ -367,16 +385,9 @@ void nde_checkpoint_place_item(gint item_id, gint pos_x, gint pos_y) {
 	g_ptr_array_unref(snaps);
 }
 
-void nde_checkpoint_baseline_adopt(const nde_state *src, gint item_id) {
-	if (!src || !src->pix)
-		return;
-	nde_snap *s = nde_snap_create_as(src, NDE_SNAP_PIN);   /* outside the lock */
-	if (!s) {
-		baseline_failed(item_id);
-		return;
-	}
+void nde_checkpoint_baseline_replace(nde_snap *s, gint item_id) {
 	nde_snap_set_tag(s, item_id, 0, TRUE);
-	nde_snap *old = s;   /* dropped again if there is no image to keep it */
+	nde_snap *old = s;   /* dropped if there is no image to keep it */
 	g_mutex_lock(&cp_mutex);
 	struct nde_checkpoints *t = tables_ensure_locked();
 	if (t) {
@@ -385,17 +396,55 @@ void nde_checkpoint_baseline_adopt(const nde_state *src, gint item_id) {
 		g_hash_table_remove(t->lost_baselines, GINT_TO_POINTER(item_id));
 	}
 	g_mutex_unlock(&cp_mutex);
-	nde_snap_unref(old);   /* on-disk baseline is authoritative on load */
+	nde_snap_unref(old);
+}
+
+void nde_checkpoint_baseline_replace_by(const nde_state *src, gint item_id) {
+	nde_snap *s = nde_snap_create_shared(src, NDE_SNAP_PIN);
+	if (!s) {
+		baseline_failed(item_id);
+		return;
+	}
+	nde_snap_set_keywords_known(s);
+	nde_checkpoint_baseline_replace(s, item_id);
+}
+
+void nde_checkpoint_baseline_adopt(const nde_state *src, gint item_id) {
+	if (!src || !src->pix)
+		return;
+	nde_snap *s = nde_snap_create_as(src, NDE_SNAP_PIN);   /* outside the lock */
+	if (!s) {
+		baseline_failed(item_id);
+		return;
+	}
+	nde_checkpoint_baseline_replace(s, item_id);   /* on-disk baseline is authoritative on load */
+}
+
+/* A copy of the pixels and of the header */
+static nde_state *state_copy(const nde_state *src) {
+	nde_state *out = nde_state_new(calloc(1, sizeof(fits)));
+	if (!out)
+		return NULL;
+	if (copyfits(src->pix, out->pix, CP_ALLOC | CP_COPYA | CP_FORMAT, -1)) {
+		nde_state_free(out);
+		return NULL;
+	}
+	copy_fits_metadata(src->pix, out->pix);
+	out->pos_x = src->pos_x;
+	out->pos_y = src->pos_y;
+	out->has_pos = src->has_pos;
+	return out;
 }
 
 nde_state *nde_checkpoint_baseline_get(gint item_id) {
 	g_mutex_lock(&cp_mutex);
-	nde_snap *s = baseline_locked(item_id);
+	const nde_start *trial = trial_start_locked(item_id);
+	nde_snap *s = trial ? trial->snap : baseline_locked(item_id);
 	if (s)
 		nde_snap_ref(s);   /* atomic — no snapstore lock */
 	g_mutex_unlock(&cp_mutex);
 	if (!s)
-		return NULL;
+		return trial ? state_copy(trial->state) : NULL;
 	nde_state *out = nde_snap_read(s);   /* I/O outside the lock */
 	nde_snap_unref(s);
 	return out;
@@ -407,8 +456,15 @@ nde_state *nde_checkpoint_baseline_get(gint item_id) {
  * value, not a second thing to keep in step with it. */
 gboolean nde_checkpoint_baseline_position(gint item_id, gint *pos_x, gint *pos_y) {
 	g_mutex_lock(&cp_mutex);
-	nde_snap *s = baseline_locked(item_id);
-	gboolean has = s && nde_snap_position(s, pos_x, pos_y);
+	const nde_start *trial = trial_start_locked(item_id);
+	nde_snap *s = trial ? trial->snap : baseline_locked(item_id);
+	gboolean has = s ? nde_snap_position(s, pos_x, pos_y) : trial && trial->state->has_pos;
+	if (has && !s) {
+		if (pos_x)
+			*pos_x = trial->state->pos_x;
+		if (pos_y)
+			*pos_y = trial->state->pos_y;
+	}
 	g_mutex_unlock(&cp_mutex);
 	return has;
 }
@@ -419,7 +475,7 @@ gboolean nde_checkpoint_baseline_has_position(gint item_id) {
 
 gboolean nde_checkpoint_baseline_exists(gint item_id) {
 	g_mutex_lock(&cp_mutex);
-	gboolean e = baseline_locked(item_id) != NULL;
+	gboolean e = trial_start_locked(item_id) || baseline_locked(item_id);
 	g_mutex_unlock(&cp_mutex);
 	return e;
 }

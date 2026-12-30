@@ -379,6 +379,9 @@ nde_graph *nde_graph_build(void) {
 			 * self-loop on every mask-creation step. */
 			if (pin->item_id == rec->target_item_id)
 				continue;
+			/* the edge from the layer says it for its masks too */
+			if (pin->role && g_str_has_prefix(pin->role, "source_"))
+				continue;
 			raw_edge re = {
 				.src_item = pin->item_id,
 				.src_rec  = pin->record_id,

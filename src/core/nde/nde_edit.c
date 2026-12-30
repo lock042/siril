@@ -37,6 +37,7 @@
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_composite.h"
 #include "core/nde/nde_compositing.h"
+#include "core/nde/nde_duplicate.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_joint.h"
 #include "core/nde/nde_op_class.h"
@@ -132,6 +133,22 @@ gint nde_chain_recompute_start(const nde_chain *chain) {
 	return nde_trial_keeps_steps_until(chain->item_id, barrier->record_id) ? (gint)chain->tail_start : -1;
 }
 
+gboolean nde_commit_result(gint item_id, nde_state *result) {
+	fits *target = nde_edit_target_fits(item_id);
+	if (target) {
+		gboolean quiesced = nde_commit_lock(target);
+		nde_commit_pixels(target, result->pix);
+		nde_commit_unlock(target, quiesced);
+		nde_trial_install_masks(item_id, result->pix);
+		nde_commit_drop_masks(item_id, target, result->pix);
+		nde_commit_restore_metadata(item_id, target, result->pix);
+		nde_commit_layer_position(item_id, result);
+		invalidate_stats_from_fit(target);
+	}
+	nde_state_free(result);
+	return target != NULL;
+}
+
 /* Recompute an item's pixels from its (unchanged) log and commit them.  For
  * when something the item DEPENDS ON changed: the log is already right, only
  * the pixels are stale. */
@@ -170,22 +187,10 @@ static gboolean recompute_item(gint item_id, gchar **err) {
 	if (!result)
 		return FALSE;
 
-	fits *target = nde_edit_target_fits(item_id);
-	if (!target) {
-		*err = g_strdup(_("the target layer no longer exists"));
-		nde_state_free(result);
-		return FALSE;
-	}
-	gboolean quiesced = nde_commit_lock(target);
-	nde_commit_pixels(target, result->pix);
-	nde_commit_unlock(target, quiesced);
-	nde_trial_install_masks(item_id, result->pix);
-	nde_commit_drop_masks(item_id, target, result->pix);
-	nde_commit_restore_metadata(item_id, target, result->pix);
-	nde_commit_layer_position(item_id, result);
-	nde_state_free(result);
-	invalidate_stats_from_fit(target);
-	return TRUE;
+	if (nde_commit_result(item_id, result))
+		return TRUE;
+	*err = g_strdup(_("the target layer no longer exists"));
+	return FALSE;
 }
 
 /* TRUE when @item_id names nothing in the document any more but IS still an
@@ -512,7 +517,7 @@ gboolean nde_edit_refused_by_lock(gint64 record_id, gint64 other_id) {
 	/* The items that get another value: what the step writes, and what later
 	 * steps make of it */
 	GHashTable *changed = g_hash_table_new(g_direct_hash, g_direct_equal);
-	gboolean pixels = TRUE;
+	gboolean pixels = TRUE, copies = TRUE;
 	guint first = live->len;
 	for (guint i = 0; i < live->len; i++) {
 		const nde_record *rec = g_ptr_array_index(live, i);
@@ -520,14 +525,19 @@ gboolean nde_edit_refused_by_lock(gint64 record_id, gint64 other_id) {
 			add_written_items(changed, rec);
 			/* a calibration of several layers depends on their tint only */
 			pixels = !nde_compositing_is_op(rec->op_id) || !g_strcmp0(rec->op_id, "layer.set_tint");
+			/* what a duplicate starts from has no such properties */
+			copies = !nde_compositing_is_op(rec->op_id);
 		}
 		if (rec->record_id == record_id || (other_id && rec->record_id == other_id))
 			first = MIN(first, i);
 	}
 	for (guint i = first; i < live->len; i++) {
 		const nde_record *rec = g_ptr_array_index(live, i);
-		if (uses_an_item(changed, rec) && (pixels || !nde_joint_is_op(rec->op_id)))
-			add_written_items(changed, rec);
+		if (!uses_an_item(changed, rec) || (!pixels && nde_joint_is_op(rec->op_id))
+				|| (!copies && nde_duplicate_source(rec)))
+			continue;
+		copies = copies || nde_joint_is_op(rec->op_id);
+		add_written_items(changed, rec);
 	}
 	gboolean refused = FALSE;
 	GHashTableIter it;
@@ -543,11 +553,46 @@ gboolean nde_edit_refused_by_lock(gint64 record_id, gint64 other_id) {
 	return refused;
 }
 
+/* The linked duplicates that the edit @t changed: put them in place, before
+ * anything that uses them is calculated, and then do this too */
+static void cascade_copies(nde_trial *t) {
+	nde_trial_commit_copies(t);
+	guint n = 0;
+	for (gint item; (item = nde_trial_copy(t, n)); n++) {
+		cascade_composite_consumers(item);
+		GArray *jt = nde_edit_joint_targets(item, 0, FALSE);
+		cascade_joint_targets(jt);
+		g_array_unref(jt);
+	}
+	if (n) {
+		gui_iface.flis_invalidate_composite();
+		siril_log_info(_("Change applied to %u linked duplicate(s)\n"), n);
+	}
+}
+
+gboolean nde_follow_execute(nde_trial *t) {
+	gchar *err = NULL;
+	const gboolean ok = nde_trial_prepare(t, &err);
+	if (ok) {
+		nde_trial_commit(t);
+		cascade_copies(t);
+		nde_trial_install_other_masks(t);
+	} else {
+		siril_log_error("%s\n", err);
+		nde_trial_separate_copies(t);
+	}
+	g_free(err);
+	nde_trial_free(t);
+	return ok;
+}
+
 /* ---- the shared tail of every history edit ------------------------------ */
 /*
- * An edit that changed @item_id's pixels has three consequences, and they are
+ * An edit that changed @item_id's pixels has these consequences, and they are
  * taken in this order because each reads the results of the one before:
  *
+ *   0. the linked duplicates that start from its pixels, or from those of an item
+ *      that depends on them, are put in place (@t has them already),
  *   1. images with steps that ran through a mask which the edit changed are
  *      recomputed (@t has the masks already),
  *   2. composites that CONSUMED the item are recomputed (they resolve their
@@ -564,6 +609,7 @@ gboolean nde_edit_refused_by_lock(gint64 record_id, gint64 other_id) {
  */
 void nde_cascade_from(gint item_id, nde_trial *t,
                          GArray *joint_targets, gboolean joint_reanchor) {
+	cascade_copies(t);
 	cascade_stale_masks(t, item_id);
 	cascade_composite_consumers(item_id);
 	nde_replay_set_joint_reanchor(joint_reanchor);
@@ -806,6 +852,7 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 		}
 		if (jt->len) {
 			nde_trial_commit(t);
+			cascade_copies(t);
 			cascade_stale_masks(t, 0);
 		}
 		cascade_joint_targets(jt);
@@ -854,7 +901,8 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 	 * item the user never named. */
 	guint own = 0;	/* not the geometry steps of the image */
 	for (guint i = 0; i < pos->records->len; i++)
-		own += ((nde_record *)g_ptr_array_index(pos->records, i))->target_item_id == item_id;
+		own += ((nde_record *)g_ptr_array_index(pos->records, i))->target_item_id == item_id ||
+				nde_duplicate_source(g_ptr_array_index(pos->records, i));
 	if (!new_params && pos->is_mask && own == 1) {
 		nde_chain_free(pos);
 		/* A mask a composite kept a copy of: deleting the step that built it

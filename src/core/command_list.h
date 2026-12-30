@@ -88,7 +88,7 @@ static command commands[] = {
 	{"flis_canvas_rotate", 1, "flis_canvas_rotate <angle-degrees> [-layers]", process_flis_canvas_rotate, STR_FLIS_CANVAS_ROTATE, TRUE, REQ_CMD_FLIS_IMAGE},
 	{"flis_clearmask", 1, "flis_clearmask <id|\"name\">", process_flis_clearmask, STR_FLIS_CLEARMASK, TRUE, REQ_CMD_FLIS_IMAGE},
 	{"flis_crop", 0, "flis_crop [x y width height]", process_flis_crop, STR_FLIS_CROP, TRUE, REQ_CMD_FLIS_IMAGE},
-	{"flis_duplicate", 1, "flis_duplicate <id|\"name\">", process_flis_duplicate, STR_FLIS_DUPLICATE, TRUE, REQ_CMD_FLIS_IMAGE},
+	{"flis_duplicate", 1, "flis_duplicate <id|\"name\"> [-linked]", process_flis_duplicate, STR_FLIS_DUPLICATE, TRUE, REQ_CMD_FLIS_IMAGE},
 	{"flis_editat", 1, "flis_editat <record_id>|done|cancel", process_flis_editat, STR_FLIS_EDITAT, TRUE, REQ_CMD_SINGLE_IMAGE},
 	{"flis_exportlayer", 2, "flis_exportlayer <id|\"name\"> <file>", process_flis_exportlayer, STR_FLIS_EXPORTLAYER, TRUE, REQ_CMD_FLIS_IMAGE},
 	{"flis_flatten", 0, "flis_flatten", process_flis_flatten, STR_FLIS_FLATTEN, TRUE, REQ_CMD_FLIS_IMAGE},
@@ -120,6 +120,7 @@ static command commands[] = {
 	{"flis_setposition", 3, "flis_setposition <id|\"name\"> <x> <y>", process_flis_setposition, STR_FLIS_SETPOSITION, TRUE, REQ_CMD_FLIS_IMAGE},
 	{"flis_settint", 2, "flis_settint <id|\"name\"> { -clear | <r> <g> <b> }", process_flis_settint, STR_FLIS_SETTINT, TRUE, REQ_CMD_FLIS_IMAGE},
 	{"flis_setvisible", 2, "flis_setvisible <layer-or-group-id|\"name\"> <on|off>", process_flis_setvisible, STR_FLIS_SETVISIBLE, TRUE, REQ_CMD_FLIS_IMAGE},
+	{"flis_unlink", 1, "flis_unlink <id|\"name\">", process_flis_unlink, STR_FLIS_UNLINK, TRUE, REQ_CMD_FLIS_IMAGE},
 	{"fmedian", 2, "fmedian ksize modulation [-mask]", process_fmedian, STR_FMEDIAN, TRUE, REQ_CMD_SINGLE_IMAGE | REQ_CMD_NO_THREAD},
 	{"fmul", 1, "fmul scalar [-mask]", process_fmul, STR_FMUL, TRUE, REQ_CMD_SINGLE_IMAGE},
 

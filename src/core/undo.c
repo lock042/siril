@@ -44,6 +44,7 @@
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_script_scope.h"
 #include "core/nde/nde_snapstore.h"
+#include "core/nde/nde_trial.h"
 #include "core/processing_thread.h"
 #include "core/proto.h"
 #include "core/siril.h"
@@ -1321,6 +1322,34 @@ static void history_take_back(const historic *to, historic *from, gboolean resiz
 		nde_snap_set_tag(from->snap, from->flis_layer_id, r.last, TRUE);
 }
 
+/* Before an undo to @to: the linked duplicates that change with it, NULL if there
+ * are none.  FALSE if one of them cannot. */
+static gboolean followers_of_undo(const historic *to, const historic *from, gboolean resized, nde_trial **out) {
+	*out = NULL;
+	if (!is_current_image_flis() || !nde_history_has_links())
+		return TRUE;
+	struct reverted r = { .to = to, .from = from, .flis = TRUE, .resized = resized };
+	gchar *err = NULL;
+	*out = nde_trial_of_undo(nde_history_as_taken_back(to->nde_record_id, to->nde_record_id_last,
+	                                                   to->nde_next_id, is_reverted, &r), &err);
+	if (err)
+		siril_log_error(_("Undo: %s\n"), err);
+	g_free(err);
+	return !err;
+}
+
+static gboolean followers_of_redo(const historic *to, nde_trial **out) {
+	*out = NULL;
+	if (!is_current_image_flis() || !nde_history_has_links())
+		return TRUE;
+	gchar *err = NULL;
+	*out = nde_trial_of_undo(nde_history_as_put_back(to->nde_taken), &err);
+	if (err)
+		siril_log_error(_("Redo: %s\n"), err);
+	g_free(err);
+	return !err;
+}
+
 /* The redo entry @cp of @top, or the reverse, belongs to the same operation */
 static void inherit_operation(historic *cp, const historic *top) {
 	cp->nde_record_id = top->nde_record_id;
@@ -1336,6 +1365,15 @@ static void restore_failed(GList **stack, historic *cp) {
 	*stack = g_list_remove(*stack, cp);
 	undo_free_item(cp);
 	siril_log_error(_("The saved state could not be restored\n"));
+}
+
+/* Something else of the document could not follow: @cp, just pushed, goes again */
+static void undo_refused(GList **stack, historic *cp, fits *locked) {
+	*stack = g_list_remove(*stack, cp);
+	undo_free_item(cp);
+	g_rw_lock_writer_unlock(&locked->rwlock);
+	gui_iface.set_suppress_redraws(FALSE);
+	gui_iface.preview_op_end(FALSE);
 }
 
 gboolean is_undo_available() {
@@ -1557,20 +1595,28 @@ int undo_display_data(int dir) {
 			 * redo makes the records live again (nde sketch §13.3) */
 			historic *cp = com.uniq->redo_stack->data;
 			inherit_operation(cp, top);
+			nde_trial *followers;
+			if (!followers_of_undo(top, cp, cp->rx != top->rx || cp->ry != top->ry, &followers)) {
+				undo_refused(&com.uniq->redo_stack, cp, locked);
+				return 1;
+			}
 
 			siril_log_message(_("Undo: %s\n"), top->history);
 
 			/* pop and restore */
 			com.uniq->undo_stack = g_list_delete_link(com.uniq->undo_stack, com.uniq->undo_stack);
-			if (undo_restore(gfit, top))
+			if (undo_restore(gfit, top)) {
 				restore_failed(&com.uniq->redo_stack, cp);
-			else
+				g_clear_pointer(&followers, nde_trial_free);
+			} else {
 				history_take_back(top, cp, cp->rx != top->rx || cp->ry != top->ry);
-			undo_free_item(top);
+			}
 
 			gui_iface.invalidate_histogram();
 			invalidate_stats_from_fit(gfit);
 			g_rw_lock_writer_unlock(&locked->rwlock); // Finished with writer lock
+			nde_follow_undo(followers);
+			undo_free_item(top);	/* the duplicates may use its stored pixels */
 			gui_iface.set_suppress_redraws(FALSE);
 			g_rw_lock_reader_lock(&gfit->rwlock);   // But still need reader lock
 			gui_iface.update_histogram();
@@ -1653,23 +1699,32 @@ int undo_display_data(int dir) {
 			if (cp->snap && cp->nde_record_id)
 				nde_snap_set_tag(cp->snap, cp->flis_layer_id,
 				                 cp->nde_record_id, FALSE);
+			nde_trial *followers;
+			if (!followers_of_redo(top, &followers)) {
+				undo_refused(&com.uniq->undo_stack, cp, locked);
+				return 1;
+			}
 
 			siril_log_message(_("Redo: %s\n"), top->history);
 
 			/* pop and restore */
 			com.uniq->redo_stack = g_list_delete_link(com.uniq->redo_stack, com.uniq->redo_stack);
-			if (undo_restore(gfit, top))
+			const gboolean failed = undo_restore(gfit, top) != 0;
+			if (failed)
 				restore_failed(&com.uniq->undo_stack, cp);
 			else if (top->nde_taken)
 				nde_history_put_back(top->nde_taken);
 			else	/* while steps are being inserted */
 				nde_history_on_redo(top->nde_record_id_last ?
 				                    top->nde_record_id_last : top->nde_record_id);
-			undo_free_item(top);
+			if (failed)
+				g_clear_pointer(&followers, nde_trial_free);
 
 			gui_iface.invalidate_histogram();
 			g_rw_lock_writer_unlock(&locked->rwlock); // Finished with writer lock
 			record_redone_script_step();
+			nde_follow_undo(followers);
+			undo_free_item(top);
 			gui_iface.set_suppress_redraws(FALSE);
 			g_rw_lock_reader_lock(&gfit->rwlock);   // But still need reader lock
 			gui_iface.update_histogram();
@@ -1724,7 +1779,7 @@ static gboolean undo_for_script(gpointer p) {
 	} else if (nde_amend_refuses_op(what)) {
 		u->refused = TRUE;
 	} else {
-		undo_display_data(u->dir);
+		u->refused = undo_display_data(u->dir) != 0;
 	}
 	processing_mark_python_comm_thread_of(NULL);
 	return FALSE;

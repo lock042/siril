@@ -147,6 +147,7 @@ siril-1.5.0
 * Fixed saving layered images over files of the other format without a word: the dialogs and the `save` command agree on the format and tell what a standard FITS image doesn't keep
 * Colour conversions keep the target profile in the edit history, also if it was chosen as a file, instead of the path of the file. Profiles larger than 1 MiB remain a reference, by their name if they are in the folder of the image
 * Fixed a colour conversion made in the dialog giving two undo entries and two history steps
+* Duplicating a layer keeps the undo steps of the original. flis_duplicate -linked, or Duplicate (linked) in the layers panel, makes a copy that follows later changes of the earlier steps of the original; flis_unlink or Separate from source ends this
 * Fixed the ICC profile being lost by `mirrorx_single`, `calibrate_single`, `extract` and the conversion of a single file
 * The RGB composition and Pixel Math convert images to the ICC profile of the first one again
 * Fixed a crash of Pixel Math with PNG, JPEG XL and other images with integer pixels

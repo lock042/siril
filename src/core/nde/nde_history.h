@@ -214,6 +214,13 @@ const nde_pin *nde_record_output(const nde_record *rec, guint i);
  */
 guint nde_history_drop_mask_input(gint64 record_id, gint mask_item_id);
 
+/** Remove all the pins of @record_id on what it was made from: its parameters
+ *  stay (nde_duplicate.h). */
+void nde_history_drop_inputs(gint64 record_id);
+
+/** Is there a linked duplicate? */
+gboolean nde_history_has_links(void);
+
 /* ---- pin list codec ------------------------------------------------------
  * Encoded with the ordinary kv codec so the escaping rules are shared:
  * "n=2;role0=mask;item0=3;rec0=7;role1=base;item1=1;rec1=0".
@@ -356,6 +363,12 @@ gint64 nde_history_next_id(void);
 guint nde_history_take_back(gint64 first, gint64 last, gint64 next_id,
                             nde_record_pred reverted, gpointer data);
 void nde_history_put_back(guint taken);
+
+/** The live records as they would be after these two, copied; NULL if they would
+ *  be the same, or while steps are being inserted. */
+GPtrArray *nde_history_as_taken_back(gint64 first, gint64 last, gint64 next_id,
+                                     nde_record_pred reverted, gpointer data);
+GPtrArray *nde_history_as_put_back(guint taken);
 
 /**
  * Deep-copy the live prefix for saving or display: returns a GPtrArray of

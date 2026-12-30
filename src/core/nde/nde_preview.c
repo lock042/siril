@@ -364,6 +364,31 @@ static gpointer nde_composite_undo_worker(gpointer p) {
 	return GINT_TO_POINTER(ok ? 0 : 1);
 }
 
+static gpointer nde_follow_worker(gpointer p) {
+	gui_iface.preview_op_begin();
+	const gboolean ok = nde_follow_execute(p);
+	gui_iface.preview_op_end(ok);
+	siril_add_idle(nde_edit_done_idle, NULL);
+	return GINT_TO_POINTER(ok ? 0 : 1);
+}
+
+void nde_follow_undo(nde_trial *t) {
+	if (!t)
+		return;
+	if (nde_trial_follow_source(t)) {
+		nde_trial_free(t);
+		return;
+	}
+	if (!replay_conductor_start(nde_follow_worker, t, NULL)) {
+		nde_trial_separate_copies(t);
+		nde_trial_free(t);
+		return;
+	}
+	/* there is no window to keep alive, and the caller goes on with the image */
+	while (com.headless && processing_is_reserved_for_replay())
+		g_usleep(1000);
+}
+
 gboolean nde_composite_undo_start(gint64 record_id) {
 	if (edit_refused(record_id, 0))
 		return FALSE;

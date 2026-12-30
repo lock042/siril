@@ -323,6 +323,7 @@ int process_flis_setvisible(int nb);
 int process_flis_setlocked(int nb);
 int process_flis_settint(int nb);
 int process_flis_duplicate(int nb);
+int process_flis_unlink(int nb);
 int process_flis_mergedown(int nb);
 int process_flis_mergegroup(int nb);
 int process_flis_movelayer(int nb);

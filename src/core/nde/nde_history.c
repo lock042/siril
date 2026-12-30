@@ -27,6 +27,7 @@
 #include "core/nde/nde_cat.h"
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_composite.h"
+#include "core/nde/nde_duplicate.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_script_consent.h"
 #include "core/nde/nde_script_scope.h"
@@ -632,6 +633,109 @@ gint64 nde_history_next_id(void) {
 	return id;
 }
 
+/* The records that go get the number @number; returns how many there are */
+static guint take_back(nde_history *h, gint64 first, gint64 last, gint64 next_id,
+                       nde_record_pred reverted, gpointer data, guint number) {
+	gint from = first ? find_index_locked(h, first) : -1;
+	gint to = last ? find_index_locked(h, last) : from;
+	GPtrArray *taken = g_ptr_array_new();
+	for (guint i = 0, at = 0; at < h->live_count; at++) {
+		nde_record *rec = g_ptr_array_index(h->records, i);
+		const gboolean own = from >= 0 && (gint)at >= from && (gint)at <= to;
+		if (!own && !(rec->record_id >= next_id && reverted(rec, data))) {
+			i++;
+			continue;
+		}
+		rec->taken = number;
+		rec->taken_from = at;
+		g_ptr_array_add(taken, g_ptr_array_steal_index(h->records, i));
+	}
+	const guint n = taken->len;
+	h->live_count -= n;
+	for (guint i = 0; i < n; i++)
+		g_ptr_array_insert(h->records, h->live_count + i, g_ptr_array_index(taken, i));
+	g_ptr_array_unref(taken);
+	return n;
+}
+
+static void put_back(nde_history *h, guint taken) {
+	for (guint i = h->live_count; i < h->records->len; i++) {
+		nde_record *rec = g_ptr_array_index(h->records, i);
+		if (rec->taken != taken)
+			continue;
+		rec->taken = 0;
+		g_ptr_array_steal_index(h->records, i);
+		g_ptr_array_insert(h->records, MIN(rec->taken_from, h->live_count), rec);
+		h->live_count++;
+	}
+}
+
+/* A copy to try something on, NULL if there is nothing or while steps are being
+ * inserted; ends with copy_live() */
+static nde_history *copy_to_try(void) {
+	nde_history *copy = NULL;
+	g_mutex_lock(&nde_mutex);
+	const nde_history *h = com.uniq ? com.uniq->nde_history : NULL;
+	if (h && !h->ins_before) {
+		copy = g_new0(nde_history, 1);
+		copy->records = copy_records(h->records, h->records->len);
+		copy->live_count = h->live_count;
+	}
+	g_mutex_unlock(&nde_mutex);
+	return copy;
+}
+
+static GPtrArray *copy_live(nde_history *copy) {
+	GPtrArray *live = g_ptr_array_ref(copy->records);
+	g_ptr_array_set_size(live, copy->live_count);
+	nde_history_free(copy);
+	return live;
+}
+
+GPtrArray *nde_history_as_taken_back(gint64 first, gint64 last, gint64 next_id,
+                                     nde_record_pred reverted, gpointer data) {
+	nde_history *copy = copy_to_try();
+	if (!copy)
+		return NULL;
+	take_back(copy, first, last, next_id, reverted, data, 0);
+	return copy_live(copy);
+}
+
+GPtrArray *nde_history_as_put_back(guint taken) {
+	nde_history *copy = taken ? copy_to_try() : NULL;
+	if (!copy)
+		return NULL;
+	put_back(copy, taken);
+	return copy_live(copy);
+}
+
+gboolean nde_history_has_links(void) {
+	gboolean found = FALSE;
+	g_mutex_lock(&nde_mutex);
+	const nde_history *h = com.uniq ? com.uniq->nde_history : NULL;
+	for (guint i = 0; h && i < h->live_count && !found; i++)
+		found = nde_duplicate_source(g_ptr_array_index(h->records, i)) != NULL;
+	g_mutex_unlock(&nde_mutex);
+	return found;
+}
+
+void nde_history_drop_inputs(gint64 record_id) {
+	if (!com.uniq)
+		return;
+	GPtrArray *old = NULL;
+	g_mutex_lock(&nde_mutex);
+	nde_history *h = com.uniq->nde_history;
+	const gint idx = h ? find_index_locked(h, record_id) : -1;
+	if (idx >= 0) {
+		nde_generation++;
+		old = g_steal_pointer(&((nde_record *)g_ptr_array_index(h->records, idx))->inputs);
+	}
+	g_mutex_unlock(&nde_mutex);
+	if (old)
+		g_ptr_array_unref(old);
+	nde_history_notify_panel();
+}
+
 guint nde_history_take_back(gint64 first, gint64 last, gint64 next_id,
                             nde_record_pred reverted, gpointer data) {
 	static guint last_taken;
@@ -647,25 +751,7 @@ guint nde_history_take_back(gint64 first, gint64 last, gint64 next_id,
 	guint n = 0;
 	if (h) {
 		last_taken++;
-		gint from = first ? find_index_locked(h, first) : -1;
-		gint to = last ? find_index_locked(h, last) : from;
-		GPtrArray *taken = g_ptr_array_new();
-		for (guint i = 0, at = 0; at < h->live_count; at++) {
-			nde_record *rec = g_ptr_array_index(h->records, i);
-			const gboolean own = from >= 0 && (gint)at >= from && (gint)at <= to;
-			if (!own && !(rec->record_id >= next_id && reverted(rec, data))) {
-				i++;
-				continue;
-			}
-			rec->taken = last_taken;
-			rec->taken_from = at;
-			g_ptr_array_add(taken, g_ptr_array_steal_index(h->records, i));
-		}
-		n = taken->len;
-		h->live_count -= n;
-		for (guint i = 0; i < n; i++)
-			g_ptr_array_insert(h->records, h->live_count + i, g_ptr_array_index(taken, i));
-		g_ptr_array_unref(taken);
+		n = take_back(h, first, last, next_id, reverted, data, last_taken);
 	}
 	const guint number = n ? last_taken : 0;
 	g_mutex_unlock(&nde_mutex);
@@ -679,15 +765,8 @@ void nde_history_put_back(guint taken) {
 	g_mutex_lock(&nde_mutex);
 	nde_generation++;
 	nde_history *h = com.uniq->nde_history;
-	for (guint i = h ? h->live_count : 0; h && i < h->records->len; i++) {
-		nde_record *rec = g_ptr_array_index(h->records, i);
-		if (rec->taken != taken)
-			continue;
-		rec->taken = 0;
-		g_ptr_array_steal_index(h->records, i);
-		g_ptr_array_insert(h->records, MIN(rec->taken_from, h->live_count), rec);
-		h->live_count++;
-	}
+	if (h)
+		put_back(h, taken);
 	g_mutex_unlock(&nde_mutex);
 	nde_history_notify_panel();
 }

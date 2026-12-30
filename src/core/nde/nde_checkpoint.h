@@ -131,6 +131,24 @@ void nde_checkpoint_place_item(gint item_id, gint pos_x, gint pos_y);
  */
 void nde_checkpoint_baseline_adopt(const nde_state *src, gint item_id);
 
+/** Replace the baseline of @item_id by @s, whose reference is taken over. */
+struct nde_snap;
+void nde_checkpoint_baseline_replace(struct nde_snap *s, gint item_id);
+
+/** The same by a copy of @src, which has just been taken from the document.  A
+ *  stored state with the same pixels, as that of an undo entry, is shared. */
+void nde_checkpoint_baseline_replace_by(const nde_state *src, gint item_id);
+
+/** What an edit is going to replace a baseline by: stored already, or in memory. */
+typedef struct {
+	struct nde_snap *snap;
+	nde_state       *state;    /* if @snap is NULL */
+} nde_start;
+
+/** Let the calling thread, until it calls this with NULL, find these baselines
+ *  (item_id -> nde_start*) in place of the real ones: nde_trial.h. */
+void nde_checkpoint_overlay_baselines(GHashTable *starts);
+
 /** Drop the baseline AND output checkpoints for @item_id (layer removed). */
 void nde_checkpoint_drop(gint item_id);
 
