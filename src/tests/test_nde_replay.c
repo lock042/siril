@@ -4108,13 +4108,14 @@ Test(nde_replay, amending_the_image_re_derives_a_mask_built_from_it) {
 
 /* A geometry step of a plain image transforms its mask too, so it belongs to
  * the history of both: rebuilding the mask must include it.  @when: the step
- * comes before (0) or after (1) the mask is made. */
-static float *run_mask_and_geometry(float beta, int when, gboolean crop, size_t *n) {
+ * comes before (0) or after (1) the mask is made.  @with_mask: FALSE gives the
+ * same steps without any mask. */
+static float *run_mask_and_geometry(float beta, int when, gboolean crop, gboolean with_mask, size_t *n) {
 	fits *f = flis_test_make_mono_fits(16, 12, 0.f);
 	fill_mono_gradient(f);
 	gfit = f;
 	cr_assert_eq(apply_op_real(&op_desc_asinh, asinh_beta(beta)), 0);
-	if (when)
+	if (when && with_mask)
 		cr_assert_eq(apply_mask_op(&op_desc_mask_from_channel, from_channel(0)), 0);
 	if (crop) {
 		struct crop_args *c = calloc(1, sizeof(*c));
@@ -4125,7 +4126,7 @@ static float *run_mask_and_geometry(float beta, int when, gboolean crop, size_t 
 		m->x_axis = TRUE;
 		cr_assert_eq(apply_op_real(&op_desc_mirrorx, m), 0);
 	}
-	if (!when)
+	if (!when && with_mask)
 		cr_assert_eq(apply_mask_op(&op_desc_mask_from_channel, from_channel(0)), 0);
 	cr_assert_eq(apply_op_masked(&op_desc_asinh, asinh_beta(20.f)), 0);
 	*n = (size_t)gfit->rx * gfit->ry;
@@ -4137,11 +4138,20 @@ Test(nde_replay, a_mask_is_rebuilt_with_the_geometry_steps_after_it) {
 	for (int when = 0; when < 2; when++)
 		for (int crop = 0; crop < 2; crop++) {
 			size_t n = 0, n2 = 0, nm = 0, nm2 = 0;
-			float *native = run_mask_and_geometry(200.f, when, crop, &n);
+			float *native = run_mask_and_geometry(200.f, when, crop, TRUE, &n);
 			guint8 *mask = snapshot_mask(gfit, &nm);
 			golden_teardown(NULL, gfit);
 
-			g_free(run_mask_and_geometry(10.f, when, crop, &n2));
+			float *unmasked = run_mask_and_geometry(200.f, when, crop, FALSE, &n2);
+			cr_assert_eq(n, n2);
+			cr_assert_null(gfit->mask);
+			golden_teardown(NULL, gfit);
+			float most = 0.f;
+			for (size_t i = 0; i < n; i++)
+				most = fmaxf(most, fabsf(unmasked[i] - native[i]));
+			cr_assert_gt(most, 1e-3f, "fixture: the mask must make a difference");
+
+			g_free(run_mask_and_geometry(10.f, when, crop, TRUE, &n2));
 			cr_assert_eq(n, n2);
 			gchar *err = NULL;
 			cr_assert(reserve_thread());
@@ -4155,12 +4165,22 @@ Test(nde_replay, a_mask_is_rebuilt_with_the_geometry_steps_after_it) {
 			cr_assert_eq(nm, nm2);
 			cr_assert_eq(memcmp(mask, mask2, nm), 0, "when %d, crop %d: the mask", when, crop);
 
-			/* the only step that made the mask cannot go */
+			/* The step that made the mask can be deleted: the later step runs
+			 * without a mask (decision of the maintainer, question 14).  The
+			 * geometry step is a step of the image too, and stays. */
 			cr_assert(reserve_thread());
-			cr_assert(!nde_delete_execute(when ? 2 : 3, &err));
-			cr_assert(strstr(err, "built the mask"), "%s", err);
-			g_clear_pointer(&err, g_free);
+			cr_assert(nde_delete_execute(when ? 2 : 3, &err), "when %d, crop %d: %s", when, crop, err ? err : "?");
 			unreserve_thread();
+			cr_assert_eq((size_t)gfit->rx * gfit->ry, n);
+			for (size_t i = 0; i < n; i++)
+				cr_assert_float_eq(gfit->fdata[i], unmasked[i], 1.2e-7, "without the mask, when %d, crop %d, pixel %zu", when, crop, i);
+			cr_assert_null(gfit->mask, "when %d, crop %d: the mask is still there", when, crop);
+			GPtrArray *left = nde_history_snapshot(NULL);
+			cr_assert_eq(left->len, 3, "when %d, crop %d: %u steps are left", when, crop, left->len);
+			for (guint i = 0; i < left->len; i++)
+				cr_assert(!g_str_has_prefix(((nde_record *)left->pdata[i])->op_id, "mask."));
+			g_ptr_array_unref(left);
+			g_free(unmasked);
 			g_free(native);
 			g_free(mask);
 			g_free(mask2);
