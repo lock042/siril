@@ -3773,12 +3773,32 @@ int save_flis(const gchar *filename) {
 /* Public API — load_flis                                                */
 /* ===================================================================== */
 
+/* Without a table of layers: whether the file is a damaged one with layers, which must
+ * not be taken for its preview, or a plain image with the keywords of a FLIS that a
+ * program kept (PLN-8).  Such an image has no other parts of a FLIS. */
+static gboolean has_parts_of_flis(fitsfile *fptr) {
+    static const char *own[] = { "FLIS_META", "FLIS_HIST", "FLIS_NDE_CAT", "NDE_BASE", "NDE_CKPT", "NDE_MASK" };
+    for (int h = 2; ; h++) {
+        int status = 0;
+        char text[FLEN_VALUE] = { 0 };
+        if (fits_movabs_hdu(fptr, h, NULL, &status))
+            return status != END_OF_FILE;    /* what comes after this cannot be found */
+        if (!fits_read_key(fptr, TSTRING, "FLIS_TYPE", text, NULL, &status))
+            return TRUE;
+        status = 0;
+        fits_read_key(fptr, TSTRING, "EXTNAME", text, NULL, &status);
+        for (int i = 0; i < G_N_ELEMENTS(own); i++)
+            if (!g_ascii_strcasecmp(text, own[i]))
+                return TRUE;
+    }
+}
+
 gboolean flis_fptr_is_flis(fitsfile *fptr) {
     int flag = 0, status = 0, hdu = 1;
     if (fits_read_key(fptr, TLOGICAL, "FLIS", &flag, NULL, &status) || !flag)
         return FALSE;
     fits_get_hdu_num(fptr, &hdu);
-    gboolean found = !fits_movnam_hdu(fptr, BINARY_TBL, "FLIS_META", 0, &status);
+    gboolean found = !fits_movnam_hdu(fptr, BINARY_TBL, "FLIS_META", 0, &status) || has_parts_of_flis(fptr);
     status = 0;
     fits_movabs_hdu(fptr, hdu, NULL, &status);
     return found;
@@ -3800,6 +3820,10 @@ gboolean is_flis_file(const gchar *filename) {
     int close_status = 0;
     fits_close_file(fptr, &close_status);
     return is_flis;
+}
+
+static void log_no_table(const char *filename) {
+    siril_log_error(_("FLIS: the table of the layers cannot be found in %s. The file is damaged and is not opened\n"), filename);
 }
 
 int load_flis(const gchar *filename) {
@@ -3900,7 +3924,7 @@ int load_flis(const gchar *filename) {
     /* Verify expected position; fall back to scanning if wrong */
     fits_movabs_hdu(fptr, meta_hdu, NULL, &status);
     if (status) {
-        siril_log_error(_("FLIS: cannot locate FLIS_META table\n"));
+        log_no_table(filename);
         fits_close_file(fptr, &status);
         return 1;
     }
@@ -3922,7 +3946,7 @@ int load_flis(const gchar *filename) {
             }
         }
         if (!found) {
-            siril_log_error(_("FLIS: FLIS_META table not found\n"));
+            log_no_table(filename);
             fits_close_file(fptr, &status);
             return 1;
         }
