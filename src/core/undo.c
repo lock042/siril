@@ -1412,13 +1412,13 @@ void undo_couple_script_step(gint64 step, gint64 record_id) {
 		nde_snap_set_tag(h->snap, h->flis_layer_id, record_id, FALSE);
 }
 
-/* What a script did until now is recorded before something else is undone, or
- * someone else undoes it.  If the script itself undoes what it did in its present
- * step, this is a part of the step. */
 static gboolean is_in_open_step(const historic *top) {
 	return top->nde_script_step && nde_script_is_origin() && top->nde_script_step == nde_script_step_number();
 }
 
+/* What a script did until now is recorded before something else is undone, or
+ * someone else undoes it.  If the script itself undoes what it did in its present
+ * step, this is a part of the step. */
 static gboolean close_script_step_before(const historic *top) {
 	return is_in_open_step(top) || nde_script_step_close();
 }

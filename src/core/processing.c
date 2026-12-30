@@ -2319,7 +2319,7 @@ the_end:;
 	    !retval && !(undo_state && orig) && !arg_skip_undo && arg_update_gfit;
 	if (append_history_fallback && !becomes_step) {
 		if (!in_script_step)     /* the step has the card then */
-		hook_fit->history = g_slist_append(hook_fit->history, g_strdup(history));
+			hook_fit->history = g_slist_append(hook_fit->history, g_strdup(history));
 		update_fits_header(hook_fit);
 	}
 
