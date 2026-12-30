@@ -103,7 +103,7 @@ void nde_checkpoint_baseline_ensure_at(const nde_state *pre, gint item_id);
  * are; the result is handed over by nde_capture_req.stored. */
 struct nde_snap;
 typedef struct nde_stored {
-	GArray          *baselines;     /* of these items they are new */
+	GArray          *baselines;     /* that are new, struct new_baseline */
 	struct nde_snap *result;
 	gboolean         masks;         /* nde_mask_states_hold() */
 } nde_stored;

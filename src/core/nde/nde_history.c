@@ -1530,8 +1530,8 @@ void nde_history_replace_placed(gint64 after_id, gint item_id, const gchar *by) 
 	gchar *id = g_strdup_printf("%d", item_id);
 	g_mutex_lock(&nde_mutex);
 	nde_history *h = com.uniq ? com.uniq->nde_history : NULL;
-	const gint from = h ? find_index_locked(h, after_id) : -1;
-	for (guint i = from + 1; from >= 0 && i < h->live_count; i++) {
+	const gint from = h && after_id ? find_index_locked(h, after_id) : -1;
+	for (guint i = from + 1; h && (from >= 0 || !after_id) && i < h->live_count; i++) {
 		nde_record *rec = g_ptr_array_index(h->records, i);
 		gchar *at = rec->scope == NDE_SCOPE_CANVAS && rec->params ? strstr(rec->params, key) : NULL;
 		if (!at)

@@ -148,8 +148,8 @@ void nde_chain_free(nde_chain *chain);
  */
 gboolean nde_item_has_pixel_history(gint item_id);
 
-/** Does a replay of @item_id start from a known place on the canvas: that of its
- *  baseline, or the origin for the result of a merge? */
+/** Does a replay of the steps that @item_id has now start from a known place on the
+ *  canvas: that of its baseline, or the origin for the result of a merge? */
 gboolean nde_item_starts_at_place(gint item_id);
 
 /* ---- the deposit rule ---------------------------------------------------

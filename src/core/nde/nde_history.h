@@ -521,7 +521,7 @@ GArray  *nde_history_insert_point_clear(void);
 void     nde_history_drop_records(GArray *ids);
 
 /** @item_id is replaced by the items @by (ids separated by commas) where the canvas
- *  steps after the record @after_id say whose replay repeats them ("placed"). */
+ *  steps after the record @after_id (0: all) say whose replay repeats them ("placed"). */
 void nde_history_replace_placed(gint64 after_id, gint item_id, const gchar *by);
 
 /** Drop the dead tail (records undone but not yet superseded by an append)

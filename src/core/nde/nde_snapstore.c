@@ -671,6 +671,31 @@ void nde_snap_set_keywords_known(nde_snap *s) {
 	s->keys.binning_y = MAX(s->keys.binning_y, 1);
 }
 
+static gboolean wcs_differs(const struct wcsprm *a, const struct wcsprm *b) {
+	if (!a || !b)
+		return a != b;
+	if (a->naxis != b->naxis)
+		return TRUE;
+	for (int i = 0; i < a->naxis; i++)
+		if (a->crval[i] != b->crval[i] || a->crpix[i] != b->crpix[i] || a->cdelt[i] != b->cdelt[i])
+			return TRUE;
+	for (int i = 0; i < a->naxis * a->naxis; i++)
+		if (a->pc[i] != b->pc[i])
+			return TRUE;
+	return FALSE;
+}
+
+gboolean nde_snap_keywords_differ(const nde_snap *s, const fits *f) {
+	nde_keywords k;
+	nde_keywords_get(&k, f);
+	return strcmp(k.row_order, s->keys.row_order) || strcmp(k.bayer_pattern, s->keys.bayer_pattern) ||
+	       strcmp(k.instrume, s->keys.instrume) ||
+	       k.bayer_xoffset != s->keys.bayer_xoffset || k.bayer_yoffset != s->keys.bayer_yoffset ||
+	       MAX(k.binning_x, 1) != MAX(s->keys.binning_x, 1) || MAX(k.binning_y, 1) != MAX(s->keys.binning_y, 1) ||
+	       k.pixel_size_x != s->keys.pixel_size_x || k.pixel_size_y != s->keys.pixel_size_y ||
+	       wcs_differs(s->wcslib, f->keywords.wcslib);
+}
+
 gboolean nde_snap_tag_get(const nde_snap *s, gint *item_id, gint64 *record_id, gboolean *post) {
 	if (!s || !s->tagged)
 		return FALSE;

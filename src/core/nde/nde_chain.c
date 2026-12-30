@@ -294,8 +294,9 @@ static gboolean starts_at_place(const nde_chain *chain) {
 }
 
 gboolean nde_item_starts_at_place(gint item_id) {
+	/* a baseline from before the first step is only kept if nothing changes until then */
 	if (nde_checkpoint_baseline_has_position(item_id))
-		return TRUE;
+		return nde_item_has_pixel_history(item_id);
 	GPtrArray *live = nde_history_snapshot(NULL);
 	gboolean merged = FALSE;
 	for (guint i = 0; !merged && live && i < live->len; i++) {

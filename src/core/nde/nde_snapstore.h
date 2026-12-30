@@ -184,6 +184,9 @@ void nde_snap_place_if_unplaced(nde_snap *s, gint pos_x, gint pos_y);
  *  exist there (nde_keywords_known()).  Before it is published only. */
 void nde_snap_set_keywords_known(nde_snap *s);
 
+/** Does @f have other keywords or another plate solution than @s? */
+gboolean nde_snap_keywords_differ(const nde_snap *s, const fits *f);
+
 /** Read @s's tag (immutable once set).  FALSE when untagged. */
 gboolean nde_snap_tag_get(const nde_snap *s, gint *item_id, gint64 *record_id, gboolean *post);
 
