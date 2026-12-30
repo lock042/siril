@@ -50,6 +50,15 @@ if criterion_dep.found()
 
      test('imoper_test', imoper_exec, suite: 'arithmetic')
 
+     kombat_exec = executable('kombat_test',
+                             'kombat_test.c',
+                             dependencies : [siril_dep, criterion_dep],
+                             link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                             c_args : siril_c_flag,
+                             cpp_args : siril_cpp_flag)
+
+     test('kombat_test', kombat_exec)
+
      soper_exec = executable('soper_test',
                              'soper_test.c',
                              dependencies : [siril_dep, criterion_dep],

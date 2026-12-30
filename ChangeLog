@@ -4,6 +4,7 @@ siril-1.4.7
 **Fixes**
 * Fixed saving of compressed 32-bit images (and drizzle weights) failing with "invalid ZDITHER0 value in file" with cfitsio 4.8.0 (#2047)
 * Fixed spurious "Cannot create sequence" warning after conversion or sequence processing (#2054)
+* Fixed KOMBAT registration of 16-bit and 32-bit images, which could find a wrong position without an error, and of colour images
 
 siril-1.4.6
 12/17/26

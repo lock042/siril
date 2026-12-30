@@ -20,39 +20,29 @@ using namespace cv;
 
 /* TODO: A local, KOMBAT specific version of image_to_Mat()
      (formerly from opencv.cpp). Versions might be merged? */
+ /* The pixels are not copied. Of a colour image, the green channel is used. */
  int image_to_Mat(fits *image, Mat& in)
  {
 	 if (image->naxes[2] != 1 && image->naxes[2] != 3) {
 		return -1;
 	}
-	if (image->type == DATA_USHORT) {
-		if (image->naxes[2] == 1) {
-			in  = Mat(image->ry, image->rx, CV_16UC1, image->data);
-		}
-		else if (image->naxes[2] == 3) {
-			WORD *bgr_u = fits_to_bgrbgr_ushort(image);
-			if (!bgr_u) return -1;
-			free(image->data);
-			image->data = NULL;
-			memset(image->pdata, 0, sizeof image->pdata);
-			in = Mat(image->ry, image->rx, CV_16UC3, bgr_u);
-		}
-	}
-	else if (image->type == DATA_FLOAT) {
-		if (image->naxes[2] == 1) {
-			in = Mat(image->ry, image->rx, CV_32FC1, image->fdata);
-		}
-		else if (image->naxes[2] == 3) {
-			float *bgr_f = fits_to_bgrbgr_float(image);
-			if (!bgr_f) return -1;
-			free(image->fdata);
-			image->fdata = NULL;
-			memset(image->fpdata, 0, sizeof image->fpdata);
-			in = Mat(image->ry, image->rx, CV_32FC3, bgr_f);
-		}
-	}
+	const int layer = image->naxes[2] == 3 ? GLAYER : RLAYER;
+	if (image->type == DATA_USHORT)
+		in = Mat(image->ry, image->rx, CV_16UC1, image->pdata[layer]);
+	else if (image->type == DATA_FLOAT)
+		in = Mat(image->ry, image->rx, CV_32FC1, image->fpdata[layer]);
 	else return -1;
 	return 0;
+}
+
+/* 8-bit images are read as 16-bit integers too */
+static bool fits_in_8_bits(const Mat& in)
+{
+	double max;
+	if (in.depth() != CV_16U)
+		return false;
+	minMaxLoc(in, NULL, &max);
+	return max <= UCHAR_MAX;
 }
 
 void image_crop_params(reg_kombat *templ_in_ref, int sel_w, int sel_h, int full_w, int full_h, Rect& roi, float percent_moved)
@@ -79,7 +69,9 @@ void image_crop_params(reg_kombat *templ_in_ref, int sel_w, int sel_h, int full_
 
 typedef struct {
 	Mat ref_mat;
-	Mat ref_mat_t;
+	Mat ref_mat_t;	// 8 bits, exact if ref_8bit
+	Mat ref_mat_f;	// 32 bits
+	bool ref_8bit;
 	Mat result;
 	Rect crop_rect;
 	int ready;
@@ -143,10 +135,21 @@ int kombat_find_template(int idx, struct registration_args *args, fits *templ, f
 	if (ref_align)
 		im = im(cache->crop_rect);
 
-	// TODO: image_to_Mat should produce expected result...
-	im.convertTo(im_t, CV_8U);
-
-	matchTemplate( im_t,  cache->ref_mat_t, cache->result, TM_CCORR_NORMED );
+	/* matchTemplate() takes 8-bit integers or floats: other images would lose
+	   most of their levels in 8 bits */
+	if (cache->ref_mat_f.empty()) {
+		cache->ref_mat.convertTo(cache->ref_mat_f, CV_32F);
+		patchNaNs(cache->ref_mat_f);
+		cache->ref_8bit = fits_in_8_bits(cache->ref_mat);
+	}
+	if (cache->ref_8bit && fits_in_8_bits(im)) {
+		im.convertTo(im_t, CV_8U);
+		matchTemplate( im_t,  cache->ref_mat_t, cache->result, TM_CCORR_NORMED );
+	} else {
+		im.convertTo(im_t, CV_32F);
+		patchNaNs(im_t);
+		matchTemplate( im_t,  cache->ref_mat_f, cache->result, TM_CCORR_NORMED );
+	}
 
     /* few variables to analyse result just computed */
     double ignored1;

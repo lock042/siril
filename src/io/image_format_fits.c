@@ -746,8 +746,8 @@ int internal_read_partial_fits(fitsfile *fptr, unsigned int ry,
 			datatype = TBYTE;
 			fits_read_subset(fptr, datatype, fpixel, lpixel, inc, &zero, data8,
 					&zero, &status);
-			if (status) break;
-			convert_data_ushort(bitpix, data8, dest, nbdata, FALSE);
+			if (!status)
+				convert_data_ushort(bitpix, data8, dest, nbdata, FALSE);
 			free(data8);
 			break;
 		case SHORT_IMG:
@@ -769,7 +769,10 @@ int internal_read_partial_fits(fitsfile *fptr, unsigned int ry,
 			datatype = bitpix == LONG_IMG ? TLONG : TULONG;
 			fits_read_subset(fptr, datatype, fpixel, lpixel, inc, &zero,
 					pixels_long, &zero, &status);
-			if (status) break;
+			if (status) {
+				free(pixels_long);
+				break;
+			}
 			fits_read_key(fptr, TDOUBLE, "DATAMAX", &data_max, NULL, &status);
 			if (status) {
 				data_max = 0.0;
