@@ -1429,7 +1429,9 @@ int flis_merge_down_layer(flis_layer_t *top);
 /**
  * TRUE when merging @top down can change the picture: the merged layer has no
  * transparency of its own, so what shows through partly cannot be kept.  Asked
- * before the merge, to tell the user.
+ * before the merge, to tell the user.  Also TRUE when the layers cannot be read
+ * now because an operation works on them.  Takes the stack lock and those of the
+ * layers.
  */
 gboolean flis_merge_changes_picture(const flis_layer_t *top);
 gboolean flis_group_merge_changes_picture(flis_group_t *group);

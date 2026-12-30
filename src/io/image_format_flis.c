@@ -6878,12 +6878,33 @@ static merge_result merge_effect(const flis_layer_t *top, const flis_layer_t *bo
     return partial ? otherwise : MERGE_KEEPS;
 }
 
+/* Asked on the main thread, which does not wait for an operation */
+static gboolean merge_reader_trylock(void) {
+    if (!flis_stack_reader_trylock())
+        return FALSE;
+    if (com.uniq && flis_layers_reader_trylock(com.uniq->layers))
+        return TRUE;
+    flis_stack_reader_unlock();
+    return FALSE;
+}
+
+static void merge_reader_unlock(void) {
+    flis_layers_reader_unlock(com.uniq->layers);
+    flis_stack_reader_unlock();
+}
+
 gboolean flis_merge_changes_picture(const flis_layer_t *top) {
-    const flis_layer_t *bottom = com.uniq && top ? layer_below(top) : NULL;
-    return bottom && merge_effect(top, bottom) == MERGE_CHANGES;
+    if (!merge_reader_trylock())
+        return TRUE;
+    const flis_layer_t *bottom = top ? layer_below(top) : NULL;
+    const gboolean changes = bottom && merge_effect(top, bottom) == MERGE_CHANGES;
+    merge_reader_unlock();
+    return changes;
 }
 
 gboolean flis_group_merge_changes_picture(flis_group_t *group) {
+    if (!merge_reader_trylock())
+        return TRUE;
     GSList *members = group ? flis_group_get_layers(group) : NULL;   /* lowest first */
     const guint n = g_slist_length(members);
     gboolean changes = FALSE;
@@ -6892,6 +6913,7 @@ gboolean flis_group_merge_changes_picture(flis_group_t *group) {
         changes = r == MERGE_CHANGES || (r == MERGE_NEEDS_BACKGROUND && n > 2);
     }
     g_slist_free(members);
+    merge_reader_unlock();
     return changes;
 }
 
