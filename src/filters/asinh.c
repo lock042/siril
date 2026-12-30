@@ -53,6 +53,17 @@ static gpointer asinh_deserialize(const gchar *blob, int version) {
 	return p;
 }
 
+static gchar *asinh_check(gconstpointer user) {
+	const asinh_params *d = user;
+	if (!(d->beta >= 0.f) || !isfinite(d->beta))
+		return g_strdup(_("The stretch must not be negative."));
+	if (!isfinite(d->offset))
+		return g_strdup(_("The black point must be a finite number."));
+	if (d->clip_mode < CLIP || d->clip_mode > RESCALEGLOBAL)
+		return g_strdup(_("Unknown clip mode."));
+	return NULL;
+}
+
 /* Op descriptor — single source of truth for this operation (op_descriptor.h) */
 const op_descriptor op_desc_asinh = {
 	.id = "stretch.asinh", .version = 1,
@@ -62,6 +73,7 @@ const op_descriptor op_desc_asinh = {
 	.mem_ratio = 1.0f,
 	.flags = OP_MASK_CAPABLE | OP_ROI_CAPABLE,
 	.serialize = asinh_serialize, .deserialize = asinh_deserialize,
+	.check = asinh_check,
 };
 
 /* The actual asinh processing hook */

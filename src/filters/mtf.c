@@ -123,6 +123,20 @@ static gpointer mtf_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *mtf_check(gconstpointer user) {
+	const struct mtf_data *d = user;
+	/* the channels of an unlinked stretch; those that a mono image has not are 0 */
+	for (int c = 0; c < (d->linked ? 1 : 3); c++) {
+		const struct mtf_params *p = d->linked ? &d->params : &d->uparams[c];
+		if (!d->linked && p->midtones == 0.f && p->highlights == 0.f)
+			continue;
+		if (!(p->shadows >= 0.f && p->shadows < 1.f && p->midtones > 0.f && p->midtones < 1.f &&
+				p->highlights > 0.f && p->highlights <= 1.f))
+			return g_strdup(_("The shadows must be in the range [0, 1[, the midtones in ]0, 1[ and the highlights in ]0, 1]."));
+	}
+	return NULL;
+}
+
 /* Op descriptors — single source of truth for the MTF stretch ops.
  * process_mtf picks the forward/inverse descriptor via its `inverse` flag; the
  * autostretch / histogram sites share op_desc_mtf with a description override. */
@@ -134,6 +148,7 @@ const op_descriptor op_desc_mtf = {
 	.mem_ratio = 1.0f,
 	.flags = OP_MASK_CAPABLE | OP_ROI_CAPABLE,
 	.serialize = mtf_serialize, .deserialize = mtf_deserialize,
+	.check = mtf_check,
 };
 
 const op_descriptor op_desc_mtf_inverse = {
@@ -144,6 +159,7 @@ const op_descriptor op_desc_mtf_inverse = {
 	.mem_ratio = 1.0f,
 	.flags = OP_MASK_CAPABLE,
 	.serialize = mtf_serialize, .deserialize = mtf_deserialize,
+	.check = mtf_check,
 };
 
 void apply_linked_mtf_to_fits(fits *from, fits *to, struct mtf_params params, gboolean multithreaded) {

@@ -81,6 +81,15 @@ static gpointer banding_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *banding_check(gconstpointer user) {
+	const struct banding_data *d = user;
+	if (!(d->amount > 0.0 && d->amount <= 4.0))
+		return g_strdup(_("Amount value must be in the ]0, 4] range."));
+	if (!(d->sigma >= 0.0 && d->sigma <= 5.0))
+		return g_strdup(_("sigma value must be in the [0, 5] range, 0 for disabled."));
+	return NULL;
+}
+
 /* Op descriptor — single source of truth for this operation (op_descriptor.h) */
 const op_descriptor op_desc_banding = {
 	.id = "filters.banding", .version = 2,
@@ -90,6 +99,7 @@ const op_descriptor op_desc_banding = {
 	.mem_ratio = 2.0f,
 	.flags = 0,
 	.serialize = banding_serialize, .deserialize = banding_deserialize,
+	.check = banding_check,
 };
 
 static int BandingEngine(fits *fit, double sigma, double amount, gboolean protect_highlights, gboolean vertical, threading_type threading);

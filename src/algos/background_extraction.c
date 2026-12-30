@@ -18,6 +18,7 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -201,6 +202,29 @@ static gpointer remove_gradient_deserialize(const gchar *blob, int version) {
 	return p;
 }
 
+static gchar *remove_gradient_check(gconstpointer user) {
+	const struct background_data *d = user;
+	const struct autograd_data *ag = &d->autograd;
+	if (d->method == BACKGROUND_METHOD_AUTO) {
+		if (!(ag->scale >= 1.0 && ag->scale <= 10.0))
+			return g_strdup(_("The scale must be in the range [1, 10]."));
+		if (!(ag->smoothness >= 0.0) || !isfinite(ag->smoothness))
+			return g_strdup(_("The smoothness must not be negative."));
+		if (!(ag->protect_threshold >= 0.0 && ag->protect_threshold <= 1.0 &&
+				ag->protect_amount >= 0.0 && ag->protect_amount <= 1.0))
+			return g_strdup(_("The threshold and the amount of the protection must be in the range [0, 1]."));
+		if (ag->degree < 1 || ag->degree > 6)
+			return g_strdup(_("Polynomial degree must be within the [1, 6] range."));
+		if (ag->downsample != 1 && ag->downsample != 2 && ag->downsample != 4 && ag->downsample != 8)
+			return g_strdup(_("Downsample must be one of 1, 2, 4, 8."));
+	}
+	if (d->method != BACKGROUND_METHOD_AUTO && (d->degree < BACKGROUND_POLY_1 || d->degree > BACKGROUND_POLY_4))
+		return g_strdup(_("Polynomial degree order must be within the [1, 4] range."));
+	if (!(d->smoothing >= 0.0 && d->smoothing <= 1.0))
+		return g_strdup(_("The smoothing must be in the range [0, 1]."));
+	return NULL;
+}
+
 /* Op descriptor — the automatic-gradient-removal and background-extraction
  * commands share remove_gradient_image_hook. Default label "Background
  * extraction"; the "Automatic gradient removal" sites and the GUI mem_ratios
@@ -254,6 +278,7 @@ const op_descriptor op_desc_remove_gradient = {
 	.mem_ratio = 0.0f,
 	.flags = 0,
 	.serialize = remove_gradient_serialize, .deserialize = remove_gradient_deserialize,
+	.check = remove_gradient_check,
 	.replay_pre = remove_gradient_replay_pre,
 };
 

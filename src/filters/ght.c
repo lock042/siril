@@ -102,6 +102,30 @@ static gpointer ght_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *ght_check(gconstpointer user) {
+	const struct ght_data *d = user;
+	const ght_params *p = d->params_ght;
+	if (p->clip_mode < CLIP || p->clip_mode > RESCALEGLOBAL)
+		return g_strdup(_("Unknown clip mode."));
+	if (!(p->BP >= 0.f && p->BP <= 1.f))
+		return g_strdup(_("Error: BP must be >= 0.0 and <= 1.0."));
+	if (p->stretchtype == STRETCH_LINEAR)
+		return NULL;
+	if (!(p->B >= -5.f && p->B <= 15.f))
+		return g_strdup(_("Error: B must be >= -5.0 and <= 15.0."));
+	if (!(p->D >= 0.f && p->D <= 22100.f))
+		return g_strdup(_("Error: D must be in the range [0, 22026], which is exp(10) - 1."));
+	if (!(p->SP >= 0.f && p->SP <= 1.f))
+		return g_strdup(_("Error: SP must be >= 0.0 and <= 1.0."));
+	if (!(p->LP >= 0.f && p->LP <= p->SP))
+		return g_strdup(_("Error: LP must be >= 0.0 and <= SP."));
+	if (!(p->HP >= p->SP && p->HP <= 1.f))
+		return g_strdup(_("Error: HP must be >= SP and <= 1.0."));
+	if (p->payne_colourstretchmodel == COL_SAT && !(p->do_red && p->do_green && p->do_blue))
+		return g_strdup(_("Error: saturation stretch requires that all channels must be selected."));
+	return NULL;
+}
+
 /* Op descriptors — GHS and AutoGHS are distinct logical ops that share
  * ght_single_image_hook (the mode lives in the user data). mem_ratio defaults
  * to 1.0; sites computing (COL_SAT ? 2.0 : 1.0) keep that per-site override. */
@@ -113,6 +137,7 @@ const op_descriptor op_desc_ghs = {
 	.mem_ratio = 1.0f,
 	.flags = OP_MASK_CAPABLE | OP_ROI_CAPABLE,
 	.serialize = ght_serialize, .deserialize = ght_deserialize,
+	.check = ght_check,
 };
 
 const op_descriptor op_desc_autoghs = {
@@ -123,6 +148,7 @@ const op_descriptor op_desc_autoghs = {
 	.mem_ratio = 1.0f,
 	.flags = OP_MASK_CAPABLE,
 	.serialize = ght_serialize, .deserialize = ght_deserialize,
+	.check = ght_check,
 };
 
 // For clarity when referring to HSL layers

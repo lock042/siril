@@ -18,6 +18,8 @@
 * along with Siril. If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include <math.h>
+
 #include "algos/PSF.h"
 #include "algos/star_finder.h"
 #include "algos/statistics.h"
@@ -131,6 +133,12 @@ static gchar *mask_from_stars_serialize(gconstpointer user) {
 	return nde_kv_end(kv);
 }
 
+/* a depth for the data of a mask; -1, or 255 as it is stored, is that of the image */
+static gboolean is_mask_depth(int bitpix) {
+	return bitpix == 8 || bitpix == 16 || bitpix == 32 || bitpix == -1 || bitpix == UINT8_MAX;
+}
+#define BAD_MASK_DEPTH N_("The bit depth must be 8, 16 or 32.")
+
 static gpointer mask_from_stars_deserialize(const gchar *blob, int version) {
 	if (version > op_desc_mask_from_stars.version)
 		return NULL;
@@ -157,6 +165,17 @@ static gpointer mask_from_stars_deserialize(const gchar *blob, int version) {
 	}
 	g_hash_table_unref(kv);
 	return d;
+}
+
+static gchar *mask_from_stars_check(gconstpointer user) {
+	const mask_from_stars_data *d = user;
+	if (!(d->r >= 0.f && d->r <= 100.f))
+		return g_strdup(_("The size of the stars must be in the range [0, 100]."));
+	if (!(d->feather >= 0.f && d->feather <= 2000.f))
+		return g_strdup(_("The feathering must be in the range [0, 2000]."));
+	if (!is_mask_depth(d->bitdepth))
+		return g_strdup(_(BAD_MASK_DEPTH));
+	return NULL;
 }
 
 /* File-operand ops (Convention 1, phase 4.5): mask.from_channel and
@@ -226,6 +245,15 @@ static gpointer mask_from_channel_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *mask_from_channel_check(gconstpointer user) {
+	const mask_from_channel_data *d = user;
+	if (d->channel < 0 || d->channel > 2)
+		return g_strdup(_("The channel must be 0, 1 or 2."));
+	if (!is_mask_depth(d->bitpix))
+		return g_strdup(_(BAD_MASK_DEPTH));
+	return NULL;
+}
+
 static gchar *mask_from_lum_serialize(gconstpointer user) {
 	const mask_from_lum_data *d = user;
 	GString *kv = nde_kv_start();
@@ -274,6 +302,15 @@ static gpointer mask_from_lum_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *mask_from_lum_check(gconstpointer user) {
+	const mask_from_lum_data *d = user;
+	if (!isfinite(d->rw) || !isfinite(d->gw) || !isfinite(d->bw))
+		return g_strdup(_("The weights must be finite numbers."));
+	if (!is_mask_depth(d->bitpix))
+		return g_strdup(_(BAD_MASK_DEPTH));
+	return NULL;
+}
+
 static gchar *mask_thresh_serialize(gconstpointer user) {
 	const mask_thresh_data *d = user;
 	GString *kv = nde_kv_start();
@@ -300,6 +337,15 @@ static gpointer mask_thresh_deserialize(const gchar *blob, int version) {
 	}
 	g_hash_table_unref(kv);
 	return d;
+}
+
+static gchar *mask_thresh_check(gconstpointer user) {
+	const mask_thresh_data *d = user;
+	if (!(d->min_val < d->max_val))
+		return g_strdup(_("Low value must be less than high value, aborting."));
+	if (!(d->range >= 0.f && d->range <= USHRT_MAX_SINGLE))
+		return g_strdup(_("Feathering range is outside mask value range, aborting."));
+	return NULL;
 }
 
 static void free_mask_polygon_data(void *p) {
@@ -381,6 +427,13 @@ static gpointer mask_polygon_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *mask_polygon_check(gconstpointer user) {
+	const mask_polygon_data *d = user;
+	if (!is_mask_depth(d->bitdepth))
+		return g_strdup(_(BAD_MASK_DEPTH));
+	return NULL;
+}
+
 static gchar *mask_blur_serialize(gconstpointer user) {
 	const mask_blur_data *d = user;
 	GString *kv = nde_kv_start();
@@ -401,6 +454,13 @@ static gpointer mask_blur_deserialize(const gchar *blob, int version) {
 	}
 	g_hash_table_unref(kv);
 	return d;
+}
+
+static gchar *mask_blur_check(gconstpointer user) {
+	const mask_blur_data *d = user;
+	if (!(d->radius > 0.f && d->radius <= 1000.f))
+		return g_strdup(_("The radius must be > 0 and <= 1000."));
+	return NULL;
 }
 
 static gchar *mask_feather_serialize(gconstpointer user) {
@@ -430,6 +490,15 @@ static gpointer mask_feather_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *mask_feather_check(gconstpointer user) {
+	const mask_feather_data *d = user;
+	if (!(d->distance > 0.f && d->distance <= 2000.f))
+		return g_strdup(_("The distance must be > 0 and <= 2000."));
+	if (d->mode < FEATHER_INNER || d->mode > FEATHER_EDGE)
+		return g_strdup(_("Unknown mode of feathering."));
+	return NULL;
+}
+
 static gchar *mask_fmul_serialize(gconstpointer user) {
 	const mask_fmul_data *d = user;
 	GString *kv = nde_kv_start();
@@ -452,6 +521,13 @@ static gpointer mask_fmul_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *mask_fmul_check(gconstpointer user) {
+	const mask_fmul_data *d = user;
+	if (!(d->factor >= 0.f) || !isfinite(d->factor))
+		return g_strdup(_("The factor must be >= 0."));
+	return NULL;
+}
+
 static gchar *mask_bitpix_serialize(gconstpointer user) {
 	const mask_bitpix_data *d = user;
 	GString *kv = nde_kv_start();
@@ -472,6 +548,13 @@ static gpointer mask_bitpix_deserialize(const gchar *blob, int version) {
 	}
 	g_hash_table_unref(kv);
 	return d;
+}
+
+static gchar *mask_bitpix_check(gconstpointer user) {
+	const mask_bitpix_data *d = user;
+	if (d->bitpix != 8 && d->bitpix != 16 && d->bitpix != 32)
+		return g_strdup(_(BAD_MASK_DEPTH));
+	return NULL;
 }
 
 static gchar *mask_from_color_serialize(gconstpointer user) {
@@ -525,6 +608,22 @@ static gpointer mask_from_color_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *mask_from_color_check(gconstpointer user) {
+	const mask_from_color_data *d = user;
+	if (!(d->chrom_center_r >= 0.f && d->chrom_center_r <= 1.f && d->chrom_center_g >= 0.f && d->chrom_center_g <= 1.f &&
+			d->chrom_center_b >= 0.f && d->chrom_center_b <= 1.f))
+		return g_strdup(_("The values of the colour must be in the range [0, 1]."));
+	if (!(d->chrom_tolerance >= 0.f && d->chrom_tolerance <= 1.f))
+		return g_strdup(_("The tolerance must be in the range [0, 1]."));
+	if (!(d->lum_min >= 0.f && d->lum_max <= 1.f && d->lum_min <= d->lum_max))
+		return g_strdup(_("The limits of the luminance must be in the range [0, 1], and the low one not above the high one."));
+	if (d->feather_radius < 0)
+		return g_strdup(_("The feather radius must be >= 0."));
+	if (!is_mask_depth(d->bitpix))
+		return g_strdup(_(BAD_MASK_DEPTH));
+	return NULL;
+}
+
 /* Op descriptors for the mask operations (generic_mask_worker).  mem_ratio
  * describes the hook's own working set in units of the MASK size; the
  * worker's swap-path snapshot of the whole fit is accounted separately by
@@ -536,18 +635,21 @@ const op_descriptor op_desc_mask_from_stars = {
 	.log_hook = mask_from_stars_log, .description = N_("Mask from stars"),
 	.mem_ratio = 1.0f, .flags = OP_MASK_FROM_IMAGE,
 	.serialize = mask_from_stars_serialize, .deserialize = mask_from_stars_deserialize,
+	.check = mask_from_stars_check,
 };
 const op_descriptor op_desc_mask_from_channel = {
 	.id = "mask.from_channel", .version = 1, .mask_hook = mask_from_channel_hook,
 	.log_hook = mask_from_channel_log, .description = N_("Mask from channel"),
 	.mem_ratio = 1.0f, .flags = OP_MASK_FROM_IMAGE,
 	.serialize = mask_from_channel_serialize, .deserialize = mask_from_channel_deserialize,
+	.check = mask_from_channel_check,
 };
 const op_descriptor op_desc_mask_from_luminance = {
 	.id = "mask.from_luminance", .version = 1, .mask_hook = mask_from_lum_hook,
 	.log_hook = mask_from_lum_log, .description = N_("Mask from luminance"),
 	.mem_ratio = 1.0f, .flags = OP_MASK_FROM_IMAGE,
 	.serialize = mask_from_lum_serialize, .deserialize = mask_from_lum_deserialize,
+	.check = mask_from_lum_check,
 };
 /* clear has no log_hook and no memory check */
 const op_descriptor op_desc_mask_clear = {
@@ -561,30 +663,35 @@ const op_descriptor op_desc_mask_threshold = {
 	.log_hook = mask_thresh_log, .description = N_("Apply intensity threshold to mask"),
 	.mem_ratio = 1.0f, .flags = 0,
 	.serialize = mask_thresh_serialize, .deserialize = mask_thresh_deserialize,
+	.check = mask_thresh_check,
 };
 const op_descriptor op_desc_mask_blur = {
 	.id = "mask.blur", .version = 1, .mask_hook = mask_blur_hook,
 	.log_hook = mask_blur_log, .description = N_("Blur mask"),
 	.mem_ratio = 2.0f, .flags = 0,
 	.serialize = mask_blur_serialize, .deserialize = mask_blur_deserialize,
+	.check = mask_blur_check,
 };
 const op_descriptor op_desc_mask_feather = {
 	.id = "mask.feather", .version = 1, .mask_hook = mask_feather_hook,
 	.log_hook = mask_feather_log, .description = N_("Feather mask"),
 	.mem_ratio = 2.0f, .flags = 0,
 	.serialize = mask_feather_serialize, .deserialize = mask_feather_deserialize,
+	.check = mask_feather_check,
 };
 const op_descriptor op_desc_mask_multiply = {
 	.id = "mask.multiply", .version = 1, .mask_hook = mask_fmul_hook,
 	.log_hook = mask_fmul_log, .description = N_("Multiply mask"),
 	.mem_ratio = 0.0f, .flags = 0,
 	.serialize = mask_fmul_serialize, .deserialize = mask_fmul_deserialize,
+	.check = mask_fmul_check,
 };
 const op_descriptor op_desc_mask_polygon = {
 	.id = "mask.polygon", .version = 1, .mask_hook = mask_polygon_hook,
 	.log_hook = mask_polygon_log, .description = N_("Draw polygon in mask"),
 	.mem_ratio = 0.0f, .flags = 0,
 	.serialize = mask_polygon_serialize, .deserialize = mask_polygon_deserialize,
+	.check = mask_polygon_check,
 };
 /* invert has no log_hook */
 const op_descriptor op_desc_mask_invert = {
@@ -603,12 +710,14 @@ const op_descriptor op_desc_mask_bitpix = {
 	.log_hook = mask_bitpix_log, .description = N_("Change mask bitdepth"),
 	.mem_ratio = 1.0f, .flags = 0,
 	.serialize = mask_bitpix_serialize, .deserialize = mask_bitpix_deserialize,
+	.check = mask_bitpix_check,
 };
 const op_descriptor op_desc_mask_from_color = {
 	.id = "mask.from_color", .version = 1, .mask_hook = mask_from_color_hook,
 	.log_hook = mask_from_color_log, .description = N_("Mask from color"),
 	.mem_ratio = 1.5f, .flags = OP_MASK_FROM_IMAGE,
 	.serialize = mask_from_color_serialize, .deserialize = mask_from_color_deserialize,
+	.check = mask_from_color_check,
 };
 /* from_gradient has no log_hook */
 const op_descriptor op_desc_mask_from_gradient = {

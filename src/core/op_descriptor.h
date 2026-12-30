@@ -78,6 +78,11 @@ typedef struct op_descriptor {
 	gchar    *(*serialize)(gconstpointer user);
 	gpointer  (*deserialize)(const gchar *blob, int version);
 
+	/* Why the values in @user are none for this operation (heap string, for
+	 * the user), or NULL if they can be used.  The commands and the edits of
+	 * the history ask here, so both take the same values.  NULL: any value. */
+	gchar    *(*check)(gconstpointer user);
+
 	/* Optional replay preparation (nde-phase2-3-plan.md decision 6): called
 	 * by the replay driver after deserialize and before applying the record,
 	 * with the parsed params table and the fits the record will run on.
@@ -136,6 +141,9 @@ static inline int op_descriptor_roi_halo(const op_descriptor *op, gconstpointer 
 	const int h = op->roi_halo(user);
 	return h > 0 ? h : 0;
 }
+
+/* TRUE, after telling the reason, when @user does not pass the check of @op */
+gboolean op_descriptor_refuses(const op_descriptor *op, gconstpointer user);
 
 void op_descriptor_fill_img_args(struct generic_img_args *args);
 void op_descriptor_fill_mask_args(struct generic_mask_args *args);

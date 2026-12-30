@@ -347,8 +347,8 @@ int process_satu(int nb) {
 	double background_factor = 1.0;
 	if (num_index > 1) {
 		background_factor = g_ascii_strtod(num_args[1], &end);
-		if (end == num_args[1] || background_factor < 0.0) {
-			siril_log_message(_("Background factor must be positive\n"));
+		if (end == num_args[1]) {
+			siril_log_error(_("Invalid argument %s, aborting.\n"), num_args[1]);
 			return CMD_ARG_ERROR;
 		}
 	}
@@ -374,6 +374,10 @@ int process_satu(int nb) {
 	params->coeff = coeff;
 	params->background_factor = background_factor;
 	satu_set_hues_from_types(params, satu_hue_type);
+	if (op_descriptor_refuses(&op_desc_saturation, params)) {
+		free(params);
+		return CMD_ARG_ERROR;
+	}
 
 	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
 	if (!args) {
@@ -719,6 +723,21 @@ static gpointer denoise_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *denoise_check(gconstpointer user) {
+	const struct denoise_args *d = user;
+	if (!(d->modulation > 0.f && d->modulation <= 1.f))
+		return g_strdup(_("Error: modulation must be > 0.0 and <= 1.0."));
+	if (!(d->rho > 0.f && d->rho < 1.f))
+		return g_strdup(_("Error in rho parameter: must be strictly > 0 and < 1, aborting."));
+	if (d->sos < 1 || d->sos > 1000)
+		return g_strdup(_("The number of SOS iterations must be in the range [1, 1000]."));
+	if (d->tiles < 0 || d->tiles > 1024)
+		return g_strdup(_("The number of tiles must be in the range [1, 1024], or 0 for one per thread."));
+	if (d->do_anscombe && (d->sos != 1 || d->da3d))
+		return g_strdup(_("Error: will not carry out DA3D or SOS iterations with Anscombe transform VST selected. Aborting."));
+	return NULL;
+}
+
 /*****************************************************************************
  *      C O M M A N D   P R O C E S S I N G                                 *
  ****************************************************************************/
@@ -760,8 +779,8 @@ int process_denoise(int nb) {
 		else if (g_str_has_prefix(arg, "-mod=")) {
 			arg += 5;
 			float mod = (float) g_ascii_strtod(arg, &end);
-			if (end == arg || mod <= 0.f || mod > 1.f) {
-				siril_log_error(_("Error: modulation must be > 0.0 and <= 1.0.\n"));
+			if (end == arg) {
+				siril_log_error(_("Invalid argument %s, aborting.\n"), word[i]);
 				free_denoise_args(params);
 				gui_iface.set_busy(FALSE);
 				return CMD_ARG_ERROR;
@@ -771,8 +790,8 @@ int process_denoise(int nb) {
 		else if (g_str_has_prefix(arg, "-rho=")) {
 			arg += 5;
 			float rho = g_ascii_strtod(arg, &end);
-			if (end == arg || rho <= 0.f || rho >= 1.f) {
-				siril_log_error(_("Error in rho parameter: must be strictly > 0 and < 1, aborting.\n"));
+			if (end == arg) {
+				siril_log_error(_("Invalid argument %s, aborting.\n"), word[i]);
 				free_denoise_args(params);
 				gui_iface.set_busy(FALSE);
 				return CMD_ARG_ERROR;
@@ -804,9 +823,7 @@ int process_denoise(int nb) {
 	}
 
 	// Validate parameter combinations
-	if (params->do_anscombe && (params->sos != 1 || params->da3d)) {
-		siril_log_error(_("Error: will not carry out DA3D or SOS iterations with Anscombe transform VST selected. Aborting.\n")
-		);
+	if (op_descriptor_refuses(&op_desc_denoise, params)) {
 		free_denoise_args(params);
 		gui_iface.set_busy(FALSE);
 		return CMD_ARG_ERROR;
@@ -1256,6 +1273,13 @@ static gpointer imoper_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *imoper_check(gconstpointer user) {
+	const struct imoper_data *d = user;
+	if (d->oper < OPER_ADD || d->oper > OPER_DIV)
+		return g_strdup(_("Unknown operation between two images."));
+	return NULL;
+}
+
 /* replay_pre: the replay has checked the operand file (nde_operand_resolve); the hook
  * itself reads data->filename, so nothing is loaded here. */
 static int imoper_replay_pre(gpointer user, GHashTable *kv, fits *target) {
@@ -1622,6 +1646,13 @@ static gpointer fdiv_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *fdiv_check(gconstpointer user) {
+	const struct fdiv_data *d = user;
+	if (!isfinite(d->norm))
+		return g_strdup(_("The norm must be a finite number."));
+	return NULL;
+}
+
 static int fdiv_replay_pre(gpointer user, GHashTable *kv, fits *target) {
 	(void)target;
 	struct fdiv_data *d = user;
@@ -1703,6 +1734,10 @@ int process_fdiv(int nb) {
 	/* pin the operand for NDE replay (phase 4.5 Convention 1) */
 	data->operand_path = strdup(filename);
 	data->force_to_float = force_to_float;
+	if (op_descriptor_refuses(&op_desc_fdiv, data)) {
+		fdiv_destructor(data);
+		return CMD_ARG_ERROR;
+	}
 
 	/* Allocate and initialize generic_img_args */
 	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
@@ -1787,14 +1822,21 @@ static gpointer fmul_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *fmul_check(gconstpointer user) {
+	const struct fmul_data *d = user;
+	if (!(d->coeff > 0.f) || !isfinite(d->coeff))
+		return g_strdup(_("Multiplying by a coefficient less than or equal to 0 is not possible."));
+	return NULL;
+}
+
 // Main command function for fmul
 int process_fmul(int nb) {
 	gchar *end;
 	gboolean mask_aware = FALSE;
 
 	float coeff = g_ascii_strtod(word[1], &end);
-	if (end == word[1] || coeff <= 0.f) {
-		siril_log_message(_("Multiplying by a coefficient less than or equal to 0 is not possible.\n"));
+	if (end == word[1]) {
+		siril_log_error(_("Invalid argument %s, aborting.\n"), word[1]);
 		return CMD_ARG_ERROR;
 	}
 
@@ -1810,6 +1852,10 @@ int process_fmul(int nb) {
 
 	data->coeff = coeff;
 	data->from8b = (gfit->orig_bitpix == BYTE_IMG);
+	if (op_descriptor_refuses(&op_desc_fmul, data)) {
+		free(data);
+		return CMD_ARG_ERROR;
+	}
 
 	// Allocate and initialize generic_img_args
 	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
@@ -1885,12 +1931,19 @@ static gpointer gauss_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *gauss_check(gconstpointer user) {
+	const struct gauss_data *d = user;
+	if (!(d->sigma > 0.0) || !isfinite(d->sigma))
+		return g_strdup(_("Sigma must be greater than 0."));
+	return NULL;
+}
+
 // Main command function for gauss
 int process_gauss(int nb) {
 	gchar *end;
 	gboolean mask_aware = FALSE;
 	double sigma = g_ascii_strtod(word[1], &end);
-	if (end == word[1] || sigma <= 0.0) {
+	if (end == word[1]) {
 		siril_log_error(_("Invalid argument %s, aborting.\n"), word[1]);
 		return CMD_ARG_ERROR;
 	}
@@ -1908,6 +1961,10 @@ int process_gauss(int nb) {
 	}
 
 	data->sigma = sigma;
+	if (op_descriptor_refuses(&op_desc_gauss, data)) {
+		free(data);
+		return CMD_ARG_ERROR;
+	}
 
 	// Allocate and initialize generic_img_args
 	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
@@ -2184,29 +2241,14 @@ int process_epf(int nb) {
 			}
 		}
 	}
-	if (sigma_col <= 0.0 || sigma_col > 65535) {
-		 siril_log_error(_("-si= value must be > 0.0 and <= 65535\n"));
-		 g_free(filename);
-		 return CMD_ARG_ERROR;
-	}
-	if (d < 0.0 || d > 20.0) {
-		 siril_log_error(_("-d= value must be > 0.0 and <= 20.0\n"));
-		 g_free(filename);
-		 return CMD_ARG_ERROR;
-	}
-	if (sigma_space <= 0.0 || sigma_space > 32.0) {
-		 siril_log_error(_("-ss= value must be > 0.0 and <= 32.0\n"));
+	const struct epfargs typed = { .d = d, .sigma_col = sigma_col, .sigma_space = sigma_space, .mod = mod, .filter = filter };
+	if (op_descriptor_refuses(&op_desc_epf, &typed)) {
 		 g_free(filename);
 		 return CMD_ARG_ERROR;
 	}
 	if (sigma_space > 20.0 && d == 0)
 			siril_log_warning(_("Warning: spatial sigma > approx. 20 with auto diameter may result in lengthy execution times.\n"));
 
-	if (mod <= 0.0 || mod > 1.0) {
-		 siril_log_error(_("-mod= value must be > 0.0 and <= 1.0\n"));
-		 g_free(filename);
-		 return CMD_ARG_ERROR;
-	}
 	gchar *guide_path = NULL;   /* pinned guide path for NDE replay (Convention 1) */
 	if (filename != NULL)
 		filter = EP_GUIDED; // passing guideimage name is enough to set to guided
@@ -3173,11 +3215,20 @@ static gpointer unsharp_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *unsharp_check(gconstpointer user) {
+	const struct unsharp_data *d = user;
+	if (!(d->sigma > 0.0) || !isfinite(d->sigma))
+		return g_strdup(_("Sigma must be greater than 0."));
+	if (!isfinite(d->multi))
+		return g_strdup(_("The amount must be a finite number."));
+	return NULL;
+}
+
 // Main command function for unsharp
 int process_unsharp(int nb) {
 	gchar *end;
 	double sigma = g_ascii_strtod(word[1], &end);
-	if (end == word[1] || sigma <= 0.0) {
+	if (end == word[1]) {
 		siril_log_error(_("Invalid argument %s, aborting.\n"), word[1]);
 		return CMD_ARG_ERROR;
 	}
@@ -3200,6 +3251,10 @@ int process_unsharp(int nb) {
 
 	data->sigma = sigma;
 	data->multi = multi;
+	if (op_descriptor_refuses(&op_desc_unsharp, data)) {
+		free(data);
+		return CMD_ARG_ERROR;
+	}
 
 	// Allocate and initialize generic_img_args
 	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
@@ -3426,12 +3481,18 @@ int process_ccm(int nb) {
 	// Parse power parameter (optional)
 	if (nb > 10 + offset && !g_str_has_prefix(word[10 + offset], "-prefix=")) {
 		args->power = g_ascii_strtod(word[10 + offset], &end);
-		if (end == word[10 + offset] || !(args->power > 0.f) || args->power > 10.f) {
-			siril_log_error(_("Invalid power %s, must be greater than 0.0 and at most 10.0: aborting.\n"), word[10 + offset]);
+		if (end == word[10 + offset]) {
+			siril_log_error(_("Invalid argument %s, aborting.\n"), word[10 + offset]);
 			free(prefix);
 			free_ccm_data(args);
 			return CMD_ARG_ERROR;
 		}
+	}
+
+	if (op_descriptor_refuses(&op_desc_ccm, args)) {
+		free(prefix);
+		free_ccm_data(args);
+		return CMD_ARG_ERROR;
 	}
 
 	if (is_sequence) {
@@ -3912,10 +3973,6 @@ int process_ght_args(int nb, gboolean ght_seq, gboolean *mask_aware, int stretch
 			siril_log_error(_("Error: BP must be specified between 0.0 and 1.0 using -BP=\n"));
 			return CMD_WRONG_N_ARG;
 		}
-		if (BP < 0. || BP > 1.) {
-			siril_log_error(_("Error: BP must be >= 0.0 and <= 1.0.\n"));
-			return CMD_ARG_ERROR;
-		}
 		D = 0.0;
 		B = 0.0;
 		LP = 0.0;
@@ -3927,38 +3984,15 @@ int process_ght_args(int nb, gboolean ght_seq, gboolean *mask_aware, int stretch
 			return CMD_WRONG_N_ARG;
 		}
 
-		if (stretchtype == STRETCH_PAYNE_NORMAL || stretchtype == STRETCH_PAYNE_INVERSE) {
-			if (B < -5. || B > 15.) {
-				siril_log_error(_("Error: B must be >= -5.0 and <= 15.0.\n"));
-				return CMD_ARG_ERROR;
-			}
-		} else {
+		if (stretchtype != STRETCH_PAYNE_NORMAL && stretchtype != STRETCH_PAYNE_INVERSE)
 			B = 0.0;
-		}
 		if (D <= 0. || D > 10.) {
 			siril_log_error(_("Error: D must be > 0.0 and <= 10.0.\n"));
 			return CMD_ARG_ERROR;
 		}
-		if (SP < 0. || SP > 1.) {
-			siril_log_error(_("Error: SP must be >= 0.0 and <= 1.0.\n"));
-			return CMD_ARG_ERROR;
-		}
-		if (LP < 0. || LP > SP) {
-			siril_log_error(_("Error: LP must be >= 0.0 and <= SP.\n"));
-			return CMD_ARG_ERROR;
-		}
-		if (HP < SP || HP > 1.) {
-			siril_log_error(_("Error: HP must be >= SP and <= 1.0.\n"));
-			return CMD_ARG_ERROR;
-		}
 		BP = 0.0;
-		if (stretch_colourmodel == COL_SAT && (!(do_red && do_green && do_blue))) {
-			siril_log_error(_("Error: saturation stretch requires that all channels must be selected.\n"));
-			return CMD_ARG_ERROR;
-		}
 	}
 
-	gui_iface.set_busy(TRUE);
 	params->B = (float) B;
 	params->D = (float) expm1(D);
 	params->LP = (float) LP;
@@ -3971,6 +4005,11 @@ int process_ght_args(int nb, gboolean ght_seq, gboolean *mask_aware, int stretch
 	params->do_green = do_green;
 	params->do_blue = do_blue;
 	params->clip_mode = clip_mode;
+
+	const struct ght_data typed = { .params_ght = params };
+	if (op_descriptor_refuses(&op_desc_ghs, &typed))
+		return CMD_ARG_ERROR;
+	gui_iface.set_busy(TRUE);
 	return CMD_OK;
 }
 
@@ -4058,9 +4097,8 @@ int process_mtf(int nb) {
 	params.do_green = TRUE;
 	params.do_blue = TRUE;
 
-	if (end1 == word[1] || end2 == word[2] || end3 == word[3] ||
-			params.shadows < 0.0 || params.midtones <= 0.0 || params.highlights <= 0.0 ||
-			params.shadows >= 1.0 || params.midtones >= 1.0 || params.highlights > 1.0) {
+	const struct mtf_data typed = { .params = params, .linked = TRUE };
+	if (end1 == word[1] || end2 == word[2] || end3 == word[3] || op_descriptor_refuses(&op_desc_mtf, &typed)) {
 		siril_log_error(_("Invalid argument to %s, aborting.\n"), word[0]);
 		return CMD_ARG_ERROR;
 	}
@@ -4291,6 +4329,21 @@ static gpointer autoghs_unlinked_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *autoghs_unlinked_check(gconstpointer user) {
+	const struct autoghs_unlinked_data *d = user;
+	if (!isfinite(d->shadows_clipping) || !isfinite(d->amount))
+		return g_strdup(_("The shadows clipping and the stretch amount must be finite numbers."));
+	if (!(d->b >= -5.f && d->b <= 15.f))
+		return g_strdup(_("Error: B must be >= -5.0 and <= 15.0."));
+	if (!(d->lp >= 0.f && d->lp <= 1.f && d->hp >= 0.f && d->hp <= 1.f))
+		return g_strdup(_("The protections of shadows and highlights must be in the range [0, 1]."));
+	if (d->lp > d->hp)
+		return g_strdup(_("The shadow protection must be lower than the highlight protection, aborting."));
+	if (d->clip_mode < CLIP || d->clip_mode > RESCALEGLOBAL)
+		return g_strdup(_("Unknown clip mode."));
+	return NULL;
+}
+
 int process_autoghs(int nb) {
 	int argidx = 1;
 	gboolean linked = FALSE, mask_aware = FALSE;
@@ -4323,7 +4376,7 @@ int process_autoghs(int nb) {
 			b = g_ascii_strtod(arg, &end);
 			if (fabsf(b) < 1.e-3f)
 				b = 0.f;
-			if (arg == end || b < -5.0f || b > 15.0f) {
+			if (arg == end) {
 				siril_log_error(_("Invalid argument %s, aborting.\n"), word[argidx]);
 				return CMD_ARG_ERROR;
 			}
@@ -4331,7 +4384,7 @@ int process_autoghs(int nb) {
 		else if (g_str_has_prefix(word[argidx], "-hp=")) {
 			char *arg = word[argidx] + 4;
 			hp = g_ascii_strtod(arg, &end);
-			if (arg == end || hp < 0.0f || hp > 1.0f) {
+			if (arg == end) {
 				siril_log_error(_("Invalid argument %s, aborting.\n"), word[argidx]);
 				return CMD_ARG_ERROR;
 			}
@@ -4339,7 +4392,7 @@ int process_autoghs(int nb) {
 		else if (g_str_has_prefix(word[argidx], "-lp=")) {
 			char *arg = word[argidx] + 4;
 			lp = g_ascii_strtod(arg, &end);
-			if (arg == end || lp < 0.0f || lp > 1.0f) {
+			if (arg == end) {
 				siril_log_error(_("Invalid argument %s, aborting.\n"), word[argidx]);
 				return CMD_ARG_ERROR;
 			}
@@ -4364,10 +4417,10 @@ int process_autoghs(int nb) {
 		}
 		argidx++;
 	}
-	if (lp > hp) {
-		siril_log_error(_("The shadow protection must be lower than the highlight protection, aborting.\n"));
+	const struct autoghs_unlinked_data typed = { .shadows_clipping = shadows_clipping, .amount = amount,
+		.b = b, .hp = hp, .lp = lp, .clip_mode = clip_mode };
+	if (op_descriptor_refuses(&op_desc_autoghs_unlinked, &typed))
 		return CMD_ARG_ERROR;
-	}
 
 	int nb_channels = (int)gfit->naxes[2];
 	imstats *stats[3] = { NULL };
@@ -4673,15 +4726,19 @@ int process_linear_match(int nb) {
 	double low = g_ascii_strtod(word[2], &end1);
 	double high = g_ascii_strtod(word[3], &end2);
 
-	if (end1 == word[2] || low < 0 || low > 1) {
-		siril_log_message(_("Low value must be in the [0, 1] range.\n"));
+	if (end1 == word[2]) {
+		siril_log_error(_("Invalid argument %s, aborting.\n"), word[2]);
 		return CMD_ARG_ERROR;
 	}
 
-	if (end2 == word[3] || high < 0 || high > 1) {
-		siril_log_message(_("High value must be in the [0, 1] range.\n"));
+	if (end2 == word[3]) {
+		siril_log_error(_("Invalid argument %s, aborting.\n"), word[3]);
 		return CMD_ARG_ERROR;
 	}
+
+	const struct linear_match_data typed = { .low = low, .high = high };
+	if (op_descriptor_refuses(&op_desc_linear_match, &typed))
+		return CMD_ARG_ERROR;
 
 	fits ref = { 0 };
 	if (readfits(word[1], &ref, NULL, gfit->type == DATA_FLOAT))
@@ -4822,13 +4879,13 @@ int process_asinh(int nb) {
 int process_clahe(int nb) {
 	gchar *end;
 	double clip_limit = g_ascii_strtod(word[1], &end);
-	if (end == word[1] || clip_limit <= 0.0) {
-		siril_log_message(_("Clip limit must be > 0.\n"));
+	if (end == word[1]) {
+		siril_log_error(_("Invalid argument %s, aborting.\n"), word[1]);
 		return CMD_ARG_ERROR;
 	}
 	int size = g_ascii_strtoull(word[2], &end, 10);
-	if (end == word[2] || size <= 0) {
-		siril_log_message(_("Tile size must be > 0.\n"));
+	if (end == word[2]) {
+		siril_log_error(_("Invalid argument %s, aborting.\n"), word[2]);
 		return CMD_ARG_ERROR;
 	}
 
@@ -4843,6 +4900,10 @@ int process_clahe(int nb) {
 
 	params->clip = clip_limit;
 	params->tileSize = size;
+	if (op_descriptor_refuses(&op_desc_clahe, params)) {
+		free(params);
+		return CMD_ARG_ERROR;
+	}
 
 	// Allocate worker args
 	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
@@ -5353,8 +5414,8 @@ int process_mirrory(int nb){
 int process_binxy(int nb) {
 	gchar *end;
 	int factor = g_ascii_strtoull(word[1], &end, 10);
-	if (end == word[1] || factor <= 0) {
-		siril_log_message(_("Factor must be a number greater than 0.\n"), word[1]);
+	if (end == word[1]) {
+		siril_log_error(_("Invalid argument %s, aborting.\n"), word[1]);
 		return CMD_ARG_ERROR;
 	}
 	gboolean mean = TRUE;
@@ -5373,6 +5434,10 @@ int process_binxy(int nb) {
 
 	params->factor = factor;
 	params->mean = mean;
+	if (op_descriptor_refuses(&op_desc_binning, params)) {
+		free_binning_args(params);
+		return CMD_ARG_ERROR;
+	}
 
 	// Allocate worker args
 	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
@@ -5488,6 +5553,9 @@ int process_resample(int nb) {
 			return CMD_ARG_ERROR;
 		}
 	}
+	const struct resample_args typed = { .toX = toX, .toY = toY, .interpolation = interpolation };
+	if (op_descriptor_refuses(&op_desc_resample, &typed))
+		return CMD_ARG_ERROR;
 	image_cfa_warning_check();
 	gui_iface.set_busy(TRUE);
 
@@ -5804,6 +5872,10 @@ int process_rgradient(int nb) {
 	params->yc = yc;
 	params->dR = dR;
 	params->da = da;
+	if (op_descriptor_refuses(&op_desc_rgradient, params)) {
+		free_rgradient_data(params);
+		return CMD_ARG_ERROR;
+	}
 	params->fit = gfit;
 	params->verbose = TRUE;
 	// Allocate worker args
@@ -7662,6 +7734,19 @@ static gpointer thresh_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *thresh_check(gconstpointer user) {
+	const struct thresh_data *d = user;
+	if (d->type < THRESH_BOTH || d->type > THRESH_HI)
+		return g_strdup(_("Unknown type of threshold."));
+	if (d->type != THRESH_HI && (d->lo < 0 || d->lo > USHRT_MAX))
+		return g_strdup(_("The low threshold must be in the range [0, 65535]."));
+	if (d->type != THRESH_LO && (d->hi < 0 || d->hi > USHRT_MAX))
+		return g_strdup(_("The high threshold must be in the range [0, 65535]."));
+	if (d->type == THRESH_BOTH && d->lo >= d->hi)
+		return g_strdup(_("lo must be strictly smaller than hi"));
+	return NULL;
+}
+
 // Unified threshold processing function
 int process_thresh(int nb) {
 	gboolean mask_aware = FALSE;
@@ -7669,7 +7754,8 @@ int process_thresh(int nb) {
 	int num_index = 0;
 	gchar *end1, *end2;
 
-	int maxlevel = (gfit->orig_bitpix == BYTE_IMG) ? UCHAR_MAX : USHRT_MAX;
+	const gboolean is_8bit = gfit->orig_bitpix == BYTE_IMG;
+	const int maxlevel = UCHAR_MAX;	// of 8-bit images
 	thresh_type type;
 	int lo = 0, hi = maxlevel;
 
@@ -7693,19 +7779,14 @@ int process_thresh(int nb) {
 		type = THRESH_BOTH;
 
 		lo = g_ascii_strtoull(num_args[0], &end1, 10);
-		if (end1 == num_args[0] || lo < 0 || lo > maxlevel) {
+		if (end1 == num_args[0] || (is_8bit && lo > maxlevel)) {
 			siril_log_message(_("Replacement value is out of range (0 - %d)\n"), maxlevel);
 			return CMD_ARG_ERROR;
 		}
 
 		hi = g_ascii_strtoull(num_args[1], &end2, 10);
-		if (end2 == num_args[1] || hi < 0 || hi > maxlevel) {
+		if (end2 == num_args[1] || (is_8bit && hi > maxlevel)) {
 			siril_log_message(_("Replacement value is out of range (0 - %d)\n"), maxlevel);
-			return CMD_ARG_ERROR;
-		}
-
-		if (lo >= hi) {
-			siril_log_message(_("lo must be strictly smaller than hi\n"));
 			return CMD_ARG_ERROR;
 		}
 
@@ -7716,7 +7797,7 @@ int process_thresh(int nb) {
 		type = THRESH_LO;
 
 		lo = g_ascii_strtoull(num_args[0], &end1, 10);
-		if (end1 == num_args[0] || lo < 0 || lo > maxlevel) {
+		if (end1 == num_args[0] || (is_8bit && lo > maxlevel)) {
 			siril_log_message(_("Replacement value is out of range (0 - %d)\n"), maxlevel);
 			return CMD_ARG_ERROR;
 		}
@@ -7728,7 +7809,7 @@ int process_thresh(int nb) {
 		type = THRESH_HI;
 
 		hi = g_ascii_strtoull(num_args[0], &end1, 10);
-		if (end1 == num_args[0] || hi < 0 || hi > maxlevel) {
+		if (end1 == num_args[0] || (is_8bit && hi > maxlevel)) {
 			siril_log_message(_("Replacement value is out of range (0 - %d)\n"), maxlevel);
 			return CMD_ARG_ERROR;
 		}
@@ -7748,6 +7829,10 @@ int process_thresh(int nb) {
 	data->type = type;
 	data->lo = lo;
 	data->hi = hi;
+	if (op_descriptor_refuses(&op_desc_thresh, data)) {
+		free(data);
+		return CMD_ARG_ERROR;
+	}
 
 	/* Allocate and initialize generic_img_args */
 	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
@@ -7835,12 +7920,12 @@ int process_neg(int nb) {
 
 struct nozero_data {
 	void (*destructor)(void *);
-	WORD level;
+	int level;
 };
 
 static int nozero_image_hook(struct generic_img_args *args, fits *fit, int threads) {
 	struct nozero_data *data = (struct nozero_data *)args->user;
-	nozero(fit, data->level);
+	nozero(fit, (WORD)data->level);
 	return 0;
 }
 
@@ -7849,7 +7934,7 @@ static gchar *nozero_log_hook(gpointer p, log_hook_detail detail) {
 	return g_strdup_printf(_("Replace zeros with %d"), args->level);
 }
 
-/* NDE serializers for arith.nozero.  The hook reads level (a WORD). */
+/* NDE serializers for arith.nozero.  The hook reads level. */
 static gchar *nozero_serialize(gconstpointer user) {
 	const struct nozero_data *d = user;
 	GString *kv = nde_kv_start();
@@ -7866,18 +7951,24 @@ static gpointer nozero_deserialize(const gchar *blob, int version) {
 	struct nozero_data *d = calloc(1, sizeof(*d));
 	if (d) {
 		d->destructor = free;
-		d->level = (WORD)level;
+		d->level = (int)CLAMP(level, -1, G_MAXINT);
 	}
 	g_hash_table_unref(kv);
 	return d;
 }
 
+static gchar *nozero_check(gconstpointer user) {
+	const struct nozero_data *d = user;
+	if (d->level < 0 || d->level > USHRT_MAX)
+		return g_strdup(_("The replacement value must be in the range [0, 65535]."));
+	return NULL;
+}
+
 int process_nozero(int nb) {
 	gchar *end;
 	int level = g_ascii_strtoull(word[1], &end, 10);
-	int maxlevel = (gfit->orig_bitpix == BYTE_IMG) ? UCHAR_MAX : USHRT_MAX;
-	if (end == word[1] || level < 0 || level > maxlevel) {
-		siril_log_message(_("Replacement value is out of range (0 - %d)\n"), maxlevel);
+	if (end == word[1] || (gfit->orig_bitpix == BYTE_IMG && level > UCHAR_MAX)) {
+		siril_log_message(_("Replacement value is out of range (0 - %d)\n"), gfit->orig_bitpix == BYTE_IMG ? UCHAR_MAX : USHRT_MAX);
 		return CMD_ARG_ERROR;
 	}
 
@@ -7888,7 +7979,11 @@ int process_nozero(int nb) {
 		return CMD_ALLOC_ERROR;
 	}
 
-	data->level = (WORD)level;
+	data->level = level;
+	if (op_descriptor_refuses(&op_desc_nozero, data)) {
+		free(data);
+		return CMD_ARG_ERROR;
+	}
 
 	// Allocate and initialize generic_img_args
 	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
@@ -7969,6 +8064,17 @@ static gpointer ddp_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *ddp_check(gconstpointer user) {
+	const struct ddp_data *d = user;
+	if (!(d->level >= 0.f && d->level <= USHRT_MAX_SINGLE))
+		return g_strdup(_("Level value is incorrect"));
+	if (!(d->coeff >= 0.f) || !isfinite(d->coeff))
+		return g_strdup(_("Coeff value is incorrect"));
+	if (!(d->sigma >= 0.f) || !isfinite(d->sigma))
+		return g_strdup(_("Sigma value is incorrect"));
+	return NULL;
+}
+
 // Main command function
 int process_ddp(int nb) {
 	gboolean mask_aware = FALSE;
@@ -7994,20 +8100,20 @@ int process_ddp(int nb) {
 	}
 
 	float level = (float) g_ascii_strtod(num_args[0], &end);
-	if (end == num_args[0] || level < 0 || level > USHRT_MAX_SINGLE) {
-		siril_log_message(_("Level value is incorrect\n"));
+	if (end == num_args[0]) {
+		siril_log_error(_("Invalid argument %s, aborting.\n"), num_args[0]);
 		return CMD_ARG_ERROR;
 	}
 
 	float coeff = g_ascii_strtod(num_args[1], &end);
-	if (end == num_args[1] || coeff < 0) {
-		siril_log_message(_("Coeff value is incorrect\n"));
+	if (end == num_args[1]) {
+		siril_log_error(_("Invalid argument %s, aborting.\n"), num_args[1]);
 		return CMD_ARG_ERROR;
 	}
 
 	float sigma = g_ascii_strtod(num_args[2], &end);
-	if (end == num_args[2] || sigma < 0) {
-		siril_log_message(_("Sigma value is incorrect\n"));
+	if (end == num_args[2]) {
+		siril_log_error(_("Invalid argument %s, aborting.\n"), num_args[2]);
 		return CMD_ARG_ERROR;
 	}
 
@@ -8024,6 +8130,10 @@ int process_ddp(int nb) {
 	ddp_args->level = level;
 	ddp_args->coeff = coeff;
 	ddp_args->sigma = sigma;
+	if (op_descriptor_refuses(&op_desc_ddp, ddp_args)) {
+		free(ddp_args);
+		return CMD_ARG_ERROR;
+	}
 
 	/* Allocate and initialize generic_img_args */
 	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
@@ -8163,6 +8273,13 @@ static gpointer ffill_deserialize(const gchar *blob, int version) {
 	}
 	g_hash_table_unref(kv);
 	return d;
+}
+
+static gchar *ffill_check(gconstpointer user) {
+	const struct ffill_data *d = user;
+	if (d->level < 0 || d->level > USHRT_MAX)
+		return g_strdup(_("The fill value must be in the range [0, 65535]."));
+	return NULL;
 }
 
 /* The arguments of fill and ffill: value [x y width height] [-mask].  Without
@@ -8697,21 +8814,24 @@ int process_fmedian(int nb) {
 	}
 
 	params->ksize = g_ascii_strtoull(num_args[0], &end1, 10);
-	if (end1 == num_args[0] || !(params->ksize & 1) ||
-	    params->ksize < 3 || params->ksize > 15) {
-		siril_log_message(_("The size of the kernel MUST be odd and in the range [3, 15].\n"));
+	if (end1 == num_args[0]) {
+		siril_log_error(_("Invalid argument %s, aborting.\n"), num_args[0]);
 		free(params);
 		return CMD_ARG_ERROR;
 	}
 
 	params->amount = g_ascii_strtod(num_args[1], &end2);
-	if (end2 == num_args[1] || params->amount < 0.0 || params->amount > 1.0) {
-		siril_log_message(_("Modulation value MUST be between 0 and 1\n"));
+	if (end2 == num_args[1]) {
+		siril_log_error(_("Invalid argument %s, aborting.\n"), num_args[1]);
 		free(params);
 		return CMD_ARG_ERROR;
 	}
 
 	params->iterations = 1;
+	if (op_descriptor_refuses(&op_desc_median, params)) {
+		free(params);
+		return CMD_ARG_ERROR;
+	}
 	params->fit = gfit;
 
 	/* Allocate worker args */
@@ -8880,6 +9000,13 @@ static gpointer fill_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *fill_check(gconstpointer user) {
+	const struct fill_data *d = user;
+	if (d->level < 0 || d->level > USHRT_MAX)
+		return g_strdup(_("The fill value must be in the range [0, 65535]."));
+	return NULL;
+}
+
 int process_fill(int nb) {
 	gboolean mask_aware, typed;
 	rectangle area;
@@ -8969,6 +9096,13 @@ static gpointer offset_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *offset_check(gconstpointer user) {
+	const struct offset_data *d = user;
+	if (!isfinite(d->level))
+		return g_strdup(_("Invalid offset level argument."));
+	return NULL;
+}
+
 int process_offset(int nb) {
 	if (nb < 2) {
 		siril_log_message(_("Missing offset level argument.\n"));
@@ -9011,6 +9145,10 @@ int process_offset(int nb) {
 	}
 
 	data->level = (float)level;
+	if (op_descriptor_refuses(&op_desc_offset, data)) {
+		free(data);
+		return CMD_ARG_ERROR;
+	}
 
 	/* Allocate and initialize generic_img_args */
 	struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
@@ -9085,8 +9223,8 @@ int process_scnr(int nb) {
 
 		gchar *end;
 		amount = g_ascii_strtod(num_args[1], &end);
-		if (end == num_args[1] || amount < 0.0 || amount > 1.0) {
-			siril_log_message(_("Amount can only be [0, 1]\n"));
+		if (end == num_args[1]) {
+			siril_log_error(_("Invalid argument %s, aborting.\n"), num_args[1]);
 			return CMD_ARG_ERROR;
 		}
 	} else if (num_index > 1) {
@@ -9105,6 +9243,10 @@ int process_scnr(int nb) {
 	params->type = type;
 	params->amount = amount;
 	params->preserve = preserve;
+	if (op_descriptor_refuses(&op_desc_scnr, params)) {
+		free_scnr_data(params);
+		return CMD_ARG_ERROR;
+	}
 	params->verbose = TRUE;
 	params->applying = TRUE;
 
@@ -9162,13 +9304,13 @@ int process_fft(int nb){
 int process_fixbanding(int nb) {
 	gchar *end1, *end2;
 	double amount = g_ascii_strtod(word[1], &end1);
-	if (end1 == word[1] || amount <= 0 || amount > 4) {
-		siril_log_message(_("Amount value must be in the ]0, 4] range.\n"));
+	if (end1 == word[1]) {
+		siril_log_error(_("Invalid argument %s, aborting.\n"), word[1]);
 		return CMD_ARG_ERROR;
 	}
 	double sigma = g_ascii_strtod(word[2], &end2);
-	if (end2 == word[2] || sigma < 0 || sigma > 5) {
-		siril_log_message(_("sigma value must be in the [0, 5] range, 0 for disabled.\n"));
+	if (end2 == word[2]) {
+		siril_log_error(_("Invalid argument %s, aborting.\n"), word[2]);
 		return CMD_ARG_ERROR;
 	}
 
@@ -9200,6 +9342,10 @@ int process_fixbanding(int nb) {
 	params->amount = amount;
 	params->sigma = sigma;
 	params->vertical = vertical;
+	if (op_descriptor_refuses(&op_desc_banding, params)) {
+		free(params);
+		return CMD_ARG_ERROR;
+	}
 	params->seqEntry = NULL;
 	params->seq = NULL;
 	params->fit = NULL;
@@ -9666,20 +9812,24 @@ int process_findcosme(int nb) {
 
 	cosme_args->seq = seq;
 	cosme_args->sigma[0] = g_ascii_strtod(word[1 + i], &end1);
-	if (end1 == word[1 + i] || cosme_args->sigma[0] < 0) {
-		siril_log_message(_("Sigma low must be positive.\n"));
+	if (end1 == word[1 + i]) {
+		siril_log_error(_("Invalid argument %s, aborting.\n"), word[1 + i]);
 		free(cosme_args);
 		return CMD_ARG_ERROR;
 	}
 	cosme_args->sigma[1] = g_ascii_strtod(word[2 + i], &end2);
-	if (end2 == word[2 + i] || cosme_args->sigma[1] < 0) {
-		siril_log_message(_("Sigma high must be positive.\n"));
+	if (end2 == word[2 + i]) {
+		siril_log_error(_("Invalid argument %s, aborting.\n"), word[2 + i]);
 		free(cosme_args);
 		return CMD_ARG_ERROR;
 	}
 
 	cosme_args->is_cfa = (word[0][10] == '_' || word[0][13] == '_');	// find_cosme_cfa or seqfind_cosme_cfa
 	cosme_args->amount = 1.0;
+	if (op_descriptor_refuses(&op_desc_cosmetic, cosme_args)) {
+		free(cosme_args);
+		return CMD_ARG_ERROR;
+	}
 	cosme_args->fit = gfit;
 
 	if (is_sequence) {
@@ -15723,6 +15873,13 @@ static gpointer limit_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *limit_check(gconstpointer user) {
+	const struct limit_data *d = user;
+	if (d->method < RESPONSE_CLIP || d->method > RESPONSE_RESCALE_ALL)
+		return g_strdup(_("Unknown method to limit the values."));
+	return NULL;
+}
+
 int process_limit(int nb) {
 	if (nb != 2)
 		return CMD_WRONG_N_ARG;
@@ -16768,7 +16925,7 @@ int process_mask_from_stars(int nb) {
 		else if (g_str_has_prefix(word[argidx], "-r=")) {
 			char *arg = word[argidx] + 3;
 			r = g_ascii_strtod(arg, &end);
-			if (arg == end || r <= 0.0f || r > 100.f) {
+			if (arg == end || r <= 0.0f) {
 				siril_log_error(_("Invalid argument %s, aborting.\n"), word[argidx]);
 				return CMD_ARG_ERROR;
 			}
@@ -16776,7 +16933,7 @@ int process_mask_from_stars(int nb) {
 		else if (g_str_has_prefix(word[argidx], "-feather=")) {
 			char *arg = word[argidx] + 9;
 			feather = g_ascii_strtod(arg, &end);
-			if (arg == end || feather < 0.0f || feather > 2000.f) {
+			if (arg == end) {
 				siril_log_error(_("Invalid argument %s, aborting.\n"), word[argidx]);
 				return CMD_ARG_ERROR;
 			}
@@ -16798,6 +16955,10 @@ int process_mask_from_stars(int nb) {
 	data->feather = feather;
 	data->invert = invert;
 	data->bitdepth = bitdepth;
+	if (op_descriptor_refuses(&op_desc_mask_from_stars, data)) {
+		data->destroy_fn(data);
+		return CMD_ARG_ERROR;
+	}
 
 	struct generic_mask_args *args = calloc(1, sizeof(struct generic_mask_args));
 	args->fit =  gfit;
@@ -17087,11 +17248,7 @@ int process_mask_threshold(int nb) {
 		argidx++;
 	}
 
-	if (lo >= hi) {
-		siril_log_error(_("Low value must be less than high value, aborting.\n"));
-		return CMD_ARG_ERROR;
-	}
-	if (fr < 0.f || fr > maxrange) {
+	if (fr > maxrange) {
 		siril_log_error(_("Feathering range is outside mask value range, aborting.\n"));
 		return CMD_ARG_ERROR;
 	}
@@ -17102,6 +17259,10 @@ int process_mask_threshold(int nb) {
 	data->min_val = lo;
 	data->max_val = hi;
 	data->range = fr >= 1.f ? fr : fr * maxrange;
+	if (op_descriptor_refuses(&op_desc_mask_threshold, data)) {
+		free(data);
+		return CMD_ARG_ERROR;
+	}
 
 	struct generic_mask_args *args = calloc(1, sizeof(struct generic_mask_args));
 	args->fit =  gfit;
@@ -17119,21 +17280,23 @@ int process_mask_threshold(int nb) {
 int process_blur_mask(int nb) {
 	int argidx = 1;
 	float radius = -1.f;
+	gboolean given = FALSE;
 	char *end;
 
 	while (argidx < nb) {
 		if (g_str_has_prefix(word[argidx], "-r=")) {
 			char *arg = word[argidx] + 3;
 			radius = g_ascii_strtod(arg, &end);
-			if (arg == end || radius <= 0.0f || radius > 1000.f) {
-				siril_log_error(_("Invalid argument %s, radius must be > 0 and <= 1000, aborting.\n"), word[argidx]);
+			given = TRUE;
+			if (arg == end) {
+				siril_log_error(_("Invalid argument %s, aborting.\n"), word[argidx]);
 				return CMD_ARG_ERROR;
 			}
 		}
 		argidx++;
 	}
 
-	if (radius < 0.f) {
+	if (!given) {
 		siril_log_error(_("Radius parameter (-radius=) is required, aborting.\n"));
 		return CMD_ARG_ERROR;
 	}
@@ -17146,6 +17309,10 @@ int process_blur_mask(int nb) {
 	mask_blur_data *data = calloc(1, sizeof(mask_blur_data));
 
 	data->radius = radius;
+	if (op_descriptor_refuses(&op_desc_mask_blur, data)) {
+		free(data);
+		return CMD_ARG_ERROR;
+	}
 
 	struct generic_mask_args *args = calloc(1, sizeof(struct generic_mask_args));
 	args->fit =  gfit;
@@ -17163,6 +17330,7 @@ int process_blur_mask(int nb) {
 int process_feather_mask(int nb) {
 	int argidx = 1;
 	float distance = -1.f;
+	gboolean given = FALSE;
 	feather_mode mode = FEATHER_OUTER;
 	char *end;
 
@@ -17170,8 +17338,9 @@ int process_feather_mask(int nb) {
 		if (g_str_has_prefix(word[argidx], "-dist=")) {
 			char *arg = word[argidx] + 6;
 			distance = g_ascii_strtod(arg, &end);
-			if (arg == end || distance <= 0.0f || distance > 2000.f) {
-				siril_log_error(_("Invalid argument %s, distance must be > 0 and <= 2000, aborting.\n"), word[argidx]);
+			given = TRUE;
+			if (arg == end) {
+				siril_log_error(_("Invalid argument %s, aborting.\n"), word[argidx]);
 				return CMD_ARG_ERROR;
 			}
 		}
@@ -17194,7 +17363,7 @@ int process_feather_mask(int nb) {
 		argidx++;
 	}
 
-	if (distance < 0.f) {
+	if (!given) {
 		siril_log_error(_("Distance parameter (-distance=) is required, aborting.\n"));
 		return CMD_ARG_ERROR;
 	}
@@ -17208,6 +17377,10 @@ int process_feather_mask(int nb) {
 
 	data->distance = distance;
 	data->mode = mode;
+	if (op_descriptor_refuses(&op_desc_mask_feather, data)) {
+		free(data);
+		return CMD_ARG_ERROR;
+	}
 
 	struct generic_mask_args *args = calloc(1, sizeof(struct generic_mask_args));
 	args->fit =  gfit;
@@ -17228,8 +17401,8 @@ int process_mask_fmul(int nb) {
 
 	char *arg = word[1];
 	factor = g_ascii_strtod(arg, &end);
-	if (arg == end || factor < 0.f) {
-		siril_log_error(_("Invalid argument %s, factor must be >= 0, aborting.\n"), word[1]);
+	if (arg == end) {
+		siril_log_error(_("Invalid argument %s, aborting.\n"), word[1]);
 		return CMD_ARG_ERROR;
 	}
 
@@ -17241,6 +17414,10 @@ int process_mask_fmul(int nb) {
 	mask_fmul_data *data = calloc(1, sizeof(mask_fmul_data));
 
 	data->factor = factor;
+	if (op_descriptor_refuses(&op_desc_mask_multiply, data)) {
+		free(data);
+		return CMD_ARG_ERROR;
+	}
 
 	struct generic_mask_args *args = calloc(1, sizeof(struct generic_mask_args));
 	args->fit =  gfit;
@@ -19139,6 +19316,13 @@ static gpointer ssr_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *ssr_check(gconstpointer user) {
+	const struct ssr_data *d = user;
+	if (!isfinite(d->knoise))
+		return g_strdup(_("The noise factor must be a finite number."));
+	return NULL;
+}
+
 int process_ssr(int nb) {
 	double knoise = -0.1;
 	if (nb == 2)
@@ -19183,24 +19367,28 @@ const op_descriptor op_desc_denoise = {
 	.log_hook = denoise_log_hook, .description = N_("NL-Bayes Denoising"),
 	.mem_ratio = 3.0f, .flags = OP_MASK_CAPABLE | OP_ROI_CAPABLE,
 	.serialize = denoise_serialize, .deserialize = denoise_deserialize,
+	.check = denoise_check,
 };
 const op_descriptor op_desc_gauss = {
 	.id = "filters.gauss", .version = 1, .image_hook = gauss_image_hook,
 	.log_hook = gauss_log_hook, .description = N_("Gaussian blur"),
 	.mem_ratio = 2.0f, .flags = OP_MASK_CAPABLE,
 	.serialize = gauss_serialize, .deserialize = gauss_deserialize,
+	.check = gauss_check,
 };
 const op_descriptor op_desc_unsharp = {
 	.id = "filters.unsharp", .version = 1, .image_hook = unsharp_cmd_image_hook,
 	.log_hook = unsharp_log_hook, .description = N_("Unsharp mask"),
 	.mem_ratio = 2.0f, .flags = OP_MASK_CAPABLE,
 	.serialize = unsharp_serialize, .deserialize = unsharp_deserialize,
+	.check = unsharp_check,
 };
 const op_descriptor op_desc_imoper = {
 	.id = "arith.imoper", .version = 1, .image_hook = imoper_image_hook,
 	.log_hook = imoper_log_hook, .description = N_("Image addition"),
 	.mem_ratio = 2.0f, .flags = OP_MASK_CAPABLE,
 	.serialize = imoper_serialize, .deserialize = imoper_deserialize,
+	.check = imoper_check,
 	.replay_pre = imoper_replay_pre,
 };
 const op_descriptor op_desc_addmax = {
@@ -19215,6 +19403,7 @@ const op_descriptor op_desc_fdiv = {
 	.log_hook = fdiv_log_hook, .description = N_("Image division"),
 	.mem_ratio = 1.0f, .flags = OP_MASK_CAPABLE,
 	.serialize = fdiv_serialize, .deserialize = fdiv_deserialize,
+	.check = fdiv_check,
 	.replay_pre = fdiv_replay_pre,
 };
 const op_descriptor op_desc_fmul = {
@@ -19222,18 +19411,21 @@ const op_descriptor op_desc_fmul = {
 	.log_hook = fmul_log_hook, .description = N_("Scalar multiplication"),
 	.mem_ratio = 1.0f, .flags = OP_MASK_CAPABLE,
 	.serialize = fmul_serialize, .deserialize = fmul_deserialize,
+	.check = fmul_check,
 };
 const op_descriptor op_desc_ssr = {
 	.id = "star.ssr", .version = 1, .image_hook = ssr_image_hook,
 	.log_hook = ssr_log_hook, .description = N_("Simple star removal"),
 	.mem_ratio = 1.0f, .flags = 0,
 	.serialize = ssr_serialize, .deserialize = ssr_deserialize,
+	.check = ssr_check,
 };
 const op_descriptor op_desc_thresh = {
 	.id = "arith.thresh", .version = 1, .image_hook = thresh_image_hook,
 	.log_hook = thresh_log_hook, .description = N_("Threshold operation"),
 	.mem_ratio = 1.0f, .flags = OP_MASK_CAPABLE,
 	.serialize = thresh_serialize, .deserialize = thresh_deserialize,
+	.check = thresh_check,
 };
 /* neg has no log_hook (the op does not possess one); paramless serializer */
 const op_descriptor op_desc_neg = {
@@ -19246,30 +19438,35 @@ const op_descriptor op_desc_nozero = {
 	.log_hook = nozero_log_hook, .description = N_("Replace zeros"),
 	.mem_ratio = 1.0f, .flags = 0,
 	.serialize = nozero_serialize, .deserialize = nozero_deserialize,
+	.check = nozero_check,
 };
 const op_descriptor op_desc_ddp = {
 	.id = "filters.ddp", .version = 1, .image_hook = ddp_image_hook,
 	.log_hook = ddp_log_hook, .description = N_("Digital Development Processing"),
 	.mem_ratio = 2.0f, .flags = OP_MASK_CAPABLE,
 	.serialize = ddp_serialize, .deserialize = ddp_deserialize,
+	.check = ddp_check,
 };
 const op_descriptor op_desc_ffill = {
 	.id = "arith.ffill", .version = 1, .image_hook = ffill_image_hook,
 	.log_hook = ffill_log_hook, .description = N_("Fill mirrored region"),
 	.mem_ratio = 1.0f, .flags = OP_MASK_CAPABLE,
 	.serialize = ffill_serialize, .deserialize = ffill_deserialize,
+	.check = ffill_check,
 };
 const op_descriptor op_desc_fill = {
 	.id = "arith.fill", .version = 1, .image_hook = fill_image_hook,
 	.log_hook = fill_log_hook, .description = N_("Fill region"),
 	.mem_ratio = 1.0f, .flags = OP_MASK_CAPABLE,
 	.serialize = fill_serialize, .deserialize = fill_deserialize,
+	.check = fill_check,
 };
 const op_descriptor op_desc_offset = {
 	.id = "arith.offset", .version = 1, .image_hook = offset_image_hook,
 	.log_hook = offset_log_hook, .description = N_("Offset"),
 	.mem_ratio = 1.0f, .flags = OP_MASK_CAPABLE,
 	.serialize = offset_serialize, .deserialize = offset_deserialize,
+	.check = offset_check,
 };
 /* grey_flat has no log_hook; paramless serializer */
 const op_descriptor op_desc_grey_flat = {
@@ -19320,6 +19517,7 @@ const op_descriptor op_desc_limit = {
 	.log_hook = limit_log_hook, .description = N_("Limit pixels"),
 	.mem_ratio = 0.0f, .flags = 0,
 	.serialize = limit_serialize, .deserialize = limit_deserialize,
+	.check = limit_check,
 };
 const op_descriptor op_desc_stat = {
 	.id = "stats.stat", .version = 1, .image_hook = stat_cmd_image_hook,
@@ -19331,4 +19529,5 @@ const op_descriptor op_desc_autoghs_unlinked = {
 	.log_hook = autoghs_unlinked_log_hook, .description = N_("AutoGHS (unlinked)"),
 	.mem_ratio = 0.0f, .flags = OP_MASK_CAPABLE,
 	.serialize = autoghs_unlinked_serialize, .deserialize = autoghs_unlinked_deserialize,
+	.check = autoghs_unlinked_check,
 };

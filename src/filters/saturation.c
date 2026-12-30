@@ -2,6 +2,8 @@
  * Refactored saturation using generic_image_worker
  */
 
+#include <math.h>
+
 #include "algos/colors.h"
 #include "algos/statistics.h"
 #include "core/nde/nde_history.h"
@@ -40,6 +42,17 @@ static gpointer satu_deserialize(const gchar *blob, int version) {
 	return p;
 }
 
+static gchar *satu_check(gconstpointer user) {
+	const saturation_params *d = user;
+	if (!isfinite(d->coeff))
+		return g_strdup(_("The saturation coefficient must be a finite number."));
+	if (!(d->background_factor >= 0.0) || !isfinite(d->background_factor))
+		return g_strdup(_("Background factor must be positive"));
+	if (!isfinite(d->h_min) || !isfinite(d->h_max))
+		return g_strdup(_("The limits of the hue range must be finite numbers."));
+	return NULL;
+}
+
 /* Op descriptor — single source of truth for this operation (op_descriptor.h) */
 const op_descriptor op_desc_saturation = {
 	.id = "color.saturation", .version = 1,
@@ -49,6 +62,7 @@ const op_descriptor op_desc_saturation = {
 	.mem_ratio = 1.0f,
 	.flags = OP_MASK_CAPABLE | OP_ROI_CAPABLE | OP_REQ_RGB,
 	.serialize = satu_serialize, .deserialize = satu_deserialize,
+	.check = satu_check,
 };
 
 /* Helper to map hue types to degree ranges */

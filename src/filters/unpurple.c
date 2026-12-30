@@ -101,6 +101,13 @@ static gpointer unpurple_deserialize(const gchar *blob, int version) {
 	return p;
 }
 
+static gchar *unpurple_check(gconstpointer user) {
+	const struct unpurpleargs *d = user;
+	if (!isfinite(d->mod_b) || !isfinite(d->thresh))
+		return g_strdup(_("The amount and the threshold must be finite numbers."));
+	return NULL;
+}
+
 /* replay_pre: for the mask variant, rebuild the binary star mask against the
  * replay target.  EXPLICIT ⇒ reinstall com.stars from the pinned blob and let
  * the mask build consume it.  DELEGATED ⇒ re-detect with the recorded conf
@@ -139,6 +146,7 @@ const op_descriptor op_desc_unpurple = {
 	.mem_ratio = 2.0f,
 	.flags = OP_MASK_CAPABLE | OP_ROI_CAPABLE | OP_REQ_RGB,
 	.serialize = unpurple_serialize, .deserialize = unpurple_deserialize,
+	.check = unpurple_check,
 	.replay_pre = unpurple_replay_pre,
 };
 

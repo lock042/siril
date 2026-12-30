@@ -61,6 +61,15 @@ static gpointer scnr_deserialize(const gchar *blob, int version) {
 	return p;
 }
 
+static gchar *scnr_check(gconstpointer user) {
+	const struct scnr_data *d = user;
+	if (d->type < SCNR_AVERAGE_NEUTRAL || d->type > SCNR_ADDITIVE_MASK)
+		return g_strdup(_("The type must be in the range [0, 3]."));
+	if (!(d->amount >= 0.0 && d->amount <= 1.0))
+		return g_strdup(_("Amount can only be [0, 1]"));
+	return NULL;
+}
+
 /* Op descriptor — single source of truth for this operation (op_descriptor.h) */
 const op_descriptor op_desc_scnr = {
 	.id = "filters.scnr", .version = 1,
@@ -70,6 +79,7 @@ const op_descriptor op_desc_scnr = {
 	.mem_ratio = 1.5f,
 	.flags = OP_MASK_CAPABLE | OP_ROI_CAPABLE | OP_REQ_RGB,
 	.serialize = scnr_serialize, .deserialize = scnr_deserialize,
+	.check = scnr_check,
 };
 
 const char *scnr_type_to_string(scnr_type t) {

@@ -11,6 +11,7 @@ struct cosmetic_data {
 	fits *fit;
 	sequence *seq;
 	double sigma[2];
+	gboolean off[2];	// cold, hot pixels are not corrected; their sigma is -1
 	double amount;
 	gboolean is_cfa;
 	threading_type threading;

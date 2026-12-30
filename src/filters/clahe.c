@@ -18,6 +18,8 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <math.h>
+
 #include "core/nde/nde_history.h"
 #include "core/op_descriptors.h"
 #include "core/siril.h"
@@ -52,6 +54,15 @@ static gpointer clahe_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
+static gchar *clahe_check(gconstpointer user) {
+	const clahe_params *d = user;
+	if (!(d->clip > 0.0) || !isfinite(d->clip))
+		return g_strdup(_("Clip limit must be > 0."));
+	if (d->tileSize <= 0)
+		return g_strdup(_("Tile size must be > 0."));
+	return NULL;
+}
+
 /* Op descriptor — single source of truth for this operation (op_descriptor.h) */
 const op_descriptor op_desc_clahe = {
 	.id = "filters.clahe", .version = 1,
@@ -61,6 +72,7 @@ const op_descriptor op_desc_clahe = {
 	.mem_ratio = 2.0f,
 	.flags = OP_MASK_CAPABLE,
 	.serialize = clahe_serialize, .deserialize = clahe_deserialize,
+	.check = clahe_check,
 };
 
 /* The actual CLAHE processing hook */

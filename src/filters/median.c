@@ -65,6 +65,17 @@ static gpointer median_deserialize(const gchar *blob, int version) {
 	return p;
 }
 
+static gchar *median_check(gconstpointer user) {
+	const struct median_filter_data *d = user;
+	if (d->ksize < 3 || d->ksize > 15 || !(d->ksize & 1))
+		return g_strdup(_("The size of the kernel MUST be odd and in the range [3, 15]."));
+	if (!(d->amount >= 0.0 && d->amount <= 1.0))
+		return g_strdup(_("Modulation value MUST be between 0 and 1"));
+	if (d->iterations < 1 || d->iterations > 1000)
+		return g_strdup(_("The number of iterations must be in the range [1, 1000]."));
+	return NULL;
+}
+
 /* Input context a region preview needs (op_descriptor.h).  One pass reaches
  * `radius` pixels; iteration k reads the previous pass's output, so N passes
  * reach N*radius.  Exact: pixels that far outside the requested rectangle
@@ -89,6 +100,7 @@ const op_descriptor op_desc_median = {
 	.flags = OP_MASK_CAPABLE | OP_ROI_CAPABLE,
 	.roi_halo = median_roi_halo, .roi_halo_exact = TRUE,
 	.serialize = median_serialize, .deserialize = median_deserialize,
+	.check = median_check,
 };
 
 gchar* median_log_hook(gpointer p, log_hook_detail detail) {

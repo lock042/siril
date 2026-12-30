@@ -78,6 +78,17 @@ static gpointer ccm_deserialize(const gchar *blob, int version) {
 	return p;
 }
 
+static gchar *ccm_check(gconstpointer user) {
+	const struct ccm_data *d = user;
+	for (int i = 0; i < 9; i++) {
+		if (!isfinite(d->matrix[i / 3][i % 3]))
+			return g_strdup(_("The elements of the matrix must be finite numbers."));
+	}
+	if (!(d->power > 0.f && d->power <= 10.f))
+		return g_strdup(_("The power must be greater than 0.0 and at most 10.0."));
+	return NULL;
+}
+
 /* Op descriptor — single source of truth for this operation (op_descriptor.h) */
 const op_descriptor op_desc_ccm = {
 	.id = "color.ccm", .version = 1,
@@ -87,6 +98,7 @@ const op_descriptor op_desc_ccm = {
 	.mem_ratio = 1.5f,
 	.flags = OP_REQ_RGB,
 	.serialize = ccm_serialize, .deserialize = ccm_deserialize,
+	.check = ccm_check,
 };
 
 /******************************************************************************
