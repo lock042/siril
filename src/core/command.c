@@ -466,6 +466,9 @@ int process_save(int nb){
 		if (single_image_is_loaded()) {
 			const gboolean as_flis = force_flis
 					|| (!force_fits && flis_save_proposes_flis());
+			if (as_flis && !force_flis && !is_current_image_flis())
+				siril_log_message(_("The image has a mask, which a standard FITS image cannot store: "
+							"saving it as a FLIS layered image. Clear the mask or use -fits to avoid it.\n"));
 			retval = flis_save_document(savename, as_flis) ? CMD_GENERIC_ERROR : CMD_OK;
 		} else {
 			retval = savefits(savename, gfit) ? CMD_GENERIC_ERROR : CMD_OK;
