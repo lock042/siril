@@ -345,9 +345,13 @@ int execute_command(int wordnb) {
 		/* what a script did until now is saved, or comes before this */
 		nde_script_step_close();
 	}
-	processing_command_begin();
+	/* pyscript only waits for the script, whose commands count themselves */
+	const gboolean counts = strcmp(commands[i].name, "pyscript") != 0;
+	if (counts)
+		processing_command_begin();
 	int retval = commands[i].process(wordnb);
-	processing_command_end();
+	if (counts)
+		processing_command_end();
 	if (takes_preview_out)
 		gui_iface.preview_op_end(!g_str_has_prefix(commands[i].name, "save"));
 	if (retval & CMD_NOTIFY_GFIT_MODIFIED) {
