@@ -133,6 +133,10 @@ void nde_edit_finish(fits *target, const char *done_msg);
 
 /* ---- nde_edit.c --------------------------------------------------------- */
 
+/* Why no step can be changed if the image does not belong to the history: a
+ * replay would replace it by another one.  NULL if it does, or g_free(). */
+gchar *nde_edit_refused_stale(void);
+
 /* Shared core of amend (@new_params != NULL) and delete (NULL).  Conductor
  * context: the caller holds SLOT_REPLAY. */
 gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err);
