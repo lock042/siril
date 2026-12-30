@@ -1895,10 +1895,8 @@ gpointer generic_image_worker(gpointer p) {
 	gchar *summary = NULL;
 	gboolean undo_state = FALSE;
 	/* The undo entry, built BEFORE the hook from the live fits and pushed only
-	 * once the result is installed (undo.h, prepare / commit).  undo_unsaved:
-	 * it could not be built and the op is going ahead without one. */
+	 * once the result is installed (undo.h, prepare / commit). */
 	historic *undo_prep = NULL;
-	gboolean undo_unsaved = FALSE;
 	/* Assigned below once hook_fit's mask state is known; declared here so
 	 * the guard gotos above the assignment don't leave it indeterminate at
 	 * the_end (never read on those paths — retval gates it — but the
@@ -2189,6 +2187,7 @@ gpointer generic_image_worker(gpointer p) {
 			perr = undo_prepare_flis_layer_full(argfit, geom_active,
 			                                    geom_pre_lmask, &geom_pre_props,
 			                                    desc, &undo_prep);
+			undo_prepared_set_changes(undo_prep, UNDO_POSITION);
 			if (perr)
 				perr = undo_prepare_state(argfit, job_undo_layer, desc, &undo_prep);
 		} else {
@@ -2209,7 +2208,6 @@ gpointer generic_image_worker(gpointer p) {
 			 * value that the hook relies on; the hook reads prefs only after
 			 * the lock is taken back.  the_end releases it, so it must be held
 			 * again on every path out of here. */
-			undo_unsaved = TRUE;
 			g_rw_lock_reader_unlock(&com.pref_rwlock);
 			gboolean go_on = undo_save_failed_continue(desc, !args->command);
 			g_rw_lock_reader_lock(&com.pref_rwlock);
@@ -2611,7 +2609,7 @@ the_end:;
 			undo_discard(undo_prep);
 		}
 		undo_prep = NULL;
-	} else if (!retval && undo_unsaved) {
+	} else if (!retval && use_swap && !argpreview && !arg_skip_undo) {
 		/* Went ahead without an entry: the redo branch no longer applies,
 		 * and there is no entry to couple the record to. */
 		undo_drop_redo();

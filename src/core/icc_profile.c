@@ -2321,10 +2321,13 @@ int icc_convert_to_hook(struct generic_img_args *gargs, fits *fit, int threads) 
 	 * nothing).  FLIS documents convert through the layer hook, which the
 	 * layer worker captures — so no capture here for them. */
 	gboolean save_undo = !com.script && !gargs->for_preview && gargs->fit == gfit;
-	int undo_err = 0;
+	historic *undo = NULL;
 	if (save_undo) {
-		undo_err = undo_save_state_with_icc(fit, src_profile,
-				_("Converted to ICC profile: %s"), prof_desc ? prof_desc : "?");
+		gchar *label = g_strdup_printf(_("Converted to ICC profile: %s"), prof_desc ? prof_desc : "?");
+		if (undo_prepare_state(fit, FLIS_UNDO_LAYER_AUTO, label, &undo))
+			siril_log_warning(_("%s: could not save undo state\n"), label);
+		undo_prepared_set_icc(undo, src_profile, TRUE);
+		g_free(label);
 	}
 	gargs->skip_generic_undo = TRUE;
 
@@ -2350,6 +2353,7 @@ int icc_convert_to_hook(struct generic_img_args *gargs, fits *fit, int threads) 
 	com.pref.icc.processing_intent = temp_intent;
 	if (rc) {
 		siril_log_error(_("Failed to create colorspace transform.\n"));
+		undo_discard(undo);
 		g_free(prof_desc);
 		return 1;
 	}
@@ -2386,9 +2390,8 @@ int icc_convert_to_hook(struct generic_img_args *gargs, fits *fit, int threads) 
 	 * serializer, so a plain-image conversion captures as Tier A (replayable)
 	 * — pass @args so the serializer can read the stashed profile_source. */
 	if (!gargs->for_preview && gargs->fit == gfit) {
-		gint64 rid = nde_capture_from_descriptor(&op_desc_icc_convert, args, summary, fit, FALSE);
-		if (save_undo && !undo_err)
-			undo_tag_top_nde_record(rid);
+		nde_capture_from_descriptor(&op_desc_icc_convert, args, summary, fit, FALSE);
+		undo_commit_recorded(undo);
 	}
 	g_free(summary);
 	return 0;
@@ -2417,10 +2420,12 @@ int icc_convert_flis_layer_hook(struct generic_layer_args *largs) {
 	/* Multi-layer undo: pixels + tints of every layer in one entry
 	 * (gated on com.script internally).  Task 20 may replace this with
 	 * an ICC-only flavour that re-runs the transform on undo. */
-	if (!undo_save_flis_multi_layer(com.uniq->layers,
-			_("Converted to ICC profile: %s"), prof_desc ? prof_desc : "?")
-	    && !com.script)
-		undo_set_top_icc(cur, TRUE);	/* undone together with the pixels */
+	gchar *label = g_strdup_printf(_("Converted to ICC profile: %s"), prof_desc ? prof_desc : "?");
+	historic *undo = NULL;
+	if (undo_prepare_flis_layers(com.uniq->layers, com.uniq->layers, UNDO_TINT, label, &undo))
+		siril_log_warning(_("%s: could not save undo state\n"), label);
+	undo_prepared_set_icc(undo, cur, TRUE);	/* undone together with the pixels */
+	g_free(label);
 
 	cmsUInt32Number temp_intent = com.pref.icc.processing_intent;
 	com.pref.icc.processing_intent = args->intent;
@@ -2441,6 +2446,7 @@ int icc_convert_flis_layer_hook(struct generic_layer_args *largs) {
 				g_strdup_printf(_("Converted to ICC profile: %s"), prof_desc ? prof_desc : "?"));
 	g_free(prof_desc);
 	refresh_icc_transforms();
+	undo_conclude_layers(undo, 0);	/* the worker records it and couples the entry */
 	return 0;
 }
 

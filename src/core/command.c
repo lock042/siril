@@ -18688,11 +18688,13 @@ int process_flis_layers_match(int nb) {
 	flis_stack_writer_lock();
 	/* Snapshot every affected layer for one-step undo. */
 	GSList *snap_target = subset ? subset : com.uniq->layers;
-	if (undo_save_flis_multi_layer(snap_target, _("Layers match"))) {
+	historic *undo = NULL;
+	if (undo_prepare_flis_layers(snap_target, snap_target, UNDO_PIXELS, _("Layers match"), &undo)) {
 		siril_log_warning(_("flis_layers_match: could not save undo state\n"));
 	}
 
 	int ret = flis_background_neutralise_layers(subset);
+	undo_conclude_layers(undo, ret);
 	flis_stack_writer_unlock();
 	if (owned_subset) g_slist_free(subset);
 
@@ -18787,17 +18789,19 @@ int process_flis_register_layers(int nb) {
 	if (!flis_register_check_selection(sel_req, ref, com.uniq->layers))
 		return CMD_SELECTION_ERROR;
 
-	/* Snapshot every layer for one-step undo (pixels change). */
-	if (undo_save_flis_multi_layer(com.uniq->layers, _("Register layers"))) {
-		siril_log_warning(_("flis_register_layers: could not save undo state\n"));
-	}
-
 	/* M-F12: direct mutation on the calling thread — same exclusive
 	 * discipline as the panel path (whose hook runs under the layer
 	 * worker's stack writer lock). */
 	flis_stack_writer_lock();
+	/* Snapshot every layer for one-step undo (pixels change). */
+	historic *undo = NULL;
+	if (undo_prepare_flis_layers(com.uniq->layers, com.uniq->layers,
+	                             UNDO_POSITION | UNDO_CANVAS, _("Register layers"), &undo)) {
+		siril_log_warning(_("flis_register_layers: could not save undo state\n"));
+	}
 	int ret = flis_register_layers(ref, NULL, method, sel_req, tx, interp, clamp,
 	                               method_id);
+	undo_conclude_layers(undo, ret);
 	flis_stack_writer_unlock();
 	if (ret) {
 		siril_log_error(_("flis_register_layers failed\n"));
@@ -18814,11 +18818,8 @@ int process_flis_register_layers(int nb) {
  * (com.uniq->canvas_w/h) and shift every layer's position to track
  * the change.  Layer pixel data is never touched.
  *
- * Each command snapshots every layer's props for one-step undo via
- * undo_save_flis_multi_layer_props (positions change, pixels don't,
- * so the props-only variant is sufficient).  The compound entry also
- * captures com.uniq->canvas_w/h, so undo restores the canvas
- * dimensions together with the layer positions.
+ * Each command snapshots the positions of all layers and the size of
+ * the canvas for one-step undo (flis_canvas_prepare_undo()).
  * ===================================================================== */
 
 int process_flis_canvas_resize(int nb) {
@@ -18865,12 +18866,12 @@ int process_flis_canvas_resize(int nb) {
 	/* M-F12: direct mutation on the calling thread — writer lock over
 	 * the undo snapshot and the canvas op together. */
 	flis_stack_writer_lock();
-	int undo_ret = undo_save_flis_multi_layer_props(com.uniq->layers, _("Resize canvas"));
-	if (undo_ret) {
+	historic *undo = NULL;
+	if (flis_canvas_prepare_undo(_("Resize canvas"), &undo)) {
 		siril_log_warning(_("flis_canvas_resize: could not save undo state\n"));
 	}
 	int canvas_ret = flis_canvas_resize((guint)w, (guint)h, dx, dy);
-	if (!canvas_ret && !undo_ret) flis_canvas_couple_undo();
+	flis_canvas_conclude_undo(undo, canvas_ret);
 	flis_stack_writer_unlock();
 	if (canvas_ret) return CMD_GENERIC_ERROR;
 	gui_iface.flis_invalidate_composite();
@@ -18895,12 +18896,12 @@ int process_flis_canvas_fit(int nb) {
 	/* M-F12: direct mutation on the calling thread — writer lock over
 	 * the undo snapshot and the canvas op together. */
 	flis_stack_writer_lock();
-	int undo_ret = undo_save_flis_multi_layer_props(com.uniq->layers, _("Fit canvas to layers"));
-	if (undo_ret) {
+	historic *undo = NULL;
+	if (flis_canvas_prepare_undo(_("Fit canvas to layers"), &undo)) {
 		siril_log_warning(_("flis_canvas_fit: could not save undo state\n"));
 	}
 	int canvas_ret = flis_canvas_fit_to_layers(include_invisible);
-	if (!canvas_ret && !undo_ret) flis_canvas_couple_undo();
+	flis_canvas_conclude_undo(undo, canvas_ret);
 	flis_stack_writer_unlock();
 	if (canvas_ret) return CMD_GENERIC_ERROR;
 	gui_iface.flis_invalidate_composite();
@@ -18973,12 +18974,12 @@ int process_flis_canvas_rotate(int nb) {
 	/* M-F12: direct mutation on the calling thread — writer lock over
 	 * the undo snapshot and the canvas op together. */
 	flis_stack_writer_lock();
-	int undo_ret = undo_save_flis_multi_layer_props(com.uniq->layers, _("Rotate canvas"));
-	if (undo_ret) {
+	historic *undo = NULL;
+	if (flis_canvas_prepare_undo(_("Rotate canvas"), &undo)) {
 		siril_log_warning(_("flis_canvas_rotate: could not save undo state\n"));
 	}
 	int canvas_ret = flis_canvas_rotate(angle);
-	if (!canvas_ret && !undo_ret) flis_canvas_couple_undo();
+	flis_canvas_conclude_undo(undo, canvas_ret);
 	flis_stack_writer_unlock();
 	if (canvas_ret) return CMD_GENERIC_ERROR;
 	gui_iface.flis_invalidate_composite();
@@ -18995,12 +18996,12 @@ int process_flis_canvas_mirrorx(int nb) {
 	/* M-F12: direct mutation on the calling thread — writer lock over
 	 * the undo snapshot and the canvas op together. */
 	flis_stack_writer_lock();
-	int undo_ret = undo_save_flis_multi_layer_props(com.uniq->layers, _("Mirror canvas X"));
-	if (undo_ret) {
+	historic *undo = NULL;
+	if (flis_canvas_prepare_undo(_("Mirror canvas X"), &undo)) {
 		siril_log_warning(_("flis_canvas_mirrorx: could not save undo state\n"));
 	}
 	int canvas_ret = flis_canvas_mirrorx();
-	if (!canvas_ret && !undo_ret) flis_canvas_couple_undo();
+	flis_canvas_conclude_undo(undo, canvas_ret);
 	flis_stack_writer_unlock();
 	if (canvas_ret) return CMD_GENERIC_ERROR;
 	gui_iface.flis_invalidate_composite();
@@ -19017,12 +19018,12 @@ int process_flis_canvas_mirrory(int nb) {
 	/* M-F12: direct mutation on the calling thread — writer lock over
 	 * the undo snapshot and the canvas op together. */
 	flis_stack_writer_lock();
-	int undo_ret = undo_save_flis_multi_layer_props(com.uniq->layers, _("Mirror canvas Y"));
-	if (undo_ret) {
+	historic *undo = NULL;
+	if (flis_canvas_prepare_undo(_("Mirror canvas Y"), &undo)) {
 		siril_log_warning(_("flis_canvas_mirrory: could not save undo state\n"));
 	}
 	int canvas_ret = flis_canvas_mirrory();
-	if (!canvas_ret && !undo_ret) flis_canvas_couple_undo();
+	flis_canvas_conclude_undo(undo, canvas_ret);
 	flis_stack_writer_unlock();
 	if (canvas_ret) return CMD_GENERIC_ERROR;
 	gui_iface.flis_invalidate_composite();

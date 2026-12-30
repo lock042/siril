@@ -5702,7 +5702,9 @@ static void on_mask_view_radio_toggled(GtkCheckButton *btn, gpointer u) {
 static int op_merge_down_hook(struct generic_layer_args *args) {
 	flis_layer_t *lay = flis_layer_get_by_id(args->invalidate_item_id);
 	if (!lay) return 1;
-	return flis_merge_down_layer(lay);
+	int rv = flis_merge_down_layer(lay);
+	if (!rv) undo_changed_without(args->description);
+	return rv;
 }
 
 /* Hook for "merge group": collapse every member into the bottom-most,
@@ -5721,6 +5723,7 @@ static int op_merge_group_hook(struct generic_layer_args *args) {
 		/* 0 or 1 members — nothing to merge; just remove the group. */
 		g_slist_free(members);
 		flis_group_remove(grp);
+		undo_changed_without(args->description);
 		return 0;
 	}
 	/* Each merge consumes a layer for good, so find out beforehand whether
@@ -5753,7 +5756,10 @@ static int op_merge_group_hook(struct generic_layer_args *args) {
 		if (flis_merge_down_layer(lay)) { rv = 1; break; }
 	}
 	g_slist_free(rev);
-	if (!rv) flis_group_remove(grp);
+	if (!rv) {
+		flis_group_remove(grp);
+		undo_changed_without(args->description);
+	}
 	return rv;
 }
 
@@ -5835,12 +5841,16 @@ struct delete_group_ctx {
 
 static int op_group_remove_hook(struct generic_layer_args *args) {
 	flis_group_t *grp = flis_group_get_by_id(args->invalidate_item_id);
-	return grp ? flis_group_remove(grp) : 1;
+	int rv = grp ? flis_group_remove(grp) : 1;
+	if (!rv) undo_changed_without(args->description);
+	return rv;
 }
 
 static int op_group_delete_with_layers_hook(struct generic_layer_args *args) {
 	flis_group_t *grp = flis_group_get_by_id(args->invalidate_item_id);
-	return grp ? flis_group_delete_with_layers(grp) : 1;
+	if (!grp) return 1;
+	undo_changed_without(args->description);
+	return flis_group_delete_with_layers(grp);
 }
 
 static void delete_group_dispatch(gint group_id,
@@ -6203,7 +6213,13 @@ static void ctx_layers_match_payload_free(void *p) {
 static int op_layers_match_hook(struct generic_layer_args *args) {
 	struct ctx_layers_match_payload *a =
 	    (struct ctx_layers_match_payload *)args->user;
-	return flis_background_neutralise_layers(a ? a->subset : NULL);
+	GSList *layers = a && a->subset ? a->subset : com.uniq->layers;
+	historic *undo = NULL;
+	if (undo_prepare_flis_layers(layers, layers, UNDO_PIXELS, args->description, &undo))
+		siril_log_warning(_("Layers match: could not save undo state\n"));
+	int rv = flis_background_neutralise_layers(a ? a->subset : NULL);
+	undo_conclude_layers(undo, rv);
+	return rv;
 }
 
 static void on_ctx_layers_match(GSimpleAction *a, GVariant *v, gpointer u) {
@@ -6234,11 +6250,6 @@ static void on_ctx_layers_match(GSimpleAction *a, GVariant *v, gpointer u) {
 		g_slist_free(subset);
 		return;
 	}
-	GSList *snap_target = subset ? subset : com.uniq->layers;
-	if (undo_save_flis_multi_layer(snap_target, _("Layers match"))) {
-		siril_log_warning(_("Layers match: could not save undo state\n"));
-	}
-
 	struct ctx_layers_match_payload *payload = calloc(1, sizeof(*payload));
 	payload->destroy_fn = ctx_layers_match_payload_free;
 	payload->subset     = subset;  /* ownership transferred */
@@ -6257,8 +6268,8 @@ static void on_ctx_layers_match(GSimpleAction *a, GVariant *v, gpointer u) {
  *
  * Tiny procedural dialog: reference layer dropdown + interpolation
  * dropdown + clamp toggle, then Cancel / Register.  On Register, the
- * primitive runs in a worker thread; a multi-layer undo snapshot is
- * taken first so the operation reverts in one step. */
+ * primitive runs in a worker thread, with a multi-layer undo snapshot
+ * so that the operation reverts in one step. */
 
 struct ctx_register_args_dialog {
 	GtkWidget *dialog;
@@ -6311,8 +6322,14 @@ static int op_register_layers_hook(struct generic_layer_args *args) {
 		}
 	}
 
+	/* The places of all layers: the canvas may change with the base layer */
+	historic *undo = NULL;
+	if (undo_prepare_flis_layers(com.uniq->layers, targets ? targets : com.uniq->layers,
+	                             UNDO_POSITION | UNDO_CANVAS, args->description, &undo))
+		siril_log_warning(_("Register layers: could not save undo state\n"));
 	int rv = flis_register_layers(ref, targets, method, sel, tx,
 	                              p->interp, p->clamp, p->method_id);
+	undo_conclude_layers(undo, rv);
 	if (owned) g_slist_free(targets);
 	return rv;
 }
@@ -6410,11 +6427,6 @@ static void on_register_dialog_ok(GtkButton *btn, gpointer ud) {
 
 	if (nde_amend_refuses_op(_("Register layers")))
 		return;
-	/* Snapshot every layer before the resampling pass. */
-	if (undo_save_flis_multi_layer(com.uniq->layers, _("Register layers"))) {
-		siril_log_warning(_("Register layers: could not save undo state\n"));
-	}
-
 	struct ctx_register_payload *payload = calloc(1, sizeof(*payload));
 	payload->destroy_fn = ctx_register_payload_free;
 	payload->ref_item_id = ref_id;
@@ -7164,28 +7176,26 @@ static int canvas_apply_hook(struct generic_layer_args *args) {
 
 	/* Full pixel undo when rotation is involved (each layer's pixel
 	 * data changes); props-only is enough for resize alone. */
-	int undo_ret = want_rotate
-		? undo_save_flis_multi_layer(com.uniq->layers, _("Adjust canvas"))
-		: undo_save_flis_multi_layer_props(com.uniq->layers, _("Adjust canvas"));
+	historic *undo = NULL;
+	if (undo_prepare_flis_layers(com.uniq->layers, want_rotate ? com.uniq->layers : NULL,
+	                             UNDO_POSITION | UNDO_CANVAS, args->description, &undo))
+		siril_log_warning(_("%s: could not save undo state\n"), args->description);
 
-	gint64 resize_id = 0;
 	if (want_resize) {
 		/* Canvas-moves-by-(cx,cy) ⇒ layer-shifts-by-the-opposite, so
 		 * layers visually stay put.  flis_canvas_resize adds its dx/dy
 		 * to each position. */
 		if (flis_canvas_resize((guint)a->cw, (guint)a->ch,
-		                       -a->cx, -a->cy) != 0)
+		                       -a->cx, -a->cy) != 0) {
+			undo_discard(undo);
 			return 1;
-		if (!undo_ret)
-			flis_canvas_couple_undo();
-		resize_id = nde_history_last_record_for_item(-1);
+		}
 	}
 	if (want_rotate) {
 		/* A canvas turning by the angle sees the layers turn the other way. */
 		gint64 first = 0, last = 0;
 		int rotate_ret = flis_canvas_rotate_layers(-a->angle, &first, &last);
-		if (!undo_ret)
-			undo_tag_top_nde_record_range(resize_id ? resize_id : first, last);
+		undo_conclude_layers(undo, want_resize ? MIN(rotate_ret, 0) : rotate_ret);
 		if (rotate_ret) {
 			/* A mid-loop failure leaves some layers already rotated —
 			 * refresh the display anyway so it doesn't show stale
@@ -7194,6 +7204,8 @@ static int canvas_apply_hook(struct generic_layer_args *args) {
 			gui_iface.flis_gui_update();
 			return 1;
 		}
+	} else {
+		flis_canvas_conclude_undo(undo, 0);
 	}
 	return 0;
 }
@@ -7243,10 +7255,10 @@ static void on_canvas_fit_click(GtkButton *btn, gpointer ud) {
 	/* Instant op — runs on the main thread; writer lock against a
 	 * concurrent worker walking the stack (M-F12). */
 	flis_stack_writer_lock();
-	int undo_ret = undo_save_flis_multi_layer_props(com.uniq->layers, _("Fit canvas to layers"));
+	historic *undo = NULL;
+	flis_canvas_prepare_undo(_("Fit canvas to layers"), &undo);
 	int fit_ret = flis_canvas_fit_to_layers(include_invisible);
-	if (!fit_ret && !undo_ret)
-		flis_canvas_couple_undo();
+	flis_canvas_conclude_undo(undo, fit_ret);
 	flis_stack_writer_unlock();
 	if (fit_ret == 0)
 		canvas_dialog_after_op(cd);
@@ -7280,8 +7292,10 @@ static void on_canvas_mirrorx_click(GtkButton *btn, gpointer ud) {
 	struct canvas_dialog *cd = ud;
 	if (!is_current_image_flis() || nde_amend_refuses_op(_("Mirror canvas X"))) return;
 	flis_stack_writer_lock();
-	undo_save_flis_multi_layer_props(com.uniq->layers, _("Mirror canvas X"));
+	historic *undo = NULL;
+	flis_canvas_prepare_undo(_("Mirror canvas X"), &undo);
 	int mx_ret = flis_canvas_mirrorx();
+	flis_canvas_conclude_undo(undo, mx_ret);
 	flis_stack_writer_unlock();
 	if (mx_ret == 0) canvas_dialog_after_op(cd);
 }
@@ -7290,8 +7304,10 @@ static void on_canvas_mirrory_click(GtkButton *btn, gpointer ud) {
 	struct canvas_dialog *cd = ud;
 	if (!is_current_image_flis() || nde_amend_refuses_op(_("Mirror canvas Y"))) return;
 	flis_stack_writer_lock();
-	undo_save_flis_multi_layer_props(com.uniq->layers, _("Mirror canvas Y"));
+	historic *undo = NULL;
+	flis_canvas_prepare_undo(_("Mirror canvas Y"), &undo);
 	int my_ret = flis_canvas_mirrory();
+	flis_canvas_conclude_undo(undo, my_ret);
 	flis_stack_writer_unlock();
 	if (my_ret == 0) canvas_dialog_after_op(cd);
 }
