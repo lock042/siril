@@ -784,17 +784,13 @@ GHashTable *nde_kv_parse(const char *blob);
 gchar *nde_file_sha256(const char *path, gint64 *size_out);
 
 /**
- * Verify a pinned file operand for replay (Convention 1): re-hash the file at
- * @path and check it against @expect_size / @expect_sha256 (lowercase hex).
- * Returns TRUE only when the file exists, its size matches, and its SHA-256
- * matches.  On any failure logs a clear siril_log_error naming @path first
- * ("operand file missing or changed") so the replay driver's generic
- * "replay preparation failed" is preceded by an actionable line.  A NULL or
- * empty @path fails.  @expect_sha256 NULL/empty skips the hash comparison
- * (size-only) but the streamed read still detects unreadable files.
+ * The parameters of a step with the path of its file (Convention 1), checked
+ * for a replay: the file at the recorded path when its size and checksum are
+ * the recorded ones, else the file of that name beside the open image.  A step
+ * without a file gets its parameters unchanged.  Returns NULL and sets @err,
+ * which names the file, when neither is right.  The caller frees both.
  */
-gboolean nde_operand_verify(const char *path, gint64 expect_size,
-                            const char *expect_sha256);
+gchar *nde_operand_resolve(const char *params, gchar **err);
 
 /**
  * Pin an external file operand (Convention 1): writes operand_path plus, when
@@ -808,10 +804,8 @@ gboolean nde_operand_verify(const char *path, gint64 expect_size,
 void nde_kv_add_operand(GString *kv, const char *path);
 
 /**
- * The replay_pre counterpart: verify the pinned operand and hand back its
- * path, or NULL if it is missing, resized or rehashed (nde_operand_verify has
- * already logged which).  The returned string is owned by @kv and stays valid
- * as long as it does.
+ * The path of the file of a step for its replay_pre, or NULL.  The replay has
+ * checked it already (nde_operand_resolve).  Owned by @kv.
  */
 const char *nde_operand_get(GHashTable *kv);
 

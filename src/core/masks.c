@@ -166,9 +166,8 @@ static gpointer mask_from_stars_deserialize(const gchar *blob, int version) {
  * the empty string.  When a file is present we also pin its hash and size.
  *
  * Unlike linear_match these ops have NO replay_pre: their hooks load the file
- * themselves via mask_create_from_image().  The operand_sha256/operand_size
- * verification (nde_operand_verify) therefore has no place to run yet; it will
- * move into a replay_pre here when mask replay lands.
+ * themselves via mask_create_from_image(), after the replay has checked it
+ * (nde_operand_resolve).
  *
  * `fit` is deliberately NOT serialized and is left NULL on deserialize: it is
  * a transient loaded image, not a parameter.

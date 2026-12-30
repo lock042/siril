@@ -1256,7 +1256,7 @@ static gpointer imoper_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
-/* replay_pre: verify the pinned operand file (existence/size/sha); the hook
+/* replay_pre: the replay has checked the operand file (nde_operand_resolve); the hook
  * itself reads data->filename, so nothing is loaded here. */
 static int imoper_replay_pre(gpointer user, GHashTable *kv, fits *target) {
 	(void)user; (void)target;

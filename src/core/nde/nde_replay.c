@@ -694,6 +694,18 @@ static nde_state *composite_apply(nde_state *base, const nde_record *rec,
 	                               : nde_state_new(out);
 }
 
+/* The parameters of @rec with the path of its file, if it has one.  NULL + @err
+ * when the file is gone or not the same any more. */
+static gchar *replay_params(const nde_record *rec, gchar **err) {
+	gchar *why = NULL;
+	gchar *params = nde_operand_resolve(rec->params, &why);
+	if (why)
+		*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s): %s"),
+		                       rec->record_id, rec->op_id ? rec->op_id : "?", why);
+	g_free(why);
+	return params;
+}
+
 /* Apply members [from..upto) to @scratch (consumed on failure).  Returns
  * @scratch on success, NULL + @err on failure.
  *
@@ -865,14 +877,19 @@ nde_state *nde_replay_apply_records(nde_state *state, const nde_chain *chain,
 			break;
 		}
 		const op_descriptor *op = op_descriptor_by_id(rec->op_id);
-		gpointer user = op->deserialize(rec->params, rec->op_version);
+		gchar *params = replay_params(rec, err);
+		if (!params)
+			goto fail;
+		gpointer user = op->deserialize(params, rec->op_version);
 		if (!user) {
+			g_free(params);
 			*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s): parameters failed to parse"),
 			                       rec->record_id, rec->op_id);
 			goto fail;
 		}
-		if (op->replay_pre) {
-			GHashTable *kv = nde_kv_parse(rec->params);
+		GHashTable *kv = op->replay_pre ? nde_kv_parse(params) : NULL;
+		g_free(params);
+		if (kv) {
 			int rc = op->replay_pre(user, kv, scratch);
 			g_hash_table_unref(kv);
 			if (rc) {
@@ -1347,7 +1364,11 @@ fits *nde_mask_chain_replay(const nde_chain *chain, guint upto, gchar **err) {
 			}
 		}
 		const op_descriptor *op = op_descriptor_by_id(rec->op_id);
-		gpointer user = op ? op->deserialize(rec->params, rec->op_version) : NULL;
+		gchar *params = replay_params(rec, err);
+		if (!params)
+			goto fail;
+		gpointer user = op ? op->deserialize(params, rec->op_version) : NULL;
+		g_free(params);
 		if (!user) {
 			*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s): parameters failed to parse"),
 			                       rec->record_id, rec->op_id ? rec->op_id : "?");
