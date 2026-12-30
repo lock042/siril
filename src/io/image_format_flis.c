@@ -1123,23 +1123,32 @@ static flis_meta_row_t *read_flis_meta(fitsfile *fptr, long *nrows_out) {
     for (long r = 1; r <= nrows; r++) {
         flis_meta_row_t *row = &rows[r - 1];
         char anull = '\0';
+        int anynul = 0;     /* never NULL: cfitsio writes to it when it finds a null */
 
-        fits_read_col(fptr, TINT,    c_item_id,     r, 1, 1, &(int){0},  &row->item_id,     NULL, &status);
+        fits_read_col(fptr, TINT,    c_item_id,     r, 1, 1, &(int){0},  &row->item_id,     &anynul, &status);
         meta_read_string(fptr, c_item_type, r, row->item_type, sizeof(row->item_type), &status);
-        fits_read_col(fptr, TINT,    c_hdu_index,   r, 1, 1, &(int){0},  &row->hdu_index,    NULL, &status);
-        fits_read_col(fptr, TINT,    c_parent_id,   r, 1, 1, &(int){0},  &row->parent_id,    NULL, &status);
-        fits_read_col(fptr, TINT,    c_layer_order, r, 1, 1, &(int){0},  &row->layer_order,  NULL, &status);
+        fits_read_col(fptr, TINT,    c_hdu_index,   r, 1, 1, &(int){0},  &row->hdu_index,    &anynul, &status);
+        fits_read_col(fptr, TINT,    c_parent_id,   r, 1, 1, &(int){0},  &row->parent_id,    &anynul, &status);
+        fits_read_col(fptr, TINT,    c_layer_order, r, 1, 1, &(int){0},  &row->layer_order,  &anynul, &status);
         meta_read_string(fptr, c_layer_name, r, row->layer_name, sizeof(row->layer_name), &status);
         meta_read_string(fptr, c_color_mdl,  r, row->color_mdl,  sizeof(row->color_mdl),  &status);
         meta_read_string(fptr, c_blend_mode, r, row->blend_mode, sizeof(row->blend_mode), &status);
-        fits_read_col(fptr, TFLOAT,  c_opacity,     r, 1, 1, &(float){1.0f}, &row->opacity,  NULL, &status);
+        anynul = 0;
+        fits_read_col(fptr, TFLOAT,  c_opacity,     r, 1, 1, &(float){1.0f}, &row->opacity,  &anynul, &status);
+        if (!status && (anynul || !(row->opacity >= 0.f && row->opacity <= 1.f))) {
+            /* NaN and infinity are nulls for cfitsio, which gave the default */
+            const float valid = anynul ? 1.f : CLAMP(row->opacity, 0.f, 1.f);
+            siril_log_warning(_("FLIS: the opacity of '%s' in the file is not a number from 0 to 1, using %g\n"),
+                              row->layer_name, valid);
+            row->opacity = valid;
+        }
 
         char vis_char = 'T';
-        fits_read_col(fptr, TLOGICAL, c_visible,    r, 1, 1, &anull,     &vis_char,          NULL, &status);
+        fits_read_col(fptr, TLOGICAL, c_visible,    r, 1, 1, &anull,     &vis_char,          &anynul, &status);
         row->visible = (vis_char != 'F' && vis_char != 0);
 
-        fits_read_col(fptr, TINT,    c_pos_x,       r, 1, 1, &(int){0},  &row->position_x,   NULL, &status);
-        fits_read_col(fptr, TINT,    c_pos_y,       r, 1, 1, &(int){0},  &row->position_y,   NULL, &status);
+        fits_read_col(fptr, TINT,    c_pos_x,       r, 1, 1, &(int){0},  &row->position_x,   &anynul, &status);
+        fits_read_col(fptr, TINT,    c_pos_y,       r, 1, 1, &(int){0},  &row->position_y,   &anynul, &status);
         {
             /* Variable-length 1PA column: query actual byte count first,
              * then allocate an exact-fit buffer and read into it.  The
@@ -1163,13 +1172,13 @@ static flis_meta_row_t *read_flis_meta(fitsfile *fptr, long *nrows_out) {
                 row->metadata[0] = '\0';
                 if (vl_repeat > 0) {
                     char *strptr = row->metadata;
-                    fits_read_col(fptr, TSTRING, c_metadata, r, 1, 1, &anull, &strptr, NULL, &status);
+                    fits_read_col(fptr, TSTRING, c_metadata, r, 1, 1, &anull, &strptr, &anynul, &status);
                     row->metadata[vl_repeat] = '\0'; /* guarantee NUL termination */
                 }
             }
         }
         if (c_group_id > 0) {
-            fits_read_col(fptr, TINT, c_group_id, r, 1, 1, &(int){0}, &row->group_id, NULL, &status);
+            fits_read_col(fptr, TINT, c_group_id, r, 1, 1, &(int){0}, &row->group_id, &anynul, &status);
         } else {
             row->group_id = 0;
         }
@@ -1258,8 +1267,17 @@ static fits *load_layer_from_hdu(fitsfile *fptr, pixel_readers *readers, int hdu
 
     manage_bitpix(fptr, &f->bitpix, &f->orig_bitpix);
 
-    if (f->naxis == 2 && f->naxes[2] == 0)
+    if (f->naxis == 2)
         f->naxes[2] = 1;
+    /* all the code that uses a layer or a state of the history relies on this */
+    if ((f->naxis != 2 && f->naxis != 3) || f->naxes[0] <= 0 || f->naxes[1] <= 0 ||
+            f->naxes[0] > G_MAXINT || f->naxes[1] > G_MAXINT ||
+            (f->naxes[2] != 1 && f->naxes[2] != 3)) {
+        siril_log_error(_("FLIS: HDU %d does not contain an image with one or three channels\n"), hdu_index);
+        free(f);
+        f = NULL;
+        goto restore;
+    }
 
     f->rx = (unsigned int)f->naxes[0];
     f->ry = (unsigned int)f->naxes[1];
