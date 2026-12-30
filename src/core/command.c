@@ -5594,7 +5594,7 @@ int process_crop(int nb) {
 	}
 	flis_selection_part part = nb == 1 ? flis_selection_on_active_layer(&area) : SELECTION_NONE;
 	if (part == SELECTION_OFF_LAYER)
-		return CMD_SELECTION_ERROR;
+		return CMD_ARG_ERROR;
 	if (part == SELECTION_NONE) {
 		siril_log_message(_("Crop: select a region or provide x, y, width, height\n"));
 		return CMD_ARG_ERROR;
@@ -5611,7 +5611,7 @@ int process_rotate(int nb) {
 	rectangle area;
 	flis_selection_part part = flis_selection_on_active_layer(&area);
 	if (part == SELECTION_OFF_LAYER)
-		return CMD_SELECTION_ERROR;
+		return CMD_ARG_ERROR;
 	if (part == SELECTION_ON_LAYER) {
 		siril_log_warning(_("Rotation will apply only to current selection, the resulting image will be cropped.\n"));
 		has_selection = TRUE;
