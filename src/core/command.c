@@ -4639,7 +4639,11 @@ int process_wavelet(int nb) {
 	/* Dimension-based plan validation: read rx/ry briefly for argument checking */
 	int mins = min(gfit->rx, gfit->ry);
 	int maxplan = log(mins) / log(2) - 2;
-	if (end1 == word[1] || Nbr_Plan > maxplan) {
+	if (end1 == word[1] || Nbr_Plan < 1) {
+		siril_log_error(_("Wavelet: the number of plans must be at least 1\n"));
+		return CMD_ARG_ERROR;
+	}
+	if (Nbr_Plan > maxplan) {
 		siril_log_message(_("Wavelet: maximum number of plans for this image size is %d\n"),
 				maxplan);
 		return CMD_ARG_ERROR;
