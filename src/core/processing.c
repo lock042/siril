@@ -3012,9 +3012,7 @@ gpointer generic_mask_worker(gpointer p) {
 		}
 		g_rw_lock_reader_lock(&argfit->rwlock);
 		gchar *undo_msg = NULL;
-		/* The processing mask made by a command has no entry, a layer mask has */
-		if (!args->command || script_undo ||
-		    (args->target_layer_id != 0 && !com.script && !in_script_step)) {
+		if (!args->command || script_undo || (!com.script && !in_script_step)) {
 			undo_msg = args->log_hook ? args->log_hook(args->user, SUMMARY) : g_strdup(args->description);
 			int perr = 0;
 			if (args->target_layer_id != 0 && is_current_image_flis()) {

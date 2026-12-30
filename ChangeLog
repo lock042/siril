@@ -284,6 +284,7 @@ siril-1.5.0
 * Exporting a layered image names in the log the hidden layers that are left out
 * Saving over a layered file that could not be read completely asks first, since what is still in the file would be lost
 * The HISTORY cards of a saved image are the steps of its edit history: with the values of edited steps, without deleted ones, also for layered images, without undo and after the document was read from a file
+* A command that makes or changes a processing mask can be undone, as in the window
 
 **Improvements**
 * Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster
