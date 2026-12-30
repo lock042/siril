@@ -15,8 +15,8 @@
  * layers.
  *
  * Decision of the maintainer (answer 65): "it probably shouldn't be possible to
- * action a layer merge while they are still busy".  So flis_mergedown and
- * flis_mergegroup, given while an operation runs, are refused at once, say why,
+ * action a layer merge while they are still busy".  So flis_mergedown,
+ * flis_mergegroup and flis_flatten, given while an operation runs, are refused at once, say why,
  * and nothing is changed; the operation that runs is not disturbed, and
  * afterwards the same command works.
  */
@@ -115,6 +115,7 @@ static void refused_while_busy(const char *line, guint left) {
 
 Test(merge_while_busy, merge_down) { refused_while_busy("flis_mergedown C", 2); }
 Test(merge_while_busy, merge_group) { refused_while_busy("flis_mergegroup G", 2); }
+Test(merge_while_busy, flatten) { refused_while_busy("flis_flatten", 1); }	/* a merge of all layers */
 
 Test(merge_while_busy, control_nothing_runs) {
 	DO("flis_mergedown C");
