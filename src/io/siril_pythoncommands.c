@@ -1429,6 +1429,8 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				const gboolean resized = gfit->rx != old_rx || gfit->ry != old_ry;
 				g_rw_lock_writer_unlock(&gfit->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
+				if (success)	/* a change without an undo entry */
+					undo_drop_redo();
 				if (resized)	/* it may have lost its masks */
 					gui_iface.on_mask_state_changed();
 				// Writer lock must be released before dispatching the idle:
@@ -2808,6 +2810,8 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				success = handle_set_image_header_request(conn, info);
 				g_rw_lock_writer_unlock(&gfit->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
+				if (success)
+					undo_drop_redo();
 			}
 			break;
 		}
@@ -3329,6 +3333,8 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				success = handle_set_iccprofile_request(conn, info);
 				g_rw_lock_writer_unlock(&gfit->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
+				if (success)
+					undo_drop_redo();
 			}
 			break;
 		}
@@ -3707,6 +3713,8 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				success = handle_set_image_mask_request(conn, gfit, info);
 				g_rw_lock_writer_unlock(&gfit->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
+				if (success)
+					undo_drop_redo();
 				gui_iface.show_or_hide_mask_tab();
 				if (!com.script) {
 					gui_iface.redraw_mask_idle(TRUE); // mask data changed: tints are stale
