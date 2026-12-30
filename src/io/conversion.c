@@ -408,6 +408,16 @@ int any_to_fits(image_type imagetype, const char *source, fits *dest,
 			retval = 1;
 	}
 
+	/* most readers only give what is in the file */
+	if (!retval && force_float && dest->type == DATA_USHORT && dest->data) {
+		const size_t n = dest->naxes[0] * dest->naxes[1] * dest->naxes[2];
+		float *data = dest->orig_bitpix == BYTE_IMG ?
+			ushort8_buffer_to_float(dest->data, n) : ushort_buffer_to_float(dest->data, n);
+		if (!data)
+			return 1;
+		fit_replace_buffer(dest, data, DATA_FLOAT);
+	}
+
 	return retval;
 }
 
