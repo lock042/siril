@@ -52,6 +52,16 @@ static void normalizeQualityData(struct registration_args *args, double q_min, d
 	}
 }
 
+/* The selection in coordinates of a frame. */
+static rectangle area_in_frame(const struct registration_args *args, int frame) {
+	rectangle area = args->selection;
+	if (args->frame_pos) {
+		area.x -= args->frame_pos[frame].x;
+		area.y -= args->frame_pos[frame].y;
+	}
+	return area;
+}
+
 /* Calculate shift in images to be aligned with the reference image, using
  * discrete Fourier transform on a square selected area and matching the
  * phases.
@@ -99,9 +109,10 @@ int register_shift_dft(struct registration_args *args) {
 
 	gui_iface.set_progress(PROGRESS_NONE, _("Register DFT: loading and processing reference frame"));
 	ret = seq_read_frame_metadata(args->seq, ref_image, &fit_ref);
+	const rectangle ref_area = area_in_frame(args, ref_image);
 	if (!ret)
 		ret = seq_read_frame_part(args->seq, args->layer, ref_image, &fit_ref,
-			&args->selection, FALSE, -1);
+			&ref_area, FALSE, -1);
 
 	if (ret || ((fit_ref.type == DATA_USHORT && !fit_ref.data) || (fit_ref.type == DATA_FLOAT && !fit_ref.fdata))) {
 		siril_log_message(
@@ -207,8 +218,9 @@ int register_shift_dft(struct registration_args *args) {
 #ifdef _OPENMP
 		thread_id = omp_get_thread_num();
 #endif
+		const rectangle area = area_in_frame(args, frame);
 		if (!seq_read_frame_metadata(args->seq, frame, &fit) && !seq_read_frame_part(args->seq, args->layer, frame, &fit,
-						&args->selection, FALSE, thread_id)) {
+						&area, FALSE, thread_id)) {
 			int x;
 			if (args->seq->nb_layers == 1)
 				interpolate_nongreen(&fit);
@@ -270,6 +282,11 @@ int register_shift_dft(struct registration_args *args) {
 			if (shiftx > size / 2) {
 				shiftx -= size;
 			}
+
+			/* the areas are at different places in the two frames; y is
+			 * counted backwards, see below */
+			shiftx += ref_area.x - area.x;
+			shifty -= ref_area.y - area.y;
 
 			set_shifts(args->seq, frame, args->layer, (float)shiftx, (float)shifty,
 					fit.top_down);
@@ -386,8 +403,9 @@ int register_kombat(struct registration_args *args) {
 	gui_iface.set_progress(PROGRESS_NONE, _("Register using KOMBAT: loading and processing reference frame"));
 
 	/* we want pattern (the selection) to be located on each image */
+	const rectangle ref_area = area_in_frame(args, ref_idx);
 	ret_templ = seq_read_frame_part(args->seq, args->layer, ref_idx, &fit_templ,
-			&args->selection, FALSE, -1);
+			&ref_area, FALSE, -1);
 	ret_ref = seq_read_frame_part(args->seq, args->layer, ref_idx, &fit_ref,
 			&full, FALSE, -1);
 
@@ -479,9 +497,11 @@ int register_kombat(struct registration_args *args) {
 			reg_kombat cur_align;
 			/* Rows are counted from the last one: the place of the pattern in
 			 * a frame depends on its height too. */
+			const rectangle area = area_in_frame(args, frame);
 			const int dheight = whole.h - full.h;
 			reg_kombat expected = ref_align;
-			expected.dy += dheight;
+			expected.dx += area.x - ref_area.x;
+			expected.dy += dheight - (area.y - ref_area.y);
 			if (kombat_find_template(frame, args, &fit_templ, &cur_fit,
 					&cur_align, &expected, &(caches[thread_id + 1]))) {
 				siril_log_error(_("Register: KOMBAT could not find alignment pattern on image #%d.\n"), frame);

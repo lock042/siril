@@ -135,6 +135,8 @@ typedef struct {
 	gint     item_id;
 	gchar   *name;           /* owned; label for summaries and the graph */
 	double   H[9];           /* solved homography, row-major */
+	gint     src_x, src_y;   /* canvas offset before, 0 in old records: the
+	                          * selection is on the canvas */
 	gint     pos_x, pos_y;   /* resulting canvas offset */
 	gint     out_rx, out_ry; /* framed output size the warp produced */
 	gchar   *geom_sig;       /* owned; signature at capture */
