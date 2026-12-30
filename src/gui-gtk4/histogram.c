@@ -1624,6 +1624,7 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 
 	} else {
 		/* Apply to single image */
+		siril_preview_record_limits();
 		stats_on_roi = FALSE;
 
 		// Check if preview is active

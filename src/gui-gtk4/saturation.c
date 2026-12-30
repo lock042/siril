@@ -244,6 +244,7 @@ void on_satu_apply_clicked(GtkButton *button, gpointer user_data) {
 		return;
 	}
 
+	siril_preview_record_limits();
 	if (siril_toggle_get_active(GTK_WIDGET(satu_preview_btn)))
 		copy_backup_to_gfit();
 

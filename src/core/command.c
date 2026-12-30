@@ -15782,11 +15782,6 @@ int process_trixel(int nb) {
 	return CMD_OK;
 }
 
-struct limit_data {
-	void (*destroy_fn)(void *);  /* Must be first member */
-	OverrangeResponse method;
-};
-
 static int limit_image_hook(struct generic_img_args *args, fits *fit, int threads) {
 	struct limit_data *data = (struct limit_data *)args->user;
 	if (fit->type == DATA_USHORT) {

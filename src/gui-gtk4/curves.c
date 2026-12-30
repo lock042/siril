@@ -1990,6 +1990,7 @@ void on_curves_apply_button_clicked(GtkButton *button, gpointer user_data) {
 		siril_toggle_set_active(GTK_WIDGET(curves_sequence_check), FALSE);
 		apply_curve_to_sequence(args);
 	} else {
+		siril_preview_record_limits();
 		stats_on_roi = FALSE;
 		gboolean preview_active = siril_toggle_get_active(GTK_WIDGET(curves_preview_check));
 		/* If the preview currently displays the mask, gfit does NOT hold

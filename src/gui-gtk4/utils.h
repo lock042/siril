@@ -62,7 +62,10 @@ void execute_idle_and_wait_for_it(gboolean (* idle)(gpointer), gpointer arg);
 int select_vport(int vport);
 gboolean check_ok_if_cfa();
 point closest_point_on_line(point in, point p1, point p2);
-gboolean value_check(fits *fit); // checks for pixel values outside [0.0, 1.0]
+/* Brings pixel values outside [0.0, 1.0] into this range.  Returns what was done,
+ * RESPONSE_CANCEL if nothing.  Not for the image itself, whose history has to know:
+ * siril_preview_limit_values() */
+OverrangeResponse value_check(fits *fit);
 gchar* get_control_window_id();
 GdkRGBA uint32_to_gdk_rgba(uint32_t packed_rgba);
 

@@ -34,6 +34,7 @@
 #include "gui-gtk4/cosmetic_correction.h"
 #include "gui-gtk4/curves.h"
 #include "gui-gtk4/dialogs.h"
+#include "gui-gtk4/siril_preview.h"
 #include "gui-gtk4/histogram.h"
 #include "gui-gtk4/median.h"
 #include "gui-gtk4/message_dialog.h"
@@ -338,6 +339,7 @@ void siril_close_dialog(gchar *id) {
 	if (entry.type == IMAGE_PROCESSING_DIALOG) {
 		siril_log_debug("### Closing imgproc dialog: %s\n", entry.identifier);
 		processing_dialog_is_opened = FALSE;
+		siril_preview_drop_limits();
 	}
 }
 
