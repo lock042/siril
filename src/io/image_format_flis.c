@@ -7487,6 +7487,8 @@ int flis_layer_set_name(flis_layer_t *layer, const gchar *name) {
 
 int flis_layer_set_locked(flis_layer_t *layer, gboolean locked) {
     if (!layer) return 1;
+    /* the end of the edit changes the layer */
+    if (locked && nde_history_edit_refuses_op(_("Locking a layer"))) return 1;
     layer->locked = locked;
     /* Deliberately does not update the modified timestamp: locking is
      * an editorial state, not a data change. */
