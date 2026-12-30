@@ -32,6 +32,7 @@ from .models import ImageStats, FKeywords, FFit, PSFStar, BGSample, RegData, Img
 from .enums import _Command, _Status, CommandStatus, _ConfigType, LogColor, SirilVport, \
         STFType, SlidersMode, DialogID
 from .utility import truncate_utf8, parse_fits_header
+from ._replay import NotRepeatable, command_line
 
 DEFAULT_TIMEOUT = 60.
 
@@ -1192,7 +1193,8 @@ class SirilInterface:
         replay-mode handling.
 
         Only optional (flag-style) arguments are included in the schema;
-        positional arguments are not supported for replay editing.
+        positional arguments and those of sub-commands are recorded and
+        replayed as well, but they are not supported for replay editing.
 
         Args:
             parser: the argparse.ArgumentParser defining the script's
@@ -1230,7 +1232,7 @@ class SirilInterface:
                     "choices": list(action.choices) if action.choices else None,
                     "required": bool(action.required),
                 })
-            payload = json.dumps({"version": 1, "args": entries}).encode("utf-8")
+            payload = json.dumps({"version": 1, "args": entries}, default=str).encode("utf-8")
             self._replay_parser = parser
             return bool(self._execute_command(_Command.DECLARE_REPLAYABLE, payload))
         except Exception as e:
@@ -1249,14 +1251,21 @@ class SirilInterface:
         command line when the history is replayed. During a replay re-run this
         call is a harmless no-op.
 
+        The parser reads the command line before it is recorded. If it does
+        not give the same values again, nothing is recorded, a warning in the
+        log says why, and the history step of the script is one that cannot be
+        replayed. This happens with values that no command line can express,
+        for example an open file or None in the place of a default.
+
         Args:
             args: the argparse.Namespace holding the committed values (or a
                   plain dict mapping argument dest names to values). Arguments
-                  missing from it, or set to None, are omitted from the
-                  recorded command line.
+                  missing from it are omitted from the recorded command line,
+                  so that a replay uses their defaults.
 
         Returns:
-            bool: True if the values were recorded.
+            bool: True if the values were recorded, False if they cannot be
+            given again by a command line.
 
         Raises:
             SirilError: if declare_replayable() was not called first, or if an
@@ -1268,28 +1277,12 @@ class SirilInterface:
                                "declare_replayable() call"))
         try:
             values = args if isinstance(args, dict) else vars(args)
-            argv = []
-            for action in parser._actions:
-                if action.dest == "help" or not action.option_strings:
-                    continue
-                if action.dest not in values:
-                    continue
-                value = values[action.dest]
-                flag = action.option_strings[0]
-                if isinstance(action, argparse._StoreTrueAction):
-                    if value:
-                        argv.append(flag)
-                elif isinstance(action, argparse._StoreFalseAction):
-                    if not value:
-                        argv.append(flag)
-                elif value is None:
-                    continue
-                elif isinstance(value, (list, tuple)):
-                    argv.append(flag)
-                    argv.extend(str(v) for v in value)
-                else:
-                    argv.append(flag)
-                    argv.append(str(value))
+            try:
+                argv = command_line(parser, values)
+            except NotRepeatable as e:
+                self.log(_("The arguments of this script cannot be recorded, so its history "
+                           "step cannot be replayed: {}").format(e), LogColor.SALMON)
+                return False
             payload = json.dumps({"version": 1, "argv": argv}).encode("utf-8")
             return bool(self._execute_command(_Command.RECORD_REPLAY_ARGS, payload))
         except SirilError:
