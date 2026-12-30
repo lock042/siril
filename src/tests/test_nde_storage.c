@@ -838,39 +838,63 @@ Test(nde_storage, two_layers) {
 		}
 }
 
-/* The swap folder is full, wholly or for the next write only.  The operation
- * is done nevertheless, what undo gives back is right, and the history is
- * right or says that it cannot be edited ("its edit history will not be
- * editable"). */
+/* The state of everything, to compare before and after */
+static gchar *all_of_it(void) {
+	gchar *h = history(), *t = g_strdup_printf("%sundo %u, redo %u", h, g_list_length(com.uniq->undo_stack), g_list_length(com.uniq->redo_stack));
+	g_free(h);
+	return t;
+}
+
+/* The swap folder is full, wholly or for the next write only.  Decision of the
+ * maintainer: "if the state save fails because the disk is full then the
+ * operation should never be carried out", so image, history, undo and redo are
+ * what they were, and the reason is said.  An operation that finds another
+ * place for its state is done as always.  With space again, all of it works:
+ * the operation, undo, redo and edits of every step. */
 Test(nde_storage, a_full_swap_folder, .timeout = 120) {
 	const guint failures[] = { 1, 2, 3, 4, 1000000 };
 	for EACH_DOCUMENT(d)
-		for (int at = 0; at < 2; at++)	/* full during the first or the second operation */
+		for (int at = 0; at < 3; at++)	/* full during the first, second or third operation */
 			for (int i = 0; i < G_N_ELEMENTS(failures); i++) {
 				step a[20] = { { 'm', 0.5 }, { 'm', 1.25 }, { 'x' } };
-				int n = 3, have;
+				const char *lines[] = { "fmul 0.5", "fmul 1.25", "mirrorx" };
+				int n = 3;
 				open_document(d);
-				gboolean saved[3];
 				for (int k = 0; k < 3; k++) {
-					int before = undos();
-					if (k == at)
+					if (k == at) {
+						gchar *before = all_of_it();
+						const int had = undos();
+						g_string_truncate(said, 0);
 						nde_swap_inject_write_failure_for_tests(ENOSPC, failures[i]);
+						run(lines[k]);
+						nde_swap_inject_write_failure_for_tests(0, 0);
+						if (undos() > had) {	/* done, with everything */
+							check(d, a, k + 1, "full (%u writes), step %d done", failures[i], k + 1);
+							g_free(before);
+							continue;
+						}
+						check(d, a, k, "full (%u writes), step %d refused", failures[i], k + 1);
+						gchar *after = all_of_it();
+						cr_assert_str_eq(after, before, "%s, full (%u writes), step %d refused, but history or undo changed:\n%s\nbefore:\n%s",
+								doc_name(d), failures[i], k + 1, after, before);
+						cr_assert(strstr(said->str, "space") || strstr(said->str, "swap"), "%s, step %d refused without the reason: %s",
+								doc_name(d), k + 1, said->str);
+						g_free(before);
+						g_free(after);
+					}
 					do_step(a[k]);
-					nde_swap_inject_write_failure_for_tests(0, 0);
-					saved[k] = undos() > before;
 					check(d, a, k + 1, "full (%u writes), step %d", failures[i], k + 1);
 				}
-				cr_assert(saved[2], "undo does not work again when there is space");
-				for (have = 3; have > 0 && saved[have - 1]; have--) {
+				for (int have = 3; have > 0; have--) {
 					undo();
 					check(d, a, have - 1, "full (%u writes), undo to %d", failures[i], have - 1);
 				}
-				while (have < 3) {
+				for (int have = 0; have < 3;) {
 					redo();
 					check(d, a, ++have, "full (%u writes), redo", failures[i]);
 				}
 				for (int k = 0; k < 2; k++) {
-					edit(d, a, &n, k, ANOTHER, TRUE, "after a full swap folder");
+					edit(d, a, &n, k, ANOTHER, FALSE, "after a full swap folder");
 					check(d, a, n, "full (%u writes), step %d edited", failures[i], k + 1);
 				}
 			}

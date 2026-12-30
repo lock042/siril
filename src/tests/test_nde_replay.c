@@ -396,42 +396,38 @@ static void restore_swap_dir(gchar *real) {
 	real_disk_dir = NULL;
 }
 
-static gboolean chain_has_reason(const nde_chain *chain, const char *needle) {
-	for (guint i = 0; i < chain->reasons->len; i++)
-		if (strstr(g_ptr_array_index(chain->reasons, i), needle))
-			return TRUE;
-	return FALSE;
-}
-
-/* The first operation's baseline could not be written.  The second operation
- * must NOT take its own pre-op pixels — which already contain the first — as
- * the baseline: a replay would then apply the first record twice. */
+/* The first operation's baseline cannot be written: the operation is not done
+ * (maintainer: "if the state save fails because the disk is full then the
+ * operation should never be carried out").  The next one then starts from the
+ * original pixels, and they are its baseline. */
 Test(nde_replay, baseline_not_created_mid_history) {
 	fits *f = flis_test_make_mono_fits(16, 12, 0.f);
 	fill_mono_gradient(f);
+	fits *orig = calloc(1, sizeof(fits));
+	copyfits(f, orig, CP_DEEPCOPY | CP_ALLOC, -1);
 	gfit = f;
 
 	gchar *real = break_swap_dir();
 	struct mirror_args *a = calloc(1, sizeof(*a));
 	a->x_axis = TRUE;
-	cr_assert_eq(apply_op_real(&op_desc_mirrorx, a), 0);
+	int rc = apply_op_real(&op_desc_mirrorx, a);
 	restore_swap_dir(real);
+	cr_assert_neq(rc, 0, "done, although its starting state cannot be stored");
+	assert_pixels_bit_exact(gfit, orig, "a refused operation changes nothing");
+	cr_assert_eq(nde_history_live_count(), 0, "a refused operation is no step");
 	cr_assert_not(nde_checkpoint_baseline_exists(-1));
 
 	struct mirror_args *b = calloc(1, sizeof(*b));
 	b->x_axis = FALSE;
 	cr_assert_eq(apply_op_real(&op_desc_mirrory, b), 0);
-	cr_assert_not(nde_checkpoint_baseline_exists(-1),
-	              "a baseline taken after op A would contain op A");
-
-	nde_chain *chain = nde_chain_build(-1);
-	cr_assert_eq(chain->records->len, 2);
-	cr_assert_not(chain->replayable);
-	cr_assert(chain_has_reason(chain, "baseline"),
-	          "expected the no-baseline reason, got: %s",
-	          chain->reasons->len ? (char *)g_ptr_array_index(chain->reasons, 0) : "none");
-	nde_chain_free(chain);
-	golden_teardown(NULL, f);
+	cr_assert(nde_checkpoint_baseline_exists(-1));
+	fits *base = nde_state_release(nde_checkpoint_baseline_get(-1));
+	assert_pixels_bit_exact(base, orig, "baseline = the original pixels");
+	clearfits(base); free(base);
+	fits *result = replay_current_chain(1);
+	assert_pixels_bit_exact(result, gfit, "the operation replays from the baseline");
+	clearfits(orig); free(orig);
+	golden_teardown(result, f);
 }
 
 /* Regression: an ordinary first operation still seeds the baseline. */
@@ -465,11 +461,10 @@ Test(nde_replay, baseline_after_undo_all) {
 	copyfits(f, orig, CP_DEEPCOPY | CP_ALLOC, -1);
 	gfit = f;
 
-	gchar *real = break_swap_dir();
 	struct mirror_args *a = calloc(1, sizeof(*a));
 	a->x_axis = TRUE;
 	cr_assert_eq(apply_op_real(&op_desc_mirrorx, a), 0);
-	restore_swap_dir(real);
+	nde_checkpoint_drop(-1);	/* it is not the old one that is found below */
 	cr_assert_not(nde_checkpoint_baseline_exists(-1));
 
 	/* What undo does: the pixels go back, the record is retired. */
@@ -4514,15 +4509,7 @@ Test(nde_replay, losing_the_baseline_blocks_the_chain_not_a_member) {
 }
 
 
-/* ---- F6: a failed undo save asks, and Abort means nothing happens ---- */
-
-static int dialog_calls;
-static int dialog_answer;
-static int answer_dialog(const char *what) {
-	(void)what;
-	dialog_calls++;
-	return dialog_answer;
-}
+/* ---- F6: an undo state that cannot be saved: the operation is not done ---- */
 
 static gboolean free_args_idle(gpointer p) {
 	free_generic_img_args(p);
@@ -4544,11 +4531,29 @@ static int apply_op_interactive(const op_descriptor *op, gpointer user_heap) {
 	return rc;
 }
 
+static GString *reason;		/* what Siril says */
+static void hear(const char *msg, const char *color) {
+	(void)color;
+	fputs(msg, stdout);
+	g_string_append(reason, msg);
+}
+
+static void hear_dialog(SirilMessageType type, const char *title, const char *text) {
+	(void)type;
+	(void)title;
+	hear(text, NULL);
+}
+
+static gboolean asked(const char *title, const char *msg, const char *accept) {
+	(void)accept;
+	cr_assert_fail("a question: %s, %s", title, msg);
+	return FALSE;
+}
+
 static void undo_fixture(fits **f_out, fits **copy_out) {
 	com.script = FALSE;
 	com.headless = FALSE;
 	com.uniq->chans = 1;   /* single_image_is_loaded() */
-	undo_save_failed_reset_session();
 	fits *f = flis_test_make_mono_fits(16, 12, 0.f);
 	fill_mono_gradient(f);
 	gfit = f;
@@ -4561,8 +4566,10 @@ static void undo_fixture(fits **f_out, fits **copy_out) {
 	copyfits(f, copy, CP_DEEPCOPY | CP_ALLOC, -1);
 	*f_out = f;
 	*copy_out = copy;
-	dialog_calls = 0;
-	gui_iface.undo_save_failed_dialog = answer_dialog;
+	reason = g_string_new(NULL);
+	gui_iface.log_message = hear;
+	gui_iface.message_dialog = hear_dialog;
+	gui_iface.confirm_dialog = asked;
 }
 
 static void undo_teardown(fits *f, fits *copy) {
@@ -4571,72 +4578,69 @@ static void undo_teardown(fits *f, fits *copy) {
 	golden_teardown(NULL, f);
 }
 
-Test(nde_replay, undo_save_failure_abort_changes_nothing) {
+/* Decision of the maintainer (question 3): "if the state save fails because the
+ * disk is full then the operation should never be carried out".  There is no
+ * question whether to go on without undo. */
+static void expect_not_done(int rc, fits *copy, const char *when) {
+	cr_assert_neq(rc, 0, "%s: an operation that is not done reports failure", when);
+	assert_pixels_bit_exact(gfit, copy, when);
+	cr_assert_eq(nde_history_live_count(), 0, "%s: there is a step", when);
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1, "%s: the undo stack changed", when);
+	cr_assert_eq(g_list_length(com.uniq->redo_stack), 1, "%s: the redo stack changed", when);
+	cr_assert_eq(((historic *)com.uniq->undo_stack->data)->nde_record_id, 0, "%s: the older entry was tagged", when);
+	gchar *low = g_ascii_strdown(reason->str, -1);
+	cr_assert(strstr(low, "swap") || strstr(low, "space") || strstr(low, "undo") || strstr(low, "stored"),
+	          "%s: no reason is given: \"%s\"", when, reason->str);
+	g_free(low);
+	g_string_truncate(reason, 0);
+}
+
+Test(nde_replay, undo_save_failure_changes_nothing) {
 	fits *f, *copy;
 	undo_fixture(&f, &copy);
-	dialog_answer = UNDO_FAIL_ABORT;
-
 	gchar *real = break_swap_dir();
 	int rc = apply_op_interactive(&op_desc_asinh, asinh_beta(10.f));
 	restore_swap_dir(real);
-
-	cr_assert_neq(rc, 0, "an aborted op reports failure");
-	cr_assert_eq(dialog_calls, 1, "the user must be asked");
-	assert_pixels_bit_exact(gfit, copy, "Abort: pixels untouched");
-	cr_assert_eq(nde_history_live_count(), 0, "Abort: no record");
-	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1, "Abort: undo stack untouched");
-	cr_assert_eq(g_list_length(com.uniq->redo_stack), 1, "Abort: redo stack untouched");
+	expect_not_done(rc, copy, "in the window");
 	undo_teardown(f, copy);
 }
 
-Test(nde_replay, undo_save_failure_continue_runs_without_an_entry) {
+/* It is no matter of the session: each one is refused, until there is space */
+Test(nde_replay, undo_save_failure_again_and_then_space) {
 	fits *f, *copy;
 	undo_fixture(&f, &copy);
-	dialog_answer = UNDO_FAIL_CONTINUE;
-
 	gchar *real = break_swap_dir();
-	int rc = apply_op_interactive(&op_desc_asinh, asinh_beta(10.f));
+	expect_not_done(apply_op_interactive(&op_desc_asinh, asinh_beta(10.f)), copy, "the first time");
+	expect_not_done(apply_op_interactive(&op_desc_asinh, asinh_beta(20.f)), copy, "the second time");
 	restore_swap_dir(real);
-
-	cr_assert_eq(rc, 0);
-	cr_assert_eq(dialog_calls, 1);
-	cr_assert(memcmp(gfit->fdata, copy->fdata, 16 * 12 * sizeof(float)) != 0,
-	          "Continue: the op ran");
-	cr_assert_eq(nde_history_live_count(), 1, "Continue: the record is appended");
-	cr_assert_null(com.uniq->redo_stack, "Continue: the redo branch no longer applies");
-	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1, "Continue: nothing pushed");
-	cr_assert_eq(((historic *)com.uniq->undo_stack->data)->nde_record_id, 0,
-	             "the older entry must not be tagged with the new record");
-	undo_teardown(f, copy);
-}
-
-Test(nde_replay, undo_save_failure_dont_ask_again) {
-	fits *f, *copy;
-	undo_fixture(&f, &copy);
-	dialog_answer = UNDO_FAIL_CONTINUE_ALWAYS;
-
-	gchar *real = break_swap_dir();
 	cr_assert_eq(apply_op_interactive(&op_desc_asinh, asinh_beta(10.f)), 0);
-	cr_assert_eq(apply_op_interactive(&op_desc_asinh, asinh_beta(20.f)), 0);
-	restore_swap_dir(real);
-	cr_assert_eq(dialog_calls, 1, "asked once, then not again this session");
-	cr_assert_eq(nde_history_live_count(), 2);
+	cr_assert(memcmp(gfit->fdata, copy->fdata, 16 * 12 * sizeof(float)) != 0, "with space the operation runs");
+	cr_assert_eq(nde_history_live_count(), 1);
+	cr_assert_eq(g_list_length(com.uniq->undo_stack), 2);
+	cr_assert_null(com.uniq->redo_stack);
 	undo_teardown(f, copy);
 }
 
-/* A command never asks: it goes ahead and logs that it cannot be undone. */
-Test(nde_replay, undo_save_failure_command_does_not_ask) {
+Test(nde_replay, undo_save_failure_command_changes_nothing) {
 	fits *f, *copy;
 	undo_fixture(&f, &copy);
-	dialog_answer = UNDO_FAIL_ABORT;
-
 	gchar *real = break_swap_dir();
 	int rc = apply_op_real(&op_desc_asinh, asinh_beta(10.f));   /* headless command */
 	restore_swap_dir(real);
-	cr_assert_eq(rc, 0);
-	cr_assert_eq(dialog_calls, 0);
-	cr_assert_eq(nde_history_live_count(), 1);
-	cr_assert_null(com.uniq->redo_stack);
+	expect_not_done(rc, copy, "a command");
+	undo_teardown(f, copy);
+}
+
+/* A script has no undo, but its first step needs the starting state */
+Test(nde_replay, undo_save_failure_script_changes_nothing) {
+	fits *f, *copy;
+	undo_fixture(&f, &copy);
+	com.script = TRUE;
+	gchar *real = break_swap_dir();
+	int rc = apply_op_real(&op_desc_asinh, asinh_beta(10.f));
+	restore_swap_dir(real);
+	com.script = FALSE;
+	expect_not_done(rc, copy, "a script");
 	undo_teardown(f, copy);
 }
 
@@ -4647,7 +4651,6 @@ Test(nde_replay, failed_op_leaves_undo_stacks_alone) {
 	undo_fixture(&f, &copy);
 	struct crop_args *ca = calloc(1, sizeof(*ca));   /* zero area: hook fails */
 	cr_assert_neq(apply_op_interactive(&op_desc_crop, ca), 0);
-	cr_assert_eq(dialog_calls, 0);
 	cr_assert_eq(g_list_length(com.uniq->undo_stack), 1);
 	cr_assert_eq(g_list_length(com.uniq->redo_stack), 1);
 	undo_teardown(f, copy);
