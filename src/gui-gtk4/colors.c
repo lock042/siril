@@ -546,7 +546,13 @@ void on_extract_channel_button_ok_clicked(GtkButton *button, gpointer user_data)
 
 	args->fit = calloc(1, sizeof(fits));
 	set_cursor_waiting(TRUE);
-	if (copyfits(gfit, args->fit, CP_ALLOC | CP_COPYA | CP_FORMAT, -1)) {
+	fits *locked = gfit_reader_trylock();
+	if (!locked)
+		PRINT_ANOTHER_THREAD_RUNNING;
+	const gboolean copied = locked && !copyfits(gfit, args->fit, CP_ALLOC | CP_COPYA | CP_FORMAT, -1);
+	if (locked)
+		gfit_reader_unlock(locked);
+	if (!copied) {
 		siril_log_message(_("Could not copy the input image, aborting.\n"));
 		clearfits(args->fit);
 		free(args->fit);

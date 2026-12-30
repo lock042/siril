@@ -744,7 +744,13 @@ void pick_a_star() {
 			return;
 		}
 		int new_index;
-		psf_star *new_star = add_star(gfit, layer, &new_index);
+		fits *fit = gfit_reader_trylock();
+		if (!fit) {
+			PRINT_ANOTHER_THREAD_RUNNING;
+			return;
+		}
+		psf_star *new_star = add_star(fit, layer, &new_index);
+		gfit_reader_unlock(fit);
 		if (new_star) {
 			add_star_to_list(new_star, get_comstar_count() - 1);
 			display_status();
@@ -838,7 +844,13 @@ void on_add_button_clicked(GtkButton *button, gpointer user_data) {
 	if (layer == -1)
 		layer = 1;
 	int index;
-	psf_star *new_star = add_star(gfit, layer, &index);
+	fits *fit = gfit_reader_trylock();
+	if (!fit) {
+		PRINT_ANOTHER_THREAD_RUNNING;
+		return;
+	}
+	psf_star *new_star = add_star(fit, layer, &index);
+	gfit_reader_unlock(fit);
 	if (index > -1)
 		add_star_to_list(new_star, index);
 	display_status();

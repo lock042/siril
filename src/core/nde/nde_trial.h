@@ -82,7 +82,7 @@ gboolean nde_trial_keeps_steps_until(gint item_id, gint64 barrier_id);
 /** Does the running edit change by how much @item_id was resampled? */
 gboolean nde_trial_changes_scale(gint item_id);
 /** A registration gives the canvas the size of the lowest layer: do it again, or undo it, if
- *  the edit changed the registration. */
+ *  the edit changed the registration.  The canvas of a single image that filled it follows the image. */
 void nde_trial_settle_canvas(nde_trial *t);
 /** @mask (consumed if TRUE) is the present mask of @item_id with the inserted
  *  geometry steps applied: take it if it cannot be made from the history. */

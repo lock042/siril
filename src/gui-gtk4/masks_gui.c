@@ -827,24 +827,30 @@ void on_mask_from_color_dialog_show(GtkWidget *widget, gpointer user_data) {
 }
 
 void mask_color_handle_image_click(int x, int y) {
-	if (! gfit) return;
+	/* an operation is writing the pixels: no colour to pick */
+	fits *fit = gfit_reader_trylock();
+	if (!fit) return;
 
-	if (x < 0 || x >= gfit->rx || y < 0 || y >= gfit->ry) return;
+	if (x < 0 || x >= fit->rx || y < 0 || y >= fit->ry) {
+		gfit_reader_unlock(fit);
+		return;
+	}
 
 	/* Display y is top-down; FITS row index needs the -1 — without it,
 	 * y == 0 (top row) read one full row past the plane. */
-	size_t pixel_index = (size_t)(gfit->ry - 1 - y) * gfit->rx + x;
+	size_t pixel_index = (size_t)(fit->ry - 1 - y) * fit->rx + x;
 	float r, g, b;
 
-	if (gfit->type == DATA_USHORT) {
-		r = gfit->pdata[RLAYER][pixel_index] / 65535.0f;
-		g = gfit->pdata[GLAYER][pixel_index] / 65535.0f;
-		b = gfit->pdata[BLAYER][pixel_index] / 65535.0f;
+	if (fit->type == DATA_USHORT) {
+		r = fit->pdata[RLAYER][pixel_index] / 65535.0f;
+		g = fit->pdata[GLAYER][pixel_index] / 65535.0f;
+		b = fit->pdata[BLAYER][pixel_index] / 65535.0f;
 	} else {
-		r = gfit->fpdata[RLAYER][pixel_index];
-		g = gfit->fpdata[GLAYER][pixel_index];
-		b = gfit->fpdata[BLAYER][pixel_index];
+		r = fit->fpdata[RLAYER][pixel_index];
+		g = fit->fpdata[GLAYER][pixel_index];
+		b = fit->fpdata[BLAYER][pixel_index];
 	}
+	gfit_reader_unlock(fit);
 
 	/* Store the color values */
 	selected_color_r = CLAMP(r, 0.0f, 1.0f);

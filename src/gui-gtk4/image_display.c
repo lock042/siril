@@ -147,10 +147,12 @@ static fits     *flis_display_composite = NULL;
 static gboolean  flis_composite_dirty   = TRUE;
 
 /* Ensure flis_display_composite reflects the current com.uniq->layers
- * state.  Returns 0 if the composite is ready, non-zero on failure
- * (caller should fall through to displaying gfit directly).  Must be
+ * state.  Returns 0 if the composite is ready, COMPOSITE_BUSY if there is
+ * none because an operation is working on the layers, another value if gfit is
+ * to be displayed directly.  Must be
  * called with gui.cairo_mutex held when concurrent remap callers are
  * possible; remap_all takes the mutex around it. */
+#define COMPOSITE_BUSY 2
 static int flis_composite_ensure_built(void) {
 	if (!is_current_image_flis() || !com.uniq || !com.uniq->layers)
 		return 1;
@@ -164,10 +166,11 @@ static int flis_composite_ensure_built(void) {
 	 * group calibration) holds the writer lock for its whole duration, and
 	 * blocking here would freeze every redraw until it finishes — a hang from
 	 * the user's side.  When the lock is unavailable, keep showing the last
-	 * composite (if any); the operation ends by invalidating and redrawing,
-	 * which rebuilds cleanly once the writer has released. */
-	if (!flis_stack_reader_trylock())
-		return flis_display_composite ? 0 : 1;
+	 * composite (if any) and come back later. */
+	if (!flis_stack_reader_trylock()) {
+		notify_gfit_data_modified_later();
+		return flis_display_composite ? 0 : COMPOSITE_BUSY;
+	}
 	/* Single trivial layer: its pixels ARE the composite, so render gfit
 	 * directly as for a plain image (callers fall back to gfit on non-zero)
 	 * instead of building a canvas-sized RGB float copy on every edit.  Only
@@ -184,10 +187,18 @@ static int flis_composite_ensure_built(void) {
 		flis_composite_dirty = TRUE;
 		return 1;
 	}
+	/* The pixels of a layer are written under the lock of its fits alone, by
+	 * everything but the layer operations. */
+	if (!flis_layers_reader_trylock(com.uniq->layers)) {
+		flis_stack_reader_unlock();
+		notify_gfit_data_modified_later();
+		return flis_display_composite ? 0 : COMPOSITE_BUSY;
+	}
 	/* Cleared before reading the layers: a change made while we render must
 	 * leave the composite dirty. */
 	flis_composite_dirty = FALSE;
 	fits *fresh = flis_composite_share(flis_render_layers(com.uniq->layers));
+	flis_layers_reader_unlock(com.uniq->layers);
 	flis_stack_reader_unlock();
 	if (!fresh) {
 		flis_composite_dirty = TRUE;
@@ -252,13 +263,20 @@ void flis_display_composite_free(void) {
  *
  * The caller must flis_composite_unref() the result: a rebuild or a close can
  * replace the cached composite at any time after this returns. */
-fits *flis_display_get_composite(void) {
+static fits *get_composite(gboolean *busy) {
+	*busy = FALSE;
 	if (!is_current_image_flis()) return NULL;
 	g_mutex_lock(&gui.cairo_mutex);
-	fits *composite = (flis_composite_ensure_built() == 0)
-			? flis_composite_ref(flis_display_composite) : NULL;
+	const int state = flis_composite_ensure_built();
+	fits *composite = state == 0 ? flis_composite_ref(flis_display_composite) : NULL;
 	g_mutex_unlock(&gui.cairo_mutex);
+	*busy = state == COMPOSITE_BUSY;
 	return composite;
+}
+
+fits *flis_display_get_composite(void) {
+	gboolean busy;
+	return get_composite(&busy);
 }
 
 /* Stage 3.4 — narrow-flag invalidation chokepoint.  Dispatched by
@@ -1160,16 +1178,29 @@ static void fill_proxy(const fits *fit, int vport, const display_curve *curve,
 	free(lb);
 }
 
-/* (Re)build the lazy-mode proxy for `view` from the current LUTs if it's dirty
- * or missing.  No-op (and frees any stale proxy) in eager mode.  Must be
- * called with gui.cairo_mutex held. */
-static void ensure_proxy(struct image_view *view, int vport) {
-	if (!view->lazy) {
-		if (view->proxy) { g_object_unref(view->proxy); view->proxy = NULL; }
-		return;
+/* Runs on the main thread (scheduled from the worker) to request a redraw of
+ * the viewport whose deferred tile just landed. */
+static gboolean wk_queue_draw_idle(gpointer p) {
+	const int vport = GPOINTER_TO_INT(p);
+	if (vport >= 0 && vport < MAXVPORT) {
+		/* Clear the coalescing latch before drawing so a tile that lands
+		 * after this point re-arms a fresh redraw. */
+		g_atomic_int_set(&gui.view[vport].redraw_pending, 0);
+		if (gui.view[vport].drawarea)
+			gtk_widget_queue_draw(gui.view[vport].drawarea);
 	}
-	if (view->proxy && !view->proxy_dirty) return;
+	return G_SOURCE_REMOVE;
+}
 
+/* Another frame of the viewport, when an operation may have finished with the
+ * image that this one needed.  Any thread, with gui.cairo_mutex. */
+static void queue_draw_later(struct image_view *view, int vport) {
+	if (g_atomic_int_compare_and_exchange(&view->redraw_pending, 0, 1))
+		g_timeout_add(100, wk_queue_draw_idle, GINT_TO_POINTER(vport));
+}
+
+/* The part of ensure_proxy() that reads the image. */
+static void build_proxy(struct image_view *view, int vport) {
 	const int img_w = view->buf_stride / 4;
 	const int img_h = view->buf_height;
 	if (img_w <= 0 || img_h <= 0) return;
@@ -1234,6 +1265,26 @@ static void ensure_proxy(struct image_view *view, int vport) {
 	view->proxy_w = pw;
 	view->proxy_h = ph;
 	view->proxy_dirty = FALSE;
+}
+
+/* (Re)build the lazy-mode proxy for `view` from the current LUTs if it's dirty
+ * or missing.  No-op (and frees any stale proxy) in eager mode.  Must be
+ * called with gui.cairo_mutex held. */
+static void ensure_proxy(struct image_view *view, int vport) {
+	if (!view->lazy) {
+		if (view->proxy) { g_object_unref(view->proxy); view->proxy = NULL; }
+		return;
+	}
+	if (view->proxy && !view->proxy_dirty) return;
+
+	/* The composite needs no lock (see materialise_worker()). */
+	fits *locked = view->from_composite ? NULL : gfit_reader_trylock();
+	if (view->from_composite || locked)
+		build_proxy(view, vport);
+	else
+		queue_draw_later(view, vport);
+	if (locked)
+		gfit_reader_unlock(locked);
 }
 
 /* True when a tile materialised at `mip` is good enough to *display* at the
@@ -1369,26 +1420,14 @@ static cmsHTRANSFORM lock_viewport_transform(int vport) {
 	return icc_tf;
 }
 
-/* Runs on the main thread (scheduled from the worker) to request a redraw of
- * the viewport whose deferred tile just landed. */
-static gboolean wk_queue_draw_idle(gpointer p) {
-	const int vport = GPOINTER_TO_INT(p);
-	if (vport >= 0 && vport < MAXVPORT) {
-		/* Clear the coalescing latch before drawing so a tile that lands
-		 * after this point re-arms a fresh redraw. */
-		g_atomic_int_set(&gui.view[vport].redraw_pending, 0);
-		if (gui.view[vport].drawarea)
-			gtk_widget_queue_draw(gui.view[vport].drawarea);
-	}
-	return G_SOURCE_REMOVE;
-}
-
 /* Let go of a tile job's image. */
 static void tile_job_release(fits *fit, gboolean composite) {
-	if (composite)
+	if (composite) {
 		flis_composite_unref(fit);
-	else
+	} else {
+		flis_stack_reader_unlock();
 		g_rw_lock_reader_unlock(&fit->rwlock);
+	}
 }
 
 static void materialise_worker(gpointer data, gpointer user) {
@@ -1427,8 +1466,19 @@ static void materialise_worker(gpointer data, gpointer user) {
 			return;
 		}
 
-		if (!composite)
+		if (!composite) {
 			g_rw_lock_reader_lock(&fit->rwlock);
+			/* Operations on the layers write pixels under the stack lock alone.
+			 * They may take long, and may wait for this thread to end. */
+			if (!flis_stack_reader_trylock()) {
+				g_rw_lock_reader_unlock(&fit->rwlock);
+				g_mutex_lock(&gui.cairo_mutex);
+				gui.view[vport].workers_active--;
+				queue_draw_later(&gui.view[vport], vport);
+				g_mutex_unlock(&gui.cairo_mutex);
+				return;
+			}
+		}
 		g_mutex_lock(&gui.cairo_mutex);
 		struct image_view *view = &gui.view[vport];
 
@@ -2906,8 +2956,7 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 				g_variant_unref(st);
 			}
 		}
-		if (gpu_display_state_ok && is_current_image_flis()
-		    && flis_layer_count() >= 2 && flis_stack_reader_trylock()) {
+		if (gpu_display_state_ok && is_current_image_flis() && flis_stack_reader_trylock()) {
 			/* M-F12: the predicate and the render both walk the layer
 			 * list and read layer pixel buffers — hold the stack reader
 			 * lock across the whole span so a worker hook cannot free a
@@ -2916,7 +2965,7 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 			 * a long layer operation holds the writer lock throughout, and
 			 * blocking here would freeze the display for its whole duration.
 			 * On contention the tile path below draws the last composite. */
-			if ((vport == RGB_VPORT
+			if (flis_layer_count() >= 2 && (vport == RGB_VPORT
 			     || (vport != MASK_VPORT && !flis_composite_is_chromatic()))
 			    && flis_gpu_compose_compatible(com.uniq->layers)) {
 				guint canvas_w = flis_canvas_rx();
@@ -4868,15 +4917,23 @@ void remap_all() {
 	 * it acquired.  Passing the fits down the call chain costs nothing and has
 	 * neither problem.
 	 *
-	 * We hold a reference to the composite for the duration of the call.
+	 * We hold a reference to the composite for the duration of the call, and
+	 * the locks of gfit, which also has the mask that tints the image.  If an
+	 * operation has one of them, the image is remapped when it is free.
 	 *
 	 * Future stages 3.2/3.3 replace this with a per-layer GdkTexture cache and
 	 * per-tile materialisation; the composite cache here remains the CPU
 	 * fallback and the correctness oracle. */
-	fits *composite = flis_display_get_composite();
-	fits *fit = composite ? composite : gfit;
-	if (!fit)
+	fits *locked = gfit_reader_trylock();
+	gboolean busy = !locked;
+	fits *composite = locked ? get_composite(&busy) : NULL;
+	if (busy) {
+		if (locked)
+			gfit_reader_unlock(locked);
+		notify_gfit_data_modified_later();
 		return;
+	}
+	fits *fit = composite ? composite : locked;
 
 	/* When auto-refresh is on (default) the autostretch follows every image
 	 * change. When off, keep the previously computed parameters so the stretch
@@ -4895,6 +4952,7 @@ void remap_all() {
 	if (ready)
 		fill_viewports(fit);
 	flis_composite_unref(composite);
+	gfit_reader_unlock(locked);
 }
 
 void redraw(remap_type doremap) {
@@ -4936,14 +4994,19 @@ void queue_redraw_and_wait_for_it(remap_type doremap) {
 
 gboolean redraw_mask_idle(gpointer p) {
 	gboolean remap_tints = GPOINTER_TO_INT(p);
-	g_rw_lock_reader_lock(&gfit->rwlock);
+	fits *locked = gfit_reader_trylock();
+	if (!locked) {
+		if (!com.quitting)
+			g_timeout_add(100, redraw_mask_idle, p);
+		return FALSE;
+	}
 	/* §4.2 mask-view radio: route through flis_get_displayed_mask so the
 	 * tab paints whichever source (processing or active-layer lmask) the
 	 * user picked.  For non-FLIS the helper just returns gfit->mask. */
 	mask_t display_mask = { 0 };
 	if (flis_get_displayed_mask(&display_mask))
 		remap_mask(&display_mask);
-	g_rw_lock_reader_unlock(&gfit->rwlock);
+	gfit_reader_unlock(locked);
 	if (com.pref.gui.mask_tints_vports) {
 		/* Only remap the image vports when the mask data changed under them
 		 * (remap_tints): callers that just remapped (e.g. the image worker's

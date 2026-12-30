@@ -90,8 +90,10 @@ void reset_current_single(void) {
 	 * own lock. */
 	nde_history_attach(NULL);
 
-	if (uniq->layers) {
+	if (uniq->layers)
 		gui_iface.flis_composite_free();
+	flis_stack_writer_lock();
+	if (uniq->layers) {
 		/* gfit is the active layer's fits: leave it to its user, or
 		 * flis_free_layers() would free it. */
 		for (GSList *l = uniq->layers; l; l = l->next) {
@@ -102,6 +104,7 @@ void reset_current_single(void) {
 		flis_free_layers(uniq);
 	}
 	flis_free_groups(uniq);
+	flis_stack_writer_unlock();
 
 	char *filename = uniq->filename, *comment = uniq->comment;
 	uniq->filename = NULL;
@@ -126,8 +129,7 @@ void release_current_single(void) {
 }
 
 /* free_image_data_gui moved to gui/gui_iface_impl.c */
-/* frees resources when changing sequence or closing a single image */
-void free_image_data() {
+static gboolean free_image_data_idle(gpointer user_data) {
 	siril_log_debug("free_image_data() called, clearing loaded image\n");
 
 	/* Stop the display's tile-materialisation pool before anything is torn
@@ -136,13 +138,11 @@ void free_image_data() {
 	 * while the flag is set); the drain then waits out the ones already
 	 * running, which is the part no lock here can do.
 	 *
-	 * A worker holds gfit's reader lock across its whole tile fill, and this
-	 * function dismantles the struct that lock lives in: on a FLIS document
-	 * gfit points at the active layer's fits, which is freed outright below and
-	 * replaced by a fresh allocation.  A writer lock only orders access to the
-	 * pixels — it cannot make it safe to free() the rwlock itself, nor to
-	 * repoint gfit while a worker sits between reading the global and locking
-	 * what it read.  Waiting for the pool to leave covers both.
+	 * A worker holds the reader lock of the fits it draws across its whole tile
+	 * fill, and this function frees the structs of the layers, with their locks.
+	 * A writer lock only orders access to the pixels — it cannot make it safe to
+	 * free() the rwlock itself while a worker sits between reading the pointer
+	 * and locking what it read.  Waiting for the pool to leave covers that.
 	 *
 	 * It also closes the window on the display ICC transforms that
 	 * reset_icc_transforms() drops just below, which a worker likewise holds
@@ -171,45 +171,8 @@ void free_image_data() {
 	gui_iface.invalidate_histogram();
 
 	if (com.uniq) {
-		/* FLIS cleanup (stage 3.1): release the display-side composite
-		 * cache and the in-memory layer stack before freeing the single
-		 * struct.  Order matters — see below for the gfit detach dance. */
-		gui_iface.flis_composite_free();
-		if (com.uniq->layers) {
-			/* gfit points at the active layer's fits (set by
-			 * uniq_set_active_layer at load time).  flis_free_layers
-			 * would free that fits along with all the others, leaving
-			 * gfit dangling — the subsequent clearfits(gfit) at the
-			 * bottom of this function then crashes inside wcsfree on
-			 * the freed memory.
-			 *
-			 * The safe sequence:
-			 *   1. Capture the active layer's fits pointer.
-			 *   2. NULL out layer->fit so flis_layer_free skips it.
-			 *   3. flis_free_layers cleans up every other layer.
-			 *   4. Free the captured active-layer fits ourselves
-			 *      (clearfits + free, same as flis_layer_free does).
-			 *   5. Allocate a fresh empty fits for gfit so the
-			 *      trailing clearfits(gfit) and the next
-			 *      read_single_image both have a valid struct.
-			 *
-			 * Steps 4 and 5 are only safe because the tile pool was
-			 * drained at the top of this function: the free hands back
-			 * the rwlock a worker would otherwise be holding, and the
-			 * repoint moves gfit under readers that dereference the
-			 * global to find the lock in the first place. */
-			flis_layer_t *active = flis_active_layer();
-			fits *active_fit = (active && active->fit == gfit) ? active->fit : NULL;
-			if (active_fit) active->fit = NULL;
-			flis_free_layers(com.uniq);
-			if (com.uniq->groups) flis_free_groups(com.uniq);
-			if (active_fit) {
-				clearfits(active_fit);
-				free(active_fit);
-			}
-			gfit = calloc(1, sizeof(fits));
-			if (!gfit) PRINT_ALLOC_ERR;
-		}
+		/* gfit is the active layer of a FLIS.  It stays when the other layers
+		 * are freed, and is emptied below like that of any other image. */
 		release_current_single();
 	}
 	/* this function frees resources used in the GUI, some of these resources
@@ -242,14 +205,26 @@ void free_image_data() {
 	 * photometry and background-extraction paths take the reader lock too, and
 	 * a close from the processing thread can race any of them.
 	 *
-	 * Keep this BELOW on_image_closed(): in script mode that call blocks on the
-	 * main thread running free_image_data_gui(), so taking the writer lock first
-	 * would deadlock against a GUI reader. */
+	 * Keep this BELOW on_image_closed(): free_image_data_gui() may read gfit, so
+	 * taking the writer lock first would deadlock. */
 	g_rw_lock_writer_lock(&gfit->rwlock);
 	clearfits(gfit);
 	g_rw_lock_writer_unlock(&gfit->rwlock);
 	gui_iface.set_suppress_redraws(FALSE);
 	siril_log_debug("free_image_data() complete\n");
+	return FALSE;
+}
+
+/* frees resources when changing sequence or closing a single image.
+ * On the main thread, whichever the caller is on: the panels and dialogs look at
+ * the image and its layers in many places without a lock, which is right as long
+ * as neither is freed behind their back.  The caller must hold no lock of gfit
+ * or of the layer stack. */
+void free_image_data() {
+	if (com.headless)
+		free_image_data_idle(NULL);
+	else
+		gui_iface.execute_idle_sync(free_image_data_idle, NULL);
 }
 
 static gboolean end_read_single_image(gpointer p) {
@@ -400,8 +375,19 @@ int open_single_image_internal(const char* filename) {
 	 * image if the file about to be read carries no profile. */
 	stage_icc_profile_for_pending_image(NULL, FALSE);
 
-	/* open the new file */
-	retval = read_single_image(filename, gfit, &realname, TRUE, &is_single_sequence, TRUE, FALSE, FALSE);
+	/* open the new file.  With a window, gfit gets the image when it is complete:
+	 * the panels, the dialogs and the display look at gfit meanwhile. */
+	if (com.headless || single_image_path_is_sequence(filename) || single_image_path_is_flis(filename)) {
+		retval = read_single_image(filename, gfit, &realname, TRUE, &is_single_sequence, TRUE, FALSE, FALSE);
+	} else {
+		is_single_sequence = FALSE;
+		fits *newfit = read_new_single_image(filename, &realname, &retval);
+		if (newfit) {
+			swap_into_gfit(newfit);
+			clearfits(newfit);
+			free(newfit);
+		}
+	}
 	if (retval) {
 		gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Error opening file"),
 				_("There was an error when opening this image. "
@@ -535,12 +521,21 @@ fits *read_new_single_image(const char *filename, char **realname_out, int *retv
  * gui.suppress_drawarea_redraw), so the non-recursive writer lock is granted in
  * bounded time even while the pool is churning, and the swap itself takes no
  * further locks — matching generic_image_worker()'s install window. */
-static void swap_into_gfit(fits *src) {
+static gboolean swap_into_gfit_idle(gpointer src) {
 	gui_iface.set_suppress_redraws(TRUE);
 	g_rw_lock_writer_lock(&gfit->rwlock);
 	fits_swap_all_except_rwlock(gfit, src);
 	g_rw_lock_writer_unlock(&gfit->rwlock);
 	gui_iface.set_suppress_redraws(FALSE);
+	return FALSE;
+}
+
+/* On the main thread, for the same reason as free_image_data(). */
+void swap_into_gfit(fits *src) {
+	if (com.headless)
+		swap_into_gfit_idle(src);
+	else
+		gui_iface.execute_idle_sync(swap_into_gfit_idle, src);
 }
 
 /* Main-thread half: install the worker-decoded `newfit` into gfit and refresh
@@ -634,7 +629,13 @@ gboolean update_single_image_from_gfit(gpointer user_data) {
 	 does the things necessary when key aspects may have
 	 changed (eg changed number of channels, bitpix etc.)*/
 
-	g_rw_lock_reader_lock(&gfit->rwlock);
+	/* Not waiting: this is the main thread, and the operation may take long. */
+	fits *locked = gfit_reader_trylock();
+	if (!locked) {
+		if (!com.quitting)
+			g_timeout_add(100, update_single_image_from_gfit, NULL);
+		return FALSE;
+	}
 	init_layers_hi_and_lo_values(MIPSLOHI); // If MIPS-LO/HI exist we load these values. If not it is min/max
 
 	gui_iface.sliders_mode_set_state(gui_iface.get_sliders_mode());
@@ -648,7 +649,8 @@ gboolean update_single_image_from_gfit(gpointer user_data) {
 
 	gui_iface.remap_all_vports();
 	gui_iface.update_histogram();
-	g_rw_lock_reader_unlock(&gfit->rwlock);
+	gfit_reader_unlock(locked);
+	gui_iface.flis_gui_update();	/* its thumbnails are of the old pixels */
 	gui_iface.redraw_image(REDRAW_ALL);
 	return FALSE;
 }
@@ -784,6 +786,15 @@ void gfit_modified_update_gui() {
  * again after clearing com.script so the final result is displayed correctly. */
 static void notify_data_modified(gboolean only_active_layer);
 
+static gboolean layers_are_chromatic(void) {
+	/* if the layers are in use, their operation notifies again */
+	if (!flis_stack_reader_trylock())
+		return FALSE;
+	const gboolean chromatic = flis_composite_is_chromatic();
+	flis_stack_reader_unlock();
+	return chromatic;
+}
+
 void notify_gfit_data_modified() {
 	notify_data_modified(FALSE);
 }
@@ -792,6 +803,34 @@ void notify_gfit_data_modified() {
  * the display then keeps what it has cached for the other layers. */
 void notify_active_layer_modified() {
 	notify_data_modified(TRUE);
+}
+
+static gint later_pending = 0;
+
+static gboolean modified_later(gpointer user_data) {
+	if (!com.quitting) {
+		fits *fit = gfit_reader_trylock();
+		if (!fit)
+			return G_SOURCE_CONTINUE;
+		gfit_reader_unlock(fit);
+	}
+	/* before the work, which may meet the next operation */
+	g_atomic_int_set(&later_pending, 0);
+	if (com.quitting)
+		return G_SOURCE_REMOVE;
+	/* notify_data_modified() leaves the drawing to the job if there is one, but
+	 * this may be another job than the one that was in the way. */
+	if (processing_is_job_active())
+		gui_iface.remap_all_vports();
+	else
+		notify_gfit_data_modified();
+	gui_iface.redraw_image(REDRAW_ALL);
+	return G_SOURCE_REMOVE;
+}
+
+void notify_gfit_data_modified_later(void) {
+	if (!com.headless && !com.quitting && g_atomic_int_compare_and_exchange(&later_pending, 0, 1))
+		g_timeout_add(100, modified_later, NULL);
 }
 
 static void notify_data_modified(gboolean only_active_layer) {
@@ -811,7 +850,6 @@ static void notify_data_modified(gboolean only_active_layer) {
 			gui_iface.flis_display_invalidate(FLIS_INV_LAYER_PIXELS, active->item_id);
 		else
 			gui_iface.flis_invalidate_composite();
-		gui_iface.flis_gui_update();   /* layers panel sees new stack */
 		/* A colour-managed document promoted from a mono image keeps its
 		 * Gray profile even after tinted layers turn the composite
 		 * chromatic; the display then pushes the colour composite through
@@ -823,7 +861,7 @@ static void notify_data_modified(gboolean only_active_layer) {
 		 * the colorspace test no longer matches. */
 		if (com.uniq->color_managed && com.uniq->icc_profile
 		    && cmsGetColorSpace(com.uniq->icc_profile) == cmsSigGrayData
-		    && flis_composite_is_chromatic()) {
+		    && layers_are_chromatic()) {
 			siril_log_message(_("FLIS: the composite is now colour — replacing the "
 					"mono document ICC profile with the RGB working profile\n"));
 			current_image_set_icc_profile(copyICCProfile(com.icc.working_standard));
@@ -836,6 +874,7 @@ static void notify_data_modified(gboolean only_active_layer) {
 		 * than at each of the places one can be made. */
 		gui_iface.sync_colour_vports();
 	}
+	gui_iface.flis_gui_update();	/* the layers panel shows a plain image too */
 	// The following are only required in GUI mode
 	if (!com.headless) {
 		/* Hold histogram_mutex across the invalidate+recompute pair so the
@@ -857,6 +896,13 @@ static void notify_data_modified(gboolean only_active_layer) {
 		 * subsequent end_gfit_operation idle, will update the display correctly. */
 		if (!processing_in_worker_thread() && processing_is_job_active()) {
 			g_mutex_unlock(&com.histogram_mutex);
+			return;
+		}
+		/* An operation that started meanwhile, on another thread */
+		fits *locked = gfit_reader_trylock();
+		if (!locked) {
+			g_mutex_unlock(&com.histogram_mutex);
+			notify_gfit_data_modified_later();
 			return;
 		}
 		/* For FLIS the histogram dialog should show the composite's
@@ -906,6 +952,7 @@ static void notify_data_modified(gboolean only_active_layer) {
 		}
 		g_mutex_unlock(&com.mutex);
 		flis_composite_unref(composite);
+		gfit_reader_unlock(locked);
 		gui_iface.remap_all_vports(); // Updates the Cairo image buffers based on applying the remap LUT to gfit
 	}
 }

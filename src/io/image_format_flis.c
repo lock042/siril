@@ -111,6 +111,9 @@
  *      loop (execute_idle_sync).  A trylock is fine: the GPU tile bakes
  *      (flis_gpu_compose.c) take the layer's fits rwlock that way.  Async idles (gui_function,
  *      siril_add_idle, g_idle_add) are fine.
+ *      gfit_reader_trylock() leaves the stack lock held while its caller
+ *      takes gui.cairo_mutex.  That is safe as long as nobody waits for the
+ *      stack lock with gui.cairo_mutex held: use the trylock there.
  *   2. Acquiring the stack lock while holding gui.cairo_mutex
  *      (composite build) or a fits rwlock (mask worker) is allowed —
  *      safe because of rule 1: stack holders never wait on those.
@@ -131,6 +134,10 @@
  *      operation ends by invalidating and redrawing, which acquires cleanly
  *      once the writer has released.  Worker-thread and save-path readers
  *      may still block (they are not the main loop).
+ *   6. The stack lock does not protect the PIXELS of a layer: everything but
+ *      the layer operations replaces them under the lock of the fits alone.
+ *      A reader needs both (gfit_reader_trylock(), flis_layers_reader_trylock()),
+ *      and whoever skips a drawing for want of one has to draw again later.
  *
  * Documented-benign UNLOCKED accesses (everything else must lock):
  *   a. Interactive-drag scalar writes from the main thread: a layer's
@@ -189,10 +196,48 @@ void flis_stack_writer_unlock(void) { g_rw_lock_writer_unlock(&flis_stack_rwlock
  * writer has released, so nothing stays stale. */
 gboolean flis_stack_reader_trylock(void) { return g_rw_lock_reader_trylock(&flis_stack_rwlock); }
 
-/* Free an lmask on the GTK main thread.  redraw_mask_idle (main thread)
- * reads the active layer's lmask under gfit's rwlock but cannot take the
- * stack lock there (it would inverse-order against the mask worker's
- * fits-rwlock→stack sequence).  Deferring the free to the main thread
+fits *gfit_reader_trylock(void) {
+    if (!flis_stack_reader_trylock())
+        return NULL;
+    /* gfit stays what it is and is not freed while the stack is locked */
+    fits *fit = g_atomic_pointer_get(&gfit);
+    if (fit && g_rw_lock_reader_trylock(&fit->rwlock))
+        return fit;
+    flis_stack_reader_unlock();
+    return NULL;
+}
+
+void gfit_reader_unlock(fits *fit) {
+    g_rw_lock_reader_unlock(&fit->rwlock);
+    flis_stack_reader_unlock();
+}
+
+/* Unlock the layers before @end. */
+static void layers_reader_unlock_until(GSList *layers, const GSList *end) {
+    for (GSList *l = layers; l != end; l = l->next) {
+        flis_layer_t *layer = l->data;
+        if (layer->fit)
+            g_rw_lock_reader_unlock(&layer->fit->rwlock);
+    }
+}
+
+gboolean flis_layers_reader_trylock(GSList *layers) {
+    for (GSList *l = layers; l; l = l->next) {
+        flis_layer_t *layer = l->data;
+        if (layer->fit && !g_rw_lock_reader_trylock(&layer->fit->rwlock)) {
+            layers_reader_unlock_until(layers, l);
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+void flis_layers_reader_unlock(GSList *layers) {
+    layers_reader_unlock_until(layers, NULL);
+}
+
+/* Free an lmask on the GTK main thread, where many places look at the lmask of
+ * the active layer without the stack lock.  Deferring the free to the main thread
  * closes the use-after-free window instead: the reader IS the main
  * thread, so the free can only run after it finishes. */
 static gboolean layermask_free_idle(gpointer p) {
@@ -1922,8 +1967,8 @@ void flis_free_layers(single *uniq) {
      * cannot honour it and retiring the active layer's fits would hit the
      * guard and leak the buffer instead.  NULL is the honest answer; the
      * caller installs a valid gfit before anything dereferences it again
-     * (close_single_image allocates a fresh empty fits, load_flis repoints via
-     * uniq_set_active_layer once the new stack is in place).
+     * (load_flis repoints via uniq_set_active_layer once the new stack is in
+     * place; reset_current_single keeps gfit out of this).
      *
      * Atomic for the same reason as the store in uniq_set_active_layer: gfit
      * is read off other threads.  It is not a synchronisation point — callers
@@ -4121,10 +4166,11 @@ int load_flis(const gchar *filename) {
      * ---------------------------------------------------------------- */
     if (!com.uniq)
         nde_checkpoint_attach_current(g_new0(single, 1));
-    else {
+    else
         undo_flush();	/* those states are of the layers being replaced */
-        flis_free_layers(com.uniq);
-    }
+    /* the panel and the display may look at the image at any time */
+    flis_stack_writer_lock();
+    flis_free_layers(com.uniq);
 
     g_free(com.uniq->filename);
     com.uniq->filename  = g_strdup(filename);
@@ -4194,6 +4240,7 @@ int load_flis(const gchar *filename) {
     com.uniq->canvas_bg_r = canvas_bg_r;
     com.uniq->canvas_bg_g = canvas_bg_g;
     com.uniq->canvas_bg_b = canvas_bg_b;
+    flis_stack_writer_unlock();
 
     /* Install the loaded provenance (also clears any previous document's
      * log when nde_hist is NULL — this load path reuses com.uniq). */

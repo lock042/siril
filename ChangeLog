@@ -149,6 +149,7 @@ siril-1.5.0
 * Fixed images being saved with a history that cannot be edited, when a state it needs could not be stored on the disk
 * Fixed information about the selection, such as the FWHM, possibly not being updated any more after disabling the automatic region of interest
 * Fixed the rotation of an image having the wrong size after editing an earlier crop
+* Fixed a part of an image staying hidden after a crop or binning was removed from its history, if the image had been saved and opened again
 * Fixed scripts continuing and reporting a success after a failed operation when run with siril-cli
 * Fixed a possible crash and wrong values in HISTORY with the ght, invght, modasinh, invmodasinh and linstretch commands
 * Fixed the asinh and satu commands sometimes reporting a failure after a success

@@ -1295,6 +1295,20 @@ void flis_stack_writer_unlock(void);
  * holds the writer lock across a long layer operation. */
 gboolean flis_stack_reader_trylock(void);
 
+/* gfit for a reader on the main thread or in drawing code: takes the stack lock
+ * and gfit's reader lock, both without waiting.  Both are needed: operations on
+ * layers write pixels under the stack lock alone, all others under the lock of
+ * the fits.  NULL if a writer has one of them: skip the work and do it later
+ * (notify_gfit_data_modified_later()).  Read the pointers and the dimensions
+ * only between these two calls. */
+fits *gfit_reader_trylock(void);
+void gfit_reader_unlock(fits *fit);
+
+/* Reader locks of the pixels of all @layers, or of none (FALSE).  The caller
+ * holds the stack lock. */
+gboolean flis_layers_reader_trylock(GSList *layers);
+void flis_layers_reader_unlock(GSList *layers);
+
 /* Slice 3 — create a group / assign a layer to a group (or 0 = ungroup).
  * For addgroup, the @name in payload may be NULL → auto "Group N".
  * For setgroup, args->invalidate_item_id holds the LAYER id, and the

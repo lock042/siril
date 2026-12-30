@@ -844,8 +844,12 @@ static gpointer live_stacker(gpointer arg) {
 
 		if (!com.headless) {
 			/* Update display */
+			gui_iface.set_suppress_redraws(TRUE);
+			g_rw_lock_writer_lock(&gfit->rwlock);
 			clearfits(gfit);
-			memcpy(gfit, &stackparam.result, sizeof(fits));
+			memcpy(gfit, &stackparam.result, offsetof(fits, rwlock));
+			g_rw_lock_writer_unlock(&gfit->rwlock);
+			gui_iface.set_suppress_redraws(FALSE);
 			/* The image remains the same document but gets new pixels, which
 			 * neither its undo states nor its history lead to */
 			nde_amend_preview_discard();

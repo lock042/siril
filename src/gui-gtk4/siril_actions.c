@@ -587,9 +587,15 @@ void psf_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data
 				_("To determine the PSF, please make a selection around a star."));
 		return;
 	}
-	struct phot_config *ps = phot_set_adjusted_for_image(gfit);
+	fits *fit = gfit_reader_trylock();
+	if (!fit) {
+		PRINT_ANOTHER_THREAD_RUNNING;
+		return;
+	}
+	struct phot_config *ps = phot_set_adjusted_for_image(fit);
 	psf_error error = PSF_NO_ERR;
-	result = psf_get_minimisation(gfit, layer, &area, TRUE, FALSE, ps, TRUE, com.pref.starfinder_conf.profile, &error);
+	result = psf_get_minimisation(fit, layer, &area, TRUE, FALSE, ps, TRUE, com.pref.starfinder_conf.profile, &error);
+	gfit_reader_unlock(fit);
 	free(ps);
 	if (result)
 		popup_psf_result(result, &area, gfit);

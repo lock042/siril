@@ -241,6 +241,14 @@ void on_statButtonClose_clicked(GtkButton *button, gpointer user_data) {
 	siril_close_dialog("StatWindow");
 }
 
+static gboolean compute_later_pending = FALSE;
+
+static gboolean compute_later(gpointer p) {
+	compute_later_pending = FALSE;
+	computeStat();
+	return FALSE;
+}
+
 void computeStat() {
 	gboolean normalized, use_cfa;
 	int channel;
@@ -277,6 +285,15 @@ void computeStat() {
 	if (part == SELECTION_OFF_LAYER)
 		return;
 
+	fits *locked = gfit_reader_trylock();
+	if (!locked) {
+		/* an operation is writing the pixels */
+		if (!compute_later_pending) {
+			compute_later_pending = TRUE;
+			g_timeout_add(200, compute_later, NULL);
+		}
+		return;
+	}
 	int nb_channels = (int)gfit->naxes[2];
 	if (use_cfa) {
 		if (nb_channels == 1 && gfit->keywords.bayer_pattern[0] != '\0')
@@ -298,7 +315,9 @@ void computeStat() {
 			siril_log_message(_("Error: statistics computation failed.\n"));
 		}
 	}
-	add_chan_stats_to_list(stat, nb_channels, gfit->type, normalized);
+	const data_type type = gfit->type;
+	gfit_reader_unlock(locked);
+	add_chan_stats_to_list(stat, nb_channels, type, normalized);
 
 	for (channel = 0; channel < nb_channels; channel++) {
 		free_stats(stat[channel]);

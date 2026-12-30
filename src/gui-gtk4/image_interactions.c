@@ -619,7 +619,7 @@ static void update_pointer_feedback(const drawingarea_ctx *c) {
 	 * we can't grab the lock right now — keeps the GUI thread responsive
 	 * during long-running ops.  The histogram_update_cursor_value call
 	 * above acquired-and-released its own lock, so we're not nesting. */
-	gboolean feedback_locked = c->inside && g_rw_lock_reader_trylock(&gfit->rwlock);
+	fits *feedback_locked = c->inside ? gfit_reader_trylock() : NULL;
 	if (c->inside && feedback_locked) {
 		const pointi zoomed = c->zoomed;
 		/* c->zoomed is clamped to the DISPLAYED (canvas) extent, but the
@@ -752,7 +752,7 @@ static void update_pointer_feedback(const drawingarea_ctx *c) {
 	}
 
 	if (feedback_locked)
-		g_rw_lock_reader_unlock(&gfit->rwlock);
+		gfit_reader_unlock(feedback_locked);
 
 	if (blank_wcs_cvport && gtk_label_get_text(imgint_labels_wcs[gui.cvport])[0] != '\0')
 		gtk_label_set_text(imgint_labels_wcs[gui.cvport], " ");
