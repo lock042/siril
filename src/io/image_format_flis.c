@@ -299,8 +299,12 @@ static const struct { flis_blend_mode_t mode; const char *name; }
         { FLIS_BLEND_SATURATION,  "SATURATION"  },
         { FLIS_BLEND_COLOR,       "COLOR"       },
         { FLIS_BLEND_LUMINOSITY,  "LUMINOSITY"  },
-        { FLIS_BLEND_CHROMA,        "CHROMA"    },
-        { FLIS_BLEND_PASS_THROUGH,  "PASSTHRU"  },
+        { FLIS_BLEND_CHROMA,       "LRGB_COLOR"   },
+        { FLIS_BLEND_PASS_THROUGH, "PASS_THROUGH" },
+        /* only read: earlier builds wrote these two instead of the names of
+         * the specification.  The first name of a mode is the one written. */
+        { FLIS_BLEND_CHROMA,       "CHROMA"       },
+        { FLIS_BLEND_PASS_THROUGH, "PASSTHRU"     },
     };
 
 static const char *blend_mode_to_str(flis_blend_mode_t mode) {
@@ -593,14 +597,12 @@ static int write_thumbnail_hdu(fitsfile *fptr, const fits *base_fit,
     fits_write_key(fptr, TSTRING,  "FLISVER", FLIS_VERSION_STRING, "FLIS version",                 &status);
     fits_write_key(fptr, TLOGICAL, "FLISICC", &(int){icc_present}, "ICC profile present",          &status);
     fits_write_key(fptr, TLOGICAL, "FLISTHMB",&(int){1},       "Primary HDU contains thumbnail",   &status);
-    /* §7: canvas size lives on com.uniq independently of any layer.  Written
-     * as CANVASW/CANVASH; older builds wrote FLISSIZX/Y derived from base,
-     * and the loader still recognises them as a fallback.  Once the spec is
-     * formally published the FLISSIZX/Y leniency can be dropped. */
+    /* §7: canvas size lives on com.uniq independently of any layer.  Earlier
+     * builds wrote CANVASW/CANVASH, which the loader still accepts. */
     ival = (int)canvas_w;
-    fits_write_key(fptr, TINT,     "CANVASW", &ival,           "Canvas width in pixels",           &status);
+    fits_write_key(fptr, TINT,     "FLISSIZX",&ival,           "Canvas width in pixels",           &status);
     ival = (int)canvas_h;
-    fits_write_key(fptr, TINT,     "CANVASH", &ival,           "Canvas height in pixels",          &status);
+    fits_write_key(fptr, TINT,     "FLISSIZY",&ival,           "Canvas height in pixels",          &status);
     /* CANVASBG: only written when non-default (saves a row in the typical
      * case of a black background).  Format: "r g b" floats in [0,1]. */
     if (com.uniq && (com.uniq->canvas_bg_r != 0.0
@@ -3366,22 +3368,19 @@ int load_flis(const gchar *filename) {
     }
     status = 0;
 
-    /* §7: read canvas dimensions from CANVASW/H (the post-decoupling
-     * spelling).  Fall back to FLISSIZX/Y for files written by earlier
-     * builds of this branch — those values were derived from the base
-     * layer so the geometry is identical, only the keyword names
-     * changed.  If neither is present (genuinely pre-canvas-stage
-     * file), default-fill from the base layer's dims after the layer
-     * loads further down. */
+    /* §7: read canvas dimensions from FLISSIZX/Y.  Fall back to CANVASW/H
+     * for files written by earlier builds.  If neither is present,
+     * default-fill from the base layer's dims after the layer loads
+     * further down. */
     int canvas_w = 0, canvas_h = 0;
     int s_cw = 0, s_ch = 0;
-    fits_read_key(fptr, TINT, "CANVASW", &canvas_w, NULL, &s_cw);
-    fits_read_key(fptr, TINT, "CANVASH", &canvas_h, NULL, &s_ch);
+    fits_read_key(fptr, TINT, "FLISSIZX", &canvas_w, NULL, &s_cw);
+    fits_read_key(fptr, TINT, "FLISSIZY", &canvas_h, NULL, &s_ch);
     if (s_cw || s_ch || !canvas_w || !canvas_h) {
         canvas_w = canvas_h = 0;
         int s2x = 0, s2y = 0;
-        fits_read_key(fptr, TINT, "FLISSIZX", &canvas_w, NULL, &s2x);
-        fits_read_key(fptr, TINT, "FLISSIZY", &canvas_h, NULL, &s2y);
+        fits_read_key(fptr, TINT, "CANVASW", &canvas_w, NULL, &s2x);
+        fits_read_key(fptr, TINT, "CANVASH", &canvas_h, NULL, &s2y);
         if (s2x || s2y) { canvas_w = 0; canvas_h = 0; }
     }
     /* Header values come from the file: a negative value would wrap to a
@@ -3756,7 +3755,7 @@ int load_flis(const gchar *filename) {
     uniq_set_active_layer(com.uniq, 0);
 
     /* §7: commit canvas dimensions and background to com.uniq.  If neither
-     * CANVASW/H nor FLISSIZX/Y was found on disk (pre-canvas-stage file)
+     * FLISSIZX/Y nor CANVASW/H was found on disk (pre-canvas-stage file)
      * default-fill from the base layer's pixel dims, matching the
      * historical implicit canvas == base convention. */
     if (!canvas_w || !canvas_h) {
