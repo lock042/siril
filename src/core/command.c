@@ -5562,6 +5562,20 @@ static int start_crop(rectangle area) {
 	return CMD_OK;
 }
 
+/* Reads x, y, width and height in coordinates of the active layer from four
+ * arguments.  FALSE if they are not an area in the image. */
+static gboolean read_typed_area(char **args, rectangle *area) {
+	gint64 v[4];
+	for (int i = 0; i < 4; i++) {
+		gchar *end;
+		v[i] = g_ascii_strtoll(args[i], &end, 10);
+		if (end == args[i] || v[i] < 0 || v[i] > G_MAXINT)
+			return FALSE;
+	}
+	*area = (rectangle){ (int)v[0], (int)v[1], (int)v[2], (int)v[3] };
+	return area_is_in_image(area, gfit);
+}
+
 int process_crop(int nb) {
 	if (gui_iface.is_preview_active()) {
 		siril_log_message(_("It is impossible to crop the image when a filter with preview session is active. "
@@ -5570,33 +5584,20 @@ int process_crop(int nb) {
 	}
 
 	rectangle area;
-	flis_selection_part part = flis_selection_on_active_layer(&area);
+	/* a typed area wins over the selection */
+	if (nb == 5) {
+		if (!read_typed_area(word + 1, &area)) {
+			siril_log_error(_("Crop: x, y, width and height must be an area inside the image or layer of %d x %d pixels.\n"), gfit->rx, gfit->ry);
+			return CMD_ARG_ERROR;
+		}
+		return start_crop(area);
+	}
+	flis_selection_part part = nb == 1 ? flis_selection_on_active_layer(&area) : SELECTION_NONE;
 	if (part == SELECTION_OFF_LAYER)
 		return CMD_SELECTION_ERROR;
 	if (part == SELECTION_NONE) {
-		if (nb == 5) {
-			gchar *end1, *end2;
-			area.x = g_ascii_strtoull(word[1], &end1, 10);
-			area.y = g_ascii_strtoull(word[2], &end2, 10);
-			if (end1 == word[1] || area.x < 0 || end2 == word[2] || area.y < 0) {
-				siril_log_message(_("Crop: x and y must be positive values.\n"));
-				return CMD_ARG_ERROR;
-			}
-			area.w = g_ascii_strtoull(word[3], &end1, 10);
-			area.h = g_ascii_strtoull(word[4], &end2, 10);
-			if (end1 == word[3] || area.w < 0 || end2 == word[4] || area.h < 0) {
-				siril_log_message(_("Crop: width and height must be greater than 0.\n"));
-				return CMD_ARG_ERROR;
-			}
-			if (!area_is_in_image(&area, gfit)) {
-				siril_log_message(_("Crop: width and height, respectively, must be less than %d and %d.\n"), gfit->rx, gfit->ry);
-				return CMD_ARG_ERROR;
-			}
-		}
-		else {
-			siril_log_message(_("Crop: select a region or provide x, y, width, height\n"));
-			return CMD_ARG_ERROR;
-		}
+		siril_log_message(_("Crop: select a region or provide x, y, width, height\n"));
+		return CMD_ARG_ERROR;
 	}
 
 	return start_crop(area);
@@ -6779,10 +6780,6 @@ int process_seq_psf(int nb) {
 	int layer = -1;
 	gboolean has_area = FALSE;
 	rectangle area = { 0 };
-	if (com.selection.w > 0 && com.selection.h > 0) {
-		area = com.selection;
-		has_area = TRUE;
-	}
 	gboolean followstar_set = FALSE;
 
 	// First argument is always sequence name
@@ -6811,15 +6808,6 @@ int process_seq_psf(int nb) {
 				// Not a valid layer number, try as star position
 				if (!has_area) {
 					fits first = { 0 };
-					if (use_current_seq) {
-						// For current sequence, we may not need to read metadata
-						// if we're using current selection
-						if (area.w > 0 && area.h > 0) {
-							has_area = TRUE;
-							continue;
-						}
-					}
-
 					if (seq_read_frame_metadata(seq, 0, &first)) {
 						if (seq != &com.seq) free_sequence(seq, TRUE);
 						return CMD_GENERIC_ERROR;
@@ -6844,14 +6832,6 @@ int process_seq_psf(int nb) {
 		} else if (!has_area) {
 			// Try to parse as star position
 			fits first = { 0 };
-			if (use_current_seq) {
-				// For current sequence, we may not need to read metadata
-				// if we're using current selection
-				if (area.w > 0 && area.h > 0) {
-					has_area = TRUE;
-					continue;
-				}
-			}
 			if (seq_read_frame_metadata(seq, 0, &first)) {
 				if (seq != &com.seq)
 					free_sequence(seq, TRUE);
@@ -6885,7 +6865,8 @@ int process_seq_psf(int nb) {
 	}
 
 	if (!has_area) {
-		if (use_current_seq && com.selection.w > 0 && com.selection.h > 0) {
+		// a typed position wins over the selection
+		if (com.selection.w > 0 && com.selection.h > 0) {
 			area = com.selection;
 			has_area = TRUE;
 		} else {
@@ -8175,61 +8156,55 @@ static gpointer ffill_deserialize(const gchar *blob, int version) {
 	return d;
 }
 
-int process_ffill(int nb) {
-	if (nb < 2) {
-		siril_log_message(_("Missing fill level argument.\n"));
-		return CMD_ARG_ERROR;
-	}
-
-	gboolean mask_aware = FALSE;
-	char *level_arg = NULL;
-	rectangle area;
-	gchar *end;
-
-	/* Scan arguments to find level and optional -mask */
+/* The arguments of fill and ffill: value [x y width height] [-mask].  Without
+ * coordinates typed is FALSE and area is not set.  fill has always ignored more
+ * numbers (more_allowed). */
+static gboolean read_fill_arguments(int nb, gboolean more_allowed, int *level, rectangle *area, gboolean *typed, gboolean *mask_aware) {
+	char *args[5];
+	int n = 0;
+	*mask_aware = FALSE;
 	for (int i = 1; i < nb; i++) {
-		if (!g_strcmp0(word[i], "-mask")) {
-			mask_aware = TRUE;
-		} else if (!level_arg) {
-			level_arg = word[i];
-		} else if (i >= 2 && nb >= 6) {
-			// Assume rectangle coordinates if provided
-			continue;
-		} else {
+		if (!g_strcmp0(word[i], "-mask"))
+			*mask_aware = TRUE;
+		else if (n < 5)
+			args[n++] = word[i];
+		else if (!more_allowed) {
 			siril_log_message(_("Unknown argument %s\n"), word[i]);
-			return CMD_ARG_ERROR;
+			return FALSE;
 		}
 	}
-
-	if (!level_arg) {
-		siril_log_message(_("Missing fill level argument.\n"));
-		return CMD_ARG_ERROR;
+	if (n == 0) {
+		siril_log_message(_("Missing fill value argument.\n"));
+		return FALSE;
 	}
-
-	/* Parse fill level */
-	int level = g_ascii_strtoull(level_arg, &end, 10);
-	if (end == level_arg || level < 0 || level > USHRT_MAX) {
+	gchar *end;
+	guint64 value = g_ascii_strtoull(args[0], &end, 10);
+	if (end == args[0] || value > USHRT_MAX) {
 		siril_log_message(_("Value must be positive and less than %d.\n"), USHRT_MAX);
-		return CMD_ARG_ERROR;
+		return FALSE;
 	}
+	*level = (int)value;
+	*typed = n > 1;
+	if (*typed && (n < 5 || !read_typed_area(args + 1, area))) {
+		siril_log_error(_("x, y, width and height must be an area inside the image or layer of %d x %d pixels.\n"), gfit->rx, gfit->ry);
+		return FALSE;
+	}
+	return TRUE;
+}
 
-	/* Determine area */
-	flis_selection_part part = flis_selection_on_active_layer(&area);
-	if (part == SELECTION_OFF_LAYER)
-		return CMD_SELECTION_ERROR;
-	if (part == SELECTION_NONE) {
-		if (nb == 6) {
-			gchar *endx, *endy, *endw, *endh;
-			area.x = g_ascii_strtoull(word[2], &endx, 10);
-			area.y = g_ascii_strtoull(word[3], &endy, 10);
-			area.w = g_ascii_strtoull(word[4], &endw, 10);
-			area.h = g_ascii_strtoull(word[5], &endh, 10);
-			if (endx == word[2] || endy == word[3] || endw == word[4]
-				|| endh == word[5] || !area_is_in_image(&area, gfit)) {
-				siril_log_message(_("Wrong parameters.\n"));
-				return CMD_ARG_ERROR;
-			}
-		} else {
+int process_ffill(int nb) {
+	gboolean mask_aware, typed;
+	rectangle area;
+	int level;
+	if (!read_fill_arguments(nb, FALSE, &level, &area, &typed, &mask_aware))
+		return CMD_ARG_ERROR;
+
+	/* a typed area wins over the selection */
+	if (!typed) {
+		flis_selection_part part = flis_selection_on_active_layer(&area);
+		if (part == SELECTION_OFF_LAYER)
+			return CMD_SELECTION_ERROR;
+		if (part == SELECTION_NONE) {
 			siril_log_message(_("Fill2: select a region or provide x, y, width, height\n"));
 			return CMD_ARG_ERROR;
 		}
@@ -8896,56 +8871,15 @@ static gpointer fill_deserialize(const gchar *blob, int version) {
 }
 
 int process_fill(int nb) {
+	gboolean mask_aware, typed;
 	rectangle area;
-	gchar *end;
-	gboolean mask_aware = FALSE;
+	int level;
+	if (!read_fill_arguments(nb, TRUE, &level, &area, &typed, &mask_aware))
+		return CMD_ARG_ERROR;
 
-	/* Determine area */
-	flis_selection_part part = flis_selection_on_active_layer(&area);
-	if (part == SELECTION_OFF_LAYER)
+	/* a typed area wins over the selection; without both it is the whole image */
+	if (!typed && flis_selection_on_active_layer(&area) == SELECTION_OFF_LAYER)
 		return CMD_SELECTION_ERROR;
-	if (part == SELECTION_NONE) {
-		if (nb >= 6) {
-			gchar *endx, *endy, *endw, *endh;
-			area.x = g_ascii_strtoull(word[2], &endx, 10);
-			area.y = g_ascii_strtoull(word[3], &endy, 10);
-			area.w = g_ascii_strtoull(word[4], &endw, 10);
-			area.h = g_ascii_strtoull(word[5], &endh, 10);
-			if (endx == word[2] || endy == word[3] || endw == word[4]
-				|| endh == word[5] || !area_is_in_image(&area, gfit)) {
-				siril_log_message(_("Wrong parameters.\n"));
-				return CMD_ARG_ERROR;
-			}
-		}	// else the whole image
-	}
-
-	/* Scan arguments to find level and optional -mask */
-	char *level_arg = NULL;
-	for (int i = 1; i < nb; i++) {
-		if (!g_strcmp0(word[i], "-mask")) {
-			mask_aware = TRUE;
-		} else if (!level_arg) {
-			level_arg = word[i];
-		} else if (i >= 2 && nb >= 6) {
-			// Skip rectangle arguments if present
-			continue;
-		} else {
-			siril_log_message(_("Unknown argument %s\n"), word[i]);
-			return CMD_ARG_ERROR;
-		}
-	}
-
-	if (!level_arg) {
-		siril_log_message(_("Missing fill value argument.\n"));
-		return CMD_ARG_ERROR;
-	}
-
-	/* Parse fill level */
-	int level = g_ascii_strtoull(level_arg, &end, 10);
-	if (end == level_arg || level < 0 || level > USHRT_MAX) {
-		siril_log_message(_("Value must be positive and less than %d.\n"), USHRT_MAX);
-		return CMD_ARG_ERROR;
-	}
 
 	/* Allocate and initialize user data */
 	struct fill_data *data = calloc(1, sizeof(struct fill_data));
