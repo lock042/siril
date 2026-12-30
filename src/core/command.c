@@ -3879,9 +3879,9 @@ int process_set_ref(int nb) {
 		seq->imgparam[seq->reference_image].incl = TRUE;
 	}
 
+	fix_selnum(seq, FALSE);
 	writeseqfile(seq);
 	if (check_seq_is_comseq(seq)) {
-		fix_selnum(&com.seq, FALSE);
 		seq_load_image(&com.seq, n, TRUE);
 		update_stack_interface(TRUE);
 		update_reg_interface(FALSE);

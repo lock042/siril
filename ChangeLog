@@ -7,6 +7,7 @@ siril-1.4.7
 * Fixed KOMBAT registration of 16-bit and 32-bit images, which could find a wrong position without an error, and of colour images
 * Fixed wavelet decomposition and reconstruction giving wrong pixels, or no change, when the path of the temporary folder is long
 * Fixed crash of seqsplit_cfa with the option -prefix=
+* Fixed the number of included images saved in the sequence file by setref when the new reference was excluded
 
 siril-1.4.6
 12/17/26
