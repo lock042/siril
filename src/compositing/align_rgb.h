@@ -46,6 +46,8 @@ struct rgb_align_data {
 	int        method;      /* an rgb_align_method value */
 	rectangle  area;        /* effective registration area */
 	gboolean   have_area;
+	star_finder_params star_conf;  /* settings it found the stars with */
+	gboolean   have_conf;
 };
 
 struct rgb_align_data *new_rgb_align_data(void);

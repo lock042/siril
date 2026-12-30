@@ -669,6 +669,8 @@ int flis_register_layers(flis_layer_t *ref_lay,
 			p->clamp         = clamp;
 			p->ref_item      = ref_used->item_id;
 			p->selection     = regargs.selection;
+			p->star_conf     = com.pref.starfinder_conf;
+			p->have_conf     = TRUE;
 			p->canvas_w      = (gint)com.uniq->canvas_w;
 			p->canvas_h      = (gint)com.uniq->canvas_h;
 			p->first_w       = first_w;

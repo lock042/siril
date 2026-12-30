@@ -33,6 +33,7 @@
 #include "core/nde/nde_op_class.h"
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_replay_internal.h"  /* nde_canvas_moves */
+#include "filters/synthstar.h"
 #include "core/op_descriptors.h"
 #include "core/proto.h"          /* get_normalized_value */
 #include "core/siril.h"
@@ -708,6 +709,8 @@ static gchar *register_serialize(gconstpointer user) {
 	nde_kv_add_int(kv, "sel_y", p->selection.y);
 	nde_kv_add_int(kv, "sel_w", p->selection.w);
 	nde_kv_add_int(kv, "sel_h", p->selection.h);
+	if (p->have_conf)
+		synthstar_conf_to_kv(kv, &p->star_conf);
 	nde_kv_add_int(kv, "cw", p->canvas_w);
 	nde_kv_add_int(kv, "ch", p->canvas_h);
 	if (p->first_w > 0 && p->first_h > 0) {
@@ -830,6 +833,7 @@ static gpointer register_deserialize(const gchar *blob, int version) {
 		if (nde_kv_get_int(kv, "sel_y", &v))  p->selection.y = (int)v;
 		if (nde_kv_get_int(kv, "sel_w", &v))  p->selection.w = (int)v;
 		if (nde_kv_get_int(kv, "sel_h", &v))  p->selection.h = (int)v;
+		p->have_conf = synthstar_conf_from_kv(kv, &p->star_conf);   /* absent in older ones */
 		if (nde_kv_get_int(kv, "cw", &v))     p->canvas_w = (gint)v;
 		if (nde_kv_get_int(kv, "ch", &v))     p->canvas_h = (gint)v;
 		if (nde_kv_get_int(kv, "w0", &v))     p->first_w = (gint)v;
@@ -1114,10 +1118,12 @@ static gboolean register_resolve(const struct nde_record *rec,
 			if (p->parts[k].item_id == base->item_id)
 				canvas_index = (gint)k;
 	analysis_runs++;
-	const int unsolved = flis_register_solve_at(pixels, src_pos, (int)n, ref_index,
-	                                            method, sel, tx, p->selection,
-	                                            canvas_index, src_pos[ref_index].x,
-	                                            src_pos[ref_index].y, sol);
+	int unsolved = 1;
+	WITH_STARFINDER_CONF(p->have_conf ? &p->star_conf : NULL,
+			unsolved = flis_register_solve_at(pixels, src_pos, (int)n, ref_index,
+			                                  method, sel, tx, p->selection,
+			                                  canvas_index, src_pos[ref_index].x,
+			                                  src_pos[ref_index].y, sol));
 	if (unsolved) {
 		siril_log_warning(_("Register layers replay: the registration could not "
 		                    "be re-run — replaying the recorded transforms\n"));

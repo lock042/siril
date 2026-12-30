@@ -159,6 +159,8 @@ struct nde_joint_register_data {
 	gboolean    clamp;
 	gint        ref_item;       /* reference layer's item id */
 	rectangle   selection;      /* com.selection at capture */
+	star_finder_params star_conf;    /* settings it found the stars with */
+	gboolean    have_conf;
 	gint        canvas_w, canvas_h;  /* canvas AFTER registration */
 	gint        first_w, first_h;    /* before all steps (nde_canvas_size_at()), 0: unknown */
 };

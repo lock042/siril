@@ -36,14 +36,16 @@ psf_star **synthstar_stars_from_blob(const char *blob, int *nb_out);
 void synthstar_conf_to_kv(GString *kv, const star_finder_params *sf);
 gboolean synthstar_conf_from_kv(GHashTable *kv, star_finder_params *out);
 
-/* Run @body with @conf installed as the global starfinder configuration,
- * restoring the user's afterwards.  The DELEGATED replay path uses it so a
+/* Run @body with @conf installed as the global starfinder configuration (NULL:
+ * the present one), restoring the user's afterwards.  The DELEGATED replay path uses it so a
  * delegated star op re-detects with the recorded parameters, not current
  * prefs.  Replay owns the exclusive processing slot, so the transient global
  * swap races no concurrent detection. */
 #define WITH_STARFINDER_CONF(conf, body) do {                       \
+		const star_finder_params *_conf = (conf);                   \
 		star_finder_params _saved = com.pref.starfinder_conf;       \
-		com.pref.starfinder_conf = *(conf);                         \
+		if (_conf)                                                  \
+			com.pref.starfinder_conf = *_conf;                  \
 		body;                                                       \
 		com.pref.starfinder_conf = _saved;                          \
 	} while (0)

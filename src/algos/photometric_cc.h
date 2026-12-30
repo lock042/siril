@@ -64,6 +64,11 @@ struct photometric_cc_data {
 	 * network).  Distinct from have_effective, which short-circuits the whole
 	 * pipeline — a v2 record wants the pipeline, with these as the net. */
 	gboolean have_fallback;
+	/* replay: the preferences the stars were found and measured with */
+	gboolean have_settings;
+	star_finder_params star_conf;
+	double aperture_factor, minval, maxval;
+	int cmf;
 	/* spcc command: catalog is the remote Gaia catalogue of spcc_release
 	 * (SPCC_RELEASE_*, 0 for any), chosen by the worker thread because it may
 	 * have to contact the mirrors */
