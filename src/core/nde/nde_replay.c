@@ -113,6 +113,13 @@ static const char run_verified[] =
 	"del _p, _h, _d, _f, hashlib, os\n"
 	"exec(_c)\n";
 
+/* The item whose pixels a script that runs again finds in gfit, 0: none */
+static gint replay_script_item;
+
+gint nde_replay_script_item(void) {
+	return replay_script_item;
+}
+
 /* Re-run a Tier-C record's script with its recorded arguments, transforming
  * @scratch in place (approach B, nde-phase5-plan).  The script can only see
  * the document image, so the replay state is presented AS gfit for the run:
@@ -122,7 +129,7 @@ static const char run_verified[] =
  * script's output in @scratch and the user's image back in gfit.  Capture,
  * undo and per-op provenance are all suppressed during the run by the
  * SLOT_REPLAY guards.  Returns 0 on success. */
-static int tier_c_rerun(fits *scratch, const nde_record *rec, gchar **err) {
+static int tier_c_rerun(fits *scratch, const nde_record *rec, gint item_id, gchar **err) {
 	gchar *sha = NULL;
 	/* Whatever led here, nothing runs without the user's agreement */
 	gchar *invalid = nde_tier_c_refusal(rec, TRUE, &sha);
@@ -147,6 +154,7 @@ static int tier_c_rerun(fits *scratch, const nde_record *rec, gchar **err) {
 		argv[i + 2] = recorded[i];   /* moved */
 	g_free(recorded);
 	siril_log_message(_("Replaying script step: %s\n"), script);
+	replay_script_item = item_id;
 
 	gboolean quiesced = nde_commit_lock(gfit);
 	fits_swap_all_except_rwlock(gfit, scratch);
@@ -160,6 +168,7 @@ static int tier_c_rerun(fits *scratch, const nde_record *rec, gchar **err) {
 	                               TRUE,   /* from_cli: headless script path */
 	                               FALSE,  /* debug_mode */
 	                               TRUE);  /* for_replay */
+	replay_script_item = 0;
 
 	quiesced = nde_commit_lock(gfit);
 	fits_swap_all_except_rwlock(gfit, scratch);
@@ -169,6 +178,13 @@ static int tier_c_rerun(fits *scratch, const nde_record *rec, gchar **err) {
 	g_hash_table_unref(kv);
 	if (rc) {
 		*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s): script re-run failed"),
+		                       rec->record_id,
+		                       rec->summary ? rec->summary : "?");
+		return 1;
+	}
+	/* The record does not say so if it was written by an older version */
+	if (scratch->mask) {
+		*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s): the script makes a mask, which running it again does not rebuild"),
 		                       rec->record_id,
 		                       rec->summary ? rec->summary : "?");
 		return 1;
@@ -810,7 +826,7 @@ nde_state *nde_replay_apply_records(nde_state *state, const nde_chain *chain,
 			 * (nde-phase5).  Chain membership already vetted the recipe via
 			 * member_invalid_reason, but the gate re-checks — the file can
 			 * change between chain build and execution. */
-			if (tier_c_rerun(scratch, rec, err))
+			if (tier_c_rerun(scratch, rec, chain->item_id, err))
 				goto fail;
 			/* The script's own commands went through start_in_new_thread,
 			 * which sets the busy cursor on submission and clears it when the

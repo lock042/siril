@@ -40,6 +40,8 @@ struct before {
 	data_type type;
 	guint64  hash;
 	gboolean mask_changed;     /* the step changed what is not in the pixels */
+	gboolean had_mask;
+	gint     pos_x, pos_y;     /* of a layer */
 };
 
 /* An opaque step in the history */
@@ -117,6 +119,16 @@ static gboolean differs(const struct before *a, const struct before *b) {
 			|| a->type != b->type || a->hash != b->hash);
 }
 
+/* What only the start of a step can tell */
+static void look_around(struct before *b, const fits *fit) {
+	b->had_mask = fit->mask != NULL;
+	const flis_layer_t *lay = is_current_image_flis() ? flis_layer_get_by_id(b->item_id) : NULL;
+	if (lay) {
+		b->pos_x = lay->position_x;
+		b->pos_y = lay->position_y;
+	}
+}
+
 static struct past_step *past_step_of(struct script *script, gint item_id) {
 	for (GSList *l = script->past; l; l = l->next)
 		if (((struct past_step *)l->data)->before.item_id == item_id)
@@ -180,6 +192,13 @@ static gint64 record_step(struct script *script, const struct before *before, co
 		nde_kv_add_str(kv, "sha256", script->sha256);
 		if (*script->args)
 			nde_kv_add_str(kv, "args", script->args);
+		/* A replay takes over the pixels only (nde_tier_c_refusal()) */
+		if (before->mask_changed && (before->had_mask || fit->mask))
+			nde_kv_add_bool(kv, "mask", TRUE);
+		struct before now = { .item_id = item_id };
+		look_around(&now, fit);
+		if (now.pos_x != before->pos_x || now.pos_y != before->pos_y)
+			nde_kv_add_bool(kv, "moves", TRUE);
 		return nde_capture_script("python.script", NDE_SCOPE_LAYER, item_id,
 		                          nde_kv_end(kv), summary, fit);
 	} else {
@@ -251,6 +270,7 @@ static void close_step(const fits *left, gboolean locked, gboolean to_show) {
 		step.fresh = FALSE;
 		step.before = (struct before){ .document = before.document, .item_id = before.item_id };
 		step.not_told = FALSE;
+		look_around(&step.before, fit);
 		if (before.looked)
 			look(&step.before, fit);
 		g_atomic_int_set(&step_is_open, 1);
@@ -279,6 +299,8 @@ static gboolean open_step(struct script *script, gint item_id, gboolean pixels) 
 		g_atomic_int_set(&mask_noted, 0);
 	}
 	g_rw_lock_reader_lock(&fit->rwlock);
+	if (step.fresh)
+		look_around(&step.before, fit);
 	if (pixels)
 		look(&step.before, fit);
 	/* what a replay of this item starts from, if this is its first step */

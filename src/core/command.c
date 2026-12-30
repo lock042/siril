@@ -18315,6 +18315,13 @@ int process_flis_active_layer(int nb) {
 		siril_log_error(_("flis_active_layer: target layer not in stack\n"));
 		return CMD_GENERIC_ERROR;
 	}
+	if (processing_is_reserved_for_replay()) {
+		/* the script finds the pixels of its layer in any case */
+		if (target->item_id == nde_replay_script_item())
+			return CMD_OK;
+		siril_log_error(_("flis_active_layer cannot be used while the edit history is being recomputed\n"));
+		return CMD_GENERIC_ERROR;
+	}
 	flis_switch_active_layer_gui(idx);
 	siril_log_message(_("Active layer: id=%d  name=\"%s\"\n"),
 	                  target->item_id,

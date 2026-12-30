@@ -83,9 +83,18 @@ gchar *nde_tier_c_refusal(const nde_record *rec, gboolean to_run, gchar **sha256
 	const gchar *script = g_hash_table_lookup(kv, "script");
 	const gchar *sha = g_hash_table_lookup(kv, "sha256");
 	gchar *reason = NULL;
+	gboolean mask = FALSE, moves = FALSE;
+	nde_kv_get_bool(kv, "mask", &mask);
+	nde_kv_get_bool(kv, "moves", &moves);
 	if (!script || !*script || !sha || !*sha) {
 		reason = g_strdup_printf(_("record %" G_GINT64_FORMAT ": script re-run recipe is incomplete"),
 		                         rec->record_id);
+	} else if (mask) {
+		reason = g_strdup_printf(_("record %" G_GINT64_FORMAT ": the script %s changed the mask, which running it again would not rebuild"),
+		                         rec->record_id, script);
+	} else if (moves) {
+		reason = g_strdup_printf(_("record %" G_GINT64_FORMAT ": the script %s changed the position of the layer, for example with a crop, and running it again would move it once more"),
+		                         rec->record_id, script);
 	} else if (com.headless) {
 		/* Fail closed: automatic script re-execution needs a consenting user
 		 * (or, later, the securescripts sandbox) — refuse headless. */

@@ -277,6 +277,14 @@ int execute_command(int wordnb) {
 			(!processing_wait_for_other_script() || processing_script_refuses(commands[i].name)))
 		return CMD_GENERIC_ERROR;
 
+	/* a script that runs again for the history has the pixels of a step in the
+	 * place of the image: only they may change (flis_active_layer checks itself) */
+	if (command_changes_image_itself(commands[i].name) && processing_is_reserved_for_replay() &&
+			strcmp(commands[i].name, "update_key") && strcmp(commands[i].name, "flis_active_layer")) {
+		siril_log_error(_("%s cannot be used while the edit history is being recomputed\n"), commands[i].name);
+		return CMD_GENERIC_ERROR;
+	}
+
 	/* the generic workers refuse for the other commands */
 	if (flis_command_changes_document(commands[i].name) && nde_amend_refuses_op(commands[i].name))
 		return CMD_GENERIC_ERROR;

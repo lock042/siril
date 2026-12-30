@@ -225,6 +225,10 @@ void nde_canvas_first_size(gint *w, gint *h);
  */
 gint64 nde_replay_current_record_id(void);
 
+/** The item whose pixels stand in gfit for a script step that runs again, or 0
+ *  while none does. */
+gint nde_replay_script_item(void);
+
 /** Restore/override the current-record id — for the JOINT recompute
  *  (nde_joint.c), whose sibling resolutions recurse through the replay
  *  driver and clear the id before the joint record's own analysis runs.
