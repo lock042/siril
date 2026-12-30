@@ -163,6 +163,7 @@ siril-1.5.0
 * Fixed opening some dialogs changing an image with values outside [0,1], also when they are cancelled; applying them records it as a step
 * Fixed the noise reduction dialog using the Anscombe transform while it shows that no second stage is used
 * Fixed dialogs changing the values of an edited step that are outside of their range
+* Fixed edits of the history using the statistics of an earlier image, for instance with two saturations in a row
 * Reduced the memory used by masks by 8
 * Fixed crash with messages of Python scripts containing a percent sign
 * Fixed stacking ignoring some read errors

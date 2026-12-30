@@ -1187,11 +1187,9 @@ int ght_single_image_hook(struct generic_img_args *args, fits *fit, int threads)
 	struct ght_data *data = (struct ght_data *)args->user;
 	if (!data || !data->params_ght) return 1;
 	ght_params *p = data->params_ght;
-	if (data->automatic && args->nde_replay) {
-		invalidate_stats_from_fit(fit);
-		if (!autoghs_linked_SP(fit, data->shadows_clipping, p->LP, p->HP, &p->SP))
-			return 1;
-	}
+	if (data->automatic && args->nde_replay &&
+			!autoghs_linked_SP(fit, data->shadows_clipping, p->LP, p->HP, &p->SP))
+		return 1;
 	if (data->params_ght->payne_colourstretchmodel == COL_SAT)
 		apply_sat_ght_to_fits(fit, data->params_ght, TRUE);
 	else

@@ -686,10 +686,8 @@ int mtf_single_image_hook(struct generic_img_args *args, fits *fit, int threads)
 	(void)threads;
 	struct mtf_data *data = (struct mtf_data *)args->user;
 	if (!data) return 1;
-	if (data->automatic && args->nde_replay) {
-		invalidate_stats_from_fit(fit);
+	if (data->automatic && args->nde_replay)
 		mtf_calculate_automatic(data, fit);
-	}
 	if (data->linked)
 		apply_linked_mtf_to_fits(fit, fit, data->params, TRUE);
 	else

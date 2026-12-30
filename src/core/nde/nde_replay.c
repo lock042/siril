@@ -943,6 +943,8 @@ nde_state *nde_replay_apply_records(nde_state *state, const nde_chain *chain,
 			                       rec->record_id, rec->op_id);
 			goto fail;
 		}
+		/* the next step may calculate with them */
+		invalidate_stats_from_fit(scratch);
 		/* Convergence C3: deposit the intermediate state so the NEXT edit
 		 * restarts here instead of the baseline — when the rule says it is
 		 * worth writing.  Pure cache — silent when the budget pref is 0 or
@@ -1275,6 +1277,7 @@ static int mask_chain_geometry(fits **scratch, const nde_record *rec, gpointer u
 	int rc = GPOINTER_TO_INT(generic_image_worker(args));
 	args->user = NULL;	/* the caller frees it */
 	free_generic_img_args(args);
+	invalidate_stats_from_fit(fit);
 	return rc;
 }
 

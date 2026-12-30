@@ -1124,6 +1124,7 @@ gboolean nde_region_tail_apply(nde_region_tail *plan, fits *region,
 		nde_replay_set_current_record(outer);
 		free_generic_img_args(args);    /* frees user through its destructor */
 		nde_mask_pin_clear(region);
+		invalidate_stats_from_fit(region);	/* the next step may calculate with them */
 		/* NO nde_snapstore_deposit here, deliberately: these are region-sized
 		 * intermediates and depositing one would let a later FULL replay
 		 * restart from a rectangle.
