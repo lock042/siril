@@ -293,6 +293,18 @@ siril-1.5.0
 * The HISTORY cards of a saved image are the steps of its edit history: with the values of edited steps, without deleted ones, also for layered images, without undo and after the document was read from a file
 * A command that makes or changes a processing mask can be undone, as in the window
 * The step that made a processing mask can be deleted from the edit history: the steps that used the mask are calculated again without it
+* siril-cli does not write undo states of an ordinary image, so a full swap folder does not stop it. They begin with layers or a mask
+* HISTORY cards have all values of all steps again, in the order in which they were done, also with steps of Python scripts, and no longer a card for the opening of the image
+* Fixed images getting a colour profile because the name of a file or script in their HISTORY contains a word like stretch
+* Fixed damaged layered files being opened as their preview when the table of the layers is damaged: they are refused
+* A missing part of the edit history of a layered file is reported when the file is opened and before it is saved over
+* Fixed a crash with layered files of other programs that have very long METADATA, and shorter ones being cut
+* Fixed FITS files being saved incompletely without an error, and replacing the old file, if the disk was full at the very end
+* An unknown option of the save command gives a warning, and the image is saved
+* flis_replay_check says when the lossy compression of the file is the likely reason for a difference
+* Operations that use the file of another image are recorded faster
+* Python: undo() and redo() are refused while another script has locked the image
+* Fixed 8-bit images becoming white with imul when the 16-bit format is forced, and bg failing if a channel is black
 * Flattening an image in the layers panel is refused while an operation is running or a script has the image
 
 **Improvements**
