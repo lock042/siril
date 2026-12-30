@@ -275,6 +275,7 @@ int process_seq_clean(int nb) {
 		gui_iface.update_reg_interface(FALSE);
 		gui_iface.adjust_sellabel();
 		gui_iface.set_layers_for_registration();
+		gui_iface.update_seqlist(get_registration_layer(&com.seq));
 		gui_iface.draw_plot();
 	} else {
 		free_sequence(seq, TRUE);
