@@ -690,6 +690,14 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_script_steps', test_script_steps_exec, suite: 'flis', args: ['-j2'], timeout: 120)
 
+     test_script_pixels_exec = executable('test_script_pixels',
+                                'test_script_pixels.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_script_pixels', test_script_pixels_exec, suite: 'flis', args: ['-j2'], timeout: 240)
+
      test_command_values_exec = executable('test_command_values',
                                 'test_command_values.c',
                                 dependencies : [siril_dep, criterion_dep],
