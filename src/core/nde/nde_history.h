@@ -869,7 +869,8 @@ gchar *nde_operand_from_file(gchar *params, const char *flis);
 
 /**
  * Pin an external file operand (Convention 1): writes operand_path plus, when
- * the file can be hashed, operand_sha256 and operand_size.  A NULL @path is
+ * the file can be read, operand_xxh64 (its XXH64 in hexadecimal; operand_sha256 in
+ * records of older versions) and operand_size.  A NULL @path is
  * written as the empty string, which is how deserialize spells "no operand
  * recorded"; an unreadable file still records the path, so replay reports
  * "missing or changed" rather than silently succeeding on a different file.

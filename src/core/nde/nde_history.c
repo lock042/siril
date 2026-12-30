@@ -37,6 +37,7 @@
 #include "core/nde/nde_replay.h"    /* nde_item_is_retained_input() */
 #include "core/nde/nde_snapstore.h"
 #include "core/op_descriptor.h"
+#include "core/pixel_hash.h"
 #include "core/processing_thread.h"   /* processing_is_reserved_for_replay() */
 #include "core/proto.h"               /* stat_file() */
 #include "core/siril.h"
@@ -2087,32 +2088,43 @@ gchar *nde_file_sha256(const char *path, gint64 *size_out) {
 	return hex;
 }
 
-static gboolean file_matches(const char *path, GHashTable *kv, const char *sha_key, const char *size_key) {
-	gint64 size = 0, expect_size = 0;
-	gchar *sha = nde_file_sha256(path, &size);
-	if (!sha)
+/* The parameters that name a file: the operand of a step, and a colour profile
+ * that is too large to be in the step itself.  Steps of older versions have the
+ * SHA-256 of an operand, not its XXH64. */
+static const struct {
+	const char *key, *prefix, *sha_key, *xxh_key, *size_key;
+} file_params[] = {
+	{ "operand_path",   "",      "operand_sha256", "operand_xxh64", "operand_size" },
+	{ "profile_source", "file:", "profile_sha256", NULL,            NULL },
+};
+
+/* Whether @path is the file of parameter @f as it was recorded */
+static gboolean file_matches(const char *path, GHashTable *kv, guint f) {
+	GStatBuf st;
+	gint64 size = 0;
+	if (g_stat(path, &st))
 		return FALSE;
-	const char *expect_sha = nde_kv_get_str(kv, sha_key);
-	if (size_key)
-		nde_kv_get_int(kv, size_key, &expect_size);
-	gboolean ok = (!size_key || size == expect_size) &&
-			(!expect_sha || !*expect_sha || !g_ascii_strcasecmp(sha, expect_sha));
-	g_free(sha);
+	/* the file is read only if it has the right size */
+	if (file_params[f].size_key) {
+		nde_kv_get_int(kv, file_params[f].size_key, &size);
+		if (st.st_size != size)
+			return FALSE;
+	}
+	const char *xxh = file_params[f].xxh_key ? nde_kv_get_str(kv, file_params[f].xxh_key) : NULL;
+	const char *sha = nde_kv_get_str(kv, file_params[f].sha_key);
+	if (xxh && *xxh) {
+		guint64 value;
+		return siril_xxh64_file(path, &value) && value == g_ascii_strtoull(xxh, NULL, 16);
+	}
+	gchar *is = nde_file_sha256(path, NULL);
+	const gboolean ok = is && (!sha || !*sha || !g_ascii_strcasecmp(is, sha));
+	g_free(is);
 	return ok;
 }
 
 static gboolean operand_matches(const char *path, GHashTable *kv) {
-	return file_matches(path, kv, "operand_sha256", "operand_size");
+	return file_matches(path, kv, 0);
 }
-
-/* The parameters that name a file: the operand of a step, and a colour profile
- * that is too large to be in the step itself */
-static const struct {
-	const char *key, *prefix, *sha_key, *size_key;
-} file_params[] = {
-	{ "operand_path",   "",      "operand_sha256", "operand_size" },
-	{ "profile_source", "file:", "profile_sha256", NULL },
-};
 
 /* The file that parameter @f of @kv names, or NULL */
 static const char *file_param(GHashTable *kv, guint f) {
@@ -2170,7 +2182,7 @@ gchar *nde_operand_to_file(const char *params, const char *flis) {
 		gchar *name = g_path_get_basename(path), *beside = g_build_filename(dir, name, NULL);
 		/* or it was moved together with the image since it was recorded */
 		if (same_folder(dir, of) || (!g_file_test(path, G_FILE_TEST_EXISTS) &&
-				file_matches(beside, kv, file_params[f].sha_key, file_params[f].size_key)))
+				file_matches(beside, kv, f)))
 			out = params_with_file(out, f, name);
 		g_free(beside);
 		g_free(name);
@@ -2240,12 +2252,13 @@ void nde_kv_add_operand(GString *kv, const char *path) {
 	gchar *full = path && *path ? g_canonicalize_filename(path, NULL) : g_strdup("");
 	nde_kv_add_str(kv, "operand_path", full);
 	g_free(full);
-	gint64 size = 0;
-	gchar *sha = nde_file_sha256(path, &size);
-	if (sha) {
-		nde_kv_add_str(kv, "operand_sha256", sha);
-		nde_kv_add_int(kv, "operand_size", size);
-		g_free(sha);
+	GStatBuf st;
+	guint64 value;
+	if (path && *path && !g_stat(path, &st) && siril_xxh64_file(path, &value)) {
+		gchar *hex = g_strdup_printf("%016" G_GINT64_MODIFIER "x", value);
+		nde_kv_add_str(kv, "operand_xxh64", hex);
+		nde_kv_add_int(kv, "operand_size", st.st_size);
+		g_free(hex);
 	}
 	free(real);
 }
