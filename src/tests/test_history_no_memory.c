@@ -185,9 +185,11 @@ Test(history_no_memory, refused_edit_does_not_prevent_saving) {
 	}
 	g_free(was);
 	was = document_text();
+	const int active = flis_active_layer()->item_id;
 	cr_expect_eq(do_and_wait("save doc -flis"), 0, "the document cannot be saved: %s", said->str);
 	DO("close");
 	DO("load doc.fit");
+	DO("flis_active_layer %d", active);	/* a file does not say which one it was */
 	gchar *now = document_text();
 	cr_expect_str_eq(now, was);
 	g_free(now);
