@@ -666,6 +666,14 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_icc_in_file', test_icc_in_file_exec, suite: 'flis', args: ['-j2'], timeout: 240)
 
+     test_script_pixels_exec = executable('test_script_pixels',
+                                'test_script_pixels.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_script_pixels', test_script_pixels_exec, suite: 'flis', args: ['-j2'], timeout: 240)
+
      test_merge_while_busy_exec = executable('test_merge_while_busy',
                                 'test_merge_while_busy.c',
                                 dependencies : [siril_dep, criterion_dep],
