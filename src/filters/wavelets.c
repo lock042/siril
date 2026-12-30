@@ -145,8 +145,11 @@ static gpointer atrous_deserialize(const gchar *blob, int version) {
 
 static gchar *atrous_check(gconstpointer user) {
 	const struct atrous_data *d = user;
-	if (!isfinite(d->denoise.k))
-		return g_strdup(_("The noise threshold must be a finite number."));
+	if (!(fabsf(d->denoise.k) <= MAX_ATROUS_VALUE))
+		return g_strdup(_("The noise threshold must be a number from -1e6 to 1e6."));
+	for (int i = 0; i < 7; i++)
+		if (!(fabsf(d->coef[i]) <= MAX_ATROUS_VALUE))
+			return g_strdup(_("The coefficients must be numbers from -1e6 to 1e6."));
 	return NULL;
 }
 

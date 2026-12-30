@@ -3600,6 +3600,7 @@ int process_wrecons(int nb) {
 	denoise_params_init(&denoise);
 
 	int ncoef = 0;
+	double number;
 	int i = 1;
 	/* positional per-layer coefficients (numbers, possibly negative) */
 	for (; i < nb && word[i]; i++) {
@@ -3610,17 +3611,13 @@ int process_wrecons(int nb) {
 			siril_log_message(_("Too many coefficients (max 7).\n"));
 			return CMD_ARG_ERROR;
 		}
-		gchar *end;
-		coef[ncoef] = g_ascii_strtod(word[i], &end);
-		if (end == word[i]) {
-			siril_log_message(_("Wrong parameters.\n"));
+		if (!number_in_range(word[i], word[i], -MAX_ATROUS_VALUE, MAX_ATROUS_VALUE, &number))
 			return CMD_ARG_ERROR;
-		}
-		ncoef++;
+		coef[ncoef++] = number;
 	}
 	/* optional denoising flags */
 	for (; i < nb && word[i]; i++) {
-		char *arg = word[i], *end;
+		char *arg = word[i];
 		if (!strcmp(arg, "-denoise"))
 			denoise.enabled = TRUE;
 		else if (!strcmp(arg, "-bishrink"))
@@ -3636,11 +3633,9 @@ int process_wrecons(int nb) {
 		else if (!strcmp(arg, "-anscombe"))
 			denoise.anscombe = TRUE;
 		else if (g_str_has_prefix(arg, "-k=")) {
-			denoise.k = g_ascii_strtod(arg + 3, &end);
-			if (end == arg + 3) {
-				siril_log_message(_("Wrong parameters.\n"));
+			if (!number_in_range(arg + 3, arg, -MAX_ATROUS_VALUE, MAX_ATROUS_VALUE, &number))
 				return CMD_ARG_ERROR;
-			}
+			denoise.k = number;
 		} else if (arg[0] == '-' && arg[1] == 'f' && g_ascii_isdigit((guchar) arg[2])
 				&& arg[3] == '=') {
 			int idx = arg[2] - '1';
@@ -3648,11 +3643,9 @@ int process_wrecons(int nb) {
 				siril_log_message(_("Wrong parameters.\n"));
 				return CMD_ARG_ERROR;
 			}
-			denoise.f[idx] = g_ascii_strtod(arg + 4, &end);
-			if (end == arg + 4) {
-				siril_log_message(_("Wrong parameters.\n"));
+			if (!number_in_range(arg + 4, arg, -MAX_ATROUS_VALUE, MAX_ATROUS_VALUE, &number))
 				return CMD_ARG_ERROR;
-			}
+			denoise.f[idx] = number;
 		} else {
 			siril_log_message(_("Unknown parameter %s.\n"), arg);
 			return CMD_ARG_ERROR;
@@ -3690,6 +3683,7 @@ static int parse_atrous_options(int start, int nb, float coef[7],
 		gboolean allow_prefix, char **prefix) {
 	int i = start;
 	int ncoef = 0;
+	double number;
 	/* positional per-layer coefficients (numbers, possibly negative) */
 	for (; i < nb && word[i]; i++) {
 		if (word[i][0] == '-' && word[i][1] != '\0'
@@ -3699,17 +3693,13 @@ static int parse_atrous_options(int start, int nb, float coef[7],
 			siril_log_message(_("Too many coefficients (max 7).\n"));
 			return CMD_ARG_ERROR;
 		}
-		gchar *end;
-		coef[ncoef] = g_ascii_strtod(word[i], &end);
-		if (end == word[i]) {
-			siril_log_message(_("Wrong parameters.\n"));
+		if (!number_in_range(word[i], word[i], -MAX_ATROUS_VALUE, MAX_ATROUS_VALUE, &number))
 			return CMD_ARG_ERROR;
-		}
-		ncoef++;
+		coef[ncoef++] = number;
 	}
 	/* optional flags */
 	for (; i < nb && word[i]; i++) {
-		char *arg = word[i], *end;
+		char *arg = word[i];
 		if (!strcmp(arg, "-denoise"))
 			denoise->enabled = TRUE;
 		else if (!strcmp(arg, "-bishrink"))
@@ -3725,11 +3715,9 @@ static int parse_atrous_options(int start, int nb, float coef[7],
 		else if (!strcmp(arg, "-anscombe"))
 			*anscombe = TRUE;
 		else if (g_str_has_prefix(arg, "-k=")) {
-			denoise->k = g_ascii_strtod(arg + 3, &end);
-			if (end == arg + 3) {
-				siril_log_message(_("Wrong parameters.\n"));
+			if (!number_in_range(arg + 3, arg, -MAX_ATROUS_VALUE, MAX_ATROUS_VALUE, &number))
 				return CMD_ARG_ERROR;
-			}
+			denoise->k = number;
 		} else if (arg[0] == '-' && arg[1] == 'f' && g_ascii_isdigit((guchar) arg[2])
 				&& arg[3] == '=') {
 			int idx = arg[2] - '1';
@@ -3737,11 +3725,9 @@ static int parse_atrous_options(int start, int nb, float coef[7],
 				siril_log_message(_("Wrong parameters.\n"));
 				return CMD_ARG_ERROR;
 			}
-			denoise->f[idx] = g_ascii_strtod(arg + 4, &end);
-			if (end == arg + 4) {
-				siril_log_message(_("Wrong parameters.\n"));
+			if (!number_in_range(arg + 4, arg, -MAX_ATROUS_VALUE, MAX_ATROUS_VALUE, &number))
 				return CMD_ARG_ERROR;
-			}
+			denoise->f[idx] = number;
 		} else if (allow_prefix && g_str_has_prefix(arg, "-prefix=")) {
 			char *value = arg + 8;
 			if (value[0] == '\0') {
