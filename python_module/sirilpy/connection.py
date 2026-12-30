@@ -3503,6 +3503,7 @@ class SirilInterface:
         if not self.is_sequence_loaded():
             raise NoSequenceError(_("Error in get_seq_frame_header(): no sequence is loaded"))
 
+        shm = None
         try:
             payload = struct.pack('!I', frame)
             # Request shared memory setup

@@ -9,6 +9,7 @@ siril-1.4.7
 * Fixed crash of seqsplit_cfa with the option -prefix=
 * Fixed the number of included images saved in the sequence file by setref when the new reference was excluded
 * Fixed sirilpy get_selection_stats() refusing areas that touch the right or bottom edge of the image
+* Fixed sirilpy get_seq_frame_header() hiding the reason of an error
 
 siril-1.4.6
 12/17/26
