@@ -292,3 +292,57 @@ Test(together, a_refused_edit_fails) {
 	g_free(edit);
 	g_free(before);
 }
+
+/* A mask that the file does not have is lost when it is opened, and saving works
+ * again without the step */
+Test(together, a_file_without_its_mask) {
+	run("set32bits");
+	run("load a.fit");
+	run("fmul 0.9");
+	run("mask_from_lum");
+	run("fmul 0.5 -mask");
+	run("save m -flis");
+	fitsfile *f = NULL;
+	int status = 0, n = 0;
+	cr_assert_eq(fits_open_diskfile(&f, "m.fit", READWRITE, &status), 0);
+	fits_get_num_hdus(f, &n, &status);
+	for (int i = 2; i <= n; i++) {
+		char ext[FLEN_VALUE] = "";
+		status = 0;
+		fits_movabs_hdu(f, i, NULL, &status);
+		fits_read_key(f, TSTRING, "EXTNAME", ext, NULL, &status);
+		if (!strcmp(ext, "NDE_MASK")) {
+			status = 0;
+			fits_delete_hdu(f, NULL, &status);
+			cr_assert_eq(status, 0);
+			break;
+		}
+	}
+	status = 0;
+	fits_close_file(f, &status);
+	cr_assert_eq(status, 0);
+	gchar *old, *now;
+	gsize old_size, now_size;
+	cr_assert(g_file_get_contents("m.fit", &old, &old_size, NULL));
+	run("load m.fit");
+	g_string_truncate(said, 0);
+	cr_assert_neq(processcommand("save m -flis", TRUE), 0);
+	cr_assert_not_null(strstr(said->str, "the mask that step"));
+	cr_assert(g_file_get_contents("m.fit", &now, &now_size, NULL));
+	cr_assert(old_size == now_size && !memcmp(old, now, old_size), "the old file was changed");
+	g_free(old);
+	g_free(now);
+	gint64 id = 0;
+	GPtrArray *a = nde_history_snapshot(NULL);
+	for (guint i = 0; i < a->len; i++) {
+		const nde_record *r = g_ptr_array_index(a, i);
+		if (!strcmp(r->op_id, "arith.fmul"))
+			id = r->record_id;
+	}
+	g_ptr_array_unref(a);
+	gchar *line = g_strdup_printf("flis_hist_delete %ld", (long)id);
+	run(line);
+	g_free(line);
+	run("save m -flis");
+	cr_assert_eq(count_hdus("m.fit", "NDE_MASK"), 0);
+}
