@@ -122,6 +122,8 @@ siril-1.5.0
 * Changed: photometric colour calibration of a group works with any solved layer, wherever it is on the canvas
 * Fixed the flis commands accepting values that are no numbers, too large or followed by other characters, ids that don't exist, arguments they don't know and empty names; save also refuses unknown arguments. Names of layers and groups that are too long for the file are refused instead of being cut
 * Fixed the CSV output of the flis list commands with quotes in a name, and flis_history not showing the tier C of Python steps
+* Added commands for what only the layers panel could do: flis_removelayer, flis_duplicate, flis_movelayer, flis_mergedown, flis_mergegroup, flis_removegroup, flis_movemask, flis_setmaskactive, and flis_canvas_rotate -layers to turn the layers with the canvas. flis_setname, flis_setopacity and flis_setvisible also take groups, and flis_hist_delete undoes a merge
+* Removing a group with its layers is refused if there is no other layer, instead of keeping one of them
 * Fixed images being saved with a history that cannot be edited, when a state it needs could not be stored on the disk
 * Fixed information about the selection, such as the FWHM, possibly not being updated any more after disabling the automatic region of interest
 * Fixed the rotation of an image having the wrong size after editing an earlier crop

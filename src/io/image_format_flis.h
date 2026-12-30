@@ -766,6 +766,14 @@ int flis_canvas_crop(const rectangle *area, gboolean crop_layers);
  */
 int flis_canvas_rotate_layers(double angle, gint64 *first, gint64 *last);
 
+/** The same, and the canvas gets the size of the turned one */
+int flis_canvas_rotate_with_layers(double angle, gint64 *first, gint64 *last);
+
+/** flis_layer_remove() and flis_layer_duplicate() for a request of the user:
+ *  with the step in the history, and refused where a history edit needs the layer */
+int flis_layer_remove_recorded(flis_layer_t *layer);
+flis_layer_t *flis_layer_duplicate_recorded(const flis_layer_t *src);
+
 /**
  * flis_canvas_couple_undo:
  *

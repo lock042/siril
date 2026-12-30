@@ -4469,7 +4469,6 @@ struct op_payload {
 	flis_blend_mode_t blend_v;
 	gfloat        float_v;
 	double        r, g, b;
-	gint          dup_item_id;   /* out: new layer id set by OP_LAYER_DUPLICATE */
 	GArray       *extra_ids;     /* multi-select: further layer item_ids the
 	                              * same PROPERTY op applies to (owned, may be
 	                              * NULL).  Only the property kinds honour it. */
@@ -4550,27 +4549,6 @@ static int op_hook(struct generic_layer_args *args) {
 	flis_layer_t *lay = is_group_op ? NULL : flis_layer_get_by_id(op->target_id);
 	flis_group_t *grp = is_group_op ? flis_group_get_by_id(op->target_id) : NULL;
 
-	/* Removing the layer an armed edit-history insertion belongs to would
-	 * silently discard the inserted work and free the saved pre-insertion
-	 * pixels with nowhere to restore them.  Only THIS layer is refused:
-	 * other structural ops, and removing an unrelated layer, append their
-	 * records past the insertion harmlessly (insert_qualifies_locked). */
-	gint ins_item = 0;
-	if (op->kind == OP_LAYER_REMOVE && lay
-	    && nde_history_insert_point_target(&ins_item)
-	    && (lay->item_id == ins_item
-	        || (lay->lmask_item_id && lay->lmask_item_id == ins_item)
-	        || (lay->pmask_item_id && lay->pmask_item_id == ins_item))) {
-		siril_log_error(_("This layer cannot be removed while a step is being "
-		                  "inserted into its edit history — finish or cancel "
-		                  "the insertion first\n"));
-		return 1;
-	}
-
-	/* Remove frees the layer, so snapshot its name before running the op. */
-	gchar *removed_name = (op->kind == OP_LAYER_REMOVE && lay && lay->layer_name)
-	                      ? g_strdup(lay->layer_name) : NULL;
-
 	int rc;
 	switch (op->kind) {
 		case OP_SET_VISIBLE:  rc = lay ? flis_layer_set_visible (lay, op->bool_v) : 1; break;
@@ -4590,7 +4568,7 @@ static int op_hook(struct generic_layer_args *args) {
 		case OP_GROUP_SET_NAME:    rc = grp ? flis_group_set_name(grp, op->str_v)    : 1; break;
 		case OP_GROUP_SET_BLEND:   rc = grp ? flis_group_set_blend_mode(grp, op->blend_v) : 1; break;
 		case OP_GROUP_SET_OPACITY: rc = grp ? flis_group_set_opacity(grp, op->float_v)   : 1; break;
-		case OP_LAYER_REMOVE: rc = lay ? flis_layer_remove(lay) : 1; break;
+		case OP_LAYER_REMOVE: rc = lay ? flis_layer_remove_recorded(lay) : 1; break;
 		case OP_LAYER_DUPLICATE: {
 			/* target_id 0 is the plain-image row: promote first, then
 			 * duplicate the base layer that promotion just made.  Same
@@ -4601,9 +4579,7 @@ static int op_hook(struct generic_layer_args *args) {
 				lay = flis_active_layer();
 			}
 			if (!lay) { rc = 1; break; }
-			flis_layer_t *dup = flis_layer_duplicate(lay);
-			op->dup_item_id = dup ? dup->item_id : 0;
-			rc = dup ? 0 : 1; break;
+			rc = flis_layer_duplicate_recorded(lay) ? 0 : 1; break;
 		}
 		case OP_LAYER_MOVE_UP:   rc = lay ? flis_layer_move_up(lay)   : 1; break;
 		case OP_LAYER_MOVE_DOWN: rc = lay ? flis_layer_move_down(lay) : 1; break;
@@ -4664,25 +4640,9 @@ static int op_hook(struct generic_layer_args *args) {
 					undo_tag_top_nde_record_range(first_rid, last_rid);
 				break;
 			}
-			case OP_LAYER_DUPLICATE: {
-				GString *kv = nde_kv_start();
-				nde_kv_add_str(kv, "name", "");
-				nde_kv_add_int(kv, "src_item", op->target_id);
-				nde_capture_structural("layer.duplicate", NDE_SCOPE_DOCUMENT,
-				                       op->dup_item_id, nde_kv_end(kv), _("Duplicate layer"));
-				break;
-			}
-			case OP_LAYER_REMOVE: {
-				GString *kv = nde_kv_start();
-				nde_kv_add_str(kv, "name", removed_name ? removed_name : "");
-				nde_capture_structural("layer.remove", NDE_SCOPE_DOCUMENT,
-				                       op->target_id, nde_kv_end(kv), _("Remove layer"));
-				break;
-			}
 			default: break;
 		}
 	}
-	g_free(removed_name);
 	return rc;
 }
 

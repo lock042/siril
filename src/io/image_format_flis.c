@@ -4665,9 +4665,10 @@ int flis_canvas_rotate(double angle) {
 
 /* One layer of flis_canvas_rotate_layers(), done with the hook of the rotation
  * of a single layer so that the history replays exactly this.  That rotation
- * is around the centre of the layer: the rest of the move goes in @moves. */
-static int rotate_layer_around(flis_layer_t *lay, double angle, double pivot_x,
-                               double pivot_y, GString *moves, gint64 *record) {
+ * is around the centre of the layer: the rest of the move goes in @moves.
+ * @pivot is at @to afterwards. */
+static int rotate_layer_around(flis_layer_t *lay, double angle, point pivot,
+                               point to, GString *moves, gint64 *record) {
     int ret = 1;
     fits *pix = calloc(1, sizeof(fits));
     struct rotation_args *op = new_rotation_args();
@@ -4685,8 +4686,8 @@ static int rotate_layer_around(flis_layer_t *lay, double angle, double pivot_x,
     op->clamp = TRUE;
     gint x = lay->position_x, y = lay->position_y;
     const double rad = angle * M_PI / 180.0;
-    const double dx = x + 0.5 * pix->rx - pivot_x;
-    const double dy = y + 0.5 * pix->ry - pivot_y;
+    const double dx = x + 0.5 * pix->rx - pivot.x;
+    const double dy = y + 0.5 * pix->ry - pivot.y;
     struct generic_img_args args = {
         .fit = pix, .user = op, .max_threads = com.max_thread,
         .layer_pos_x = &x, .layer_pos_y = &y, .layer_lmask = &lmask,
@@ -4694,8 +4695,8 @@ static int rotate_layer_around(flis_layer_t *lay, double angle, double pivot_x,
     if (rotation_image_hook(&args, pix, com.max_thread))
         goto end;
 
-    const gint new_x = (gint)lround(pivot_x + dx * cos(rad) - dy * sin(rad) - 0.5 * pix->rx);
-    const gint new_y = (gint)lround(pivot_y + dx * sin(rad) + dy * cos(rad) - 0.5 * pix->ry);
+    const gint new_x = (gint)lround(to.x + dx * cos(rad) - dy * sin(rad) - 0.5 * pix->rx);
+    const gint new_y = (gint)lround(to.y + dx * sin(rad) + dy * cos(rad) - 0.5 * pix->ry);
     nde_state pre = { .pix = pix, .pos_x = lay->position_x,
                       .pos_y = lay->position_y, .has_pos = TRUE };
     fits_swap_all_except_rwlock(lay->fit, pix);
@@ -4731,13 +4732,19 @@ end:
     return ret;
 }
 
-int flis_canvas_rotate_layers(double angle, gint64 *first, gint64 *last) {
+static int rotate_all_layers(double angle, gboolean turn_canvas, gint64 *first, gint64 *last) {
     *first = *last = 0;
     if (nde_history_edit_refuses_op(_("Rotating the canvas"))) return 1;
     if (flis_locks_refuse_op(NULL, _("Rotating the canvas"))) return 1;
     if (!is_current_image_flis() || !com.uniq || !com.uniq->layers) return 1;
-    const double pivot_x = 0.5 * flis_canvas_rx();
-    const double pivot_y = 0.5 * flis_canvas_ry();
+    const guint old_w = flis_canvas_rx(), old_h = flis_canvas_ry();
+    guint new_w = old_w, new_h = old_h;
+    if (turn_canvas) {   /* the size that flis_canvas_rotate() sets */
+        const double c = fabs(cos(angle * M_PI / 180.0)), s = fabs(sin(angle * M_PI / 180.0));
+        new_w = (guint)round(old_w * c + old_h * s);
+        new_h = (guint)round(old_w * s + old_h * c);
+    }
+    const point from = { 0.5 * old_w, 0.5 * old_h }, to = { 0.5 * new_w, 0.5 * new_h };
     const rectangle selection = com.selection;  /* changed by the hook */
     GString *moves = g_string_new(NULL);
     int ret = 0;
@@ -4745,18 +4752,30 @@ int flis_canvas_rotate_layers(double angle, gint64 *first, gint64 *last) {
         flis_layer_t *lay = (flis_layer_t *)l->data;
         if (!lay || !lay->fit) continue;
         gint64 id = 0;
-        ret = rotate_layer_around(lay, angle, pivot_x, pivot_y, moves, &id);
+        ret = rotate_layer_around(lay, angle, from, to, moves, &id);
         if (!*first)
             *first = id;
     }
     if (ret)
         siril_log_error(_("Canvas rotate: failed to rotate layer pixels.\n"));
     com.selection = selection;
+    if (turn_canvas && !ret) {
+        com.uniq->canvas_w = new_w;
+        com.uniq->canvas_h = new_h;
+    }
     *last = flis_moves_record("canvas.rotate", moves, _("Rotate canvas"));
     if (!*first)
         *first = *last;
     gui_iface.flis_invalidate_composite();
     return ret;
+}
+
+int flis_canvas_rotate_layers(double angle, gint64 *first, gint64 *last) {
+    return rotate_all_layers(angle, FALSE, first, last);
+}
+
+int flis_canvas_rotate_with_layers(double angle, gint64 *first, gint64 *last) {
+    return rotate_all_layers(angle, TRUE, first, last);
 }
 
 static int flis_canvas_mirror_axis(gboolean vertical, gboolean horizontal) {
@@ -5096,21 +5115,24 @@ int flis_group_remove(flis_group_t *group) {
 
 int flis_group_delete_with_layers(flis_group_t *group) {
     if (!com.uniq || !group) return 1;
+    if (nde_history_edit_refuses_op(_("Removing a group"))) return 1;
     if (flis_group_lock_refuses_op(group, _("Removing a group"))) return 1;
+    gint outside = 0;
+    for (GSList *l = com.uniq->layers; l; l = l->next)
+        outside += ((flis_layer_t *)l->data)->group_id != group->item_id;
+    if (!outside) {
+        siril_log_error(_("FLIS: cannot remove group '%s' with its layers, there is no other layer\n"),
+                        group->name ? group->name : "?");
+        return 1;
+    }
     /* Collect members first (flis_layer_remove modifies the list) */
     GSList *members = flis_group_get_layers(group);
     int err = 0;
     for (GSList *m = members; m; m = m->next) {
         flis_layer_t *lay = (flis_layer_t *)m->data;
         lay->group_id = 0;  /* unassign before removal so flis_layer_remove works */
-        if (flis_layer_count() > 1) {
-            flis_undo_purge_layer(lay->item_id);
-            if (flis_layer_remove(lay)) err = 1;
-        } else {
-            siril_log_warning(
-                _("FLIS: cannot delete last layer — keeping it\n"));
-            err = 1;
-        }
+        flis_undo_purge_layer(lay->item_id);
+        if (flis_layer_remove(lay)) err = 1;
     }
     g_slist_free(members);
     /* Remove the group itself */
@@ -6602,6 +6624,49 @@ int flis_flatten_all(void) {
 int flis_flatten_hook(struct generic_layer_args *args) {
     (void)args;
     return flis_flatten_all();
+}
+
+int flis_layer_remove_recorded(flis_layer_t *layer) {
+    if (!layer) return 1;
+    /* Removing the layer an armed edit-history insertion belongs to would
+     * silently discard the inserted work and free the saved pre-insertion
+     * pixels with nowhere to restore them.  Only THIS layer is refused:
+     * other structural ops, and removing an unrelated layer, append their
+     * records past the insertion harmlessly (insert_qualifies_locked). */
+    gint ins_item = 0;
+    if (nde_history_insert_point_target(&ins_item)
+        && (layer->item_id == ins_item
+            || (layer->lmask_item_id && layer->lmask_item_id == ins_item)
+            || (layer->pmask_item_id && layer->pmask_item_id == ins_item))) {
+        siril_log_error(_("This layer cannot be removed while a step is being "
+                          "inserted into its edit history — finish or cancel "
+                          "the insertion first\n"));
+        return 1;
+    }
+    /* Remove frees the layer, so snapshot its name before */
+    const gint id = layer->item_id;
+    gchar *name = g_strdup(layer->layer_name ? layer->layer_name : "");
+    const int rc = flis_layer_remove(layer);
+    if (!rc) {
+        GString *kv = nde_kv_start();
+        nde_kv_add_str(kv, "name", name);
+        nde_capture_structural("layer.remove", NDE_SCOPE_DOCUMENT, id,
+                               nde_kv_end(kv), _("Remove layer"));
+    }
+    g_free(name);
+    return rc;
+}
+
+flis_layer_t *flis_layer_duplicate_recorded(const flis_layer_t *src) {
+    flis_layer_t *dup = flis_layer_duplicate(src);
+    if (dup) {
+        GString *kv = nde_kv_start();
+        nde_kv_add_str(kv, "name", "");
+        nde_kv_add_int(kv, "src_item", src->item_id);
+        nde_capture_structural("layer.duplicate", NDE_SCOPE_DOCUMENT, dup->item_id,
+                               nde_kv_end(kv), _("Duplicate layer"));
+    }
+    return dup;
 }
 
 flis_layer_t *flis_layer_duplicate(const flis_layer_t *src) {

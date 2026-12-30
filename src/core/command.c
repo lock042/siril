@@ -99,6 +99,7 @@
 #include "core/command.h"
 #include "core/command_line_processor.h"
 #include "core/command_list.h"
+#include "core/nde/nde_composite.h"
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_replay.h"
@@ -18018,6 +18019,19 @@ int process_flis_hist_move(int nb) {
 	return CMD_OK;
 }
 
+static gboolean flis_record_is_composite(gint64 record_id) {
+	GPtrArray *snap = nde_history_snapshot(NULL);
+	gboolean composite = FALSE;
+	for (guint i = 0; snap && i < snap->len; i++) {
+		const nde_record *r = g_ptr_array_index(snap, i);
+		if (r->record_id == record_id)
+			composite = nde_composite_is_op(r->op_id);
+	}
+	if (snap)
+		g_ptr_array_unref(snap);
+	return composite;
+}
+
 int process_flis_hist_delete(int nb) {
 	if (flis_refuse_more_args(nb, 1)) return CMD_ARG_ERROR;
 	if (nb < 2) {
@@ -18032,6 +18046,23 @@ int process_flis_hist_delete(int nb) {
 	if (processing_is_reserved_for_python()) {
 		siril_log_error(_("The processing thread is reserved by a Python script; try again later\n"));
 		return CMD_GENERIC_ERROR;
+	}
+	/* A merge or flatten is undone: the layers come back, and the steps that
+	 * were done on the result go.  The panel asks, a command says so. */
+	if (flis_record_is_composite(record_id)) {
+		guint n_layers = 0, n_discarded = 0;
+		gchar *err = NULL;
+		gchar *steps = nde_composite_undo_describe(record_id, &n_layers, &n_discarded, &err);
+		if (!steps) {
+			siril_log_error(_("This step cannot be undone: %s\n"), err ? err : "?");
+			g_free(err);
+			return CMD_GENERIC_ERROR;
+		}
+		siril_log_message(_("Undoing the merge restores %u layers and discards these steps:\n%s"),
+		                  n_layers, steps);
+		g_free(steps);
+		g_free(err);
+		return nde_composite_undo_start(record_id) ? CMD_OK : CMD_GENERIC_ERROR;
 	}
 	if (!nde_delete_start(record_id))
 		return CMD_GENERIC_ERROR;
@@ -18467,20 +18498,41 @@ static int flis_prop_cmd_finish(const flis_layer_t *target, int rc,
 	return CMD_OK;
 }
 
+/* The same for a group.  No group-props undo record type exists, and the panel
+ * captures no provenance for group properties either (op_hook in flis_gui.c
+ * excludes them deliberately).  Match that rather than invent a second answer
+ * for the same operation. */
+static int flis_group_cmd_finish(int rc) {
+	if (rc)
+		return CMD_GENERIC_ERROR;
+	if (!com.script)
+		siril_log_message(_("Note: group property changes cannot be undone yet\n"));
+	notify_gfit_data_modified();
+	gui_iface.redraw_image(REDRAW_ALL);
+	return CMD_OK;
+}
+
 int process_flis_setname(int nb) {
 	if (flis_refuse_more_args(nb, 2)) return CMD_ARG_ERROR;
 	if (nb < 3) {
-		siril_log_error(_("Usage: flis_setname <id|\"name\"> \"<new name>\"\n"));
+		siril_log_error(_("Usage: flis_setname <layer-or-group-id|\"name\"> \"<new name>\"\n"));
 		return CMD_WRONG_N_ARG;
 	}
-	flis_layer_t *target = resolve_layer_arg(word[1]);
-	if (!target) return CMD_ARG_ERROR;
+	flis_layer_t *target = NULL;
+	flis_group_t *group = NULL;
+	if (!resolve_layer_or_group_arg(word[1], "flis_setname", &target, &group))
+		return CMD_ARG_ERROR;
 	/* Strip surrounding quotes on the new name if present. */
 	gchar *name = g_strdup(word[2]);
 	size_t len = strlen(name);
 	if (len >= 2 && name[0] == '"' && name[len-1] == '"') {
 		name[len-1] = '\0';
 		memmove(name, name + 1, len - 1);
+	}
+	if (group) {
+		const int ret = flis_group_set_name(group, name);
+		g_free(name);
+		return flis_group_cmd_finish(ret);
 	}
 	flis_layer_props_t pre;
 	flis_layer_capture_props(target, &pre);
@@ -18504,19 +18556,8 @@ int process_flis_setblend(int nb) {
 		siril_log_error(_("flis_setblend: unknown blend mode '%s'\n"), word[2]);
 		return CMD_ARG_ERROR;
 	}
-	if (group) {
-		/* No group-props undo record type exists, and the panel captures no
-		 * provenance for group properties either (dispatch_op in flis_gui.c
-		 * excludes them deliberately).  Match that rather than invent a
-		 * second answer for the same operation. */
-		if (flis_group_set_blend_mode(group, mode))
-			return CMD_GENERIC_ERROR;
-		if (!com.script)
-			siril_log_message(_("Note: group property changes cannot be undone yet\n"));
-		notify_gfit_data_modified();
-		gui_iface.redraw_image(REDRAW_ALL);
-		return CMD_OK;
-	}
+	if (group)
+		return flis_group_cmd_finish(flis_group_set_blend_mode(group, mode));
 	if (mode == FLIS_BLEND_PASS_THROUGH) {
 		/* "Members composite directly at natural z-order" is a statement about
 		 * a group's contents; a layer has none. */
@@ -18541,16 +18582,20 @@ int process_flis_setblend(int nb) {
 int process_flis_setopacity(int nb) {
 	if (flis_refuse_more_args(nb, 2)) return CMD_ARG_ERROR;
 	if (nb < 3) {
-		siril_log_error(_("Usage: flis_setopacity <id|\"name\"> <0.0-1.0>\n"));
+		siril_log_error(_("Usage: flis_setopacity <layer-or-group-id|\"name\"> <0.0-1.0>\n"));
 		return CMD_WRONG_N_ARG;
 	}
-	flis_layer_t *target = resolve_layer_arg(word[1]);
-	if (!target) return CMD_ARG_ERROR;
+	flis_layer_t *target = NULL;
+	flis_group_t *group = NULL;
+	if (!resolve_layer_or_group_arg(word[1], "flis_setopacity", &target, &group))
+		return CMD_ARG_ERROR;
 	double v;
 	if (!parse_double_arg(word[2], 0., 1., &v)) {
 		siril_log_error(_("flis_setopacity: opacity must be a float in [0.0, 1.0]\n"));
 		return CMD_ARG_ERROR;
 	}
+	if (group)
+		return flis_group_cmd_finish(flis_group_set_opacity(group, (gfloat)v));
 	flis_layer_props_t pre;
 	flis_layer_capture_props(target, &pre);
 	int rc = flis_prop_cmd_finish(target,
@@ -18567,16 +18612,20 @@ int process_flis_setopacity(int nb) {
 int process_flis_setvisible(int nb) {
 	if (flis_refuse_more_args(nb, 2)) return CMD_ARG_ERROR;
 	if (nb < 3) {
-		siril_log_error(_("Usage: flis_setvisible <id|\"name\"> <on|off>\n"));
+		siril_log_error(_("Usage: flis_setvisible <layer-or-group-id|\"name\"> <on|off>\n"));
 		return CMD_WRONG_N_ARG;
 	}
-	flis_layer_t *target = resolve_layer_arg(word[1]);
-	if (!target) return CMD_ARG_ERROR;
+	flis_layer_t *target = NULL;
+	flis_group_t *group = NULL;
+	if (!resolve_layer_or_group_arg(word[1], "flis_setvisible", &target, &group))
+		return CMD_ARG_ERROR;
 	int b = parse_bool_arg(word[2]);
 	if (b < 0) {
 		siril_log_error(_("flis_setvisible: expected on/off/true/false/1/0\n"));
 		return CMD_ARG_ERROR;
 	}
+	if (group)
+		return flis_group_cmd_finish(flis_group_set_visible(group, b));
 	flis_layer_props_t pre;
 	flis_layer_capture_props(target, &pre);
 	int rc = flis_prop_cmd_finish(target,
@@ -18658,6 +18707,178 @@ int process_flis_settint(int nb) {
 		                       target->item_id, nde_kv_end(kv), _("Set tint"));
 	}
 	return rc;
+}
+
+/* -----------------------------------------------------------------
+ * The actions of the layers panel on whole layers, groups and masks.
+ * Like the panel they run in the layer worker and call the same
+ * functions, which check locked layers and record the step.
+ * ----------------------------------------------------------------- */
+
+static int removelayer_hook(struct generic_layer_args *args) {
+	flis_layer_t *lay = flis_layer_get_by_id(args->invalidate_item_id);
+	if (!lay || flis_layer_remove_recorded(lay))
+		return 1;
+	flis_undo_purge_layer(args->invalidate_item_id);
+	return 0;
+}
+
+static int duplicate_hook(struct generic_layer_args *args) {
+	flis_layer_t *lay = flis_layer_get_by_id(args->invalidate_item_id);
+	return lay && flis_layer_duplicate_recorded(lay) ? 0 : 1;
+}
+
+static int mergedown_hook(struct generic_layer_args *args) {
+	return flis_merge_down_layer(flis_layer_get_by_id(args->invalidate_item_id));
+}
+
+static int mergegroup_hook(struct generic_layer_args *args) {
+	return flis_merge_group(flis_group_get_by_id(args->invalidate_item_id));
+}
+
+static int removegroup_hook(struct generic_layer_args *args) {
+	return flis_group_remove(flis_group_get_by_id(args->invalidate_item_id));
+}
+
+static int removegroup_layers_hook(struct generic_layer_args *args) {
+	return flis_group_delete_with_layers(flis_group_get_by_id(args->invalidate_item_id));
+}
+
+/* Takes @user */
+static int start_flis_layer_job(int (*hook)(struct generic_layer_args *), gint item_id,
+                                int invalidate_flags, gpointer user) {
+	struct generic_layer_args *args = calloc(1, sizeof(*args));
+	if (!args) {
+		if (user) (*(destructor *)user)(user);
+		return CMD_ALLOC_ERROR;
+	}
+	args->layer_hook         = hook;
+	args->user               = user;
+	args->description        = g_strdup(word[0]);
+	args->command            = TRUE;
+	args->invalidate_flags   = invalidate_flags;
+	args->invalidate_item_id = item_id;
+	if (!start_in_new_thread(generic_layer_worker, args)) {
+		free_generic_layer_args(args);
+		return CMD_GENERIC_ERROR;
+	}
+	return CMD_OK | CMD_NOTIFY_GFIT_MODIFIED;
+}
+
+/* flis_removelayer <id|"name"> */
+int process_flis_removelayer(int nb) {
+	if (flis_refuse_more_args(nb, 1)) return CMD_ARG_ERROR;
+	flis_layer_t *lay = resolve_layer_arg(word[1]);
+	return lay ? start_flis_layer_job(removelayer_hook, lay->item_id, FLIS_INV_ALL, NULL) : CMD_ARG_ERROR;
+}
+
+/* flis_duplicate <id|"name"> */
+int process_flis_duplicate(int nb) {
+	if (flis_refuse_more_args(nb, 1)) return CMD_ARG_ERROR;
+	flis_layer_t *lay = resolve_layer_arg(word[1]);
+	return lay ? start_flis_layer_job(duplicate_hook, lay->item_id, FLIS_INV_ALL, NULL) : CMD_ARG_ERROR;
+}
+
+/* flis_mergedown <id|"name"> */
+int process_flis_mergedown(int nb) {
+	if (flis_refuse_more_args(nb, 1)) return CMD_ARG_ERROR;
+	flis_layer_t *lay = resolve_layer_arg(word[1]);
+	return lay ? start_flis_layer_job(mergedown_hook, lay->item_id, FLIS_INV_ALL, NULL) : CMD_ARG_ERROR;
+}
+
+/* flis_mergegroup <gid|"name"> */
+int process_flis_mergegroup(int nb) {
+	if (flis_refuse_more_args(nb, 1)) return CMD_ARG_ERROR;
+	flis_group_t *grp = resolve_group_arg(word[1]);
+	return grp ? start_flis_layer_job(mergegroup_hook, grp->item_id, FLIS_INV_ALL, NULL) : CMD_ARG_ERROR;
+}
+
+/* flis_removegroup <gid|"name"> [-layers] */
+int process_flis_removegroup(int nb) {
+	const gboolean with_layers = nb > 2 && !g_strcmp0(word[2], "-layers");
+	if (flis_refuse_more_args(nb, with_layers ? 2 : 1)) return CMD_ARG_ERROR;
+	flis_group_t *grp = resolve_group_arg(word[1]);
+	return grp ? start_flis_layer_job(with_layers ? removegroup_layers_hook : removegroup_hook,
+	                                  grp->item_id, FLIS_INV_ALL, NULL) : CMD_ARG_ERROR;
+}
+
+/* flis_movelayer <id|"name"> { -above=<id|"name"> | -below=<id|"name"> | -top | -bottom } */
+int process_flis_movelayer(int nb) {
+	if (flis_refuse_more_args(nb, 2)) return CMD_ARG_ERROR;
+	flis_layer_t *lay = resolve_layer_arg(word[1]);
+	if (!lay) return CMD_ARG_ERROR;
+	flis_layer_t *next = NULL;
+	const gboolean top = !strcmp(word[2], "-top"), bottom = !strcmp(word[2], "-bottom");
+	const gboolean above = g_str_has_prefix(word[2], "-above=");
+	if (top || bottom) {   /* next to the last or first of the others, outside of any group */
+		for (GSList *l = com.uniq->layers; l; l = l->next) {
+			if (l->data != lay && (top || !next))
+				next = l->data;
+		}
+		if (!next) {
+			siril_log_error(_("flis_movelayer: there is no other layer\n"));
+			return CMD_GENERIC_ERROR;
+		}
+	} else if (above || g_str_has_prefix(word[2], "-below=")) {
+		next = resolve_layer_arg(strip_optval_quotes(word[2] + 7));
+		if (!next) return CMD_ARG_ERROR;
+		if (next == lay) {
+			siril_log_error(_("flis_movelayer: a layer cannot be moved next to itself\n"));
+			return CMD_ARG_ERROR;
+		}
+	} else {
+		siril_log_error(_("flis_movelayer: unknown argument '%s'\n"), word[2]);
+		return CMD_ARG_ERROR;
+	}
+	struct flis_reorder_args *payload = calloc(1, sizeof(*payload));
+	if (!payload) return CMD_ALLOC_ERROR;
+	payload->destroy_fn    = flis_reorder_args_free;
+	payload->target_id     = next->item_id;
+	payload->place_above   = top || above;
+	payload->force_ungroup = top || bottom;
+	return start_flis_layer_job(flis_reorder_hook, lay->item_id, FLIS_INV_STACK, payload);
+}
+
+/* flis_movemask <from> <to> */
+int process_flis_movemask(int nb) {
+	if (flis_refuse_more_args(nb, 2)) return CMD_ARG_ERROR;
+	flis_layer_t *from = resolve_layer_arg(word[1]);
+	flis_layer_t *to = from ? resolve_layer_arg(word[2]) : NULL;
+	if (!to) return CMD_ARG_ERROR;
+	if (from == to || !from->lmask || from->lmask->w != (size_t)to->fit->rx
+			|| from->lmask->h != (size_t)to->fit->ry) {
+		siril_log_error(from == to ? _("flis_movemask: two different layers are needed\n")
+			: !from->lmask ? _("flis_movemask: the first layer has no layer mask\n")
+			: _("flis_movemask: the mask does not have the size of the second layer\n"));
+		return CMD_ARG_ERROR;
+	}
+	struct flis_movemask_args *payload = calloc(1, sizeof(*payload));
+	if (!payload) return CMD_ALLOC_ERROR;
+	payload->destroy_fn  = flis_movemask_args_free;
+	payload->to_layer_id = to->item_id;
+	return start_flis_layer_job(flis_movemask_hook, from->item_id, FLIS_INV_ALL, payload);
+}
+
+/* flis_setmaskactive <id|"name"> <on|off> */
+int process_flis_setmaskactive(int nb) {
+	if (flis_refuse_more_args(nb, 2)) return CMD_ARG_ERROR;
+	flis_layer_t *target = resolve_layer_arg(word[1]);
+	if (!target) return CMD_ARG_ERROR;
+	const int b = parse_bool_arg(word[2]);
+	if (b < 0) {
+		siril_log_error(_("flis_setmaskactive: expected on/off/true/false/1/0\n"));
+		return CMD_ARG_ERROR;
+	}
+	if (!target->lmask) {
+		siril_log_error(_("flis_setmaskactive: the layer has no layer mask\n"));
+		return CMD_GENERIC_ERROR;
+	}
+	if (flis_lock_refuses_op(target, _("Switching the layer mask"))) return CMD_GENERIC_ERROR;
+	flis_layer_props_t pre;
+	flis_layer_capture_props(target, &pre);
+	target->lmask_active = b;
+	flis_layer_touch_modified(target);
+	return flis_prop_cmd_finish(target, 0, &pre, "flis_setmaskactive");
 }
 
 int process_flis_group_info(int nb) {
@@ -19018,13 +19239,14 @@ int process_flis_canvas_crop(int nb) {
 }
 
 int process_flis_canvas_rotate(int nb) {
-	if (flis_refuse_more_args(nb, 1)) return CMD_ARG_ERROR;
+	const gboolean with_layers = nb > 2 && !g_strcmp0(word[2], "-layers");
+	if (flis_refuse_more_args(nb, with_layers ? 2 : 1)) return CMD_ARG_ERROR;
 	if (!is_current_image_flis()) {
 		siril_log_error(_("flis_canvas_rotate: requires a FLIS image\n"));
 		return CMD_GENERIC_ERROR;
 	}
 	if (nb < 2) {
-		siril_log_error(_("Usage: flis_canvas_rotate <angle-degrees>\n"));
+		siril_log_error(_("Usage: flis_canvas_rotate <angle-degrees> [-layers]\n"));
 		return CMD_WRONG_N_ARG;
 	}
 	double angle;
@@ -19032,15 +19254,25 @@ int process_flis_canvas_rotate(int nb) {
 		siril_log_error(_("flis_canvas_rotate: angle must be a number\n"));
 		return CMD_ARG_ERROR;
 	}
+	if (flis_locks_refuse_op(NULL, _("Rotating the canvas"))) return CMD_GENERIC_ERROR;
 	/* M-F12: direct mutation on the calling thread — writer lock over
 	 * the undo snapshot and the canvas op together. */
 	flis_stack_writer_lock();
-	int undo_ret = undo_save_flis_multi_layer_props(com.uniq->layers, _("Rotate canvas"));
+	int undo_ret = with_layers
+		? undo_save_flis_multi_layer(com.uniq->layers, _("Rotate canvas"))
+		: undo_save_flis_multi_layer_props(com.uniq->layers, _("Rotate canvas"));
 	if (undo_ret) {
 		siril_log_warning(_("flis_canvas_rotate: could not save undo state\n"));
 	}
-	int canvas_ret = flis_canvas_rotate(angle);
-	if (!canvas_ret && !undo_ret) flis_canvas_couple_undo();
+	int canvas_ret;
+	if (with_layers) {   /* counter-clockwise in the command */
+		gint64 first = 0, last = 0;
+		canvas_ret = flis_canvas_rotate_with_layers(-angle, &first, &last);
+		if (!undo_ret) undo_tag_top_nde_record_range(first, last);
+	} else {
+		canvas_ret = flis_canvas_rotate(angle);
+		if (!canvas_ret && !undo_ret) flis_canvas_couple_undo();
+	}
 	flis_stack_writer_unlock();
 	if (canvas_ret) return CMD_GENERIC_ERROR;
 	gui_iface.flis_invalidate_composite();
