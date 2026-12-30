@@ -5893,7 +5893,7 @@ int process_set(int nb) {
 		}
 		else {
 			if (g_str_has_prefix(input, "-import=")) {
-				char *filename = g_shell_unquote(input + 8, NULL);
+				char *filename = g_strdup(input + 8);
 				if (!filename || filename[0] == '\0') {
 					siril_log_error(_("Missing argument to %s, aborting.\n"), input);
 					return CMD_ARG_ERROR;
@@ -12932,7 +12932,7 @@ struct preprocessing_data *parse_calibrate_args(int nb, sequence *seq) {
 	/* checking for options */
 	for (int i = 2; i < nb; i++) {
 		if (g_str_has_prefix(word[i], "-bias=")) {
-			gchar *expression = g_shell_unquote(word[i] + 6, NULL);
+			gchar *expression = g_strdup(word[i] + 6);
 			if (expression && expression[0] == '=') {
 				// parsing offset level
 				int offsetlevel = evaluateoffsetlevel(expression + 1, &reffit);
@@ -15063,9 +15063,9 @@ int process_start_ls(int nb) {
 		if (!word[i])
 			continue;
 		if (g_str_has_prefix(word[i], "-dark="))
-			dark_file = g_shell_unquote(word[i] + 6, NULL);
+			dark_file = g_strdup(word[i] + 6);
 		else if (g_str_has_prefix(word[i], "-flat="))
-			flat_file = g_shell_unquote(word[i] + 6, NULL);
+			flat_file = g_strdup(word[i] + 6);
 		else if (!strcmp(word[i], "-gradient_removal")) {
 			//remove_gradient = TRUE;
 			siril_log_message("gradient removal in live stacking is not yet implemented\n");

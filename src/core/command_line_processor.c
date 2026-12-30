@@ -132,8 +132,7 @@ void parse_line(char *myline, int len, int *nb) {
 			 * following '=' inside a word opens string mode, so the
 			 * quoted value (spaces included) stays in one word.  Both
 			 * quotes remain in the word, which ends at the next blank:
-			 * it is for the option parsers to remove them, for example
-			 * with g_shell_unquote(), which needs the pair. */
+			 * unquote_option_values() removes them. */
 			else if (string_starter == '\0'
 					&& (myline[i] == '"' || myline[i] == '\'')
 					&& myline[i - 1] == '=') {
@@ -155,6 +154,24 @@ void remove_trailing_cr(char *str) {
 	int length = strlen(str);
 	if (str[length - 1] == '\r')
 		str[length - 1] = '\0';
+}
+
+/* -opt="value" is the same as -opt=value.  parse_line() keeps the quotes that are
+ * inside of a word; the commands expect the value without them. */
+static void unquote_option_values(int nb) {
+	const gboolean is_set = !g_ascii_strcasecmp(word[0], "set");
+	for (int i = 1; i < nb && word[i]; i++) {
+		if (word[i][0] != '-' && !is_set)
+			continue;
+		for (char *c = strchr(word[i], '='); c && *c; c++) {
+			char *end;
+			if (*c != '=' || (c[1] != '"' && c[1] != '\'') || !(end = strchr(c + 2, c[1])))
+				continue;
+			memmove(end, end + 1, strlen(end));
+			memmove(c + 1, c + 2, strlen(c + 1));
+			c = end - 2;	/* the last character of the value, or the = */
+		}
+	}
 }
 
 static gboolean flis_command_changes_document(const char *name) {
@@ -278,6 +295,8 @@ int execute_command(int wordnb) {
 		siril_log_warning(_("The selection is not in the current image, removing it\n"));
 		gui_iface.delete_selection();
 	}
+
+	unquote_option_values(wordnb);
 
 	// process the command
 	siril_log_warning(_("Running command: %s\n"), word[0]);
