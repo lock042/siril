@@ -301,7 +301,7 @@ siril-1.5.0
 * Fixed a crash with layered files of other programs that have very long METADATA, and shorter ones being cut
 * Fixed FITS files being saved incompletely without an error, and replacing the old file, if the disk was full at the very end
 * An unknown option of the save command gives a warning, and the image is saved
-* flis_replay_check says when the lossy compression of the file is the likely reason for a difference
+* flis_replay_check gives a warning, not an error, if the image differs from its history and was opened from a file with lossy compression
 * Operations that use the file of another image are recorded faster
 * Python: undo() and redo() are refused while another script has locked the image
 * Fixed 8-bit images becoming white with imul when the 16-bit format is forced, and bg failing if a channel is black

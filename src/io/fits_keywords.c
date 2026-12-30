@@ -1218,7 +1218,7 @@ static gboolean is_flis_file_keyword(const char *keyname, gboolean is_flis_item,
 	static const char *names[] = { "FLIS", "FLISVER", "FLISIMPL", "FLISNDE", "FLISICC", "FLISTHMB",
 		"FLISSIZX", "FLISSIZY", "FLISCORE", "FLISBLND", "FLISLMSK", "FLISGRP", "FLISEFF", "FLISEXT",
 		"FLIS_ID", "FLIS_TYPE", "FLIS_POSX", "FLIS_POSY",
-		"FLIS_OBPX" };
+		"FLIS_OBPX", "FLISLOSS" };
 	static const char *canvas_names[] = { "CANVASW", "CANVASH", "CANVASBG" };
 	static const char *item_names[] = { "EXTNAME", "PIXHASH", "PIXXH64", "MASK_ACT", "RECORD_ID" };
 	for (int i = 0; i < G_N_ELEMENTS(names); i++)

@@ -353,11 +353,12 @@ struct flis_kept {
     GHashTable *mask_meta;  /* METADATA of the masks, by their ITEM_ID */
     GString    *lost;       /* names of what is missing, or NULL */
     gchar      *lost_from;  /* and the file it is missing in */
-    gboolean    lossy;      /* the pixels of a layer or mask were compressed with loss */
+    GHashTable *lossy;      /* ITEM_IDs of the layers whose pixels were compressed with loss */
 };
 
-gboolean flis_pixels_were_lossy(void) {
-    return com.uniq && com.uniq->flis_kept && com.uniq->flis_kept->lossy;
+gboolean flis_layer_was_lossy(int item_id) {
+    return com.uniq && com.uniq->flis_kept
+        && g_hash_table_contains(com.uniq->flis_kept->lossy, GINT_TO_POINTER(item_id));
 }
 
 static void kept_free(struct flis_kept *kept) {
@@ -369,6 +370,7 @@ static void kept_free(struct flis_kept *kept) {
         g_free(g_array_index(kept->rows, flis_meta_row_t, i).metadata);
     g_array_free(kept->rows, TRUE);
     g_hash_table_destroy(kept->mask_meta);
+    g_hash_table_destroy(kept->lossy);
     if (kept->lost)
         g_string_free(kept->lost, TRUE);
     g_free(kept->lost_from);
@@ -379,6 +381,7 @@ static struct flis_kept *kept_new(void) {
     struct flis_kept *kept = g_new0(struct flis_kept, 1);
     kept->rows = g_array_new(FALSE, FALSE, sizeof(flis_meta_row_t));
     kept->mask_meta = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
+    kept->lossy = g_hash_table_new(g_direct_hash, g_direct_equal);
     return kept;
 }
 
@@ -1124,6 +1127,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
  */
 #define KEY_PIXEL_HASH     "PIXXH64"
 #define KEY_PIXEL_HASH_OLD "PIXHASH"
+#define KEY_LOSSY          "FLISLOSS"
 
 static gchar *flis_pixel_hash(const fits *f) {
     guint64 v;
@@ -1231,6 +1235,9 @@ static int write_layer_hdu(fitsfile *fptr, flis_layer_t *layer, const GSList *ca
     fits_write_key(fptr, TSTRING, "FLIS_TYPE", FLIS_TYPE_LAYER, "FLIS HDU type",         &status);
     /* the image may come with an EXTNAME of its own */
     fits_update_key(fptr, TSTRING, "EXTNAME",  (void *)name,    "Extension name",        &status);
+    int lossy = flis_layer_was_lossy(flis_id);
+    if (lossy)    /* the compression of this file, if any, is found by its own keywords */
+        fits_write_key(fptr, TLOGICAL, KEY_LOSSY, &lossy, "Pixels are from a lossy compression", &status);
 
     if (status) { report_fits_error(status); return 1; }
     return 0;
@@ -1566,6 +1573,48 @@ static fitsfile *pixel_reader(pixel_readers *readers, fitsfile *fptr, int *statu
     }
     fits_movabs_hdu(readers->by_kind[kind], hdu, NULL, status);
     return *status ? NULL : readers->by_kind[kind];
+}
+
+/* Whether a compression can have changed the pixels of the image in HDU @hdu: that of
+ * this file, or of one from which the layer came before (KEY_LOSSY).  Integers
+ * change only with a scale of Hcompress, floats also by the quantization. */
+static gboolean read_is_lossy(fitsfile *fptr, int hdu) {
+    int status = 0, col, bitpix = 0;
+    char method[FLEN_VALUE] = { 0 }, name[FLEN_VALUE];
+    fits_movabs_hdu(fptr, hdu, NULL, &status);
+    if (status)
+        return FALSE;
+    int lossy = 0;
+    if (!fits_read_key(fptr, TLOGICAL, KEY_LOSSY, &lossy, NULL, &status) && lossy)
+        return TRUE;
+    status = 0;
+    if (!fits_is_compressed_image(fptr, &status))
+        return FALSE;
+    fits_get_img_type(fptr, &bitpix, &status);
+    if (bitpix < 0 && !fits_get_colnum(fptr, CASEINSEN, "ZSCALE", &col, &status))
+        return TRUE;
+    status = 0;
+    fits_read_key(fptr, TSTRING, "ZCMPTYPE", method, NULL, &status);
+    if (status || strcmp(method, "HCOMPRESS_1"))
+        return FALSE;
+    for (int i = 1; !status; i++) {
+        double scale = 0.;
+        char key[FLEN_KEYWORD];
+        g_snprintf(key, sizeof(key), "ZNAME%d", i);
+        if (!fits_read_key(fptr, TSTRING, key, name, NULL, &status) && !strcmp(name, "SCALE")) {
+            g_snprintf(key, sizeof(key), "ZVAL%d", i);
+            fits_read_key(fptr, TDOUBLE, key, &scale, NULL, &status);
+            return scale != 0.;
+        }
+    }
+    return FALSE;
+}
+
+static gboolean hdu_is_lossy(fitsfile *fptr, int hdu) {
+    fits_write_errmark();    /* a column or keyword that is not there is no error to report */
+    const gboolean lossy = read_is_lossy(fptr, hdu);
+    fits_clear_errmark();
+    return lossy;
 }
 
 static void pixel_readers_close(pixel_readers *readers) {
@@ -4100,6 +4149,8 @@ int load_flis(const gchar *filename) {
         flis_layer_t *layer = flis_layer_new(f, row->layer_name);
         if (!layer) { clearfits(f); free(f); continue; }
 
+        if (hdu_is_lossy(fptr, row->hdu_index))
+            g_hash_table_add(kept->lossy, GINT_TO_POINTER(row->item_id));
         layer->item_id     = row->item_id;
         layer->layer_order = row->layer_order;
         layer->blend_mode  = str_to_blend_mode(row->blend_mode);
@@ -4294,7 +4345,6 @@ int load_flis(const gchar *filename) {
     for (long r = 0; r < nrows; r++)
         g_free(meta_rows[r].metadata);
     free(meta_rows);
-    kept->lossy = readers.by_kind[PIXELS_QUANTISED] != NULL;
     pixel_readers_close(&readers);
     fits_close_file(fptr, &status);
 

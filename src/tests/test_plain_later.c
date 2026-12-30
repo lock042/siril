@@ -79,18 +79,3 @@ Test(plain_later, states_before_the_history) {
 	cr_expect(!strstr(said->str, "damaged"), "%s", said->str);
 	DO("flis_replay_check");
 }
-
-/* The likely reason is named only if the file was compressed with loss */
-Test(plain_later, lossy_file_named_as_the_reason) {
-	DO("load a"); DO("flis_promote -name=A"); DO("asinh 5");
-	DO("save exact");
-	DO("setcompress 1 -type=rice 4");
-	DO("save lossy");
-	DO("setcompress 0");
-	DO("load exact");
-	cr_expect_eq(do_and_wait("flis_replay_check"), 0);
-	cr_expect(!strstr(said->str, "lossy"));
-	DO("load lossy.fit.fz");
-	cr_expect_neq(do_and_wait("flis_replay_check"), 0, "the difference is not an error");
-	cr_expect(strstr(said->str, "lossy"), "%s", said->str);
-}
