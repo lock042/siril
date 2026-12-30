@@ -5254,8 +5254,11 @@ int process_mirrorx_single(int nb){
 	}
 	clearfits(&fit);
 	siril_log_message(_("Mirroring image to convert to bottom-up data\n"));
+	struct icc_own_profile own_icc;
+	icc_own_profile_begin(&own_icc, &fit);
 	if (readfits(realname, &fit, NULL, FALSE)) {
 		siril_log_error(_("Could not open file: %s\n"), realname);
+		icc_own_profile_end(&own_icc);
 		clearfits(&fit);
 		free(realname);
 		return CMD_ARG_ERROR;
@@ -5268,6 +5271,7 @@ int process_mirrorx_single(int nb){
 		siril_log_error(_("Could not save mirrored image: %s\n"), realname);
 		retval = CMD_ARG_ERROR;
 	}
+	icc_own_profile_end(&own_icc);
 	clearfits(&fit);
 	free(realname);
 	return retval;

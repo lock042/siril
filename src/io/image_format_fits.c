@@ -2324,15 +2324,15 @@ int savefits(const char *name, fits *f) {
 		return 1;
 	}
 
-	if (com.pref.fits_save_icc && fit_is_current_image(f)) {
-		/* Only the current image (or its flattened copy) has an ICC
-		 * profile to embed.  Sequence
+	if (com.pref.fits_save_icc && fit_get_color_managed(f)) {
+		/* Only the current image (or its flattened copy) and a file read
+		 * with icc_own_profile_begin() have an ICC profile to embed.  Sequence
 		 * frames and intermediate buffers don't carry profile state. */
-		cmsHPROFILE save_prof = current_icc_profile();
-		if (current_image_color_managed() && save_prof) {
+		cmsHPROFILE save_prof = fit_get_icc_profile(f);
+		if (save_prof) {
 			if (!write_icc_profile_to_fptr(f->fptr, save_prof) && f->checksum)
 				fits_write_chksum(f->fptr, &status);
-		} else if (current_image_color_managed()) {
+		} else {
 			siril_log_debug("Info: FITS has no assigned ICC profile, saving without one.\n");
 		}
 	}
