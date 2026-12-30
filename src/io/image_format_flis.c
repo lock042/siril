@@ -3139,6 +3139,22 @@ static gchar *hist_read_str_cell(fitsfile *fptr, int col, long row, long width,
     return buf;
 }
 
+/* The number of HDUs that belong to the edit history, besides its table.  They are
+ * found by name, as another program can change the order.  The current HDU stays. */
+static int count_state_hdus(fitsfile *fptr, int nhdus) {
+    int n = 0, hdu = 1, status = 0;
+    fits_get_hdu_num(fptr, &hdu);
+    for (int h = 2; h <= nhdus; h++) {
+        char name[FLEN_VALUE] = { 0 };
+        status = 0;
+        if (!fits_movabs_hdu(fptr, h, NULL, &status) && !fits_read_key(fptr, TSTRING, "EXTNAME", name, NULL, &status))
+            n += !g_ascii_strncasecmp(name, "NDE_", 4) || !g_ascii_strcasecmp(name, "FLIS_NDE_CAT");
+    }
+    status = 0;
+    fits_movabs_hdu(fptr, hdu, NULL, &status);
+    return n;
+}
+
 /*
  * Locate (by EXTNAME scan over @nhdus HDUs) and read the FLIS_HIST table.
  * Returns a fully-populated history (all records live) or NULL when the
@@ -3146,7 +3162,7 @@ static gchar *hist_read_str_cell(fitsfile *fptr, int col, long row, long width,
  * just a string (§14.3).  Leaves the file positioned at an arbitrary HDU.
  */
 static nde_history *read_flis_hist(fitsfile *fptr, int nhdus, const char *flis, struct flis_kept *kept) {
-    int status = 0, hist_hdu = 0;
+    int status = 0;
     gboolean found = FALSE;
     for (int h = 2; h <= nhdus; h++) {
         char extname[FLEN_VALUE] = { 0 };
@@ -3154,7 +3170,6 @@ static nde_history *read_flis_hist(fitsfile *fptr, int nhdus, const char *flis, 
         fits_read_key(fptr, TSTRING, "EXTNAME", extname, NULL, &status); status = 0;
         if (!g_ascii_strcasecmp(extname, "FLIS_HIST")) {
             found = TRUE;
-            hist_hdu = h;
             break;
         }
     }
@@ -3175,7 +3190,7 @@ static nde_history *read_flis_hist(fitsfile *fptr, int nhdus, const char *flis, 
     int wanted_rows = 0, wanted_hdus = 0, kstatus = 0;
     fits_read_key(fptr, TINT, "FLISHROW", &wanted_rows, NULL, &kstatus); kstatus = 0;
     fits_read_key(fptr, TINT, "FLISHEXT", &wanted_hdus, NULL, &kstatus);
-    if (nrows < wanted_rows || nhdus - hist_hdu < wanted_hdus) {
+    if (nrows < wanted_rows || count_state_hdus(fptr, nhdus) < wanted_hdus) {
         siril_log_warning(_("FLIS: the file is damaged, a part of the edit history is missing\n"));
         kept_note_lost(kept, _("a part of the edit history"));
     }
@@ -3749,7 +3764,7 @@ int save_flis(const gchar *filename) {
         status = 0;
         if (saved_ok) {
             fits_get_num_hdus(fptr, &nb_hdus, &status);
-            const int nb_states = nb_hdus - first_hist_hdu;
+            const int nb_states = count_state_hdus(fptr, nb_hdus);
             fits_movabs_hdu(fptr, first_hist_hdu, NULL, &status);
             if (fits_modify_key_lng(fptr, "FLISHEXT", nb_states, NULL, &status)) {
                 report_fits_error(status);
