@@ -921,6 +921,8 @@ typedef struct {
 	/* If TRUE, only layer_props is restored on undo; pixel, mask, and
 	 * lmask data are not touched.  Used by undo_save_flis_multi_layer_props(). */
 	gboolean        props_only;
+	gint            lmask_item_id;   /* which masks these are (0: none) */
+	gint            pmask_item_id;
 	/* Layer mask snapshot for compound undo (NULL = no lmask at save time) */
 	gchar          *lmask_filename;
 	size_t          lmask_w;
@@ -966,13 +968,22 @@ struct historic_struct {
 	size_t  lmask_w;
 	size_t  lmask_h;
 	guint8  lmask_bitpix;
-	gint    lmask_dest_layer_id;  /* target for lmask-move undo */
+	gint    lmask_dest_layer_id;  /* target for lmask-move undo.  The mask above
+	                               * is then the one to put back on the target */
+	gboolean lmask_active;
+	/* Which masks the saved ones are (0: none), for all kinds of entries */
+	gint    lmask_item_id;
+	gint    pmask_item_id;
 
 	/* ---- Reorder undo (move-up / move-down swap of layer_order) ------- */
 	gint    reorder_layer_a_id;
 	gint    reorder_layer_a_order;
 	gint    reorder_layer_b_id;
 	gint    reorder_layer_b_order;
+
+	/* What of the properties and the canvas the operation changed, and so
+	 * what is put back: undo_change flags, 0 for all. */
+	guint   changes;
 
 	/* ---- Undo entry flavour flags ------------------------------------- */
 	gboolean pmask_only;   /* processing-mask-only state (no pixel data) */
@@ -1002,15 +1013,19 @@ struct historic_struct {
 
 	/* ---- NDE provenance coupling (sketch §13.3) ----------------------- */
 	/* Id of the nde_record captured for the same operation, 0 = none.
-	 * Restoring this entry moves the history's live_count via
-	 * nde_history_on_undo()/on_redo(); counterpart entries pushed to the
-	 * opposite stack inherit the id so undo↔redo round-trips stay coupled. */
+	 * Restoring this entry takes the record out of the live history, or puts
+	 * it back; counterpart entries pushed to the opposite stack inherit the
+	 * id so undo↔redo round-trips stay coupled. */
 	gint64 nde_record_id;
 	/* Last record id when one undo entry covers a RANGE of consecutive
 	 * records (multi-layer ops: layers match, group colour calibration).
 	 * 0 = single record.  Undo rewinds live_count to before nde_record_id;
 	 * redo advances it to include nde_record_id_last. */
 	gint64 nde_record_id_last;
+	/* The id the next record was going to have when the state was saved */
+	gint64 nde_next_id;
+	/* Of a redo entry: nde_history_take_back()'s result of the undo */
+	guint nde_taken;
 	/* The step of a script during which the script saved this entry, or 0
 	 * (nde_script_step_number()). */
 	gint64 nde_script_step;
