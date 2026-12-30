@@ -668,13 +668,12 @@ int image_find_minmax(fits *fit) {
 	fit->mini = DBL_MAX;
 	fit->maxi = -DBL_MAX;
 	for (layer = 0; layer < fit->naxes[2]; ++layer) {
-		// calling statistics() saves stats in the fit already, we don't need
-		// to use the returned handle
-		free_stats(statistics(NULL, -1, fit, layer, NULL, STATS_MINMAX, SINGLE_THREADED));
-		if (!fit->stats || !fit->stats[layer])
+		imstats *stat = statistics(NULL, -1, fit, layer, NULL, STATS_MINMAX, SINGLE_THREADED);
+		if (!stat)
 			return -1;
-		fit->maxi = max(fit->maxi, fit->stats[layer]->max);
-		fit->mini = min(fit->mini, fit->stats[layer]->min);
+		fit->maxi = max(fit->maxi, stat->max);
+		fit->mini = min(fit->mini, stat->min);
+		free_stats(stat);
 	}
 	return 0;
 }

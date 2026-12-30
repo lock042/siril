@@ -1664,12 +1664,7 @@ void clearfits_header(fits *fit) {
 		free(fit->keywords.gps_data);
 		fit->keywords.gps_data = NULL;
 	}
-	if (fit->stats) {
-		for (int i = 0; i < fit->naxes[2]; i++)
-			free_stats(fit->stats[i]);
-		free(fit->stats);
-		fit->stats = NULL;
-	}
+	full_stats_invalidation_from_fit(fit);
 	color_manage(fit, FALSE);
 	/* Per-fits profile state is gone; clear the image-level profile if
 	 * this is the current image being cleared. */

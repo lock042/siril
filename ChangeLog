@@ -244,6 +244,7 @@ siril-1.5.0
 * Fixed RGB alignment changing the image, adding an undo entry and clearing the redo list when it failed or was cancelled
 * Fixed images losing their pixels when a rotation, a resize, a registration transform or a filter failed, for example for want of memory
 * Fixed the HISTORY of the FITS header still naming mirrors and changes of the ICC profile after they were undone, or naming them twice
+* Fixed a possible crash when the statistics of an image were deleted by one operation while the display used them
 
 **Improvements**
 * Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster
