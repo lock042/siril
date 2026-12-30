@@ -429,7 +429,7 @@ int open_single_image(const char* filename) {
 	/* Check we aren't running a processing thread otherwise it will clobber gfit
 	 * when it finishes and cause a segfault.
 	 */
-	if (processing_is_job_active() || (!com.script && !com.python_command
+	if (processing_is_job_active() || (processing_script_kind() == NOT_A_SCRIPT
 			&& processing_is_reserved_for_replay())) {
 		siril_log_error(_("Cannot open another file while the processing thread is still operating on the current one!\n"));
 		gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Error opening file"),
