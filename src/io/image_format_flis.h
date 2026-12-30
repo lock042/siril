@@ -977,7 +977,8 @@ int flis_save_document(const gchar *filename, gboolean as_flis);
  * The image to write when the current one is exported to a format that has no
  * layers: what the user sees.  That is gfit for a plain image, and a flattened
  * copy with the document's metadata and colour profile when there are layers
- * (gfit is then only the active layer).
+ * (gfit is then only the active layer).  The log names the hidden layers, which
+ * are left out; flis_export_image_trial() says nothing, for a file that is not kept.
  *
  * Returns: the image, NULL on failure.  Release it with
  *          flis_export_image_free(), which leaves gfit alone.
@@ -988,6 +989,7 @@ void flis_export_image_free(fits *image);
 /* -----------------------------------------------------------------------
  * Group management
  * ----------------------------------------------------------------------- */
+fits *flis_export_image_trial(void);
 
 /**
  * flis_group_new:

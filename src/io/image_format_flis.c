@@ -5922,7 +5922,32 @@ gboolean flis_save_proposes_flis(void) {
     return is_current_image_flis() || flis_save_default_is_flis();
 }
 
+/* What a picture without layers does not show of the document */
+static void log_hidden_layers(void) {
+    GString *names = NULL;
+    flis_stack_reader_lock();
+    for (GSList *l = is_current_image_flis() ? com.uniq->layers : NULL; l; l = l->next) {
+        const flis_layer_t *lay = (const flis_layer_t *)l->data;
+        if (layer_is_shown(lay)) continue;
+        if (!names)
+            names = g_string_new(NULL);
+        g_string_append_printf(names, "%s%s", names->len ? ", " : "", lay->layer_name ? lay->layer_name : "?");
+    }
+    flis_stack_reader_unlock();
+    if (names) {
+        siril_log_info(_("Hidden layers are left out of the exported image: %s\n"), names->str);
+        g_string_free(names, TRUE);
+    }
+}
+
 fits *flis_export_image_new(void) {
+    fits *image = flis_export_image_trial();
+    if (image)
+        log_hidden_layers();
+    return image;
+}
+
+fits *flis_export_image_trial(void) {
     if (nde_history_edit_refuses_op(_("Saving"))) return NULL;
     if (!gfit || !is_current_image_flis())
         return gfit;

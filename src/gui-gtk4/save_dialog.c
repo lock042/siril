@@ -511,7 +511,7 @@ static long calculate_jpeg_size(struct savedial_data *args) {
     close(fd);
 
     /* Save JPEG */
-    fits *image = flis_export_image_new();
+    fits *image = flis_export_image_trial();
     const int failed = !image || savejpg(tmp_template, image, args->quality, FALSE);
     flis_export_image_free(image);
     if (failed) {
