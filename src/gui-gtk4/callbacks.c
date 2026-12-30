@@ -1384,11 +1384,12 @@ void update_display_fwhm() {
 		 * (and so this function) mid-teardown when an RGB image is replaced
 		 * by a single-channel one. Fitting a PSF on that stale layer would
 		 * abort in statistics' layer < naxes[2] assertion. */
-		if (com.selection.w < 300 && com.selection.h < 300 && com.selection.w > 5 && com.selection.h > 5
-				&& select_vport(gui.cvport) < (int)gfit->naxes[2]
-				&& area_is_in_image(&com.selection, gfit)) {
+		rectangle area;
+		if (flis_display_to_active_layer_rect(&com.selection, &area, is_current_image_flis())
+				&& area.w < 300 && area.h < 300 && area.w > 5 && area.h > 5
+				&& select_vport(gui.cvport) < (int)gfit->naxes[2]) {
 			double roundness;
-			double fwhm_val = psf_get_fwhm(gfit, select_vport(gui.cvport), &com.selection, &roundness);
+			double fwhm_val = psf_get_fwhm(gfit, select_vport(gui.cvport), &area, &roundness);
 			g_sprintf(fwhm_buffer, _("fwhm: %.2f px, r: %.2f"), fwhm_val, roundness);
 		} else
 			g_sprintf(fwhm_buffer, _("fwhm: N/A"));

@@ -504,6 +504,18 @@ typedef enum {
 } flis_selection_part;
 flis_selection_part flis_selection_on_active_layer(rectangle *area);
 
+/* The same for an area on the canvas that is not the selection now, such as
+ * that in the fields of a dialog. */
+flis_selection_part flis_area_on_active_layer(const rectangle *canvas_area, rectangle *area);
+
+/* The part of the canvas that pixels of the size @w x @h with their corner at
+ * (@x, @y) cover.  FALSE, and @area unchanged, if they are outside of it. */
+gboolean flis_visible_part(gint x, gint y, gint w, gint h, rectangle *area);
+
+/* The same for the active layer: what Siril selects when it selects the image on
+ * its own.  The whole canvas when the layer is outside of it. */
+void flis_active_layer_on_canvas(rectangle *area);
+
 /* -----------------------------------------------------------------------
  * Layer lookup helpers
  * ----------------------------------------------------------------------- */

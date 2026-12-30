@@ -1733,8 +1733,8 @@ gboolean flis_display_to_active_layer_rect(const rectangle *disp,
         && local.y + local.h <= (gint)gfit->ry;
 }
 
-flis_selection_part flis_selection_on_active_layer(rectangle *area) {
-    const rectangle sel = com.selection;
+flis_selection_part flis_area_on_active_layer(const rectangle *canvas_area, rectangle *area) {
+    const rectangle sel = *canvas_area;
     *area = (rectangle){ 0, 0, (int)gfit->rx, (int)gfit->ry };
     if (sel.w <= 0 || sel.h <= 0)
         return SELECTION_NONE;
@@ -1755,6 +1755,27 @@ flis_selection_part flis_selection_on_active_layer(rectangle *area) {
                             "%d %d %d %d in coordinates of the layer\n"),
                           area->x, area->y, area->w, area->h);
     return SELECTION_ON_LAYER;
+}
+
+flis_selection_part flis_selection_on_active_layer(rectangle *area) {
+    return flis_area_on_active_layer(&com.selection, area);
+}
+
+gboolean flis_visible_part(gint x, gint y, gint w, gint h, rectangle *area) {
+    const gint x0 = MAX(0, x), y0 = MAX(0, y);
+    const gint x1 = MIN((gint)flis_canvas_rx(), x + w);
+    const gint y1 = MIN((gint)flis_canvas_ry(), y + h);
+    if (x0 >= x1 || y0 >= y1)
+        return FALSE;
+    *area = (rectangle){ x0, y0, x1 - x0, y1 - y0 };
+    return TRUE;
+}
+
+void flis_active_layer_on_canvas(rectangle *area) {
+    gint ox, oy;
+    flis_active_layer_offset(&ox, &oy);
+    if (!flis_visible_part(ox, oy, (gint)gfit->rx, (gint)gfit->ry, area))
+        *area = (rectangle){ 0, 0, (gint)flis_canvas_rx(), (gint)flis_canvas_ry() };
 }
 
 /* Raised for the duration of a user-driven active-layer switch (below).

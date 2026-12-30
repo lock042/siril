@@ -316,6 +316,27 @@ void pcc_end_amend(void) {
 	pcc_amend.record_id = 0;
 }
 
+/* The dialog shows the area on the canvas.  A recorded step on a layer has it in
+ * coordinates of that layer, one on a group on the canvas already. */
+static void pcc_amend_layer_offset(int *ox, int *oy) {
+	*ox = *oy = 0;
+	if (pcc_amend.is_joint || !is_current_image_flis())
+		return;
+	GPtrArray *snap = nde_history_snapshot(NULL);
+	for (guint i = 0; snap && i < snap->len; i++) {
+		const nde_record *rec = g_ptr_array_index(snap, i);
+		if (rec->record_id != pcc_amend.record_id)
+			continue;
+		const flis_layer_t *layer = flis_layer_get_by_id(rec->target_item_id);
+		if (layer) {
+			*ox = layer->position_x;
+			*oy = layer->position_y;
+		}
+	}
+	if (snap)
+		g_ptr_array_unref(snap);
+}
+
 static gboolean pcc_amending(void) {
 	return pcc_amend.record_id != 0;
 }
@@ -340,6 +361,13 @@ static void start_photometric_cc(gboolean spcc) {
 	if (!pcc_args)
 		return;
 	pcc_args->fit = gfit;
+	/* The field is on the canvas, like the composite of a group; here it is for
+	 * the active layer */
+	if (!gid && !pcc_args->bg_auto &&
+			flis_area_on_active_layer(&pcc_args->bg_area, &pcc_args->bg_area) != SELECTION_ON_LAYER) {
+		free_photometric_cc_data(pcc_args);
+		return;
+	}
 
 	set_cursor_waiting(TRUE);
 	control_window_switch_to_tab(OUTPUT_LOGS);
@@ -482,10 +510,10 @@ void initialize_photometric_cc_dialog() {
 
 	gtk_window_set_title(parent, _("Photometric Color Calibration"));
 
-	gtk_adjustment_set_upper(selection_cc_black_adjustment[0], gfit->rx);
-	gtk_adjustment_set_upper(selection_cc_black_adjustment[1], gfit->ry);
-	gtk_adjustment_set_upper(selection_cc_black_adjustment[2], gfit->rx);
-	gtk_adjustment_set_upper(selection_cc_black_adjustment[3], gfit->ry);
+	gtk_adjustment_set_upper(selection_cc_black_adjustment[0], flis_canvas_rx());
+	gtk_adjustment_set_upper(selection_cc_black_adjustment[1], flis_canvas_ry());
+	gtk_adjustment_set_upper(selection_cc_black_adjustment[2], flis_canvas_rx());
+	gtk_adjustment_set_upper(selection_cc_black_adjustment[3], flis_canvas_ry());
 	gtk_adjustment_set_value(selection_cc_black_adjustment[0], 0);
 	gtk_adjustment_set_value(selection_cc_black_adjustment[1], 0);
 	gtk_adjustment_set_value(selection_cc_black_adjustment[2], 0);
@@ -564,10 +592,10 @@ void initialize_spectrophotometric_cc_dialog() {
 
 	gtk_window_set_title(parent, _("Spectrophotometric Color Calibration"));
 
-	gtk_adjustment_set_upper(selection_cc_black_adjustment[0], gfit->rx);
-	gtk_adjustment_set_upper(selection_cc_black_adjustment[1], gfit->ry);
-	gtk_adjustment_set_upper(selection_cc_black_adjustment[2], gfit->rx);
-	gtk_adjustment_set_upper(selection_cc_black_adjustment[3], gfit->ry);
+	gtk_adjustment_set_upper(selection_cc_black_adjustment[0], flis_canvas_rx());
+	gtk_adjustment_set_upper(selection_cc_black_adjustment[1], flis_canvas_ry());
+	gtk_adjustment_set_upper(selection_cc_black_adjustment[2], flis_canvas_rx());
+	gtk_adjustment_set_upper(selection_cc_black_adjustment[3], flis_canvas_ry());
 	gtk_adjustment_set_value(selection_cc_black_adjustment[0], 0);
 	gtk_adjustment_set_value(selection_cc_black_adjustment[1], 0);
 	gtk_adjustment_set_value(selection_cc_black_adjustment[2], 0);
@@ -721,9 +749,11 @@ static struct photometric_cc_data *record_pcc_params(gint64 record_id,
 static void pcc_prefill_from(const struct photometric_cc_data *d) {
 	siril_toggle_set_active(lookup_widget("button_cc_bkg_auto"), d->bg_auto);
 	if (!d->bg_auto) {
+		int ox, oy;
+		pcc_amend_layer_offset(&ox, &oy);
 		const char *adj[4] = { "adjustment_cc_bkg_x", "adjustment_cc_bkg_y",
 		                       "adjustment_cc_bkg_w", "adjustment_cc_bkg_h" };
-		const int vals[4] = { d->bg_area.x, d->bg_area.y,
+		const int vals[4] = { d->bg_area.x + ox, d->bg_area.y + oy,
 		                      d->bg_area.w, d->bg_area.h };
 		for (int i = 0; i < 4; i++)
 			gtk_adjustment_set_value(GTK_ADJUSTMENT(
@@ -806,6 +836,10 @@ static void pcc_amend_apply(gboolean spcc) {
 	struct photometric_cc_data *pa = pcc_args_from_widgets(spcc, FALSE);
 	if (!pa)
 		return;   /* invalid selections; the dialog stays open */
+	int ox, oy;
+	pcc_amend_layer_offset(&ox, &oy);
+	pa->bg_area.x -= ox;
+	pa->bg_area.y -= oy;
 	/* The old record's computed coefficients stay recorded as the offline
 	 * fallback (photometric_cc.c serializer contract). */
 	gboolean was_joint = FALSE;

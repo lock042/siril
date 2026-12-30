@@ -112,19 +112,19 @@ void initialize_calibration_interface() {
 		selection_white_adjustment[3] = GTK_ADJUSTMENT(
 				gtk_builder_get_object(gui.builder, "adjustment_white_h"));
 	}
-	gtk_adjustment_set_upper(selection_black_adjustment[0], gfit->rx);
-	gtk_adjustment_set_upper(selection_black_adjustment[1], gfit->ry);
-	gtk_adjustment_set_upper(selection_black_adjustment[2], gfit->rx);
-	gtk_adjustment_set_upper(selection_black_adjustment[3], gfit->ry);
+	gtk_adjustment_set_upper(selection_black_adjustment[0], flis_canvas_rx());
+	gtk_adjustment_set_upper(selection_black_adjustment[1], flis_canvas_ry());
+	gtk_adjustment_set_upper(selection_black_adjustment[2], flis_canvas_rx());
+	gtk_adjustment_set_upper(selection_black_adjustment[3], flis_canvas_ry());
 	gtk_adjustment_set_value(selection_black_adjustment[0], 0);
 	gtk_adjustment_set_value(selection_black_adjustment[1], 0);
 	gtk_adjustment_set_value(selection_black_adjustment[2], 0);
 	gtk_adjustment_set_value(selection_black_adjustment[3], 0);
 
-	gtk_adjustment_set_upper(selection_white_adjustment[0], gfit->rx);
-	gtk_adjustment_set_upper(selection_white_adjustment[1], gfit->ry);
-	gtk_adjustment_set_upper(selection_white_adjustment[2], gfit->rx);
-	gtk_adjustment_set_upper(selection_white_adjustment[3], gfit->ry);
+	gtk_adjustment_set_upper(selection_white_adjustment[0], flis_canvas_rx());
+	gtk_adjustment_set_upper(selection_white_adjustment[1], flis_canvas_ry());
+	gtk_adjustment_set_upper(selection_white_adjustment[2], flis_canvas_rx());
+	gtk_adjustment_set_upper(selection_white_adjustment[3], flis_canvas_ry());
 	gtk_adjustment_set_value(selection_white_adjustment[0], 0);
 	gtk_adjustment_set_value(selection_white_adjustment[1], 0);
 	gtk_adjustment_set_value(selection_white_adjustment[2], 0);
@@ -176,6 +176,10 @@ void on_button_bkg_neutralization_clicked(GtkButton *button, gpointer user_data)
 	black_selection.y = gtk_spin_button_get_value(selection_black_value[1]);
 	black_selection.w = gtk_spin_button_get_value(selection_black_value[2]);
 	black_selection.h = gtk_spin_button_get_value(selection_black_value[3]);
+
+	/* the fields are on the canvas */
+	if (flis_area_on_active_layer(&black_selection, &black_selection) != SELECTION_ON_LAYER)
+		return;
 
 	/* Through the generic worker, like every other pixel op.  This one used to
 	 * apply in place here and hand-roll its own undo, baseline and capture —
@@ -361,6 +365,12 @@ void on_calibration_apply_button_clicked(GtkButton *button, gpointer user_data) 
 		set_cursor_waiting(FALSE);
 		return;
 	}
+
+	/* The fields are on the canvas, like the composite of a group; here they
+	 * are for the active layer */
+	if (!is_manual && (flis_area_on_active_layer(&white_selection, &white_selection) != SELECTION_ON_LAYER ||
+			flis_area_on_active_layer(&black_selection, &black_selection) != SELECTION_ON_LAYER))
+		return;
 
 	/* Through the generic worker, like every other pixel op — see the
 	 * background-neutralization button above. */

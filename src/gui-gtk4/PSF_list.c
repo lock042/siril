@@ -736,7 +736,9 @@ void pick_a_star() {
 	if (layer != -1) {
 		if (!(com.selection.h && com.selection.w))
 			return;
-		if (com.selection.w > 300 || com.selection.h > 300) {
+		rectangle area = com.selection;
+		flis_display_to_active_layer_rect(&com.selection, &area, TRUE);
+		if (area.w > 300 || area.h > 300) {
 			siril_message_dialog(GTK_MESSAGE_WARNING, _("Current selection is too large"),
 					_("To determine the PSF, please make a selection around a star."));
 			return;

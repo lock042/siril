@@ -3,6 +3,7 @@
 
 #include "core/siril.h"
 
+void rotation_select_default(void);
 void siril_rotate90();
 void siril_rotate270();
 

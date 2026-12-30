@@ -37,6 +37,7 @@
 #include "gui-gtk4/rgradient.h"
 #include "gui-gtk4/siril_preview.h"
 #include "gui-gtk4/utils.h"
+#include "io/image_format_flis.h"
 #include "io/single_image.h"
 
 static GtkEntry *rgradient_xc = NULL, *rgradient_yc = NULL;
@@ -232,12 +233,16 @@ void on_rgradient_Apply_clicked(GtkButton *button, gpointer user_data) {
 void on_button_rgradient_selection_clicked(GtkButton *button, gpointer user_data) {
 	rgradient_dialog_init_statics();
 	if (com.selection.h && com.selection.w) {
+		/* the centre is in coordinates of the layer */
+		rectangle area;
+		if (flis_selection_on_active_layer(&area) != SELECTION_ON_LAYER)
+			return;
 		psf_error error = PSF_NO_ERR;
-		psf_star *result = psf_get_minimisation(gfit, 0, &com.selection, FALSE, FALSE, NULL, TRUE, PSF_GAUSSIAN, &error);
+		psf_star *result = psf_get_minimisation(gfit, 0, &area, FALSE, FALSE, NULL, TRUE, PSF_GAUSSIAN, &error);
 		if (result && error == PSF_NO_ERR) {
-			gchar *x0 = g_strdup_printf("%.3lf", result->x0 + com.selection.x);
+			gchar *x0 = g_strdup_printf("%.3lf", result->x0 + area.x);
 			gtk_editable_set_text(GTK_EDITABLE(rgradient_xc), x0);
-			gchar *y0 = g_strdup_printf("%.3lf", com.selection.y + com.selection.h - result->y0);
+			gchar *y0 = g_strdup_printf("%.3lf", area.y + area.h - result->y0);
 			gtk_editable_set_text(GTK_EDITABLE(rgradient_yc), y0);
 			g_free(x0);
 			g_free(y0);
