@@ -395,7 +395,7 @@ gboolean nde_store_mask_of(nde_stored *s, const fits *fit, gint item_id) {
 		return TRUE;
 	fits *mfit = mask_to_fits((fits *)fit);
 	if (!mfit)
-		return TRUE;    /* no memory: the step is not editable then */
+		return FALSE;
 	const gboolean r = nde_store_mask(s, mfit, item_id, nde_history_last_record_for_item(item_id));
 	clearfits(mfit);
 	free(mfit);

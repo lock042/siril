@@ -620,7 +620,10 @@ gboolean nde_composite_store(nde_stored *s, GSList *layers) {
 			continue;
 		ok = nde_store_baseline(s, lay->fit, lay->item_id) &&
 		     nde_checkpoint_header_store(lay->fit, lay->item_id);
-		fits *mfit = ok && lay->lmask && lay->lmask_active ? lmask_to_fits(lay) : NULL;
+		const gboolean masked = ok && lay->lmask && lay->lmask_active;
+		fits *mfit = masked ? lmask_to_fits(lay) : NULL;
+		if (masked && !mfit)
+			ok = FALSE;
 		if (mfit) {
 			const gint id = flis_layer_lmask_id(lay);
 			ok = nde_store_mask(s, mfit, id, nde_history_last_record_for_item(id));
