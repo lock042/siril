@@ -277,7 +277,8 @@ int execute_command(int wordnb) {
 	if (takes_preview_out)
 		gui_iface.preview_op_end(!g_str_has_prefix(commands[i].name, "save"));
 	if (retval & CMD_NOTIFY_GFIT_MODIFIED) {
-		waiting_for_thread(); // we can't proceed until the generic_image_Worker is done
+		// we can't proceed until the generic_image_Worker is done
+		const int job_retval = GPOINTER_TO_INT(waiting_for_thread());
 		if (!com.python_script) {
 			gfit_modified_update_gui();
 		} else {
@@ -286,6 +287,9 @@ int execute_command(int wordnb) {
 			gui_iface.execute_idle_sync(end_gfit_operation, NULL);
 		}
 		retval = retval & ~CMD_NOTIFY_GFIT_MODIFIED;
+		/* the callers cannot get the result of the job any more */
+		if (job_retval && retval == CMD_OK)
+			retval = CMD_GENERIC_ERROR;
 	}
 	return (int) retval & ~CMD_NOTIFY_GFIT_MODIFIED;
 }
