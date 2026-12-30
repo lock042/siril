@@ -94,8 +94,9 @@ static gchar *expand(const char *line) {
 			const int nth = *line == ':' ? strtol(line + 1, (char **)&line, 10) : 1;
 			g_string_append_printf(s, "%" G_GINT64_FORMAT, step_of(op, 0, nth));
 			g_free(op);
-		} else {
-			g_string_append_c(s, *line++);
+		} else {	/* '|': the ';' between the values of a step */
+			g_string_append_c(s, *line == '|' ? ';' : *line);
+			line++;
 		}
 	}
 	return g_string_free(s, FALSE);
@@ -118,6 +119,8 @@ static gboolean carry_out(const char *text) {
 	} else if (!strcmp(line, "drop_mask")) {	/* there is no command for it */
 		free_mask(gfit->mask);
 		gfit->mask = NULL;
+		set_mask_active(gfit, FALSE);
+	} else if (!strcmp(line, "mask_off")) {	/* the check button of the mask */
 		set_mask_active(gfit, FALSE);
 	} else if (!strcmp(line, "undo") || !strcmp(line, "redo")) {
 		g_string_truncate(said, 0);
@@ -174,10 +177,11 @@ static struct seen look(void) {
 		cr_assert_lt(s.n, 8);
 		gchar *m = f->mask ? mask_text(f->mask->data, f->mask->bitpix, n) : g_strdup("none"),
 			*lm = y->lmask ? mask_text(y->lmask->data, y->lmask->bitpix, y->lmask->w * y->lmask->h) : g_strdup("none");
-		g_string_append_printf(t, "'%s' %ux%ux%ld at %d,%d opacity %.3f visible %d blend %d tint %d %.2f %.2f %.2f mask %.8s layer mask %.8s\n"
+		g_string_append_printf(t, "'%s' %ux%ux%ld at %d,%d opacity %.3f visible %d blend %d tint %d %.2f %.2f %.2f mask %.8s (%d, item %d) layer mask %.8s\n"
 				"    focal length %.2f pixel %.2f x %.2f binning %u x %u exposure %.2f object %s filter %s\n",
 				y->layer_name, f->rx, f->ry, f->naxes[2], y->position_x, y->position_y, y->opacity, y->visible, y->blend_mode,
-				y->has_tint, y->has_tint ? y->layer_tint.r : 0., y->has_tint ? y->layer_tint.g : 0., y->has_tint ? y->layer_tint.b : 0., m, lm,
+				y->has_tint, y->has_tint ? y->layer_tint.r : 0., y->has_tint ? y->layer_tint.g : 0., y->has_tint ? y->layer_tint.b : 0., m,
+				f->mask ? f->mask_active : 0, f->mask ? y->pmask_item_id : 0, lm,
 				f->keywords.focal_length, f->keywords.pixel_size_x, f->keywords.pixel_size_y, f->keywords.binning_x, f->keywords.binning_y,
 				f->keywords.exposure, f->keywords.object, f->keywords.filter);
 		cr_expect(!s.n || y->layer_order > order, "two layers with one place in the stack: '%s' has %u, the one below %u",
@@ -371,6 +375,41 @@ SEQ(unmerged_with_a_duplicate_above,
 	.edit = "flis_hist_delete #layer.merge_down",
 	.wanted = "load a.fit; flis_addlayer b.fit -name=B; flis_duplicate 1; flis_setname @2 copy; fmul 0.5;"
 		"flis_duplicate @2; flis_setname @3 above; neg", .end = RIGHT, .other_history = TRUE)
+
+/* A layer with a processing mask, on or off, is merged.  Undoing this brings the layer back as it was: with its
+ * mask, which is still the one that the step of the history made, so a change of this step changes it */
+#define CHANNEL(n) "mask_from_channel -channel=" #n "; "
+#define WITH_MASK(n, off) "load a.fit; flis_promote -name=A; " CHANNEL(n) "fmul 0.9 -mask; " off "flis_addlayer b.fit -name=B; " \
+	"flis_addgroup -name=G; flis_setgroup A G; flis_setgroup B G; "
+#define UNMERGED_MASK(name, merge, op, off, later) \
+	SEQ(name, .before = WITH_MASK(0, off) merge later, .edit = "flis_hist_delete #" op, \
+		.after = "flis_amend #mask.from_channel channel=1|autostretch=0|invert=0|bitpix=8", .wanted = WITH_MASK(1, off), .end = RIGHT)
+#define UNMERGED_MASKS(name, merge, op) \
+	UNMERGED_MASK(name##_mask_on, merge, op, "", "") \
+	UNMERGED_MASK(name##_mask_off, merge, op, "mask_off; ", "") \
+	UNMERGED_MASK(name##_mask_on_opened, merge, op, "", "; save_and_open") \
+	UNMERGED_MASK(name##_mask_off_opened, merge, op, "mask_off; ", "; save_and_open")
+UNMERGED_MASKS(unmerged_down, "flis_mergedown B", "layer.merge_down")
+UNMERGED_MASKS(unmerged_group, "flis_mergegroup G", "layer.merge_down")
+UNMERGED_MASKS(unmerged_flattened, "flis_flatten", "document.flatten")
+/* the mask is on the upper layer */
+#define UPPER "load a.fit; flis_promote -name=A; flis_addlayer b.fit -name=B; mask_from_lum; fmul 0.9 -mask"
+SEQ(unmerged_down_mask_on_the_upper_layer, .before = UPPER "; flis_mergedown B", .edit = "flis_hist_delete #layer.merge_down",
+	.wanted = UPPER, .end = RIGHT)
+SEQ(control_mask_step_changed, .before = WITH_MASK(0, "mask_off; "),
+	.edit = "flis_amend #mask.from_channel channel=1;autostretch=0;invert=0;bitpix=8", .wanted = WITH_MASK(1, "mask_off; "), .end = RIGHT)
+
+/* Ctrl-Z does not undo a merge, only the history does: the states before it are gone, too */
+Test(history_sequences, control_no_ctrl_z_after_a_merge) {
+	const char *merges[] = { "flis_mergedown B", "flis_mergegroup G", "flis_flatten" };
+	for (int i = 0; i < G_N_ELEMENTS(merges); i++) {
+		run(WITH_MASK(0, ""));
+		cr_expect(is_undo_available(), "%s: before", merges[i]);
+		run(merges[i]);
+		cr_expect(!is_undo_available() && !is_redo_available(), "%s: after", merges[i]);
+		run("close");
+	}
+}
 
 /* ---- places -------------------------------------------------------------- */
 
