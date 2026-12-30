@@ -706,42 +706,10 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 		}
 	#endif
 
-	/* NDE baseline (phase 2): a script is about to overwrite the document's
-	 * pixels — snapshot the pre-op pixels NOW, before the free below wipes
-	 * them.  Only for the document image (fit == gfit).  The record captured
-	 * further down is Tier B (opaque), so this baseline is never used for
-	 * replay of the python step itself, but it seeds the item's checkpoint
-	 * for any Tier-A op captured after it. */
-	if (fit == gfit)
-		nde_checkpoint_baseline_ensure(fit, nde_checkpoint_active_item_id());
-
-	// Allocate new image buffer
-	fit->type = DATA_UNSUPPORTED; // prevents a potential crash in on_drawingarea_motion_notify_event while we are messing with gfit
-	free(fit->data);
-	free(fit->fdata);
-	fit->pdata[2] = fit->pdata[1] = fit->pdata[0] = fit->data = NULL;
-	fit->fpdata[2] = fit->fpdata[1] = fit->fpdata[0] = fit->fdata = NULL;
-	gboolean alloc_err = FALSE;
-	if (info->data_type == 0) { // WORD data
-		fit->pdata[2] = fit->pdata[1] = fit->pdata[0] = fit->data = calloc(ncpixels, sizeof(WORD));
-		if (!fit->data) {
-			alloc_err = TRUE;
-		} else {
-			for (int i = 0 ; i < info->channels ; i++) {
-				fit->pdata[i] = fit->data + (size_t)i * info->width * info->height;
-			}
-		}
-	} else { // FLOAT data
-		fit->fpdata[2] = fit->fpdata[1] = fit->fpdata[0] = fit->fdata = calloc(ncpixels, sizeof(float));
-		if (!fit->fdata) {
-			alloc_err = TRUE;
-		} else {
-			for (int i = 0 ; i < info->channels ; i++) {
-				fit->fpdata[i] = fit->fdata + (size_t)i * info->width * info->height;
-			}
-		}
-	}
-	if (alloc_err) {
+	/* The new pixels come first: if there is no memory for them the image stays as
+	 * it is.  Until the old ones are freed below there are both in memory. */
+	void *pixels = malloc(expected_size);
+	if (!pixels) {
 		#ifdef _WIN32
 			UnmapViewOfFile(shm_ptr);
 			CloseHandle(win_handle.mapping);
@@ -755,14 +723,37 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 		return FALSE;
 	}
 
-	// Copy data from shared memory to gfit
-	size_t total_bytes = expected_size;
+	/* NDE baseline (phase 2): a script is about to overwrite the document's
+	 * pixels — snapshot the pre-op pixels NOW, before the free below wipes
+	 * them.  Only for the document image (fit == gfit).  The record captured
+	 * further down is Tier B (opaque), so this baseline is never used for
+	 * replay of the python step itself, but it seeds the item's checkpoint
+	 * for any Tier-A op captured after it. */
+	if (fit == gfit)
+		nde_checkpoint_baseline_ensure(fit, nde_checkpoint_active_item_id());
 
-	if (info->data_type == 0) {  // WORD data
-		memcpy(fit->data, (char*) shm_ptr, total_bytes);
-	} else {  // float data
-		memcpy(fit->fdata, (char*) shm_ptr, total_bytes);
+	fit->type = DATA_UNSUPPORTED; // prevents a potential crash in on_drawingarea_motion_notify_event while we are messing with gfit
+	free(fit->data);
+	free(fit->fdata);
+	fit->data = NULL;
+	fit->fdata = NULL;
+	const size_t plane = (size_t)info->width * info->height;
+	const gboolean colour = info->channels == 3;
+	if (info->data_type == 0) { // WORD data
+		fit->data = pixels;
+		for (int i = 0; i < 3; i++) {
+			fit->pdata[i] = fit->data + (colour ? i * plane : 0);
+			fit->fpdata[i] = NULL;
+		}
+	} else { // FLOAT data
+		fit->fdata = pixels;
+		for (int i = 0; i < 3; i++) {
+			fit->fpdata[i] = fit->fdata + (colour ? i * plane : 0);
+			fit->pdata[i] = NULL;
+		}
 	}
+
+	memcpy(pixels, shm_ptr, expected_size);
 	invalidate_stats_from_fit(fit);
 
 	if (info->channels != fit->naxes[2])
