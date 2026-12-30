@@ -3956,7 +3956,6 @@ int load_flis(const gchar *filename) {
             continue;
         }
 
-        fits_widen_8bit(f);
         flis_layer_t *layer = flis_layer_new(f, row->layer_name);
         if (!layer) { clearfits(f); free(f); continue; }
 
@@ -3993,6 +3992,7 @@ int load_flis(const gchar *filename) {
                 g_free(actual);
             }
         }
+        fits_widen_8bit(f);   /* the hash is of the values in the file */
     }
 
     /* Assign the file-level ICC profile to the base layer only.
