@@ -12,7 +12,8 @@
 
 /*
  * Undo, edits of the history and mask commands without memory, or without space
- * in the swap folder; and memory that is not given back.
+ * in the swap folder; undo of states that cannot be read; and memory that is not
+ * given back.
  *
  * Expectation: each allocation of the size of an image or a mask fails in turn.
  * Then everything has happened, or nothing, and the result of the call says
@@ -28,8 +29,10 @@ fits *gfit;
 
 #include <errno.h>
 #include <malloc.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <sys/syscall.h>
+#include "core/nde/nde_swapdir.h"
 #include "tests/command_session.h"
 #include "tests/session_state.h"
 
@@ -185,14 +188,123 @@ Test(history_no_memory, refused_edit_does_not_prevent_saving) {
 	}
 	g_free(was);
 	was = document_text();
+	const int active = flis_active_layer()->item_id;
 	cr_expect_eq(do_and_wait("save doc -flis"), 0, "the document cannot be saved: %s", said->str);
 	DO("close");
 	DO("load doc.fit");
+	DO("flis_active_layer %d", active);	/* a file does not say which one it was */
 	gchar *now = document_text();
 	cr_expect_str_eq(now, was);
 	g_free(now);
 	g_free(was);
 }
+
+/* ---- states that cannot be read ------------------------------------------ */
+
+#define MAX_FD 1024
+static gboolean not_ours[MAX_FD];	/* open before the test: the shared memory of Criterion has no name, either */
+
+/* Half of the @nth stored state or mask is cut off.  Most of these files have no
+ * name, but they are open; those of steps with several layers have a name and
+ * are closed.  FALSE: there are not so many. */
+static gboolean shorten(int nth) {
+	struct stat st, folder;
+	gchar *dir = nde_swapdir_dir(NDE_STORE_FAST);
+	cr_assert(dir && !stat(dir, &folder) && !nde_swapdir_two_tiers(), "setup: the swap folder");
+	gboolean found = FALSE;
+	for (int fd = 0; fd < MAX_FD && !found; fd++)
+		if (!not_ours[fd] && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_nlink == 0 && st.st_dev == folder.st_dev &&
+				st.st_size > SW * SH / 4 && !nth--)
+			found = !ftruncate(fd, st.st_size / 2);
+	GDir *d = g_dir_open(dir, 0, NULL);
+	const gchar *name;
+	while (d && !found && (name = g_dir_read_name(d))) {
+		gchar *path = g_build_filename(dir, name, NULL);
+		if (!stat(path, &st) && st.st_size > SW * SH / 4 && !nth--)
+			found = !truncate(path, st.st_size / 2);
+		g_free(path);
+	}
+	if (d)
+		g_dir_close(d);
+	g_free(dir);
+	return found;
+}
+
+/* everything(), and what is not in it */
+static gchar *all_of_it(void) {
+	gchar *e = everything();
+	GString *s = g_string_new(e);
+	g_free(e);
+	if (!com.uniq->layers)
+		g_string_append_printf(s, "mask active %d, binning %u, type %d\n", gfit->mask_active, gfit->keywords.binning_x, gfit->type);
+	for (GSList *l = com.uniq->layers; l; l = l->next) {
+		const flis_layer_t *y = l->data;
+		g_string_append_printf(s, "layer %d: mask %d active %d, layer mask %d active %d, tint %d %g %g %g, binning %u, type %d\n", y->item_id,
+				y->fit->mask ? y->pmask_item_id : 0, y->fit->mask ? y->fit->mask_active : 0, y->lmask ? y->lmask_item_id : 0,
+				y->lmask ? y->lmask_active : 0, y->has_tint, y->layer_tint.r, y->layer_tint.g, y->layer_tint.b,
+				y->fit->keywords.binning_x, y->fit->type);
+	}
+	return g_string_free(s, FALSE);
+}
+
+/* Each stored file in turn is too short.  Then the undo has not happened, and says
+ * so; or it did not need this file. */
+static void too_short(const char *before, const char *what, gboolean redo) {
+	fail_at = -1;
+	int wrong = 0, refused = 0, n = 0;
+	run(before);
+	if (redo)
+		cr_assert(act("undo", NULL), "setup: %s", said->str);
+	gchar *was = all_of_it();
+	cr_assert(act(redo ? "redo" : "undo", NULL), "setup: %s", said->str);
+	gchar *wanted = all_of_it();
+	cr_assert(strcmp(was, wanted), "setup: nothing is undone");
+	for (;; n++) {
+		DO("close");
+		run(before);
+		if (redo)
+			cr_assert(act("undo", NULL), "setup: %s", said->str);
+		if (!shorten(n))
+			break;
+		const gboolean done = act(redo ? "redo" : "undo", NULL);
+		refused += !done;
+		gchar *now = all_of_it();
+		if (strcmp(now, done ? wanted : was))
+			cr_expect(wrong++ > 2, /* three are enough to read */
+					"%s: file %d is too short, the call says %s, but the document is\n%sinstead of\n%sIt said: %s", what, n + 1,
+					done ? "done" : "not done", now, done ? wanted : was, said->str);
+		g_free(now);
+	}
+	printf("%s: %d files, %d times refused\n", what, n, refused);
+	cr_expect(refused > 0, "%s: a file that is needed is too short, and this is not noticed", what);
+	g_free(was);
+	g_free(wanted);
+}
+
+/* these need no failing allocations */
+static void setup_unreadable(void) {
+	struct stat st;
+	for (int fd = 0; fd < MAX_FD; fd++)
+		not_ours[fd] = !fstat(fd, &st);
+	session_begin(FALSE);
+	write_start_image("a.fit", 0, 3);
+	write_start_image("mono.fit", 3, 1);
+	write_start_image("mono2.fit", 2, 1);
+}
+TestSuite(history_unreadable, .init = setup_unreadable, .fini = session_end, .timeout = 60);
+#define TOO_SHORT(name, before) \
+	Test(history_unreadable, undo_##name) { too_short(before, "undo", FALSE); } \
+	Test(history_unreadable, redo_##name) { too_short(before, "redo", TRUE); }
+/* read straight into the image */
+TOO_SHORT(of_the_same_size, "load a.fit; flis_promote -name=A; fmul 0.8")
+TOO_SHORT(of_a_plain_image, "load a.fit; fmul 0.8")
+TOO_SHORT(of_the_same_size_with_masks, MASKED "; mask_from_lum -layermask=1; neg -mask")
+TOO_SHORT(of_another_size, "load a.fit; flis_promote -name=A; crop 2 3 30 20")
+TOO_SHORT(of_another_size_with_masks, MASKED "; mask_from_lum -layermask=1; crop 2 3 30 20")
+#define TWO "load mono.fit; flis_promote -name=A; mask_from_lum; flis_settint A 1 0.4 0.3; flis_addlayer mono2.fit -name=B; " \
+	"flis_settint B 0.3 1 0.3; mask_from_lum -layermask=1; "
+TOO_SHORT(of_several_layers, TWO "flis_layers_match")
+TOO_SHORT(of_several_layers_of_another_size, TWO "flis_crop 2 2 30 25")
 
 /* ---- memory that is not given back --------------------------------------- */
 
