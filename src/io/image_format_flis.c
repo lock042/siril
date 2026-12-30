@@ -1124,23 +1124,32 @@ static flis_meta_row_t *read_flis_meta(fitsfile *fptr, long *nrows_out) {
     for (long r = 1; r <= nrows; r++) {
         flis_meta_row_t *row = &rows[r - 1];
         char anull = '\0';
+        int anynul = 0;     /* never NULL: cfitsio writes to it when it finds a null */
 
-        fits_read_col(fptr, TINT,    c_item_id,     r, 1, 1, &(int){0},  &row->item_id,     NULL, &status);
+        fits_read_col(fptr, TINT,    c_item_id,     r, 1, 1, &(int){0},  &row->item_id,     &anynul, &status);
         meta_read_string(fptr, c_item_type, r, row->item_type, sizeof(row->item_type), &status);
-        fits_read_col(fptr, TINT,    c_hdu_index,   r, 1, 1, &(int){0},  &row->hdu_index,    NULL, &status);
-        fits_read_col(fptr, TINT,    c_parent_id,   r, 1, 1, &(int){0},  &row->parent_id,    NULL, &status);
-        fits_read_col(fptr, TINT,    c_layer_order, r, 1, 1, &(int){0},  &row->layer_order,  NULL, &status);
+        fits_read_col(fptr, TINT,    c_hdu_index,   r, 1, 1, &(int){0},  &row->hdu_index,    &anynul, &status);
+        fits_read_col(fptr, TINT,    c_parent_id,   r, 1, 1, &(int){0},  &row->parent_id,    &anynul, &status);
+        fits_read_col(fptr, TINT,    c_layer_order, r, 1, 1, &(int){0},  &row->layer_order,  &anynul, &status);
         meta_read_string(fptr, c_layer_name, r, row->layer_name, sizeof(row->layer_name), &status);
         meta_read_string(fptr, c_color_mdl,  r, row->color_mdl,  sizeof(row->color_mdl),  &status);
         meta_read_string(fptr, c_blend_mode, r, row->blend_mode, sizeof(row->blend_mode), &status);
-        fits_read_col(fptr, TFLOAT,  c_opacity,     r, 1, 1, &(float){1.0f}, &row->opacity,  NULL, &status);
+        anynul = 0;
+        fits_read_col(fptr, TFLOAT,  c_opacity,     r, 1, 1, &(float){1.0f}, &row->opacity,  &anynul, &status);
+        if (!status && (anynul || !(row->opacity >= 0.f && row->opacity <= 1.f))) {
+            /* NaN and infinity are nulls for cfitsio, which gave the default */
+            const float valid = anynul ? 1.f : CLAMP(row->opacity, 0.f, 1.f);
+            siril_log_warning(_("FLIS: the opacity of '%s' in the file is not a number from 0 to 1, using %g\n"),
+                              row->layer_name, valid);
+            row->opacity = valid;
+        }
 
         char vis_char = 'T';
-        fits_read_col(fptr, TLOGICAL, c_visible,    r, 1, 1, &anull,     &vis_char,          NULL, &status);
+        fits_read_col(fptr, TLOGICAL, c_visible,    r, 1, 1, &anull,     &vis_char,          &anynul, &status);
         row->visible = (vis_char != 'F' && vis_char != 0);
 
-        fits_read_col(fptr, TINT,    c_pos_x,       r, 1, 1, &(int){0},  &row->position_x,   NULL, &status);
-        fits_read_col(fptr, TINT,    c_pos_y,       r, 1, 1, &(int){0},  &row->position_y,   NULL, &status);
+        fits_read_col(fptr, TINT,    c_pos_x,       r, 1, 1, &(int){0},  &row->position_x,   &anynul, &status);
+        fits_read_col(fptr, TINT,    c_pos_y,       r, 1, 1, &(int){0},  &row->position_y,   &anynul, &status);
         {
             /* Variable-length 1PA column: query actual byte count first,
              * then allocate an exact-fit buffer and read into it.  The
@@ -1164,13 +1173,13 @@ static flis_meta_row_t *read_flis_meta(fitsfile *fptr, long *nrows_out) {
                 row->metadata[0] = '\0';
                 if (vl_repeat > 0) {
                     char *strptr = row->metadata;
-                    fits_read_col(fptr, TSTRING, c_metadata, r, 1, 1, &anull, &strptr, NULL, &status);
+                    fits_read_col(fptr, TSTRING, c_metadata, r, 1, 1, &anull, &strptr, &anynul, &status);
                     row->metadata[vl_repeat] = '\0'; /* guarantee NUL termination */
                 }
             }
         }
         if (c_group_id > 0) {
-            fits_read_col(fptr, TINT, c_group_id, r, 1, 1, &(int){0}, &row->group_id, NULL, &status);
+            fits_read_col(fptr, TINT, c_group_id, r, 1, 1, &(int){0}, &row->group_id, &anynul, &status);
         } else {
             row->group_id = 0;
         }
@@ -1259,8 +1268,17 @@ static fits *load_layer_from_hdu(fitsfile *fptr, pixel_readers *readers, int hdu
 
     manage_bitpix(fptr, &f->bitpix, &f->orig_bitpix);
 
-    if (f->naxis == 2 && f->naxes[2] == 0)
+    if (f->naxis == 2)
         f->naxes[2] = 1;
+    /* all the code that uses a layer or a state of the history relies on this */
+    if ((f->naxis != 2 && f->naxis != 3) || f->naxes[0] <= 0 || f->naxes[1] <= 0 ||
+            f->naxes[0] > G_MAXINT || f->naxes[1] > G_MAXINT ||
+            (f->naxes[2] != 1 && f->naxes[2] != 3)) {
+        siril_log_error(_("FLIS: HDU %d does not contain an image with one or three channels\n"), hdu_index);
+        free(f);
+        f = NULL;
+        goto restore;
+    }
 
     f->rx = (unsigned int)f->naxes[0];
     f->ry = (unsigned int)f->naxes[1];
@@ -1716,6 +1734,78 @@ gboolean flis_display_to_active_layer_rect(const rectangle *disp,
         && local.y + local.h <= (gint)gfit->ry;
 }
 
+flis_selection_part flis_area_on_active_layer(const rectangle *canvas_area, rectangle *area) {
+    const rectangle sel = *canvas_area;
+    *area = (rectangle){ 0, 0, (int)gfit->rx, (int)gfit->ry };
+    if (sel.w <= 0 || sel.h <= 0)
+        return SELECTION_NONE;
+    if (!is_current_image_flis()) {
+        if (!area_is_in_image(&sel, gfit)) {
+            siril_log_error(_("The selection is not entirely inside the image or layer\n"));
+            return SELECTION_OFF_LAYER;
+        }
+        *area = sel;
+        return SELECTION_ON_LAYER;
+    }
+    if (!flis_display_to_active_layer_rect(&sel, area, TRUE)) {
+        siril_log_error(_("The selection does not cover any part of the active layer\n"));
+        return SELECTION_OFF_LAYER;
+    }
+    if (area->w != sel.w || area->h != sel.h)
+        siril_log_message(_("Only a part of the selection is on the active layer, using this part: "
+                            "%d %d %d %d in coordinates of the layer\n"),
+                          area->x, area->y, area->w, area->h);
+    return SELECTION_ON_LAYER;
+}
+
+flis_selection_part flis_selection_on_active_layer(rectangle *area) {
+    return flis_area_on_active_layer(&com.selection, area);
+}
+
+gboolean flis_active_layer_to_canvas_rect(const rectangle *layer_area, rectangle *canvas) {
+    const rectangle local = *layer_area;   /* @canvas can be the same */
+    gint ox, oy;
+    flis_active_layer_offset(&ox, &oy);
+    if (!flis_visible_part(local.x + ox, local.y + oy, local.w, local.h, canvas)) {
+        siril_log_error(_("No part of this area of the layer is on the canvas, it cannot be selected\n"));
+        return FALSE;
+    }
+    if (canvas->w != local.w || canvas->h != local.h)
+        siril_log_warning(_("Only a part of this area of the layer is on the canvas, selecting that part\n"));
+    return TRUE;
+}
+
+void flis_warn_hidden_part(void) {
+    const rectangle s = com.selection;
+    if (s.w <= 0 || s.h <= 0 || !is_current_image_flis())
+        return;
+    gint ox, oy;
+    flis_active_layer_offset(&ox, &oy);
+    const gint cw = (gint)flis_canvas_rx(), ch = (gint)flis_canvas_ry();
+    if ((s.x <= 0 && ox < 0) || (s.y <= 0 && oy < 0)
+            || (s.x + s.w >= cw && ox + (gint)gfit->rx > cw)
+            || (s.y + s.h >= ch && oy + (gint)gfit->ry > ch))
+        siril_log_warning(_("The active layer goes on beyond the canvas: its part outside the canvas "
+                            "is not in the selection and is left out\n"));
+}
+
+gboolean flis_visible_part(gint x, gint y, gint w, gint h, rectangle *area) {
+    const gint x0 = MAX(0, x), y0 = MAX(0, y);
+    const gint x1 = MIN((gint)flis_canvas_rx(), x + w);
+    const gint y1 = MIN((gint)flis_canvas_ry(), y + h);
+    if (x0 >= x1 || y0 >= y1)
+        return FALSE;
+    *area = (rectangle){ x0, y0, x1 - x0, y1 - y0 };
+    return TRUE;
+}
+
+void flis_active_layer_on_canvas(rectangle *area) {
+    gint ox, oy;
+    flis_active_layer_offset(&ox, &oy);
+    if (!flis_visible_part(ox, oy, (gint)gfit->rx, (gint)gfit->ry, area))
+        *area = (rectangle){ 0, 0, (gint)flis_canvas_rx(), (gint)flis_canvas_ry() };
+}
+
 /* Raised for the duration of a user-driven active-layer switch (below).
  * The generic_image_worker swap point re-checks its target identity under
  * gfit's writer lock before installing a result; that alone still leaves a
@@ -2016,6 +2106,23 @@ static int write_nde_base_hdu(fitsfile *fptr, fits *f, gint item_id,
     return 0;
 }
 
+/* A state that the history needs could not be written to the swap folder, or
+ * not be read back.  A file without it has a history that nobody can edit any
+ * more, so it must not replace one that is complete. */
+static void log_state_help(void) {
+    siril_log_message(_("Make space or choose another swap folder, open the file again and repeat the last steps. "
+                        "The image without its layers and history can still be saved as FITS, "
+                        "and single layers can be exported.\n"));
+}
+
+static void log_state_missing(gint item_id) {
+    const flis_layer_t *lay = flis_layer_get_by_id(item_id);
+    siril_log_error(_("FLIS: a stored state of '%s', which its history needs, is not available: "
+                      "there was no space in the swap folder, or it cannot be read\n"),
+                    lay && lay->layer_name ? lay->layer_name : _("a former layer"));
+    log_state_help();
+}
+
 /* Write one NDE_BASE HDU per DISTINCT item_id present in @records, pulling
  * each baseline from the in-session checkpoint store.  Only item_ids with a
  * live record are persisted (the saver-side of the "live records only" gate).
@@ -2051,11 +2158,15 @@ static int write_nde_base_hdus(fitsfile *fptr, GPtrArray *records) {
         if (g_hash_table_contains(seen, GINT_TO_POINTER(id)))
             continue;
         g_hash_table_add(seen, GINT_TO_POINTER(id));
-        if (!nde_checkpoint_baseline_exists(id))
-            continue;   /* no baseline captured for this item — chain not replayable */
         nde_state *base = nde_checkpoint_baseline_get(id);
-        if (!base)
-            continue;
+        if (!base) {
+            /* never had one: the chain is not replayable, and never was */
+            if (!nde_checkpoint_baseline_exists(id) && !nde_checkpoint_baseline_lost(id))
+                continue;
+            log_state_missing(id);
+            failures++;
+            break;
+        }
         if (!wrote_any) {
             if (nde_base_set_lossless(fptr)) {
                 nde_state_free(base);
@@ -2142,11 +2253,18 @@ static int write_nde_ckpt_hdus(fitsfile *fptr, GPtrArray *records) {
     gboolean wrote_any = FALSE;
     for (guint i = 0; i < records->len; i++) {
         nde_record *rec = g_ptr_array_index(records, i);
-        if (!nde_checkpoint_output_exists(rec->record_id))
+        /* nde_checkpoint_output_get() finds masks too, which are written by
+         * write_nde_mask_hdus() */
+        if (!nde_checkpoint_output_exists(rec->record_id) &&
+            !nde_checkpoint_output_lost(rec->record_id))
             continue;
-        nde_state *ck = nde_checkpoint_output_get(rec->record_id);
-        if (!ck)
-            continue;
+        nde_state *ck = nde_checkpoint_output_lost(rec->record_id) ? NULL :
+                nde_checkpoint_output_get(rec->record_id);
+        if (!ck) {
+            log_state_missing(rec->target_item_id);
+            failures++;
+            break;
+        }
         if (!wrote_any) {
             if (nde_base_set_lossless(fptr)) {
                 nde_state_free(ck);
@@ -2168,7 +2286,9 @@ static int write_nde_ckpt_hdus(fitsfile *fptr, GPtrArray *records) {
 }
 
 /* NDE_MASK — the masks that steps of the history ran through, one HDU for each
- * content, like NDE_CKPT with its checksum in MASKSTAT (nde_mask_state_store). */
+ * content, like NDE_CKPT with its checksum in MASKSTAT (nde_mask_state_store).
+ * One that is gone fails the save, as for the other states, unless the file of
+ * an older version already did not have it for sure (nde_masks_adopt_legacy). */
 static int write_nde_mask_hdus(fitsfile *fptr, GPtrArray *records) {
     int failures = 0;
     gboolean lossless = FALSE;
@@ -2177,18 +2297,38 @@ static int write_nde_mask_hdus(fitsfile *fptr, GPtrArray *records) {
         const nde_record *rec = g_ptr_array_index(records, i);
         for (guint p = 0; rec->inputs && p < rec->inputs->len; p++) {
             const nde_pin *pin = g_ptr_array_index(rec->inputs, p);
-            if (!pin->state || !g_hash_table_add(seen, g_strdup_printf("%d %" G_GINT64_FORMAT " %" G_GUINT64_FORMAT,
-                                                                       pin->item_id, pin->record_id, pin->state)))
+            if (!pin->state)
                 continue;
+            gchar *key = g_strdup_printf("%d %" G_GINT64_FORMAT " %" G_GUINT64_FORMAT,
+                                         pin->item_id, pin->record_id, pin->state);
+            if (!g_hash_table_add(seen, g_strdup(key))) {
+                g_free(key);
+                continue;
+            }
             nde_pin any = *pin;
             any.unsure = FALSE;
             nde_state *mask = nde_mask_state_get(&any);
-            if (!mask)
-                continue;   /* it was not kept: said when a step needs it */
+            if (!mask) {
+                if (pin->unsure) {
+                    /* a step that is sure of it can still name the same one */
+                    g_hash_table_remove(seen, key);
+                    g_free(key);
+                    continue;
+                }
+                siril_log_error(_("FLIS: the mask that step %" G_GINT64_FORMAT " (%s) of the history used is not available: "
+                                  "there was no space in the swap folder, or it cannot be read. "
+                                  "The image can be saved if the step is deleted.\n"),
+                                rec->record_id, rec->op_id ? rec->op_id : "?");
+                log_state_help();
+                g_free(key);
+                failures++;
+                goto done;
+            }
+            g_free(key);
             if (!lossless && nde_base_set_lossless(fptr)) {
                 nde_state_free(mask);
-                g_hash_table_destroy(seen);
-                return failures + 1;
+                failures++;
+                goto done;
             }
             lossless = TRUE;
             if (write_nde_ckpt_hdu(fptr, "NDE_MASK", mask, pin->record_id, pin->item_id, pin->state)) {
@@ -2199,6 +2339,7 @@ static int write_nde_mask_hdus(fitsfile *fptr, GPtrArray *records) {
             nde_state_free(mask);
         }
     }
+done:
     g_hash_table_destroy(seen);
     if (lossless)
         nde_base_restore_compression(fptr);

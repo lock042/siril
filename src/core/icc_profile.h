@@ -188,6 +188,21 @@ gboolean    icc_profile_attach_from_load(const fits *fit, cmsHPROFILE p);
  * per-fits profile state). */
 cmsHPROFILE fit_get_icc_profile(const fits *fit);
 gboolean    fit_get_color_managed(const fits *fit);
+/* Remove the profile of @fit, if it is one of those that have one. */
+void        clear_fit_icc_profile(fits *fit);
+
+/* For a file that is read into a buffer which does not become the current
+ * image, by code that needs its profile.  Between begin and end, the functions
+ * above and the readers keep the profile of @fit in @own, for this thread only.
+ * End closes the profile: call it before @fit is freed. */
+struct icc_own_profile {
+	const fits *fit;
+	cmsHPROFILE profile;
+	gboolean managed;
+	struct icc_own_profile *previous;
+};
+void        icc_own_profile_begin(struct icc_own_profile *own, const fits *fit);
+void        icc_own_profile_end(struct icc_own_profile *own);
 
 /* Image processing hooks for generic_image_worker */
 #include "core/processing.h"

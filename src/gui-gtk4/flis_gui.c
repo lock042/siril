@@ -6358,7 +6358,7 @@ static const flis_reg_method_id REGISTER_METHOD_VALUES[] = {
 static const char *REGISTER_METHOD_NAMES[] = {
 	N_("Global star alignment (1-pass, recommended)"),
 	N_("Global star alignment (2-pass)"),
-	N_("Image pattern (DFT shift — needs a square selection)"),
+	N_("Image pattern (DFT shift — needs a selection)"),
 	N_("KOMBAT pattern match (needs a selection)"),
 };
 
@@ -6371,25 +6371,16 @@ static void update_register_requirement_hint(struct ctx_register_args_dialog *ct
 	selection_type sel;
 	(void)flis_register_resolve_method(REGISTER_METHOD_VALUES[idx], &sel, NULL);
 	const gboolean has_sel = (com.selection.w > 0 && com.selection.h > 0);
-	const gboolean is_square = has_sel && (com.selection.w == com.selection.h);
 	const char *txt = "";
 	switch (sel) {
 		case REQUIRES_NO_SELECTION:
 			txt = _("No selection needed.");
 			break;
 		case REQUIRES_ANY_SELECTION:
+		case REQUIRES_SQUARED_SELECTION:
 			txt = has_sel
 			    ? _("Selection ✓ — any size works.")
 			    : _("Needs a selection — drag a rectangle on the image first.");
-			break;
-		case REQUIRES_SQUARED_SELECTION:
-			txt = is_square
-			    ? _("Selection ✓ — square, ready.")
-			    : (has_sel
-			        ? _("Selection must be SQUARE.  Adjust the rectangle to "
-			            "equal width and height.")
-			        : _("Needs a square selection — drag a square rectangle "
-			            "on the image first."));
 			break;
 	}
 	gtk_label_set_text(GTK_LABEL(ctx->requirement_label), txt);
@@ -6427,18 +6418,11 @@ static void on_register_dialog_ok(GtkButton *btn, gpointer ud) {
 	 * without closing the dialog or starting the worker. */
 	selection_type sel_req;
 	(void)flis_register_resolve_method(method_id, &sel_req, NULL);
-	const gboolean has_sel    = (com.selection.w > 0 && com.selection.h > 0);
-	const gboolean is_square  = has_sel && (com.selection.w == com.selection.h);
-	if (sel_req == REQUIRES_ANY_SELECTION && !has_sel) {
+	const gboolean has_sel = (com.selection.w > 0 && com.selection.h > 0);
+	if (sel_req != REQUIRES_NO_SELECTION && !has_sel) {
 		siril_log_error(_("Register layers: this method requires an "
 		                  "image selection — drag a rectangle on the "
 		                  "image first.\n"));
-		return;
-	}
-	if (sel_req == REQUIRES_SQUARED_SELECTION && (!has_sel || !is_square)) {
-		siril_log_error(_("Register layers: this method requires a SQUARE "
-		                  "image selection — drag a square rectangle on "
-		                  "the image first.\n"));
 		return;
 	}
 

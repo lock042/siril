@@ -137,27 +137,77 @@ gboolean flis_register_selection_ok(selection_type sel_req,
 	return TRUE;
 }
 
-/* The selection is read in the pixels of each layer.  DFT cuts it out of every
- * layer; KOMBAT cuts it out of the reference and looks for it in the others,
- * which have to be at least as large. */
-static gboolean selection_fits_layer(selection_type sel_req, rectangle sel,
-                                     const fits *fit, gboolean is_ref, gchar **err) {
-	if (sel_req == REQUIRES_ANY_SELECTION && !is_ref)
-		sel.x = sel.y = 0;
-	return flis_register_selection_ok(sel_req, &sel, (int)fit->rx, (int)fit->ry, err);
+/* Whether @area is inside the pixels of a layer whose corner is at @pos, both
+ * on the canvas.  DFT cuts it out of every layer; KOMBAT cuts it out of the
+ * reference and looks for it in the others, which have to be at least as
+ * large. */
+static gboolean area_fits_layer(selection_type sel_req, rectangle area, const pointi *pos,
+                                const fits *fit, gboolean is_ref, gchar **err) {
+	if (sel_req == REQUIRES_ANY_SELECTION && !is_ref) {
+		area.x = area.y = 0;
+	} else if (pos) {
+		area.x -= pos->x;
+		area.y -= pos->y;
+	}
+	return flis_register_selection_ok(sel_req, &area, (int)fit->rx, (int)fit->ry, err);
 }
 
-gboolean flis_register_check_selection(selection_type sel_req, const flis_layer_t *ref,
-                                       GSList *layers) {
+/* Reduce @area to its part on a layer at @pos, both on the canvas.  FALSE if none. */
+static gboolean area_clip_to_layer(rectangle *area, const pointi *pos, const fits *fit) {
+	const int x0 = MAX(area->x, pos->x), y0 = MAX(area->y, pos->y);
+	const int x1 = MIN(area->x + area->w, pos->x + (int)fit->rx);
+	const int y1 = MIN(area->y + area->h, pos->y + (int)fit->ry);
+	if (x0 >= x1 || y0 >= y1)
+		return FALSE;
+	*area = (rectangle){ x0, y0, x1 - x0, y1 - y0 };
+	return TRUE;
+}
+
+/* The largest square in the centre of @area */
+static void area_make_square(rectangle *area) {
+	const int size = MIN(area->w, area->h);
+	area->x += (area->w - size) / 2;
+	area->y += (area->h - size) / 2;
+	area->w = area->h = size;
+}
+
+/* The part of the selection a method works on, on the canvas like the
+ * selection, which is not changed: for KOMBAT the part on the reference, for
+ * DFT the part common to all layers and of that the largest square in its
+ * centre.  FALSE, and the reason is logged, if there is none. */
+static gboolean registration_area(selection_type sel_req, const flis_layer_t *ref,
+                                  GSList *layers, rectangle *area) {
+	*area = (rectangle){ 0 };
+	if (sel_req == REQUIRES_NO_SELECTION)
+		return TRUE;
+	*area = com.selection;
 	gchar *err = NULL;
-	if (!flis_register_selection_ok(sel_req, &com.selection, 0, 0, &err)) {
+	if (!flis_register_selection_ok(REQUIRES_ANY_SELECTION, area, 0, 0, &err)) {
 		siril_log_error(_("flis_register_layers: %s\n"), err);
 		g_free(err);
 		return FALSE;
 	}
 	for (GSList *l = layers; l; l = l->next) {
 		const flis_layer_t *lay = l->data;
-		if (lay && lay->fit && !selection_fits_layer(sel_req, com.selection, lay->fit, lay == ref, &err)) {
+		if (!lay || !lay->fit || (sel_req == REQUIRES_ANY_SELECTION && lay != ref))
+			continue;
+		const pointi pos = { lay->position_x, lay->position_y };
+		if (!area_clip_to_layer(area, &pos, lay->fit)) {
+			siril_log_error(sel_req == REQUIRES_ANY_SELECTION ?
+			                _("flis_register_layers: no part of the selection is on the reference layer '%s'\n") :
+			                _("flis_register_layers: no part of the selection is on all the layers, '%s' has none\n"),
+			                lay->layer_name ? lay->layer_name : "?");
+			return FALSE;
+		}
+	}
+	if (sel_req == REQUIRES_SQUARED_SELECTION)
+		area_make_square(area);
+	for (GSList *l = layers; l; l = l->next) {
+		const flis_layer_t *lay = l->data;
+		if (!lay || !lay->fit)
+			continue;
+		const pointi pos = { lay->position_x, lay->position_y };
+		if (!area_fits_layer(sel_req, *area, &pos, lay->fit, lay == ref, &err)) {
 			siril_log_error(_("flis_register_layers: layer '%s': %s\n"),
 			                lay->layer_name ? lay->layer_name : "?", err);
 			g_free(err);
@@ -165,6 +215,12 @@ gboolean flis_register_check_selection(selection_type sel_req, const flis_layer_
 		}
 	}
 	return TRUE;
+}
+
+gboolean flis_register_check_selection(selection_type sel_req, const flis_layer_t *ref,
+                                       GSList *layers) {
+	rectangle area;
+	return registration_area(sel_req, ref, layers, &area);
 }
 
 /* The transform register_apply_reg ACTUALLY hands to cvTransformImage under
@@ -266,8 +322,15 @@ int flis_register_layers(flis_layer_t *ref_lay,
 		tx_type = t;
 	}
 
-	if (!flis_register_check_selection(sel_req, ref_lay ? ref_lay : targets->data, targets))
+	/* The record gets what was selected and not the part that is used: this
+	 * depends on the layers, which an edit of the steps before can change. */
+	const rectangle selected = com.selection;
+	rectangle area;
+	if (!registration_area(sel_req, ref_lay ? ref_lay : targets->data, targets, &area))
 		return 1;
+	if (sel_req != REQUIRES_NO_SELECTION && memcmp(&area, &com.selection, sizeof area))
+		siril_log_message(_("flis_register_layers: using this part of the selection: %d %d %d %d\n"),
+		                  area.x, area.y, area.w, area.h);
 
 	/* The registration method and register_apply_reg() below drive
 	 * generic_sequence_worker synchronously (already_in_a_thread), whose
@@ -325,6 +388,7 @@ int flis_register_layers(flis_layer_t *ref_lay,
 		flis_layer_t *lay;
 		int   seq_idx;
 		int   src_rx, src_ry;
+		pointi src_pos;         /* where it was on the canvas */
 		mask_t  *mask;          /* its processing mask, during the apply */
 		gboolean mask_active;
 	} *parts = g_new0(struct flis_reg_part, n_layers);
@@ -334,7 +398,8 @@ int flis_register_layers(flis_layer_t *ref_lay,
 	seq->imgparam[0].rx = ref->fit->rx;
 	seq->imgparam[0].ry = ref->fit->ry;
 	parts[n_parts++] = (struct flis_reg_part){ ref, 0,
-	                                           (int)ref->fit->rx, (int)ref->fit->ry };
+	                                           (int)ref->fit->rx, (int)ref->fit->ry,
+	                                           { ref->position_x, ref->position_y } };
 
 	int i = 1;
 	gboolean is_variable = FALSE;
@@ -348,7 +413,8 @@ int flis_register_layers(flis_layer_t *ref_lay,
 		seq->imgparam[i].rx = lay->fit->rx;
 		seq->imgparam[i].ry = lay->fit->ry;
 		parts[n_parts++] = (struct flis_reg_part){ lay, i,
-		                                           (int)lay->fit->rx, (int)lay->fit->ry };
+		                                           (int)lay->fit->rx, (int)lay->fit->ry,
+		                                           { lay->position_x, lay->position_y } };
 		internal_sequence_set(seq, i++, lay->fit);
 	}
 	seq->reference_image = ref_seq_idx;
@@ -389,14 +455,15 @@ int flis_register_layers(flis_layer_t *ref_lay,
 	regargs.prefix               = "flis_";
 	/* Selection is forwarded for methods that need it; the requirement
 	 * check above already gated this. */
-	if (sel_req != REQUIRES_NO_SELECTION) {
-		regargs.selection = com.selection;
-	} else {
-		regargs.selection.x = regargs.selection.y = 0;
-		regargs.selection.w = regargs.selection.h = 0;
-	}
+	pointi *frame_pos = g_new0(pointi, n_layers);
+	for (int k = 0; k < n_parts; k++)
+		frame_pos[parts[k].seq_idx] = parts[k].src_pos;
+	regargs.selection = area;
+	regargs.frame_pos = frame_pos;
 
 	int ret = method(&regargs);
+	regargs.frame_pos = NULL;
+	g_free(frame_pos);
 	if (ret) {
 		siril_log_error(_("flis_register_layers: alignment step failed\n"));
 		free(regargs.imgparam); regargs.imgparam = NULL;
@@ -603,7 +670,8 @@ int flis_register_layers(flis_layer_t *ref_lay,
 			p->interpolation = (gint)interpolation;
 			p->clamp         = clamp;
 			p->ref_item      = ref_used->item_id;
-			p->selection     = regargs.selection;
+			if (sel_req != REQUIRES_NO_SELECTION)
+				p->selection = selected;
 			p->canvas_w      = (gint)com.uniq->canvas_w;
 			p->canvas_h      = (gint)com.uniq->canvas_h;
 			for (int k = 0; k < n_parts; k++) {
@@ -617,6 +685,8 @@ int flis_register_layers(flis_layer_t *ref_lay,
 				flis_reg_H_to_array(&H, p->parts[k].H);
 				p->parts[k].item_id = lay->item_id;
 				p->parts[k].name = g_strdup(lay->layer_name ? lay->layer_name : "");
+				p->parts[k].src_x = parts[k].src_pos.x;
+				p->parts[k].src_y = parts[k].src_pos.y;
 				p->parts[k].pos_x = lay->position_x;
 				p->parts[k].pos_y = lay->position_y;
 				/* Trust the pixels over the arithmetic: the warp has already
@@ -674,11 +744,37 @@ int flis_register_solve(fits **fits_in, int n, int ref_index,
                         int canvas_index,
                         int ref_pos_x, int ref_pos_y,
                         flis_reg_solution *out) {
+	return flis_register_solve_at(fits_in, NULL, n, ref_index, method, sel_req, tx_type,
+	                              selection, canvas_index, ref_pos_x, ref_pos_y, out);
+}
+
+int flis_register_solve_at(fits **fits_in, const pointi *positions,
+                           int n, int ref_index,
+                           registration_function method,
+                           selection_type sel_req,
+                           transformation_type tx_type,
+                           rectangle selection,
+                           int canvas_index,
+                           int ref_pos_x, int ref_pos_y,
+                           flis_reg_solution *out) {
 	if (!fits_in || !out || n < 2 || ref_index < 0 || ref_index >= n || !method)
 		return 1;
 	for (int k = 0; k < n; k++)
 		if (!fits_in[k])
 			return 1;
+
+	/* As registration_area() does for the live layers */
+	for (int k = 0; positions && sel_req != REQUIRES_NO_SELECTION && k < n; k++) {
+		if (sel_req == REQUIRES_ANY_SELECTION && k != ref_index)
+			continue;
+		if (!area_clip_to_layer(&selection, &positions[k], fits_in[k])) {
+			siril_log_error(_("Register layers: cannot solve the alignment — "
+			                  "no part of the selection is on layer %d\n"), k + 1);
+			return 1;
+		}
+	}
+	if (positions && sel_req == REQUIRES_SQUARED_SELECTION)
+		area_make_square(&selection);
 
 	/* A record's selection and its method can disagree, and by the time the
 	 * disagreement reaches OpenCV it is an abort, not an error return: the
@@ -689,7 +785,8 @@ int flis_register_solve(fits **fits_in, int n, int ref_index,
 	 * and the user is told why. */
 	for (int k = 0; k < n; k++) {
 		gchar *why = NULL;
-		if (!selection_fits_layer(sel_req, selection, fits_in[k], k == ref_index, &why)) {
+		if (!area_fits_layer(sel_req, selection, positions ? &positions[k] : NULL,
+		                     fits_in[k], k == ref_index, &why)) {
 			siril_log_error(_("Register layers: cannot solve the alignment — "
 			                  "%s\n"), why);
 			g_free(why);
@@ -752,6 +849,10 @@ int flis_register_solve(fits **fits_in, int n, int ref_index,
 	regargs.prefix               = "flis_";
 	if (sel_req != REQUIRES_NO_SELECTION)
 		regargs.selection = selection;
+	pointi *frame_pos = g_new0(pointi, n);
+	for (int k = 0; positions && k < n; k++)
+		frame_pos[slot_of[k]] = positions[k];
+	regargs.frame_pos = frame_pos;
 
 	/* The input dimensions each transform was solved against; the apply pass
 	 * below replaces the copies' pixels and with them their sizes. */
@@ -761,7 +862,10 @@ int flis_register_solve(fits **fits_in, int n, int ref_index,
 		src_ry[k] = (int)copies[k]->ry;
 	}
 
-	if (method(&regargs)) {
+	const int failed = method(&regargs);
+	regargs.frame_pos = NULL;
+	g_free(frame_pos);
+	if (failed) {
 		free(regargs.imgparam); regargs.imgparam = NULL;
 		free(regargs.regparam); regargs.regparam = NULL;
 		g_free(slot_of); g_free(src_rx); g_free(src_ry);

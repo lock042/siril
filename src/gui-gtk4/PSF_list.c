@@ -36,6 +36,7 @@
 #include "gui-gtk4/message_dialog.h"
 #include "gui-gtk4/PSF_list.h"
 #include "gui-gtk4/utils.h"
+#include "io/image_format_flis.h"
 
 static GtkLabel *psf_statusbar = NULL;
 static GtkScrolledWindow *psf_scrolled = NULL;
@@ -735,7 +736,9 @@ void pick_a_star() {
 	if (layer != -1) {
 		if (!(com.selection.h && com.selection.w))
 			return;
-		if (com.selection.w > 300 || com.selection.h > 300) {
+		rectangle area = com.selection;
+		flis_display_to_active_layer_rect(&com.selection, &area, TRUE);
+		if (area.w > 300 || area.h > 300) {
 			siril_message_dialog(GTK_MESSAGE_WARNING, _("Current selection is too large"),
 					_("To determine the PSF, please make a selection around a star."));
 			return;
@@ -795,8 +798,10 @@ static void on_psf_selection_changed_model(GtkSelectionModel *sm, guint position
 	GtkCheckButton *toggle = psf_toggle_star_centered;
 	if (siril_toggle_get_active(GTK_WIDGET(toggle))) {
 		double z = get_zoom_val();
-		gui.display_offset.x = (gtk_widget_get_width(widget) / 2 - x0 * z);
-		gui.display_offset.y = (gtk_widget_get_height(widget) / 2 - y0 * z);
+		gint ox, oy;
+		flis_active_layer_offset(&ox, &oy);
+		gui.display_offset.x = (gtk_widget_get_width(widget) / 2 - (x0 + ox) * z);
+		gui.display_offset.y = (gtk_widget_get_height(widget) / 2 - (y0 + oy) * z);
 		adjust_vport_size_to_image();
 	}
 	display_status();

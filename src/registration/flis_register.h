@@ -62,9 +62,11 @@ gboolean flis_register_selection_ok(selection_type sel_req,
                                     const rectangle *sel,
                                     int img_rx, int img_ry, gchar **err);
 
-/* TRUE when com.selection satisfies @sel_req and lies in @layers as the method
- * reads it, otherwise the reason is logged.  To be asked before an undo state
- * is saved; flis_register_layers() refuses for the same reasons. */
+/* TRUE when the selection has a part that @sel_req can work on: for DFT one
+ * common to all @layers, for KOMBAT one on the reference that the other layers
+ * are large enough for.  Otherwise the reason is logged.  To be asked before
+ * an undo state is saved; flis_register_layers() refuses for the same
+ * reasons, and uses that part without changing the selection. */
 gboolean flis_register_check_selection(selection_type sel_req, const flis_layer_t *ref,
                                        GSList *layers);
 
@@ -77,10 +79,9 @@ gboolean flis_register_check_selection(selection_type sel_req, const flis_layer_
  *                   global star alignment) — the safest method to run
  *                   on a freshly-loaded FLIS without any selection.
  * @sel_req:        selection requirement for @method (see registration.h's
- *                   selection_type).  The function validates com.selection
- *                   against this requirement and refuses with an error
- *                   when the requirement isn't met (e.g. DFT shift needs
- *                   a square selection).
+ *                   selection_type).  The function takes the part of
+ *                   com.selection that is on the layers, for DFT a square in
+ *                   it, and refuses with an error when there is none.
  * @tx_type:        transformation type to record on the registration
  *                   args (SHIFT_TRANSFORMATION for DFT/KOMBAT;
  *                   HOMOGRAPHY_TRANSFORMATION for the global methods).
@@ -151,5 +152,18 @@ int flis_register_solve(fits **fits_in, int n, int ref_index,
                         int canvas_index,
                         int ref_pos_x, int ref_pos_y,
                         flis_reg_solution *out);
+
+/* The same with the place of the top left corner of every layer on the canvas
+ * before the registration (@positions, NULL: all at 0,0); @selection is on the
+ * canvas, and the part of it that the method can use on these layers is used. */
+int flis_register_solve_at(fits **fits_in, const pointi *positions,
+                           int n, int ref_index,
+                           registration_function method,
+                           selection_type sel_req,
+                           transformation_type tx_type,
+                           rectangle selection,
+                           int canvas_index,
+                           int ref_pos_x, int ref_pos_y,
+                           flis_reg_solution *out);
 
 #endif /* SRC_REGISTRATION_FLIS_REGISTER_H_ */

@@ -27,6 +27,7 @@
 #include "gui-gtk4/progress_and_log.h"
 #include "gui-gtk4/search_objects.h"
 #include "gui-gtk4/utils.h"
+#include "io/image_format_flis.h"
 #include "io/local_catalogues.h"
 #include "io/siril_catalogues.h"
 
@@ -218,17 +219,20 @@ void on_show_button_clicked(GtkButton *button, gpointer user_data) {
 
 void on_show_button_get_coords_clicked(GtkButton *button, gpointer user_data) {
 	if (has_wcs(gfit) && (com.selection.h && com.selection.w)) {
+		rectangle area;
+		if (flis_selection_on_active_layer(&area) != SELECTION_ON_LAYER)
+			return;
 		psf_error error = PSF_NO_ERR;
-		psf_star *result = psf_get_minimisation(gfit, select_vport(gui.cvport), &com.selection, FALSE, FALSE, NULL, FALSE, com.pref.starfinder_conf.profile, &error);
+		psf_star *result = psf_get_minimisation(gfit, select_vport(gui.cvport), &area, FALSE, FALSE, NULL, FALSE, com.pref.starfinder_conf.profile, &error);
 		if (result && error == PSF_NO_ERR) {
 			double world_x, world_y;
 			gchar *ra, *dec;
 
-			result->xpos = result->x0 + com.selection.x;
+			result->xpos = result->x0 + area.x;
 			if (gfit->top_down)
-				result->ypos = result->y0 + com.selection.y;
+				result->ypos = result->y0 + area.y;
 			else
-				result->ypos = com.selection.y + com.selection.h - result->y0;
+				result->ypos = area.y + area.h - result->y0;
 
 			pix2wcs(gfit, result->xpos, (double) gfit->ry - result->ypos - 1.0, &world_x, &world_y);
 			if (world_x >= 0.0 && !isnan(world_x) && !isnan(world_y)) {

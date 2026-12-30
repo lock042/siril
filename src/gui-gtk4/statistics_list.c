@@ -25,6 +25,7 @@
 #include "gui-gtk4/dialogs.h"
 #include "gui-gtk4/progress_and_log.h"
 #include "gui-gtk4/utils.h"
+#include "io/image_format_flis.h"
 #include "io/sequence.h"
 #include "io/single_image.h"
 
@@ -260,9 +261,11 @@ void computeStat() {
 	gtk_label_set_text(stat_name_label, name);
 	g_free(name);
 
-	if (com.selection.h && com.selection.w) {
+	rectangle area;
+	const flis_selection_part part = flis_selection_on_active_layer(&area);
+	if (part == SELECTION_ON_LAYER) {
 		selection = g_strdup_printf(_("Size of selection in pixel: (%d,%d)"),
-				com.selection.w, com.selection.h);
+				area.w, area.h);
 	} else {
 		selection = g_strdup_printf(_("No selection"));
 	}
@@ -271,11 +274,13 @@ void computeStat() {
 	g_free(selection);
 
 	init_dialog();
+	if (part == SELECTION_OFF_LAYER)
+		return;
 
 	int nb_channels = (int)gfit->naxes[2];
 	if (use_cfa) {
 		if (nb_channels == 1 && gfit->keywords.bayer_pattern[0] != '\0')
-			if ((com.selection.h || com.selection.w) && (com.selection.w < 2 || com.selection.h < 2))
+			if (area.w < 2 || area.h < 2)
 				use_cfa = FALSE;
 			else
 				nb_channels = 3;
@@ -288,7 +293,7 @@ void computeStat() {
 		int super_chan = channel;
 		if (use_cfa)
 			super_chan = -channel - 1;
-		stat[channel] = statistics(NULL, -1, gfit, super_chan, &com.selection, STATS_MAIN, MULTI_THREADED);
+		stat[channel] = statistics(NULL, -1, gfit, super_chan, &area, STATS_MAIN, MULTI_THREADED);
 		if (!stat[channel]) {
 			siril_log_message(_("Error: statistics computation failed.\n"));
 		}

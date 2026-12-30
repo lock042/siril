@@ -54,6 +54,7 @@
  * It is a barrier until its record pins the model.
  */
 
+#include "core/nde/nde_state.h"
 #include <glib.h>
 
 #include "core/settings.h"   /* rectangle */
@@ -215,8 +216,8 @@ struct ffit *nde_chain_replay(const nde_chain *chain, gchar **err);
  * inserted between a sibling's last record and the joint record are
  * honoured.  Caller owns the result.  Job-slot contract as nde_chain_replay.
  */
-struct ffit *nde_replay_resolve_before(gint item_id, gint64 before_record_id,
-                                       gchar **err);
+nde_state *nde_replay_resolve_before(gint item_id, gint64 before_record_id,
+                                     gchar **err);
 
 /**
  * The id of the record the replay driver is currently applying, or 0 outside
@@ -260,7 +261,9 @@ gboolean nde_delete_execute(gint64 record_id, gchar **err);
  * Spawn the edit as a processing job (refuses while the thread is reserved
  * for a Python script; errors are logged).  For the command layer and the
  * History panel.  @new_params NULL is not a delete — use the dedicated
- * wrapper.  Returns FALSE when the job could not start.
+ * wrapper.  Returns FALSE when the job could not start, and in a script,
+ * where the call waits for the job, when it failed.  The other _start
+ * functions of the history edits do the same.
  */
 gboolean nde_amend_start(gint64 record_id, const gchar *new_params);
 gboolean nde_delete_start(gint64 record_id);
@@ -283,7 +286,8 @@ gboolean nde_reorder_start(gint64 record_id, gint64 anchor_id, gboolean after);
  * the SLOT_REPLAY reservation like every other replay — mandatory for chains
  * containing Tier-C members, whose script re-runs need the reservation's
  * capture/undo suppression and command admission.  Returns FALSE when the
- * slot could not be reserved.
+ * slot could not be reserved, and in a script also when the history cannot be
+ * replayed or gives another image.
  */
 gboolean nde_replay_check_start(gint item_id);
 

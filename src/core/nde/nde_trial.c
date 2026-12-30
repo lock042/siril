@@ -428,6 +428,11 @@ static gboolean prepare_use(nde_trial *t, guint i, nde_pin *pin, gchar **err) {
 		fits *mask = make_mask(&t->after, mask_item, i, &why);
 		guint64 stored = mask ? nde_mask_state_store(mask, mask_item, last) : 0;
 		mask_fits_free(mask);
+		const nde_pin place = { .item_id = mask_item, .record_id = last, .state = stored };
+		if (stored && !nde_mask_state_exists(&place)) {
+			stored = 0;
+			why = g_strdup(_("it could not be stored, is there space in the swap folder?"));
+		}
 		if (!stored) {
 			*err = g_strdup_printf(_("the mask of step %" G_GINT64_FORMAT " (%s) cannot be made again: %s"),
 			                       rec->record_id, rec->op_id ? rec->op_id : "?", why ? why : "?");

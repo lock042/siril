@@ -34,6 +34,7 @@
 #include "gui-gtk4/progress_and_log.h"
 #include "gui-gtk4/utils.h"
 #include "io/annotation_catalogues.h"
+#include "io/image_format_flis.h"
 #include "io/local_catalogues.h"
 #include "io/sequence.h"
 #include "io/single_image.h"
@@ -881,6 +882,9 @@ int fill_plate_solver_structure_from_GUI(struct astrometry_data *args) {
 	args->solver = gtk_drop_down_get_selected(solverbox);
 	gboolean is_siril = !args->solver;
 	args->for_sequence = siril_toggle_get_active(GTK_WIDGET(seqsolvebutton)) && sequence_is_loaded();
+	rectangle area = com.selection;
+	if (is_siril && !args->for_sequence && flis_selection_on_active_layer(&area) == SELECTION_OFF_LAYER)
+		return 1;
 	if (!args->for_sequence) {
 		args->fit = gfit;
 		args->manual = is_detection_manual();
@@ -928,7 +932,7 @@ int fill_plate_solver_structure_from_GUI(struct astrometry_data *args) {
 		args->ref_stars->center_dec = siril_world_cs_get_delta(catalog_center);
 		if (com.selection.w != 0 && com.selection.h != 0 && (!args->for_sequence || !com.seq.is_variable)) {
 			// we can't use selection for variable size sequences
-			args->solvearea = com.selection;
+			args->solvearea = area;
 			args->autocrop = FALSE; // we force the selection instead of autocrop
 		}
 		if (args->for_sequence) {
