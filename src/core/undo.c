@@ -797,6 +797,16 @@ int undo_prepare_state(fits *fit, gint flis_layer_id, const char *label,
 
 gboolean undo_storage_refused(const char *what) {
 	const char *op = (what && *what) ? what : _("This operation");
+	if (!gfit || (!gfit->data && !gfit->fdata)) {
+		/* nothing could be stored, but for another reason */
+		siril_log_error(_("%s: not carried out, because no image is loaded\n"), op);
+		if (!com.headless && processing_script_kind() == NOT_A_SCRIPT && !processing_origin()) {
+			gchar *text = g_strdup_printf(_("%s was not carried out, because no image is loaded."), op);
+			gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Operation not carried out"), text);
+			g_free(text);
+		}
+		return TRUE;
+	}
 	const gchar *folder = com.pref.swap_dir ? com.pref.swap_dir : g_get_tmp_dir();
 	siril_log_error(_("%s: not carried out, because what undo and the edit history need could not be stored "
 	                  "in the swap folder %s. If its disk is full, free some space or choose another "

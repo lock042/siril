@@ -2376,9 +2376,12 @@ gpointer icc_state_worker(gpointer p) {
 		if (current_image_color_managed() && current_icc_profile()) {
 			const gboolean entry = !com.script && !undo_save_icc_state(_("ICC profile removed"));
 			add_card_without_undo(gfit, entry, _("ICC profile removed"));
+			siril_log_message(_("ICC profile removed.\n"));
+		} else {
+			siril_log_message(_("The image has no ICC profile: there is nothing to remove. "
+					"The profile that is shown beside an open stretch dialog is that of its preview.\n"));
 		}
 		current_image_clear_icc_profile();
-		siril_log_message(_("ICC profile removed.\n"));
 		/* Removal must also invalidate the cached display LUT / proofing
 		 * transform (see the matching hardening in
 		 * siril_colorspace_transform's removal path). */
