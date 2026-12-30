@@ -125,7 +125,8 @@ static void full_text(int kind) {
 	for (int c = 0; c < 3; c++) {
 		p = strstr(p, "lo=");
 		cr_assert_not_null(p, "%s: autostretch has not the values of each channel: %s", where[kind], s);
-		cr_expect_float_eq(g_ascii_strtod(p += 3, NULL), lo[c], 2e-4, "%s: channel %d: %s", where[kind], c, s);
+		p += 3;
+		cr_expect_float_eq(g_ascii_strtod(p, NULL), lo[c], 2e-4, "%s: channel %d: %s", where[kind], c, s);
 	}
 	g_free(s);
 }

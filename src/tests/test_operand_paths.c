@@ -191,7 +191,7 @@ static void expect_saved(const char *path, const char *op, const char *want, con
 	GHashTable *kv = nde_kv_parse(params);
 	const char *got = nde_kv_get_str(kv, "operand_path");
 	cr_expect_str_eq(got ? got : "(nothing)", want, "%s, %s: the file of the step is '%s', expected '%s'", what, op, got ? got : "(nothing)", want);
-	cr_expect(nde_kv_get_str(kv, "operand_sha256"), "%s: without the checksum", op);
+	cr_expect(nde_kv_get_str(kv, "operand_xxh64"), "%s: without the checksum", op);
 	g_hash_table_unref(kv);
 	g_free(params);
 }

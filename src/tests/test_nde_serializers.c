@@ -44,6 +44,7 @@
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_joint.h"
 #include "core/op_descriptor.h"
+#include "core/pixel_hash.h"
 #include "core/op_descriptors.h"
 #include "core/processing.h"
 #include "core/siril.h"
@@ -1213,6 +1214,18 @@ Test(nde_serializers, atrous_roundtrip) {
  *  on-disk keys are the contract, not the struct symbol.             *
  * ------------------------------------------------------------------ */
 
+/* XXH64 of the file as in the steps, and its size */
+static gchar *operand_hash(const char *path, gint64 *size) {
+	gchar *raw;
+	gsize len;
+	if (!g_file_get_contents(path, &raw, &len, NULL))
+		return NULL;
+	*size = len;
+	gchar *hash = g_strdup_printf("%016" G_GINT64_MODIFIER "x", siril_xxh64(raw, len, 1));
+	g_free(raw);
+	return hash;
+}
+
 /* Write @content to a fresh temp file; return the heap path (caller g_free). */
 static gchar *write_temp_operand(const char *content) {
 	GError *e = NULL;
@@ -1233,7 +1246,7 @@ Test(nde_serializers, imoper_roundtrip) {
 	cr_assert_not_null(op);
 	gchar *path = write_temp_operand("imoper operand bytes\n");
 	gint64 size = 0;
-	gchar *sha = nde_file_sha256(path, &size);
+	gchar *sha = operand_hash(path, &size);
 	cr_assert_not_null(sha);
 
 	struct t_imoper_data in = { 0 };
@@ -1249,7 +1262,7 @@ Test(nde_serializers, imoper_roundtrip) {
 	cr_assert_str_eq(out->filename, path);
 	/* the blob pins the file hash+size computed at capture */
 	GHashTable *kv = nde_kv_parse(blob);
-	cr_assert_str_eq(nde_kv_get_str(kv, "operand_sha256"), sha);
+	cr_assert_str_eq(nde_kv_get_str(kv, "operand_xxh64"), sha);
 	gint64 blob_size = 0;
 	cr_assert(nde_kv_get_int(kv, "operand_size", &blob_size));
 	cr_assert_eq(blob_size, size);
@@ -1271,7 +1284,7 @@ Test(nde_serializers, addmax_roundtrip) {
 	cr_assert_not_null(op);
 	gchar *path = write_temp_operand("addmax operand bytes 12345\n");
 	gint64 size = 0;
-	gchar *sha = nde_file_sha256(path, &size);
+	gchar *sha = operand_hash(path, &size);
 	cr_assert_not_null(sha);
 
 	struct t_addmax_data in = { 0 };
@@ -1285,7 +1298,7 @@ Test(nde_serializers, addmax_roundtrip) {
 	cr_assert_str_eq(out->operand_path, path);
 	cr_assert_null(out->operand_fit, "deserialize must not touch the filesystem");
 	GHashTable *kv = nde_kv_parse(blob);
-	cr_assert_str_eq(nde_kv_get_str(kv, "operand_sha256"), sha);
+	cr_assert_str_eq(nde_kv_get_str(kv, "operand_xxh64"), sha);
 	g_hash_table_unref(kv);
 	FREE_VIA_DESTRUCTOR(out);
 	CHECK_MALFORMED(op, blob);
@@ -1329,7 +1342,7 @@ Test(nde_serializers, fdiv_roundtrip) {
 Test(nde_serializers, linear_match_roundtrip) {
 	gchar *path = write_temp_operand("linear match ref bytes\n");
 	gint64 size = 0;
-	gchar *sha = nde_file_sha256(path, &size);
+	gchar *sha = operand_hash(path, &size);
 	cr_assert_not_null(sha);
 
 	struct linear_match_data in = { 0 };
@@ -1345,7 +1358,7 @@ Test(nde_serializers, linear_match_roundtrip) {
 	cr_assert_eq(out->force_to_float, in.force_to_float);
 	cr_assert_str_eq(out->operand_path, path);
 	GHashTable *kv = nde_kv_parse(blob);
-	cr_assert_str_eq(nde_kv_get_str(kv, "operand_sha256"), sha);
+	cr_assert_str_eq(nde_kv_get_str(kv, "operand_xxh64"), sha);
 	g_hash_table_unref(kv);
 	FREE_VIA_DESTRUCTOR(out);
 	CHECK_MALFORMED(&op_desc_linear_match, blob);
@@ -1358,7 +1371,7 @@ Test(nde_serializers, linear_match_roundtrip) {
 Test(nde_serializers, cosme_roundtrip) {
 	gchar *path = write_temp_operand("P 10 20 H\n");
 	gint64 size = 0;
-	gchar *sha = nde_file_sha256(path, &size);
+	gchar *sha = operand_hash(path, &size);
 	cr_assert_not_null(sha);
 
 	struct cosme_data in = { 0 };
@@ -1373,7 +1386,7 @@ Test(nde_serializers, cosme_roundtrip) {
 	cr_assert_null(out->file, "deserialize must not touch the filesystem");
 	GHashTable *kv = nde_kv_parse(blob);
 	cr_assert_str_eq(nde_kv_get_str(kv, "operand_path"), path);
-	cr_assert_str_eq(nde_kv_get_str(kv, "operand_sha256"), sha);
+	cr_assert_str_eq(nde_kv_get_str(kv, "operand_xxh64"), sha);
 	g_hash_table_unref(kv);
 	FREE_VIA_DESTRUCTOR(out);
 	CHECK_MALFORMED(&op_desc_cosme, blob);
@@ -1435,7 +1448,7 @@ Test(nde_serializers, epf_self_guide_roundtrip) {
 Test(nde_serializers, epf_file_guide_roundtrip) {
 	gchar *path = write_temp_operand("epf guide image bytes\n");
 	gint64 size = 0;
-	gchar *sha = nde_file_sha256(path, &size);
+	gchar *sha = operand_hash(path, &size);
 	cr_assert_not_null(sha);
 
 	fits target = { 0 }, guide = { 0 };
@@ -1454,7 +1467,7 @@ Test(nde_serializers, epf_file_guide_roundtrip) {
 	GHashTable *kv = nde_kv_parse(blob);
 	cr_assert_str_eq(nde_kv_get_str(kv, "guide"), "file");
 	cr_assert_str_eq(nde_kv_get_str(kv, "operand_path"), path);
-	cr_assert_str_eq(nde_kv_get_str(kv, "operand_sha256"), sha);
+	cr_assert_str_eq(nde_kv_get_str(kv, "operand_xxh64"), sha);
 	g_hash_table_unref(kv);
 	FREE_VIA_DESTRUCTOR(out);
 	CHECK_MALFORMED(&op_desc_epf, blob);
@@ -1991,7 +2004,7 @@ Test(nde_serializers, mask_from_stars_roundtrip) {
 Test(nde_serializers, mask_from_channel_roundtrip_with_file) {
 	gchar *path = write_temp_operand("mask from channel operand bytes\n");
 	gint64 size = 0;
-	gchar *sha = nde_file_sha256(path, &size);
+	gchar *sha = operand_hash(path, &size);
 	cr_assert_not_null(sha);
 
 	mask_from_channel_data in = { 0 };
@@ -2013,7 +2026,7 @@ Test(nde_serializers, mask_from_channel_roundtrip_with_file) {
 	cr_assert_str_eq(out->filename, path);
 	cr_assert_null(out->fit, "fit is transient and must not round-trip");
 	GHashTable *kv = nde_kv_parse(blob);
-	cr_assert_str_eq(nde_kv_get_str(kv, "operand_sha256"), sha);
+	cr_assert_str_eq(nde_kv_get_str(kv, "operand_xxh64"), sha);
 	gint64 stored_size = 0;
 	cr_assert(nde_kv_get_int(kv, "operand_size", &stored_size));
 	cr_assert_eq(stored_size, size);
@@ -2059,7 +2072,7 @@ Test(nde_serializers, mask_from_channel_roundtrip_no_file) {
 Test(nde_serializers, mask_from_luminance_roundtrip_with_file) {
 	gchar *path = write_temp_operand("mask from luminance operand bytes\n");
 	gint64 size = 0;
-	gchar *sha = nde_file_sha256(path, &size);
+	gchar *sha = operand_hash(path, &size);
 	cr_assert_not_null(sha);
 
 	mask_from_lum_data in = { 0 };
@@ -2087,7 +2100,7 @@ Test(nde_serializers, mask_from_luminance_roundtrip_with_file) {
 	cr_assert_str_eq(out->filename, path);
 	cr_assert_null(out->fit, "fit is transient and must not round-trip");
 	GHashTable *kv = nde_kv_parse(blob);
-	cr_assert_str_eq(nde_kv_get_str(kv, "operand_sha256"), sha);
+	cr_assert_str_eq(nde_kv_get_str(kv, "operand_xxh64"), sha);
 	gint64 stored_size = 0;
 	cr_assert(nde_kv_get_int(kv, "operand_size", &stored_size));
 	cr_assert_eq(stored_size, size);

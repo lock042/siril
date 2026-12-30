@@ -1565,7 +1565,7 @@ Test(nde_replay, golden_imoper_file_operand) {
 	nde_record *rec = g_ptr_array_index(snap, 0);
 	cr_assert_eq(rec->tier, NDE_TIER_A, "imoper with operand keys is Tier A");
 	cr_assert(strstr(rec->params, "operand_path=") != NULL);
-	cr_assert(strstr(rec->params, "operand_sha256=") != NULL);
+	cr_assert(strstr(rec->params, "operand_xxh64=") != NULL);
 	g_ptr_array_unref(snap);
 
 	fits *result = replay_current_chain(1);
