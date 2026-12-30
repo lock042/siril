@@ -480,3 +480,36 @@ Test(plain_files, control_check_of_the_layer_beside_a_lossy_one) {
 	gfit->data[SW * SH / 2 + 3] += 9000;
 	check_says(AN_ERROR, "other pixels in the layer of 16 bits");
 }
+
+/* Saved with a loss, opened, saved again without compression: the pixels still
+ * carry the rounding, so it is still a warning (decided by the coordinator after
+ * the decision above). */
+Test(plain_files, check_after_lossy_saved_again_without_compression) {
+	run("load a;flis_promote;fmul 0.9;fmul 0.8");
+	saved_and_opened("rice 4");
+	static const char *const when[] = { "saved again without compression", "saved a second time without compression" };
+	for (int i = 0; i < 2; i++) {
+		saved_and_opened(NULL);
+		check_says(A_WARNING, when[i]);
+		cr_assert_gt(deviation(), 1e-4, "setup");
+	}
+}
+
+Test(plain_files, check_of_the_lossy_layer_saved_again_without_compression) {
+	two_depths();
+	saved_and_opened(NULL);
+	DO("flis_active_layer F");
+	cr_assert_eq(gfit->type, DATA_FLOAT, "setup");
+	check_says(A_WARNING, "the layer of 32 bits");
+	cr_assert_gt(deviation(), 1e-4, "setup");
+}
+
+Test(plain_files, control_check_of_the_other_layer_saved_again_without_compression) {
+	two_depths();
+	saved_and_opened(NULL);
+	DO("flis_active_layer W");
+	cr_assert_eq(gfit->type, DATA_USHORT, "setup");
+	check_says(NOTHING_SAID, "the layer of 16 bits");
+	gfit->data[SW * SH / 2 + 3] += 9000;
+	check_says(AN_ERROR, "other pixels in the layer of 16 bits");
+}
