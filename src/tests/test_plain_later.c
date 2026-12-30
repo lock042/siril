@@ -79,3 +79,14 @@ Test(plain_later, states_before_the_history) {
 	cr_expect(!strstr(said->str, "damaged"), "%s", said->str);
 	DO("flis_replay_check");
 }
+
+/* A layer merged from one that was read with loss, in a file that no longer has that layer */
+Test(plain_later, merged_from_a_lossy_layer) {
+	const char *lines[] = { "load a", "flis_promote -name=A", "asinh 5", "flis_addlayer b.fit -name=B",
+		"setcompress 1 -type=rice 4", "save lossy", "setcompress 0", "load lossy.fit.fz",
+		"flis_mergedown B", "save merged -flis", "load merged" };
+	for (int i = 0; i < G_N_ELEMENTS(lines); i++)
+		DO("%s", lines[i]);
+	cr_expect_eq(do_and_wait("flis_replay_check"), 0, "%s", said->str);
+	cr_expect(strstr(said->str, "lossy compression"), "%s", said->str);
+}
