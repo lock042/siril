@@ -79,14 +79,14 @@ static gpointer conductor_trampoline(gpointer p) {
 	replay_bind_conductor();
 	/* what a script did until now is a step of the history that is changed */
 	nde_script_step_close();
-	fn(data);                 /* owns data; posts its own completion idle */
+	gpointer result = fn(data);   /* owns data; posts its own completion idle */
 	replay_release_slot();
 	/* After the release, so the slot is free the moment the pointer says it
 	 * is — and after fn queued its completion idle, so the two land in that
 	 * order and the cursor clears onto a redrawn image rather than a stale
 	 * one (both go through g_idle_add at the same priority). */
 	gui_iface.set_busy(FALSE);
-	return NULL;
+	return result;
 }
 
 /* Reserve the slot and run @fn on a fresh off-worker conductor thread.  Returns
@@ -98,8 +98,13 @@ static gpointer conductor_trampoline(gpointer p) {
  * one runs" contract (a scripted flis_amend followed by save/flis_replay_check
  * must see the committed result, not race the replay).  A GUI panel action
  * (neither com.script nor com.python_command set) returns immediately and the
- * completion idle refreshes the display. */
-static gboolean replay_conductor_try_start(GThreadFunc fn, gpointer data) {
+ * completion idle refreshes the display.
+ *
+ * @ok, when non-NULL, receives whether @fn succeeded (returned 0) if the call
+ * waited for it, for the command to report; TRUE if it did not wait. */
+static gboolean replay_conductor_try_start(GThreadFunc fn, gpointer data, gboolean *ok) {
+	if (ok)
+		*ok = TRUE;
 	if (!replay_reserve_slot())
 		return FALSE;
 	/* Replaying a chain re-runs every step of an item's history, which on a
@@ -114,15 +119,18 @@ static gboolean replay_conductor_try_start(GThreadFunc fn, gpointer data) {
 	ctx[0] = (gpointer)fn;
 	ctx[1] = data;
 	GThread *t = g_thread_new("nde-replay", conductor_trampoline, ctx);
-	if (com.script || com.python_command)
-		g_thread_join(t);     /* synchronous: caller waits for the commit */
-	else
+	if (com.script || com.python_command) {
+		gpointer result = g_thread_join(t);     /* synchronous: caller waits for the commit */
+		if (ok)
+			*ok = GPOINTER_TO_INT(result) == 0;
+	} else {
 		g_thread_unref(t);    /* async: completion handled via idle */
+	}
 	return TRUE;
 }
 
-static gboolean replay_conductor_start(GThreadFunc fn, gpointer data) {
-	if (replay_conductor_try_start(fn, data))
+static gboolean replay_conductor_start(GThreadFunc fn, gpointer data, gboolean *ok) {
+	if (replay_conductor_try_start(fn, data, ok))
 		return TRUE;
 	siril_log_error(_("The processing thread is busy; try again when the "
 	                  "current operation has finished\n"));
@@ -184,14 +192,24 @@ static gpointer nde_edit_worker(gpointer p) {
 /* flis_replay_check worker (P2.D, conductor-hosted since nde-phase5): builds
  * and replays the chain, logging validation reasons or the deviation report.
  * Runs under SLOT_REPLAY so Tier-C script re-runs behave exactly as they do
- * in the edit paths (capture/undo suppressed, script commands admitted). */
+ * in the edit paths (capture/undo suppressed, script commands admitted).
+ *
+ * Having nothing to replay is a success; a history that cannot be replayed, or
+ * gives another image, is a failure.  Deviations up to CHECK_TOLERANCE of the
+ * range of the pixels are not: the threads can add numbers in another order,
+ * and integer images are rounded.  Nor are those of a Python script, which may
+ * be repeated with another version of itself or of its models. */
+#define CHECK_TOLERANCE 1e-4
+
 static gpointer replay_check_worker(gpointer p) {
 	gint item_id = GPOINTER_TO_INT(p);
+	gboolean failed = FALSE;
 	gui_iface.preview_op_begin();
 	nde_chain *chain = nde_chain_build(item_id);
 	if (chain->records->len == 0) {
 		siril_log_info(_("No replayable records — nothing to check\n"));
 	} else if (!chain->replayable && !chain->tail_replayable) {
+		failed = TRUE;
 		siril_log_warning(_("History is not replayable:\n"));
 		for (guint i = 0; i < chain->reasons->len; i++)
 			siril_log_message("  - %s\n", (char *)g_ptr_array_index(chain->reasons, i));
@@ -208,6 +226,7 @@ static gpointer replay_check_worker(gpointer p) {
 		fits *result = chain->replayable ? nde_chain_replay(chain, &errmsg)
 		                                 : nde_chain_replay_tail(chain, &errmsg);
 		if (!result) {
+			failed = TRUE;
 			siril_log_error(_("Replay failed: %s\n"), errmsg ? errmsg : "?");
 		} else {
 			fits *current = gfit;
@@ -216,12 +235,14 @@ static gpointer replay_check_worker(gpointer p) {
 				current = lay ? lay->fit : NULL;
 			}
 			if (!current) {
+				failed = TRUE;
 				siril_log_error(_("Cannot locate the current pixels to compare against\n"));
 			} else {
 				g_rw_lock_reader_lock(&current->rwlock);
 				if (result->rx != current->rx || result->ry != current->ry
 				    || result->naxes[2] != current->naxes[2]
 				    || result->type != current->type) {
+					failed = TRUE;
 					siril_log_warning(_("Replayed %u record(s), but the result geometry differs from the current image (%ux%ux%ld vs %ux%ux%ld)\n"),
 					                  chain->records->len - (chain->replayable ? 0 : chain->tail_start),
 					                  result->rx, result->ry, result->naxes[2],
@@ -230,6 +251,7 @@ static gpointer replay_check_worker(gpointer p) {
 					size_t n = (size_t)current->rx * current->ry
 					           * (current->naxes[2] ? current->naxes[2] : 1);
 					double max_dev = 0.0, sum_dev = 0.0;
+					double range = current->type == DATA_FLOAT ? 1.0 : USHRT_MAX_DOUBLE;
 					for (size_t i = 0; i < n; i++) {
 						double a, b;
 						if (current->type == DATA_FLOAT) {
@@ -239,13 +261,31 @@ static gpointer replay_check_worker(gpointer p) {
 							a = result->data[i];
 							b = current->data[i];
 						}
-						double d = fabs(a - b);
+						if (isnan(a) && isnan(b))
+							continue;
+						double d = isnan(a) || isnan(b) ? INFINITY : fabs(a - b);
+						if (isfinite(b) && fabs(b) > range) range = fabs(b);
 						if (d > max_dev) max_dev = d;
 						sum_dev += d;
 					}
 					siril_log_info(_("Replayed %u record(s) successfully: max deviation %.3g, mean %.3g (small numerical drift is expected)\n"),
 					               chain->records->len - (chain->replayable ? 0 : chain->tail_start),
 					               max_dev, sum_dev / n);
+					gboolean has_script = FALSE;
+					for (guint i = frozen; i < chain->records->len; i++) {
+						const nde_record *r = g_ptr_array_index(chain->records, i);
+						has_script |= r->tier == NDE_TIER_C;
+					}
+					if (max_dev > CHECK_TOLERANCE * range) {
+						if (has_script) {
+							siril_log_message(_("The deviation is larger than %.3g, which can happen as the history has a step of a Python script\n"),
+							                  CHECK_TOLERANCE * range);
+						} else {
+							failed = TRUE;
+							siril_log_error(_("The history does not give the current image: the deviation is larger than %.3g\n"),
+							                CHECK_TOLERANCE * range);
+						}
+					}
 				}
 				g_rw_lock_reader_unlock(&current->rwlock);
 			}
@@ -258,13 +298,14 @@ static gpointer replay_check_worker(gpointer p) {
 	gui_iface.preview_op_end(FALSE);
 	/* No end_generic / completion idle: nothing was modified, and the
 	 * conductor frees the slot itself via replay_release_slot. */
-	return GINT_TO_POINTER(0);
+	return GINT_TO_POINTER(failed ? 1 : 0);
 }
 
 gboolean nde_replay_check_start(gint item_id) {
 	if (!nde_script_consent_ask_item(item_id))
 		return FALSE;
-	return replay_conductor_start(replay_check_worker, GINT_TO_POINTER(item_id));
+	gboolean ok;
+	return replay_conductor_start(replay_check_worker, GINT_TO_POINTER(item_id), &ok) && ok;
 }
 
 static gboolean nde_edit_start(gint64 record_id, const gchar *new_params) {
@@ -273,12 +314,13 @@ static gboolean nde_edit_start(gint64 record_id, const gchar *new_params) {
 	struct nde_edit_job *job = g_new0(struct nde_edit_job, 1);
 	job->record_id = record_id;
 	job->new_params = g_strdup(new_params);
-	if (!replay_conductor_start(nde_edit_worker, job)) {
+	gboolean ok;
+	if (!replay_conductor_start(nde_edit_worker, job, &ok)) {
 		g_free(job->new_params);
 		g_free(job);
 		return FALSE;
 	}
-	return TRUE;
+	return ok;
 }
 
 /* Undoing a composite runs on the conductor like every other history edit:
@@ -295,7 +337,7 @@ static gpointer nde_composite_undo_worker(gpointer p) {
 		                errmsg ? errmsg : "?");
 	g_free(errmsg);
 	siril_add_idle(nde_edit_done_idle, NULL);
-	return GINT_TO_POINTER(0);
+	return GINT_TO_POINTER(ok ? 0 : 1);
 }
 
 gboolean nde_composite_undo_start(gint64 record_id) {
@@ -303,11 +345,12 @@ gboolean nde_composite_undo_start(gint64 record_id) {
 		return FALSE;
 	gint64 *id = g_new(gint64, 1);
 	*id = record_id;
-	if (!replay_conductor_start(nde_composite_undo_worker, id)) {
+	gboolean ok;
+	if (!replay_conductor_start(nde_composite_undo_worker, id, &ok)) {
 		g_free(id);
 		return FALSE;
 	}
-	return TRUE;
+	return ok;
 }
 
 gboolean nde_amend_start(gint64 record_id, const gchar *new_params) {
@@ -326,11 +369,12 @@ gboolean nde_reorder_start(gint64 record_id, gint64 anchor_id, gboolean after) {
 	job->record_id = record_id;
 	job->anchor_id = anchor_id;
 	job->after = after;
-	if (!replay_conductor_start(nde_edit_worker, job)) {
+	gboolean ok;
+	if (!replay_conductor_start(nde_edit_worker, job, &ok)) {
 		g_free(job);
 		return FALSE;
 	}
-	return TRUE;
+	return ok;
 }
 
 /* ======================================================================= */
@@ -1430,7 +1474,7 @@ gboolean nde_amend_preview_start(gint64 record_id,
 	apv.on_ready_user = user;
 	gint64 *id = g_new(gint64, 1);
 	*id = record_id;
-	if (!replay_conductor_start(apv_begin_worker, id)) {
+	if (!replay_conductor_start(apv_begin_worker, id, NULL)) {
 		apv.on_ready = NULL;
 		apv.on_ready_user = NULL;
 		g_free(id);
@@ -1472,7 +1516,7 @@ static gboolean apv_end_retry(gpointer p) {
 		apv_end_job_free(job);
 		return G_SOURCE_REMOVE;
 	}
-	return replay_conductor_try_start(apv_end_worker, job) ?
+	return replay_conductor_try_start(apv_end_worker, job, NULL) ?
 			G_SOURCE_REMOVE : G_SOURCE_CONTINUE;
 }
 
@@ -1492,21 +1536,22 @@ gboolean nde_amend_preview_end(gboolean apply, const gchar *new_params) {
 	g_mutex_unlock(&apv_mutex);
 
 	if (can_wait) {
-		if (!replay_conductor_try_start(apv_end_worker, job)) {
+		if (!replay_conductor_try_start(apv_end_worker, job, NULL)) {
 			siril_log_message(_("The history step will be updated when the "
 			                    "current operation has finished\n"));
 			g_timeout_add(50, apv_end_retry, job);
 		}
 		return TRUE;
 	}
-	if (!replay_conductor_start(apv_end_worker, job)) {
+	gboolean ok;
+	if (!replay_conductor_start(apv_end_worker, job, &ok)) {
 		apv_end_job_free(job);
 		g_mutex_lock(&apv_mutex);
 		apv.ending = FALSE;
 		g_mutex_unlock(&apv_mutex);
 		return FALSE;
 	}
-	return TRUE;
+	return ok;
 }
 
 static gpointer edit_at_begin_worker(gpointer p) {
@@ -1537,13 +1582,14 @@ gboolean nde_edit_at_start(gint64 record_id,
 	apv.on_ready_user = user;
 	gint64 *id = g_new(gint64, 1);
 	*id = record_id;
-	if (!replay_conductor_start(edit_at_begin_worker, id)) {
+	gboolean ok;
+	if (!replay_conductor_start(edit_at_begin_worker, id, &ok)) {
 		apv.on_ready = NULL;
 		apv.on_ready_user = NULL;
 		g_free(id);
 		return FALSE;
 	}
-	return TRUE;
+	return ok;
 }
 
 static gpointer edit_at_end_worker(gpointer p) {
@@ -1562,5 +1608,6 @@ static gpointer edit_at_end_worker(gpointer p) {
 gboolean nde_edit_at_end(gboolean apply) {
 	if (!nde_edit_at_active())
 		return !apply;
-	return replay_conductor_start(edit_at_end_worker, GINT_TO_POINTER(apply ? 1 : 0));
+	gboolean ok;
+	return replay_conductor_start(edit_at_end_worker, GINT_TO_POINTER(apply ? 1 : 0), &ok) && ok;
 }
