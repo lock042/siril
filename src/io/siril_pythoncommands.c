@@ -3014,7 +3014,10 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				break;
 			}
 			fits *fit = calloc(1, sizeof(fits));
+			struct icc_own_profile own_icc;	// the script gets the profile of the file too
+			icc_own_profile_begin(&own_icc, fit);
 			if (read_single_image(filepath, fit, NULL, FALSE, NULL, FALSE, FALSE, FALSE)) {
+				icc_own_profile_end(&own_icc);
 				free(fit);
 				g_free(filepath);
 				const char* error_msg = _("Failed to read image file");
@@ -3038,6 +3041,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			if (!response_buffer) {
 				const char* error_message = _("Memory allocation error: response buffer");
 				success = send_response(conn, STATUS_ERROR, error_message, strlen(error_message));
+				icc_own_profile_end(&own_icc);
 				clearfits(fit);
 				free(fit);
 				break;
@@ -3120,12 +3124,13 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			free(headerinfo);
 			ptr += sizeof(shared_memory_info_t);
 
-			// Add icc profile here as another shm (only meaningful for the current image)
+			// Add icc profile here as another shm
 			cmsHPROFILE _f_icc = fit_get_icc_profile(fit);
 			if (_f_icc) {
 				guint32 profile_size;
 				unsigned char* profile_data = get_icc_profile_data(_f_icc, &profile_size);
 				shared_memory_info_t *info = handle_rawdata_request(conn, profile_data, profile_size);
+				free(profile_data);
 				if (!info) // the error has already been sent
 					goto CLEANUP_FILE;
 				// Convert the values to BE
@@ -3141,6 +3146,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			success = send_response(conn, STATUS_OK, response_buffer, total_size);
 		CLEANUP_FILE:
 			g_free(response_buffer);
+			icc_own_profile_end(&own_icc);
 			clearfits(fit);
 			free(fit);
 			break;

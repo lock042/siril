@@ -160,6 +160,36 @@ static gboolean    _staged_icc_managed = FALSE;
  * destination fits here and icc_profile_attach_from_load() stages instead. */
 static const fits *_pending_icc_fit = NULL;
 
+/* The fits that this thread reads for itself, with its own profile state. */
+static GPrivate _own_icc = G_PRIVATE_INIT(NULL);
+
+static struct icc_own_profile *own_profile_of(const fits *fit) {
+	struct icc_own_profile *own = g_private_get(&_own_icc);
+	return (own && fit && own->fit == fit) ? own : NULL;
+}
+
+void icc_own_profile_begin(struct icc_own_profile *own, const fits *fit) {
+	own->fit = fit;
+	own->profile = NULL;
+	own->managed = FALSE;
+	own->previous = g_private_get(&_own_icc);
+	g_private_set(&_own_icc, own);
+}
+
+void icc_own_profile_end(struct icc_own_profile *own) {
+	g_private_set(&_own_icc, own->previous);
+	if (own->profile)
+		cmsCloseProfile(own->profile);
+	own->profile = NULL;
+}
+
+/* Takes ownership of @p */
+static void own_profile_set(struct icc_own_profile *own, cmsHPROFILE p) {
+	if (own->profile && own->profile != p)
+		cmsCloseProfile(own->profile);
+	own->profile = p;
+}
+
 cmsHPROFILE current_icc_profile(void) {
 	/* During a load window with no current image (sync load, sequence-frame
 	 * display) the profile just read from the file sits in staging; report
@@ -190,12 +220,13 @@ void icc_profile_set_pending_fit(const fits *fit) {
 }
 
 gboolean icc_fit_is_load_target(const fits *fit) {
-	return fit && (fit == gfit || fit == _pending_icc_fit);
+	return fit && (fit == gfit || fit == _pending_icc_fit || own_profile_of(fit));
 }
 
 /* Route a profile obtained at load time to its destination: the staging
  * area when @fit is the pending destination of a threaded open (or when
- * com.uniq does not exist yet), the live image state when @fit is gfit.
+ * com.uniq does not exist yet), the live image state when @fit is gfit, the
+ * state of icc_own_profile_begin() when @fit is read with it.
  * Takes ownership of @p.  Returns TRUE if the profile state was taken,
  * FALSE if @fit carries no profile state (sequence frames, intermediate
  * buffers) and @p was closed. */
@@ -207,6 +238,12 @@ gboolean icc_profile_attach_from_load(const fits *fit, cmsHPROFILE p) {
 	if (fit == gfit) {
 		current_image_set_icc_profile(p);	/* stages when com.uniq == NULL */
 		current_image_color_manage(p != NULL);
+		return TRUE;
+	}
+	struct icc_own_profile *own = own_profile_of(fit);
+	if (own) {
+		own_profile_set(own, p);
+		own->managed = p != NULL;
 		return TRUE;
 	}
 	if (p)
@@ -316,7 +353,8 @@ cmsHPROFILE fit_get_icc_profile(const fits *fit) {
 		return current_icc_profile();
 	if (fit_is_pending_image(fit))
 		return _staged_icc_profile;
-	return NULL;
+	const struct icc_own_profile *own = own_profile_of(fit);
+	return own ? own->profile : NULL;
 }
 
 gboolean fit_get_color_managed(const fits *fit) {
@@ -324,11 +362,13 @@ gboolean fit_get_color_managed(const fits *fit) {
 		return current_image_color_managed();
 	if (fit_is_pending_image(fit))
 		return _staged_icc_managed;
-	return FALSE;
+	const struct icc_own_profile *own = own_profile_of(fit);
+	return own ? own->managed : FALSE;
 }
 
 /* Profile setter.  Only the current image (or the pending destination of a
- * threaded open, via the staging area) has profile state; intermediate
+ * threaded open, via the staging area, or a fits read with
+ * icc_own_profile_begin()) has profile state; intermediate
  * buffers and sequence frames are not colour-managed since the fits struct
  * no longer carries icc_profile.  Takes ownership of @p; if @fit is neither
  * current nor pending, @p is closed and discarded. */
@@ -339,6 +379,11 @@ static void set_fit_icc_profile(fits *fit, cmsHPROFILE p) {
 	}
 	if (fit_is_pending_image(fit)) {
 		stage_icc_profile_for_pending_image(p, p != NULL);
+		return;
+	}
+	struct icc_own_profile *own = own_profile_of(fit);
+	if (own) {
+		own_profile_set(own, p);
 		return;
 	}
 	if (p) cmsCloseProfile(p);
@@ -353,16 +398,28 @@ void color_manage(fits *fit, gboolean active) {
 		_staged_icc_managed = active;
 		return;
 	}
+	struct icc_own_profile *own = own_profile_of(fit);
+	if (own) {
+		own->managed = active;
+		return;
+	}
 	/* Intermediate buffers and sequence frames are not colour-managed —
 	 * the fits struct no longer carries the flag. */
 }
 
-static void clear_fit_icc_profile(fits *fit) {
+void clear_fit_icc_profile(fits *fit) {
 	/* With no com.uniq yet (synchronous load) gfit's state is staged as well. */
 	if (fit_is_pending_image(fit) || (fit_is_current_image(fit) && !com.uniq))
 		stage_icc_profile_for_pending_image(NULL, FALSE);
 	else if (fit_is_current_image(fit))
 		current_image_clear_icc_profile();
+	else {
+		struct icc_own_profile *own = own_profile_of(fit);
+		if (own) {
+			own_profile_set(own, NULL);
+			own->managed = FALSE;
+		}
+	}
 }
 
 static gchar *siril_color_profile_get_info (cmsHPROFILE profile, cmsInfoType info) {
@@ -1452,9 +1509,9 @@ cmsHPROFILE siril_color_profile_linear_from_color_profile (cmsHPROFILE profile) 
  */
 
 void check_profile_correct(fits* fit) {
-	/* Only an image being loaded has profile state to check: gfit, or the
+	/* Only an image being loaded has profile state to check: gfit, the
 	 * private buffer of a threaded open, whose state is staged until the new
-	 * image is installed.  Sequence frames and intermediate buffers have none. */
+	 * image is installed, or one with a state of its own.  Sequence frames and intermediate buffers have none. */
 	if (!icc_fit_is_load_target(fit)) return;
 
 	cmsHPROFILE prof = fit_get_icc_profile(fit);
@@ -1698,7 +1755,8 @@ void siril_colorspace_transform(fits *fit, cmsHPROFILE profile) {
 			fit->history = g_slist_append(fit->history, g_strdup_printf(_("Assigned ICC profile: %s"), desc));
 			g_free(desc);
 			color_manage(fit, TRUE);
-			refresh_icc_transforms();
+			if (!own_profile_of(fit))
+				refresh_icc_transforms();
 			return;
 		} else {
 			gui_iface.message_dialog(SIRIL_MSG_WARNING, _("Error"), _("Image number of channels does not match color profile number of channels. Cannot assign this profile to this image."));
@@ -1734,7 +1792,8 @@ void siril_colorspace_transform(fits *fit, cmsHPROFILE profile) {
 		fit->history = g_slist_append(fit->history, g_strdup_printf(_("Converted to ICC profile: %s"), desc));
 		g_free(desc);
 		color_manage(fit, TRUE);
-		refresh_icc_transforms();
+		if (!own_profile_of(fit))	// it is not displayed
+			refresh_icc_transforms();
 		siril_log_debug("siril_colorspace_transform() converted a profile\n");
 	} else {
 		gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Error"), _("Failed to create colorspace transform."));
