@@ -194,6 +194,13 @@ static int rgb_align_core(fits *target, rgb_align_method m, const rectangle *are
 	regargs.no_output = FALSE;
 	rectangle on_layer;
 	if (area) {
+		/* an edit of the history can have made the image smaller */
+		if (method->sel != REQUIRES_NO_SELECTION && !area_is_in_image(area, target)) {
+			siril_log_error(_("The selection is not entirely inside the image or layer\n"));
+			free_internal_sequence(seq);
+			seq = NULL;
+			return 1;
+		}
 		regargs.selection = *area;
 	} else if (is_current_image_flis() && method->sel != REQUIRES_NO_SELECTION) {
 		/* the selection is on the canvas, where it stays as it is */
