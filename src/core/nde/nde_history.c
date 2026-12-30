@@ -401,7 +401,7 @@ static void drop_output_checkpoints(GArray *ids) {
 		return;
 	for (guint i = 0; i < ids->len; i++) {
 		gint64 id = g_array_index(ids, gint64, i);
-		nde_checkpoint_output_drop(id);
+		nde_checkpoint_result_drop(id);
 		nde_snapstore_evict_record(id);
 	}
 	if (ids->len)
@@ -926,7 +926,7 @@ guint nde_history_forget_item(gint item_id) {
 	/* Checkpoint and pool entries outside the mutex — separate leaves. */
 	for (guint i = 0; i < dropped->len; i++) {
 		gint64 id = g_array_index(dropped, gint64, i);
-		nde_checkpoint_output_drop(id);
+		nde_checkpoint_result_drop(id);
 		nde_snapstore_evict_record(id);
 	}
 	if (dropped->len)
