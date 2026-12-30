@@ -799,6 +799,17 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 		flis_layer_drop_unfitting_lmask(lay);
 		flis_stack_writer_unlock();
 	}
+	/* Only a mono layer has a tint */
+	if (info->channels == 3 && fit == gfit && is_current_image_flis() &&
+	    !processing_is_reserved_for_replay()) {
+		flis_stack_writer_lock();
+		flis_layer_t *lay = flis_layer_get_by_fit(fit);
+		if (lay && lay->has_tint) {
+			lay->has_tint = FALSE;
+			lay->layer_tint = (flis_tint_t){ 1.0, 1.0, 1.0 };
+		}
+		flis_stack_writer_unlock();
+	}
 	// Cleanup shared memory
 	#ifdef _WIN32
 		UnmapViewOfFile(shm_ptr);

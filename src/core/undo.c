@@ -616,6 +616,10 @@ static historic *build_state_entry(fits *fit, const char *label, gint layer_id) 
 			h->flis_layer_id   = lay->item_id;
 			h->flis_position_x = lay->position_x;
 			h->flis_position_y = lay->position_y;
+			h->flis_has_tint   = lay->has_tint;
+			h->flis_tint[0]    = lay->layer_tint.r;
+			h->flis_tint[1]    = lay->layer_tint.g;
+			h->flis_tint[2]    = lay->layer_tint.b;
 			h->pmask_item_id   = lay->pmask_item_id;
 		} else if (layer_id != FLIS_UNDO_LAYER_AUTO
 		           && layer_id != FLIS_UNDO_LAYER_NONE) {
@@ -1214,6 +1218,8 @@ static int undo_restore(fits *fit, historic *hist) {
 	int rv = undo_restore_plain(target, hist);
 	if (rv == 0 && lay) {
 		lay->pmask_item_id = hist->pmask_item_id;
+		lay->has_tint = hist->flis_has_tint;
+		lay->layer_tint = (flis_tint_t){ hist->flis_tint[0], hist->flis_tint[1], hist->flis_tint[2] };
 		if (resized) {
 			/* The place of the layer goes with its size, as for a crop,
 			 * and the layer mask too if it was saved because of that. */

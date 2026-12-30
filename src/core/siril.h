@@ -962,6 +962,8 @@ struct historic_struct {
 	flis_layer_props_t *layer_props;       /* full property snapshot */
 	gint                flis_position_x;   /* layer offset at time of save */
 	gint                flis_position_y;
+	gboolean            flis_has_tint;     /* of a pixel entry: colour pixels remove it */
+	double              flis_tint[3];
 
 	/* ---- Layer-mask (LMASK) undo --------------------------------------- */
 	/* For undo entries that capture a layer mask (add / remove / move).
