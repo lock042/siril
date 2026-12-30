@@ -636,6 +636,11 @@ static const char *edit_in_progress_reason(void) {
 			_("another history step is being edited — close its dialog first");
 }
 
+gchar *nde_edit_refused_stale(void) {
+	return nde_history_is_stale() ?
+			g_strdup(_("the image was modified outside the recorded history, which does not lead to these pixels any more")) : NULL;
+}
+
 /* The log change an amend or a delete makes: they differ only in whether there
  * are new params to write, so both edits carry one of these to nde_commit_replayed
  * rather than repeating the choice at every commit point. */
@@ -659,6 +664,8 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 		*err = g_strdup(edit_in_progress_reason());
 		return FALSE;
 	}
+	if ((*err = nde_edit_refused_stale()))
+		return FALSE;
 	nde_masks_settle();
 
 	/* Locate the record among the LIVE records and pre-check it, for
@@ -1286,7 +1293,8 @@ gchar *nde_composite_undo_describe(gint64 record_id, guint *n_layers,
 
 gboolean nde_composite_undo_execute(gint64 record_id, gchar **err) {
 	g_return_val_if_fail(err != NULL, FALSE);
-	*err = NULL;
+	if ((*err = nde_edit_refused_stale()))
+		return FALSE;
 	nde_masks_settle();
 	GPtrArray *snap = nde_history_snapshot(NULL);
 	if (!snap) {
@@ -1515,6 +1523,8 @@ gboolean nde_reorder_execute(gint64 record_id, gint64 anchor_id, gboolean after,
 		*err = g_strdup(edit_in_progress_reason());
 		return FALSE;
 	}
+	if ((*err = nde_edit_refused_stale()))
+		return FALSE;
 	nde_masks_settle();
 	if (anchor_id <= 0 || record_id == anchor_id) {
 		*err = g_strdup(_("invalid move target"));

@@ -209,8 +209,12 @@ static gpointer replay_check_worker(gpointer p) {
 	gboolean failed = FALSE;
 	gui_iface.preview_op_begin();
 	nde_chain *chain = nde_chain_build(item_id);
+	gchar *stale = nde_edit_refused_stale();
 	if (chain->records->len == 0) {
 		siril_log_info(_("No replayable records — nothing to check\n"));
+	} else if (stale) {
+		failed = TRUE;
+		siril_log_error(_("The history cannot be verified: %s\n"), stale);
 	} else if (!chain->replayable && !chain->tail_replayable) {
 		failed = TRUE;
 		siril_log_warning(_("History is not replayable:\n"));
@@ -299,6 +303,7 @@ static gpointer replay_check_worker(gpointer p) {
 		}
 		g_free(errmsg);
 	}
+	g_free(stale);
 	nde_chain_free(chain);
 	gui_iface.preview_op_end(FALSE);
 	/* No end_generic / completion idle: nothing was modified, and the
@@ -313,8 +318,20 @@ gboolean nde_replay_check_start(gint item_id) {
 	return replay_conductor_start(replay_check_worker, GINT_TO_POINTER(item_id), &ok) && ok;
 }
 
+/* What refuses an edit whatever it changes: before the user is asked for the
+ * consent to repeat scripts.  FALSE if nothing does. */
+static gboolean edit_refused(gint64 record_id, gint64 other_id) {
+	gchar *stale = nde_edit_refused_stale();
+	if (stale) {
+		siril_log_error(_("Edit history change failed: %s\n"), stale);
+		g_free(stale);
+		return TRUE;
+	}
+	return nde_edit_refused_by_lock(record_id, other_id);
+}
+
 static gboolean nde_edit_start(gint64 record_id, const gchar *new_params) {
-	if (nde_edit_refused_by_lock(record_id, 0))
+	if (edit_refused(record_id, 0))
 		return FALSE;
 	if (!nde_script_consent_ask(record_id, 0, new_params != NULL))
 		return FALSE;
@@ -348,7 +365,7 @@ static gpointer nde_composite_undo_worker(gpointer p) {
 }
 
 gboolean nde_composite_undo_start(gint64 record_id) {
-	if (nde_edit_refused_by_lock(record_id, 0))
+	if (edit_refused(record_id, 0))
 		return FALSE;
 	if (!nde_script_consent_ask(record_id, 0, FALSE))
 		return FALSE;
@@ -372,7 +389,7 @@ gboolean nde_delete_start(gint64 record_id) {
 }
 
 gboolean nde_reorder_start(gint64 record_id, gint64 anchor_id, gboolean after) {
-	if (nde_edit_refused_by_lock(record_id, anchor_id))
+	if (edit_refused(record_id, anchor_id))
 		return FALSE;
 	if (!nde_script_consent_ask(record_id, anchor_id, TRUE))
 		return FALSE;
@@ -593,6 +610,8 @@ static gboolean apv_begin_execute(gint64 record_id, gboolean insert, gchar **err
 		*err = g_strdup(_("close the open preview dialog first"));
 		return FALSE;
 	}
+	if ((*err = nde_edit_refused_stale()))
+		return FALSE;
 	nde_masks_settle();
 
 	/* Locate + policy-check the record among the LIVE records. */
@@ -1498,7 +1517,7 @@ gboolean nde_amend_preview_start(gint64 record_id,
 		siril_log_error(_("Another history step is already being edited\n"));
 		return FALSE;
 	}
-	if (nde_edit_refused_by_lock(record_id, 0))
+	if (edit_refused(record_id, 0))
 		return FALSE;
 	/* Asked now for the end as well, which replays the later steps. */
 	if (!nde_script_consent_ask(record_id, 0, TRUE))
@@ -1608,7 +1627,7 @@ gboolean nde_edit_at_start(gint64 record_id,
 		siril_log_error(_("Another history step is already being edited\n"));
 		return FALSE;
 	}
-	if (nde_edit_refused_by_lock(record_id, 0))
+	if (edit_refused(record_id, 0))
 		return FALSE;
 	/* Asked now for the end as well, which replays the later steps. */
 	if (!nde_script_consent_ask(record_id, 0, TRUE))

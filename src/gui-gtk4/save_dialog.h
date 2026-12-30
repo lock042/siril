@@ -5,7 +5,7 @@
 /* The format a FITS save writes, from the "File Format" radios of the save
  * popup.  Read on the main thread (initialize_data) and stashed in
  * savedial_data for the worker, which must not touch GTK.  The preselected
- * radio follows flis_save_default_is_flis(). */
+ * radio follows flis_save_proposes_flis(). */
 typedef enum {
 	FLIS_SAVE_AUTOMATIC = 0,  /* unset; treated as a standard FITS image */
 	FLIS_SAVE_AS_FLIS,        /* FLIS: layers, masks and edit history kept */

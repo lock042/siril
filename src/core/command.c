@@ -427,7 +427,7 @@ int process_save(int nb){
 	int status, retval;
 
 	gfit->checksum = FALSE;
-	/* Format: the default follows the document (flis_save_default_is_flis);
+	/* Format: the default follows the document (flis_save_proposes_flis);
 	 * -flis and -fits override it. */
 	gboolean force_flis = FALSE, force_fits = FALSE;
 	for (int i = 2; i < nb; i++) {
@@ -468,14 +468,17 @@ int process_save(int nb){
 		retval = CMD_GENERIC_ERROR;
 	} else {
 		gui_iface.set_busy(TRUE);
-		/* Same rule as the GUI save paths: FLIS when the document has more
-		 * than one layer or any mask, a standard FITS image otherwise,
+		/* Same rule as the GUI save paths: FLIS when the document is layered
+		 * or has a mask, a standard FITS image otherwise,
 		 * unless -flis / -fits says differently.  A standard FITS save of
 		 * a layered document writes a flattened copy and leaves the
 		 * document layered. */
 		if (single_image_is_loaded()) {
 			const gboolean as_flis = force_flis
-					|| (!force_fits && flis_save_default_is_flis());
+					|| (!force_fits && flis_save_proposes_flis());
+			if (as_flis && !force_flis && !is_current_image_flis())
+				siril_log_message(_("The image has a mask, which a standard FITS image cannot store: "
+							"saving it as a FLIS layered image. Clear the mask or use -fits to avoid it.\n"));
 			retval = flis_save_document(savename, as_flis) ? CMD_GENERIC_ERROR : CMD_OK;
 		} else {
 			retval = savefits(savename, gfit) ? CMD_GENERIC_ERROR : CMD_OK;
@@ -5295,8 +5298,11 @@ int process_mirrorx_single(int nb){
 	}
 	clearfits(&fit);
 	siril_log_message(_("Mirroring image to convert to bottom-up data\n"));
+	struct icc_own_profile own_icc;
+	icc_own_profile_begin(&own_icc, &fit);
 	if (readfits(realname, &fit, NULL, FALSE)) {
 		siril_log_error(_("Could not open file: %s\n"), realname);
+		icc_own_profile_end(&own_icc);
 		clearfits(&fit);
 		free(realname);
 		return CMD_ARG_ERROR;
@@ -5309,6 +5315,7 @@ int process_mirrorx_single(int nb){
 		siril_log_error(_("Could not save mirrored image: %s\n"), realname);
 		retval = CMD_ARG_ERROR;
 	}
+	icc_own_profile_end(&own_icc);
 	clearfits(&fit);
 	free(realname);
 	return retval;
@@ -17796,7 +17803,10 @@ static gchar *flis_ident_unquote(const char *arg) {
 		trimmed[len-1] = '\0';
 		memmove(trimmed, trimmed + 1, len - 1);
 	}
-	return trimmed;
+	/* the layer has the name as it fits in the file */
+	gchar *stored = flis_name_shortened(trimmed, "");
+	g_free(trimmed);
+	return stored;
 }
 
 static flis_group_t *flis_group_get_by_name(const char *name) {

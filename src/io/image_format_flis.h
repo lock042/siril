@@ -65,7 +65,7 @@ typedef enum {
      * Colour direction from the source (top) layer, luminance from the
      * destination canvas.  Suitable for combining a narrowband colour layer
      * with a luminance layer: place the colour layer on top in this mode.
-     * See FLIS spec Section 6.4 (mode name "CHROMA"). */
+     * See FLIS spec Section 6.4 (mode name "LRGB_COLOR"). */
     FLIS_BLEND_CHROMA      = 65536,
     FLIS_BLEND_PASS_THROUGH = 131072,   /* Groups only: members composite directly at natural z-order */
 } flis_blend_mode_t;
@@ -169,16 +169,17 @@ typedef struct flis_group_props_t {
  * mask.  Does not carry FITS headers or science metadata; just the pixel
  * array and its geometry.
  *
- * bitpix: element size in bits (always 8 for LMASK; 32 for MASK because
- *         Siril's existing processing mask pipeline uses 32-bit float).
+ * bitpix: element size in bits, 8 (the default), 16 or 32.  A layer mask is
+ *         stored with it; the MASK of a file is always 32-bit float.
  * data:   row-major, bottom-to-top (FITS convention) pixel array.
  *         For bitpix=8  the element type is uint8_t.
+ *         For bitpix=16 the element type is uint16_t.
  *         For bitpix=32 the element type is float.
  * ----------------------------------------------------------------------- */
 typedef struct _layermask_t {
     size_t   w;
     size_t   h;
-    uint8_t  bitpix;   /* 8 (layer mask) or 32 (processing mask) */
+    uint8_t  bitpix;   /* 8, 16 or 32 */
     void    *data;
 } layermask_t;
 
@@ -289,11 +290,16 @@ int load_flis(const gchar *filename);
  * is_flis_file:
  * @filename: path to probe (must already resolve to an existing file).
  *
- * Returns TRUE when the primary HDU carries the FLIS=T marker.  Cheap
- * header-only probe used by the open path to route FLIS files to the
+ * Returns TRUE when the primary HDU carries the FLIS=T marker and the file
+ * has the table of the layers.  Cheap header-only probe used by the open path to route FLIS files to the
  * gfit-targeting loader instead of the threaded private-fits decode worker.
  */
 gboolean is_flis_file(const gchar *filename);
+
+/* The same for an opened file, at its primary HDU, where it is left.  The
+ * keyword FLIS alone is not enough: programs copy it into the plain images that
+ * they make from a FLIS.  There must also be the table of the layers. */
+gboolean flis_fptr_is_flis(fitsfile *fptr);
 
 /**
  * save_flis:
@@ -301,7 +307,7 @@ gboolean is_flis_file(const gchar *filename);
  *            carries a FITS extension; flis_save_document() adds it.
  *
  * Writes all layers in com.uniq->layers to a new FLIS file.
- * The composite thumbnail in HDU 0 is generated from the base layer.
+ * The composite thumbnail in HDU 0 is the visible layers on the canvas, reduced.
  * Compression follows the same CFITSIO settings as standard FITS saves.
  *
  * Returns: 0 on success, non-zero on error.
@@ -928,11 +934,19 @@ gboolean flis_document_has_mask(void);
  *
  * The format a FITS save defaults to: FLIS when the loaded image has more
  * than one layer or any mask — a standard FITS image cannot hold either —
- * and a standard FITS image otherwise.  The one rule behind the save
- * dialog's preselected choice, the header Save button and the `save`
- * command, so that the three always agree.
+ * and a standard FITS image otherwise.
  */
 gboolean flis_save_default_is_flis(void);
+
+/**
+ * flis_save_proposes_flis:
+ *
+ * The same, but a layered image stays one also with a single layer: it has a
+ * name, a canvas and an edit history to lose.  The one rule behind the save
+ * dialog's preselected choice, the header Save button and the `save` command,
+ * so that the three always agree.
+ */
+gboolean flis_save_proposes_flis(void);
 
 /**
  * flis_save_document:

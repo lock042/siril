@@ -801,6 +801,7 @@ static int pixel_math_evaluate(gchar *expression1, gchar *expression2, gchar *ex
 	int width = -1, height = -1, channel = -1;
 	int retval = 0;
 	gboolean icc_warning_given = FALSE;
+	cmsHPROFILE first_profile = NULL;
 	gboolean single_rgb = is_pm_use_rgb_button_checked();
 	gboolean rescale = is_pm_rescale_checked();
 	gboolean do_sum = is_cumulate_checked();
@@ -830,25 +831,33 @@ static int pixel_math_evaluate(gchar *expression1, gchar *expression2, gchar *ex
 			retval = 1;
 			goto free_expressions;
 		}
+		/* the variables have no colour profile, but it is needed until the image matches the others */
+		struct icc_own_profile own_icc;
+		icc_own_profile_begin(&own_icc, &var_fit[nb_rows]);
 		int load_retval = any_to_fits(imagetype, realname, &var_fit[nb_rows], FALSE, TRUE);
 		free(realname);
 		if (load_retval) {
+			icc_own_profile_end(&own_icc);
 			retval = 1;
 			goto free_expressions;
 		}
 		debayer_if_needed(imagetype, &var_fit[nb_rows], FALSE);
 
-		/* Per-fits ICC removed: cross-layer profile matching for
-		 * pixelmath inputs is no longer available; inputs are treated
-		 * as raw pixel data.  Tell the user once so the change from
-		 * older versions (which converted mismatched inputs) is not
-		 * silent. */
-		if (!icc_warning_given && nb_rows > 0) {
-			siril_log_message(_("Pixel Math treats all input images as raw "
-					"pixel data: no colour profile matching or conversion "
-					"is performed between inputs.\n"));
-			icc_warning_given = TRUE;
+		if (nb_rows == 0) {
+			if (own_icc.profile)
+				first_profile = copyICCProfile(own_icc.profile);
+		} else if (!profiles_identical(own_icc.profile, first_profile)) {
+			if (!icc_warning_given) {
+				siril_log_warning(_("ICC profiles are inconsistent. The output color profile will be based on the first layer to be loaded.\n"));
+				icc_warning_given = TRUE;
+			}
+			if (first_profile)
+				siril_log_warning(_("ICC profile of layer %d does not match the first image. Converting it to match.\n"), nb_rows + 1);
+			else
+				siril_log_warning(_("The first layer loaded had no color profile. All input layers will be treated as raw data.\n"));
+			siril_colorspace_transform(&var_fit[nb_rows], first_profile);
 		}
+		icc_own_profile_end(&own_icc);
 		if (channel == -1) {
 			width   = var_fit[nb_rows].rx;
 			height  = var_fit[nb_rows].ry;
@@ -954,6 +963,8 @@ free_expressions:
 			free(fit);
 		}
 	}
+	if (first_profile)
+		cmsCloseProfile(first_profile);
 	g_free(expression1);
 	g_free(expression2);
 	g_free(expression3);

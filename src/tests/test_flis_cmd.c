@@ -392,9 +392,9 @@ Test(flis_cmd, setmask_hook_loads_mask_at_8bit_default) {
 	cr_assert_eq(target->lmask->w, 8);
 	cr_assert_eq(target->lmask->h, 8);
 	cr_assert_eq(target->lmask->bitpix, 8);
-	/* 0.5 * 255 = 127.5 → 127 (truncated) for the 8-bit mask. */
-	cr_assert_eq(((uint8_t *)target->lmask->data)[0], 127,
-		"central pixel should be ~127 for input value 0.5");
+	/* 0.5 * 255 = 127.5, rounded to 128 for the 8-bit mask. */
+	cr_assert_eq(((uint8_t *)target->lmask->data)[0], 128,
+		"central pixel should be 128 for input value 0.5");
 	g_unlink(path);
 	g_free(path);
 }

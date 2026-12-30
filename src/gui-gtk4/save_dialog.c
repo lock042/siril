@@ -139,7 +139,7 @@ static void reset_fits_format_choice(void) {
 	/* A frame of a sequence is always a standard FITS image. */
 	const gboolean offer = single_image_is_loaded();
 	gtk_widget_set_visible(sd_format_frame, offer);
-	const gboolean flis = offer && flis_save_default_is_flis();
+	const gboolean flis = offer && flis_save_proposes_flis();
 	siril_toggle_set_active(GTK_WIDGET(flis ? sd_format_flis : sd_format_fits), TRUE);
 	update_fits_format_hint();
 }
@@ -657,6 +657,11 @@ static gpointer mini_save_dialog(gpointer p) {
 				gfit->keywords.lo = 0;
 			}
 			gfit->checksum = args->checksum;
+			/* the depth was chosen for the file, not for the active layer */
+			if (args->flis_save_choice == FLIS_SAVE_AS_FLIS && is_current_image_flis()) {
+				for (GSList *l = com.uniq->layers; l; l = l->next)
+					((flis_layer_t *)l->data)->fit->bitpix = args->bitpix;
+			}
 			/* The format was chosen on the main thread (the popup's "File
 			 * Format" radios, read by initialize_data) — GTK calls must
 			 * never happen here, this runs on a worker thread.
@@ -1118,9 +1123,9 @@ void on_header_snapshot_button_clicked(gboolean clipboard) {
 /* The header "Save" button: overwrite the current file without a dialog —
  * when it is clear what should be written.
  *   - The file was last read or written as a FLIS: it stays a FLIS.
- *   - Otherwise, a single-layer image with no mask: a standard FITS image.
+ *   - Otherwise, a plain image with no mask: a standard FITS image.
  *   - Otherwise the file is a standard FITS image but the document has since
- *     gained layers or masks, which that format cannot hold: ask, with the
+ *     become layered or gained masks, which that format cannot hold: ask, with the
  *     same format popup Save As uses (FLIS preselected). */
 void on_header_save_button_clicked() {
 	if (!single_image_is_loaded() || !com.uniq->fileexist)
@@ -1131,7 +1136,7 @@ void on_header_save_button_clicked() {
 	gboolean as_flis;
 	if (com.uniq->file_is_flis) {
 		as_flis = TRUE;
-	} else if (!flis_save_default_is_flis()) {
+	} else if (!flis_save_proposes_flis()) {
 		as_flis = FALSE;
 	} else {
 		save_dialog_init_statics();

@@ -535,22 +535,23 @@ Test(flis_roundtrip, mask_pixels_round_trip_and_later_layers_keep_their_hdu) {
 	cr_assert_null(r_top->lmask);
 }
 
-/* Layer masks are 8-bit on disk by format definition; a deeper in-memory mask
- * is quantised on save rather than written as raw bytes. */
-Test(flis_roundtrip, a_16bit_layer_mask_is_quantised_to_8bit) {
+/* A layer mask is stored at its own depth.  8 bits is the default for new
+ * masks; a deeper one must come back with the same numbers. */
+Test(flis_roundtrip, a_16bit_layer_mask_keeps_its_depth_and_values) {
 	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "base");
-	cr_assert_eq(flis_layer_set_lmask(l, flis_test_make_const_lmask(4, 4, 16, 0.5)), 0);
+	layermask_t *m = flis_test_make_const_lmask(4, 4, 16, 0.5);
+	for (int i = 0; i < 16; i++)
+		((uint16_t *)m->data)[i] = (uint16_t)(i * 4369 - (i == 15));
+	cr_assert_eq(flis_layer_set_lmask(l, m), 0);
 	cr_assert_eq(save_flis(tmppath), 0);
 
 	flis_free_layers(com.uniq);
 	cr_assert_eq(load_flis(tmppath), 0);
 	flis_layer_t *r = (flis_layer_t *)com.uniq->layers->data;
 	cr_assert_not_null(r->lmask);
-	cr_assert_eq(r->lmask->bitpix, 8);
-	for (int i = 0; i < 16; i++) {
-		const int v = ((uint8_t *)r->lmask->data)[i];
-		cr_assert(v == 127 || v == 128, "mask pixel %d is %d", i, v);
-	}
+	cr_assert_eq(r->lmask->bitpix, 16, "the mask has %d bits", r->lmask->bitpix);
+	for (int i = 0; i < 16; i++)
+		cr_assert_eq(((uint16_t *)r->lmask->data)[i], i * 4369 - (i == 15), "mask pixel %d", i);
 }
 
 /* ---- Save format: the default rule and flis_save_document ---------------

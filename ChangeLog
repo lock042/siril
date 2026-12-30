@@ -134,6 +134,15 @@ siril-1.5.0
 * Fixed flis_history not showing the tier C of Python steps
 * Added commands for what only the layers panel could do: flis_removelayer, flis_duplicate, flis_movelayer, flis_mergedown, flis_mergegroup, flis_removegroup, flis_movemask, flis_setmaskactive, and flis_canvas_rotate -layers to turn the layers with the canvas. flis_setname, flis_setopacity and flis_setvisible also take groups, and flis_hist_delete undoes a merge
 * Removing a group with its layers is refused if there is no other layer, instead of keeping one of them
+* FLIS files name the canvas size FLISSIZX and FLISSIZY and the blend modes PASS_THROUGH and LRGB_COLOR, as in the specification. Files with the former names are still read
+* Fixed FLIS files rearranged by other programs: images are found by their identifiers, keywords, table rows and extensions of other programs are kept, and what cannot be read is reported when opening the file and before saving over it
+* Fixed layer masks losing their depth in FLIS files, checksums missing for some of the images, false warnings of external changes after saving with another bit depth, and names longer than the file can store
+* Fixed the preview in FLIS files, which showed only the base layer: it now shows the visible layers
+* Fixed ordinary FITS images being refused if they only have the keyword FLIS, for example after another program extracted them from a FLIS file
+* Fixed saving layered images over files of the other format without a word: the dialogs and the `save` command agree on the format and tell what a standard FITS image doesn't keep
+* Fixed the ICC profile being lost by `mirrorx_single`, `calibrate_single`, `extract` and the conversion of a single file
+* The RGB composition and Pixel Math convert images to the ICC profile of the first one again
+* Fixed a crash of Pixel Math with PNG, JPEG XL and other images with integer pixels
 * Fixed images being saved with a history that cannot be edited, when a state it needs could not be stored on the disk
 * Fixed information about the selection, such as the FWHM, possibly not being updated any more after disabling the automatic region of interest
 * Fixed the rotation of an image having the wrong size after editing an earlier crop
@@ -304,7 +313,7 @@ siril-1.5.0
 * The whole of a FLIS layered image can be cropped to the selection, or its canvas set to it: "Crop All Layers" and "Set Canvas to Selection" in the Crop menu, and the `flis_crop` and `flis_canvas_crop` commands (!tbc)
 * The selection of layered images is always on the canvas, also for `boxselect`. Added `layerboxselect` to select with coordinates of the active layer. A warning is given when hidden parts of a layer are left out by crop, rotate, fill or ffill
 * Python scripts get and set the selection of layered images in coordinates of the active layer
-* Sequences are no longer colour managed: sequence frames carry no ICC profile and sequence export does not convert to sRGB. Colour management applies to the loaded single image only (!tbc)
+* Sequences are no longer colour managed: sequence frames carry no ICC profile, except for scripts that get one with get_seq_frame(), and sequence export does not convert to sRGB. Colour management applies to the loaded single image only (!tbc)
 * Saving a FITS file now offers a choice between a standard FITS image and a FLIS layered image, defaulting to FLIS when the image has more than one layer or any mask; the `save` command follows the same rule and gains `-flis` and `-fits` options (!tbc)
 * Added a nondestructive edit history to FLIS layered images: operations are recorded with their parameters, persisted in FLIS files, shown in the Nondestructive History window and inspectable with the new `flis_history` command (!tbc)
 * FLIS files carrying an edit history remain readable by builds without the feature, but those builds drop the history on their next save; tile-compressed saves omit the per-layer pixel checksums used to warn about external edits (!tbc)

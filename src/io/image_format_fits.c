@@ -1402,16 +1402,10 @@ void manage_bitpix(fitsfile *fptr, int *bitpix, int *orig_bitpix) {
 	*orig_bitpix = *bitpix;
 }
 
-static gboolean opened_file_is_flis(fitsfile *fptr) {
-	int flag = 0, status = 0;
-	fits_read_key(fptr, TLOGICAL, "FLIS", &flag, NULL, &status);
-	return !status && flag;
-}
-
 /* Sequences are made of plain images: a layered one is not read as a frame, nor
  * replaced by its 8-bit preview. Closes the file and returns TRUE if it is one. */
 gboolean refuse_flis_frame(fitsfile **fptr, const char *filename) {
-	if (!opened_file_is_flis(*fptr))
+	if (!flis_fptr_is_flis(*fptr))
 		return FALSE;
 	siril_log_error(_("%s is a FLIS layered image, it cannot be part of a sequence\n"), filename);
 	int status = 0;
@@ -1435,7 +1429,7 @@ int open_frame_file(const char *filename, fitsfile **fptr) {
 		}
 		return 0;
 	}
-	if (!opened_file_is_flis(*fptr))
+	if (!flis_fptr_is_flis(*fptr))
 		return 0;
 	fits_close_file(*fptr, &status);
 	*fptr = NULL;
@@ -1523,7 +1517,7 @@ file_opened:
 	 * reader, which reads the HDU-0 thumbnail and returns a flat 8-bit RGB
 	 * — exactly the legacy-viewer fallback the spec promises (§10.5). */
 	if (fit == gfit) {
-		if (opened_file_is_flis(fit->fptr)) {
+		if (flis_fptr_is_flis(fit->fptr)) {
 			int flis_status = 0;
 			fits_close_file(fit->fptr, &flis_status);
 			fit->fptr = NULL;
@@ -1540,11 +1534,16 @@ file_opened:
 			 * ~500-byte one-off leak into a use-after-free. */
 			return rv;
 		}
+		int flag = 0;
+		status = 0;
+		if (!fits_read_key(fit->fptr, TLOGICAL, "FLIS", &flag, NULL, &status) && flag)
+			siril_log_warning(_("%s has the keyword FLIS, but no table of layers: it is opened as an ordinary image\n"), filename);
+		status = 0;
 	} else {
 		/* One place for every operand / reference reader (pixel math, RGB
 		 * composition, linear match, HDR, ...): say what is about to
 		 * happen instead of leaving each caller to guard against it. */
-		if (opened_file_is_flis(fit->fptr))
+		if (flis_fptr_is_flis(fit->fptr))
 			siril_log_warning(_("%s is a FLIS layered image: only its flattened 8-bit preview is read here. "
 					"Open it and export the flattened image to use the full-depth data.\n"), filename);
 	}
@@ -2319,25 +2318,22 @@ int savefits(const char *name, fits *f) {
 		return 1;
 	}
 
-	if (com.pref.fits_save_icc && fit_is_current_image(f)) {
-		/* Only the current image (or its flattened copy) has an ICC
-		 * profile to embed.  Sequence
-		 * frames and intermediate buffers don't carry profile state. */
-		cmsHPROFILE save_prof = fit_get_icc_profile(f);
-		if (current_image_color_managed() && save_prof) {
-			write_icc_profile_to_fptr(f->fptr, save_prof);
-		} else if (current_image_color_managed()) {
-			siril_log_debug("Info: FITS has no assigned ICC profile, saving without one.\n");
-		}
+	if (f->checksum && fits_write_chksum(f->fptr, &status)) {
+		fits_report_error(stderr, status);
+		abort_savefits(f, written_file, filename);
+		return 1;
 	}
 
-	if (f->checksum) {
-		status = 0;
-		fits_write_chksum(f->fptr, &status);
-		if (status) {
-			fits_report_error(stderr, status);
-			abort_savefits(f, written_file, filename);
-			return 1;
+	if (com.pref.fits_save_icc && fit_get_color_managed(f)) {
+		/* Only the current image (or its flattened copy) and a file read
+		 * with icc_own_profile_begin() have an ICC profile to embed.  Sequence
+		 * frames and intermediate buffers don't carry profile state. */
+		cmsHPROFILE save_prof = fit_get_icc_profile(f);
+		if (save_prof) {
+			if (!write_icc_profile_to_fptr(f->fptr, save_prof) && f->checksum)
+				fits_write_chksum(f->fptr, &status);
+		} else {
+			siril_log_debug("Info: FITS has no assigned ICC profile, saving without one.\n");
 		}
 	}
 

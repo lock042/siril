@@ -579,8 +579,12 @@ int preprocess_given_image(char *file, struct preprocessing_data *args) {
 	siril_log_message(_("Pre-processing image %s\n"), file);
 	struct generic_seq_args generic = { .user = args };
 
+	/* the result has the profile of the file */
+	struct icc_own_profile own_icc;
+	icc_own_profile_begin(&own_icc, &fit);
 	if (readfits_plain(file, &fit, !com.pref.force_16bit)) {
 		siril_log_error(_("Could not load the image, aborting.\n"));
+		icc_own_profile_end(&own_icc);
 		return 1;
 	}
 
@@ -598,8 +602,9 @@ int preprocess_given_image(char *file, struct preprocessing_data *args) {
 		ret = savefits_unrelated(dest_filename, &fit);
 		free(filename_noext);
 		g_free(dest_filename);
-		clearfits(&fit);
 	}
+	icc_own_profile_end(&own_icc);
+	clearfits(&fit);
 	return ret;
 }
 

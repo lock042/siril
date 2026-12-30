@@ -277,6 +277,93 @@ typedef struct {
     gint    group_id;
 } flis_meta_row_t;
 
+/* What the opened file has that this version does not know, to write it again
+ * (specification 4.4, 8 and 12), and what could not be read from it. */
+struct flis_kept {
+    fitsfile   *hdus;       /* in memory: an empty primary HDU, then the HDUs in their order */
+    int         nb_hdus;    /* without the primary one */
+    GArray     *rows;       /* flis_meta_row_t of items of unknown type; hdu_index counts in hdus, from 1 */
+    GHashTable *mask_meta;  /* METADATA of the masks, by their ITEM_ID */
+    GString    *lost;       /* names of what is missing, or NULL */
+    gchar      *lost_from;  /* and the file it is missing in */
+};
+
+static void kept_free(struct flis_kept *kept) {
+    if (!kept) return;
+    int status = 0;
+    if (kept->hdus)
+        fits_close_file(kept->hdus, &status);
+    for (guint i = 0; i < kept->rows->len; i++)
+        g_free(g_array_index(kept->rows, flis_meta_row_t, i).metadata);
+    g_array_free(kept->rows, TRUE);
+    g_hash_table_destroy(kept->mask_meta);
+    if (kept->lost)
+        g_string_free(kept->lost, TRUE);
+    g_free(kept->lost_from);
+    g_free(kept);
+}
+
+static struct flis_kept *kept_new(void) {
+    struct flis_kept *kept = g_new0(struct flis_kept, 1);
+    kept->rows = g_array_new(FALSE, FALSE, sizeof(flis_meta_row_t));
+    kept->mask_meta = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
+    return kept;
+}
+
+/* Copy @fptr's current HDU as it is.  Returns its place in kept->hdus, 0 on error. */
+static int kept_add_hdu(struct flis_kept *kept, fitsfile *fptr) {
+    int status = 0;
+    if (!kept->hdus) {
+        fits_create_file(&kept->hdus, "mem://", &status);
+        fits_create_img(kept->hdus, BYTE_IMG, 0, NULL, &status);
+    }
+    if (!status)
+        fits_copy_hdu(fptr, kept->hdus, 0, &status);
+    if (status) {
+        report_fits_error(status);
+        return 0;
+    }
+    return ++kept->nb_hdus;
+}
+
+/* Remember that @what could not be read, for the user */
+static void kept_note_lost(struct flis_kept *kept, const char *what) {
+    if (!kept->lost)
+        kept->lost = g_string_new(what);
+    else
+        g_string_append_printf(kept->lost, ", %s", what);
+}
+
+/* ===================================================================== */
+/* Names                                                                 */
+/* ===================================================================== */
+
+gchar *flis_name_shortened(const gchar *name, const gchar *suffix) {
+    size_t n = strlen(name);
+    const size_t room = FLIS_NAME_MAX - strlen(suffix);
+    if (n > room) {
+        n = room;
+        while (n > 0 && ((guchar)name[n] & 0xc0) == 0x80)   /* not inside a character */
+            n--;
+    }
+    /* without the rest of one that an earlier version cut in the middle */
+    const gchar *bad;
+    if (!g_utf8_validate(name, n, &bad) && name + n - bad < 4
+            && g_utf8_get_char_validated(bad, name + n - bad) == (gunichar)-2)
+        n = bad - name;
+    return g_strdup_printf("%.*s%s", (int)n, name, suffix);
+}
+
+/* The same for a name that is given to a layer or group: what the user sees is
+ * what will be in the file */
+static gchar *given_name(const gchar *name) {
+    gchar *stored = flis_name_shortened(name, "");
+    if (strlen(name) > FLIS_NAME_MAX)
+        siril_log_warning(_("FLIS: the name '%s' is longer than the %d bytes that a file has for it, it was cut to '%s'\n"),
+                          name, FLIS_NAME_MAX, stored);
+    return stored;
+}
+
 /* ===================================================================== */
 /* Blend mode string conversion                                          */
 /* ===================================================================== */
@@ -299,8 +386,12 @@ static const struct { flis_blend_mode_t mode; const char *name; }
         { FLIS_BLEND_SATURATION,  "SATURATION"  },
         { FLIS_BLEND_COLOR,       "COLOR"       },
         { FLIS_BLEND_LUMINOSITY,  "LUMINOSITY"  },
-        { FLIS_BLEND_CHROMA,        "CHROMA"    },
-        { FLIS_BLEND_PASS_THROUGH,  "PASSTHRU"  },
+        { FLIS_BLEND_CHROMA,       "LRGB_COLOR"   },
+        { FLIS_BLEND_PASS_THROUGH, "PASS_THROUGH" },
+        /* only read: earlier builds wrote these two instead of the names of
+         * the specification.  The first name of a mode is the one written. */
+        { FLIS_BLEND_CHROMA,       "CHROMA"       },
+        { FLIS_BLEND_PASS_THROUGH, "PASSTHRU"     },
     };
 
 static const char *blend_mode_to_str(flis_blend_mode_t mode) {
@@ -357,9 +448,17 @@ static gchar *build_metadata_string(const flis_layer_t *layer) {
     return g_string_free(s, FALSE);
 }
 
+static void add_unknown_metadata(GString **unknown, const char *key, const char *value) {
+    if (!*unknown) *unknown = g_string_new(NULL);
+    if ((*unknown)->len) g_string_append_c(*unknown, ';');
+    g_string_append(*unknown, key);
+    if (value)
+        g_string_append_printf(*unknown, "=%s", value);
+}
+
 /*
  * Parse a METADATA string into the relevant fields of a flis_layer_t.
- * Unknown keys are silently ignored (per spec Section 8).
+ * Unknown entries are kept (per spec Section 8).
  */
 static void parse_metadata_string(const char *meta, flis_layer_t *layer) {
     if (!meta || meta[0] == '\0')
@@ -373,7 +472,11 @@ static void parse_metadata_string(const char *meta, flis_layer_t *layer) {
     for (int i = 0; pairs[i]; i++) {
         if (!pairs[i][0]) continue;  /* skip empty fragment (trailing ;) */
         gchar **kv = g_strsplit(pairs[i], "=", 2);
-        if (!kv[0] || !kv[1]) { g_strfreev(kv); continue; }
+        if (!kv[1]) {   /* not a pair: kept as it is */
+            add_unknown_metadata(&unknown, pairs[i], NULL);
+            g_strfreev(kv);
+            continue;
+        }
 
         const char *k = g_strstrip(kv[0]);
         const char *v = g_strstrip(kv[1]);
@@ -396,9 +499,7 @@ static void parse_metadata_string(const char *meta, flis_layer_t *layer) {
             }
         } else {
             /* Unrecognised key — preserve verbatim for re-emit on save. */
-            if (!unknown) unknown = g_string_new(NULL);
-            if (unknown->len) g_string_append_c(unknown, ';');
-            g_string_append_printf(unknown, "%s=%s", k, v);
+            add_unknown_metadata(&unknown, k, v);
         }
         g_strfreev(kv);
     }
@@ -421,7 +522,11 @@ static void parse_group_metadata_string(const char *meta, flis_group_t *group) {
     for (int i = 0; pairs[i]; i++) {
         if (!pairs[i][0]) continue;
         gchar **kv = g_strsplit(pairs[i], "=", 2);
-        if (!kv[0] || !kv[1]) { g_strfreev(kv); continue; }
+        if (!kv[1]) {   /* not a pair: kept as it is */
+            add_unknown_metadata(&unknown, pairs[i], NULL);
+            g_strfreev(kv);
+            continue;
+        }
         const char *k = g_strstrip(kv[0]);
         const char *v = g_strstrip(kv[1]);
 
@@ -434,9 +539,7 @@ static void parse_group_metadata_string(const char *meta, flis_group_t *group) {
             g_free(group->modified);
             group->modified = g_strdup(v);
         } else {
-            if (!unknown) unknown = g_string_new(NULL);
-            if (unknown->len) g_string_append_c(unknown, ';');
-            g_string_append_printf(unknown, "%s=%s", k, v);
+            add_unknown_metadata(&unknown, k, v);
         }
         g_strfreev(kv);
     }
@@ -451,98 +554,143 @@ static void parse_group_metadata_string(const char *meta, flis_group_t *group) {
 /* Thumbnail generation                                                  */
 /* ===================================================================== */
 
+/* @lay as it is seen on a canvas of @cw x @ch reduced to @tw x @th: an image of
+ * that size, empty where the layer is not.  Its pixels are picked, not averaged.
+ * Free with preview_layer_free(). */
+static flis_layer_t *preview_layer(const flis_layer_t *lay, long cw, long ch, long tw, long th) {
+    const fits *f = lay->fit;
+    const int planes = f->naxes[2] >= 3 ? 3 : 1;
+    const size_t npix = (size_t)f->rx * f->ry, n = (size_t)tw * th;
+    const layermask_t *lm = lay->lmask_active ? lay->lmask : NULL;
+    if (lm && (!lm->data || lm->w != f->rx || lm->h != f->ry))
+        lm = NULL;
+
+    flis_layer_t *out = g_new0(flis_layer_t, 1);
+    out->fit = calloc(1, sizeof(fits));
+    out->fit->fdata = calloc(n * planes, sizeof(float));
+    if (lm) {
+        out->lmask = calloc(1, sizeof(layermask_t));
+        *out->lmask = (layermask_t){ .w = tw, .h = th, .bitpix = 32, .data = calloc(n, sizeof(float)) };
+    }
+    if (!out->fit->fdata || (lm && !out->lmask->data)) {
+        PRINT_ALLOC_ERR;
+        out->visible = FALSE;
+        return out;
+    }
+    fits *small = out->fit;
+    small->type = DATA_FLOAT;
+    small->bitpix = small->orig_bitpix = FLOAT_IMG;
+    small->naxis = planes == 3 ? 3 : 2;
+    small->rx = small->naxes[0] = tw;
+    small->ry = small->naxes[1] = th;
+    small->naxes[2] = planes;
+    for (int c = 0; c < 3; c++)
+        small->fpdata[c] = small->fdata + (planes == 3 ? c * n : 0);
+    out->visible      = TRUE;
+    out->opacity      = lay->opacity;
+    out->blend_mode   = lay->blend_mode;
+    out->group_id     = lay->group_id;
+    out->has_tint     = lay->has_tint;
+    out->layer_tint   = lay->layer_tint;
+    out->lmask_active = lm != NULL;
+
+    /* the rows of the images go up, position_y goes down from the top */
+    const long y0 = ch - lay->position_y - (long)f->ry;
+    for (long y = 0; y < th; y++) {
+        const long ly = (long)((y + 0.5) * ch / th) - y0;
+        if (ly < 0 || ly >= f->ry)
+            continue;
+        for (long x = 0; x < tw; x++) {
+            const long lx = (long)((x + 0.5) * cw / tw) - lay->position_x;
+            if (lx < 0 || lx >= f->rx)
+                continue;
+            const size_t from = (size_t)ly * f->rx + lx, to = (size_t)y * tw + x;
+            for (int c = 0; c < planes; c++)
+                small->fdata[c * n + to] = f->type == DATA_FLOAT ? f->fdata[c * npix + from]
+                                                                 : f->data[c * npix + from] * INV_USHRT_MAX_SINGLE;
+            if (lm)
+                ((float *)out->lmask->data)[to] =
+                        lm->bitpix == 32 ? ((const float *)lm->data)[from] :
+                        lm->bitpix == 16 ? ((const uint16_t *)lm->data)[from] * INV_USHRT_MAX_SINGLE :
+                                           ((const uint8_t *)lm->data)[from] * INV_UCHAR_MAX_SINGLE;
+        }
+    }
+    return out;
+}
+
+static void preview_layer_free(gpointer p) {
+    flis_layer_t *lay = p;
+    layermask_free(lay->lmask);
+    free(lay->fit->fdata);
+    free(lay->fit);
+    g_free(lay);
+}
+
 /*
- * Generate an 8-bit RGB or greyscale thumbnail from the base layer.
+ * Generate the 8-bit preview: the visible layers on the canvas, reduced to at
+ * most FLIS_THUMBNAIL_MAX pixels and stretched from the darkest to the
+ * brightest value.  The layers are reduced before they are composited, which
+ * takes little time and memory.  Written bottom-to-top (FITS convention) so
+ * that FITS viewers display it correctly.
  *
- * A proper composite thumbnail (all visible layers, layer masks applied)
- * requires a compositor that does not yet exist.  For now we use the base
- * layer as the thumbnail source.  The thumbnail is written bottom-to-top
- * (FITS convention) so that FITS viewers display it correctly.
- *
- * @fit:       source layer (base layer, lowest layer_order)
- * @out_w:     populated with thumbnail width
- * @out_h:     populated with thumbnail height
+ * @layers:    sorted by layer_order
+ * @out_w, @out_h, @out_chans: populated with the size; one channel if nothing has a colour
  * Returns:    heap-allocated uint8_t array (caller must free()), or NULL.
  */
-static uint8_t *generate_thumbnail(const fits *fit,
-                                   long *out_w, long *out_h) {
-    if (!fit) return NULL;
+static uint8_t *generate_thumbnail(GSList *layers, long canvas_w, long canvas_h,
+                                   long *out_w, long *out_h, long *out_chans) {
+    if (canvas_w <= 0 || canvas_h <= 0) return NULL;
+    const double scale = MIN(1.0, (double)FLIS_THUMBNAIL_MAX / MAX(canvas_w, canvas_h));
+    const long tw = MAX(1, (long)round(canvas_w * scale));
+    const long th = MAX(1, (long)round(canvas_h * scale));
 
-    /* Compute scale factor to fit within FLIS_THUMBNAIL_MAX x FLIS_THUMBNAIL_MAX */
-    double scale = 1.0;
-    if (fit->rx > FLIS_THUMBNAIL_MAX || fit->ry > FLIS_THUMBNAIL_MAX) {
-        double sx = (double)FLIS_THUMBNAIL_MAX / fit->rx;
-        double sy = (double)FLIS_THUMBNAIL_MAX / fit->ry;
-        scale = MIN(sx, sy);
+    flis_render_ctx ctx = {
+        .canvas_w = tw, .canvas_h = th,
+        .bg_r = com.uniq->canvas_bg_r, .bg_g = com.uniq->canvas_bg_g, .bg_b = com.uniq->canvas_bg_b,
+        .groups = com.uniq->groups
+    };
+    gboolean colour = ctx.bg_r != ctx.bg_g || ctx.bg_r != ctx.bg_b;
+    GSList *small = NULL;
+    for (GSList *l = layers; l; l = l->next) {
+        const flis_layer_t *lay = l->data;
+        if (!lay->visible || !lay->fit || !(lay->fit->type == DATA_FLOAT ? (void *)lay->fit->fdata : (void *)lay->fit->data))
+            continue;
+        small = g_slist_prepend(small, preview_layer(lay, canvas_w, canvas_h, tw, th));
+        colour |= lay->has_tint || lay->fit->naxes[2] >= 3;
     }
+    if (!small)     /* only the background */
+        small = g_slist_prepend(NULL, g_new0(flis_layer_t, 1));
+    small = g_slist_reverse(small);
+    fits *image = flis_render_layers_ctx(small, &ctx, FALSE, FALSE);
+    for (GSList *l = small; l; l = l->next) {
+        if (((flis_layer_t *)l->data)->fit)
+            preview_layer_free(l->data);
+        else
+            g_free(l->data);
+    }
+    g_slist_free(small);
+    if (!image) return NULL;
 
-    long tw = (long)round(fit->rx * scale);
-    long th = (long)round(fit->ry * scale);
-    if (tw < 1) tw = 1;
-    if (th < 1) th = 1;
-
-    long nchans = fit->naxes[2] > 0 ? fit->naxes[2] : 1;
-    /* FLIS thumbnail is always RGB (3 channels) in FITS convention:
-     * planes stored as separate planes in a 3D array. */
-    long out_chans = (nchans >= 3) ? 3 : 1;
-    size_t npix_thumb = (size_t)(tw * th);
-
-    uint8_t *thumb = malloc(npix_thumb * out_chans);
-    if (!thumb) { PRINT_ALLOC_ERR; return NULL; }
-
-    /* Compute min/max for auto-stretch — sample every pixel */
-    double fmin = DBL_MAX, fmax = -DBL_MAX;
-    size_t npix_src = (size_t)(fit->rx * fit->ry);
-
-    if (fit->type == DATA_FLOAT && fit->fdata) {
-        for (size_t i = 0; i < npix_src; i++) {
-            if (fit->fdata[i] < fmin) fmin = fit->fdata[i];
-            if (fit->fdata[i] > fmax) fmax = fit->fdata[i];
+    const long nchans = colour ? 3 : 1;
+    const size_t n = (size_t)tw * th * nchans;
+    uint8_t *thumb = malloc(n);
+    if (thumb) {
+        float lo = FLT_MAX, hi = -FLT_MAX;
+        for (size_t i = 0; i < n; i++) {
+            lo = MIN(lo, image->fdata[i]);
+            hi = MAX(hi, image->fdata[i]);
         }
-    } else if (fit->type == DATA_USHORT && fit->data) {
-        for (size_t i = 0; i < npix_src; i++) {
-            if (fit->data[i] < fmin) fmin = fit->data[i];
-            if (fit->data[i] > fmax) fmax = fit->data[i];
-        }
+        const float range = hi > lo ? hi - lo : 1.f;
+        for (size_t i = 0; i < n; i++)
+            thumb[i] = (uint8_t)((image->fdata[i] - lo) / range * 255.f);
     } else {
-        free(thumb);
-        return NULL;
+        PRINT_ALLOC_ERR;
     }
-    if (fmax <= fmin) fmax = fmin + 1.0;
-    double range = fmax - fmin;
-
-    /* Nearest-neighbour downscale into output buffer */
-    for (long c = 0; c < out_chans; c++) {
-        /* Choose source channel: if mono source and RGB output, use ch 0 */
-        long src_chan = (nchans >= 3) ? c : 0;
-        size_t chan_off_src = (size_t)(src_chan * npix_src);
-        size_t chan_off_dst = (size_t)(c * npix_thumb);
-
-        for (long y = 0; y < th; y++) {
-            long sy = (long)((y / scale) + 0.5);
-            if (sy >= fit->ry) sy = fit->ry - 1;
-            for (long x = 0; x < tw; x++) {
-                long sx = (long)((x / scale) + 0.5);
-                if (sx >= fit->rx) sx = fit->rx - 1;
-
-                double v;
-                size_t src_idx = chan_off_src + (size_t)(sy * fit->rx + sx);
-                if (fit->type == DATA_FLOAT)
-                    v = fit->fdata[src_idx];
-                else
-                    v = (double)fit->data[src_idx];
-
-                /* Stretch to [0,255] */
-                double stretched = (v - fmin) / range * 255.0;
-                if (stretched < 0.0)   stretched = 0.0;
-                if (stretched > 255.0) stretched = 255.0;
-                thumb[chan_off_dst + (size_t)(y * tw + x)] = (uint8_t)stretched;
-            }
-        }
-    }
-
+    clearfits(image);
+    free(image);
     *out_w = tw;
     *out_h = th;
+    *out_chans = nchans;
     return thumb;
 }
 
@@ -555,20 +703,16 @@ static uint8_t *generate_thumbnail(const fits *fit,
  * The fptr must be positioned at HDU 1 (the primary HDU) on entry;
  * it remains there on successful return.
  */
-static int write_thumbnail_hdu(fitsfile *fptr, const fits *base_fit,
+static int write_thumbnail_hdu(fitsfile *fptr, GSList *layers,
                                long canvas_w, long canvas_h,
                                gboolean icc_present, gboolean nde_present) {
     int status = 0;
-    long tw = 0, th = 0;
+    long tw = 0, th = 0, nchans = 1;
 
-    long nchans = (base_fit && base_fit->naxes[2] >= 3) ? 3 : 1;
-
-    uint8_t *thumb = generate_thumbnail(base_fit, &tw, &th);
+    uint8_t *thumb = generate_thumbnail(layers, canvas_w, canvas_h, &tw, &th, &nchans);
     if (!thumb) {
         siril_log_warning(_("FLIS: thumbnail generation failed, writing empty HDU\n"));
-        /* Fall through to write a degenerate 1x1 placeholder — sized for
-         * the channel count: the write below covers tw*th*nchans pixels,
-         * so an RGB base needs 3 bytes here, not 1. */
+        /* Fall through to write a degenerate 1x1 placeholder */
         tw = 1; th = 1;
         thumb = calloc(nchans, 1);
         if (!thumb) return 1;
@@ -593,14 +737,12 @@ static int write_thumbnail_hdu(fitsfile *fptr, const fits *base_fit,
     fits_write_key(fptr, TSTRING,  "FLISVER", FLIS_VERSION_STRING, "FLIS version",                 &status);
     fits_write_key(fptr, TLOGICAL, "FLISICC", &(int){icc_present}, "ICC profile present",          &status);
     fits_write_key(fptr, TLOGICAL, "FLISTHMB",&(int){1},       "Primary HDU contains thumbnail",   &status);
-    /* §7: canvas size lives on com.uniq independently of any layer.  Written
-     * as CANVASW/CANVASH; older builds wrote FLISSIZX/Y derived from base,
-     * and the loader still recognises them as a fallback.  Once the spec is
-     * formally published the FLISSIZX/Y leniency can be dropped. */
+    /* §7: canvas size lives on com.uniq independently of any layer.  Earlier
+     * builds wrote CANVASW/CANVASH, which the loader still accepts. */
     ival = (int)canvas_w;
-    fits_write_key(fptr, TINT,     "CANVASW", &ival,           "Canvas width in pixels",           &status);
+    fits_write_key(fptr, TINT,     "FLISSIZX",&ival,           "Canvas width in pixels",           &status);
     ival = (int)canvas_h;
-    fits_write_key(fptr, TINT,     "CANVASH", &ival,           "Canvas height in pixels",          &status);
+    fits_write_key(fptr, TINT,     "FLISSIZY",&ival,           "Canvas height in pixels",          &status);
     /* CANVASBG: only written when non-default (saves a row in the typical
      * case of a black background).  Format: "r g b" floats in [0,1]. */
     if (com.uniq && (com.uniq->canvas_bg_r != 0.0
@@ -683,6 +825,9 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
     /* Also count group rows */
     if (com.uniq && com.uniq->groups)
         nrows += (int)g_slist_length(com.uniq->groups);
+    const struct flis_kept *kept = com.uniq ? com.uniq->flis_kept : NULL;
+    if (kept)
+        nrows += (int)kept->rows->len;
 
     /* Create the binary table — cast away const for cfitsio API */
     if (fits_create_tbl(fptr, BINARY_TBL, nrows, FLIS_META_NCOLS,
@@ -715,7 +860,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             int vis  = lay->visible ? 1 : 0;
             const char *blend = blend_mode_to_str(lay->blend_mode);
             gchar *meta = build_metadata_string(lay);
-            const char *name = lay->layer_name ? lay->layer_name : "Layer";
+            gchar *name = flis_name_shortened(lay->layer_name ? lay->layer_name : "Layer", "");
 
             fits_write_col(fptr, TINT,     COL_ITEM_ID,     row, 1, 1, &id,              &status);
             fits_write_col(fptr, TSTRING,  COL_ITEM_TYPE,   row, 1, 1, &(char*){FLIS_TYPE_LAYER}, &status);
@@ -736,6 +881,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
                 fits_write_col(fptr, TSTRING, COL_METADATA, row, 1, 1, &empty,           &status);
             }
             g_free(meta);
+            g_free(name);
             {
                 gint gid = lay->group_id;
                 fits_write_col(fptr, TINT, COL_GROUP_ID, row, 1, 1, &gid, &status);
@@ -752,8 +898,10 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             gint px  = 0, py = 0;
             gfloat op = 1.0f;
             int vis = 1;
-            gchar *lname = g_strdup_printf("%s Layer Mask",
+            gchar *full = g_strdup_printf("%s Layer Mask",
                            lay->layer_name ? lay->layer_name : "Layer");
+            gchar *lname = flis_name_shortened(full, "");
+            g_free(full);
             const char *empty = "";
 
             fits_write_col(fptr, TINT,     COL_ITEM_ID,     row, 1, 1, &id,              &status);
@@ -768,7 +916,8 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             fits_write_col(fptr, TLOGICAL, COL_VISIBLE,     row, 1, 1, &vis,             &status);
             fits_write_col(fptr, TINT,     COL_POSITION_X,  row, 1, 1, &px,              &status);
             fits_write_col(fptr, TINT,     COL_POSITION_Y,  row, 1, 1, &py,              &status);
-            fits_write_col(fptr, TSTRING,  COL_METADATA,    row, 1, 1, &empty,           &status);
+            const char *meta = kept ? g_hash_table_lookup(kept->mask_meta, GINT_TO_POINTER(id)) : NULL;
+            fits_write_col(fptr, TSTRING,  COL_METADATA,    row, 1, 1, meta ? &meta : &empty, &status);
             {
                 gint gid = 0;
                 fits_write_col(fptr, TINT, COL_GROUP_ID, row, 1, 1, &gid, &status);
@@ -786,8 +935,10 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             gint px  = 0, py = 0;
             gfloat op = 1.0f;
             int vis = 1;
-            gchar *mname = g_strdup_printf("%s Processing Mask",
+            gchar *full = g_strdup_printf("%s Processing Mask",
                            lay->layer_name ? lay->layer_name : "Layer");
+            gchar *mname = flis_name_shortened(full, "");
+            g_free(full);
             const char *empty = "";
 
             fits_write_col(fptr, TINT,     COL_ITEM_ID,     row, 1, 1, &id,              &status);
@@ -802,7 +953,8 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             fits_write_col(fptr, TLOGICAL, COL_VISIBLE,     row, 1, 1, &vis,             &status);
             fits_write_col(fptr, TINT,     COL_POSITION_X,  row, 1, 1, &px,              &status);
             fits_write_col(fptr, TINT,     COL_POSITION_Y,  row, 1, 1, &py,              &status);
-            fits_write_col(fptr, TSTRING,  COL_METADATA,    row, 1, 1, &empty,           &status);
+            const char *meta = kept ? g_hash_table_lookup(kept->mask_meta, GINT_TO_POINTER(id)) : NULL;
+            fits_write_col(fptr, TSTRING,  COL_METADATA,    row, 1, 1, meta ? &meta : &empty, &status);
             {
                 gint gid = 0;
                 fits_write_col(fptr, TINT, COL_GROUP_ID, row, 1, 1, &gid, &status);
@@ -826,7 +978,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             gint zero = 0;
             gfloat op = grp->opacity;
             int vis   = grp->visible ? 1 : 0;
-            const char *name = grp->name ? grp->name : "Group";
+            gchar *name = flis_name_shortened(grp->name ? grp->name : "Group", "");
             /* Build metadata string for group: COLLAPSED + timestamps +
              * §6.3 forward-compat re-emit of unrecognised keys. */
             GString *gms = g_string_new(NULL);
@@ -858,10 +1010,35 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             }
             fits_write_col(fptr, TINT,     COL_GROUP_ID,    row, 1, 1, &zero,                      &status);
             g_free(meta);
+            g_free(name);
 
             if (status) { report_fits_error(status); return 1; }
             row++;
         }
+    }
+
+    /* Items of a type that is not known here, whose HDUs follow the others */
+    for (guint i = 0; kept && i < kept->rows->len; i++, row++) {
+        flis_meta_row_t *r = &g_array_index(kept->rows, flis_meta_row_t, i);
+        gint idx = r->hdu_index ? next_hdu - 1 + r->hdu_index : 0;
+        int vis = r->visible ? 1 : 0;
+        const char *type = r->item_type, *name = r->layer_name, *model = r->color_mdl;
+        const char *blend = r->blend_mode, *meta = r->metadata ? r->metadata : "";
+        fits_write_col(fptr, TINT,     COL_ITEM_ID,     row, 1, 1, &r->item_id,     &status);
+        fits_write_col(fptr, TSTRING,  COL_ITEM_TYPE,   row, 1, 1, &type,           &status);
+        fits_write_col(fptr, TINT,     COL_HDU_INDEX,   row, 1, 1, &idx,            &status);
+        fits_write_col(fptr, TINT,     COL_PARENT_ID,   row, 1, 1, &r->parent_id,   &status);
+        fits_write_col(fptr, TINT,     COL_LAYER_ORDER, row, 1, 1, &r->layer_order, &status);
+        fits_write_col(fptr, TSTRING,  COL_LAYER_NAME,  row, 1, 1, &name,           &status);
+        fits_write_col(fptr, TSTRING,  COL_COLOR_MDL,   row, 1, 1, &model,          &status);
+        fits_write_col(fptr, TSTRING,  COL_BLEND_MODE,  row, 1, 1, &blend,          &status);
+        fits_write_col(fptr, TFLOAT,   COL_OPACITY,     row, 1, 1, &r->opacity,     &status);
+        fits_write_col(fptr, TLOGICAL, COL_VISIBLE,     row, 1, 1, &vis,            &status);
+        fits_write_col(fptr, TINT,     COL_POSITION_X,  row, 1, 1, &r->position_x,  &status);
+        fits_write_col(fptr, TINT,     COL_POSITION_Y,  row, 1, 1, &r->position_y,  &status);
+        fits_write_col(fptr, TSTRING,  COL_METADATA,    row, 1, 1, &meta,           &status);
+        fits_write_col(fptr, TINT,     COL_GROUP_ID,    row, 1, 1, &r->group_id,    &status);
+        if (status) { report_fits_error(status); return 1; }
     }
 
     return 0;
@@ -936,6 +1113,16 @@ static gboolean read_pixhash(fitsfile *fptr, char *hash, gboolean *old) {
     return found;
 }
 
+/* CHECKSUM and DATASUM of the current HDU, once nothing is added to it any more */
+static int write_sums(fitsfile *fptr, gboolean wanted) {
+    int status = 0;
+    if (wanted && fits_write_chksum(fptr, &status)) {
+        report_fits_error(status);
+        return 1;
+    }
+    return 0;
+}
+
 static int write_layer_hdu(fitsfile *fptr, flis_layer_t *layer) {
     int status = 0;
     fits *f = layer->fit;
@@ -973,26 +1160,14 @@ static int write_layer_hdu(fitsfile *fptr, flis_layer_t *layer) {
     /* the image may come with an EXTNAME of its own */
     fits_update_key(fptr, TSTRING, "EXTNAME",  (void *)name,    "Extension name",        &status);
 
-    /* External-edit check (nde sketch §14.4).  Skipped under tile
-     * compression: float quantisation is lossy, so the loaded buffer would
-     * never hash-match and every file would present as stale. */
-    if (!com.pref.comp.fits_enabled) {
-        gchar *hash = flis_pixel_hash(f);
-        if (hash) {
-            fits_write_key(fptr, TSTRING, KEY_PIXEL_HASH, hash,
-                           "XXH64 of the pixels", &status);
-            g_free(hash);
-        }
-    }
-
     if (status) { report_fits_error(status); return 1; }
     return 0;
 }
 
 /*
  * Write a layermask_t as a new greyscale image HDU.
- * @bitpix_fits: BYTE_IMG (8) for LMASK, FLOAT_IMG (-32) for MASK.
- * @cfitsio_type: TBYTE or TFLOAT, matching bitpix_fits.
+ * @bitpix_fits: BYTE_IMG, USHORT_IMG or FLOAT_IMG.
+ * @cfitsio_type: TBYTE, TUSHORT or TFLOAT, matching bitpix_fits.
  */
 static int write_mask_hdu(fitsfile *fptr, const layermask_t *mask,
                           gint flis_id, const char *flis_type,
@@ -1206,6 +1381,82 @@ static flis_meta_row_t *read_flis_meta(fitsfile *fptr, long *nrows_out) {
     return rows;
 }
 
+/* What an HDU is for this version */
+typedef enum {
+    HDU_OTHER,      /* an item of the table, or something that is not known here */
+    HDU_OWN         /* the table, the profile and the history */
+} hdu_role;
+
+typedef struct {
+    hdu_role role;
+    gboolean has_id, used;
+    gboolean known;     /* a layer or mask */
+    gint     flis_id;
+} hdu_info;
+
+/* The FLIS_ID and the role of every HDU, the first at index 1 */
+static hdu_info *scan_hdus(fitsfile *fptr, int nhdus, gboolean has_icc) {
+    static const char *own[] = { "FLIS_META", "FLIS_HIST", "FLIS_NDE_CAT",
+                                 "NDE_BASE", "NDE_CKPT", "NDE_MASK", "ICCProfile" };
+    hdu_info *map = g_new0(hdu_info, nhdus + 1);
+    map[0].role = map[1].role = HDU_OWN;
+    for (int h = 2; h <= nhdus; h++) {
+        int status = 0, nkeys = 0;
+        char kind[FLEN_VALUE] = { 0 };
+        if (fits_movabs_hdu(fptr, h, NULL, &status)) {
+            map[h].role = HDU_OWN;      /* unreadable */
+            continue;
+        }
+        /* the name of a layer is free: what an item is, FLIS_TYPE says */
+        if (fits_read_key(fptr, TSTRING, "FLIS_TYPE", kind, NULL, &status)) {
+            status = 0;
+            fits_read_key(fptr, TSTRING, "EXTNAME", kind, NULL, &status);
+            status = 0;
+        } else {
+            map[h].known = !g_ascii_strcasecmp(kind, FLIS_TYPE_LAYER) || !g_ascii_strcasecmp(kind, FLIS_TYPE_LMASK)
+                    || !g_ascii_strcasecmp(kind, FLIS_TYPE_MASK);
+        }
+        for (int i = 0; i < G_N_ELEMENTS(own) - !has_icc; i++)
+            if (!g_ascii_strcasecmp(kind, own[i]))
+                map[h].role = HDU_OWN;
+        /* the last FLIS_ID counts, see read_pixhash() */
+        fits_get_hdrspace(fptr, &nkeys, NULL, &status);
+        for (int k = nkeys; k > 0 && !status && !map[h].has_id; k--) {
+            char name[FLEN_KEYWORD], value[FLEN_VALUE];
+            if (!fits_read_keyn(fptr, k, name, value, NULL, &status) && !strcmp(name, "FLIS_ID")) {
+                map[h].flis_id = (gint)g_ascii_strtoll(value, NULL, 10);
+                map[h].has_id = TRUE;
+            }
+        }
+    }
+    return map;
+}
+
+/* The HDU of the item of a row: the one with its FLIS_ID.  HDU_INDEX only
+ * decides between several, as a program that inserts or removes HDUs does not
+ * update it.  Returns 0 if the item is not in the file. */
+static int find_item_hdu(hdu_info *map, int nhdus, const flis_meta_row_t *row) {
+    const int idx = row->hdu_index;
+    int found = 0;
+    gboolean no_ids = TRUE;
+    if (idx > 1 && idx <= nhdus && map[idx].role == HDU_OTHER
+            && map[idx].has_id && map[idx].flis_id == row->item_id)
+        found = idx;
+    for (int h = 2; h <= nhdus && !found; h++) {
+        if (map[h].role != HDU_OTHER || !map[h].has_id)
+            continue;
+        no_ids = FALSE;
+        if (map[h].flis_id == row->item_id)
+            found = h;
+    }
+    /* nothing to compare with in the whole file */
+    if (!found && no_ids && idx > 1 && idx <= nhdus && map[idx].role == HDU_OTHER)
+        found = idx;
+    if (found)
+        map[found].used = TRUE;
+    return found;
+}
+
 /*
  * The handles to read compressed pixels with, one for each kind of image.
  * cfitsio (seen in 4.6.3) does not reset all of a handle's decompression state
@@ -1317,10 +1568,48 @@ restore:
     return f;
 }
 
+/* The hash of no image: a file that is saved while its history does not lead to
+ * its pixels has it in every layer, so that it is also marked when it is opened */
+#define NO_PIXEL_HASH "0000000000000000"
+
+/*
+ * External-edit check (nde sketch §14.4), for the layer that was just written.
+ * Skipped under tile compression: float quantisation is lossy, so the loaded
+ * buffer would never hash-match and every file would present as stale.
+ */
+static int write_layer_hash(fitsfile *fptr, const flis_layer_t *layer) {
+    const fits *f = layer->fit;
+    int status = 0, hdu = 0;
+    gchar *hash = NULL;
+    if (nde_history_is_stale())
+        hash = g_strdup(NO_PIXEL_HASH);
+    else if (com.pref.comp.fits_enabled)
+        return 0;
+    else if (f->bitpix == (f->type == DATA_FLOAT ? FLOAT_IMG : USHORT_IMG))
+        hash = flis_pixel_hash(f);
+    else {
+        /* the file has another depth than the image in memory: what counts is
+         * what will be read from it */
+        pixel_readers readers = { { NULL } };
+        fits_get_hdu_num(fptr, &hdu);
+        fits *stored = load_layer_from_hdu(fptr, &readers, hdu);
+        if (!stored)
+            return 1;
+        hash = flis_pixel_hash(stored);
+        clearfits(stored);
+        free(stored);
+    }
+    if (hash)
+        fits_write_key(fptr, TSTRING, KEY_PIXEL_HASH, hash, "XXH64 of the pixels", &status);
+    g_free(hash);
+    if (status) { report_fits_error(status); return 1; }
+    return 0;
+}
+
 /*
  * Load a mask from the HDU at hdu_index into a newly allocated layermask_t.
  * The file's active HDU is restored on return.
- * @expect_float: TRUE for processing masks (FLOAT_IMG), FALSE for layer masks (BYTE_IMG).
+ * @as_float: TRUE for processing masks, which are 0..1 in memory; a layer mask keeps its depth.
  */
 /* Read the MASK_ACT logical keyword from the given HDU index.
  * Returns TRUE (active) if the keyword is absent or unreadable. */
@@ -1338,7 +1627,7 @@ static gboolean read_mask_act_from_hdu(fitsfile *fptr, int hdu_index) {
 }
 
 static layermask_t *load_mask_from_hdu(fitsfile *fptr, pixel_readers *readers, int hdu_index,
-                                       gboolean expect_float) {
+                                       gboolean as_float) {
     int status = 0;
     int orig_hdu;
     fits_get_hdu_num(fptr, &orig_hdu);
@@ -1351,8 +1640,10 @@ static layermask_t *load_mask_from_hdu(fitsfile *fptr, pixel_readers *readers, i
     int bitpix, naxis;
     long naxes[2] = { 0, 0 };
     fits_get_img_param(fptr, 2, &bitpix, &naxis, naxes, &status);
+    fits_get_img_equivtype(fptr, &bitpix, &status);
     if (status || naxis != 2) {
         report_fits_error(status);
+        status = 0;
         fits_movabs_hdu(fptr, orig_hdu, NULL, &status);
         return NULL;
     }
@@ -1362,7 +1653,8 @@ static layermask_t *load_mask_from_hdu(fitsfile *fptr, pixel_readers *readers, i
 
     mask->w = (size_t)naxes[0];
     mask->h = (size_t)naxes[1];
-    mask->bitpix = expect_float ? 32 : 8;
+    const int depth = bitpix < 0 ? 32 : bitpix == USHORT_IMG ? 16 : 8;
+    mask->bitpix = as_float ? 32 : depth;
     /* Dimensions come straight from the file header — guard the byte-count
      * computation so a corrupt header cannot wrap to a short allocation
      * that fits_read_img then overruns. */
@@ -1386,7 +1678,7 @@ static layermask_t *load_mask_from_hdu(fitsfile *fptr, pixel_readers *readers, i
     }
 
     int zero = 0;
-    int cftype = expect_float ? TFLOAT : TBYTE;
+    int cftype = mask->bitpix == 32 ? TFLOAT : mask->bitpix == 16 ? TUSHORT : TBYTE;
     long npix = (long)(mask->w * mask->h);
     fitsfile *pixels = pixel_reader(readers, fptr, &status);
     if (pixels)
@@ -1395,6 +1687,11 @@ static layermask_t *load_mask_from_hdu(fitsfile *fptr, pixel_readers *readers, i
         report_fits_error(status);
         layermask_free(mask);
         mask = NULL;
+    } else if (as_float && (bitpix == BYTE_IMG || bitpix == USHORT_IMG)) {
+        float *data = mask->data;
+        const float full = depth == 16 ? INV_USHRT_MAX_SINGLE : INV_UCHAR_MAX_SINGLE;
+        for (long i = 0; i < npix; i++)
+            data[i] *= full;
     }
 
 restore_mask:
@@ -1503,7 +1800,7 @@ flis_layer_t *flis_layer_new(fits *fit, const gchar *name) {
     if (!layer) return NULL;
 
     layer->fit          = fit;
-    layer->layer_name   = g_strdup(name ? name : "Layer");
+    layer->layer_name   = given_name(name ? name : "Layer");
     layer->blend_mode   = FLIS_BLEND_NORMAL;
     layer->opacity      = 1.0f;
     layer->visible      = TRUE;
@@ -1616,6 +1913,8 @@ void flis_layer_free(flis_layer_t *layer) {
 
 void flis_free_layers(single *uniq) {
     if (!uniq) return;
+    kept_free(uniq->flis_kept);
+    uniq->flis_kept = NULL;
     /* Detach gfit before the stack goes.  Every OTHER path that frees a layer
      * — flis_layer_remove, flis_merge_down_layer, flis_flatten — retargets
      * gfit at a surviving layer first, which is the contract flis_retire_fits
@@ -2848,11 +3147,11 @@ static void nde_base_load_free(gpointer p) {
  * history or no baseline HDUs.  Leaves @fptr at an arbitrary HDU.
  */
 static GPtrArray *read_nde_base_hdus(fitsfile *fptr, pixel_readers *readers, int nhdus,
-                                     nde_history *hist) {
+                                     nde_history *hist, struct flis_kept *kept) {
     if (!hist || !hist->records || hist->records->len == 0)
         return NULL;
-    /* Set of item_ids the history still refers to — as a record's target or as
-     * the source of an input pin.  The writer's set, mirrored (see
+    /* Set of item_ids the history still refers to — as a record's target, as
+     * the source of an input pin or as a secondary output.  The writer's set, mirrored (see
      * write_nde_base_hdus): an input consumed by a composite may have no
      * records of its own and still need its baseline back. */
     GHashTable *live_ids = g_hash_table_new(g_direct_hash, g_direct_equal);
@@ -2862,6 +3161,11 @@ static GPtrArray *read_nde_base_hdus(fitsfile *fptr, pixel_readers *readers, int
         for (guint p = 0; rec->inputs && p < rec->inputs->len; p++) {
             const nde_pin *pin = g_ptr_array_index(rec->inputs, p);
             g_hash_table_add(live_ids, GINT_TO_POINTER(pin->item_id));
+        }
+        for (guint p = 0; p < nde_record_output_count(rec); p++) {
+            const nde_pin *pin = nde_record_output(rec, p);
+            if (pin)
+                g_hash_table_add(live_ids, GINT_TO_POINTER(pin->item_id));
         }
     }
 
@@ -2880,6 +3184,7 @@ static GPtrArray *read_nde_base_hdus(fitsfile *fptr, pixel_readers *readers, int
         fits *f = load_layer_from_hdu(fptr, readers, h);
         if (!f) {
             siril_log_warning(_("FLIS: failed to read NDE baseline HDU %d\n"), h);
+            kept_note_lost(kept, _("a stored state of the edit history"));
             continue;
         }
         if (!out)
@@ -2931,7 +3236,7 @@ static void nde_ckpt_load_free(gpointer p) {
  * checkpoint HDUs.  Leaves @fptr at an arbitrary HDU.
  */
 static GPtrArray *read_nde_ckpt_hdus(fitsfile *fptr, pixel_readers *readers, int nhdus,
-                                     nde_history *hist) {
+                                     nde_history *hist, struct flis_kept *kept) {
     if (!hist || !hist->records || hist->records->len == 0)
         return NULL;
     /* Set of record_ids present in the loaded history. */
@@ -2962,6 +3267,7 @@ static GPtrArray *read_nde_ckpt_hdus(fitsfile *fptr, pixel_readers *readers, int
         fits *f = load_layer_from_hdu(fptr, readers, h);
         if (!f) {
             siril_log_warning(_("FLIS: failed to read NDE checkpoint HDU %d\n"), h);
+            kept_note_lost(kept, _("a stored state of the edit history"));
             continue;
         }
         read_orig_bitpix_key(fptr, f);
@@ -2990,7 +3296,8 @@ static GPtrArray *read_nde_ckpt_hdus(fitsfile *fptr, pixel_readers *readers, int
 
 /* Read the masks of write_nde_mask_hdus().  Which of them the history needs is
  * known from its pins: nde_mask_states_collect(). */
-static GPtrArray *read_nde_mask_hdus(fitsfile *fptr, pixel_readers *readers, int nhdus) {
+static GPtrArray *read_nde_mask_hdus(fitsfile *fptr, pixel_readers *readers, int nhdus,
+                                     struct flis_kept *kept) {
     GPtrArray *out = NULL;
     for (int h = 2; h <= nhdus; h++) {
         int status = 0;
@@ -3008,6 +3315,7 @@ static GPtrArray *read_nde_mask_hdus(fitsfile *fptr, pixel_readers *readers, int
         fits *f = status ? NULL : load_layer_from_hdu(fptr, readers, h);
         if (!f) {
             siril_log_warning(_("FLIS: failed to read the mask of a history step (HDU %d)\n"), h);
+            kept_note_lost(kept, _("a stored state of the edit history"));
             continue;
         }
         read_orig_bitpix_key(fptr, f);
@@ -3032,6 +3340,18 @@ int save_flis(const gchar *filename) {
     if (!com.uniq || !com.uniq->layers) {
         siril_log_message(_("FLIS save: no layers to save\n"));
         return 1;
+    }
+
+    /* A damaged file still has more than what could be read from it */
+    struct flis_kept *kept = com.uniq->flis_kept;
+    gboolean over_damaged = FALSE;
+    if (kept && kept->lost) {
+        gchar *full = g_canonicalize_filename(filename, NULL);
+        over_damaged = !strcmp(full, kept->lost_from);
+        if (over_damaged)
+            siril_log_warning(_("FLIS: %s is replaced by an image without what could not be read from it: %s\n"),
+                              filename, kept->lost->str);
+        g_free(full);
     }
 
     gchar *outpath = g_strdup(filename);
@@ -3085,8 +3405,10 @@ int save_flis(const gchar *filename) {
     /* ----------------------------------------------------------------
      * HDU 1 (index 0): primary thumbnail HDU
      * ---------------------------------------------------------------- */
-    if (write_thumbnail_hdu(fptr, base->fit, canvas_w, canvas_h, icc_present,
-                            nde_records != NULL)) {
+    /* the option of the save, which the active layer carries as a plain image does */
+    const gboolean sums = gfit && gfit->checksum;
+    if (write_thumbnail_hdu(fptr, sorted, canvas_w, canvas_h, icc_present,
+                            nde_records != NULL) || write_sums(fptr, sums)) {
         siril_log_error(_("FLIS: failed to write thumbnail HDU\n"));
         fits_close_file(fptr, &status);
         g_slist_free(sorted);
@@ -3105,6 +3427,8 @@ int save_flis(const gchar *filename) {
         if (write_icc_profile_to_fptr(fptr, save_profile)) {
             siril_log_warning(_("FLIS: warning — ICC profile write failed, continuing\n"));
             icc_present = FALSE;
+        } else {
+            write_sums(fptr, sums);
         }
     }
 
@@ -3115,7 +3439,7 @@ int save_flis(const gchar *filename) {
      * ---------------------------------------------------------------- */
     int first_data_hdu = icc_present ? 4 : 3;
 
-    if (write_flis_meta_hdu(fptr, sorted, first_data_hdu)) {
+    if (write_flis_meta_hdu(fptr, sorted, first_data_hdu) || write_sums(fptr, sums)) {
         siril_log_error(_("FLIS: failed to write FLIS_META table\n"));
         fits_close_file(fptr, &status);
         g_slist_free(sorted);
@@ -3148,7 +3472,7 @@ int save_flis(const gchar *filename) {
         flis_layer_t *lay = (flis_layer_t *)l->data;
 
         /* --- Layer pixel data HDU --- */
-        if (write_layer_hdu(fptr, lay)) {
+        if (write_layer_hdu(fptr, lay) || write_layer_hash(fptr, lay) || write_sums(fptr, sums)) {
             siril_log_error(_("FLIS: failed writing layer '%s'\n"),
                                     lay->layer_name ? lay->layer_name : "?");
             saved_ok = 0;
@@ -3160,48 +3484,20 @@ int save_flis(const gchar *filename) {
             gchar *lname = g_strdup_printf("%s Layer Mask",
                            lay->layer_name ? lay->layer_name : "Layer");
             int lmask_id = flis_layer_lmask_id(lay);
-            /* LMASK HDUs are 8-bit on disk (the loader reads them as
-             * such).  16-/32-bit in-memory masks must be quantised first
-             * — writing their raw buffers as TBYTE would store garbage
-             * bytes as the mask. */
-            const layermask_t *wm = lay->lmask;
-            layermask_t conv = { 0 };
-            if (wm->bitpix != 8 && wm->data) {
-                size_t mN = wm->w * wm->h;
-                conv.w = wm->w;
-                conv.h = wm->h;
-                conv.bitpix = 8;
-                conv.data = malloc(mN);
-                if (conv.data) {
-                    uint8_t *dst = (uint8_t *)conv.data;
-                    if (wm->bitpix == 32) {
-                        const float *mf = (const float *)wm->data;
-                        for (size_t i = 0; i < mN; i++) {
-                            float v = mf[i];
-                            v = v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
-                            dst[i] = (uint8_t)(v * 255.f + 0.5f);
-                        }
-                    } else {    /* 16-bit */
-                        const uint16_t *mw16 = (const uint16_t *)wm->data;
-                        for (size_t i = 0; i < mN; i++)
-                            dst[i] = (uint8_t)(mw16[i] >> 8);
-                    }
-                    wm = &conv;
-                } else {
-                    PRINT_ALLOC_ERR;
-                    siril_log_error(_("FLIS: out of memory converting layer mask for '%s'\n"),
-                                    lay->layer_name ? lay->layer_name : "?");
-                    wm = NULL;
-                    saved_ok = 0;
-                }
-            }
-            if (wm && write_mask_hdu(fptr, wm, lmask_id,
-                               FLIS_TYPE_LMASK, lname,
-                               BYTE_IMG, TBYTE, lay->lmask_active)) {
+            /* With its own depth, and exactly: a compression that is lossy
+             * for float images would change it with every save. */
+            const layermask_t *lm = lay->lmask;
+            if (com.pref.comp.fits_enabled && nde_base_set_lossless(fptr))
+                saved_ok = 0;
+            if (saved_ok && (write_mask_hdu(fptr, lm, lmask_id, FLIS_TYPE_LMASK, lname,
+                               lm->bitpix == 32 ? FLOAT_IMG : lm->bitpix == 16 ? USHORT_IMG : BYTE_IMG,
+                               lm->bitpix == 32 ? TFLOAT : lm->bitpix == 16 ? TUSHORT : TBYTE,
+                               lay->lmask_active) || write_sums(fptr, sums))) {
                 siril_log_error(_("FLIS: failed writing layer mask for '%s'\n"), lay->layer_name ? lay->layer_name : "?");
                 saved_ok = 0;
             }
-            free(conv.data);
+            if (com.pref.comp.fits_enabled)
+                nde_base_restore_compression(fptr);
             g_free(lname);
             if (!saved_ok)
                 break;
@@ -3253,12 +3549,22 @@ int save_flis(const gchar *filename) {
             };
             if (write_mask_hdu(fptr, &tmp_lm, pmask_id,
                                FLIS_TYPE_MASK, mname,
-                               FLOAT_IMG, TFLOAT, lay->fit->mask_active)) {
+                               FLOAT_IMG, TFLOAT, lay->fit->mask_active) || write_sums(fptr, sums)) {
                 siril_log_error(_("FLIS: failed writing processing mask for '%s'\n"), lay->layer_name ? lay->layer_name : "?");
                 saved_ok = 0;
             }
             free(float_data);
             g_free(mname);
+        }
+    }
+
+    for (int i = 1; kept && saved_ok && i <= kept->nb_hdus; i++) {
+        status = 0;
+        fits_movabs_hdu(kept->hdus, i + 1, NULL, &status);
+        if (fits_copy_hdu(kept->hdus, fptr, 0, &status) || write_sums(fptr, sums)) {
+            report_fits_error(status);
+            siril_log_error(_("FLIS: failed writing the data of another program that the file had\n"));
+            saved_ok = 0;
         }
     }
 
@@ -3268,6 +3574,10 @@ int save_flis(const gchar *filename) {
      * these fails the save: the file is written to a temporary path, so the
      * user keeps the previous document rather than getting one that has
      * silently lost its edit history. */
+    int first_hist_hdu = 0;
+    status = 0;
+    fits_get_num_hdus(fptr, &first_hist_hdu, &status);
+    first_hist_hdu++;
     if (saved_ok && nde_records) {
         if (write_flis_hist_hdu(fptr, nde_records, nde_next_id)) {
             siril_log_error(_("FLIS: failed to write the NDE history table\n"));
@@ -3288,6 +3598,13 @@ int save_flis(const gchar *filename) {
          * offline, on any machine. */
         if (saved_ok && write_flis_nde_cat_hdus(fptr, nde_records))
             saved_ok = 0;
+        int nb_hdus = 0;
+        status = 0;
+        if (saved_ok && sums)
+            fits_get_num_hdus(fptr, &nb_hdus, &status);
+        for (int h = first_hist_hdu; h <= nb_hdus; h++)
+            if (fits_movabs_hdu(fptr, h, NULL, &status) || write_sums(fptr, sums))
+                saved_ok = 0;
     }
     if (nde_records)
         g_ptr_array_unref(nde_records);
@@ -3308,6 +3625,10 @@ int save_flis(const gchar *filename) {
     if (saved_ok) {
         siril_log_message(_("FLIS: saved %d layer(s) to %s\n"),
                           g_slist_length(com.uniq->layers), outpath);
+        if (over_damaged) {
+            g_string_free(kept->lost, TRUE);
+            kept->lost = NULL;
+        }
     } else {
         siril_log_error(_("FLIS: save failed, %s was not modified\n"), outpath);
         if (g_unlink(tmppath))
@@ -3323,8 +3644,18 @@ int save_flis(const gchar *filename) {
 /* Public API — load_flis                                                */
 /* ===================================================================== */
 
-/* Lightweight probe: TRUE when @filename is a FLIS file (primary HDU carries
- * the FLIS=T marker).  Used by the open path to route FLIS files to the
+gboolean flis_fptr_is_flis(fitsfile *fptr) {
+    int flag = 0, status = 0, hdu = 1;
+    if (fits_read_key(fptr, TLOGICAL, "FLIS", &flag, NULL, &status) || !flag)
+        return FALSE;
+    fits_get_hdu_num(fptr, &hdu);
+    gboolean found = !fits_movnam_hdu(fptr, BINARY_TBL, "FLIS_META", 0, &status);
+    status = 0;
+    fits_movabs_hdu(fptr, hdu, NULL, &status);
+    return found;
+}
+
+/* Lightweight probe: TRUE when @filename is a FLIS file (flis_fptr_is_flis()).  Used by the open path to route FLIS files to the
  * gfit-targeting loader (load_flis / readfits FLIS dispatch) rather than the
  * threaded decode-into-a-private-fits worker, which cannot build the layer
  * stack.  Returns FALSE on any open/read error so callers fall back to the
@@ -3335,12 +3666,11 @@ gboolean is_flis_file(const gchar *filename) {
     fits_open_diskfile(&fptr, filename, READONLY, &status);
     if (status)
         return FALSE;
-    int is_flis = 0;
     fits_movabs_hdu(fptr, 1, NULL, &status);
-    fits_read_key(fptr, TLOGICAL, "FLIS", &is_flis, NULL, &status);
+    gboolean is_flis = !status && flis_fptr_is_flis(fptr);
     int close_status = 0;
     fits_close_file(fptr, &close_status);
-    return (status == 0 && is_flis);
+    return is_flis;
 }
 
 int load_flis(const gchar *filename) {
@@ -3377,22 +3707,19 @@ int load_flis(const gchar *filename) {
     }
     status = 0;
 
-    /* §7: read canvas dimensions from CANVASW/H (the post-decoupling
-     * spelling).  Fall back to FLISSIZX/Y for files written by earlier
-     * builds of this branch — those values were derived from the base
-     * layer so the geometry is identical, only the keyword names
-     * changed.  If neither is present (genuinely pre-canvas-stage
-     * file), default-fill from the base layer's dims after the layer
-     * loads further down. */
+    /* §7: read canvas dimensions from FLISSIZX/Y.  Fall back to CANVASW/H
+     * for files written by earlier builds.  If neither is present,
+     * default-fill from the base layer's dims after the layer loads
+     * further down. */
     int canvas_w = 0, canvas_h = 0;
     int s_cw = 0, s_ch = 0;
-    fits_read_key(fptr, TINT, "CANVASW", &canvas_w, NULL, &s_cw);
-    fits_read_key(fptr, TINT, "CANVASH", &canvas_h, NULL, &s_ch);
+    fits_read_key(fptr, TINT, "FLISSIZX", &canvas_w, NULL, &s_cw);
+    fits_read_key(fptr, TINT, "FLISSIZY", &canvas_h, NULL, &s_ch);
     if (s_cw || s_ch || !canvas_w || !canvas_h) {
         canvas_w = canvas_h = 0;
         int s2x = 0, s2y = 0;
-        fits_read_key(fptr, TINT, "FLISSIZX", &canvas_w, NULL, &s2x);
-        fits_read_key(fptr, TINT, "FLISSIZY", &canvas_h, NULL, &s2y);
+        fits_read_key(fptr, TINT, "CANVASW", &canvas_w, NULL, &s2x);
+        fits_read_key(fptr, TINT, "CANVASH", &canvas_h, NULL, &s2y);
         if (s2x || s2y) { canvas_w = 0; canvas_h = 0; }
     }
     /* Header values come from the file: a negative value would wrap to a
@@ -3483,24 +3810,28 @@ int load_flis(const gchar *filename) {
         return 1;
     }
 
+    struct flis_kept *kept = kept_new();
+
     /* NDE provenance table (nde sketch §14.3): located by EXTNAME scan, like
      * FLIS_META itself.  Unknown OP_IDs load fine; a declared-but-missing
      * table degrades to a warning and an empty history. */
     nde_history *nde_hist = read_flis_hist(fptr, nhdus);
-    if (nde_flag && !nde_hist)
+    if (nde_flag && !nde_hist) {
+        kept_note_lost(kept, _("the edit history"));
         siril_log_warning(_("FLIS: file declares an NDE history (FLISNDE) but no readable FLIS_HIST table was found\n"));
+    }
     /* NDE baselines (plan P2.C): read the NDE_BASE HDUs while the file is
      * open, for item_ids that carry a live record.  Adopted into the
      * checkpoint store AFTER nde_history_attach() (attach purges the store).
      * Pre-phase-2 files simply have no NDE_BASE HDUs → chains not replayable. */
     pixel_readers readers = { { NULL } };
-    GPtrArray *nde_baselines = read_nde_base_hdus(fptr, &readers, nhdus, nde_hist);
+    GPtrArray *nde_baselines = read_nde_base_hdus(fptr, &readers, nhdus, nde_hist, kept);
     /* NDE output checkpoints (plan P4.3): read the NDE_CKPT HDUs while the file
      * is open, for record_ids present in the loaded history.  Adopted into the
      * store AFTER nde_history_attach() (attach purges the store).  Pre-phase-4
      * files simply have no NDE_CKPT HDUs → barriers stay full blockers. */
-    GPtrArray *nde_ckpts = read_nde_ckpt_hdus(fptr, &readers, nhdus, nde_hist);
-    GPtrArray *nde_masks = nde_hist ? read_nde_mask_hdus(fptr, &readers, nhdus) : NULL;
+    GPtrArray *nde_ckpts = read_nde_ckpt_hdus(fptr, &readers, nhdus, nde_hist, kept);
+    GPtrArray *nde_masks = nde_hist ? read_nde_mask_hdus(fptr, &readers, nhdus, kept) : NULL;
     /* Embedded star catalogues, registered AFTER nde_history_attach() (the
      * attach purges the registry along with the other NDE stores). */
     GPtrArray *nde_cats = read_flis_nde_cat_hdus(fptr, nhdus, nde_hist);
@@ -3522,6 +3853,13 @@ int load_flis(const gchar *filename) {
      * Pass 1: create flis_layer_t for every LAYER row, loading pixel data.
      * Pass 2: attach LMASK and MASK items to their parent layers.
      * ---------------------------------------------------------------- */
+
+    /* FLIS_ID links an item to its HDU, not HDU_INDEX (specification 4.3) */
+    hdu_info *hdu_map = scan_hdus(fptr, nhdus, icc_present);
+    for (long r = 0; r < nrows; r++) {
+        if (g_ascii_strcasecmp(meta_rows[r].item_type, FLIS_TYPE_GROUP))
+            meta_rows[r].hdu_index = find_item_hdu(hdu_map, nhdus, &meta_rows[r]);
+    }
 
     /* Map from item_id -> flis_layer_t* for parent lookup */
     GHashTable *id_map = g_hash_table_new(g_direct_hash, g_direct_equal);
@@ -3551,10 +3889,16 @@ int load_flis(const gchar *filename) {
         if (g_ascii_strcasecmp(row->item_type, FLIS_TYPE_LAYER))
             continue; /* not a LAYER row */
 
+        if (!row->hdu_index) {
+            siril_log_warning(_("FLIS: the image of layer '%s' is missing in the file, skipping\n"), row->layer_name);
+            kept_note_lost(kept, row->layer_name);
+            continue;
+        }
         fits *f = load_layer_from_hdu(fptr, &readers, row->hdu_index);
         if (!f) {
             siril_log_warning(
                 _("FLIS: failed to load layer '%s' (HDU %d), skipping\n"), row->layer_name, row->hdu_index);
+            kept_note_lost(kept, row->layer_name);
             continue;
         }
 
@@ -3618,6 +3962,13 @@ int load_flis(const gchar *filename) {
         if (!parent) {
             siril_log_warning(
                 _("FLIS: mask '%s' references unknown parent ID %d, skipping\n"), row->layer_name, row->parent_id);
+            kept_note_lost(kept, row->layer_name);
+            continue;
+        }
+
+        if (!row->hdu_index) {
+            siril_log_warning(_("FLIS: the image of mask '%s' is missing in the file, skipping\n"), row->layer_name);
+            kept_note_lost(kept, row->layer_name);
             continue;
         }
 
@@ -3628,6 +3979,9 @@ int load_flis(const gchar *filename) {
          * flis_layer_set_lmask() here. */
         if (is_lmask) {
             layermask_t *lm = load_mask_from_hdu(fptr, &readers, row->hdu_index, FALSE);
+            if (!lm)
+                siril_log_warning(_("FLIS: failed to load layer mask '%s' (HDU %d), skipping\n"),
+                                  row->layer_name, row->hdu_index);
             if (lm && parent->fit &&
                 (lm->w != (size_t)parent->fit->rx ||
                  lm->h != (size_t)parent->fit->ry)) {
@@ -3638,6 +3992,8 @@ int load_flis(const gchar *filename) {
                 layermask_free(lm);
                 lm = NULL;
             }
+            if (!lm)
+                kept_note_lost(kept, row->layer_name);
             if (lm) {
                 layermask_free(parent->lmask); /* replace any existing */
                 parent->lmask        = lm;
@@ -3647,10 +4003,14 @@ int load_flis(const gchar *filename) {
                  * and would push next_item_id past 10000 for nothing.  Left
                  * at 0 it is renumbered on the next save. */
                 parent->lmask_item_id =
-                    (row->item_id == parent->item_id + 10000) ? 0 : row->item_id;
+                    (row->item_id == parent->item_id + 10000 && !row->metadata[0]) ? 0 : row->item_id;
+                g_hash_table_insert(kept->mask_meta, GINT_TO_POINTER(row->item_id), g_strdup(row->metadata));
             }
         } else { /* MASK — processing mask, float */
             layermask_t *pm = load_mask_from_hdu(fptr, &readers, row->hdu_index, TRUE);
+            if (!pm)
+                siril_log_warning(_("FLIS: failed to load processing mask '%s' (HDU %d), skipping\n"),
+                                  row->layer_name, row->hdu_index);
             if (pm && parent->fit &&
                 (pm->w != (size_t)parent->fit->rx ||
                  pm->h != (size_t)parent->fit->ry)) {
@@ -3661,6 +4021,8 @@ int load_flis(const gchar *filename) {
                 layermask_free(pm);
                 pm = NULL;
             }
+            if (!pm)
+                kept_note_lost(kept, row->layer_name);
             if (pm && parent->fit) {
                 /* Wrap into mask_t (Siril's existing processing mask struct) */
                 if (parent->fit->mask) {
@@ -3674,7 +4036,8 @@ int load_flis(const gchar *filename) {
                     pm->data             = NULL; /* transfer ownership */
                     parent->fit->mask    = siril_mask;
                     parent->pmask_item_id =
-                        (row->item_id == parent->item_id + 20000) ? 0 : row->item_id;
+                        (row->item_id == parent->item_id + 20000 && !row->metadata[0]) ? 0 : row->item_id;
+                    g_hash_table_insert(kept->mask_meta, GINT_TO_POINTER(row->item_id), g_strdup(row->metadata));
                 }
                 parent->fit->mask_active = read_mask_act_from_hdu(fptr, row->hdu_index);
                 layermask_free(pm);
@@ -3684,7 +4047,54 @@ int load_flis(const gchar *filename) {
         }
     }
 
+    /* Whatever else is in the file is written again as it is */
+    gint kept_max_id = 0;
+    int *kept_at = g_new0(int, nhdus + 1);
+    for (long r = 0; r < nrows; r++) {
+        const char *type = meta_rows[r].item_type;
+        if (meta_rows[r].hdu_index && g_ascii_strcasecmp(type, FLIS_TYPE_LAYER)
+                && g_ascii_strcasecmp(type, FLIS_TYPE_LMASK) && g_ascii_strcasecmp(type, FLIS_TYPE_MASK)
+                && g_ascii_strcasecmp(type, FLIS_TYPE_GROUP))
+            hdu_map[meta_rows[r].hdu_index].used = hdu_map[meta_rows[r].hdu_index].known = FALSE;
+    }
+    for (int h = 2; h <= nhdus; h++) {
+        if (hdu_map[h].role != HDU_OTHER || hdu_map[h].used)
+            continue;
+        if (hdu_map[h].known) {
+            /* the table is damaged: a file with an image of nothing would be, too */
+            gchar *what = g_strdup_printf(_("the image in HDU %d"), h);
+            siril_log_warning(_("FLIS: the table of layers has no entry for the image in HDU %d, it is not read\n"), h);
+            kept_note_lost(kept, what);
+            g_free(what);
+            continue;
+        }
+        status = 0;
+        if (!fits_movabs_hdu(fptr, h, NULL, &status))
+            kept_at[h] = kept_add_hdu(kept, fptr);
+        if (!kept_at[h]) {
+            siril_log_warning(_("FLIS: HDU %d, which is not of a known type, could not be read\n"), h);
+            kept_note_lost(kept, _("data of another program"));
+        } else if (hdu_map[h].has_id)
+            kept_max_id = MAX(kept_max_id, hdu_map[h].flis_id);
+    }
+    status = 0;
+    for (long r = 0; r < nrows; r++) {
+        flis_meta_row_t *row = &meta_rows[r];
+        if (!g_ascii_strcasecmp(row->item_type, FLIS_TYPE_LAYER) || !g_ascii_strcasecmp(row->item_type, FLIS_TYPE_GROUP)
+                || !g_ascii_strcasecmp(row->item_type, FLIS_TYPE_LMASK) || !g_ascii_strcasecmp(row->item_type, FLIS_TYPE_MASK))
+            continue;
+        siril_log_message(_("FLIS: '%s' is of the unknown type %s, it is not shown but kept in the file\n"),
+                          row->layer_name, row->item_type);
+        flis_meta_row_t copy = *row;
+        row->metadata = NULL;
+        copy.hdu_index = kept_at[row->hdu_index];
+        g_array_append_val(kept->rows, copy);
+        kept_max_id = MAX(kept_max_id, row->item_id);
+    }
+    g_free(kept_at);
+
     g_hash_table_destroy(id_map);
+    g_free(hdu_map);
     for (long r = 0; r < nrows; r++)
         g_free(meta_rows[r].metadata);
     free(meta_rows);
@@ -3697,6 +4107,7 @@ int load_flis(const gchar *filename) {
         /* Group rows may have parsed even though every layer HDU
          * failed — free them or they leak on this path. */
         g_slist_free_full(groups, (GDestroyNotify)flis_group_free);
+        kept_free(kept);
         nde_history_free(nde_hist);
         if (nde_baselines) g_ptr_array_unref(nde_baselines);
         if (nde_ckpts) g_ptr_array_unref(nde_ckpts);
@@ -3721,6 +4132,7 @@ int load_flis(const gchar *filename) {
     com.uniq->file_is_flis = TRUE;
     com.uniq->layers    = layers;
     com.uniq->groups    = groups;
+    com.uniq->flis_kept = kept;
     /* What each layer looks like now is where its history starts, unless
      * the history loaded below says otherwise (nde_compositing.h). */
     for (GSList *l = layers; l; l = l->next)
@@ -3743,7 +4155,7 @@ int load_flis(const gchar *filename) {
     }
 
     /* Find the highest item_id to seed next_item_id */
-    gint max_id = 0;
+    gint max_id = kept_max_id;
     for (GSList *l = layers; l; l = l->next) {
         flis_layer_t *lay = (flis_layer_t *)l->data;
         if (lay->item_id > max_id) max_id = lay->item_id;
@@ -3767,7 +4179,7 @@ int load_flis(const gchar *filename) {
     uniq_set_active_layer(com.uniq, 0);
 
     /* §7: commit canvas dimensions and background to com.uniq.  If neither
-     * CANVASW/H nor FLISSIZX/Y was found on disk (pre-canvas-stage file)
+     * FLISSIZX/Y nor CANVASW/H was found on disk (pre-canvas-stage file)
      * default-fill from the base layer's pixel dims, matching the
      * historical implicit canvas == base convention. */
     if (!canvas_w || !canvas_h) {
@@ -3848,6 +4260,11 @@ int load_flis(const gchar *filename) {
 
     siril_log_message(_("FLIS: loaded %d layer(s) from %s (%dx%d canvas)\n"),
                       g_slist_length(layers), filename, canvas_w, canvas_h);
+    if (kept->lost) {
+        kept->lost_from = g_canonicalize_filename(filename, NULL);
+        siril_log_warning(_("FLIS: the image is not complete, these could not be read from %s: %s\n"),
+                          filename, kept->lost->str);
+    }
     return 0;
 }
 
@@ -5124,7 +5541,7 @@ gint flis_layer_count(void) {
 flis_group_t *flis_group_new(const gchar *name) {
     flis_group_t *grp = g_new0(flis_group_t, 1);
     if (!grp) { PRINT_ALLOC_ERR; return NULL; }
-    grp->name       = g_strdup(name ? name : _("Group"));
+    grp->name       = given_name(name ? name : _("Group"));
     grp->visible    = TRUE;
     grp->opacity    = 1.0f;
     grp->blend_mode = FLIS_BLEND_PASS_THROUGH;
@@ -5260,21 +5677,10 @@ gboolean flis_name_refused(const gchar *name) {
     return FALSE;
 }
 
-gchar *flis_name_shortened(const gchar *name, const gchar *suffix) {
-    gsize n = strlen(name);
-    const gsize room = FLIS_NAME_MAX - strlen(suffix);
-    if (n > room) {
-        const gchar *end = name + room;
-        while (end > name && ((guchar)*end & 0xc0) == 0x80) end--;   /* not inside a character */
-        n = end - name;
-    }
-    return g_strdup_printf("%.*s%s", (int)n, name, suffix);
-}
-
 int flis_group_set_name(flis_group_t *group, const gchar *name) {
     if (!group || flis_name_refused(name)) return 1;
     g_free(group->name);
-    group->name = g_strdup(name ? name : "");
+    group->name = g_strdup(name);
     flis_group_touch_modified(group);
     return 0;
 }
@@ -5382,6 +5788,10 @@ static void wcs_from_layer_to_canvas(fits *f, const flis_layer_t *lay,
     reframe_astrometry_data(f, &H);
 }
 
+gboolean flis_save_proposes_flis(void) {
+    return is_current_image_flis() || flis_save_default_is_flis();
+}
+
 fits *flis_export_image_new(void) {
     if (nde_history_edit_refuses_op(_("Saving"))) return NULL;
     if (!gfit || !is_current_image_flis())
@@ -5483,7 +5893,7 @@ int flis_save_document(const gchar *filename, gboolean as_flis) {
         }
         ret = savefits(name, flat);
         flis_export_image_free(flat);
-        if (!ret && flis_save_default_is_flis())
+        if (!ret && (flis_save_default_is_flis() || nde_history_live_count() > 0))
             siril_log_message(_("Saved a flattened standard FITS image; layers, "
                                 "masks and the edit history were not written.\n"));
     } else {
@@ -5709,12 +6119,12 @@ static layermask_t *flis_layermask_from_fits_file(const char *path, int bitpix,
         if (is_float) {
             const float *src = f->fpdata[0];
             for (size_t i = 0; i < n; i++) {
-                float v = src[i] * 255.f;
-                out[i] = (uint8_t)(v < 0.f ? 0 : v > 255.f ? 255 : (int)v);
+                float v = src[i] * 255.f + 0.5f;
+                out[i] = (uint8_t)(v > 0.f ? MIN(v, 255.f) : 0.f);
             }
         } else {
             const WORD *src = f->pdata[0];
-            for (size_t i = 0; i < n; i++) out[i] = (uint8_t)(src[i] >> 8);
+            for (size_t i = 0; i < n; i++) out[i] = (uint8_t)((src[i] + 128) / 257);
         }
     } else {  /* bitpix == 32 */
         float *out = m->data;
@@ -7060,7 +7470,7 @@ int flis_layer_set_name(flis_layer_t *layer, const gchar *name) {
     if (!layer || flis_name_refused(name)) return 1;
     if (flis_lock_refuses_op(layer, _("Renaming a layer"))) return 1;
     g_free(layer->layer_name);
-    layer->layer_name = g_strdup(name ? name : "Layer");
+    layer->layer_name = g_strdup(name);
     flis_layer_touch_modified(layer);
     return 0;
 }
