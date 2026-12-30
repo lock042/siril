@@ -622,6 +622,12 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 		g_free(error_msg);
 		return FALSE;
 	}
+	if (info->channels == 2) {
+		const char* error_msg = _("An image has 1 or 3 channels, not 2");
+		if (!send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg)))
+			siril_log_error("Error in send_response\n");
+		return FALSE;
+	}
 	// Compute in 64-bit: the bare uint32 product would wrap before reaching size_t.
 	size_t ncpixels = (size_t)info->width * info->height * info->channels;
 	siril_log_debug("received w x h x c: %d x %d x %d\n", info->width, info->height, info->channels);

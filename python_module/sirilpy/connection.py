@@ -2344,8 +2344,8 @@ class SirilInterface:
 
         Args:
             image_data: numpy.ndarray containing the image data.
-                        Must be 2D (single channel) or 3D (multi-channel) array
-                        with dtype either np.float32 or np.uint16.
+                        Must be 2D (single channel) or 3D with 1 or 3
+                        channels, with dtype either np.float32 or np.uint16.
 
         Raises:
             NoImageError: if no image is loaded in Siril,
@@ -2377,8 +2377,8 @@ class SirilInterface:
             else:
                 channels, height, width = image_data.shape
 
-            if channels > 3:
-                raise ValueError(_("Image cannot have more than 3 channels"))
+            if channels not in (1, 3):
+                raise ValueError(_("Image must have 1 or 3 channels, not {}").format(channels))
 
             if any(dim <= 0 for dim in (width, height)):
                 raise ValueError(_("Invalid image dimensions: {}x{}").format(width, height))
