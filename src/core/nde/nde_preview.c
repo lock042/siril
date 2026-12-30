@@ -209,8 +209,12 @@ static gpointer replay_check_worker(gpointer p) {
 	gboolean failed = FALSE;
 	gui_iface.preview_op_begin();
 	nde_chain *chain = nde_chain_build(item_id);
+	gchar *stale = nde_edit_refused_stale();
 	if (chain->records->len == 0) {
 		siril_log_info(_("No replayable records — nothing to check\n"));
+	} else if (stale) {
+		failed = TRUE;
+		siril_log_error(_("The history cannot be verified: %s\n"), stale);
 	} else if (!chain->replayable && !chain->tail_replayable) {
 		failed = TRUE;
 		siril_log_warning(_("History is not replayable:\n"));
@@ -299,6 +303,7 @@ static gpointer replay_check_worker(gpointer p) {
 		}
 		g_free(errmsg);
 	}
+	g_free(stale);
 	nde_chain_free(chain);
 	gui_iface.preview_op_end(FALSE);
 	/* No end_generic / completion idle: nothing was modified, and the
@@ -587,6 +592,8 @@ static gboolean apv_begin_execute(gint64 record_id, gboolean insert, gchar **err
 		*err = g_strdup(_("close the open preview dialog first"));
 		return FALSE;
 	}
+	if ((*err = nde_edit_refused_stale()))
+		return FALSE;
 	nde_masks_settle();
 
 	/* Locate + policy-check the record among the LIVE records. */

@@ -552,6 +552,8 @@ typedef struct {
 				// bound to `fit` / gfit.  0 when no FLIS loaded.
 	gint next_item_id;	// next ITEM_ID to assign to a new layer/group.
 				// Initialised to 1; never reused.
+	struct flis_kept *flis_kept;	// what the file has that is not known here, to
+				// save it again (image_format_flis.c), or NULL
 
 	/* ---- Channel count of the active layer --------------------------- */
 	int chans;		// channels in the active layer: 1 for mono,
@@ -586,7 +588,7 @@ typedef struct {
 	 * composited at its own dimensions, positioned at position_x/y on
 	 * the canvas; pixels not covered by any layer take canvas_bg.
 	 *
-	 * Populated on FLIS load (from CANVASW/H/BG, defaulting from the
+	 * Populated on FLIS load (from FLISSIZX/Y and CANVASBG, defaulting from the
 	 * base layer when those keys are absent — see §7.1 leniency) and
 	 * on flis_promote_from_gfit (canvas = the promoted fits dims).
 	 * Zero on non-FLIS images. */

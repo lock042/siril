@@ -25,6 +25,7 @@
 #include "algos/Def_Wavelet.h"
 #include "algos/wavelet_denoise.h"
 #include "core/gui_iface.h"
+#include "core/icc_profile.h"
 #include "core/nde/nde_history.h"
 #include "core/op_descriptors.h"
 #include "core/OS_utils.h"
@@ -726,7 +727,13 @@ gpointer extract_plans(gpointer p) {
 		msg = g_strdup_printf(_("Extracting %s..."), filename);
 		gui_iface.set_progress((double)i / args->Nbr_Plan, msg);
 		get_wavelet_layers(&fit, args->Nbr_Plan, i, args->Type, -1, com.max_thread);
+		/* with the profile of the image, if it is the current one */
+		const gboolean current = fit_is_current_image(args->fit);
+		if (current)
+			icc_profile_add_stand_in(&fit);
 		savefits(filename, &fit);
+		if (current)
+			icc_profile_remove_stand_in(&fit);
 		g_free(filename);
 		g_free(msg);
 	}

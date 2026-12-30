@@ -33,6 +33,7 @@
 
 #include "algos/demosaicing.h"
 #include "core/gui_iface.h"
+#include "core/icc_profile.h"
 #include "core/OS_utils.h"
 #include "core/processing.h"
 #include "core/proto.h"
@@ -407,6 +408,16 @@ int any_to_fits(image_type imagetype, const char *source, fits *dest,
 			retval = 1;
 	}
 
+	/* most readers only give what is in the file */
+	if (!retval && force_float && dest->type == DATA_USHORT && dest->data) {
+		const size_t n = dest->naxes[0] * dest->naxes[1] * dest->naxes[2];
+		float *data = dest->orig_bitpix == BYTE_IMG ?
+			ushort8_buffer_to_float(dest->data, n) : ushort_buffer_to_float(dest->data, n);
+		if (!data)
+			return 1;
+		fit_replace_buffer(dest, data, DATA_FLOAT);
+	}
+
 	return retval;
 }
 
@@ -509,6 +520,8 @@ struct reader_data {
 	// allow_link means that the input and ouputs are a FITS file, no transformation needed
 	gboolean allow_link;
 	gboolean allow_32bits;
+	// the only file to convert: the result is no frame, it has the profile of the source
+	gboolean keep_profile;
 
 	gboolean debayer;
 	/* AVI Bayer-pattern hint copied from convert args; consulted by
@@ -946,6 +959,7 @@ static seqread_status get_next_read_details(convert_status *conv, struct reader_
 				reader->filename = filename;
 				reader->allow_link = conv->allow_link;
 				reader->allow_32bits = conv->allow_32bits;
+				reader->keep_profile = conv->args->total == 1 && conv->args->output_type == SEQ_REGULAR;
 				if (conv->next_file == conv->args->total)
 					retval = GOT_OK_LAST_FILE;
 				else retval = GOT_OK_FILE;
@@ -974,10 +988,14 @@ static void open_next_input_seq(convert_status *conv) {
 	} while (status == OPEN_ERROR);
 }
 
-/* open the file with path source from any image type and load it into a new FITS object */
-static fits *any_to_new_fits(image_type imagetype, const char *source, gboolean force_debayer, gboolean allow_32bits) {
+/* open the file with path source from any image type and load it into a new FITS object.
+ * Its colour profile is kept in own_icc if it is not NULL, end it if the image is returned */
+static fits *any_to_new_fits(image_type imagetype, const char *source, gboolean force_debayer,
+		gboolean allow_32bits, struct icc_own_profile *own_icc) {
 	int retval = 0;
 	fits *tmpfit = calloc(1, sizeof(fits));
+	if (own_icc)
+		icc_own_profile_begin(own_icc, tmpfit);
 	retval = any_to_fits(imagetype, source, tmpfit, FALSE, FALSE);
 
 	if (!retval) {
@@ -989,6 +1007,8 @@ static fits *any_to_new_fits(image_type imagetype, const char *source, gboolean 
 	}
 
 	if (retval) {
+		if (own_icc)
+			icc_own_profile_end(own_icc);
 		clearfits(tmpfit);
 		free(tmpfit);
 		return NULL;
@@ -1009,7 +1029,7 @@ static int get_thread_id(struct reader_data *reader) {
 	return -1;
 }
 
-static fits *read_fit(struct reader_data *reader, seqread_status *retval) {	// reentrant
+static fits *read_fit(struct reader_data *reader, seqread_status *retval, struct icc_own_profile *own_icc) {	// reentrant
 	fits *fit = NULL;
 	if (reader->ser) {
 		fit = calloc(1, sizeof(fits));
@@ -1085,7 +1105,7 @@ static fits *read_fit(struct reader_data *reader, seqread_status *retval) {	// r
 			return NULL;	// do not free reader, we need it for links
 		} else {
 			fit = any_to_new_fits(imagetype, reader->filename,
-					reader->debayer, reader->allow_32bits);
+					reader->debayer, reader->allow_32bits, own_icc);
 			*retval = fit ? READ_OK : READ_FAILED;
 			if (*retval == READ_OK) {
 				/* Copy original filename in the header. Truncate if needed */
@@ -1167,7 +1187,9 @@ static void pool_worker(gpointer data, gpointer user_data) {
 		return;
 	}
 
-	fits *fit = read_fit(rwdata->reader, &read_status);
+	struct icc_own_profile own_icc;
+	const gboolean with_profile = rwdata->reader->keep_profile;
+	fits *fit = read_fit(rwdata->reader, &read_status, with_profile ? &own_icc : NULL);
 	if (read_status == CAN_BE_LINKED) {
 		if (make_link(rwdata)) {
 			g_atomic_int_inc(&conv->failed_images);
@@ -1202,6 +1224,8 @@ static void pool_worker(gpointer data, gpointer user_data) {
 	readjust_memory_limits(conv, fit);
 
 	if (!processing_should_continue() || g_atomic_int_get(&conv->fatal_error)) {
+		if (with_profile)
+			icc_own_profile_end(&own_icc);
 		rwdata->reader = NULL;
 		clearfits(fit);
 		free(fit);
@@ -1211,6 +1235,8 @@ static void pool_worker(gpointer data, gpointer user_data) {
 	}
 
 	seqwrite_status write_status = write_image(fit, rwdata->writer);
+	if (with_profile)
+		icc_own_profile_end(&own_icc);
 	// clearfits is managed in write_image or sequence writer
 	free(rwdata);	// reader and writer are freed in their function
 	if (write_status == WRITE_FAILED) {
