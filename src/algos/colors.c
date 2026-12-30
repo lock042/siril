@@ -734,59 +734,42 @@ double T_to_BV(double T) {
     return bv1;
 }
 
-// CIE XYZ Color Matching Functions
+// CIE XYZ Color Matching Functions, tabulated every nm from 360 to 830 nm.
+// Values are interpolated between samples and clamped to the ends of the table
+#define CMF_MIN_WL 360
+static float cmf_lookup(const float (*table)[3], int len, int chan, float w) {
+	float pos = w - CMF_MIN_WL;
+	if (!(pos > 0.f)) // also catches NaN
+		return table[0][chan];
+	if (pos >= len - 1)
+		return table[len - 1][chan];
+	int index = (int) pos;
+	float frac = pos - index;
+	return table[index][chan] * (1.f - frac) + table[index + 1][chan] * frac;
+}
+
 float x1931(float w) {
-	int index = w - 360;
-	float w2_w = w - (float) w;
-	float w1_w = 1.f - w2_w;
-	index = max(min(index, 470), 0);
-	float retval = xyz1931_1nm[index][0] * w1_w + xyz1931_1nm[index+1][0] * w2_w;
-	return retval;
+	return cmf_lookup(xyz1931_1nm, G_N_ELEMENTS(xyz1931_1nm), 0, w);
 }
 
 float y1931(float w) {
-	int index = w - 360;
-	float w2_w = w - (float) w;
-	float w1_w = 1.f - w2_w;
-	index = max(min(index, 470), 0);
-	float retval = xyz1931_1nm[index][1] * w1_w + xyz1931_1nm[index+1][1] * w2_w;
-	return retval;
+	return cmf_lookup(xyz1931_1nm, G_N_ELEMENTS(xyz1931_1nm), 1, w);
 }
 
 float z1931(float w) {
-	int index = w - 360;
-	float w2_w = w - (float) w;
-	float w1_w = 1.f - w2_w;
-	index = max(min(index, 470), 0);
-	float retval = xyz1931_1nm[index][2] * w1_w + xyz1931_1nm[index+1][2] * w2_w;
-	return retval;
+	return cmf_lookup(xyz1931_1nm, G_N_ELEMENTS(xyz1931_1nm), 2, w);
 }
 
 float x1964(float w) {
-	int index = w - 360;
-	float w2_w = w - (float) w;
-	float w1_w = 1.f - w2_w;
-	index = max(min(index, 470), 0);
-	float retval = xyz1964_1nm[index][0] * w1_w + xyz1964_1nm[index+1][0] * w2_w;
-	return retval;
+	return cmf_lookup(xyz1964_1nm, G_N_ELEMENTS(xyz1964_1nm), 0, w);
 }
 
 float y1964(float w) {
-	int index = w - 360;
-	float w2_w = w - (float) w;
-	float w1_w = 1.f - w2_w;
-	index = max(min(index, 470), 0);
-	float retval = xyz1964_1nm[index][1] * w1_w + xyz1964_1nm[index+1][1] * w2_w;
-	return retval;
+	return cmf_lookup(xyz1964_1nm, G_N_ELEMENTS(xyz1964_1nm), 1, w);
 }
 
 float z1964(float w) {
-	int index = w - 360;
-	float w2_w = w - (float) w;
-	float w1_w = 1.f - w2_w;
-	index = max(min(index, 470), 0);
-	float retval = xyz1964_1nm[index][2] * w1_w + xyz1964_1nm[index+1][2] * w2_w;
-	return retval;
+	return cmf_lookup(xyz1964_1nm, G_N_ELEMENTS(xyz1964_1nm), 2, w);
 }
 
 cmsCIExyY wl_to_xyY(double wl) {

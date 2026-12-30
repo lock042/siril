@@ -19743,7 +19743,7 @@ msgstr ""
 
 #: src/core/command.c:13375
 #, c-format
-msgid "SPCC will use mono senor \"%s\" and filters \"%s\", \"%s\" and \"%s\n"
+msgid "SPCC will use mono sensor \"%s\" and filters \"%s\", \"%s\" and \"%s\"\n"
 msgstr ""
 "SPCC utilisera le capteur mono \"%s\" et les filtres \"%s\", \"%s\" et "
 "\"%s\".\n"
