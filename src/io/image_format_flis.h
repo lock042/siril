@@ -971,6 +971,11 @@ gboolean flis_save_proposes_flis(void);
  */
 int flis_save_document(const gchar *filename, gboolean as_flis);
 
+/* What is in the file @filename but could not be read from it when it was opened as
+ * the current image, so that saving there loses it: a list of names to be freed, or
+ * NULL.  A caller that can ask the user does so before saving. */
+gchar *flis_save_would_lose(const gchar *filename);
+
 /**
  * flis_export_image_new:
  *

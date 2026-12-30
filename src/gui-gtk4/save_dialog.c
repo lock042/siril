@@ -437,6 +437,22 @@ static gboolean test_for_viewer_mode() {
 	return confirm;
 }
 
+/* FALSE if the user does not want to lose what is still in a damaged file. */
+static gboolean may_save_over(const gchar *filename) {
+	gchar *lost = flis_save_would_lose(filename);
+	if (!lost)
+		return TRUE;
+	gchar *name = g_path_get_basename(filename);
+	gchar *text = g_strdup_printf(_("Some parts of %s could not be read when it was opened: %s.\n\n"
+			"Saving the image under this name replaces the file, and these parts are lost for good. "
+			"Save under another name to keep the file."), name, lost);
+	const gboolean confirm = siril_confirm_dialog(_("Replace an incompletely read file?"), text, _("Save"));
+	g_free(text);
+	g_free(name);
+	g_free(lost);
+	return confirm;
+}
+
 static void initialize_data(gpointer p) {
 	struct savedial_data *args = (struct savedial_data *) p;
 
@@ -769,12 +785,12 @@ void on_quality_spinbutton_value_changed(GtkSpinButton *button, gpointer user_da
 	}
 }
 
-void on_button_savepopup_clicked(GtkButton *button, gpointer user_data) {
+static gboolean save_from_popup(gpointer p) {
 	struct savedial_data *args = calloc(1, sizeof(struct savedial_data));
 
 	set_cursor_waiting(TRUE);
 	initialize_data(args);
-	if (test_for_viewer_mode()) {
+	if (test_for_viewer_mode() && (!(type_of_image & (TYPEFITS | TYPEUNDEF)) || may_save_over(args->filename))) {
 		if (!start_in_new_thread(mini_save_dialog, args)) {
 			g_free(args->copyright);
 			g_free(args->description);
@@ -786,25 +802,15 @@ void on_button_savepopup_clicked(GtkButton *button, gpointer user_data) {
 		free(args);
 		siril_add_idle(end_generic, NULL);
 	}
+	return G_SOURCE_REMOVE;
+}
+
+void on_button_savepopup_clicked(GtkButton *button, gpointer user_data) {
+	g_idle_add(save_from_popup, NULL);	/* it can ask: not within the click */
 }
 
 void on_savetxt_activate(GtkEntry *entry, gpointer user_data) {
-	struct savedial_data *args = calloc(1, sizeof(struct savedial_data));
-
-	set_cursor_waiting(TRUE);
-	initialize_data(args);
-	if (test_for_viewer_mode()) {
-		if (!start_in_new_thread(mini_save_dialog, args)) {
-			g_free(args->copyright);
-			g_free(args->description);
-			free(args);
-		}
-	} else {
-		g_free(args->copyright);
-		g_free(args->description);
-		free(args);
-		siril_add_idle(end_generic, NULL);
-	}
+	g_idle_add(save_from_popup, NULL);
 }
 
 void on_button_cancelpopup_clicked(GtkButton *button, gpointer user_data) {
@@ -1165,6 +1171,8 @@ void on_header_save_button_clicked() {
 		gtk_window_present(GTK_WINDOW(sd_savepopup));
 		return;
 	}
+	if (!may_save_over(com.uniq->filename) || !single_image_is_loaded())
+		return;
 	set_cursor_waiting(TRUE);
 	gui_iface.preview_op_begin();
 	flis_save_document(com.uniq->filename, as_flis);

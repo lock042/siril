@@ -6025,6 +6025,18 @@ void flis_export_image_free(fits *image) {
     free(image);
 }
 
+gchar *flis_save_would_lose(const gchar *filename) {
+    const struct flis_kept *kept = com.uniq ? com.uniq->flis_kept : NULL;
+    if (!kept || !kept->lost || !kept->lost_from || !filename || !*filename)
+        return NULL;
+    gchar *name = set_right_extension(filename);
+    gchar *full = g_canonicalize_filename(name, NULL);
+    gchar *lost = strcmp(full, kept->lost_from) ? NULL : g_strdup(kept->lost->str);
+    g_free(full);
+    g_free(name);
+    return lost;
+}
+
 int flis_save_document(const gchar *filename, gboolean as_flis) {
     if (!filename || !*filename || !gfit)
         return 1;
@@ -6054,6 +6066,14 @@ int flis_save_document(const gchar *filename, gboolean as_flis) {
         }
         ret = savefits(name, flat);
         flis_export_image_free(flat);
+        gchar *lost = ret ? NULL : flis_save_would_lose(name);
+        if (lost) {     /* it is gone, the file is this image now */
+            siril_log_warning(_("FLIS: %s is replaced by an image without what could not be read from it: %s\n"),
+                              name, lost);
+            g_string_free(com.uniq->flis_kept->lost, TRUE);
+            com.uniq->flis_kept->lost = NULL;
+            g_free(lost);
+        }
         if (!ret && (flis_save_default_is_flis() || nde_history_live_count() > 0))
             siril_log_message(_("Saved a flattened standard FITS image; layers, "
                                 "masks and the edit history were not written.\n"));
