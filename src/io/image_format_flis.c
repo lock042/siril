@@ -326,6 +326,14 @@ static int kept_add_hdu(struct flis_kept *kept, fitsfile *fptr) {
     return ++kept->nb_hdus;
 }
 
+/* Remember that @what could not be read, for the user */
+static void kept_note_lost(struct flis_kept *kept, const char *what) {
+    if (!kept->lost)
+        kept->lost = g_string_new(what);
+    else
+        g_string_append_printf(kept->lost, ", %s", what);
+}
+
 /* ===================================================================== */
 /* Blend mode string conversion                                          */
 /* ===================================================================== */
@@ -3006,7 +3014,7 @@ static void nde_base_load_free(gpointer p) {
  * history or no baseline HDUs.  Leaves @fptr at an arbitrary HDU.
  */
 static GPtrArray *read_nde_base_hdus(fitsfile *fptr, pixel_readers *readers, int nhdus,
-                                     nde_history *hist) {
+                                     nde_history *hist, struct flis_kept *kept) {
     if (!hist || !hist->records || hist->records->len == 0)
         return NULL;
     /* Set of item_ids the history still refers to — as a record's target, as
@@ -3043,6 +3051,7 @@ static GPtrArray *read_nde_base_hdus(fitsfile *fptr, pixel_readers *readers, int
         fits *f = load_layer_from_hdu(fptr, readers, h);
         if (!f) {
             siril_log_warning(_("FLIS: failed to read NDE baseline HDU %d\n"), h);
+            kept_note_lost(kept, _("a stored state of the edit history"));
             continue;
         }
         if (!out)
@@ -3093,7 +3102,7 @@ static void nde_ckpt_load_free(gpointer p) {
  * checkpoint HDUs.  Leaves @fptr at an arbitrary HDU.
  */
 static GPtrArray *read_nde_ckpt_hdus(fitsfile *fptr, pixel_readers *readers, int nhdus,
-                                     nde_history *hist) {
+                                     nde_history *hist, struct flis_kept *kept) {
     if (!hist || !hist->records || hist->records->len == 0)
         return NULL;
     /* Set of record_ids present in the loaded history. */
@@ -3124,6 +3133,7 @@ static GPtrArray *read_nde_ckpt_hdus(fitsfile *fptr, pixel_readers *readers, int
         fits *f = load_layer_from_hdu(fptr, readers, h);
         if (!f) {
             siril_log_warning(_("FLIS: failed to read NDE checkpoint HDU %d\n"), h);
+            kept_note_lost(kept, _("a stored state of the edit history"));
             continue;
         }
         read_orig_bitpix_key(fptr, f);
@@ -3151,7 +3161,8 @@ static GPtrArray *read_nde_ckpt_hdus(fitsfile *fptr, pixel_readers *readers, int
 
 /* Read the masks of write_nde_mask_hdus().  Which of them the history needs is
  * known from its pins: nde_mask_states_collect(). */
-static GPtrArray *read_nde_mask_hdus(fitsfile *fptr, pixel_readers *readers, int nhdus) {
+static GPtrArray *read_nde_mask_hdus(fitsfile *fptr, pixel_readers *readers, int nhdus,
+                                     struct flis_kept *kept) {
     GPtrArray *out = NULL;
     for (int h = 2; h <= nhdus; h++) {
         int status = 0;
@@ -3169,6 +3180,7 @@ static GPtrArray *read_nde_mask_hdus(fitsfile *fptr, pixel_readers *readers, int
         fits *f = status ? NULL : load_layer_from_hdu(fptr, readers, h);
         if (!f) {
             siril_log_warning(_("FLIS: failed to read the mask of a history step (HDU %d)\n"), h);
+            kept_note_lost(kept, _("a stored state of the edit history"));
             continue;
         }
         read_orig_bitpix_key(fptr, f);
@@ -3193,6 +3205,18 @@ int save_flis(const gchar *filename) {
     if (!com.uniq || !com.uniq->layers) {
         siril_log_message(_("FLIS save: no layers to save\n"));
         return 1;
+    }
+
+    /* A damaged file still has more than what could be read from it */
+    struct flis_kept *kept = com.uniq->flis_kept;
+    gboolean over_damaged = FALSE;
+    if (kept && kept->lost) {
+        gchar *full = g_canonicalize_filename(filename, NULL);
+        over_damaged = !strcmp(full, kept->lost_from);
+        if (over_damaged)
+            siril_log_warning(_("FLIS: %s is replaced by an image without what could not be read from it: %s\n"),
+                              filename, kept->lost->str);
+        g_free(full);
     }
 
     gchar *outpath = g_strdup(filename);
@@ -3423,7 +3447,6 @@ int save_flis(const gchar *filename) {
         }
     }
 
-    const struct flis_kept *kept = com.uniq->flis_kept;
     for (int i = 1; kept && saved_ok && i <= kept->nb_hdus; i++) {
         status = 0;
         fits_movabs_hdu(kept->hdus, i + 1, NULL, &status);
@@ -3480,6 +3503,10 @@ int save_flis(const gchar *filename) {
     if (saved_ok) {
         siril_log_message(_("FLIS: saved %d layer(s) to %s\n"),
                           g_slist_length(com.uniq->layers), outpath);
+        if (over_damaged) {
+            g_string_free(kept->lost, TRUE);
+            kept->lost = NULL;
+        }
     } else {
         siril_log_error(_("FLIS: save failed, %s was not modified\n"), outpath);
         if (g_unlink(tmppath))
@@ -3661,24 +3688,28 @@ int load_flis(const gchar *filename) {
         return 1;
     }
 
+    struct flis_kept *kept = kept_new();
+
     /* NDE provenance table (nde sketch §14.3): located by EXTNAME scan, like
      * FLIS_META itself.  Unknown OP_IDs load fine; a declared-but-missing
      * table degrades to a warning and an empty history. */
     nde_history *nde_hist = read_flis_hist(fptr, nhdus);
-    if (nde_flag && !nde_hist)
+    if (nde_flag && !nde_hist) {
+        kept_note_lost(kept, _("the edit history"));
         siril_log_warning(_("FLIS: file declares an NDE history (FLISNDE) but no readable FLIS_HIST table was found\n"));
+    }
     /* NDE baselines (plan P2.C): read the NDE_BASE HDUs while the file is
      * open, for item_ids that carry a live record.  Adopted into the
      * checkpoint store AFTER nde_history_attach() (attach purges the store).
      * Pre-phase-2 files simply have no NDE_BASE HDUs → chains not replayable. */
     pixel_readers readers = { { NULL } };
-    GPtrArray *nde_baselines = read_nde_base_hdus(fptr, &readers, nhdus, nde_hist);
+    GPtrArray *nde_baselines = read_nde_base_hdus(fptr, &readers, nhdus, nde_hist, kept);
     /* NDE output checkpoints (plan P4.3): read the NDE_CKPT HDUs while the file
      * is open, for record_ids present in the loaded history.  Adopted into the
      * store AFTER nde_history_attach() (attach purges the store).  Pre-phase-4
      * files simply have no NDE_CKPT HDUs → barriers stay full blockers. */
-    GPtrArray *nde_ckpts = read_nde_ckpt_hdus(fptr, &readers, nhdus, nde_hist);
-    GPtrArray *nde_masks = nde_hist ? read_nde_mask_hdus(fptr, &readers, nhdus) : NULL;
+    GPtrArray *nde_ckpts = read_nde_ckpt_hdus(fptr, &readers, nhdus, nde_hist, kept);
+    GPtrArray *nde_masks = nde_hist ? read_nde_mask_hdus(fptr, &readers, nhdus, kept) : NULL;
     /* Embedded star catalogues, registered AFTER nde_history_attach() (the
      * attach purges the registry along with the other NDE stores). */
     GPtrArray *nde_cats = read_flis_nde_cat_hdus(fptr, nhdus, nde_hist);
@@ -3707,8 +3738,6 @@ int load_flis(const gchar *filename) {
         if (g_ascii_strcasecmp(meta_rows[r].item_type, FLIS_TYPE_GROUP))
             meta_rows[r].hdu_index = find_item_hdu(hdu_map, nhdus, &meta_rows[r]);
     }
-
-    struct flis_kept *kept = kept_new();
 
     /* Map from item_id -> flis_layer_t* for parent lookup */
     GHashTable *id_map = g_hash_table_new(g_direct_hash, g_direct_equal);
@@ -3740,12 +3769,14 @@ int load_flis(const gchar *filename) {
 
         if (!row->hdu_index) {
             siril_log_warning(_("FLIS: the image of layer '%s' is missing in the file, skipping\n"), row->layer_name);
+            kept_note_lost(kept, row->layer_name);
             continue;
         }
         fits *f = load_layer_from_hdu(fptr, &readers, row->hdu_index);
         if (!f) {
             siril_log_warning(
                 _("FLIS: failed to load layer '%s' (HDU %d), skipping\n"), row->layer_name, row->hdu_index);
+            kept_note_lost(kept, row->layer_name);
             continue;
         }
 
@@ -3809,11 +3840,13 @@ int load_flis(const gchar *filename) {
         if (!parent) {
             siril_log_warning(
                 _("FLIS: mask '%s' references unknown parent ID %d, skipping\n"), row->layer_name, row->parent_id);
+            kept_note_lost(kept, row->layer_name);
             continue;
         }
 
         if (!row->hdu_index) {
             siril_log_warning(_("FLIS: the image of mask '%s' is missing in the file, skipping\n"), row->layer_name);
+            kept_note_lost(kept, row->layer_name);
             continue;
         }
 
@@ -3837,6 +3870,8 @@ int load_flis(const gchar *filename) {
                 layermask_free(lm);
                 lm = NULL;
             }
+            if (!lm)
+                kept_note_lost(kept, row->layer_name);
             if (lm) {
                 layermask_free(parent->lmask); /* replace any existing */
                 parent->lmask        = lm;
@@ -3864,6 +3899,8 @@ int load_flis(const gchar *filename) {
                 layermask_free(pm);
                 pm = NULL;
             }
+            if (!pm)
+                kept_note_lost(kept, row->layer_name);
             if (pm && parent->fit) {
                 /* Wrap into mask_t (Siril's existing processing mask struct) */
                 if (parent->fit->mask) {
@@ -3904,9 +3941,10 @@ int load_flis(const gchar *filename) {
         status = 0;
         if (!fits_movabs_hdu(fptr, h, NULL, &status))
             kept_at[h] = kept_add_hdu(kept, fptr);
-        if (!kept_at[h])
-            siril_log_warning(_("FLIS: HDU %d is not of a known type and could not be read, it will be missing in a file saved from this image\n"), h);
-        else if (hdu_map[h].has_id)
+        if (!kept_at[h]) {
+            siril_log_warning(_("FLIS: HDU %d, which is not of a known type, could not be read\n"), h);
+            kept_note_lost(kept, _("data of another program"));
+        } else if (hdu_map[h].has_id)
             kept_max_id = MAX(kept_max_id, hdu_map[h].flis_id);
     }
     status = 0;
@@ -4092,6 +4130,11 @@ int load_flis(const gchar *filename) {
 
     siril_log_message(_("FLIS: loaded %d layer(s) from %s (%dx%d canvas)\n"),
                       g_slist_length(layers), filename, canvas_w, canvas_h);
+    if (kept->lost) {
+        kept->lost_from = g_canonicalize_filename(filename, NULL);
+        siril_log_warning(_("FLIS: the image is not complete, these could not be read from %s: %s\n"),
+                          filename, kept->lost->str);
+    }
     return 0;
 }
 
