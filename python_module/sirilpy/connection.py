@@ -4729,7 +4729,8 @@ class SirilInterface:
         """
         Request Siril to load an image from a file and transfer it to sirilpy. This
         method does not change the image currently loaded in Siril. Any image format
-        supported by Siril is supported. This may be used as an alternative to loading
+        supported by Siril is supported, except FLIS files: their layers can only be
+        read by opening the file in Siril. This may be used as an alternative to loading
         an image using astropy.io.fits, however perhaps the main benefit to using it
         is that it supports the preview option which can be used to obtain an 8-bit
         autostretched rendering of the image more quickly than is possible using astropy
@@ -5084,7 +5085,7 @@ class SirilInterface:
         """
         Request Siril to load an image from a file and analyse it. This
         method does not change the image currently loaded in Siril. Any image format
-        supported by Siril is supported. An ImageAnalysis object is returned, containing
+        supported by Siril is supported, except FLIS files. An ImageAnalysis object is returned, containing
         parameters that may be used to assess the quality of an image for use in culling.
 
         Args:

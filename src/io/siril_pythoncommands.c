@@ -770,6 +770,17 @@ void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 		gui_iface.preview_op_end(TRUE);
 }
 
+/* What readers of plain images find in a FLIS file is its thumbnail, in 8 bits.  The
+ * layers can only be put together in the open image. */
+static gboolean refused_flis_file(Connection *conn, const char *filepath, gboolean *success) {
+	if (!is_flis_file(filepath))
+		return FALSE;
+	const char *error_msg = _("This is a FLIS file: its layers can only be read by opening it, "
+			"for example with the command load. Save the flattened image as FITS to read it from a file");
+	*success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
+	return TRUE;
+}
+
 static void process_request(Connection* conn, const gchar* buffer, gsize length) {
 	if (length < sizeof(CommandHeader)) {
 		siril_log_error(_("Received incomplete command header\n"));
@@ -3073,6 +3084,10 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				g_free(filepath);
 				break;
 			}
+			if (refused_flis_file(conn, filepath, &success)) {
+				g_free(filepath);
+				break;
+			}
 			fits *fit = calloc(1, sizeof(fits));
 			struct icc_own_profile own_icc;	// the script gets the profile of the file too
 			icc_own_profile_begin(&own_icc, fit);
@@ -3238,6 +3253,10 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				break;
 			}
 
+			if (refused_flis_file(conn, filepath, &success)) {
+				g_free(filepath);
+				break;
+			}
 			fits *fit = calloc(1, sizeof(fits));
 			// Disable debayering via the no_debayer argument rather than racily
 			// toggling the global com.pref.debayer.open_debayer.
