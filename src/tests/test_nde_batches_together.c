@@ -346,3 +346,29 @@ Test(together, a_file_without_its_mask) {
 	run("save m -flis");
 	cr_assert_eq(count_hdus("m.fit", "NDE_MASK"), 0);
 }
+
+/* While a script holds the image a command does nothing, and says so to its caller */
+Test(together, a_refused_job_fails_its_command) {
+	const char *lines[] = { "fmul 0.9", "imul a.fit", "mask_from_lum", "mask_from_channel -channel=0",
+		"mask_from_stars -r=2", "mask_blur -r=2", "mask_feather -dist=3", "mask_fmul 0.5", "mask_invert",
+		"mask_autostretch", "mask_bitpix 16", "mask_threshold -lo=0.1 -hi=0.9" };
+	static int script;
+	run("set32bits");
+	run("load a.fit");
+	run("mask_from_lum");
+	const guint n = nde_history_live_count();
+	processing_mark_python_comm_thread_of(&script);
+	cr_assert_eq(claim_thread_for_python(), 0);
+	for (guint i = 0; i < G_N_ELEMENTS(lines); i++) {
+		g_string_truncate(said, 0);
+		const int r = processcommand(lines[i], TRUE);
+		cr_expect_neq(r, 0, "%s", lines[i]);
+		/* and not because the line is wrong */
+		cr_expect(r == CMD_GENERIC_ERROR && !strstr(said->str, "nvalid") && !strstr(said->str, "required"),
+				"%s: %d %s", lines[i], r, said->str);
+	}
+	python_releases_thread();
+	for (guint i = 0; i < G_N_ELEMENTS(lines); i++)
+		run(lines[i]);
+	cr_expect_gt(nde_history_live_count(), n);
+}
