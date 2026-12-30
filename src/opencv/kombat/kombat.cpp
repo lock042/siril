@@ -65,6 +65,11 @@ void image_crop_params(reg_kombat *templ_in_ref, int sel_w, int sel_h, int full_
 
 	roi.width = sel_w + (int) (full_w*PC);
 	if (roi.width+roi.x>=full_w) roi.width = full_w - roi.x - 1;
+	/* matchTemplate() aborts if the image is smaller than the template */
+	if (roi.width < sel_w) {
+		roi.width = sel_w;
+		roi.x = min(roi.x, full_w - sel_w);
+	}
 
 	roi.y = (int) (templ_in_ref->dy - full_h*PC/2);
 	if (roi.y < 0) roi.y = 0;
@@ -72,6 +77,10 @@ void image_crop_params(reg_kombat *templ_in_ref, int sel_w, int sel_h, int full_
 
 	roi.height = sel_h + (int) (full_h*PC);
 	if (roi.height+roi.y>=full_h) roi.height = full_h - roi.y - 1;
+	if (roi.height < sel_h) {
+		roi.height = sel_h;
+		roi.y = min(roi.y, full_h - sel_h);
+	}
 }
 
 typedef struct {
@@ -106,21 +115,6 @@ int kombat_find_template(int idx, struct registration_args *args, fits *templ, f
 	if (!cache->ready) {
 		ret = image_to_Mat(templ, cache->ref_mat);
 		cache->ref_mat.convertTo(cache->ref_mat_t, CV_8U);
-		int results_w;
-    	int results_h;
-		/* if we have spoted template in reference frame, we will crop current image
-			around template's spot to analyse less data and speed up process */
-		if (ref_align) {
-			image_crop_params(ref_align, cache->ref_mat_t.cols,
-					cache->ref_mat_t.rows, image->rx, image->ry,
-					cache->crop_rect, args->percent_moved);
-			results_w = cache->crop_rect.width - cache->ref_mat.cols + 1;
-    	    results_h = cache->crop_rect.height - cache->ref_mat.rows + 1;
-		} else {
-			results_w =  image->rx - cache->ref_mat_t.cols + 1;
-			results_h =  image->ry - cache->ref_mat_t.rows + 1;
-		}
-		cache->result.create( results_h, results_w, CV_8UC1 );
 		cache->ready = 1;
 	}
 
@@ -128,6 +122,18 @@ int kombat_find_template(int idx, struct registration_args *args, fits *templ, f
 		if (!vcache) delete(cache);
 		return ret;
 	}
+
+	if ((int) image->rx < cache->ref_mat_t.cols || (int) image->ry < cache->ref_mat_t.rows) {
+		if (!vcache) delete(cache);
+		return 1;
+	}
+	/* if we have spoted template in reference frame, we will crop current image
+		around template's spot to analyse less data and speed up process. The
+		images can have different sizes. */
+	if (ref_align)
+		image_crop_params(ref_align, cache->ref_mat_t.cols,
+				cache->ref_mat_t.rows, image->rx, image->ry,
+				cache->crop_rect, args->percent_moved);
 
 	ret = image_to_Mat(image, im);
 

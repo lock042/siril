@@ -452,7 +452,13 @@ int register_kombat(struct registration_args *args) {
 			thread_id = omp_get_thread_num();
 #endif
 
-			if (seq_read_frame_part(args->seq, args->layer, frame, &cur_fit, &full, FALSE, thread_id)) {
+			/* layers can have different sizes */
+			rectangle whole = full;
+			if (args->seq->type == SEQ_INTERNAL) {
+				whole.w = internal_sequence_get(args->seq, frame)->rx;
+				whole.h = internal_sequence_get(args->seq, frame)->ry;
+			}
+			if (seq_read_frame_part(args->seq, args->layer, frame, &cur_fit, &whole, FALSE, thread_id)) {
 				siril_log_error(_("Cannot perform KOMBAT alignment for frame %d\n"), frame + 1);
 				/* we exclude this frame */
 				_register_kombat_disable_frame(args, current_regdata, frame);
@@ -471,15 +477,20 @@ int register_kombat(struct registration_args *args) {
 
 			/* we want pattern position on any single image */
 			reg_kombat cur_align;
+			/* Rows are counted from the last one: the place of the pattern in
+			 * a frame depends on its height too. */
+			const int dheight = whole.h - full.h;
+			reg_kombat expected = ref_align;
+			expected.dy += dheight;
 			if (kombat_find_template(frame, args, &fit_templ, &cur_fit,
-					&cur_align, &ref_align, &(caches[thread_id + 1]))) {
+					&cur_align, &expected, &(caches[thread_id + 1]))) {
 				siril_log_error(_("Register: KOMBAT could not find alignment pattern on image #%d.\n"), frame);
 				/* we exclude this frame too */
 				_register_kombat_disable_frame(args, current_regdata, frame);
 			} else {
 				set_shifts(args->seq, frame, args->layer,
 						ref_align.dx - cur_align.dx,
-						(ref_align.dy - cur_align.dy), cur_fit.top_down);
+						(ref_align.dy - cur_align.dy + dheight), cur_fit.top_down);
 #if BAYER_DEBUG
 				const gchar *green_filename = get_sequence_cache_filename(args->seq, frame, "fit", "green_");
 				savefits(green_filename, &cur_fit);
