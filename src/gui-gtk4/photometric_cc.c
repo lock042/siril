@@ -755,9 +755,13 @@ static void pcc_prefill_from(const struct photometric_cc_data *d) {
 		                       "adjustment_cc_bkg_w", "adjustment_cc_bkg_h" };
 		const int vals[4] = { d->bg_area.x + ox, d->bg_area.y + oy,
 		                      d->bg_area.w, d->bg_area.h };
-		for (int i = 0; i < 4; i++)
-			gtk_adjustment_set_value(GTK_ADJUSTMENT(
-					gtk_builder_get_object(gui.builder, adj[i])), vals[i]);
+		for (int i = 0; i < 4; i++) {
+			GtkAdjustment *a = GTK_ADJUSTMENT(gtk_builder_get_object(gui.builder, adj[i]));
+			/* it can be in a part of the layer that is outside the canvas */
+			gtk_adjustment_set_lower(a, MIN(gtk_adjustment_get_lower(a), vals[i]));
+			gtk_adjustment_set_upper(a, MAX(gtk_adjustment_get_upper(a), vals[i]));
+			gtk_adjustment_set_value(a, vals[i]);
+		}
 	}
 	siril_toggle_set_active(lookup_widget("S_PCC_Mag_Limit"),
 	                        d->mag_mode != LIMIT_MAG_ABSOLUTE);
