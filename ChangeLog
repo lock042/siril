@@ -276,7 +276,9 @@ siril-1.5.0
 * Files used by history steps (image arithmetic, guide images, bad pixel lists, masks from files) which are in the folder of the FLIS file are saved with their name only, no longer with the names of the folders
 * Fixed a possible crash of Layers match, of Merge down, and when a layer was exported or got a mask from a file, if a script changed the layers while the question or the file chooser was open
 * Merging layers is refused at once while an operation is running or a script uses the image, without asking first, and also if one began while the question was open
-* Fixed possible crashes of the layers panel when a script or an operation changed the layers at the moment of a click; if the layers are in use a message says so, and a selected layer or a new opacity waits until they are free
+* Fixed possible crashes of the layers panel when a script or an operation changed the layers at the moment of a click; if the layers are in use a message says so
+* Selecting another layer or changing the opacity in the layers panel while an operation is working on the layers is refused at once with a message
+* Fixed a click on another layer being lost after a name was typed in the layers panel
 * Fitting the canvas to the layers and mirroring it no longer block the window while an operation is working on the layers
 * The histogram and curves dialogs and the list of stars no longer block the window while an operation is working on the image
 * Python scripts: reading the image while another layer is selected or removed could block Siril or make it crash

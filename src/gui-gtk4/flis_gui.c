@@ -231,6 +231,7 @@ struct flis_panel {
 	GtkWidget *opacity_scale;
 	GtkWidget *opacity_spin;
 	GtkAdjustment *opacity_adj;
+	double opacity_shown;           /* the last value that was taken */
 
 	/* Tint sub-frame */
 	GtkWidget *tint_frame;
@@ -308,6 +309,12 @@ static GMenu *build_context_menu(void);
 static void   register_panel_actions(void);
 static void   refresh_panel(void);
 static void   refresh_panel_later(void);
+static void   show_opacity(double percent);
+static void   on_selection_changed(GtkSelectionModel *sel, guint pos, guint nitems, gpointer u);
+static gboolean on_list_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer u);
+static gboolean opacity_scale_pressed;
+/* The button is down on the list of layers: its rows stay, or the click is lost */
+static gboolean list_pressed = FALSE;
 struct panel_sel;
 static void   sync_property_widgets(const struct panel_sel *s);
 static void   update_toolbar_sensitivity(const struct panel_sel *s);
@@ -317,10 +324,6 @@ static flis_layer_t *current_selected_layer(void);
 static void dispatch_ungroup(gint layer_id);
 static flis_group_t *current_selected_group(void);
 
-static void tell_layers_in_use(void) {
-	siril_log_warning(_("The layers are in use, try again\n"));
-}
-
 /* The stack for reading, for what the user has just asked for.  FALSE, with a
  * message, if an operation is working on the layers: the main thread does not
  * wait for it, and nothing is done.  No dialog is opened, no signal is emitted
@@ -329,7 +332,7 @@ static void tell_layers_in_use(void) {
 static gboolean stack_trylock_or_tell(void) {
 	if (flis_stack_reader_trylock())
 		return TRUE;
-	tell_layers_in_use();
+	siril_log_warning(_("The layers are in use, try again\n"));
 	return FALSE;
 }
 
@@ -810,6 +813,7 @@ static void edge_drop_zones_show(gboolean show) {
 
 static void on_row_drag_begin(GtkDragSource *src, GdkDrag *drag, gpointer u) {
 	(void)src; (void)drag; (void)u;
+	list_pressed = FALSE;   /* the release goes to the drop */
 	edge_drop_zones_show(TRUE);
 }
 
@@ -1444,6 +1448,11 @@ static void build_list(GtkWidget *box) {
 	gtk_event_controller_set_propagation_phase(kc, GTK_PHASE_CAPTURE);
 	g_signal_connect(kc, "key-pressed", G_CALLBACK(on_list_key_pressed), NULL);
 	gtk_widget_add_controller(g_panel->list_view, kc);
+
+	GtkEventController *lc = gtk_event_controller_legacy_new();
+	gtk_event_controller_set_propagation_phase(lc, GTK_PHASE_CAPTURE);
+	g_signal_connect(lc, "event", G_CALLBACK(on_list_event), NULL);
+	gtk_widget_add_controller(g_panel->list_view, lc);
 
 	/* Double-click / Enter on a row: rename it. */
 	g_signal_connect(g_panel->list_view, "activate",
@@ -4257,10 +4266,29 @@ gboolean flis_panel_selected_colour_group(void) {
 
 /* Main thread only, like all of the panel */
 static gboolean refresh_later_pending = FALSE;
-static guint select_source = 0;   /* see select_retry() */
+static gboolean own_edit = FALSE;   /* a short edit of the panel was started, see own_edit_runs() */
+static gboolean select_waits = FALSE;   /* a click on another layer, for the end of it */
+static GtkBitset *followed_rows = NULL;   /* the selection that the panel shows */
 
 static gboolean refresh_panel_retry(gpointer u) {
 	(void)u;
+	/* A release that did not come here: ask the mouse.  Not only once, as the
+	 * release can be on its way. */
+	static int released = 0;
+	if (list_pressed) {
+		GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(g_panel->window));
+		GdkSeat *seat = gdk_display_get_default_seat(gtk_widget_get_display(g_panel->window));
+		GdkDevice *mouse = seat ? gdk_seat_get_pointer(seat) : NULL;
+		GdkModifierType state = 0;   /* gdk_device_get_modifier_state() is always 0 with X11 */
+		if (surface && mouse)
+			gdk_surface_get_device_position(surface, mouse, NULL, NULL, &state);
+		if (state & GDK_BUTTON1_MASK)
+			released = 0;
+		else if (++released > 2)
+			list_pressed = FALSE;
+		return G_SOURCE_CONTINUE;
+	}
+	released = 0;
 	/* gfit is one of the layers, or the plain image */
 	fits *fit = gfit_reader_trylock();
 	if (!fit)
@@ -4277,13 +4305,20 @@ static gboolean refresh_panel_retry(gpointer u) {
 	return G_SOURCE_REMOVE;
 }
 
-/* Refresh the panel when no operation is working on the layers or their pixels:
- * something that it shows could not be read. */
+/* Refresh the panel when no operation is working on the layers or their pixels,
+ * and no row is being clicked. */
 static void refresh_panel_later(void) {
 	if (refresh_later_pending)
 		return;
 	refresh_later_pending = TRUE;
 	g_timeout_add(100, refresh_panel_retry, NULL);
+}
+
+static void remember_selection(void) {
+	g_clear_pointer(&followed_rows, gtk_bitset_unref);
+	GtkBitset *rows = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(g_panel->list_sel));
+	followed_rows = gtk_bitset_copy(rows);   /* rows follows the model */
+	gtk_bitset_unref(rows);
 }
 
 static void refresh_panel(void) {
@@ -4298,7 +4333,7 @@ static void refresh_panel(void) {
 	 * panel — and, through it, the main loop — for the whole operation.
 	 * Reschedule instead; the op's own completion refreshes too, and the
 	 * retry catches any path that does not. */
-	if (!flis_stack_reader_trylock()) {
+	if (list_pressed || !flis_stack_reader_trylock()) {
 		refresh_panel_later();
 		return;
 	}
@@ -4405,7 +4440,7 @@ static void refresh_panel(void) {
 		 * just selected it and it becomes the active one in a moment. */
 		const gint *pair = &g_array_index(prev_sel, gint, 0);
 		const flis_layer_t *act = flis_active_layer();
-		if (act && !select_source && pair[0] == FLIS_ROW_KIND_LAYER
+		if (act && !select_waits && pair[0] == FLIS_ROW_KIND_LAYER
 				&& pair[1] != act->item_id && flis_layer_get_by_id(pair[1]))
 			pending_select_new_layer = TRUE;
 	}
@@ -4466,6 +4501,8 @@ static void refresh_panel(void) {
 	update_toolbar_sensitivity(&s);
 
 	panel_sel_clear(&s);
+	if (!select_waits)
+		remember_selection();
 	g_panel->refreshing = FALSE;
 
 	/* The mask dialogs' "Target" dropdowns list the same layer stack, and were
@@ -4488,6 +4525,11 @@ static void show_name(const gchar *name) {
 	gtk_editable_set_text(GTK_EDITABLE(g_panel->name_entry), g_panel->name_shown);
 }
 
+static void show_opacity(double percent) {
+	g_panel->opacity_shown = percent;
+	gtk_adjustment_set_value(g_panel->opacity_adj, percent);
+}
+
 /* Set the property panel to a "nothing selected" state. */
 static void sync_property_widgets_empty(void) {
 	gtk_widget_set_sensitive(g_panel->prop_frame, FALSE);
@@ -4505,7 +4547,7 @@ static void sync_property_widgets_for_layer(const struct panel_sel *s) {
 	show_name(s->name);
 	gtk_drop_down_set_selected(GTK_DROP_DOWN(g_panel->blend_dropdown),
 	                            index_for_blend_mode(s->blend_mode));
-	gtk_adjustment_set_value(g_panel->opacity_adj, (double)(s->opacity * 100.0f));
+	show_opacity(s->opacity * 100.0f);
 
 	/* Tint sub-frame sensitivity: only mono layers can be tinted. */
 	gtk_widget_set_sensitive(g_panel->tint_frame, s->is_mono);
@@ -4581,7 +4623,7 @@ static void sync_property_widgets_for_group(const struct panel_sel *s) {
 	show_name(s->name);
 	gtk_drop_down_set_selected(GTK_DROP_DOWN(g_panel->blend_dropdown),
 	                            index_for_blend_mode(s->blend_mode));
-	gtk_adjustment_set_value(g_panel->opacity_adj, (double)(s->opacity * 100.0f));
+	show_opacity(s->opacity * 100.0f);
 
 	/* Tint sub-frame: not applicable to groups. */
 	gtk_widget_set_sensitive(g_panel->tint_frame, FALSE);
@@ -4604,8 +4646,7 @@ static void sync_property_widgets_for_multi(const struct panel_sel *s) {
 	if (s->has_props) {
 		gtk_drop_down_set_selected(GTK_DROP_DOWN(g_panel->blend_dropdown),
 		                            index_for_blend_mode(s->blend_mode));
-		gtk_adjustment_set_value(g_panel->opacity_adj,
-		                          (double)(s->opacity * 100.0f));
+		show_opacity(s->opacity * 100.0f);
 		gtk_check_button_set_active(GTK_CHECK_BUTTON(g_panel->tint_check),
 		                             s->has_tint);
 	}
@@ -4667,11 +4708,23 @@ struct op_payload {
 	GArray       *extra_ids;     /* multi-select: further layer item_ids the
 	                              * same PROPERTY op applies to (owned, may be
 	                              * NULL).  Only the property kinds honour it. */
+	gboolean      own_edit;      /* it is the one of own_edit */
 };
+
+static gboolean select_again(gpointer p) {
+	(void)p;
+	if (g_panel && select_waits)
+		on_selection_changed(NULL, 0, 0, NULL);
+	return G_SOURCE_REMOVE;
+}
 
 static void op_payload_free(gpointer p) {
 	struct op_payload *op = p;
 	if (!op) return;
+	if (op->own_edit) {   /* it has ended, on this thread */
+		own_edit = FALSE;
+		g_idle_add(select_again, NULL);
+	}
 	if (op->extra_ids)
 		g_array_unref(op->extra_ids);
 	g_free(op->str_v);
@@ -4915,7 +4968,20 @@ static void dispatch_op(struct op_payload *op, const char *desc,
 		flis_drag_tick_refresh();
 		flis_gui_update_from_idle();
 		free_generic_layer_args(args);
+		return;
 	}
+	/* op is freed on this thread, so not yet */
+	op->own_edit = op->kind != OP_LAYER_REMOVE && op->kind != OP_LAYER_DUPLICATE
+		&& op->kind != OP_LAYER_UNLINK;
+	own_edit = op->own_edit;
+}
+
+/* Whether the operation that is using the layers is such an edit.  To be asked
+ * when they are in use: its job is active then. */
+static gboolean own_edit_runs(void) {
+	if (!processing_is_job_active())
+		own_edit = FALSE;
+	return own_edit;
 }
 
 /* Fill op->target_id (and extra_ids for a multi-selection) with the LAYER
@@ -5014,13 +5080,48 @@ static gboolean show_active_layer_row(gpointer p) {
 	return G_SOURCE_REMOVE;
 }
 
+/* Not in the handler of a click, and without a lock.  One box at a time: a drag
+ * goes on until it has the focus. */
+static gboolean busy_box_open = FALSE;
+
+static gboolean busy_box(gpointer text) {
+	siril_message_dialog(GTK_MESSAGE_WARNING, _("Operation in progress"), text);
+	if (com.script)
+		siril_log_warning("%s\n", (const char *)text);   /* there is no box then */
+	opacity_scale_pressed = FALSE;   /* the box got the release */
+	busy_box_open = FALSE;
+	return G_SOURCE_REMOVE;
+}
+
+static void tell_busy(char *text) {
+	if (!busy_box_open)
+		g_idle_add(busy_box, text);
+	busy_box_open = TRUE;
+}
+
+/* A refused selection: select what is shown.  The rows are the same, as only
+ * refresh_panel() makes others. */
+static gboolean show_followed_selection(gpointer p) {
+	(void)p;
+	if (!g_panel || !followed_rows)
+		return G_SOURCE_REMOVE;
+	GtkBitset *all = gtk_bitset_new_range(0, g_list_model_get_n_items(G_LIST_MODEL(g_panel->list_store)));
+	g_panel->refreshing = TRUE;
+	gtk_selection_model_set_selection(GTK_SELECTION_MODEL(g_panel->list_sel), followed_rows, all);
+	g_panel->refreshing = FALSE;
+	gtk_bitset_unref(all);
+	return G_SOURCE_REMOVE;
+}
+
 /* Make what the panel shows, and the active layer, follow the selection.  FALSE
- * if the layers are in use: to be called again. */
+ * if the layers are in use: nothing is changed then. */
 static gboolean follow_selection(void) {
 	if (!flis_stack_reader_trylock())
 		return FALSE;
 	struct panel_sel s;
 	panel_selection_read(&s);
+	const flis_layer_t *lay = flis_layer_get_by_id(s.item_id);
+	const gint index = lay ? flis_layer_get_index(lay) : -1;
 	flis_stack_reader_unlock();
 	const gboolean other_layer = s.kind == FLIS_ROW_KIND_LAYER && !s.is_active;
 	if (other_layer && processing_script_refuses(_("Selecting another layer"))) {
@@ -5034,6 +5135,20 @@ static gboolean follow_selection(void) {
 	 * check. */
 	g_panel->selected_kind = panel_selected_count() > 1 ? FLIS_SEL_MULTI : s.kind;
 	g_panel->selected_item_id = s.item_id;
+	remember_selection();
+
+	/* §4.5 checkoff: selecting a layer rebinds gfit (and uniq->fit,
+	 * uniq->chans, uniq->active_layer) so tools that operate on gfit
+	 * — asinh, GHS, MTF, histogram, etc. — act on the right layer.
+	 * Composite cache is intentionally NOT rebuilt; the display still
+	 * shows the composite, so the active-layer switch is invisible
+	 * on screen until a tool touches gfit.
+	 * Preview/ROI-coherent switch: reverts a live preview on the outgoing
+	 * layer and re-arms it on this one, and refreshes the ROI pixel cache
+	 * (see flis_switch_active_layer_gui). */
+	const gboolean switched = other_layer && index >= 0;
+	if (switched)
+		flis_switch_active_layer_gui(index);
 	sync_property_widgets(&s);
 	update_toolbar_sensitivity(&s);   /* re-enable Remove/Duplicate/etc. */
 	panel_sel_clear(&s);
@@ -5042,30 +5157,12 @@ static gboolean follow_selection(void) {
 	 * no active layer, so refresh the action state explicitly. */
 	update_MenuItem(NULL);
 
-	/* §4.5 checkoff: selecting a layer rebinds gfit (and uniq->fit,
-	 * uniq->chans, uniq->active_layer) so tools that operate on gfit
-	 * — asinh, GHS, MTF, histogram, etc. — act on the right layer.
-	 * Composite cache is intentionally NOT rebuilt; the display still
-	 * shows the composite, so the active-layer switch is invisible
-	 * on screen until a tool touches gfit. */
-	if (other_layer) {
-		if (!flis_stack_reader_trylock())
-			return FALSE;
-		const flis_layer_t *lay = flis_layer_get_by_id(s.item_id);
-		const gint index = lay ? flis_layer_get_index(lay) : -1;
-		flis_stack_reader_unlock();
-		if (index >= 0) {
-			/* Preview/ROI-coherent switch: reverts a live preview on
-			 * the outgoing layer and re-arms it on this one, and
-			 * refreshes the ROI pixel cache (see
-			 * flis_switch_active_layer_gui). */
-			flis_switch_active_layer_gui(index);
-			gui_iface.redraw_image(REDRAW_ALL);
-			/* Refresh so the active-layer-row CSS class moves to the
-			 * newly active row.  Selection is preserved across the
-			 * rebuild by refresh_panel's snapshot/restore. */
-			refresh_panel();
-		}
+	if (switched) {
+		gui_iface.redraw_image(REDRAW_ALL);
+		/* Refresh so the active-layer-row CSS class moves to the
+		 * newly active row.  Selection is preserved across the
+		 * rebuild by refresh_panel's snapshot/restore. */
+		refresh_panel();
 	}
 	/* An opacity edit still settling belongs to the outgoing item: commit it
 	 * now rather than lose it.  Last, because it starts an operation that
@@ -5074,32 +5171,38 @@ static gboolean follow_selection(void) {
 	return TRUE;
 }
 
-/* A selection waits here for an operation on the layers, which is short in most
- * cases: that of a click just before.  After a second the user is told. */
-#define SELECT_RETRY_MS 50
-static int select_tries = 0;
-
-static gboolean select_retry(gpointer u) {
-	(void)u;
-	if (!follow_selection()) {
-		if (++select_tries < 1000 / SELECT_RETRY_MS)
-			return G_SOURCE_CONTINUE;
-		tell_layers_in_use();
-		refresh_panel_later();   /* selects the active layer again */
-	}
-	select_source = 0;
-	return G_SOURCE_REMOVE;
-}
-
 static void on_selection_changed(GtkSelectionModel *sel, guint pos, guint nitems, gpointer u) {
 	(void)sel; (void)pos; (void)nitems; (void)u;
-	if (g_panel && g_panel->refreshing) return;
-	select_tries = 0;
+	if (!g_panel || g_panel->refreshing) return;
+	select_waits = FALSE;
 	if (follow_selection())
 		return;
-	opacity_commit(TRUE);   /* waits too, with the item that it is for */
-	if (!select_source)
-		select_source = g_timeout_add(SELECT_RETRY_MS, select_retry, NULL);
+	if (own_edit_runs()) {
+		/* A name or an opacity from just before: it goes to its own layer */
+		opacity_commit(TRUE);
+		select_waits = TRUE;
+		return;
+	}
+	g_idle_add(show_followed_selection, NULL);
+	tell_busy(_("Cannot change the selected layer while an operation is in progress"));
+}
+
+/* Press and release on the list.  Never consumes the event. */
+static gboolean on_list_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer u) {
+	(void)c; (void)u;
+	switch (gdk_event_get_event_type(ev)) {
+		case GDK_BUTTON_PRESS:
+			if (gdk_button_event_get_button(ev) == GDK_BUTTON_PRIMARY)
+				list_pressed = TRUE;
+			break;
+		case GDK_BUTTON_RELEASE:
+			if (gdk_button_event_get_button(ev) == GDK_BUTTON_PRIMARY)
+				list_pressed = FALSE;
+			break;
+		default:
+			break;
+	}
+	return GDK_EVENT_PROPAGATE;
 }
 
 /* Property handlers */
@@ -5236,9 +5339,10 @@ void flis_drag_tick_refresh(void) {
 static struct {
 	gint     id;
 	gboolean is_group;
-	gfloat   start;      /* property value before the edit, for the undo snapshot */
+	gfloat   start;      /* property value before the edit, for the undo snapshot; NAN: not read yet */
 	gfloat   last;       /* the value that is shown */
-} opacity_edit = { 0, FALSE, 0.0f, 0.0f };
+	gboolean unseen;     /* last is not in the layer yet, which another edit was using */
+} opacity_edit = { 0, FALSE, 0.0f, 0.0f, FALSE };
 
 /* The opacity of the layer or group @id, or NULL.  The caller has the stack lock.
  * Only this thread and the operations, which have the writer lock, change it. */
@@ -5282,7 +5386,7 @@ static gboolean opacity_apply_cb(gpointer p) {
 	 * records it; the worker re-applies the final value under the
 	 * stack lock. */
 	gfloat *opacity = opacity_of(a->id, a->is_group);
-	if (opacity)
+	if (opacity && !isnan(a->start))
 		*opacity = a->start;
 	flis_stack_reader_unlock();
 	if (!opacity) goto DONE;
@@ -5314,7 +5418,7 @@ static void opacity_commit(gboolean selection_moved) {
 		struct op_payload *op = g_new0(struct op_payload, 1);
 		op->destroy_fn = op_payload_free;
 		op->kind = OP_SET_OPACITY;
-		op->float_v = (gfloat)(gtk_adjustment_get_value(g_panel->opacity_adj) / 100.0);
+		op->float_v = opacity_edit.last;
 		if (!op_fill_layer_targets(op)) { op_payload_free(op); return; }
 		dispatch_op(op, _("Layer opacities"), FLIS_INV_LAYER_PROPS);
 		return;
@@ -5323,7 +5427,7 @@ static void opacity_commit(gboolean selection_moved) {
 	gfloat final_v = opacity_edit.last;
 	if (flis_stack_reader_trylock()) {
 		const gfloat *opacity = opacity_of(opacity_edit.id, opacity_edit.is_group);
-		if (opacity)
+		if (opacity && !opacity_edit.unseen)
 			final_v = *opacity;
 		flis_stack_reader_unlock();
 		if (!opacity) { opacity_edit_clear(); return; }
@@ -5383,52 +5487,37 @@ static gboolean on_opacity_scale_event(GtkEventControllerLegacy *c, GdkEvent *ev
 	return GDK_EVENT_PROPAGATE;   /* observe only: the scale handles it */
 }
 
-/* A value that waits until the layers are free */
-static struct {
-	gint     id;
-	gboolean is_group;
-	gfloat   value;
-	guint    source;
-} opacity_wanted = { 0, FALSE, 0.0f, 0 };
-
-/* Show the opacity @v and begin or continue the edit.  FALSE if the layers are in
- * use: to be called again. */
-static gboolean opacity_preview(gint id, gboolean is_group, gfloat v) {
+/* Show the opacity @v and begin or continue the edit */
+static void opacity_preview(gint id, gboolean is_group, gfloat v) {
 	/* Shouldn't happen (a selection change commits first), but never let
 	 * an edit of one item adopt another item's start value. */
 	if (opacity_edit.id != 0 &&
 	    (opacity_edit.id != id || opacity_edit.is_group != is_group))
 		opacity_commit(TRUE);
 
-	if (!flis_stack_reader_trylock())
-		return FALSE;
-	gfloat *opacity = opacity_of(id, is_group);
-	const gboolean found = opacity != NULL;
-	if (found) {
+	if (flis_stack_reader_trylock()) {
+		gfloat *opacity = opacity_of(id, is_group);
+		const gboolean found = opacity != NULL;
+		if (found) {
+			if (opacity_edit.id == 0 || isnan(opacity_edit.start))
+				opacity_edit.start = *opacity;
+			*opacity = v;
+		}
+		flis_stack_reader_unlock();
+		if (!found)
+			return;
+		opacity_edit.unseen = FALSE;
+		gui_iface.flis_display_invalidate(FLIS_INV_LAYER_PROPS, id);
+		flis_drag_tick_refresh();
+	} else {
 		if (opacity_edit.id == 0)
-			opacity_edit.start = *opacity;
-		*opacity = v;
+			opacity_edit.start = NAN;
+		opacity_edit.unseen = TRUE;
 	}
-	flis_stack_reader_unlock();
-	if (!found)
-		return TRUE;
 	opacity_edit.id = id;
 	opacity_edit.is_group = is_group;
 	opacity_edit.last = v;
-	gui_iface.flis_display_invalidate(FLIS_INV_LAYER_PROPS, id);
-	flis_drag_tick_refresh();
 	opacity_commit_schedule(OPACITY_COMMIT_DELAY_MS);
-	return TRUE;
-}
-
-static gboolean opacity_retry(gpointer u) {
-	(void)u;
-	if (processing_script_refuses(_("Changing the opacity")))
-		flis_gui_update_from_idle();
-	else if (!opacity_preview(opacity_wanted.id, opacity_wanted.is_group, opacity_wanted.value))
-		return G_SOURCE_CONTINUE;
-	opacity_wanted.source = 0;
-	return G_SOURCE_REMOVE;
 }
 
 static void on_opacity_changed(GtkAdjustment *adj, gpointer u) {
@@ -5436,33 +5525,37 @@ static void on_opacity_changed(GtkAdjustment *adj, gpointer u) {
 	if (!g_panel || g_panel->refreshing) return;
 	/* Before the layer shows the new value.  Told once while the slider is held. */
 	static gboolean told = FALSE;
+	const double percent = gtk_adjustment_get_value(adj);
+	/* GTK calls this again after a value was put back here */
+	if (percent == g_panel->opacity_shown) return;
 	if (processing_is_reserved_for_python()) {
 		if (!told)
 			processing_script_refuses(_("Changing the opacity"));
 		told = opacity_scale_pressed;
-		flis_gui_update_from_idle();
+		show_opacity(g_panel->opacity_shown);
 		return;
 	}
 	told = FALSE;
+	if (flis_stack_reader_trylock()) {
+		flis_stack_reader_unlock();
+	} else if (!own_edit_runs()) {
+		show_opacity(g_panel->opacity_shown);
+		tell_busy(_("Cannot change the opacity while an operation is in progress"));
+		return;
+	}
+	g_panel->opacity_shown = percent;
+	const gfloat v = (gfloat)(percent / 100.0);
 	if (g_panel->selected_kind == FLIS_SEL_MULTI) {
 		/* No live preview across a multi-selection — the value is applied
 		 * to every selected layer when the edit settles. */
 		opacity_multi_pending = TRUE;
+		opacity_edit.last = v;
 		opacity_commit_schedule(OPACITY_COMMIT_DELAY_MS);
 		return;
 	}
 	if (g_panel->selected_item_id == 0) return;
 	const gboolean is_group = (g_panel->selected_kind == FLIS_ROW_KIND_GROUP);
-	const gint id = g_panel->selected_item_id;
-	const gfloat v = (gfloat)(gtk_adjustment_get_value(adj) / 100.0);
-
-	if (!opacity_wanted.source && opacity_preview(id, is_group, v))
-		return;
-	opacity_wanted.id = id;
-	opacity_wanted.is_group = is_group;
-	opacity_wanted.value = v;
-	if (!opacity_wanted.source)
-		opacity_wanted.source = g_timeout_add(50, opacity_retry, NULL);
+	opacity_preview(g_panel->selected_item_id, is_group, v);
 }
 
 static void on_tint_check_toggled(GtkCheckButton *btn, gpointer u) {
