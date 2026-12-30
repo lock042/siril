@@ -7545,6 +7545,15 @@ int flis_layer_remove_recorded(flis_layer_t *layer) {
 }
 
 static flis_layer_t *duplicate_and_record(const flis_layer_t *src, gboolean linked) {
+    gint ins_item = 0;
+    if (linked && nde_history_insert_point_target(&ins_item) && (src->item_id == ins_item ||
+            (src->lmask_item_id && src->lmask_item_id == ins_item) ||
+            (src->pmask_item_id && src->pmask_item_id == ins_item))) {
+        /* it would be linked to the layer with all its steps, which is not what it shows now */
+        siril_log_error(_("A linked duplicate of this layer cannot be made while a step is being "
+                          "inserted into its edit history: finish or cancel the insertion first\n"));
+        return NULL;
+    }
     flis_layer_t *dup = flis_layer_duplicate(src);
     if (!dup)
         return NULL;
