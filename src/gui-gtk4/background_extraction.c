@@ -307,9 +307,7 @@ static void bkg_on_computed(void) {
 		return;
 	}
 	bkg_view_correction = get_correction_type();
-	g_rw_lock_reader_lock(&gfit->rwlock);
 	gfit_modified_update_gui();
-	g_rw_lock_reader_unlock(&gfit->rwlock);
 	gtk_widget_set_sensitive(bkg_ok_button, TRUE);
 	if (bkg_view_box)
 		gtk_widget_set_sensitive(bkg_view_box, TRUE);

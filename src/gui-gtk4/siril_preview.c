@@ -41,6 +41,7 @@
 #include "gui-gtk4/siril_preview.h"
 #include "gui-gtk4/utils.h"
 #include "gui-gtk4/wavelets.h"
+#include "io/image_format_flis.h"
 #include "io/image_format_fits.h"
 #include "io/single_image.h"
 
@@ -257,33 +258,36 @@ void siril_preview_drop_limits(void) {
 }
 
 /* TRUE if gfit is still the image of the backup, or the one without the
- * unrecorded results */
+ * unrecorded results; FALSE if it cannot be read now because of an operation, which
+ * may change it */
 static gboolean gfit_is_unchanged(gboolean from_base) {
 	gboolean same = FALSE;
-	g_rw_lock_reader_lock(&gfit->rwlock);
+	fits *fit = gfit_reader_trylock();
+	if (!fit)
+		return FALSE;
 	g_mutex_lock(&backup_mutex);
 	const fits *other = from_base ? recorded_image() : &preview_gfit_backup;
 	if (!other) {
 		g_mutex_unlock(&backup_mutex);
-		g_rw_lock_reader_unlock(&gfit->rwlock);
+		gfit_reader_unlock(fit);
 		return FALSE;
 	}
-	const size_t n = gfit->naxes[0] * gfit->naxes[1] * gfit->naxes[2];
-	if (other->rx == gfit->rx && other->ry == gfit->ry && other->naxes[2] == gfit->naxes[2]
-			&& other->type == gfit->type) {
-		if (gfit->type == DATA_FLOAT)
-			same = other->fdata && gfit->fdata && !memcmp(other->fdata, gfit->fdata, n * sizeof(float));
+	const size_t n = fit->naxes[0] * fit->naxes[1] * fit->naxes[2];
+	if (other->rx == fit->rx && other->ry == fit->ry && other->naxes[2] == fit->naxes[2]
+			&& other->type == fit->type) {
+		if (fit->type == DATA_FLOAT)
+			same = other->fdata && fit->fdata && !memcmp(other->fdata, fit->fdata, n * sizeof(float));
 		else
-			same = other->data && gfit->data && !memcmp(other->data, gfit->data, n * sizeof(WORD));
+			same = other->data && fit->data && !memcmp(other->data, fit->data, n * sizeof(WORD));
 	}
 	if (same && !from_base) {
-		const mask_t *a = other->mask, *b = gfit->mask;
-		same = !a == !b && other->mask_active == gfit->mask_active
+		const mask_t *a = other->mask, *b = fit->mask;
+		same = !a == !b && other->mask_active == fit->mask_active
 			&& (!a || (a->bitpix == b->bitpix && a->data && b->data
-			&& !memcmp(a->data, b->data, gfit->naxes[0] * gfit->naxes[1] * (a->bitpix >> 3))));
+			&& !memcmp(a->data, b->data, fit->naxes[0] * fit->naxes[1] * (a->bitpix >> 3))));
 	}
 	g_mutex_unlock(&backup_mutex);
-	g_rw_lock_reader_unlock(&gfit->rwlock);
+	gfit_reader_unlock(fit);
 	return same;
 }
 
@@ -563,7 +567,9 @@ static void clear_backup_icc() {
 }
 
 void copy_gfit_to_backup() {
-	guint64 gfit_size = (guint64) gfit->rx * gfit->ry * gfit->naxes[2] * (gfit->type == DATA_FLOAT ? sizeof(float) : sizeof(WORD));
+	/* the active layer can become another one meanwhile */
+	fits *fit = g_atomic_pointer_get(&gfit);
+	guint64 gfit_size = (guint64) fit->rx * fit->ry * fit->naxes[2] * (fit->type == DATA_FLOAT ? sizeof(float) : sizeof(WORD));
 	if (!preview_is_active && (get_available_memory() < (gfit_size * 2))) {
 		siril_log_warning(_("Warning: insufficient memory available to create a preview.\n"));
 		return;
@@ -571,21 +577,21 @@ void copy_gfit_to_backup() {
 	// We need the backup to have the mask state copied to it, because image operations start from the backup if a preview is active
 	/* A job may be running on gfit: generic_image_worker swaps its buffers under
 	 * the writer lock, then frees the old ones.  Callers must not hold the lock. */
-	g_rw_lock_reader_lock(&gfit->rwlock);
+	g_rw_lock_reader_lock(&fit->rwlock);
 	g_mutex_lock(&backup_mutex);
-	if (copyfits(gfit, &preview_gfit_backup, CP_ALLOC | CP_COPYA | CP_COPYMASK | CP_FORMAT, -1)) {
+	if (copyfits(fit, &preview_gfit_backup, CP_ALLOC | CP_COPYA | CP_COPYMASK | CP_FORMAT, -1)) {
 		g_mutex_unlock(&backup_mutex);
-		g_rw_lock_reader_unlock(&gfit->rwlock);
+		g_rw_lock_reader_unlock(&fit->rwlock);
 		siril_log_debug("Image copy error in previews\n");
 		return;
 	}
-	copy_fits_metadata(gfit, &preview_gfit_backup);
-	preview_backup_owner = gfit;
+	copy_fits_metadata(fit, &preview_gfit_backup);
+	preview_backup_owner = fit;
 	preview_is_active = TRUE;
 	preview_diff = PREVIEW_DIFF_NONE;   /* gfit == backup by construction */
 	g_atomic_int_set(&backup_is_stale, 0);
 	g_mutex_unlock(&backup_mutex);
-	g_rw_lock_reader_unlock(&gfit->rwlock);
+	g_rw_lock_reader_unlock(&fit->rwlock);
 	if (!com.script)
 		copy_gfit_icc_to_backup();
 }

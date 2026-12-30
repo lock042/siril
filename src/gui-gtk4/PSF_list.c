@@ -682,7 +682,24 @@ void clear_psf_list_display(void) {
 struct star_update_s {
 	psf_star **stars;
 	gboolean update_GUI;
+	gboolean wait;
 };
+
+/* Fill the list of the window from com.stars.  An operation can be working on the
+ * image, which is needed for the units: again soon then. */
+static gboolean fill_stars_list_now(gpointer p) {
+	(void)p;
+	if (!gfit)
+		return G_SOURCE_REMOVE;
+	fits *fit = gfit_reader_trylock();
+	if (!fit)
+		return G_SOURCE_CONTINUE;
+	g_rw_lock_reader_lock(&com.stars_lock);
+	fill_stars_list(fit, com.stars);
+	g_rw_lock_reader_unlock(&com.stars_lock);
+	gfit_reader_unlock(fit);
+	return G_SOURCE_REMOVE;
+}
 
 static gboolean update_stars_idle(gpointer p) {
 	struct star_update_s *args = (struct star_update_s *)p;
@@ -691,11 +708,16 @@ static gboolean update_stars_idle(gpointer p) {
 	com.stars = args->stars;
 	g_rw_lock_writer_unlock(&com.stars_lock);
 	if (args->update_GUI && !com.headless) {
-		g_rw_lock_reader_lock(&gfit->rwlock);
-		g_rw_lock_reader_lock(&com.stars_lock);
-		fill_stars_list(gfit, com.stars);
-		g_rw_lock_reader_unlock(&com.stars_lock);
-		g_rw_lock_reader_unlock(&gfit->rwlock);
+		if (args->wait) {	/* who waits for it uses the stars next */
+			fits *fit = g_atomic_pointer_get(&gfit);
+			g_rw_lock_reader_lock(&fit->rwlock);
+			g_rw_lock_reader_lock(&com.stars_lock);
+			fill_stars_list(fit, com.stars);
+			g_rw_lock_reader_unlock(&com.stars_lock);
+			g_rw_lock_reader_unlock(&fit->rwlock);
+		} else if (fill_stars_list_now(NULL) == G_SOURCE_CONTINUE) {
+			g_timeout_add(50, fill_stars_list_now, NULL);
+		}
 	}
 	redraw(REDRAW_OVERLAY);
 	free(args);
@@ -710,6 +732,7 @@ void update_star_list(psf_star **new_stars, gboolean update_PSF_list, gboolean w
 	struct star_update_s *args = calloc(1, sizeof(struct star_update_s));
 	args->stars = new_stars;
 	args->update_GUI = update_PSF_list;
+	args->wait = wait_for_update;
 	if (!com.headless) {
 		if (wait_for_update)
 			execute_idle_and_wait_for_it(update_stars_idle, args);

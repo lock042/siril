@@ -44,6 +44,7 @@
 #include "gui-gtk4/progress_and_log.h"
 #include "gui-gtk4/siril_preview.h"
 #include "gui-gtk4/utils.h"
+#include "io/image_format_flis.h"
 #include "io/image_format_fits.h"
 #include "io/sequence.h"
 #include "io/single_image.h"
@@ -1307,6 +1308,14 @@ static void clear_display_histogram() {
 	}
 }
 
+static void curves_free_original(void) {
+	if (original_fit_copy) {
+		clearfits(original_fit_copy);
+		free(original_fit_copy);
+		original_fit_copy = NULL;
+	}
+}
+
 /* The image to go back to, with all that an undo state has of it */
 static void curves_keep_original(void) {
 	if (original_fit_copy)
@@ -1363,11 +1372,7 @@ static void curves_close(gboolean update_image_if_needed, gboolean revert_icc_pr
 
 	// Clean up stage stack
 	free_stage_stack();
-	if (original_fit_copy) {
-		clearfits(original_fit_copy);
-		free(original_fit_copy);
-		original_fit_copy = NULL;
-	}
+	curves_free_original();
 
 	/* Ownership of the display histograms transfers to com.layers_hist[];
 	 * take histogram_mutex so no reader sees a half-swapped array.  Released
@@ -1672,6 +1677,33 @@ static void curves_take_reference() {
 	update_stage_buttons();
 }
 
+/* The image could not be read because an operation is working on it: the function
+ * is called again soon.  What the dialog keeps of the image from before is not
+ * used any more until then. */
+static guint retry_source = 0;
+static gboolean retry_is_reset = FALSE;
+
+static gboolean curves_retry(gpointer p) {
+	(void)p;
+	const gboolean reset = retry_is_reset;
+	retry_source = 0;
+	retry_is_reset = FALSE;
+	if (reset)
+		curves_reset_after_undo();
+	else
+		curves_active_layer_changed();
+	return G_SOURCE_REMOVE;
+}
+
+static void curves_retry_later(gboolean reset) {
+	free_stage_stack();
+	curves_free_original();
+	update_stage_buttons();
+	retry_is_reset |= reset;
+	if (!retry_source)
+		retry_source = g_timeout_add(100, curves_retry, NULL);
+}
+
 static void curves_set_channels_sensitive() {
 	// Mono image: only the master curve is meaningful
 	gboolean is_rgb = stats_fit()->naxes[2] == 3;
@@ -1691,9 +1723,13 @@ void curves_active_layer_changed(void) {
 	if (!curves_started || curves_amend_mode || curves_applying)
 		return;
 	preview_is_complete = FALSE;
-	g_rw_lock_reader_lock(&gfit->rwlock);
 	if (stage_stack)
 		siril_log_warning(_("The image or the active layer changed: the curve stages that were not applied yet have been removed.\n"));
+	fits *fit = gfit_reader_trylock();
+	if (!fit) {
+		curves_retry_later(FALSE);
+		return;
+	}
 	curves_take_reference();
 	stats_on_roi = roi_stats_source(&roi_stats_cache) == &roi_stats_cache;
 	g_mutex_lock(&com.histogram_mutex);
@@ -1708,9 +1744,10 @@ void curves_active_layer_changed(void) {
 		hist_input[i] = NULL;
 	}
 	refresh_hist_input_from_fit();
-	g_rw_lock_reader_unlock(&gfit->rwlock);
+	const gboolean is_rgb = fit->naxes[2] == 3;
+	gfit_reader_unlock(fit);
 	curves_set_channels_sensitive();
-	if (gfit->naxes[2] != 3 && current_channel != CHAN_RGB_K)
+	if (!is_rgb && current_channel != CHAN_RGB_K)
 		gtk_toggle_button_set_active(curves_chan_rgb_radio, TRUE);
 	update_display_histogram_from_curve();
 	gtk_widget_queue_draw(curves_drawingarea);
@@ -1728,7 +1765,11 @@ void curves_reset_after_undo() {
 
 	stats_on_roi = FALSE;
 	copy_gfit_to_backup();
-	g_rw_lock_reader_lock(&gfit->rwlock);
+	fits *fit = gfit_reader_trylock();
+	if (!fit) {
+		curves_retry_later(TRUE);
+		return;
+	}
 
 	curves_take_reference();
 	if (original_icc)
@@ -1746,7 +1787,7 @@ void curves_reset_after_undo() {
 		curves_compute_special_histograms();
 	}
 
-	g_rw_lock_reader_unlock(&gfit->rwlock);
+	gfit_reader_unlock(fit);
 
 	init_all_curves_and_reset_channel();
 	switch_channel_view(CHAN_RGB_K);
@@ -2053,7 +2094,7 @@ void on_curves_apply_button_clicked(GtkButton *button, gpointer user_data) {
 			curves_applied();
 			// Full commit: reset stage stack and let curves_startup() save the new original
 			free_stage_stack();
-			if (original_fit_copy) { clearfits(original_fit_copy); free(original_fit_copy); original_fit_copy = NULL; }
+			curves_free_original();
 			curves_startup();
 			reset_cursors_and_values(FALSE);
 			update_stage_buttons();

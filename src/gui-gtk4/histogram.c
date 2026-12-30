@@ -1134,18 +1134,28 @@ void update_gfit_histogram_if_needed() {
 /* Called when gfit has become another layer or was changed: the histograms, the
  * HSL buffers and the preview of the dialog are those of the image it was
  * before, which may not exist any more. */
+static guint retry_source = 0;
+
+static gboolean histogram_retry(gpointer p) {
+	(void)p;
+	retry_source = 0;
+	histogram_active_layer_changed();
+	return G_SOURCE_REMOVE;
+}
+
 void histogram_active_layer_changed(void) {
 	if (!started || histo_amend_mode)
 		return;
 	preview_is_complete = FALSE;
-	if (gfit->naxes[2] != 3 && _payne_colourstretchmodel == COL_SAT) {
-		GObject *combo = G_OBJECT(lookup_widget("combo_payne_colour_stretch_model"));
-		_payne_colourstretchmodel = COL_INDEP;
-		g_signal_handlers_block_matched(combo, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, on_payne_colour_stretch_model_changed, NULL);
-		gtk_drop_down_set_selected(GTK_DROP_DOWN(combo), COL_INDEP);
-		g_signal_handlers_unblock_matched(combo, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, on_payne_colour_stretch_model_changed, NULL);
+	fits *fit = gfit_reader_trylock();
+	if (!fit) {	/* an operation is working on it: again soon */
+		if (!retry_source)
+			retry_source = g_timeout_add(100, histogram_retry, NULL);
+		return;
 	}
-	g_rw_lock_reader_lock(&gfit->rwlock);
+	const gboolean no_saturation = fit->naxes[2] != 3 && _payne_colourstretchmodel == COL_SAT;
+	if (no_saturation)
+		_payne_colourstretchmodel = COL_INDEP;
 	stats_on_roi = roi_stats_source(&roi_stats_cache) == &roi_stats_cache;
 	g_mutex_lock(&com.histogram_mutex);
 	invalidate_gfit_histogram();
@@ -1155,7 +1165,13 @@ void histogram_active_layer_changed(void) {
 	if (_payne_colourstretchmodel == COL_SAT)
 		setup_hsl();
 	take_hist_backup();
-	g_rw_lock_reader_unlock(&gfit->rwlock);
+	gfit_reader_unlock(fit);
+	if (no_saturation) {
+		GObject *combo = G_OBJECT(lookup_widget("combo_payne_colour_stretch_model"));
+		g_signal_handlers_block_matched(combo, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, on_payne_colour_stretch_model_changed, NULL);
+		gtk_drop_down_set_selected(GTK_DROP_DOWN(combo), COL_INDEP);
+		g_signal_handlers_unblock_matched(combo, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, on_payne_colour_stretch_model_changed, NULL);
+	}
 	if (invocation == GHT_STRETCH)
 		updateGHTcontrols();
 	update_histo_mtf();
