@@ -294,6 +294,12 @@ siril-1.5.0
 * A command that makes or changes a processing mask can be undone, as in the window
 * The step that made a processing mask can be deleted from the edit history: the steps that used the mask are calculated again without it
 * Flattening an image in the layers panel is refused while an operation is running or a script has the image
+* Another layer cannot be selected while an operation is running or a dialog of an image operation is open, in the layers panel or with `flis_active_layer`: the operation could work on the wrong layer. Layers cannot be added, duplicated, removed or merged beside such a dialog either
+* Fixed operations ending on another layer, or without a step in the edit history or an undo state, when another layer was selected while they ran
+* The commands `new` and `flis_promote` are refused while an operation is running
+* Fixed Siril hanging when the window was used while a script or a Python command ran: for example star detection, plate solving, setting a region of interest or Apply without a preview
+* Fixed the wavelets dialog that could not be closed any more after the decomposition had failed
+* The window can be used while an image is plate solved
 
 **Improvements**
 * Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster
