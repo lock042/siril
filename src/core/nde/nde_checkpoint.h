@@ -135,10 +135,6 @@ void nde_checkpoint_baseline_adopt(const nde_state *src, gint item_id);
 struct nde_snap;
 void nde_checkpoint_baseline_replace(struct nde_snap *s, gint item_id);
 
-/** The same by a copy of @src, which has just been taken from the document.  A
- *  stored state with the same pixels, as that of an undo entry, is shared. */
-void nde_checkpoint_baseline_replace_by(const nde_state *src, gint item_id);
-
 /** What an edit is going to replace a baseline by: stored already, or in memory. */
 typedef struct {
 	struct nde_snap *snap;

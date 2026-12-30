@@ -102,13 +102,14 @@ gint nde_trial_copy(const nde_trial *t, guint i);
 nde_trial *nde_trial_of_undo(GPtrArray *after, gchar **err);
 /** When it is done: copy what the source is now into the duplicates.  No step is
  *  replayed.  FALSE, and nothing is changed, if that is not enough because one
- *  has own steps now: then nde_trial_prepare() and the rest are needed. */
+ *  has own steps now: then nde_trial_prepare() and the rest are needed.  One
+ *  that there is no space for stays as it is and is separated, with a message. */
 gboolean nde_trial_follow_source(nde_trial *t);
 /** Do either of these, on the conductor if steps have to be replayed: the caller,
  *  which may be the main thread, does not wait for it.  Takes @t, may be NULL. */
 void nde_follow_undo(nde_trial *t);
 /** If it fails, the undo is done already. */
-void nde_trial_separate_copies(const nde_trial *t);
+void nde_trial_separate_copies(nde_trial *t);
 
 /** The images with steps whose mask is another one now. */
 guint nde_trial_stale_items(const nde_trial *t, gint **items);

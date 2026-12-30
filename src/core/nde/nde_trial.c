@@ -944,9 +944,27 @@ static layermask_t *lmask_copied(const layermask_t *from) {
 	return m;
 }
 
+/* What a duplicate gets from its source, all made before anything of it changes */
+struct parts {
+	nde_state   *pixels;
+	nde_snap    *start;      /* its new baseline, if it has one */
+	layermask_t *lmask;
+	mask_t      *mask;
+	gboolean     new_lmask, new_mask;    /* they change; without a mask, it goes */
+};
+
+static void parts_free(struct parts *p) {
+	nde_state_free(p->pixels);
+	nde_snap_unref(p->start);
+	layermask_free(p->lmask);
+	if (p->mask)
+		free_mask(p->mask);
+	memset(p, 0, sizeof(*p));
+}
+
 /* The pixels of the layer @src for @copy, which has no steps of its own now */
-static gboolean copy_pixels(const flis_layer_t *src, const struct remade *copy) {
-	nde_state *state = nde_state_new(calloc(1, sizeof(fits)));
+static gboolean copy_pixels(const flis_layer_t *src, const struct remade *copy, struct parts *p) {
+	nde_state *state = p->pixels = nde_state_new(calloc(1, sizeof(fits)));
 	if (!state)
 		return FALSE;
 	g_rw_lock_reader_lock(&src->fit->rwlock);
@@ -954,42 +972,62 @@ static gboolean copy_pixels(const flis_layer_t *src, const struct remade *copy) 
 	if (!ret)
 		copy_fits_metadata(src->fit, state->pix);
 	g_rw_lock_reader_unlock(&src->fit->rwlock);
-	if (ret) {
-		nde_state_free(state);
+	if (ret)
 		return FALSE;
-	}
 	/* where the duplicate is: only the geometry of its source moves it */
 	const flis_layer_t *lay = flis_layer_get_by_id(copy->item_id);
 	state->has_pos = TRUE;
 	state->pos_x = copy->geometry ? src->position_x : lay->position_x;
 	state->pos_y = copy->geometry ? src->position_y : lay->position_y;
 	/* for the steps that redo brings back */
-	if (nde_checkpoint_baseline_exists(copy->item_id))
-		nde_checkpoint_baseline_replace_by(state, copy->item_id);
-	nde_snapstore_invalidate_from(copy->item_id, 0);
-	return nde_commit_result(copy->item_id, state);
+	if (!nde_checkpoint_baseline_exists(copy->item_id))
+		return TRUE;
+	p->start = nde_snap_create_shared(state, NDE_SNAP_PIN);
+	if (!p->start)
+		return FALSE;
+	nde_snap_set_keywords_known(p->start);
+	return TRUE;
 }
 
-static void copy_masks(nde_trial *t, guint i) {
+/* Make all that the duplicate of the step number @i needs; @copy is NULL if only
+ * its masks change.  FALSE if there is no space for one of these. */
+static gboolean make_parts(nde_trial *t, guint i, const struct remade *copy, struct parts *p) {
 	const nde_record *rec = record_at(&t->after, i);
+	const flis_layer_t *lay = flis_layer_get_by_id(rec->target_item_id);
+	const flis_layer_t *src = flis_layer_get_by_id(nde_duplicate_source(rec)->item_id);
+	p->new_lmask = mask_changes(t, i, lay, TRUE);
+	p->new_mask = mask_changes(t, i, lay, FALSE);
+	if (copy && !copy_pixels(src, copy, p))
+		return FALSE;
+	if (p->new_lmask && src->lmask && !(p->lmask = lmask_copied(src->lmask)))
+		return FALSE;
+	return !p->new_mask || !src->fit->mask || (p->mask = mask_copied(src->fit));
+}
+
+/* Put them in place: nothing here can fail */
+static void install_parts(const nde_record *rec, struct parts *p) {
 	flis_layer_t *lay = flis_layer_get_by_id(rec->target_item_id);
 	const flis_layer_t *src = flis_layer_get_by_id(nde_duplicate_source(rec)->item_id);
-	if (mask_changes(t, i, lay, TRUE)) {
-		layermask_t *m = lmask_copied(src->lmask);
+	if (p->start)
+		nde_checkpoint_baseline_replace(g_steal_pointer(&p->start), lay->item_id);
+	if (p->pixels) {
+		nde_snapstore_invalidate_from(lay->item_id, 0);
+		nde_commit_result(lay->item_id, g_steal_pointer(&p->pixels));
+	}
+	if (p->new_lmask) {
 		flis_stack_writer_lock();
 		layermask_t *old = lay->lmask;
-		lay->lmask = m;
-		lay->lmask_item_id = m ? nde_duplicate_mask_item(rec, TRUE) : 0;
+		lay->lmask = g_steal_pointer(&p->lmask);
+		lay->lmask_item_id = lay->lmask ? nde_duplicate_mask_item(rec, TRUE) : 0;
 		flis_stack_writer_unlock();
 		layermask_free_deferred(old);
 	}
-	if (mask_changes(t, i, lay, FALSE)) {
-		mask_t *m = mask_copied(src->fit);
+	if (p->new_mask) {
 		const gboolean quiesced = nde_commit_lock(lay->fit);
 		mask_t *old = lay->fit->mask;
-		lay->fit->mask = m;
-		lay->fit->mask_active = m && src->fit->mask_active;
-		lay->pmask_item_id = m ? nde_duplicate_mask_item(rec, FALSE) : 0;
+		lay->fit->mask = g_steal_pointer(&p->mask);
+		lay->fit->mask_active = lay->fit->mask && src->fit->mask_active;
+		lay->pmask_item_id = lay->fit->mask ? nde_duplicate_mask_item(rec, FALSE) : 0;
 		nde_commit_unlock(lay->fit, quiesced);
 		if (old)
 			free_mask(old);
@@ -997,42 +1035,70 @@ static void copy_masks(nde_trial *t, guint i) {
 	}
 }
 
+/* Does the duplicate made by the step number @i change?  *@copy is set if its
+ * pixels do. */
+static gboolean copy_changes(nde_trial *t, guint i, const struct remade **copy) {
+	const nde_record *rec = record_at(&t->after, i);
+	*copy = NULL;
+	if (!nde_duplicate_source(rec))
+		return FALSE;
+	for (guint k = 0; k < t->copies->len && !*copy; k++)
+		if (copy_at(t, k)->record_id == rec->record_id)
+			*copy = copy_at(t, k);
+	const flis_layer_t *lay = flis_layer_get_by_id(rec->target_item_id);
+	return *copy || (layer_fit(lay) && (mask_changes(t, i, lay, TRUE) || mask_changes(t, i, lay, FALSE)));
+}
+
+/* The duplicate @item_id stays as it is.  So do its own duplicates, and what
+ * these start from is still true: @kept has the items for which that is so. */
+static void keep_separate(gint item_id, GHashTable *kept) {
+	const flis_layer_t *lay = flis_layer_get_by_id(item_id);
+	g_hash_table_add(kept, GINT_TO_POINTER(item_id));
+	nde_duplicate_unlink(item_id);
+	siril_log_warning(_("The linked duplicate '%s' could not follow its source: it stays as it is, and is separate now\n"),
+	                  lay && lay->layer_name ? lay->layer_name : "?");
+}
+
+/* Is the source of the duplicate made by @rec one of @kept? Then it is, too. */
+static gboolean source_is_kept(const nde_record *rec, GHashTable *kept) {
+	if (!g_hash_table_contains(kept, GINT_TO_POINTER(nde_duplicate_source(rec)->item_id)))
+		return FALSE;
+	g_hash_table_add(kept, GINT_TO_POINTER(rec->target_item_id));
+	return TRUE;
+}
+
 gboolean nde_trial_follow_source(nde_trial *t) {
-	for (guint pass = 0; pass < 2; pass++) {
-		guint k = 0;
-		for (guint i = 0; i < t->after.log->len; i++) {
-			const nde_record *rec = record_at(&t->after, i);
-			if (!nde_duplicate_source(rec))
-				continue;
-			const struct remade *copy = k < t->copies->len && copy_at(t, k)->record_id == rec->record_id ?
-					copy_at(t, k++) : NULL;
-			const flis_layer_t *lay = flis_layer_get_by_id(rec->target_item_id);
-			if (!copy && (!layer_fit(lay) || (!mask_changes(t, i, lay, TRUE) && !mask_changes(t, i, lay, FALSE))))
-				continue;
-			if (!pass) {
-				if (!is_like_source(t, i))
-					return FALSE;
-				continue;
-			}
-			current = t;
-			const flis_layer_t *src = flis_layer_get_by_id(nde_duplicate_source(rec)->item_id);
-			if (copy && !copy_pixels(src, copy))
-				siril_log_error(_("There is not enough memory to make the linked duplicate '%s' again\n"),
-				                lay->layer_name ? lay->layer_name : "?");
-			copy_masks(t, i);
-		}
+	const struct remade *copy;
+	for (guint i = 0; i < t->after.log->len; i++)
+		if (copy_changes(t, i, &copy) && !is_like_source(t, i))
+			return FALSE;
+	current = t;
+	GHashTable *kept = g_hash_table_new(g_direct_hash, g_direct_equal);
+	for (guint i = 0; i < t->after.log->len; i++) {
+		const nde_record *rec = record_at(&t->after, i);
+		if (!copy_changes(t, i, &copy) || source_is_kept(rec, kept))
+			continue;
+		struct parts parts = { 0 };
+		if (make_parts(t, i, copy, &parts))
+			install_parts(rec, &parts);
+		else
+			keep_separate(rec->target_item_id, kept);
+		parts_free(&parts);
 	}
+	g_hash_table_destroy(kept);
 	gui_iface.flis_invalidate_composite();
 	return TRUE;
 }
 
-void nde_trial_separate_copies(const nde_trial *t) {
-	for (guint i = 0; i < t->copies->len; i++) {
-		const flis_layer_t *lay = flis_layer_get_by_id(copy_at(t, i)->item_id);
-		nde_duplicate_unlink(copy_at(t, i)->item_id);
-		siril_log_warning(_("The linked duplicate '%s' could not follow its source: it stays as it is, and is separate now\n"),
-		                  lay && lay->layer_name ? lay->layer_name : "?");
+void nde_trial_separate_copies(nde_trial *t) {
+	const struct remade *copy;
+	GHashTable *kept = g_hash_table_new(g_direct_hash, g_direct_equal);
+	for (guint i = 0; i < t->after.log->len; i++) {
+		const nde_record *rec = record_at(&t->after, i);
+		if (copy_changes(t, i, &copy) && !source_is_kept(rec, kept))
+			keep_separate(rec->target_item_id, kept);
 	}
+	g_hash_table_destroy(kept);
 }
 
 void nde_trial_update_chain(const nde_trial *t, nde_chain *chain) {

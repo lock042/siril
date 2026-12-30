@@ -399,16 +399,6 @@ void nde_checkpoint_baseline_replace(nde_snap *s, gint item_id) {
 	nde_snap_unref(old);
 }
 
-void nde_checkpoint_baseline_replace_by(const nde_state *src, gint item_id) {
-	nde_snap *s = nde_snap_create_shared(src, NDE_SNAP_PIN);
-	if (!s) {
-		baseline_failed(item_id);
-		return;
-	}
-	nde_snap_set_keywords_known(s);
-	nde_checkpoint_baseline_replace(s, item_id);
-}
-
 void nde_checkpoint_baseline_adopt(const nde_state *src, gint item_id) {
 	if (!src || !src->pix)
 		return;
