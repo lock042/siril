@@ -92,9 +92,10 @@ Test(flis_panel_functions, names_fit_in_the_file) {
 	char name[FLIS_NAME_MAX + 2];
 	memset(name, 'x', sizeof name);
 	name[FLIS_NAME_MAX + 1] = '\0';
-	cr_expect_neq(flis_layer_set_name(a, name), 0);
 	cr_expect_neq(flis_layer_set_name(a, ""), 0);
 	cr_expect_str_eq(a->layer_name, "a");
+	cr_expect_eq(flis_layer_set_name(a, name), 0);
+	cr_expect_eq(strlen(a->layer_name), FLIS_NAME_MAX, "cut to what the file holds");
 	name[FLIS_NAME_MAX] = '\0';
 	cr_expect_eq(flis_layer_set_name(a, name), 0);
 	flis_layer_t *b = flis_layer_duplicate_recorded(a);

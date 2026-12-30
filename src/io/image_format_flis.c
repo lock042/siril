@@ -5672,17 +5672,14 @@ gboolean flis_name_refused(const gchar *name) {
         siril_log_error(_("The name of a layer or group must not be empty\n"));
         return TRUE;
     }
-    if (strlen(name) > FLIS_NAME_MAX) {
-        siril_log_error(_("The name '%s' is too long: a FLIS file holds %d bytes\n"), name, FLIS_NAME_MAX);
-        return TRUE;
-    }
     return FALSE;
 }
 
 int flis_group_set_name(flis_group_t *group, const gchar *name) {
     if (!group || flis_name_refused(name)) return 1;
+    gchar *stored = given_name(name);
     g_free(group->name);
-    group->name = g_strdup(name);
+    group->name = stored;
     flis_group_touch_modified(group);
     return 0;
 }
@@ -7484,8 +7481,9 @@ int flis_layer_set_visible(flis_layer_t *layer, gboolean visible) {
 int flis_layer_set_name(flis_layer_t *layer, const gchar *name) {
     if (!layer || flis_name_refused(name)) return 1;
     if (flis_lock_refuses_op(layer, _("Renaming a layer"))) return 1;
+    gchar *stored = given_name(name);
     g_free(layer->layer_name);
-    layer->layer_name = g_strdup(name);
+    layer->layer_name = stored;
     flis_layer_touch_modified(layer);
     return 0;
 }
