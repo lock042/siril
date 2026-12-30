@@ -274,6 +274,7 @@ class _Command(IntEnum):
     OPEN_DIALOG = 92
     DECLARE_REPLAYABLE = 93
     RECORD_REPLAY_ARGS = 94
+    GET_PIXELDATA_CHECKSUM = 95
     ERROR = 0xFF
 
 @unique

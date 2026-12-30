@@ -13,6 +13,7 @@
 #include "core/icc_profile.h"
 #include "core/masks.h"
 #include "core/OS_utils.h"
+#include "core/pixel_hash.h"
 #include "core/proto.h"
 #include "core/settings.h"
 #include "core/siril.h"
@@ -3998,6 +3999,22 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			nde_script_scope_record_args(args ? args : "");
 			g_free(args);
 			success = send_response(conn, STATUS_OK, NULL, 0);
+			break;
+		}
+
+		case CMD_GET_PIXELDATA_CHECKSUM: {
+			guint64 value;
+			g_rw_lock_reader_lock(&gfit->rwlock);
+			gboolean ok = fits_pixel_hash(gfit, &value);
+			g_rw_lock_reader_unlock(&gfit->rwlock);
+			if (ok) {
+				char text[17];
+				g_snprintf(text, sizeof(text), "%016" G_GINT64_MODIFIER "x", value);
+				success = send_response(conn, STATUS_OK, text, 16);
+			} else {
+				const char* error_msg = _("Failed to calculate the checksum: no image loaded");
+				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
+			}
 			break;
 		}
 

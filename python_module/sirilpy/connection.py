@@ -1843,6 +1843,52 @@ class SirilInterface:
                 except Exception:
                     pass
 
+    def get_image_pixeldata_checksum(self) -> str:
+        """
+        Get a checksum of the pixel data of the image currently loaded in Siril,
+        that is of what get_image_pixeldata() would return. The same pixels always
+        have the same checksum, so a script that has released image_lock() can find
+        out whether anything else has changed the image since, without keeping a
+        copy of it. The checksum is calculated in Siril (XXH64 of the pixel values,
+        the dimensions and the data type) and no pixel data is transferred.
+
+        It can be used inside and outside of image_lock(). To rely on the
+        result when changing the image, call it inside the image_lock() that
+        the image is changed in.
+
+        Added in sirilpy 1.1.17: use check_module_version(">=1.1.17") if your script
+        needs it.
+
+        Example:
+            .. code-block:: python
+
+                with siril.image_lock():
+                    pixels = siril.get_image_pixeldata()
+                    checksum = siril.get_image_pixeldata_checksum()
+                result = long_calculation(pixels)
+                with siril.image_lock():
+                    if siril.get_image_pixeldata_checksum() == checksum:
+                        siril.undo_save_state("My script")
+                        siril.set_image_pixeldata(result)
+                    else:
+                        siril.log("The image has changed, please start again")
+
+        Returns:
+            str: The checksum, 16 lower-case hexadecimal digits
+
+        Raises:
+            SirilError: If no image is currently loaded, or if any other error
+                        occurred (the same as get_image_pixeldata())
+        """
+        try:
+            # A large image takes a while, and another operation may be changing it
+            response = self._request_data(_Command.GET_PIXELDATA_CHECKSUM, timeout=None)
+        except SirilError as e:
+            raise SirilError(_("Error in get_image_pixeldata_checksum(): {}").format(e)) from e
+        if response is None or len(response) != 16:
+            raise SirilError(_("Error in get_image_pixeldata_checksum(): invalid response"))
+        return response.decode('ascii')
+
     def get_seq_frame_pixeldata(self, frame: int, shape: Optional[List[int]] = None,
                                 preview: Optional[bool] = False, linked: Optional[bool] = False) -> Optional[np.ndarray]:
 
