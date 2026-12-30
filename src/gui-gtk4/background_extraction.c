@@ -515,12 +515,12 @@ static void bkg_prefill_from_amend(void) {
 	gtk_drop_down_set_selected(bkg_interp_combo, p->interpolation_method);
 	gtk_notebook_set_current_page(bkg_notebook, p->interpolation_method);
 	gtk_drop_down_set_selected(bkg_poly_order_combo, p->degree);
-	gtk_spin_button_set_value(bkg_smoothing_spin, p->smoothing);
+	nde_editor_set_value(bkg_smoothing_spin, p->smoothing);
 	gtk_drop_down_set_selected(bkg_correction_combo, p->correction);
 	siril_toggle_set_active(GTK_WIDGET(bkg_dither_btn), p->dither);
 	/* display-only (insensitive) fields */
-	gtk_spin_button_set_value(bkg_nb_samples_spin, p->nb_of_samples);
-	gtk_range_set_value(bkg_tolerance_scale, p->tolerance);
+	nde_editor_set_value(bkg_nb_samples_spin, p->nb_of_samples);
+	nde_editor_set_value(bkg_tolerance_scale, p->tolerance);
 	if (p->destroy_fn)
 		p->destroy_fn(p);
 	else

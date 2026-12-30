@@ -86,10 +86,10 @@ static void cosme_prefill_from_amend(void) {
 	siril_toggle_set_active(GTK_WIDGET(cosme_check_cold), cold_on);
 	siril_toggle_set_active(GTK_WIDGET(cosme_check_hot), hot_on);
 	if (cold_on)
-		gtk_spin_button_set_value(cosme_sigma_cold, p->sigma[0]);
+		nde_editor_set_value(cosme_sigma_cold, p->sigma[0]);
 	if (hot_on)
-		gtk_spin_button_set_value(cosme_sigma_hot, p->sigma[1]);
-	gtk_adjustment_set_value(adjCosmeAmount, p->amount);
+		nde_editor_set_value(cosme_sigma_hot, p->sigma[1]);
+	nde_editor_set_value(adjCosmeAmount, p->amount);
 	siril_toggle_set_active(GTK_WIDGET(cosme_cfa), p->is_cfa);
 	gtk_widget_set_sensitive(cosme_apply_btn, cold_on || hot_on);
 	if (p->destroy_fn)

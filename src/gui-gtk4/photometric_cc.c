@@ -39,6 +39,7 @@
 #include "gui-gtk4/flis_gui.h"
 #include "gui-gtk4/image_interactions.h"
 #include "gui-gtk4/message_dialog.h"
+#include "gui-gtk4/nde_editors.h"
 #include "gui-gtk4/photometric_cc.h"
 #include "gui-gtk4/progress_and_log.h"
 #include "gui-gtk4/siril_plot.h"
@@ -758,18 +759,16 @@ static void pcc_prefill_from(const struct photometric_cc_data *d) {
 		for (int i = 0; i < 4; i++) {
 			GtkAdjustment *a = GTK_ADJUSTMENT(gtk_builder_get_object(gui.builder, adj[i]));
 			/* it can be in a part of the layer that is outside the canvas */
-			gtk_adjustment_set_lower(a, MIN(gtk_adjustment_get_lower(a), vals[i]));
-			gtk_adjustment_set_upper(a, MAX(gtk_adjustment_get_upper(a), vals[i]));
-			gtk_adjustment_set_value(a, vals[i]);
+			nde_editor_set_value(a, vals[i]);
 		}
 	}
 	siril_toggle_set_active(lookup_widget("S_PCC_Mag_Limit"),
 	                        d->mag_mode != LIMIT_MAG_ABSOLUTE);
 	if (d->mag_mode == LIMIT_MAG_ABSOLUTE)
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("GtkSpinPCC_Mag_Limit")),
+		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("GtkSpinPCC_Mag_Limit")),
 		                          d->magnitude_arg);
-	gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("bg_tol_lower")), 0.0 - d->t0);
-	gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("bg_tol_upper")), d->t1);
+	nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("bg_tol_lower")), 0.0 - d->t0);
+	nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("bg_tol_upper")), d->t1);
 	if (!d->spcc)
 		return;
 	gtk_switch_set_active(GTK_SWITCH(lookup_widget("spcc_sensor_switch")),
@@ -790,20 +789,20 @@ static void pcc_prefill_from(const struct photometric_cc_data *d) {
 			                           (guint)combos[i].sel);
 	}
 	siril_toggle_set_active(lookup_widget("spcc_atmos_corr"), d->atmos_corr);
-	gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spcc_height")),
+	nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spcc_height")),
 	                          d->atmos_obs_height);
-	gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spcc_pressure")),
+	nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spcc_pressure")),
 	                          d->atmos_pressure);
 	siril_toggle_set_active(lookup_widget("spcc_pressure_is_slp"),
 	                        d->atmos_pressure_is_slp);
 	siril_toggle_set_active(lookup_widget("spcc_toggle_nb"), d->nb_mode);
 	if (d->nb_mode) {
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spcc_nb_r_wl")), d->nb_center[RLAYER]);
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spcc_nb_g_wl")), d->nb_center[GLAYER]);
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spcc_nb_b_wl")), d->nb_center[BLAYER]);
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spcc_nb_r_bw")), d->nb_bandwidth[RLAYER]);
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spcc_nb_g_bw")), d->nb_bandwidth[GLAYER]);
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spcc_nb_b_bw")), d->nb_bandwidth[BLAYER]);
+		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spcc_nb_r_wl")), d->nb_center[RLAYER]);
+		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spcc_nb_g_wl")), d->nb_center[GLAYER]);
+		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spcc_nb_b_wl")), d->nb_center[BLAYER]);
+		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spcc_nb_r_bw")), d->nb_bandwidth[RLAYER]);
+		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spcc_nb_g_bw")), d->nb_bandwidth[GLAYER]);
+		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spcc_nb_b_bw")), d->nb_bandwidth[BLAYER]);
 	}
 }
 
@@ -855,6 +854,13 @@ static void pcc_amend_apply(gboolean spcc) {
 		memcpy(pa->eff_kw, old->eff_kw, sizeof(pa->eff_kw));
 		memcpy(pa->eff_bg, old->eff_bg, sizeof(pa->eff_bg));
 		pa->have_fallback = old->have_fallback || old->have_effective;
+		/* the preferences of then, which the dialog does not show */
+		pa->have_settings = old->have_settings;
+		pa->star_conf = old->star_conf;
+		pa->aperture_factor = old->aperture_factor;
+		pa->minval = old->minval;
+		pa->maxval = old->maxval;
+		pa->cmf = old->cmf;
 		if (old->destroy_fn)
 			old->destroy_fn(old);
 	}

@@ -244,8 +244,8 @@ static void asinh_prefill_from_amend(void) {
 	if (!p)
 		return;
 	siril_toggle_set_active(GTK_WIDGET(asinh_toggle_rgb), p->human_luminance);
-	gtk_spin_button_set_value(asinh_spin_stretch, p->beta);
-	gtk_spin_button_set_value(asinh_spin_black, p->offset);
+	nde_editor_set_value(asinh_spin_stretch, p->beta);
+	nde_editor_set_value(asinh_spin_black, p->offset);
 	gtk_drop_down_set_selected(asinh_clipmode_combo, p->clip_mode);
 	if (p->destroy_fn)
 		p->destroy_fn(p);

@@ -66,8 +66,8 @@ static gboolean satu_show_preview;
 static gboolean satu_previewed = FALSE;
 
 /* Reverse of satu_set_hues_from_types(): map a recorded (h_min,h_max) degree
- * range back to the hue-type combo index.  Falls back to Global (6) for any
- * range that does not match a preset (e.g. a script-set custom range). */
+ * range back to the hue-type combo index, -1 for any range that does not match a
+ * preset (e.g. a script-set custom range). */
 static int satu_hue_type_from_hues(double h_min, double h_max) {
 	for (int t = 0; t <= 6; t++) {
 		saturation_params probe = { 0 };
@@ -75,7 +75,7 @@ static int satu_hue_type_from_hues(double h_min, double h_max) {
 		if (probe.h_min == h_min && probe.h_max == h_max)
 			return t;
 	}
-	return 6;
+	return -1;
 }
 
 /* Fill the widgets/statics from the amended record's current parameters
@@ -89,8 +89,8 @@ static void satu_prefill_from_amend(void) {
 	background_factor = p->background_factor;
 	satu_hue_type = satu_hue_type_from_hues(p->h_min, p->h_max);
 	gtk_drop_down_set_selected(satu_combo, satu_hue_type);
-	gtk_range_set_value(satu_scale, satu_amount);
-	gtk_range_set_value(satu_scale_bkg, background_factor);
+	nde_editor_set_value(satu_scale, satu_amount);
+	nde_editor_set_value(satu_scale_bkg, background_factor);
 	free(p);   /* saturation_params is a plain POD, no destructor slot */
 }
 
@@ -180,6 +180,14 @@ static void satu_amend_ready(gboolean ok, gpointer user) {
 }
 
 gboolean satu_open_amend(gint64 record_id) {
+	/* a range of hues that is not in the list: edit it as text */
+	gchar *text = nde_editor_params_of(record_id);
+	saturation_params *p = op_desc_saturation.deserialize(text, op_desc_saturation.version);
+	const gboolean listed = !p || satu_hue_type_from_hues(p->h_min, p->h_max) >= 0;
+	free(p);
+	g_free(text);
+	if (!listed)
+		return FALSE;
 	/* The dialog opens from the ready callback, once the pre-record state
 	 * has been synthesized and installed. */
 	nde_amend_preview_start(record_id, satu_amend_ready, NULL);

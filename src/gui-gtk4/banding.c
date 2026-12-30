@@ -76,8 +76,8 @@ static void banding_prefill_from_amend(void) {
 	                                                    nde_amend_preview_op_version());
 	if (!p)
 		return;
-	gtk_range_set_value(banding_scale_amount, p->amount);
-	gtk_range_set_value(banding_scale_ksigma, p->sigma);
+	nde_editor_set_value(banding_scale_amount, p->amount);
+	nde_editor_set_value(banding_scale_ksigma, p->sigma);
 	siril_toggle_set_active(GTK_WIDGET(banding_protect_highlights), p->protect_highlights);
 	siril_toggle_set_active(GTK_WIDGET(banding_vertical), p->vertical);
 	/* mirror the highlight-protect sensitivity wiring */

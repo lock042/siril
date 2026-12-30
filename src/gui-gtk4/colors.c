@@ -843,7 +843,7 @@ static void ccm_prefill_from_amend(void) {
 	if (!spin_ccm_power)
 		spin_ccm_power = GTK_SPIN_BUTTON(gtk_builder_get_object(gui.builder, "spin_ccm_power"));
 	update_ccm_matrix(p->matrix);
-	gtk_spin_button_set_value(spin_ccm_power, p->power);
+	nde_editor_set_value(spin_ccm_power, p->power);
 	if (p->destroy_fn)
 		p->destroy_fn(p);
 	else

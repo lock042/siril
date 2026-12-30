@@ -104,9 +104,9 @@ static void denoise_prefill_from_amend(void) {
 	                                                    nde_amend_preview_op_version());
 	if (!p)
 		return;
-	gtk_spin_button_set_value(spin_denoise_modulation, p->modulation);
-	gtk_spin_button_set_value(spin_rho, p->rho);
-	gtk_spin_button_set_value(spin_sos_iters, p->sos > 1 ? p->sos : 1);
+	nde_editor_set_value(spin_denoise_modulation, p->modulation);
+	nde_editor_set_value(spin_rho, p->rho);
+	nde_editor_set_value(spin_sos_iters, p->sos > 1 ? p->sos : 1);
 	siril_toggle_set_active(GTK_WIDGET(check_denoise_cosmetic), p->do_cosme);
 	siril_toggle_set_active(GTK_WIDGET(check_denoise_suppress_artefacts), p->suppress_artefacts);
 	if (p->do_anscombe)
@@ -404,6 +404,13 @@ void on_denoise_apply_clicked(GtkButton *button, gpointer user_data) {
 		if (applied.modulation == 0.f) {
 			siril_log_message(_("Modulation is zero: doing nothing.\n"));
 			return;
+		}
+		/* not in the dialog: the threads that cut the image into tiles */
+		struct denoise_args *recorded = op_desc_denoise.deserialize(nde_amend_preview_params(),
+				nde_amend_preview_op_version());
+		if (recorded) {
+			applied.tiles = recorded->tiles;
+			recorded->destroy_fn(recorded);
 		}
 		gchar *blob = op_desc_denoise.serialize(&applied);
 		denoise_amend_exit(TRUE, blob);

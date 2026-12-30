@@ -71,4 +71,13 @@ gboolean nde_editor_open(const gchar *op_id, gint64 record_id);
 void nde_amend_note_update(GtkWidget *note, gboolean amend_mode,
                            const struct op_descriptor *op);
 
+/* Show a recorded value in a GtkSpinButton, GtkRange or GtkAdjustment.  Commands
+ * allow more than some dialogs do: the range is made wider until the dialog is
+ * closed, instead of changing the value. */
+void nde_editor_set_value(gpointer widget, double value);
+void nde_editor_restore_ranges(void);
+
+/* A copy of the parameters of a record, for an editor that cannot show them all */
+gchar *nde_editor_params_of(gint64 record_id);
+
 #endif /* SRC_GUI_NDE_EDITORS_H_ */

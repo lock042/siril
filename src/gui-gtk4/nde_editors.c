@@ -19,6 +19,7 @@
  */
 
 #include "algos/background_extraction.h"
+#include "core/nde/nde_history.h"
 #include "core/nde/nde_replay.h"
 #include "core/op_descriptor.h"
 #include "core/siril.h"
@@ -39,6 +40,7 @@
 #include "gui-gtk4/rgradient.h"
 #include "gui-gtk4/saturation.h"
 #include "gui-gtk4/scnr.h"
+#include "gui-gtk4/siril_preview.h"
 
 /* Returns TRUE when the editor takes the record (even if entering amend
  * mode is then refused — the core logs why); FALSE vetoes it, sending the
@@ -103,6 +105,55 @@ gboolean nde_editor_open(const gchar *op_id, gint64 record_id) {
 		return editors[i].open(record_id);
 	}
 	return FALSE;
+}
+
+typedef struct {
+	GtkAdjustment *adjustment;
+	double lower, upper;
+} widened_range;
+static GSList *widened = NULL;
+
+void nde_editor_set_value(gpointer widget, double value) {
+	GtkAdjustment *a = GTK_IS_ADJUSTMENT(widget) ? GTK_ADJUSTMENT(widget) :
+		GTK_IS_RANGE(widget) ? gtk_range_get_adjustment(GTK_RANGE(widget)) :
+		gtk_spin_button_get_adjustment(GTK_SPIN_BUTTON(widget));
+	const double lower = gtk_adjustment_get_lower(a), upper = gtk_adjustment_get_upper(a);
+	if (value < lower || value > upper) {
+		widened_range *w = g_new(widened_range, 1);
+		*w = (widened_range){ a, lower, upper };
+		widened = g_slist_prepend(widened, w);
+		gtk_adjustment_set_lower(a, MIN(lower, value));
+		gtk_adjustment_set_upper(a, MAX(upper, value));
+	}
+	gtk_adjustment_set_value(a, value);
+}
+
+void nde_editor_restore_ranges(void) {
+	if (!widened)
+		return;
+	set_notify_block(TRUE);	/* no preview if this changes a value */
+	for (GSList *l = widened; l; l = l->next) {
+		widened_range *w = l->data;
+		gtk_adjustment_set_lower(w->adjustment, w->lower);
+		gtk_adjustment_set_upper(w->adjustment, w->upper);
+		gtk_adjustment_set_value(w->adjustment, CLAMP(gtk_adjustment_get_value(w->adjustment), w->lower, w->upper));
+	}
+	set_notify_block(FALSE);
+	g_slist_free_full(widened, g_free);
+	widened = NULL;
+}
+
+gchar *nde_editor_params_of(gint64 record_id) {
+	gchar *params = NULL;
+	GPtrArray *snap = nde_history_snapshot(NULL);
+	for (guint i = 0; snap && i < snap->len; i++) {
+		const nde_record *rec = g_ptr_array_index(snap, i);
+		if (rec->record_id == record_id)
+			params = g_strdup(rec->params);
+	}
+	if (snap)
+		g_ptr_array_unref(snap);
+	return params;
 }
 
 /* ---- the amend banner ---------------------------------------------------

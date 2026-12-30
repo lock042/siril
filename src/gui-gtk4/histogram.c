@@ -995,12 +995,12 @@ static void histo_prefill_from_amend(void) {
 		if (toggles[1]) siril_toggle_set_active(GTK_WIDGET(toggles[1]), do_channel[1]);
 		if (toggles[2]) siril_toggle_set_active(GTK_WIDGET(toggles[2]), do_channel[2]);
 		/* this widget holds ln(1 + D), see on_spin_ghtD_value_changed() */
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtD")), log1pf(p->D));
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtB")), _B);
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtSP")), _SP);
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtLP")), _LP);
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtHP")), _HP);
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtBP")), _BP);
+		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtD")), log1pf(p->D));
+		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtB")), _B);
+		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtSP")), _SP);
+		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtLP")), _LP);
+		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtHP")), _HP);
+		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtBP")), _BP);
 		gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("combo_payneTyp")), _stretchtype);
 		gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("combo_payne_colour_stretch_model")), _payne_colourstretchmodel);
 		gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("histo_clip_mode")), _clip_mode);
