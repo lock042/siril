@@ -2447,11 +2447,20 @@ int seqpsf(sequence *seq, int layer, gboolean for_registration,
 int seqpsf_with_rings(sequence *seq, int layer, gboolean for_registration,
 		gboolean init_from_center, gboolean regall, framing_mode framing,
 		gboolean run_in_thread, gboolean no_GUI, double inner, double outer) {
+	return seqpsf_in_area(seq, layer, &com.selection, for_registration, init_from_center,
+			regall, framing, run_in_thread, no_GUI, inner, outer);
+}
+
+/* same as seqpsf_with_rings() with the area around the star given instead of
+ * taken from the selection */
+int seqpsf_in_area(sequence *seq, int layer, const rectangle *area, gboolean for_registration,
+		gboolean init_from_center, gboolean regall, framing_mode framing,
+		gboolean run_in_thread, gboolean no_GUI, double inner, double outer) {
 
 	if (framing == REGISTERED_FRAME && !layer_has_usable_registration(seq, layer))
 		framing = ORIGINAL_FRAME;
 
-	if (com.selection.w <= 0 || com.selection.h <= 0){
+	if (area->w <= 0 || area->h <= 0) {
 		siril_log_message(_("Select an area first\n"));
 		return 1;
 	}
@@ -2470,7 +2479,7 @@ int seqpsf_with_rings(sequence *seq, int layer, gboolean for_registration,
 	spsfargs->outer = outer;
 
 	args->partial_image = TRUE;
-	memcpy(&args->area, &com.selection, sizeof(rectangle));
+	args->area = *area;
 	if (framing == REGISTERED_FRAME) {
 		if (seq->reference_image < 0 || seq->reference_image >= seq->number) seq->reference_image = sequence_find_refimage(seq);
 		if (guess_transform_from_H(seq->regparam[layer][seq->reference_image].H) == NULL_TRANSFORMATION) {
