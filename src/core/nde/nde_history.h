@@ -814,6 +814,15 @@ gchar *nde_file_sha256(const char *path, gint64 *size_out);
 gchar *nde_operand_resolve(const char *params, gchar **err);
 
 /**
+ * The same path in a FLIS file: only the name when the file is in the folder of
+ * @flis, so that the folder can be moved and its name isn't passed on, else the
+ * full path.  In memory it is always the full path.  _from_file() takes @params
+ * over.  Both return what the caller frees, or NULL for NULL.
+ */
+gchar *nde_operand_to_file(const char *params, const char *flis);
+gchar *nde_operand_from_file(gchar *params, const char *flis);
+
+/**
  * Pin an external file operand (Convention 1): writes operand_path plus, when
  * the file can be hashed, operand_sha256 and operand_size.  A NULL @path is
  * written as the empty string, which is how deserialize spells "no operand

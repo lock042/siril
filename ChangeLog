@@ -246,6 +246,7 @@ siril-1.5.0
 * Fixed the HISTORY of the FITS header still naming mirrors and changes of the ICC profile after they were undone, or naming them twice
 * Fixed a possible crash when the statistics of an image were deleted by one operation while the display used them
 * Changed the Hue, Saturation, Color and Luminosity blend modes to the definitions of the W3C when layers are merged, flattened or exported, as they are displayed. Merges with these modes in the history of existing files give another result when they are repeated
+* Files used by history steps (image arithmetic, guide images, bad pixel lists, masks from files) which are in the folder of the FLIS file are saved with their name only, no longer with the names of the folders
 
 **Improvements**
 * Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster
