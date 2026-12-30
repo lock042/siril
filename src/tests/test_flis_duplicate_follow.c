@@ -277,6 +277,22 @@ Test(flis_duplicate_follow, undo_with_a_step_of_a_script) {
 	cr_expect_gt(nde_duplicate_linked_to(copy), 0, "it is not linked any more");
 }
 
+/* With a window the caller must not wait: it is the main thread */
+Test(flis_duplicate_follow, undo_with_a_step_of_a_script_does_not_wait) {
+	make("", "fmul 0.9");
+	struct seen wanted = look();
+	make("fmul 0.5", "!fmul 0.9");
+	cr_assert(undos());
+	com.headless = FALSE;
+	cr_expect_eq(undo_display_data(UNDO), 0);
+	for (int i = 0; i < 10000 && processing_is_reserved_for_replay(); i++)
+		g_usleep(1000);
+	com.headless = TRUE;
+	struct seen is = look();
+	expect_same(&is, &wanted, "undone");
+	cr_expect_gt(nde_duplicate_linked_to(copy), 0, "it is not linked any more");
+}
+
 Test(flis_duplicate_follow, undo_is_refused_if_the_duplicate_is_locked) {
 	make("fmul 0.5", "");
 	run("flis_active_layer $S");
