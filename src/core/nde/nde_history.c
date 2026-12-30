@@ -479,6 +479,7 @@ gint64 nde_history_append(nde_record *rec) {
 	rec->record_id = h->next_record_id++;
 	gint64 id = rec->record_id;
 	if (insert_at >= 0) {
+		truncate_dead_locked(h, dropped);
 		/* A new step supersedes anything undone at this point, exactly as an
 		 * ordinary append discards the dead tail. */
 		for (guint i = 0; i < h->ins_stash->len; i++) {
@@ -490,9 +491,6 @@ gint64 nde_history_append(nde_record *rec) {
 		h->live_count++;
 		g_array_append_val(h->ins_ids, id);
 	} else {
-		/* Ordinary append.  While the point is armed there is no dead tail
-		 * to truncate (it went when the point was armed) — the call is a
-		 * cheap no-op then. */
 		truncate_dead_locked(h, dropped);
 		g_ptr_array_add(h->records, rec);
 		h->live_count = h->records->len;
@@ -760,15 +758,21 @@ guint nde_history_take_back(gint64 first, gint64 last, gint64 next_id,
 	static guint last_taken;
 	if (!com.uniq)
 		return 0;
-	if (nde_history_insert_point()) {
-		nde_history_on_undo(first);
-		return 0;
-	}
 	g_mutex_lock(&nde_mutex);
 	nde_generation++;
 	nde_history *h = com.uniq->nde_history;
 	guint n = 0;
-	if (h) {
+	if (h && h->ins_before) {
+		/* an inserted step waits for its redo elsewhere, another one, of a mask or
+		 * the canvas, at the end as usual; the steps after the point stay */
+		gboolean inserted = FALSE;
+		for (guint i = 0; i < h->ins_ids->len && !inserted; i++)
+			inserted = g_array_index(h->ins_ids, gint64, i) == first;
+		if (inserted)
+			insert_on_undo_locked(h, first);
+		else
+			n = take_back(h, first, last, G_MAXINT64, reverted, data, ++last_taken);
+	} else if (h) {
 		last_taken++;
 		n = take_back(h, first, last, next_id, reverted, data, last_taken);
 	}
