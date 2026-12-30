@@ -706,6 +706,14 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_flis_bytes_history', test_flis_bytes_history_exec, suite: 'flis', args: ['-j2'], timeout: 240)
 
+     test_flis_bytes_operand_exec = executable('test_flis_bytes_operand',
+                                'test_flis_bytes_operand.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_flis_bytes_operand', test_flis_bytes_operand_exec, suite: 'flis', args: ['-j2'], timeout: 240)
+
      test_flis_duplicate_history_exec = executable('test_flis_duplicate_history',
                                 'test_flis_duplicate_history.c',
                                 dependencies : [siril_dep, criterion_dep],
