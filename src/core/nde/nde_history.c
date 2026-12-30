@@ -885,6 +885,24 @@ gboolean nde_history_item_is_pinned(gint item_id) {
 	return pinned;
 }
 
+gboolean nde_history_needs_layer(gint item_id, gint lmask, gint pmask) {
+	gboolean needed = FALSE;
+	g_mutex_lock(&nde_mutex);
+	const nde_history *h = com.uniq ? com.uniq->nde_history : NULL;
+	for (guint i = 0; !needed && h && i < h->records->len; i++) {
+		const nde_record *rec = g_ptr_array_index(h->records, i);
+		const gint target = rec->target_item_id;
+		if (nde_joint_is_op(rec->op_id)) {
+			needed = nde_record_writes_item(rec, item_id);
+		} else if (target != item_id && (!target || (target != lmask && target != pmask)) &&
+				!nde_duplicate_source(rec)) {
+			needed = nde_record_input_by_item(rec, item_id) != NULL;
+		}
+	}
+	g_mutex_unlock(&nde_mutex);
+	return needed;
+}
+
 guint nde_history_forget_item(gint item_id) {
 	if (!com.uniq)
 		return 0;

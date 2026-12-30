@@ -297,6 +297,11 @@ void nde_history_mask_pin_coords(GHashTable *record_ids, GHashTable *baseline_it
  *  input.  "Has this mask ever been used?" is exactly this question. */
 gboolean nde_history_item_is_pinned(gint item_id);
 
+/** Does a step of another image, also an undone one, need what the history has of the
+ *  layer @item_id, with the masks @lmask and @pmask (0: none): layers matched or aligned
+ *  with it, or a mask made from it? */
+gboolean nde_history_needs_layer(gint item_id, gint lmask, gint pmask);
+
 /**
  * Remove every record targeting @item_id from the log outright — live and
  * dead — and release their output checkpoints and pool states.  Returns the

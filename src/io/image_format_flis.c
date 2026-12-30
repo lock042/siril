@@ -6957,8 +6957,9 @@ int flis_layer_remove(flis_layer_t *layer) {
 
     siril_log_message(_("FLIS: removed layer '%s'\n"),
                       layer->layer_name ? layer->layer_name : "?");
-    /* NDE baseline (phase 2): drop the removed layer's baseline checkpoint. */
-    nde_checkpoint_drop(layer->item_id);
+    /* What its history starts from goes, too, unless other layers need it */
+    if (!nde_history_needs_layer(layer->item_id, layer->lmask_item_id, layer->pmask_item_id))
+        nde_checkpoint_drop(layer->item_id);
     nde_duplicate_source_gone(layer->item_id);
     flis_undo_purge_layer(layer->item_id);
     flis_layer_free(layer);

@@ -325,6 +325,11 @@ static gboolean delete_retained_mask(gint64 record_id, gint mask_item, gchar **e
 	return TRUE;
 }
 
+/* A removed layer whose history other layers still need: it has no pixels to change */
+static gboolean is_removed(gint item_id) {
+	return item_id >= 0 && flis_item_lookup(item_id, NULL) == FLIS_ITEM_NONE && !nde_item_is_retained_input(item_id);
+}
+
 /* The steps of other images that ran through a mask which is another one now
  * (nde_trial.h): recompute these images, and what uses them.  @done was already
  * recomputed. */
@@ -333,7 +338,7 @@ static void cascade_stale_masks(nde_trial *t, gint done) {
 	const guint n = nde_trial_stale_items(t, &items);
 	guint redone = 0;
 	for (guint i = 0; i < n; i++) {
-		if (items[i] == done)
+		if (items[i] == done || is_removed(items[i]))
 			continue;
 		/* A consumer that was itself composited away has no pixels of its own
 		 * to write; what shows the change is whatever consumed IT. */
@@ -504,6 +509,8 @@ static void cascade_joint_targets(GArray *targets) {
 		gint p = g_array_index(targets, gint, i);
 		/* Everything cached for the participant may embody the old factor. */
 		nde_snapstore_invalidate_from(p, 0);
+		if (is_removed(p))
+			continue;
 		if (nde_item_is_retained_input(p)) {
 			cascade_composite_consumers(p);
 			redone++;
