@@ -80,6 +80,7 @@ static void wait_end(void) {
 	waiting_for_thread();
 	while (processing_is_job_active())
 		g_usleep(300);
+	run_idles();
 	g_usleep(2000);
 }
 

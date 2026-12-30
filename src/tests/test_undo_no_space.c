@@ -80,6 +80,7 @@ static int step(int dir) {
 	int r = undo_display_data(dir);
 	while (processing_is_job_active())
 		g_usleep(300);
+	run_idles();
 	return r;
 }
 

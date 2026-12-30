@@ -577,6 +577,7 @@ static void opaque_step(void) {
 	cr_assert_eq(GPOINTER_TO_INT(waiting_for_thread()), 0);
 	while (processing_is_job_active())
 		g_usleep(300);
+	run_idles();
 }
 
 static void expect_refused(const char *line, const char *why) {

@@ -129,6 +129,7 @@ static gboolean carry_out(const char *text) {
 		waiting_for_thread();
 		while (processing_is_reserved_for_replay() || processing_is_job_active())
 			g_usleep(300);
+		run_idles();
 	} else {
 		com.script = script;
 		r = do_and_wait(line + script);

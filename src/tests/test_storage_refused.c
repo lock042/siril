@@ -73,6 +73,7 @@ static int opaque_step(void) {
 	int r = GPOINTER_TO_INT(waiting_for_thread());
 	while (processing_is_job_active())
 		g_usleep(300);
+	run_idles();
 	return r;
 }
 

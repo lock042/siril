@@ -109,6 +109,7 @@ static gboolean act(const char *what, const char *op) {
 	}
 	while (processing_is_reserved_for_replay() || processing_is_job_active())
 		g_usleep(300);
+	run_idles();
 	armed = FALSE;
 	g_free(line);
 	return done;

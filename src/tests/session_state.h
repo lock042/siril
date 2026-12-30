@@ -28,6 +28,7 @@ static inline int do_and_wait(const char *line) {
 	int r = do_command(line);
 	while (processing_is_reserved_for_replay() || processing_is_job_active())
 		g_usleep(300);
+	run_idles();
 	return r;
 }
 #undef DO

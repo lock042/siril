@@ -374,6 +374,7 @@ static void writes_then_command(gboolean drawn) {
 	waiting_for_thread();
 	while (processing_is_job_active())
 		g_usleep(300);
+	run_idles();
 	as(NULL);
 	tells(&A, "k=0.5");
 	nde_script_end(&A);

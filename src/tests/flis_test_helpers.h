@@ -28,6 +28,7 @@
 #include <glib.h>
 #include <glib/gstdio.h>
 
+#include "core/processing_thread.h"
 #include "core/nde/nde_checkpoint.h"
 #include "core/siril.h"
 #include "core/undo.h"
@@ -145,6 +146,19 @@ static inline flis_layer_t *flis_test_add_layer(fits *f, const char *name) {
  * BGRA8/float-RGB results. */
 static inline gboolean flis_test_approx_eq(float a, float b, float eps) {
 	return fabsf(a - b) <= eps;
+}
+
+/* What the main loop does after a job, which ends with it: until then no other layer
+ * can be selected.  The job adds its last function just after it stops to count as
+ * active.  If the image stays in use for another reason, this gives up soon. */
+static inline void run_idles(void) {
+	const gint64 end = g_get_monotonic_time() + G_USEC_PER_SEC / 5;
+	do {
+		while (g_main_context_iteration(NULL, FALSE)) ;
+		if (!processing_is_used_by_another())
+			return;
+		g_usleep(100);
+	} while (g_get_monotonic_time() < end);
 }
 
 #endif /* FLIS_TEST_HELPERS_H */

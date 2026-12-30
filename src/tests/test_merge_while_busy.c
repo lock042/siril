@@ -77,6 +77,7 @@ static void end_slow_step(void) {
 	waiting_for_thread();
 	while (processing_is_job_active())
 		g_usleep(300);
+	run_idles();
 }
 
 static gpointer let_it_end(gpointer unused) {

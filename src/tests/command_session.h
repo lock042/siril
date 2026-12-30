@@ -92,6 +92,7 @@ static inline int do_command(const char *line) {
 	gpointer job = waiting_for_thread();
 	while (processing_is_job_active())	/* outside of scripts nobody waits */
 		g_usleep(300);
+	run_idles();
 	return r ? r : GPOINTER_TO_INT(job);
 }
 

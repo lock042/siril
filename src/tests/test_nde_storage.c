@@ -144,6 +144,7 @@ static void wait_for_job(void) {
 	waiting_for_thread();
 	while (processing_is_job_active() || processing_is_reserved_for_replay())
 		g_usleep(200);
+	run_idles();
 	waiting_for_thread();
 }
 
