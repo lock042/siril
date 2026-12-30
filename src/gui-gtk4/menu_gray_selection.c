@@ -25,6 +25,7 @@
 #include "gui-gtk4/image_display.h"
 #include "gui-gtk4/image_interactions.h"
 #include "gui-gtk4/utils.h"
+#include "io/image_format_flis.h"
 
 static void set_selection_ratio(double ratio) {
 	gui.ratio = ratio;
@@ -42,7 +43,7 @@ void on_menuitem_selection_free_toggled(GtkCheckButton *menuitem, gpointer user_
 
 void on_menuitem_selection_preserve_toggled(GtkCheckButton *menuitem, gpointer user_data) {
 	if (siril_toggle_get_active(GTK_WIDGET(GTK_CHECK_BUTTON(menuitem)))) {
-		set_selection_ratio((double)gfit->rx / (double)gfit->ry);
+		set_selection_ratio((double)flis_canvas_rx() / (double)flis_canvas_ry());
 	}
 }
 
@@ -91,15 +92,16 @@ void on_menuitem_selection_9_16_toggled(GtkCheckButton *menuitem, gpointer user_
 void on_menuitem_selection_all_activate(GtkWidget *menuitem, gpointer user_data) {
 	com.selection.x = 0;
 	com.selection.y = 0;
-	com.selection.w = gfit->rx;
-	com.selection.h = gfit->ry;
+	com.selection.w = flis_canvas_rx();
+	com.selection.h = flis_canvas_ry();
+	const double ratio = (double)com.selection.w / (double)com.selection.h;
 	// "Select All" need to reset any enforced ratio that would not match the ratio of the image
 	// 1. it's nice to NOT enforce a ratio when the user just want to select the whole image
 	// 2. it's nice to keep the enforced ratio if it does match the image
-	if (gui.ratio != ((double)gfit->rx / (double)gfit->ry)) {
+	if (gui.ratio != ratio) {
 		set_selection_ratio(0.0);
 	} else {
-		set_selection_ratio((double)gfit->rx / (double)gfit->ry); // triggers the new_selection() callbacks etc.
+		set_selection_ratio(ratio); // triggers the new_selection() callbacks etc.
 	}
 }
 

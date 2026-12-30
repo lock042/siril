@@ -3026,25 +3026,32 @@ int readjxl(const char* name, fits *fit) {
 	free(pixels);
 	cmsHPROFILE internal = cmsOpenProfileFromMem(internal_icc_profile, internal_icc_profile_length);
 	cmsHPROFILE original = cmsOpenProfileFromMem(icc_profile, icc_profile_length);
-	if (icc_fit_is_load_target(fit)) {
-		if (internal && original) {
-			/* Attach the internal profile then convert to original.  The
-			 * accessor pipeline routes the state to com.uniq (gfit) or to
-			 * the ICC staging area (pending threaded-open fits), and
-			 * siril_colorspace_transform resolves its source profile the
-			 * same way, so the pixel conversion runs on both paths. */
-			icc_profile_attach_from_load(fit, copyICCProfile(internal));
-			gchar* orig_desc = siril_color_profile_get_description(original);
-			gchar* int_desc = siril_color_profile_get_description(internal);
-			siril_log_debug("Transforming from %s to %s\n", int_desc, orig_desc);
-			g_free(orig_desc);
-			g_free(int_desc);
-			siril_colorspace_transform(fit, original);
-			icc_profile_attach_from_load(fit, copyICCProfile(original));
-		} else if (internal) {
-			icc_profile_attach_from_load(fit, copyICCProfile(internal));
-		}
+	/* The decoder gives the pixels of a lossy file in the internal profile:
+	 * they have to be converted for every destination, also for one that does
+	 * not keep the profile, such as a frame of a sequence. */
+	struct icc_own_profile own_icc;
+	gboolean keeps_profile = icc_fit_is_load_target(fit);
+	if (!keeps_profile)
+		icc_own_profile_begin(&own_icc, fit);
+	if (internal && original) {
+		/* Attach the internal profile then convert to original.  The
+		 * accessor pipeline routes the state to com.uniq (gfit), to
+		 * the ICC staging area (pending threaded-open fits) or to
+		 * own_icc, and siril_colorspace_transform resolves its source
+		 * profile the same way, so the pixel conversion runs on all paths. */
+		icc_profile_attach_from_load(fit, copyICCProfile(internal));
+		gchar* orig_desc = siril_color_profile_get_description(original);
+		gchar* int_desc = siril_color_profile_get_description(internal);
+		siril_log_debug("Transforming from %s to %s\n", int_desc, orig_desc);
+		g_free(orig_desc);
+		g_free(int_desc);
+		siril_colorspace_transform(fit, original);
+		icc_profile_attach_from_load(fit, copyICCProfile(original));
+	} else if (internal) {
+		icc_profile_attach_from_load(fit, copyICCProfile(internal));
 	}
+	if (!keeps_profile)
+		icc_own_profile_end(&own_icc);
 	if (original) cmsCloseProfile(original);
 	if (internal) cmsCloseProfile(internal);
 	free(icc_profile);

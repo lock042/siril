@@ -2850,6 +2850,14 @@ gpointer generic_mask_worker(gpointer p) {
 			args->retval = 1;
 			goto the_end;
 		}
+		if (pre_target->locked) {
+			siril_log_error(_("%s: cannot create a layer mask for '%s' — the layer "
+			                  "is locked.  No mask was created.\n"),
+			                args->description ? args->description : _("Mask operation"),
+			                pre_target->layer_name ? pre_target->layer_name : "?");
+			args->retval = 1;
+			goto the_end;
+		}
 	}
 
 	// Set default max_threads if not specified

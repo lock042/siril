@@ -14,6 +14,7 @@ struct extract_channels_data {
 	char *channel[3];
 	channel_extract_type type;
 	const char* str_type;
+	cmsHPROFILE profile;	// of the image fit was copied from, or NULL; freed with the rest
 };
 
 /* Colour space in which a luminance channel is substituted into RGB colour

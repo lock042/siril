@@ -326,7 +326,7 @@ void on_histogram_overlay_activate(GSimpleAction *action, GVariant *parameter, g
 static double aspect_ratio_for_token(const char *tok) {
 	if (g_strcmp0(tok, "free") == 0)     return 0.0;
 	if (g_strcmp0(tok, "preserve") == 0) {
-		return gfit ? (double)gfit->rx / (double)gfit->ry : 0.0;
+		return gfit ? (double)flis_canvas_rx() / (double)flis_canvas_ry() : 0.0;
 	}
 	if (g_strcmp0(tok, "16:9") == 0) return 16.0 / 9.0;
 	if (g_strcmp0(tok, "3:2") == 0)  return  3.0 / 2.0;
@@ -370,9 +370,9 @@ void select_all_activate(GSimpleAction *action, GVariant *parameter, gpointer us
 	if (!gfit) return;
 	com.selection.x = 0;
 	com.selection.y = 0;
-	com.selection.w = gfit->rx;
-	com.selection.h = gfit->ry;
-	double original = (double)gfit->rx / (double)gfit->ry;
+	com.selection.w = flis_canvas_rx();
+	com.selection.h = flis_canvas_ry();
+	double original = (double)com.selection.w / (double)com.selection.h;
 	if (gui.ratio != original) {
 		gui.ratio = 0.0;
 	} else {
@@ -392,7 +392,7 @@ void select_all_activate(GSimpleAction *action, GVariant *parameter, gpointer us
  * mutated since the last menu open. */
 static const char *aspect_token_for_ratio(double r) {
 	if (r == 0.0) return "free";
-	if (gfit && r == (double)gfit->rx / (double)gfit->ry) return "preserve";
+	if (gfit && r == (double)flis_canvas_rx() / (double)flis_canvas_ry()) return "preserve";
 	if (r == 16.0 / 9.0) return "16:9";
 	if (r ==  3.0 / 2.0) return "3:2";
 	if (r ==  4.0 / 3.0) return "4:3";
@@ -577,19 +577,22 @@ void psf_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data
 
 	if (layer == -1)
 		return;
+	rectangle area;
 	if (!(com.selection.h && com.selection.w))
 		return;
-	if (com.selection.w > 300 || com.selection.h > 300) {
+	if (flis_selection_on_active_layer(&area) != SELECTION_ON_LAYER)
+		return;
+	if (area.w > 300 || area.h > 300) {
 		gui_iface.message_dialog(SIRIL_MSG_WARNING, _("Current selection is too large"),
 				_("To determine the PSF, please make a selection around a star."));
 		return;
 	}
 	struct phot_config *ps = phot_set_adjusted_for_image(gfit);
 	psf_error error = PSF_NO_ERR;
-	result = psf_get_minimisation(gfit, layer, &com.selection, TRUE, FALSE, ps, TRUE, com.pref.starfinder_conf.profile, &error);
+	result = psf_get_minimisation(gfit, layer, &area, TRUE, FALSE, ps, TRUE, com.pref.starfinder_conf.profile, &error);
 	free(ps);
 	if (result)
-		popup_psf_result(result, &com.selection, gfit);
+		popup_psf_result(result, &area, gfit);
 	free_psf(result);
 }
 
@@ -921,7 +924,7 @@ void resample_activate(GSimpleAction *action, GVariant *parameter, gpointer user
 
 void rotation_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
 	if (com.selection.w == 0 || com.selection.h == 0) {
-		com.selection = (rectangle){ 0, 0, gfit->rx, gfit->ry };
+		rotation_select_default();
 	}
 	siril_open_dialog("rotation_dialog");
 	gui_iface.redraw_image(REDRAW_OVERLAY);

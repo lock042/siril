@@ -115,6 +115,8 @@ struct registration_args {
 	gboolean follow_star;		// follow star position between frames
 	gboolean matchSelection;	// Match stars found in the seleciton of reference image
 	rectangle selection;		// the selection rectangle
+	const pointi *frame_pos;	// NULL, or where the top left corner of each frame of an internal
+					// sequence is; the selection is then in the same coordinates (DFT and KOMBAT)
 	struct starfinder_data *sfargs;		// star finder configuration for global/2pass
 	int min_pairs;			// Minimum number of star pairs for success
 	int max_stars_candidates;	// Max candidates after psf fitting for global reg
@@ -189,6 +191,7 @@ pointf compute_velocity(GDateTime *t1, GDateTime *t2, point d1, point d2);
 int get_comet_shift(GDateTime *ref, GDateTime *img, pointf px_per_hour, pointf *reg);
 
 void compute_fitting_selection(rectangle *area, int hsteps, int vsteps, int preserve_square);
+void registration_area_from_selection(const rectangle *selection, selection_type sel, rectangle *area);
 void get_the_registration_area(struct registration_args *regargs, const struct registration_method *method); // for compositing
 gpointer register_thread_func(gpointer p);
 

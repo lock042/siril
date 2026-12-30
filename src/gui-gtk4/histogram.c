@@ -46,6 +46,7 @@
 #include "gui-gtk4/siril_preview.h"
 #include "gui-gtk4/utils.h"	// for lookup_widget()
 #include "io/image_format_fits.h"
+#include "io/image_format_flis.h"
 #include "io/sequence.h"
 #include "io/single_image.h"
 
@@ -2336,10 +2337,13 @@ void on_eyedropper_SP_clicked(GtkButton *button, gpointer user_data) {
 				_("Make a selection of the point or area to set SP"));
 		return;
 	}
+	rectangle area;
+	if (flis_selection_on_active_layer(&area) != SELECTION_ON_LAYER)
+		return;
 	int active_channels = 0;
 	for (chan = 0; chan < get_preview_gfit_backup()->naxes[2]; chan++) {
 		if (do_channel[chan]) {
-			stats[chan] = statistics(NULL, -1, get_preview_gfit_backup(), chan, &com.selection, STATS_BASIC, MULTI_THREADED);
+			stats[chan] = statistics(NULL, -1, get_preview_gfit_backup(), chan, &area, STATS_BASIC, MULTI_THREADED);
 			if (!stats[chan]) {
 				siril_log_message(_("Error: statistics computation failed.\n"));
 				return;

@@ -3659,6 +3659,11 @@ static void draw_stars(const draw_data_t* dd) {
 			g_rw_lock_reader_trylock(&com.stars_lock)) {
 		/* com.stars is a NULL-terminated array */
 		if (com.stars) {
+		/* their positions are those in the active layer */
+		gint ox, oy;
+		flis_active_layer_offset(&ox, &oy);
+		cairo_save(cr);
+		cairo_translate(cr, ox, oy);
 		cairo_set_dash(cr, NULL, 0, 0);
 		cairo_set_source_rgba(cr, 1.0, 0.4, 0.0, 0.9);
 		cairo_set_line_width(cr, 1.5 / dd->zoom);
@@ -3704,6 +3709,7 @@ static void draw_stars(const draw_data_t* dd) {
 
 			i++;
 		}
+		cairo_restore(cr);
 		} // if (com.stars)
 		g_rw_lock_reader_unlock(&com.stars_lock);
 	}
@@ -4006,6 +4012,11 @@ static void draw_brg_boxes(const draw_data_t* dd) {
 	
 	if (gui.hide_bkg_samples)
 		return;
+	/* their positions are those in the active layer */
+	gint ox, oy;
+	flis_active_layer_offset(&ox, &oy);
+	cairo_save(dd->cr);
+	cairo_translate(dd->cr, ox, oy);
 	for (list = com.grad_samples; list; list = list->next) {
 		background_sample *sample = (background_sample *)list->data;
 		if (sample && background_sample_is_valid(sample)) {
@@ -4019,6 +4030,7 @@ static void draw_brg_boxes(const draw_data_t* dd) {
 			cairo_stroke(dd->cr);
 		}
 	}
+	cairo_restore(dd->cr);
 }
 
 static void draw_in_progress_poly(const draw_data_t* dd) {

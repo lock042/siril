@@ -28,6 +28,7 @@
 #include "gui-gtk4/message_dialog.h"
 #include "gui-gtk4/progress_and_log.h"
 #include "gui-gtk4/utils.h"
+#include "io/image_format_flis.h"
 #include "io/sequence.h"
 #include "io/single_image.h"
 
@@ -222,6 +223,10 @@ void on_process_starfinder_button_clicked(GtkButton *button, gpointer user_data)
 		siril_log_error(_("Load an image first, aborted.\n"));
 		return;
 	}
+	rectangle area;
+	const flis_selection_part part = flis_selection_on_active_layer(&area);
+	if (part == SELECTION_OFF_LAYER)
+		return;
 	confirm_peaker_GUI(); //making sure the spin buttons values are read even without confirmation
 
 	struct starfinder_data *args = calloc(1, sizeof(struct starfinder_data));
@@ -239,8 +244,8 @@ void on_process_starfinder_button_clicked(GtkButton *button, gpointer user_data)
 	args->save_eqcoords = TRUE;
 	args->threading = MULTI_THREADED;
 	args->update_GUI = TRUE;
-	if (com.selection.w != 0 && com.selection.h != 0) {
-		args->selection = com.selection;
+	if (part == SELECTION_ON_LAYER) {
+		args->selection = area;
 	}
 
 	if (!start_in_new_thread(findstar_worker, args)) {
@@ -262,6 +267,12 @@ psf_star *add_star(fits *fit, int layer, int *index) {
 	gboolean already_found = FALSE;
 	starprofile profile;
 
+	*index = -1;
+	/* the positions of the stars are in coordinates of the layer */
+	rectangle area;
+	if (flis_selection_on_active_layer(&area) != SELECTION_ON_LAYER)
+		return NULL;
+
 	g_rw_lock_reader_lock(&com.stars_lock);
 	if (com.stars && com.stars[0])
 		profile = (com.stars[0]->profile == PSF_GAUSSIAN ? PSF_GAUSSIAN : PSF_MOFFAT_BFREE);
@@ -270,8 +281,7 @@ psf_star *add_star(fits *fit, int layer, int *index) {
 	gboolean seqdata = com.star_is_seqdata;
 	g_rw_lock_reader_unlock(&com.stars_lock);
 
-	*index = -1;
-	psf_star *result = psf_get_minimisation(gfit, layer, &com.selection, FALSE, FALSE, NULL, TRUE, profile, NULL);
+	psf_star *result = psf_get_minimisation(gfit, layer, &area, FALSE, FALSE, NULL, TRUE, profile, NULL);
 	if (!result) // we don't check for errors as we assume the user has selected a star
 		return NULL;
 	result->angle = -result->angle; // we need to invert the angle because of the way the matrix is passed to minimizer
@@ -286,8 +296,8 @@ psf_star *add_star(fits *fit, int layer, int *index) {
 	if (com.stars && !com.star_is_seqdata) {
 		// check if the star was already detected/peaked
 		while (com.stars[i]) {
-			if (fabs(result->x0 + com.selection.x - com.stars[i]->xpos) < 0.9
-					&& fabs(com.selection.y + com.selection.h - result->y0
+			if (fabs(result->x0 + area.x - com.stars[i]->xpos) < 0.9
+					&& fabs(area.y + area.h - result->y0
 									- com.stars[i]->ypos) < 0.9)
 				already_found = TRUE;
 			i++;
@@ -311,8 +321,8 @@ psf_star *add_star(fits *fit, int layer, int *index) {
 		siril_message_dialog(GTK_MESSAGE_INFO, _("Peaker"), msg);
 	} else {
 		if (i < MAX_STARS) {
-			result->xpos = result->x0 + com.selection.x;
-			result->ypos = com.selection.y + com.selection.h - result->y0;
+			result->xpos = result->x0 + area.x;
+			result->ypos = area.y + area.h - result->y0;
 			psf_star **newstars = realloc(com.stars, (i + 2) * sizeof(psf_star *));
 			if (!newstars) {
 				g_rw_lock_writer_unlock(&com.stars_lock);

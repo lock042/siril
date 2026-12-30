@@ -104,6 +104,10 @@ nde_state *nde_checkpoint_baseline_get(gint item_id);
 /** TRUE when a baseline is recorded for @item_id. */
 gboolean nde_checkpoint_baseline_exists(gint item_id);
 
+/** TRUE when there should be one, but it could not be stored (no space in the
+ *  swap folder).  A file saved without it could never be edited again. */
+gboolean nde_checkpoint_baseline_lost(gint item_id);
+
 /** Where @item_id's baseline says the layer was, without reading its pixels
  *  back.  A geometry chain cannot be replayed without one — see nde_state.h.
  *  @pos_x / @pos_y may be NULL; the predicate spelling reads better where only
@@ -170,6 +174,9 @@ void nde_checkpoint_output_adopt(const nde_state *src, gint64 record_id, gint it
 nde_state *nde_checkpoint_output_get(gint64 record_id);
 
 gboolean nde_checkpoint_output_exists(gint64 record_id);
+
+/** As nde_checkpoint_baseline_lost(), for an output checkpoint. */
+gboolean nde_checkpoint_output_lost(gint64 record_id);
 
 /** Drop one output checkpoint (its record was deleted or truncated). */
 void nde_checkpoint_output_drop(gint64 record_id);

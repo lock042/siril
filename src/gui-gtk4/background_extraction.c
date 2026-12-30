@@ -40,6 +40,7 @@
 #include "gui-gtk4/siril_preview.h"
 #include "gui-gtk4/utils.h"
 #include "io/image_format_fits.h"
+#include "io/image_format_flis.h"
 #include "io/sequence.h"
 #include "io/single_image.h"
 
@@ -343,7 +344,7 @@ struct bkg_generate_args {
 	double tolerance;
 	gboolean randomize;
 	gboolean grad_descent;
-	rectangle sel; /* copy of com.selection captured on the GTK thread at click time */
+	rectangle sel; /* the selected part of the layer at click time */
 };
 
 /* Idle: runs on the GTK thread after sample generation completes */
@@ -394,6 +395,12 @@ void on_background_generate_clicked(GtkButton *button, gpointer user_data) {
 	GtkCheckButton *keep_all_button = bkg_keep_samples_btn;
 	gboolean keep_all = siril_toggle_get_active(GTK_WIDGET(keep_all_button));
 
+	/* on the GTK thread, before the worker starts */
+	rectangle area;
+	const flis_selection_part part = flis_selection_on_active_layer(&area);
+	if (part == SELECTION_OFF_LAYER)
+		return;
+
 	struct bkg_generate_args *args = calloc(1, sizeof(struct bkg_generate_args));
 	if (!args) {
 		PRINT_ALLOC_ERR;
@@ -403,7 +410,8 @@ void on_background_generate_clicked(GtkButton *button, gpointer user_data) {
 	args->tolerance = keep_all ? -1.0 : get_tolerance_value();
 	args->randomize = is_randomize_checked();
 	args->grad_descent = is_grad_descent_checked();
-	args->sel = com.selection; /* capture on GTK thread before worker starts */
+	if (part == SELECTION_ON_LAYER)
+		args->sel = area;
 
 	set_cursor_waiting(TRUE);
 	if (start_in_new_thread(bkg_generate_worker, args)) {

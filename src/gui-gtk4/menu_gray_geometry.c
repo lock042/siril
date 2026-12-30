@@ -47,6 +47,26 @@ static GtkWidget *spinbutton_resample_X = NULL, *spinbutton_resample_Y = NULL,
  *  ROTATION
  */
 
+/* The rotation tool always shows a selection.  Without one by the user it makes
+ * its own, which stands for the whole layer, also for what is outside the canvas
+ * and cannot be selected. */
+static gboolean default_selection = FALSE;
+
+static void on_selection_changed(void) {
+	default_selection = FALSE;
+}
+
+void rotation_select_default(void) {
+	static gboolean registered = FALSE;
+	if (!registered) {
+		register_selection_update_callback(on_selection_changed);
+		registered = TRUE;
+	}
+	flis_active_layer_on_canvas(&com.selection);
+	gui_function(new_selection_zone, NULL);
+	default_selection = TRUE;
+}
+
 /* Idle function for rotation completion */
 static gboolean rotation_idle(gpointer p) {
 	struct generic_img_args *args = (struct generic_img_args *)p;
@@ -54,12 +74,10 @@ static gboolean rotation_idle(gpointer p) {
 	stop_processing_thread();
 
 	if (args->retval == 0) {
-		// Reset selection to current image size and reset rotation
-		rectangle area = {0, 0, gfit->rx, gfit->ry};
-		memcpy(&com.selection, &area, sizeof(rectangle));
+		// Reset selection to current image and reset rotation
+		rotation_select_default();
 		menu_gray_geometry_init_statics();
 		gtk_spin_button_set_value(mgm_rotation_spin, 0.);
-		gui_function(new_selection_zone, NULL);
 
 		update_zoom_label();
 		gui_function(redraw_previews, NULL);
@@ -135,11 +153,9 @@ static void rotate_gui(fits *fit) {
 		return;
 	if (com.selection.w == 0 || com.selection.h == 0) return;
 	/* the selection is on the canvas, the rotation is of the active layer */
-	rectangle area;
-	if (!flis_display_to_active_layer_rect(&com.selection, &area, TRUE)) {
-		siril_log_error(_("The selection does not cover any part of the active layer\n"));
+	rectangle area = { 0, 0, gfit->rx, gfit->ry };
+	if (!default_selection && flis_selection_on_active_layer(&area) != SELECTION_ON_LAYER)
 		return;
-	}
 
 	menu_gray_geometry_init_statics();
 	double angle = gtk_spin_button_get_value(mgm_rotation_spin);
@@ -155,6 +171,9 @@ static void rotate_gui(fits *fit) {
 			siril_toggle_set_active(GTK_WIDGET(mgm_rotation_crop_btn), TRUE);
 	}
 	gboolean clamp = siril_toggle_get_active(GTK_WIDGET(mgm_rot_clamp_toggle));
+
+	if (!default_selection)
+		flis_warn_hidden_part();
 
 	/* Arbitrary-angle rotation can't be cheaply applied to the cached
 	 * star coordinates, so fall back to clearing the list — the user
@@ -328,9 +347,7 @@ void on_spin_rotation_value_changed(GtkSpinButton *button, gpointer user_data) {
 
 void on_checkbutton_rotation_crop_toggled(GtkCheckButton *button, gpointer user_data) {
 	if (!siril_toggle_get_active(GTK_WIDGET(button))) {
-		rectangle area = {0, 0, gfit->rx, gfit->ry};
-		memcpy(&com.selection, &area, sizeof(rectangle));
-		gui_function(new_selection_zone, NULL);
+		rotation_select_default();
 	}
 }
 
@@ -762,10 +779,9 @@ void siril_crop() {
 		return;
 	/* The selection is on the canvas, the crop is of the active layer. */
 	rectangle area;
-	if (!flis_display_to_active_layer_rect(&com.selection, &area, TRUE)) {
-		siril_log_error(_("The selection does not cover any part of the active layer\n"));
+	if (flis_selection_on_active_layer(&area) != SELECTION_ON_LAYER)
 		return;
-	}
+	flis_warn_hidden_part();
 	clear_stars_list(TRUE);
 
 	set_cursor_waiting(TRUE);

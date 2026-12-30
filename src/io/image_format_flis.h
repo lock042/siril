@@ -484,6 +484,49 @@ gboolean flis_display_to_active_layer_rect(const rectangle *disp,
                                            rectangle *out,
                                            gboolean partial);
 
+/* The area for a command or tool that works on the active layer and takes its
+ * area from the selection.  The selection is on the canvas, and @area is the
+ * part of it that is on the layer, in coordinates of the layer.  All of them
+ * must use this, so that the rules are the same everywhere:
+ *  - SELECTION_NONE: nothing is selected, @area is the whole layer;
+ *  - SELECTION_ON_LAYER: @area is a part of the layer, or all of it.  If the
+ *    selection goes beyond the layer a message tells which part is used;
+ *  - SELECTION_OFF_LAYER: no part of it is on the layer.  This is an error,
+ *    already logged: the caller must not do anything, above all not work on
+ *    the whole layer instead.
+ * Never changes the selection.  Without layers @area is the selection, which
+ * has to be in the image entirely.  For a display that is updated all the time
+ * flis_display_to_active_layer_rect() does the same without messages. */
+typedef enum {
+    SELECTION_NONE,
+    SELECTION_ON_LAYER,
+    SELECTION_OFF_LAYER
+} flis_selection_part;
+flis_selection_part flis_selection_on_active_layer(rectangle *area);
+
+/* The same for an area on the canvas that is not the selection now, such as
+ * that in the fields of a dialog. */
+flis_selection_part flis_area_on_active_layer(const rectangle *canvas_area, rectangle *area);
+
+/* The other way: the area on the canvas to select for an area of the active layer
+ * that is inside it.  A layer can go on beyond the canvas, the selection cannot:
+ * it is clipped, with a message, or refused with one (FALSE) if nothing is left. */
+gboolean flis_active_layer_to_canvas_rect(const rectangle *layer_area, rectangle *canvas);
+
+/* To be called as well by operations that change or remove the pixels of the
+ * selection: warns if the selection ends at an edge of the canvas, as 'select
+ * all' does, and the active layer goes on beyond it.  That part would show the
+ * difference when the layer is moved. */
+void flis_warn_hidden_part(void);
+
+/* The part of the canvas that pixels of the size @w x @h with their corner at
+ * (@x, @y) cover.  FALSE, and @area unchanged, if they are outside of it. */
+gboolean flis_visible_part(gint x, gint y, gint w, gint h, rectangle *area);
+
+/* The same for the active layer: what Siril selects when it selects the image on
+ * its own.  The whole canvas when the layer is outside of it. */
+void flis_active_layer_on_canvas(rectangle *area);
+
 /* -----------------------------------------------------------------------
  * Layer lookup helpers
  * ----------------------------------------------------------------------- */

@@ -671,6 +671,54 @@ if criterion_dep.found()
        test('test_flis_gpu_compose_cache', test_flis_gpu_compose_cache_exec, suite: 'flis')
      endif
 
+     test_flis_selection_exec = executable('test_flis_selection',
+                                'test_flis_selection.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_flis_selection', test_flis_selection_exec, suite: 'flis', timeout: 180)
+
+     test_flis_damaged_exec = executable('test_flis_damaged',
+                                'test_flis_damaged.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_flis_damaged', test_flis_damaged_exec, suite: 'flis', timeout: 180)
+
+     test_flis_typed_area_exec = executable('test_flis_typed_area',
+                                'test_flis_typed_area.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_flis_typed_area', test_flis_typed_area_exec, suite: 'flis', timeout: 180)
+
+     test_flis_hidden_part_exec = executable('test_flis_hidden_part',
+                                'test_flis_hidden_part.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_flis_hidden_part', test_flis_hidden_part_exec, suite: 'flis', timeout: 180)
+
+     test_plain_regressions_exec = executable('test_plain_regressions',
+                                'test_plain_regressions.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_plain_regressions', test_plain_regressions_exec)
+
+     test_plain_regressions_more_exec = executable('test_plain_regressions_more',
+                                'test_plain_regressions_more.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_plain_regressions_more', test_plain_regressions_more_exec)
+
      fits_header_exec = executable('fits_header_test',
                                    'fits_header_test.c',
                                    dependencies : [siril_dep, criterion_dep],

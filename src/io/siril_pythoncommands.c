@@ -26,6 +26,7 @@
 #include "core/nde/nde_script_scope.h"
 #include "gui-gtk4/user_polygons.h"
 #include "io/image_format_fits.h"
+#include "io/image_format_flis.h"
 #include "io/sequence.h"
 #include "io/single_image.h"
 #include "io/siril_pythonmodule.h"
@@ -711,6 +712,14 @@ static gboolean refused_during_step_edit(Connection *conn, const char *what, gbo
 
 static void process_request(Connection* conn, const gchar* buffer, gsize length);
 
+/* The selection is on the canvas, scripts use coordinates of the active layer, as
+ * for its pixels.  FALSE if no part of it is on the layer. */
+static gboolean selection_in_layer(rectangle *sel) {
+	if (sel->w <= 0 || sel->h <= 0 || !is_current_image_flis())
+		return TRUE;
+	return flis_display_to_active_layer_rect(sel, sel, TRUE);
+}
+
 void process_connection(Connection* conn, const gchar* buffer, gsize length) {
 	/* These change something of the image without claiming the processing
 	 * thread, which can't be done while a dialog shows a preview. */
@@ -792,7 +801,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				g_mutex_lock(&com.mutex);
 				rectangle sel = com.selection;
 				g_mutex_unlock(&com.mutex);
-				if (sel.w == 0 && sel.h == 0) {
+				if ((sel.w == 0 && sel.h == 0) || !selection_in_layer(&sel)) {
 					// No selection: return STATUS_NONE and sirilpy will return None
 					success = send_response(conn, STATUS_NONE, NULL, 0);
 					break;
@@ -869,6 +878,12 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 						if (!success)
 							siril_log_debug("Error in send_response\n");
 					} else {
+						/* scripts use coordinates of the active layer */
+						if (selection.w > 0 && selection.h > 0 && is_current_image_flis() && !flis_active_layer_to_canvas_rect(&selection, &selection)) {
+							const char* error_msg = _("Failed to set selection - no part of this area is on the canvas");
+							success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
+							break;
+						}
 						memcpy(&com.selection, &selection, sizeof(rectangle));
 						if (!com.headless)
 							gui_iface.new_selection_zone();
@@ -939,7 +954,9 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				selection = (rectangle) {x, y, w, h};
  			} else {
 				// Use current selection from com.selection
- 				memcpy(&selection, &com.selection, sizeof(rectangle));
+				memcpy(&selection, &com.selection, sizeof(rectangle));
+				if (!selection_in_layer(&selection))
+					memset(&selection, 0, sizeof(rectangle));	// as without a selection
  			}
 			// Determine layer/channel
 			if (channel_val != SENTINEL_VALUE) {
@@ -1066,8 +1083,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 									GUINT32_FROM_BE(region_BE.y),
 									GUINT32_FROM_BE(region_BE.w),
 									GUINT32_FROM_BE(region_BE.h)};
-				if (selection.x < 0 || selection.x + selection.w > gfit->rx - 1 ||
-					selection.y < 0 || selection.y  + selection.h > gfit->ry - 1) {
+				if (!area_is_in_image(&selection, gfit)) {
 					g_rw_lock_reader_unlock(&gfit->rwlock);
 					const char* error_msg = _("Invalid region: selection breaches image dimensions");
 					success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
@@ -1076,6 +1092,8 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			} else {
 				// No shape provided, use current selection
 				memcpy(&selection, &com.selection, sizeof(rectangle));
+				if (!selection_in_layer(&selection))
+					memset(&selection, 0, sizeof(rectangle));	// as without a selection
 			}
 
 			// Determine layer/channel
@@ -1107,9 +1125,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			}
 
 			// Check selection is valid
-			if (selection.x < 0 || selection.x + selection.w > gfit->rx - 1 ||
-				selection.w * selection.h < 3 ||
-				selection.y < 0 || selection.y + selection.h > gfit->ry - 1) {
+			if (!area_is_in_image(&selection, gfit) || (gint64)selection.w * selection.h < 3) {
 					g_rw_lock_reader_unlock(&gfit->rwlock);
 					const char* error_msg = _("Invalid selection");
 					success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
@@ -3020,7 +3036,10 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				break;
 			}
 			fits *fit = calloc(1, sizeof(fits));
+			struct icc_own_profile own_icc;	// the script gets the profile of the file too
+			icc_own_profile_begin(&own_icc, fit);
 			if (read_single_image(filepath, fit, NULL, FALSE, NULL, FALSE, FALSE, FALSE)) {
+				icc_own_profile_end(&own_icc);
 				free(fit);
 				g_free(filepath);
 				const char* error_msg = _("Failed to read image file");
@@ -3044,6 +3063,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			if (!response_buffer) {
 				const char* error_message = _("Memory allocation error: response buffer");
 				success = send_response(conn, STATUS_ERROR, error_message, strlen(error_message));
+				icc_own_profile_end(&own_icc);
 				clearfits(fit);
 				free(fit);
 				break;
@@ -3126,12 +3146,13 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			free(headerinfo);
 			ptr += sizeof(shared_memory_info_t);
 
-			// Add icc profile here as another shm (only meaningful for the current image)
+			// Add icc profile here as another shm
 			cmsHPROFILE _f_icc = fit_get_icc_profile(fit);
 			if (_f_icc) {
 				guint32 profile_size;
 				unsigned char* profile_data = get_icc_profile_data(_f_icc, &profile_size);
 				shared_memory_info_t *info = handle_rawdata_request(conn, profile_data, profile_size);
+				free(profile_data);
 				if (!info) // the error has already been sent
 					goto CLEANUP_FILE;
 				// Convert the values to BE
@@ -3147,6 +3168,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			success = send_response(conn, STATUS_OK, response_buffer, total_size);
 		CLEANUP_FILE:
 			g_free(response_buffer);
+			icc_own_profile_end(&own_icc);
 			clearfits(fit);
 			free(fit);
 			break;

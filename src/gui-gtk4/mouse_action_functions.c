@@ -38,6 +38,7 @@
 #include "gui-gtk4/image_display.h"
 #include "gui-gtk4/image_interactions.h"
 #include "gui-gtk4/masks_gui.h"
+#include "gui-gtk4/menu_gray_geometry.h"
 #include "gui-gtk4/mouse_action_functions.h"
 #include "gui-gtk4/mpp_ap_editor.h"
 #include "gui-gtk4/open_dialog.h"
@@ -419,15 +420,32 @@ static gboolean select_reg_area_release(mouse_data *data) {
 		}
 		// Clicking in displayed psf selects star in list if the DynamicPSF dialog is open
 		if (((com.selection.w == 0 || com.selection.w == 1) && (com.selection.h == 0 || com.selection.h == 1)) && gtk_widget_is_visible(dynpsf_dlg)) {
-			set_iter_of_clicked_psf((double) com.selection.x, (double) com.selection.y);
+			pointi local;
+			flis_display_to_active_layer_pt((pointi){ com.selection.x, com.selection.y }, &local);
+			set_iter_of_clicked_psf((double) local.x, (double) local.y);
 		}
 
 		// never let selection be null if rotation_dlg is visible
 		// reinstate full image instead
-		if (!gui.freezeX && com.selection.w == 0 && gtk_widget_is_visible(rotation_dlg))
-			com.selection.w = gfit->rx;
-		if (!gui.freezeY && com.selection.h == 0 && gtk_widget_is_visible(rotation_dlg))
-			com.selection.h = gfit->ry;
+		if (gtk_widget_is_visible(rotation_dlg)) {
+			const gboolean no_w = !gui.freezeX && com.selection.w == 0;
+			const gboolean no_h = !gui.freezeY && com.selection.h == 0;
+			if (no_w && no_h) {
+				gui.freezeX = gui.freezeY = FALSE;
+				rotation_select_default();
+				return TRUE;
+			}
+			rectangle visible;
+			flis_active_layer_on_canvas(&visible);
+			if (no_w) {
+				com.selection.x = visible.x;
+				com.selection.w = visible.w;
+			}
+			if (no_h) {
+				com.selection.y = visible.y;
+				com.selection.h = visible.h;
+			}
+		}
 
 		if (gui.freezeX && gui.freezeY) { // Move selection
 			com.selection.x = (data->zoomed.x - gui.start.x) + gui.origin.x;
@@ -860,8 +878,11 @@ gboolean main_action_click(mouse_data *data) {
 			case MOUSE_ACTION_DRAW_SAMPLES: {
 				radius = get_background_sample_radius();
 
-				pt.x = (gdouble) data->zoomed.x;
-				pt.y = (gdouble) data->zoomed.y;
+				/* samples are in coordinates of the layer */
+				pointi local;
+				flis_display_to_active_layer_pt(data->zoomed, &local);
+				pt.x = (gdouble) local.x;
+				pt.y = (gdouble) local.y;
 
 				if (pt.x + radius < gfit->rx && pt.y + radius < gfit->ry
 						&& pt.x - radius > 0 && pt.y - radius > 0) {
@@ -935,8 +956,13 @@ gboolean main_action_click(mouse_data *data) {
 				area.y = data->zoomed.y - s;
 				area.w = s * 2;
 				area.h = s * 2;
-				if (data->zoomed.x - area.w > 0 && data->zoomed.x + area.w < gfit->rx
-						&& data->zoomed.y - area.h > 0 && data->zoomed.y + area.h < gfit->ry) {
+				/* the click is on the canvas, the star in the active layer */
+				gint ox, oy;
+				flis_active_layer_offset(&ox, &oy);
+				area.x -= ox;
+				area.y -= oy;
+				if (data->zoomed.x - ox - area.w > 0 && data->zoomed.x - ox + area.w < gfit->rx
+						&& data->zoomed.y - oy - area.h > 0 && data->zoomed.y - oy + area.h < gfit->ry) {
 					ps = phot_set_adjusted_for_image(gfit);
 					psf_error error = PSF_NO_ERR;
 					gui.qphot = psf_get_minimisation(gfit, select_vport(gui.cvport), &area, TRUE, TRUE, ps, TRUE, com.pref.starfinder_conf.profile, &error);
@@ -947,11 +973,11 @@ gboolean main_action_click(mouse_data *data) {
 							gui.qphot = NULL;
 							break;
 						}
-						gui.qphot->xpos = gui.qphot->x0 + area.x;
+						gui.qphot->xpos = gui.qphot->x0 + area.x + ox;
 						if (gfit->top_down)
-							gui.qphot->ypos = gui.qphot->y0 + area.y;
+							gui.qphot->ypos = gui.qphot->y0 + area.y + oy;
 						else
-							gui.qphot->ypos = area.y + area.h - gui.qphot->y0;
+							gui.qphot->ypos = area.y + area.h - gui.qphot->y0 + oy;
 						redraw(REDRAW_OVERLAY);
 						popup_psf_result(gui.qphot, &area, gfit);
 					}
@@ -1053,8 +1079,10 @@ gboolean second_action_click(mouse_data *data) {
 			point pt;
 			int radius = (int) (25 / 2);
 
-			pt.x = (gdouble) data->zoomed.x;
-			pt.y = (gdouble) data->zoomed.y;
+			pointi local;
+			flis_display_to_active_layer_pt(data->zoomed, &local);
+			pt.x = (gdouble) local.x;
+			pt.y = (gdouble) local.y;
 
 			if (pt.x + radius <= gfit->rx && pt.y + radius <= gfit->ry
 					&& pt.x - radius >= 0 && pt.y - radius >= 0) {
@@ -1116,8 +1144,8 @@ gboolean photometry_box_set(mouse_data *data) {
 		double h = w;
 
 		if ((dX <= data->zoomed.x) && (dY <= data->zoomed.y)
-				&& (data->zoomed.x - dX + w < gfit->rx)
-				&& (data->zoomed.y - dY + h < gfit->ry)) {
+				&& (data->zoomed.x - dX + w < flis_canvas_rx())
+				&& (data->zoomed.y - dY + h < flis_canvas_ry())) {
 
 			com.selection.x = data->zoomed.x - dX;
 			com.selection.y = data->zoomed.y - dY;

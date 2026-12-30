@@ -721,6 +721,12 @@ static gchar *register_serialize(gconstpointer user) {
 			g_snprintf(key, sizeof(key), "i%u_h%d", k, c);
 			nde_kv_add_double(kv, key, part->H[c]);
 		}
+		if (part->src_x || part->src_y) {
+			g_snprintf(key, sizeof(key), "i%u_sx", k);
+			nde_kv_add_int(kv, key, part->src_x);
+			g_snprintf(key, sizeof(key), "i%u_sy", k);
+			nde_kv_add_int(kv, key, part->src_y);
+		}
 		g_snprintf(key, sizeof(key), "i%u_x", k);
 		nde_kv_add_int(kv, key, part->pos_x);
 		g_snprintf(key, sizeof(key), "i%u_y", k);
@@ -756,6 +762,12 @@ static gboolean register_participant_parse(GHashTable *kv, guint k,
 		    !isfinite(part->H[c]))
 			return FALSE;
 	}
+	g_snprintf(key, sizeof(key), "i%u_sx", k);
+	if (nde_kv_get_int(kv, key, &v))
+		part->src_x = (gint)v;
+	g_snprintf(key, sizeof(key), "i%u_sy", k);
+	if (nde_kv_get_int(kv, key, &v))
+		part->src_y = (gint)v;
 	g_snprintf(key, sizeof(key), "i%u_x", k);
 	if (!nde_kv_get_int(kv, key, &v))
 		return FALSE;
@@ -1108,9 +1120,14 @@ static gboolean register_resolve(const struct nde_record *rec,
 	}
 
 	analysis_runs++;
-	if (flis_register_solve(pixels, (int)n, ref_index, method, sel, tx,
-	                        p->selection, canvas_index, ref_pos_x, ref_pos_y,
-	                        sol)) {
+	pointi *src_pos = g_new(pointi, n);
+	for (guint k = 0; k < n; k++)
+		src_pos[k] = (pointi){ p->parts[k].src_x, p->parts[k].src_y };
+	const int unsolved = flis_register_solve_at(pixels, src_pos, (int)n, ref_index,
+	                                            method, sel, tx, p->selection,
+	                                            canvas_index, ref_pos_x, ref_pos_y, sol);
+	g_free(src_pos);
+	if (unsolved) {
 		siril_log_warning(_("Register layers replay: the registration could not "
 		                    "be re-run — replaying the recorded transforms\n"));
 		goto out;

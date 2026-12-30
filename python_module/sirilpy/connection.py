@@ -1314,6 +1314,12 @@ class SirilInterface:
         """
         Set the image selection in Siril using the provided coordinates and dimensions.
 
+        With a layered image (FLIS) the coordinates are those of the active
+        layer, like the ones of its pixels. The area must be inside the layer.
+        If a part of it is outside the canvas, only the part on the canvas is
+        selected and a message is shown in the log, and if all of it is
+        outside the canvas an error is raised.
+
         Args:
             x: X-coordinate of the selection's top-left corner (must be provided with y, w, h)
             y: Y-coordinate of the selection's top-left corner (must be provided with x, w, h)
@@ -1357,9 +1363,15 @@ class SirilInterface:
         """
         Request the image selection from Siril.
 
+        With a layered image (FLIS) the coordinates are those of the active
+        layer, like the ones of its pixels, so that they can be used with
+        the other methods that take an area. Only the part of the selection
+        that is on the active layer is returned. The selection itself is on the
+        canvas and does not change with the active layer.
+
         Returns:
             A tuple (x, y, width, height) representing the current selection, or
-            None if no selection is made.
+            None if no selection is made or no part of it is on the active layer.
 
         Raises:
             SirilError: if an error occurred.
@@ -1454,7 +1466,9 @@ class SirilInterface:
                 retrieve from. w x h must not exceed 300 px x 300 px.
                 If provided, looks for a star in the specified selection.
                 If None, looks for a star in the selection already made in
-                Siril, if one is made.
+                Siril, if one is made. With a layered image, coordinates are
+                those of the active layer, also in the result, and the part of
+                the selection that is on the layer is used.
             channel: Optional int specifying the channel to retrieve from.
                 If provided 0 = Red / Mono, 1 = Green, 2 = Blue. If the
                 channel is omitted the current viewport will be used if
@@ -1535,7 +1549,9 @@ class SirilInterface:
                 retrieve from.
                 If provided, looks for a star in the specified selection
                 If None, looks for a star in the selection already made in Siril,
-                if one is made.
+                if one is made. With a layered image, coordinates are those of
+                the active layer, and the part of the selection that is on the
+                layer is used.
             channel: Optional int specifying the channel to retrieve from.
                 If provided 0 = Red / Mono, 1 = Green, 2 = Blue. If the
                 channel is omitted the current viewport will be used if
@@ -1715,6 +1731,7 @@ class SirilInterface:
             shape: Optional list of [x, y, w, h] specifying the region to retrieve.
                    If provided, gets pixeldata for just that region.
                    If None, gets pixeldata for the entire image.
+                   With a layered image, coordinates are those of the active layer.
             preview: optional bool specifying whether to get pixeldata as a preview
                      (i.e. 8-bit autostretched data) or as real image data. Defaults
                      to False (i.e. real image data)
