@@ -1121,18 +1121,6 @@ static int write_layer_hdu(fitsfile *fptr, flis_layer_t *layer) {
     /* the image may come with an EXTNAME of its own */
     fits_update_key(fptr, TSTRING, "EXTNAME",  (void *)name,    "Extension name",        &status);
 
-    /* External-edit check (nde sketch §14.4).  Skipped under tile
-     * compression: float quantisation is lossy, so the loaded buffer would
-     * never hash-match and every file would present as stale. */
-    if (!com.pref.comp.fits_enabled) {
-        gchar *hash = flis_pixel_hash(f);
-        if (hash) {
-            fits_write_key(fptr, TSTRING, KEY_PIXEL_HASH, hash,
-                           "XXH64 of the pixels", &status);
-            g_free(hash);
-        }
-    }
-
     if (status) { report_fits_error(status); return 1; }
     return 0;
 }
@@ -1535,6 +1523,44 @@ restore:
     status = 0;
     fits_movabs_hdu(fptr, orig_hdu, NULL, &status);
     return f;
+}
+
+/* The hash of no image: a file that is saved while its history does not lead to
+ * its pixels has it in every layer, so that it is also marked when it is opened */
+#define NO_PIXEL_HASH "0000000000000000"
+
+/*
+ * External-edit check (nde sketch §14.4), for the layer that was just written.
+ * Skipped under tile compression: float quantisation is lossy, so the loaded
+ * buffer would never hash-match and every file would present as stale.
+ */
+static int write_layer_hash(fitsfile *fptr, const flis_layer_t *layer) {
+    const fits *f = layer->fit;
+    int status = 0, hdu = 0;
+    gchar *hash = NULL;
+    if (nde_history_is_stale())
+        hash = g_strdup(NO_PIXEL_HASH);
+    else if (com.pref.comp.fits_enabled)
+        return 0;
+    else if (f->bitpix == (f->type == DATA_FLOAT ? FLOAT_IMG : USHORT_IMG))
+        hash = flis_pixel_hash(f);
+    else {
+        /* the file has another depth than the image in memory: what counts is
+         * what will be read from it */
+        pixel_readers readers = { { NULL } };
+        fits_get_hdu_num(fptr, &hdu);
+        fits *stored = load_layer_from_hdu(fptr, &readers, hdu);
+        if (!stored)
+            return 1;
+        hash = flis_pixel_hash(stored);
+        clearfits(stored);
+        free(stored);
+    }
+    if (hash)
+        fits_write_key(fptr, TSTRING, KEY_PIXEL_HASH, hash, "XXH64 of the pixels", &status);
+    g_free(hash);
+    if (status) { report_fits_error(status); return 1; }
+    return 0;
 }
 
 /*
@@ -3392,7 +3418,7 @@ int save_flis(const gchar *filename) {
         flis_layer_t *lay = (flis_layer_t *)l->data;
 
         /* --- Layer pixel data HDU --- */
-        if (write_layer_hdu(fptr, lay) || write_sums(fptr, sums)) {
+        if (write_layer_hdu(fptr, lay) || write_layer_hash(fptr, lay) || write_sums(fptr, sums)) {
             siril_log_error(_("FLIS: failed writing layer '%s'\n"),
                                     lay->layer_name ? lay->layer_name : "?");
             saved_ok = 0;

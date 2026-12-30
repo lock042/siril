@@ -657,6 +657,11 @@ static gpointer mini_save_dialog(gpointer p) {
 				gfit->keywords.lo = 0;
 			}
 			gfit->checksum = args->checksum;
+			/* the depth was chosen for the file, not for the active layer */
+			if (args->flis_save_choice == FLIS_SAVE_AS_FLIS && is_current_image_flis()) {
+				for (GSList *l = com.uniq->layers; l; l = l->next)
+					((flis_layer_t *)l->data)->fit->bitpix = args->bitpix;
+			}
 			/* The format was chosen on the main thread (the popup's "File
 			 * Format" radios, read by initialize_data) — GTK calls must
 			 * never happen here, this runs on a worker thread.
