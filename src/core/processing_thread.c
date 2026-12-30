@@ -137,6 +137,18 @@ typedef enum {
 static slot_owner_t slot_owner = SLOT_FREE;
 static gpointer python_claimer = NULL;   /* SLOT_PYTHON: its processing_origin() */
 
+/* The scripts that have ended while a command of them may still be waiting, a
+ * set of their processing_origin().  Protected by queue_mutex. */
+static GHashTable *ended_scripts = NULL;
+/* Not NULL in a thread whose job was refused because its own script holds the slot */
+static GPrivate own_lock_tls = G_PRIVATE_INIT(NULL);
+
+/* Caller must hold queue_mutex. */
+static gboolean caller_has_ended_locked(void) {
+    gpointer script = processing_origin();
+    return script && ended_scripts && g_hash_table_contains(ended_scripts, script);
+}
+
 /* ── Replay owner identity (SLOT_REPLAY) ─────────────────────────────────
 *
 * While SLOT_REPLAY is held, background submissions are admitted only from the
@@ -399,6 +411,53 @@ void processing_system_shutdown(void) {
     g_atomic_int_set(&system_initialized, 0);
 }
 
+/* A script that has claimed the slot would wait for itself: nothing can release
+ * it as long as the command does not return. */
+static gboolean refused_by_own_lock(void) {
+    gpointer script = processing_origin();
+    if (!script || processing_in_worker_thread())
+        return FALSE;
+    g_mutex_lock(&queue_mutex);
+    const gboolean own = slot_owner == SLOT_PYTHON && python_claimer == script;
+    g_mutex_unlock(&queue_mutex);
+    if (own) {
+        siril_log_error(_("This command cannot run while the script itself holds the image "
+                          "lock: call cmd() outside of image_lock()\n"));
+        g_private_set(&own_lock_tls, GINT_TO_POINTER(1));
+    }
+    return own;
+}
+
+gboolean processing_take_own_lock_refusal(void) {
+    const gboolean refused = g_private_get(&own_lock_tls) != NULL;
+    g_private_set(&own_lock_tls, NULL);
+    return refused;
+}
+
+void processing_script_has_ended(gpointer script, gboolean gone) {
+    g_mutex_lock(&queue_mutex);
+    if (!ended_scripts)
+        ended_scripts = g_hash_table_new(NULL, NULL);
+    if (gone)
+        g_hash_table_remove(ended_scripts, script);
+    else
+        g_hash_table_add(ended_scripts, script);
+    g_cond_broadcast(&queue_cond);
+    g_mutex_unlock(&queue_mutex);
+}
+
+gboolean processing_wait_for_other_script(void) {
+    if (processing_in_worker_thread() || g_main_context_is_owner(g_main_context_default()))
+        return TRUE;
+    gpointer script = processing_origin();
+    g_mutex_lock(&queue_mutex);
+    gboolean ended;
+    while (!(ended = caller_has_ended_locked()) && slot_owner == SLOT_PYTHON && (!script || python_claimer != script))
+        g_cond_wait(&queue_cond, &queue_mutex);
+    g_mutex_unlock(&queue_mutex);
+    return !ended;
+}
+
 /*****************************************************************************
 *    C O R E   S U B M I S S I O N
 *****************************************************************************/
@@ -441,7 +500,7 @@ gboolean processing_submit_job(ProcessingFunc func, gpointer data) {
     * (background submissions from the replay's own conductor / launched script
     * pass through) added with the replay conductor.
     */
-    if (processing_script_refuses(NULL))
+    if (processing_script_refuses(NULL) || refused_by_own_lock())
         return FALSE;
     if (g_main_context_is_owner(g_main_context_default())) {
         g_mutex_lock(&queue_mutex);
@@ -456,6 +515,10 @@ gboolean processing_submit_job(ProcessingFunc func, gpointer data) {
     } else {
         g_mutex_lock(&queue_mutex);
         for (;;) {
+            if (caller_has_ended_locked()) {
+                g_mutex_unlock(&queue_mutex);
+                return FALSE;
+            }
             if (slot_owner == SLOT_PYTHON) {
                 g_cond_wait(&queue_cond, &queue_mutex);
                 continue;
@@ -777,6 +840,10 @@ gboolean start_in_new_thread(ProcessingFunc func, gpointer data) {
     g_mutex_lock(&queue_mutex);
     gboolean replay_admitted = replay_admits_self_locked();
     g_mutex_unlock(&queue_mutex);
+
+    /* before the slot is marked active, and before the busy state is touched */
+    if (processing_script_refuses(NULL) || refused_by_own_lock())
+        return FALSE;
 
     if (!processing_in_worker_thread() && !replay_admitted) {
 

@@ -249,7 +249,8 @@ int execute_command(int wordnb) {
 	}
 
 	/* the other commands are refused, or wait, when they submit their job */
-	if (command_changes_image_itself(commands[i].name) && processing_script_refuses(commands[i].name))
+	if (command_changes_image_itself(commands[i].name) &&
+			(!processing_wait_for_other_script() || processing_script_refuses(commands[i].name)))
 		return CMD_GENERIC_ERROR;
 
 	/* the generic workers refuse for the other commands */

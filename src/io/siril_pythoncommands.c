@@ -1171,8 +1171,11 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			// Ensure null-terminated string for command
 			char* cmd = g_strndup(payload, payload_length);
 			com.python_command = TRUE;
+			processing_take_own_lock_refusal();
 			int retval = processcommand(cmd, TRUE);
 			com.python_command = FALSE;
+			if (processing_take_own_lock_refusal())
+				retval = CMD_THREAD_RUNNING;	// whatever the command made of it
 			g_free(cmd);
 
 			// Send response based on command execution

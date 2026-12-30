@@ -2247,6 +2247,8 @@ static void signal_connection_stop(Connection *conn) {
 	conn->should_stop = TRUE;
 	conn->is_connected = FALSE;
 	g_mutex_unlock(&conn->mutex);
+	/* a command of the script may be waiting for another one to release the image */
+	processing_script_has_ended(conn, FALSE);
 #ifdef _WIN32
 	/* Cancel a blocking ConnectNamedPipe()/ReadFile() so the worker wakes. */
 	if (conn->pipe_handle != INVALID_HANDLE_VALUE)
@@ -2278,6 +2280,7 @@ static void teardown_connection(Connection *conn) {
 		conn->thread_claimed = FALSE;
 		gui_iface.set_progress(PROGRESS_RESET, PROGRESS_TEXT_RESET);
 	}
+	processing_script_has_ended(conn, TRUE);
 	cleanup_shm_resources(conn);
 	cleanup_connection(conn);  /* closes sockets, unlinks, clears mutex/cond, frees conn */
 }
