@@ -314,6 +314,18 @@ static flis_layer_t *current_selected_layer(void);
 static void dispatch_ungroup(gint layer_id);
 static flis_group_t *current_selected_group(void);
 
+/* The stack for reading, for what the user has just asked for.  FALSE, with a
+ * message, if an operation is working on the layers: the main thread does not
+ * wait for it, and nothing is done.  No dialog is opened, no signal is emitted
+ * and no job is started with the lock held: they can need it themselves.  A log
+ * message only queues an idle. */
+static gboolean stack_trylock_or_tell(void) {
+	if (flis_stack_reader_trylock())
+		return TRUE;
+	siril_log_warning(_("The layers are in use, try again\n"));
+	return FALSE;
+}
+
 /* =========================================================================
  * Public entry points
  * ========================================================================= */
@@ -5611,6 +5623,7 @@ static void on_mask_toggle_clicked(GtkButton *b, gpointer u) {
 		dispatch_clearmask(lay);
 		return;
 	}
+	const gint id = lay->item_id;   /* it can be gone after the dialog */
 	/* A mask is an image too, and picking the wrong one is easy without the
 	 * preview — see the Add Layer button above. */
 	SirilFileBrowser *fb = siril_file_browser_new(
@@ -5622,7 +5635,7 @@ static void on_mask_toggle_clicked(GtkButton *b, gpointer u) {
 	if (com.wd && *com.wd)
 		siril_file_browser_set_initial_folder(fb, com.wd);
 	if (siril_file_browser_run(fb) == GTK_RESPONSE_ACCEPT)
-		flis_set_mask_from_path(lay->item_id, siril_file_browser_get_path(fb));
+		flis_set_mask_from_path(id, siril_file_browser_get_path(fb));
 }
 
 /* Mask Move dialog — same shape as Move-to-group: small modal with a
@@ -5805,6 +5818,7 @@ static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
 			      "members; nothing to merge\n"));
 			return;
 		}
+		const gint id = grp->item_id;   /* it can be gone after the question */
 		gchar *msg = g_strdup_printf(_(
 		    "Merge all %u layers in group '%s' into the bottom-most "
 		    "member and remove the group?\n\n"
@@ -5819,7 +5833,7 @@ static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
 		args->layer_hook = op_merge_group_hook;
 		args->description = g_strdup(_("Merge group"));
 		args->invalidate_flags   = FLIS_INV_ALL;
-		args->invalidate_item_id = grp->item_id;
+		args->invalidate_item_id = id;
 		if (start_in_new_thread(generic_layer_worker, args)) {
 			/* The group row is about to disappear; select the merge
 			 * RESULT (left active by the hook) instead. */
@@ -5835,6 +5849,7 @@ static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
 		siril_log_message(_("FLIS: Merge Down — no layer or group selected\n"));
 		return;
 	}
+	const gint id = lay->item_id;   /* it can be gone after the question */
 	gchar *msg = g_strconcat(_("Merge the active layer into the one beneath it?\n\n"
 	                           "Undo for both layers is purged after the merge."),
 	                         merge_warning(flis_merge_changes_picture(lay)), NULL);
@@ -5846,7 +5861,7 @@ static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
 	args->layer_hook = op_merge_down_hook;
 	args->description = g_strdup(_("Merge Down"));
 	args->invalidate_flags   = FLIS_INV_ALL;
-	args->invalidate_item_id = lay->item_id;
+	args->invalidate_item_id = id;
 	if (start_in_new_thread(generic_layer_worker, args)) {
 		/* The merged-away row disappears; select the surviving layer
 		 * (left active by the hook). */
@@ -6199,6 +6214,7 @@ static void on_ctx_export_layer(GSimpleAction *a, GVariant *v, gpointer u) {
 		siril_log_message(_("FLIS: Export Layer — no layer selected\n"));
 		return;
 	}
+	const gint id = lay->item_id;   /* it can be gone after the dialog */
 	/* Save mode of the same browser Save As uses (save_dialog.c), so the
 	 * export lands in the same place and looks the same as every other
 	 * file Siril writes. */
@@ -6216,7 +6232,7 @@ static void on_ctx_export_layer(GSimpleAction *a, GVariant *v, gpointer u) {
 	if (com.wd && *com.wd)
 		siril_file_browser_set_initial_folder(fb, com.wd);
 	if (siril_file_browser_run(fb) == GTK_RESPONSE_ACCEPT)
-		flis_export_layer_to_path(lay->item_id, siril_file_browser_get_path(fb));
+		flis_export_layer_to_path(id, siril_file_browser_get_path(fb));
 }
 
 /* ---- Layers match (§5.7 — background neutralise) ---------------------
@@ -6229,25 +6245,36 @@ static void on_ctx_export_layer(GSimpleAction *a, GVariant *v, gpointer u) {
 
 struct ctx_layers_match_payload {
 	destructor destroy_fn;
-	GSList *subset;  /* NULL = all layers.  Owns the list shell only. */
+	gint       group_id;    /* 0 = all layers */
 };
 
 static void ctx_layers_match_payload_free(void *p) {
-	struct ctx_layers_match_payload *a = p;
-	if (!a) return;
-	if (a->subset) g_slist_free(a->subset);
-	free(a);
+	free(p);
+}
+
+/* The layers of the group @group_id, to be freed; NULL if it has none or is gone. */
+static GSList *layers_of_group(gint group_id) {
+	flis_group_t *grp = flis_group_get_by_id(group_id);
+	return grp ? flis_group_get_layers(grp) : NULL;
 }
 
 static int op_layers_match_hook(struct generic_layer_args *args) {
 	struct ctx_layers_match_payload *a =
 	    (struct ctx_layers_match_payload *)args->user;
-	GSList *layers = a && a->subset ? a->subset : com.uniq->layers;
+	if (!is_current_image_flis())
+		return 1;
+	GSList *subset = a->group_id ? layers_of_group(a->group_id) : NULL;
+	if (a->group_id && !subset) {
+		siril_log_error(_("Layers match: the group is not there any more\n"));
+		return 1;
+	}
+	GSList *layers = subset ? subset : com.uniq->layers;
 	historic *undo = NULL;
 	if (undo_prepare_flis_layers(layers, layers, UNDO_PIXELS, args->description, &undo))
 		siril_log_warning(_("Layers match: could not save undo state\n"));
-	int rv = flis_background_neutralise_layers(a ? a->subset : NULL);
+	int rv = flis_background_neutralise_layers(subset);
 	undo_conclude_layers(undo, rv);
+	g_slist_free(subset);
 	return rv;
 }
 
@@ -6257,7 +6284,13 @@ static void on_ctx_layers_match(GSimpleAction *a, GVariant *v, gpointer u) {
 		siril_log_message(_("FLIS: Layers match — current image is not a FLIS\n"));
 		return;
 	}
-	if (g_slist_length(com.uniq->layers) < 2) {
+	if (!stack_trylock_or_tell())
+		return;
+	const guint n_layers = g_slist_length(com.uniq->layers);
+	const flis_group_t *grp = current_selected_group();
+	const gint group_id = grp ? grp->item_id : 0;   /* only its layers */
+	flis_stack_reader_unlock();
+	if (n_layers < 2) {
 		siril_log_message(_("FLIS: Layers match — need at least two layers\n"));
 		return;
 	}
@@ -6270,18 +6303,17 @@ static void on_ctx_layers_match(GSimpleAction *a, GVariant *v, gpointer u) {
 		return;
 	}
 
-	/* Build subset from the currently selected group, if any. */
-	GSList *subset = NULL;
-	flis_group_t *grp = current_selected_group();
-	if (grp) subset = flis_group_get_layers(grp);
-
-	if (nde_amend_refuses_op(_("Layers match")) || flis_locks_refuse_op(subset, _("Layers match"))) {
-		g_slist_free(subset);
+	if (nde_amend_refuses_op(_("Layers match")) || !stack_trylock_or_tell())
 		return;
-	}
+	GSList *subset = group_id ? layers_of_group(group_id) : NULL;
+	const gboolean locked = flis_locks_refuse_op(subset, _("Layers match"));
+	g_slist_free(subset);
+	flis_stack_reader_unlock();
+	if (locked)
+		return;
 	struct ctx_layers_match_payload *payload = calloc(1, sizeof(*payload));
 	payload->destroy_fn = ctx_layers_match_payload_free;
-	payload->subset     = subset;  /* ownership transferred */
+	payload->group_id   = group_id;
 
 	struct generic_layer_args *gargs = calloc(1, sizeof(*gargs));
 	gargs->layer             = NULL;       /* multi-layer op */
