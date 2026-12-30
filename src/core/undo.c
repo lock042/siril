@@ -1665,21 +1665,35 @@ int undo_display_data(int dir) {
 	return 0;
 }
 
-/* These run in the GTK thread for the script @user_data (processing_origin()) */
-static gboolean undo_for_script(gpointer script, int dir, const char *what) {
-	processing_mark_python_comm_thread_of(script);
-	if (!nde_amend_refuses_op(what))
-		undo_display_data(dir);
+struct script_undo {
+	gpointer script;	/* processing_origin() */
+	int dir;
+	gboolean refused;
+};
+
+/* This runs in the GTK thread */
+static gboolean undo_for_script(gpointer p) {
+	struct script_undo *u = p;
+	const char *what = u->dir == UNDO ? _("Undo") : _("Redo");
+	processing_mark_python_comm_thread_of(u->script);
+	if (processing_is_reserved_for_replay()
+	    || (processing_is_job_active() && !processing_is_used_by(u->script))) {
+		siril_log_message(_("Cannot undo or redo while a processing task is running.\n"));
+		u->refused = TRUE;
+	} else if (nde_amend_refuses_op(what)) {
+		u->refused = TRUE;
+	} else {
+		undo_display_data(u->dir);
+	}
 	processing_mark_python_comm_thread_of(NULL);
 	return FALSE;
 }
 
-gboolean undo_in_thread(gpointer user_data) {
-	return undo_for_script(user_data, UNDO, _("Undo"));
-}
-
-gboolean redo_in_thread(gpointer user_data) {
-	return undo_for_script(user_data, REDO, _("Redo"));
+gboolean undo_by_script(int dir) {
+	struct script_undo u = { processing_origin(), dir, FALSE };
+	if (!com.script && !com.headless)
+		gui_iface.execute_idle_sync(undo_for_script, &u);
+	return !u.refused;
 }
 
 int undo_flush() {

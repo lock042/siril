@@ -3296,15 +3296,14 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			break;
 		}
 
-		case CMD_UNDO: {
-			siril_add_pythonsafe_idle(undo_in_thread, processing_origin());
-			success = send_response(conn, STATUS_OK, NULL, 0);
-			break;
-		}
-
+		case CMD_UNDO:
 		case CMD_REDO: {
-			siril_add_pythonsafe_idle(redo_in_thread, processing_origin());
-			success = send_response(conn, STATUS_OK, NULL, 0);
+			if (undo_by_script(header->command == CMD_UNDO ? UNDO : REDO)) {
+				success = send_response(conn, STATUS_OK, NULL, 0);
+			} else {
+				const char *msg = _("Something else is being done with the image, nothing can be undone or redone now");
+				success = send_response(conn, STATUS_ERROR, msg, strlen(msg));
+			}
 			break;
 		}
 

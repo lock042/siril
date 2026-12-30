@@ -166,8 +166,9 @@ enum {
  * silently.  Tag the entry (undo_tag_top_nde_record) only on UNDO_SAVE_OK. */
 int undo_save_state_or_ask(fits *fit, gboolean may_ask, const char *message, ...);
 
-gboolean undo_in_thread(gpointer user_data);
-gboolean redo_in_thread(gpointer user_data);
+/* undo_display_data() for a script, called in its thread.  FALSE if it is refused,
+ * as in the menu, because something else is being done. */
+gboolean undo_by_script(int dir);
 
 /**
  * undo_tag_top_nde_record:
