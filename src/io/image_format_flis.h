@@ -1306,6 +1306,13 @@ gboolean flis_stack_reader_trylock(void);
 fits *gfit_reader_trylock(void);
 void gfit_reader_unlock(fits *fit);
 
+/* The same for a request of a script: waits, so never on the main thread and never
+ * with a lock held.  The user or another script can make another layer active at
+ * any time: use only the fits that is returned, and unlock that one
+ * (g_rw_lock_reader_unlock(&fit->rwlock), or writer).  It is not freed before. */
+fits *gfit_reader_lock(void);
+fits *gfit_writer_lock(void);
+
 /* Reader locks of the pixels of all @layers, or of none (FALSE).  The caller
  * holds the stack lock. */
 gboolean flis_layers_reader_trylock(GSList *layers);

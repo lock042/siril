@@ -821,11 +821,11 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				uint8_t response_data[12]; // 3 x 4 bytes for width, height, and channels
 
 				// Convert the integers to BE format for consistency across the UNIX socket
-				g_rw_lock_reader_lock(&gfit->rwlock);
-				uint32_t width_BE = GUINT32_TO_BE(gfit->rx);
-				uint32_t height_BE = GUINT32_TO_BE(gfit->ry);
-				uint32_t channels_BE = GUINT32_TO_BE(gfit->naxes[2]);
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				fits *fit = gfit_reader_lock();
+				uint32_t width_BE = GUINT32_TO_BE(fit->rx);
+				uint32_t height_BE = GUINT32_TO_BE(fit->ry);
+				uint32_t channels_BE = GUINT32_TO_BE(fit->naxes[2]);
+				g_rw_lock_reader_unlock(&fit->rwlock);
 
 				// Copy the packed data into the response buffer
 				memcpy(response_data, &width_BE, sizeof(uint32_t));      // First 4 bytes: width
@@ -911,10 +911,10 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 										GUINT32_FROM_BE(region_BE.y),
 										GUINT32_FROM_BE(region_BE.w),
 										GUINT32_FROM_BE(region_BE.h)};
-					g_rw_lock_reader_lock(&gfit->rwlock);
-					guint32 image_rx = gfit->rx;
-					guint32 image_ry = gfit->ry;
-					g_rw_lock_reader_unlock(&gfit->rwlock);
+					fits *fit = gfit_reader_lock();
+					guint32 image_rx = fit->rx;
+					guint32 image_ry = fit->ry;
+					g_rw_lock_reader_unlock(&fit->rwlock);
 					/* selection fields are unsigned; compare with subtraction
 					 * (no addition) to avoid uint32 overflow, and only commit
 					 * the selection when it is fully inside the image. */
@@ -950,10 +950,10 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			if (payload_length == 2) {
 				gboolean as_preview = (gboolean) (uint8_t) payload[0];
 				gboolean linked = (gboolean) (uint8_t) payload[1];
-				g_rw_lock_reader_lock(&gfit->rwlock);
-				rectangle region = {0, 0, gfit->rx, gfit->ry};
-				shared_memory_info_t *info = handle_pixeldata_request(conn, gfit, region, as_preview, linked);
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				fits *fit = gfit_reader_lock();
+				rectangle region = {0, 0, fit->rx, fit->ry};
+				shared_memory_info_t *info = handle_pixeldata_request(conn, fit, region, as_preview, linked);
+				g_rw_lock_reader_unlock(&fit->rwlock);
 				// Send shared memory info to Python
 				success = send_shm_info(conn, info);
 				free(info);
@@ -1022,18 +1022,18 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			}
 
 			// Check if we need to adjust the selection to fit the image
-			g_rw_lock_reader_lock(&gfit->rwlock);
+			fits *fit = gfit_reader_lock();
 			if (centred) {
 				// When centred, we need to preserve the centre position while clipping
 				int center_x = selection.x + selection.w / 2;
 				int center_y = selection.y + selection.h / 2;
 
 				// Clip width and height to fit image
-				if (selection.x + selection.w > gfit->rx) {
-					selection.w = gfit->rx - selection.x;
+				if (selection.x + selection.w > fit->rx) {
+					selection.w = fit->rx - selection.x;
 				}
-				if (selection.y + selection.h > gfit->ry) {
-					selection.h = gfit->ry - selection.y;
+				if (selection.y + selection.h > fit->ry) {
+					selection.h = fit->ry - selection.y;
 				}
 				if (selection.x < 0) {
 					selection.w += selection.x;  // Reduce width by the amount we're shifting right
@@ -1051,24 +1051,24 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				selection.y += (center_y - new_center_y);
 
 				// Final bounds check to ensure we haven't gone out of bounds
-				selection.x = max(0, min(selection.x, (int)gfit->rx - selection.w));
-				selection.y = max(0, min(selection.y, (int)gfit->ry - selection.h));
+				selection.x = max(0, min(selection.x, (int)fit->rx - selection.w));
+				selection.y = max(0, min(selection.y, (int)fit->ry - selection.h));
 			} else {
 				// Original behavior: just clip the width and height
-				if (selection.x + selection.w > gfit->rx - 1)
-					selection.w = max(0, gfit->rx - 1 - selection.x);
-				if (selection.y + selection.h > gfit->ry - 1)
-					selection.h = max(0, gfit->ry - 1 - selection.y);
+				if (selection.x + selection.w > fit->rx - 1)
+					selection.w = max(0, fit->rx - 1 - selection.x);
+				if (selection.y + selection.h > fit->ry - 1)
+					selection.h = max(0, fit->ry - 1 - selection.y);
 			}
 
 			if (selection.w < 5 || selection.h < 5) {
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				g_rw_lock_reader_unlock(&fit->rwlock);
 				const char* error_msg = _("Selection too close to edge of image");
 				success = send_response(conn, STATUS_NONE, error_msg, strlen(error_msg));
 				break;
 			}
-			if (layer < 0 || layer >= gfit->naxes[2]) {
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+			if (layer < 0 || layer >= fit->naxes[2]) {
+				g_rw_lock_reader_unlock(&fit->rwlock);
 				const char* error_msg = _("Invalid channel");
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 				break;
@@ -1076,15 +1076,15 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			starprofile profile = com.pref.starfinder_conf.profile;
 			psf_error error = PSF_NO_ERR;
 			// For get_star_in_selection we will do photometry to get more accurate mag, s_mag, SNR
-			struct phot_config *ps = phot_set_adjusted_for_image(gfit);
-			psf_star *psf = psf_get_minimisation(gfit, layer, &selection, TRUE, centred, ps, TRUE, profile, &error);
+			struct phot_config *ps = phot_set_adjusted_for_image(fit);
+			psf_star *psf = psf_get_minimisation(fit, layer, &selection, TRUE, centred, ps, TRUE, profile, &error);
 			free(ps); // Free the struct used for photometry
 			if (!psf || (error && error != PSF_ERR_INVALID_PIX_VALUE)) { // Allow PSF_ERR_INVALID_PIX_VALUE as this just indicates photometry
 																		 // failed on a saturated star. We still return the PSF, just with
 																		 // phot_is_valid == False
 				free_psf(psf);
 				error_occurred = TRUE;
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				g_rw_lock_reader_unlock(&fit->rwlock);
 				const char* error_msg = _("Failed to find a star");
 				success = send_response(conn, STATUS_NONE, error_msg, strlen(error_msg));
 				break;
@@ -1093,13 +1093,13 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			psf->xpos = selection.x + psf->x0;
 			psf->ypos = selection.y + selection.h - psf->y0;
 			// Set RA and dec if there is a plate solution
-			if (gfit->keywords.wcslib) {
+			if (fit->keywords.wcslib) {
 				double fx, fy;
-				display_to_siril(psf->xpos, psf->ypos, &fx, &fy, gfit->ry);
-				pix2wcs2(gfit->keywords.wcslib, fx, fy, &psf->ra, &psf->dec);
+				display_to_siril(psf->xpos, psf->ypos, &fx, &fy, fit->ry);
+				pix2wcs2(fit->keywords.wcslib, fx, fy, &psf->ra, &psf->dec);
 				// ra and dec = -1 is the error code
 			}
-			g_rw_lock_reader_unlock(&gfit->rwlock);
+			g_rw_lock_reader_unlock(&fit->rwlock);
 
 			const size_t psf_star_size = 37 * sizeof(double);
 			unsigned char* star = g_try_malloc0(psf_star_size);
@@ -1123,7 +1123,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			int layer = 0;
 			rectangle selection = { 0 };
 
-			g_rw_lock_reader_lock(&gfit->rwlock);
+			fits *fit = gfit_reader_lock();
 			if (payload_length == 16 || payload_length == 20) {
 				// Shape provided (with or without channel)
 				rectangle region_BE = *(rectangle*) payload;
@@ -1131,8 +1131,8 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 									GUINT32_FROM_BE(region_BE.y),
 									GUINT32_FROM_BE(region_BE.w),
 									GUINT32_FROM_BE(region_BE.h)};
-				if (!area_is_in_image(&selection, gfit)) {
-					g_rw_lock_reader_unlock(&gfit->rwlock);
+				if (!area_is_in_image(&selection, fit)) {
+					g_rw_lock_reader_unlock(&fit->rwlock);
 					const char* error_msg = _("Invalid region: selection breaches image dimensions");
 					success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 					break;
@@ -1158,31 +1158,31 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 
 			// Check an image is loaded
 			if (!single_image_is_loaded()) {
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				g_rw_lock_reader_unlock(&fit->rwlock);
 				const char* error_msg = _("No image loaded");
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 				break;
 			}
 
 			// Check if channel is valid
-			if (layer >= gfit->naxes[2]) {
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+			if (layer >= fit->naxes[2]) {
+				g_rw_lock_reader_unlock(&fit->rwlock);
 				const char* error_msg = _("Invalid channel");
 				success = send_response(conn, STATUS_NONE, error_msg, strlen(error_msg));
 				break;
 			}
 
 			// Check selection is valid
-			if (!area_is_in_image(&selection, gfit) || (gint64)selection.w * selection.h < 3) {
-					g_rw_lock_reader_unlock(&gfit->rwlock);
+			if (!area_is_in_image(&selection, fit) || (gint64)selection.w * selection.h < 3) {
+					g_rw_lock_reader_unlock(&fit->rwlock);
 					const char* error_msg = _("Invalid selection");
 					success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 					break;
 			}
 
 			// Compute stats
-			imstats *stats = statistics(NULL, -1, gfit, layer, &selection, STATS_MAIN, MULTI_THREADED);
-			g_rw_lock_reader_unlock(&gfit->rwlock);
+			imstats *stats = statistics(NULL, -1, fit, layer, &selection, STATS_MAIN, MULTI_THREADED);
+			g_rw_lock_reader_unlock(&fit->rwlock);
 			const size_t total_size = 14 * sizeof(double);
 			unsigned char* response_buffer = g_try_malloc0(total_size);
 			unsigned char* ptr = response_buffer;
@@ -1207,9 +1207,9 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 									GUINT32_FROM_BE(region_BE.y),
 									GUINT32_FROM_BE(region_BE.w),
 									GUINT32_FROM_BE(region_BE.h)};
-				g_rw_lock_reader_lock(&gfit->rwlock);
-				shared_memory_info_t *info = handle_pixeldata_request(conn, gfit, region, as_preview, linked);
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				fits *fit = gfit_reader_lock();
+				shared_memory_info_t *info = handle_pixeldata_request(conn, fit, region, as_preview, linked);
+				g_rw_lock_reader_unlock(&fit->rwlock);
 				success = send_shm_info(conn, info);
 				free(info);
 			} else {
@@ -1372,9 +1372,9 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				gboolean own_step = nde_script_step_begin(nde_capture_target_item(), TRUE);
 				if (own_step)
 					own_step = nde_script_step_before_undo_save();
-				g_rw_lock_reader_lock(&gfit->rwlock);
-				const gboolean saved = !undo_save_state(gfit, "%s", log_msg);
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				fits *fit = gfit_reader_lock();
+				const gboolean saved = !undo_save_state(fit, "%s", log_msg);
+				g_rw_lock_reader_unlock(&fit->rwlock);
 				if (saved && own_step)
 					undo_tag_top_script_step(nde_script_step_number());
 				g_free(log_msg);
@@ -1471,11 +1471,11 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				/* Quiesce the materialise pool before gfit's writer lock
 				 * (writer-starvation protocol, gui_iface_impl.c). */
 				gui_iface.set_suppress_redraws(TRUE);
-				g_rw_lock_writer_lock(&gfit->rwlock);
-				const guint old_rx = gfit->rx, old_ry = gfit->ry;
-				success = handle_set_pixeldata_request(conn, gfit, payload, payload_length, TRUE);
-				const gboolean resized = gfit->rx != old_rx || gfit->ry != old_ry;
-				g_rw_lock_writer_unlock(&gfit->rwlock);
+				fits *fit = gfit_writer_lock();
+				const guint old_rx = fit->rx, old_ry = fit->ry;
+				success = handle_set_pixeldata_request(conn, fit, payload, payload_length, TRUE);
+				const gboolean resized = fit->rx != old_rx || fit->ry != old_ry;
+				g_rw_lock_writer_unlock(&fit->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
 				if (success)	/* a change without an undo entry */
 					undo_drop_redo();
@@ -1652,20 +1652,19 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			}
 
 			// Check if channel is valid
-			g_rw_lock_reader_lock(&gfit->rwlock);
-			if (channel >= gfit->naxes[2]) {
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+			fits *fit = gfit_reader_lock();
+			if (channel >= fit->naxes[2]) {
+				g_rw_lock_reader_unlock(&fit->rwlock);
 				const char* error_msg = _("Invalid channel");
 				success = send_response(conn, STATUS_NONE, error_msg, strlen(error_msg));
 				break;
 			}
 
-			fits *fit = gfit;
 
 			// If there are no stats available we return NONE, the script can use
 			// cmd("stat") to generate them if required
 			if (!fit->stats || !fit->stats[channel]) {
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				g_rw_lock_reader_unlock(&fit->rwlock);
 				const char* error_message = _("No stats");
 				success = send_response(conn, STATUS_NONE, error_message, strlen(error_message));
 				break;
@@ -1679,7 +1678,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 
 			imstats *stats = fit->stats[channel];
 			int stats_copy_err = imstats_to_py(stats, ptr, total_size);
-			g_rw_lock_reader_unlock(&gfit->rwlock);
+			g_rw_lock_reader_unlock(&fit->rwlock);
 			if (stats_copy_err) {
 				const char* error_message = _("Memory allocation error");
 				success = send_response(conn, STATUS_ERROR, error_message, strlen(error_message));
@@ -1744,9 +1743,9 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			size_t total_size = strings_size + numeric_size;
 			unsigned char *response_buffer = g_try_malloc0(total_size);
 			unsigned char *ptr = response_buffer;
-			g_rw_lock_reader_lock(&gfit->rwlock);
-			int kw_err = keywords_to_py(gfit, ptr, total_size);
-			g_rw_lock_reader_unlock(&gfit->rwlock);
+			fits *fit = gfit_reader_lock();
+			int kw_err = keywords_to_py(fit, ptr, total_size);
+			g_rw_lock_reader_unlock(&fit->rwlock);
 			if (kw_err) {
 				const char* error_message = _("Memory allocation error");
 				success = send_response(conn, STATUS_ERROR, error_message, strlen(error_message));
@@ -2180,7 +2179,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			const guint32 SENTINEL_VALUE = 0xFFFFFFFF;
 
 			// Parse channel from payload if provided
-			g_rw_lock_reader_lock(&gfit->rwlock);
+			fits *fit = gfit_reader_lock();
 			if (payload_length == 4) {
 				guint32 channel_BE = *((guint32*) payload);
 				guint32 channel_val = GUINT32_FROM_BE(channel_BE);
@@ -2188,21 +2187,21 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				if (channel_val != SENTINEL_VALUE) {
 					layer = channel_val;
 					// Validate channel
-					if (layer < 0 || layer >= gfit->naxes[2]) {
-						g_rw_lock_reader_unlock(&gfit->rwlock);
+					if (layer < 0 || layer >= fit->naxes[2]) {
+						g_rw_lock_reader_unlock(&fit->rwlock);
 						const char* error_msg = _("Invalid channel");
 						success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 						break;
 					}
 				} else {
 					// Use default: channel 0 for mono, channel 1 (green) for color
-					layer = (gfit->naxes[2] == 1) ? 0 : 1;
+					layer = (fit->naxes[2] == 1) ? 0 : 1;
 				}
 			} else if (payload_length == 0) {
 				// No payload means use default
-				layer = (gfit->naxes[2] == 1) ? 0 : 1;
+				layer = (fit->naxes[2] == 1) ? 0 : 1;
 			} else {
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				g_rw_lock_reader_unlock(&fit->rwlock);
 				const char* error_msg = _("Invalid payload length");
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 				break;
@@ -2228,21 +2227,21 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				// Set up starfinder_data structure
 				struct starfinder_data *sf_data = calloc(1, sizeof(struct starfinder_data));
 				if (!sf_data) {
-					g_rw_lock_reader_unlock(&gfit->rwlock);
+					g_rw_lock_reader_unlock(&fit->rwlock);
 					const char* error_msg = _("Memory allocation failed");
 					success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 					// snapshot already freed above; stars_needs_freeing is FALSE here.
 					break;
 				}
 
-				sf_data->im.fit = gfit;
+				sf_data->im.fit = fit;
 				sf_data->im.from_seq = NULL;
 				sf_data->im.index_in_seq = -1;
 				sf_data->layer = layer;
 				sf_data->max_stars_fitted = MAX_STARS;
 				sf_data->selection = (rectangle){0, 0, 0, 0}; // no selection
-				sf_data->save_eqcoords = has_wcs(gfit); // save coords if plate solved
-				sf_data->ref_wcs = gfit->keywords.wcslib;
+				sf_data->save_eqcoords = has_wcs(fit); // save coords if plate solved
+				sf_data->ref_wcs = fit->keywords.wcslib;
 				sf_data->stars = &stars;
 				sf_data->nb_stars = &nb_stars;
 				sf_data->threading = MULTI_THREADED;
@@ -2253,7 +2252,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				// Call the worker function
 				int retval = GPOINTER_TO_INT(findstar_worker(sf_data));
 				free(sf_data);
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				g_rw_lock_reader_unlock(&fit->rwlock);
 				if (retval != 0 || !stars) {
 					const char* error_msg = _("Star detection failed");
 					success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
@@ -2263,7 +2262,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				}
 				stars_needs_freeing = TRUE;
 			} else {
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				g_rw_lock_reader_unlock(&fit->rwlock);
 			}
 
 			// Validate we have stars
@@ -2387,9 +2386,9 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			unsigned char *response_buffer = g_try_malloc0(total_size);
 			unsigned char *ptr = response_buffer;
 
-			g_rw_lock_reader_lock(&gfit->rwlock);
-			int fits_err = fits_to_py(gfit, ptr, total_size);
-			g_rw_lock_reader_unlock(&gfit->rwlock);
+			fits *fit = gfit_reader_lock();
+			int fits_err = fits_to_py(fit, ptr, total_size);
+			g_rw_lock_reader_unlock(&fit->rwlock);
 			if (fits_err) {
 				const char* error_message = _("Memory allocation error");
 				success = send_response(conn, STATUS_ERROR, error_message, strlen(error_message));
@@ -2406,10 +2405,10 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 				break;
 			}
-			g_rw_lock_reader_lock(&gfit->rwlock);
+			fits *fit = gfit_reader_lock();
 			cmsHPROFILE _gprof = current_icc_profile();
 			if (_gprof == NULL) {
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				g_rw_lock_reader_unlock(&fit->rwlock);
 				const char* error_msg = _("Image has no ICC profile");
 				success = send_response(conn, STATUS_NONE, error_msg, strlen(error_msg));
 				break;
@@ -2417,7 +2416,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			// Prepare data
 			guint32 profile_size;
 			unsigned char* profile_data = get_icc_profile_data(_gprof, &profile_size);
-			g_rw_lock_reader_unlock(&gfit->rwlock);
+			g_rw_lock_reader_unlock(&fit->rwlock);
 
 			shared_memory_info_t *info = handle_rawdata_request(conn, profile_data, profile_size);
 			success = send_shm_info(conn, info);
@@ -2448,10 +2447,9 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 				break;
 			}
-			fits *fit = gfit;
-			g_rw_lock_reader_lock(&gfit->rwlock);
+			fits *fit = gfit_reader_lock();
 			if (fit->header == NULL) {
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				g_rw_lock_reader_unlock(&fit->rwlock);
 				const char* error_msg = _("Image has no FITS header");
 				siril_log_debug("No FITS header\n");
 				success = send_response(conn, STATUS_NONE, error_msg, strlen(error_msg));
@@ -2463,7 +2461,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			// Prepare data
 			guint32 length = strlen(fit->header) + 1;
 			shared_memory_info_t *info = handle_rawdata_request(conn, fit->header, length);
-			g_rw_lock_reader_unlock(&gfit->rwlock);
+			g_rw_lock_reader_unlock(&fit->rwlock);
 			success = send_shm_info(conn, info);
 			free(info);
 			break;
@@ -2475,10 +2473,9 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 				break;
 			}
-			fits *fit = gfit;
-			g_rw_lock_reader_lock(&gfit->rwlock);
+			fits *fit = gfit_reader_lock();
 			if (fit->history == NULL) {
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				g_rw_lock_reader_unlock(&fit->rwlock);
 				const char* error_msg = _("Image has no history entries");
 				success = send_response(conn, STATUS_NONE, error_msg, strlen(error_msg));
 				break;
@@ -2515,7 +2512,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 					ptr += len;
 				}
 			}
-			g_rw_lock_reader_unlock(&gfit->rwlock);
+			g_rw_lock_reader_unlock(&fit->rwlock);
 			shared_memory_info_t *info = handle_rawdata_request(conn, buffer, total_length * sizeof(char));
 			success = send_shm_info(conn, info);
 			free(info);
@@ -2529,10 +2526,9 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 				break;
 			}
-			fits *fit = gfit;
-			g_rw_lock_reader_lock(&gfit->rwlock);
+			fits *fit = gfit_reader_lock();
 			if (fit->unknown_keys == NULL || fit->unknown_keys[0] == '\0') {
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				g_rw_lock_reader_unlock(&fit->rwlock);
 				const char* error_msg = _("Image has no unknown keys");
 				success = send_response(conn, STATUS_NONE, error_msg, strlen(error_msg));
 				break;
@@ -2541,7 +2537,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			guint32 length = strlen(fit->unknown_keys) + 1;
 
 			shared_memory_info_t *info = handle_rawdata_request(conn, fit->unknown_keys, length * sizeof(char));
-			g_rw_lock_reader_unlock(&gfit->rwlock);
+			g_rw_lock_reader_unlock(&fit->rwlock);
 			success = send_shm_info(conn, info);
 			free(info);
 			break;
@@ -2594,10 +2590,10 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 		case CMD_PIX2WCS: {
 			gboolean result = single_image_is_loaded() || sequence_is_loaded();
 			if (result) {
-				g_rw_lock_reader_lock(&gfit->rwlock);
-				if (!has_wcs(gfit)) {
+				fits *fit = gfit_reader_lock();
+				if (!has_wcs(fit)) {
 					// Handle no WCS error
-					g_rw_lock_reader_unlock(&gfit->rwlock);
+					g_rw_lock_reader_unlock(&fit->rwlock);
 					const char* error_msg = _("Siril image is not plate solved");
 					success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 					break;
@@ -2612,9 +2608,9 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 					double ra, dec, ra_BE, dec_BE;
 					double fx, fy;
 					fx = x;
-					fy = gfit->ry - y;
-					pix2wcs2(gfit->keywords.wcslib, fx, fy, &ra, &dec);
-					g_rw_lock_reader_unlock(&gfit->rwlock);
+					fy = fit->ry - y;
+					pix2wcs2(fit->keywords.wcslib, fx, fy, &ra, &dec);
+					g_rw_lock_reader_unlock(&fit->rwlock);
 					// ra and dec = -1 is the error code
 					TO_BE64_INTO(ra_BE, ra, double);
 					TO_BE64_INTO(dec_BE, dec, double);
@@ -2626,7 +2622,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 					g_free(payload);
 					break;
 				}
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				g_rw_lock_reader_unlock(&fit->rwlock);
 			} else {
 				// Handle error retrieving dimensions
 				const char* error_msg = _("Failed to set selection - no image loaded");
@@ -2638,10 +2634,10 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 		case CMD_WCS2PIX: {
 			gboolean result = single_image_is_loaded() || sequence_is_loaded();
 			if (result) {
-				g_rw_lock_reader_lock(&gfit->rwlock);
-				if (!has_wcs(gfit)) {
+				fits *fit = gfit_reader_lock();
+				if (!has_wcs(fit)) {
 					// Handle no WCS error
-					g_rw_lock_reader_unlock(&gfit->rwlock);
+					g_rw_lock_reader_unlock(&fit->rwlock);
 					const char* error_msg = _("Siril image is not plate solved");
 					success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 					break;
@@ -2654,10 +2650,10 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 					FROM_BE64_INTO(ra, ra_BE, double);
 					FROM_BE64_INTO(dec, dec_BE, double);
 					double x, y, fx, fy, x_BE, y_BE;
-					wcs2pix(gfit, ra, dec, &fx, &fy);
+					wcs2pix(fit, ra, dec, &fx, &fy);
 					x = fx;
-					y = gfit->ry - fy;
-					g_rw_lock_reader_unlock(&gfit->rwlock);
+					y = fit->ry - fy;
+					g_rw_lock_reader_unlock(&fit->rwlock);
 					TO_BE64_INTO(x_BE, x, double);
 					TO_BE64_INTO(y_BE, y, double);
 					unsigned char* payload = g_try_malloc0(2 * sizeof(double));
@@ -2668,7 +2664,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 					g_free(payload);
 					break;
 				}
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+				g_rw_lock_reader_unlock(&fit->rwlock);
 			} else {
 				// Handle error retrieving dimensions
 				const char* error_msg = _("Failed to set selection - no image loaded");
@@ -2863,9 +2859,9 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				info->shm_name[sizeof(info->shm_name) - 1] = '\0';
 				info->size = GUINT64_FROM_BE(info->size);
 				gui_iface.set_suppress_redraws(TRUE);
-				g_rw_lock_writer_lock(&gfit->rwlock);
-				success = handle_set_image_header_request(conn, info);
-				g_rw_lock_writer_unlock(&gfit->rwlock);
+				fits *fit = gfit_writer_lock();
+				success = handle_set_image_header_request(conn, fit, info);
+				g_rw_lock_writer_unlock(&fit->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
 				if (success)
 					undo_drop_redo();
@@ -3394,9 +3390,9 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				info->shm_name[sizeof(info->shm_name) - 1] = '\0';
 				info->size = GUINT64_FROM_BE(info->size);
 				gui_iface.set_suppress_redraws(TRUE);
-				g_rw_lock_writer_lock(&gfit->rwlock);
+				fits *fit = gfit_writer_lock();
 				success = handle_set_iccprofile_request(conn, info);
-				g_rw_lock_writer_unlock(&gfit->rwlock);
+				g_rw_lock_writer_unlock(&fit->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
 				if (success)
 					undo_drop_redo();
@@ -3738,23 +3734,23 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
 				break;
 			}
-			g_rw_lock_reader_lock(&gfit->rwlock);
-			if (gfit->mask == NULL || gfit->mask->data == NULL) {
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+			fits *fit = gfit_reader_lock();
+			if (fit->mask == NULL || fit->mask->data == NULL) {
+				g_rw_lock_reader_unlock(&fit->rwlock);
 				const char* error_msg = _("Image has no mask");
 				success = send_response(conn, STATUS_NONE, error_msg, strlen(error_msg));
 				break;
 			}
 			// Prepare data
-			guint32 profile_size = gfit->rx * gfit->ry * (gfit->mask->bitpix / 8);
+			guint32 profile_size = fit->rx * fit->ry * (fit->mask->bitpix / 8);
 
-			shared_memory_info_t *info = handle_rawdata_request(conn, gfit->mask->data, profile_size);
+			shared_memory_info_t *info = handle_rawdata_request(conn, fit->mask->data, profile_size);
 			if (info) {
-				info->width = (guint32) gfit->rx;
-				info->height = (guint32) gfit->ry;
-				info->data_type = (guint32) gfit->mask->bitpix; // "misuse" the data_type field for bitpix, this is a bit different to its use for image data
+				info->width = (guint32) fit->rx;
+				info->height = (guint32) fit->ry;
+				info->data_type = (guint32) fit->mask->bitpix; // "misuse" the data_type field for bitpix, this is a bit different to its use for image data
 			}
-			g_rw_lock_reader_unlock(&gfit->rwlock);
+			g_rw_lock_reader_unlock(&fit->rwlock);
 			success = send_shm_info(conn, info);
 			free(info);
 			break;
@@ -3774,9 +3770,9 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				if (conn->thread_claimed && single_image_is_loaded())
 					nde_script_step_begin(nde_capture_target_item(), FALSE);
 				gui_iface.set_suppress_redraws(TRUE);
-				g_rw_lock_writer_lock(&gfit->rwlock);
-				success = handle_set_image_mask_request(conn, gfit, info);
-				g_rw_lock_writer_unlock(&gfit->rwlock);
+				fits *fit = gfit_writer_lock();
+				success = handle_set_image_mask_request(conn, fit, info);
+				g_rw_lock_writer_unlock(&fit->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
 				if (success)
 					undo_drop_redo();
@@ -3792,17 +3788,17 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			if (refused_during_step_edit(conn, _("Changing the mask"), &success))
 				break;
 			gui_iface.set_suppress_redraws(TRUE);
-			g_rw_lock_writer_lock(&gfit->rwlock);
-			if (single_image_is_loaded() && gfit->mask && gfit->mask->data) {
+			fits *fit = gfit_writer_lock();
+			if (single_image_is_loaded() && fit->mask && fit->mask->data) {
 				if (payload_length == 1) {
 					uint8_t statebyte = payload[0];
 					gboolean state = (statebyte);
-					set_mask_active(gfit, state);
-					g_rw_lock_writer_unlock(&gfit->rwlock);
+					set_mask_active(fit, state);
+					g_rw_lock_writer_unlock(&fit->rwlock);
 					gui_iface.set_suppress_redraws(FALSE);
 					success = send_response(conn, STATUS_OK, NULL, 0);
 				} else {
-					g_rw_lock_writer_unlock(&gfit->rwlock);
+					g_rw_lock_writer_unlock(&fit->rwlock);
 					gui_iface.set_suppress_redraws(FALSE);
 					const char* error_msg = _("Failed to set mask state - invalid payload length");
 					success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
@@ -3810,7 +3806,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 						siril_log_debug("Error in send_response\n");
 				}
 			} else {
-				g_rw_lock_writer_unlock(&gfit->rwlock);
+				g_rw_lock_writer_unlock(&fit->rwlock);
 				gui_iface.set_suppress_redraws(FALSE);
 				const char* error_msg = _("Failed to set mask state - no image loaded or image has no mask");
 				success = send_response(conn, STATUS_ERROR, error_msg, strlen(error_msg));
@@ -3822,18 +3818,18 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 			// Prepare the response data
 			uint8_t response_data[4]; // 4 for STF mode
 
-			g_rw_lock_reader_lock(&gfit->rwlock);
-			if (!gfit->mask || !gfit->mask->data) {
-				g_rw_lock_reader_unlock(&gfit->rwlock);
+			fits *fit = gfit_reader_lock();
+			if (!fit->mask || !fit->mask->data) {
+				g_rw_lock_reader_unlock(&fit->rwlock);
 				const char* error_msg = _("Image has no mask");
 				success = send_response(conn, STATUS_NONE, error_msg, strlen(error_msg));
 				break;
 
 			}
 			// Convert the integers to BE format for consistency across the UNIX socket
-			gboolean linked = gfit->mask_active;
+			gboolean linked = fit->mask_active;
 			uint32_t linked_BE = GUINT32_TO_BE((uint32_t) linked);
-			g_rw_lock_reader_unlock(&gfit->rwlock);
+			g_rw_lock_reader_unlock(&fit->rwlock);
 
 			// Copy the packed data into the response buffer
 			memcpy(response_data, &linked_BE, sizeof(uint32_t));
@@ -4098,9 +4094,9 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 
 		case CMD_GET_PIXELDATA_CHECKSUM: {
 			guint64 value;
-			g_rw_lock_reader_lock(&gfit->rwlock);
-			gboolean ok = fits_pixel_hash(gfit, &value);
-			g_rw_lock_reader_unlock(&gfit->rwlock);
+			fits *fit = gfit_reader_lock();
+			gboolean ok = fits_pixel_hash(fit, &value);
+			g_rw_lock_reader_unlock(&fit->rwlock);
 			if (ok) {
 				char text[17];
 				g_snprintf(text, sizeof(text), "%016" G_GINT64_MODIFIER "x", value);

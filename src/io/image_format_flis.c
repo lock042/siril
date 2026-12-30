@@ -213,6 +213,24 @@ void gfit_reader_unlock(fits *fit) {
     flis_stack_reader_unlock();
 }
 
+/* The stack lock is given back at once: a request of a script can take long, and
+ * can need the stack for itself.  flis_release_retired() waits for the lock of the
+ * fits, so that it stays valid even if its layer is removed. */
+static fits *gfit_lock(gboolean (*trylock)(GRWLock *)) {
+    for (;;) {
+        flis_stack_reader_lock();
+        fits *fit = g_atomic_pointer_get(&gfit);
+        const gboolean locked = fit && trylock(&fit->rwlock);
+        flis_stack_reader_unlock();
+        if (locked)
+            return fit;
+        g_usleep(1000);
+    }
+}
+
+fits *gfit_reader_lock(void) { return gfit_lock(g_rw_lock_reader_trylock); }
+fits *gfit_writer_lock(void) { return gfit_lock(g_rw_lock_writer_trylock); }
+
 /* Unlock the layers before @end. */
 static void layers_reader_unlock_until(GSList *layers, const GSList *end) {
     for (GSList *l = layers; l != end; l = l->next) {
@@ -1885,27 +1903,41 @@ static GSList *flis_retired_fits = NULL;
 /* Take whatever has been retired so far and release it with the pool stopped.
  * Safe to call with an empty queue, and safe to call more than once — each
  * caller takes the whole batch or nothing, so a second one simply finds
- * nothing to do. */
-static void flis_release_retired(void) {
+ * nothing to do.  A fits that a script still reads (gfit_reader_lock()) stays in the
+ * queue; returns TRUE if there is one. */
+static gboolean flis_release_retired(void) {
     g_mutex_lock(&flis_retired_mutex);
     GSList *batch = flis_retired_fits;
     flis_retired_fits = NULL;
     g_mutex_unlock(&flis_retired_mutex);
-    if (!batch) return;
+    if (!batch) return FALSE;
 
+    GSList *in_use = NULL;
     gui_iface.set_suppress_redraws(TRUE);
     gui_iface.drain_tile_workers();
     for (GSList *l = batch; l; l = l->next) {
-        clearfits((fits *)l->data);
-        free(l->data);
+        fits *fit = l->data;
+        if (!g_rw_lock_writer_trylock(&fit->rwlock)) {
+            in_use = g_slist_prepend(in_use, fit);
+            continue;
+        }
+        g_rw_lock_writer_unlock(&fit->rwlock);   /* nobody can find it any more */
+        clearfits(fit);
+        free(fit);
     }
     gui_iface.set_suppress_redraws(FALSE);
     g_slist_free(batch);
+    if (!in_use) return FALSE;
+    g_mutex_lock(&flis_retired_mutex);
+    flis_retired_fits = g_slist_concat(in_use, flis_retired_fits);
+    g_mutex_unlock(&flis_retired_mutex);
+    return TRUE;
 }
 
 static gboolean flis_retire_idle(gpointer unused) {
     (void)unused;
-    flis_release_retired();
+    if (flis_release_retired())
+        g_timeout_add(100, flis_retire_idle, NULL);
     return G_SOURCE_REMOVE;
 }
 

@@ -1589,7 +1589,7 @@ gboolean handle_set_bgsamples_request(Connection* conn, const incoming_image_inf
 	return send_response(conn, STATUS_OK, NULL, 0);
 }
 
-gboolean handle_set_image_header_request(Connection* conn, const incoming_image_info_t* info) {
+gboolean handle_set_image_header_request(Connection* conn, fits *fit, const incoming_image_info_t* info) {
 	if (!conn->thread_claimed) {
 		const char* error_msg = _("Processing thread is not claimed: unable to update the image header. "
 								"This is a script error: claim_thread() has either not been called or has failed, or "
@@ -1659,7 +1659,7 @@ gboolean handle_set_image_header_request(Connection* conn, const incoming_image_
 	// contain a NUL within info->size bytes, so make a bounded, NUL-terminated
 	// copy rather than scanning shm_ptr directly (which could over-read).
 	char *header = g_strndup((const char*) shm_ptr, info->size);
-	int header_parse_failed = fits_parse_header_str(gfit, header);
+	int header_parse_failed = fits_parse_header_str(fit, header);
 	g_free(header);
 	if (header_parse_failed) {
 		const char* error_msg = _("Error: could not parse FITS header string");
@@ -1667,7 +1667,7 @@ gboolean handle_set_image_header_request(Connection* conn, const incoming_image_
 			siril_log_debug("Error in send_response()\n");
 		goto cleanup;
 	}
-	update_fits_header(gfit);
+	update_fits_header(fit);
 
 	gui_iface.update_menu_item();
 
@@ -1978,13 +1978,13 @@ gboolean handle_mask_update_polygon_request(Connection* conn, const incoming_ima
 		if (single_image_is_loaded())
 			nde_script_step_begin(nde_capture_target_item(), FALSE);
 		gui_iface.set_suppress_redraws(TRUE);
-		g_rw_lock_writer_lock(&gfit->rwlock);
-		if (!gfit->mask) { // we need something to add the polygon to, so create a zeroes-like mask
-			mask_create_zeroes_like(gfit, get_default_mask_bitpix());
+		fits *fit = gfit_writer_lock();
+		if (!fit->mask) { // we need something to add the polygon to, so create a zeroes-like mask
+			mask_create_zeroes_like(fit, get_default_mask_bitpix());
 		}
-		set_poly_in_mask(polygon, gfit, adding);
-		record_mask_change(gfit);
-		g_rw_lock_writer_unlock(&gfit->rwlock);
+		set_poly_in_mask(polygon, fit, adding);
+		record_mask_change(fit);
+		g_rw_lock_writer_unlock(&fit->rwlock);
 		gui_iface.set_suppress_redraws(FALSE);
 		free_user_polygon(polygon);
 		gui_iface.queue_redraw_mask(TRUE); // mask data changed: tints are stale
