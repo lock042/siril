@@ -754,6 +754,30 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_storage_refused', test_storage_refused_exec, suite: 'flis', args: ['-j2'], timeout: 240)
 
+     test_plain_cards_exec = executable('test_plain_cards',
+                                'test_plain_cards.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_plain_cards', test_plain_cards_exec, suite: 'flis', args: ['-j2'], timeout: 120)
+
+     test_plain_headless_exec = executable('test_plain_headless',
+                                'test_plain_headless.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_plain_headless', test_plain_headless_exec, suite: 'flis', args: ['-j2'], timeout: 120)
+
+     test_plain_files_exec = executable('test_plain_files',
+                                'test_plain_files.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_plain_files', test_plain_files_exec, suite: 'flis', args: ['-j2'], timeout: 120)
+
      test_mask_steps_exec = executable('test_mask_steps',
                                 'test_mask_steps.c',
                                 dependencies : [siril_dep, criterion_dep],
