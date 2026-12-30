@@ -76,6 +76,8 @@ void nde_trial_commit(nde_trial *t);
 void nde_trial_install_masks(gint item_id, fits *old);
 /** The same for all the images that did not get theirs. */
 void nde_trial_install_other_masks(nde_trial *t);
+/** Does the running edit change by how much @item_id was resampled? */
+gboolean nde_trial_changes_scale(gint item_id);
 /** A registration gives the canvas the size of the lowest layer: do it again, or undo it, if
  *  the edit changed the registration. */
 void nde_trial_settle_canvas(nde_trial *t);

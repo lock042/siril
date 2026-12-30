@@ -140,7 +140,7 @@ void nde_commit_layer_position(gint item_id, const nde_state *result);
 
 /* Carry the pre-edit metadata (keywords, header text, FITS HISTORY) back onto
  * @target after a swap, keeping a WCS the replay produced. */
-void nde_commit_restore_metadata(fits *target, fits *old);
+void nde_commit_restore_metadata(gint item_id, fits *target, fits *old);
 
 /* What every successful history edit does once its own work is committed.
  * @target NULL when the edit changed no live pixels of its own. */

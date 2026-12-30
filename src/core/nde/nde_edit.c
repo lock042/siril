@@ -178,7 +178,7 @@ static gboolean recompute_item(gint item_id, gint64 first_changed, gchar **err) 
 	nde_commit_unlock(target, quiesced);
 	nde_trial_install_masks(item_id, result->pix);
 	nde_commit_drop_masks(item_id, target, result->pix);
-	nde_commit_restore_metadata(target, result->pix);
+	nde_commit_restore_metadata(item_id, target, result->pix);
 	nde_commit_layer_position(item_id, result);
 	nde_state_free(result);
 	invalidate_stats_from_fit(target);
@@ -562,7 +562,7 @@ gboolean nde_commit_replayed(nde_commit_ctx *c,
 	nde_trial_commit(c->trial);
 	nde_trial_install_masks(c->item_id, c->result->pix);
 	nde_commit_drop_masks(c->item_id, c->target, c->result->pix);
-	nde_commit_restore_metadata(c->target, c->result->pix);
+	nde_commit_restore_metadata(c->item_id, c->target, c->result->pix);
 	nde_commit_layer_position(c->item_id, c->result);
 	g_clear_pointer(&c->result, nde_state_free);   /* pre-edit pixels — superseded */
 	return TRUE;

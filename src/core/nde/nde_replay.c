@@ -965,12 +965,12 @@ fits *nde_edit_target_fits(gint item_id) {
  * parameters, not the document's identity: after a commit swap, move the
  * pre-edit metadata (keywords, header text, unknown keys, FITS HISTORY)
  * from the superseded fits back onto the target, keeping the REPLAYED WCS
- * and focal length WHEN THE REPLAY PRODUCED ONE — the chain may legitimately
- * have changed those, but a replay carrying no WCS has not un-solved the
+ * WHEN THE REPLAY PRODUCED ONE — the chain may legitimately
+ * have changed it, but a replay carrying no WCS has not un-solved the
  * image and must not clear the solve it already had.
  * @old is the pre-edit fits the swap left holding the rich metadata; it is
  * about to be cleared, so ownership moves are plain pointer swaps. */
-void nde_commit_restore_metadata(fits *target, fits *old) {
+void nde_commit_restore_metadata(gint item_id, fits *target, fits *old) {
 	gboolean quiesced = nde_commit_lock(target);
 	/* Move the replayed WCS aside, swap the keyword structs wholesale, then
 	 * put the replayed WCS back.  The superseded wcslib travels to @old inside
@@ -987,15 +987,16 @@ void nde_commit_restore_metadata(fits *target, fits *old) {
 	const gboolean replay_solved = target->keywords.wcslib != NULL;
 	wcs_info replay_wcsdata      = target->keywords.wcsdata;
 	struct wcsprm *replay_wcslib = target->keywords.wcslib;
-	double replay_flen           = target->keywords.focal_length;
 	/* Same for the keywords that the steps change with the pixels: deleting a
 	 * mirror or a binning has to undo its effect on them.  The pixel size can
-	 * be set by hand, so it only follows the binning. */
+	 * be set by hand, so it only follows the binning and the resampling. */
 	const gboolean replay_keys   = nde_keywords_known(target);
 	nde_keywords replayed, kept;
 	nde_keywords_get(&replayed, target);
 	nde_keywords_get(&kept, old);
-	if (replayed.binning_x == kept.binning_x && replayed.binning_y == kept.binning_y) {
+	if (replayed.pixel_size_x <= 0. ||
+	    (replayed.binning_x == kept.binning_x && replayed.binning_y == kept.binning_y &&
+	     !nde_trial_changes_scale(item_id))) {
 		replayed.pixel_size_x = kept.pixel_size_x;
 		replayed.pixel_size_y = kept.pixel_size_y;
 	}
@@ -1007,10 +1008,12 @@ void nde_commit_restore_metadata(fits *target, fits *old) {
 	if (replay_solved) {
 		target->keywords.wcsdata      = replay_wcsdata;
 		target->keywords.wcslib       = replay_wcslib;
-		target->keywords.focal_length = replay_flen;
 	}
 	if (replay_keys)
 		nde_keywords_set(&replayed, target);
+	/* whether they are known, and so saved */
+	target->focalkey = old->focalkey;
+	target->pixelkey = old->pixelkey;
 
 	char *h = target->header;
 	target->header = old->header;

@@ -2044,6 +2044,7 @@ static int save_nde_pixels(fitsfile *fptr, fits *f) {
     int saved_obp = f->orig_bitpix;
     f->fptr = fptr;
     f->orig_bitpix = f->bitpix;
+    f->pixelkey = f->keywords.pixel_size_x > 0.;    /* what the binning changed */
     int ret = save_opened_fits(f);
     f->fptr = saved_fptr;
     f->orig_bitpix = saved_obp;
@@ -2056,6 +2057,14 @@ static void read_orig_bitpix_key(fitsfile *fptr, fits *f) {
     fits_read_key(fptr, TINT, "FLIS_OBPX", &obp, NULL, &status);
     if (!status)
         f->orig_bitpix = obp;
+}
+
+/* Whether the state @f in the current HDU was saved with its keywords: then one
+ * that is absent does not exist, and nde_seed_keywords() must not invent it. */
+static void read_state_keywords(fitsfile *fptr, fits *f) {
+    int binning = 0, status = 0;
+    if (fits_read_key(fptr, TINT, "XBINNING", &binning, NULL, &status) || binning <= 0)
+        f->keywords.binning_x = f->keywords.binning_y = 0;
 }
 
 /* Files written before the states kept them have none of these keywords: the
@@ -2834,6 +2843,7 @@ static GPtrArray *read_nde_base_hdus(fitsfile *fptr, pixel_readers *readers, int
         if (!out)
             out = g_ptr_array_new_with_free_func(nde_base_load_free);
         read_orig_bitpix_key(fptr, f);
+        read_state_keywords(fptr, f);
         nde_base_load_t *b = g_new0(nde_base_load_t, 1);
         b->item_id = item_id;
         b->fit     = f;
@@ -2913,6 +2923,7 @@ static GPtrArray *read_nde_ckpt_hdus(fitsfile *fptr, pixel_readers *readers, int
             continue;
         }
         read_orig_bitpix_key(fptr, f);
+        read_state_keywords(fptr, f);
         if (!out)
             out = g_ptr_array_new_with_free_func(nde_ckpt_load_free);
         nde_ckpt_load_t *c = g_new0(nde_ckpt_load_t, 1);

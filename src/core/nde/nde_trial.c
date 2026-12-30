@@ -33,6 +33,7 @@
 #include "core/nde/nde_replay_internal.h"
 #include "core/nde/nde_trial.h"
 #include "core/op_descriptor.h"
+#include "core/op_descriptors.h"
 #include "core/processing.h"
 #include "core/proto.h"
 #include "core/siril.h"
@@ -635,6 +636,21 @@ void nde_trial_install_other_masks(nde_trial *t) {
 		if (!live->installed)
 			install_mask(live);
 	}
+}
+
+static gboolean has_resampling(const struct history *h, gint item_id) {
+	for (guint i = 0; i < h->log->len; i++)
+		if (!g_strcmp0(record_at(h, i)->op_id, op_desc_resample.id) &&
+				nde_record_is_geometry_of(record_at(h, i), item_id))
+			return TRUE;
+	return FALSE;
+}
+
+gboolean nde_trial_changes_scale(gint item_id) {
+	/* the new size is recorded: the factor depends on the steps before it */
+	return current && (has_resampling(&current->before, item_id) || has_resampling(&current->after, item_id)) &&
+			strcmp(geometry_sum(&current->before, item_id, current->before.log->len),
+			       geometry_sum(&current->after, item_id, current->after.log->len));
 }
 
 void nde_trial_settle_canvas(nde_trial *t) {
