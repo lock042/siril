@@ -1030,6 +1030,16 @@ gint nde_history_max_item_id(const nde_history *h) {
 			if (pin->item_id > max)
 				max = pin->item_id;
 		}
+		/* the masks of a duplicate have no layer any more if it was removed, and
+		 * the groups of a merge can be gone, too */
+		if (!g_strcmp0(r->op_id, "layer.duplicate")) {
+			max = MAX(max, nde_duplicate_mask_item(r, TRUE));
+			max = MAX(max, nde_duplicate_mask_item(r, FALSE));
+		}
+		nde_composite_state *st = nde_composite_is_op(r->op_id) ? nde_composite_state_parse(r->params) : NULL;
+		for (guint k = 0; st && k < st->groups->len; k++)
+			max = MAX(max, g_array_index(st->groups, nde_composite_group, k).item_id);
+		nde_composite_state_free(st);
 	}
 	return max;
 }
