@@ -711,12 +711,20 @@ void on_background_ok_button_clicked(GtkButton *button, gpointer user_data) {
 		if (background_computed) {
 			/* the view selector may be showing the background model or the
 			 * original, so restore the corrected result into gfit before saving */
-			if (((bkg_view_combo && gtk_drop_down_get_selected(bkg_view_combo) != 0)
-					|| !siril_preview_is_shown()) && bkg_processed.naxes[0] == gfit->naxes[0]) {
+			const gboolean shown = siril_preview_is_shown();
+			if (!siril_preview_write_begin()) {
+				PRINT_ANOTHER_THREAD_RUNNING;
+				return;
+			}
+			const gboolean show = ((bkg_view_combo && gtk_drop_down_get_selected(bkg_view_combo) != 0)
+					|| !shown) && bkg_processed.naxes[0] == gfit->naxes[0];
+			if (show) {
 				copyfits(&bkg_processed, gfit, CP_COPYA, -1);
 				preview_note_gfit_change(NULL);
-				notify_gfit_data_modified();
 			}
+			siril_preview_write_end();
+			if (show)
+				notify_gfit_data_modified();
 			gchar *summary = g_strdup_printf(_("Background extraction (Correction: %s)"),
 					bkg_view_correction == BACKGROUND_CORRECTION_DIVIDE ? "Division" : "Subtraction");
 			/* NDE provenance capture: the Compute invocations ran the worker
@@ -937,12 +945,15 @@ void on_bkg_view_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
 		return;
 	switch (gtk_drop_down_get_selected(bkg_view_combo)) {
 		case 0:  /* processed result */
-			copyfits(&bkg_processed, gfit, CP_COPYA, -1);
-			preview_note_gfit_change(NULL);
-			break;
 		case 1:  /* background model (reconstructed) */
-			bkg_build_background_view();
+			if (!siril_preview_write_begin())
+				return;
+			if (gtk_drop_down_get_selected(bkg_view_combo) == 0)
+				copyfits(&bkg_processed, gfit, CP_COPYA, -1);
+			else
+				bkg_build_background_view();
 			preview_note_gfit_change(NULL);
+			siril_preview_write_end();
 			break;
 		default: /* original image */
 			copy_backup_to_gfit();
