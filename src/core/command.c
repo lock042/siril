@@ -15619,7 +15619,7 @@ int process_icc_convert_to(int nb) {
 	}
 	if (!profile && g_file_test(arg, G_FILE_TEST_EXISTS) && g_file_test(arg, G_FILE_TEST_IS_REGULAR)) {
 		profile = cmsOpenProfileFromFile(arg, "r");
-		profile_source = g_strconcat("file:", arg, NULL);
+		profile_source = icc_source_for_file(arg);
 	}
 	if (!profile) {
 		siril_log_error(_("Error opening ICC profile.\n"));
@@ -18044,6 +18044,29 @@ int process_flis_group_list(int nb) {
 	return CMD_OK;
 }
 
+/* The parameters without recorded data, such as a PSF or a colour profile, which
+ * can take a million characters */
+static gchar *params_to_show(const char *params) {
+	const size_t max_shown = 1024;
+	GString *s = g_string_new(NULL);
+	for (const char *p = params; *p; ) {
+		const char *end = p;
+		while (*end && *end != ';')
+			end += *end == '\\' && end[1] ? 2 : 1;
+		const char *value = memchr(p, '=', end - p);
+		if (s->len)
+			g_string_append_c(s, ';');
+		if (value && (size_t)(end - value) > max_shown) {
+			g_string_append_len(s, p, value + 1 - p);
+			g_string_append_printf(s, _("(%zu characters)"), (size_t)(end - value - 1));
+		} else {
+			g_string_append_len(s, p, end - p);
+		}
+		p = *end ? end + 1 : end;
+	}
+	return g_string_free(s, FALSE);
+}
+
 /* flis_history [-format=text|csv] — print the nondestructive edit history of
  * the loaded image (sketch §17).  SINGLE_IMAGE-gated, not FLIS_IMAGE: a plain
  * image's in-memory log is inspectable too (it persists only if saved as
@@ -18101,8 +18124,11 @@ int process_flis_history(int nb) {
 			siril_log_info(_("#%" G_GINT64_FORMAT " [%s] %s v%d target=%s  %s\n"),
 			               r->record_id, tier, r->op_id ? r->op_id : "",
 			               r->op_version, target, r->summary ? r->summary : "");
-			if (r->params)
-				siril_log_info(_("    params: %s\n"), r->params);
+			if (r->params) {
+				gchar *params = params_to_show(r->params);
+				siril_log_info(_("    params: %s\n"), params);
+				g_free(params);
+			}
 			/* Input edges beyond the implicit image the chain supplies. */
 			gchar *pins = nde_pins_to_string(r->inputs);
 			if (pins)

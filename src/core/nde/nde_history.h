@@ -814,7 +814,8 @@ gchar *nde_file_sha256(const char *path, gint64 *size_out);
 gchar *nde_operand_resolve(const char *params, gchar **err);
 
 /**
- * The same path in a FLIS file: only the name when the file is in the folder of
+ * The same path, or that of a colour profile that is too large to be in the
+ * step itself, in a FLIS file: only the name when the file is in the folder of
  * @flis, so that the folder can be moved and its name isn't passed on, else the
  * full path.  In memory it is always the full path.  _from_file() takes @params
  * over.  Both return what the caller frees, or NULL for NULL.

@@ -2228,11 +2228,11 @@ static gint layer_order_cmp(gconstpointer a, gconstpointer b) {
  * the data HDUs and located by EXTNAME on load, so it never disturbs the
  * FLIS_META hdu_index arithmetic.  String columns are fixed-width ASCII
  * sized to the longest value in this save (min 1 — cfitsio rejects 0A), or
- * variable-length if that is too long: a recorded PSF can take hundreds of
- * kilobytes. These are columns of bytes, as cfitsio refuses to read or write
+ * variable-length if that is too long, as every row takes the width of the
+ * longest: a recorded PSF or colour profile can take hundreds of kilobytes. These are columns of bytes, as cfitsio refuses to read or write
  * strings longer than 28799 characters in any kind of ASCII column.
  */
-#define FLIS_HIST_MAX_FIXED 16384
+#define FLIS_HIST_MAX_FIXED 4096
 #define FLIS_HIST_MAX_CELL (256L * 1024 * 1024)
 
 static void hist_str_format(char *format, size_t size, size_t width) {

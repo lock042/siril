@@ -1942,37 +1942,62 @@ gchar *nde_file_sha256(const char *path, gint64 *size_out) {
 	return hex;
 }
 
-static gboolean operand_matches(const char *path, GHashTable *kv) {
+static gboolean file_matches(const char *path, GHashTable *kv, const char *sha_key, const char *size_key) {
 	gint64 size = 0, expect_size = 0;
 	gchar *sha = nde_file_sha256(path, &size);
 	if (!sha)
 		return FALSE;
-	const char *expect_sha = nde_kv_get_str(kv, "operand_sha256");
-	nde_kv_get_int(kv, "operand_size", &expect_size);
-	gboolean ok = size == expect_size &&
+	const char *expect_sha = nde_kv_get_str(kv, sha_key);
+	if (size_key)
+		nde_kv_get_int(kv, size_key, &expect_size);
+	gboolean ok = (!size_key || size == expect_size) &&
 			(!expect_sha || !*expect_sha || !g_ascii_strcasecmp(sha, expect_sha));
 	g_free(sha);
 	return ok;
 }
 
-/* @params with operand_path=@path in the place of the one it has */
-static gchar *params_with_operand(const char *params, const char *path) {
+static gboolean operand_matches(const char *path, GHashTable *kv) {
+	return file_matches(path, kv, "operand_sha256", "operand_size");
+}
+
+/* The parameters that name a file: the operand of a step, and a colour profile
+ * that is too large to be in the step itself */
+static const struct {
+	const char *key, *prefix, *sha_key, *size_key;
+} file_params[] = {
+	{ "operand_path",   "",      "operand_sha256", "operand_size" },
+	{ "profile_source", "file:", "profile_sha256", NULL },
+};
+
+/* The file that parameter @f of @kv names, or NULL */
+static const char *file_param(GHashTable *kv, guint f) {
+	const char *v = nde_kv_get_str(kv, file_params[f].key);
+	return v && g_str_has_prefix(v, file_params[f].prefix) ? v + strlen(file_params[f].prefix) : NULL;
+}
+
+/* @params with @path in the place of the file that parameter @f has.  Takes @params */
+static gchar *params_with_file(gchar *params, guint f, const char *path) {
+	const char *key = file_params[f].key;
+	const size_t len = strlen(key);
+	gchar *value = g_strconcat(file_params[f].prefix, path, NULL);
 	GString *kv = nde_kv_start();
 	gboolean done = FALSE;
 	for (const char *p = params; *p; ) {
 		const char *end = p;
 		while (*end && *end != ';')
 			end += *end == '\\' && end[1] ? 2 : 1;
-		if (!g_str_has_prefix(p, "operand_path=")) {
+		if (strncmp(p, key, len) || p[len] != '=') {
 			if (kv->len)
 				g_string_append_c(kv, ';');
 			g_string_append_len(kv, p, end - p);
 		} else if (!done) {
-			nde_kv_add_str(kv, "operand_path", path);
+			nde_kv_add_str(kv, key, value);
 			done = TRUE;
 		}
 		p = *end ? end + 1 : end;
 	}
+	g_free(value);
+	g_free(params);
 	return nde_kv_end(kv);
 }
 
@@ -1982,44 +2007,51 @@ static gboolean same_folder(const char *a, const char *b) {
 			sa.st_ino == sb.st_ino && sa.st_dev == sb.st_dev);
 }
 
+static gboolean may_name_a_file(const char *params) {
+	return params && (strstr(params, "operand_path=") || strstr(params, "profile_source=file:"));
+}
+
 gchar *nde_operand_to_file(const char *params, const char *flis) {
-	if (!params || !strstr(params, "operand_path="))
-		return g_strdup(params);
+	gchar *out = g_strdup(params);
+	if (!may_name_a_file(params))
+		return out;
 	GHashTable *kv = nde_kv_parse(params);
-	const char *path = nde_kv_get_str(kv, "operand_path");
-	gchar *out = NULL;
-	if (path && g_path_is_absolute(path)) {
-		gchar *full = g_canonicalize_filename(flis, NULL);
-		gchar *dir = g_path_get_dirname(full), *of = g_path_get_dirname(path);
+	gchar *full = g_canonicalize_filename(flis, NULL), *dir = g_path_get_dirname(full);
+	for (guint f = 0; f < G_N_ELEMENTS(file_params); f++) {
+		const char *path = file_param(kv, f);
+		if (!path || !g_path_is_absolute(path))
+			continue;
+		gchar *of = g_path_get_dirname(path);
 		gchar *name = g_path_get_basename(path), *beside = g_build_filename(dir, name, NULL);
 		/* or it was moved together with the image since it was recorded */
-		if (same_folder(dir, of) || (!g_file_test(path, G_FILE_TEST_EXISTS) && operand_matches(beside, kv)))
-			out = params_with_operand(params, name);
+		if (same_folder(dir, of) || (!g_file_test(path, G_FILE_TEST_EXISTS) &&
+				file_matches(beside, kv, file_params[f].sha_key, file_params[f].size_key)))
+			out = params_with_file(out, f, name);
 		g_free(beside);
 		g_free(name);
 		g_free(of);
-		g_free(dir);
-		g_free(full);
 	}
+	g_free(dir);
+	g_free(full);
 	g_hash_table_unref(kv);
-	return out ? out : g_strdup(params);
+	return out;
 }
 
 gchar *nde_operand_from_file(gchar *params, const char *flis) {
-	if (!params || !strstr(params, "operand_path="))
+	if (!may_name_a_file(params))
 		return params;
 	GHashTable *kv = nde_kv_parse(params);
-	const char *path = nde_kv_get_str(kv, "operand_path");
-	if (path && *path && !strpbrk(path, "/\\")) {
-		gchar *full = g_canonicalize_filename(flis, NULL);
-		gchar *dir = g_path_get_dirname(full), *beside = g_build_filename(dir, path, NULL);
-		gchar *with = params_with_operand(params, beside);
-		g_free(params);
-		params = with;
+	gchar *full = g_canonicalize_filename(flis, NULL), *dir = g_path_get_dirname(full);
+	for (guint f = 0; f < G_N_ELEMENTS(file_params); f++) {
+		const char *path = file_param(kv, f);
+		if (!path || !*path || strpbrk(path, "/\\"))
+			continue;
+		gchar *beside = g_build_filename(dir, path, NULL);
+		params = params_with_file(params, f, beside);
 		g_free(beside);
-		g_free(dir);
-		g_free(full);
 	}
+	g_free(dir);
+	g_free(full);
 	g_hash_table_unref(kv);
 	return params;
 }

@@ -221,8 +221,8 @@ struct icc_data {
 	/* NDE (phase 4.5 Convention 4): how @profile was obtained, stashed at the
 	 * construction site BEFORE the profile was created, so the conversion can
 	 * be replayed.  One of "builtin:<name>", "file:<abs path>" or "blob:<base64
-	 * of cmsSaveProfileToMem>" (the "working" profile is embedded as a blob
-	 * since its meaning floats with user settings).  Owned; freed by
+	 * of the profile>" (icc_source_for_file(); the "working" profile is always
+	 * embedded, since its meaning floats with user settings).  Owned; freed by
 	 * free_icc_data. */
 	gchar *profile_source;
 	/* NDE (Convention 4): the SOURCE colour profile the conversion was FROM,
@@ -250,6 +250,11 @@ cmsHPROFILE icc_profile_from_source(const char *source, const char *expect_sha25
 /* Build the Convention-4 profile_source string for @profile obtained from the
  * builtin token @builtin_name (e.g. "srgb"); returns "builtin:<name>" (heap). */
 gchar *icc_source_for_builtin(const char *builtin_name);
+
+/* The Convention-4 profile_source string for the profile that was read from the
+ * file @path: the profile itself ("blob:"), so that the file isn't needed any
+ * more, or "file:<abs path>" if it is larger than 1 MiB. */
+gchar *icc_source_for_file(const char *path);
 
 /* Build the Convention-4 profile_source string embedding @profile as a base64
  * blob of cmsSaveProfileToMem (used for the settings-dependent "working"

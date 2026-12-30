@@ -145,6 +145,8 @@ siril-1.5.0
 * Fixed the preview in FLIS files, which showed only the base layer: it now shows the visible layers
 * Fixed ordinary FITS images being refused if they only have the keyword FLIS, for example after another program extracted them from a FLIS file
 * Fixed saving layered images over files of the other format without a word: the dialogs and the `save` command agree on the format and tell what a standard FITS image doesn't keep
+* Colour conversions keep the target profile in the edit history, also if it was chosen as a file, instead of the path of the file. Profiles larger than 1 MiB remain a reference, by their name if they are in the folder of the image
+* Fixed a colour conversion made in the dialog giving two undo entries and two history steps
 * Fixed the ICC profile being lost by `mirrorx_single`, `calibrate_single`, `extract` and the conversion of a single file
 * The RGB composition and Pixel Math convert images to the ICC profile of the first one again
 * Fixed a crash of Pixel Math with PNG, JPEG XL and other images with integer pixels

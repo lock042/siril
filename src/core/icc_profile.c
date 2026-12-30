@@ -19,6 +19,7 @@
  */
 
 #include <glib.h>
+#include <glib/gstdio.h>
 
 #include "algos/colors.h"
 #include "algos/lcms_acceleration/lcms2_fast_float.h"
@@ -52,7 +53,7 @@
  * go through icc_state_worker — so they have no descriptor. */
 /* NDE serializers (phase 4.5 Convention 4 — ICC profile source).  The record
  * stores how the target profile was obtained (profile_source: builtin token /
- * file path + sha / embedded blob) plus the rendering intent, so a plain-image
+ * embedded blob / file path + sha if it is too large for that) plus the rendering intent, so a plain-image
  * conversion replays the pixel transform onto a scratch fits.  A pre-batch
  * record has no profile_source key → deserialize returns NULL (non-replayable).
  * Manufactured Tier-B icc records in the unit tests (nde_capture_opaque) are
@@ -576,6 +577,27 @@ gchar *icc_source_blob_from_profile(cmsHPROFILE profile) {
 	free(bytes);
 	gchar *src = g_strconcat("blob:", b64, NULL);
 	g_free(b64);
+	return src;
+}
+
+/* Profiles up to this size are kept in the history itself */
+#define ICC_BLOB_MAX (1024 * 1024)
+
+gchar *icc_source_for_file(const char *path) {
+	GStatBuf st;
+	gchar *bytes = NULL, *src;
+	gsize len = 0;
+	if (!g_stat(path, &st) && st.st_size <= ICC_BLOB_MAX &&
+			g_file_get_contents(path, &bytes, &len, NULL) && len > 0) {
+		gchar *b64 = g_base64_encode((guchar *)bytes, len);
+		src = g_strconcat("blob:", b64, NULL);
+		g_free(b64);
+	} else {
+		gchar *full = g_canonicalize_filename(path, NULL);
+		src = g_strconcat("file:", full, NULL);
+		g_free(full);
+	}
+	g_free(bytes);
 	return src;
 }
 

@@ -43,7 +43,7 @@
 static cmsHPROFILE target = NULL; // Target profile for the GUI tool
 /* NDE (Convention 4): how `target` was chosen, kept in lockstep with it so the
  * ICC conversion can be replayed.  "builtin:<name>" for the combo built-ins,
- * "file:<abs path>" for a chosen profile file. */
+ * that of icc_source_for_file() for a chosen profile file. */
 static gchar *target_source = NULL;
 
 static void export_elle_stone_profiles() {
@@ -460,6 +460,7 @@ void on_icc_convertto_clicked(GtkButton* button, gpointer* user_data) {
 		args->op = &op_desc_icc_convert;
 		args->idle_function = icc_convert_to_idle;
 		args->verbose = TRUE;
+		args->skip_generic_undo = TRUE;  /* the hook saves a combined pixels+ICC entry and the step */
 		args->user = icc_args;
 		if (!start_in_new_thread(generic_image_worker, args))
 			free_generic_img_args(args);
@@ -521,9 +522,8 @@ void on_icc_target_filechooser_file_set(GtkWidget* filechooser, gpointer* user_d
 	gchar *filename = siril_file_chooser_get_filename(filechooser);
 	if (filename) {
 		target = cmsOpenProfileFromFile(filename, "r");
-		/* NDE (Convention 4): pin the chosen file by absolute path. */
 		if (target)
-			target_source = g_strconcat("file:", filename, NULL);
+			target_source = icc_source_for_file(filename);
 	} else {
 		siril_message_dialog(GTK_MESSAGE_ERROR, _("Could not load file"), _("Error getting filename from widget."));
 		/* GTK4: gtk_file_chooser_unselect_all removed */;
