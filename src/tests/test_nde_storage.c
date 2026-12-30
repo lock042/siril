@@ -1083,7 +1083,8 @@ static void *pixels_of(const fits *f) {
 }
 
 /* No mask command touches the image, neither with undo nor in a script; a
- * later step through the mask and its undo are right. */
+ * later step through the mask and its undo are right.  Each has one undo entry,
+ * in a script none (decision of the maintainer, question 8). */
 Test(nde_maskjob, masks_leave_the_image_alone) {
 	const char *const commands[] = { "mask_from_channel -channel=0 -bitdepth=8", "mask_from_channel -channel=0 -bitdepth=16 -autostretch",
 			"mask_from_lum -bitdepth=32", "mask_from_lum -invert -bitdepth=8", "mask_from_color -cr=0.2 -cg=0.25 -cb=0.3 -tol=0.2", "mask_blur -r=2",
@@ -1097,7 +1098,9 @@ Test(nde_maskjob, masks_leave_the_image_alone) {
 			for (const char *const *c = commands; *c; c++) {
 				if ((d & U16) && strstr(*c, "color"))
 					continue;	/* needs colours */
+				const int u = undos();
 				user("%s", *c);
+				cr_assert_eq(undos(), script ? 0 : u + 1, "%s: %s: %d undo entries, there were %d%s", doc_name(d), *c, undos(), u, script ? ", in a script" : "");
 				cr_assert(gfit->type == DATA_FLOAT ? !memcmp(gfit->fdata, before, size) : !memcmp(gfit->data, before, size), "%s: %s changes the image", doc_name(d), *c);
 				cr_assert_eq(gfit->fpdata[0], gfit->type == DATA_FLOAT ? gfit->fdata : gfit->fpdata[0]);
 				cr_assert_eq(!gfit->mask, !strcmp(*c, "clear_mask"), "%s", *c);
@@ -1106,7 +1109,8 @@ Test(nde_maskjob, masks_leave_the_image_alone) {
 		}
 }
 
-/* The mask is right, also as the input of a step, of undo and of an edit. */
+/* The mask is right, also as the input of a step, of undo and of an edit.
+ * Each mask command has an undo entry (decision of the maintainer, question 8). */
 Test(nde_maskjob, a_mask_is_used) {
 	for EACH_DOCUMENT(d) {
 		const step a[] = { { 'k' }, { 'm', 0.5, TRUE }, { 'i' }, { 'm', 0.8, TRUE } };
@@ -1114,15 +1118,18 @@ Test(nde_maskjob, a_mask_is_used) {
 		for (int i = 0; i < 4; i++) {
 			do_step(a[i]);
 			check(d, a, i + 1, "mask step %d", i + 1);
+			cr_assert_eq(undos(), i + 1, "%s: %d undo entries after %d steps", doc_name(d), undos(), i + 1);
 		}
-		undo();
-		cr_assert_eq(undos(), 1, "mask commands have no undo entry");
-		model *q = model_after(d, a, 3);
-		gchar *e = wrong(gfit, q, d & LAYERED, TRUE);
-		cr_assert_null(e, "%s, undo of a masked step: %s", doc_name(d), e);
-		model_free(q);
-		redo();
-		check(d, a, 4, "redo of a masked step");
+		for (int i = 3; i >= 0; i--) {
+			undo();
+			cr_assert_eq(undos(), i, "%s: %d undo entries, expected %d", doc_name(d), undos(), i);
+			check(d, a, i, "undo of step %d", i + 1);
+		}
+		for (int i = 0; i < 4; i++) {
+			redo();
+			cr_assert_eq(undos(), i + 1, "%s: %d undo entries, expected %d", doc_name(d), undos(), i + 1);
+			check(d, a, i + 1, "redo of step %d", i + 1);
+		}
 		step b[20];
 		int n = 4;
 		memcpy(b, a, sizeof a);
