@@ -92,6 +92,13 @@ void undo_prepared_set_label(historic *h, const char *label);
  * document has before the operation.  @profile is copied; NULL means none. */
 void undo_prepared_set_icc(historic *h, cmsHPROFILE profile, gboolean managed);
 void undo_commit(historic *h);
+/* For the preview dialogs, which run no worker when the result is already on the
+ * screen: the entry of the image from before the operation (NULL if it cannot be
+ * stored), to be made before the record is captured, so that the starting state
+ * of the history can share its pixels; then after it undo_save_prepared(), which
+ * commits, or drops the redo branch if there is no entry.  0 if there is one. */
+historic *undo_prepare_backup(fits *backup);
+int  undo_save_prepared(historic *h, const char *label);
 void undo_discard(historic *h);
 /* For an operation that goes ahead WITHOUT an entry: the redo branch no
  * longer applies either way. */

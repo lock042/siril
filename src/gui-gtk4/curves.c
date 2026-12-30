@@ -1505,7 +1505,7 @@ gboolean curve_apply_idle(gpointer p) {
 		 * The worker ran with skip_generic_undo, so it captured no NDE
 		 * record either: this is the commit point for the preview-off path,
 		 * mirroring the preview-on branch of on_curves_apply_button_clicked.
-		 * Capture before the save (worker order) and tag the entry.
+		 * Capture before the commit (worker order) and tag the entry.
 		 *
 		 * This used to be skipped when a ROI was active, because the apply
 		 * was then ROI-scoped and saved no undo.  Apply is full-image now
@@ -1514,11 +1514,12 @@ gboolean curve_apply_idle(gpointer p) {
 		 * apply uncommitted merely because the user had a ROI on screen. */
 		if (original_fit_copy) {
 			gchar *summary = curves_log_hook(args->user, SUMMARY);
+			historic *undo = undo_prepare_backup(original_fit_copy);
+			undo_prepared_set_icc(undo, original_icc, original_icc != NULL);
 			gint64 first_rid = 0, last_rid = 0;
 			curves_capture_records(original_fit_copy, gfit, args->user,
 					&first_rid, &last_rid);
-			if (!undo_save_state_with_icc(original_fit_copy, original_icc,
-					"%s", summary))
+			if (!undo_save_prepared(undo, summary))
 				undo_tag_top_nde_record_range(first_rid, last_rid);
 			g_free(summary);
 		}
@@ -2019,12 +2020,14 @@ void on_curves_apply_button_clicked(GtkButton *button, gpointer user_data) {
 			 * fires here.  The other is curve_apply_idle, for the
 			 * preview-off / ROI runs — the worker itself never captures,
 			 * because curves_process_with_worker sets skip_generic_undo.
-			 * Capture before the save (worker order) and tag the entry. */
-			gint64 first_rid = 0, last_rid = 0;
-			curves_capture_records(pre, gfit, undo_params, &first_rid, &last_rid);
+			 * Capture before the commit (worker order) and tag the entry. */
 			/* One entry captures pre-curve pixels + pre-curve ICC
 			 * profile so a single Ctrl-Z reverts the whole commit. */
-			if (!undo_save_state_with_icc(pre, original_icc, "%s", summary))
+			historic *undo = undo_prepare_backup(pre);
+			undo_prepared_set_icc(undo, original_icc, original_icc != NULL);
+			gint64 first_rid = 0, last_rid = 0;
+			curves_capture_records(pre, gfit, undo_params, &first_rid, &last_rid);
+			if (!undo_save_prepared(undo, summary))
 				undo_tag_top_nde_record_range(first_rid, last_rid);
 			g_free(summary);
 			free_curve_params(undo_params);

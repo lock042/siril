@@ -174,18 +174,19 @@ static void asinh_close(gboolean revert, gboolean revert_icc_profile) {
 
 		/* on_asinh_ok_clicked ran the worker with skip_generic_undo, so
 		 * the worker recorded nothing: this is the sole commit point.
-		 * Capture BEFORE the save (worker order) and tag the fresh entry. */
+		 * Capture BEFORE the commit (worker order) and tag the fresh entry. */
 		/* NDE baseline (phase 2): the preview backup holds the pre-stretch pixels. */
 		fits *nde_base = get_preview_gfit_backup();
+		/* One entry captures the pre-stretch pixels (from the preview
+		 * backup) and the pre-stretch ICC profile together, so a single
+		 * Ctrl-Z reverts the whole operation. */
+		historic *undo = undo_prepare_backup(nde_base);
+		undo_prepared_set_icc(undo, original_icc, original_icc != NULL);
 		if (nde_base)
 			nde_checkpoint_baseline_ensure(nde_base, nde_checkpoint_active_item_id());
 		gint64 rid = nde_capture_from_descriptor(&op_desc_asinh, &applied, summary, gfit, TRUE);
 
-		/* One entry captures the pre-stretch pixels (from the preview
-		 * backup) and the pre-stretch ICC profile together, so a single
-		 * Ctrl-Z reverts the whole operation. */
-		if (!undo_save_state_with_icc(get_preview_gfit_backup(), original_icc,
-				"%s", summary))
+		if (!undo_save_prepared(undo, summary))
 			undo_tag_top_nde_record(rid);
 		g_free(summary);
 	}

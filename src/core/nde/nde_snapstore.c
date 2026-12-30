@@ -40,6 +40,7 @@
 #include "core/nde/nde_snapstore.h"
 #include "core/nde/nde_state.h"
 #include "core/nde/nde_swapdir.h"
+#include "core/pixel_hash.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
 #include "core/swap_io.h"
@@ -53,15 +54,26 @@ typedef struct {
 	gboolean post;
 } snap_tag;
 
+/* The pixels of one or more snapshots.  The file is written once, before any
+ * snapshot has it, and only read afterwards. */
+typedef struct {
+	guint      users;         /* snapshots that have it (store_mutex) */
+	int        fd;            /* open swap-file fd; delete-on-close */
+	gint64     bytes;
+	nde_store_tier tier;      /* where the file lives */
+	guint64    hash;          /* fits_pixel_hash(), if it is in shareable */
+	gboolean   pinned;        /* a snapshot of the PIN role has it (store_mutex) */
+} snap_file;
+
 struct nde_snap {
 	gint       refcount;      /* atomic */
-	int        fd;            /* open swap-file fd; delete-on-close */
+	snap_file *file;
 	guint      rx, ry;
 	guint      nchans;
 	data_type  type;
 	int        orig_bitpix;   /* the SOURCE depth, not the buffer's */
 	gboolean   is_8bit;       /* WORDs holding 8-bit values (bitpix is BYTE_IMG) */
-	gint64     bytes;         /* pixel payload size on disk */
+	gint64     bytes;         /* pixel payload size on disk, == file->bytes */
 	wcs_info   wcsdata;
 	wcsprm_t  *wcslib;        /* deep copy; freed with the snapshot */
 	double     focal_length;
@@ -74,7 +86,6 @@ struct nde_snap {
 	gboolean   tagged;
 	snap_tag   tag;
 	gboolean   pooled;        /* a pool member (store_mutex) */
-	nde_store_tier tier;      /* where its file lives; fixed at creation */
 	gint64     compute_us;    /* pool entries: replay compute since the
 	                           * previous deposit — the work a restart here
 	                           * saves (kept for a cost-aware eviction policy
@@ -89,10 +100,11 @@ static GMutex store_mutex;
 static GHashTable *registry;       /* snap_tag* (owned) -> nde_snap* (NO ref) */
 static GQueue pool = G_QUEUE_INIT; /* nde_snap* (pool holds a ref); head = MRU */
 static gint64 pool_bytes;
+static GSList *shareable;          /* snap_file* whose hash is known (NO ref) */
 /* Every live snapshot's payload, whoever owns it — the pool, the checkpoint
- * tables, an undo entry.  The retention budget is one number over ALL NDE
- * storage (design note §7), and since convergence C1 every owner holds an
- * nde_snap, so this counter is the whole of it. */
+ * tables, an undo entry — and once if several share it.  The retention budget
+ * is one number over ALL NDE storage (design note §7), and since convergence C1
+ * every owner holds an nde_snap, so this counter is the whole of it. */
 static gint64 live_bytes;
 static gint64 tier_bytes[NDE_STORE_NTIERS];   /* live_bytes split by tier */
 static nde_snapstore_stats_t stats;
@@ -304,16 +316,8 @@ nde_snap *nde_snap_create(const nde_state *st) {
 	return nde_snap_create_as(st, NDE_SNAP_PIN);
 }
 
-nde_snap *nde_snap_create_as(const nde_state *st, nde_snap_role role) {
-	const fits *src = st ? st->pix : NULL;
-	if (!src)
-		return NULL;
-	if (src->type != DATA_USHORT && src->type != DATA_FLOAT)
-		return NULL;
-	if ((src->type == DATA_USHORT && !src->data) ||
-	    (src->type == DATA_FLOAT && !src->fdata))
-		return NULL;
-
+/* A new file with the pixels of @src, or NULL with errno set */
+static snap_file *write_file(const fits *src, nde_snap_role role) {
 	size_t n = (size_t)src->naxes[0] * src->naxes[1] * src->naxes[2];
 	size_t bytes = n * (src->type == DATA_USHORT ? sizeof(WORD) : sizeof(float));
 	const void *payload = (src->type == DATA_USHORT) ? (const void *)src->data
@@ -329,10 +333,63 @@ nde_snap *nde_snap_create_as(const nde_state *st, nde_snap_role role) {
 		errno = err;
 		return NULL;
 	}
+	snap_file *file = g_new0(snap_file, 1);
+	file->users = 1;
+	file->fd    = fd;
+	file->bytes = (gint64)bytes;
+	file->tier  = tier;
+	g_mutex_lock(&store_mutex);
+	live_bytes += file->bytes;
+	tier_bytes[tier] += file->bytes;
+	g_mutex_unlock(&store_mutex);
+	return file;
+}
+
+/* The file of a live snapshot with this hash, for one more user, or NULL */
+static snap_file *shared_file(guint64 hash, gboolean pin) {
+	snap_file *found = NULL;
+	g_mutex_lock(&store_mutex);
+	for (GSList *l = shareable; l && !found; l = l->next)
+		if (((snap_file *)l->data)->hash == hash && (pin || ((snap_file *)l->data)->pinned))
+			found = l->data;
+	if (found) {
+		found->users++;
+		found->pinned |= pin;
+	}
+	g_mutex_unlock(&store_mutex);
+	return found;
+}
+
+static nde_snap *create_snap(const nde_state *st, nde_snap_role role, gboolean share) {
+	const fits *src = st ? st->pix : NULL;
+	if (!src)
+		return NULL;
+	if (src->type != DATA_USHORT && src->type != DATA_FLOAT)
+		return NULL;
+	if ((src->type == DATA_USHORT && !src->data) ||
+	    (src->type == DATA_FLOAT && !src->fdata))
+		return NULL;
+
+	guint64 hash = 0;
+	share = share && fits_pixel_hash(src, &hash);
+	const gboolean pin = role == NDE_SNAP_PIN;
+	snap_file *file = share ? shared_file(hash, pin) : NULL;
+	if (!file) {
+		file = write_file(src, share ? NDE_SNAP_PIN : role);
+		if (!file)
+			return NULL;
+		if (share) {
+			g_mutex_lock(&store_mutex);
+			file->hash = hash;
+			file->pinned = pin;
+			shareable = g_slist_prepend(shareable, file);
+			g_mutex_unlock(&store_mutex);
+		}
+	}
 
 	nde_snap *s = g_new0(nde_snap, 1);
 	s->refcount     = 1;
-	s->fd           = fd;
+	s->file         = file;
 	s->rx           = src->rx;
 	s->ry           = src->ry;
 	s->nchans       = (guint)src->naxes[2];
@@ -344,7 +401,7 @@ nde_snap *nde_snap_create_as(const nde_state *st, nde_snap_role role) {
 	 * mask into a 16-bit one. */
 	s->orig_bitpix  = src->orig_bitpix;
 	s->is_8bit      = src->type == DATA_USHORT && src->bitpix == BYTE_IMG;
-	s->bytes        = (gint64)bytes;
+	s->bytes        = file->bytes;
 	s->wcsdata      = src->keywords.wcsdata;
 	if (src->keywords.wcslib) {
 		int wstatus = -1;
@@ -357,14 +414,15 @@ nde_snap *nde_snap_create_as(const nde_state *st, nde_snap_role role) {
 	s->pos_x        = st->pos_x;
 	s->pos_y        = st->pos_y;
 	s->has_pos      = st->has_pos;
-
-	s->tier         = tier;
-
-	g_mutex_lock(&store_mutex);
-	live_bytes += s->bytes;
-	tier_bytes[tier] += s->bytes;
-	g_mutex_unlock(&store_mutex);
 	return s;
+}
+
+nde_snap *nde_snap_create_as(const nde_state *st, nde_snap_role role) {
+	return create_snap(st, role, FALSE);
+}
+
+nde_snap *nde_snap_create_shared(const nde_state *st, nde_snap_role role) {
+	return create_snap(st, role, TRUE);
 }
 
 nde_snap *nde_snap_ref(nde_snap *s) {
@@ -385,11 +443,18 @@ void nde_snap_unref(nde_snap *s) {
 		return;
 	}
 	deregister_locked(s);
-	live_bytes -= s->bytes;
-	tier_bytes[s->tier] -= s->bytes;
+	snap_file *file = s->file;
+	const gboolean unused = --file->users == 0;
+	if (unused) {
+		live_bytes -= file->bytes;
+		tier_bytes[file->tier] -= file->bytes;
+		shareable = g_slist_remove(shareable, file);
+	}
 	g_mutex_unlock(&store_mutex);
-	if (s->fd >= 0)
-		g_close(s->fd, NULL);   /* delete-on-close removes the file */
+	if (unused) {
+		g_close(file->fd, NULL);   /* delete-on-close removes the file */
+		g_free(file);
+	}
 	if (s->wcslib) {
 		wcsfree(s->wcslib);
 		free(s->wcslib);
@@ -416,7 +481,7 @@ nde_state *nde_snap_read(const nde_snap *s) {
 	out->bitpix = snap_bitpix(s);
 
 	void *dst = (s->type == DATA_USHORT) ? (void *)out->data : (void *)out->fdata;
-	if (!swap_read_all(s->fd, dst, (size_t)s->bytes)) {
+	if (!swap_read_all(s->file->fd, dst, (size_t)s->bytes)) {
 		siril_log_error(_("nde snapstore: read failed with error [%s]\n"), strerror(errno));
 		clearfits(out);
 		free(out);
@@ -454,7 +519,7 @@ int nde_snap_read_into(const nde_snap *s, fits *dst) {
 	                   (dst->type == DATA_USHORT ? sizeof(WORD) : sizeof(float));
 	if (cur && dst->type == s->type && cur_bytes == (size_t)s->bytes &&
 	    dst->rx == s->rx && dst->ry == s->ry && (guint)dst->naxes[2] == s->nchans) {
-		if (!swap_read_all(s->fd, cur, (size_t)s->bytes)) {
+		if (!swap_read_all(s->file->fd, cur, (size_t)s->bytes)) {
 			siril_log_error(_("nde snapstore: read failed with error [%s]; "
 			                  "the image may be damaged — Redo restores it\n"),
 			                strerror(errno));
@@ -475,7 +540,7 @@ int nde_snap_read_into(const nde_snap *s, fits *dst) {
 		PRINT_ALLOC_ERR;
 		return 1;
 	}
-	if (!swap_read_all(s->fd, buf, (size_t)s->bytes)) {
+	if (!swap_read_all(s->file->fd, buf, (size_t)s->bytes)) {
 		siril_log_error(_("nde snapstore: read failed with error [%s]\n"), strerror(errno));
 		free(buf);
 		return 1;
@@ -821,7 +886,7 @@ gint64 nde_snapstore_reclaim_pool_tier(gint64 want, int prefer_tier) {
 		while (l && freed < want) {
 			GList *prev = l->prev;
 			nde_snap *victim = l->data;
-			if (pass == 1 || (int)victim->tier == prefer_tier) {
+			if (pass == 1 || (int)victim->file->tier == prefer_tier) {
 				g_queue_unlink(&pool, l);
 				g_list_free_1(l);
 				victim->pooled = FALSE;
@@ -876,7 +941,7 @@ gboolean nde_snap_tier(const nde_snap *s, nde_store_tier *tier) {
 	if (!s)
 		return FALSE;
 	if (tier)
-		*tier = s->tier;
+		*tier = s->file->tier;
 	return TRUE;
 }
 

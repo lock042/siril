@@ -82,6 +82,13 @@ nde_snap *nde_snap_create(const nde_state *st);
  *  directory while it has headroom.  nde_snap_create() is the PIN role. */
 nde_snap *nde_snap_create_as(const nde_state *st, nde_snap_role role);
 
+/** For the undo entry (UNDO) and the baseline (PIN) of the first operation on
+ *  an item, which have the same pixels: if a live snapshot made by this function has
+ *  them (fits_pixel_hash()), the new one uses its file and nothing is written.
+ *  Two undo entries do not share.  Each has its own tag, position and metadata, and the
+ *  file, placed as for a pin, stays until the last of them is gone. */
+nde_snap *nde_snap_create_shared(const nde_state *st, nde_snap_role role);
+
 /** The tier @s was stored in.  FALSE for NULL. */
 gboolean nde_snap_tier(const nde_snap *s, nde_store_tier *tier);
 
