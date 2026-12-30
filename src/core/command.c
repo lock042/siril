@@ -421,7 +421,7 @@ int process_save(int nb){
 	int status, retval;
 
 	gfit->checksum = FALSE;
-	/* Format: the default follows the document (flis_save_default_is_flis);
+	/* Format: the default follows the document (flis_save_proposes_flis);
 	 * -flis and -fits override it. */
 	gboolean force_flis = FALSE, force_fits = FALSE;
 	for (int i = 2; i < nb; i++) {
@@ -458,14 +458,14 @@ int process_save(int nb){
 		retval = CMD_GENERIC_ERROR;
 	} else {
 		gui_iface.set_busy(TRUE);
-		/* Same rule as the GUI save paths: FLIS when the document has more
-		 * than one layer or any mask, a standard FITS image otherwise,
+		/* Same rule as the GUI save paths: FLIS when the document is layered
+		 * or has a mask, a standard FITS image otherwise,
 		 * unless -flis / -fits says differently.  A standard FITS save of
 		 * a layered document writes a flattened copy and leaves the
 		 * document layered. */
 		if (single_image_is_loaded()) {
 			const gboolean as_flis = force_flis
-					|| (!force_fits && flis_save_default_is_flis());
+					|| (!force_fits && flis_save_proposes_flis());
 			retval = flis_save_document(savename, as_flis) ? CMD_GENERIC_ERROR : CMD_OK;
 		} else {
 			retval = savefits(savename, gfit) ? CMD_GENERIC_ERROR : CMD_OK;

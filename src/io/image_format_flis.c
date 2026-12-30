@@ -5611,6 +5611,10 @@ gboolean flis_save_default_is_flis(void) {
     return flis_layer_count() > 1 || flis_document_has_mask();
 }
 
+gboolean flis_save_proposes_flis(void) {
+    return is_current_image_flis() || flis_save_default_is_flis();
+}
+
 fits *flis_export_image_new(void) {
     if (nde_history_edit_refuses_op(_("Saving"))) return NULL;
     if (!gfit || !is_current_image_flis())
@@ -5690,7 +5694,7 @@ int flis_save_document(const gchar *filename, gboolean as_flis) {
         }
         ret = savefits(name, flat);
         flis_export_image_free(flat);
-        if (!ret && flis_save_default_is_flis())
+        if (!ret && (flis_save_default_is_flis() || nde_history_live_count() > 0))
             siril_log_message(_("Saved a flattened standard FITS image; layers, "
                                 "masks and the edit history were not written.\n"));
     } else {

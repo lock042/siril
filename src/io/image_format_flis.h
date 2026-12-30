@@ -924,11 +924,19 @@ gboolean flis_document_has_mask(void);
  *
  * The format a FITS save defaults to: FLIS when the loaded image has more
  * than one layer or any mask — a standard FITS image cannot hold either —
- * and a standard FITS image otherwise.  The one rule behind the save
- * dialog's preselected choice, the header Save button and the `save`
- * command, so that the three always agree.
+ * and a standard FITS image otherwise.
  */
 gboolean flis_save_default_is_flis(void);
+
+/**
+ * flis_save_proposes_flis:
+ *
+ * The same, but a layered image stays one also with a single layer: it has a
+ * name, a canvas and an edit history to lose.  The one rule behind the save
+ * dialog's preselected choice, the header Save button and the `save` command,
+ * so that the three always agree.
+ */
+gboolean flis_save_proposes_flis(void);
 
 /**
  * flis_save_document:

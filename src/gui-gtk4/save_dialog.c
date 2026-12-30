@@ -139,7 +139,7 @@ static void reset_fits_format_choice(void) {
 	/* A frame of a sequence is always a standard FITS image. */
 	const gboolean offer = single_image_is_loaded();
 	gtk_widget_set_visible(sd_format_frame, offer);
-	const gboolean flis = offer && flis_save_default_is_flis();
+	const gboolean flis = offer && flis_save_proposes_flis();
 	siril_toggle_set_active(GTK_WIDGET(flis ? sd_format_flis : sd_format_fits), TRUE);
 	update_fits_format_hint();
 }
@@ -1123,9 +1123,9 @@ void on_header_snapshot_button_clicked(gboolean clipboard) {
 /* The header "Save" button: overwrite the current file without a dialog —
  * when it is clear what should be written.
  *   - The file was last read or written as a FLIS: it stays a FLIS.
- *   - Otherwise, a single-layer image with no mask: a standard FITS image.
+ *   - Otherwise, a plain image with no mask: a standard FITS image.
  *   - Otherwise the file is a standard FITS image but the document has since
- *     gained layers or masks, which that format cannot hold: ask, with the
+ *     become layered or gained masks, which that format cannot hold: ask, with the
  *     same format popup Save As uses (FLIS preselected). */
 void on_header_save_button_clicked() {
 	if (!single_image_is_loaded() || !com.uniq->fileexist)
@@ -1136,7 +1136,7 @@ void on_header_save_button_clicked() {
 	gboolean as_flis;
 	if (com.uniq->file_is_flis) {
 		as_flis = TRUE;
-	} else if (!flis_save_default_is_flis()) {
+	} else if (!flis_save_proposes_flis()) {
 		as_flis = FALSE;
 	} else {
 		save_dialog_init_statics();
