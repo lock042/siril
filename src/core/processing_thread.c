@@ -127,6 +127,9 @@ static gint replay_cancel_flag = 0;
 * so waiters that re-read it after waking will always see the current value.
 */
 static gint job_active_flag = 0;
+/* Operations of the user that have ended, but not yet in the GTK main thread:
+ * what they still have to do there is about the layer that was active. */
+static gint ends_pending = 0;
 /* Jobs started and claims of scripts so far, see processing_use_count() */
 static gint use_count = 0;
 
@@ -286,6 +289,11 @@ static gboolean refused_during_script(void) {
 *    W O R K E R   T H R E A D
 *****************************************************************************/
 
+static gboolean end_is_done(gpointer p G_GNUC_UNUSED) {
+    g_atomic_int_add(&ends_pending, -1);
+    return G_SOURCE_REMOVE;
+}
+
 static gpointer worker_thread_main(gpointer user_data G_GNUC_UNUSED) {
     /* Mark this thread so processing_in_worker_thread() returns TRUE here. */
     g_private_set(&worker_tls, GINT_TO_POINTER(1));
@@ -348,7 +356,12 @@ static gpointer worker_thread_main(gpointer user_data G_GNUC_UNUSED) {
         *   3. For blocking jobs, signal the per-job cond.
         *   4. Free fire-and-forget jobs.
         */
+        const gboolean has_end_idle = !com.headless && job->script_kind == NOT_A_SCRIPT;
+        if (has_end_idle)
+            g_atomic_int_inc(&ends_pending);
         g_atomic_int_set(&job_active_flag, 0);
+        if (has_end_idle)
+            g_idle_add(end_is_done, NULL);   /* after the idles that the job has added */
 
 		/* Notify any registered observer (e.g. the preview system) that the
 		 * slot is now free.  Dispatched as an idle so the callback runs on the
@@ -669,6 +682,20 @@ gint processing_use_count(void) {
 
 gboolean processing_is_job_active(void) {
     return g_atomic_int_get(&job_active_flag) != 0;
+}
+
+gboolean processing_is_used_by_another(void) {
+    if (processing_in_worker_thread())
+        return FALSE;
+    gpointer script = processing_origin();
+    g_mutex_lock(&queue_mutex);
+    const slot_owner_t owner = slot_owner;
+    const gboolean own = owner == SLOT_PYTHON && script && python_claimer == script;
+    g_mutex_unlock(&queue_mutex);
+    if (own)
+        return FALSE;
+    return owner != SLOT_FREE || processing_is_job_active() || g_atomic_int_get(&ends_pending)
+        || (com.script && processing_script_kind() != COMMAND_SCRIPT);
 }
 
 gboolean processing_in_worker_thread(void) {

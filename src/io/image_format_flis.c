@@ -2216,13 +2216,30 @@ gboolean flis_gfit_retarget_in_progress(void) {
     return g_atomic_int_get(&gfit_retarget_in_progress) != 0;
 }
 
-void flis_switch_active_layer_gui(gint index) {
-    if (!com.uniq) return;
+const char *flis_layer_change_refused(void) {
+    if (gui_iface.is_dialog_open())
+        return _("Cannot change the selected layer while a processing dialog is open");
+    if (processing_is_used_by_another())
+        return _("Cannot change the selected layer while an operation is in progress");
+    return NULL;
+}
+
+const char *flis_switch_active_layer_gui(gint index) {
+    if (!com.uniq) return NULL;
+    const char *refused = flis_layer_change_refused();
+    if (refused) return refused;
+    /* nothing may start before it is done; a script that has claimed the thread
+     * has it already */
+    const gboolean own = processing_is_used_by(processing_origin());
+    if (!own && !reserve_thread())
+        return _("Cannot change the selected layer while an operation is in progress");
     g_atomic_int_set(&gfit_retarget_in_progress, 1);
     gui_iface.preview_op_begin();
     uniq_set_active_layer(com.uniq, index);
     gui_iface.preview_op_end(TRUE);
     g_atomic_int_set(&gfit_retarget_in_progress, 0);
+    if (!own) unreserve_thread();
+    return NULL;
 }
 
 /* ===================================================================== */

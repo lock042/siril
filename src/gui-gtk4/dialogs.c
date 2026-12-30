@@ -49,7 +49,6 @@
 #include "io/image_format_flis.h"
 
 static gboolean dialog_is_opened = FALSE;
-static gboolean processing_dialog_is_opened = FALSE;
 
 /* The function of a dialog with a preview cancels the preview and closes the
  * dialog.  For a dialog without preview, it is called too when another dialog
@@ -334,7 +333,6 @@ void siril_open_dialog(gchar *id) {
 	dialog_is_opened = TRUE;
 	if (entry.type == IMAGE_PROCESSING_DIALOG) {
 		siril_log_debug("### Opening imgproc dialog: %s\n", entry.identifier);
-		processing_dialog_is_opened = TRUE;
 	}
 }
 
@@ -346,7 +344,6 @@ void siril_close_dialog(gchar *id) {
 	SirilDialogEntry entry = get_entry_by_id(id);
 	if (entry.type == IMAGE_PROCESSING_DIALOG) {
 		siril_log_debug("### Closing imgproc dialog: %s\n", entry.identifier);
-		processing_dialog_is_opened = FALSE;
 		siril_preview_drop_limits();
 		nde_editor_restore_ranges();
 	}
@@ -383,14 +380,22 @@ gboolean is_a_dialog_opened() {
 	return dialog_is_opened;
 }
 
+/* What is on screen is asked, as there are many ways to close a dialog.  None of
+ * these dialogs has a get_window(), which would make it. */
 gboolean is_an_image_processing_dialog_opened() {
-	return processing_dialog_is_opened;
+	for (int i = 0; i < G_N_ELEMENTS(entries); i++) {
+		if (entries[i].type != IMAGE_PROCESSING_DIALOG)
+			continue;
+		GObject *w = gtk_builder_get_object(gui.builder, entries[i].identifier);
+		if (w && gtk_widget_get_visible(GTK_WIDGET(w)))
+			return TRUE;
+	}
+	return FALSE;
 }
 
 void mark_imgproc_dialog_closed() {
 	siril_log_debug("### Closing imgproc dialog via custom hide_on_delete callback\n");
 	dialog_is_opened = FALSE;
-	processing_dialog_is_opened = FALSE;
 }
 
 /* ─── SirilFileChooser: GtkFileDialog wrapper ───────────────────────────

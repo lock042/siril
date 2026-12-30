@@ -4943,7 +4943,7 @@ static gboolean op_refused_by_lock(const struct op_payload *op, const char *desc
 	return refused;
 }
 
-static void dispatch_op(struct op_payload *op, const char *desc,
+static gboolean dispatch_op(struct op_payload *op, const char *desc,
                          int invalidate_flags) {
 	if (nde_amend_refuses_op(desc) || op_refused_by_lock(op, desc)) {
 		/* a new opacity was shown already */
@@ -4951,7 +4951,7 @@ static void dispatch_op(struct op_payload *op, const char *desc,
 		flis_drag_tick_refresh();
 		op_payload_free(op);
 		flis_gui_update_from_idle();   /* show the unchanged value again */
-		return;
+		return FALSE;
 	}
 	struct generic_layer_args *args = calloc(1, sizeof(*args));
 	args->layer        = NULL;     /* hook resolves layer from op->target_id */
@@ -4968,18 +4968,19 @@ static void dispatch_op(struct op_payload *op, const char *desc,
 		flis_drag_tick_refresh();
 		flis_gui_update_from_idle();
 		free_generic_layer_args(args);
-		return;
+		return FALSE;
 	}
 	/* op is freed on this thread, so not yet */
 	op->own_edit = op->kind != OP_LAYER_REMOVE && op->kind != OP_LAYER_DUPLICATE
 		&& op->kind != OP_LAYER_UNLINK;
 	own_edit = op->own_edit;
+	return TRUE;
 }
 
 /* Whether the operation that is using the layers is such an edit.  To be asked
  * when they are in use: its job is active then. */
 static gboolean own_edit_runs(void) {
-	if (!processing_is_job_active())
+	if (!processing_is_used_by_another())
 		own_edit = FALSE;
 	return own_edit;
 }
@@ -5073,13 +5074,6 @@ static void on_group_expander_clicked(GtkButton *btn, gpointer u) {
 		refresh_panel();
 }
 
-static gboolean show_active_layer_row(gpointer p) {
-	(void)p;
-	if (g_panel)
-		refresh_panel();   /* the selected row follows the active layer */
-	return G_SOURCE_REMOVE;
-}
-
 /* Not in the handler of a click, and without a lock.  One box at a time: a drag
  * goes on until it has the focus. */
 static gboolean busy_box_open = FALSE;
@@ -5093,10 +5087,19 @@ static gboolean busy_box(gpointer text) {
 	return G_SOURCE_REMOVE;
 }
 
-static void tell_busy(char *text) {
+static void tell_busy(const char *text) {
 	if (!busy_box_open)
-		g_idle_add(busy_box, text);
+		g_idle_add(busy_box, (gpointer)text);
 	busy_box_open = TRUE;
+}
+
+/* Layers are not added, removed or merged while a processing dialog is open: its
+ * preview and Apply are about the active layer. */
+static gboolean refused_by_dialog(void) {
+	if (!gui_iface.is_dialog_open())
+		return FALSE;
+	tell_busy(flis_layer_change_refused());
+	return TRUE;
 }
 
 /* A refused selection: select what is shown.  The rows are the same, as only
@@ -5113,21 +5116,22 @@ static gboolean show_followed_selection(gpointer p) {
 	return G_SOURCE_REMOVE;
 }
 
-/* Make what the panel shows, and the active layer, follow the selection.  FALSE
- * if the layers are in use: nothing is changed then. */
-static gboolean follow_selection(void) {
+/* Make what the panel shows, and the active layer, follow the selection.  If that
+ * is not possible, nothing is changed and the reason is returned. */
+static const char *follow_selection(void) {
 	if (!flis_stack_reader_trylock())
-		return FALSE;
+		return _("Cannot change the selected layer while an operation is in progress");
 	struct panel_sel s;
 	panel_selection_read(&s);
 	const flis_layer_t *lay = flis_layer_get_by_id(s.item_id);
 	const gint index = lay ? flis_layer_get_index(lay) : -1;
 	flis_stack_reader_unlock();
 	const gboolean other_layer = s.kind == FLIS_ROW_KIND_LAYER && !s.is_active;
-	if (other_layer && processing_script_refuses(_("Selecting another layer"))) {
-		g_idle_add(show_active_layer_row, NULL);
+	const gboolean switched = other_layer && index >= 0;
+	const char *refused = switched ? flis_switch_active_layer_gui(index) : NULL;
+	if (refused) {
 		panel_sel_clear(&s);
-		return TRUE;
+		return refused;
 	}
 	/* Several rows selected: single-target state reads as "nothing",
 	 * multi-aware flows read the whole set via panel_selected_layer_ids.
@@ -5146,9 +5150,6 @@ static gboolean follow_selection(void) {
 	 * Preview/ROI-coherent switch: reverts a live preview on the outgoing
 	 * layer and re-arms it on this one, and refreshes the ROI pixel cache
 	 * (see flis_switch_active_layer_gui). */
-	const gboolean switched = other_layer && index >= 0;
-	if (switched)
-		flis_switch_active_layer_gui(index);
 	sync_property_widgets(&s);
 	update_toolbar_sensitivity(&s);   /* re-enable Remove/Duplicate/etc. */
 	panel_sel_clear(&s);
@@ -5168,14 +5169,15 @@ static gboolean follow_selection(void) {
 	 * now rather than lose it.  Last, because it starts an operation that
 	 * needs the layers for itself. */
 	opacity_commit(TRUE);
-	return TRUE;
+	return NULL;
 }
 
 static void on_selection_changed(GtkSelectionModel *sel, guint pos, guint nitems, gpointer u) {
 	(void)sel; (void)pos; (void)nitems; (void)u;
 	if (!g_panel || g_panel->refreshing) return;
 	select_waits = FALSE;
-	if (follow_selection())
+	const char *refused = follow_selection();
+	if (!refused)
 		return;
 	if (own_edit_runs()) {
 		/* A name or an opacity from just before: it goes to its own layer */
@@ -5184,7 +5186,7 @@ static void on_selection_changed(GtkSelectionModel *sel, guint pos, guint nitems
 		return;
 	}
 	g_idle_add(show_followed_selection, NULL);
-	tell_busy(_("Cannot change the selected layer while an operation is in progress"));
+	tell_busy(refused);
 }
 
 /* Press and release on the list.  Never consumes the event. */
@@ -5608,6 +5610,10 @@ static void on_tint_color_chosen(GtkColorDialogButton *btn, GParamSpec *p, gpoin
  * — guaranteed parity with the command path.  Takes ownership of @path. */
 static void flis_add_layer_from_path(gchar *path) {
 	if (!path) return;
+	if (refused_by_dialog()) {
+		g_free(path);
+		return;
+	}
 
 	struct flis_addlayer_args *payload = calloc(1, sizeof(*payload));
 	payload->destroy_fn = flis_addlayer_args_free;
@@ -5638,6 +5644,8 @@ static void on_add_clicked(GtkButton *b, gpointer u) {
 		siril_log_message(_("FLIS: Add Layer needs an image to add to\n"));
 		return;
 	}
+	if (refused_by_dialog())
+		return;
 	/* Siril's own browser, not GtkFileDialog: picking a layer is picking an
 	 * image, and the autostretched preview is how you tell one calibrated
 	 * stack from another when the filenames do not. Same chooser the Open
@@ -5662,7 +5670,7 @@ static void on_remove_confirm_resp(GObject *src, GAsyncResult *res, gpointer ud)
 	gint chosen = gtk_alert_dialog_choose_finish(ad, res, NULL);
 	const gint id = GPOINTER_TO_INT(ud);
 	/* Button 0 = Remove, 1 = Cancel.  Esc / close → -1. */
-	if (chosen != 0) return;
+	if (chosen != 0 || refused_by_dialog()) return;
 	struct op_payload *op = g_new0(struct op_payload, 1);
 	op->destroy_fn = op_payload_free;
 	op->target_id = id;
@@ -5673,7 +5681,7 @@ static void on_remove_confirm_resp(GObject *src, GAsyncResult *res, gpointer ud)
 static void on_remove_clicked(GtkButton *b, gpointer u) {
 	(void)b; (void)u;
 	struct panel_sel s;
-	if (!panel_selection(&s)) return;
+	if (refused_by_dialog() || !panel_selection(&s)) return;
 	if (s.kind != FLIS_ROW_KIND_LAYER) {
 		panel_sel_clear(&s);
 		/* A group header is selected: Remove means "delete this group",
@@ -5700,7 +5708,7 @@ static void on_remove_clicked(GtkButton *b, gpointer u) {
 }
 static void duplicate_selected(gboolean linked) {
 	struct panel_sel s;
-	if (!panel_selection(&s)) return;
+	if (refused_by_dialog() || !panel_selection(&s)) return;
 	panel_sel_clear(&s);
 	const gboolean is_layer = s.kind == FLIS_ROW_KIND_LAYER;
 	/* No layer, but a loaded plain image: the row on screen is that image,
@@ -5712,9 +5720,9 @@ static void duplicate_selected(gboolean linked) {
 	op->target_id = is_layer ? s.item_id : 0;
 	op->kind = OP_LAYER_DUPLICATE;
 	op->bool_v = linked;
-	dispatch_op(op, _("Duplicate layer"), FLIS_INV_ALL);
 	/* Select the copy (the hook activates it) on the follow-up refresh. */
-	pending_select_new_layer = TRUE;
+	if (dispatch_op(op, _("Duplicate layer"), FLIS_INV_ALL))
+		pending_select_new_layer = TRUE;
 }
 static void on_duplicate_clicked(GtkButton *b, gpointer u) {
 	duplicate_selected(FALSE);
@@ -6148,7 +6156,7 @@ static const char *merge_warning(gboolean changes) {
 
 /* TRUE, with a message, if an operation is running or a script has the image */
 static gboolean merge_refused_as_busy(const char *what) {
-	if (processing_script_refuses(what))
+	if (refused_by_dialog() || processing_script_refuses(what))
 		return TRUE;
 	if (!processing_is_job_active() && !processing_is_reserved_for_replay())
 		return FALSE;
@@ -6268,6 +6276,8 @@ static int op_group_delete_with_layers_hook(struct generic_layer_args *args) {
 
 static void delete_group_dispatch(gint group_id,
                                   gboolean delete_members) {
+	if (delete_members && refused_by_dialog())
+		return;
 	struct generic_layer_args *args = calloc(1, sizeof(*args));
 	args->layer              = NULL;
 	args->layer_hook         = delete_members

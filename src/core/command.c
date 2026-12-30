@@ -18444,7 +18444,11 @@ int process_flis_active_layer(int nb) {
 		siril_log_error(_("flis_active_layer cannot be used while the edit history is being recomputed\n"));
 		return CMD_GENERIC_ERROR;
 	}
-	flis_switch_active_layer_gui(idx);
+	const char *refused = flis_switch_active_layer_gui(idx);
+	if (refused) {
+		siril_log_error("flis_active_layer: %s\n", refused);
+		return CMD_GENERIC_ERROR;
+	}
 	siril_log_message(_("Active layer: id=%d  name=\"%s\"\n"),
 	                  target->item_id,
 	                  target->layer_name ? target->layer_name : "");

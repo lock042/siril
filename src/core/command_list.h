@@ -105,7 +105,7 @@ static command commands[] = {
 	{"flis_mergegroup", 1, "flis_mergegroup <gid|\"name\">", process_flis_mergegroup, STR_FLIS_MERGEGROUP, TRUE, REQ_CMD_FLIS_IMAGE},
 	{"flis_movelayer", 2, "flis_movelayer <id|\"name\"> { -above=<id|\"name\"> | -below=<id|\"name\"> | -top | -bottom }", process_flis_movelayer, STR_FLIS_MOVELAYER, TRUE, REQ_CMD_FLIS_IMAGE},
 	{"flis_movemask", 2, "flis_movemask <from-id|\"name\"> <to-id|\"name\">", process_flis_movemask, STR_FLIS_MOVEMASK, TRUE, REQ_CMD_FLIS_IMAGE},
-	{"flis_promote", 0, "flis_promote [-name=\"X\"]", process_flis_promote, STR_FLIS_PROMOTE, TRUE, REQ_CMD_SINGLE_IMAGE},
+	{"flis_promote", 0, "flis_promote [-name=\"X\"]", process_flis_promote, STR_FLIS_PROMOTE, TRUE, REQ_CMD_SINGLE_IMAGE | REQ_CMD_NO_THREAD},
 	{"flis_register_layers", 0, "flis_register_layers [-method=<global|2pass|dft|kombat>] [-ref=<id|\"name\">] [-interp=<nearest|linear|cubic|area|lanczos>] [-noclamp]", process_flis_register_layers, STR_FLIS_REGISTER_LAYERS, TRUE, REQ_CMD_FLIS_IMAGE},
 	{"flis_removegroup", 1, "flis_removegroup <gid|\"name\"> [-layers]", process_flis_removegroup, STR_FLIS_REMOVEGROUP, TRUE, REQ_CMD_FLIS_IMAGE},
 	{"flis_removelayer", 1, "flis_removelayer <id|\"name\">", process_flis_removelayer, STR_FLIS_REMOVELAYER, TRUE, REQ_CMD_FLIS_IMAGE},
@@ -192,7 +192,7 @@ static command commands[] = {
 	{"mtf", 3, "mtf low mid high [channels] [-mask]", process_mtf, STR_MTF, TRUE, REQ_CMD_SINGLE_IMAGE | REQ_CMD_SEQUENCE},
 
 	{"neg", 0, "neg [-mask]", process_neg, STR_NEG, TRUE, REQ_CMD_SINGLE_IMAGE},
-	{"new", 3, "new width height nb_channel [filename]", process_new, STR_NEW, FALSE, REQ_CMD_NONE},
+	{"new", 3, "new width height nb_channel [filename]", process_new, STR_NEW, FALSE, REQ_CMD_NO_THREAD},
 	{"nozero", 1, "nozero level", process_nozero, STR_NOZERO, TRUE, REQ_CMD_SINGLE_IMAGE},
 
 	{"offline", 0, "offline", process_offline, STR_OFFLINE, TRUE, REQ_CMD_NONE},

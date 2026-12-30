@@ -441,9 +441,13 @@ void flis_free_layers(single *uniq);
  * layer changes (e.g., user switches layer in the UI).
  */
 void uniq_set_active_layer(single *uniq, gint index);
+/* Why another layer cannot be selected now: a processing dialog is open, whose
+ * preview and Apply are about the active layer, or an operation runs.  NULL if it can. */
+const char *flis_layer_change_refused(void);
 /* Preview/ROI-coherent variant for user-driven switches (panel, command);
- * see the implementation comment.  Not callable from worker hooks. */
-void flis_switch_active_layer_gui(gint index);
+ * see the implementation comment.  Not callable from worker hooks.  Returns NULL, or
+ * why it was refused. */
+const char *flis_switch_active_layer_gui(gint index);
 /* TRUE while flis_switch_active_layer_gui is retargeting gfit.  Checked by
  * the generic_image_worker swap point (with gfit identity) so a result
  * computed against the outgoing layer is never installed mid-switch. */

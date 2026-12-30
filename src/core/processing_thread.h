@@ -103,6 +103,10 @@ void processing_system_shutdown (void);
  */
 void     processing_request_cancel (void);
 gboolean processing_is_job_active (void);
+/* Whether the image is in use by somebody else than the caller: an operation runs
+ * or has not ended in the GTK main thread yet, another script has claimed the
+ * thread, or a .ssf script runs, also between two of its commands. */
+gboolean processing_is_used_by_another (void);
 /* Changes each time a job starts or a script claims the thread: compared with what
  * it was before, it tells whether that happened meanwhile. */
 gint     processing_use_count (void);

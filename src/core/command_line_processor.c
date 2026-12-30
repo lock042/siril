@@ -190,6 +190,16 @@ static gboolean flis_command_changes_document(const char *name) {
 	return TRUE;
 }
 
+/* Commands that add or remove layers or select another one */
+static gboolean command_changes_active_layer(const char *name, int wordnb) {
+	static const char *names[] = { "flis_addlayer", "flis_duplicate", "flis_flatten",
+		"flis_mergedown", "flis_mergegroup", "flis_removelayer" };
+	for (int i = 0; i < G_N_ELEMENTS(names); i++)
+		if (!strcmp(name, names[i]))
+			return TRUE;
+	return !strcmp(name, "flis_active_layer") && wordnb > 1;
+}
+
 /* Commands that replace the image, or change it without a job */
 static gboolean command_changes_image_itself(const char *name) {
 	static const char *names[] = { "close", "load", "load_seq", "new", "setref", "update_key" };
@@ -288,6 +298,17 @@ int execute_command(int wordnb) {
 			strcmp(commands[i].name, "update_key") && strcmp(commands[i].name, "flis_active_layer")) {
 		siril_log_error(_("%s cannot be used while the edit history is being recomputed\n"), commands[i].name);
 		return CMD_GENERIC_ERROR;
+	}
+
+	/* Before anything waits for the image.  The others that change the active
+	 * layer are operations, which are refused if one runs already. */
+	if (command_changes_active_layer(commands[i].name, wordnb) && !processing_is_reserved_for_replay()) {
+		const char *refused = gui_iface.is_dialog_open() || !strcmp(commands[i].name, "flis_active_layer")
+				? flis_layer_change_refused() : NULL;
+		if (refused) {
+			siril_log_error("%s: %s\n", commands[i].name, refused);
+			return CMD_GENERIC_ERROR;
+		}
 	}
 
 	/* the generic workers refuse for the other commands */
