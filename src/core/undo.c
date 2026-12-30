@@ -255,9 +255,7 @@ static void free_layer_entry(historic_layer_entry_t *e) {
 	g_free(e->layer_props);
 	if (e->wcslib) { wcsfree(e->wcslib); free(e->wcslib); }
 	if (e->icc_profile) cmsCloseProfile(e->icc_profile);
-	/* note: callers free the array of entries; we only free contents.  The
-	 * entry of an operation that failed is freed again with the others. */
-	memset(e, 0, sizeof(*e));
+	/* note: callers free the array of entries; we only free contents. */
 }
 
 /* Fill a flis_layer_props_t from a layer's live state.  Shared by every
@@ -277,8 +275,9 @@ static void snapshot_layer_props(const flis_layer_t *lay, flis_layer_props_t *p)
 }
 
 /* Build a per-layer snapshot inside a compound entry: pixels + pmask +
- * lmask + all metadata + props.  Returns 0 on success, 1 on failure
- * (in which case any partially-built fields are cleaned up). */
+ * lmask + all metadata + props.  Returns 0 on success, 1 on failure.
+ * What it has built belongs to the historic that @e is in, also after a
+ * failure: the caller frees that one, and with it all of its entries. */
 static int build_layer_entry(flis_layer_t *lay, historic_layer_entry_t *e) {
 	memset(e, 0, sizeof(*e));
 	if (!lay || !lay->fit) return 1;
@@ -307,24 +306,18 @@ static int build_layer_entry(flis_layer_t *lay, historic_layer_entry_t *e) {
 	snapshot_layer_props(lay, e->layer_props);
 
 	/* Pixel swap */
-	if (undo_build_swapfile_named(fit, &e->filename)) {
-		free_layer_entry(e);
+	if (undo_build_swapfile_named(fit, &e->filename))
 		return 1;
-	}
 	/* Processing mask swap (NULL filename if fit had no mask) */
-	if (undo_build_mask_swapfile_named(fit, &e->mask_filename)) {
-		free_layer_entry(e);
+	if (undo_build_mask_swapfile_named(fit, &e->mask_filename))
 		return 1;
-	}
 	if (fit->mask) e->mask_bitpix = fit->mask->bitpix;
 
 	/* Layer mask swap */
 	if (undo_build_lmask_swapfile(lay->lmask,
 	                              &e->lmask_filename,
-	                              &e->lmask_w, &e->lmask_h, &e->lmask_bitpix)) {
-		free_layer_entry(e);
+	                              &e->lmask_w, &e->lmask_h, &e->lmask_bitpix))
 		return 1;
-	}
 	return 0;
 }
 
