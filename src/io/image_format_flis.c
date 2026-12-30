@@ -1129,8 +1129,8 @@ static int write_layer_hdu(fitsfile *fptr, flis_layer_t *layer) {
 
 /*
  * Write a layermask_t as a new greyscale image HDU.
- * @bitpix_fits: BYTE_IMG (8) for LMASK, FLOAT_IMG (-32) for MASK.
- * @cfitsio_type: TBYTE or TFLOAT, matching bitpix_fits.
+ * @bitpix_fits: BYTE_IMG, USHORT_IMG or FLOAT_IMG.
+ * @cfitsio_type: TBYTE, TUSHORT or TFLOAT, matching bitpix_fits.
  */
 static int write_mask_hdu(fitsfile *fptr, const layermask_t *mask,
                           gint flis_id, const char *flis_type,
@@ -1530,7 +1530,7 @@ restore:
 /*
  * Load a mask from the HDU at hdu_index into a newly allocated layermask_t.
  * The file's active HDU is restored on return.
- * @expect_float: TRUE for processing masks (FLOAT_IMG), FALSE for layer masks (BYTE_IMG).
+ * @as_float: TRUE for processing masks, which are 0..1 in memory; a layer mask keeps its depth.
  */
 /* Read the MASK_ACT logical keyword from the given HDU index.
  * Returns TRUE (active) if the keyword is absent or unreadable. */
@@ -1548,7 +1548,7 @@ static gboolean read_mask_act_from_hdu(fitsfile *fptr, int hdu_index) {
 }
 
 static layermask_t *load_mask_from_hdu(fitsfile *fptr, pixel_readers *readers, int hdu_index,
-                                       gboolean expect_float) {
+                                       gboolean as_float) {
     int status = 0;
     int orig_hdu;
     fits_get_hdu_num(fptr, &orig_hdu);
@@ -1561,6 +1561,7 @@ static layermask_t *load_mask_from_hdu(fitsfile *fptr, pixel_readers *readers, i
     int bitpix, naxis;
     long naxes[2] = { 0, 0 };
     fits_get_img_param(fptr, 2, &bitpix, &naxis, naxes, &status);
+    fits_get_img_equivtype(fptr, &bitpix, &status);
     if (status || naxis != 2) {
         report_fits_error(status);
         status = 0;
@@ -1573,7 +1574,8 @@ static layermask_t *load_mask_from_hdu(fitsfile *fptr, pixel_readers *readers, i
 
     mask->w = (size_t)naxes[0];
     mask->h = (size_t)naxes[1];
-    mask->bitpix = expect_float ? 32 : 8;
+    const int depth = bitpix < 0 ? 32 : bitpix == USHORT_IMG ? 16 : 8;
+    mask->bitpix = as_float ? 32 : depth;
     /* Dimensions come straight from the file header — guard the byte-count
      * computation so a corrupt header cannot wrap to a short allocation
      * that fits_read_img then overruns. */
@@ -1597,7 +1599,7 @@ static layermask_t *load_mask_from_hdu(fitsfile *fptr, pixel_readers *readers, i
     }
 
     int zero = 0;
-    int cftype = expect_float ? TFLOAT : TBYTE;
+    int cftype = mask->bitpix == 32 ? TFLOAT : mask->bitpix == 16 ? TUSHORT : TBYTE;
     long npix = (long)(mask->w * mask->h);
     fitsfile *pixels = pixel_reader(readers, fptr, &status);
     if (pixels)
@@ -1606,6 +1608,11 @@ static layermask_t *load_mask_from_hdu(fitsfile *fptr, pixel_readers *readers, i
         report_fits_error(status);
         layermask_free(mask);
         mask = NULL;
+    } else if (as_float && (bitpix == BYTE_IMG || bitpix == USHORT_IMG)) {
+        float *data = mask->data;
+        const float full = depth == 16 ? INV_USHRT_MAX_SINGLE : INV_UCHAR_MAX_SINGLE;
+        for (long i = 0; i < npix; i++)
+            data[i] *= full;
     }
 
 restore_mask:
@@ -3383,48 +3390,20 @@ int save_flis(const gchar *filename) {
             gchar *lname = g_strdup_printf("%s Layer Mask",
                            lay->layer_name ? lay->layer_name : "Layer");
             int lmask_id = flis_layer_lmask_id(lay);
-            /* LMASK HDUs are 8-bit on disk (the loader reads them as
-             * such).  16-/32-bit in-memory masks must be quantised first
-             * — writing their raw buffers as TBYTE would store garbage
-             * bytes as the mask. */
-            const layermask_t *wm = lay->lmask;
-            layermask_t conv = { 0 };
-            if (wm->bitpix != 8 && wm->data) {
-                size_t mN = wm->w * wm->h;
-                conv.w = wm->w;
-                conv.h = wm->h;
-                conv.bitpix = 8;
-                conv.data = malloc(mN);
-                if (conv.data) {
-                    uint8_t *dst = (uint8_t *)conv.data;
-                    if (wm->bitpix == 32) {
-                        const float *mf = (const float *)wm->data;
-                        for (size_t i = 0; i < mN; i++) {
-                            float v = mf[i];
-                            v = v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
-                            dst[i] = (uint8_t)(v * 255.f + 0.5f);
-                        }
-                    } else {    /* 16-bit */
-                        const uint16_t *mw16 = (const uint16_t *)wm->data;
-                        for (size_t i = 0; i < mN; i++)
-                            dst[i] = (uint8_t)(mw16[i] >> 8);
-                    }
-                    wm = &conv;
-                } else {
-                    PRINT_ALLOC_ERR;
-                    siril_log_error(_("FLIS: out of memory converting layer mask for '%s'\n"),
-                                    lay->layer_name ? lay->layer_name : "?");
-                    wm = NULL;
-                    saved_ok = 0;
-                }
-            }
-            if (wm && write_mask_hdu(fptr, wm, lmask_id,
-                               FLIS_TYPE_LMASK, lname,
-                               BYTE_IMG, TBYTE, lay->lmask_active)) {
+            /* With its own depth, and exactly: a compression that is lossy
+             * for float images would change it with every save. */
+            const layermask_t *lm = lay->lmask;
+            if (com.pref.comp.fits_enabled && nde_base_set_lossless(fptr))
+                saved_ok = 0;
+            if (saved_ok && write_mask_hdu(fptr, lm, lmask_id, FLIS_TYPE_LMASK, lname,
+                               lm->bitpix == 32 ? FLOAT_IMG : lm->bitpix == 16 ? USHORT_IMG : BYTE_IMG,
+                               lm->bitpix == 32 ? TFLOAT : lm->bitpix == 16 ? TUSHORT : TBYTE,
+                               lay->lmask_active)) {
                 siril_log_error(_("FLIS: failed writing layer mask for '%s'\n"), lay->layer_name ? lay->layer_name : "?");
                 saved_ok = 0;
             }
-            free(conv.data);
+            if (com.pref.comp.fits_enabled)
+                nde_base_restore_compression(fptr);
             g_free(lname);
             if (!saved_ok)
                 break;
@@ -5845,12 +5824,12 @@ static layermask_t *flis_layermask_from_fits_file(const char *path, int bitpix) 
         if (is_float) {
             const float *src = f->fpdata[0];
             for (size_t i = 0; i < n; i++) {
-                float v = src[i] * 255.f;
-                out[i] = (uint8_t)(v < 0.f ? 0 : v > 255.f ? 255 : (int)v);
+                float v = src[i] * 255.f + 0.5f;
+                out[i] = (uint8_t)(v > 0.f ? MIN(v, 255.f) : 0.f);
             }
         } else {
             const WORD *src = f->pdata[0];
-            for (size_t i = 0; i < n; i++) out[i] = (uint8_t)(src[i] >> 8);
+            for (size_t i = 0; i < n; i++) out[i] = (uint8_t)((src[i] + 128) / 257);
         }
     } else {  /* bitpix == 32 */
         float *out = m->data;

@@ -169,16 +169,17 @@ typedef struct flis_group_props_t {
  * mask.  Does not carry FITS headers or science metadata; just the pixel
  * array and its geometry.
  *
- * bitpix: element size in bits (always 8 for LMASK; 32 for MASK because
- *         Siril's existing processing mask pipeline uses 32-bit float).
+ * bitpix: element size in bits, 8 (the default), 16 or 32.  A layer mask is
+ *         stored with it; the MASK of a file is always 32-bit float.
  * data:   row-major, bottom-to-top (FITS convention) pixel array.
  *         For bitpix=8  the element type is uint8_t.
+ *         For bitpix=16 the element type is uint16_t.
  *         For bitpix=32 the element type is float.
  * ----------------------------------------------------------------------- */
 typedef struct _layermask_t {
     size_t   w;
     size_t   h;
-    uint8_t  bitpix;   /* 8 (layer mask) or 32 (processing mask) */
+    uint8_t  bitpix;   /* 8, 16 or 32 */
     void    *data;
 } layermask_t;
 
