@@ -384,7 +384,6 @@ static void start_photometric_cc(gboolean spcc) {
 			set_cursor_waiting(FALSE);
 			return;
 		}
-		/* before the undo state is saved for nothing */
 		if (processing_is_job_active()) {
 			PRINT_ANOTHER_THREAD_RUNNING;
 			g_slist_free(members);
@@ -392,8 +391,6 @@ static void start_photometric_cc(gboolean spcc) {
 			set_cursor_waiting(FALSE);
 			return;
 		}
-		if (undo_save_flis_multi_layer(members, "%s", label))
-			siril_log_warning(_("%s: could not save undo state\n"), label);
 		g_slist_free(members);
 
 		pcc_args->fit = NULL;	/* the hook renders and owns the composite */

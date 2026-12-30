@@ -873,6 +873,99 @@ class SirilInterface:
                 # Handle open dialog case
                 pass
 
+        **Previews in the Siril window.** A script that shows a preview by
+        writing to the Siril image should hold one lock for the whole preview,
+        so that nothing else can process the image in between:
+
+        * Take the lock before reading the pixels that the preview is made from.
+        * Keep it while the preview is shown and updated.
+        * Release it when the result has been applied, or when the preview has
+          been cancelled and the original pixels have been put back. A script
+          whose window stays open afterwards should not keep the lock.
+
+        While the lock is held, Siril cannot process anything else and commands
+        that process the image cannot be run with ``cmd()``: see below for
+        scripts that need them. Do not enter image_lock() again while holding
+        it: the second attempt raises ProcessingThreadBusyError. If the script
+        exits or crashes, Siril releases the lock but does not put the original
+        pixels back.
+
+        Scripts that show the preview in their own window do not need this. They
+        only need the lock to read the image and to write the result, but should
+        compare get_image_pixeldata_checksum() before writing with its value when
+        they read the image, to be sure that it has not changed since.
+
+        **Scripts that use cmd() for part of their effect** cannot hold one lock
+        for the whole preview. Use the first of these that fits:
+
+        1. If the commands are only needed once, before the preview, run them
+           first. Then take the lock, read the image and preview as above.
+        2. If they are only needed for the final result, hold the lock during
+           the preview. To apply, write the pixels that the commands should
+           start from, release the lock, and then run them.
+        3. If every update of the preview needs them, do not hold the lock
+           between updates. Take it only around each direct read or write of the
+           image, and release it before each ``cmd()``.
+
+        In cases 2 and 3 the image is unprotected whenever the lock is not held,
+        so the user or another script may change it. After each ``cmd()`` and
+        each write, keep the checksum of the pixels, which
+        get_image_pixeldata_checksum() gives without transferring them. Before
+        writing to the image, take the lock and compare the checksum with the
+        one that was kept. If they differ, do not write, and do not put the
+        original pixels back: tell the user and end the preview. A change made
+        between releasing the lock and the start of the command cannot be
+        detected in this way, so keep that time short.
+
+        .. code-block:: python
+
+            def update_preview(self):   # case 3
+                with self.siril.image_lock():
+                    checksum = self.siril.get_image_pixeldata_checksum()
+                    if checksum != self.last_checksum:
+                        raise RuntimeError("The image was changed by something else")
+                    self.siril.set_image_pixeldata(self.process(self.original))
+                # The lock is released here, so that the command can run
+                self.siril.cmd("satu", str(self.amount))
+                self.last_checksum = self.siril.get_image_pixeldata_checksum()
+
+        **Holding the lock in a graphical interface.** For a preview without
+        ``cmd()``, the lock has to last from one event handler to another, so a
+        ``with`` block cannot be used:
+
+        .. code-block:: python
+
+            def start_preview(self):
+                lock = self.siril.image_lock()
+                lock.__enter__()    # may raise, as above
+                self.lock = lock
+                try:
+                    self.original = self.siril.get_image_pixeldata()
+                except Exception:
+                    self.end_preview()
+                    raise
+
+            def update_preview(self):
+                self.siril.set_image_pixeldata(self.process(self.original))
+
+            def apply(self):
+                try:
+                    # Save the undo state from the original, not from a preview
+                    self.siril.set_image_pixeldata(self.original)
+                    self.siril.undo_save_state("My script")
+                    self.siril.set_image_pixeldata(self.process(self.original))
+                finally:
+                    self.end_preview()
+
+            def cancel(self):       # also call this when the window is closed
+                try:
+                    self.siril.set_image_pixeldata(self.original)
+                finally:
+                    self.end_preview()
+
+            def end_preview(self):
+                self.lock.__exit__(None, None, None)
+
         Raises:
             ProcessingThreadBusyError: If the thread is already in use
             ImageDialogOpenError: If an image processing dialog is open
@@ -4276,6 +4369,10 @@ class SirilInterface:
     def overlay_add_polygon(self, polygon: Polygon) -> Polygon:
         """
         Adds a user polygon to the Siril display overlay
+
+        With a layered image (FLIS) the coordinates are those of the active
+        layer, like the ones of its pixels and of the mask methods.
+
         Args:
             polygon: Polygon defining the polygon to be added
         Returns:
@@ -4425,6 +4522,9 @@ class SirilInterface:
         """
         Gets a single user polygon from the Siril overlay, specified by ID
 
+        With a layered image (FLIS) the coordinates are those of the active
+        layer, like the ones of its pixels and of the mask methods.
+
         Args:
             id: int specifying the polygon ID to be retrieved. The special ID -1 will
         retrieve the most recently added polygon.
@@ -4496,6 +4596,9 @@ class SirilInterface:
     def overlay_get_polygons_list(self) -> List['Polygon']:
         """
         Gets a List of all user polygons from the Siril overlay
+
+        With a layered image (FLIS) the coordinates are those of the active
+        layer, like the ones of its pixels and of the mask methods.
 
         Returns:
             List[Polygon]: the list of Polygon if some exist, None otherwise
@@ -5027,14 +5130,15 @@ class SirilInterface:
     def undo(self):
         """
         Undoes the last operation, if there is an undo history available.
+
+        Raises:
+            SirilError: if it is refused, because an operation is running or a
+            step of the edit history is being edited.
         """
 
         try:
-            retval = self._execute_command(_Command.UNDO, None)
-            if retval == True or retval is None: # None covers the headless case
-                return True
-            else:
-                raise SirilError(f"Error in undo(): {e}") from e
+            self._execute_command(_Command.UNDO, None, timeout=60)
+            return True
 
         except Exception as e:
             raise SirilError(f"Error in undo(): {e}") from e
@@ -5043,14 +5147,15 @@ class SirilInterface:
         """
         Redoes the last undone operation, if there is an undo history and
         an undone operation available to be redone.
+
+        Raises:
+            SirilError: if it is refused, because an operation is running or a
+            step of the edit history is being edited.
         """
 
         try:
-            retval = self._execute_command(_Command.REDO, None)
-            if retval == True or retval is None: # None covers the headless case
-                return True
-            else:
-                raise SirilError(f"Error in redo(): {e}") from e
+            self._execute_command(_Command.REDO, None, timeout=60)
+            return True
 
         except Exception as e:
             raise SirilError(f"Error in redo(): {e}") from e
@@ -5061,10 +5166,8 @@ class SirilInterface:
         """
 
         try:
-            if self._execute_command(_Command.CLEAR_UNDO_HISTORY, None):
-                return True
-            else:
-                raise SirilError(f"Error in clear_undo_history(): {e}") from e
+            self._execute_command(_Command.CLEAR_UNDO_HISTORY, None)
+            return True
 
         except Exception as e:
             raise SirilError(f"Error in clear_undo_history(): {e}") from e

@@ -41,6 +41,15 @@ if criterion_dep.found()
      test('siril_world_cs_test', world_cs_exec)
 
 
+     kombat_exec = executable('kombat_test',
+                              'kombat_test.c',
+                              dependencies : [siril_dep, criterion_dep],
+                              link_args : siril_link_arg,
+                              c_args : siril_c_flag,
+                              cpp_args : siril_cpp_flag)
+
+     test('kombat_test', kombat_exec)
+
      imoper_exec = executable('imoper_test',
                               'imoper_test.c',
                               dependencies : [siril_dep, criterion_dep],
@@ -396,6 +405,22 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_flis_register_nde', test_flis_register_nde_exec, suite: 'flis')
 
+     test_flis_register_colour_exec = executable('test_flis_register_colour',
+                                'test_flis_register_colour.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_flis_register_colour', test_flis_register_colour_exec, suite: 'flis')
+
+     test_flis_register_colour_more_exec = executable('test_flis_register_colour_more',
+                                'test_flis_register_colour_more.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_flis_register_colour_more', test_flis_register_colour_more_exec, suite: 'flis')
+
      test_flis_canvas_exec = executable('test_flis_canvas',
                                 'test_flis_canvas.c',
                                 dependencies : [siril_dep, criterion_dep],
@@ -544,6 +569,14 @@ if criterion_dep.found()
                args: ['--filter', 'nde_edits_' + suite + '/*', '-j2'], timeout: 180)
      endforeach
 
+     test_nde_batches_together_exec = executable('test_nde_batches_together',
+                                'test_nde_batches_together.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_nde_batches_together', test_nde_batches_together_exec, suite: 'flis', args: ['-j2'], timeout: 120)
+
      test_python_lock_exec = executable('test_python_lock',
                                 'test_python_lock.c',
                                 dependencies : [siril_dep, criterion_dep],
@@ -559,6 +592,25 @@ if criterion_dep.found()
                                 c_args : siril_c_flag,
                                 cpp_args : siril_cpp_flag)
      test('test_python_lock_scripts', test_python_lock_scripts_exec, suite: 'flis', args: ['-j2'])
+
+     test_nde_storage_exec = executable('test_nde_storage',
+                                'test_nde_storage.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     foreach suite : ['storage', 'storage_cost', 'maskjob', 'maskjob_cost', 'maskpin', 'maskpin_cost']
+          test('test_nde_' + suite, test_nde_storage_exec, suite: 'flis',
+               args: ['--filter', 'nde_' + suite + '/*', '-j2'], timeout: 240)
+     endforeach
+
+     test_flis_pixhash_exec = executable('test_flis_pixhash',
+                                'test_flis_pixhash.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_flis_pixhash', test_flis_pixhash_exec, suite: 'flis')
 
      test_nde_conductor_exec = executable('test_nde_conductor',
                                 'test_nde_conductor.c',
@@ -633,6 +685,14 @@ if criterion_dep.found()
                                 c_args : siril_c_flag,
                                 cpp_args : siril_cpp_flag)
      test('test_flis_undo', test_flis_undo_exec, suite: 'flis')
+
+     test_undo_steps_exec = executable('test_undo_steps',
+                                'test_undo_steps.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_undo_steps', test_undo_steps_exec, suite: 'flis', timeout: 120)
 
      test_flis_active_layer_exec = executable('test_flis_active_layer',
                                 'test_flis_active_layer.c',

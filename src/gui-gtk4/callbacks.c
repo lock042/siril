@@ -1479,28 +1479,32 @@ void display_filename() {
 
 /* A step of the history, as the steps behind it work with the new pixels */
 static void convert_precision(int bits) {
-	/* with a preview, the image is in the backup */
-	fits *image = is_preview_active() ? get_preview_gfit_backup() : gfit;
 	const struct precision_data params = { .bits = bits };
 	gchar *summary = g_strdup_printf(_("Conversion to %d bits"), bits);
+	/* from here on gfit is the image, without preview or unrecorded limits */
 	preview_op_begin();
 	nde_script_step_close();
-	const int undo_err = undo_save_state_or_ask(image, TRUE, "%s", summary);
-	if (undo_err != UNDO_SAVE_ABORT) {
-		nde_checkpoint_baseline_ensure(image, nde_capture_target_item());
-		if (!change_precision(image, bits)) {
-			if (image != gfit)
-				change_precision(gfit, bits);
-			const gint64 rid = nde_capture_from_descriptor(&op_desc_precision, &params, summary, image, FALSE);
-			if (!undo_err)
-				undo_tag_top_nde_record(rid);
-		}
+	historic *undo = NULL;
+	gboolean changed = FALSE;
+	if (!undo_prepare_state(gfit, FLIS_UNDO_LAYER_AUTO, summary, &undo)
+			|| undo_save_failed_continue(summary, TRUE)) {
+		nde_checkpoint_baseline_ensure(gfit, nde_capture_target_item());
+		changed = !change_precision(gfit, bits);
+	}
+	if (changed) {
+		nde_capture_from_descriptor(&op_desc_precision, &params, summary, gfit, FALSE);
+		if (undo)
+			undo_commit_recorded(undo);
+		else
+			undo_drop_redo();
 		invalidate_gfit_histogram();
 		update_gfit_histogram_if_needed();
 		notify_gfit_data_modified();
 		redraw(REDRAW_ALL);
+	} else {
+		undo_discard(undo);
 	}
-	preview_op_end(undo_err != UNDO_SAVE_ABORT);
+	preview_op_end(changed);
 	g_free(summary);
 }
 

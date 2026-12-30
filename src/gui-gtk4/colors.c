@@ -322,14 +322,11 @@ void on_calibration_apply_button_clicked(GtkButton *button, gpointer user_data) 
 			siril_log_error(_("Colour calibration: the selected group has no layers\n"));
 			return;
 		}
-		/* before the undo state is saved for nothing */
 		if (processing_is_job_active()) {
 			PRINT_ANOTHER_THREAD_RUNNING;
 			g_slist_free(members);
 			return;
 		}
-		if (undo_save_flis_multi_layer(members, _("Colour calibration (group)")))
-			siril_log_warning(_("Colour calibration: could not save undo state\n"));
 		g_slist_free(members);
 
 		struct flis_group_calib_args *p = new_flis_group_calib_args();

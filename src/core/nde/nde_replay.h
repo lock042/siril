@@ -54,6 +54,7 @@
  * It is a barrier until its record pins the model.
  */
 
+#include "core/nde/nde_state.h"
 #include <glib.h>
 
 #include "core/settings.h"   /* rectangle */

@@ -73,6 +73,11 @@ gboolean siril_preview_limit_values(void);
 void siril_preview_record_limits(void);
 /* when the dialog is closed: put the values back if it is no step */
 void siril_preview_drop_limits(void);
+/* For a dialog that has assigned a colour profile to an image without one, and
+ * will take it back if it is closed without being applied: TRUE when it has done
+ * so, FALSE when it is applied or closed.  Meanwhile operations find the image
+ * without it. */
+void siril_preview_set_provisional_icc(gboolean is_provisional);
 void clear_backup();
 
 void siril_preview_hide();

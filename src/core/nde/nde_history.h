@@ -142,6 +142,9 @@ typedef struct nde_record {
 	                           * consumes only its chain's implicit image */
 	GPtrArray *outputs;       /* of nde_pin*, or NULL/empty when the record
 	                           * writes target_item_id and nothing else */
+	/* Of an undone record: which undo took it back, and its place before */
+	guint     taken;
+	guint     taken_from;
 } nde_record;
 
 /* Attach an input edge.  @role and the ids are copied; the record owns the
@@ -296,7 +299,7 @@ typedef struct nde_history {
 	GPtrArray *records;      /* of nde_record*, position == order */
 	guint      live_count;   /* records[0..live_count-1] reflect current pixels */
 	gint64     next_record_id;
-	gboolean   stale;        /* load-time PIXHASH mismatch — see §14.4 */
+	gboolean   stale;        /* load-time pixel hash mismatch — see §14.4 */
 
 	/* Edit-at insertion point (graph step 2).  While ins_before is non-zero
 	 * new qualifying records are INSERTED before that record instead of
@@ -335,6 +338,24 @@ gint64 nde_history_append(nde_record *rec);
  */
 void nde_history_on_undo(gint64 record_id);
 void nde_history_on_redo(gint64 record_id);
+
+/* Whether undo also reverts what @rec did.  Called with the history's mutex. */
+typedef gboolean (*nde_record_pred)(const nde_record *rec, gpointer data);
+
+/* The id of the next record */
+gint64 nde_history_next_id(void);
+
+/**
+ * Undo of an entry of the records @first to @last (0: it has none), saved when
+ * the next record was going to be @next_id: these become undone, and of the
+ * later ones, which have no entry of their own, those that @reverted tells.
+ * The others stay live: a layer that was added meanwhile is still there.
+ * Returns the number for nde_history_put_back(), which makes the same records
+ * live again, at their places.
+ */
+guint nde_history_take_back(gint64 first, gint64 last, gint64 next_id,
+                            nde_record_pred reverted, gpointer data);
+void nde_history_put_back(guint taken);
 
 /**
  * Deep-copy the live prefix for saving or display: returns a GPtrArray of
@@ -483,7 +504,7 @@ void     nde_history_drop_records(GArray *ids);
  *  and release their output checkpoints. */
 void     nde_history_truncate_dead(void);
 
-/** Stale flag accessors (load-time PIXHASH mismatch). */
+/** Stale flag accessors (load-time pixel hash mismatch). */
 void     nde_history_set_stale(gboolean stale);
 gboolean nde_history_is_stale(void);
 

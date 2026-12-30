@@ -704,6 +704,10 @@ static const char *phase1_ids[] = {
 	"mask.clear", "mask.threshold", "mask.blur", "mask.feather",
 	"mask.multiply", "mask.invert", "mask.autostretch", "mask.bitpix",
 	"mask.from_color", "mask.from_gradient",
+	/* Polygons drawn into a mask with the mouse (audit finding RPL-8), and ssr
+	 * (RPL-7).  Both changed the image without a record, so that an edit of an
+	 * earlier step lost them. */
+	"mask.polygon", "star.ssr",
 	/* The last of the direct-apply colour tools.  Background neutralization
 	 * and colour calibration were never routed through generic_image_worker,
 	 * so they had no descriptor and nowhere to hang a serializer; they have

@@ -252,8 +252,10 @@ void nde_checkpoint_baseline_ensure_at(const nde_state *pre, gint item_id) {
 	if (nde_item_has_pixel_history(item_id))
 		return;
 
-	/* Prepare the (expensive) snapshot OUTSIDE the lock. */
-	nde_snap *s = nde_snap_create_as(pre, NDE_SNAP_PIN);
+	/* Prepare the (expensive) snapshot OUTSIDE the lock.  The undo entry of
+	 * this operation usually has the pixels already; scripts have none. */
+	nde_snap *s = com.script ? nde_snap_create_as(pre, NDE_SNAP_PIN)
+	                         : nde_snap_create_shared(pre, NDE_SNAP_PIN);
 	if (!s) {
 		baseline_failed(item_id);
 		return;
@@ -295,6 +297,12 @@ void nde_checkpoint_rebind_item(gint from_item, gint to_item) {
 		}
 		if (g_hash_table_remove(t->lost_baselines, GINT_TO_POINTER(from_item)))
 			g_hash_table_add(t->lost_baselines, GINT_TO_POINTER(to_item));
+		GHashTableIter lost;
+		gpointer item;
+		g_hash_table_iter_init(&lost, t->lost_outputs);
+		while (g_hash_table_iter_next(&lost, NULL, &item))
+			if (item == GINT_TO_POINTER(from_item))
+				g_hash_table_iter_replace(&lost, GINT_TO_POINTER(to_item));
 		GHashTableIter it;
 		gpointer k, v;
 		g_hash_table_iter_init(&it, t->outputs);
@@ -584,6 +592,8 @@ guint64 nde_mask_state_of(const fits *mfit) {
 	return h ? h : 1;
 }
 
+static gint holds;   /* see nde_mask_states_hold() */
+
 static nde_snap *mask_locked(const struct mask_key *key) {
 	struct nde_checkpoints *t = tables_locked();
 	return t ? g_hash_table_lookup(t->masks, key) : NULL;
@@ -600,8 +610,14 @@ guint64 nde_mask_state_store(const fits *mfit, gint item_id, gint64 record_id) {
 		return key.state;
 	const nde_state st = { .pix = (fits *)mfit };
 	nde_snap *s = nde_snap_create_as(&st, NDE_SNAP_PIN);   /* outside the lock */
-	if (!s)
-		return key.state;   /* it is known, but not there */
+	if (!s) {
+		/* It is known, but not there: save_flis() refuses while a step names
+		 * it.  An edit says itself that it cannot be done. */
+		if (!g_atomic_int_get(&holds))
+			siril_log_warning(_("The mask of a step of the history could not be stored: the step "
+			                    "will not be editable, and the image cannot be saved with it.\n"));
+		return key.state;
+	}
 	nde_snap_set_tag(s, item_id, record_id, TRUE);
 	g_mutex_lock(&cp_mutex);
 	struct nde_checkpoints *t = tables_ensure_locked();
@@ -630,6 +646,11 @@ nde_state *nde_mask_state_get(const nde_pin *pin) {
 		return NULL;
 	nde_state *out = nde_snap_read(s);
 	nde_snap_unref(s);
+	if (out && nde_mask_state_of(out->pix) != pin->state) {
+		siril_log_debug("nde: a stored mask has another content than its checksum says\n");
+		nde_state_free(out);
+		return NULL;
+	}
 	return out;
 }
 
@@ -644,8 +665,6 @@ gboolean nde_mask_state_exists(const nde_pin *pin) {
 	g_mutex_unlock(&cp_mutex);
 	return e;
 }
-
-static gint holds;
 
 void nde_mask_states_hold(gboolean hold) {
 	g_atomic_int_add(&holds, hold ? 1 : -1);

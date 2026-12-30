@@ -25,7 +25,8 @@
  * register_shift_dft, register_kombat, register_apply_reg, …) operates
  * on a `sequence`.  FLIS layer registration reuses that machinery by
  * building an internal sequence whose entries are the layer fits
- * pointers, computing the transforms, applying them (FRAMING_MAX so
+ * pointers (views of the green channel for colour layers, while the
+ * transforms are computed), computing the transforms, applying them (FRAMING_MAX so
  * each layer is resampled into its own bounding box), then writing
  * the per-layer offsets back to each layer's position_x/y on the
  * canvas.
@@ -57,7 +58,8 @@
 #include "core/processing_thread.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
-#include "core/undo.h"
+#include "io/fits_keywords.h"
+#include "io/image_format_fits.h"
 #include "io/image_format_flis.h"
 #include "io/sequence.h"
 #include "opencv/opencv.h"
@@ -153,15 +155,23 @@ static gboolean area_fits_layer(selection_type sel_req, rectangle area, const po
 	return flis_register_selection_ok(sel_req, &area, (int)fit->rx, (int)fit->ry, err);
 }
 
-/* Reduce @area to its part on a layer, both on the canvas.  FALSE if none. */
-static gboolean area_clip_to_layer(rectangle *area, const flis_layer_t *lay) {
-	const int x0 = MAX(area->x, lay->position_x), y0 = MAX(area->y, lay->position_y);
-	const int x1 = MIN(area->x + area->w, lay->position_x + (int)lay->fit->rx);
-	const int y1 = MIN(area->y + area->h, lay->position_y + (int)lay->fit->ry);
+/* Reduce @area to its part on a layer at @pos, both on the canvas.  FALSE if none. */
+static gboolean area_clip_to_layer(rectangle *area, const pointi *pos, const fits *fit) {
+	const int x0 = MAX(area->x, pos->x), y0 = MAX(area->y, pos->y);
+	const int x1 = MIN(area->x + area->w, pos->x + (int)fit->rx);
+	const int y1 = MIN(area->y + area->h, pos->y + (int)fit->ry);
 	if (x0 >= x1 || y0 >= y1)
 		return FALSE;
 	*area = (rectangle){ x0, y0, x1 - x0, y1 - y0 };
 	return TRUE;
+}
+
+/* The largest square in the centre of @area */
+static void area_make_square(rectangle *area) {
+	const int size = MIN(area->w, area->h);
+	area->x += (area->w - size) / 2;
+	area->y += (area->h - size) / 2;
+	area->w = area->h = size;
 }
 
 /* The part of the selection a method works on, on the canvas like the
@@ -184,7 +194,8 @@ static gboolean registration_area(selection_type sel_req, const flis_layer_t *re
 		const flis_layer_t *lay = l->data;
 		if (!lay || !lay->fit || (sel_req == REQUIRES_ANY_SELECTION && lay != ref))
 			continue;
-		if (!area_clip_to_layer(area, lay)) {
+		const pointi pos = { lay->position_x, lay->position_y };
+		if (!area_clip_to_layer(area, &pos, lay->fit)) {
 			siril_log_error(sel_req == REQUIRES_ANY_SELECTION ?
 			                _("flis_register_layers: no part of the selection is on the reference layer '%s'\n") :
 			                _("flis_register_layers: no part of the selection is on all the layers, '%s' has none\n"),
@@ -192,12 +203,8 @@ static gboolean registration_area(selection_type sel_req, const flis_layer_t *re
 			return FALSE;
 		}
 	}
-	if (sel_req == REQUIRES_SQUARED_SELECTION) {
-		const int size = MIN(area->w, area->h);
-		area->x += (area->w - size) / 2;
-		area->y += (area->h - size) / 2;
-		area->w = area->h = size;
-	}
+	if (sel_req == REQUIRES_SQUARED_SELECTION)
+		area_make_square(area);
 	for (GSList *l = layers; l; l = l->next) {
 		const flis_layer_t *lay = l->data;
 		if (!lay || !lay->fit)
@@ -275,6 +282,25 @@ static void flis_reg_warp_masks(flis_layer_t *lay, const Homography *Himg,
 		lay->lmask_item_id = 0;
 }
 
+/* Make @view a mono image of the green channel of @fit, without a copy of the
+ * pixels. */
+static void green_view(fits *fit, fits *view) {
+	copyfits(fit, view, CP_FORMAT, -1);
+	view->naxis = 2;
+	view->naxes[2] = 1;
+	view->maxi = -1.0;
+	clear_Bayer_information(view);
+	if (fit->type == DATA_FLOAT) {
+		view->fdata = fit->fpdata[GLAYER];
+		for (int i = 0; i < 3; i++)
+			view->fpdata[i] = view->fdata;
+	} else {
+		view->data = fit->pdata[GLAYER];
+		for (int i = 0; i < 3; i++)
+			view->pdata[i] = view->data;
+	}
+}
+
 /* Flatten a Homography into the row-major nine the record stores. */
 static void flis_reg_H_to_array(const Homography *H, double out[9]) {
 	out[0] = H->h00; out[1] = H->h01; out[2] = H->h02;
@@ -318,6 +344,9 @@ int flis_register_layers(flis_layer_t *ref_lay,
 		tx_type = t;
 	}
 
+	/* The record gets what was selected and not the part that is used: this
+	 * depends on the layers, which an edit of the steps before can change. */
+	const rectangle selected = com.selection;
 	rectangle area;
 	if (!registration_area(sel_req, ref_lay ? ref_lay : targets->data, targets, &area))
 		return 1;
@@ -456,7 +485,29 @@ int flis_register_layers(flis_layer_t *ref_lay,
 	regargs.selection = area;
 	regargs.frame_pos = frame_pos;
 
+	/* The stars or the pattern are looked for in the green channel of colour
+	 * layers: until the transforms are known, the sequence has a view of it,
+	 * with pixels that belong to the layer. */
+	fits **views = g_new0(fits *, n_parts);
+	for (int k = 0; k < n_parts; k++) {
+		if (parts[k].lay->fit->naxes[2] == 3) {
+			views[k] = g_new0(fits, 1);
+			green_view(parts[k].lay->fit, views[k]);
+			internal_sequence_set(seq, parts[k].seq_idx, views[k]);
+		}
+	}
 	int ret = method(&regargs);
+	for (int k = 0; k < n_parts; k++) {
+		if (!views[k])
+			continue;
+		internal_sequence_set(seq, parts[k].seq_idx, parts[k].lay->fit);
+		seq->mixed_channels = TRUE;
+		views[k]->data = NULL;
+		views[k]->fdata = NULL;
+		clearfits(views[k]);
+		g_free(views[k]);
+	}
+	g_free(views);
 	regargs.frame_pos = NULL;
 	g_free(frame_pos);
 	if (ret) {
@@ -668,7 +719,8 @@ int flis_register_layers(flis_layer_t *ref_lay,
 			p->interpolation = (gint)interpolation;
 			p->clamp         = clamp;
 			p->ref_item      = ref_used->item_id;
-			p->selection     = regargs.selection;
+			if (sel_req != REQUIRES_NO_SELECTION)
+				p->selection = selected;
 			p->star_conf     = com.pref.starfinder_conf;
 			p->have_conf     = TRUE;
 			p->canvas_w      = (gint)com.uniq->canvas_w;
@@ -709,7 +761,7 @@ int flis_register_layers(flis_layer_t *ref_lay,
 			}
 			gchar *summary = g_strdup_printf("%s (%d %s)", _("Register layers"),
 			                                 n_parts, _("layers"));
-			gint64 rid = nde_capture_from_descriptor_pinned(&op_desc_flis_register,
+			nde_capture_from_descriptor_pinned(&op_desc_flis_register,
 					p, summary, NULL, ref_used->item_id, pins, (guint)n_parts);
 			for (int k = 0; k < n_parts; k++)
 				g_free(roles[k]);
@@ -717,10 +769,6 @@ int flis_register_layers(flis_layer_t *ref_lay,
 			g_free(pins);
 			g_free(summary);
 			nde_joint_register_data_free(p);
-			/* Couple the undo entry the caller pushed ("Register layers") to
-			 * the record, so undo and history stay one step. */
-			if (rid > 0 && !com.script)
-				undo_tag_top_nde_record(rid);
 		}
 	}
 
@@ -730,7 +778,7 @@ int flis_register_layers(flis_layer_t *ref_lay,
 	g_free(out_of_slot);
 	g_free(parts);
 	if (reserved) unreserve_thread();
-	return ret;
+	return ret ? -1 : 0;	/* some layers may be done */
 }
 
 /* ======================================================================= */
@@ -764,6 +812,19 @@ int flis_register_solve_at(fits **fits_in, const pointi *positions,
 		if (!fits_in[k])
 			return 1;
 
+	/* As registration_area() does for the live layers */
+	for (int k = 0; positions && sel_req != REQUIRES_NO_SELECTION && k < n; k++) {
+		if (sel_req == REQUIRES_ANY_SELECTION && k != ref_index)
+			continue;
+		if (!area_clip_to_layer(&selection, &positions[k], fits_in[k])) {
+			siril_log_error(_("Register layers: cannot solve the alignment — "
+			                  "no part of the selection is on layer %d\n"), k + 1);
+			return 1;
+		}
+	}
+	if (positions && sel_req == REQUIRES_SQUARED_SELECTION)
+		area_make_square(&selection);
+
 	/* A record's selection and its method can disagree, and by the time the
 	 * disagreement reaches OpenCV it is an abort, not an error return: the
 	 * amend dialog lets the method be changed, and a record whose original
@@ -785,7 +846,9 @@ int flis_register_solve_at(fits **fits_in, const pointi *positions,
 	/* register_apply_reg resamples IN PLACE, and the pixels it would be
 	 * resampling are the caller's replay scratch — which the caller still
 	 * has to warp itself, with the transform this solve is here to produce.
-	 * So the sequence runs over copies and the originals are never touched. */
+	 * So the sequence runs over copies and the originals are never touched.
+	 * Of colour layers the green channel is enough: only the transforms and
+	 * the sizes are kept. */
 	fits **copies = g_new0(fits *, n);
 	sequence *seq = create_internal_sequence(n);
 	int retval = 1;
@@ -804,10 +867,14 @@ int flis_register_solve_at(fits **fits_in, const pointi *positions,
 	gboolean is_variable = FALSE;
 	for (int k = 0; k < n; k++) {
 		copies[k] = calloc(1, sizeof(fits));
-		if (!copies[k] || copyfits(fits_in[k], copies[k], CP_ALLOC | CP_COPYA | CP_FORMAT, -1)) {
+		if (!copies[k] || (fits_in[k]->naxes[2] == 3 ?
+				extract_fits(fits_in[k], copies[k], GLAYER, FALSE) :
+				copyfits(fits_in[k], copies[k], CP_ALLOC | CP_COPYA | CP_FORMAT, -1))) {
 			g_free(slot_of);
 			goto out_free;
 		}
+		if (fits_in[k]->naxes[2] == 3)
+			clear_Bayer_information(copies[k]);
 		seq->imgparam[slot_of[k]].rx = copies[k]->rx;
 		seq->imgparam[slot_of[k]].ry = copies[k]->ry;
 		if (copies[k]->rx != fits_in[ref_index]->rx ||

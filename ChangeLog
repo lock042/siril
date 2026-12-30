@@ -85,6 +85,16 @@ siril-1.5.0
 * Fixed curves reverting the colour profile of the image when it is closed twice
 * Fixed the region preview of the unpurple filter using the wrong part of the star mask
 * Fixed undo, redo and opening another image not being handled while a history step is being edited
+* Fixed undo and the history getting out of step on layered images: undoing an operation no longer removes later steps that are still in the image, for example an added layer, and a new change always ends the redo list
+* Fixed operations that fail or are refused leaving an undo step that does nothing, and setting a property of a layer to the value it has doing so
+* Fixed one undo not being enough for one action: moving a layer mask onto a layer that has one, histogram and GHT stretches applied with the preview off, and masks sent to a layer
+* Fixed undo of a property of a layer reverting its other properties and its position too if they were changed since
+* Fixed the undo list showing names of commands for the changes of layer properties
+* Fixed undo of a script that resizes a layer not bringing back its layer mask
+* Fixed the result of an operation being discarded when another layer is selected while it runs: it is applied to the layer on which it was started
+* Fixed undo and redo from the mouse and from Python scripts being carried out while an operation runs. SirilInterface.undo() and .redo() now return when it is done, and raise an exception if it is refused
+* Fixed a colour profile that is assigned, removed or converted while the asinh, histogram, GHT or curves tool is open being lost on Cancel, and undo while one of them is open leaving its temporary profile in the redo step
+* Commands that create a layer mask (-layermask=) can now be undone, and changes that cannot be undone say so in the log
 * Fixed layers jumping back to an earlier position when editing their history after moving them or rotating or mirroring the canvas
 * Fixed the rotation done in the canvas dialog being lost when editing an earlier step of the history
 * Fixed history steps that use another image failing to replay if its name was given without extension
@@ -101,6 +111,7 @@ siril-1.5.0
 * Fixed siril-cli working on the whole layer when the selection was larger than the layer
 * Fixed the intensity profile, stars and background samples being at the wrong place with such a layer
 * Fixed layer registration with KOMBAT reading outside of layers smaller than the reference, and DFT requiring a square selection
+* Fixed layer registration failing with every method when a layer is a colour image: stars and patterns are looked for in its green channel
 * Fixed coordinates given to crop, fill, ffill and seqpsf being ignored when there was a selection
 * Fixed scripts continuing after layer and history commands failed, and flis_replay_check reporting success for a history that doesn't give the image
 * Fixed layer opacities that aren't numbers, layers without pixels and layers with two channels in damaged FLIS files
@@ -110,6 +121,8 @@ siril-1.5.0
 * Fixed scripts continuing and reporting a success after a failed operation when run with siril-cli
 * Fixed a possible crash and wrong values in HISTORY with the ght, invght, modasinh, invmodasinh and linstretch commands
 * Fixed the asinh and satu commands sometimes reporting a failure after a success
+* Fixed masks needing the time and the memory of a copy of the whole image
+* Fixed each operation allocating memory for a second image to update the header
 * Fixed the epf command aborting Siril with its default parameters, and duplicate lines in HISTORY after some commands
 * Fixed a crash when using a mask with an operation that changes a 16-bit image to 32 bits, like fmul
 * Fixed operations with a mask decreasing 16-bit pixels by 1, even fully protected ones
@@ -211,6 +224,7 @@ siril-1.5.0
 * Fixed BMP files with a color palette being opened as dark gray images
 * Fixed the 2-pass registration being reported as successful when the external reference can't be used
 * Fixed a possible crash of the DFT registration when an image cannot be read
+* Fixed KOMBAT registration of 16-bit and 32-bit images, which were reduced to 8 bits without scaling: 16-bit images were white above 255 and 32-bit images only black or white. Results with 8-bit images are unchanged
 * Fixed pixels outside of all images being white with the minimum stacking
 * Fixed meaningless normalization on overlaps when some images don't overlap with the others
 * Fixed possible crashes with percent signs in file names or error messages

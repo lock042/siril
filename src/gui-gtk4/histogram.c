@@ -116,6 +116,14 @@ void histogram_icc_changed(void) {
 	original_icc = copyICCProfile(current_icc_profile());
 }
 
+/* The stretch and the profile assigned for it are part of the image now */
+static void histo_applied(void) {
+	siril_preview_settle();
+	single_image_stretch_applied = TRUE;
+	siril_preview_set_provisional_icc(FALSE);
+	histogram_icc_changed();
+}
+
 // The 4th toggle pointer remains NULL, but it makes the logic easier in redraw_histo()
 static GtkToggleButton *toggles[MAXVPORT] = { NULL };
 static GtkToggleButton *toggleGrid = NULL, *toggleCurve = NULL, *toggleOrig = NULL;
@@ -329,6 +337,7 @@ static void histo_close(gboolean revert, gboolean update_image_if_needed, gboole
 	if (!revert) {
 		clear_hsl();
 	}
+	siril_preview_set_provisional_icc(FALSE);
 	if (revert_icc_profile && !single_image_stretch_applied) {
 		current_image_set_icc_profile(original_icc
 			? copyICCProfile(original_icc) : NULL);
@@ -1185,6 +1194,7 @@ gboolean mtf_single_image_idle(gpointer p) {
 		if (data->is_preview) {
 			preview_is_complete = TRUE;
 		} else if (!closing) {	/* else histo_close() has done it */
+			histo_applied();
 			clear_backup();
 			clear_hist_backup();
 
@@ -1227,6 +1237,7 @@ gboolean ght_single_image_idle(gpointer p) {
 		if (data->is_preview) {
 			preview_is_complete = TRUE;
 		} else if (!closing) {	/* else histo_close() has done it */
+			histo_applied();
 			clear_backup();
 			clear_hist_backup();
 
@@ -1646,6 +1657,10 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 
 			// Prepare undo state with separate ICC snapshot
 			fits *backup = get_preview_gfit_backup();
+			/* One entry: pre-stretch pixels + pre-stretch ICC
+			 * profile — a single Ctrl-Z reverts both. */
+			historic *undo = undo_prepare_backup(backup);
+			undo_prepared_set_icc(undo, original_icc, original_icc != NULL);
 
 			/* NDE baseline (phase 2): the preview backup holds the pre-stretch
 			 * pixels for this item — the baseline for replaying its chain. */
@@ -1659,7 +1674,7 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 			 * capture) fires here — this undo save is the sole commit
 			 * point.  The preview-off / ROI branch below DOES run the
 			 * worker without skip_generic_undo, so it is captured there,
-			 * NOT here.  Capture before the save (worker order). */
+			 * NOT here.  Capture before the commit (worker order). */
 			gint64 rid = 0;
 
 			if (invocation == HISTO_STRETCH) {
@@ -1709,19 +1724,18 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 			}
 
 			if (log_string) {
-				/* One entry: pre-stretch pixels + pre-stretch ICC
-				 * profile — a single Ctrl-Z reverts both. */
-				if (!undo_save_state_with_icc(backup, original_icc,
-						"%s", log_string))
+				if (!undo_save_prepared(undo, log_string))
 					undo_tag_top_nde_record(rid);
 				siril_log_info("%s\n", log_string);
 				g_free(log_string);
+			} else {
+				undo_discard(undo);
 			}
 
 			// Clear backups and reinitialize
 			clear_backup();
 			clear_hist_backup();
-			single_image_stretch_applied = TRUE;
+			histo_applied();
 
 			// Reinitialize for next use
 			histo_startup();
@@ -1743,59 +1757,6 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 			stats_on_roi = FALSE;
 			clear_hsl();
 			setup_hsl();
-		}
-
-		// Prepare undo state with separate ICC snapshot BEFORE applying stretch
-		fits *backup = get_preview_gfit_backup();
-
-		gchar *log_string = NULL;
-
-		if (invocation == HISTO_STRETCH) {
-			struct mtf_data data = {
-					.destroy_fn = NULL,
-					.fit = NULL,
-					.seq = NULL,
-					.linked = TRUE,
-					.params = {
-						.midtones = _midtones,
-						.shadows = _shadows,
-						.highlights = _highlights,
-						.do_red = do_channel[0],
-						.do_green = do_channel[1],
-						.do_blue = do_channel[2]
-					},
-					.uparams = {},
-					.seqEntry = NULL,
-					.auto_display_compensation = FALSE,
-					.is_preview = FALSE
-			};
-			log_string = generate_mtf_log_message(&data, SUMMARY);
-
-		} else if (invocation == GHT_STRETCH) {
-			struct ght_params params = {
-				.B = _B,
-				.D = _D,
-				.LP = _LP,
-				.SP = _SP,
-				.HP = _HP,
-				.BP = _BP,
-				.stretchtype = _stretchtype,
-				.payne_colourstretchmodel = _payne_colourstretchmodel,
-				.do_red = do_channel[0],
-				.do_green = do_channel[1],
-				.do_blue = do_channel[2],
-				.clip_mode = _clip_mode
-			};
-			log_string = generate_ght_log_message(&params);
-		}
-
-		if (log_string) {
-			/* One entry: pre-stretch pixels + pre-stretch ICC profile —
-			 * a single Ctrl-Z reverts both. */
-			undo_save_state_with_icc(backup, original_icc,
-					"%s", log_string);
-			siril_log_info("%s\n", log_string);
-			g_free(log_string);
 		}
 
 		// Now apply using generic_img_worker
@@ -1884,8 +1845,8 @@ void on_button_histo_apply_clicked(GtkButton *button, gpointer user_data) {
 		}
 
 		if (args) {
-			single_image_stretch_applied = TRUE;
-			start_in_new_thread(generic_image_worker, args);
+			if (!start_in_new_thread(generic_image_worker, args))
+				free_generic_img_args(args);
 
 			// Note: cleanup and reinitialization now happens in idle function
 		}
@@ -2069,6 +2030,7 @@ void toggle_histogram_window_visibility(int _invocation) {
 				original_icc = NULL;
 			}
 		}
+		siril_preview_set_provisional_icc(!original_icc && current_icc_profile());
 		reset_cursors_and_values(TRUE);
 		copy_gfit_to_backup();
 		//Ensure the colour stretch model is initialised at startup
