@@ -24,7 +24,9 @@
 #  include <config.h>
 #endif
 #include <assert.h>
+#include <algorithm>
 #include <iostream>
+#include <memory>
 
 #include <opencv2/core/core.hpp>
 #define CV_RANSAC FM_RANSAC
@@ -111,134 +113,132 @@ static BYTE *fits8_to_bgrbgr(fits *image) {
 	return bgrbgr;
 }
 
+/* n pixels b g r to the planes r, g, b, in place */
+template <typename T> static void bgrbgr_to_planes(T *p, size_t n) {
+	if (n == 1) {
+		std::swap(p[0], p[2]);
+	} else if (n > 1) {
+		const size_t a = n / 2, b = n - a;
+		bgrbgr_to_planes(p, a);
+		bgrbgr_to_planes(p + 3 * a, b);
+		/* r1 g1 b1 r2 g2 b2: r2 before g1, then g2 before b1 */
+		std::rotate(p + a, p + 3 * a, p + 3 * a + b);
+		std::rotate(p + 2 * a + b, p + 3 * a + b, p + 3 * a + 2 * b);
+	}
+}
+
+/* The pixels of an image while OpenCV works on them.  Those of a colour image
+ * are only in bgr then: there is no second copy of them.  If the operation does
+ * not come to Mat_to_image(), also because of an exception, the image gets them
+ * back, which needs no memory. */
+struct cv_pixels {
+	fits *image;
+	void *bgr = NULL;	/* of a colour image */
+	void *result = NULL;	/* what the output Mat works on */
+
+	explicit cv_pixels(fits *f) : image(f) { }
+	cv_pixels(const cv_pixels &) = delete;
+	cv_pixels &operator=(const cv_pixels &) = delete;
+	~cv_pixels() {
+		free(result);
+		if (bgr) {
+			const size_t n = (size_t)image->rx * image->ry;
+			if (image->type == DATA_USHORT)
+				bgrbgr_to_planes((WORD *)bgr, n);
+			else
+				bgrbgr_to_planes((float *)bgr, n);
+			give(bgr, n);
+		}
+	}
+
+	/* @planes, of n pixels each, are now those of the image */
+	void give(void *planes, size_t n) {
+		const size_t next = image->naxes[2] == 3 ? n : 0;
+		if (image->type == DATA_USHORT) {
+			image->data = (WORD *)planes;
+			for (int c = 0; c < 3; c++)
+				image->pdata[c] = image->data + c * next;
+		} else {
+			image->fdata = (float *)planes;
+			for (int c = 0; c < 3; c++)
+				image->fpdata[c] = image->fdata + c * next;
+		}
+	}
+};
+
 /* this prepares input and output images, but lets the input in a non-usable state, beware!
  * the memory consumption of the combination of this and Mat_to_image is O(n) */
-static int image_to_Mat(fits *image, Mat *in, Mat *out, void **bgr, int target_rx, int target_ry) {
+static int image_to_Mat(cv_pixels &px, Mat *in, Mat *out, int target_rx, int target_ry) {
+	fits *image = px.image;
 	if (image->naxes[2] != 1 && image->naxes[2] != 3) {
 		siril_log_message(_("Images with %ld channels are not supported\n"), image->naxes[2]);
 		return -1;
 	}
-	if (image->type == DATA_USHORT) {
-		if (image->naxes[2] == 1) {
-			*in = Mat(image->ry, image->rx, CV_16UC1, image->data);
-			WORD *newbuf = (WORD *)calloc(target_rx * target_ry, sizeof(WORD));
-			if (!newbuf) {
-				PRINT_ALLOC_ERR;
-				return -1;
-			}
-			*out = Mat(target_ry, target_rx, CV_16UC1, newbuf);
-		}
-		else if (image->naxes[2] == 3) {
-			WORD *bgr_u = fits_to_bgrbgr_ushort(image);
-			if (!bgr_u) return -1;
-			free(image->data);
-			image->data = NULL;
-			memset(image->pdata, 0, sizeof image->pdata);
-			*in = Mat(image->ry, image->rx, CV_16UC3, bgr_u);
-			*out = Mat(target_ry, target_rx, CV_16UC3, Scalar(0));
-			*bgr = bgr_u;
-		}
-	}
-	else if (image->type == DATA_FLOAT) {
-		if (image->naxes[2] == 1) {
-			*in = Mat(image->ry, image->rx, CV_32FC1, image->fdata);
-			float *newbuf = (float *)calloc(target_rx * target_ry, sizeof(float));
-			if (!newbuf) {
-				PRINT_ALLOC_ERR;
-				return -1;
-			}
-			*out = Mat(target_ry, target_rx, CV_32FC1, newbuf);
-		}
-		else if (image->naxes[2] == 3) {
-			float *bgr_f = fits_to_bgrbgr_float(image);
-			if (!bgr_f) return -1;
-			free(image->fdata);
+	if (image->type != DATA_USHORT && image->type != DATA_FLOAT)
+		return -1;
+	const gboolean is_float = image->type == DATA_FLOAT;
+	const int type = CV_MAKETYPE(is_float ? CV_32F : CV_16U, (int)image->naxes[2]);
+	void *pixels = is_float ? (void *)image->fdata : (void *)image->data;
+	if (image->naxes[2] == 3) {
+		px.bgr = is_float ? (void *)fits_to_bgrbgr_float(image) : (void *)fits_to_bgrbgr_ushort(image);
+		if (!px.bgr)
+			return -1;
+		free(pixels);
+		if (is_float) {
 			image->fdata = NULL;
 			memset(image->fpdata, 0, sizeof image->fpdata);
-			*in = Mat(image->ry, image->rx, CV_32FC3, bgr_f);
-			*out = Mat(target_ry, target_rx, CV_32FC3, Scalar(0.0f));
-			*bgr = bgr_f;
+		} else {
+			image->data = NULL;
+			memset(image->pdata, 0, sizeof image->pdata);
 		}
+		pixels = px.bgr;
 	}
-	else return -1;
+	px.result = calloc((size_t)target_rx * target_ry, CV_ELEM_SIZE(type));
+	if (!px.result) {
+		PRINT_ALLOC_ERR;
+		return -1;
+	}
+	*in = Mat(image->ry, image->rx, type, pixels);
+	*out = Mat(target_ry, target_rx, type, px.result);
 	return 0;
 }
 
-static int Mat_to_image(fits *image, Mat *in, Mat *out, void *bgr, int target_rx, int target_ry) {
+static int Mat_to_image(cv_pixels &px, Mat *in, Mat *out, int target_rx, int target_ry) {
+	fits *image = px.image;
+	const size_t ndata = (size_t)target_rx * target_ry;
+	CV_Assert(out->data == px.result);	/* OpenCV wrote where it should */
 	in->release();
-	if (bgr) free(bgr);
-	if (image->naxes[2] == 1) {
-		free(image->data);
-		image->data = NULL; // This must be set to NULL as the function can return on error before it is reassigned to point at the modified data
-		free(image->fdata);
-		image->fdata = NULL; // This must be set to NULL as the function can return on error before it is reassigned to point at the modified data
-	}
-
-	size_t ndata = target_rx * target_ry;
-	if (image->type == DATA_USHORT) {
-		if (image->naxes[2] == 3) {
-			size_t data_size = ndata * sizeof(WORD);
-			// normally image->data is NULL here, as done in image_to_Mat
-			WORD *newdata = (WORD*) realloc(image->data, data_size * image->naxes[2]);
-			if (!newdata) {
-				PRINT_ALLOC_ERR;
-				out->release();
-				return 1;
-			}
-			image->data = newdata;
-			image->pdata[RLAYER] = image->data;
-			image->pdata[GLAYER] = image->data + ndata;
-			image->pdata[BLAYER] = image->data + ndata * 2;
-
-			Mat channel[3];
-			channel[0] = Mat(target_ry, target_rx, CV_16UC1, image->pdata[BLAYER]);
-			channel[1] = Mat(target_ry, target_rx, CV_16UC1, image->pdata[GLAYER]);
-			channel[2] = Mat(target_ry, target_rx, CV_16UC1, image->pdata[RLAYER]);
-
-			split(*out, channel);
-
-			channel[0].release();
-			channel[1].release();
-			channel[2].release();
+	out->release();
+	void *planes = px.result;
+	px.result = NULL;
+	if (image->naxes[2] == 3) {
+		free(px.bgr);
+		px.bgr = NULL;
+		const gboolean is_float = image->type == DATA_FLOAT;
+		void *newdata = malloc(ndata * 3 * (is_float ? sizeof(float) : sizeof(WORD)));
+		if (newdata) {
+			const int type = is_float ? CV_32F : CV_16U;
+			const Mat bgr(target_ry, target_rx, CV_MAKETYPE(type, 3), planes);
+			uchar *p = (uchar *)newdata;
+			const size_t plane = ndata * CV_ELEM_SIZE(type);
+			Mat channel[3] = { Mat(target_ry, target_rx, type, p + 2 * plane),
+					Mat(target_ry, target_rx, type, p + plane),
+					Mat(target_ry, target_rx, type, p) };
+			split(bgr, channel);
+			free(planes);
+			planes = newdata;
+		} else if (is_float) {	/* slower */
+			bgrbgr_to_planes((float *)planes, ndata);
 		} else {
-			image->data = (WORD *)out->data;
-			image->pdata[RLAYER] = image->data;
-			image->pdata[GLAYER] = image->data;
-			image->pdata[BLAYER] = image->data;
+			bgrbgr_to_planes((WORD *)planes, ndata);
 		}
-		out->release();
 	} else {
-		if (image->naxes[2] == 3) {
-			size_t data_size = ndata * sizeof(float);
-			float *newdata = (float *) realloc(image->fdata, data_size * image->naxes[2]);
-			if (!newdata) {
-				PRINT_ALLOC_ERR;
-				out->release();
-				return 1;
-			}
-			image->fdata = newdata;
-			image->fpdata[RLAYER] = image->fdata;
-			image->fpdata[GLAYER] = image->fdata + ndata;
-			image->fpdata[BLAYER] = image->fdata + ndata * 2;
-
-			Mat channel[3];
-			channel[0] = Mat(target_ry, target_rx, CV_32FC1, image->fpdata[BLAYER]);
-			channel[1] = Mat(target_ry, target_rx, CV_32FC1, image->fpdata[GLAYER]);
-			channel[2] = Mat(target_ry, target_rx, CV_32FC1, image->fpdata[RLAYER]);
-
-			split(*out, channel);
-
-			channel[0].release();
-			channel[1].release();
-			channel[2].release();
-		} else {
-			image->fdata = (float *) out->data;
-			image->fpdata[RLAYER] = image->fdata;
-			image->fpdata[GLAYER] = image->fdata;
-			image->fpdata[BLAYER] = image->fdata;
-		}
-		out->release();
+		free(image->data);
+		image->data = NULL;
+		free(image->fdata);
+		image->fdata = NULL;
 	}
+	px.give(planes, ndata);
 	image->rx = target_rx;
 	image->ry = target_ry;
 	image->naxes[0] = image->rx;
@@ -259,8 +259,8 @@ static void init_guide(fits *image, unsigned int target_rx, unsigned int target_
 /* resizes image to the sizes toX * toY, and stores it back in image */
 int cvResizeGaussian(fits *image, int toX, int toY, int interpolation, gboolean clamp) try {
 	Mat in, out;
-	void *bgr = NULL;
-	if (image_to_Mat(image, &in, &out, &bgr, toX, toY))
+	cv_pixels px(image);
+	if (image_to_Mat(px, &in, &out, toX, toY))
 		return 1;
 
 	// OpenCV function
@@ -279,7 +279,7 @@ int cvResizeGaussian(fits *image, int toX, int toY, int interpolation, gboolean 
 		guide.release();
 		tmp1.release();
 	}
-	return Mat_to_image(image, &in, &out, bgr, toX, toY);
+	return Mat_to_image(px, &in, &out, toX, toY);
 } catch (const std::exception &e) {
 	return report_cv_exception(__func__, e);
 }
@@ -293,7 +293,7 @@ void cvResizeArray(double *in, double *out, int inX, int inY, int outX, int outY
 // This function is now used only for mod90 rotations w/o interp
 int cvRotateImage(fits *image, int angle) try {
 	Mat in, out;
-	void *bgr = NULL;
+	cv_pixels px(image);
 	int target_rx = image->rx, target_ry = image->ry;
 
 	gboolean is_fast = (angle % 90 == 0);
@@ -304,7 +304,7 @@ int cvRotateImage(fits *image, int angle) try {
 		target_ry = image->rx;
 	}
 
-	if (image_to_Mat(image, &in, &out, &bgr, target_rx, target_ry))
+	if (image_to_Mat(px, &in, &out, target_rx, target_ry))
 		return 1;
 
 	// fast rotation
@@ -322,7 +322,7 @@ int cvRotateImage(fits *image, int angle) try {
 		transpose(in, out);
 		flip(out, out, 1);
 	}
-	return Mat_to_image(image, &in, &out, bgr, target_rx, target_ry);
+	return Mat_to_image(px, &in, &out, target_rx, target_ry);
 } catch (const std::exception &e) {
 	return report_cv_exception(__func__, e);
 }
@@ -538,10 +538,10 @@ void cvPrepareDrizzleH(Homography *Hom, double scale, int source_rx, int source_
 // transform an image using the homography.
 int cvTransformImage(fits *image, unsigned int width, unsigned int height, Homography Hom, float scale, int interpolation, gboolean clamp, disto_data *disto) try {
 	Mat in, out;
-	void *bgr = NULL;
+	cv_pixels px(image);
 	int target_rx = width, target_ry = height;
 
-	if (image_to_Mat(image, &in, &out, &bgr, target_rx, target_ry))
+	if (image_to_Mat(px, &in, &out, target_rx, target_ry))
 		return 1;
 
 	Mat H = Mat(3, 3, CV_64FC1);
@@ -566,23 +566,15 @@ int cvTransformImage(fits *image, unsigned int width, unsigned int height, Homog
 			guide.release();
 			tmp1.release();
 		}
-		return Mat_to_image(image, &in, &out, bgr, target_rx, target_ry);
+		return Mat_to_image(px, &in, &out, target_rx, target_ry);
 	}
 
 	// distortion case - we need to compute maps to pass to remapping to avoid double interpolation
-	float *xmap, *ymap;
 	Mat Hinv = H.inv();  // dst->src
-	xmap = (float *)malloc(target_rx * target_ry *sizeof(float));
-	ymap = (float *)malloc(target_rx * target_ry *sizeof(float));
-	if (!xmap || !ymap) {
-		free(xmap);
-		free(ymap);
-		PRINT_ALLOC_ERR;
-		return 2;
-	}
-	prepare_H_with_disto_4remap(Hinv.ptr<double>(0), image->rx, image->ry, target_rx, target_ry, disto, xmap, ymap);
-	Mat uxmap = Mat(target_ry, target_rx, CV_32FC1, xmap);
-	Mat uymap = Mat(target_ry, target_rx, CV_32FC1, ymap);
+	Mat uxmap = Mat(target_ry, target_rx, CV_32FC1);
+	Mat uymap = Mat(target_ry, target_rx, CV_32FC1);
+	prepare_H_with_disto_4remap(Hinv.ptr<double>(0), image->rx, image->ry, target_rx, target_ry, disto,
+			uxmap.ptr<float>(0), uymap.ptr<float>(0));
 	remap(in, out, uxmap, uymap, interpolation, BORDER_TRANSPARENT);
 	if ((interpolation == OPENCV_LANCZOS4 || interpolation == OPENCV_CUBIC) && clamp) {
 		Mat guide, tmp1;
@@ -598,9 +590,7 @@ int cvTransformImage(fits *image, unsigned int width, unsigned int height, Homog
 		guide.release();
 		tmp1.release();
 	}
-	free(xmap);
-	free(ymap);
-	return Mat_to_image(image, &in, &out, bgr, width, height);
+	return Mat_to_image(px, &in, &out, width, height);
 } catch (const std::exception &e) {
 	return report_cv_exception(__func__, e);
 }
@@ -640,10 +630,10 @@ void cvUpscaleBlendMask(int rx, int ry, int out_rx, int out_ry, float *maskin, f
 
 int cvUnsharpFilter(fits* image, double sigma, double amount) try {
 	Mat in, out;
-	void *bgr = NULL;
+	cv_pixels px(image);
 	int target_rx = image->rx, target_ry = image->ry;
 
-	if (image_to_Mat(image, &in, &out, &bgr, target_rx, target_ry))
+	if (image_to_Mat(px, &in, &out, target_rx, target_ry))
 		return 1;
 
 	//setUseOptimized(false);
@@ -659,29 +649,30 @@ int cvUnsharpFilter(fits* image, double sigma, double amount) try {
 		out = in * (1 + amount) + out * (-amount);
 	}
 
-	return Mat_to_image(image, &in, &out, bgr, target_rx, target_ry);
+	return Mat_to_image(px, &in, &out, target_rx, target_ry);
 } catch (const std::exception &e) {
 	return report_cv_exception(__func__, e);
 }
 
 int cvBilateralFilter(fits* image, double d, double sigma_col, double sigma_space) try {
 	Mat in, out;
-	void *bgr = NULL;
-	if (image_to_Mat(image, &in, &out, &bgr, image->rx, image->ry))
+	cv_pixels px(image);
+	if (image_to_Mat(px, &in, &out, image->rx, image->ry))
 		return 1;
 	siril_log_debug("using opencv Bilateral Filter (CPU)\n");
 	bilateralFilter(in, out, d, sigma_col, sigma_space, BORDER_DEFAULT);
-	return Mat_to_image(image, &in, &out, bgr, image->rx, image->ry);
+	return Mat_to_image(px, &in, &out, image->rx, image->ry);
 } catch (const std::exception &e) {
 	return report_cv_exception(__func__, e);
 }
 
 int cvGuidedFilter(fits* image, fits *guide, double r, double eps) try {
 	Mat in, out, guide_mat;
-	void *bgr = NULL, *guide_bgr = NULL;
+	cv_pixels px(image);
+	std::unique_ptr<void, decltype(&free)> guide_bgr(NULL, free);
 	int rx = guide->rx, ry = guide->ry;
 
-	if (image_to_Mat(image, &in, &out, &bgr, image->rx, image->ry))
+	if (image_to_Mat(px, &in, &out, image->rx, image->ry))
 		return 1;
 	if (image == guide) {
 		guide_mat = in;
@@ -692,7 +683,7 @@ int cvGuidedFilter(fits* image, fits *guide, double r, double eps) try {
 			} else if (guide->naxes[2] == 3) {
 				WORD *bgr_u = fits_to_bgrbgr_ushort(guide);
 				if (!bgr_u) return -1;
-				guide_bgr = bgr_u;
+				guide_bgr.reset(bgr_u);
 				guide_mat = Mat(ry, rx, CV_16UC3, bgr_u);
 			}
 		}
@@ -703,7 +694,7 @@ int cvGuidedFilter(fits* image, fits *guide, double r, double eps) try {
 			else if (guide->naxes[2] == 3) {
 				float *bgr_f = fits_to_bgrbgr_float(guide);
 				if (!bgr_f) return -1;
-				guide_bgr = bgr_f;
+				guide_bgr.reset(bgr_f);
 				guide_mat = Mat(ry, rx, CV_32FC3, bgr_f);
 			}
 		}
@@ -713,8 +704,7 @@ int cvGuidedFilter(fits* image, fits *guide, double r, double eps) try {
 	siril_log_debug("using Guided Filter (CPU)\n");
 	guidedFilter(guide_mat, in, out, r, eps, com.max_thread);
 	guide_mat.release();
-	free(guide_bgr);
-	return Mat_to_image(image, &in, &out, bgr, image->rx, image->ry);
+	return Mat_to_image(px, &in, &out, image->rx, image->ry);
 } catch (const std::exception &e) {
 	return report_cv_exception(__func__, e);
 }

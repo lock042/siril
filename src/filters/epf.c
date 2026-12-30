@@ -272,9 +272,10 @@ static int edge_preserving_filter(struct epfargs *args) {
 	double eps = sigma_col * sigma_col;
 	fits *guide_roi = NULL, *guidance = NULL;
 	gboolean roi_fitting_needed;
+	int retval = 0;
 	switch (filter_type) {
 		case EP_BILATERAL:
-			cvBilateralFilter(fit, d, eps, sigma_space);
+			retval = cvBilateralFilter(fit, d, eps, sigma_space);
 			break;
 		case EP_GUIDED:
 			/* On a region preview `fit` is a crop of the image, so a
@@ -295,10 +296,16 @@ static int edge_preserving_filter(struct epfargs *args) {
 				return 1;
 			}
 			guidance = roi_fitting_needed ? guide_roi : guide;
-			cvGuidedFilter(fit, guidance, d, eps);
+			retval = cvGuidedFilter(fit, guidance, d, eps);
 			clearfits(guide_roi);
 			free(guide_roi);
 			break;
+	}
+	if (retval) {
+		clearfits(&orig);
+		if (orig_type == DATA_USHORT)
+			fit_replace_buffer(fit, float_buffer_to_ushort(fit->fdata, ndata), DATA_USHORT);
+		return 1;
 	}
 	if (mod < (1.0 - DBL_EPSILON)) {
 		for (size_t j = 0 ; j < fit->ry ; j++) {

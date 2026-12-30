@@ -242,6 +242,7 @@ siril-1.5.0
 * Fixed the binning, the pixel size and the row order staying in the header after a binning or a mirror was deleted from the history of an image that does not come from a file
 * Fixed black point compensation never being used, neither for the display nor for conversions between ICC profiles, whatever the preference was: these conversions can give slightly different dark values than before. `set gui.icc_rendering_bpc=` takes effect at once, and a conversion in the history keeps the setting it was made with
 * Fixed RGB alignment changing the image, adding an undo entry and clearing the redo list when it failed or was cancelled
+* Fixed images losing their pixels when a rotation, a resize, a registration transform or a filter failed, for example for want of memory
 
 **Improvements**
 * Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster
