@@ -738,6 +738,22 @@ if criterion_dep.found()
                                 cpp_args : siril_cpp_flag)
      test('test_flis_duplicate_follow', test_flis_duplicate_follow_exec, suite: 'flis', args: ['-j2'], timeout: 240)
 
+     test_history_sequences_exec = executable('test_history_sequences',
+                                'test_history_sequences.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : siril_link_arg,
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_history_sequences', test_history_sequences_exec, suite: 'flis', args: ['-j2'], timeout: 120)
+
+     test_history_no_memory_exec = executable('test_history_no_memory',
+                                'test_history_no_memory.c',
+                                dependencies : [siril_dep, criterion_dep],
+                                link_args : siril_link_arg,
+                                c_args : siril_c_flag,
+                                cpp_args : siril_cpp_flag)
+     test('test_history_no_memory', test_history_no_memory_exec, suite: 'flis', args: ['-j2'], timeout: 120)
+
      test_flis_duplicate_no_space_exec = executable('test_flis_duplicate_no_space',
                                 'test_flis_duplicate_no_space.c',
                                 dependencies : [siril_dep, criterion_dep],
