@@ -435,7 +435,7 @@ int register_kombat(struct registration_args *args) {
 	/* main part starts here */
 	int max_threads;
 #ifdef _OPENMP
-	max_threads = omp_get_max_threads() + 1;
+	max_threads = com.max_thread + 1;	// as many as the loop below has
 #else
 		max_threads = 1;
 #endif
