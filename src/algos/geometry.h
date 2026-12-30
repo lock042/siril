@@ -9,6 +9,7 @@ struct binning_args {
 	destructor destroy_fn;  // Must be first member
 	int factor;
 	gboolean mean;
+	gboolean keep_pixel_size;  // the setting binning_update when the image was binned
 };
 
 struct crop_args {
