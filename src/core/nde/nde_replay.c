@@ -38,6 +38,7 @@
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_replay_internal.h"
 #include "core/nde/nde_snapstore.h"
+#include "core/nde/nde_trial.h"
 #include "core/op_descriptor.h"
 #include "core/processing.h"
 #include "core/processing_thread.h"
@@ -176,10 +177,6 @@ static int tier_c_rerun(fits *scratch, const nde_record *rec, gchar **err) {
 
 /* ---- pinned mask inputs (see nde_replay.h) ----------------------------- */
 
-/* A pin's state lives at the same coordinate the checkpoint store already
- * uses: record 0 means "that item's baseline", anything else is that record's
- * output.  Masks therefore need no store of their own — a mask is a mono
- * image, and its item and record ids come from the same sequences. */
 void nde_mask_pin_store(const nde_record *rec, const fits *fit) {
 	const nde_pin *pin = nde_record_input(rec, "mask");
 	if (!pin || !fit || !fit->mask || !fit->mask->data)
@@ -187,7 +184,8 @@ void nde_mask_pin_store(const nde_record *rec, const fits *fit) {
 	fits *mfit = mask_to_fits((fits *)fit);
 	if (!mfit)
 		return;
-	nde_checkpoint_store_at(mfit, pin->item_id, pin->record_id);
+	/* the record is not in the history yet, or in a copy of it */
+	((nde_pin *)pin)->state = nde_mask_state_store(mfit, pin->item_id, pin->record_id);
 	clearfits(mfit);
 	free(mfit);
 }
@@ -196,7 +194,7 @@ gboolean nde_mask_pin_resolvable(const nde_record *rec) {
 	const nde_pin *pin = nde_record_input(rec, "mask");
 	if (!pin)
 		return FALSE;
-	return nde_checkpoint_exists_at(pin->item_id, pin->record_id);
+	return nde_mask_state_exists(pin);
 }
 
 /* Install @rec's pinned mask on @scratch for the duration of one op.  Returns
@@ -208,10 +206,11 @@ gboolean nde_mask_pin_install(fits *scratch, const nde_record *rec, gchar **err)
 	if (!pin)
 		return TRUE;
 	/* A mask has no place on the canvas — only its pixels are wanted. */
-	fits *mfit = nde_state_release(nde_checkpoint_get_at(pin->item_id,
-	                                                     pin->record_id));
+	fits *mfit = nde_state_release(nde_mask_state_get(pin));
 	if (!mfit) {
-		*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s): its mask is no longer stored"),
+		*err = g_strdup_printf(pin->unsure ?
+		                       _("record %" G_GINT64_FORMAT " (%s): the file does not have the mask it used") :
+		                       _("record %" G_GINT64_FORMAT " (%s): its mask is no longer stored"),
 		                       rec->record_id, rec->op_id ? rec->op_id : "?");
 		return FALSE;
 	}
@@ -523,9 +522,7 @@ static nde_state *composite_apply(nde_state *base, const nde_record *rec,
 		if (in->visible && in->was_masked) {
 			const nde_pin *mp = in->mask_item_id ?
 					nde_record_input_by_item(rec, in->mask_item_id) : NULL;
-			masks[i] = mp ? nde_state_release(nde_checkpoint_get_at(mp->item_id,
-			                                                        mp->record_id))
-			              : NULL;
+			masks[i] = nde_state_release(nde_mask_state_get(mp));
 			if (!masks[i]) {
 				*err = g_strdup_printf(_("record %" G_GINT64_FORMAT ": the layer mask of '%s' is no longer stored"),
 				                       rec->record_id, in->name ? in->name : "?");
@@ -647,6 +644,8 @@ static gint64 state_payload_bytes(const nde_state *state) {
 static void replay_deposit(const nde_state *state, const nde_chain *chain,
                            const nde_record *rec, gboolean last,
                            gint64 *acc_us, gint64 step_t0) {
+	if (!nde_trial_may_deposit(chain->item_id))
+		return;
 	*acc_us += nde_now_us() - step_t0;
 	gint64 est = 0;
 	gboolean have = nde_snapstore_estimate_deposit_us(state_payload_bytes(state), &est);
@@ -1095,10 +1094,30 @@ fits *nde_replay_resolve_before(gint item_id, gint64 before_record_id, gchar **e
 /* A geometry step in a mask's chain: it transforms the image with its mask.
  * *scratch may have no pixels if the mask was made from a file, it then gets
  * some of the size of the mask. */
-static int mask_chain_geometry(fits **scratch, const nde_record *rec, gpointer user) {
+static int mask_chain_geometry(fits **scratch, const nde_record *rec, gpointer user, gint host) {
 	fits *fit = *scratch;
 	if (!fit->mask)
 		return 1;
+	if (nde_joint_is_geometric_op(rec->op_id)) {
+		/* only the mask from here on */
+		fits *warped = calloc(1, sizeof(fits));
+		if (!warped)
+			return 1;
+		warped->rx = fit->rx;
+		warped->ry = fit->ry;
+		warped->mask = fit->mask;
+		warped->mask_active = fit->mask_active;
+		fit->mask = NULL;
+		clearfits(fit);
+		free(fit);
+		*scratch = warped;
+		gchar *err = NULL;
+		const gboolean ok = nde_joint_register_apply_to_mask(rec, warped, host, &err);
+		if (!ok)
+			siril_log_debug("nde: %s\n", err);
+		g_free(err);
+		return !ok;
+	}
 	if (!fit->data && !fit->fdata) {
 		fits *blank = NULL;
 		if (!fit->rx || !fit->ry ||
@@ -1127,9 +1146,24 @@ static int mask_chain_geometry(fits **scratch, const nde_record *rec, gpointer u
 	return rc;
 }
 
+/* The last step that changed the pixels of @item_id before the step @rec */
+static gint64 last_pixel_step_before(const GPtrArray *log, gint item_id, const nde_record *rec) {
+	const gboolean is_flis = is_current_image_flis();
+	gint64 id = 0;
+	for (guint i = 0; log && i < log->len; i++) {
+		const nde_record *r = g_ptr_array_index(log, i);
+		if (r == rec)
+			break;
+		if (nde_record_is_pixel_step_of(r, item_id, is_flis))
+			id = r->record_id;
+	}
+	return id;
+}
+
 fits *nde_mask_chain_replay(const nde_chain *chain, guint upto, gchar **err) {
 	g_return_val_if_fail(chain->records->len > 0, NULL);
 	fits *scratch = NULL;
+	const gint host = nde_mask_host(chain->snapshot, chain->item_id);
 	/* Which image state @scratch currently holds, so a run of records reading
 	 * the same one costs a single replay. */
 	gint     src_item = 0;
@@ -1149,12 +1183,14 @@ fits *nde_mask_chain_replay(const nde_chain *chain, guint upto, gchar **err) {
 		 * record had named, and the replayed mask disagreed with the one the
 		 * user had actually built. */
 		const nde_pin *img = nde_record_input(rec, "image");
-		if (img && (!have_src || img->item_id != src_item ||
-		            img->record_id != src_rec)) {
+		/* That point is the place of the record: a step that an edit put
+		 * before it, after the one that the pin names, changed what it read. */
+		const gint64 img_rec = img ? last_pixel_step_before(chain->snapshot, img->item_id, rec) : 0;
+		if (img && (!have_src || img->item_id != src_item || img_rec != src_rec)) {
 			/* A mask is built FROM an image; where that image sits on the
 			 * canvas is no part of the mask's own value. */
-			fits *next = nde_state_release(resolve_item_state(img->item_id,
-			                                                  img->record_id, err));
+			fits *next = nde_state_release(resolve_item_state_bound(img->item_id,
+			                                                        rec->record_id, TRUE, err));
 			if (!next)
 				goto fail;
 			/* The chain rebuilds the mask from nothing: whatever the resolved
@@ -1179,7 +1215,7 @@ fits *nde_mask_chain_replay(const nde_chain *chain, guint upto, gchar **err) {
 			}
 			scratch  = next;
 			src_item = img->item_id;
-			src_rec  = img->record_id;
+			src_rec  = img_rec;
 			have_src = TRUE;
 		}
 		if (!scratch) {
@@ -1209,7 +1245,7 @@ fits *nde_mask_chain_replay(const nde_chain *chain, guint upto, gchar **err) {
 			op_descriptor_fill_mask_args(&margs);
 			rc = margs.mask_hook(&margs);
 		} else {
-			rc = mask_chain_geometry(&scratch, rec, user);
+			rc = mask_chain_geometry(&scratch, rec, user, host);
 			have_src = FALSE;	/* it is not that state of the image any more */
 		}
 		destroy_any_args(user);

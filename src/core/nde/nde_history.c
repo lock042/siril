@@ -55,6 +55,17 @@ static GMutex nde_mutex;
  * with a value from a previous document. */
 static guint64 nde_generation = 1;
 
+/* nde_history_overlay(): the history that one thread sees in place of the real one */
+static GPtrArray *overlay;
+static GThread *overlay_thread;
+
+static GPtrArray *copy_records(const GPtrArray *records, guint n) {
+	GPtrArray *out = g_ptr_array_new_with_free_func((GDestroyNotify)nde_record_free);
+	for (guint i = 0; i < n; i++)
+		g_ptr_array_add(out, nde_record_copy(g_ptr_array_index(records, i)));
+	return out;
+}
+
 /* ======================================================================= */
 /* Record lifecycle                                                        */
 /* ======================================================================= */
@@ -188,12 +199,33 @@ nde_record *nde_record_copy(const nde_record *rec) {
 	for (guint i = 0; rec->inputs && i < rec->inputs->len; i++) {
 		const nde_pin *p = g_ptr_array_index(rec->inputs, i);
 		nde_record_add_input(copy, p->role, p->item_id, p->record_id);
+		nde_pin *q = (nde_pin *)nde_record_input(copy, p->role);
+		q->state = p->state;
+		q->origin = p->origin;
+		q->unsure = p->unsure;
 	}
 	for (guint i = 0; rec->outputs && i < rec->outputs->len; i++) {
 		const nde_pin *p = g_ptr_array_index(rec->outputs, i);
 		nde_record_add_output(copy, p->role, p->item_id);
 	}
 	return copy;
+}
+
+gboolean nde_pin_is_mask(const nde_pin *pin) {
+	return pin && pin->role && g_str_has_prefix(pin->role, "mask");
+}
+
+void nde_record_copy_mask_pins(const nde_record *from, nde_record *to) {
+	for (guint i = 0; from->inputs && i < from->inputs->len; i++) {
+		const nde_pin *p = g_ptr_array_index(from->inputs, i);
+		nde_pin *q = nde_pin_is_mask(p) ? (nde_pin *)nde_record_input_by_item(to, p->item_id) : NULL;
+		if (!q || !nde_pin_is_mask(q))
+			continue;
+		q->record_id = p->record_id;
+		q->state = p->state;
+		q->origin = p->origin;
+		q->unsure = p->unsure;
+	}
 }
 
 void nde_record_free(nde_record *rec) {
@@ -228,6 +260,20 @@ gchar *nde_pins_serialize(GPtrArray *pins) {
 		nde_kv_add_int(kv, key, p->item_id);
 		g_snprintf(key, sizeof(key), "rec%u", i);
 		nde_kv_add_int(kv, key, p->record_id);
+		if (p->state) {
+			gchar val[17];
+			g_snprintf(key, sizeof(key), "state%u", i);
+			g_snprintf(val, sizeof(val), "%016" G_GINT64_MODIFIER "x", p->state);
+			nde_kv_add_str(kv, key, val);
+		}
+		if (p->origin) {
+			g_snprintf(key, sizeof(key), "origin%u", i);
+			nde_kv_add_int(kv, key, p->origin);
+		}
+		if (p->unsure) {
+			g_snprintf(key, sizeof(key), "unsure%u", i);
+			nde_kv_add_bool(kv, key, TRUE);
+		}
 	}
 	return nde_kv_end(kv);
 }
@@ -255,7 +301,19 @@ GPtrArray *nde_pins_parse(const char *blob) {
 				continue;
 			if (!out)
 				out = pins_new();
-			g_ptr_array_add(out, nde_pin_new(role, (gint)item, src));
+			nde_pin *pin = nde_pin_new(role, (gint)item, src);
+			g_snprintf(key, sizeof(key), "state%" G_GINT64_FORMAT, i);
+			const char *state = nde_kv_get_str(kv, key);
+			if (state)
+				pin->state = g_ascii_strtoull(state, NULL, 16);
+			g_snprintf(key, sizeof(key), "origin%" G_GINT64_FORMAT, i);
+			gint64 origin = 0;
+			if (nde_kv_get_int(kv, key, &origin) &&
+			    (origin == NDE_MASK_DERIVED || origin == NDE_MASK_GIVEN))
+				pin->origin = (gint)origin;
+			g_snprintf(key, sizeof(key), "unsure%" G_GINT64_FORMAT, i);
+			nde_kv_get_bool(kv, key, &pin->unsure);
+			g_ptr_array_add(out, pin);
 		}
 	}
 	g_hash_table_unref(kv);
@@ -329,6 +387,8 @@ static void drop_output_checkpoints(GArray *ids) {
 		nde_checkpoint_output_drop(id);
 		nde_snapstore_evict_record(id);
 	}
+	if (ids->len)
+		nde_mask_states_collect();
 	g_array_unref(ids);
 }
 
@@ -568,15 +628,45 @@ GPtrArray *nde_history_snapshot(gint64 *next_id_out) {
 	GPtrArray *out = NULL;
 	g_mutex_lock(&nde_mutex);
 	nde_history *h = com.uniq->nde_history;
-	if (h && h->live_count > 0) {
-		out = g_ptr_array_new_with_free_func((GDestroyNotify)nde_record_free);
-		for (guint i = 0; i < h->live_count; i++)
-			g_ptr_array_add(out, nde_record_copy(g_ptr_array_index(h->records, i)));
-	}
+	if (overlay && overlay_thread == g_thread_self())
+		out = overlay->len ? copy_records(overlay, overlay->len) : NULL;
+	else if (h && h->live_count > 0)
+		out = copy_records(h->records, h->live_count);
 	if (h && next_id_out)
 		*next_id_out = h->next_record_id;
 	g_mutex_unlock(&nde_mutex);
 	return out;
+}
+
+void nde_history_overlay(GPtrArray *log) {
+	g_mutex_lock(&nde_mutex);
+	/* what was calculated for one is not valid for the other */
+	nde_generation++;
+	overlay = log;
+	overlay_thread = log ? g_thread_self() : NULL;
+	g_mutex_unlock(&nde_mutex);
+}
+
+gboolean nde_history_is_overlaid(void) {
+	g_mutex_lock(&nde_mutex);
+	const gboolean r = overlay && overlay_thread == g_thread_self();
+	g_mutex_unlock(&nde_mutex);
+	return r;
+}
+
+void nde_history_set_mask_pins(const GPtrArray *records) {
+	if (!com.uniq)
+		return;
+	g_mutex_lock(&nde_mutex);
+	nde_generation++;
+	for (guint i = 0; com.uniq->nde_history && records && i < records->len; i++) {
+		const nde_record *from = g_ptr_array_index(records, i);
+		const gint idx = find_index_locked(com.uniq->nde_history, from->record_id);
+		if (idx < 0)
+			continue;
+		nde_record_copy_mask_pins(from, g_ptr_array_index(com.uniq->nde_history->records, idx));
+	}
+	g_mutex_unlock(&nde_mutex);
 }
 
 GPtrArray *nde_history_snapshot_all(guint *live_count_out) {
@@ -647,8 +737,34 @@ guint nde_history_forget_item(gint item_id) {
 		nde_checkpoint_output_drop(id);
 		nde_snapstore_evict_record(id);
 	}
+	if (dropped->len)
+		nde_mask_states_collect();
 	g_array_unref(dropped);
 	return removed;
+}
+
+GPtrArray *nde_history_mask_pins(void) {
+	GPtrArray *out = pins_new();
+	if (!com.uniq)
+		return out;
+	g_mutex_lock(&nde_mutex);
+	nde_history *h = com.uniq->nde_history;
+	/* with those that were undone, which redo brings back */
+	GPtrArray *lists[] = { h ? h->records : NULL, h ? h->ins_stash : NULL };
+	for (guint l = 0; l < G_N_ELEMENTS(lists); l++)
+		for (guint i = 0; lists[l] && i < lists[l]->len; i++) {
+			const nde_record *rec = g_ptr_array_index(lists[l], i);
+			for (guint k = 0; rec->inputs && k < rec->inputs->len; k++) {
+				const nde_pin *pin = g_ptr_array_index(rec->inputs, k);
+				if (!pin->state)
+					continue;
+				nde_pin *copy = nde_pin_new(pin->role, pin->item_id, pin->record_id);
+				copy->state = pin->state;
+				g_ptr_array_add(out, copy);
+			}
+		}
+	g_mutex_unlock(&nde_mutex);
+	return out;
 }
 
 void nde_history_mask_pin_coords(GHashTable *record_ids, GHashTable *baseline_items) {
@@ -1368,9 +1484,11 @@ gint64 nde_capture(const nde_capture_req *req) {
 	                   ? NDE_SCOPE_CANVAS : NDE_SCOPE_LAYER);
 	rec->target_item_id = target;
 
-	for (guint i = 0; i < req->n_pins; i++)
+	for (guint i = 0; i < req->n_pins; i++) {
 		nde_record_add_input(rec, req->pins[i].role, req->pins[i].item_id,
 		                     req->pins[i].record_id);
+		((nde_pin *)nde_record_input(rec, req->pins[i].role))->state = req->pins[i].state;
+	}
 	for (guint i = 0; i < req->n_outputs; i++)
 		nde_record_add_output(rec, req->outputs[i].role,
 		                      req->outputs[i].item_id);
@@ -1389,9 +1507,8 @@ gint64 nde_capture(const nde_capture_req *req) {
 			nde_record_add_input(rec, "mask", mask_item,
 			                     nde_history_last_record_for_item(mask_item));
 			/* Keep the pinned mask's pixels while we still have them, and
-			 * before append takes ownership of rec.  Stored under the pin's own
-			 * coordinate, so operations sharing a mask state share the stored
-			 * copy (nde_replay.h). */
+			 * before append takes ownership of rec.  Operations with the same
+			 * mask share the stored copy (nde_checkpoint.h). */
 			if (req->mask_src)
 				nde_mask_pin_store(rec, req->mask_src);
 		}

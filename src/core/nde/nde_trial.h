@@ -1,0 +1,105 @@
+/*
+ * This file is part of Siril, an astronomy image processor.
+ * Copyright (C) 2005-2011 Francois Meyer (dulle at free.fr)
+ * Copyright (C) 2012-2026 team free-astro (see more in AUTHORS file)
+ * Reference site is https://siril.org
+ *
+ * Siril is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Siril is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Siril. If not, see <http://www.gnu.org/licenses/>.
+ */
+#ifndef SRC_CORE_NDE_NDE_TRIAL_H_
+#define SRC_CORE_NDE_NDE_TRIAL_H_
+
+#include <glib.h>
+
+#include "core/nde/nde_history.h"
+#include "core/nde/nde_replay.h"
+
+/* The history that an edit is going to make, before it is made.
+ *
+ * An edit replays the steps of one image.  Steps can also depend on the
+ * changed one through something else: a registration of the layers on the
+ * geometry steps before it, and an operation on the mask that it ran through,
+ * which was made from the image, or which a geometry step has transformed.
+ * All that is worked out here first, with the new history in place of the real
+ * one (nde_history_overlay), so that an edit that cannot be done is refused
+ * before anything has changed.
+ *
+ * Masks.  The history keeps the mask that each step ran through.  This is
+ * always the one that belongs to the step in the present history: an edit that
+ * changes what a mask depends on makes it again, by a replay of its own steps
+ * up to there.  This is possible only if these steps give the mask, which is
+ * checked once with the unchanged history (nde_mask_origin).  A mask that a
+ * script set is kept if the edit does not change the geometry of the image
+ * before it, otherwise the edit is refused.  The masks that the layers have now
+ * are treated in the same way, but one that cannot be made again is removed,
+ * and the user is told so.
+ *
+ * All this runs in the thread of the edit, one edit at a time. */
+typedef struct nde_trial nde_trial;
+
+/** Start with the present history. @item_id: the edited image or mask. */
+nde_trial *nde_trial_new(gint item_id);
+void nde_trial_free(nde_trial *t);
+
+/** The change. */
+void nde_trial_amend(nde_trial *t, gint64 record_id, const gchar *new_params);
+void nde_trial_delete(nde_trial *t, gint64 record_id);
+void nde_trial_move(nde_trial *t, gint64 record_id, gint64 before_id);
+/** Instead: the present history is the new one.  It differs from the old one by
+ *  the records @inserted; with NULL by what was done since nde_trial_new(). */
+void nde_trial_is_done(nde_trial *t, const GArray *inserted);
+
+/** Work out the masks.  FALSE with @err if the edit is not possible. */
+gboolean nde_trial_prepare(nde_trial *t, gchar **err);
+
+/** Between these two, the calling thread sees the new history. */
+void nde_trial_enter(nde_trial *t);
+void nde_trial_leave(nde_trial *t);
+/** @chain was made before nde_trial_prepare(): give its records the new masks. */
+void nde_trial_update_chain(const nde_trial *t, nde_chain *chain);
+
+/** The history has been changed: write the new masks of its steps into it. */
+void nde_trial_commit(nde_trial *t);
+/** Give the image @item_id, whose pixels are new, its new masks. @old: the
+ *  pixels that it had, to forget a mask that went there because of its size. */
+void nde_trial_install_masks(gint item_id, fits *old);
+/** The same for all the images that did not get theirs. */
+void nde_trial_install_other_masks(nde_trial *t);
+/** A registration gives the canvas the size of the lowest layer: do it again if
+ *  the edit changed the registration. */
+void nde_trial_settle_canvas(nde_trial *t);
+/** @mask (consumed if TRUE) is the present mask of @item_id with the inserted
+ *  geometry steps applied: take it if it cannot be made from the history. */
+gboolean nde_trial_offer_mask(nde_trial *t, gint item_id, guint rx, guint ry, mask_t *mask);
+
+/** The images with steps whose mask is another one now, and the first such step. */
+guint nde_trial_stale_items(const nde_trial *t, gint **items, gint64 **first);
+/** Whether the mask @item_id was made again */
+gboolean nde_trial_made_mask(const nde_trial *t, gint item_id);
+
+/** Whether a replay may leave intermediate states of @item_id in the cache: not
+ *  those of a history that may never be, except of the edited image, for which
+ *  the edit cleans up. */
+gboolean nde_trial_may_deposit(gint item_id);
+
+/** A file of an older version has been loaded: its masks are stored under the
+ *  last step of the mask, one for all the operations that used it.  Those before
+ *  the last one may have run through another mask (nde_pin.unsure). */
+void nde_masks_adopt_legacy(void);
+/** At the start of an edit, find out about these: if a replay with the stored
+ *  masks, or with those that the history gives, makes the present images, then
+ *  these are the right ones. */
+void nde_masks_settle(void);
+
+#endif /* SRC_CORE_NDE_NDE_TRIAL_H_ */

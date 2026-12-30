@@ -47,6 +47,7 @@
 #include "core/nde/nde_script_scope.h"
 #include "core/nde/nde_snapstore.h"
 #include "core/nde/nde_state.h"
+#include "core/pixel_hash.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
 #include "io/image_format_flis.h"
@@ -60,12 +61,46 @@ static GMutex      cp_mutex;
 struct nde_checkpoints {
 	GHashTable *baselines;  /* item_id (GINT_TO_POINTER) -> nde_snap* (ref held) */
 	GHashTable *outputs;    /* gint64* (owned key) -> nde_snap* (ref held) */
+	GHashTable *masks;      /* struct mask_key* (owned) -> nde_snap* (ref held) */
 	/* Items whose baseline could not be stored and the user has been told so —
 	 * once per item per document, not once per operation (every later
 	 * operation on the item retries and fails the same way, or is refused by
 	 * the history guard). */
 	GHashTable *warned;     /* item_id (GINT_TO_POINTER) set */
 };
+
+/* A stored mask: the item and its last record, as the pins name them, and the
+ * content.  Several contents can belong to one record, because a geometry step
+ * of the image transforms its masks too. */
+struct mask_key {
+	gint64  record_id;
+	guint64 state;
+	gint    item_id;
+};
+
+static guint mask_key_hash(gconstpointer p) {
+	const struct mask_key *k = p;
+	return g_int64_hash(&k->state) ^ (guint)k->item_id;
+}
+
+static gboolean mask_key_equal(gconstpointer a, gconstpointer b) {
+	const struct mask_key *k = a, *l = b;
+	return k->state == l->state && k->record_id == l->record_id && k->item_id == l->item_id;
+}
+
+/* Any of the masks stored for a record */
+static nde_snap *mask_of_record_locked(gint64 record_id) {
+	struct nde_checkpoints *t = com.uniq ? com.uniq->nde_checkpoints : NULL;
+	GHashTableIter it;
+	gpointer k, v;
+	if (!t || !record_id)
+		return NULL;
+	g_hash_table_iter_init(&it, t->masks);
+	while (g_hash_table_iter_next(&it, &k, &v))
+		if (((const struct mask_key *)k)->record_id == record_id)
+			return v;
+	return NULL;
+}
 
 /* The loaded image's tables; NULL when it has none, or when there is no image. */
 static struct nde_checkpoints *tables_locked(void) {
@@ -80,7 +115,8 @@ static struct nde_checkpoints *tables_ensure_locked(void) {
 		struct nde_checkpoints *t = g_new0(struct nde_checkpoints, 1);
 		t->baselines = g_hash_table_new(g_direct_hash, g_direct_equal);
 		t->outputs = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
-		/* the values of both are unref'd by hand, outside the lock */
+		t->masks = g_hash_table_new_full(mask_key_hash, mask_key_equal, g_free, NULL);
+		/* the values of all are unref'd by hand, outside the lock */
 		t->warned = g_hash_table_new(g_direct_hash, g_direct_equal);
 		com.uniq->nde_checkpoints = t;
 	}
@@ -116,8 +152,12 @@ static void tables_free(struct nde_checkpoints *t) {
 	g_hash_table_iter_init(&it, t->outputs);
 	while (g_hash_table_iter_next(&it, NULL, &v))
 		nde_snap_unref(v);
+	g_hash_table_iter_init(&it, t->masks);
+	while (g_hash_table_iter_next(&it, NULL, &v))
+		nde_snap_unref(v);
 	g_hash_table_destroy(t->baselines);
 	g_hash_table_destroy(t->outputs);
+	g_hash_table_destroy(t->masks);
 	g_hash_table_destroy(t->warned);
 	g_free(t);
 }
@@ -247,6 +287,23 @@ void nde_checkpoint_rebind_item(gint from_item, gint to_item) {
 		g_hash_table_iter_init(&it, t->outputs);
 		while (g_hash_table_iter_next(&it, &k, &v))
 			g_ptr_array_add(retag, v);
+		GPtrArray *moved = g_ptr_array_new();
+		g_hash_table_iter_init(&it, t->masks);
+		while (g_hash_table_iter_next(&it, &k, &v)) {
+			struct mask_key *key = k;
+			if (key->item_id != from_item)
+				continue;
+			g_ptr_array_add(retag, v);
+			g_ptr_array_add(moved, key);
+			g_ptr_array_add(moved, v);
+			g_hash_table_iter_steal(&it);
+		}
+		for (guint i = 0; i < moved->len; i += 2) {
+			struct mask_key *key = g_ptr_array_index(moved, i);
+			key->item_id = to_item;
+			g_hash_table_insert(t->masks, key, g_ptr_array_index(moved, i + 1));
+		}
+		g_ptr_array_unref(moved);
 	}
 	g_mutex_unlock(&cp_mutex);
 
@@ -346,6 +403,43 @@ gboolean nde_checkpoint_baseline_exists(gint item_id) {
 /* Output checkpoints (phase-4 barriers)                                   */
 /* ======================================================================= */
 
+/* Take out the masks for which @wanted returns TRUE, for unref_all() */
+static GPtrArray *masks_steal_locked(struct nde_checkpoints *t,
+                                     gboolean (*wanted)(const struct mask_key *, gconstpointer),
+                                     gconstpointer user) {
+	GPtrArray *out = NULL;
+	GHashTableIter it;
+	gpointer k, v;
+	g_hash_table_iter_init(&it, t->masks);
+	while (g_hash_table_iter_next(&it, &k, &v)) {
+		if (!wanted(k, user))
+			continue;
+		if (!out)
+			out = g_ptr_array_new_with_free_func((GDestroyNotify)nde_snap_unref);
+		g_ptr_array_add(out, v);
+		g_hash_table_iter_steal(&it);
+		g_free(k);
+	}
+	return out;
+}
+
+static void unref_all(GPtrArray *snaps) {
+	if (snaps)
+		g_ptr_array_unref(snaps);
+}
+
+static gboolean is_mask_of_record(const struct mask_key *key, gconstpointer record_id) {
+	return key->record_id == *(const gint64 *)record_id;
+}
+
+static gboolean is_mask_of_item(const struct mask_key *key, gconstpointer item_id) {
+	return key->item_id == *(const gint *)item_id;
+}
+
+static gboolean is_unused_mask(const struct mask_key *key, gconstpointer used) {
+	return !g_hash_table_contains((GHashTable *)used, key);
+}
+
 static void output_insert(const nde_state *src, gint64 record_id, gint item_id) {
 	if (!src || !src->pix || record_id <= 0)
 		return;
@@ -387,6 +481,8 @@ void nde_checkpoint_output_adopt(const nde_state *src, gint64 record_id, gint it
 nde_state *nde_checkpoint_output_get(gint64 record_id) {
 	g_mutex_lock(&cp_mutex);
 	nde_snap *s = output_locked(record_id);
+	if (!s)
+		s = mask_of_record_locked(record_id);
 	if (s)
 		nde_snap_ref(s);
 	g_mutex_unlock(&cp_mutex);
@@ -406,14 +502,9 @@ gboolean nde_checkpoint_output_exists(gint64 record_id) {
 
 /* ---- pin coordinates (see the header) ----------------------------------- */
 
-void nde_checkpoint_store_at(const fits *f, gint item_id, gint64 record_id) {
-	if (record_id)
-		nde_checkpoint_output_store(f, record_id, item_id);
-	else
-		nde_checkpoint_baseline_ensure(f, item_id);
-}
-
 nde_state *nde_checkpoint_get_at(gint item_id, gint64 record_id) {
+	if (record_id && !nde_checkpoint_output_exists(record_id))
+		return NULL;       /* a stored mask is not at the old place */
 	return record_id ? nde_checkpoint_output_get(record_id)
 	                 : nde_checkpoint_baseline_get(item_id);
 }
@@ -426,13 +517,115 @@ gboolean nde_checkpoint_exists_at(gint item_id, gint64 record_id) {
 void nde_checkpoint_output_drop(gint64 record_id) {
 	nde_snap *old = NULL;
 	gpointer old_key = NULL;
+	GPtrArray *masks = NULL;
 	g_mutex_lock(&cp_mutex);
 	struct nde_checkpoints *t = tables_locked();
-	if (t)
+	if (t) {
 		g_hash_table_steal_extended(t->outputs, &record_id, &old_key, (gpointer *)&old);
+		if (record_id)
+			masks = masks_steal_locked(t, is_mask_of_record, &record_id);
+	}
 	g_mutex_unlock(&cp_mutex);
 	g_free(old_key);
 	nde_snap_unref(old);
+	unref_all(masks);
+}
+
+/* ---- stored masks -------------------------------------------------------- */
+
+guint64 nde_mask_state_of(const fits *mfit) {
+	guint64 v[2] = { 0, 0 };
+	if (!mfit || !fits_pixel_hash(mfit, &v[0]))
+		return 0;
+	v[1] = (guint64)(gint64)mfit->orig_bitpix;
+	const guint64 h = siril_xxh64(v, sizeof v, 1);
+	return h ? h : 1;
+}
+
+static nde_snap *mask_locked(const struct mask_key *key) {
+	struct nde_checkpoints *t = tables_locked();
+	return t ? g_hash_table_lookup(t->masks, key) : NULL;
+}
+
+guint64 nde_mask_state_store(const fits *mfit, gint item_id, gint64 record_id) {
+	struct mask_key key = { record_id, nde_mask_state_of(mfit), item_id };
+	if (!key.state)
+		return 0;
+	g_mutex_lock(&cp_mutex);
+	const gboolean have = mask_locked(&key) != NULL;
+	g_mutex_unlock(&cp_mutex);
+	if (have)
+		return key.state;
+	const nde_state st = { .pix = (fits *)mfit };
+	nde_snap *s = nde_snap_create_as(&st, NDE_SNAP_PIN);   /* outside the lock */
+	if (!s)
+		return key.state;   /* it is known, but not there */
+	nde_snap_set_tag(s, item_id, record_id, TRUE);
+	g_mutex_lock(&cp_mutex);
+	struct nde_checkpoints *t = tables_ensure_locked();
+	if (t && !mask_locked(&key)) {
+		g_hash_table_insert(t->masks, g_memdup2(&key, sizeof key), s);
+		s = NULL;
+	}
+	g_mutex_unlock(&cp_mutex);
+	nde_snap_unref(s);
+	nde_retention_enforce();
+	return key.state;
+}
+
+nde_state *nde_mask_state_get(const nde_pin *pin) {
+	if (!pin || pin->unsure)
+		return NULL;
+	if (!pin->state)
+		return nde_checkpoint_get_at(pin->item_id, pin->record_id);
+	const struct mask_key key = { pin->record_id, pin->state, pin->item_id };
+	g_mutex_lock(&cp_mutex);
+	nde_snap *s = mask_locked(&key);
+	if (s)
+		nde_snap_ref(s);
+	g_mutex_unlock(&cp_mutex);
+	if (!s)
+		return NULL;
+	nde_state *out = nde_snap_read(s);
+	nde_snap_unref(s);
+	return out;
+}
+
+gboolean nde_mask_state_exists(const nde_pin *pin) {
+	if (!pin)
+		return FALSE;
+	if (!pin->state)
+		return nde_checkpoint_exists_at(pin->item_id, pin->record_id);
+	const struct mask_key key = { pin->record_id, pin->state, pin->item_id };
+	g_mutex_lock(&cp_mutex);
+	const gboolean e = mask_locked(&key) != NULL;
+	g_mutex_unlock(&cp_mutex);
+	return e;
+}
+
+static gint holds;
+
+void nde_mask_states_hold(gboolean hold) {
+	g_atomic_int_add(&holds, hold ? 1 : -1);
+}
+
+void nde_mask_states_collect(void) {
+	if (g_atomic_int_get(&holds))
+		return;
+	GPtrArray *pins = nde_history_mask_pins();
+	GHashTable *used = g_hash_table_new_full(mask_key_hash, mask_key_equal, g_free, NULL);
+	for (guint i = 0; i < pins->len; i++) {
+		const nde_pin *pin = g_ptr_array_index(pins, i);
+		const struct mask_key key = { pin->record_id, pin->state, pin->item_id };
+		g_hash_table_add(used, g_memdup2(&key, sizeof key));
+	}
+	g_mutex_lock(&cp_mutex);
+	struct nde_checkpoints *t = tables_locked();
+	GPtrArray *doomed = t ? masks_steal_locked(t, is_unused_mask, used) : NULL;
+	g_mutex_unlock(&cp_mutex);
+	unref_all(doomed);
+	g_hash_table_destroy(used);
+	g_ptr_array_unref(pins);
 }
 
 /* ======================================================================= */
@@ -452,6 +645,9 @@ gint64 nde_checkpoint_bytes(void) {
 		g_hash_table_iter_init(&it, t->outputs);
 		while (g_hash_table_iter_next(&it, &k, &v))
 			total += nde_snap_size(v);
+		g_hash_table_iter_init(&it, t->masks);
+		while (g_hash_table_iter_next(&it, &k, &v))
+			total += nde_snap_size(v);
 	}
 	g_mutex_unlock(&cp_mutex);
 	return total;
@@ -464,9 +660,11 @@ gint64 nde_checkpoint_bytes(void) {
 void nde_checkpoint_drop(gint item_id) {
 	GPtrArray *doomed = g_ptr_array_new();
 	GPtrArray *doomed_keys = g_ptr_array_new_with_free_func(g_free);
+	GPtrArray *masks = NULL;
 	g_mutex_lock(&cp_mutex);
 	struct nde_checkpoints *t = tables_locked();
 	if (t) {
+		masks = masks_steal_locked(t, is_mask_of_item, &item_id);
 		nde_snap *s = baseline_locked(item_id);
 		if (s) {
 			g_hash_table_steal(t->baselines, GINT_TO_POINTER(item_id));
@@ -493,6 +691,7 @@ void nde_checkpoint_drop(gint item_id) {
 		nde_snap_unref(g_ptr_array_index(doomed, i));
 	g_ptr_array_unref(doomed);
 	g_ptr_array_unref(doomed_keys);   /* frees the stolen gint64 keys */
+	unref_all(masks);
 }
 
 void nde_checkpoint_purge(void) {

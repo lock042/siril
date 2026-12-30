@@ -77,7 +77,7 @@ static gboolean layer_is_masked(const flis_layer_t *lay) {
 }
 
 /* A layer mask as the mono fits the checkpoint store keeps.  layermask_t and
- * mask_t are the same pixels in different wrappers (commit_mask_value does the
+ * mask_t are the same pixels in different wrappers (install_mask in nde_trial.c does the
  * reverse); mask_to_fits needs a host only for its dimensions and format. */
 static fits *lmask_to_fits(const flis_layer_t *lay) {
 	fits host = { 0 };
@@ -502,7 +502,7 @@ gboolean nde_composite_record_replayable(const nde_record *rec) {
 		if (in->was_masked) {
 			const nde_pin *mp = in->mask_item_id ?
 					nde_record_input_by_item(rec, in->mask_item_id) : NULL;
-			if (!mp || !nde_checkpoint_exists_at(mp->item_id, mp->record_id))
+			if (!nde_mask_state_exists(mp))
 				ok = FALSE;
 		}
 	}
@@ -539,7 +539,7 @@ fits *nde_composite_render(const nde_composite_state *st,
 			break;
 		}
 		if (in->visible && in->was_masked) {
-			/* Same unwrapping as commit_mask_value, in the other direction: the
+			/* Same unwrapping as install_mask in nde_trial.c, in the other direction: the
 			 * stored mono image becomes the 8-bit alpha the compositor reads. */
 			mask_t *m = masks && masks[i] ? fits_to_mask(masks[i]) : NULL;
 			if (!m) {
@@ -664,16 +664,17 @@ nde_composite_capture *nde_composite_capture_begin(GSList *layers,
 			continue;
 		nde_checkpoint_baseline_ensure(lay->fit, lay->item_id);
 		/* The mask is stored, not re-derived: a painted or loaded one has no
-		 * chain to replay.  The coordinate is its pin's, so the mask cascade
-		 * refreshes this copy when the mask IS built by ops and one of them is
-		 * amended (nde_composite.h). */
+		 * chain to replay.  An edit that changes the mask replaces it
+		 * (nde_mask_plan.h). */
 		const nde_composite_input *in = (i < n_inputs) ?
 				&g_array_index(st->inputs, nde_composite_input, i) : NULL;
 		if (in && in->mask_item_id) {
 			fits *mfit = lmask_to_fits(lay);
 			if (mfit) {
-				nde_checkpoint_store_at(mfit, in->mask_item_id,
-				                        nde_history_last_record_for_item(in->mask_item_id));
+				for (guint k = 0; k < cap->n_pins; k++)
+					if (cap->pins[k].item_id == in->mask_item_id)
+						cap->pins[k].state = nde_mask_state_store(mfit,
+						        in->mask_item_id, cap->pins[k].record_id);
 				clearfits(mfit);
 				free(mfit);
 			}

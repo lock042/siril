@@ -122,6 +122,7 @@ src/core/nde/nde_preview.c
 src/core/nde/nde_replay.c
 src/core/nde/nde_retention.c
 src/core/nde/nde_script_scope.c
+src/core/nde/nde_trial.c
 src/core/nde/nde_snapstore.c
 src/core/pipe.c
 src/core/preprocess.c

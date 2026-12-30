@@ -81,6 +81,7 @@
 #include "core/nde/nde_joint.h"
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_script_scope.h"
+#include "core/nde/nde_trial.h"
 #include "core/nde/nde_snapstore.h"
 #include "core/op_descriptor.h"
 #include "core/op_descriptors.h"
@@ -2090,7 +2091,8 @@ static int write_nde_base_hdus(fitsfile *fptr, GPtrArray *records) {
 
 /* Write @f as one NDE_CKPT image HDU tagged with @record_id / @item_id.  @f
  * must carry a valid pixel buffer.  Compression is assumed already lossless. */
-static int write_nde_ckpt_hdu(fitsfile *fptr, const nde_state *st, gint64 record_id, gint item_id) {
+static int write_nde_ckpt_hdu(fitsfile *fptr, const char *type, const nde_state *st,
+                              gint64 record_id, gint item_id, guint64 mask_state) {
     fits *f = st->pix;
     int status = 0;
     f->naxes[0] = f->rx;
@@ -2118,18 +2120,20 @@ static int write_nde_ckpt_hdu(fitsfile *fptr, const nde_state *st, gint64 record
         fits_write_key(fptr, TINT, "FLIS_POSY", &py, "Layer Y at checkpoint", &status);
     }
     write_orig_bitpix_key(fptr, f, &status);
-    fits_write_key(fptr, TSTRING,   "FLIS_TYPE", (void *)"NDE_CKPT", "FLIS HDU type", &status);
-    fits_write_key(fptr, TSTRING,   "EXTNAME",   (void *)"NDE_CKPT", "Extension name", &status);
+    if (mask_state) {
+        char val[17];
+        g_snprintf(val, sizeof val, "%016" G_GINT64_MODIFIER "x", mask_state);
+        fits_write_key(fptr, TSTRING, "MASKSTAT", val, "Checksum of the mask", &status);
+    }
+    fits_write_key(fptr, TSTRING,   "FLIS_TYPE", (void *)type, "FLIS HDU type", &status);
+    fits_write_key(fptr, TSTRING,   "EXTNAME",   (void *)type, "Extension name", &status);
     if (status) { report_fits_error(status); return 1; }
     return 0;
 }
 
 /* Write one NDE_CKPT HDU per LIVE record in @records that HAS an in-session
- * output checkpoint, pulling each from the checkpoint store.  Having one is
- * the criterion, not being a barrier: barriers were the only reason to keep a
- * state when this was written, but a mask referenced by another record's input
- * pin is kept under its own record id too (nde_replay.h), and dropping it on
- * save would silently turn its consumer back into a barrier on reload.
+ * output checkpoint, pulling each from the checkpoint store.  (Files of older
+ * versions also have the masks of steps here, see nde_masks_adopt_legacy.)
  * Shares NDE_BASE's lossless compression wrapper so checkpoints round-trip
  * bit-exactly whatever the user's compression pref; restored after.  Records
  * without a checkpoint (pre-phase-4, deleted, truncated) produce no HDU. */
@@ -2151,7 +2155,7 @@ static int write_nde_ckpt_hdus(fitsfile *fptr, GPtrArray *records) {
             }
             wrote_any = TRUE;
         }
-        if (write_nde_ckpt_hdu(fptr, ck, rec->record_id, rec->target_item_id)) {
+        if (write_nde_ckpt_hdu(fptr, "NDE_CKPT", ck, rec->record_id, rec->target_item_id, 0)) {
             siril_log_error(_("FLIS: failed to write NDE checkpoint for record %" G_GINT64_FORMAT "\n"),
                             rec->record_id);
             failures++;
@@ -2159,6 +2163,44 @@ static int write_nde_ckpt_hdus(fitsfile *fptr, GPtrArray *records) {
         nde_state_free(ck);
     }
     if (wrote_any)
+        nde_base_restore_compression(fptr);
+    return failures;
+}
+
+/* NDE_MASK — the masks that steps of the history ran through, one HDU for each
+ * content, like NDE_CKPT with its checksum in MASKSTAT (nde_mask_state_store). */
+static int write_nde_mask_hdus(fitsfile *fptr, GPtrArray *records) {
+    int failures = 0;
+    gboolean lossless = FALSE;
+    GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    for (guint i = 0; i < records->len; i++) {
+        const nde_record *rec = g_ptr_array_index(records, i);
+        for (guint p = 0; rec->inputs && p < rec->inputs->len; p++) {
+            const nde_pin *pin = g_ptr_array_index(rec->inputs, p);
+            if (!pin->state || !g_hash_table_add(seen, g_strdup_printf("%d %" G_GINT64_FORMAT " %" G_GUINT64_FORMAT,
+                                                                       pin->item_id, pin->record_id, pin->state)))
+                continue;
+            nde_pin any = *pin;
+            any.unsure = FALSE;
+            nde_state *mask = nde_mask_state_get(&any);
+            if (!mask)
+                continue;   /* it was not kept: said when a step needs it */
+            if (!lossless && nde_base_set_lossless(fptr)) {
+                nde_state_free(mask);
+                g_hash_table_destroy(seen);
+                return failures + 1;
+            }
+            lossless = TRUE;
+            if (write_nde_ckpt_hdu(fptr, "NDE_MASK", mask, pin->record_id, pin->item_id, pin->state)) {
+                siril_log_error(_("FLIS: failed to write the mask of step %" G_GINT64_FORMAT " of the history\n"),
+                                rec->record_id);
+                failures++;
+            }
+            nde_state_free(mask);
+        }
+    }
+    g_hash_table_destroy(seen);
+    if (lossless)
         nde_base_restore_compression(fptr);
     return failures;
 }
@@ -2782,6 +2824,40 @@ static GPtrArray *read_nde_ckpt_hdus(fitsfile *fptr, pixel_readers *readers, int
     return out;
 }
 
+/* Read the masks of write_nde_mask_hdus().  Which of them the history needs is
+ * known from its pins: nde_mask_states_collect(). */
+static GPtrArray *read_nde_mask_hdus(fitsfile *fptr, pixel_readers *readers, int nhdus) {
+    GPtrArray *out = NULL;
+    for (int h = 2; h <= nhdus; h++) {
+        int status = 0;
+        char extname[FLEN_VALUE] = { 0 };
+        if (fits_movabs_hdu(fptr, h, NULL, &status))
+            continue;
+        fits_read_key(fptr, TSTRING, "EXTNAME", extname, NULL, &status);
+        if (g_ascii_strcasecmp(extname, "NDE_MASK"))
+            continue;
+        LONGLONG record_id = 0;
+        int item_id = 0;
+        status = 0;
+        fits_read_key(fptr, TLONGLONG, "RECORD_ID", &record_id, NULL, &status);
+        fits_read_key(fptr, TINT, "FLIS_ID", &item_id, NULL, &status);
+        fits *f = status ? NULL : load_layer_from_hdu(fptr, readers, h);
+        if (!f) {
+            siril_log_warning(_("FLIS: failed to read the mask of a history step (HDU %d)\n"), h);
+            continue;
+        }
+        read_orig_bitpix_key(fptr, f);
+        nde_ckpt_load_t *c = g_new0(nde_ckpt_load_t, 1);
+        c->record_id = record_id;
+        c->item_id = item_id;
+        c->fit = f;
+        if (!out)
+            out = g_ptr_array_new_with_free_func(nde_ckpt_load_free);
+        g_ptr_array_add(out, c);
+    }
+    return out;
+}
+
 int save_flis(const gchar *filename) {
     /* the file has the pixels that a script made until now: its step too */
     nde_script_step_close();
@@ -3041,6 +3117,8 @@ int save_flis(const gchar *filename) {
          * image HDU per live barrier record that has an in-session checkpoint. */
         if (saved_ok && write_nde_ckpt_hdus(fptr, nde_records))
             saved_ok = 0;
+        if (saved_ok && write_nde_mask_hdus(fptr, nde_records))
+            saved_ok = 0;
         /* Embedded star catalogues (nde_cat.h), one binary table per live
          * photometric record that registered one — the file replays PCC/SPCC
          * offline, on any machine. */
@@ -3258,6 +3336,7 @@ int load_flis(const gchar *filename) {
      * store AFTER nde_history_attach() (attach purges the store).  Pre-phase-4
      * files simply have no NDE_CKPT HDUs → barriers stay full blockers. */
     GPtrArray *nde_ckpts = read_nde_ckpt_hdus(fptr, &readers, nhdus, nde_hist);
+    GPtrArray *nde_masks = nde_hist ? read_nde_mask_hdus(fptr, &readers, nhdus) : NULL;
     /* Embedded star catalogues, registered AFTER nde_history_attach() (the
      * attach purges the registry along with the other NDE stores). */
     GPtrArray *nde_cats = read_flis_nde_cat_hdus(fptr, nhdus, nde_hist);
@@ -3456,6 +3535,7 @@ int load_flis(const gchar *filename) {
         nde_history_free(nde_hist);
         if (nde_baselines) g_ptr_array_unref(nde_baselines);
         if (nde_ckpts) g_ptr_array_unref(nde_ckpts);
+        if (nde_masks) g_ptr_array_unref(nde_masks);
         if (nde_cats) g_ptr_array_unref(nde_cats);
         return 1;
     }
@@ -3578,6 +3658,17 @@ int load_flis(const gchar *filename) {
         }
         g_ptr_array_unref(nde_ckpts);
     }
+    if (nde_masks) {
+        /* the store calculates the checksum again: a mask that was changed in
+         * the file is not the one that the step names */
+        for (guint i = 0; i < nde_masks->len; i++) {
+            nde_ckpt_load_t *c = g_ptr_array_index(nde_masks, i);
+            nde_mask_state_store(c->fit, c->item_id, c->record_id);
+        }
+        g_ptr_array_unref(nde_masks);
+        nde_mask_states_collect();
+    }
+    nde_masks_adopt_legacy();
 
     /* Register the embedded star catalogues — after attach for the same
      * reason (attach purges the registry). */

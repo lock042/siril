@@ -116,62 +116,6 @@ nde_state *nde_edit_restart_state(const nde_chain *chain, guint e,
 	return start;
 }
 
-/* Install a rebuilt mask into whatever slot the mask item names.  Takes the
- * mask out of @built (which the caller frees).  FALSE + @err when the slot no
- * longer exists — a mask can be cleared or routed away between the edit
- * starting and finishing. */
-static gboolean commit_mask_value(gint item_id, fits *built, gchar **err) {
-	if (!built->mask || !built->mask->data) {
-		*err = g_strdup(_("the rebuilt mask is empty"));
-		return FALSE;
-	}
-	flis_layer_t *owner = NULL;
-	flis_item_kind kind = (item_id == NDE_ITEM_PLAIN_MASK) ?
-			FLIS_ITEM_MASK : flis_item_lookup(item_id, &owner);
-
-	if (item_id == NDE_ITEM_PLAIN_MASK || kind == FLIS_ITEM_MASK) {
-		fits *host = owner ? owner->fit : gfit;
-		if (!host) {
-			*err = g_strdup(_("the mask's image no longer exists"));
-			return FALSE;
-		}
-		if (built->rx != host->rx || built->ry != host->ry) {
-			*err = g_strdup(_("the rebuilt mask does not fit its image"));
-			return FALSE;
-		}
-		if (host->mask)
-			free_mask(host->mask);
-		host->mask = built->mask;    /* moved */
-		built->mask = NULL;
-		host->mask_active = TRUE;
-		return TRUE;
-	}
-	if (kind == FLIS_ITEM_LMASK && owner) {
-		/* A layer mask is the same pixels in a different wrapper. */
-		layermask_t *lm = calloc(1, sizeof(layermask_t));
-		if (!lm) {
-			*err = g_strdup(_("out of memory"));
-			return FALSE;
-		}
-		lm->w      = built->rx;
-		lm->h      = built->ry;
-		lm->bitpix = built->mask->bitpix;
-		lm->data   = built->mask->data;
-		built->mask->data = NULL;
-		free_mask(built->mask);
-		built->mask = NULL;
-		if (flis_layer_set_lmask(owner, lm)) {
-			layermask_free(lm);
-			*err = g_strdup(_("the rebuilt mask does not fit its layer"));
-			return FALSE;
-		}
-		gui_iface.flis_invalidate_composite();
-		return TRUE;
-	}
-	*err = g_strdup(_("the edited mask no longer exists"));
-	return FALSE;
-}
-
 /* ---- reverse invalidation (graph step 6) --------------------------------
  * An input pin points one way, from consumer to source, because that is the
  * direction provenance is captured in.  Propagation runs the other way: when
@@ -181,10 +125,18 @@ static gboolean commit_mask_value(gint item_id, fits *built, gchar **err) {
 
 /* Recompute an item's pixels from its (unchanged) log and commit them.  For
  * when something the item DEPENDS ON changed: the log is already right, only
- * the pixels are stale. */
-static gboolean recompute_item(gint item_id, gchar **err) {
+ * the pixels are stale.
+ *
+ * @first_changed: the first step whose result differs, 0 if this is not known.
+ * If an opaque step comes before it, the steps after that one are enough. */
+static gboolean recompute_item(gint item_id, gint64 first_changed, gchar **err) {
 	nde_chain *chain = nde_chain_build(item_id);
-	if (!chain->replayable) {
+	guint from = 0;
+	if (!chain->replayable && chain->tail_replayable && first_changed)
+		for (guint i = chain->tail_start; i < chain->records->len; i++)
+			if (((nde_record *)g_ptr_array_index(chain->records, i))->record_id == first_changed)
+				from = chain->tail_start;
+	if (!chain->replayable && !from) {
 		GString *m = g_string_new(NULL);
 		for (guint i = 0; i < chain->reasons->len; i++) {
 			if (i)
@@ -198,16 +150,17 @@ static gboolean recompute_item(gint item_id, gchar **err) {
 	/* An item born of a merge or flatten has no baseline: its first record IS
 	 * its origin, and the replay starts by rendering that composite's inputs
 	 * (nde_chain_replay does the same). */
-	nde_state *start = chain->from_composite ?
-			NULL : nde_checkpoint_baseline_get(item_id);
-	if (!start && !chain->from_composite) {
-		*err = g_strdup(_("failed to load the baseline checkpoint"));
+	nde_state *start = from ? nde_replay_chain_restart_state(chain, err)
+	                 : chain->from_composite ? NULL : nde_checkpoint_baseline_get(item_id);
+	if (!start && (from || !chain->from_composite)) {
+		if (!*err)
+			*err = g_strdup(_("failed to load the baseline checkpoint"));
 		nde_chain_free(chain);
 		return FALSE;
 	}
-	nde_replay_arm_position(start, chain, 0);
+	nde_replay_arm_position(start, chain, from);
 	nde_snapstore_invalidate_from(item_id, 0);
-	nde_state *result = nde_replay_apply_records(start, chain, 0,
+	nde_state *result = nde_replay_apply_records(start, chain, from,
 	                                             chain->records->len, err);
 	nde_replay_settle_position(result, chain, chain->records->len, 0);
 	nde_chain_free(chain);
@@ -223,6 +176,7 @@ static gboolean recompute_item(gint item_id, gchar **err) {
 	gboolean quiesced = nde_commit_lock(target);
 	nde_commit_pixels(target, result->pix);
 	nde_commit_unlock(target, quiesced);
+	nde_trial_install_masks(item_id, result->pix);
 	nde_commit_drop_masks(item_id, target, result->pix);
 	nde_commit_restore_metadata(target, result->pix);
 	nde_commit_layer_position(item_id, result);
@@ -295,7 +249,7 @@ static void cascade_composite_consumers(gint item_id) {
 				continue;
 			}
 			gchar *cerr = NULL;
-			if (recompute_item(consumer, &cerr)) {
+			if (recompute_item(consumer, 0, &cerr)) {
 				redone++;
 			} else {
 				siril_log_warning(_("The layer this was merged into could not be recomputed, so it still shows the old result: %s\n"),
@@ -363,263 +317,41 @@ static gboolean delete_retained_mask(gint64 record_id, gint mask_item, gchar **e
 	return TRUE;
 }
 
-/* Re-derive @mask_item's mask as it stood after chain member @upto-1 and
- * replace the stored copy its consumers read (nde_replay.h's pin store). */
-static gboolean refresh_pinned_mask(const nde_chain *mask_chain, guint upto,
-                                    gint64 coord_record, gint mask_item,
-                                    gchar **err) {
-	fits *built = nde_mask_chain_replay(mask_chain, upto, err);
-	if (!built)
-		return FALSE;
-	gboolean ok = FALSE;
-	if (built->mask && built->mask->data) {
-		fits *mfit = mask_to_fits(built);
-		if (mfit) {
-			nde_checkpoint_output_store(mfit, coord_record, mask_item);
-			clearfits(mfit);
-			free(mfit);
-			ok = TRUE;
-		}
-	}
-	if (!ok)
-		*err = g_strdup(_("the rebuilt mask could not be stored"));
-	clearfits(built);
-	free(built);
-	return ok;
-}
-
-/* Propagate a change to @mask_item from chain position @from_pos onwards.
- * Refreshes every stored pin state that moved, then recomputes each item that
- * consumed one.  Reports what it did; a consumer that cannot be recomputed is
- * named rather than silently left stale. */
-static void cascade_mask_consumers(gint mask_item, guint from_pos) {
-	nde_chain *mask_chain = nde_chain_build(mask_item);
-	if (!mask_chain->replayable || !mask_chain->records->len) {
-		nde_chain_free(mask_chain);
-		return;
-	}
-	/* Position of each of the mask's records, so "at or after the edit" is a
-	 * comparison rather than a guess. */
-	GHashTable *pos_of = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
-	for (guint i = 0; i < mask_chain->records->len; i++) {
-		const nde_record *r = g_ptr_array_index(mask_chain->records, i);
-		gint64 *k = g_new(gint64, 1);
-		*k = r->record_id;
-		g_hash_table_insert(pos_of, k, GUINT_TO_POINTER(i + 1));
-	}
-
-	GHashTable *items = g_hash_table_new(g_direct_hash, g_direct_equal);
-	GHashTable *done_coords = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
-	guint refreshed = 0;
-	guint before = 0;	/* number of members of the chain before the record */
-	GPtrArray *live = nde_history_snapshot(NULL);
-	for (guint i = 0; live && i < live->len; i++) {
-		const nde_record *rec = g_ptr_array_index(live, i);
-		if (before < mask_chain->records->len &&
-				((nde_record *)g_ptr_array_index(mask_chain->records, before))->record_id == rec->record_id)
-			before++;
-		/* Matched by SOURCE, not by role: an op pins its mask as "mask", a
-		 * composite pins one per masked input as "mask0", "mask1", …  Both are
-		 * stored copies at the same kind of coordinate, so both refresh here. */
-		const nde_pin *pin = nde_record_input_by_item(rec, mask_item);
-		if (!pin)
+/* The steps of other images that ran through a mask which is another one now
+ * (nde_trial.h): recompute these images, and what uses them.  @done was already
+ * recomputed. */
+static void cascade_stale_masks(nde_trial *t, gint done) {
+	gint *items;
+	gint64 *first;
+	const guint n = nde_trial_stale_items(t, &items, &first);
+	guint redone = 0;
+	for (guint i = 0; i < n; i++) {
+		if (items[i] == done)
 			continue;
-		gpointer p = g_hash_table_lookup(pos_of, &pin->record_id);
-		if (!p)
-			continue;   /* pinned to a record that is no longer in the chain */
-		guint upto = GPOINTER_TO_UINT(p);
-		/* The pin names the last step of the mask.  The geometry steps of the
-		 * image between it and the consumer have transformed the mask too. */
-		while (upto < before) {
-			const nde_record *next = g_ptr_array_index(mask_chain->records, upto);
-			if (next->target_item_id == mask_item)
-				break;
-			upto++;
-		}
-		if (upto <= from_pos)
-			continue;   /* the edit is after this pin: its mask is unchanged */
-		/* All the consumers of this step share one copy: like when they were
-		 * recorded, the last one decides. */
-		if (GPOINTER_TO_UINT(g_hash_table_lookup(done_coords, &pin->record_id)) != upto) {
-			gchar *err = NULL;
-			if (refresh_pinned_mask(mask_chain, upto, pin->record_id,
-			                        mask_item, &err)) {
-				refreshed++;
-				gint64 *k = g_new(gint64, 1);
-				*k = pin->record_id;
-				g_hash_table_insert(done_coords, k, GUINT_TO_POINTER(upto));
-			} else {
-				siril_log_warning(_("Could not rebuild the mask used by step %" G_GINT64_FORMAT ": %s\n"),
-				                  rec->record_id, err ? err : "?");
-				g_free(err);
-				continue;
-			}
-		}
-		g_hash_table_add(items, GINT_TO_POINTER(rec->target_item_id));
-	}
-	if (live)
-		g_ptr_array_unref(live);
-	g_hash_table_destroy(pos_of);
-	g_hash_table_destroy(done_coords);
-
-	guint redone = 0, stale = 0;
-	GHashTableIter it;
-	gpointer k, v;
-	g_hash_table_iter_init(&it, items);
-	while (g_hash_table_iter_next(&it, &k, &v)) {
-		gint item = GPOINTER_TO_INT(k);
-		gchar *err = NULL;
 		/* A consumer that was itself composited away has no pixels of its own
 		 * to write; what shows the change is whatever consumed IT. */
-		if (nde_item_is_retained_input(item)) {
-			cascade_composite_consumers(item);
+		if (nde_item_is_retained_input(items[i])) {
+			nde_snapstore_invalidate_from(items[i], 0);
+			cascade_composite_consumers(items[i]);
 			continue;
 		}
-		if (recompute_item(item, &err)) {
+		gchar *err = NULL;
+		if (recompute_item(items[i], first[i], &err)) {
 			redone++;
+			cascade_composite_consumers(items[i]);
 			/* The host's pixels changed, so a joint record it participates
 			 * in derives new factors for its siblings (nde_joint.h). */
-			GArray *jt = nde_edit_joint_targets(item, 0, FALSE);
+			GArray *jt = nde_edit_joint_targets(items[i], 0, FALSE);
 			cascade_joint_targets(jt);
 			g_array_unref(jt);
 		} else {
-			stale++;
 			siril_log_warning(_("Item %d used this mask but could not be recomputed, so it still shows the old result: %s\n"),
-			                  item, err ? err : "?");
+			                  items[i], err ? err : "?");
 		}
 		g_free(err);
 	}
-	g_hash_table_destroy(items);
-	nde_chain_free(mask_chain);
-	if (redone || stale)
-		siril_log_info(_("Mask change applied to %u earlier step(s) and %u image(s)\n"),
-		               refreshed, redone);
-}
-
-/* Position of @record_id among @item_id's OWN records, in log order, or -1
- * when the log no longer holds it.  The log, not the pixel chain: a pin names
- * a record in the item's history, which is the wider set (nde_history.h).
- * Position, never id — insertion hands ids out of order. */
-static gint log_position_of(const GPtrArray *live, gint item_id, gint64 record_id) {
-	gint pos = 0;
-	for (guint i = 0; live && i < live->len; i++) {
-		const nde_record *r = g_ptr_array_index(live, i);
-		if (r->target_item_id != item_id)
-			continue;
-		if (r->record_id == record_id)
-			return pos;
-		pos++;
-	}
-	return -1;
-}
-
-/* The record just BEFORE @record_id in @item_id's log, or 0 when it is the
- * first — "the last step of this item an edit at @record_id leaves alone".
- * Call it BEFORE the mutation for anything that moves records about. */
-gint64 nde_log_predecessor(gint item_id, gint64 record_id) {
-	GPtrArray *live = nde_history_snapshot(NULL);
-	gint64 prev = 0;
-	for (guint i = 0; live && i < live->len; i++) {
-		const nde_record *r = g_ptr_array_index(live, i);
-		if (r->target_item_id != item_id)
-			continue;
-		if (r->record_id == record_id)
-			break;
-		prev = r->record_id;
-	}
-	if (live)
-		g_ptr_array_unref(live);
-	return prev;
-}
-
-/* THE OTHER DIRECTION of cascade_mask_consumers.  A mask built from an image
- * — mask.from_stars, mask.from_channel and the rest — pins the exact point in
- * that image's history its pixels came from, and nde_mask_chain_replay resolves
- * the pin live.  So editing the MASK re-derives it from the right place; what
- * had no answer at all was editing the IMAGE.  The mask then went on
- * describing stars, or a channel, of pixels that no longer existed anywhere,
- * and so did every step that had used it.
- *
- * @unchanged_upto is the last record of @item_id's log the edit left alone
- * (0 = none of it — the change reaches back to the baseline).  A mask pinned
- * at or before that point read the same pixels as before and is not touched:
- * re-deriving it would give identical results, but only after recomputing
- * every image that consumed it, which is a visible cost for no change.
- *
- * Runs AFTER the log and pixel commits — it re-derives by replaying the image
- * from the amended log. */
-static void cascade_derived_masks(gint item_id, gint64 unchanged_upto) {
-	GPtrArray *live = nde_history_snapshot(NULL);
-	if (!live)
-		return;
-	/* -1 = "nothing of this item is unchanged", which is what a missing
-	 * anchor should also mean: rebuilding too much is a cost, rebuilding too
-	 * little is a lie. */
-	const gint safe_pos = unchanged_upto ?
-			log_position_of(live, item_id, unchanged_upto) : -1;
-
-	GHashTable *seen = g_hash_table_new(g_direct_hash, g_direct_equal);
-	guint rebuilt = 0, stale = 0;
-	for (guint i = 0; i < live->len; i++) {
-		const nde_record *rec = g_ptr_array_index(live, i);
-		/* An "image" pin is what a mask records its origin as, and nothing
-		 * else uses that role (processing.c).  Only a mask chain's FIRST
-		 * record carries one — an edit of an existing mask reads the mask. */
-		const nde_pin *pin = nde_record_input(rec, "image");
-		if (!pin || pin->item_id != item_id)
-			continue;
-		const gint mask_item = rec->target_item_id;
-		if (!pin->record_id)
-			continue;   /* pinned to the BASELINE, which no edit can move */
-		const gint pinned = log_position_of(live, item_id, pin->record_id);
-		if (pinned >= 0 && pinned <= safe_pos)
-			continue;   /* the edit lands after the state this mask read */
-		/* Claimed only once a record has actually asked for the rebuild.  A
-		 * mask reads the image more than once when it was rebuilt partway
-		 * through its own history, and marking it seen at the first pin let
-		 * an unaffected early read suppress an affected later one. */
-		if (!g_hash_table_add(seen, GINT_TO_POINTER(mask_item)))
-			continue;
-
-		gchar *err = NULL;
-		nde_chain *mc = nde_chain_build(mask_item);
-		fits *built = (mc->is_mask && mc->replayable && mc->records->len)
-				? nde_mask_chain_replay(mc, mc->records->len, &err) : NULL;
-		nde_chain_free(mc);
-		if (!built) {
-			stale++;
-			siril_log_warning(_("The mask built from this image could not be "
-			                    "rebuilt, so it still describes the old pixels: %s\n"),
-			                  err ? err : "?");
-			g_free(err);
-			continue;
-		}
-		/* Same three homes as an edit of the mask's own history: a live slot,
-		 * or none at all when the mask is dormant or held only by a composite
-		 * — and then what shows the change is the cascade below. */
-		const gboolean dormant = mask_item != NDE_ITEM_PLAIN_MASK &&
-				flis_item_lookup(mask_item, NULL) == FLIS_ITEM_NONE;
-		if (!nde_item_is_retained_input(mask_item) && !dormant &&
-		    !commit_mask_value(mask_item, built, &err)) {
-			stale++;
-			siril_log_warning(_("The mask built from this image was rebuilt but "
-			                    "could not be stored: %s\n"), err ? err : "?");
-			g_free(err);
-		} else {
-			rebuilt++;
-		}
-		clearfits(built);
-		free(built);
-		/* Every step that ran under this mask holds a stored copy of it at a
-		 * pinned coordinate; those copies are now the old mask.  from_pos 0:
-		 * the mask changed from its first step, because its INPUT did. */
-		cascade_mask_consumers(mask_item, 0);
-	}
-	g_hash_table_destroy(seen);
-	g_ptr_array_unref(live);
-	if (rebuilt || stale)
-		siril_log_info(_("Image change applied to %u mask(s) built from it\n"),
-		               rebuilt);
+	if (redone)
+		siril_log_info(_("Mask change applied to %u image(s)\n"), redone);
 }
 
 /* ---- joint-record cascade (nde_joint.h) ---------------------------------
@@ -736,9 +468,8 @@ static void cascade_joint_targets(GArray *targets) {
 			continue;
 		}
 		gchar *cerr = NULL;
-		if (recompute_item(p, &cerr)) {
+		if (recompute_item(p, 0, &cerr)) {
 			redone++;
-			cascade_derived_masks(p, 0);
 			cascade_composite_consumers(p);
 		} else {
 			siril_log_warning(_("A jointly calibrated layer could not be recomputed, so it still shows the old scaling: %s\n"),
@@ -758,28 +489,29 @@ static void cascade_joint_targets(GArray *targets) {
  * An edit that changed @item_id's pixels has three consequences, and they are
  * taken in this order because each reads the results of the one before:
  *
- *   1. masks DERIVED from those pixels are rebuilt (they pinned a state the
- *      edit moved),
+ *   1. images with steps that ran through a mask which the edit changed are
+ *      recomputed (@t has the masks already),
  *   2. composites that CONSUMED the item are recomputed (they resolve their
  *      inputs by replay, so this picks the new pixels up),
  *   3. joint records the item participates in re-derive their siblings'
  *      factors (its contribution changed).
  *
- * @unchanged_upto is the last of the item's own records the edit left alone,
- * measured BEFORE the log was touched.  @joint_targets is collected before the
+ * @joint_targets is collected before the
  * commit too — the participants of a deleted joint record are gone from the
  * log afterwards — and stays the caller's to free.
  *
  * Runs AFTER the pixel and log commits: every step of it recomputes from the
  * committed log.
  */
-void nde_cascade_from(gint item_id, gint64 unchanged_upto,
+void nde_cascade_from(gint item_id, nde_trial *t,
                          GArray *joint_targets, gboolean joint_reanchor) {
-	cascade_derived_masks(item_id, unchanged_upto);
+	cascade_stale_masks(t, item_id);
 	cascade_composite_consumers(item_id);
 	nde_replay_set_joint_reanchor(joint_reanchor);
 	cascade_joint_targets(joint_targets);
 	nde_replay_set_joint_reanchor(FALSE);
+	nde_trial_install_other_masks(t);
+	nde_trial_settle_canvas(t);
 }
 
 /* Commit a replayed value: pixels first, then the log, and put the pixels back
@@ -801,7 +533,10 @@ gboolean nde_commit_replayed(nde_commit_ctx *c,
 		 * let the cascade recompute the consumers — they resolve this item by
 		 * replaying it again, now from the amended log. */
 		g_clear_pointer(&c->result, nde_state_free);
-		return !log_commit || log_commit(log_user, err);
+		if (log_commit && !log_commit(log_user, err))
+			return FALSE;
+		nde_trial_commit(c->trial);
+		return TRUE;
 	}
 	if (!c->target) {
 		*err = g_strdup(_("the record's target layer no longer exists"));
@@ -824,6 +559,8 @@ gboolean nde_commit_replayed(nde_commit_ctx *c,
 		g_clear_pointer(&c->result, nde_state_free);
 		return FALSE;
 	}
+	nde_trial_commit(c->trial);
+	nde_trial_install_masks(c->item_id, c->result->pix);
 	nde_commit_drop_masks(c->item_id, c->target, c->result->pix);
 	nde_commit_restore_metadata(c->target, c->result->pix);
 	nde_commit_layer_position(c->item_id, c->result);
@@ -863,6 +600,7 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 		*err = g_strdup(edit_in_progress_reason());
 		return FALSE;
 	}
+	nde_masks_settle();
 
 	/* Locate the record among the LIVE records and pre-check it, for
 	 * user-facing errors before any heavy work.  (nde_history_amend/delete
@@ -943,7 +681,9 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 		 * derives, for ALL participants including this layer itself (whose
 		 * own chain this cheap path never replays). */
 		GArray *jt = nde_edit_joint_targets(item_id, record_id, TRUE);
+		nde_trial *t = nde_trial_new(0);
 		if (!edit_log_commit(&log_change, err)) {
+			nde_trial_free(t);
 			g_array_unref(jt);
 			return FALSE;
 		}
@@ -957,16 +697,30 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 			 * flows through the composite boundary instead of failing
 			 * with "the target layer no longer exists". */
 			if (!nde_composite_refresh_input_state(item_id, err)) {
+				nde_trial_free(t);
 				g_array_unref(jt);
 				return FALSE;
 			}
 			cascade_composite_consumers(item_id);
 		} else if (!nde_compositing_recompute(item_id, err)) {
+			nde_trial_free(t);
 			g_array_unref(jt);
 			return FALSE;
 		}
+		/* the masks made from the layers that a joint record calibrates */
+		gchar *why = NULL;
+		if (jt->len) {
+			nde_trial_is_done(t, NULL);
+			if (!nde_trial_prepare(t, &why))
+				siril_log_warning(_("The history edit: %s\n"), why);
+			nde_trial_commit(t);
+			cascade_stale_masks(t, 0);
+		}
+		g_free(why);
 		cascade_joint_targets(jt);
 		g_array_unref(jt);
+		nde_trial_install_other_masks(t);
+		nde_trial_free(t);
 		undo_flush();
 		gui_iface.set_progress(PROGRESS_DONE, _("Edit history updated"));
 		return TRUE;
@@ -1180,65 +934,58 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 		target_rec->params = g_strdup(new_params);
 	}
 
+	nde_trial *trial = nde_trial_new(item_id);
+	if (new_params)
+		nde_trial_amend(trial, record_id, new_params);
+	else
+		nde_trial_delete(trial, record_id);
+
 	/* A mask item's value is a mask, not an image: it is rebuilt from the
 	 * image its first member read rather than from a baseline, and it lands
 	 * in a mask slot rather than in a fits.  Everything before this point —
 	 * policy, freeze position, the trial chain, the parameter substitution —
 	 * is the same for both. */
 	if (chain->is_mask) {
-		/* Where in the mask's own chain the edit lands: pins BEFORE it see an
-		 * unchanged mask and must not be disturbed. */
-		guint mask_pos = 0;
-		for (guint i = 0; i < chain->records->len; i++) {
-			const nde_record *r = g_ptr_array_index(chain->records, i);
-			if (r->record_id == record_id) {
-				mask_pos = i;
-				break;
+		gui_iface.set_progress(0.f, _("Rebuilding the mask..."));
+		/* the present mask, if there is one, and those that steps ran through */
+		gboolean ok = nde_trial_prepare(trial, err);
+		if (ok && !nde_trial_made_mask(trial, item_id)) {
+			/* The mask was cleared, or the layer it belonged to was merged:
+			 * only see whether the edited steps can be done. */
+			nde_trial_enter(trial);
+			fits *built = nde_mask_chain_replay(chain, chain->records->len, err);
+			nde_trial_leave(trial);
+			ok = built != NULL;
+			if (built) {
+				clearfits(built);
+				free(built);
 			}
 		}
-		gui_iface.set_progress(0.f, _("Rebuilding the mask..."));
-		fits *built = nde_mask_chain_replay(chain, chain->records->len, err);
 		nde_chain_free(chain);
-		if (!built) {
-			gui_iface.set_progress(PROGRESS_RESET, _("Edit failed — nothing was changed"));
-			return FALSE;
-		}
-		/* A mask whose layer was composited away has nowhere to be committed
-		 * — the layer it belonged to is gone.  The replay above still had to
-		 * run, to prove the edited chain applies; what shows the change is the
-		 * composite that kept a copy of this mask, refreshed by the cascade
-		 * below.
-		 *
-		 * A mask that was CLEARED after being used is the same shape: dormant,
-		 * no live slot to commit into, but its consumers' pinned copies remain
-		 * the states their replays read.  Editing its history refreshes those
-		 * copies and recomputes the consumers; it does not resurrect the mask. */
-		gboolean dormant = item_id != NDE_ITEM_PLAIN_MASK &&
-		                   flis_item_lookup(item_id, NULL) == FLIS_ITEM_NONE;
-		gboolean ok = nde_item_is_retained_input(item_id) || dormant ||
-		              commit_mask_value(item_id, built, err);
-		clearfits(built);
-		free(built);
+		ok = ok && edit_log_commit(&log_change, err);
 		if (!ok) {
+			nde_trial_free(trial);
 			gui_iface.set_progress(PROGRESS_RESET, _("Edit failed — nothing was changed"));
 			return FALSE;
 		}
-		if (!edit_log_commit(&log_change, err)) {
-			gui_iface.set_progress(PROGRESS_RESET, _("The mask was rebuilt but the history could not be updated"));
-			return FALSE;
-		}
-		/* Reverse invalidation: the mask changed, so anything that used it
-		 * is now showing a result built from the old one.  Runs AFTER the
-		 * log commit, because the consumers are recomputed from the log. */
-		cascade_mask_consumers(item_id, mask_pos);
+		nde_trial_commit(trial);
+		/* Anything that used the mask is now showing a result built from the
+		 * old one.  AFTER the log commit, because the consumers are
+		 * recomputed from the log. */
+		nde_cascade_from(item_id, trial, NULL, FALSE);
+		nde_trial_free(trial);
 		nde_edit_finish(NULL, _("Edit history updated"));
 		return TRUE;
 	}
 
 	gui_iface.set_progress(0.f, _("Recomputing edit history..."));
-	/* Taken BEFORE the log is touched, because a delete removes the very
-	 * record the position would be measured against (cascade_derived_masks). */
-	const gint64 unchanged_upto = nde_log_predecessor(item_id, record_id);
+	if (!nde_trial_prepare(trial, err)) {
+		nde_trial_free(trial);
+		nde_chain_free(chain);
+		gui_iface.set_progress(PROGRESS_RESET, _("Edit failed — nothing was changed"));
+		return FALSE;
+	}
+	nde_trial_update_chain(trial, chain);
 	if (!new_params)
 		boundary = (guint)pos_idx;   /* the deleted member's former index */
 	/* The pool floor is POSITIONAL: ids are not ordered by position (an
@@ -1261,6 +1008,7 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 	 * tail start — the frozen prefix's effect is embodied in the restart
 	 * pixels either way. */
 	guint start_idx = 0;
+	nde_trial_enter(trial);
 	nde_state *start = nde_edit_restart_state(chain, boundary, record_id, &start_idx, err);
 	nde_replay_arm_position(start, chain, start_idx);
 	/* A NULL restart state is not always a failure: an item born of a merge
@@ -1271,8 +1019,10 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 			nde_replay_apply_records(start, chain, start_idx,
 			                         chain->records->len, err);
 	nde_replay_settle_position(result, chain, chain->records->len, 0);
+	nde_trial_leave(trial);
 	nde_chain_free(chain);
 	if (!result) {
+		nde_trial_free(trial);
 		/* Deposits made by a failed replay describe an uncommitted chain —
 		 * drop them along with anything else at-or-after the edit.  Factors
 		 * the trial cached describe the uncommitted params — same fate. */
@@ -1307,8 +1057,10 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 		.target   = target,
 		.result   = result,
 		.retained = retained,
+		.trial    = trial,
 	};
 	if (!nde_commit_replayed(&commit, edit_log_commit, &log_change, err)) {
+		nde_trial_free(trial);
 		g_array_unref(joint_targets);
 		/* The trial succeeded but was not committed: its deposits describe a
 		 * chain the log does not hold. */
@@ -1327,7 +1079,8 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 	 * them, so their recompute has to re-anchor from the baseline — the chain
 	 * it replays may no longer contain anything that moves them (deleting the
 	 * registration is exactly that case). */
-	nde_cascade_from(item_id, unchanged_upto, joint_targets, is_joint_geometry);
+	nde_cascade_from(item_id, trial, joint_targets, is_joint_geometry);
+	nde_trial_free(trial);
 	g_array_unref(joint_targets);
 
 	/* NULL for a retained input — nothing live to drop statistics for. */
@@ -1471,6 +1224,7 @@ gchar *nde_composite_undo_describe(gint64 record_id, guint *n_layers,
 gboolean nde_composite_undo_execute(gint64 record_id, gchar **err) {
 	g_return_val_if_fail(err != NULL, FALSE);
 	*err = NULL;
+	nde_masks_settle();
 	GPtrArray *snap = nde_history_snapshot(NULL);
 	if (!snap) {
 		*err = g_strdup(_("no edit history"));
@@ -1512,9 +1266,7 @@ gboolean nde_composite_undo_execute(gint64 record_id, gchar **err) {
 		nde_chain_free(c);
 		if (ok && in->mask_item_id) {
 			const nde_pin *mp = nde_record_input_by_item(rec, in->mask_item_id);
-			msk[i] = mp ? nde_state_release(nde_checkpoint_get_at(mp->item_id,
-			                                                      mp->record_id))
-			            : NULL;
+			msk[i] = nde_state_release(nde_mask_state_get(mp));
 			if (!msk[i]) {
 				*err = g_strdup_printf(_("the stored layer mask of '%s' is no "
 				                         "longer available"),
@@ -1700,6 +1452,7 @@ gboolean nde_reorder_execute(gint64 record_id, gint64 anchor_id, gboolean after,
 		*err = g_strdup(edit_in_progress_reason());
 		return FALSE;
 	}
+	nde_masks_settle();
 	if (anchor_id <= 0 || record_id == anchor_id) {
 		*err = g_strdup(_("invalid move target"));
 		return FALSE;
@@ -1821,9 +1574,6 @@ gboolean nde_reorder_execute(gint64 record_id, gint64 anchor_id, gboolean after,
 			g_ptr_array_unref(snap2);
 	}
 
-	/* Taken while the log still holds the pre-move order (cascade_derived_masks). */
-	const gint64 unchanged_upto = nde_log_predecessor(item_id, boundary_pre_id);
-
 	/* Permute the trial chain in place (records + parallel flags). */
 	nde_record *moved = g_ptr_array_steal_index(chain->records, (guint)i_old);
 	g_ptr_array_insert(chain->records, dest, moved);
@@ -1843,6 +1593,16 @@ gboolean nde_reorder_execute(gint64 record_id, gint64 anchor_id, gboolean after,
 	                   g_ptr_array_steal_index(chain->snapshot, from_pos));
 
 	gui_iface.set_progress(0.f, _("Recomputing edit history..."));
+	nde_trial *trial = nde_trial_new(item_id);
+	nde_trial_move(trial, record_id, log_before_id);
+	if (!nde_trial_prepare(trial, err)) {
+		nde_trial_free(trial);
+		nde_chain_free(chain);
+		gui_iface.set_progress(PROGRESS_RESET, _("Edit failed — nothing was changed"));
+		return FALSE;
+	}
+	nde_trial_update_chain(trial, chain);
+	nde_trial_enter(trial);
 	nde_snapstore_invalidate_from(item_id, inval_min);
 	nde_joint_cache_invalidate();
 	guint start_idx = 0;
@@ -1857,8 +1617,10 @@ gboolean nde_reorder_execute(gint64 record_id, gint64 anchor_id, gboolean after,
 			nde_replay_apply_records(start, chain, start_idx,
 			                         chain->records->len, err);
 	nde_replay_settle_position(result, chain, chain->records->len, 0);
+	nde_trial_leave(trial);
 	nde_chain_free(chain);
 	if (!result) {
+		nde_trial_free(trial);
 		nde_snapstore_invalidate_from(item_id, inval_min);
 		nde_joint_cache_invalidate();
 		gui_iface.set_progress(PROGRESS_RESET, _("Edit failed — nothing was changed"));
@@ -1890,8 +1652,10 @@ gboolean nde_reorder_execute(gint64 record_id, gint64 anchor_id, gboolean after,
 		.target   = target,
 		.result   = result,
 		.retained = retained,
+		.trial    = trial,
 	};
 	if (!nde_commit_replayed(&commit, reorder_log_commit, &log_change, err)) {
+		nde_trial_free(trial);
 		/* The replay deposited states for the permuted order, which is not
 		 * what the log now says. */
 		nde_snapstore_invalidate_from(item_id, inval_min);
@@ -1902,7 +1666,8 @@ gboolean nde_reorder_execute(gint64 record_id, gint64 anchor_id, gboolean after,
 
 	/* A mask built from these pixels read a prefix the move may have
 	 * reordered; a joint record reads the participant's changed prefix. */
-	nde_cascade_from(item_id, unchanged_upto, joint_targets, FALSE);
+	nde_cascade_from(item_id, trial, joint_targets, FALSE);
+	nde_trial_free(trial);
 	g_array_unref(joint_targets);
 
 	nde_edit_finish(target, _("Edit history updated"));

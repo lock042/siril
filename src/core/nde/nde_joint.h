@@ -234,6 +234,19 @@ gchar *nde_joint_geometry_signature(gint item_id, gint64 before_record_id);
 gboolean nde_joint_register_apply(const struct nde_record *rec,
                                   nde_state *state, gint item_id, gchar **err);
 
+/** The same for the mask of the layer @item_id: @holder has the mask and its size,
+ *  and gets the new ones; its pixels do not matter. */
+gboolean nde_joint_register_apply_to_mask(const struct nde_record *rec, struct ffit *holder,
+                                          gint item_id, gchar **err);
+
+/** The size that @rec gives the canvas in the present history: that of the lowest
+ *  layer after its registration. FALSE if this layer does not take part. */
+gboolean nde_joint_register_canvas_size(const struct nde_record *rec, gint *w, gint *h);
+
+/** TRUE if a replay of @rec in the history @log uses the recorded transforms,
+ *  FALSE if it registers the layers again. */
+gboolean nde_joint_register_is_as_recorded(const struct nde_record *rec, const GPtrArray *log);
+
 /**
  * Make @rec's output list its participant list: a joint record writes every
  * layer it read, so each one is an output (nde_history.h).

@@ -538,6 +538,7 @@ static gboolean apv_begin_execute(gint64 record_id, gboolean insert, gchar **err
 		*err = g_strdup(_("close the open preview dialog first"));
 		return FALSE;
 	}
+	nde_masks_settle();
 
 	/* Locate + policy-check the record among the LIVE records. */
 	gint item_id = 0;
@@ -967,8 +968,7 @@ static gboolean region_mask_pin_install(fits *region, const nde_record *rec,
 	const nde_pin *pin = nde_record_input(rec, "mask");
 	if (!pin)
 		return TRUE;
-	fits *mfit = nde_state_release(nde_checkpoint_get_at(pin->item_id,
-	                                                     pin->record_id));
+	fits *mfit = nde_state_release(nde_mask_state_get(pin));
 	if (!mfit) {
 		*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s): its mask is no longer stored"),
 		                       rec->record_id, rec->op_id ? rec->op_id : "?");
@@ -1168,13 +1168,11 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 	/* With them goes the mask, which an inserted geometry step has transformed:
 	 * that one is kept aside for the result. */
 	mask_t *new_mask = NULL;
-	gboolean new_mask_active = FALSE;
 	guint new_rx = 0, new_ry = 0;
 	if (target && inserted_geometry(inserted)) {
 		new_rx = target->rx;
 		new_ry = target->ry;
 		new_mask = copy_mask(target);
-		new_mask_active = target->mask_active;
 		apv_swap_into_target(target, saved);
 		put_mask(target, mask, mask_active);
 	} else {
@@ -1211,10 +1209,12 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 	}
 
 	gint64 first_inserted = g_array_index(inserted, gint64, 0);
-	/* The last step of this item the insertion left alone, for the reverse
-	 * mask cascade below.  The inserted records are already in the log, so
-	 * the predecessor of the first of them is exactly that. */
-	const gint64 unchanged_upto = nde_log_predecessor(item_id, first_inserted);
+	nde_trial *trial = nde_trial_new(item_id);
+	nde_trial_is_done(trial, inserted);
+	GPtrArray *old_pins = nde_history_snapshot(NULL);
+	const gboolean masks_ok = nde_trial_prepare(trial, err);
+	if (masks_ok)
+		nde_trial_commit(trial);
 
 	/* Replay the anchor and everything after it over the inserted work. */
 	nde_chain *chain = nde_chain_build(item_id);
@@ -1247,7 +1247,18 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 			inval_floor = nde_chain_invalidation_floor(chain, from, first_inserted);
 	}
 	nde_state *result = NULL;
-	if (k < 0) {
+	/* The mask that the inserted steps transformed was the present one: that
+	 * is right for a mask the history cannot make, if no later step changes
+	 * the geometry again. */
+	gboolean last_geometry = TRUE;
+	for (guint i = MAX(k, 0); i < chain->records->len; i++)
+		last_geometry = last_geometry && !nde_record_is_geometry_of(g_ptr_array_index(chain->records, i), item_id);
+	if (new_mask && (!masks_ok || !last_geometry ||
+	                 !nde_trial_offer_mask(trial, item_id, new_rx, new_ry, new_mask)))
+		free_mask(new_mask);
+	if (!masks_ok) {
+		/* said in @err */
+	} else if (k < 0) {
 		*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " is no longer part of this image's history"),
 		                       anchor_id);
 	} else if ((guint)k < chain->tail_start || !chain->tail_replayable) {
@@ -1261,8 +1272,6 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 		 * it, exactly as an AMEND on the same item does.  The display already
 		 * holds its true pixels again, and the cascade overwrites them with
 		 * the recomputed merge. */
-		if (new_mask)
-			free_mask(new_mask);
 		gui_iface.set_progress(0.f, _("Recomputing edit history..."));
 		nde_snapstore_invalidate_from(item_id, inval_floor);
 		clearfits(saved);
@@ -1271,7 +1280,11 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 		/* Joint records after the insertion read this item's changed prefix —
 		 * their other participants need recomputing too. */
 		GArray *jt = nde_edit_joint_targets(item_id, first_inserted, FALSE);
-		nde_cascade_from(item_id, unchanged_upto, jt, FALSE);
+		nde_cascade_from(item_id, trial, jt, FALSE);
+		nde_trial_free(trial);
+		nde_chain_free(chain);
+		if (old_pins)
+			g_ptr_array_unref(old_pins);
 		g_array_unref(jt);
 		g_array_unref(inserted);
 		nde_edit_finish(NULL, _("Insertion applied"));
@@ -1292,8 +1305,6 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 	nde_chain_free(chain);
 
 	if (!result) {
-		if (new_mask)
-			free_mask(new_mask);
 		if (saved) {
 			clearfits(saved);
 			free(saved);
@@ -1302,12 +1313,18 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 		/* The target already holds the true pixels; take the log back to
 		 * match them so the two never disagree. */
 		nde_history_drop_records(inserted);
+		nde_history_set_mask_pins(old_pins);
+		if (old_pins)
+			g_ptr_array_unref(old_pins);
+		nde_trial_free(trial);
 		g_array_unref(inserted);
 		undo_flush();
 		gui_iface.set_progress(PROGRESS_RESET, _("Insertion failed — nothing was changed"));
 		return FALSE;
 	}
 	g_array_unref(inserted);
+	if (old_pins)
+		g_ptr_array_unref(old_pins);
 
 	/* No log commit: the inserted records were written to the log as they ran,
 	 * so it already says what these pixels are. */
@@ -1315,28 +1332,18 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 		.item_id = item_id,
 		.target  = target,
 		.result  = result,
+		.trial   = trial,
 	};
-	if (new_mask && new_rx == result->pix->rx && new_ry == result->pix->ry) {
-		/* Off first, so that the commit does not report it as removed. */
-		put_mask(target, NULL, FALSE);
-	} else if (new_mask) {
-		free_mask(new_mask);
-		new_mask = NULL;
-	}
 	if (!nde_commit_replayed(&cc, NULL, NULL, err)) {
-		if (new_mask)
-			free_mask(new_mask);
+		nde_trial_free(trial);
 		gui_iface.set_progress(PROGRESS_RESET, _("Insertion failed — nothing was changed"));
 		return FALSE;
 	}
 
-	if (new_mask)
-		put_mask(target, new_mask, new_mask_active);
-
-	/* A mask built from these pixels read a prefix the inserted steps now sit
-	 * inside; joint records after the insertion read the changed prefix. */
+	/* Joint records after the insertion read the changed prefix. */
 	GArray *jt = nde_edit_joint_targets(item_id, first_inserted, FALSE);
-	nde_cascade_from(item_id, unchanged_upto, jt, FALSE);
+	nde_cascade_from(item_id, trial, jt, FALSE);
+	nde_trial_free(trial);
 	g_array_unref(jt);
 
 	nde_edit_finish(target, _("Edit history updated"));

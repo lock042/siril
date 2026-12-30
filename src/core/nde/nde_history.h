@@ -103,7 +103,21 @@ typedef struct nde_pin {
 	gint    item_id;   /* the item at the far end of this edge */
 	gint64  record_id; /* input: its state after this record, 0 = its baseline.
 	                    * output: unused. */
+	/* Of the pin of a mask (roles "mask", "mask0", ...) only.  The place above
+	 * does not say which content the mask had there: a geometry step of its
+	 * image transforms it and a script can replace it without a step of its
+	 * own.  @state names the content, see nde_mask_state_store(). */
+	guint64 state;     /* 0: written by a version that did not know it */
+	gint    origin;    /* nde_mask_origin */
+	gboolean unsure;   /* the stored mask may be that of a later step */
 } nde_pin;
+
+/* Whether the steps of the history give the content of a mask */
+typedef enum {
+	NDE_MASK_NOT_CHECKED,
+	NDE_MASK_DERIVED,    /* they do: it can be made again */
+	NDE_MASK_GIVEN,      /* they do not: the stored one is all there is */
+} nde_mask_origin;
 
 nde_pin *nde_pin_new(const char *role, gint item_id, gint64 record_id);
 void     nde_pin_free(nde_pin *pin);
@@ -216,6 +230,28 @@ GPtrArray *nde_pins_parse(const char *blob);
 /** Human-readable one-liner for the History and flis_history:
  *  "mask@3:7, base@1:baseline".  NULL when there are no pins. */
 gchar *nde_pins_to_string(GPtrArray *pins);
+
+/**
+ * From now on the calling thread, and only it, sees @log in place of the history:
+ * nde_history_snapshot() returns copies of it, so everything that replays and
+ * resolves works as if it were the history.  An edit calculates with the history
+ * that it is going to make this way (nde_trial.h).  NULL ends it; @log stays the
+ * caller's.
+ */
+void nde_history_overlay(GPtrArray *log);
+gboolean nde_history_is_overlaid(void);
+
+gboolean nde_pin_is_mask(const nde_pin *pin);
+
+/** Give the mask pins of @to the values of those of @from, a copy of it. */
+void nde_record_copy_mask_pins(const nde_record *from, nde_record *to);
+
+/** The same for the records of the history that @records are copies of. */
+void nde_history_set_mask_pins(const GPtrArray *records);
+
+/** Copies of the pins that name a stored mask (nde_mask_state_store), also those
+ *  of undone records. */
+GPtrArray *nde_history_mask_pins(void);
 
 /**
  * Record id of the last LIVE record that WRITES @item_id — one targeting it,
@@ -520,6 +556,7 @@ typedef struct {
 	const char *role;
 	gint        item_id;
 	gint64      record_id;   /* 0 = that item's baseline */
+	guint64     state;       /* of a mask: see nde_pin */
 } nde_pin_spec;
 
 /**

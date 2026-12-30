@@ -208,6 +208,49 @@ gboolean nde_record_deletable(const nde_record *rec) {
 	return TRUE;
 }
 
+gboolean nde_record_is_geometry_of(const nde_record *rec, gint item_id) {
+	if (!(nde_op_class_for(rec->op_id)->traits & NDE_OPT_GEOMETRIC))
+		return FALSE;
+	if (rec->scope == NDE_SCOPE_CANVAS && !is_current_image_flis())
+		return item_id == NDE_ITEM_IMAGE;
+	return (rec->scope == NDE_SCOPE_CANVAS || rec->scope == NDE_SCOPE_LAYER) &&
+	       nde_record_writes_item(rec, item_id);
+}
+
+gint nde_mask_host(const GPtrArray *log, gint mask_item) {
+	if (mask_item == NDE_ITEM_PLAIN_MASK)
+		return NDE_ITEM_IMAGE;
+	flis_layer_t *owner = NULL;
+	if (mask_item > 0 && flis_item_lookup(mask_item, &owner) != FLIS_ITEM_NONE && owner)
+		return owner->item_id;
+	/* The mask is no longer there: who used it knows */
+	gint source = 0;
+	for (guint i = 0; log && i < log->len; i++) {
+		const nde_record *rec = g_ptr_array_index(log, i);
+		if (rec->target_item_id == mask_item) {
+			const nde_pin *image = nde_record_input(rec, "image");
+			if (image && !source)
+				source = image->item_id;
+			continue;
+		}
+		if (!nde_record_input_by_item(rec, mask_item))
+			continue;
+		if (!nde_composite_is_op(rec->op_id))
+			return rec->target_item_id;
+		gint host = 0;
+		nde_composite_state *st = nde_composite_state_parse(rec->params);
+		for (guint k = 0; st && k < st->inputs->len; k++) {
+			const nde_composite_input *in = &g_array_index(st->inputs, nde_composite_input, k);
+			if (in->mask_item_id == mask_item)
+				host = in->item_id;
+		}
+		nde_composite_state_free(st);
+		if (host)
+			return host;
+	}
+	return source;
+}
+
 /* @exclude_record_id != 0 builds the TRIAL chain for a pending delete: the
  * excluded record is neither a member nor a blocker — a delete never needs
  * to replay the deleted step, only the survivors (so deleting the single
@@ -224,6 +267,10 @@ nde_chain *nde_chain_build_excluding(gint item_id, gint64 exclude_record_id) {
 	/* Barrier tracking (phase 4): tail_possible follows the LAST freeze
 	 * cause in document order — TRUE when it left a restart point. */
 	gboolean tail_possible = TRUE;
+	/* A geometry step of the image transforms its masks too, so it is also a
+	 * step of the mask, once there is one. */
+	gboolean of_mask = FALSE;
+	gint mask_host = 0;
 
 	for (guint i = 0; chain->snapshot && i < chain->snapshot->len; i++) {
 		nde_record *rec = g_ptr_array_index(chain->snapshot, i);
@@ -260,6 +307,10 @@ nde_chain *nde_chain_build_excluding(gint item_id, gint64 exclude_record_id) {
 			 * so it is a member of each of their chains — one record at one
 			 * log position, shared. */
 			member = nde_record_writes_item(rec, item_id);
+			if (of_mask && !member) {
+				member = mask_host && nde_record_is_geometry_of(rec, mask_host);
+				break;
+			}
 			/* Registration is a joint op that MOVES its participants as well
 			 * as warping them.  It is scope LAYER (its target is an anchor
 			 * participant, not the canvas), so the NDE_SCOPE_CANVAS branch
@@ -284,6 +335,8 @@ nde_chain *nde_chain_build_excluding(gint item_id, gint64 exclude_record_id) {
 				 * the mask's chain, once it exists
 				 * (nde_mask_chain_replay). */
 				member = item_id == NDE_ITEM_IMAGE || chain->records->len;
+			} else if (of_mask) {
+				member = mask_host && nde_record_is_geometry_of(rec, mask_host);
 			} else if (rec->target_item_id == item_id) {
 				/* Geometry on a layer moves it on the canvas as well as
 				 * changing its pixels, and each move is relative to where
@@ -370,6 +423,12 @@ nde_chain *nde_chain_build_excluding(gint item_id, gint64 exclude_record_id) {
 			}
 			g_ptr_array_add(chain->records, rec);
 			g_array_append_val(chain->member_flags, flags);
+			if (chain->records->len == 1 && is_flis) {
+				const op_descriptor *op = op_descriptor_by_id(rec->op_id);
+				of_mask = op && op->mask_hook;
+				if (of_mask)
+					mask_host = nde_mask_host(chain->snapshot, item_id);
+			}
 			if (flags)
 				chain->tail_start = chain->records->len;
 		}
@@ -430,7 +489,7 @@ nde_chain *nde_chain_build(gint item_id) {
  * document-wide records that only add a freeze reason (they make the chain
  * unreplayable whatever its baseline is, so they cannot cause a wrong
  * replay). */
-static gboolean record_is_pixel_step_of(const nde_record *rec, gint item_id,
+gboolean nde_record_is_pixel_step_of(const nde_record *rec, gint item_id,
                                         gboolean is_flis) {
 	if (nde_compositing_is_op(rec->op_id))
 		return FALSE;
@@ -470,7 +529,7 @@ gboolean nde_item_has_pixel_history(gint item_id) {
 	gboolean is_flis = is_current_image_flis();
 	gboolean found = FALSE;
 	for (guint i = 0; !found && live && i < live->len; i++)
-		found = record_is_pixel_step_of(g_ptr_array_index(live, i), item_id, is_flis);
+		found = nde_record_is_pixel_step_of(g_ptr_array_index(live, i), item_id, is_flis);
 	if (live)
 		g_ptr_array_unref(live);
 	return found;

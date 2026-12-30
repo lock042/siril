@@ -21,6 +21,7 @@
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_state.h"
+#include "core/nde/nde_trial.h"
 #include "core/siril.h"
 
 /* ---- nde_chain.c -------------------------------------------------------- */
@@ -28,6 +29,17 @@
 /* @exclude_record_id != 0 builds the TRIAL chain for a pending delete — see
  * the definition.  nde_chain_build() is the ordinary (0) case. */
 nde_chain *nde_chain_build_excluding(gint item_id, gint64 exclude_record_id);
+
+/* Would @rec be considered for the chain of @item_id, whether or not it can be
+ * replayed: see the definition. */
+gboolean nde_record_is_pixel_step_of(const nde_record *rec, gint item_id, gboolean is_flis);
+
+/* Does @rec change the geometry of @item_id's pixels, and so of its masks? */
+gboolean nde_record_is_geometry_of(const nde_record *rec, gint item_id);
+
+/* The image that the mask @mask_item belongs or belonged to, by the document
+ * and the history @log; 0 if nothing says it. */
+gint nde_mask_host(const GPtrArray *log, gint mask_item);
 
 /* First reason @rec's Tier-C script cannot be re-run (heap string), or NULL.
  * The one gate for scripts: the chain build asks it to classify the record, the
@@ -137,6 +149,7 @@ typedef struct {
 	fits      *target;     /* NULL when @retained */
 	nde_state *result;     /* consumed */
 	gboolean   retained;   /* nde_item_is_retained_input(@item_id) */
+	nde_trial *trial;      /* its masks are committed with it */
 } nde_commit_ctx;
 
 /* Commit a replayed value: pixels first, then the log, and put the pixels back
@@ -148,17 +161,13 @@ gboolean nde_commit_replayed(nde_commit_ctx *c,
 
 /* Everything derived from @item_id's pixels, rebuilt in dependency order.
  * Runs AFTER the pixel and log commits — see the definition. */
-void nde_cascade_from(gint item_id, gint64 unchanged_upto,
+void nde_cascade_from(gint item_id, nde_trial *t,
                       GArray *joint_targets, gboolean joint_reanchor);
 
 /* The participants a joint record at or after @from_record_id derives factors
  * for, collected BEFORE the log is touched. */
 GArray *nde_edit_joint_targets(gint item_id, gint64 from_record_id,
                                gboolean include_self);
-
-/* The record before @record_id among @item_id's own, or 0.  Measured before
- * the log is touched, because a delete removes the anchor. */
-gint64 nde_log_predecessor(gint item_id, gint64 record_id);
 
 /* ---- nde_preview.c ------------------------------------------------------ */
 

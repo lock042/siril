@@ -23,6 +23,7 @@
 #include <math.h>
 
 #include "algos/colors.h"        /* get_coeff_for_wb */
+#include "algos/geometry.h"      /* warp_masks */
 #include "algos/photometric_cc.h"    /* photometric_cc_image_hook (group L2) */
 #include "algos/statistics.h"
 #include "core/nde/nde_checkpoint.h"     /* baseline offsets (register L2 anchor) */
@@ -264,9 +265,8 @@ gboolean nde_joint_params_same_participants(const char *a, const char *b) {
 /* Geometry signature (the L1/L2 discriminator for flis.register)          */
 /* ======================================================================= */
 
-gchar *nde_joint_geometry_signature(gint item_id, gint64 before_record_id) {
+static gchar *geometry_signature_in(const GPtrArray *snap, gint item_id, gint64 before_record_id) {
 	GString *s = g_string_new(NULL);
-	GPtrArray *snap = nde_history_snapshot(NULL);
 	for (guint i = 0; snap && i < snap->len; i++) {
 		const nde_record *rec = g_ptr_array_index(snap, i);
 		/* Positional, not by id: after a committed reorder the ids are no
@@ -287,12 +287,18 @@ gchar *nde_joint_geometry_signature(gint item_id, gint64 before_record_id) {
 		g_string_append(s, rec->params ? rec->params : "");
 		g_string_append_c(s, '\x1e');
 	}
-	if (snap)
-		g_ptr_array_unref(snap);
 	if (!s->len)
 		return g_string_free(s, TRUE), g_strdup("");
 	gchar *sig = g_compute_checksum_for_string(G_CHECKSUM_SHA256, s->str, -1);
 	g_string_free(s, TRUE);
+	return sig;
+}
+
+gchar *nde_joint_geometry_signature(gint item_id, gint64 before_record_id) {
+	GPtrArray *snap = nde_history_snapshot(NULL);
+	gchar *sig = geometry_signature_in(snap, item_id, before_record_id);
+	if (snap)
+		g_ptr_array_unref(snap);
 	return sig;
 }
 
@@ -1006,10 +1012,10 @@ static void register_solution_put(gint64 record_id, guint64 generation, guint n,
  * shared reference frame, so a participant whose geometry moved invalidates
  * the whole solve, not just its own row of it. */
 static gboolean register_geometry_unchanged(const struct nde_record *rec,
-                                            const struct nde_joint_register_data *p) {
+                                            const struct nde_joint_register_data *p,
+                                            const GPtrArray *log) {
 	for (guint k = 0; k < p->n; k++) {
-		gchar *now = nde_joint_geometry_signature(p->parts[k].item_id,
-		                                          rec->record_id);
+		gchar *now = geometry_signature_in(log, p->parts[k].item_id, rec->record_id);
 		gboolean same = !g_strcmp0(now, p->parts[k].geom_sig ? p->parts[k].geom_sig : "");
 		g_free(now);
 		if (!same)
@@ -1124,6 +1130,37 @@ out:
 	return ok;
 }
 
+/* The transforms of all participants, for the history as it is; to g_free().
+ * @self are the pixels of @item_id before the record, NULL to make them. */
+static flis_reg_solution *register_solution(const struct nde_record *rec,
+                                            const struct nde_joint_register_data *p,
+                                            fits *self, gint item_id) {
+	guint64 generation = nde_history_generation();
+	flis_reg_solution *sol = register_solution_get(rec->record_id, generation, p->n);
+	if (!sol) {
+		sol = g_new0(flis_reg_solution, p->n);
+		register_solutions_from_record(p, sol);
+		/* The intent ladder.  L1 first because it is both cheaper AND more
+		 * faithful: re-solving when nothing moved would re-fit the stars and
+		 * shift every layer by a fraction of a pixel for no reason. */
+		GPtrArray *log = nde_history_snapshot(NULL);
+		const gboolean unchanged = register_geometry_unchanged(rec, p, log);
+		if (log)
+			g_ptr_array_unref(log);
+		if (!unchanged) {
+			flis_reg_solution *fresh = g_new0(flis_reg_solution, p->n);
+			if (register_resolve(rec, p, self, item_id, fresh)) {
+				g_free(sol);
+				sol = fresh;
+			} else {
+				g_free(fresh);   /* L3: the recorded transforms, warned about */
+			}
+		}
+		register_solution_put(rec->record_id, generation, p->n, sol);
+	}
+	return sol;
+}
+
 gboolean nde_joint_register_apply(const struct nde_record *rec, nde_state *state,
                                   gint item_id, gchar **err) {
 	g_return_val_if_fail(rec != NULL && err != NULL, FALSE);
@@ -1147,26 +1184,7 @@ gboolean nde_joint_register_apply(const struct nde_record *rec, nde_state *state
 		return FALSE;
 	}
 
-	guint64 generation = nde_history_generation();
-	flis_reg_solution *sol = register_solution_get(rec->record_id, generation, p->n);
-	if (!sol) {
-		sol = g_new0(flis_reg_solution, p->n);
-		register_solutions_from_record(p, sol);
-		/* The intent ladder.  L1 first because it is both cheaper AND more
-		 * faithful: re-solving when nothing moved would re-fit the stars and
-		 * shift every layer by a fraction of a pixel for no reason. */
-		if (!register_geometry_unchanged(rec, p)) {
-			flis_reg_solution *fresh = g_new0(flis_reg_solution, p->n);
-			if (register_resolve(rec, p, scratch, item_id, fresh)) {
-				g_free(sol);
-				sol = fresh;
-			} else {
-				g_free(fresh);   /* L3: the recorded transforms, warned about */
-			}
-		}
-		register_solution_put(rec->record_id, generation, p->n, sol);
-	}
-
+	flis_reg_solution *sol = register_solution(rec, p, scratch, item_id);
 	const flis_reg_solution *s = &sol[idx];
 	Homography H = { 0 };
 	H.h00 = s->H[0]; H.h01 = s->H[1]; H.h02 = s->H[2];
@@ -1194,6 +1212,59 @@ gboolean nde_joint_register_apply(const struct nde_record *rec, nde_state *state
 	g_free(sol);
 	nde_joint_register_data_free(p);
 	return TRUE;
+}
+
+gboolean nde_joint_register_apply_to_mask(const struct nde_record *rec, fits *holder,
+                                          gint item_id, gchar **err) {
+	struct nde_joint_register_data *p = register_deserialize(rec->params, rec->op_version);
+	gint idx = -1;
+	for (guint k = 0; p && k < p->n; k++)
+		if (p->parts[k].item_id == item_id)
+			idx = (gint)k;
+	if (idx >= 0) {
+		flis_reg_solution *sol = register_solution(rec, p, NULL, item_id);
+		const flis_reg_solution *s = &sol[idx];
+		Homography H = { 0 };
+		H.h00 = s->H[0]; H.h01 = s->H[1]; H.h02 = s->H[2];
+		H.h10 = s->H[3]; H.h11 = s->H[4]; H.h12 = s->H[5];
+		H.h20 = s->H[6]; H.h21 = s->H[7]; H.h22 = s->H[8];
+		const int rx = holder->rx, ry = holder->ry;
+		holder->rx = holder->naxes[0] = s->out_rx;
+		holder->ry = holder->naxes[1] = s->out_ry;
+		warp_masks(holder, NULL, rx, ry, H);
+		g_free(sol);
+	}
+	nde_joint_register_data_free(p);
+	if (idx < 0 || !holder->mask) {
+		*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s): the mask could not be warped"),
+		                       rec->record_id, rec->op_id);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+gboolean nde_joint_register_canvas_size(const struct nde_record *rec, gint *w, gint *h) {
+	const flis_layer_t *base = com.uniq && com.uniq->layers ? com.uniq->layers->data : NULL;
+	struct nde_joint_register_data *p = register_deserialize(rec->params, rec->op_version);
+	gboolean found = FALSE;
+	for (guint k = 0; base && p && k < p->n && !found; k++) {
+		if (p->parts[k].item_id != base->item_id)
+			continue;
+		flis_reg_solution *sol = register_solution(rec, p, NULL, base->item_id);
+		*w = sol[k].out_rx;
+		*h = sol[k].out_ry;
+		found = *w > 0 && *h > 0;
+		g_free(sol);
+	}
+	nde_joint_register_data_free(p);
+	return found;
+}
+
+gboolean nde_joint_register_is_as_recorded(const struct nde_record *rec, const GPtrArray *log) {
+	struct nde_joint_register_data *p = register_deserialize(rec->params, rec->op_version);
+	const gboolean same = p && register_geometry_unchanged(rec, p, log);
+	nde_joint_register_data_free(p);
+	return same;
 }
 
 /* ======================================================================= */

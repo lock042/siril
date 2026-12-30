@@ -55,6 +55,8 @@
 #include "core/nde/nde_state.h"
 #include "core/siril.h"
 
+struct nde_pin;     /* nde_history.h */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -178,9 +180,34 @@ void nde_checkpoint_output_drop(gint64 record_id);
  * These three wrap the choice so the convention lives in one place rather
  * than at every pin-resolving site.                                        */
 
-void       nde_checkpoint_store_at(const fits *f, gint item_id, gint64 record_id);
 nde_state *nde_checkpoint_get_at(gint item_id, gint64 record_id);
 gboolean   nde_checkpoint_exists_at(gint item_id, gint64 record_id);
+
+/* ---- stored masks -------------------------------------------------------
+ * The mask that an operation ran through, for its replay.  The place in the
+ * history of the mask does not say its content (see nde_pin), so the content
+ * has a number, a checksum, and the pin has this number.  An unchanged mask is
+ * stored once. */
+
+/** The number of the content of @mfit, a mask as mask_to_fits() gives it; 0 if
+ *  it has none. */
+guint64 nde_mask_state_of(const fits *mfit);
+
+/** Store @mfit, unless it is there; @record_id is the last record of the mask
+ *  @item_id.  Returns the number for the pin, also if there was no space. */
+guint64 nde_mask_state_store(const fits *mfit, gint item_id, gint64 record_id);
+
+/** The mask that a pin names, NULL (FALSE) if it is not there.  It is not given
+ *  out if it is not certain that it is the right one: nde_masks_settle(). */
+nde_state *nde_mask_state_get(const struct nde_pin *pin);
+gboolean   nde_mask_state_exists(const struct nde_pin *pin);
+
+/** Free the masks that no pin of the history names any more. */
+void nde_mask_states_collect(void);
+
+/** Between TRUE and FALSE nothing is freed that way: an edit stores masks before
+ *  the history names them. */
+void nde_mask_states_hold(gboolean hold);
 
 /* Plain → FLIS promote: move the baseline and every output checkpoint
  * tagged for @from_item onto @to_item (see flis_promote_from_gfit). */
