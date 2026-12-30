@@ -101,6 +101,7 @@ siril-1.5.0
 * Fixed siril-cli working on the whole layer when the selection was larger than the layer
 * Fixed the intensity profile, stars and background samples being at the wrong place with such a layer
 * Fixed layer registration with KOMBAT reading outside of layers smaller than the reference, and DFT requiring a square selection
+* Fixed layer registration failing with every method when a layer is a colour image: stars and patterns are looked for in its green channel
 * Fixed coordinates given to crop, fill, ffill and seqpsf being ignored when there was a selection
 * Fixed scripts continuing after layer and history commands failed, and flis_replay_check reporting success for a history that doesn't give the image
 * Fixed layer opacities that aren't numbers, layers without pixels and layers with two channels in damaged FLIS files

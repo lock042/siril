@@ -25,7 +25,8 @@
  * register_shift_dft, register_kombat, register_apply_reg, …) operates
  * on a `sequence`.  FLIS layer registration reuses that machinery by
  * building an internal sequence whose entries are the layer fits
- * pointers, computing the transforms, applying them (FRAMING_MAX so
+ * pointers (views of the green channel for colour layers, while the
+ * transforms are computed), computing the transforms, applying them (FRAMING_MAX so
  * each layer is resampled into its own bounding box), then writing
  * the per-layer offsets back to each layer's position_x/y on the
  * canvas.
@@ -57,6 +58,8 @@
 #include "core/siril.h"
 #include "core/siril_log.h"
 #include "core/undo.h"
+#include "io/fits_keywords.h"
+#include "io/image_format_fits.h"
 #include "io/image_format_flis.h"
 #include "io/sequence.h"
 #include "opencv/opencv.h"
@@ -274,6 +277,25 @@ static void flis_reg_warp_masks(flis_layer_t *lay, const Homography *Himg,
 		lay->lmask_item_id = 0;
 }
 
+/* Make @view a mono image of the green channel of @fit, without a copy of the
+ * pixels. */
+static void green_view(fits *fit, fits *view) {
+	copyfits(fit, view, CP_FORMAT, -1);
+	view->naxis = 2;
+	view->naxes[2] = 1;
+	view->maxi = -1.0;
+	clear_Bayer_information(view);
+	if (fit->type == DATA_FLOAT) {
+		view->fdata = fit->fpdata[GLAYER];
+		for (int i = 0; i < 3; i++)
+			view->fpdata[i] = view->fdata;
+	} else {
+		view->data = fit->pdata[GLAYER];
+		for (int i = 0; i < 3; i++)
+			view->pdata[i] = view->data;
+	}
+}
+
 /* Flatten a Homography into the row-major nine the record stores. */
 static void flis_reg_H_to_array(const Homography *H, double out[9]) {
 	out[0] = H->h00; out[1] = H->h01; out[2] = H->h02;
@@ -453,7 +475,29 @@ int flis_register_layers(flis_layer_t *ref_lay,
 	regargs.selection = area;
 	regargs.frame_pos = frame_pos;
 
+	/* The stars or the pattern are looked for in the green channel of colour
+	 * layers: until the transforms are known, the sequence has a view of it,
+	 * with pixels that belong to the layer. */
+	fits **views = g_new0(fits *, n_parts);
+	for (int k = 0; k < n_parts; k++) {
+		if (parts[k].lay->fit->naxes[2] == 3) {
+			views[k] = g_new0(fits, 1);
+			green_view(parts[k].lay->fit, views[k]);
+			internal_sequence_set(seq, parts[k].seq_idx, views[k]);
+		}
+	}
 	int ret = method(&regargs);
+	for (int k = 0; k < n_parts; k++) {
+		if (!views[k])
+			continue;
+		internal_sequence_set(seq, parts[k].seq_idx, parts[k].lay->fit);
+		seq->mixed_channels = TRUE;
+		views[k]->data = NULL;
+		views[k]->fdata = NULL;
+		clearfits(views[k]);
+		g_free(views[k]);
+	}
+	g_free(views);
 	regargs.frame_pos = NULL;
 	g_free(frame_pos);
 	if (ret) {
@@ -775,7 +819,9 @@ int flis_register_solve_at(fits **fits_in, const pointi *positions,
 	/* register_apply_reg resamples IN PLACE, and the pixels it would be
 	 * resampling are the caller's replay scratch — which the caller still
 	 * has to warp itself, with the transform this solve is here to produce.
-	 * So the sequence runs over copies and the originals are never touched. */
+	 * So the sequence runs over copies and the originals are never touched.
+	 * Of colour layers the green channel is enough: only the transforms and
+	 * the sizes are kept. */
 	fits **copies = g_new0(fits *, n);
 	sequence *seq = create_internal_sequence(n);
 	int retval = 1;
@@ -794,10 +840,14 @@ int flis_register_solve_at(fits **fits_in, const pointi *positions,
 	gboolean is_variable = FALSE;
 	for (int k = 0; k < n; k++) {
 		copies[k] = calloc(1, sizeof(fits));
-		if (!copies[k] || copyfits(fits_in[k], copies[k], CP_ALLOC | CP_COPYA | CP_FORMAT, -1)) {
+		if (!copies[k] || (fits_in[k]->naxes[2] == 3 ?
+				extract_fits(fits_in[k], copies[k], GLAYER, FALSE) :
+				copyfits(fits_in[k], copies[k], CP_ALLOC | CP_COPYA | CP_FORMAT, -1))) {
 			g_free(slot_of);
 			goto out_free;
 		}
+		if (fits_in[k]->naxes[2] == 3)
+			clear_Bayer_information(copies[k]);
 		seq->imgparam[slot_of[k]].rx = copies[k]->rx;
 		seq->imgparam[slot_of[k]].ry = copies[k]->ry;
 		if (copies[k]->rx != fits_in[ref_index]->rx ||

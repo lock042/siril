@@ -380,7 +380,7 @@ gpointer generic_sequence_worker(gpointer p) {
 			}
 		}
 		// checking nb layers consistency, not for partial image
-		if (read_image && !args->partial_image && (fit->naxes[2] != args->seq->nb_layers)) {
+		if (read_image && !args->partial_image && !args->seq->mixed_channels && (fit->naxes[2] != args->seq->nb_layers)) {
 			siril_log_error(_("Image #%d: number of layers (%d) is not consistent with sequence (%d), aborting\n"), input_idx + 1, fit->naxes[2], args->seq->nb_layers);
 			abort = 1;
 			release_frame(args, input_idx, fit, frame_shares_internal_buffer(args->seq, input_idx, fit));

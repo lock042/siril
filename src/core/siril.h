@@ -482,6 +482,7 @@ struct sequ {
 	unsigned int rx;	// first image width (or ref if set)
 	unsigned int ry;	// first image height (or ref if set)
 	gboolean is_variable;	// sequence has images of different sizes (imgparam->r[xy])
+	gboolean mixed_channels;	// internal sequence with mono and colour images, nb_layers is for regparam and stats only
 	gboolean is_drizzle; 	// sequence is a drizzle sequence, weights files are stored in ./drizzletmp
 	gboolean ext_ref;	// H matrices are absolute (relative to an external reference image)
 	gchar *ext_ref_path;	// path to the external reference image used for registration
