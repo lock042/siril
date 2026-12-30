@@ -867,6 +867,12 @@ static int write_thumbnail_hdu(fitsfile *fptr, GSList *layers,
     return 0;
 }
 
+/* As bytes: cfitsio cuts a string that is longer than its buffer, about 5700 characters */
+static void write_metadata(fitsfile *fptr, int row, const char *meta, int *status) {
+    if (meta && *meta)
+        fits_write_col(fptr, TBYTE, COL_METADATA, row, 1, strlen(meta), (void *)meta, status);
+}
+
 /*
  * Write the FLIS_META binary table HDU.
  *
@@ -941,12 +947,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             fits_write_col(fptr, TLOGICAL, COL_VISIBLE,     row, 1, 1, &vis,             &status);
             fits_write_col(fptr, TINT,     COL_POSITION_X,  row, 1, 1, &px,              &status);
             fits_write_col(fptr, TINT,     COL_POSITION_Y,  row, 1, 1, &py,              &status);
-            if (meta && meta[0]) {
-                fits_write_col(fptr, TSTRING, COL_METADATA, row, 1, 1, &meta,            &status);
-            } else {
-                const char *empty = "";
-                fits_write_col(fptr, TSTRING, COL_METADATA, row, 1, 1, &empty,           &status);
-            }
+            write_metadata(fptr, row, meta, &status);
             g_free(meta);
             g_free(name);
             {
@@ -969,7 +970,6 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
                            lay->layer_name ? lay->layer_name : "Layer");
             gchar *lname = flis_name_shortened(full, "");
             g_free(full);
-            const char *empty = "";
 
             fits_write_col(fptr, TINT,     COL_ITEM_ID,     row, 1, 1, &id,              &status);
             fits_write_col(fptr, TSTRING,  COL_ITEM_TYPE,   row, 1, 1, &(char*){FLIS_TYPE_LMASK}, &status);
@@ -984,7 +984,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             fits_write_col(fptr, TINT,     COL_POSITION_X,  row, 1, 1, &px,              &status);
             fits_write_col(fptr, TINT,     COL_POSITION_Y,  row, 1, 1, &py,              &status);
             const char *meta = kept ? g_hash_table_lookup(kept->mask_meta, GINT_TO_POINTER(id)) : NULL;
-            fits_write_col(fptr, TSTRING,  COL_METADATA,    row, 1, 1, meta ? &meta : &empty, &status);
+            write_metadata(fptr, row, meta, &status);
             {
                 gint gid = 0;
                 fits_write_col(fptr, TINT, COL_GROUP_ID, row, 1, 1, &gid, &status);
@@ -1006,7 +1006,6 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
                            lay->layer_name ? lay->layer_name : "Layer");
             gchar *mname = flis_name_shortened(full, "");
             g_free(full);
-            const char *empty = "";
 
             fits_write_col(fptr, TINT,     COL_ITEM_ID,     row, 1, 1, &id,              &status);
             fits_write_col(fptr, TSTRING,  COL_ITEM_TYPE,   row, 1, 1, &(char*){FLIS_TYPE_MASK}, &status);
@@ -1021,7 +1020,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             fits_write_col(fptr, TINT,     COL_POSITION_X,  row, 1, 1, &px,              &status);
             fits_write_col(fptr, TINT,     COL_POSITION_Y,  row, 1, 1, &py,              &status);
             const char *meta = kept ? g_hash_table_lookup(kept->mask_meta, GINT_TO_POINTER(id)) : NULL;
-            fits_write_col(fptr, TSTRING,  COL_METADATA,    row, 1, 1, meta ? &meta : &empty, &status);
+            write_metadata(fptr, row, meta, &status);
             {
                 gint gid = 0;
                 fits_write_col(fptr, TINT, COL_GROUP_ID, row, 1, 1, &gid, &status);
@@ -1069,12 +1068,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             fits_write_col(fptr, TLOGICAL, COL_VISIBLE,     row, 1, 1, &vis,                       &status);
             fits_write_col(fptr, TINT,     COL_POSITION_X,  row, 1, 1, &zero,                      &status);
             fits_write_col(fptr, TINT,     COL_POSITION_Y,  row, 1, 1, &zero,                      &status);
-            if (meta && meta[0]) {
-                fits_write_col(fptr, TSTRING, COL_METADATA, row, 1, 1, &meta,                      &status);
-            } else {
-                const char *empty = "";
-                fits_write_col(fptr, TSTRING, COL_METADATA, row, 1, 1, &empty,                     &status);
-            }
+            write_metadata(fptr, row, meta, &status);
             fits_write_col(fptr, TINT,     COL_GROUP_ID,    row, 1, 1, &zero,                      &status);
             g_free(meta);
             g_free(name);
@@ -1103,7 +1097,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
         fits_write_col(fptr, TLOGICAL, COL_VISIBLE,     row, 1, 1, &vis,            &status);
         fits_write_col(fptr, TINT,     COL_POSITION_X,  row, 1, 1, &r->position_x,  &status);
         fits_write_col(fptr, TINT,     COL_POSITION_Y,  row, 1, 1, &r->position_y,  &status);
-        fits_write_col(fptr, TSTRING,  COL_METADATA,    row, 1, 1, &meta,           &status);
+        write_metadata(fptr, row, meta, &status);
         fits_write_col(fptr, TINT,     COL_GROUP_ID,    row, 1, 1, &r->group_id,    &status);
         if (status) { report_fits_error(status); return 1; }
     }
@@ -1338,7 +1332,7 @@ static void meta_read_string(fitsfile *fptr, int col, long row,
     }
 }
 
-static flis_meta_row_t *read_flis_meta(fitsfile *fptr, long *nrows_out) {
+static flis_meta_row_t *read_flis_meta(fitsfile *fptr, long *nrows_out, struct flis_kept *kept) {
     int status = 0;
     long nrows = 0;
     fits_get_num_rows(fptr, &nrows, &status);
@@ -1423,6 +1417,7 @@ static flis_meta_row_t *read_flis_meta(fitsfile *fptr, long *nrows_out) {
                 siril_log_warning(_("FLIS: metadata cell of %ld bytes exceeds the "
                                     "%ld byte limit — ignored\n"),
                                   vl_repeat, FLIS_META_MAX_METADATA);
+                kept_note_lost(kept, "METADATA");
                 vl_repeat = 0;
             }
             row->metadata = g_try_malloc(vl_repeat + 1);
@@ -1432,9 +1427,10 @@ static flis_meta_row_t *read_flis_meta(fitsfile *fptr, long *nrows_out) {
             } else {
                 row->metadata[0] = '\0';
                 if (vl_repeat > 0) {
-                    char *strptr = row->metadata;
-                    fits_read_col(fptr, TSTRING, c_metadata, r, 1, 1, &anull, &strptr, &anynul, &status);
-                    row->metadata[vl_repeat] = '\0'; /* guarantee NUL termination */
+                    /* As bytes: cfitsio writes a long string beyond its own buffer */
+                    fits_read_col(fptr, TBYTE, c_metadata, r, 1, vl_repeat, NULL, row->metadata, &anynul, &status);
+                    row->metadata[status ? 0 : vl_repeat] = '\0';
+                    g_strchomp(row->metadata);
                 }
             }
         }
@@ -3937,13 +3933,13 @@ int load_flis(const gchar *filename) {
      * Read the FLIS_META table
      * ---------------------------------------------------------------- */
     long nrows = 0;
-    flis_meta_row_t *meta_rows = read_flis_meta(fptr, &nrows);
+    struct flis_kept *kept = kept_new();
+    flis_meta_row_t *meta_rows = read_flis_meta(fptr, &nrows, kept);
     if (!meta_rows) {
+        kept_free(kept);
         fits_close_file(fptr, &status);
         return 1;
     }
-
-    struct flis_kept *kept = kept_new();
 
     /* NDE provenance table (nde sketch §14.3): located by EXTNAME scan, like
      * FLIS_META itself.  Unknown OP_IDs load fine; a declared-but-missing
