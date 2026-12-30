@@ -41,14 +41,17 @@ fits *gfit;
 #include "tests/command_session.h"
 #include "tests/session_state.h"
 
-static void setup(void) {
-	session_begin(FALSE);
-	write_start_image("a.fit", 0, 1);
-	write_start_image("b.fit", 1, 1);
+static void open_layers(void) {
 	DO("load a.fit");
 	DO("flis_promote -name=A");
 	DO("flis_addlayer b.fit -name=B");
 	DO("flis_active_layer A");
+}
+static void setup(void) {
+	session_begin(FALSE);
+	write_start_image("a.fit", 0, 1);
+	write_start_image("b.fit", 1, 1);
+	open_layers();
 }
 static void setup_plain(void) {
 	session_begin(FALSE);
@@ -189,15 +192,26 @@ static void run(void (*start)(void), gboolean locked, gboolean attempt, gchar **
 	*undone = d;
 }
 
-static void same_as_without_attempt(void (*start)(void), gboolean locked) {
+/* anew: makes the document again for the second run, where an operation done again after an
+ * undo gives another number: a mask is a new item then, with or without an attempt */
+static void same_as_without_attempt_in(void (*anew)(void), void (*start)(void), gboolean locked) {
 	gchar *before = document_text(), *done, *undone, *done2, *undone2;
 	run(start, locked, FALSE, &done, &undone);
 	cr_assert_str_neq(done, before, "setup: the operation does nothing");
 	cr_assert_str_eq(undone, before, "setup: the undo does not give the document from before");
+	if (anew) {
+		anew();
+		gchar *again = document_text();
+		cr_assert_str_eq(again, before, "setup: not the same document");
+		g_free(again);
+	}
 	run(start, locked, TRUE, &done2, &undone2);
 	cr_expect_str_eq(done2, done, "with the attempt to select B the operation on A gives:\n%s\ninstead of:\n%s", done2, done);
 	cr_expect_str_eq(undone2, before, "undo gives:\n%s\ninstead of:\n%s", undone2, before);
 	g_free(before); g_free(done); g_free(undone); g_free(done2); g_free(undone2);
+}
+static void same_as_without_attempt(void (*start)(void), gboolean locked) {
+	same_as_without_attempt_in(NULL, start, locked);
 }
 
 /* A3 */
@@ -207,7 +221,7 @@ Test(operation_target, before_the_worker_crop) { same_as_without_attempt(start_c
 Test(operation_target, before_the_copy) { same_as_without_attempt(start_fmul_before_copy, TRUE); }
 Test(operation_target, before_the_copy_crop) { same_as_without_attempt(start_crop_before_copy, TRUE); }
 /* A6 */
-Test(operation_target, mask_operation) { same_as_without_attempt(start_mask_before_worker, FALSE); }
+Test(operation_target, mask_operation) { same_as_without_attempt_in(open_layers, start_mask_before_worker, FALSE); }
 /* A1; where the mask is 0 the pixels stay, calculated here too */
 Test(operation_target, blend_with_the_mask) {
 	make_mask();
