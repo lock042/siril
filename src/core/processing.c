@@ -2337,7 +2337,8 @@ the_end:;
 	gboolean append_history_fallback =
 	    !retval && !(undo_state && orig) && !arg_skip_undo && arg_update_gfit;
 	if (append_history_fallback && !becomes_step) {
-		hook_fit->history = g_slist_append(hook_fit->history, g_strdup(history));
+		if (!in_script_step)     /* the step has the card then */
+			hook_fit->history = g_slist_append(hook_fit->history, g_strdup(history));
 		update_fits_header(hook_fit);
 	}
 
@@ -2629,6 +2630,7 @@ the_end:;
 			.op          = op,
 			.user        = args->user,
 			.summary     = nde_summary,
+			.cards       = history,
 			.tier        = NDE_DERIVE,
 			.scope       = NDE_DERIVE,
 			.target_item = job_item_id,
@@ -2663,6 +2665,8 @@ the_end:;
 		}
 	}
 
+	if (in_script_step && !retval && !args->skip_generic_undo)
+		nde_script_add_card(NULL, history);
 	if (!retval && args->record_hook)
 		args->record_hook(args);
 	if (retval)
@@ -3125,7 +3129,6 @@ gpointer generic_mask_worker(gpointer p) {
 		// Generate the message for HISTORY
 		history = args->log_hook ? args->log_hook(args->user, DETAILED) : g_strdup(args->description);
 		siril_log_message("%s\n", history);
-		g_free(history);
 
 		if (verbose) {
 			siril_log_info(_("%s succeeded.\n"), args->description);
@@ -3220,6 +3223,7 @@ the_end:
 	} else if (!retval && args->op && in_script_step) {
 		/* the comparison of the pixels does not see it */
 		nde_script_step_note_mask();
+		nde_script_add_card(NULL, history);
 	} else if (!retval && args->op) {
 		/* The image the op saw, captured BEFORE the ids below, because a
 		 * mask-creation op reads the layer's pixels to build the mask:
@@ -3306,6 +3310,7 @@ the_end:
 				.op          = args->op,
 				.params      = params,   /* ownership transferred */
 				.summary     = summary,
+				.cards       = history,
 				.tier        = args->op->serialize ? NDE_TIER_A : NDE_TIER_B,
 				.scope       = NDE_SCOPE_LAYER,   /* the mask IS the item */
 				.target_item = mask_item,
@@ -3330,6 +3335,7 @@ the_end:
 		}
 	}
 
+	g_free(history);
 	if (takes_preview_out)
 		gui_iface.preview_op_end(!retval);
 
@@ -3513,9 +3519,11 @@ gpointer generic_layer_worker(gpointer p) {
 		 * opaque rather than carrying misleading, unreplayable params. */
 		gchar *summary = args->log_hook ?
 				args->log_hook(args->user, SUMMARY) : g_strdup(args->description);
+		gchar *card = args->log_hook ? args->log_hook(args->user, DETAILED) : NULL;
 		nde_capture_req req = {
 			.op          = op,
 			.summary     = summary,
+			.cards       = card,
 			/* NDE_TIER_B, not NDE_DERIVE: the descriptor's serializer must
 			 * not be used here, for the reason above. */
 			.tier        = NDE_TIER_B,
@@ -3525,6 +3533,7 @@ gpointer generic_layer_worker(gpointer p) {
 		};
 		nde_rec_id = nde_capture(&req);
 		g_free(summary);
+		g_free(card);
 		/* icc_convert_flis_layer_hook saved a multi-layer undo entry (gated on
 		 * com.script — verified); couple it so undo/redo moves live_count.
 		 * Same com.script guard the undo save used. */

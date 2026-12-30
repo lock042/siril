@@ -326,6 +326,7 @@ static void expect_none(int channel, const char *when) {
 }
 
 Test(script_pixels, control_statistics) {
+	com.headless = TRUE;	/* waits for the operation */
 	for (int kind = PLAIN; kind <= LAYERED; kind++) {
 		open_image(kind);
 		for (int c = 0; c < 3; c++)

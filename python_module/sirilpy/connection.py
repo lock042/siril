@@ -5143,8 +5143,9 @@ class SirilInterface:
         Undoes the last operation, if there is an undo history available.
 
         Raises:
-            SirilError: if it is refused, because an operation is running or a
-            step of the edit history is being edited.
+            SirilError: if it is refused, because an operation is running,
+            another script holds the image_lock() or a step of the edit
+            history is being edited.
         """
 
         try:
@@ -5160,8 +5161,9 @@ class SirilInterface:
         an undone operation available to be redone.
 
         Raises:
-            SirilError: if it is refused, because an operation is running or a
-            step of the edit history is being edited.
+            SirilError: if it is refused, because an operation is running,
+            another script holds the image_lock() or a step of the edit
+            history is being edited.
         """
 
         try:

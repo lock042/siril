@@ -154,7 +154,7 @@ static void setup(void) {
 	initialize_default_settings();
 	g_free(com.pref.swap_dir);
 	com.pref.swap_dir = g_strdup(dir);
-	com.headless = TRUE;
+	com.headless = FALSE;
 	com.max_thread = 2;
 	com.pref.nde_cache_mb = 256;
 	free(com.uniq);

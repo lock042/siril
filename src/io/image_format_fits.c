@@ -2245,6 +2245,24 @@ gchar *set_right_extension(const char *name) {
 	return filename;
 }
 
+/* cfitsio does not always say that the last blocks, which are written when the file is
+ * closed, could not be written */
+int siril_fits_close_written(fitsfile *fptr, const char *path) {
+	int status = 0, close_status = 0, nb_hdus = 0;
+	LONGLONG header, data, end = 0;
+	GStatBuf st;
+	fits_flush_file(fptr, &status);
+	fits_get_num_hdus(fptr, &nb_hdus, &status);
+	fits_movabs_hdu(fptr, nb_hdus, NULL, &status);
+	fits_get_hduaddrll(fptr, &header, &data, &end, &status);
+	fits_close_file(fptr, &close_status);
+	if (!status)
+		status = close_status;
+	if (!status && (g_stat(path, &st) || st.st_size < end))
+		status = WRITE_ERROR;
+	return status;
+}
+
 /* closes and deletes the file being written after an error in savefits() */
 static void abort_savefits(fits *f, gchar *written_file, gchar *filename) {
 	int status = 0;
@@ -2327,10 +2345,9 @@ int savefits(const char *name, fits *f) {
 		}
 	}
 
-	status = 0;
-	fits_close_file(f->fptr, &status);
+	status = siril_fits_close_written(f->fptr, written_file);
 	f->fptr = NULL;
-	if (status) {	// the last blocks are only written there
+	if (status) {
 		report_fits_error(status);
 		abort_savefits(f, written_file, filename);
 		return 1;

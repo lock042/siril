@@ -483,9 +483,13 @@ point closest_point_on_line(point in, point p1, point p2) {
 
 /* apply_limits moved to core/utils.c */
 
+gboolean values_are_in_range(fits *fit, double *minval, double *maxval) {
+	return fit->type == DATA_USHORT || quick_minmax(fit, minval, maxval) || (*maxval <= 1.0 && *minval >= 0.0);
+}
+
 OverrangeResponse value_check(fits *fit) {
 	double maxval, minval;
-	if (fit->type == DATA_USHORT || quick_minmax(fit, &minval, &maxval) || (maxval <= 1.0 && minval >= 0.0))
+	if (values_are_in_range(fit, &minval, &maxval))
 		return RESPONSE_CANCEL;
 	OverrangeResponse result;
 	if (maxval > 10) {

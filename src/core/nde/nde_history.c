@@ -37,6 +37,7 @@
 #include "core/nde/nde_replay.h"    /* nde_item_is_retained_input() */
 #include "core/nde/nde_snapstore.h"
 #include "core/op_descriptor.h"
+#include "core/pixel_hash.h"
 #include "core/processing_thread.h"   /* processing_is_reserved_for_replay() */
 #include "core/proto.h"               /* stat_file() */
 #include "core/siril.h"
@@ -75,6 +76,7 @@ static GPtrArray *copy_records(const GPtrArray *records, guint n) {
 nde_record *nde_record_new(void) {
 	nde_record *rec = g_new0(nde_record, 1);
 	rec->target_item_id = -1;
+	rec->cards_before = G_MAXUINT;
 	return rec;
 }
 
@@ -193,6 +195,7 @@ nde_record *nde_record_copy(const nde_record *rec) {
 	copy->op_id     = g_strdup(rec->op_id);
 	copy->params    = g_strdup(rec->params);
 	copy->summary   = g_strdup(rec->summary);
+	copy->cards     = g_strdup(rec->cards);
 	copy->timestamp = g_strdup(rec->timestamp);
 	copy->impl      = g_strdup(rec->impl);
 	copy->mask_ref  = g_strdup(rec->mask_ref);
@@ -251,6 +254,7 @@ void nde_record_free(nde_record *rec) {
 	g_free(rec->op_id);
 	g_free(rec->params);
 	g_free(rec->summary);
+	g_free(rec->cards);
 	g_free(rec->timestamp);
 	g_free(rec->impl);
 	g_free(rec->mask_ref);
@@ -1151,7 +1155,7 @@ guint nde_history_drop_mask_input(gint64 record_id, gint mask_item_id) {
 }
 
 static gboolean amend_commit(gint64 record_id, const gchar *new_params,
-                             gchar *new_summary, GPtrArray *new_pins,
+                             gchar *new_summary, gchar *new_cards, GPtrArray *new_pins,
                              GPtrArray *new_outputs, gchar **err) {
 	/* Strings prepared before locking (§6a discipline).  @new_pins and
 	 * @new_outputs (owned by this function, NULL = keep) replace the record's
@@ -1182,6 +1186,9 @@ static gboolean amend_commit(gint64 record_id, const gchar *new_params,
 				rec->summary = new_summary;   /* ownership transferred */
 				new_summary = NULL;
 			}
+			/* those of the commands of a script have the old values */
+			g_free(rec->cards);
+			rec->cards = g_steal_pointer(&new_cards);
 			if (new_pins) {
 				if (rec->inputs)
 					g_ptr_array_unref(rec->inputs);
@@ -1209,6 +1216,7 @@ static gboolean amend_commit(gint64 record_id, const gchar *new_params,
 		g_free(ts);
 		g_free(impl);
 		g_free(new_summary);
+		g_free(new_cards);
 		return FALSE;
 	}
 	nde_history_notify_panel();
@@ -1258,7 +1266,7 @@ gboolean nde_history_amend(gint64 record_id, const gchar *new_params, gchar **er
 		                                        new_params, err);
 		g_free(op_id);
 		g_free(old_params);
-		return ok ? amend_commit(record_id, new_params, NULL, NULL, NULL, err)
+		return ok ? amend_commit(record_id, new_params, NULL, NULL, NULL, NULL, err)
 		          : FALSE;
 	}
 	gpointer trial = op->deserialize(new_params, op_version);
@@ -1319,6 +1327,7 @@ gboolean nde_history_amend(gint64 record_id, const gchar *new_params, gchar **er
 	 * param-independent description that does not go stale, so leave theirs
 	 * untouched (new_summary == NULL). */
 	gchar *new_summary = op->log_hook ? op->log_hook(trial, SUMMARY) : NULL;
+	gchar *new_cards = op->log_hook && !nde_joint_is_op(op_id) ? op->log_hook(trial, DETAILED) : NULL;
 	/* destructor-first convention */
 	void (*destroy)(void *) = *(void (**)(void *))trial;
 	if (destroy)
@@ -1327,7 +1336,7 @@ gboolean nde_history_amend(gint64 record_id, const gchar *new_params, gchar **er
 		free(trial);
 	g_free(op_id);
 
-	return amend_commit(record_id, new_params, new_summary, new_pins,
+	return amend_commit(record_id, new_params, new_summary, new_cards, new_pins,
 	                    new_outputs, err);
 }
 
@@ -1641,9 +1650,40 @@ gint nde_capture_target_item(void) {
 	return lay ? lay->item_id : -1;
 }
 
+/* Whether anything but the origin of the image is in its history */
+static gboolean history_has_begun(void) {
+	gboolean begun = FALSE;
+	g_mutex_lock(&nde_mutex);
+	const nde_history *h = com.uniq ? com.uniq->nde_history : NULL;
+	for (guint i = 0; h && !begun && i < h->records->len; i++)
+		begun = g_strcmp0(((const nde_record *)g_ptr_array_index(h->records, i))->op_id, NDE_OP_IMAGE_ORIGIN) != 0;
+	g_mutex_unlock(&nde_mutex);
+	return begun;
+}
+
+gboolean nde_history_is_kept(void) {
+	return !com.headless || is_current_image_flis() || (gfit && gfit->mask)
+		|| nde_script_step_is_open() || history_has_begun();
+}
+
+fits *nde_image_with_cards(void) {
+	if (!com.uniq)
+		return NULL;
+	return is_current_image_flis() ? ((flis_layer_t *)com.uniq->layers->data)->fit : gfit;
+}
+
+guint nde_image_cards_count(void) {
+	const fits *fit = nde_image_with_cards();
+	return fit ? g_slist_length(fit->history) : 0;
+}
+
 gint64 nde_capture(const nde_capture_req *req) {
 	g_return_val_if_fail(req != NULL, 0);
 	const op_descriptor *op = req->op;
+	if (!nde_history_is_kept() && g_strcmp0(req->op_id, NDE_OP_IMAGE_ORIGIN)) {
+		g_free(req->params);
+		return 0;
+	}
 	const gint target = req->target_item != NDE_TARGET_AUTO ? req->target_item
 	                                                       : nde_capture_target_item();
 	/* The step of a script comes before this one.  The properties of the layers
@@ -1666,6 +1706,12 @@ gint64 nde_capture(const nde_capture_req *req) {
 	                : ((op && (op->flags & OP_GEOMETRY_CHANGING))
 	                   ? NDE_SCOPE_CANVAS : NDE_SCOPE_LAYER);
 	rec->target_item_id = target;
+	/* The summary of an operation on several layers names them */
+	if (req->cards)
+		rec->cards = g_strdup(req->cards);
+	else if (op && op->log_hook && req->user && !nde_joint_is_op(op->id))
+		rec->cards = op->log_hook((gpointer)req->user, DETAILED);
+	rec->cards_before = nde_image_cards_count();
 
 	for (guint i = 0; i < req->n_pins; i++) {
 		nde_record_add_input(rec, req->pins[i].role, req->pins[i].item_id,
@@ -2042,32 +2088,43 @@ gchar *nde_file_sha256(const char *path, gint64 *size_out) {
 	return hex;
 }
 
-static gboolean file_matches(const char *path, GHashTable *kv, const char *sha_key, const char *size_key) {
-	gint64 size = 0, expect_size = 0;
-	gchar *sha = nde_file_sha256(path, &size);
-	if (!sha)
+/* The parameters that name a file: the operand of a step, and a colour profile
+ * that is too large to be in the step itself.  Steps of older versions have the
+ * SHA-256 of an operand, not its XXH64. */
+static const struct {
+	const char *key, *prefix, *sha_key, *xxh_key, *size_key;
+} file_params[] = {
+	{ "operand_path",   "",      "operand_sha256", "operand_xxh64", "operand_size" },
+	{ "profile_source", "file:", "profile_sha256", NULL,            NULL },
+};
+
+/* Whether @path is the file of parameter @f as it was recorded */
+static gboolean file_matches(const char *path, GHashTable *kv, guint f) {
+	GStatBuf st;
+	gint64 size = 0;
+	if (g_stat(path, &st))
 		return FALSE;
-	const char *expect_sha = nde_kv_get_str(kv, sha_key);
-	if (size_key)
-		nde_kv_get_int(kv, size_key, &expect_size);
-	gboolean ok = (!size_key || size == expect_size) &&
-			(!expect_sha || !*expect_sha || !g_ascii_strcasecmp(sha, expect_sha));
-	g_free(sha);
+	/* the file is read only if it has the right size */
+	if (file_params[f].size_key) {
+		nde_kv_get_int(kv, file_params[f].size_key, &size);
+		if (st.st_size != size)
+			return FALSE;
+	}
+	const char *xxh = file_params[f].xxh_key ? nde_kv_get_str(kv, file_params[f].xxh_key) : NULL;
+	const char *sha = nde_kv_get_str(kv, file_params[f].sha_key);
+	if (xxh && *xxh) {
+		guint64 value;
+		return siril_xxh64_file(path, &value) && value == g_ascii_strtoull(xxh, NULL, 16);
+	}
+	gchar *is = nde_file_sha256(path, NULL);
+	const gboolean ok = is && (!sha || !*sha || !g_ascii_strcasecmp(is, sha));
+	g_free(is);
 	return ok;
 }
 
 static gboolean operand_matches(const char *path, GHashTable *kv) {
-	return file_matches(path, kv, "operand_sha256", "operand_size");
+	return file_matches(path, kv, 0);
 }
-
-/* The parameters that name a file: the operand of a step, and a colour profile
- * that is too large to be in the step itself */
-static const struct {
-	const char *key, *prefix, *sha_key, *size_key;
-} file_params[] = {
-	{ "operand_path",   "",      "operand_sha256", "operand_size" },
-	{ "profile_source", "file:", "profile_sha256", NULL },
-};
 
 /* The file that parameter @f of @kv names, or NULL */
 static const char *file_param(GHashTable *kv, guint f) {
@@ -2125,7 +2182,7 @@ gchar *nde_operand_to_file(const char *params, const char *flis) {
 		gchar *name = g_path_get_basename(path), *beside = g_build_filename(dir, name, NULL);
 		/* or it was moved together with the image since it was recorded */
 		if (same_folder(dir, of) || (!g_file_test(path, G_FILE_TEST_EXISTS) &&
-				file_matches(beside, kv, file_params[f].sha_key, file_params[f].size_key)))
+				file_matches(beside, kv, f)))
 			out = params_with_file(out, f, name);
 		g_free(beside);
 		g_free(name);
@@ -2195,12 +2252,13 @@ void nde_kv_add_operand(GString *kv, const char *path) {
 	gchar *full = path && *path ? g_canonicalize_filename(path, NULL) : g_strdup("");
 	nde_kv_add_str(kv, "operand_path", full);
 	g_free(full);
-	gint64 size = 0;
-	gchar *sha = nde_file_sha256(path, &size);
-	if (sha) {
-		nde_kv_add_str(kv, "operand_sha256", sha);
-		nde_kv_add_int(kv, "operand_size", size);
-		g_free(sha);
+	GStatBuf st;
+	guint64 value;
+	if (path && *path && !g_stat(path, &st) && siril_xxh64_file(path, &value)) {
+		gchar *hex = g_strdup_printf("%016" G_GINT64_MODIFIER "x", value);
+		nde_kv_add_str(kv, "operand_xxh64", hex);
+		nde_kv_add_int(kv, "operand_size", st.st_size);
+		g_free(hex);
 	}
 	free(real);
 }

@@ -82,6 +82,8 @@ static struct {
 	historic *start;           /* the image before it, stored before it is changed */
 	gboolean goes_back;        /* it began earlier than now, with a part that had ended */
 } step;
+static GPtrArray *step_cards;      /* HISTORY cards of the open step; scripts_mutex */
+static gboolean step_is_named;     /* the last one tells of what the script did itself */
 static gint64 last_number;
 static gint step_is_open;          /* to look without the mutex */
 static gint mask_noted;            /* the script of the open step changed a mask */
@@ -150,6 +152,58 @@ static gboolean undo_allows_one_step(const struct past_step *past, gint64 number
 			&& (!undo_has_script_step(past->number, FALSE) || undo_has_script_step(past->number, TRUE));
 }
 
+/* scripts_mutex held; owns @cards */
+static void set_cards(gchar *cards) {
+	if (step_cards)
+		g_ptr_array_set_size(step_cards, 0);
+	else
+		step_cards = g_ptr_array_new_with_free_func(g_free);
+	step_is_named = FALSE;
+	if (cards)
+		g_ptr_array_add(step_cards, cards);
+}
+
+/* scripts_mutex held */
+static gchar *get_cards(void) {
+	if (!step_cards || !step_cards->len)
+		return NULL;
+	GString *s = g_string_new(step_cards->pdata[0]);
+	for (guint i = 1; i < step_cards->len; i++)
+		g_string_append_printf(s, "\n%s", (gchar *)step_cards->pdata[i]);
+	return g_string_free(s, FALSE);
+}
+
+static void void_cards(void) {
+	g_mutex_lock(&scripts_mutex);
+	set_cards(NULL);
+	g_mutex_unlock(&scripts_mutex);
+}
+
+static void add_card_before(const char *card) {
+	g_mutex_lock(&scripts_mutex);
+	if (!step_cards)
+		set_cards(NULL);
+	g_ptr_array_insert(step_cards, 0, g_strdup(card));
+	g_mutex_unlock(&scripts_mutex);
+}
+
+/* NULL if the image got a card after this step, or all layers were changed, which would
+ * be before it then */
+static nde_record *last_step_of_image(gint64 record_id) {
+	nde_record *rec = NULL;
+	GPtrArray *a = nde_history_snapshot(NULL);
+	for (guint i = 0; a && i < a->len; i++) {
+		const nde_record *r = g_ptr_array_index(a, i);
+		if (r->record_id == record_id && r->cards_before == nde_image_cards_count())
+			rec = nde_record_copy(r);
+		else if (rec && r->target_item_id < 0)
+			g_clear_pointer(&rec, nde_record_free);
+	}
+	if (a)
+		g_ptr_array_unref(a);
+	return rec;
+}
+
 static gboolean is_last_step(const struct past_step *past, const struct before *b) {
 	return past->before.document == b->document
 			&& nde_history_last_record_for_item(b->item_id) == past->record_id
@@ -164,15 +218,18 @@ static gboolean take_past_step(struct script *script, struct before *b, gint64 *
 	if (!past)
 		return FALSE;
 	gchar *err = NULL;
-	const gboolean taken = is_last_step(past, b) && undo_allows_one_step(past, *number)
-			&& nde_history_delete(past->record_id, &err);
+	nde_record *rec = is_last_step(past, b) && undo_allows_one_step(past, *number) ?
+			last_step_of_image(past->record_id) : NULL;
+	const gboolean taken = rec && nde_history_delete(past->record_id, &err);
 	if (taken) {
+		add_card_before(rec->cards ? rec->cards : rec->summary);
 		const gboolean mask_changed = b->mask_changed || past->before.mask_changed;
 		*b = past->before;
 		b->mask_changed = mask_changed;
 		*number = past->number;
 	}
 	g_free(err);
+	nde_record_free(rec);
 	script->past = g_slist_remove(script->past, past);
 	g_free(past);
 	return taken;
@@ -192,8 +249,12 @@ static gint64 record_step(struct script *script, const struct before *before, co
 		                  summary);
 		told = FALSE;
 	}
+	gint64 record;
+	g_mutex_lock(&scripts_mutex);
+	gchar *cards = get_cards();
+	g_mutex_unlock(&scripts_mutex);
 	nde_capture_req req = {
-		.op_id = "python.script", .version = 1, .summary = summary,
+		.op_id = "python.script", .version = 1, .summary = summary, .cards = cards,
 		.tier = told ? NDE_TIER_C : NDE_TIER_B, .scope = NDE_SCOPE_LAYER,
 		.target_item = item_id, .post = fit, .stored = stored,
 	};
@@ -211,15 +272,16 @@ static gint64 record_step(struct script *script, const struct before *before, co
 		if (now.pos_x != before->pos_x || now.pos_y != before->pos_y)
 			nde_kv_add_bool(kv, "moves", TRUE);
 		req.params = nde_kv_end(kv);
-		return nde_capture(&req);
+		record = nde_capture(&req);
 	} else {
 		struct past_step *past = g_new(struct past_step, 1);
 		past->before = *before;
 		past->number = number;
-		past->record_id = nde_capture(&req);
+		past->record_id = record = nde_capture(&req);
 		script->past = g_slist_prepend(script->past, past);
-		return past->record_id;
 	}
+	g_free(cards);
+	return record;
 }
 
 /* Whether the script of the open step has the image, and someone else is here */
@@ -245,6 +307,7 @@ static void take_step_back(void) {
 	fits *fit = step.before.document == g_atomic_int_get(&document_serial) ? image_of(step.before.item_id) : NULL;
 	gchar *what = g_strdup(name ? name : _("Python script"));
 	step.script = NULL;
+	void_cards();
 	g_atomic_int_set(&step_is_open, 0);
 	if (start) {
 		undo_put_back(start);
@@ -324,6 +387,7 @@ static gboolean close_step(const fits *left, gboolean locked, gboolean to_show) 
 		}
 	}
 	nde_stored_done(&result);
+	void_cards();     /* also if the image is what it was before the step */
 	const gboolean had_start = step.start != NULL;
 	g_clear_pointer(&step.start, undo_discard);
 	undo_script_step_ends(step.number, FALSE);
@@ -363,6 +427,7 @@ static gboolean open_step(struct script *script, gint item_id, gboolean pixels) 
 		step.before = (struct before){ .document = document, .item_id = item_id };
 		step.not_told = step.goes_back = FALSE;
 		step.fresh = TRUE;
+		void_cards();
 		g_atomic_int_set(&mask_noted, 0);
 	}
 	g_rw_lock_reader_lock(&fit->rwlock);
@@ -428,8 +493,12 @@ gboolean nde_script_is_origin(void) {
 	return r;
 }
 
+gboolean nde_script_step_is_open(void) {
+	return g_atomic_int_get(&step_is_open);
+}
+
 gboolean nde_script_step_is_mine(void) {
-	return g_atomic_int_get(&step_is_open) && nde_script_is_origin();
+	return nde_script_step_is_open() && nde_script_is_origin();
 }
 
 gboolean nde_script_step_store_start(const char *what) {
@@ -446,10 +515,15 @@ gboolean nde_script_step_store_start(const char *what) {
 		stored = nde_store_baseline(&start, fit, step.before.item_id)
 			&& (step.goes_back || (step.start = undo_keep_state(fit)));
 		g_rw_lock_reader_unlock(&fit->rwlock);
-		if (stored)
+		if (stored) {
 			nde_stored_done(&start);
-		else
+		} else {
 			nde_stored_withdraw(&start);
+			if (step.fresh) {     /* nothing happens in it */
+				step.script = NULL;
+				g_atomic_int_set(&step_is_open, 0);
+			}
+		}
 	}
 	g_rec_mutex_unlock(&step_mutex);
 	return stored || !undo_storage_refused(what);
@@ -460,9 +534,12 @@ gboolean nde_script_step_begin(gint item_id, gboolean pixels) {
 	 * nobody else can change the image meanwhile */
 	if (!processing_origin() || processing_is_reserved_for_replay())
 		return FALSE;
+	const gboolean kept = !pixels || nde_history_is_kept();
 	g_rec_mutex_lock(&step_mutex);
 	struct script *script = calling_script();
-	const gboolean r = script && open_step(script, item_id, pixels);
+	const gboolean r = script && kept && open_step(script, item_id, pixels);
+	if (script && !kept)
+		script->untold = TRUE;     /* repeating a later step would do this, too */
 	g_rec_mutex_unlock(&step_mutex);
 	return r;
 }
@@ -513,6 +590,69 @@ gboolean nde_script_step_needs_undo(void) {
 	}
 	g_rec_mutex_unlock(&step_mutex);
 	return r;
+}
+
+gboolean nde_script_add_card(fits *fit, const char *card) {
+	gboolean added = TRUE;
+	g_mutex_lock(&scripts_mutex);
+	const struct script *script = calling_script();
+	const char *text = card ? card : script && script->basename ? script->basename : _("Python script");
+	if (script && g_atomic_int_get(&step_is_open)) {
+		if (!step_cards)
+			set_cards(NULL);
+		if (card || !step_is_named)
+			g_ptr_array_add(step_cards, g_strchomp(g_strdup(text)));
+		step_is_named = !card;
+	} else if (fit) {
+		const GSList *last = g_slist_last(fit->history);
+		if (card || !last || strcmp(last->data, text))
+			fit->history = g_slist_append(fit->history, g_strdup(text));
+	} else {
+		added = FALSE;
+	}
+	g_mutex_unlock(&scripts_mutex);
+	return added;
+}
+
+void nde_script_add_label(const char *label) {
+	nde_script_add_card(NULL, label);
+	g_mutex_lock(&scripts_mutex);
+	step_is_named = TRUE;
+	g_mutex_unlock(&scripts_mutex);
+}
+
+gchar *nde_script_step_cards(void) {
+	if (!g_atomic_int_get(&step_is_open))
+		return NULL;
+	g_mutex_lock(&scripts_mutex);
+	gchar *cards = get_cards();
+	g_mutex_unlock(&scripts_mutex);
+	return cards;
+}
+
+gchar *nde_script_step_swap_cards(gchar *cards) {
+	gchar *old = NULL;
+	g_mutex_lock(&scripts_mutex);
+	if (g_atomic_int_get(&step_is_open) && calling_script()) {
+		old = get_cards();
+		set_cards(cards);
+	} else {
+		g_free(cards);
+	}
+	g_mutex_unlock(&scripts_mutex);
+	return old;
+}
+
+void nde_script_step_before_card(void) {
+	if (!nde_script_is_origin()) {
+		nde_script_step_close();
+		return;
+	}
+	g_rec_mutex_lock(&step_mutex);
+	const struct script *script = calling_script();
+	if (script && step.script == script && !script->repeatable)
+		nde_script_step_before_undo_save();
+	g_rec_mutex_unlock(&step_mutex);
 }
 
 void nde_script_step_note_mask(void) {
@@ -571,6 +711,7 @@ void nde_script_step_close_to_show(void) {
 
 void nde_script_document_changed(void) {
 	g_atomic_int_inc(&document_serial);
+	void_cards();
 }
 
 gint64 nde_script_step_number(void) {

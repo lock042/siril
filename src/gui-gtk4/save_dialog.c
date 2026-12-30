@@ -40,6 +40,7 @@
 #include "io/Astro-TIFF.h"
 #include "io/flis_compose.h"
 #include "io/image_format_fits.h"
+#include "io/fits_keywords.h"
 #include "core/nde/nde_replay.h"   /* nde_history_edit_refuses_op */
 #include "io/image_format_flis.h"
 #include "io/sequence.h"
@@ -255,28 +256,14 @@ static void set_description_in_TIFF() {
 		gtk_text_buffer_insert(tbuf, &itEnd, "\n", 1);
 		g_free(astro_tiff);
 	} else {
-		/* History already written in header */
-		if (gfit->history) {
-			GSList *list;
-			for (list = gfit->history; list; list = list->next) {
-				gtk_text_buffer_get_end_iter(tbuf, &itEnd);
-				gtk_text_buffer_insert(tbuf, &itEnd, (gchar *)list->data, -1);
-				gtk_text_buffer_get_end_iter(tbuf, &itEnd);
-				gtk_text_buffer_insert(tbuf, &itEnd, "\n", 1);
-			}
+		GSList *cards = history_cards_new(gfit);
+		for (GSList *l = cards; l; l = l->next) {
+			gtk_text_buffer_get_end_iter(tbuf, &itEnd);
+			gtk_text_buffer_insert(tbuf, &itEnd, (gchar *)l->data, -1);
+			gtk_text_buffer_get_end_iter(tbuf, &itEnd);
+			gtk_text_buffer_insert(tbuf, &itEnd, "\n", 1);
 		}
-		/* New history.  The undo stack is head=most-recent; walk it
-		 * back-to-front so the TIFF description reads in chronological
-		 * order. */
-		for (GList *l = g_list_last(undo_get_stack(UNDO)); l; l = l->prev) {
-			historic *h = (historic *)l->data;
-			if (h->history[0] != '\0') {
-				gtk_text_buffer_get_end_iter(tbuf, &itEnd);
-				gtk_text_buffer_insert(tbuf, &itEnd, h->history, strlen(h->history));
-				gtk_text_buffer_get_end_iter(tbuf, &itEnd);
-				gtk_text_buffer_insert(tbuf, &itEnd, "\n", 1);
-			}
-		}
+		g_slist_free_full(cards, g_free);
 	}
 }
 

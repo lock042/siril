@@ -89,7 +89,7 @@ static void setup(void) {
 	com.pref.swap_dir = g_strdup(g_get_tmp_dir());
 	g_free(com.pref.nde_disk_dir);
 	com.pref.nde_disk_dir = g_strdup(g_get_tmp_dir());
-	com.headless = TRUE;
+	com.headless = FALSE;
 	com.max_thread = 2;
 	com.pref.nde_cache_mb = 256;
 	free(com.uniq);
@@ -210,7 +210,7 @@ static void refusal(const char *edit, const char *const *why, const char *const 
 	g_string_truncate(said, 0);
 	int r = processcommand(line, TRUE);
 	waiting_for_thread();
-	com.headless = TRUE;
+	com.headless = FALSE;
 	cr_expect_neq(r, CMD_OK, "no error for \"%s\"", line);
 	cr_expect(!memcmp(px, gfit->fdata, n * sizeof(float)), "the image changed");
 	a = nde_history_snapshot(NULL);
@@ -242,9 +242,9 @@ Test(script_steps, refusal_names_a_missing_script_delete) { record(TRUE); take_a
 Test(script_steps, refusal_names_a_changed_script) { record(TRUE); change(); com.headless = FALSE; refusal(AMEND, changed, NULL); }
 Test(script_steps, refusal_names_a_changed_script_delete) { record(TRUE); change(); com.headless = FALSE; refusal(DELETE, changed, NULL); }
 /* siril-cli never runs a script again; for a missing or changed one both reasons are true */
-Test(script_steps, refusal_without_window) { record(TRUE); refusal(AMEND, no_window, NULL); }
-Test(script_steps, refusal_without_window_missing) { record(TRUE); take_away(); refusal(AMEND, no_window, gone); }
-Test(script_steps, refusal_without_window_changed) { record(TRUE); change(); refusal(AMEND, no_window, changed); }
+Test(script_steps, refusal_without_window) { record(TRUE); com.headless = TRUE; refusal(AMEND, no_window, NULL); }
+Test(script_steps, refusal_without_window_missing) { record(TRUE); com.headless = TRUE; take_away(); refusal(AMEND, no_window, gone); }
+Test(script_steps, refusal_without_window_changed) { record(TRUE); com.headless = TRUE; change(); refusal(AMEND, no_window, changed); }
 
 /* The step after the script does not need it */
 Test(script_steps, control_a_later_step_can_change) {

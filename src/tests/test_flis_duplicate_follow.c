@@ -37,6 +37,7 @@ static int source, copy;
 
 static void setup(void) {
 	session_begin(FALSE);
+	com.headless = TRUE;	/* waits for the replay of the linked duplicates; all images have layers */
 	write_start_image("below.fit", 3, 1);
 	write_start_image("a.fit", 0, 1);
 	write_start_image("m.fit", 1, 1);

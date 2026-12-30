@@ -93,6 +93,8 @@ int read_fits_with_convert(fits* fit, const char* filename, gboolean force_float
 int internal_read_partial_fits(fitsfile *fptr, unsigned int ry,
 		int bitpix, void *dest, int layer, const rectangle *area);
 int siril_fits_create_diskfile(fitsfile **fptr, const char *filename, int *status);
+/* Closes the file that was written at @path.  Not 0 if it is not complete on the disk. */
+int siril_fits_close_written(fitsfile *fptr, const char *path);
 void update_fits_header(fits *fit);
 void save_fits_header(fits *fit);
 /* savefits() for data that does not come from the open image: see

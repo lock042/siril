@@ -533,7 +533,9 @@ static int imoper_with_factor(fits *a, fits *b, image_operator oper, float facto
 }
 
 int imoper(fits *a, fits *b, image_operator oper, gboolean allow_32bits) {
-	return imoper_with_factor(a, b, oper, 1.0f, allow_32bits);
+	/* The product of two values of 8 bits has 16 */
+	const float factor = oper == OPER_MUL && !allow_32bits && fits_is_8bit(a) ? 1.f / UCHAR_MAX_SINGLE : 1.f;
+	return imoper_with_factor(a, b, oper, factor, allow_32bits);
 }
 
 /* a = coef * a / b

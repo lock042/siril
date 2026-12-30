@@ -1034,6 +1034,11 @@ struct historic_struct {
 	/* The step of a script during which the script saved this entry, or 0
 	 * (nde_script_step_number()). */
 	gint64 nde_script_step;
+
+	/* HISTORY cards of what a script undid in its open step (nde_script_step_swap_cards()) */
+	gchar *step_cards;
+	/* how many cards of the image are older than the label (nde_image_cards_count()) */
+	guint cards_before;
 };
 
 /* struct layer, struct image_view, draw_data_t, and struct guiinf have been

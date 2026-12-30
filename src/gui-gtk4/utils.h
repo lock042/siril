@@ -66,6 +66,8 @@ point closest_point_on_line(point in, point p1, point p2);
  * RESPONSE_CANCEL if nothing.  Not for the image itself, whose history has to know:
  * siril_preview_limit_values() */
 OverrangeResponse value_check(fits *fit);
+/* TRUE if value_check() has nothing to change.  Else @minval and @maxval tell why. */
+gboolean values_are_in_range(fits *fit, double *minval, double *maxval);
 gchar* get_control_window_id();
 GdkRGBA uint32_to_gdk_rgba(uint32_t packed_rgba);
 

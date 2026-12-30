@@ -42,6 +42,7 @@
 
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
+#include "core/nde/nde_script_scope.h"
 #include "core/op_descriptors.h"
 #include "core/undo.h"
 #include "io/image_format_flis.h"
@@ -1308,30 +1309,64 @@ unsigned char* get_icc_profile_data(cmsHPROFILE profile, guint32 *len) {
 	return block;
 }
 
-/* Intended for use if a fits has no profile, to decide what to assign.
- * This is not definitive, but it checks the FITS header HISTORY for signs of
- * GHT, Asinh or Histogram stretches (or autostretches) having been applied.
- */
-static gboolean fit_appears_stretched(fits* fit) {
-	GSList* entry = NULL;
-	if (fit->history) {
-		entry = fit->history;
-		while (entry) {
-			if (strstr(entry->data, "Histogram Transf."))
+/* Whether @card is the text of an operation with a file: "%s" in @format, or its
+ * translation, is the name, which can have any words in it */
+static gboolean card_names_file(const char *card, const char *format) {
+	const char *formats[] = { format, _(format) };
+	for (int i = 0; i < G_N_ELEMENTS(formats); i++) {
+		const char *name = strstr(formats[i], "%s");
+		if (name && name > formats[i] && !strncmp(card, formats[i], name - formats[i]))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* Whether @text has @word as a word, and a value after it like "=0.5" or ": 3" */
+static gboolean has_word_with_value(const char *text, const char *word) {
+	for (const char *p = text; (p = strstr(p, word)); p++) {
+		const char *end = p + strlen(word);
+		if ((p > text && p[-1] != ' ' && p[-1] != '(') || (*end && !strchr(" (:=,", *end)))
+			continue;
+		for (const char *v = end; (v = strpbrk(v, ":=")); ) {
+			v += strspn(v, ":= ");
+			v += *v == '-';
+			if (g_ascii_isdigit(*v))
 				return TRUE;
-			if (strstr(entry->data, "Asinh"))
-				return TRUE;
-			if (strstr(entry->data, "Midtones"))
-				return TRUE;
-			if (strstr(entry->data, "Autostretch"))
-				return TRUE;
-			// this catches AutoGHS too
-			if (strstr(entry->data, "GHS") && !strstr(entry->data, "LINEAR BP"))
-				return TRUE;
-			entry = entry->next;
 		}
 	}
 	return FALSE;
+}
+
+/* Intended for use if a fits has no profile, to decide what to assign.
+ * This is not definitive, but it checks the FITS header HISTORY for signs of
+ * GHT, Asinh or Histogram stretches (or autostretches) having been applied.
+ * The name of a file or a script is no such sign: all versions of Siril wrote these
+ * operations with their values.
+ */
+static gboolean fit_appears_stretched(fits* fit) {
+	static const char *const with_file[] = { N_("Image addition of %s"), N_("Image subtraction of %s"),
+		N_("Image multiplication by %s"), N_("Image division by %s"), N_("Opened '%s'") };
+	static const char *const stretch[] = { "Histogram Transf.", "Asinh", "Midtones", "Autostretch", "AutoGHS", "GHS" };
+	for (const GSList *l = fit->history; l; l = l->next) {
+		const char *card = l->data;
+		gboolean skip = strstr(card, "LINEAR BP") != NULL;
+		for (int i = 0; i < G_N_ELEMENTS(with_file) && !skip; i++)
+			skip = card_names_file(card, with_file[i]);
+		for (int i = 0; i < G_N_ELEMENTS(stretch) && !skip; i++)
+			if (has_word_with_value(card, stretch[i]))
+				return TRUE;
+	}
+	return FALSE;
+}
+
+/* Whether the last thing that was done is the extraction of a channel.  The texts are
+ * those of extract_channels_worker() and of its commands; a file name can have the word. */
+static gboolean is_extracted_channel(const fits *fit) {
+	const char *card = fit->naxes[2] == 1 && fit->history ? g_slist_last(fit->history)->data : "";
+	if (!g_str_has_prefix(card, "Extraction"))
+		return FALSE;
+	card += strlen("Extraction");
+	return *(card + (*card == ' ')) == ':';
 }
 
 /* Adapted from GIMP code */
@@ -1935,15 +1970,11 @@ void icc_auto_assign_or_convert(fits *fit, icc_assign_type occasion) {
 	// Handle images that have been extracted as channels from a 3-color image
 	// It doesn't make sense to assign a color profile to these, they should
 	// be treated as raw data until the user decides how to handle them.
-	if (fit->naxes[2] == 1 && fit->history) {
-		GSList *last_history = g_slist_last(fit->history);
-
-		if (g_strrstr(last_history->data, "Extraction")) {
-			siril_log_message(_("This image is a channel extracted from a 3-channel "
-								"image. Cannot sensibly auto-assign an ICC profile. "
-								"You must manually assign one at an appropriate time.\n"));
-			return;
-		}
+	if (is_extracted_channel(fit)) {
+		siril_log_message(_("This image is a channel extracted from a 3-channel "
+							"image. Cannot sensibly auto-assign an ICC profile. "
+							"You must manually assign one at an appropriate time.\n"));
+		return;
 	}
 
 	// If there is no existing profile and the appropriate preference is set,
@@ -2330,7 +2361,7 @@ static gboolean end_icc_state(gpointer p) {
  * the entry (save_history_keywords()).  Only an operation without one, as in a
  * script, has to write the card itself. */
 static void add_card_without_undo(fits *fit, gboolean undo_entry, const char *text) {
-	if (!undo_entry)
+	if (!undo_entry && fit)
 		fit->history = g_slist_append(fit->history, g_strdup(text));
 }
 
@@ -2339,6 +2370,7 @@ gpointer icc_state_worker(gpointer p) {
 	args->retval = 0;
 	/* the profile of an open stretch dialog is not that of the image */
 	gui_iface.preview_op_begin();
+	nde_script_step_before_card();
 
 	if (!com.uniq || !gfit || !single_image_is_loaded()) {
 		siril_log_error(_("No image loaded.\n"));
@@ -2365,7 +2397,7 @@ gpointer icc_state_worker(gpointer p) {
 			const gboolean entry = !com.script && !undo_save_icc_state("%s", label);
 			current_image_set_icc_profile(copyICCProfile(args->profile));
 			current_image_color_manage(TRUE);
-			add_card_without_undo(gfit, entry, label);
+			add_card_without_undo(nde_image_with_cards(), entry, label);
 			g_free(label);
 			siril_log_message(_("Assigned ICC profile: %s\n"), desc ? desc : "?");
 			g_free(desc);
@@ -2375,7 +2407,7 @@ gpointer icc_state_worker(gpointer p) {
 		/* Remove */
 		if (current_image_color_managed() && current_icc_profile()) {
 			const gboolean entry = !com.script && !undo_save_icc_state(_("ICC profile removed"));
-			add_card_without_undo(gfit, entry, _("ICC profile removed"));
+			add_card_without_undo(nde_image_with_cards(), entry, _("ICC profile removed"));
 			siril_log_message(_("ICC profile removed.\n"));
 		} else {
 			siril_log_message(_("The image has no ICC profile: there is nothing to remove. "
@@ -2584,8 +2616,6 @@ int icc_convert_flis_layer_hook(struct generic_layer_args *largs) {
 	 * forbidden while the layer worker holds the stack writer lock
 	 * (M-F12 rule 1). */
 	current_image_set_icc_profile(copyICCProfile(args->profile));
-	if (gfit)
-		add_card_without_undo(gfit, undo != NULL, label);
 	g_free(label);
 	g_free(prof_desc);
 	refresh_icc_transforms();

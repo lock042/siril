@@ -497,6 +497,7 @@ static void undo_free_item(historic *h) {
 	}
 	if (h->icc_profile)
 		cmsCloseProfile(h->icc_profile);
+	g_free(h->step_cards);
 	/* FLIS-aware fields */
 	g_free(h->layer_props);
 	if (h->lmask_filename) {
@@ -578,6 +579,7 @@ static historic *build_state_entry(fits *fit, const char *label, gint layer_id, 
 	}
 
 	historic *h = g_new0(historic, 1);
+	h->cards_before = nde_image_cards_count();
 	h->snap = snap;
 	h->mask_fd = mask_fd;  /* -1 if no mask, >= 0 if mask exists */
 	h->mask_bitpix = (fit->mask && fit->mask->data) ? fit->mask->bitpix : 0;
@@ -789,7 +791,7 @@ void undo_prepared_set_icc(historic *h, cmsHPROFILE profile, gboolean managed) {
 int undo_prepare_state(fits *fit, gint flis_layer_id, const char *label,
                        historic **out) {
 	*out = NULL;
-	if (!single_image_is_loaded())
+	if (!single_image_is_loaded() || !nde_history_is_kept())
 		return 0;
 	*out = build_state_entry(fit, label, flis_layer_id, NDE_SNAP_UNDO);
 	return *out ? 0 : 1;
@@ -1344,6 +1346,7 @@ static void inherit_operation(historic *cp, const historic *top) {
 	cp->nde_record_id_last = top->nde_record_id_last;
 	cp->nde_next_id = top->nde_next_id;
 	cp->nde_script_step = top->nde_script_step;
+	cp->cards_before = top->cards_before;
 	cp->changes = top->changes;
 }
 
@@ -1419,12 +1422,22 @@ void undo_couple_script_step(gint64 step, gint64 record_id) {
 		nde_snap_set_tag(h->snap, h->flis_layer_id, record_id, FALSE);
 }
 
+static gboolean is_in_open_step(const historic *top) {
+	return top->nde_script_step && nde_script_is_origin() && top->nde_script_step == nde_script_step_number();
+}
+
 /* What a script did until now is recorded before something else is undone, or
  * someone else undoes it.  If the script itself undoes what it did in its present
  * step, this is a part of the step. */
 static gboolean close_script_step_before(const historic *top) {
-	return (top->nde_script_step && nde_script_is_origin() && top->nde_script_step == nde_script_step_number())
-		|| nde_script_step_close();
+	return is_in_open_step(top) || nde_script_step_close();
+}
+
+/* The HISTORY cards of the open step follow the image, like the pixels */
+static void pass_step_cards(historic *cp, historic *top, gboolean in_open_step) {
+	cp->step_cards = g_steal_pointer(&top->step_cards);
+	if (in_open_step)
+		cp->step_cards = nde_script_step_swap_cards(cp->step_cards);
 }
 
 /* A script undid a part of its step itself, so the history does not have it.  Now
@@ -1442,7 +1455,7 @@ static void record_redone_script_step(nde_stored *stored) {
 	if (!fit)
 		return;
 	const nde_capture_req req = {
-		.op_id = "python.script", .version = 1, .summary = h->history,
+		.op_id = "python.script", .version = 1, .summary = h->history, .cards = h->step_cards,
 		.tier = NDE_TIER_B, .scope = NDE_SCOPE_LAYER,
 		.target_item = is_flis ? lay->item_id : NDE_ITEM_IMAGE,
 		.post = fit, .stored = stored,
@@ -1554,6 +1567,7 @@ int undo_display_data(int dir) {
 				gui_iface.preview_op_end(FALSE);
 				return 1;
 			}
+			const gboolean in_open_step = is_in_open_step(top);
 			if (!roi_survives)
 				gui_iface.clear_roi();
 
@@ -1606,6 +1620,7 @@ int undo_display_data(int dir) {
 				g_clear_pointer(&followers, nde_trial_free);
 			} else {
 				history_take_back(top, cp, cp->rx != top->rx || cp->ry != top->ry);
+				pass_step_cards(cp, top, in_open_step);
 			}
 
 			gui_iface.invalidate_histogram();
@@ -1674,7 +1689,7 @@ int undo_display_data(int dir) {
 				break;
 			}
 			nde_stored stored = { 0 };
-			const gboolean records = redo_records_script_step(top);
+			const gboolean records = redo_records_script_step(top), in_open_step = is_in_open_step(top);
 			if (records && !nde_store_result_again(&stored, top->snap, gfit)) {
 				gui_iface.preview_op_end(FALSE);
 				undo_storage_refused(_("Redo"));
@@ -1732,6 +1747,8 @@ int undo_display_data(int dir) {
 				                    top->nde_record_id_last : top->nde_record_id);
 			if (failed)
 				g_clear_pointer(&followers, nde_trial_free);
+			else
+				pass_step_cards(cp, top, in_open_step);
 
 			gui_iface.invalidate_histogram();
 			g_rw_lock_writer_unlock(&locked->rwlock); // Finished with writer lock
@@ -1790,7 +1807,8 @@ static gboolean undo_for_script(gpointer p) {
 	const char *what = u->dir == UNDO ? _("Undo") : _("Redo");
 	processing_mark_python_comm_thread_of(u->script);
 	if (processing_is_reserved_for_replay()
-	    || (processing_is_job_active() && !processing_is_used_by(u->script))) {
+	    || ((processing_is_job_active() || processing_is_reserved_for_python())
+	        && !processing_is_used_by(u->script))) {
 		siril_log_message(_("Cannot undo or redo while a processing task is running.\n"));
 		u->refused = TRUE;
 	} else if (nde_amend_refuses_op(what)) {
@@ -1850,6 +1868,7 @@ int undo_flush() {
  * so the dispatcher's first matching branch wins. */
 static historic *flis_alloc_historic(const char *message) {
 	historic *h = g_new0(historic, 1);
+	h->cards_before = nde_image_cards_count();
 	h->mask_fd = -1;
 	h->flis_layer_id        = FLIS_UNDO_LAYER_NONE;
 	h->lmask_layer_id       = FLIS_UNDO_LAYER_NONE;

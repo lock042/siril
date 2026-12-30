@@ -833,6 +833,8 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 			nde_capture_opaque("python.set_pixeldata", NDE_SCOPE_LAYER,
 			                   nde_capture_target_item(),
 			                   _("Python script pixel update"), fit);
+		} else {
+			nde_script_add_card(fit, NULL);
 		}
 	}
 
@@ -853,6 +855,7 @@ static void record_mask_change(const fits *fit) {
 		/* In the step opened before the write.  The comparison of the
 		 * pixels does not see a mask. */
 		nde_script_step_note_mask();
+		nde_script_add_card(NULL, NULL);
 	} else {
 		nde_capture_opaque("python.set_mask", NDE_SCOPE_LAYER,
 		                   nde_capture_target_item(),

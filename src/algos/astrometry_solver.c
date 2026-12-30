@@ -1192,6 +1192,8 @@ gpointer plate_solver(gpointer p) {
 			struct mirror_args mirror = { .x_axis = TRUE };
 			gint64 id = nde_capture_from_descriptor(&op_desc_mirrorx, &mirror,
 					_("Plate Solve: mirror"), NULL, FALSE);
+			if (!id)
+				args->fit->history = g_slist_append(args->fit->history, g_strdup(_("Plate Solve: mirror")));
 			if (!com.script)
 				undo_tag_top_nde_record(id);
 		}
@@ -1203,6 +1205,8 @@ gpointer plate_solver(gpointer p) {
 	}
 
 clearup:
+	if (args->image_flipped && !args->for_sequence && takes_preview_out && in_script_step)
+		nde_script_add_card(NULL, _("Plate Solve: mirror"));
 	if (rwlocked) {
 		g_rw_lock_writer_unlock(&args->fit->rwlock);
 		gui_iface.set_suppress_redraws(FALSE);

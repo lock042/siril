@@ -353,7 +353,35 @@ struct flis_kept {
     GHashTable *mask_meta;  /* METADATA of the masks, by their ITEM_ID */
     GString    *lost;       /* names of what is missing, or NULL */
     gchar      *lost_from;  /* and the file it is missing in */
+    GHashTable *lossy;      /* ITEM_IDs of the layers whose pixels were compressed with loss */
 };
+
+/* Also if the layer was made from such a layer (duplicated, merged, ...).  A mask is no
+ * input here: the masks of the steps are stored exactly. */
+gboolean flis_layer_was_lossy(int item_id) {
+    if (!com.uniq || !com.uniq->flis_kept || !g_hash_table_size(com.uniq->flis_kept->lossy))
+        return FALSE;
+    GHashTable *lossy = g_hash_table_new(g_direct_hash, g_direct_equal);
+    GHashTableIter it;
+    gpointer id;
+    g_hash_table_iter_init(&it, com.uniq->flis_kept->lossy);
+    while (g_hash_table_iter_next(&it, &id, NULL))
+        g_hash_table_add(lossy, id);
+    GPtrArray *records = nde_history_snapshot(NULL);
+    for (guint i = 0; records && i < records->len; i++) {
+        const nde_record *r = g_ptr_array_index(records, i);
+        for (guint k = 0; r->inputs && k < r->inputs->len; k++) {
+            const nde_pin *pin = g_ptr_array_index(r->inputs, k);
+            if (!g_str_has_prefix(pin->role ? pin->role : "", "mask") && g_hash_table_contains(lossy, GINT_TO_POINTER(pin->item_id)))
+                g_hash_table_add(lossy, GINT_TO_POINTER(r->target_item_id));
+        }
+    }
+    if (records)
+        g_ptr_array_unref(records);
+    const gboolean found = g_hash_table_contains(lossy, GINT_TO_POINTER(item_id));
+    g_hash_table_destroy(lossy);
+    return found;
+}
 
 static void kept_free(struct flis_kept *kept) {
     if (!kept) return;
@@ -364,6 +392,7 @@ static void kept_free(struct flis_kept *kept) {
         g_free(g_array_index(kept->rows, flis_meta_row_t, i).metadata);
     g_array_free(kept->rows, TRUE);
     g_hash_table_destroy(kept->mask_meta);
+    g_hash_table_destroy(kept->lossy);
     if (kept->lost)
         g_string_free(kept->lost, TRUE);
     g_free(kept->lost_from);
@@ -374,6 +403,7 @@ static struct flis_kept *kept_new(void) {
     struct flis_kept *kept = g_new0(struct flis_kept, 1);
     kept->rows = g_array_new(FALSE, FALSE, sizeof(flis_meta_row_t));
     kept->mask_meta = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
+    kept->lossy = g_hash_table_new(g_direct_hash, g_direct_equal);
     return kept;
 }
 
@@ -867,6 +897,12 @@ static int write_thumbnail_hdu(fitsfile *fptr, GSList *layers,
     return 0;
 }
 
+/* As bytes: cfitsio cuts a string that is longer than its buffer, about 5700 characters */
+static void write_metadata(fitsfile *fptr, int row, const char *meta, int *status) {
+    if (meta && *meta)
+        fits_write_col(fptr, TBYTE, COL_METADATA, row, 1, strlen(meta), (void *)meta, status);
+}
+
 /*
  * Write the FLIS_META binary table HDU.
  *
@@ -941,12 +977,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             fits_write_col(fptr, TLOGICAL, COL_VISIBLE,     row, 1, 1, &vis,             &status);
             fits_write_col(fptr, TINT,     COL_POSITION_X,  row, 1, 1, &px,              &status);
             fits_write_col(fptr, TINT,     COL_POSITION_Y,  row, 1, 1, &py,              &status);
-            if (meta && meta[0]) {
-                fits_write_col(fptr, TSTRING, COL_METADATA, row, 1, 1, &meta,            &status);
-            } else {
-                const char *empty = "";
-                fits_write_col(fptr, TSTRING, COL_METADATA, row, 1, 1, &empty,           &status);
-            }
+            write_metadata(fptr, row, meta, &status);
             g_free(meta);
             g_free(name);
             {
@@ -969,7 +1000,6 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
                            lay->layer_name ? lay->layer_name : "Layer");
             gchar *lname = flis_name_shortened(full, "");
             g_free(full);
-            const char *empty = "";
 
             fits_write_col(fptr, TINT,     COL_ITEM_ID,     row, 1, 1, &id,              &status);
             fits_write_col(fptr, TSTRING,  COL_ITEM_TYPE,   row, 1, 1, &(char*){FLIS_TYPE_LMASK}, &status);
@@ -984,7 +1014,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             fits_write_col(fptr, TINT,     COL_POSITION_X,  row, 1, 1, &px,              &status);
             fits_write_col(fptr, TINT,     COL_POSITION_Y,  row, 1, 1, &py,              &status);
             const char *meta = kept ? g_hash_table_lookup(kept->mask_meta, GINT_TO_POINTER(id)) : NULL;
-            fits_write_col(fptr, TSTRING,  COL_METADATA,    row, 1, 1, meta ? &meta : &empty, &status);
+            write_metadata(fptr, row, meta, &status);
             {
                 gint gid = 0;
                 fits_write_col(fptr, TINT, COL_GROUP_ID, row, 1, 1, &gid, &status);
@@ -1006,7 +1036,6 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
                            lay->layer_name ? lay->layer_name : "Layer");
             gchar *mname = flis_name_shortened(full, "");
             g_free(full);
-            const char *empty = "";
 
             fits_write_col(fptr, TINT,     COL_ITEM_ID,     row, 1, 1, &id,              &status);
             fits_write_col(fptr, TSTRING,  COL_ITEM_TYPE,   row, 1, 1, &(char*){FLIS_TYPE_MASK}, &status);
@@ -1021,7 +1050,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             fits_write_col(fptr, TINT,     COL_POSITION_X,  row, 1, 1, &px,              &status);
             fits_write_col(fptr, TINT,     COL_POSITION_Y,  row, 1, 1, &py,              &status);
             const char *meta = kept ? g_hash_table_lookup(kept->mask_meta, GINT_TO_POINTER(id)) : NULL;
-            fits_write_col(fptr, TSTRING,  COL_METADATA,    row, 1, 1, meta ? &meta : &empty, &status);
+            write_metadata(fptr, row, meta, &status);
             {
                 gint gid = 0;
                 fits_write_col(fptr, TINT, COL_GROUP_ID, row, 1, 1, &gid, &status);
@@ -1069,12 +1098,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             fits_write_col(fptr, TLOGICAL, COL_VISIBLE,     row, 1, 1, &vis,                       &status);
             fits_write_col(fptr, TINT,     COL_POSITION_X,  row, 1, 1, &zero,                      &status);
             fits_write_col(fptr, TINT,     COL_POSITION_Y,  row, 1, 1, &zero,                      &status);
-            if (meta && meta[0]) {
-                fits_write_col(fptr, TSTRING, COL_METADATA, row, 1, 1, &meta,                      &status);
-            } else {
-                const char *empty = "";
-                fits_write_col(fptr, TSTRING, COL_METADATA, row, 1, 1, &empty,                     &status);
-            }
+            write_metadata(fptr, row, meta, &status);
             fits_write_col(fptr, TINT,     COL_GROUP_ID,    row, 1, 1, &zero,                      &status);
             g_free(meta);
             g_free(name);
@@ -1103,7 +1127,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
         fits_write_col(fptr, TLOGICAL, COL_VISIBLE,     row, 1, 1, &vis,            &status);
         fits_write_col(fptr, TINT,     COL_POSITION_X,  row, 1, 1, &r->position_x,  &status);
         fits_write_col(fptr, TINT,     COL_POSITION_Y,  row, 1, 1, &r->position_y,  &status);
-        fits_write_col(fptr, TSTRING,  COL_METADATA,    row, 1, 1, &meta,           &status);
+        write_metadata(fptr, row, meta, &status);
         fits_write_col(fptr, TINT,     COL_GROUP_ID,    row, 1, 1, &r->group_id,    &status);
         if (status) { report_fits_error(status); return 1; }
     }
@@ -1125,6 +1149,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
  */
 #define KEY_PIXEL_HASH     "PIXXH64"
 #define KEY_PIXEL_HASH_OLD "PIXHASH"
+#define KEY_LOSSY          "FLISLOSS"
 
 static gchar *flis_pixel_hash(const fits *f) {
     guint64 v;
@@ -1190,7 +1215,8 @@ static int write_sums(fitsfile *fptr, gboolean wanted) {
     return 0;
 }
 
-static int write_layer_hdu(fitsfile *fptr, flis_layer_t *layer) {
+/* @cards: the HISTORY to write if it is not that of the layer, or NULL */
+static int write_layer_hdu(fitsfile *fptr, flis_layer_t *layer, const GSList *cards) {
     int status = 0;
     fits *f = layer->fit;
 
@@ -1216,7 +1242,9 @@ static int write_layer_hdu(fitsfile *fptr, flis_layer_t *layer) {
     f->fptr = fptr;
     /* its own cards: the steps are in the table of the history, for all layers */
     header_exclude_undo_labels(TRUE);
+    header_give_history(cards);
     int ret = save_opened_fits(f);
+    header_give_history(NULL);
     header_exclude_undo_labels(FALSE);
     f->fptr = saved_fptr;
 
@@ -1229,6 +1257,9 @@ static int write_layer_hdu(fitsfile *fptr, flis_layer_t *layer) {
     fits_write_key(fptr, TSTRING, "FLIS_TYPE", FLIS_TYPE_LAYER, "FLIS HDU type",         &status);
     /* the image may come with an EXTNAME of its own */
     fits_update_key(fptr, TSTRING, "EXTNAME",  (void *)name,    "Extension name",        &status);
+    int lossy = flis_layer_was_lossy(flis_id);
+    if (lossy)    /* the compression of this file, if any, is found by its own keywords */
+        fits_write_key(fptr, TLOGICAL, KEY_LOSSY, &lossy, "Pixels are from a lossy compression", &status);
 
     if (status) { report_fits_error(status); return 1; }
     return 0;
@@ -1335,7 +1366,7 @@ static void meta_read_string(fitsfile *fptr, int col, long row,
     }
 }
 
-static flis_meta_row_t *read_flis_meta(fitsfile *fptr, long *nrows_out) {
+static flis_meta_row_t *read_flis_meta(fitsfile *fptr, long *nrows_out, struct flis_kept *kept) {
     int status = 0;
     long nrows = 0;
     fits_get_num_rows(fptr, &nrows, &status);
@@ -1420,6 +1451,7 @@ static flis_meta_row_t *read_flis_meta(fitsfile *fptr, long *nrows_out) {
                 siril_log_warning(_("FLIS: metadata cell of %ld bytes exceeds the "
                                     "%ld byte limit — ignored\n"),
                                   vl_repeat, FLIS_META_MAX_METADATA);
+                kept_note_lost(kept, "METADATA");
                 vl_repeat = 0;
             }
             row->metadata = g_try_malloc(vl_repeat + 1);
@@ -1429,9 +1461,10 @@ static flis_meta_row_t *read_flis_meta(fitsfile *fptr, long *nrows_out) {
             } else {
                 row->metadata[0] = '\0';
                 if (vl_repeat > 0) {
-                    char *strptr = row->metadata;
-                    fits_read_col(fptr, TSTRING, c_metadata, r, 1, 1, &anull, &strptr, &anynul, &status);
-                    row->metadata[vl_repeat] = '\0'; /* guarantee NUL termination */
+                    /* As bytes: cfitsio writes a long string beyond its own buffer */
+                    fits_read_col(fptr, TBYTE, c_metadata, r, 1, vl_repeat, NULL, row->metadata, &anynul, &status);
+                    row->metadata[status ? 0 : vl_repeat] = '\0';
+                    g_strchomp(row->metadata);
                 }
             }
         }
@@ -1562,6 +1595,48 @@ static fitsfile *pixel_reader(pixel_readers *readers, fitsfile *fptr, int *statu
     }
     fits_movabs_hdu(readers->by_kind[kind], hdu, NULL, status);
     return *status ? NULL : readers->by_kind[kind];
+}
+
+/* Whether a compression can have changed the pixels of the image in HDU @hdu: that of
+ * this file, or of one from which the layer came before (KEY_LOSSY).  Integers
+ * change only with a scale of Hcompress, floats also by the quantization. */
+static gboolean read_is_lossy(fitsfile *fptr, int hdu) {
+    int status = 0, col, bitpix = 0;
+    char method[FLEN_VALUE] = { 0 }, name[FLEN_VALUE];
+    fits_movabs_hdu(fptr, hdu, NULL, &status);
+    if (status)
+        return FALSE;
+    int lossy = 0;
+    if (!fits_read_key(fptr, TLOGICAL, KEY_LOSSY, &lossy, NULL, &status) && lossy)
+        return TRUE;
+    status = 0;
+    if (!fits_is_compressed_image(fptr, &status))
+        return FALSE;
+    fits_get_img_type(fptr, &bitpix, &status);
+    if (bitpix < 0 && !fits_get_colnum(fptr, CASEINSEN, "ZSCALE", &col, &status))
+        return TRUE;
+    status = 0;
+    fits_read_key(fptr, TSTRING, "ZCMPTYPE", method, NULL, &status);
+    if (status || strcmp(method, "HCOMPRESS_1"))
+        return FALSE;
+    for (int i = 1; !status; i++) {
+        double scale = 0.;
+        char key[FLEN_KEYWORD];
+        g_snprintf(key, sizeof(key), "ZNAME%d", i);
+        if (!fits_read_key(fptr, TSTRING, key, name, NULL, &status) && !strcmp(name, "SCALE")) {
+            g_snprintf(key, sizeof(key), "ZVAL%d", i);
+            fits_read_key(fptr, TDOUBLE, key, &scale, NULL, &status);
+            return scale != 0.;
+        }
+    }
+    return FALSE;
+}
+
+static gboolean hdu_is_lossy(fitsfile *fptr, int hdu) {
+    fits_write_errmark();    /* a column or keyword that is not there is no error to report */
+    const gboolean lossy = read_is_lossy(fptr, hdu);
+    fits_clear_errmark();
+    return lossy;
 }
 
 static void pixel_readers_close(pixel_readers *readers) {
@@ -2272,10 +2347,10 @@ static gint layer_order_cmp(gconstpointer a, gconstpointer b) {
  * A v3 file read by a v2 build sees TARGET and no OUTPUTS, so a multi-output
  * record degrades to its primary output — the same graceful degradation
  * INPUTS already relies on. */
-#define FLIS_HIST_NCOLS 14
+#define FLIS_HIST_NCOLS 15
 #define FLIS_HIST_NCOLS_V1 12   /* what a version-1 table has */
-#define FLIS_HIST_VER 3         /* 1 = the original 12 columns; 2 = + INPUTS;
-                                 * 3 = + OUTPUTS */
+#define FLIS_HIST_VER 4         /* 1 = the original 12 columns; 2 = + INPUTS;
+                                 * 3 = + OUTPUTS; 4 = + CARDS */
 
 /*
  * Write the FLIS_HIST binary table from a history snapshot.  Appended after
@@ -2303,12 +2378,33 @@ static void hist_write_str_cell(fitsfile *fptr, int col, long row, const char *f
         fits_write_col(fptr, TBYTE, col, row, 1, strlen(value), value, status);
 }
 
+/* What the HISTORY cards of a step are.  Unknown in tables of older versions: then all
+ * steps come after the other cards, with their summaries. */
+static gchar *cards_to_cell(const nde_record *rec) {
+    GString *kv = nde_kv_start();
+    if (rec->cards_before != G_MAXUINT)
+        nde_kv_add_int(kv, "before", rec->cards_before);
+    if (rec->cards && g_strcmp0(rec->cards, rec->summary))
+        nde_kv_add_str(kv, "text", rec->cards);
+    return nde_kv_end(kv);
+}
+
+static void cards_from_cell(nde_record *rec, const gchar *cell) {
+    GHashTable *kv = nde_kv_parse(cell);
+    gint64 before;
+    if (nde_kv_get_int(kv, "before", &before) && before >= 0)
+        rec->cards_before = MIN(before, G_MAXUINT);
+    rec->cards = g_strdup(nde_kv_get_str(kv, "text"));
+    g_hash_table_unref(kv);
+}
+
 /* @flis: the name that the file will have */
 static int write_flis_hist_hdu(fitsfile *fptr, GPtrArray *records, gint64 next_id, const char *flis) {
     int status = 0;
     GPtrArray *params = g_ptr_array_new_with_free_func(g_free);
     size_t w_op = 1, w_par = 1, w_sum = 1, w_ts = 1, w_impl = 1, w_mref = 1,
-           w_in = 1, w_out = 1;
+           w_in = 1, w_out = 1, w_card = 1;
+    GPtrArray *cards = g_ptr_array_new_with_free_func(g_free);
     for (guint i = 0; i < records->len; i++) {
         nde_record *rec = g_ptr_array_index(records, i);
         if (rec->op_id)     w_op   = MAX(w_op,   strlen(rec->op_id));
@@ -2319,6 +2415,8 @@ static int write_flis_hist_hdu(fitsfile *fptr, GPtrArray *records, gint64 next_i
         if (rec->timestamp) w_ts   = MAX(w_ts,   strlen(rec->timestamp));
         if (rec->impl)      w_impl = MAX(w_impl, strlen(rec->impl));
         if (rec->mask_ref)  w_mref = MAX(w_mref, strlen(rec->mask_ref));
+        g_ptr_array_add(cards, cards_to_cell(rec));
+        w_card = MAX(w_card, strlen(cards->pdata[i]));
         gchar *pins = nde_pins_serialize(rec->inputs);
         if (pins) w_in = MAX(w_in, strlen(pins));
         g_free(pins);
@@ -2327,7 +2425,7 @@ static int write_flis_hist_hdu(fitsfile *fptr, GPtrArray *records, gint64 next_i
         g_free(outs);
     }
     char f_op[24], f_par[24], f_sum[24], f_ts[24], f_impl[24], f_mref[24],
-         f_in[24], f_out[24];
+         f_in[24], f_out[24], f_card[24];
     hist_str_format(f_op, sizeof(f_op), w_op);
     hist_str_format(f_par, sizeof(f_par), w_par);
     hist_str_format(f_sum, sizeof(f_sum), w_sum);
@@ -2336,27 +2434,34 @@ static int write_flis_hist_hdu(fitsfile *fptr, GPtrArray *records, gint64 next_i
     hist_str_format(f_mref, sizeof(f_mref), w_mref);
     hist_str_format(f_in, sizeof(f_in), w_in);
     hist_str_format(f_out, sizeof(f_out), w_out);
+    hist_str_format(f_card, sizeof(f_card), w_card);
 
     const char *names[FLIS_HIST_NCOLS] = {
         "RECORD_ID", "OP_ID", "OP_VER", "SCOPE", "TARGET", "TIER",
         "MASKACT", "PARAMS", "SUMMARY", "TSTAMP", "IMPL", "MASKREF", "INPUTS",
-        "OUTPUTS"
+        "OUTPUTS", "CARDS"
     };
     const char *fmts[FLIS_HIST_NCOLS] = {
         "1K", f_op, "1J", "1J", "1J", "1J",
-        "1L", f_par, f_sum, f_ts, f_impl, f_mref, f_in, f_out
+        "1L", f_par, f_sum, f_ts, f_impl, f_mref, f_in, f_out,
+        f_card
     };
 
     if (fits_create_tbl(fptr, BINARY_TBL, records->len, FLIS_HIST_NCOLS,
                         (char **)names, (char **)fmts, NULL, "FLIS_HIST", &status)) {
         report_fits_error(status);
         g_ptr_array_unref(params);
+        g_ptr_array_unref(cards);
         return 1;
     }
     int hver = FLIS_HIST_VER;
     LONGLONG seq = next_id;
     fits_write_key(fptr, TINT,      "FLISHVER", &hver, "FLIS_HIST format version", &status);
     fits_write_key(fptr, TLONGLONG, "FLISHSEQ", &seq,  "Next NDE record id",       &status);
+    /* to find out if a part is missing; the second is known at the end */
+    int nb_rows = records->len, nb_hdus = 0;
+    fits_write_key(fptr, TINT, "FLISHROW", &nb_rows, "Number of records",             &status);
+    fits_write_key(fptr, TINT, "FLISHEXT", &nb_hdus, "Number of HDUs with its states", &status);
 
     for (guint i = 0; i < records->len; i++) {
         nde_record *rec = g_ptr_array_index(records, i);
@@ -2396,8 +2501,10 @@ static int write_flis_hist_hdu(fitsfile *fptr, GPtrArray *records, gint64 next_i
         char *s_out = outs ? outs : (char *)"";
         hist_write_str_cell(fptr, 14, row, f_out, s_out, &status);
         g_free(outs);
+        hist_write_str_cell(fptr, 15, row, f_card, cards->pdata[i], &status);
     }
     g_ptr_array_unref(params);
+    g_ptr_array_unref(cards);
     if (status) { report_fits_error(status); return 1; }
     return 0;
 }
@@ -3120,13 +3227,29 @@ static gchar *hist_read_str_cell(fitsfile *fptr, int col, long row, long width,
     return buf;
 }
 
+/* The number of HDUs that belong to the edit history, besides its table.  They are
+ * found by name, as another program can change the order.  The current HDU stays. */
+static int count_state_hdus(fitsfile *fptr, int nhdus) {
+    int n = 0, hdu = 1, status = 0;
+    fits_get_hdu_num(fptr, &hdu);
+    for (int h = 2; h <= nhdus; h++) {
+        char name[FLEN_VALUE] = { 0 };
+        status = 0;
+        if (!fits_movabs_hdu(fptr, h, NULL, &status) && !fits_read_key(fptr, TSTRING, "EXTNAME", name, NULL, &status))
+            n += !g_ascii_strncasecmp(name, "NDE_", 4) || !g_ascii_strcasecmp(name, "FLIS_NDE_CAT");
+    }
+    status = 0;
+    fits_movabs_hdu(fptr, hdu, NULL, &status);
+    return n;
+}
+
 /*
  * Locate (by EXTNAME scan over @nhdus HDUs) and read the FLIS_HIST table.
  * Returns a fully-populated history (all records live) or NULL when the
  * table is absent or unreadable.  Unknown OP_IDs load fine — op identity is
  * just a string (§14.3).  Leaves the file positioned at an arbitrary HDU.
  */
-static nde_history *read_flis_hist(fitsfile *fptr, int nhdus, const char *flis) {
+static nde_history *read_flis_hist(fitsfile *fptr, int nhdus, const char *flis, struct flis_kept *kept) {
     int status = 0;
     gboolean found = FALSE;
     for (int h = 2; h <= nhdus; h++) {
@@ -3151,12 +3274,20 @@ static nde_history *read_flis_hist(fitsfile *fptr, int nhdus, const char *flis) 
 
     long nrows = 0;
     fits_get_num_rows(fptr, &nrows, &status);
+    /* files of older versions do not have these */
+    int wanted_rows = 0, wanted_hdus = 0, kstatus = 0;
+    fits_read_key(fptr, TINT, "FLISHROW", &wanted_rows, NULL, &kstatus); kstatus = 0;
+    fits_read_key(fptr, TINT, "FLISHEXT", &wanted_hdus, NULL, &kstatus);
+    if (nrows < wanted_rows || count_state_hdus(fptr, nhdus) < wanted_hdus) {
+        siril_log_warning(_("FLIS: the file is damaged, a part of the edit history is missing\n"));
+        kept_note_lost(kept, _("a part of the edit history"));
+    }
     int cols[FLIS_HIST_NCOLS];
     long widths[FLIS_HIST_NCOLS] = { 0 };
     static const char *colnames[FLIS_HIST_NCOLS] = {
         "RECORD_ID", "OP_ID", "OP_VER", "SCOPE", "TARGET", "TIER",
         "MASKACT", "PARAMS", "SUMMARY", "TSTAMP", "IMPL", "MASKREF", "INPUTS",
-        "OUTPUTS"
+        "OUTPUTS", "CARDS"
     };
     /* Columns beyond the v1 set are OPTIONAL: a table written before they
      * existed is not malformed, it is older.  Their absence leaves cols[c]
@@ -3211,10 +3342,16 @@ static nde_history *read_flis_hist(fitsfile *fptr, int nhdus, const char *flis) 
             rec->outputs = nde_pins_parse(outs);
             g_free(outs);
         }
+        if (cols[14] > 0) {
+            gchar *cell = hist_read_str_cell(fptr, cols[14], r, widths[14], &status);
+            cards_from_cell(rec, cell);
+            g_free(cell);
+        }
         if (status) {
             nde_record_free(rec);
             report_fits_error(status);
             siril_log_warning(_("FLIS: error reading FLIS_HIST row %ld, dropping the rest\n"), r);
+            kept_note_lost(kept, _("a part of the edit history"));
             break;
         }
         rec->record_id      = rid;
@@ -3578,11 +3715,14 @@ int save_flis(const gchar *filename) {
      * load with layers and masks mismatched, so any such failure aborts the
      * save rather than being downgraded to a warning. */
     int saved_ok = 1;
+    /* The labels of undo entries are cards of the image, too: they go to the lowest
+     * layer, which has the cards of the image. */
+    GSList *cards = history_cards_beside(nde_records);
     for (GSList *l = sorted; l && saved_ok; l = l->next) {
         flis_layer_t *lay = (flis_layer_t *)l->data;
 
         /* --- Layer pixel data HDU --- */
-        if (write_layer_hdu(fptr, lay) || write_layer_hash(fptr, lay) || write_sums(fptr, sums)) {
+        if (write_layer_hdu(fptr, lay, lay->fit == nde_image_with_cards() ? cards : NULL) || write_layer_hash(fptr, lay) || write_sums(fptr, sums)) {
             siril_log_error(_("FLIS: failed writing layer '%s'\n"),
                                     lay->layer_name ? lay->layer_name : "?");
             saved_ok = 0;
@@ -3710,17 +3850,26 @@ int save_flis(const gchar *filename) {
             saved_ok = 0;
         int nb_hdus = 0;
         status = 0;
-        if (saved_ok && sums)
+        if (saved_ok) {
             fits_get_num_hdus(fptr, &nb_hdus, &status);
+            const int nb_states = count_state_hdus(fptr, nb_hdus);
+            fits_movabs_hdu(fptr, first_hist_hdu, NULL, &status);
+            if (fits_modify_key_lng(fptr, "FLISHEXT", nb_states, NULL, &status)) {
+                report_fits_error(status);
+                saved_ok = 0;
+            }
+        }
+        if (!sums)
+            nb_hdus = 0;
         for (int h = first_hist_hdu; h <= nb_hdus; h++)
             if (fits_movabs_hdu(fptr, h, NULL, &status) || write_sums(fptr, sums))
                 saved_ok = 0;
     }
     if (nde_records)
         g_ptr_array_unref(nde_records);
+    g_slist_free_full(cards, g_free);
 
-    status = 0;
-    fits_close_file(fptr, &status);
+    status = siril_fits_close_written(fptr, tmppath);
     g_slist_free(sorted);
 
     if (status) {
@@ -3754,12 +3903,32 @@ int save_flis(const gchar *filename) {
 /* Public API — load_flis                                                */
 /* ===================================================================== */
 
+/* Without a table of layers: whether the file is a damaged one with layers, which must
+ * not be taken for its preview, or a plain image with the keywords of a FLIS that a
+ * program kept (PLN-8).  Such an image has no other parts of a FLIS. */
+static gboolean has_parts_of_flis(fitsfile *fptr) {
+    static const char *own[] = { "FLIS_META", "FLIS_HIST", "FLIS_NDE_CAT", "NDE_BASE", "NDE_CKPT", "NDE_MASK" };
+    for (int h = 2; ; h++) {
+        int status = 0;
+        char text[FLEN_VALUE] = { 0 };
+        if (fits_movabs_hdu(fptr, h, NULL, &status))
+            return status != END_OF_FILE;    /* what comes after this cannot be found */
+        if (!fits_read_key(fptr, TSTRING, "FLIS_TYPE", text, NULL, &status))
+            return TRUE;
+        status = 0;
+        fits_read_key(fptr, TSTRING, "EXTNAME", text, NULL, &status);
+        for (int i = 0; i < G_N_ELEMENTS(own); i++)
+            if (!g_ascii_strcasecmp(text, own[i]))
+                return TRUE;
+    }
+}
+
 gboolean flis_fptr_is_flis(fitsfile *fptr) {
     int flag = 0, status = 0, hdu = 1;
     if (fits_read_key(fptr, TLOGICAL, "FLIS", &flag, NULL, &status) || !flag)
         return FALSE;
     fits_get_hdu_num(fptr, &hdu);
-    gboolean found = !fits_movnam_hdu(fptr, BINARY_TBL, "FLIS_META", 0, &status);
+    gboolean found = !fits_movnam_hdu(fptr, BINARY_TBL, "FLIS_META", 0, &status) || has_parts_of_flis(fptr);
     status = 0;
     fits_movabs_hdu(fptr, hdu, NULL, &status);
     return found;
@@ -3781,6 +3950,10 @@ gboolean is_flis_file(const gchar *filename) {
     int close_status = 0;
     fits_close_file(fptr, &close_status);
     return is_flis;
+}
+
+static void log_no_table(const char *filename) {
+    siril_log_error(_("FLIS: the table of the layers cannot be found in %s. The file is damaged and is not opened\n"), filename);
 }
 
 int load_flis(const gchar *filename) {
@@ -3881,7 +4054,7 @@ int load_flis(const gchar *filename) {
     /* Verify expected position; fall back to scanning if wrong */
     fits_movabs_hdu(fptr, meta_hdu, NULL, &status);
     if (status) {
-        siril_log_error(_("FLIS: cannot locate FLIS_META table\n"));
+        log_no_table(filename);
         fits_close_file(fptr, &status);
         return 1;
     }
@@ -3903,7 +4076,7 @@ int load_flis(const gchar *filename) {
             }
         }
         if (!found) {
-            siril_log_error(_("FLIS: FLIS_META table not found\n"));
+            log_no_table(filename);
             fits_close_file(fptr, &status);
             return 1;
         }
@@ -3914,18 +4087,18 @@ int load_flis(const gchar *filename) {
      * Read the FLIS_META table
      * ---------------------------------------------------------------- */
     long nrows = 0;
-    flis_meta_row_t *meta_rows = read_flis_meta(fptr, &nrows);
+    struct flis_kept *kept = kept_new();
+    flis_meta_row_t *meta_rows = read_flis_meta(fptr, &nrows, kept);
     if (!meta_rows) {
+        kept_free(kept);
         fits_close_file(fptr, &status);
         return 1;
     }
 
-    struct flis_kept *kept = kept_new();
-
     /* NDE provenance table (nde sketch §14.3): located by EXTNAME scan, like
      * FLIS_META itself.  Unknown OP_IDs load fine; a declared-but-missing
      * table degrades to a warning and an empty history. */
-    nde_history *nde_hist = read_flis_hist(fptr, nhdus, filename);
+    nde_history *nde_hist = read_flis_hist(fptr, nhdus, filename, kept);
     if (nde_flag && !nde_hist) {
         kept_note_lost(kept, _("the edit history"));
         siril_log_warning(_("FLIS: file declares an NDE history (FLISNDE) but no readable FLIS_HIST table was found\n"));
@@ -4015,6 +4188,8 @@ int load_flis(const gchar *filename) {
         flis_layer_t *layer = flis_layer_new(f, row->layer_name);
         if (!layer) { clearfits(f); free(f); continue; }
 
+        if (hdu_is_lossy(fptr, row->hdu_index))
+            g_hash_table_add(kept->lossy, GINT_TO_POINTER(row->item_id));
         layer->item_id     = row->item_id;
         layer->layer_order = row->layer_order;
         layer->blend_mode  = str_to_blend_mode(row->blend_mode);

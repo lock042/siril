@@ -18,7 +18,9 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <stdio.h>
 #include <string.h>
+#include <glib/gstdio.h>
 
 #include "core/pixel_hash.h"
 
@@ -61,27 +63,38 @@ static inline guint64 read64(const guint8 *p, int swap_width) {
 	return read_bytes(p, 8, swap_width);
 }
 
-/* inlined with a constant swap_width, for the speed */
-static inline guint64 xxh64(const guint8 *p, size_t len, int swap_width) {
-	const guint8 *end = p + len;
-	guint64 h;
-	if (len >= 32) {
-		guint64 v1 = P1 + P2, v2 = P2, v3 = 0, v4 = 0 - P1;
-		for (; end - p >= 32; p += 32) {
-			v1 = xxh_round(v1, read64(p, swap_width));
-			v2 = xxh_round(v2, read64(p + 8, swap_width));
-			v3 = xxh_round(v3, read64(p + 16, swap_width));
-			v4 = xxh_round(v4, read64(p + 24, swap_width));
-		}
-		h = rotl(v1, 1) + rotl(v2, 7) + rotl(v3, 12) + rotl(v4, 18);
-		h = merge_round(h, v1);
-		h = merge_round(h, v2);
-		h = merge_round(h, v3);
-		h = merge_round(h, v4);
-	} else {
-		h = P5;
+struct lanes {
+	guint64 v1, v2, v3, v4;
+};
+
+static const struct lanes first_lanes = { P1 + P2, P2, 0, 0 - P1 };
+
+/* These are inlined with a constant swap_width, for the speed */
+
+/* @len bytes, a multiple of 32 */
+static inline void add_stripes(struct lanes *lanes, const guint8 *p, size_t len, int swap_width) {
+	struct lanes l = *lanes;
+	for (const guint8 *end = p + len; p < end; p += 32) {
+		l.v1 = xxh_round(l.v1, read64(p, swap_width));
+		l.v2 = xxh_round(l.v2, read64(p + 8, swap_width));
+		l.v3 = xxh_round(l.v3, read64(p + 16, swap_width));
+		l.v4 = xxh_round(l.v4, read64(p + 24, swap_width));
 	}
-	h += len;
+	*lanes = l;
+}
+
+/* The value of @total bytes: @lanes have all of them but the last ones, at @p */
+static inline guint64 finish(const struct lanes *l, guint64 total, const guint8 *p, int swap_width) {
+	const guint8 *end = p + total % 32;
+	guint64 h = P5;
+	if (total >= 32) {
+		h = rotl(l->v1, 1) + rotl(l->v2, 7) + rotl(l->v3, 12) + rotl(l->v4, 18);
+		h = merge_round(h, l->v1);
+		h = merge_round(h, l->v2);
+		h = merge_round(h, l->v3);
+		h = merge_round(h, l->v4);
+	}
+	h += total;
 	for (; end - p >= 8; p += 8)
 		h = rotl(h ^ xxh_round(0, read64(p, swap_width)), 27) * P1 + P4;
 	if (end - p >= 4) {
@@ -93,6 +106,32 @@ static inline guint64 xxh64(const guint8 *p, size_t len, int swap_width) {
 	h = (h ^ (h >> 33)) * P2;
 	h = (h ^ (h >> 29)) * P3;
 	return h ^ (h >> 32);
+}
+
+static inline guint64 xxh64(const guint8 *p, size_t len, int swap_width) {
+	struct lanes l = first_lanes;
+	add_stripes(&l, p, len - len % 32, swap_width);
+	return finish(&l, len, p + (len - len % 32), swap_width);
+}
+
+gboolean siril_xxh64_file(const char *path, guint64 *value) {
+	guint8 buf[64 * 1024];
+	size_t n;
+	guint64 total = 0;
+	struct lanes l = first_lanes;
+	FILE *f = g_fopen(path, "rb");
+	if (!f)
+		return FALSE;
+	do {	/* less than the whole buffer only at the end */
+		n = fread(buf, 1, sizeof buf, f);
+		add_stripes(&l, buf, n - n % 32, 1);
+		total += n;
+	} while (n == sizeof buf);
+	const gboolean ok = !ferror(f);
+	fclose(f);
+	if (ok)
+		*value = finish(&l, total, buf + (n - n % 32), 1);
+	return ok;
 }
 
 guint64 siril_xxh64(const void *data, size_t len, int swap_width) {

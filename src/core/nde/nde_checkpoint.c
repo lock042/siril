@@ -248,7 +248,7 @@ void nde_checkpoint_baseline_ensure(const fits *pre, gint item_id) {
 enum { BASELINE_FAILED = -1, BASELINE_NOT_NEEDED, BASELINE_NEW };
 
 static int baseline_store(const nde_state *pre, gint item_id) {
-	if (!pre || !pre->pix)
+	if (!pre || !pre->pix || !nde_history_is_kept())
 		return BASELINE_NOT_NEEDED;
 	/* Fast path: bail without any copy if a baseline already exists, or if
 	 * there is no image (a sequence frame) and so nowhere to keep one. */
@@ -354,6 +354,9 @@ gboolean nde_store_mask_of(nde_stored *s, const fits *fit, gint item_id) {
 gboolean nde_store_result(nde_stored *s, const fits *post) {
 	const nde_state st = { .pix = (fits *)post };
 	nde_snap_unref(s->result);
+	s->result = NULL;
+	if (!nde_history_is_kept())
+		return TRUE;
 	s->result = nde_script_is_origin() ? nde_snap_create_shared(&st, NDE_SNAP_PIN)
 	                                   : nde_snap_create_as(&st, NDE_SNAP_PIN);
 	return s->result != NULL;

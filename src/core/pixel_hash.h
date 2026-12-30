@@ -47,4 +47,7 @@ gboolean fits_pixel_hash(const fits *fit, guint64 *value);
  * Otherwise 1. */
 guint64 siril_xxh64(const void *data, size_t len, int swap_width);
 
+/* The same of the bytes of a file.  FALSE if it cannot be read. */
+gboolean siril_xxh64_file(const char *path, guint64 *value);
+
 #endif /* SRC_CORE_PIXEL_HASH_H_ */

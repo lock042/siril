@@ -301,6 +301,8 @@ gboolean is_flis_file(const gchar *filename);
  * keyword FLIS alone is not enough: programs copy it into the plain images that
  * they make from a FLIS.  There must also be the table of the layers. */
 gboolean flis_fptr_is_flis(fitsfile *fptr);
+/* Whether the pixels of the layer were read from a file whose compression changes them */
+gboolean flis_layer_was_lossy(int item_id);
 
 /**
  * save_flis:

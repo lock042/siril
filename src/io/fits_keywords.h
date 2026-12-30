@@ -68,9 +68,15 @@ struct keywords_data {
 int save_fits_keywords(fits *fit);
 int save_fits_unknown_keywords(fits *fit);
 int save_history_keywords(fits *fit);
-/* The HISTORY cards of @fit, a list of strings to be freed: its own ones, then the
- * steps of the edit history that are in force and the labels of the undo stack. */
+/* The HISTORY cards of @fit, a list of strings to be freed: its own ones, the steps of
+ * the edit history that are in force and the labels of the undo stack, in the order in
+ * which all this was done. */
 GSList *history_cards_new(const fits *fit);
+/* Those of the open image that are not in @steps, a copy of the history (or NULL) that
+ * is saved beside them: its records get the number of these cards that are older. */
+GSList *history_cards_beside(GPtrArray *steps);
+/* Until it is called with NULL, the headers that this thread saves have these cards */
+void header_give_history(const GSList *cards);
 /* The steps of the open image and the labels of its undo stack are written as HISTORY into every
  * header saved, which is right for that image and for whatever is derived from
  * it.  Bracket with TRUE / FALSE the writing of anything else (a sequence

@@ -203,7 +203,9 @@ static gpointer nde_edit_worker(gpointer p) {
  * gives another image, is a failure.  Deviations up to CHECK_TOLERANCE of the
  * range of the pixels are not: the threads can add numbers in another order,
  * and integer images are rounded.  Nor are those of a Python script, which may
- * be repeated with another version of itself or of its models. */
+ * be repeated with another version of itself or of its models; those of pixels from
+ * a file with lossy compression give a warning, as the stored starting copies are
+ * exact. */
 #define CHECK_TOLERANCE 1e-4
 
 static gpointer replay_check_worker(gpointer p) {
@@ -291,6 +293,9 @@ static gpointer replay_check_worker(gpointer p) {
 						if (has_script) {
 							siril_log_message(_("The deviation is larger than %.3g, which can happen as the history has a step of a Python script\n"),
 							                  CHECK_TOLERANCE * range);
+						} else if (flis_layer_was_lossy(item_id)) {
+							siril_log_warning(_("The history does not give the current image exactly: the deviation is %.3g. The file was saved with lossy compression, which is the likely reason\n"),
+							                  max_dev);
 						} else {
 							failed = TRUE;
 							siril_log_error(_("The history does not give the current image: the deviation is larger than %.3g\n"),

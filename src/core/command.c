@@ -440,6 +440,8 @@ int process_save(int nb){
 			force_flis = TRUE;
 		} else if (!g_strcmp0(word[i], "-fits")) {
 			force_fits = TRUE;
+		} else if (word[i][0] == '-') {	// ignored before, so scripts may have some
+			siril_log_warning(_("save: the unknown option '%s' has no effect\n"), word[i]);
 		} else {
 			siril_log_error(_("save: unknown argument '%s'\n"), word[i]);
 			g_free(filename);
@@ -7420,6 +7422,17 @@ struct bg_data {
 	int nchannels;
 };
 
+/* There are no statistics then */
+static gboolean channel_is_black(const fits *fit, int layer, const rectangle *selection) {
+	const rectangle area = selection ? *selection : (rectangle){ 0, 0, fit->rx, fit->ry };
+	for (size_t y = fit->ry - area.y - area.h; y < fit->ry - area.y; y++) {
+		for (size_t i = y * fit->rx + area.x; i < y * fit->rx + area.x + area.w; i++)
+			if (fit->type == DATA_USHORT ? fit->pdata[layer][i] != 0 : fit->fpdata[layer][i] != 0.f)
+				return FALSE;
+	}
+	return TRUE;
+}
+
 static int bg_image_hook(struct generic_img_args *args, fits *fit, int threads) {
 	struct bg_data *data = (struct bg_data *)args->user;
 
@@ -7427,9 +7440,13 @@ static int bg_image_hook(struct generic_img_args *args, fits *fit, int threads) 
 
 	rectangle *sel_ptr = data->has_selection ? &data->selection : NULL;
 	data->nchannels = fit->naxes[2];
+	if (sel_ptr && !area_is_in_image(sel_ptr, fit)) {
+		siril_log_error(_("The selection is not entirely inside the image or layer\n"));
+		return 1;
+	}
 
 	for (int layer = 0; layer < fit->naxes[2]; layer++) {
-		double bg = background(fit, layer, sel_ptr, MULTI_THREADED);
+		double bg = channel_is_black(fit, layer, sel_ptr) ? 0.0 : background(fit, layer, sel_ptr, MULTI_THREADED);
 		if (bg == -1.0)
 			return 1;
 		data->bg_values[layer] = bg;
