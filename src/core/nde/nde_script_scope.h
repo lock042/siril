@@ -71,7 +71,8 @@ gboolean nde_script_is_origin(void);
 /* The calling script is going to change @item_id (nde_capture_target_item()): open
  * a step, or go on with the one that is open.  @pixels: its pixels, and not only
  * its mask.  Returns FALSE if the caller does not work for an open script; it then
- * records the change itself. */
+ * records the change itself.  Also if no history is kept (nde_history_is_kept()),
+ * which a mask starts. */
 gboolean nde_script_step_begin(gint item_id, gboolean pixels);
 
 /* After this, and before each change: stores the image as it was before the step, for
@@ -79,6 +80,9 @@ gboolean nde_script_step_begin(gint item_id, gboolean pixels);
  * ends.  FALSE if there is no space, or the step was taken back for that reason: the
  * user was told that @what is not carried out. */
 gboolean nde_script_step_store_start(const char *what);
+
+/* Whether a step of any script is open */
+gboolean nde_script_step_is_open(void);
 
 /* Whether a step of the calling script is open */
 gboolean nde_script_step_is_mine(void);

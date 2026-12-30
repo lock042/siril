@@ -789,7 +789,7 @@ void undo_prepared_set_icc(historic *h, cmsHPROFILE profile, gboolean managed) {
 int undo_prepare_state(fits *fit, gint flis_layer_id, const char *label,
                        historic **out) {
 	*out = NULL;
-	if (!single_image_is_loaded())
+	if (!single_image_is_loaded() || !nde_history_is_kept())
 		return 0;
 	*out = build_state_entry(fit, label, flis_layer_id, NDE_SNAP_UNDO);
 	return *out ? 0 : 1;

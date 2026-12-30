@@ -428,8 +428,12 @@ gboolean nde_script_is_origin(void) {
 	return r;
 }
 
+gboolean nde_script_step_is_open(void) {
+	return g_atomic_int_get(&step_is_open);
+}
+
 gboolean nde_script_step_is_mine(void) {
-	return g_atomic_int_get(&step_is_open) && nde_script_is_origin();
+	return nde_script_step_is_open() && nde_script_is_origin();
 }
 
 gboolean nde_script_step_store_start(const char *what) {
@@ -446,10 +450,15 @@ gboolean nde_script_step_store_start(const char *what) {
 		stored = nde_store_baseline(&start, fit, step.before.item_id)
 			&& (step.goes_back || (step.start = undo_keep_state(fit)));
 		g_rw_lock_reader_unlock(&fit->rwlock);
-		if (stored)
+		if (stored) {
 			nde_stored_done(&start);
-		else
+		} else {
 			nde_stored_withdraw(&start);
+			if (step.fresh) {     /* nothing happens in it */
+				step.script = NULL;
+				g_atomic_int_set(&step_is_open, 0);
+			}
+		}
 	}
 	g_rec_mutex_unlock(&step_mutex);
 	return stored || !undo_storage_refused(what);
@@ -460,9 +469,12 @@ gboolean nde_script_step_begin(gint item_id, gboolean pixels) {
 	 * nobody else can change the image meanwhile */
 	if (!processing_origin() || processing_is_reserved_for_replay())
 		return FALSE;
+	const gboolean kept = !pixels || nde_history_is_kept();
 	g_rec_mutex_lock(&step_mutex);
 	struct script *script = calling_script();
-	const gboolean r = script && open_step(script, item_id, pixels);
+	const gboolean r = script && kept && open_step(script, item_id, pixels);
+	if (script && !kept)
+		script->untold = TRUE;     /* repeating a later step would do this, too */
 	g_rec_mutex_unlock(&step_mutex);
 	return r;
 }

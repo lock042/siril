@@ -1641,9 +1641,29 @@ gint nde_capture_target_item(void) {
 	return lay ? lay->item_id : -1;
 }
 
+/* Whether anything but the origin of the image is in its history */
+static gboolean history_has_begun(void) {
+	gboolean begun = FALSE;
+	g_mutex_lock(&nde_mutex);
+	const nde_history *h = com.uniq ? com.uniq->nde_history : NULL;
+	for (guint i = 0; h && !begun && i < h->records->len; i++)
+		begun = g_strcmp0(((const nde_record *)g_ptr_array_index(h->records, i))->op_id, NDE_OP_IMAGE_ORIGIN) != 0;
+	g_mutex_unlock(&nde_mutex);
+	return begun;
+}
+
+gboolean nde_history_is_kept(void) {
+	return !com.headless || is_current_image_flis() || (gfit && gfit->mask)
+		|| nde_script_step_is_open() || history_has_begun();
+}
+
 gint64 nde_capture(const nde_capture_req *req) {
 	g_return_val_if_fail(req != NULL, 0);
 	const op_descriptor *op = req->op;
+	if (!nde_history_is_kept() && g_strcmp0(req->op_id, NDE_OP_IMAGE_ORIGIN)) {
+		g_free(req->params);
+		return 0;
+	}
 	const gint target = req->target_item != NDE_TARGET_AUTO ? req->target_item
 	                                                       : nde_capture_target_item();
 	/* The step of a script comes before this one.  The properties of the layers

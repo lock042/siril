@@ -542,6 +542,16 @@ void nde_history_rebind_item(gint from_item, gint to_item);
 /* ---- capture-site helpers ---------------------------------------------- */
 
 /**
+ * Whether the image that is open keeps a history, and what undo and the history
+ * need of it is stored.  Without a window (com.headless) a plain image has none
+ * until it gets layers or a mask: its state at that moment is where the history
+ * starts then, and what was done before is only in the HISTORY cards.  All that
+ * stores or records asks this, so callers need not; but one that relies on the
+ * step as the HISTORY card writes the card itself when nde_capture() returns 0.
+ */
+gboolean nde_history_is_kept(void);
+
+/**
  * Build+append a structural (Tier A) record in one call and return the new
  * record id (0 = nothing recorded, e.g. no document loaded).  Structural ops
  * carry their params inline (a handful of ints, sketch §13.2) — no serializer
