@@ -25,6 +25,7 @@
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_script_scope.h"
 #include "gui-gtk4/user_polygons.h"
+#include "io/fits_keywords.h"
 #include "io/image_format_fits.h"
 #include "io/image_format_flis.h"
 #include "io/sequence.h"
@@ -2496,45 +2497,21 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				break;
 			}
 			fits *fit = gfit_reader_lock();
-			if (fit->history == NULL) {
-				g_rw_lock_reader_unlock(&fit->rwlock);
+			GSList *cards = history_cards_new(fit);
+			g_rw_lock_reader_unlock(&fit->rwlock);
+			if (!cards) {
 				const char* error_msg = _("Image has no history entries");
 				success = send_response(conn, STATUS_NONE, error_msg, strlen(error_msg));
 				break;
 			}
 
-			// Prepare data
 			size_t total_length = 0;
-			if (fit->history) {
-				for (GSList *item = fit->history; item != NULL; item = item->next) {
-					gchar *str = (gchar *)item->data;
-					total_length += strlen(str) + 1;  // +1 to account for the null terminator
-				}
-			}
-			for (GList *l = undo_get_stack(UNDO); l; l = l->next) {
-				historic *h = (historic *)l->data;
-				if (h->history[0] != '\0')
-					total_length += strlen(h->history) + 1;
-			}
-			gchar *buffer = malloc(total_length * sizeof(char));
-			gchar *ptr = buffer;
-			if (fit->history) {
-				for (GSList *item = fit->history; item != NULL; item = item->next) {
-					gchar *str = (gchar *)item->data;
-					size_t len = strlen(str) + 1;
-					memcpy(ptr, str, len * sizeof(char));
-					ptr += len;
-				}
-			}
-			for (GList *l = undo_get_stack(UNDO); l; l = l->next) {
-				historic *h = (historic *)l->data;
-				if (h->history[0] != '\0') {
-					size_t len = strlen(h->history) + 1;
-					memcpy(ptr, h->history, len * sizeof(char));
-					ptr += len;
-				}
-			}
-			g_rw_lock_reader_unlock(&fit->rwlock);
+			for (GSList *l = cards; l; l = l->next)
+				total_length += strlen(l->data) + 1;  // +1 to account for the null terminator
+			gchar *buffer = g_malloc(total_length), *ptr = buffer;
+			for (GSList *l = cards; l; l = l->next)
+				ptr = g_stpcpy(ptr, l->data) + 1;
+			g_slist_free_full(cards, g_free);
 			shared_memory_info_t *info = handle_rawdata_request(conn, buffer, total_length * sizeof(char));
 			success = send_shm_info(conn, info);
 			free(info);

@@ -2486,15 +2486,11 @@ int icc_convert_to_hook(struct generic_img_args *gargs, fits *fit, int threads) 
 	 * on a real apply @fit is gfit's private working copy but gargs->fit IS
 	 * gfit, whereas during replay gargs->fit is a scratch fits — so replay onto
 	 * scratch performs the pixel transform only and leaves com.uniq / the
-	 * display untouched.  The fit->history append targets @fit itself and is
-	 * harmless on scratch, but is gated the same way for symmetry (a replayed
-	 * chain rebuilds HISTORY from the record chain). */
+	 * display untouched. */
 	gboolean swap_path = (gargs->fit == gfit && !gargs->for_preview);
 	gchar *summary = g_strdup_printf(_("Converted to ICC profile: %s"), prof_desc ? prof_desc : "?");
-	if (swap_path) {
+	if (swap_path)
 		current_image_set_icc_profile(copyICCProfile(args->profile));
-		add_card_without_undo(fit, undo != NULL, summary);
-	}
 	g_free(prof_desc);
 	if (swap_path)
 		refresh_icc_transforms();
@@ -2506,7 +2502,9 @@ int icc_convert_to_hook(struct generic_img_args *gargs, fits *fit, int threads) 
 	 * serializer, so a plain-image conversion captures as Tier A (replayable)
 	 * — pass @args so the serializer can read the stashed profile_source. */
 	if (!gargs->for_preview && gargs->fit == gfit) {
-		nde_capture_from_descriptor(&op_desc_icc_convert, args, summary, fit, FALSE);
+		/* the step is the HISTORY card */
+		if (!nde_capture_from_descriptor(&op_desc_icc_convert, args, summary, fit, FALSE))
+			add_card_without_undo(fit, undo != NULL, summary);
 		undo_commit_recorded(undo);
 	}
 	nde_stored_done(&start);

@@ -89,6 +89,7 @@
 #include "core/processing_thread.h"
 #include "core/undo.h"
 #include "io/flis_compose.h"
+#include "io/fits_keywords.h"
 #include "io/image_format_fits.h"
 #include "io/single_image.h"
 #include "io/image_format_flis.h"
@@ -1211,7 +1212,10 @@ static int write_layer_hdu(fitsfile *fptr, flis_layer_t *layer) {
     /* Temporarily borrow fptr so save_opened_fits() writes to this HDU */
     fitsfile *saved_fptr = f->fptr;
     f->fptr = fptr;
+    /* its own cards: the steps are in the table of the history, for all layers */
+    header_exclude_undo_labels(TRUE);
     int ret = save_opened_fits(f);
+    header_exclude_undo_labels(FALSE);
     f->fptr = saved_fptr;
 
     if (ret) return 1;
@@ -2440,7 +2444,10 @@ static int save_nde_pixels(fitsfile *fptr, fits *f) {
     f->fptr = fptr;
     f->orig_bitpix = f->bitpix;
     f->pixelkey = f->keywords.pixel_size_x > 0.;    /* what the binning changed */
+    /* a stored state is not the image after all the steps */
+    header_exclude_undo_labels(TRUE);
     int ret = save_opened_fits(f);
+    header_exclude_undo_labels(FALSE);
     f->fptr = saved_fptr;
     f->orig_bitpix = saved_obp;
     return ret;
@@ -5980,6 +5987,8 @@ fits *flis_export_image_trial(void) {
      * and the sample format that of the visible layer with the most precise. */
     const fits *base = ((flis_layer_t *)com.uniq->layers->data)->fit;
     copy_fits_metadata((fits *)base, flat);
+    for (const GSList *l = base->history; l; l = l->next)
+        flat->history = g_slist_append(flat->history, g_strdup(l->data));
     /* options of the save, which the active layer carries as a plain image does */
     flat->checksum    = gfit->checksum;
     if (!com.script) {
@@ -6076,7 +6085,7 @@ int flis_save_document(const gchar *filename, gboolean as_flis) {
         }
         if (!ret && (flis_save_default_is_flis() || nde_history_live_count() > 0))
             siril_log_message(_("Saved a flattened standard FITS image; layers, "
-                                "masks and the edit history were not written.\n"));
+                                "masks and the editable history were not written.\n"));
     } else {
         ret = savefits(name, gfit);
     }

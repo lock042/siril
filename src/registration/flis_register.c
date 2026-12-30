@@ -454,6 +454,7 @@ static int register_layers(flis_layer_t *ref_lay, gboolean ref_required,
 		struct wcsprm *wcs;     /* its own plate solution, during the apply */
 		mask_t  *mask;          /* its processing mask, during the apply */
 		gboolean mask_active;
+		GSList  *history;       /* its own HISTORY cards, during the apply */
 	} *parts = g_new0(struct flis_reg_part, n_layers);
 	int n_parts = 0;
 
@@ -659,10 +660,14 @@ static int register_layers(flis_layer_t *ref_lay, gboolean ref_required,
 		parts[k].mask = f->mask;
 		parts[k].mask_active = f->mask_active;
 		f->mask = NULL;
+		parts[k].history = f->history;
+		f->history = NULL;
 	}
 	ret = register_apply_reg(&regargs);
 	for (int k = 0; k < n_parts; k++) {
 		flis_layer_t *lay = parts[k].lay;
+		g_slist_free_full(lay->fit->history, g_free);
+		lay->fit->history = parts[k].history;
 		if (parts[k].wcs) {
 			free_wcs(lay->fit);
 			lay->fit->keywords.wcslib = parts[k].wcs;

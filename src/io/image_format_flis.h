@@ -989,12 +989,12 @@ gchar *flis_save_would_lose(const gchar *filename);
  *          flis_export_image_free(), which leaves gfit alone.
  */
 fits *flis_export_image_new(void);
+fits *flis_export_image_trial(void);
 void flis_export_image_free(fits *image);
 
 /* -----------------------------------------------------------------------
  * Group management
  * ----------------------------------------------------------------------- */
-fits *flis_export_image_trial(void);
 
 /**
  * flis_group_new:

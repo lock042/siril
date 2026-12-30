@@ -2299,9 +2299,11 @@ the_end:;
 	 * args->fit (non-swap path).  Skipped when undo_save_state() will
 	 * persist its own log_hook entry, or when the caller has its own
 	 * skip_generic_undo flow. */
+	const gboolean becomes_step = use_swap && !in_script_step && !arg_skip_undo && !argpreview
+			&& !processing_is_reserved_for_replay();
 	gboolean append_history_fallback =
 	    !retval && !(undo_state && orig) && !arg_skip_undo && arg_update_gfit;
-	if (append_history_fallback) {
+	if (append_history_fallback && !becomes_step) {
 		hook_fit->history = g_slist_append(hook_fit->history, g_strdup(history));
 		update_fits_header(hook_fit);
 	}
@@ -2327,8 +2329,7 @@ the_end:;
 	 * notify_gfit_data_modified() reaches the display remap, which takes
 	 * gfit's rwlock as a reader — re-entering it from the thread holding
 	 * the writer lock deadlocks. */
-	const gboolean records = use_swap && !in_script_step && !arg_skip_undo && !argpreview
-			&& !processing_is_reserved_for_replay();
+	const gboolean records = becomes_step;
 	const gint mask_item = is_current_image_flis() ? job_pmask_id : NDE_ITEM_PLAIN_MASK;
 	if (use_swap) {
 		if (!retval && !argpreview) {
@@ -2620,6 +2621,13 @@ the_end:;
 		};
 		nde_rec_id = nde_capture(&req);
 		g_free(nde_summary);
+		if (append_history_fallback) {     /* the step is the card */
+			g_rw_lock_writer_lock(&argfit->rwlock);
+			if (!nde_rec_id)
+				argfit->history = g_slist_append(argfit->history, g_strdup(history));
+			update_fits_header(argfit);
+			g_rw_lock_writer_unlock(&argfit->rwlock);
+		}
 	}
 
 	if (!retval && args->record_hook)
