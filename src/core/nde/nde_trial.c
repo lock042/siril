@@ -779,6 +779,16 @@ static gboolean prepare_start(nde_trial *t, const nde_record *rec, gchar **err) 
 	value->state = start;
 	/* one without own steps is what it starts from, nothing has to be stored */
 	if (nde_checkpoint_baseline_exists(copy->item_id)) {
+		if (!nde_keywords_known(start->pix)) {
+			/* a merged image is calculated without them */
+			nde_state *old = nde_checkpoint_baseline_get(copy->item_id);
+			if (old) {
+				nde_keywords keys;
+				nde_keywords_get(&keys, old->pix);
+				nde_keywords_set(&keys, start->pix);
+				nde_state_free(old);
+			}
+		}
 		value->snap = nde_snap_create_shared(start, NDE_SNAP_PIN);
 		g_clear_pointer(&value->state, nde_state_free);
 		if (!value->snap) {
