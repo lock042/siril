@@ -922,7 +922,7 @@ int process_savejxl(int nb){
 		else if (g_str_has_prefix(arg, "-quality=")) {
 			arg += 9;
 			quality = g_ascii_strtod(arg, &end);
-			if (quality <= 0.0 || quality > 100.0) {
+			if (!(quality > 0.0 && quality <= 100.0)) {
 				siril_log_error(_("Error: quality must be >= 0.0 and <= 100.0.\n"));
 				return CMD_ARG_ERROR;
 			}
@@ -2961,7 +2961,7 @@ int parse_deconvolve(int first_arg, int nb, estk_data* data, nonblind_t type) {
 			arg += 8;
 			float stepsize = (float) g_ascii_strtod(arg, &end);
 			if (arg == end) error = TRUE;
-			else if ((stepsize < 0.f) || (stepsize > 1.f)) {
+			else if (!(stepsize >= 0.f && stepsize <= 1.f)) {
 				siril_log_error(_("Error in step size parameter: must be between 0 and 1, aborting.\n"));
 				return CMD_ARG_ERROR;
 			}
@@ -9637,7 +9637,7 @@ int process_subsky(int nb) {
 		else if (g_str_has_prefix(arg, "-smooth=")) {
 			char *next, *value = arg + 8;
 			smooth = g_ascii_strtod(value, &next);
-			if (next == value || smooth < 0.0 || smooth > 1.0) {
+			if (next == value || !(smooth >= 0.0 && smooth <= 1.0)) {
 				siril_log_error(_("Invalid argument to %s, aborting.\n"), arg);
 				free(prefix);
 				return CMD_ARG_ERROR;
