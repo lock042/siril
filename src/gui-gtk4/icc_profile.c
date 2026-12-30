@@ -458,6 +458,7 @@ void on_icc_convertto_clicked(GtkButton* button, gpointer* user_data) {
 		struct generic_img_args *args = calloc(1, sizeof(struct generic_img_args));
 		args->fit = gfit;
 		args->op = &op_desc_icc_convert;
+		args->skip_generic_undo = TRUE;	/* the hook saves and records it */
 		args->idle_function = icc_convert_to_idle;
 		args->verbose = TRUE;
 		args->user = icc_args;
