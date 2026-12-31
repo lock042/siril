@@ -298,12 +298,12 @@ void get_spectrum_from_args(struct photometric_cc_data *args, xpsampled* spectru
 			spcc_object_free_arrays(lpf);
 			multiply_xpsampled(spectrum, spectrum, &spectrum3);
 		}
-		// Atmospheric correction (if required)
-		if (args->atmos_corr) {
-			xpsampled spectrum4 = { spectrum->x, { 0.0 } };
-			fill_xpsampled_from_atmos_model(&spectrum4, args);
-			multiply_xpsampled(spectrum, spectrum, &spectrum4);
-		}
+	}
+	// Atmospheric correction (if required)
+	if (args->atmos_corr) {
+		xpsampled spectrum4 = { spectrum->x, { 0.0 } };
+		fill_xpsampled_from_atmos_model(&spectrum4, args);
+		multiply_xpsampled(spectrum, spectrum, &spectrum4);
 	}
 }
 
