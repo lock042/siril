@@ -1492,6 +1492,12 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 		 * other layers were changed: they stay so. */
 		if (!apply || inserted->len > 0)
 			drop_insertion(inserted, props, next_id);
+		/* one that was set for the image at the point; with steps to apply, the
+		 * new pixels do this */
+		flis_stack_writer_lock();
+		for (GSList *l = is_current_image_flis() ? com.uniq->layers : NULL; l; l = l->next)
+			flis_layer_drop_unfitting_lmask(l->data);
+		flis_stack_writer_unlock();
 		gboolean abandoned = apply && disturbed && inserted->len > 0;
 		g_array_unref(inserted);
 		undo_flush();
