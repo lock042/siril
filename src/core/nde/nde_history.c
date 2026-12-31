@@ -723,10 +723,11 @@ GPtrArray *nde_history_as_taken_back(gint64 first, gint64 last, gint64 next_id,
 }
 
 GPtrArray *nde_history_as_put_back(guint taken) {
-	nde_history *copy = taken ? copy_to_try() : NULL;
+	nde_history *copy = copy_to_try();
 	if (!copy)
 		return NULL;
-	put_back(copy, taken);
+	if (taken)
+		put_back(copy, taken);
 	return copy_live(copy);
 }
 

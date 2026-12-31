@@ -1386,14 +1386,47 @@ static void history_take_back(const historic *to, historic *from, gboolean resiz
 		nde_snap_set_tag(from->snap, from->flis_layer_id, r.last, TRUE);
 }
 
+struct place {
+	gint item_id, x, y;
+};
+
 static GArray *places_of_layers(void) {
-	GArray *places = g_array_new(FALSE, FALSE, sizeof(pointi));
+	GArray *places = g_array_new(FALSE, FALSE, sizeof(struct place));
 	for (GSList *l = is_current_image_flis() ? com.uniq->layers : NULL; l; l = l->next) {
 		const flis_layer_t *lay = l->data;
-		const pointi p = { lay->position_x, lay->position_y };
+		const struct place p = { lay->item_id, lay->position_x, lay->position_y };
 		g_array_append_val(places, p);
 	}
 	return places;
+}
+
+/* How far it is from @p now */
+static gboolean has_moved(const struct place *p, gint *dx, gint *dy) {
+	const flis_layer_t *lay = flis_layer_get_by_id(p->item_id);
+	*dx = lay ? lay->position_x - p->x : 0;
+	*dy = lay ? lay->position_y - p->y : 0;
+	return *dx || *dy;
+}
+
+/* The undo or redo of @h moved layers, which were at @before.  The linked duplicates
+ * that were made of them after the operation go with them. */
+static void copies_follow(const historic *h, const GArray *before) {
+	GPtrArray *live = is_current_image_flis() && nde_history_has_links() ? nde_history_snapshot(NULL) : NULL;
+	for (guint i = 0; live && i < live->len; i++) {
+		const nde_record *rec = g_ptr_array_index(live, i);
+		const nde_pin *source = nde_duplicate_source(rec);
+		flis_layer_t *copy = source && rec->record_id >= h->nde_next_id ? flis_layer_get_by_id(rec->target_item_id) : NULL;
+		gint dx, dy;
+		for (guint k = 0; copy && k < before->len; k++) {
+			const struct place *p = &g_array_index(before, struct place, k);
+			if (p->item_id == source->item_id && has_moved(p, &dx, &dy)) {
+				copy->position_x += dx;
+				copy->position_y += dy;
+			}
+		}
+	}
+	if (live)
+		g_ptr_array_unref(live);
 }
 
 /* The undo or redo of @h moved layers, which were at @before, without their pixels.
@@ -1401,16 +1434,14 @@ static GArray *places_of_layers(void) {
  * operation of @h, this start is at the wrong place now.  To be called while the
  * records of @h are live. */
 static void starts_follow(const historic *h, GArray *before) {
-	guint i = 0;
-	GSList *l = is_current_image_flis() && h->nde_record_id ? com.uniq->layers : NULL;
-	for (; l && i < before->len; l = l->next, i++) {
-		const flis_layer_t *lay = l->data;
-		const pointi p = g_array_index(before, pointi, i);
-		if ((lay->position_x != p.x || lay->position_y != p.y) && !puts_pixels_back(h, lay->item_id) &&
-				nde_item_starts_at_place(lay->item_id) &&
+	copies_follow(h, before);
+	for (guint i = 0; h->nde_record_id && i < before->len; i++) {
+		const struct place *p = &g_array_index(before, struct place, i);
+		gint dx, dy;
+		if (has_moved(p, &dx, &dy) && !puts_pixels_back(h, p->item_id) && nde_item_starts_at_place(p->item_id) &&
 				!nde_canvas_step_is_repeated(h->nde_record_id_last ? h->nde_record_id_last : h->nde_record_id,
-				                             lay->item_id))
-			nde_checkpoint_shift_item(lay->item_id, lay->position_x - p.x, lay->position_y - p.y);
+				                             p->item_id))
+			nde_checkpoint_shift_item(p->item_id, dx, dy);
 	}
 	g_array_unref(before);
 }
@@ -1428,7 +1459,7 @@ static gboolean followers_of_undo(const historic *to, const historic *from, gboo
 	if (!is_current_image_flis() || !nde_history_has_links())
 		return TRUE;
 	gchar *err = NULL;
-	*out = nde_trial_of_undo(history_as_undone(to, from, resized), &err);
+	*out = nde_trial_of_undo(history_as_undone(to, from, resized), to->nde_next_id, &err);
 	if (err)
 		siril_log_error(_("Undo: %s\n"), err);
 	g_free(err);
@@ -1440,7 +1471,7 @@ static gboolean followers_of_redo(const historic *to, nde_trial **out) {
 	if (!is_current_image_flis() || !nde_history_has_links())
 		return TRUE;
 	gchar *err = NULL;
-	*out = nde_trial_of_undo(nde_history_as_put_back(to->nde_taken), &err);
+	*out = nde_trial_of_undo(nde_history_as_put_back(to->nde_taken), to->nde_next_id, &err);
 	if (err)
 		siril_log_error(_("Redo: %s\n"), err);
 	g_free(err);

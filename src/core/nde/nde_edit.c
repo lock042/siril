@@ -624,6 +624,7 @@ gboolean nde_follow_execute(nde_trial *t) {
 		nde_trial_commit(t);
 		cascade_copies(t);
 		nde_trial_install_other_masks(t);
+		nde_trial_separate_unknown(t);
 	} else {
 		siril_log_error("%s\n", err);
 		nde_trial_separate_copies(t);

@@ -71,8 +71,16 @@ struct remade {
 	nde_state *result;       /* its new pixels */
 };
 
+/* A linked duplicate that was made after the operation which is undone or done again:
+ * did it have the same masks as its source before that? */
+struct follower {
+	gint64   record_id;
+	gboolean lmask, mask;
+};
+
 struct nde_trial {
 	gint        item_id;
+	GArray     *followers;  /* struct follower */
 	GArray     *gone;       /* gint, nde_trial_mask_is_gone() */
 	struct history before, after;
 	gboolean    holds;      /* stored masks that no history names yet */
@@ -144,6 +152,7 @@ static nde_trial *trial_new(gint item_id, GPtrArray *after) {
 	t->made = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	t->stale_items = g_array_new(FALSE, FALSE, sizeof(gint));
 	t->gone = g_array_new(FALSE, FALSE, sizeof(gint));
+	t->followers = g_array_new(FALSE, FALSE, sizeof(struct follower));
 	t->image_is_canvas = lone_image() != NULL;
 	return t;
 }
@@ -180,6 +189,7 @@ void nde_trial_free(nde_trial *t) {
 	g_array_unref(t->live);
 	g_array_unref(t->stale_items);
 	g_array_unref(t->gone);
+	g_array_unref(t->followers);
 	for (guint i = 0; i < t->copies->len; i++)
 		nde_state_free(copy_at(t, i)->result);
 	g_array_unref(t->copies);
@@ -953,6 +963,16 @@ static fits *layer_fit(const flis_layer_t *lay) {
 	return lay ? lay->fit : NULL;
 }
 
+/* Did the duplicate made by @rec have the mask of its source before the undo? */
+static gboolean had_mask_of_source(const nde_trial *t, const nde_record *rec, gboolean lmask) {
+	for (guint i = 0; i < t->followers->len; i++) {
+		const struct follower *f = &g_array_index(t->followers, struct follower, i);
+		if (f->record_id == rec->record_id)
+			return lmask ? f->lmask : f->mask;
+	}
+	return FALSE;
+}
+
 /* Does the undo change the mask that the duplicate @lay made by the step number
  * @i of the new history has from its source? */
 static gboolean mask_changes(nde_trial *t, guint i, const flis_layer_t *lay, gboolean lmask) {
@@ -964,12 +984,41 @@ static gboolean mask_changes(nde_trial *t, guint i, const flis_layer_t *lay, gbo
 	if (!source)
 		return FALSE;
 	/* it can have been removed from the duplicate */
-	if (!has && last_step_of(&t->before, source->item_id, was))
+	if (!has && last_step_of(&t->before, source->item_id, was) && !had_mask_of_source(t, rec, lmask))
 		return FALSE;
 	return strcmp(mask_sum(&t->before, source->item_id, was), mask_sum(&t->after, source->item_id, i)) != 0;
 }
 
-nde_trial *nde_trial_of_undo(GPtrArray *after, gchar **err) {
+static gboolean same_lmasks(const layermask_t *a, const layermask_t *b) {
+	if (!a || !b)
+		return a == b;
+	return a->w == b->w && a->h == b->h && a->bitpix == b->bitpix && !memcmp(a->data, b->data, a->w * a->h * (a->bitpix / 8));
+}
+
+static gboolean same_masks(const fits *a, const fits *b) {
+	if (!a->mask || !b->mask)
+		return a->mask == b->mask;
+	return a->rx == b->rx && a->ry == b->ry && a->mask->bitpix == b->mask->bitpix && a->mask_active == b->mask_active
+			&& !memcmp(a->mask->data, b->mask->data, (size_t)a->rx * a->ry * (a->mask->bitpix / 8));
+}
+
+/* The history does not know all the masks, and a mask can be lost with a change of the
+ * size.  A duplicate that has the mask of its source gets the one that an undo of
+ * geometry gives this. */
+static void find_followers(nde_trial *t, gint64 next_id) {
+	for (guint i = 0; i < t->after.log->len; i++) {
+		const nde_record *rec = record_at(&t->after, i);
+		const nde_pin *source = rec->record_id >= next_id ? nde_duplicate_source(rec) : NULL;
+		const flis_layer_t *lay = source ? flis_layer_get_by_id(rec->target_item_id) : NULL;
+		const flis_layer_t *src = source ? flis_layer_get_by_id(source->item_id) : NULL;
+		if (!layer_fit(lay) || !layer_fit(src))
+			continue;
+		const struct follower f = { rec->record_id, same_lmasks(lay->lmask, src->lmask), same_masks(lay->fit, src->fit) };
+		g_array_append_val(t->followers, f);
+	}
+}
+
+nde_trial *nde_trial_of_undo(GPtrArray *after, gint64 next_id, gchar **err) {
 	gboolean linked = FALSE;
 	for (guint i = 0; after && i < after->len && !linked; i++)
 		linked = nde_duplicate_source(g_ptr_array_index(after, i)) != NULL;
@@ -981,7 +1030,8 @@ nde_trial *nde_trial_of_undo(GPtrArray *after, gchar **err) {
 	nde_trial *t = trial_new(0, after);
 	t->is_undo = TRUE;
 	gboolean ok = find_copies(t, TRUE, err);
-	gboolean changes = t->copies->len > 0;
+	find_followers(t, next_id);
+	gboolean changes = t->copies->len > 0 || t->followers->len > 0;
 	for (guint i = 0; i < t->after.log->len && ok; i++) {
 		const nde_record *rec = record_at(&t->after, i);
 		const flis_layer_t *lay = nde_duplicate_source(rec) ? flis_layer_get_by_id(rec->target_item_id) : NULL;
@@ -1048,6 +1098,16 @@ static layermask_t *lmask_copied(const layermask_t *from) {
 	return m;
 }
 
+/* Does the mask that the duplicate @lay made by the step number @i has from its source
+ * have to be replaced, now that the undo is done? */
+static gboolean mask_follows(nde_trial *t, guint i, const flis_layer_t *lay, gboolean lmask) {
+	const nde_record *rec = record_at(&t->after, i);
+	const flis_layer_t *src = flis_layer_get_by_id(nde_duplicate_source(rec)->item_id);
+	if (layer_fit(src) && had_mask_of_source(t, rec, lmask))
+		return lmask ? !same_lmasks(lay->lmask, src->lmask) : !same_masks(lay->fit, src->fit);
+	return mask_changes(t, i, lay, lmask);
+}
+
 /* What a duplicate gets from its source, all made before anything of it changes */
 struct parts {
 	nde_state   *pixels;
@@ -1078,11 +1138,11 @@ static gboolean copy_pixels(const flis_layer_t *src, const struct remade *copy, 
 	g_rw_lock_reader_unlock(&src->fit->rwlock);
 	if (ret)
 		return FALSE;
-	/* where the duplicate is: only the geometry of its source moves it */
+	/* it has been moved already */
 	const flis_layer_t *lay = flis_layer_get_by_id(copy->item_id);
 	state->has_pos = TRUE;
-	state->pos_x = copy->geometry ? src->position_x : lay->position_x;
-	state->pos_y = copy->geometry ? src->position_y : lay->position_y;
+	state->pos_x = lay->position_x;
+	state->pos_y = lay->position_y;
 	/* for the steps that redo brings back */
 	if (!nde_checkpoint_baseline_exists(copy->item_id))
 		return TRUE;
@@ -1099,8 +1159,8 @@ static gboolean make_parts(nde_trial *t, guint i, const struct remade *copy, str
 	const nde_record *rec = record_at(&t->after, i);
 	const flis_layer_t *lay = flis_layer_get_by_id(rec->target_item_id);
 	const flis_layer_t *src = flis_layer_get_by_id(nde_duplicate_source(rec)->item_id);
-	p->new_lmask = mask_changes(t, i, lay, TRUE);
-	p->new_mask = mask_changes(t, i, lay, FALSE);
+	p->new_lmask = mask_follows(t, i, lay, TRUE);
+	p->new_mask = mask_follows(t, i, lay, FALSE);
 	if (copy && !copy_pixels(src, copy, p))
 		return FALSE;
 	if (p->new_lmask && src->lmask && !(p->lmask = lmask_copied(src->lmask)))
@@ -1112,6 +1172,20 @@ static gboolean make_parts(nde_trial *t, guint i, const struct remade *copy, str
 static void install_parts(const nde_record *rec, struct parts *p) {
 	flis_layer_t *lay = flis_layer_get_by_id(rec->target_item_id);
 	const flis_layer_t *src = flis_layer_get_by_id(nde_duplicate_source(rec)->item_id);
+	/* the old masks first, they may not fit the new pixels */
+	layermask_t *old_lmask = NULL;
+	if (p->new_lmask) {
+		flis_stack_writer_lock();
+		old_lmask = g_steal_pointer(&lay->lmask);
+		flis_stack_writer_unlock();
+	}
+	if (p->new_mask) {
+		const gboolean quiesced = nde_commit_lock(lay->fit);
+		mask_t *old = g_steal_pointer(&lay->fit->mask);
+		nde_commit_unlock(lay->fit, quiesced);
+		if (old)
+			free_mask(old);
+	}
 	if (p->start)
 		nde_checkpoint_baseline_replace(g_steal_pointer(&p->start), lay->item_id);
 	if (p->pixels) {
@@ -1120,21 +1194,18 @@ static void install_parts(const nde_record *rec, struct parts *p) {
 	}
 	if (p->new_lmask) {
 		flis_stack_writer_lock();
-		layermask_t *old = lay->lmask;
 		lay->lmask = g_steal_pointer(&p->lmask);
 		lay->lmask_item_id = lay->lmask ? nde_duplicate_mask_item(rec, TRUE) : 0;
+		lay->lmask_active = src->lmask_active;
 		flis_stack_writer_unlock();
-		layermask_free_deferred(old);
+		layermask_free_deferred(old_lmask);
 	}
 	if (p->new_mask) {
 		const gboolean quiesced = nde_commit_lock(lay->fit);
-		mask_t *old = lay->fit->mask;
 		lay->fit->mask = g_steal_pointer(&p->mask);
 		lay->fit->mask_active = lay->fit->mask && src->fit->mask_active;
 		lay->pmask_item_id = lay->fit->mask ? nde_duplicate_mask_item(rec, FALSE) : 0;
 		nde_commit_unlock(lay->fit, quiesced);
-		if (old)
-			free_mask(old);
 		gui_iface.on_mask_state_changed();
 	}
 }
@@ -1171,6 +1242,26 @@ static gboolean source_is_kept(const nde_record *rec, GHashTable *kept) {
 	return TRUE;
 }
 
+/* Did the undo give the source of the duplicate made by the step number @i another
+ * mask, without a step in the history?  There is nothing that would tell a later edit
+ * what the duplicate has then. */
+static gboolean has_unknown_mask(nde_trial *t, guint i) {
+	const nde_record *rec = record_at(&t->after, i);
+	const flis_layer_t *lay = nde_duplicate_source(rec) ? flis_layer_get_by_id(rec->target_item_id) : NULL;
+	for (int lmask = 0; layer_fit(lay) && lmask < 2; lmask++)
+		if (!mask_changes(t, i, lay, lmask) && mask_follows(t, i, lay, lmask))
+			return TRUE;
+	return FALSE;
+}
+
+void nde_trial_separate_unknown(nde_trial *t) {
+	GHashTable *kept = g_hash_table_new(g_direct_hash, g_direct_equal);
+	for (guint i = 0; i < t->after.log->len; i++)
+		if (has_unknown_mask(t, i) && !source_is_kept(record_at(&t->after, i), kept))
+			keep_separate(record_at(&t->after, i)->target_item_id, kept);
+	g_hash_table_destroy(kept);
+}
+
 gboolean nde_trial_follow_source(nde_trial *t) {
 	const struct remade *copy;
 	for (guint i = 0; i < t->after.log->len; i++)
@@ -1180,10 +1271,11 @@ gboolean nde_trial_follow_source(nde_trial *t) {
 	GHashTable *kept = g_hash_table_new(g_direct_hash, g_direct_equal);
 	for (guint i = 0; i < t->after.log->len; i++) {
 		const nde_record *rec = record_at(&t->after, i);
-		if (!copy_changes(t, i, &copy) || source_is_kept(rec, kept))
+		const gboolean changes = copy_changes(t, i, &copy);
+		if ((!changes && !has_unknown_mask(t, i)) || source_is_kept(rec, kept))
 			continue;
 		struct parts parts = { 0 };
-		if (make_parts(t, i, copy, &parts))
+		if (changes && make_parts(t, i, copy, &parts))
 			install_parts(rec, &parts);
 		else
 			keep_separate(rec->target_item_id, kept);

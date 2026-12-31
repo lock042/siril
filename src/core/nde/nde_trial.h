@@ -104,13 +104,17 @@ gint nde_trial_copy(const nde_trial *t, guint i);
 
 /** Undo and redo put stored pixels back, and only the duplicates have to be
  *  worked out.  Before one that will make the history @after (taken): NULL if
- *  no duplicate changes, or with @err if one that has to cannot. */
-nde_trial *nde_trial_of_undo(GPtrArray *after, gchar **err);
-/** When it is done: copy what the source is now into the duplicates.  No step is
- *  replayed.  FALSE, and nothing is changed, if that is not enough because one
- *  has own steps now: then nde_trial_prepare() and the rest are needed.  One
- *  that there is no space for stays as it is and is separated, with a message. */
+ *  no duplicate can change, or with @err if one that has to cannot.  @next_id: that
+ *  of the entry; the duplicates that were recorded since follow the source. */
+nde_trial *nde_trial_of_undo(GPtrArray *after, gint64 next_id, gchar **err);
+/** When it is done, and the duplicates are at their new places: copy what the source is
+ *  now into them.  No step is replayed.  FALSE, and nothing is changed, if that is not
+ *  enough because one has own steps now: then nde_trial_prepare() and the rest are
+ *  needed.  One that cannot follow stays as it is and is separated, with a message. */
 gboolean nde_trial_follow_source(nde_trial *t);
+/** After the rest that is needed: separate those whose source has another mask now that
+ *  the history does not have. */
+void nde_trial_separate_unknown(nde_trial *t);
 /** Do either of these, on the conductor if steps have to be replayed: the caller,
  *  which may be the main thread, does not wait for it.  Takes @t, may be NULL. */
 void nde_follow_undo(nde_trial *t);
