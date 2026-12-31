@@ -6,7 +6,7 @@ msgstr ""
 "Project-Id-Version: Siril 0.98.9\n"
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-12-27 20:43+0100\n"
-"PO-Revision-Date: 2026-12-27 18:49+0000\n"
+"PO-Revision-Date: 2026-12-31 10:44+0000\n"
 "Last-Translator: Alexander <akalachev@users.noreply.weblate.siril.org>\n"
 "Language-Team: Russian <https://weblate.siril.org/projects/siril/software/"
 "siril-1-6/ru/>\n"
@@ -200,7 +200,7 @@ msgstr ""
 #: src/gui-gtk4/uifiles/Median_dialog.ui:131
 #: src/gui-gtk4/uifiles/composition_dialog.ui:104
 msgid "Use Luminance"
-msgstr "Использовать светимость"
+msgstr "Использовать яркость"
 
 #: src/gui-gtk4/uifiles/Median_dialog.ui:151
 #: src/gui-gtk4/uifiles/SCNR_dialog.ui:107
@@ -2175,10 +2175,10 @@ msgid ""
 "exactly for narrowband filters, or for broadband / OSC / luminance filters "
 "just use a representative central wavelength."
 msgstr ""
-"Длина волны для расчёта дифракционной картины. Может быть точно задано для "
-"узкополосных фильтров. Для широкополосных фильтров, цветных (OSC) фильтров "
-"или яркостного (luminance) фильтра используйте репрезентативную центральную "
-"длину волны."
+"Длина волны, для которой рассчитывается дифракционная картина. Может быть "
+"задана точно для узкополосных фильтров; для широкополосных фильтров, цветных "
+"(OSC) или яркостных (luminance) фильтров просто используйте репрезентативную "
+"центральную длину волны."
 
 #: src/gui-gtk4/uifiles/bdeconv_dialog.ui:674
 msgid ""
@@ -3138,8 +3138,8 @@ msgid ""
 "Type of luminance-based colour composition. They represent the way of adding "
 "colour information to luminance data."
 msgstr ""
-"Способы совмещения цветов на основе светимости. Они представляют способ "
-"добавить информацию о цвете к данными светимости."
+"Тип цветовой композиции на основе яркости: определяет способ добавления "
+"цветовой информации к данным яркости."
 
 #: src/gui-gtk4/uifiles/composition_dialog.ui:244
 msgid "Use this alignment method:"
@@ -3185,8 +3185,7 @@ msgid ""
 msgstr ""
 "Выберите способ кадрирования для выравнивания изображений глубокого "
 "космоса:\n"
-"    Первый канал — кадр к первому каналу (в режиме «Светимость» это всегда "
-"L);\n"
+"    Первый канал — кадр к первому каналу (в режиме «Яркость» это всегда L);\n"
 "    Минимум — кадр к минимальному перекрытию всех выравненных изображений;\n"
 "    COG — кадр к центру тяжести пикселей в группе выравненных изображений."
 
@@ -3352,7 +3351,7 @@ msgstr "RGB/K"
 
 #: src/gui-gtk4/uifiles/curves_dialog.ui:150
 msgid "Master channel (RGB or greyscale)"
-msgstr ""
+msgstr "Опорный канал (RGB или оттенки серого)"
 
 #: src/gui-gtk4/uifiles/curves_dialog.ui:161 src/core/cut.c:621
 #: src/gui-gtk4/pixelmath.c:1231
@@ -3387,18 +3386,16 @@ msgid "L"
 msgstr "L"
 
 #: src/gui-gtk4/uifiles/curves_dialog.ui:201
-#, fuzzy
 msgid "Luminance (CIE L*)"
-msgstr "Светимость "
+msgstr "Светлота (CIE L*)"
 
 #: src/gui-gtk4/uifiles/curves_dialog.ui:213
-#, fuzzy
 msgid "C"
-msgstr "RC"
+msgstr "C"
 
 #: src/gui-gtk4/uifiles/curves_dialog.ui:214
 msgid "Chrominance (LCH chroma)"
-msgstr ""
+msgstr "Цветность (LCH chroma)"
 
 #: src/gui-gtk4/uifiles/curves_dialog.ui:227
 #, fuzzy
@@ -3568,7 +3565,7 @@ msgstr "Сброс"
 
 #: src/gui-gtk4/uifiles/curves_dialog.ui:655
 msgid "Reset all channels and settings"
-msgstr ""
+msgstr "Сброс всех каналов и настроек"
 
 #: src/gui-gtk4/uifiles/curves_dialog.ui:665
 msgid "Close curves transformation dialog window"
@@ -3642,7 +3639,7 @@ msgstr "Моно"
 
 #: src/gui-gtk4/uifiles/cut_dialog.ui:47 src/gui-gtk4/cut.c:278
 msgid "Generates a single luminance profile along the profile line"
-msgstr "Создаёт одиночный профиль светимости вдоль линии профиля"
+msgstr "Создаёт одиночный профиль яркости вдоль линии профиля"
 
 #: src/gui-gtk4/uifiles/cut_dialog.ui:57
 msgid "Color"
@@ -3681,9 +3678,8 @@ msgid ""
 "Generates 3 parallel intensity profiles separated by a given number of "
 "pixels. Tri-profiles always plot luminance along each profile."
 msgstr ""
-"Создаёт 3 параллельных профиля интенсивности, разделённые указанным "
-"количеством пикселей. Такие графики всегда отображают светимость вдоль "
-"каждого профиля."
+"Создаёт 3 параллельных профиля интенсивности, разделённые указанным числом "
+"пикселей. Такие графики всегда отображают яркость вдоль каждого профиля."
 
 #: src/gui-gtk4/uifiles/cut_dialog.ui:109
 #: src/gui-gtk4/uifiles/mask_thresholds_dialog.ui:86
@@ -3767,9 +3763,9 @@ msgid ""
 "pixels. Tri-profiles always plot luminance along each profile and do not use "
 "spectrometric data."
 msgstr ""
-"Создаёт 3 параллельных профиля интенсивности, разделённые указанным "
-"количеством пикселей. Такие графики всегда отображают светимость вдоль "
-"каждого профиля и не используют данные спектрометрии."
+"Создаёт 3 параллельных профиля интенсивности, разделённые указанным числом "
+"пикселей. Такие графики всегда отображают яркость вдоль каждого профиля и не "
+"используют спектрометрические данные."
 
 #: src/gui-gtk4/uifiles/cut_dialog.ui:194
 msgid "Tri-Profile offset (px)"
@@ -4247,7 +4243,7 @@ msgstr "Относительная чувствительность глаза"
 #: src/gui-gtk4/uifiles/dialog_star_remix.ui:587
 #: src/gui-gtk4/uifiles/histogram_dialog.ui:539
 msgid "Even weighted luminance"
-msgstr "Равновзвешенная светимость"
+msgstr "Равновзвешенная яркость"
 
 #: src/gui-gtk4/uifiles/dialog_star_remix.ui:185
 #: src/gui-gtk4/uifiles/dialog_star_remix.ui:592
@@ -4260,15 +4256,14 @@ msgid ""
 "which applies the stretch independently to each channel of the pixel.\n"
 "    Note that luminance based models are not generally invertible."
 msgstr ""
-"Устанавливает цветовую модель растягивания. Возможные опции: 1) "
-"равновзвешенная светимость, когда растягивание основывается на "
-"равновзвешенном значении светимости каналов R, G и B; 2) относительная "
-"чувствительность глаза, когда растягивание основывается на значении "
-"светимости, применяя веса к каналам R, G и B согласно относительной "
-"чувствительности человеческого глаза и 3) независимые значения каналов, "
-"когда растягивание применяется независимо к каждому каналу пикселя.\n"
-"    Обратите внимание, что модели, основанные на светимости, обычно не "
-"являются обратимыми."
+"Устанавливает цветовую модель растягивания. Возможные варианты: 1) "
+"равновзвешенная яркость — растягивание вычисляется на основе значения "
+"яркости с равными весами каналов R, G и B; 2) яркость с учётом "
+"чувствительности глаза — растягивание вычисляется на основе значения яркости "
+"с весами каналов R, G и B, соответствующими относительной чувствительности "
+"человеческого глаза; 3) независимые значения каналов — растягивание "
+"применяется независимо к каждому каналу пикселя.\n"
+"    Обратите внимание, что модели на основе яркости, как правило, необратимы."
 
 #: src/gui-gtk4/uifiles/dialog_star_remix.ui:202
 #: src/gui-gtk4/uifiles/dialog_star_remix.ui:609
@@ -5108,18 +5103,17 @@ msgid ""
 "    Note: human-weighted luminance is not allowed if less than 3 colour "
 "channels are selected as it doesn't make sense."
 msgstr ""
-"Устанавливает цветовую модель растягивания. Возможные опции: равновзвешенная "
-"светимость — вычисляет растягивание на основе значения светимости, "
-"присваивая одинаковый вес каналам R, G и B; относительная чувствительность "
-"глаза — растягивает на основе значения светимости, присваивая вес каналам R, "
-"G и B на основе относительной чувствительности человеческого глаза; "
-"независимые значения канала — применяет растягивание независимо к каждому "
-"каналу пикселя; насыщенность — применяет растягивание к компоненту S в "
-"пространстве HSL. В режиме насыщенности гистограмма насыщенности "
-"отображается жёлтым.\n"
-"    Замечание: для изображений с менее чем 3-мя каналами, модель, основанная "
-"на относительной чувствительности глаза недоступна, поскольку это не имеет "
-"смысла."
+"Устанавливает цветовую модель растягивания. Возможные варианты: 1) "
+"равновзвешенная яркость — растягивание вычисляется на основе значения "
+"яркости с равными весами каналов R, G и B; 2) яркость с учётом "
+"чувствительности глаза — растягивание вычисляется на основе значения яркости "
+"с весами каналов R, G и B, соответствующими относительной чувствительности "
+"человеческого глаза; 3) независимые значения каналов — растягивание "
+"применяется независимо к каждому каналу пикселя; 4) насыщенность — "
+"растягивание применяется к компоненту S в пространстве HSL. В режиме "
+"насыщенности кривая гистограммы насыщенности отображается жёлтым.\n"
+"    Замечание: яркость с учётом чувствительности глаза недоступна, если "
+"выбрано менее 3 цветовых каналов, поскольку это не имеет смысла."
 
 #: src/gui-gtk4/uifiles/histogram_dialog.ui:561
 msgid "Stretch Parameters"
@@ -5576,9 +5570,8 @@ msgid "Feather Image Mask"
 msgstr "Растушевать маску изображения"
 
 #: src/gui-gtk4/uifiles/mask_fmul_dialog.ui:40
-#, fuzzy
 msgid "Scalar factor:"
-msgstr "Коэф-т масштаба"
+msgstr "Множитель:"
 
 #: src/gui-gtk4/uifiles/mask_fmul_dialog.ui:53
 msgid "Scalar factor to multiply the mask by"
@@ -5659,7 +5652,7 @@ msgstr ""
 
 #: src/gui-gtk4/uifiles/mask_from_chromaticity.ui:166
 msgid "Luminance Min"
-msgstr "Мин. светимость"
+msgstr "Мин. яркость"
 
 #: src/gui-gtk4/uifiles/mask_from_chromaticity.ui:167
 msgid "Minimum brightness (0.0 = black, 1.0 = white)"
@@ -5667,7 +5660,7 @@ msgstr "Минимальная яркость (0.0 = чёрный, 1.0 = бел�
 
 #: src/gui-gtk4/uifiles/mask_from_chromaticity.ui:191
 msgid "Luminance Max"
-msgstr "Макс. светимость"
+msgstr "Макс. яркость"
 
 #: src/gui-gtk4/uifiles/mask_from_chromaticity.ui:192
 msgid "Maximum brightness (0.0 = black, 1.0 = white)"
@@ -5724,7 +5717,7 @@ msgstr ""
 
 #: src/gui-gtk4/uifiles/mask_from_image.ui:101 src/gui-gtk4/callbacks.c:1383
 msgid "Luminance"
-msgstr "Светимость"
+msgstr "Яркость"
 
 #: src/gui-gtk4/uifiles/mask_from_image.ui:102
 #: src/gui-gtk4/uifiles/mask_from_image.ui:254
@@ -5740,19 +5733,16 @@ msgid "Bit depth"
 msgstr "Разрядность"
 
 #: src/gui-gtk4/uifiles/mask_from_image.ui:151
-#, fuzzy
 msgid "Luminance weight (R)"
-msgstr "Светимость"
+msgstr "Вес яркости (R)"
 
 #: src/gui-gtk4/uifiles/mask_from_image.ui:161
-#, fuzzy
 msgid "Luminance weight (G)"
-msgstr "Светимость"
+msgstr "Вес яркости (G)"
 
 #: src/gui-gtk4/uifiles/mask_from_image.ui:171
-#, fuzzy
 msgid "Luminance weight (B)"
-msgstr "Светимость"
+msgstr "Вес яркости (B)"
 
 #: src/gui-gtk4/uifiles/mask_from_image.ui:183
 msgid "Set a custom Red luminance weight"
@@ -5768,7 +5758,7 @@ msgstr ""
 
 #: src/gui-gtk4/uifiles/mask_from_image.ui:218
 msgid "Luminance "
-msgstr "Светимость "
+msgstr "Яркость "
 
 #: src/gui-gtk4/uifiles/mask_from_image.ui:230
 msgid "Even-weighted"
@@ -9711,12 +9701,12 @@ msgstr "Маска из текущего изображения"
 #: src/gui-gtk4/uifiles/siril.ui:637 src/core/masks.c:98
 #: src/gui-gtk4/mouse_action_functions.c:171
 msgid "Mask from color"
-msgstr ""
+msgstr "Маска из цвета"
 
 #: src/gui-gtk4/uifiles/siril.ui:644 src/core/masks.c:42
 #: src/gui-gtk4/mouse_action_functions.c:172
 msgid "Mask from stars"
-msgstr "Маска по звёздам"
+msgstr "Маска из звёзд"
 
 #: src/gui-gtk4/uifiles/siril.ui:651 src/gui-gtk4/mouse_action_functions.c:173
 msgid "Mask from image file"
@@ -12474,7 +12464,7 @@ msgid ""
 msgstr ""
 "Включить нормализацию изображений при экспорте. Это сделает яркость всех "
 "изображений одинаковой, поэтому рекомендуется для последовательностей с "
-"несогласующимися выдержками или значениями пикселей.\n"
+"неодинаковыми выдержками или значениями пикселей.\n"
 "Первый раз перед экспортом вычисление будет выполнено для всех изображений, "
 "поэтому это может занять некоторое время.\n"
 "\t\t\t"
@@ -13572,7 +13562,7 @@ msgid ""
 msgstr ""
 "Когда установлен флажок «Маска звёзд», это параметр влияет\n"
 "    на размер каждой звезды в маске. Когда флажок снят, параметр\n"
-"    влияет на уровень светимости фона для выбираемых пикселей\n"
+"    влияет на уровень яркости фона для выбираемых пикселей\n"
 "    Порог для уменьшения фиолетового находится в диапазоне [0, 1]."
 
 #: src/gui-gtk4/uifiles/unpurple_dialog.ui:149
@@ -16215,14 +16205,14 @@ msgid "Could not save the result CSV file %s\n"
 msgstr "Не удалось сохранить результат укладки %s\n"
 
 #: src/algos/streaks.c:194
-#, fuzzy, c-format
+#, c-format
 msgid "Saving results to %s\n"
-msgstr "График сохранён в %s\n"
+msgstr "Сохранение результатов в %s\n"
 
 #: src/algos/streaks.c:277
-#, fuzzy, c-format
+#, c-format
 msgid "No satellite detected for image %d\n"
-msgstr "На изображении звёзды не найдены.\n"
+msgstr "На изображении %d спутник не найден\n"
 
 #: src/algos/streaks.c:287
 #, fuzzy, c-format
@@ -16465,9 +16455,9 @@ msgid "HDR composition"
 msgstr "Совмещение в HSL"
 
 #: src/compositing/hdr.c:811
-#, fuzzy, c-format
+#, c-format
 msgid "Could not open %s\n"
-msgstr "Не удалось открыть файл: %s\n"
+msgstr "Не удалось открыть %s\n"
 
 #: src/core/OS_utils.c:370
 msgid "Error while computing available free disk space.\n"
@@ -16575,22 +16565,22 @@ msgstr "Ограничение обработки до 1900Мб (32-битная
 #: src/core/OS_utils.c:1371
 #, c-format
 msgid "unreleased %s %s-%s for %s (%s %s)"
-msgstr "невыпущенная версия %s %s-%s для %s (%s %s)"
+msgstr "невыпущенной версии %s %s-%s для %s (%s %s)"
 
 #: src/core/OS_utils.c:1374
-#, fuzzy, c-format
+#, c-format
 msgid "%s %s for %s (%s %s)"
-msgstr "Изображение: %s\n"
+msgstr "%s %s для %s (%s %s)"
 
 #: src/core/OS_utils.c:1378
 #, c-format
 msgid "unreleased %s %s-%s for %s (%s)"
-msgstr "невыпущенная версия %s %s-%s для %s (%s)"
+msgstr "невыпущенной версии %s %s-%s для %s (%s)"
 
 #: src/core/OS_utils.c:1381
-#, fuzzy, c-format
+#, c-format
 msgid "%s %s for %s (%s)"
-msgstr "Изображение: %s\n"
+msgstr "%s %s для %s (%s)"
 
 #: src/core/arithm.c:185
 msgid "Cannot divide by zero, aborting."
@@ -19941,7 +19931,7 @@ msgstr "Линия за приделами изображения\n"
 #: src/core/command.c:15879
 #, c-format
 msgid "%4d: %s (exposure %s)\n"
-msgstr ""
+msgstr "%4d: %s (экспозиция %s)\n"
 
 #: src/core/command.c:15896
 #, c-format
@@ -20260,20 +20250,20 @@ msgid ""
 "accepted and the default is rgbblend. This command is mask-aware and will "
 "obey the mask if and only if the <b>-mask</b> flag is provided"
 msgstr ""
-"Растягивает изображение, используя функцию arcsin, благодаря чему становятся "
-"видны тусклые объекты. Обязательный аргумент команды — <b>stretch</b>, "
-"обычно в диапазоне от 1 до 1000, определяет силу растягивания. Точка чёрного "
-"может быть смещена с помощью аргумента <b>offset</b> с нормализованном "
-"значением пикселя в диапазоне [0, 1]. Наконец, аргумент <b>-human</b> "
-"позволяет использовать веса на основе относительной чувствительности "
-"человеческого глаза для вычисления светимости, применяемой при расчёте "
-"растягивания для каждого пикселя, а не просто средние значения пикселей "
-"каналов. Этот метод растягивания сохраняет светимость в цветовом "
-"пространстве L*a*b*. С помощью аргумента <b>-clipmode=</b> можно установить "
-"режим обрезки в одно из следующих значений: <b>clip</b>, <b>rescale</b>, "
-"<b>rgbblend</b> или <b>globalrescale</b>. По умолчанию используется "
-"rgbblend. Данная команда учитывает маску и будет работать с ней только в том "
-"случае, если передан флаг <b>-mask</b>"
+"Растягивает изображение с помощью гиперболического арксинуса (asinh), "
+"благодаря чему становятся видны тусклые объекты. Обязательный аргумент <b>"
+"stretch</b>, обычно в диапазоне от 1 до 1000, задаёт силу растягивания. "
+"Точка чёрного может быть смещена с помощью необязательного аргумента <b>"
+"offset</b>, задаваемого в нормализованных значениях пикселей в диапазоне [0, "
+"1]. Наконец, аргумент <b>-human</b> позволяет использовать веса световой "
+"эффективности человеческого глаза для вычисления яркости, применяемой при "
+"расчёте растягивания для каждого пикселя, вместо простого среднего значений "
+"каналов пикселя. Этот метод растягивания сохраняет светлоту в цветовом "
+"пространстве L*a*b*. Режим обрезки можно задать с помощью аргумента <b>-"
+"clipmode=</b>: допустимы значения <b>clip</b>, <b>rescale</b>, <b>rgbblend</"
+"b> или <b>globalrescale</b>, по умолчанию используется rgbblend. Эта команда "
+"учитывает маску и будет работать с ней только в том случае, если передан "
+"флаг <b>-mask</b>"
 
 #: src/core/command_def.h:9
 msgid ""
@@ -22310,31 +22300,30 @@ msgstr ""
 "Модифицированное растягивание по arcsinh, основанное на работе группы "
 "ghsastro.co.uk.\n"
 "\n"
-"Аргумент <b>-D=</b> определяет силу растягивания и принимает значения между "
-"0 и 10. Это единственный обязательный аргумент. Последующие необязательные "
-"аргументы дополнительно настраивают растягивание:\n"
+"Аргумент <b>-D=</b> определяет силу растягивания в диапазоне от 0 до 10. Это "
+"единственный обязательный аргумент. Следующие необязательные аргументы "
+"дополнительно настраивают растягивание:\n"
 "<b>LP</b> определяет диапазон сохранения теней между 0 и SP, где "
 "растягивание будет линейным, сохраняя детали в тенях;\n"
 "<b>SP</b> определяет точку симметрии растягивания, между 0 и 1, т.е. точку, "
-"где растягивание будет наиболее интенсивным;\n"
+"в которой растягивание будет наиболее интенсивным;\n"
 "<b>HP</b> определяет область между HP и 1, где растягивание линейно, "
 "сохраняя детали в светах и предотвращая распухание звёзд.\n"
 "Если аргументы не указаны, значения по умолчанию 0,0 для LP и SP, и 1,0 для "
 "HP.\n"
 "Для цветового растягивания может быть передан один из необязательных "
 "аргументов: <b>-human</b>, <b>-even</b> или <b>-independent</b>, позволяющий "
-"выбрать модель относительной чувствительности глаза, равновзвешенной "
-"светимости или независимые значения канала, соответственно. Для монохромных "
-"изображений этот аргумент игнорируется. В качестве альтернативы, аргумент "
-"<b>-sat</b> указывает, что растягивание применяется к насыщенности "
-"изображения — для этого изображение должно быть цветным и должны быть "
-"выбраны все каналы.\n"
-"Для указания каналов, к которым применить растягивание, можно использовать "
-"необязательный параметр <b>[channels]</b>, принимающий значения R, G, B, RG, "
-"RB или GB. По умолчанию растягивание применяется ко всем каналам. С помощью "
-"аргумента <b>-clipmode=</b> можно установить режим обрезки в одно из "
-"следующих значений: <b>clip</b>, <b>rescale</b>, <b>rgbblend</b> или "
-"<b>globalrescale</b>. По умолчанию используется rgbblend. Данная команда "
+"выбрать соответственно яркость с учётом чувствительности глаза, "
+"равновзвешенную яркость или независимые значения каналов, соответственно. "
+"Для монохромных изображений этот аргумент игнорируется. В качестве "
+"альтернативы аргумент <b>-sat</b> указывает, что растягивание применяется к "
+"насыщенности изображения — для этого изображение должно быть цветным и "
+"должны быть выбраны все каналы.\n"
+"При необходимости параметр <b>[channels]</b> может задавать каналы, к "
+"которым применяется растягивание: R, G, B, RG, RB или GB. По умолчанию "
+"используются все каналы. Режим обрезки можно задать с помощью аргумента <b>-"
+"clipmode=</b>: допустимы значения <b>clip</b>, <b>rescale</b>, <b>rgbblend</"
+"b> или <b>globalrescale</b>, по умолчанию используется rgbblend. Эта команда "
 "учитывает маску и будет работать с ней только в том случае, если передан "
 "флаг <b>-mask</b>"
 
@@ -22753,29 +22742,29 @@ msgid ""
 "The argument <b>\"-title=<i>My Title\"</i></b> sets a custom title \"My "
 "Title\""
 msgstr ""
-"Создаёт профиль интенсивность между двумя точками на изображении (разрез) - "
-"<i>cut</i>. Аргументы могут быть переданы в любом порядке. Обязательные "
-"аргументы - <b>-to=x,y</b> и <b>-from=x,y</b>.\n"
+"Строит график профиля интенсивности интенсивность между двумя точками на "
+"изображении (разрез) - <i>cut</i>. Аргументы могут быть переданы в любом "
+"порядке. Обязательные аргументы - <b>-to=x,y</b> и <b>-from=x,y</b>.\n"
 "\n"
-"Аргумент <b>-layer=<i>{red | green | blue | lum | col}</i></b> определяет "
-"какой канал (либо светимость или цвет) отобразить, если изображение цветное. "
-"Также это можно использовать с опцией <b>-tri</b>, которая создаёт 3 "
+"Аргумент <b>-layer=<i>{red | green | blue | lum | col}</i></b> определяет, "
+"какой канал (или яркость или цвет) отображать, если изображение цветное. Его "
+"также можно использовать с опцией <b>-tri</b>, которая создаёт 3 "
 "параллельных равноудалённых профиля, разделённых <b>-spacing=</b> пикселей. "
 "Следует отметить, что для трёхпрофильного типа, опция <i><b>col</b></i> "
 "обрабатывается так же, как <i><b>lum</b></i>.\n"
 "\n"
 "Опция <b>-cfa</b> включает режим CFA, создающий 4 профиля, по одному для "
-"каждого канала CFA, для изображения с шаблоном Байера. Эта опция не может "
-"быть использована со цветными или монохромными изображениями без шаблона "
-"Байера и, в это же время, не может использоваться с опцией <b>-tri</b>.\n"
+"каждого канала CFA изображения с шаблоном Байера. Эту опцию нельзя "
+"использовать со цветными или монохромными изображениями без шаблона Байера, "
+"а также вместе с опцией <b>-tri</b>.\n"
 "\n"
 "Опция <b>-arcsec</b> позволяет отобразить расстояние по оси x в угловых "
-"секундах, если доступны необходимые метаданные. Если необходимые метаданные "
-"не указаны или отсутствуют, расстояние отображается в пикселях.\n"
+"секундах, если необходимые метаданные доступны. Если опция не указана или "
+"необходимые метаданные, расстояние отображается в пикселях.\n"
 "\n"
 "Аргумент <b>-savedat</b> может быть передан в случае, если необходимо "
 "сохранить файлы данных; название файла будет выведено в журнал. В качестве "
-"альтернативы, для указания названия файла, куда сохранить данные, можно "
+"альтернативы, для указания названия файла для сохранения данных, можно "
 "использовать опцию <b>-filename=</b>. (Опция <b>-filename=</b> подразумевает "
 "<b>-savedat</b>.)\n"
 "\n"
@@ -23166,7 +23155,6 @@ msgid ""
 msgstr ""
 
 #: src/core/command_def.h:150
-#, fuzzy
 msgid ""
 "Creates an RGB composition using three independent images, or an LRGB "
 "composition using the optional luminance image and three monochrome images "
@@ -23180,13 +23168,18 @@ msgid ""
 "<b>-hsl</b> (the default), <b>-hsv</b> or <b>-lab</b> (CIE L*a*b*), matching "
 "the combination types offered by the RGB composition tool"
 msgstr ""
-"Создаёт композитное RGB-изображение, используя три независимых изображения, "
-"или LRGB композитное изображение, используя дополнительное яркостное "
-"изображение и три монохромных или одно цветное изображение. Итоговое "
-"изображение будет иметь название composed_rgb.fit или composed_lrgb.fit, "
-"если в необязательном аргументе не указано другое название. Необязательный "
-"аргумент <b>-nosum</b> указывает Siril не суммировать длительность "
-"экспозиций. Это влияет такие ключевые слова FITS, как LIVETIME и STACKCNT"
+"Создаёт RGB-композицию из трёх независимых изображений или LRGB-композицию, "
+"используя дополнительное яркостное изображение и три монохромных или одно "
+"цветное изображение. Итоговое изображение будет называться composed_rgb.fit "
+"или composed_lrgb.fit, если в необязательном аргументе не указано другое "
+"название. Необязательный аргумент <b>-nosum</b> указывает Siril не "
+"суммировать длительность экспозиций. Это влияет такие ключевые слова FITS, "
+"как LIVETIME и STACKCNT.\n"
+"\n"
+"Для LRGB-композиций цветовое пространство, в котором яркость подставляется "
+"вместо светлоты цветовых данных, можно выбрать одним из аргументов: <b>-hsl</"
+"b> (по умолчанию), <b>-hsv</b> или <b>-lab</b> (CIE L*a*b*), что "
+"соответствует типам комбинирования, предлагаемым инструментом RGB-композиции"
 
 #: src/core/command_def.h:151
 #, fuzzy
@@ -25191,25 +25184,25 @@ msgid ""
 "images without nebula or galaxy. This command is mask-aware and will obey "
 "the mask if and only if the <b>-mask</b> flag is provided"
 msgstr ""
-"Применяет косметический фильтр для уменьшения фиолетовых ореолов вокруг "
-"звёзд.\n"
+"Применяет косметический фильтр для уменьшения фиолетовых ореолов на "
+"звёздах.\n"
 "\n"
-"Если передан аргумент <b>-starmask</b>, то для определения областей "
+"Если передан параметр <b>-starmask</b>, для определения областей "
 "изображения, на которые необходимо воздействовать, будет использована маска "
-"звёзд. Если «Динамическая PSF» уже запущена, она будет использоваться для "
-"создания маски, в противном случае маска будет создана автоматически. "
-"Параметру <b>-mod=</b> следует присвоить значение около 0.14, чтобы "
-"уменьшить количество фиолетового цвета. Параметр <b>-thresh=</b> задает "
-"модификатор размера для каждой звезды в маске звёзд и должен быть достаточно "
-"большим, чтобы звёзды были полностью обработаны без остатков фиолетового "
-"ореола. Значение должно быть от 0 до 1, обычно около 0.5.\n"
+"звёзд. Если «Динамическая PSF» уже запущена, она будет использована для "
+"маски, в противном случае маска будет создана автоматически. Параметру <b>-"
+"mod=</b> следует задать значение около 0.14, чтобы уменьшить количество "
+"фиолетового. Параметр <b>-thresh=</b> задаёт модификатор размера для каждой "
+"звезды в маске звёзд и должен быть достаточно большим, чтобы звёзды были "
+"полностью обработаны без остаточного фиолетового ореола. Значение должно "
+"быть от 0 до 1, обычно около 0.5.\n"
 "Если параметр <b>-starmask</b> не указан, уменьшение фиолетового цвета будет "
 "применено ко всему изображению для любых фиолетовых пикселей со значением "
-"светимости, превышающим заданное значение <b>-thresh=</b>. В этом случае "
-"значение <b>-thresh=</b> должно быть достаточно низким. Этот режим полезен "
-"для масок звёзд или других изображений без туманностей или галактик. Данная "
-"команда учитывает маску и будет работать с ней только в том случае, если "
-"передан флаг <b>-mask</b>"
+"яркости, выше заданного <b>-thresh=</b>. В таком случае значение <b>-"
+"thresh=</b> должно быть достаточно низким. Этот режим полезен для масок "
+"звёзд или других изображений без туманностей и галактик. Этам команда "
+"учитывает маску и будет работать с ней только в том случае, если передан "
+"флаг <b>-mask</b>"
 
 #: src/core/command_def.h:241
 msgid ""
@@ -25222,7 +25215,7 @@ msgstr ""
 
 #: src/core/command_def.h:242
 msgid "Resets the magnitude calibration to 0. See SETMAG"
-msgstr "Сбрасывает калибровку блеска к 0. См. SETMAG"
+msgstr "Сбрасывает калибровку звёздной величины к 0. См. SETMAG"
 
 #: src/core/command_def.h:243
 msgid ""
@@ -26005,7 +25998,7 @@ msgstr "Маска из канала"
 
 #: src/core/masks.c:52
 msgid "Mask from luminance"
-msgstr "Маска по светимости"
+msgstr "Маска из яркости"
 
 #: src/core/masks.c:63
 msgid "Apply intensity threshold to mask"
@@ -27990,8 +27983,8 @@ msgid ""
 "The selected PSF is RGB but the loaded image is monochrome. The PSF will be "
 "converted to monochrome (luminance).\n"
 msgstr ""
-"Выбранная PSF рассчитана для RGB, но загружено монохромное изображение. PSF "
-"будет преобразована в монохромную (светимость).\n"
+"Выбранная PSF — RGB, но загружено монохромное изображение. PSF будет "
+"преобразована в монохромную (яркость).\n"
 
 #: src/filters/deconvolution.c:366
 msgid "Error: no PSF has been computed, nothing to save.\n"
@@ -28192,9 +28185,8 @@ msgid "independent channels"
 msgstr "Независимые каналы"
 
 #: src/filters/deconvolution.c:684
-#, fuzzy
 msgid "luminance"
-msgstr "Светимость"
+msgstr "яркость"
 
 #: src/filters/deconvolution.c:689
 #, fuzzy
@@ -29211,7 +29203,7 @@ msgstr "Ч/Б"
 #: src/gui-gtk4/callbacks.c:2264
 #, c-format
 msgid "Binning %d x %d is not supported\n"
-msgstr "Бинниг %d × %d не поддерживается\n"
+msgstr "Биннинг %d × %d не поддерживается\n"
 
 #: src/gui-gtk4/callbacks.c:2474
 #, c-format
@@ -29235,14 +29227,12 @@ msgid "See Introduction"
 msgstr "Посмотреть вступление"
 
 #: src/gui-gtk4/callbacks.c:2787
-#, fuzzy
 msgid "Search processing tools…"
-msgstr "Поиск сценариев…"
+msgstr "Поиск инструментов обработки…"
 
 #: src/gui-gtk4/callbacks.c:2788
-#, fuzzy
 msgid "Search tools…"
-msgstr "Поиск сценариев…"
+msgstr "Поиск инструментов…"
 
 #: src/gui-gtk4/callbacks.c:2856
 msgid ""
@@ -29762,7 +29752,7 @@ msgstr ""
 
 #: src/gui-gtk4/compositing.c:1270
 msgid "Using Luminance channel as reference.\n"
-msgstr "Использование канала \"Светимость\" как опорного.\n"
+msgstr "Использование канала яркости как опорного.\n"
 
 #. DFT shift and KOMBAT require a selection to be made
 #: src/gui-gtk4/compositing.c:1385
@@ -30253,8 +30243,8 @@ msgid ""
 "pixels. Tri-profiles always plot luminance along each profile"
 msgstr ""
 "Создаёт 3 параллельных профиля интенсивности, разделённые указанным "
-"количеством пикселей. Такие графики всегда отображают светимость вдоль "
-"каждого профиля"
+"количеством пикселей. Такие графики всегда отображают яркость вдоль каждого "
+"профиля"
 
 #: src/gui-gtk4/cut.c:281
 msgid "Tri-profile offset (px)"
@@ -30764,9 +30754,9 @@ msgid ""
 "Not all colour channels are selected. Human luminance colour model cannot be "
 "used: setting even weighted luminance colour model."
 msgstr ""
-"Не все цветовые каналы выбраны. Модель относительной чувствительности "
-"человеческого глаза не может быть использована: устанавливаем "
-"равновзвешенную цветовую модель."
+"Не все цветовые каналы выбраны. Модель яркости с учётом чувствительности "
+"глаза не может быть использована: устанавливается равновзвешенная модель "
+"яркости."
 
 #: src/gui-gtk4/histogram.c:224 src/gui-gtk4/histogram.c:1191
 #: src/gui-gtk4/histogram.c:2116
@@ -35715,9 +35705,9 @@ msgid "Saving TIFF: %d-bit file %s, %ld layer(s), %ux%u pixels\n"
 msgstr "Сохранение TIFF: %d-битный файл %s, слоёв %ld, пикселей %u×%u\n"
 
 #: src/io/image_formats_libraries.c:1158
-#, fuzzy, c-format
+#, c-format
 msgid "Failed to read XISF file %s\n"
-msgstr "Не удалось открыть файл: %s\n"
+msgstr "Не удалось прочитать файл XISF: %s\n"
 
 #: src/io/image_formats_libraries.c:1190
 msgid "Memory allocation error for image data.\n"
@@ -35742,9 +35732,9 @@ msgid "Reading XISF: file %s, %ld layer(s), %ux%u pixels\n"
 msgstr "Чтение XISF: файл %s, слоёв %ld, пикселей %u×%u\n"
 
 #: src/io/image_formats_libraries.c:1349
-#, fuzzy, c-format
+#, c-format
 msgid "JPEG error: %s\n"
-msgstr "Ошибка FITS: %s\n"
+msgstr "Ошибка JPEG: %s\n"
 
 #: src/io/image_formats_libraries.c:1360 src/io/image_formats_libraries.c:1718
 #: src/io/image_formats_libraries.c:2948
@@ -35836,9 +35826,9 @@ msgstr ""
 "вручную.\n"
 
 #: src/io/image_formats_libraries.c:2686
-#, fuzzy, c-format
+#, c-format
 msgid "Error opening %s: %s\n"
-msgstr "Ошибка при открытии файла %s\n"
+msgstr "Ошибка при открытии %s: %s\n"
 
 #: src/io/image_formats_libraries.c:2708
 msgid "Input file contains no readable images.\n"
@@ -36779,9 +36769,8 @@ msgid "Cannot open a sequence from here\n"
 msgstr "Нельзя открыть последовательность отсюда\n"
 
 #: src/io/single_image.c:182
-#, fuzzy
 msgid "Loading image..."
-msgstr "Загрузка темы..."
+msgstr "Загрузка изображения..."
 
 #: src/io/single_image.c:197
 #, c-format
@@ -36828,7 +36817,7 @@ msgstr "GCVS"
 
 #: src/io/siril_catalogues.c:286
 msgid "Gaia DR3 Variability"
-msgstr "Вариативность Gaia DR3"
+msgstr "Переменность Gaia DR3"
 
 #: src/io/siril_catalogues.c:288
 msgid "PGC"
@@ -36840,7 +36829,7 @@ msgstr "Архив экзопланет"
 
 #: src/io/siril_catalogues.c:292
 msgid "IMCCE solar system"
-msgstr "IMCCE Солнечная система"
+msgstr "Каталог Солнечной системы IMCCE"
 
 #: src/io/siril_catalogues.c:294
 msgid "AAVSO VSP Chart"
@@ -36965,9 +36954,8 @@ msgstr ""
 "Использован каталог: %s\n"
 
 #: src/io/siril_catalogues.c:1436
-#, fuzzy
 msgid " with valid photometry data"
-msgstr "Данные фотометрии"
+msgstr " с валидными данными фотометрии"
 
 #: src/io/siril_catalogues.c:1492 src/io/siril_catalogues.c:1754
 #, c-format
@@ -38129,34 +38117,41 @@ msgstr ""
 "После установки Python перезапустите Siril.\n"
 
 #: src/io/siril_pythonmodule.c:3345
-#, fuzzy, c-format
+#, c-format
 msgid ""
 "ERROR: Python validation failed.\n"
 "\n"
 "%s\n"
-msgstr "Ошибка: не удалось выделить память.\n"
+msgstr ""
+"ОШИБКА: проверка Python не пройдена.\n"
+"\n"
+"%s\n"
 
 #: src/io/siril_pythonmodule.c:3372
-#, fuzzy, c-format
+#, c-format
 msgid ""
 "ERROR: Failed to execute venv creation command.\n"
 "%s\n"
-msgstr "Ошибка в команде создания venv: %s\n"
+msgstr ""
+"ОШИБКА: не удалось выполнить команду создания venv.\n"
+"%s\n"
 
 #: src/io/siril_pythonmodule.c:3379
-#, fuzzy, c-format
+#, c-format
 msgid ""
 "ERROR: Failed to create virtual environment.\n"
 "%s\n"
-msgstr "Не удалось создать виртуальное окружение: %s\n"
+msgstr ""
+"ОШИБКА: не удалось создать виртуальное окружение:\n"
+"%s\n"
 
 #: src/io/siril_pythonmodule.c:3382
-#, fuzzy, c-format
+#, c-format
 msgid ""
 "Python error output:\n"
 "%s\n"
 msgstr ""
-"Python stderr:\n"
+"Вывод ошибки Python:\n"
 "%s\n"
 
 #: src/io/siril_pythonmodule.c:3433
@@ -38175,9 +38170,9 @@ msgid "Failed to initialize Python virtual environment: %s\n"
 msgstr "Не удалось инициализировать виртуальное окружения Python: %s\n"
 
 #: src/io/siril_pythonmodule.c:3498
-#, fuzzy, c-format
+#, c-format
 msgid "Failed to prepare virtual environment: %s\n"
-msgstr "Не удалось подготовить виртуальное окружение\n"
+msgstr "Не удалось подготовить виртуальное окружение: %s\n"
 
 #: src/io/siril_pythonmodule.c:3613 src/io/siril_pythonmodule.c:3621
 #, c-format
@@ -38209,9 +38204,8 @@ msgid "Error: Python worker thread not available.\n"
 msgstr "Ошибка: рабочий поток Python недоступен.\n"
 
 #: src/io/siril_pythonmodule.c:3775
-#, fuzzy
 msgid "Error: failed to get environment variables.\n"
-msgstr "Ошибка: не удалось создать соединение Python.\n"
+msgstr "Ошибка: не удалось получить переменные окружения.\n"
 
 #: src/io/siril_pythonmodule.c:3850
 msgid "Error finding venv python path, unable to spawn python.\n"
@@ -38316,9 +38310,9 @@ msgid "Stopping live stacking engine...\n"
 msgstr "Завершаем укладку на лету…\n"
 
 #: src/livestacking/livestacking.c:209
-#, fuzzy, c-format
+#, c-format
 msgid "Failed to convert %s for live stacking\n"
-msgstr "Файл не поддерживается при укладке на лету: %s\n"
+msgstr "Не удалось сконвертировать %s для укладки на лету\n"
 
 #: src/livestacking/livestacking.c:214
 #, c-format
@@ -38531,23 +38525,22 @@ msgid "Could not load or create settings file, exiting.\n"
 msgstr "Не удалось загрузить или создать файл с настройками, выход.\n"
 
 #: src/main-cli.c:183
-#, fuzzy, c-format
+#, c-format
 msgid "Welcome to %s - CLI\n"
-msgstr "Приветствуем в %s v%s\n"
+msgstr "Приветствуем в %s - CLI\n"
 
 #: src/main-cli.c:214 src/main.c:640
 #, c-format
 msgid "Supported file types: %s\n"
-msgstr "Поддерживаемые форматы: %s\n"
+msgstr "Поддерживаемые типы файлов: %s\n"
 
 #: src/main-cli.c:244 src/main.c:515
-#, fuzzy
 msgid ""
 "This version of Siril was built without networking support, cannot sync SPCC "
 "mirrors.\n"
 msgstr ""
-"Siril скомпилирован без поддержки работы с сетью, не удалось выполнить эту "
-"операцию\n"
+"Эта версия Siril собрана без поддержки сети — синхронизация зеркал SPCC "
+"невозможна\n"
 
 #: src/main-cli.c:263 src/main.c:538
 #, c-format
@@ -38622,7 +38615,6 @@ msgid "Initializing language..."
 msgstr "Инициализация языка..."
 
 #: src/main.c:475
-#, fuzzy
 msgid "Loading image converters..."
 msgstr "Загрузка конвертеров изображений..."
 
@@ -38689,9 +38681,8 @@ msgid "Mask feathered %s with distance %.1f pixels\n"
 msgstr ""
 
 #: src/opencv/opencv.cpp:1543
-#, fuzzy
 msgid "No mask to clean up\n"
-msgstr "Изображения для перезагрузки отсутствуют.\n"
+msgstr "Маска для очистки отсутствует\n"
 
 #: src/opencv/opencv.cpp:1575
 #, fuzzy, c-format
@@ -38713,9 +38704,9 @@ msgid "Mask updated with its gradient (max gradient: %.3f)\n"
 msgstr ""
 
 #: src/opencv/tracks.cpp:354
-#, fuzzy, c-format
+#, c-format
 msgid "Using layer %d\n"
-msgstr "Обработка звезды №%d\n"
+msgstr "Используя слой %d\n"
 
 #: src/opencv/tracks.cpp:421
 #, c-format
