@@ -595,13 +595,14 @@ double histogram_median(WORD *a, size_t n, threading_type threading) {
 #ifdef _OPENMP
 	else {
 		/* parallel version, with one histogram per thread */
-		unsigned int *all = (unsigned int*) calloc((size_t)threading * (USHRT_MAX + 1), s);
+		const int threads = threading > 0 ? threading : omp_get_max_threads();
+		unsigned int *all = (unsigned int*) calloc((size_t)threads * (USHRT_MAX + 1), s);
 		if (!all) {
 			PRINT_ALLOC_ERR;
 			free(h);
 			return -1.0;
 		}
-#pragma omp parallel num_threads(threading) if (threading > 1)
+#pragma omp parallel num_threads(threads) if (threads > 1)
 		{
 			unsigned int *hthr = all + (size_t)omp_get_thread_num() * (USHRT_MAX + 1);
 #pragma omp for schedule(static) nowait
