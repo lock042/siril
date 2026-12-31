@@ -1810,3 +1810,57 @@ Test(history_sequences, lost_entry_file_undo) { lost_entry(FALSE, FALSE); }
 Test(history_sequences, lost_entry_layer_undo) { lost_entry(FALSE, TRUE); }
 Test(history_sequences, lost_entry_file_redo) { lost_entry(TRUE, FALSE); }
 Test(history_sequences, lost_entry_layer_redo) { lost_entry(TRUE, TRUE); }
+
+/* ---- batch 23 ------------------------------------------------------------- */
+
+/* An image is solved again, or its solution is removed, after steps that are then edited.  Solving is no step of the history: the
+ * image keeps the solution that it has now, moved with the pixels if the edit changes the geometry, and never gets an older one back.
+ * In @lines "NEW" stands for the new solution, whose reference pixel is 5 pixels further in x.  @as gives the same image and the
+ * solution that is wanted (NULL: none) */
+#define NEW "addwcs new.fit; "
+static gchar *solution_now(void) {
+	const struct wcsprm *w = gfit->keywords.wcslib;
+	return w ? g_strdup_printf("%.3f %.3f, matrix %.7f %.7f %.7f %.7f", w->crpix[0], w->crpix[1], w->cd[0], w->cd[1], w->cd[2], w->cd[3]) : g_strdup("none");
+}
+
+static void solved_again(const char *lines, const char *as) {
+	fitsfile *f;
+	int status = 0;
+	double x = 25.3;
+	write_with_row_order("solved.fit", "TOP-DOWN", TRUE);
+	write_with_row_order("new.fit", "TOP-DOWN", TRUE);
+	fits_open_file(&f, "new.fit", READWRITE, &status);
+	fits_update_key(f, TDOUBLE, "CRPIX1", &x, "", &status);
+	fits_close_file(f, &status);
+	cr_assert_eq(status, 0, "setup: new.fit");
+	gchar *wanted = NULL;
+	if (as) {
+		run(as);
+		wanted = solution_now();
+		DO("close");
+	}
+	run(lines);
+	gchar *is = solution_now();
+	cr_expect_str_eq(is, wanted ? wanted : "none", "the solution is %s, wanted %s", is, wanted ? wanted : "none");
+	g_free(is);
+	g_free(wanted);
+}
+#define SOLVED_AGAIN(name, lines, as) Test(history_sequences, name) { solved_again(lines, as); }
+#define DELETE_GAUSS "flis_hist_delete #filters.gauss"
+#define LAYERED "load solved.fit; flis_promote -name=A; "
+
+SOLVED_AGAIN(solved_again_then_edited, "load solved.fit; gauss 0.7; neg; " NEW DELETE_GAUSS, "load new.fit")
+SOLVED_AGAIN(solved_again_then_edited_layer, LAYERED "gauss 0.7; neg; " NEW DELETE_GAUSS, "load new.fit")
+SOLVED_AGAIN(solved_again_then_edited_merged_layer, SOLVED_MERGED "gauss 0.7; neg; " NEW DELETE_GAUSS, "load new.fit")
+SOLVED_AGAIN(solved_again_then_mirrored_and_edited, "load solved.fit; gauss 0.7; " NEW "mirrory; " DELETE_GAUSS, "load new.fit; mirrory")
+SOLVED_AGAIN(solution_removed_then_edited, "load solved.fit; gauss 0.7; neg; addwcs; " DELETE_GAUSS, NULL)
+/* the source of a linked duplicate that was solved by itself */
+SOLVED_AGAIN(solved_again_linked_duplicate_source_edited, LAYERED "gauss 0.7; " COPIED "flis_active_layer @2; " NEW "flis_active_layer @1; " DELETE_GAUSS
+	"; flis_active_layer @2", "load new.fit")
+/* the edit takes away a geometry step from before the new solution.  Mirrored twice, or mirrored where the other is not, is the same */
+SOLVED_AGAIN(solved_again_then_mirror_deleted, "load solved.fit; mirrory; " NEW "neg; flis_hist_delete #geometry.mirrory", "load new.fit; mirrory")
+SOLVED_AGAIN(solved_first_after_mirror_which_is_deleted, "load a.fit; mirrory; " NEW "neg; flis_hist_delete #geometry.mirrory", "load new.fit; mirrory")
+/* controls */
+SOLVED_AGAIN(control_solved_first_then_edited, "load a.fit; gauss 0.7; neg; " NEW DELETE_GAUSS, "load new.fit")
+SOLVED_AGAIN(control_solved_first_then_mirror_deleted, "load a.fit; gauss 0.7; " NEW "mirrory; flis_hist_delete #geometry.mirrory", "load new.fit")
+SOLVED_AGAIN(control_solved_again_undo_redo, "load solved.fit; gauss 0.7; neg; " NEW "undo; redo", "load new.fit")
