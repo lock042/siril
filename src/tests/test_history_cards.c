@@ -600,3 +600,84 @@ static void header_after_opening(int layers) {
 Test(history_cards, header_after_a_file_with_one_layer_is_opened, .init = setup, .fini = session_end, .timeout = 30) { header_after_opening(1); }
 Test(history_cards, header_after_a_file_with_two_layers_is_opened, .init = setup, .fini = session_end, .timeout = 30) { header_after_opening(2); }
 Test(history_cards, control_header_after_a_plain_file_is_opened, .init = setup, .fini = session_end, .timeout = 30) { header_after_opening(0); }
+
+/* ---- batch 20, written after the fixes ------------------------------------ */
+
+static guint times_in(const char *text, const char *what) {
+	guint n = 0;
+	for (const char *p = text; (p = strstr(p, what)); p++)
+		n++;
+	return n;
+}
+
+static void expect_one_card(const char *when) {
+	gchar *h = shown_header();
+	cr_expect_eq(times_in(h, "HISTORY a card from before"), 1, "%s, the card of the file is there %u times:\n%s", when, times_in(h, "HISTORY a card from before"), h);
+	cr_expect_leq(times_in(h, "HISTORY Multiply"), 1, "%s, a step is named twice:\n%s", when, h);
+	g_free(h);
+}
+
+/* A change of a keyword leaves the cards of the file in the header that is shown, each once, also in the saved file */
+static void cards_after_a_keyword(const char *line, const char *file, const char *save) {
+	DO("load rgb.fit");
+	if (strstr(save, "-flis"))
+		DO("flis_promote -name=A");
+	DO(file);
+	expect_one_card("a step");
+	DO(line);
+	expect_one_card("the keyword");
+	DO("offset 100");
+	expect_one_card("the next step");
+	DO(save);
+	expect_one_card("saved");
+	DO("close");
+	DO("load doc.fit");
+	expect_one_card("opened");
+	DO(line);
+	expect_one_card("opened, the keyword");
+	DO(save);
+	DO("close");
+	DO("load doc.fit");
+	expect_one_card("opened again");
+}
+Test(history_cards, keyword_changed_plain_image_keeps_its_cards, .init = setup, .fini = session_end, .timeout = 30) {
+	cards_after_a_keyword("update_key OBJECT M31", "fmul 0.9", "save doc"); }
+Test(history_cards, keyword_changed_layered_image_keeps_its_cards, .init = setup, .fini = session_end, .timeout = 30) {
+	cards_after_a_keyword("update_key OBJECT M31", "fmul 0.9", "save doc -flis"); }
+
+/* Layers that were made in other ways have the text of the header, too */
+Test(history_cards, header_of_new_layers, .init = setup, .fini = session_end, .timeout = 30) {
+	DO("load rgb.fit");
+	DO("flis_promote -name=A");
+	DO("fmul 0.9");
+	DO("flis_duplicate A");
+	gchar *h = shown_header();
+	cr_expect(strstr(h, "FOCALLEN=                 530."), "duplicated: %s", h);	/* the card belongs to the source */
+	g_free(h);
+	DO("flis_flatten");
+	expect_of_the_file("flattened");
+}
+
+/* 5.  The insertion point is before a step of a layer that was merged since: its own header is shown */
+Test(history_cards, header_while_steps_are_inserted_on_a_merged_layer, .init = setup, .fini = session_end, .timeout = 30) {
+	set_object("rgb.fit", "M31");
+	set_object("mono.fit", "M57");
+	DO("load mono.fit");
+	DO("flis_promote -name=A");
+	DO("flis_addlayer rgb.fit -name=B");
+	DO("fmul 0.9");
+	DO("offset 100");
+	DO("flis_flatten");
+	gchar *before = shown_header_narrow(), *line = g_strdup_printf("flis_editat %" G_GINT64_FORMAT, step_id("arith.offset"));
+	DO(line);
+	wait_for_edit();
+	g_free(line);
+	expect_header_of("M31", TRUE, "the insertion point is open");
+	DO("neg");
+	DO("flis_editat cancel");
+	wait_for_edit();
+	gchar *after = shown_header_narrow();
+	cr_expect_str_eq(after, before, "cancelled, the header is\n%s-- before it was\n%s", after, before);
+	g_free(before);
+	g_free(after);
+}

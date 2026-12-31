@@ -565,7 +565,7 @@ SEQ(unmerged_with_a_duplicate_above,
  * mask, which is still the one that the step of the history made, so a change of this step changes it */
 #define CHANNEL(n) "mask_from_channel -channel=" #n "; "
 #define WITH_MASK(n, off) "load a.fit; flis_promote -name=A; " CHANNEL(n) "fmul 0.9 -mask; " off "flis_addlayer b.fit -name=B; " \
-	"flis_addgroup -name=G; flis_setgroup A G; flis_setgroup B G; "
+	"flis_addgroup -name=G; flis_setgroup @1 G; flis_setgroup B G; "
 #define UNMERGED_MASK(name, merge, op, off, later) \
 	SEQ(name, .before = WITH_MASK(0, off) merge later, .edit = "flis_hist_delete #" op, \
 		.after = "flis_amend #mask.from_channel channel=1|autostretch=0|invert=0|bitpix=8", .wanted = WITH_MASK(1, off), .end = RIGHT)
@@ -1084,3 +1084,77 @@ SEQ(control_canvas_turned_script_writes_nothing_undone, .before = SMALL "flis_ca
 	.wanted = SMALL "flis_canvas_rotate 90; " WRITES "; fmul 0.5", .end = RIGHT)
 SEQ(canvas_turned_script_writes_flattened, .before = SMALL "flis_canvas_rotate 90; " WRITES "; undo", .edit = "flis_flatten",
 	.wanted = SMALL WRITES "; flis_flatten", .end = RIGHT)
+
+/* ---- batch 20, written after the fixes ------------------------------------ */
+
+/* 2.  The same with a layer mask, a group, a registration, a duplicate, two merges, and a turn by a script before the deleted step */
+#define ONE_DELETED(name, start, step, id, instead, merge) \
+	SEQ(name, .before = start step merge, .edit = "flis_hist_delete #" id, .wanted = start instead merge, .end = RIGHT, .other_history = TRUE)
+#define MASKED TWO "mask_from_channel -channel=0 -layermask=1; " HALF
+ONE_DELETED(crop_of_a_layer_with_a_mask_deleted_merged, MASKED, CROPPED, "geometry.crop", "", "flis_mergedown B")
+SEQ(crop_of_a_layer_with_a_mask_deleted_unmerged, .before = MASKED CROPPED "flis_mergedown B; flis_hist_delete #geometry.crop", .edit = "flis_hist_delete #layer.merge_down",
+	.wanted = MASKED, .end = RIGHT)
+#define GROUPED TWO HALF "flis_addgroup -name=G; flis_setgroup @1 G; flis_setgroup B G; flis_active_layer B; "
+ONE_DELETED(crop_of_a_layer_in_a_group_deleted_merged, GROUPED, CROPPED, "geometry.crop", "", "flis_mergegroup G")
+ONE_DELETED(crop_of_a_grouped_layer_deleted_flattened, GROUPED, CROPPED, "geometry.crop", "", "flis_flatten")
+/* two images of the same stars, big enough for the registration */
+static void write_stars(const char *name, double dx, double dy) {
+	fits *f = NULL;
+	cr_assert_eq(new_fit_image(&f, 300, 240, 1, DATA_FLOAT), 0);
+	for (int i = 0; i < 300 * 240; i++)
+		f->fdata[i] = 0.05f;
+	for (int k = 0; k < 40; k++) {
+		const double cx = 20 + (k * 97) % 260 + dx, cy = 20 + (k * 61) % 200 + dy;
+		for (int y = MAX(0, cy - 8); y < MIN(240, cy + 9); y++)
+			for (int x = MAX(0, cx - 8); x < MIN(300, cx + 9); x++)
+				f->fdata[y * 300 + x] += (0.3 + 0.01 * k) * exp(-((x - cx) * (x - cx) + (y - cy) * (y - cy)) / 5.);
+	}
+	cr_assert_eq(savefits(name, f), 0);
+	clearfits(f);
+	free(f);
+}
+#define STARS "load stars.fit; flis_promote -name=A; flis_addlayer stars2.fit -name=B; flis_setposition B 4 6; " HALF
+/* not with SEQ: "0 failed", which the registration says, is a failure there */
+Test(history_sequences, registration_deleted_after_flatten, .timeout = 60) {
+	write_stars("stars.fit", 0., 0.);
+	write_stars("stars2.fit", 15., 9.);
+	run(STARS "flis_flatten");
+	struct seen merged = look();
+	DO("close");
+	run(STARS);
+	struct seen layers = look();
+	run("boxselect 80 50 128 128");
+	cr_assert_eq(do_and_wait("flis_register_layers -method=dft -ref=A"), 0, "setup: %s", said->str);
+	run("flis_flatten; flis_hist_delete #flis.register");
+	struct seen is = look();
+	compare(&is, &merged, FALSE, "registration deleted");
+	forget(&is);
+	expect_replay("registration deleted");
+	run("flis_hist_delete #document.flatten");
+	is = look();
+	compare(&is, &layers, FALSE, "and the merge");
+	forget(&is);
+	forget(&merged);
+	forget(&layers);
+}
+#define PAIR(step) TWO step "flis_duplicate B -linked; flis_setopacity @3 0.5; "
+SEQ(crop_of_the_source_of_a_merged_duplicate_deleted, .before = PAIR(CROPPED) "flis_mergedown @3", .edit = "flis_hist_delete #geometry.crop",
+	.wanted = PAIR("") "flis_mergedown @3", .end = RIGHT, .other_history = TRUE)
+#define THEN_C "flis_addlayer c.fit -name=C; flis_setopacity C 0.5; "
+ONE_DELETED(crop_deleted_after_two_merges, TWO HALF, CROPPED, "geometry.crop", "", "flis_mergedown B; " THEN_C "flis_mergedown C")
+ONE_DELETED(crop_deleted_after_a_merge_a_turn_and_a_merge, TWO HALF, CROPPED, "geometry.crop", "", "flis_flatten; rotate 90; " THEN_C "flis_flatten")
+SEQ(crop_deleted_after_two_merges_unmerged, .before = TWO HALF CROPPED "flis_flatten; " THEN_C "flis_flatten; flis_hist_delete #geometry.crop",
+	.edit = "flis_hist_delete #document.flatten:2", .after = "flis_hist_delete #document.flatten", .wanted = TWO HALF THEN_C, .end = RIGHT, .other_history = TRUE)
+#define MERGED_TURNED "flis_flatten; " THEN_C "flis_active_layer @1; "
+ONE_DELETED(crop_of_a_merged_image_deleted_after_a_merge, TWO HALF MERGED_TURNED, CROPPED, "geometry.crop", "", "flis_flatten")
+#define SCRIPT_TURNED "py: rotate 90; "
+ONE_DELETED(crop_deleted_after_the_turn_of_a_script_merged, TWO HALF, SCRIPT_TURNED "crop 5 6 20 18; ", "geometry.crop", SCRIPT_TURNED, "flis_mergedown B")
+SEQ(crop_deleted_after_the_turn_of_a_script, .before = TWO SCRIPT_TURNED "crop 5 6 20 18", .edit = "flis_hist_delete #geometry.crop", .wanted = TWO SCRIPT_TURNED,
+	.end = RIGHT)
+SEQ(crop_changed_after_two_merges, .before = TWO HALF CROPPED "flis_mergedown B; " THEN_C "flis_mergedown C", .edit = "flis_amend #geometry.crop x=9|y=8|w=20|h=18",
+	.wanted = TWO HALF CROPPED_CHANGED "flis_mergedown B; " THEN_C "flis_mergedown C", .end = RIGHT, .other_history = TRUE)
+/* 3.  Several scripts, undone and carried out again, twice */
+SEQ(canvas_turned_two_scripts_write_undone_twice, .before = SMALL "flis_canvas_rotate 90; flis_canvas_mirrorx; " WRITES "; undo; undo; redo; undo; fmul 0.9",
+	.edit = AMENDED, .wanted = SMALL WRITES "; fmul 0.5", .end = RIGHT)
+SEQ(canvas_turned_two_scripts_write_redone, .before = SMALL "flis_canvas_rotate 90; flis_canvas_mirrorx; " WRITES "; undo; undo; redo; redo; fmul 0.9",
+	.edit = AMENDED, .wanted = SMALL "flis_canvas_rotate 90; flis_canvas_mirrorx; " WRITES "; fmul 0.5", .end = RIGHT, .other_history = TRUE)
