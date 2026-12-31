@@ -187,6 +187,18 @@ void nde_snap_shift(nde_snap *s, gint dx, gint dy);
  *  exist there (nde_keywords_known()).  Before it is published only. */
 void nde_snap_set_keywords_known(nde_snap *s);
 
+/** The keywords and the plate solution of an image, to compare them. */
+typedef struct {
+	nde_keywords keys;
+	int naxis;                /* 0: there is no solution */
+	double crval[2], crpix[2], cdelt[2], pc[4];
+} nde_header;
+
+void nde_header_get(nde_header *h, const fits *f);
+/** A row order that only one of them has is no difference: any mirror gives one to an
+ *  image without, also two that cancel each other. */
+gboolean nde_header_differs(const nde_header *a, const nde_header *b);
+
 /** Does @f have other keywords or another plate solution than @s? */
 gboolean nde_snap_keywords_differ(const nde_snap *s, const fits *f);
 

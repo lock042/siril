@@ -26,6 +26,7 @@
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_script_consent.h"
 #include "core/nde/nde_script_scope.h"
+#include "core/nde/nde_snapstore.h"
 #include "core/pixel_hash.h"
 #include "core/processing_thread.h"
 #include "core/siril.h"
@@ -42,6 +43,7 @@ struct before {
 	guint    rx, ry, nchans;
 	data_type type;
 	guint64  hash;
+	nde_header header;         /* a mirror can change this alone */
 	gboolean mask_changed;     /* the step changed what is not in the pixels */
 	gboolean geometry;         /* it has a geometry operation */
 	gboolean had_mask;
@@ -126,11 +128,13 @@ static void look(struct before *b, const fits *fit) {
 	b->ry = fit->ry;
 	b->nchans = fit->naxes[2];
 	b->type = fit->type;
+	nde_header_get(&b->header, fit);
 }
 
 static gboolean differs(const struct before *a, const struct before *b) {
 	return a->looked && (a->rx != b->rx || a->ry != b->ry || a->nchans != b->nchans
-			|| a->type != b->type || a->hash != b->hash);
+			|| a->type != b->type || a->hash != b->hash
+			|| nde_header_differs(&a->header, &b->header));
 }
 
 /* What only the start of a step can tell */

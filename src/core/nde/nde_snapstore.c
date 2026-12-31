@@ -698,26 +698,44 @@ static gboolean matrix_differs(const double *a, const double *b, int n) {
 	return FALSE;
 }
 
-static gboolean wcs_differs(const struct wcsprm *a, const struct wcsprm *b) {
-	if (!a || !b)
-		return a != b;
-	if (a->naxis != b->naxis)
+static void header_from(nde_header *h, const nde_keywords *keys, const struct wcsprm *w) {
+	*h = (nde_header){ .keys = *keys, .naxis = w ? w->naxis : 0 };
+	const int n = MIN(h->naxis, 2);
+	for (int i = 0; i < n; i++) {
+		h->crval[i] = w->crval[i];
+		h->crpix[i] = w->crpix[i];
+		h->cdelt[i] = w->cdelt[i];
+		for (int j = 0; j < n; j++)
+			h->pc[n * i + j] = w->pc[w->naxis * i + j];
+	}
+}
+
+void nde_header_get(nde_header *h, const fits *f) {
+	nde_keywords k;
+	nde_keywords_get(&k, f);
+	header_from(h, &k, f->keywords.wcslib);
+}
+
+gboolean nde_header_differs(const nde_header *a, const nde_header *b) {
+	const nde_keywords *k = &a->keys, *l = &b->keys;
+	if ((*k->row_order && *l->row_order && strcmp(k->row_order, l->row_order)) || strcmp(k->bayer_pattern, l->bayer_pattern) ||
+	    strcmp(k->instrume, l->instrume) ||
+	    k->bayer_xoffset != l->bayer_xoffset || k->bayer_yoffset != l->bayer_yoffset ||
+	    MAX(k->binning_x, 1) != MAX(l->binning_x, 1) || MAX(k->binning_y, 1) != MAX(l->binning_y, 1) ||
+	    k->pixel_size_x != l->pixel_size_x || k->pixel_size_y != l->pixel_size_y ||
+	    a->naxis != b->naxis)
 		return TRUE;
-	for (int i = 0; i < a->naxis; i++)
+	for (int i = 0; i < 2; i++)
 		if (a->crval[i] != b->crval[i] || !(fabs(a->crpix[i] - b->crpix[i]) <= SAME_PIXEL))
 			return TRUE;
-	return matrix_differs(a->cdelt, b->cdelt, a->naxis) || matrix_differs(a->pc, b->pc, a->naxis * a->naxis);
+	return matrix_differs(a->cdelt, b->cdelt, 2) || matrix_differs(a->pc, b->pc, 4);
 }
 
 gboolean nde_snap_keywords_differ(const nde_snap *s, const fits *f) {
-	nde_keywords k;
-	nde_keywords_get(&k, f);
-	return strcmp(k.row_order, s->keys.row_order) || strcmp(k.bayer_pattern, s->keys.bayer_pattern) ||
-	       strcmp(k.instrume, s->keys.instrume) ||
-	       k.bayer_xoffset != s->keys.bayer_xoffset || k.bayer_yoffset != s->keys.bayer_yoffset ||
-	       MAX(k.binning_x, 1) != MAX(s->keys.binning_x, 1) || MAX(k.binning_y, 1) != MAX(s->keys.binning_y, 1) ||
-	       k.pixel_size_x != s->keys.pixel_size_x || k.pixel_size_y != s->keys.pixel_size_y ||
-	       wcs_differs(s->wcslib, f->keywords.wcslib);
+	nde_header a, b;
+	header_from(&a, &s->keys, s->wcslib);
+	nde_header_get(&b, f);
+	return strcmp(a.keys.row_order, b.keys.row_order) || nde_header_differs(&a, &b);
 }
 
 gboolean nde_snap_tag_get(const nde_snap *s, gint *item_id, gint64 *record_id, gboolean *post) {
