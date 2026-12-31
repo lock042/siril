@@ -133,12 +133,15 @@ gboolean processing_in_worker_thread (void);
  * decides about waiting or about leaving out an idle asks this: com.script and
  * com.python_command say that a script works, not that it is the one who asks. */
 typedef enum {
+	KIND_NOT_MARKED = -1,	/* only in processing_set_script_kind() */
 	NOT_A_SCRIPT,		/* the user; always in the GTK main thread */
 	PYTHON_COMMAND,		/* a command of a Python script, cmd() */
 	COMMAND_SCRIPT		/* a command of a .ssf script, of the pipe or of siril-cli */
 } script_kind_t;
 script_kind_t processing_script_kind (void);
-/* Marks the calling thread, or the job that it runs.  Returns what it was before. */
+/* Marks the calling thread, or the job that it runs.  Returns the mark that it had
+ * before, to give it back later: KIND_NOT_MARKED for a thread without a mark.  The
+ * mark does not depend on com.script, so the order of the two does not matter. */
 script_kind_t processing_set_script_kind (script_kind_t kind);
 
 /* Python comm threads mark themselves at startup so job submissions can carry

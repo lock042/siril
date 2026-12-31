@@ -269,12 +269,14 @@ script_kind_t processing_script_kind(void) {
 }
 
 script_kind_t processing_set_script_kind(script_kind_t kind) {
-    const script_kind_t before = processing_script_kind();
-    if (processing_in_worker_thread())
+    if (processing_in_worker_thread()) {
+        const script_kind_t before = (script_kind_t) g_atomic_int_get(&current_job_kind);
         g_atomic_int_set(&current_job_kind, kind);
-    else
-        g_private_set(&script_kind_tls, GINT_TO_POINTER(kind + 1));
-    return before;
+        return before;
+    }
+    const gint before = GPOINTER_TO_INT(g_private_get(&script_kind_tls)) - 1;
+    g_private_set(&script_kind_tls, GINT_TO_POINTER(kind + 1));
+    return (script_kind_t) before;
 }
 
 /* The commands of a script follow each other: the user cannot start something
