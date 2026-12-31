@@ -512,6 +512,15 @@ gint nde_edit_at_borrowed_item(void) {
 	return id;
 }
 
+fits *nde_true_image(fits *fit) {
+	g_mutex_lock(&apv_mutex);
+	fits *saved = apv.installed ? apv.saved : NULL;
+	const gboolean borrowed = apv.borrowed;
+	const gint item_id = apv.item_id;
+	g_mutex_unlock(&apv_mutex);
+	return saved && fit == (borrowed ? gfit : nde_edit_target_fits(item_id)) ? saved : fit;
+}
+
 gint64       nde_amend_preview_record_id(void)  { return apv.record_id; }
 const gchar *nde_amend_preview_op_id(void)      { return apv.op_id; }
 gint         nde_amend_preview_op_version(void) { return apv.op_version; }

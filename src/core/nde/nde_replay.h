@@ -553,6 +553,10 @@ gboolean nde_edit_at_begin_execute(gint64 record_id, gchar **err);
  */
 gint nde_edit_at_borrowed_item(void);
 
+/** The image that comes back into @fit when the preview of a step or the insertion
+ *  ends, with its HISTORY cards; @fit if it does not show an earlier state now. */
+struct ffit *nde_true_image(struct ffit *fit);
+
 /* ---- undoing a merge or a flatten ---------------------------------------
  * Deleting a composite step is not a chain edit: the step did not change an
  * image, it CONSUMED several and produced one.  Undoing it therefore restores

@@ -1752,7 +1752,7 @@ gboolean nde_history_is_kept(void) {
 fits *nde_image_with_cards(void) {
 	if (!com.uniq)
 		return NULL;
-	return is_current_image_flis() ? ((flis_layer_t *)com.uniq->layers->data)->fit : gfit;
+	return nde_true_image(is_current_image_flis() ? ((flis_layer_t *)com.uniq->layers->data)->fit : gfit);
 }
 
 guint nde_image_cards_count(void) {
