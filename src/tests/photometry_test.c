@@ -20,10 +20,14 @@
 
 #include <criterion/criterion.h>
 #include <gsl/gsl_matrix.h>
+#include <wcslib.h>
 
 #include "algos/photometry.h"
+#include "algos/photometric_cc.h"
 #include "algos/PSF.h"
 #include "core/siril.h"
+#include "io/image_format_fits.h"
+#include "io/siril_catalogues.h"
 
 cominfo com;	// the core data struct
 fits *gfit;	// currently loaded image
@@ -286,3 +290,25 @@ Test(science, psf_float) { test_photometry_float(); }
 Test(science, psf_stacked_gain) { test_photometry_stacked_gain(); }
 Test(science, psf_out_of_range) { test_photometry_out_of_range(); }
 Test(science, psf_ushort) { test_photometry_ushort(); }
+
+/* Written after the fix: it crashed.  The magnitudes of a PCC catalogue are no
+ * use for SPCC. */
+Test(science, spcc_stars_without_spectra) {
+	enum { SIZE = 32 };
+	fits *fit = NULL;
+	com.max_thread = 1;
+	cr_assert_eq(new_fit_image(&fit, SIZE, SIZE, 3, DATA_FLOAT), 0);
+	for (int i = 0; i < SIZE * SIZE * 3; i++)
+		fit->fdata[i] = 0.1f + 0.001f * (i * 7 % 11);
+	struct wcsprm wcs = { 0 };
+	fit->keywords.wcslib = &wcs;
+	cat_item star = { .x = 16., .y = 16., .mag = 9.f, .bmag = 10.f };
+	siril_catalogue cat = { .cat_items = &star, .nbitems = 1 };
+	struct photometric_cc_data args = { .fit = fit, .spcc = TRUE, .bg_auto = TRUE,
+		.t0 = -2.8f, .t1 = 2.f, .fwhm = 2.f, .ref_stars = &cat, .nb_stars = 1 };
+	cr_expect_eq(photometric_cc(&args), 1);
+	cr_expect(!args.have_effective);
+	fit->keywords.wcslib = NULL;
+	clearfits(fit);
+	free(fit);
+}

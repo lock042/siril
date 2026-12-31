@@ -535,6 +535,13 @@ static int get_spcc_white_balance_coeffs(struct photometric_cc_data *args, float
 	int nb_stars = args->nb_stars;
 	fits *fit = args->fit;
 	cat_item *stars = args->ref_stars->cat_items;
+	int with_spectrum = 0;
+	for (int k = 0; k < nb_stars; k++)
+		with_spectrum += stars[k].xp_sampled != NULL;
+	if (!with_spectrum) {
+		siril_log_error(_("Error: the stars of this catalogue have no spectra, SPCC cannot use it\n"));
+		return 1;
+	}
 	double *irg = malloc(sizeof(double) * nb_stars);
 	double *ibg = malloc(sizeof(double) * nb_stars);
 	double *crg = malloc(sizeof(double) * nb_stars);
@@ -589,6 +596,12 @@ static int get_spcc_white_balance_coeffs(struct photometric_cc_data *args, float
 		if (make_selection_around_a_star(&stars[i], &area, fit, NULL)) {
 			siril_log_debug("star %d is outside image or too close to border\n", i);
 			g_atomic_int_inc(errors+PSF_ERR_OUT_OF_WINDOW);
+			continue;
+		}
+
+		if (!stars[i].xp_sampled) {
+			siril_log_debug("star %d has no spectrum\n", i);
+			g_atomic_int_inc(errors + PSF_ERR_FLUX_RATIO);
 			continue;
 		}
 
