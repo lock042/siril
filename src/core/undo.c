@@ -1460,17 +1460,21 @@ static gboolean copies_follow(const historic *h, GArray *before) {
 }
 
 /* The undo or redo of @h moved layers, which were at @before, without their pixels.
- * If a step without entry stored the start of the history of one of them after the
- * operation of @h, this start is at the wrong place now.  To be called while the
- * records of @h are live.  TRUE if linked duplicates went with them. */
+ * What steps without entry stored after the operation of @h is at the wrong place now:
+ * the start of the history of one of them or, if this is older and a replay repeats the
+ * operation, only their results.  To be called while the records of @h are live.  TRUE if
+ * linked duplicates went with them. */
 static gboolean starts_follow(const historic *h, GArray *before) {
 	const gboolean copies = copies_follow(h, before);
-	for (guint i = 0; h->nde_record_id && i < before->len; i++) {
+	const gint64 last = h->nde_record_id_last ? h->nde_record_id_last : h->nde_record_id;
+	for (guint i = 0; last && i < before->len; i++) {
 		const struct place *p = &g_array_index(before, struct place, i);
 		gint dx, dy;
-		if (!p->followed && has_moved(p, &dx, &dy) && !puts_pixels_back(h, p->item_id) && nde_item_starts_at_place(p->item_id) &&
-				!nde_canvas_step_is_repeated(h->nde_record_id_last ? h->nde_record_id_last : h->nde_record_id,
-				                             p->item_id))
+		if (p->followed || !has_moved(p, &dx, &dy) || puts_pixels_back(h, p->item_id) || !nde_item_starts_at_place(p->item_id))
+			continue;
+		if (nde_canvas_step_is_repeated(last, p->item_id))
+			nde_checkpoint_shift_results(p->item_id, last, dx, dy);
+		else
 			nde_checkpoint_shift_item(p->item_id, dx, dy);
 	}
 	g_array_unref(before);

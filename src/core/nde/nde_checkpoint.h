@@ -163,6 +163,9 @@ gboolean nde_checkpoint_baseline_has_position(gint item_id);
 void nde_checkpoint_place_item(gint item_id, gint pos_x, gint pos_y);
 /** All stored states of @item_id move: a canvas step before them was undone or redone. */
 void nde_checkpoint_shift_item(gint item_id, gint dx, gint dy);
+/** The same if a replay repeats that step, the record @after_id: only what later steps stored
+ *  as their results moves. */
+void nde_checkpoint_shift_results(gint item_id, gint64 after_id, gint dx, gint dy);
 
 /**
  * Adopt @src as the baseline for @item_id, replacing any existing one.  Used

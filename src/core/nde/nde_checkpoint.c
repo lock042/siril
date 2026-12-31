@@ -539,6 +539,31 @@ void nde_checkpoint_shift_item(gint item_id, gint dx, gint dy) {
 	nde_snapstore_invalidate_from(item_id, 0);
 }
 
+void nde_checkpoint_shift_results(gint item_id, gint64 after_id, gint dx, gint dy) {
+	GPtrArray *log = nde_history_snapshot(NULL);
+	gboolean after = FALSE, any = FALSE;
+	for (guint i = 0; log && i < log->len; i++) {
+		const nde_record *rec = g_ptr_array_index(log, i);
+		if (after && rec->target_item_id == item_id) {
+			g_mutex_lock(&cp_mutex);
+			nde_snap *s = output_locked(rec->record_id);
+			if (s)
+				nde_snap_ref(s);
+			g_mutex_unlock(&cp_mutex);
+			if (s) {
+				nde_snap_shift(s, dx, dy);
+				any = TRUE;
+			}
+			nde_snap_unref(s);
+		}
+		after = after || rec->record_id == after_id;
+	}
+	if (log)
+		g_ptr_array_unref(log);
+	if (any)
+		nde_snapstore_invalidate_from(item_id, 0);
+}
+
 void nde_checkpoint_place_item(gint item_id, gint pos_x, gint pos_y) {
 	/* Outside cp_mutex, as the rebind above: the snapstore takes its own lock */
 	GPtrArray *snaps = snaps_of_item(item_id);
