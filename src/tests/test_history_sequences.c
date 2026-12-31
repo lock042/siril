@@ -2348,3 +2348,31 @@ Test(history_sequences, control_parameter_of_a_stretch) {
 	cr_expect(strstr(r->summary, "0.100000"), "%s", r->summary);
 	g_ptr_array_unref(a);
 }
+
+/* ---- batch 24, written after the fixes -------------------------------------- */
+
+/* The calibration of an image that is a linked duplicate, the source of one, or a part of a merge, or that has moved since */
+CALIBRATED(pcc_of_a_layer_solved_again_then_cropped, "load wrong.fit; flis_promote -name=A; " CAST RIGHT_ONE PCC "crop 3 4 190 150", FALSE, NO_CAST,
+	"load colours.fit; flis_promote -name=A; " RIGHT_ONE PCC "crop 3 4 190 150")
+CALIBRATED(pcc_of_a_linked_duplicate_solved_again, "load wrong.fit; flis_promote -name=A; " CAST "flis_duplicate A -linked; flis_active_layer 2; "
+	RIGHT_ONE PCC "mirrory", FALSE, NO_CAST,
+	"load wrong.fit; flis_promote -name=A; flis_duplicate A -linked; flis_active_layer 2; " RIGHT_ONE PCC "mirrory")
+CALIBRATED(pcc_of_a_merged_layer_solved_again, "load wrong.fit; flis_promote -name=A; " CAST RIGHT_ONE PCC "flis_addlayer colours.fit -name=B; "
+	"flis_setopacity B 0.3; flis_flatten", FALSE, NO_CAST,
+	"load wrong.fit; flis_promote -name=A; " RIGHT_ONE PCC "flis_addlayer colours.fit -name=B; flis_setopacity B 0.3; flis_flatten")
+
+static void calibrated_as_recorded(const char *lines) {
+	prepare_calibration();
+	run(lines);
+	run(NO_CAST);
+	cr_expect(strstr(said->str, "recorded calibration"), "%s", said->str);
+	cr_expect_not(strstr(said->str, "no WCS data"), "%s", said->str);
+	cr_expect(strstr(said->str, "needs the plate solution"), "%s", said->str);
+	remove_catalogue();
+}
+/* no solution any more: the recorded factors, and the reason */
+Test(history_sequences, pcc_of_an_image_whose_solution_was_removed) { calibrated_as_recorded("load wrong.fit; " CAST RIGHT_ONE PCC "addwcs"); }
+
+/* the resampling takes the solution away, and brings it back when it is deleted */
+SOLVED_AGAIN(solution_dropped_by_a_resampling_that_is_deleted, "load solved.fit; resample 0.5; " TO(36, 18, 0) "; flis_hist_delete #geometry.resample",
+	"load solved.fit")
