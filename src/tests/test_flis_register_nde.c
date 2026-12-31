@@ -502,6 +502,7 @@ Test(flis_register_nde, record_refuses_reorder) {
 	cr_assert_eq(run_register(), 0);
 	gint64 first = find_register_record();
 	cr_assert(first > 0);
+	flis_layer_get_by_id(2)->position_x += 3;	/* else there is nothing to do */
 	cr_assert_eq(run_register(), 0);
 	gint64 second = find_register_record();
 	cr_assert(second > first);
