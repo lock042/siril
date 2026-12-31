@@ -529,6 +529,12 @@ void nde_canvas_moves(const GPtrArray *log, gint item_id, gint64 after_id,
 	}
 }
 
+void nde_canvas_moves_from(const GPtrArray *log, gint64 first_id, nde_state *state) {
+	for (guint i = 0; log && i < log->len; i++)
+		if (((const nde_record *)g_ptr_array_index(log, i))->record_id >= first_id)
+			canvas_move(log, i, -1, state);
+}
+
 void nde_canvas_moves_unplaced(const GPtrArray *log, gint item_id, gint64 after_id, nde_state *state) {
 	gboolean on = FALSE;
 	for (guint i = 0; log && i < log->len; i++) {

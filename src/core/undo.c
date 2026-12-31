@@ -613,7 +613,7 @@ static historic *build_state_entry(fits *fit, const char *label, gint layer_id, 
 	h->lmask_dest_layer_id = FLIS_UNDO_LAYER_NONE;
 	h->reorder_layer_a_id  = FLIS_UNDO_LAYER_NONE;
 	h->reorder_layer_b_id  = FLIS_UNDO_LAYER_NONE;
-	h->nde_next_id         = nde_history_next_id();
+	h->nde_next_id         = h->places_before = nde_history_next_id();
 	if (is_current_image_flis()) {
 		if (lay) {
 			h->flis_layer_id   = lay->item_id;
@@ -1527,6 +1527,41 @@ static void inherit_operation(historic *cp, const historic *top) {
 	cp->icc_flags = top->icc_flags;
 }
 
+/* @top was undone and gave @lay the place that belongs to its size.  The canvas steps
+ * without an entry that came later stay in the history: they move this place too. */
+static void go_with_canvas(const historic *top, const GPtrArray *log, flis_layer_t *lay) {
+	nde_state st = { .pix = lay->fit, .pos_x = lay->position_x, .pos_y = lay->position_y, .has_pos = TRUE };
+	nde_canvas_moves_from(log, top->places_before, &st);
+	lay->position_x = st.pos_x;
+	lay->position_y = st.pos_y;
+}
+
+/* Only what puts a place back because of the size: undo_forget_placement() has dropped
+ * the entries that do it for the sake of the place */
+static void places_go_with_canvas(const historic *top, const historic *cp) {
+	if (!is_current_image_flis())
+		return;
+	const gboolean resized = top->snap && !top->full_layer && (cp->rx != top->rx || cp->ry != top->ry);
+	gboolean any = resized;
+	for (guint i = 0; i < top->n_multi_entries; i++)
+		any |= top->multi_entries[i].with_place;
+	if (!any || nde_history_next_id() == top->places_before)
+		return;
+	GPtrArray *log = history_as_undone(top, cp, resized);
+	if (!log)	/* the undo does not change it */
+		log = nde_history_snapshot(NULL);
+	flis_layer_t *lay = resized ? flis_layer_get_by_id(top->flis_layer_id) : NULL;
+	if (lay)
+		go_with_canvas(top, log, lay);
+	for (guint i = 0; i < top->n_multi_entries; i++) {
+		lay = top->multi_entries[i].with_place ? flis_layer_get_by_id(top->multi_entries[i].flis_layer_id) : NULL;
+		if (lay)
+			go_with_canvas(top, log, lay);
+	}
+	if (log)
+		g_ptr_array_unref(log);
+}
+
 /* Put back @top, for an undo or a redo.  FALSE: that was not possible, and nothing has changed */
 static gboolean restore_or_nothing(historic *top, historic *cp, int dir) {
 	const int failed = undo_restore(gfit, top);
@@ -1538,6 +1573,8 @@ static gboolean restore_or_nothing(historic *top, historic *cp, int dir) {
 		siril_log_error(_("The saved state could not be restored\n"));
 	else if (!stored)
 		undo_storage_refused(dir == UNDO ? _("Undo") : _("Redo"));
+	else if (dir == UNDO)
+		places_go_with_canvas(top, cp);
 	return !failed && stored;
 }
 
@@ -2162,7 +2199,7 @@ static historic *flis_alloc_historic(const char *message) {
 	h->lmask_dest_layer_id  = FLIS_UNDO_LAYER_NONE;
 	h->reorder_layer_a_id   = FLIS_UNDO_LAYER_NONE;
 	h->reorder_layer_b_id   = FLIS_UNDO_LAYER_NONE;
-	h->nde_next_id          = nde_history_next_id();
+	h->nde_next_id          = h->places_before = nde_history_next_id();
 	snprintf(h->history, FLEN_VALUE, "%s", message ? message : "");
 	return h;
 }

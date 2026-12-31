@@ -211,6 +211,10 @@ gboolean nde_record_widens_8bit(const struct nde_record *rec);
 gchar *nde_script_geometry_params(void);
 gboolean nde_record_is_script_geometry(const struct nde_record *rec);
 
+/** Move @state, a layer on the canvas as it was before the record @first_id, as the
+ *  canvas operations of @log from there on move every layer. */
+void nde_canvas_moves_from(const GPtrArray *log, gint64 first_id, nde_state *state);
+
 /**
  * TRUE when @item_id names nothing in the document any more but is still an
  * input to a composite — a RETAINED INPUT (nde_composite.h).  Its steps stay

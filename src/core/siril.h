@@ -1033,6 +1033,9 @@ struct historic_struct {
 	gint64 nde_record_id_last;
 	/* The id the next record was going to have when the state was saved */
 	gint64 nde_next_id;
+	/* The same of this entry itself, also if it was made by an undo or redo: the
+	 * places in it are those before this record */
+	gint64 places_before;
 	/* Of a redo entry: nde_history_take_back()'s result of the undo */
 	guint nde_taken;
 	/* The step of a script during which the script saved this entry, or 0
