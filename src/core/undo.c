@@ -1414,7 +1414,8 @@ static gboolean has_moved(const struct place *p, gint *dx, gint *dy) {
 
 /* The undo or redo of @h moved layers, which were at @before.  The linked duplicates
  * that were made of them after the operation go with them. */
-static void copies_follow(const historic *h, GArray *before) {
+static gboolean copies_follow(const historic *h, GArray *before) {
+	gboolean any = FALSE;
 	GPtrArray *live = is_current_image_flis() && nde_history_has_links() ? nde_history_snapshot(NULL) : NULL;
 	for (guint i = 0; live && i < live->len; i++) {
 		const nde_record *rec = g_ptr_array_index(live, i);
@@ -1429,7 +1430,7 @@ static void copies_follow(const historic *h, GArray *before) {
 				copy->position_y += dy;
 				/* also if its own steps are undone now */
 				nde_checkpoint_shift_item(copy->item_id, dx, dy);
-				moved = TRUE;
+				any = moved = TRUE;
 			}
 		}
 		for (guint k = 0; moved && k < before->len; k++)
@@ -1438,14 +1439,15 @@ static void copies_follow(const historic *h, GArray *before) {
 	}
 	if (live)
 		g_ptr_array_unref(live);
+	return any;
 }
 
 /* The undo or redo of @h moved layers, which were at @before, without their pixels.
  * If a step without entry stored the start of the history of one of them after the
  * operation of @h, this start is at the wrong place now.  To be called while the
- * records of @h are live. */
-static void starts_follow(const historic *h, GArray *before) {
-	copies_follow(h, before);
+ * records of @h are live.  TRUE if linked duplicates went with them. */
+static gboolean starts_follow(const historic *h, GArray *before) {
+	const gboolean copies = copies_follow(h, before);
 	for (guint i = 0; h->nde_record_id && i < before->len; i++) {
 		const struct place *p = &g_array_index(before, struct place, i);
 		gint dx, dy;
@@ -1455,6 +1457,7 @@ static void starts_follow(const historic *h, GArray *before) {
 			nde_checkpoint_shift_item(p->item_id, dx, dy);
 	}
 	g_array_unref(before);
+	return copies;
 }
 
 /* The history as an undo to @to will make it */
@@ -1843,7 +1846,7 @@ int undo_display_data(int dir) {
 				return 1;
 			}
 			com.uniq->undo_stack = g_list_delete_link(com.uniq->undo_stack, com.uniq->undo_stack);
-			starts_follow(top, places);
+			cp->moved_copies = starts_follow(top, places);
 			history_take_back(top, cp, cp->rx != top->rx || cp->ry != top->ry);
 			pass_step_cards(cp, top, in_open_step);
 			cp->undone_by_script = in_open_step;
@@ -2836,6 +2839,13 @@ void undo_forget_layer(gint item_id) {
 	if (forgotten)
 		say_forgotten();
 	gui_iface.update_menu_state();
+}
+
+gboolean undo_moved_copy(gint64 link_id) {
+	for (GList *l = undo_get_stack(REDO); l; l = l->next)
+		if (((historic *)l->data)->moved_copies && ((historic *)l->data)->nde_next_id <= link_id)
+			return TRUE;
+	return FALSE;
 }
 
 void undo_forget_redo_of_layer(gint item_id) {

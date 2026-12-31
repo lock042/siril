@@ -227,14 +227,20 @@ Test(flis_duplicate_follow, all_undone_a_mask_that_became_a_layer_mask) {
 	all_undone_and_redone("mask_from_channel -channel=0; mask_from_lum -layermask=$S", "");
 }
 /* it is separated on the way: what it had then cannot be done again */
-Test(flis_duplicate_follow, own_steps_of_a_separated_duplicate) {
-	make("flis_setmask $S m.fit; flis_canvas_rotate 90 -layers", "asinh 3");
+static void own_steps_of_a_separated_duplicate(const char *steps, const char *after) {
+	make(steps, after);
 	while (com.uniq->undo_stack)
 		cr_assert_eq(undo_display_data(UNDO), 0);
 	cr_expect_eq(nde_duplicate_linked_to(copy), 0);
 	while (com.uniq->redo_stack)
 		cr_assert_eq(undo_display_data(REDO), 0);
 	replay_agrees("redone");
+}
+Test(flis_duplicate_follow, own_steps_of_a_separated_duplicate_turned) {
+	own_steps_of_a_separated_duplicate("flis_setmask $S m.fit; flis_canvas_rotate 90 -layers", "asinh 3");
+}
+Test(flis_duplicate_follow, own_steps_of_a_separated_duplicate_moved) {
+	own_steps_of_a_separated_duplicate("flis_setmask $S m.fit; flis_canvas_rotate 90", "resample 0.7 -interp=ne");
 }
 
 /* ---- masks --------------------------------------------------------------- */
