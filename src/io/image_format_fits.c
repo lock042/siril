@@ -2685,6 +2685,7 @@ int copyfits(fits *from, fits *to, unsigned int oper, int layer) {
 			to->mask = calloc(1, sizeof(mask_t));
 			if (!to->mask) {
 				PRINT_ALLOC_ERR;
+				return -1;
 			} else {
 				to->mask->bitpix = from->mask->bitpix;
 				to->mask_active = from->mask_active;
@@ -2696,6 +2697,7 @@ int copyfits(fits *from, fits *to, unsigned int oper, int layer) {
 					PRINT_ALLOC_ERR;
 					free(to->mask);
 					to->mask = NULL;
+					return -1;
 				}
 			}
 		} else {
