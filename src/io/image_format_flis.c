@@ -3996,22 +3996,62 @@ int save_flis(const gchar *filename) {
 /* Public API — load_flis                                                */
 /* ===================================================================== */
 
+static const char *const own_hdus[] = { "FLIS_META", "FLIS_HIST", "FLIS_NDE_CAT", "NDE_BASE", "NDE_CKPT", "NDE_MASK", "NDE_HEAD" };
+
+/* The same as has_parts_of_flis(), without the sizes in the headers: a wrong one hides
+ * all that comes after it.  A header begins at a multiple of 2880 bytes, so its cards
+ * are found in any case; what is no FITS has none. */
+static gboolean file_has_cards_of_flis(fitsfile *fptr) {
+    enum { BLOCK = 2880, CARD = 80, NB = 256 };
+    char name[FLEN_FILENAME] = { 0 };
+    int status = 0;
+    LONGLONG header = 0, data = 0, end = 0;
+    fits_file_name(fptr, name, &status);
+    fits_movabs_hdu(fptr, 1, NULL, &status);
+    fits_get_hduaddrll(fptr, &header, &data, &end, &status);
+    GFile *file = g_file_new_for_path(name);
+    GInputStream *stream = status ? NULL : (GInputStream *)g_file_read(file, NULL, NULL);
+    g_object_unref(file);
+    if (!stream)
+        return TRUE;    /* nobody knows: better not opened than without its layers */
+
+    guchar *buf = g_malloc(NB * BLOCK);
+    gsize n = 0;
+    gboolean found = FALSE;
+    LONGLONG at = 0;
+    do {
+        if (!g_input_stream_read_all(stream, buf, NB * BLOCK, &n, NULL, NULL))
+            found = TRUE;    /* as above */
+        for (gsize i = 0; i + CARD <= n && !found; i += CARD) {
+            const char *card = (const char *)buf + i;
+            if (at + (LONGLONG)i < data)
+                continue;    /* a plain image has the keywords of the preview */
+            found = !strncmp(card, "FLIS_TYPE=", 10);
+            for (int k = 0; k < G_N_ELEMENTS(own_hdus) && !found && !strncmp(card, "EXTNAME = '", 11); k++)
+                found = !g_ascii_strncasecmp(card + 11, own_hdus[k], strlen(own_hdus[k]));
+        }
+        at += n;
+    } while (n == NB * BLOCK && !found);
+    g_object_unref(stream);
+    g_free(buf);
+    return found;
+}
+
 /* Without a table of layers: whether the file is a damaged one with layers, which must
  * not be taken for its preview, or a plain image with the keywords of a FLIS that a
  * program kept (PLN-8).  Such an image has no other parts of a FLIS. */
 static gboolean has_parts_of_flis(fitsfile *fptr) {
-    static const char *own[] = { "FLIS_META", "FLIS_HIST", "FLIS_NDE_CAT", "NDE_BASE", "NDE_CKPT", "NDE_MASK" };
     for (int h = 2; ; h++) {
         int status = 0;
         char text[FLEN_VALUE] = { 0 };
         if (fits_movabs_hdu(fptr, h, NULL, &status))
-            return status != END_OF_FILE;    /* what comes after this cannot be found */
+            return file_has_cards_of_flis(fptr);
         if (!fits_read_key(fptr, TSTRING, "FLIS_TYPE", text, NULL, &status))
             return TRUE;
         status = 0;
         fits_read_key(fptr, TSTRING, "EXTNAME", text, NULL, &status);
-        for (int i = 0; i < G_N_ELEMENTS(own); i++)
-            if (!g_ascii_strcasecmp(text, own[i]))
+        for (int i = 0; i < G_N_ELEMENTS(own_hdus); i++)
+            if (!g_ascii_strcasecmp(text, own_hdus[i]))
                 return TRUE;
     }
 }
