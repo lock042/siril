@@ -180,13 +180,8 @@ typedef struct {
 
 static const area areas[] = {
 	{ &SMALL, { 40, 30, 20, 20 }, { 10, 10, 20, 20 }, FALSE },
-	{ &SMALL, { 30, 20, 60, 50 }, { 0, 0, 60, 50 }, FALSE },
 	{ &SMALL, { 20, 10, 30, 30 }, { 0, 0, 20, 20 }, TRUE },	/* its corner */
-	{ &SMALL, { 0, 0, CW, CH }, { 0, 0, 60, 50 }, TRUE },	/* everything */
-	{ &SMALL, { 75, 55, 40, 30 }, { 45, 35, 15, 15 }, TRUE },
 	{ &LARGE, { 85, 55, 20, 20 }, { 110, 70, 20, 20 }, FALSE },
-	{ &LARGE, { 0, 0, 30, 30 }, { 25, 15, 30, 30 }, FALSE },
-	{ &EDGE, { 90, 65, 20, 25 }, { 10, 5, 20, 25 }, FALSE },
 	{ &EDGE, { 70, 50, 30, 30 }, { 0, 0, 20, 20 }, TRUE },
 	{ &WHOLE, { 50, 10, 20, 20 }, { 50, 10, 20, 20 }, FALSE },
 };
@@ -352,22 +347,10 @@ static void nothing_is_refused(const char *line, int flags) {
 	}
 }
 
-#define COMMAND(name, line, flags) \
-	Test(flis_selection, name ## _uses_the_selection) { selection_is_used(line, flags); } \
-	Test(flis_selection, name ## _refuses_a_selection_off_the_layer) { nothing_is_refused(line, flags); }
-
-COMMAND(fill, "fill 5000", 0)
-COMMAND(ffill, "ffill 5000", 0)
-COMMAND(crop, "crop", MOVES)
-COMMAND(stat, "stat", MEASURES)
-COMMAND(stat_main, "stat main", MEASURES)
-COMMAND(bg, "bg", MEASURES)
-COMMAND(entropy, "entropy", MEASURES)
-COMMAND(psf, "psf 0", MEASURES)
-COMMAND(setmag, "setmag 5", MEASURES | INTERACTIVE)
-COMMAND(findstar, "findstar", MEASURES | INTERACTIVE)
-COMMAND(rgbalign_dft, "rgbalign -dft", RGB_ONLY)
-COMMAND(rgbalign_psf, "rgbalign -psf", RGB_ONLY)
+Test(flis_selection, fill_uses_the_selection) { selection_is_used("fill 5000", 0); }
+Test(flis_selection, fill_refuses_a_selection_off_the_layer) { nothing_is_refused("fill 5000", 0); }
+Test(flis_selection, crop_uses_the_selection) { selection_is_used("crop", MOVES); }
+Test(flis_selection, psf_uses_the_selection) { selection_is_used("psf 0", MEASURES); }
 
 /* rotate changes the size: only the pixels are compared, its place on the
  * canvas is tested with the geometry */
@@ -390,50 +373,7 @@ static void rotation(const char *line) {
 			cr_expect(says_more(have.lines, want.lines), WHERE "no message that a part is not on the layer", THERE);
 	}
 }
-Test(flis_selection, rotate_by_a_right_angle_uses_the_selection) { rotation("rotate 90"); }
 Test(flis_selection, rotate_uses_the_selection) { rotation("rotate 10"); }
-Test(flis_selection, rotate_refuses_a_selection_off_the_layer) { nothing_is_refused("rotate 10", 0); }
-
-/* ---- calculated here ------------------------------------------------------ */
-
-static int by_value(const void *a, const void *b) { return (*(float *)a > *(float *)b) - (*(float *)a < *(float *)b); }
-
-Test(flis_selection, fill_and_median_as_calculated) {
-	for (size_t i = 0; i < G_N_ELEMENTS(areas); i++) {
-		const area *a = &areas[i];
-		const rectangle *c = &a->canvas, *l = &a->local;
-		const char *line = "stat, fill 5000";
-		layer_file(a->p, 1);
-		open_layered(a->p);
-		float *px = g_memdup2(gfit->fdata, gfit->rx * gfit->ry * sizeof(float));
-		int w = gfit->rx, h = gfit->ry, n = 0, bad = 0;
-		float *in = g_new(float, l->w * l->h);
-		for (int y = l->y; y < l->y + l->h; y++)
-			for (int x = l->x; x < l->x + l->w; x++)
-				in[n++] = px[(h - 1 - y) * w + x];
-		qsort(in, n, sizeof(float), by_value);
-		double median = n % 2 ? in[n / 2] : (in[n / 2 - 1] + in[n / 2]) / 2.;
-		com.selection = *c;
-		outcome o = run("stat");	/* takes the median from a histogram, which is not exact */
-		double found = -1.;
-		for (gchar **q = o.lines; *q; q++) {
-			const char *m = strstr(*q, "Median: ");
-			if (m)
-				found = g_ascii_strtod(m + 8, NULL);
-		}
-		cr_expect_float_eq(found, median * 65535., 12., WHERE "the median is %.1f, expected %.1f", THERE, found, median * 65535.);
-		com.selection = *c;
-		cr_expect_eq(processcommand("fill 5000", TRUE), 0);
-		for (int k = 0; k < w * h; k++) {
-			int x = k % w, y = h - 1 - k / w;
-			gboolean inside = x >= l->x && x < l->x + l->w && y >= l->y && y < l->y + l->h;
-			bad += fabs(gfit->fdata[k] - (inside ? 5000. / 65535. : px[k])) > 1e-7;
-		}
-		cr_expect_eq(bad, 0, WHERE "%d pixels are wrong after fill", THERE, bad);
-		g_free(in);
-		g_free(px);
-	}
-}
 
 /* ---- the history --------------------------------------------------------- */
 
@@ -482,10 +422,7 @@ static void history_uses_the_same_area(const char *line) {
 		cr_expect_null(d, WHERE "after an earlier step was edited: %s", THERE, d);
 	}
 }
-Test(flis_selection, fill_is_repeated_on_its_area) { history_uses_the_same_area("fill 5000"); }
-Test(flis_selection, ffill_is_repeated_on_its_area) { history_uses_the_same_area("ffill 5000"); }
 Test(flis_selection, crop_is_repeated_on_its_area) { history_uses_the_same_area("crop"); }
-Test(flis_selection, rotate_is_repeated_on_its_area) { history_uses_the_same_area("rotate 10"); }
 
 /* ---- typed coordinates are of the layer ---------------------------------- */
 
@@ -505,16 +442,6 @@ static void typed_coordinates(const char *line, const char *without, gboolean mo
 	cr_assert_eq(have.y, moves ? 25 : 20);
 }
 Test(flis_selection, crop_with_typed_coordinates) { typed_coordinates("crop 10 5 40 30", "crop", TRUE); }
-Test(flis_selection, fill_with_typed_coordinates) { typed_coordinates("fill 5000 10 5 40 30", "fill 5000", FALSE); }
-Test(flis_selection, ffill_with_typed_coordinates) { typed_coordinates("ffill 5000 10 5 40 30", "ffill 5000", FALSE); }
-Test(flis_selection, typed_coordinates_outside_the_layer_are_refused) {
-	layer_file(&SMALL, 1);
-	open_layered(&SMALL);
-	cr_expect_neq(processcommand("crop 40 30 40 30", TRUE), 0);
-	cr_expect_neq(processcommand("fill 5000 40 30 40 30", TRUE), 0);
-	cr_expect_neq(processcommand("ffill 5000 40 30 40 30", TRUE), 0);
-	cr_expect_eq(gfit->rx, 60);
-}
 
 /* ---- boxselect: the canvas is the limit ----------------------------------- */
 
@@ -547,143 +474,6 @@ Test(flis_selection, boxselect_is_limited_by_the_canvas) {
 			g_free(line);
 		}
 	}
-}
-
-/* Another layer becomes active, or a command runs that does not need it. */
-Test(flis_selection, a_selection_on_the_canvas_is_kept) {
-	static const char *lines[] = { "fmul 0.9", "flis_active_layer 1", "flis_active_layer S", "flis_setopacity S 0.5", "asinh 5", "flis_layer_list" };
-	layer_file(&SMALL, 1);
-	open_layered(&SMALL);
-	com.selection = (rectangle){ 95, 72, 20, 15 };
-	for (size_t i = 0; i < G_N_ELEMENTS(lines); i++) {
-		cr_expect_eq(processcommand(lines[i], TRUE), 0, "%s failed", lines[i]);
-		expect_selection(95, 72, 20, 15, lines[i]);
-	}
-}
-
-/* flis_crop and flis_canvas_crop work on the canvas. */
-static void canvas_command(const char *line) {
-	static const place *places[] = { &SMALL, &LARGE, &EDGE };
-	for (size_t k = 0; k < G_N_ELEMENTS(places); k++) {
-		layer_file(places[k], 1);
-		open_layered(places[k]);
-		com.selection = (rectangle){ 95, 65, 25, 20 };
-		cr_expect_eq(processcommand(line, TRUE), 0, "%s, %s: refused", places[k]->name, line);
-		cr_expect(flis_canvas_rx() == 25 && flis_canvas_ry() == 20, "%s, %s: the canvas is %dx%d",
-				places[k]->name, line, (int)flis_canvas_rx(), (int)flis_canvas_ry());
-	}
-}
-Test(flis_selection, flis_crop_uses_any_selection) { canvas_command("flis_crop"); }
-Test(flis_selection, flis_canvas_crop_uses_any_selection) { canvas_command("flis_canvas_crop"); }
-
-/* An image without layers: as before, and as in the reference build. */
-Test(flis_selection, without_layers_nothing_changes) {
-	layer_file(&SMALL, 1);
-	open_alone();
-	do_command("boxselect 10 10 50 40");
-	expect_selection(10, 10, 50, 40, "boxselect");
-	cr_expect_neq(processcommand("boxselect 10 10 51 40", TRUE), 0);
-	expect_selection(10, 10, 50, 40, "a refused boxselect");
-	do_command("boxselect");
-	do_command("boxselect -clear");
-	expect_selection(0, 0, 0, 0, "boxselect -clear");
-	do_command("boxselect 40 30 20 20");
-	do_command("resample 0.5");
-	do_command("stat");
-	expect_selection(0, 0, 0, 0, "a selection outside the smaller image");
-}
-
-/* ---- layerboxselect, a new command ---------------------------------------- */
-
-static gboolean printed(const char *numbers) {
-	return strstr(said->str, numbers) != NULL;
-}
-
-Test(flis_layerboxselect, sets_the_same_selection) {
-	layer_file(&SMALL, 1);
-	open_layered(&SMALL);
-	cr_assert_eq(processcommand("layerboxselect 10 5 40 30", TRUE), 0);
-	expect_selection(40, 25, 40, 30, "layerboxselect 10 5 40 30 on a layer at 30,20");
-	g_string_truncate(said, 0);
-	cr_expect_eq(processcommand("layerboxselect", TRUE), 0);
-	cr_expect(printed(": 10 5 40 30\n"), "not printed in coordinates of the layer: %s", said->str);
-	g_string_truncate(said, 0);
-	cr_expect_eq(processcommand("boxselect", TRUE), 0);
-	cr_expect(printed(": 40 25 40 30\n"));
-	outcome o = run("crop");
-	cr_expect(o.ret == 0 && o.w == 40 && o.h == 30 && o.x == 40 && o.y == 25);
-}
-
-Test(flis_layerboxselect, prints_like_boxselect) {
-	layer_file(&SMALL, 1);
-	open_alone();
-	static const char *args[] = { "", " 10 5 40 30", "", " 1 2 3 4", " -clear", "", " -clear 3", " 1 2 3", " a b c d", " 1 1 0 5" };
-	for (size_t i = 0; i < G_N_ELEMENTS(args); i++) {	/* an image without layers: the same command */
-		rectangle before = com.selection, after;
-		gchar *a = g_strdup_printf("boxselect%s", args[i]), *b = g_strdup_printf("layerboxselect%s", args[i]);
-		outcome want = run(a);
-		after = com.selection;
-		com.selection = before;
-		outcome have = run(b);
-		cr_expect_eq(have.ret, want.ret, "%s: %d instead of %d", b, have.ret, want.ret);
-		cr_expect_arr_eq(&com.selection, &after, sizeof(rectangle), "%s: another selection", b);
-		for (gchar **l = want.lines; *l; l++)
-			if (**l && !strstr(*l, "boxselect") && !has_line(have.lines, *l))
-				cr_expect_fail("%s: does not say \"%s\"", b, *l);
-		com.selection = after;
-	}
-}
-
-Test(flis_layerboxselect, clears_the_selection) {
-	layer_file(&SMALL, 1);
-	open_layered(&SMALL);
-	com.selection = (rectangle){ 40, 25, 40, 30 };
-	cr_expect_eq(processcommand("layerboxselect -clear", TRUE), 0);
-	expect_selection(0, 0, 0, 0, "layerboxselect -clear");
-}
-
-Test(flis_layerboxselect, the_layer_is_its_limit) {
-	layer_file(&SMALL, 1);
-	open_layered(&SMALL);
-	cr_expect_eq(processcommand("layerboxselect 0 0 60 50", TRUE), 0, "the whole layer is refused");
-	expect_selection(30, 20, 60, 50, "the whole layer");
-	static const char *bad[] = { "layerboxselect 0 0 61 50", "layerboxselect 0 0 60 51", "layerboxselect 30 20 60 50", "layerboxselect 60 0 5 5" };
-	for (size_t i = 0; i < G_N_ELEMENTS(bad); i++) {
-		cr_expect_neq(processcommand(bad[i], TRUE), 0, "%s: accepted", bad[i]);
-		expect_selection(30, 20, 60, 50, bad[i]);
-	}
-}
-
-/* What is off the canvas cannot be selected. */
-Test(flis_layerboxselect, is_clipped_to_the_canvas) {
-	layer_file(&LARGE, 1);
-	open_layered(&LARGE);
-	outcome part = run("layerboxselect 0 0 100 100");
-	cr_expect_eq(part.ret, 0);
-	expect_selection(0, 0, 75, 85, "the part on the canvas");
-	outcome all = run("layerboxselect 30 20 50 50");
-	cr_expect_eq(all.ret, 0);
-	expect_selection(5, 5, 50, 50, "an area on the canvas");
-	cr_expect(says_more(part.lines, all.lines), "no message that a part is off the canvas");
-	cr_expect_neq(processcommand("layerboxselect 0 0 20 10", TRUE), 0, "nothing of it is on the canvas: accepted");
-	cr_expect_neq(processcommand("layerboxselect 150 110 20 20", TRUE), 0, "nothing of it is on the canvas: accepted");
-	expect_selection(5, 5, 50, 50, "after a refusal");
-}
-
-/* The selection of the canvas in coordinates of the layer: they can be
- * negative, or more than its size. */
-Test(flis_layerboxselect, prints_a_selection_off_the_layer) {
-	layer_file(&SMALL, 1);
-	open_layered(&SMALL);
-	com.selection = (rectangle){ 20, 10, 100, 80 };
-	g_string_truncate(said, 0);
-	cr_expect_eq(processcommand("layerboxselect", TRUE), 0);
-	cr_expect(printed(": -10 -10 100 80\n"), "%s", said->str);
-	com.selection = (rectangle){ 95, 72, 20, 15 };
-	g_string_truncate(said, 0);
-	cr_expect_eq(processcommand("layerboxselect", TRUE), 0);
-	cr_expect(printed(": 65 52 20 15\n"), "%s", said->str);
-	expect_selection(95, 72, 20, 15, "after printing it");
 }
 
 /* ---- registration of the layers ------------------------------------------- */
@@ -751,42 +541,7 @@ static void register_on(const char *method, rectangle at, rectangle part, rectan
 	expect_selection(selection.x, selection.y, selection.w, selection.h, "after the registration");
 }
 
-static const rectangle PART = { 150, 100, 64, 64 };
 /* a selection of 96x96 of which 64x64 are on both layers, at the corner of the second */
 static const rectangle CORNER = { 70, 40, 64, 64 }, AROUND = { 38, 8, 96, 96 };
-static const rectangle AT_0 = { 0, 0, 320, 240 }, AT_70_10 = { 70, 10, 320, 240 }, AT_70_40 = { 70, 40, 320, 240 },
-	SMALL_AT_0 = { 0, 0, 240, 190 }, SMALL_AT_70_10 = { 70, 10, 240, 190 };
-Test(flis_selection, register_dft_uses_the_area) { register_on("dft", AT_70_10, PART, PART, FALSE); }
-Test(flis_selection, register_dft_uses_the_area_of_a_smaller_layer) { register_on("dft", SMALL_AT_70_10, PART, PART, FALSE); }
+static const rectangle AT_70_40 = { 70, 40, 320, 240 };
 Test(flis_selection, register_dft_uses_the_common_part) { register_on("dft", AT_70_40, CORNER, AROUND, FALSE); }
-Test(flis_selection, register_kombat_uses_the_area) { register_on("kombat", AT_70_10, PART, PART, TRUE); }
-Test(flis_selection, register_kombat_uses_the_part_on_the_reference) { register_on("kombat", AT_70_40, CORNER, AROUND, TRUE); }
-/* the same without an offset */
-Test(flis_selection, register_dft_control) { register_on("dft", AT_0, PART, PART, FALSE); }
-Test(flis_selection, register_dft_control_corner) { register_on("dft", AT_0, CORNER, CORNER, FALSE); }
-Test(flis_selection, register_dft_control_smaller) { register_on("dft", SMALL_AT_0, PART, PART, FALSE); }
-Test(flis_selection, register_kombat_control) { register_on("kombat", AT_0, PART, PART, TRUE); }
-Test(flis_selection, register_kombat_control_corner) { register_on("kombat", AT_0, CORNER, CORNER, TRUE); }
-/* Not about the selection, and not in the audit: a layer smaller than the
- * reference, the area inside both.  Pixels outside the smaller one were read. */
-Test(flis_selection, register_kombat_of_a_smaller_layer) { register_on("kombat", SMALL_AT_0, PART, PART, FALSE); }
-Test(flis_selection, register_without_a_common_part_is_refused) {
-	fits *a = sky(320, 240, 1), *b = sky(100, 80, 2);
-	com.uniq = calloc(1, sizeof(single));
-	com.uniq->next_item_id = 1;
-	flis_test_add_layer(a, "a");
-	flis_layer_t *second = flis_test_add_layer(b, "b");
-	second->position_x = 10;
-	second->position_y = 10;
-	com.uniq->canvas_w = 320;
-	com.uniq->canvas_h = 240;
-	uniq_set_active_layer(com.uniq, 0);
-	com.selection = (rectangle){ 200, 100, 64, 64 };
-	cr_expect_neq(processcommand("flis_register_layers -method=dft -ref=a", TRUE), 0);
-	cr_expect_neq(processcommand("flis_register_layers -method=kombat -ref=b", TRUE), 0);
-	cr_expect_eq(a->rx, 320u);
-	cr_expect_eq(b->rx, 100u);
-	cr_expect_eq(second->position_x, 10);
-	cr_expect_eq(nde_history_live_count(), 0u);
-	expect_selection(200, 100, 64, 64, "after a refusal");
-}

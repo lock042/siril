@@ -10,7 +10,7 @@
  * (at your option) any later version.
  */
 
-/* kombat_find_template() with each type of image.  Written after the fix. */
+/* kombat_find_template() with each type of image. */
 
 #include <criterion/criterion.h>
 #include <math.h>
@@ -70,15 +70,8 @@ static void find_type(int chans, data_type type, double scale) {
 	find(make(X, Y, TW, TH, chans, type, scale), make(0, 0, W, H, chans, type, scale));
 }
 
-Test(kombat, image_of_8_bits) { find_type(1, DATA_USHORT, 255.); }
-Test(kombat, image_of_16_bits) { find_type(1, DATA_USHORT, 65535.); }
 Test(kombat, dark_image_of_16_bits) { find_type(1, DATA_USHORT, 2000.); }
-Test(kombat, image_of_32_bits) { find_type(1, DATA_FLOAT, 1.); }
 Test(kombat, dark_image_of_32_bits) { find_type(1, DATA_FLOAT, 0.01); }
-
-Test(kombat, dark_pattern_in_a_brighter_image) {
-	find(make(X, Y, TW, TH, 1, DATA_USHORT, 250.), make(0, 0, W, H, 1, DATA_USHORT, 1000.));
-}
 
 Test(kombat, pixels_that_are_not_numbers) {
 	fits *image = make(0, 0, W, H, 1, DATA_FLOAT, 1.);

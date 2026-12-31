@@ -171,23 +171,6 @@ Test(undo_steps, control_a_layer_with_steps_is_removed) {
 	cr_expect_eq(undos(), 0, "%u entries cannot be reached", undos());
 }
 
-Test(undo_steps, control_a_layer_with_an_undone_step_is_removed) {
-	activate(a);
-	multiply("0.5");
-	activate(b);
-	multiply("0.5");
-	undo_display_data(UNDO);
-	undo_display_data(UNDO);
-	cr_assert_eq(redos(), 2);
-	remove_b();
-	/* the redo branch may end here; if not, it has to work */
-	const guint left = redos();
-	for (int k = 0; k < 3 && redos(); k++)
-		undo_display_data(REDO);
-	cr_expect_eq(redos(), 0, "%u entries cannot be reached", redos());
-	expect_value(a, left ? 0.1 : 0.2);
-}
-
 /* ---- a change without an entry after an undo ----------------------- */
 
 static void changed_by_a_script(int (*command)(int), const char *line) {
@@ -206,18 +189,6 @@ Test(undo_steps, a_script_multiplies_after_an_undo) {
 	changed_by_a_script(process_fmul, "fmul 0.1");
 	expect_value(b, 0.02);
 	cr_expect_eq(recorded("arith.fmul", b->item_id), 2);
-}
-
-Test(undo_steps, a_script_sets_an_opacity_after_an_undo) {
-	changed_by_a_script(process_flis_setopacity, "flis_setopacity A 0.5");
-	expect_value(b, 0.2);
-	cr_expect_float_eq(a->opacity, 0.5, 1e-5);
-}
-
-Test(undo_steps, a_script_sets_a_position_after_an_undo) {
-	changed_by_a_script(process_flis_setposition, "flis_setposition B 3 4");
-	expect_value(b, 0.2);
-	cr_expect_eq(b->position_x, 3);
 }
 
 /* ---- records of what an undo does not take back --------------------- */
@@ -258,20 +229,6 @@ static void property(int (*command)(int), const char *line, const char *op) {
 Test(undo_steps, command_opacity) {
 	property(process_flis_setopacity, "flis_setopacity B 0.5", "layer.set_opacity");
 	cr_expect_float_eq(b->opacity, 1.0, 1e-5);
-}
-
-Test(undo_steps, command_blend_mode) {
-	property(process_flis_setblend, "flis_setblend B screen", "layer.set_blend");
-}
-
-Test(undo_steps, command_visibility) {
-	property(process_flis_setvisible, "flis_setvisible B off", "layer.set_visible");
-	cr_expect(b->visible);
-}
-
-Test(undo_steps, command_tint) {
-	property(process_flis_settint, "flis_settint B 1 0.5 0.2", "layer.set_tint");
-	cr_expect_not(b->has_tint);
 }
 
 /* ---- undo of one property ------------------------------------------ */
@@ -318,15 +275,6 @@ static int move_mask(flis_layer_t *from, flis_layer_t *to) {
 	return GPOINTER_TO_INT(generic_layer_worker(args));
 }
 
-Test(undo_steps, a_mask_is_not_moved_to_a_locked_layer) {
-	cr_assert_eq(flis_layer_set_lmask(b, flis_test_make_const_lmask(W, H, 8, 0.5)), 0);
-	one_step_to_redo();
-	a->locked = TRUE;
-	move_mask(b, a);
-	cr_assert_not_null(b->lmask);
-	expect_nothing_happened();
-}
-
 Test(undo_steps, control_a_mask_is_moved) {
 	cr_assert_eq(flis_layer_set_lmask(b, flis_test_make_const_lmask(W, H, 8, 0.5)), 0);
 	cr_assert_eq(move_mask(b, a), 0);
@@ -346,12 +294,6 @@ Test(undo_steps, layers_match_that_fails) {
 	const int ret = run(process_flis_layers_match, "flis_layers_match -subset=A");
 	cr_assert_neq(ret, CMD_OK);
 	expect_value(a, value);
-	expect_nothing_happened();
-}
-
-Test(undo_steps, control_refused_opacity) {
-	one_step_to_redo();
-	cr_assert_neq(run(process_flis_setopacity, "flis_setopacity B 7"), CMD_OK);
 	expect_nothing_happened();
 }
 

@@ -73,26 +73,41 @@ static void session_begin(gboolean script) {
 	com.wd = g_strdup(session_dir);
 }
 
-static void session_end(void) {
-	processing_system_shutdown();
-	GDir *d = g_dir_open(session_dir, 0, NULL);
+/* With what is in it; a link is removed, not followed */
+static void session_remove(const char *path) {
+	GDir *d = g_file_test(path, G_FILE_TEST_IS_SYMLINK) ? NULL : g_dir_open(path, 0, NULL);
 	const gchar *name;
-	while (d && (name = g_dir_read_name(d)))
-		g_unlink(name);
+	while (d && (name = g_dir_read_name(d))) {
+		gchar *below = g_build_filename(path, name, NULL);
+		session_remove(below);
+		g_free(below);
+	}
 	if (d)
 		g_dir_close(d);
+	g_remove(path);
+}
+
+static void session_end(void) {
+	processing_system_shutdown();
 	cr_assert_eq(g_chdir(session_old_dir), 0);
-	g_rmdir(session_dir);
+	session_remove(session_dir);
+}
+
+/* Until the job that was started has ended, however long it takes: outside of
+ * scripts waiting_for_thread() does not wait, and run_idles() gives up soon */
+static inline gpointer wait_for_job(void) {
+	gpointer result = waiting_for_thread();
+	while (processing_is_reserved_for_replay() || processing_is_job_active())
+		g_usleep(300);
+	run_idles();
+	return result;
 }
 
 /* The result of a command and of the job it started */
 static inline int do_command(const char *line) {
 	g_string_truncate(said, 0);
 	int r = processcommand(line, TRUE);
-	gpointer job = waiting_for_thread();
-	while (processing_is_job_active())	/* outside of scripts nobody waits */
-		g_usleep(300);
-	run_idles();
+	gpointer job = wait_for_job();
 	return r ? r : GPOINTER_TO_INT(job);
 }
 

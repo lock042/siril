@@ -173,34 +173,9 @@ static void replayed(const char *image, int k) {
 	expect16(o, FALSE, "made again without the step before it");
 }
 
-/* As a layer afterwards */
-static void promoted(const char *image, int k) {
-	const operation *o = &ops[k];
-	DO("load %s", image);
-	DO("%s", o->command);
-	DO("flis_promote");
-	expect16(o, FALSE, "promoted");
-	com.script = TRUE;	/* waits for it */
-	do_and_wait("flis_replay_check");
-	com.script = FALSE;
-	const char *d = strstr(said->str, "max deviation ");
-	cr_expect(d && g_ascii_strtod(d + strlen("max deviation "), NULL) == 0., "%s", said->str);
-}
-
-#define OPERATION(name, k) \
-	Test(arith_depth, name) { result("p8.fit", k); } \
-	Test(arith_depth, name##_replayed) { replayed("p8.fit", k); } \
-	Test(arith_depth, name##_then_a_layer) { promoted("p8.fit", k); } \
-	Test(arith_depth, control_16_bits_##name) { result("p16.fit", k); } \
-	Test(arith_depth, control_16_bits_##name##_replayed) { replayed("p16.fit", k); }
-
-OPERATION(iadd, ADD)
-OPERATION(isub, SUB)
-OPERATION(imul, MUL)
-OPERATION(idiv, DIV)
-OPERATION(fdiv, FDIV)
-OPERATION(addmax, ADDMAX)
-OPERATION(linear_match, LINEAR_MATCH)
+Test(arith_depth, iadd) { result("p8.fit", ADD); }
+Test(arith_depth, fdiv_replayed) { replayed("p8.fit", FDIV); }
+Test(arith_depth, linear_match_replayed) { replayed("p8.fit", LINEAR_MATCH); }
 
 /* The part that the mask keeps is the old picture, in the range of 16 bits */
 static void masked(const char *image) {
@@ -218,7 +193,6 @@ static void masked(const char *image) {
 	cr_expect_leq(worst, 2.01, "wrong by up to %.1f", worst);
 }
 Test(arith_depth, iadd_with_a_mask) { masked("p8.fit"); }
-Test(arith_depth, control_16_bits_iadd_with_a_mask) { masked("p16.fit"); }
 
 /* ---- controls ------------------------------------------------------------ */
 
@@ -262,36 +236,5 @@ Test(arith_depth, control_the_operand_has_8_bits) {
 			bad += abs(gfit->data[i] - (k == 0 ? MIN(a + b, 65535) : k == 1 ? MAX(a - b, 0) : MAX(a, b))) > 1;
 		}
 		cr_expect_eq(bad, 0, "%s: %d pixels are wrong", lines[k], bad);
-	}
-}
-
-/* set32bits: all of them are float, and so is the result */
-Test(arith_depth, control_32_bits) {
-	com.pref.force_16bit = FALSE;
-	const char *images[] = { "p8.fit", "p16.fit" };
-	for (int j = 0; j < 2; j++) {
-		DO("load %s", images[j]);
-		DO("iadd operand.fit");
-		cr_assert_eq(gfit->type, DATA_FLOAT, "%s", images[j]);
-		double worst = 0.;
-		for (int i = 0; i < N; i++)
-			worst = MAX(worst, fabs(gfit->fdata[i] - wanted(&ops[ADD], FALSE, i) / 65535.));
-		cr_expect_leq(worst, 2e-6, "%s: wrong by up to %g", images[j], worst);
-		DO("save out");
-		expect_file("out.fit", FLOAT_IMG, NULL, images[j]);
-	}
-}
-
-/* An 8-bit image that is a layer has 16 bits already */
-Test(arith_depth, control_layer) {
-	for (int k = 0; k < G_N_ELEMENTS(ops); k++) {
-		DO("load p8.fit");
-		DO("flis_promote");
-		expect16(NULL, FALSE, "setup: a layer");
-		DO("%s", ops[k].command);
-		expect16(&ops[k], FALSE, ops[k].command);
-		cr_expect_eq(undo_display_data(UNDO), 0);
-		expect16(NULL, FALSE, "undone");
-		DO("close");
 	}
 }

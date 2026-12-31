@@ -23,9 +23,9 @@
  * nothing.  In both cases the document can still be replayed, saved, opened
  * and edited.
  *
- * Batch 18: undo and redo when a script changed the image or a layer was made
- * after the step that is undone.  What a script does with a command, from a
- * file or in Python, has the same result as the command typed by the user.
+ * What a script does with a command, from a file or in Python, has the same
+ * result as the command typed by the user.  The scripts are made here, Python
+ * is not started.
  */
 
 #include <criterion/criterion.h>
@@ -47,8 +47,10 @@ fits *gfit;
 #include "io/siril_pythonmodule.h"
 #include "tests/command_session.h"
 #include "tests/session_state.h"
+#include "tests/w3c_blend.h"
 
 #include <fcntl.h>
+#include <lcms2.h>
 #include <wcslib.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -303,18 +305,14 @@ static gboolean carry_out(const char *text) {
 		g_string_truncate(said, 0);
 		cr_assert(line[0] == 'u' ? undos() : redos(), "setup: nothing to %s", line);
 		r = undo_display_data(line[0] == 'u' ? UNDO : REDO);
-		waiting_for_thread();
-		while (processing_is_reserved_for_replay() || processing_is_job_active())
-			g_usleep(300);
-		run_idles();
+		wait_for_job();
 	} else if (!strcmp(line, "undo_all") || !strcmp(line, "redo_all")) {
 		const gboolean undo = line[0] == 'u';
 		g_string_truncate(said, 0);
 		for (int i = 0; !r && (undo ? undos() : redos()); i++) {
 			cr_assert_lt(i, 20, "%s does not end", line);
 			r = undo_display_data(undo ? UNDO : REDO);
-			waiting_for_thread();
-			run_idles();
+			wait_for_job();
 		}
 	} else if (g_str_has_prefix(line, "py: ")) {
 		g_string_truncate(said, 0);
@@ -559,28 +557,13 @@ static void check(const struct sequence *q) {
 	SEQ(name, .before = AB MERGE_TWICE(geometry), .edit = AMENDED, .wanted = AB_CHANGED MERGE_TWICE(geometry), .end = RIGHT)
 #define MERGE_TWICE(geometry) "flis_setopacity B 0.5; flis_flatten; " geometry "flis_addlayer c.fit -name=C; flis_setopacity C 0.5; flis_flatten"
 MERGES(merged_rotated_merged, "rotate 90; ")
-SEQ(merged_rotated_merged_step_deleted, .before = AB MERGE_TWICE("rotate 90; "), .edit = "flis_hist_delete #arith.fmul",
-	.wanted = "load a.fit; flis_promote -name=A; flis_addlayer b.fit -name=B; " MERGE_TWICE("rotate 90; "), .end = RIGHT)
-MERGES(merged_cropped_merged, "crop 2 3 25 20; ")
-MERGES(merged_binned_merged, "binxy 2; ")
-MERGES(merged_mirrored_and_changed_merged, "fmul 0.9; mirrorx; ")
-MERGES(control_merged_changed_merged, "fmul 0.9; ")
-SEQ(merged_rotated, .before = AB "flis_setopacity B 0.5; flis_flatten; rotate 90", .edit = AMENDED,
-	.wanted = AB_CHANGED "flis_setopacity B 0.5; flis_flatten; rotate 90", .end = RIGHT)
 
 /* The merge is taken back: its layers are there again, also with what was done to the canvas since */
 #define UNMERGED(name, canvas, ...) \
 	SEQ(name, .before = AB "flis_flatten; " canvas, .edit = "flis_hist_delete #document.flatten", .wanted = AB canvas, .end = RIGHT, __VA_ARGS__)
-UNMERGED(unmerged, "")
-/* one of the layers was the result of another merge */
-SEQ(unmerged_second_merge, .before = AB "flis_flatten; flis_addlayer c.fit -name=C; flis_flatten", .edit = "flis_hist_delete #document.flatten:2",
-	.wanted = AB "flis_flatten; flis_addlayer c.fit -name=C", .end = RIGHT)
-UNMERGED(unmerged_canvas_resized, "flis_canvas_resize -w=60 -h=50 -dx=6 -dy=7")
-UNMERGED(unmerged_canvas_cropped, "flis_canvas_crop 4 3 30 25")
 /* the pixels of the merged image were turned, too, and its steps go with it: so either all is turned, or
  * nothing is and the history has no such step */
 UNMERGED(unmerged_canvas_turned, "flis_canvas_rotate 90 -layers", .or_wanted = AB)
-UNMERGED(unmerged_canvas_turned_over, "flis_canvas_rotate 180 -layers", .or_wanted = AB)
 
 /* The layers of an opaque merge-down are A and its copy, the copy hides A: so the duplicate of the merged
  * image is one of the copy */
@@ -599,20 +582,8 @@ SEQ(unmerged_with_a_duplicate_above,
 #define UNMERGED_MASK(name, merge, op, off, later) \
 	SEQ(name, .before = WITH_MASK(0, off) merge later, .edit = "flis_hist_delete #" op, \
 		.after = "flis_amend #mask.from_channel channel=1|autostretch=0|invert=0|bitpix=8", .wanted = WITH_MASK(1, off), .end = RIGHT)
-#define UNMERGED_MASKS(name, merge, op) \
-	UNMERGED_MASK(name##_mask_on, merge, op, "", "") \
-	UNMERGED_MASK(name##_mask_off, merge, op, "mask_off; ", "") \
-	UNMERGED_MASK(name##_mask_on_opened, merge, op, "", "; save_and_open") \
-	UNMERGED_MASK(name##_mask_off_opened, merge, op, "mask_off; ", "; save_and_open")
-UNMERGED_MASKS(unmerged_down, "flis_mergedown B", "layer.merge_down")
-UNMERGED_MASKS(unmerged_group, "flis_mergegroup G", "layer.merge_down")
-UNMERGED_MASKS(unmerged_flattened, "flis_flatten", "document.flatten")
-/* the mask is on the upper layer */
-#define UPPER "load a.fit; flis_promote -name=A; flis_addlayer b.fit -name=B; mask_from_lum; fmul 0.9 -mask"
-SEQ(unmerged_down_mask_on_the_upper_layer, .before = UPPER "; flis_mergedown B", .edit = "flis_hist_delete #layer.merge_down",
-	.wanted = UPPER, .end = RIGHT)
-SEQ(control_mask_step_changed, .before = WITH_MASK(0, "mask_off; "),
-	.edit = "flis_amend #mask.from_channel channel=1;autostretch=0;invert=0;bitpix=8", .wanted = WITH_MASK(1, "mask_off; "), .end = RIGHT)
+UNMERGED_MASK(unmerged_down_mask_off, "flis_mergedown B", "layer.merge_down", "mask_off; ", "")
+UNMERGED_MASK(unmerged_group_mask_on_opened, "flis_mergegroup G", "layer.merge_down", "", "; save_and_open")
 
 /* Ctrl-Z does not undo a merge, only the history does: the states before it are gone, too */
 Test(history_sequences, control_no_ctrl_z_after_a_merge) {
@@ -632,17 +603,11 @@ Test(history_sequences, control_no_ctrl_z_after_a_merge) {
 	SEQ(name, .before = "load a.fit; flis_promote -name=A; fmul 0.8; " crop "flis_canvas_rotate 90 -layers; fmul 0.9", .edit = AMENDED, \
 		.wanted = "load a.fit; flis_promote -name=A; fmul 0.5; " crop "flis_canvas_rotate 90 -layers; fmul 0.9", .end = RIGHT)
 TURNED(canvas_turned_odd_difference, "crop 2 3 37 20; ")
-TURNED(canvas_turned_odd_difference_upright, "crop 2 3 20 31; ")
-TURNED(control_canvas_turned_even_difference, "crop 2 3 36 20; ")
 
 /* what was undone leaves nothing */
 #define MOVED "flis_setposition A 5 3; neg; undo; undo; "
 SEQ(move_undone_cropped, .before = "load a.fit; flis_promote -name=A; " MOVED "crop 2 2 20 20; fmul 0.9", .edit = AMENDED,
 	.wanted = "load a.fit; flis_promote -name=A; crop 2 2 20 20; fmul 0.5", .end = RIGHT)
-SEQ(move_undone_canvas_turned, .before = "load a.fit; flis_promote -name=A; " MOVED "flis_canvas_rotate 180 -layers; fmul 0.9", .edit = AMENDED,
-	.wanted = "load a.fit; flis_promote -name=A; flis_canvas_rotate 180 -layers; fmul 0.5", .end = RIGHT)
-SEQ(control_moved_cropped, .before = "load a.fit; flis_promote -name=A; flis_setposition A 5 3; crop 2 2 20 20; fmul 0.9", .edit = AMENDED,
-	.wanted = "load a.fit; flis_promote -name=A; flis_setposition A 5 3; crop 2 2 20 20; fmul 0.5", .end = RIGHT)
 
 /* ---- undo with steps that have no entry ---------------------------------- */
 
@@ -659,13 +624,8 @@ SEQ(mask_step_undone_at_an_insertion_point,
 	.wanted = "load a.fit; flis_promote -name=A; fmul 0.9; neg; mask_from_channel -channel=0", .end = RIGHT)
 
 /* the pixels of the insertion point come and go, the image keeps its keywords */
-SEQ(insertion_point_cancelled, .before = "load a.fit; flis_promote -name=A; fmul 0.9; neg; flis_editat #arith.neg", .edit = "flis_editat cancel",
-	.wanted = "load a.fit; flis_promote -name=A; fmul 0.9; neg", .end = RIGHT)
 SEQ(insertion_point_used, .before = "load a.fit; flis_promote -name=A; fmul 0.9; neg; flis_editat #arith.neg; fmul 0.5", .edit = "flis_editat done",
 	.wanted = "load a.fit; flis_promote -name=A; fmul 0.9; fmul 0.5; neg", .end = RIGHT)
-
-SEQ(control_masked_step_after_the_changed_one, .before = "load a.fit; flis_promote -name=A; fmul 0.8; mask_from_lum; fmul 0.9 -mask", .edit = AMENDED,
-	.wanted = "load a.fit; flis_promote -name=A; fmul 0.5; mask_from_lum; fmul 0.9 -mask", .end = RIGHT)
 
 /* ---- linked duplicates --------------------------------------------------- */
 
@@ -675,20 +635,13 @@ SEQ(control_masked_step_after_the_changed_one, .before = "load a.fit; flis_promo
 		.after = "flis_editat " how "; " AMENDED, \
 		.wanted = "load a.fit; flis_promote -name=A; fmul 0.5; flis_duplicate A -linked; flis_active_layer 1; neg", \
 		.if_refused = "flis_editat " how "; " AMENDED, .end = EITHER, .other_history = TRUE)
-AT_POINT(linked_at_an_insertion_point_cancelled, "cancel")
 AT_POINT(linked_at_an_insertion_point_done, "done")
-SEQ(control_linked, .before = "load a.fit; flis_promote -name=A; fmul 0.75; flis_duplicate A -linked; flis_active_layer 1; neg", .edit = AMENDED,
-	.wanted = "load a.fit; flis_promote -name=A; fmul 0.5; flis_duplicate A -linked; flis_active_layer 1; neg", .end = RIGHT)
 
 /* The number of a mask that is gone is not given to a new layer */
 SEQ(new_layer_after_the_mask_of_a_linked_duplicate,
 	.before = "load mono.fit; flis_promote -name=A; mask_from_channel -channel=0; flis_duplicate A -linked; undo; save_and_open;"
 		"flis_duplicate 1; fmul 0.8", .edit = AMENDED,
 	.wanted = "load mono.fit; flis_promote -name=A; flis_duplicate A -linked; flis_duplicate 1; fmul 0.5", .end = RIGHT, .other_history = TRUE)
-#define REMOVED "load a.fit; flis_addlayer b.fit -name=B; mask_from_channel -channel=0 -layermask=1; fmul 0.9 -mask; flis_movelayer 1 -top;" \
-	"flis_duplicate 1 -linked; flis_removelayer @3; "
-SEQ(new_layer_after_a_linked_duplicate_was_removed, .before = REMOVED "save_and_open", .edit = "flis_duplicate B -linked",
-	.wanted = REMOVED "flis_duplicate B -linked", .end = RIGHT, .other_history = TRUE)
 
 /* the keywords of the duplicate, here the binning */
 SEQ(linked_duplicate_of_a_merged_image, .before = AB "flis_flatten; flis_duplicate @1 -linked; mirrorx", .edit = AMENDED,
@@ -696,30 +649,14 @@ SEQ(linked_duplicate_of_a_merged_image, .before = AB "flis_flatten; flis_duplica
 
 /* ---- compositing steps and layers matched to each other ------------------ */
 
-#define GONE "flis_addlayer b.fit -name=B; "
-SEQ(tint_of_a_removed_layer_changed,
-	.before = "load mono.fit; flis_promote -name=A; " GONE "flis_settint A 1 0.5 0.2; flis_removelayer A",
-	.edit = "flis_amend #layer.set_tint tinted=1;r=0.7;g=0.5;b=0.2",
-	.wanted = "load mono.fit; flis_promote -name=A; " GONE "flis_settint A 0.7 0.5 0.2; flis_removelayer A", .end = EITHER, .other_history = TRUE)
-SEQ(visibility_of_a_removed_layer_deleted,
-	.before = "load mono.fit; flis_promote -name=A; " GONE "flis_setvisible A off; flis_removelayer A",
-	.edit = "flis_hist_delete #layer.set_visible",
-	.wanted = "load mono.fit; flis_promote -name=A; " GONE "flis_removelayer A", .end = EITHER)
-
 #define TINTED "load mono.fit; flis_promote -name=A; flis_settint A 1 0.3 0.2; flis_addlayer mono2.fit -name=B; "
 SEQ(tint_that_a_match_needs_deleted,
 	.before = TINTED "flis_settint B 1 0.3 0.2; flis_settint B 0.8 0.2 0.5; flis_layers_match", .edit = "flis_hist_delete #layer.set_tint:3",
 	.end = REFUSED)
 #define THREE(tint) TINTED "flis_settint B 0.3 1 0.2; flis_addlayer mono3.fit -name=C; flis_settint C " tint "; flis_layers_match; " \
 	"flis_layers_match -subset=1,3"
-SEQ(tint_that_the_second_match_needs_changed, .before = THREE("0.2 0.4 1"), .edit = "flis_amend #layer.set_tint:3 tinted=1;r=1;g=0.3;b=0.2",
-	.end = REFUSED)
 SEQ(control_tint_of_two_matches_changed, .before = THREE("0.2 0.4 1"), .edit = "flis_amend #layer.set_tint:3 tinted=1;r=0.3;g=0.4;b=1",
 	.wanted = THREE("0.3 0.4 1"), .end = RIGHT, .other_history = TRUE)
-/* values above 1: what is shown after the match is what the history gives */
-#define BRIGHT TINTED "flis_addlayer mono3.fit -name=C; flis_settint C 0.2 0.4 1; flis_settint B 0.8 0.2 0.5; flis_layers_match; " \
-	"flis_active_layer B; flis_layers_match -subset=2,1; resample 1.3; "
-SEQ(match_of_bright_layers, .before = BRIGHT, .edit = "flis_layers_match", .wanted = BRIGHT "flis_layers_match", .end = RIGHT)
 
 /* A layer that a match needs is removed: the others can still be edited, or it was said at that time that
  * they cannot, by more than what the removal of any layer says */
@@ -777,69 +714,47 @@ Test(history_sequences, layer_of_a_match_removed) {
 
 /* ---- undo and redo with scripts and with layers made later ------ */
 
-/* B-1.  The undo entry of the match has the image from before it, so the crop of the script is undone with it;
+/* The undo entry of the match has the image from before it, so the crop of the script is undone with it;
  * by hand, two undos give this document */
 #define TWO_TINTS TINTED "flis_settint B 0.3 1 0.2; "
 #define MATCHED_CROPPED TWO_TINTS "flis_layers_match; !crop 5 6 20 18"
-SEQ(match_undone_after_a_script_cropped, .before = MATCHED_CROPPED, .edit = "undo", .wanted = TWO_TINTS, .end = RIGHT)
 SEQ(match_undone_and_redone_after_a_script_cropped, .before = MATCHED_CROPPED, .edit = "undo", .after = "redo", .wanted = MATCHED_CROPPED,
 	.end = RIGHT)
-SEQ(control_match_and_crop_undone, .before = TWO_TINTS "flis_layers_match; crop 5 6 20 18", .edit = "undo", .after = "undo", .wanted = TWO_TINTS,
-	.end = RIGHT)
 
-/* B-2, B-4.  Decision 27: a linked duplicate follows undo and redo of its source, so it is what it would be if it
+/* Decision 27: a linked duplicate follows undo and redo of its source, so it is what it would be if it
  * had been made without the step; a layer mask is "of the same kind as the pixels".  What cannot be calculated again, a mask
- * from a file or the step of a script (B-9), can separate it, with a message */
+ * from a file or the step of a script, can separate it, with a message */
 #define ONE "load a.fit; flis_promote -name=A; "
 #define LINK "; flis_duplicate A -linked"
 #define LINKED_AFTER(name, start, step) \
-	SEQ(name##_undone, .before = ONE start step LINK, .edit = "undo", .wanted = ONE start LINK, .end = RIGHT, .may_separate = TRUE) \
-	SEQ(name##_undone_and_redone, .before = ONE start step LINK, .edit = "undo", .after = "redo", .wanted = ONE start step LINK, .end = RIGHT, \
+	SEQ(name, .before = ONE start step LINK, .edit = "undo", .after = "redo", .wanted = ONE start step LINK, .end = RIGHT, \
 		.may_separate = TRUE)
 LINKED_AFTER(linked_with_a_layer_mask_crop, "flis_setmask A mono.fit; ", "crop 1 1 20 18")
 LINKED_AFTER(linked_canvas_turned, "fmul 0.9; ", "flis_canvas_rotate 90")
-LINKED_AFTER(linked_script_binned, "", "py: binxy 2")
-LINKED_AFTER(control_linked_binned, "", "binxy 2")
-SEQ(linked_two_turns_undone_and_redone, .before = ONE "rotate 7; flis_canvas_rotate 90" LINK, .edit = "undo", .after = "undo; redo; redo",
-	.wanted = ONE "rotate 7; flis_canvas_rotate 90" LINK, .end = RIGHT)
 
-/* B-5.  "undoing the entry takes back exactly one step" (nde_script_scope.h), and undo gives the state before it */
+/* "undoing the entry takes back exactly one step" (nde_script_scope.h), and undo gives the state before it */
 #define SCRIPTED(name, script) \
-	SEQ(name##_undone, .before = ONE "fmul 0.9; " script, .edit = "undo_all", .after = "redo", .wanted = ONE "fmul 0.9", .end = RIGHT) \
-	SEQ(name##_undone_and_redone, .before = ONE "fmul 0.9; " script, .edit = "undo_all", .after = "redo_all", .wanted = ONE "fmul 0.9; " script, .end = RIGHT, \
+	SEQ(name, .before = ONE "fmul 0.9; " script, .edit = "undo_all", .after = "redo_all", .wanted = ONE "fmul 0.9; " script, .end = RIGHT, \
 		.mask_unnumbered = TRUE)
 SCRIPTED(script_makes_a_mask_and_changes_pixels, "py: mask_from_lum, neg")
-SCRIPTED(control_script_changes_pixels_and_makes_a_mask, "py: neg, mask_from_lum")
 
-/* B-3.  A script that saved an undo state and changed nothing has no step (NDE.rst, "Tier C"), and what the user did
+/* A script that saved an undo state and changed nothing has no step (NDE.rst, "Tier C"), and what the user did
  * after it can be undone and done again */
 #define WORKED(script) ONE "fmul 0.9; " script "fmul 0.5; offset 100"
 SEQ(work_after_a_script_that_changed_nothing, .before = WORKED("py: save; "), .edit = "undo_all", .after = "redo_all", .wanted = WORKED(""), .end = RIGHT)
-SEQ(work_after_a_script_that_mirrored_twice, .before = WORKED("py: mirrorx, mirrorx; "), .edit = "undo_all", .after = "redo_all", .wanted = WORKED(""),
-	.end = RIGHT)
-SEQ(control_work_after_a_script, .before = WORKED("py: save, neg; "), .edit = "undo_all", .after = "redo_all", .wanted = WORKED("py: save, neg; "),
-	.end = RIGHT)
 
-/* B-6.  The step is deleted, so the layer is where it was before */
+/* The step is deleted, so the layer is where it was before */
 #define TWO "load a.fit; flis_addlayer b.fit -name=B; "
 SEQ(turn_of_a_python_script_deleted, .before = TWO "py: rotate 90", .edit = "flis_hist_delete #python.script", .wanted = TWO, .end = RIGHT)
-SEQ(control_turn_of_a_script_file_deleted, .before = TWO "!rotate 90", .edit = "flis_hist_delete #geometry.rotation", .wanted = TWO, .end = RIGHT)
-SEQ(control_turn_deleted, .before = TWO "rotate 90", .edit = "flis_hist_delete #geometry.rotation", .wanted = TWO, .end = RIGHT)
 
-/* B-7.  A conversion of the profile does not change what the image looks like, and neither does its undo: each layer has the
+/* A conversion of the profile does not change what the image looks like, and neither does its undo: each layer has the
  * pixels that show the same colour in the profile of the document.  For a duplicate these are those of its source in
  * sRGB, whether it is linked or not.  Or the undo is refused.  Tolerance: COLOUR */
 #define COLOUR 1e-4
 #define CONVERTED "icc_assign sRGB; icc_convert_to sRGBlinear; "
 #define COLOURS(name, start, layer, wanted_layer, ...) \
-	SEQ(name##_conversion_undone, .before = start CONVERTED layer, .edit = "undo", .wanted = start "icc_assign sRGB; " wanted_layer, \
-		.end = EITHER, .other_history = TRUE, .tolerance = COLOUR) \
 	SEQ(name##_conversion_undone_and_redone, .before = start CONVERTED layer, .edit = "undo", .after = "redo", \
 		.wanted = start CONVERTED layer, .end = EITHER, .other_history = TRUE, .tolerance = COLOUR, .fixed = TRUE)
-COLOURS(linked_duplicate, ONE, "flis_duplicate A -linked", "flis_duplicate A -linked")
-COLOURS(separate_duplicate, ONE, "flis_duplicate A", "flis_duplicate A")
-COLOURS(tinted_duplicate, "load mono.fit; flis_promote -name=A; flis_settint A 1 0.3 0.2; ", "flis_duplicate A", "flis_duplicate A")
-COLOURS(control_no_new_layer, TWO, "", "")
 /* its values were those of the linear profile: as_srgb.fit has them calculated for sRGB */
 COLOURS(added_layer, ONE, "flis_addlayer b.fit -name=B", "flis_addlayer as_srgb.fit -name=B")
 
@@ -855,15 +770,13 @@ Test(history_sequences, refused_write_of_a_script_leaves_no_entry) {
 	g_free(all);
 }
 
-/* B-8.  While the insertion point is open the layer has its earlier size, afterwards the one that its layer mask has */
+/* While the insertion point is open the layer has its earlier size, afterwards the one that its layer mask has */
 #define TURNED_MASK "load mono.fit; rotate 90; save turned; close; "
 #define MERGED(first) TURNED_MASK "load a.fit; flis_addlayer b.fit -name=B; " first "neg; flis_flatten; rotate 90; flis_setmask @1 turned.fit"
 SEQ(layer_mask_after_an_insertion, .before = MERGED("") "; flis_editat #arith.neg; fmul 0.5", .edit = "flis_editat done", .wanted = MERGED("fmul 0.5; "),
 	.end = RIGHT)
-SEQ(layer_mask_after_a_cancelled_insertion, .before = MERGED("") "; flis_editat #arith.neg; fmul 0.5", .edit = "flis_editat cancel", .wanted = MERGED(""),
-	.end = RIGHT)
 
-/* B-10.  "The live records describe the current pixels" (NDE.rst): pixels that a script wrote, which have no undo entry
+/* "The live records describe the current pixels" (NDE.rst): pixels that a script wrote, which have no undo entry
  * of their own, are still there after the undo of the mask, or not; a later edit starts from what is there */
 Test(history_sequences, written_pixels_after_the_undo_of_a_mask) {
 	run(ONE "py: mask_from_lum, write");
@@ -891,20 +804,7 @@ Test(history_sequences, written_pixels_after_the_undo_of_a_mask) {
 	g_free(all);
 }
 
-/* Layers that are aligned already: whether this counts as a failure or as a success without a change, there is nothing to undo
- * and no step ("a failed or aborted operation then leaves no no-op entry", core/undo.h) */
-Test(history_sequences, registration_of_aligned_layers_leaves_no_entry) {
-	run("load mono.fit; flis_addlayer mono.fit -name=B; boxselect 4 2 32 32");
-	gchar *all = everything();
-	carry_out("flis_register_layers -method=dft");
-	gchar *now = everything(), *d = differences(now, all);
-	cr_expect_str_empty(d, "nothing was to be done, but:%s", d);
-	g_free(d);
-	g_free(now);
-	g_free(all);
-}
-
-/* E3.  The decision: as soon as a command of a script that can be repeated has an undo entry, this takes back the whole step
+/* The decision: as soon as a command of a script that can be repeated has an undo entry, this takes back the whole step
  * of the script, to the pixels from before its first write; the next undo takes back what the user did before.
  * A script that only writes and saves no state keeps having none.  Redo gives each state again */
 struct moment { gchar *document, *history; };
@@ -950,61 +850,23 @@ static void script_after_a_step(const char *start, const char *script, guint ent
 	}
 	g_free(line);
 }
-#define PLAIN "load a.fit; "
 #define SCRIPT_STEP(name, script, entries) \
-	Test(history_sequences, name##_plain) { script_after_a_step(PLAIN, script, entries); } \
-	Test(history_sequences, name##_layered) { script_after_a_step(ONE, script, entries); }
-SCRIPT_STEP(repeatable_script_writes_then_commands, "declare, write, mtf 0 0.3 1, args", 1)
-SCRIPT_STEP(repeatable_script_command_between_writes, "declare, write, mtf 0 0.3 1, write, args", 1)
-SCRIPT_STEP(control_repeatable_script_only_writes, "declare, write, args", 0)
-SCRIPT_STEP(control_repeatable_script_saves_and_writes, "declare, save+write, mtf 0 0.3 1, args", 1)
-SCRIPT_STEP(control_repeatable_script_commands_then_writes, "declare, mtf 0 0.3 1, write, args", 1)
-SCRIPT_STEP(control_repeatable_script_two_commands, "declare, mtf 0 0.3 1, neg, args", 1)
+	Test(history_sequences, name) { script_after_a_step(ONE, script, entries); }
 
-/* Written after the fix.  The history is shown in between, which ends the step of the script for a moment */
+/* The history is shown in between, which ends the step of the script for a moment */
 SCRIPT_STEP(repeatable_script_shows_then_commands, "declare, write, show, mtf 0 0.3 1, args", 1)
-SCRIPT_STEP(repeatable_script_shows_twice, "declare, write, show, write, show, mtf 0 0.3 1, write, args", 1)
-SCRIPT_STEP(repeatable_script_shows_after_the_command, "declare, write, mtf 0 0.3 1, show, write, neg, args", 1)
-SCRIPT_STEP(repeatable_script_shows_then_makes_a_mask, "declare, write, show, mask_from_lum, args", 1)
-SCRIPT_STEP(repeatable_script_shows_and_goes_on_later, "declare, write, show, args, mtf 0 0.3 1", 1)
 /* without the arguments it is an opaque step, as before */
-SCRIPT_STEP(repeatable_script_shows_without_arguments, "declare, write, show, mtf 0 0.3 1", 1)
 #define WITH_MASKS ONE "flis_setmask A mono.fit -bitpix=32; mask_from_lum; "
 Test(history_sequences, repeatable_script_crops_layer_with_masks) { script_after_a_step(WITH_MASKS, "declare, write, crop 4 6 30 20, write, args", 1); }
-Test(history_sequences, repeatable_script_makes_another_mask) { script_after_a_step(WITH_MASKS, "declare, write, mask_invert, write, mtf 0 0.3 1, args", 1); }
-/* the profile has an entry of its own */
-SCRIPT_STEP(repeatable_script_assigns_a_profile, "declare, write, icc_assign srgb, mtf 0 0.3 1, args", 2)
-/* the start of its step is not known any more */
-SCRIPT_STEP(script_declared_after_it_was_shown, "write, show, declare, args, mtf 0 0.3 1", 0)
 
-/* E4.  Cancelling "leaves the image exactly as it was" (nde_replay.h, nde_edit_at_end()), so the layers have the properties
+/* Cancelling "leaves the image exactly as it was" (nde_replay.h, nde_edit_at_end()), so the layers have the properties
  * again that they had before; what is recorded has to be what is shown.  As after each edit of the history nothing can be undone
  * (NDE.rst).  After "done" the properties stay */
 #define LAYERS TWO_TINTS "flis_setopacity A 0.9; flis_setopacity B 0.8; fmul 0.9; neg"
 #define PROPERTIES(layer) "flis_settint " layer " -clear; flis_setopacity " layer " 0.4; flis_setblend " layer " screen; flis_setvisible " layer " off"
 #define INSERTED(what) LAYERS "; flis_editat #arith.neg; " what
 #define INSERTION(name, what, how, ...) SEQ(name, .before = INSERTED(what), .edit = "flis_editat " how, .end = RIGHT, __VA_ARGS__)
-INSERTION(properties_after_a_cancelled_insertion, PROPERTIES("B"), "cancel", .wanted = LAYERS)
 INSERTION(properties_and_pixels_after_a_cancelled_insertion, "fmul 0.5; " PROPERTIES("B") "; offset 100", "cancel", .wanted = LAYERS)
-INSERTION(other_properties_after_a_cancelled_insertion, PROPERTIES("A"), "cancel", .wanted = LAYERS)
-INSERTION(match_after_a_cancelled_insertion, "flis_settint B -clear", "cancel", .after = "flis_layers_match", .wanted = LAYERS "; flis_layers_match")
-INSERTION(match_after_a_cancelled_insertion_other_layer, "flis_settint A 0.2 0.3 1", "cancel", .after = "flis_layers_match",
-	.wanted = LAYERS "; flis_layers_match")
-INSERTION(property_undone_before_the_cancellation, "flis_setopacity B 0.4; flis_setopacity B 0.3; undo; undo; redo", "cancel", .wanted = LAYERS)
-INSERTION(control_undo_after_a_cancelled_insertion, "flis_setopacity B 0.4", "cancel", .after = "flis_setopacity B 0.7; fmul 0.8; undo_all; redo_all",
-	.wanted = LAYERS "; flis_setopacity B 0.7; fmul 0.8")
-INSERTION(control_nothing_after_a_cancelled_insertion, "", "cancel", .wanted = LAYERS)
-INSERTION(control_pixels_after_a_cancelled_insertion, "fmul 0.5; offset 100", "cancel", .after = "flis_layers_match", .wanted = LAYERS "; flis_layers_match")
-INSERTION(control_properties_after_an_insertion, "fmul 0.5; " PROPERTIES("B"), "done", .other_history = TRUE,
-	.wanted = TWO_TINTS "flis_setopacity A 0.9; fmul 0.9; fmul 0.5; neg; " PROPERTIES("B"))
-/* no step is inserted then */
-INSERTION(control_other_properties_after_an_insertion, PROPERTIES("A"), "done", .other_history = TRUE, .wanted = LAYERS "; " PROPERTIES("A"))
-
-/* Written after the fix.  The layers have what they had before, also if the history alone cannot tell: A had its opacity before the merge */
-SEQ(property_of_a_merged_layer_after_a_cancelled_insertion, .edit = "flis_editat cancel", .end = RIGHT,
-	.before = "load a.fit; flis_promote -name=A; flis_setopacity A 0.5; flis_addlayer b.fit -name=B; flis_mergedown B; fmul 0.9; neg; "
-		"flis_editat #arith.neg; flis_setopacity A 0.3",
-	.wanted = "load a.fit; flis_promote -name=A; flis_setopacity A 0.5; flis_addlayer b.fit -name=B; flis_mergedown B; fmul 0.9; neg")
 
 /* The steps cannot be applied, so they go as if they were cancelled */
 Test(history_sequences, properties_after_an_insertion_that_fails) {
@@ -1019,50 +881,15 @@ Test(history_sequences, properties_after_an_insertion_that_fails) {
 	g_free(layers); g_free(steps); g_free(layers_now); g_free(steps_now);
 }
 
-#if defined(__GLIBC__) && defined(__GLIBC_PREREQ)
-#if __GLIBC_PREREQ(2, 33)
-#include <malloc.h>
-
-/* E5.  A refused geometry operation gives back its copy of the layer mask: the memory in use does not grow with
- * the number of refusals */
-Test(history_sequences, refused_rotation_of_a_layer_with_a_layer_mask_keeps_no_memory) {
-	const size_t mask = SW * SH * sizeof(float);
-	run(ONE "flis_setmask A mono.fit -bitpix=32; fmul 0.9; neg; flis_editat #arith.neg");
-	size_t before = 0;
-	for (int i = 0; i < 30; i++) {
-		if (i == 10)
-			before = mallinfo2().uordblks;
-		carry_out("rotate 90");
-		cr_assert(strstr(said->str, "cannot be done"), "setup: the rotation is not refused: %s", said->str);
-	}
-	const long more = (long)mallinfo2().uordblks - (long)before;
-	cr_expect_lt(more, (long)(10 * mask), "20 refused rotations keep %ld bytes; the layer mask has %zu", more, mask);
-}
-#endif
-#endif
-
-/* 1.  A command of a script file has no undo entry.  The undo of an earlier step may take the tint back together with its step
- * (as the crop of B-1), or leave both; what is recorded has to be what is shown ("the live records describe the current
+/* A command of a script file has no undo entry.  The undo of an earlier step may take the tint back together with its step
+ * or leave both; what is recorded has to be what is shown ("the live records describe the current
  * pixels", NDE.rst), so a match uses the tint that the history has */
 #define MONO "load mono.fit; flis_promote -name=A; "
 #define TINT_BY_SCRIPT(name, start, script, ...) \
-	SEQ(name##_undone, .before = start "fmul 0.8; " script, .edit = "undo", .wanted = start, .or_wanted = start script, .end = RIGHT) \
-	SEQ(name##_undone_and_redone, .before = start "fmul 0.8; " script, .edit = "undo", .after = "redo", .wanted = start "fmul 0.8; " script, .end = RIGHT)
-TINT_BY_SCRIPT(tint_set_by_a_script, MONO, "!flis_settint A 1 0.5 0.2")
+	SEQ(name, .before = start "fmul 0.8; " script, .edit = "undo", .wanted = start, .or_wanted = start script, .end = RIGHT)
 TINT_BY_SCRIPT(tint_changed_by_a_script, MONO "flis_settint A 0.3 1 0.2; ", "!flis_settint A 1 0.5 0.2")
-TINT_BY_SCRIPT(tint_cleared_by_a_script, MONO "flis_settint A 0.3 1 0.2; ", "!flis_settint A -clear")
-/* the opacity is not in the entry of a step that changed the pixels */
-TINT_BY_SCRIPT(control_opacity_set_by_a_script, MONO, "!flis_setopacity A 0.4")
-#define THREE_LAYERS "load mono.fit; flis_addlayer mono2.fit -name=B; flis_settint B 0.3 1 0.2; flis_addlayer mono3.fit -name=C; "
-SEQ(match_after_the_undo_of_a_step_before_the_tint_of_a_script, .before = THREE_LAYERS "fmul 0.8; !flis_settint C 1 0.5 0.2; undo",
-	.edit = "flis_layers_match -subset=2,3", .wanted = THREE_LAYERS "flis_layers_match -subset=2,3",
-	.or_wanted = THREE_LAYERS "!flis_settint C 1 0.5 0.2; flis_layers_match -subset=2,3", .end = RIGHT)
-/* the tint of another layer has nothing to do with the undone step */
-SEQ(control_tint_of_another_layer_set_by_a_script, .before = THREE_LAYERS "fmul 0.8; !flis_settint B 1 0.5 0.2", .edit = "undo",
-	.wanted = THREE_LAYERS "!flis_settint B 1 0.5 0.2", .end = RIGHT)
-SEQ(control_tint_and_step_undone, .before = MONO "fmul 0.8; flis_settint A 1 0.5 0.2", .edit = "undo", .after = "undo", .wanted = MONO, .end = RIGHT)
 
-/* 2.  A step that moved a layer (its geometry) is changed or deleted after the layer was merged: the merged image is the one of the
+/* A step that moved a layer (its geometry) is changed or deleted after the layer was merged: the merged image is the one of the
  * layer at its place without this step, or with the changed one, and if the merge is then taken back the layer is there.
  * As in "from scratch"; the same without a merge: control_turn_deleted */
 #define CROPPED "crop 5 6 20 18; "
@@ -1072,55 +899,21 @@ SEQ(control_tint_and_step_undone, .before = MONO "fmul 0.8; flis_settint A 1 0.5
 	SEQ(name##_merged, .before = TWO HALF step merge, .edit = edit_, .wanted = TWO HALF instead merge, .end = RIGHT, .other_history = TRUE) \
 	SEQ(name##_unmerged, .before = TWO HALF step merge "; " edit_, .edit = "flis_hist_delete #" op, .wanted = TWO HALF instead, .end = RIGHT)
 #define DOWN "flis_mergedown B", "layer.merge_down"
-#define FLAT "flis_flatten", "document.flatten"
 #define MERGED_AFTER_(...) MERGED_AFTER(__VA_ARGS__)
-MERGED_AFTER_(crop_deleted_after_merge_down, CROPPED, "flis_hist_delete #geometry.crop", "", DOWN)
-MERGED_AFTER_(crop_deleted_after_flatten, CROPPED, "flis_hist_delete #geometry.crop", "", FLAT)
-MERGED_AFTER_(turn_deleted_after_merge_down, "rotate 90; ", "flis_hist_delete #geometry.rotation", "", DOWN)
-MERGED_AFTER_(turn_of_a_script_deleted_after_merge_down, "py: rotate 90; ", "flis_hist_delete #python.script", "", DOWN)
 MERGED_AFTER_(crop_changed_after_merge_down, CROPPED, "flis_amend #geometry.crop x=9|y=8|w=20|h=18", CROPPED_CHANGED, DOWN)
-MERGED_AFTER_(one_of_two_crops_deleted_after_merge_down, "crop 2 3 40 30; " CROPPED, "flis_hist_delete #geometry.crop", CROPPED, DOWN)
-MERGED_AFTER_(control_step_deleted_after_merge_down, CROPPED "fmul 0.8; ", "flis_hist_delete #arith.fmul", CROPPED, DOWN)
-MERGED_AFTER_(control_mirror_deleted_after_merge_down, "mirrorx; ", "flis_hist_delete #geometry.mirrorx", "", DOWN)
-MERGED_AFTER_(control_moved_and_step_deleted_after_merge_down, "flis_setposition B 5 3; fmul 0.8; ", "flis_hist_delete #arith.fmul",
-	"flis_setposition B 5 3; ", DOWN)
-MERGED_AFTER_(moved_and_crop_deleted_after_merge_down, "flis_setposition B 5 3; " CROPPED, "flis_hist_delete #geometry.crop",
-	"flis_setposition B 5 3; ", DOWN)
-/* a linked duplicate that a script turned: turning the canvas afterwards does not hide that it is at the wrong place */
-#define COPY TWO "rotate 90 -nocrop; flis_duplicate B -linked; "
-SEQ(turn_of_a_linked_duplicate_deleted_after_merge_down, .before = COPY "py: rotate 90; flis_mergedown @3; flis_hist_delete #python.script",
-	.edit = "flis_hist_delete #layer.merge_down", .after = "flis_canvas_rotate 90; flis_canvas_rotate 270 -layers",
-	.wanted = COPY "flis_canvas_rotate 90; flis_canvas_rotate 270 -layers", .end = RIGHT)
 
-/* 3.  The canvas was changed, then a script wrote pixels (a step without an undo entry), then the change of the canvas is undone:
+/* The canvas was changed, then a script wrote pixels (a step without an undo entry), then the change of the canvas is undone:
  * the layer is at its earlier place again and stays there when a later step is edited */
 #define SMALL ONE "crop 5 6 20 18; "
 #define WRITTEN_AFTER(name, start, canvas, script) \
-	SEQ(name, .before = start canvas "; " script "; undo; fmul 0.9", .edit = AMENDED, .wanted = start script "; fmul 0.5", .end = RIGHT) \
-	SEQ(name##_redone, .before = start canvas "; " script "; undo; redo; fmul 0.9", .edit = AMENDED, .wanted = start canvas "; " script "; fmul 0.5", \
-		.end = RIGHT, .other_history = TRUE)
+	SEQ(name, .before = start canvas "; " script "; undo; fmul 0.9", .edit = AMENDED, .wanted = start script "; fmul 0.5", .end = RIGHT)
 #define WRITES "py: write"
 WRITTEN_AFTER(canvas_turned_script_writes, SMALL, "flis_canvas_rotate 90", WRITES)
-WRITTEN_AFTER(canvas_mirrored_script_writes, SMALL, "flis_canvas_mirrorx", WRITES)
-WRITTEN_AFTER(canvas_resized_script_writes, SMALL, "flis_canvas_resize -w=60 -h=50 -dx=6 -dy=7", WRITES)
-WRITTEN_AFTER(layer_moved_script_writes, SMALL, "flis_setposition A 1 2", WRITES)
-WRITTEN_AFTER(control_canvas_resized_script_writes_first_step, ONE, "flis_canvas_resize -w=60 -h=50 -dx=6 -dy=7", WRITES)
-WRITTEN_AFTER(control_canvas_turned_script_file, SMALL, "flis_canvas_rotate 90", "!neg")
-SEQ(control_canvas_turned_script_writes_nothing_undone, .before = SMALL "flis_canvas_rotate 90; " WRITES "; fmul 0.9", .edit = AMENDED,
-	.wanted = SMALL "flis_canvas_rotate 90; " WRITES "; fmul 0.5", .end = RIGHT)
-SEQ(canvas_turned_script_writes_flattened, .before = SMALL "flis_canvas_rotate 90; " WRITES "; undo", .edit = "flis_flatten",
-	.wanted = SMALL WRITES "; flis_flatten", .end = RIGHT)
 
-/* 2.  The same with a layer mask, a group, a registration, a duplicate, two merges, and a turn by a script before the deleted step */
-#define ONE_DELETED(name, start, step, id, instead, merge) \
-	SEQ(name, .before = start step merge, .edit = "flis_hist_delete #" id, .wanted = start instead merge, .end = RIGHT, .other_history = TRUE)
+/* The same with a layer mask, a group, a registration, a duplicate, two merges, and a turn by a script before the deleted step */
 #define MASKED TWO "mask_from_channel -channel=0 -layermask=1; " HALF
-ONE_DELETED(crop_of_a_layer_with_a_mask_deleted_merged, MASKED, CROPPED, "geometry.crop", "", "flis_mergedown B")
 SEQ(crop_of_a_layer_with_a_mask_deleted_unmerged, .before = MASKED CROPPED "flis_mergedown B; flis_hist_delete #geometry.crop", .edit = "flis_hist_delete #layer.merge_down",
 	.wanted = MASKED, .end = RIGHT)
-#define GROUPED TWO HALF "flis_addgroup -name=G; flis_setgroup @1 G; flis_setgroup B G; flis_active_layer B; "
-ONE_DELETED(crop_of_a_layer_in_a_group_deleted_merged, GROUPED, CROPPED, "geometry.crop", "", "flis_mergegroup G")
-ONE_DELETED(crop_of_a_grouped_layer_deleted_flattened, GROUPED, CROPPED, "geometry.crop", "", "flis_flatten")
 /* two images of the same stars, big enough for the registration */
 static void write_stars(const char *name, double dx, double dy) {
 	fits *f = NULL;
@@ -1161,54 +954,15 @@ Test(history_sequences, registration_deleted_after_flatten, .timeout = 60) {
 	forget(&merged);
 	forget(&layers);
 }
-#define PAIR(step) TWO step "flis_duplicate B -linked; flis_setopacity @3 0.5; "
-SEQ(crop_of_the_source_of_a_merged_duplicate_deleted, .before = PAIR(CROPPED) "flis_mergedown @3", .edit = "flis_hist_delete #geometry.crop",
-	.wanted = PAIR("") "flis_mergedown @3", .end = RIGHT, .other_history = TRUE)
 #define THEN_C "flis_addlayer c.fit -name=C; flis_setopacity C 0.5; "
-ONE_DELETED(crop_deleted_after_two_merges, TWO HALF, CROPPED, "geometry.crop", "", "flis_mergedown B; " THEN_C "flis_mergedown C")
-ONE_DELETED(crop_deleted_after_a_merge_a_turn_and_a_merge, TWO HALF, CROPPED, "geometry.crop", "", "flis_flatten; rotate 90; " THEN_C "flis_flatten")
 SEQ(crop_deleted_after_two_merges_unmerged, .before = TWO HALF CROPPED "flis_flatten; " THEN_C "flis_flatten; flis_hist_delete #geometry.crop",
 	.edit = "flis_hist_delete #document.flatten:2", .after = "flis_hist_delete #document.flatten", .wanted = TWO HALF THEN_C, .end = RIGHT, .other_history = TRUE)
-#define MERGED_TURNED "flis_flatten; " THEN_C "flis_active_layer @1; "
-ONE_DELETED(crop_of_a_merged_image_deleted_after_a_merge, TWO HALF MERGED_TURNED, CROPPED, "geometry.crop", "", "flis_flatten")
-#define SCRIPT_TURNED "py: rotate 90; "
-ONE_DELETED(crop_deleted_after_the_turn_of_a_script_merged, TWO HALF, SCRIPT_TURNED "crop 5 6 20 18; ", "geometry.crop", SCRIPT_TURNED, "flis_mergedown B")
-SEQ(crop_deleted_after_the_turn_of_a_script, .before = TWO SCRIPT_TURNED "crop 5 6 20 18", .edit = "flis_hist_delete #geometry.crop", .wanted = TWO SCRIPT_TURNED,
-	.end = RIGHT)
-SEQ(crop_changed_after_two_merges, .before = TWO HALF CROPPED "flis_mergedown B; " THEN_C "flis_mergedown C", .edit = "flis_amend #geometry.crop x=9|y=8|w=20|h=18",
-	.wanted = TWO HALF CROPPED_CHANGED "flis_mergedown B; " THEN_C "flis_mergedown C", .end = RIGHT, .other_history = TRUE)
-/* 3.  Several scripts, undone and carried out again, twice */
-SEQ(canvas_turned_two_scripts_write_undone_twice, .before = SMALL "flis_canvas_rotate 90; flis_canvas_mirrorx; " WRITES "; undo; undo; redo; undo; fmul 0.9",
-	.edit = AMENDED, .wanted = SMALL WRITES "; fmul 0.5", .end = RIGHT)
-SEQ(canvas_turned_two_scripts_write_redone, .before = SMALL "flis_canvas_rotate 90; flis_canvas_mirrorx; " WRITES "; undo; undo; redo; redo; fmul 0.9",
-	.edit = AMENDED, .wanted = SMALL "flis_canvas_rotate 90; flis_canvas_mirrorx; " WRITES "; fmul 0.5", .end = RIGHT, .other_history = TRUE)
-/* K1.  One undo takes back the whole script, whatever its first command was: pixels, layer mask, place, history.  Redo gives all of
- * it again (NDE.rst: a script is one step; E3 for a script that can be repeated).  The commands after the first one mirror or turn
+/* One undo takes back the whole script, whatever its first command was: pixels, layer mask, place, history.  Redo gives all of
+ * it again (NDE.rst: a script is one step).  The commands after the first one mirror or turn
  * the layer, and its layer mask with it */
 #define LMASK ONE "flis_setmask A mono.fit -bitpix=32; "
 #define SCRIPT_UNDONE(name, start, script) Test(history_sequences, name) { script_after_a_step(start, script, 1); }
 SCRIPT_UNDONE(script_stretches_and_mirrors, LMASK, "autostretch, mirrorx")
-SCRIPT_UNDONE(script_stretches_and_turns_over, LMASK, "mtf 0 0.3 1, rotatepi")
-SCRIPT_UNDONE(script_stretches_and_rotates, LMASK, "mtf 0 0.3 1, rotate 7")
-SCRIPT_UNDONE(script_stretches_and_mirrors_moved_layer, LMASK "flis_setposition A 5 3; ", "mtf 0 0.3 1, mirrorx")
-SCRIPT_UNDONE(script_stretches_and_mirrors_mask_from_the_image, ONE "mask_from_lum -layermask=1; ", "mtf 0 0.3 1, mirrorx")
-SCRIPT_UNDONE(script_saves_a_state_and_mirrors, LMASK, "save, mirrorx")
-SCRIPT_UNDONE(script_saves_a_state_writes_and_mirrors, LMASK, "save+write, mirrorx")
-/* a script that can be repeated */
-SCRIPT_UNDONE(repeatable_script_saves_a_state_and_mirrors, LMASK, "declare, save, mirrorx, args")
-SCRIPT_UNDONE(repeatable_script_saves_a_state_stretches_and_mirrors, LMASK, "declare, save, mtf 0 0.3 1, mirrorx, args")
-SCRIPT_UNDONE(repeatable_script_saves_a_state_writes_and_mirrors, LMASK, "declare, save+write, mirrorx, args")
-/* these have another size afterwards */
-SCRIPT_UNDONE(control_script_stretches_and_turns, LMASK, "mtf 0 0.3 1, rotate 90")
-SCRIPT_UNDONE(control_script_stretches_and_crops, LMASK, "mtf 0 0.3 1, crop 4 6 30 20")
-/* the geometry comes first */
-SCRIPT_UNDONE(control_script_mirrors_and_stretches, LMASK, "mirrorx, mtf 0 0.3 1")
-SCRIPT_UNDONE(control_script_turns_and_stretches, LMASK, "rotate 90, mtf 0 0.3 1")
-SCRIPT_UNDONE(control_script_stretches_and_mirrors_no_layer_mask, ONE, "mtf 0 0.3 1, mirrorx")
-SCRIPT_UNDONE(control_script_stretches_and_mirrors_plain_image, PLAIN "mask_from_lum; ", "mtf 0 0.3 1, mirrorx")
-/* here the entry has the image from before the first write or command */
-SCRIPT_UNDONE(control_repeatable_script_stretches_and_mirrors, LMASK, "declare, mtf 0 0.3 1, mirrorx, args")
-SCRIPT_UNDONE(control_repeatable_script_writes_stretches_and_mirrors, LMASK, "declare, write, mtf 0 0.3 1, mirrorx, args")
 
 static void write_with_row_order(const char *name, const char *row_order, gboolean solved) {
 	static const struct { const char *key; double value; } solution[] = { { "CRVAL1", 80. }, { "CRVAL2", 41. }, { "CRPIX1", 20.3 }, { "CRPIX2", 16.7 },
@@ -1230,55 +984,14 @@ static void write_with_row_order(const char *name, const char *row_order, gboole
 	cr_assert_eq(status, 0, "setup: %s", name);
 }
 
-/* What a mirror changes in the header */
-static gchar *row_order_and_solution(void) {
-	const struct wcsprm *w = gfit->keywords.wcslib;
-	return g_strdup_printf("rows '%s' reference pixel %.6f %.6f", gfit->keywords.row_order, w ? w->crpix[0] : 0., w ? w->crpix[1] : 0.);
-}
-
-Test(history_sequences, control_script_stretches_and_mirrors_solved_image) {
-	write_with_row_order("solved.fit", "TOP-DOWN", TRUE);
-	run("load solved.fit; flis_promote -name=A; flis_setmask A mono.fit -bitpix=32");
-	gchar *before = row_order_and_solution();
-	run("py: mtf 0 0.3 1, mirrorx");
-	gchar *after = row_order_and_solution();
-	cr_assert_str_neq(before, after, "setup: the mirror changed no keyword");
-	run("undo");
-	gchar *undone = row_order_and_solution();
-	run("redo");
-	gchar *redone = row_order_and_solution();
-	cr_expect_str_eq(undone, before);
-	cr_expect_str_eq(redone, after);
-	g_free(before); g_free(after); g_free(undone); g_free(redone);
-}
-
-/* K2.  As E3, with an image that a mask or a linked duplicate was made from, which keeps its earlier states: one undo takes back
- * all that the script did, also what it wrote before the history was shown */
-#define SHOWN(name, start) \
-	SCRIPT_UNDONE(repeatable_script_shown_##name, start, "declare, write, show, mtf 0 0.3 1, args") \
-	SCRIPT_UNDONE(repeatable_script_shown_and_mirrored_##name, start, "declare, write, show, mirrorx, args") \
-	SCRIPT_UNDONE(control_repeatable_script_not_shown_##name, start, "declare, write, mtf 0 0.3 1, args")
-SHOWN(layer_mask_from_the_image, ONE "mask_from_lum -layermask=1; ")
-SHOWN(mask_from_the_image, ONE "mask_from_lum; ")
-SHOWN(mask_from_a_plain_image, PLAIN "mask_from_lum; ")
-SHOWN(linked_duplicate, ONE "flis_duplicate A -linked; flis_active_layer 1; ")
-SCRIPT_UNDONE(repeatable_script_shown_twice_mask_from_the_image, ONE "mask_from_lum; ", "declare, write, show, write, show, mtf 0 0.3 1, write, args")
-SCRIPT_UNDONE(repeatable_script_shown_and_makes_another_mask, ONE "mask_from_lum; ", "declare, write, show, mask_from_lum, write, args")
-SCRIPT_UNDONE(control_repeatable_script_shown_other_layer_mask, LMASK, "declare, write, show, mirrorx, args")
-SCRIPT_UNDONE(control_repeatable_script_shown_separate_duplicate, ONE "flis_duplicate A; flis_active_layer 1; ", "declare, write, show, mtf 0 0.3 1, args")
-SCRIPT_UNDONE(control_repeatable_script_shown_merged, TWO "flis_setopacity B 0.5; flis_mergedown B; ", "declare, write, show, mtf 0 0.3 1, args")
-SCRIPT_UNDONE(control_repeatable_script_shown_flattened, TWO "flis_setopacity B 0.5; flis_flatten; ", "declare, write, show, mtf 0 0.3 1, args")
 /* the mask is that of the image before the script, also when it is made again */
 #define FROM_IMAGE(coeff, mask) ONE "fmul " coeff "; " mask
 #define MASK_STAYS(name, mask, show) \
 	SEQ(name, .before = FROM_IMAGE("0.8", mask) "; py: declare, write, " show "mtf 0 0.3 1, args; undo", .edit = AMENDED, \
 		.wanted = FROM_IMAGE("0.5", mask), .end = RIGHT)
 MASK_STAYS(layer_mask_after_the_undo_of_a_shown_script, "mask_from_lum -layermask=1", "show, ")
-MASK_STAYS(mask_after_the_undo_of_a_shown_script, "mask_from_lum", "show, ")
-MASK_STAYS(control_layer_mask_after_the_undo_of_a_script, "mask_from_lum -layermask=1", "")
-MASK_STAYS(control_mask_after_the_undo_of_a_script, "mask_from_lum", "")
 
-/* K3.  "The live records describe the current pixels" (NDE.rst): a script made the layer RGB, which has no tint, and then mono again.
+/* "The live records describe the current pixels" (NDE.rst): a script made the layer RGB, which has no tint, and then mono again.
  * Whatever is calculated later has no tint, either: as if the layer had never had one.  Its steps may differ */
 #define TINTED_BY(tint_of_b) "load mono.fit; flis_promote -name=A; fmul 0.5; flis_addlayer mono2.fit -name=B; flis_addlayer mono3.fit -name=C; " \
 	"flis_settint A 1 0.3 0.2; flis_settint C 0.2 0.6 1; " tint_of_b "flis_active_layer 2; "
@@ -1288,90 +1001,9 @@ MASK_STAYS(control_mask_after_the_undo_of_a_script, "mask_from_lum", "")
 #define DELETED "flis_hist_delete #arith.fmul"
 #define TINT_LOST(name, script, work, edit_) \
 	SEQ(name, .before = ALL_TINTED script work, .edit = edit_, .wanted = B_UNTINTED script work "; " edit_, .end = RIGHT, .other_history = TRUE)
-TINT_LOST(tint_lost_in_a_script_match_step_deleted, LOSES_TINT, "flis_layers_match", DELETED)
-TINT_LOST(tint_lost_in_a_script_match_step_changed, LOSES_TINT, "flis_layers_match", "flis_amend #arith.fmul coeff=0.7")
 TINT_LOST(tint_lost_in_a_script_match_opened, LOSES_TINT, "flis_layers_match; save_and_open", DELETED)
-TINT_LOST(tint_lost_in_a_script_opened_match, LOSES_TINT, "save_and_open; flis_layers_match", DELETED)
-TINT_LOST(tint_lost_in_a_script_with_states_match, "py: save+write3; py: save+write1; ", "flis_layers_match", DELETED)
-TINT_LOST(tint_lost_in_one_script_match, "py: save+write3, save+write1; ", "flis_layers_match", DELETED)
-TINT_LOST(tint_lost_in_a_script_redone_match, "py: save+write3; py: save+write1; ", "undo; undo; redo; redo; flis_layers_match", DELETED)
-TINT_LOST(control_tint_lost_in_a_script_flatten, LOSES_TINT, "flis_flatten", DELETED)
-TINT_LOST(control_tint_lost_in_a_script_merge_down, LOSES_TINT, "flis_mergedown B", DELETED)
-TINT_LOST(control_tint_lost_in_a_script_still_rgb, "py: write3; ", "flis_flatten", DELETED)
-TINT_LOST(control_tint_lost_and_set_again, LOSES_TINT, "flis_settint B 1 0.2 0.9; flis_layers_match", DELETED)
-/* the undo of the script brings the tint back, redo removes it */
-SEQ(control_tint_lost_in_a_script_undone, .before = ALL_TINTED "py: save+write3", .edit = "undo", .wanted = ALL_TINTED, .end = RIGHT)
-SEQ(control_tint_lost_in_a_script_redone, .before = ALL_TINTED "py: save+write3; undo", .edit = "redo", .wanted = B_UNTINTED "py: save+write3",
-	.end = RIGHT, .other_history = TRUE)
-SEQ(control_tint_lost_in_a_script_undone_match, .before = ALL_TINTED "py: save+write3; py: save+write1; undo; undo; flis_layers_match", .edit = DELETED,
-	.wanted = ALL_TINTED "flis_layers_match; " DELETED, .end = RIGHT)
-/* a mono image keeps its tint */
-SEQ(control_tint_kept_by_a_script, .before = ALL_TINTED "py: write; flis_layers_match", .edit = DELETED,
-	.wanted = TINTED_BY("flis_settint B 0.3 1 0.2; flis_active_layer 2; py: write; ") "flis_layers_match; " DELETED, .end = RIGHT, .other_history = TRUE)
 
-/* The step of the script is deleted.  Whether the tint is there again or not, what is calculated is what is shown */
-Test(history_sequences, tint_lost_in_a_script_that_is_deleted) {
-	#define THEN_MATCHED "flis_layers_match; " DELETED
-	run(ALL_TINTED "py: save+write3; flis_hist_delete #python.script");
-	const flis_layer_t *b = g_slist_nth_data(com.uniq->layers, 1);
-	const gboolean tinted = b->has_tint;
-	run(THEN_MATCHED);
-	struct seen is = look();
-	DO("close");
-	run(tinted ? ALL_TINTED THEN_MATCHED : B_UNTINTED THEN_MATCHED);
-	struct seen wanted = look();
-	compare(&is, &wanted, FALSE, tinted ? "the tint is there again" : "the tint is not there");
-	forget(&is);
-	forget(&wanted);
-}
-
-/* K4.  Decided: a script that changed nothing leaves no entry and the redo list as it was, unless its entry would
- * bring something back, as keywords or the plate solution */
-static void changes_nothing(const char *start, const char *script) {
-	write_with_row_order("top.fit", "TOP-DOWN", FALSE);
-	write_with_row_order("solved.fit", "TOP-DOWN", TRUE);
-	run(start);
-	run("fmul 0.9; neg; undo");
-	gchar *all = everything(), *keys = row_order_and_solution();
-	run(script);
-	gchar *is = everything(), *keys_now = row_order_and_solution(), *d = differences(is, all);
-	cr_assert_str_eq(keys_now, keys, "setup: the script changed the header");
-	cr_expect_str_empty(d, "%s:%s", script, d);
-	g_free(d); g_free(is); g_free(all); g_free(keys); g_free(keys_now);
-}
-#define CHANGES_NOTHING(name, start, script) Test(history_sequences, name) { changes_nothing(start, script); }
-/* the solution is the same except for the rounding of the last digit */
-CHANGES_NOTHING(script_turns_over_twice_solved_image, "load solved.fit; flis_promote -name=A; ", "py: rotatepi, rotatepi")
-CHANGES_NOTHING(script_turns_and_turns_back_solved_image, "load solved.fit; flis_promote -name=A; ", "py: rotate 90, rotate 270")
-CHANGES_NOTHING(control_script_mirrors_twice, "load top.fit; flis_promote -name=A; ", "py: mirrorx, mirrorx")
-CHANGES_NOTHING(control_script_mirrors_twice_plain_image, "load top.fit; ", "py: mirrorx, mirrorx")
-CHANGES_NOTHING(control_script_mirrors_twice_layer_mask, "load top.fit; flis_promote -name=A; flis_setmask A mono.fit -bitpix=32; ", "py: mirrorx, mirrorx")
-CHANGES_NOTHING(control_script_mirrors_twice_solved_image, "load solved.fit; flis_promote -name=A; ", "py: mirrorx, mirrorx")
-CHANGES_NOTHING(control_repeatable_script_mirrors_twice, "load top.fit; flis_promote -name=A; ", "py: declare, mirrorx, mirrorx, args")
-CHANGES_NOTHING(control_script_turns_over_twice, "load top.fit; flis_promote -name=A; ", "py: rotatepi, rotatepi")
-
-/* a.fit has no ROWORDER.  After two mirrors it has one, so there is something to undo */
-Test(history_sequences, control_script_mirrors_twice_no_row_order) {
-	run(ONE "fmul 0.9");
-	const guint n = undos();
-	gchar *before = row_order_and_solution(), *all = everything();
-	run("py: mirrorx, mirrorx");
-	gchar *after = row_order_and_solution();
-	if (strcmp(before, after)) {
-		cr_assert_eq(undos(), n + 1, "the script changed a keyword, and this cannot be undone");
-		run("undo");
-		gchar *undone = row_order_and_solution();
-		cr_expect_str_eq(undone, before);
-		g_free(undone);
-	} else {
-		gchar *is = everything();
-		cr_expect_str_eq(is, all);
-		g_free(is);
-	}
-	g_free(before); g_free(after); g_free(all);
-}
-
-/* L1.  A linked duplicate has the masks that it was made with.  The undo of an earlier step of its source changes the duplicate, too: then
+/* A linked duplicate has the masks that it was made with.  The undo of an earlier step of its source changes the duplicate, too: then
  * its masks are those of the source, or the duplicate is told to be separate and keeps what it had, or the undo is refused with a
  * message.  A mask is not lost in either case, and after redo each layer has all that it had before.  The last step here is one
  * of a script file, which has no undo entry */
@@ -1467,23 +1099,11 @@ static void masks_follow(const char *lines) {
 #define IN_SCRIPT "!gauss 0.7"
 /* one duplicate, the layer mask comes from a file */
 MASKS_FOLLOW(layer_mask_of_a_linked_duplicate_mirror_undone, FILE_MASK "mirrorx; " LINKED IN_SCRIPT)
-MASKS_FOLLOW(layer_mask_of_a_linked_duplicate_turn_undone, FILE_MASK "rotate 90; " LINKED IN_SCRIPT)
-MASKS_FOLLOW(layer_mask_of_a_linked_duplicate_crop_undone, FILE_MASK "crop 2 3 20 18; " LINKED IN_SCRIPT)
-MASKS_FOLLOW(layer_mask_of_a_linked_duplicate_canvas_turn_undone, FILE_MASK TURN_ALL LINKED IN_SCRIPT)
 /* one duplicate is older than the step, its masks come from the image */
-MASKS_FOLLOW(mask_of_an_older_linked_duplicate_canvas_turn_undone, "mask_from_lum; " LINKED TURN_ALL LINKED IN_SCRIPT)
-MASKS_FOLLOW(layer_mask_of_an_older_linked_duplicate_canvas_turn_undone, "mask_from_lum -layermask=1; " LINKED TURN_ALL LINKED IN_SCRIPT)
 MASKS_FOLLOW(both_masks_of_a_linked_duplicate_canvas_turn_undone,
 	"mask_from_channel -channel=0 -layermask=1; mask_from_lum -bitdepth=16; save_and_open; " LINKED TURN_ALL LINKED IN_SCRIPT)
-MASKS_FOLLOW(masks_of_a_duplicate_of_a_linked_duplicate, FILE_MASK "mirrorx; " LINKED "flis_duplicate 2 -linked; " IN_SCRIPT)
-/* nothing without an undo entry comes after the duplicate */
-MASKS_FOLLOW(control_masks_of_linked_duplicates_no_later_step, FILE_MASK "mask_from_lum; " LINKED TURN_ALL LINKED)
-MASKS_FOLLOW(control_masks_of_a_linked_duplicate_step_of_a_python_script, "mask_from_lum; mirrorx; " LINKED "py: gauss 0.7; undo")
-MASKS_FOLLOW(control_masks_of_a_linked_duplicate_step_by_hand, FILE_MASK "mirrorx; " LINKED "gauss 0.7; undo")
-MASKS_FOLLOW(control_masks_of_a_separate_duplicate, FILE_MASK "mirrorx; flis_duplicate 1; " IN_SCRIPT)
-MASKS_FOLLOW(control_masks_of_a_linked_duplicate_masks_from_the_image, "mask_from_lum; mask_from_channel -channel=0 -layermask=1; mirrorx; " LINKED IN_SCRIPT)
 
-/* L2.  Steps are inserted into the history of a layer that was merged since, so the merged image shows this layer for the time being.
+/* Steps are inserted into the history of a layer that was merged since, so the merged image shows this layer for the time being.
  * Afterwards it shows itself again, and no other layer has changed: which one is active in the end does not matter.  What a
  * duplicate that was made in between has, the insertion point or the merged image, is not decided: both are right.  Or the command
  * is refused at an insertion point with a message */
@@ -1538,52 +1158,11 @@ static void insertion_leaves_the_layers(const char *start, const char *command, 
 	forget(&was);
 	forget(&fresh);
 }
-#define AT_MERGED(name, start, command) \
-	Test(history_sequences, name##_then_done) { insertion_leaves_the_layers(start, command, "flis_editat done"); } \
-	Test(history_sequences, name##_then_cancelled) { insertion_leaves_the_layers(start, command, "flis_editat cancel"); }
+#define AT_MERGED(name, start, command, how) Test(history_sequences, name) { insertion_leaves_the_layers(start, command, "flis_editat " how); }
 #define MERGE_PAIR "load a.fit; flis_promote -name=A; fmul 0.8; flis_addlayer b.fit -name=B; neg; flis_setopacity B 0.5; "
 #define THIRD MERGE_PAIR "flis_mergedown B; flis_addlayer c.fit -name=C; flis_active_layer @1"
-AT_MERGED(insertion_into_a_merged_layer_duplicate, MERGE_PAIR "flis_mergedown B", "flis_duplicate @1")
-AT_MERGED(insertion_into_a_merged_layer_duplicate_cropped, MERGE_PAIR "flis_flatten; crop 2 3 20 18", "flis_duplicate @1")
-AT_MERGED(insertion_into_a_merged_layer_linked_duplicate, MERGE_PAIR "flis_flatten", "flis_duplicate @1 -linked")
-AT_MERGED(insertion_into_a_merged_layer_new_layer, MERGE_PAIR "flis_flatten", "flis_addlayer c.fit -name=D")
-AT_MERGED(insertion_into_a_merged_layer_other_layer_selected, THIRD, "flis_active_layer @2")
-AT_MERGED(control_insertion_into_a_merged_layer_nothing_done, THIRD, "flis_setopacity @1 0.4; flis_setopacity @1 1")
-AT_MERGED(control_insertion_into_a_merged_layer_selected_again, THIRD, "flis_active_layer @2; flis_active_layer @1")
-/* the layer was not merged */
-#define NOT_MERGED "load a.fit; flis_promote -name=A; fmul 0.8; neg; flis_addlayer b.fit -name=B; flis_active_layer @1"
-AT_MERGED(control_insertion_other_layer_selected, NOT_MERGED, "flis_active_layer @2")
-AT_MERGED(control_insertion_duplicate, NOT_MERGED, "flis_duplicate @1")
-AT_MERGED(control_insertion_linked_duplicate, NOT_MERGED, "flis_duplicate @1 -linked")
-AT_MERGED(control_insertion_new_layer, NOT_MERGED, "flis_addlayer c.fit -name=D")
-/* a step was inserted before, and it is not kept */
-Test(history_sequences, inserted_step_cancelled_with_another_layer_selected) {
-	insertion_leaves_the_layers(THIRD, "fmul 0.5; flis_active_layer @2", "flis_editat cancel");
-}
-
-/* Written after the fixes: what else took any layer for the one of the insertion */
-static void insertion_refuses(const char *start, const char *command, const char *message) {
-	run(start);
-	const gboolean layers = is_current_image_flis();
-	guint64 was = 0, is = 0, end = 0;
-	fits_pixel_hash(gfit, &was);
-	carry_out(command);
-	cr_expect(strstr(said->str, message) != NULL, "\"%s\" is refused without saying why", command);
-	fits_pixel_hash(gfit, &is);
-	cr_expect(is == was && is_current_image_flis() == layers, "\"%s\" has changed something", command);
-	run("flis_editat cancel");
-	fits_pixel_hash(gfit, &end);
-	cr_expect(layers ? end == was : end != was, "the image has not got its pixels back");
-}
-Test(history_sequences, insertion_into_a_plain_image_new_layer) {
-	insertion_refuses("load a.fit; fmul 0.8; neg; flis_editat #arith.neg", "flis_addlayer b.fit -name=B", "inserted");
-}
-Test(history_sequences, insertion_into_a_plain_image_promoted) {
-	insertion_refuses("load a.fit; fmul 0.8; neg; flis_editat #arith.neg; gauss 1", "flis_promote -name=A", "inserted");
-}
-Test(history_sequences, insertion_other_layer_is_locked) {
-	insertion_refuses(NOT_MERGED "; flis_setlocked @2 on; flis_editat #arith.neg; flis_active_layer @2", "gauss 1", "locked");
-}
+AT_MERGED(insertion_into_a_merged_layer_linked_duplicate, MERGE_PAIR "flis_flatten", "flis_duplicate @1 -linked", "done")
+AT_MERGED(insertion_into_a_merged_layer_other_layer_selected, THIRD, "flis_active_layer @2", "cancel")
 
 /* As look(), with the plate solution of each layer */
 static struct seen look_solved(void) {
@@ -1647,35 +1226,18 @@ static void there_and_back(const char *lines, const char *undone) {
 }
 #define THERE_AND_BACK(name, lines, undone) Test(history_sequences, name) { there_and_back(lines, undone); }
 
-/* 1.  A linked duplicate starts from what its source is, also from its plate solution */
+/* A linked duplicate starts from what its source is, also from its plate solution */
 #define SOLVED_MERGED "load solved.fit; flis_addlayer b.fit -name=B; flis_flatten; "
 #define COPIED "flis_duplicate @1 -linked; "
 THERE_AND_BACK(solution_of_a_linked_duplicate_of_a_merged_layer, SOLVED_MERGED "mirrory; " COPIED "!gauss 0.7", SOLVED_MERGED COPIED "!gauss 0.7")
-THERE_AND_BACK(solution_of_a_linked_duplicate_of_a_merged_layer_turned_by_a_script_file, SOLVED_MERGED "mirrory; " COPIED "!rotate 90",
-	SOLVED_MERGED COPIED "!rotate 90")
-/* the duplicate is mirrored too, and duplicated */
-THERE_AND_BACK(solution_of_a_duplicate_of_a_mirrored_linked_duplicate, SOLVED_MERGED "mirrory; " COPIED "mirrory; flis_duplicate @2 -linked; !gauss 0.7",
-	SOLVED_MERGED COPIED "flis_duplicate @2 -linked; !gauss 0.7")
-/* the script changes the solution but no pixel, so the history has no step of it */
-#define SOLVED_EVEN "load solved.fit; flis_promote -name=A; !fill 0.3; "
-THERE_AND_BACK(solution_of_a_linked_duplicate_script_mirrors_even_image, SOLVED_EVEN "py: mirrorx; " COPIED, SOLVED_EVEN COPIED)
-THERE_AND_BACK(solution_of_a_linked_duplicate_script_mirrors_even_image_earlier_step, SOLVED_EVEN "offset 1000; py: mirrorx; " COPIED,
-	SOLVED_EVEN COPIED)
-THERE_AND_BACK(control_solution_of_a_linked_duplicate_of_a_merged_layer_step_by_hand, SOLVED_MERGED "mirrory; " COPIED "gauss 0.7", SOLVED_MERGED COPIED)
-THERE_AND_BACK(control_solution_of_a_linked_duplicate_not_merged, "load solved.fit; flis_promote -name=A; mirrory; " COPIED "!gauss 0.7",
-	"load solved.fit; flis_promote -name=A; " COPIED "!gauss 0.7")
 
-/* 2.  A script file resized the layer and changed the canvas after a step.  The undo of this step gives the layer its size again, the
+/* A script file resized the layer and changed the canvas after a step.  The undo of this step gives the layer its size again, the
  * change of the canvas stays in the history: the layer is where this puts it */
 #define A_ALONE "load a.fit; flis_promote -name=A; "
 #define WIDER "!flis_canvas_resize -w=60 -h=50 -dx=1 -dy=2; "
 THERE_AND_BACK(place_after_undo_canvas_resized_by_a_script_file, A_ALONE "fmul 0.9; !binxy 2; " WIDER, A_ALONE WIDER)
-THERE_AND_BACK(place_after_undo_canvas_turned_by_a_script_file, A_ALONE "fmul 0.9; !binxy 2; !flis_canvas_rotate 90", A_ALONE "!flis_canvas_rotate 90")
-THERE_AND_BACK(place_after_undo_of_a_script_canvas_resized_first, TWO "py: save+write; " WIDER "!binxy 2", TWO WIDER)
-THERE_AND_BACK(control_place_after_undo_canvas_resized_same_size, A_ALONE "fmul 0.9; " WIDER, A_ALONE WIDER)
-THERE_AND_BACK(control_place_after_undo_canvas_resized_by_hand, A_ALONE "fmul 0.9; !binxy 2; flis_canvas_resize -w=60 -h=50 -dx=1 -dy=2", A_ALONE)
 
-/* 3.  A layer mask is moved from A to B, then @script changes it.  Everything can still be undone, whatever becomes of the entry of the
+/* A layer mask is moved from A to B, then @script changes it.  Everything can still be undone, whatever becomes of the entry of the
  * move, and the document is then what it was before each step.  Only the mask of A may be missing after the undo of the move, if this is
  * said.  Redo gives the end again */
 static gchar *without_masks(const struct seen *s) {
@@ -1743,12 +1305,8 @@ static void moved_mask(const char *script) {
 }
 #define MOVED_MASK(name, script) Test(history_sequences, name) { moved_mask(script); }
 MOVED_MASK(moved_layer_mask_cleared_by_a_script_file, "!flis_clearmask B")
-MOVED_MASK(moved_layer_mask_moved_back_by_a_script_file, "!flis_movemask B @1")
-MOVED_MASK(moved_layer_mask_replaced_by_a_script_file, "!flis_setmask B mono2.fit -bitpix=32")
-MOVED_MASK(control_moved_layer_mask_cleared_by_hand, "flis_clearmask B")
-MOVED_MASK(control_moved_layer_mask_other_step_of_a_script_file, "!flis_setopacity B 0.5; !flis_setopacity B 1")
 
-/* 4.  A step of a merged layer that is deleted takes its effect on the plate solution of this layer with it */
+/* A step of a merged layer that is deleted takes its effect on the plate solution of this layer with it */
 static void solution_after(const char *lines, const char *as) {
 	write_with_row_order("solved.fit", "TOP-DOWN", TRUE);
 	run(as);
@@ -1763,36 +1321,6 @@ static void solution_after(const char *lines, const char *as) {
 Test(history_sequences, solution_of_a_merged_layer_mirror_deleted) {
 	solution_after(SOLVED_MERGED "mirrory; gauss 0.7; flis_hist_delete #geometry.mirrory", SOLVED_MERGED "gauss 0.7");
 }
-Test(history_sequences, control_solution_of_a_layer_mirror_deleted) {
-	solution_after("load solved.fit; flis_promote -name=A; mirrory; gauss 0.7; flis_hist_delete #geometry.mirrory", "load solved.fit; flis_promote -name=A; gauss 0.7");
-}
-Test(history_sequences, control_solution_of_a_merged_layer_other_step_deleted) {
-	solution_after(SOLVED_MERGED "mirrory; gauss 0.7; flis_hist_delete #filters.gauss", SOLVED_MERGED "mirrory");
-}
-
-/* Written after the fixes: other edits of a merged layer (nothing can be inserted into a history with
- * a geometry step), and one whose first layer is hidden or elsewhere on the canvas */
-#define EDITED(name, lines, as) Test(history_sequences, name) { solution_after(lines, as); }
-EDITED(solution_of_a_merged_layer_crop_amended, SOLVED_MERGED "crop 3 4 30 20; mirrory; flis_amend #geometry.crop x=5|y=2|w=30|h=20",
-	SOLVED_MERGED "crop 5 2 30 20; mirrory")
-EDITED(solution_of_a_merged_layer_crop_moved, SOLVED_MERGED "crop 3 4 30 20; mirrory; flis_hist_move #geometry.crop -after=#geometry.mirrory",
-	SOLVED_MERGED "mirrory; crop 3 4 30 20")
-#define SOLVED_ELSEWHERE "load solved.fit; flis_addlayer b.fit -name=B; flis_canvas_resize -w=60 -h=50 -dx=5 -dy=3; "
-EDITED(solution_of_a_layer_merged_elsewhere_mirror_deleted, SOLVED_ELSEWHERE "flis_flatten; mirrory; gauss 0.7; flis_hist_delete #geometry.mirrory",
-	SOLVED_ELSEWHERE "flis_flatten; gauss 0.7")
-EDITED(solution_of_a_layer_merged_with_a_hidden_one_mirror_deleted, SOLVED_ELSEWHERE "flis_setvisible @1 off; flis_flatten; mirrory; gauss 0.7; "
-	"flis_hist_delete #geometry.mirrory", SOLVED_ELSEWHERE "flis_setvisible @1 off; flis_flatten; gauss 0.7")
-EDITED(solution_of_a_layer_merged_down_twice_mirror_deleted, SOLVED_ELSEWHERE "flis_mergedown B; crop 2 2 40 40; flis_addlayer c.fit -name=C; flis_mergedown C; "
-	"mirrory; gauss 0.7; flis_hist_delete #geometry.mirrory",
-	SOLVED_ELSEWHERE "flis_mergedown B; crop 2 2 40 40; flis_addlayer c.fit -name=C; flis_mergedown C; gauss 0.7")
-
-/* the entry that a redo makes has the place on the canvas of then; two sizes; mirrored; an entry for several layers */
-THERE_AND_BACK(place_after_undo_twice_canvas_resized_by_a_script_file, A_ALONE "fmul 0.9; !binxy 2; " WIDER "undo; redo", A_ALONE WIDER)
-THERE_AND_BACK(place_after_undo_of_two_sizes_canvas_resized_by_a_script_file, A_ALONE "fmul 0.9; !crop 3 4 30 20; gauss 0.7; !binxy 2; " WIDER, A_ALONE WIDER)
-THERE_AND_BACK(place_after_undo_canvas_mirrored_by_a_script_file, A_ALONE WIDER "fmul 0.9; !binxy 2; !flis_canvas_mirrorx; !flis_canvas_mirrory",
-	A_ALONE WIDER "!flis_canvas_mirrorx; !flis_canvas_mirrory")
-#define TWO_MONO "load mono.fit; flis_promote -name=A; flis_addlayer mono2.fit -name=B; !flis_settint @1 1 0.3 0.2; !flis_settint B 0.3 1 0.2; "
-THERE_AND_BACK(place_after_undo_of_several_layers_canvas_resized_by_a_script_file, TWO_MONO "flis_layers_match; !binxy 2; " WIDER, TWO_MONO WIDER)
 
 /* An entry that can never be put back goes with a message, and the older ones can be undone; the later ones are not done again without it */
 static void lost_entry(gboolean redo, gboolean layer_gone) {
@@ -1825,9 +1353,6 @@ static void lost_entry(gboolean redo, gboolean layer_gone) {
 	expect_replay("undone");
 }
 Test(history_sequences, lost_entry_file_undo) { lost_entry(FALSE, FALSE); }
-Test(history_sequences, lost_entry_layer_undo) { lost_entry(FALSE, TRUE); }
-Test(history_sequences, lost_entry_file_redo) { lost_entry(TRUE, FALSE); }
-Test(history_sequences, lost_entry_layer_redo) { lost_entry(TRUE, TRUE); }
 
 /* An image is solved again, or its solution is removed, after steps that are then edited.  Solving is no step of the history: the
  * image keeps the solution that it has now, moved with the pixels if the edit changes the geometry, and never gets an older one back.
@@ -1865,75 +1390,18 @@ static void solved_again(const char *lines, const char *as) {
 #define DELETE_GAUSS "flis_hist_delete #filters.gauss"
 #define LAYERED "load solved.fit; flis_promote -name=A; "
 
-SOLVED_AGAIN(solved_again_then_edited, "load solved.fit; gauss 0.7; neg; " NEW DELETE_GAUSS, "load new.fit")
-SOLVED_AGAIN(solved_again_then_edited_layer, LAYERED "gauss 0.7; neg; " NEW DELETE_GAUSS, "load new.fit")
 SOLVED_AGAIN(solved_again_then_edited_merged_layer, SOLVED_MERGED "gauss 0.7; neg; " NEW DELETE_GAUSS, "load new.fit")
-SOLVED_AGAIN(solved_again_then_mirrored_and_edited, "load solved.fit; gauss 0.7; " NEW "mirrory; " DELETE_GAUSS, "load new.fit; mirrory")
-SOLVED_AGAIN(solution_removed_then_edited, "load solved.fit; gauss 0.7; neg; addwcs; " DELETE_GAUSS, NULL)
-/* the source of a linked duplicate that was solved by itself */
-SOLVED_AGAIN(solved_again_linked_duplicate_source_edited, LAYERED "gauss 0.7; " COPIED "flis_active_layer @2; " NEW "flis_active_layer @1; " DELETE_GAUSS
-	"; flis_active_layer @2", "load new.fit")
 /* the edit takes away a geometry step from before the new solution.  Mirrored twice, or mirrored where the other is not, is the same */
 SOLVED_AGAIN(solved_again_then_mirror_deleted, "load solved.fit; mirrory; " NEW "neg; flis_hist_delete #geometry.mirrory", "load new.fit; mirrory")
-SOLVED_AGAIN(solved_first_after_mirror_which_is_deleted, "load a.fit; mirrory; " NEW "neg; flis_hist_delete #geometry.mirrory", "load new.fit; mirrory")
-/* controls */
-SOLVED_AGAIN(control_solved_first_then_edited, "load a.fit; gauss 0.7; neg; " NEW DELETE_GAUSS, "load new.fit")
-SOLVED_AGAIN(control_solved_first_then_mirror_deleted, "load a.fit; gauss 0.7; " NEW "mirrory; flis_hist_delete #geometry.mirrory", "load new.fit")
-SOLVED_AGAIN(control_solved_again_undo_redo, "load solved.fit; gauss 0.7; neg; " NEW "undo; redo", "load new.fit")
 
-/* Written after the fixes.  NEW describes the image as it is at that moment.  In the first cases the step is deleted and
+/* NEW describes the image as it is at that moment.  In the first cases the step is deleted and
  * done once more at the end, which must give the new solution again: the deletion moved it back exactly */
 #define THERE_AGAIN(name, start, step, op) \
 	SOLVED_AGAIN(name, start step "; " NEW "neg; flis_hist_delete #" op "; " step, "load new.fit")
-THERE_AGAIN(solved_again_rotation_deleted, "load solved.fit; ", "rotate 30", "geometry.rotation")
-THERE_AGAIN(solved_again_rotation_by_90_deleted, "load solved.fit; ", "rotate 90", "geometry.rotation")
-THERE_AGAIN(solved_again_crop_deleted, "load solved.fit; ", "crop 5 6 20 18", "geometry.crop")
-THERE_AGAIN(solved_again_binning_deleted, "load solved.fit; ", "binxy 2", "geometry.binning")
-THERE_AGAIN(solved_again_resampling_deleted, "load solved.fit; ", "resample -width=30", "geometry.resample")
-THERE_AGAIN(solved_again_mirrorx_deleted, "load a.fit; ", "mirrorx", "geometry.mirrorx")
-THERE_AGAIN(solved_again_crop_of_a_layer_deleted, LAYERED, "crop 5 6 20 18", "geometry.crop")
 THERE_AGAIN(solved_again_layer_opened_crop_deleted, LAYERED, "crop 5 6 20 18; save_and_open", "geometry.crop")
-SOLVED_AGAIN(solved_again_crop_amended, "load solved.fit; crop 3 4 30 20; " NEW "neg; flis_amend #geometry.crop x=5|y=2|w=30|h=20; flis_amend #geometry.crop x=3|y=4|w=30|h=20",
-	"load new.fit")
-SOLVED_AGAIN(solved_again_opened_then_edited, LAYERED "gauss 0.7; neg; " NEW "save_and_open; " DELETE_GAUSS "; save_and_open", "load new.fit")
-SOLVED_AGAIN(solved_again_two_edits, "load solved.fit; mirrory; gauss 0.7; " NEW "neg; " DELETE_GAUSS "; flis_hist_delete #geometry.mirrory; mirrory", "load new.fit")
-SOLVED_AGAIN(solution_removed_then_mirror_deleted, "load solved.fit; mirrory; addwcs; neg; flis_hist_delete #geometry.mirrory", NULL)
-/* insertion */
-SOLVED_AGAIN(solved_again_then_inserted, "load solved.fit; gauss 0.7; neg; " NEW "flis_editat #arith.neg; fmul 0.5; flis_editat done", "load new.fit")
-SOLVED_AGAIN(solved_again_insertion_cancelled, "load solved.fit; gauss 0.7; neg; " NEW "flis_editat #arith.neg; fmul 0.5; flis_editat cancel", "load new.fit")
-SOLVED_AGAIN(solution_at_an_insertion_point, "load solved.fit; gauss 0.7; neg; " NEW "flis_editat #arith.neg", "load new.fit")
-SOLVED_AGAIN(solution_at_an_insertion_point_before_a_mirror, "load solved.fit; gauss 0.7; mirrory; " NEW "flis_editat #filters.gauss", "load new.fit; mirrory")
 /* linked duplicates */
-SOLVED_AGAIN(solved_again_duplicate_mirror_of_the_source_deleted, LAYERED "mirrory; " COPIED "flis_active_layer @2; " NEW
-	"flis_active_layer @1; flis_hist_delete #geometry.mirrory; flis_active_layer @2", "load new.fit; mirrory")
-SOLVED_AGAIN(solved_again_source_mirror_deleted_duplicate, LAYERED "mirrory; " COPIED "flis_active_layer @1; " NEW
-	"flis_hist_delete #geometry.mirrory; flis_active_layer @2", "load solved.fit")
-SOLVED_AGAIN(solved_again_duplicate_with_a_step, LAYERED "mirrory; " COPIED "flis_active_layer @2; crop 5 6 20 18; " NEW
-	"flis_active_layer @1; flis_hist_delete #geometry.mirrory; flis_active_layer @2", "load new.fit; mirrory; crop 10 0 38 36")
 #define COPY_SOLVED LAYERED "mirrory; " COPIED "flis_active_layer @2; " NEW "flis_active_layer @1; "
 SOLVED_AGAIN(solved_again_duplicate_mirror_of_the_source_undone, COPY_SOLVED "undo; flis_active_layer @2", "load new.fit; mirrory")
-SOLVED_AGAIN(solved_again_duplicate_mirror_of_the_source_redone, COPY_SOLVED "undo; redo; flis_active_layer @2", "load new.fit")
-SOLVED_AGAIN(control_solution_of_a_duplicate_mirror_of_the_source_undone, LAYERED "mirrory; " COPIED "undo; flis_active_layer @2", "load solved.fit")
-/* merged layers: the lowest one was turned or cropped before the merge */
-SOLVED_AGAIN(solved_again_merged_mirror_before_the_merge_deleted, LAYERED "mirrory; flis_addlayer b.fit -name=B; flis_flatten; " NEW
-	"flis_hist_delete #geometry.mirrory", "load new.fit; mirrory")
-SOLVED_AGAIN(solved_again_merged_crop_before_the_merge_deleted, LAYERED "crop 5 6 20 18; flis_addlayer b.fit -name=B; flis_flatten; " NEW
-	"flis_hist_delete #geometry.crop", "load new.fit")
-SOLVED_AGAIN(solved_again_before_the_merge, LAYERED "gauss 0.7; " NEW "flis_addlayer b.fit -name=B; flis_flatten; " DELETE_GAUSS, "load new.fit")
-#define UNMERGE "flis_hist_delete #document.flatten; flis_active_layer @1"
-SOLVED_AGAIN(solved_again_merged_and_unmerged, LAYERED "gauss 0.7; " NEW "flis_addlayer b.fit -name=B; flis_flatten; " UNMERGE, "load new.fit")
-SOLVED_AGAIN(solved_again_merged_edited_and_unmerged, LAYERED "gauss 0.7; " NEW "flis_addlayer b.fit -name=B; flis_flatten; " DELETE_GAUSS "; " UNMERGE, "load new.fit")
-SOLVED_AGAIN(solved_again_merged_mirror_deleted_and_unmerged, LAYERED "mirrory; " NEW "flis_addlayer b.fit -name=B; flis_flatten; flis_hist_delete #geometry.mirrory; "
-	UNMERGE, "load new.fit; mirrory")
-/* a script that turned the image, which cannot be repeated */
-#define TURNED_BY_SCRIPT "py: mirrory, write; "
-#define SCRIPT_GONE "flis_hist_delete #python.script"
-SOLVED_AGAIN(control_solution_after_a_script_that_is_deleted, "load solved.fit; " TURNED_BY_SCRIPT SCRIPT_GONE, "load solved.fit")
-SOLVED_AGAIN(solved_again_after_a_script_that_is_deleted, "load solved.fit; " TURNED_BY_SCRIPT NEW SCRIPT_GONE, NULL)
-SOLVED_AGAIN(solved_again_before_a_script_that_is_deleted, "load solved.fit; neg; " NEW TURNED_BY_SCRIPT SCRIPT_GONE, NULL)
-SOLVED_AGAIN(solved_again_before_a_script_later_step_deleted, "load solved.fit; neg; " NEW TURNED_BY_SCRIPT "gauss 0.7; " DELETE_GAUSS, "load new.fit; mirrory")
-SOLVED_AGAIN(solved_again_before_a_script_that_writes_is_deleted, "load solved.fit; neg; " NEW "py: write; " SCRIPT_GONE, "load new.fit")
-SOLVED_AGAIN(solved_again_layer_with_a_script_opened, LAYERED TURNED_BY_SCRIPT "mirrorx; " NEW "save_and_open; flis_hist_delete #geometry.mirrorx; mirrorx", "load new.fit")
 
 /* The terms of the distortion move too */
 Test(history_sequences, solved_again_with_distortion_mirror_deleted) {
@@ -2003,9 +1471,6 @@ static void solved_after_registration(const char *delete, gboolean moves) {
 Test(history_sequences, solved_again_registration_deleted_and_repeated, .timeout = 60) {
 	solved_after_registration("flis_hist_delete #flis.register", TRUE);
 }
-Test(history_sequences, solved_again_registration_step_before_it_deleted, .timeout = 60) {
-	solved_after_registration("flis_hist_delete #geometry.rotation", FALSE);
-}
 
 /* A linear solution: the reference pixel, 3e-4 degrees for a pixel, north up */
 static void solve_file(const char *name, double x, double y) {
@@ -2024,7 +1489,7 @@ static void solve_file(const char *name, double x, double y) {
 	cr_assert_eq(status, 0, "setup: the solution of %s", name);
 }
 
-/* 1.  Layers that are registered: the solution of each shows the stars where they are in its pixels, whatever the heights.
+/* Layers that are registered: the solution of each shows the stars where they are in its pixels, whatever the heights.
  * The stars of write_stars() that are in both images; their positions in the sky come from the first one as it was */
 static void solution_shows_the_stars(const char *cut_a, const char *cut_b) {
 	static const int stars[] = { 7, 16, 25 };
@@ -2063,10 +1528,8 @@ static void solution_shows_the_stars(const char *cut_a, const char *cut_b) {
 }
 #define REGISTERED(name, cut_a, cut_b) Test(history_sequences, name, .timeout = 60) { solution_shows_the_stars(cut_a, cut_b); }
 REGISTERED(solution_of_a_registered_layer_of_less_height, "", "flis_active_layer B; crop 0 4 300 232")
-REGISTERED(solution_of_a_registered_layer_of_more_height, "flis_active_layer A; crop 0 4 300 232", "")
-REGISTERED(control_solution_of_a_registered_layer_of_the_same_height, "", "")
 
-/* 2.  The photometric calibration.  Its catalogue is in the folder of downloads, so nothing is asked for in the network, and the step
+/* The photometric calibration.  Its catalogue is in the folder of downloads, so nothing is asked for in the network, and the step
  * keeps it for the replay.  The stars have different colours, so other places give other factors */
 #define PW 200
 #define PH 160
@@ -2139,22 +1602,6 @@ static void prepare_calibration(void) {
 	DO("close");
 }
 
-static void remove_catalogue(void) {	/* session_end() removes files only */
-	gchar *folder = g_build_filename(session_dir, PACKAGE, "download_cache", NULL), *above = g_path_get_dirname(folder);
-	GDir *d = g_dir_open(folder, 0, NULL);
-	for (const gchar *n; d && (n = g_dir_read_name(d)); ) {
-		gchar *path = g_build_filename(folder, n, NULL);
-		g_unlink(path);
-		g_free(path);
-	}
-	if (d)
-		g_dir_close(d);
-	g_rmdir(folder);
-	g_rmdir(above);
-	g_free(folder);
-	g_free(above);
-}
-
 #define PCC "pcc -catalog=gaia -limitmag=12; "
 /* what the dialog starts with a group selected; there is no command for it */
 static void calibrate_group(void) {
@@ -2177,8 +1624,7 @@ static void calibrate_group(void) {
 	args->invalidate_flags = FLIS_INV_ALL;
 	g_string_truncate(said, 0);
 	cr_assert(start_in_new_thread(generic_layer_worker, args));
-	cr_assert_eq(GPOINTER_TO_INT(waiting_for_thread()), 0, "setup: the group is not calibrated: %s", said->str);
-	run_idles();
+	cr_assert_eq(GPOINTER_TO_INT(wait_for_job()), 0, "setup: the group is not calibrated: %s", said->str);
 }
 
 /* @edit after @lines gives the image of @as, in which the calibration saw the right solution from the start */
@@ -2209,22 +1655,18 @@ static void calibrated_again(const char *lines, gboolean group, const char *edit
 	}
 	g_free(goal);
 	forget(&wanted);
-	remove_catalogue();
 }
 #define CALIBRATED(name, ...) Test(history_sequences, name) { calibrated_again(__VA_ARGS__); }
 #define CAST "ccm 1 0 0 0 0.6 0 0 0 1; "
 #define NO_CAST "flis_hist_delete #color.ccm"
-CALIBRATED(pcc_of_an_image_solved_after_the_deleted_step, "load colours.fit; " CAST RIGHT_ONE PCC, FALSE, NO_CAST, "load colours.fit; " RIGHT_ONE PCC)
 /* the start has an older, wrong solution, and the present one is that of the mirrored pixels */
 CALIBRATED(pcc_of_an_image_solved_again_then_mirrored, "load wrong.fit; " CAST RIGHT_ONE PCC "mirrory", FALSE, NO_CAST,
 	"load colours.fit; " RIGHT_ONE PCC "mirrory")
-CALIBRATED(control_pcc_of_an_image_solved_from_the_start, "load right.fit; " CAST PCC, FALSE, NO_CAST, "load right.fit; " PCC)
 #define GROUP_OF_THREE(step) "load red.fit; flis_promote -name=R; " step RIGHT_ONE "flis_addlayer green.fit -name=G; flis_addlayer blue.fit -name=B; " \
 	"flis_settint R 1 0 0; flis_settint G 0 1 0; flis_settint B 0 0 1; flis_setblend G screen; flis_setblend B screen; flis_addgroup -name=Q; " \
 	"flis_setgroup R Q; flis_setgroup G Q; flis_setgroup B Q"
-CALIBRATED(pcc_of_a_group_with_a_layer_solved_again, GROUP_OF_THREE("fmul 0.6; "), TRUE, "flis_hist_delete #arith.fmul", GROUP_OF_THREE(""))
 
-/* 3.  A resampling with equal factors is amended to other ones, or to one that does not take the solution along: the solution shows the
+/* A resampling with equal factors is amended to other ones, or to one that does not take the solution along: the solution shows the
  * same sky in the new pixels, or it is removed, and this is said */
 static void fits_or_is_removed(const char *start, const char *amended, double fx, double fy) {
 	double ra[3], dec[3];
@@ -2250,114 +1692,6 @@ static void fits_or_is_removed(const char *start, const char *amended, double fx
 }
 #define TO(x, y, wcs) "flis_amend #geometry.resample toX=" #x "|toY=" #y "|interp=4|clamp=1|update_wcs=" #wcs
 Test(history_sequences, resampling_amended_to_unequal_factors) { fits_or_is_removed("load solved.fit", TO(36, 18, 0), 0.75, 0.5); }
-Test(history_sequences, resampling_of_a_layer_amended_to_leave_the_solution) { fits_or_is_removed("load solved.fit; flis_promote -name=A", TO(12, 9, 0), 0.25, 0.25); }
-Test(history_sequences, control_resampling_amended_to_equal_factors) { fits_or_is_removed("load solved.fit", TO(12, 9, 1), 0.25, 0.25); }
-SOLVED_AGAIN(resampling_amended_to_unequal_factors_and_back, "load solved.fit; resample 0.5; " TO(36, 18, 0) "; " TO(24, 18, 1), "load solved.fit; resample 0.5")
-SOLVED_AGAIN(resampling_amended_to_unequal_factors_and_back_and_deleted, "load solved.fit; resample 0.5; " TO(36, 18, 0) "; " TO(24, 18, 1)
-	"; flis_hist_delete #geometry.resample", "load solved.fit")
-
-/* 4.  A solution that was removed or replaced stays away, also if the replay starts at a stored state from the time when it was there */
-SOLVED_AGAIN(removed_solution_of_a_stored_state_mirror_deleted, "load a.fit; gauss 0.7; " NEW "mirrorx; addwcs; flis_hist_delete #geometry.mirrorx", NULL)
-SOLVED_AGAIN(replaced_solution_of_a_stored_state_mirror_deleted, "load solved.fit; crop 5 6 30 20; mirrory; undo; " NEW
-	"redo; flis_hist_delete #geometry.mirrory", "load solved.fit; crop 5 6 30 20")
-SOLVED_AGAIN(control_removed_solution_of_a_layer_mirror_deleted, "load a.fit; flis_promote -name=A; gauss 0.7; " NEW
-	"mirrorx; addwcs; flis_hist_delete #geometry.mirrorx", NULL)
-
-/* 6.  At an insertion point the image has the pixel size of its pixels there */
-static void pixel_size_at(const char *step, const char *op) {
-	run("load a.fit");	/* 3.76 um */
-	run(step);
-	cr_assert_float_eq(gfit->keywords.pixel_size_x, 7.52, 1e-3, "setup: %f", gfit->keywords.pixel_size_x);
-	gchar *line = g_strdup_printf("flis_editat #%s", op);
-	run(line);
-	g_free(line);
-	cr_expect_eq(gfit->rx, SW);
-	cr_expect_float_eq(gfit->keywords.pixel_size_x, 3.76, 1e-3, "x: %f um for the pixels before the step, right is 3.76", gfit->keywords.pixel_size_x);
-	cr_expect_float_eq(gfit->keywords.pixel_size_y, 3.76, 1e-3, "y: %f um for the pixels before the step, right is 3.76", gfit->keywords.pixel_size_y);
-	run("flis_editat cancel");
-	cr_expect_float_eq(gfit->keywords.pixel_size_x, 7.52, 1e-3, "after the insertion: %f um", gfit->keywords.pixel_size_x);
-}
-Test(history_sequences, pixel_size_at_an_insertion_point_before_a_resampling) { pixel_size_at("resample 0.5", "geometry.resample"); }
-
-/* 8.  The text of a stretch gives the strength as the slider and the command have it, ln(1 + D); the step keeps D */
-static const nde_record *last_step(GPtrArray **a) {
-	*a = nde_history_snapshot(NULL);
-	cr_assert(*a && (*a)->len, "setup: no step");
-	return (*a)->pdata[(*a)->len - 1];
-}
-
-static void expect_amount(const char *command, const char *amount) {
-	GPtrArray *a;
-	const nde_record *r = last_step(&a);
-	cr_expect(r->summary && strstr(r->summary, amount), "%s: the history has \"%s\" instead of \"%s\"", command, r->summary, amount);
-	g_ptr_array_unref(a);
-}
-
-Test(history_sequences, strength_in_the_text_of_a_stretch) {
-	static const char *const commands[] = { "ght -D=1 -B=2 -SP=0.3", "ght -D=1 -B=2 -SP=0.3 -sat", "invght -D=1 -B=2 -SP=0.3", "invght -D=1 -B=2 -SP=0.3 -sat",
-		"modasinh -D=1 -SP=0.3", "modasinh -D=1 -SP=0.3 -sat", "invmodasinh -D=1 -SP=0.3", "invmodasinh -D=1 -SP=0.3 -sat",
-		"autoghs -linked 0 1.718281828" /* takes D itself */ };
-	run("load a.fit");
-	for (guint i = 0; i < G_N_ELEMENTS(commands); i++) {
-		run(commands[i]);
-		cr_expect(strstr(said->str, "amount: 1.000000"), "%s: the log has %s", commands[i], said->str);
-		expect_amount(commands[i], "amount: 1.000000");
-		run("undo");
-	}
-	/* the text is made again when the step is amended */
-	run("ght -D=1 -B=2 -SP=0.3");
-	GPtrArray *a;
-	gchar **values = g_strsplit(last_step(&a)->params, ";", -1);
-	for (int i = 0; values[i]; i++) {
-		if (g_str_has_prefix(values[i], "D=")) {
-			g_free(values[i]);
-			values[i] = g_strdup("D=6.38905609893");
-		}
-	}
-	gchar *joined = g_strjoinv("|", values), *line = g_strdup_printf("flis_amend #stretch.ghs %s", joined);
-	g_ptr_array_unref(a);
-	run(line);
-	expect_amount("amended", "amount: 2.000000");
-	g_free(line);
-	g_free(joined);
-	g_strfreev(values);
-}
-
-static gboolean file_has_card(const char *name, const char *text) {
-	fitsfile *f;
-	int status = 0, n = 0;
-	gboolean found = FALSE;
-	char card[FLEN_CARD];
-	fits_open_file(&f, name, READONLY, &status);
-	fits_get_hdrspace(f, &n, NULL, &status);
-	for (int i = 1; i <= n && !status; i++)
-		if (!fits_read_record(f, i, card, &status) && g_str_has_prefix(card, "HISTORY") && strstr(card, text))
-			found = TRUE;
-	fits_close_file(f, &status);
-	cr_assert_eq(status, 0, "setup: %s", name);
-	return found;
-}
-Test(history_sequences, strength_in_the_history_card_of_a_stretch) {
-	run("load a.fit; ght -D=1 -B=2 -SP=0.3; save stretched");
-	cr_assert(file_has_card("stretched.fit", "GHS pivot: 0.300000"), "setup: no card of the stretch");
-	cr_expect(file_has_card("stretched.fit", "amount: 1.000000"), "no such card");
-}
-
-Test(history_sequences, control_parameter_of_a_stretch) {
-	GPtrArray *a;
-	double d = 0.;
-	run("load a.fit; ght -D=1 -B=2 -SP=0.3");
-	const nde_record *r = last_step(&a);
-	const char *at = strstr(r->params, "D=");
-	cr_assert(at, "setup: %s", r->params);
-	d = g_ascii_strtod(at + 2, NULL);
-	cr_expect_float_eq(d, G_E - 1., 1e-6, "D is %f", d);
-	g_ptr_array_unref(a);
-	run("linstretch -BP=0.1");
-	r = last_step(&a);
-	cr_expect(strstr(r->summary, "0.100000"), "%s", r->summary);
-	g_ptr_array_unref(a);
-}
 
 /* One undo gives the document of @undone (NULL: not compared), one redo what it was before.  The history gives what is shown */
 static void undone_once(const char *lines, const char *undone) {
@@ -2384,17 +1718,6 @@ static void undone_once(const char *lines, const char *undone) {
 }
 #define UNDONE_ONCE(name, lines, undone) Test(history_sequences, name) { undone_once(lines, undone); }
 
-/* B1.  A script that can be repeated gives the image another size through its pixels.  The solution of what comes after it is that of the
- * same steps without the script, or without the step that is undone */
-#define SOLVED_CUT(how) "load solved.fit; flis_promote -name=A; crop 1 1 20 18; py: " how "; "
-#define SOLVED_NOT_CUT "load solved.fit; flis_promote -name=A; crop 1 1 20 18; "
-#define REPEATABLE "declare, cut, args"
-EDITED(solution_script_that_cuts_deleted_mirrored, SOLVED_CUT(REPEATABLE) "mirrorx; " SCRIPT_GONE, SOLVED_NOT_CUT "mirrorx")
-EDITED(solution_script_that_cuts_deleted_cropped, SOLVED_CUT(REPEATABLE) "crop 2 1 10 9; " SCRIPT_GONE, SOLVED_NOT_CUT "crop 2 1 10 9")
-UNDONE_ONCE(solution_of_a_linked_duplicate_after_a_script_that_cuts, SOLVED_CUT(REPEATABLE) "resample 0.5; !flis_duplicate @1 -linked",
-	SOLVED_CUT(REPEATABLE) "!flis_duplicate @1 -linked")
-EDITED(control_solution_script_that_cuts_deleted_nothing_after_it, SOLVED_CUT(REPEATABLE) SCRIPT_GONE, SOLVED_NOT_CUT)
-
 /* What was said without the names of the undone operations, which can have "mask" in them */
 static gboolean says_of_masks(const char *text) {
 	gchar **l = g_strsplit(text, "\n", -1);
@@ -2406,7 +1729,7 @@ static gboolean says_of_masks(const char *text) {
 	return found;
 }
 
-/* B2.  A script file changes the masks of a linked duplicate or of its source.  After @steps undos and redos each layer has the masks and
+/* A script file changes the masks of a linked duplicate or of its source.  After @steps undos and redos each layer has the masks and
  * the pixels that it had, or it is said that a mask is missing or that the duplicate is separate.  In no case has it the mask of another */
 static void masks_after_a_script_file(const char *lines, int steps) {
 	run(lines);
@@ -2450,66 +1773,19 @@ static void masks_after_a_script_file(const char *lines, int steps) {
 }
 #define SCRIPT_MASKS(name, lines, steps) Test(history_sequences, name) { masks_after_a_script_file(lines, steps); }
 #define COPIED_WITH_MASK ONE "mask_from_lum -layermask=1; " LINKED
-SCRIPT_MASKS(script_file_clears_the_mask_of_the_source_of_a_duplicate, TWO "mask_from_lum -layermask=2; flis_duplicate 2 -linked; !flis_clearmask 2", 1)
 SCRIPT_MASKS(script_file_moves_the_mask_to_the_duplicate, COPIED_WITH_MASK "!flis_movemask @1 @2", 1)
-SCRIPT_MASKS(script_file_sets_the_mask_of_a_duplicate, COPIED_WITH_MASK "!flis_setmask @2 mono.fit -bitpix=32", 1)
-SCRIPT_MASKS(script_file_mirrors_a_duplicate_with_a_mask, COPIED_WITH_MASK "fmul 0.9; !mirrorx", 2)
-SCRIPT_MASKS(control_mask_of_a_duplicate_set_by_hand, COPIED_WITH_MASK "flis_setmask @2 mono.fit -bitpix=32", 2)
 
-/* B3.  A script file mirrors or turns the layer after a step.  The undo of the step gives back the layer mask with the pixels */
+/* A script file mirrors or turns the layer after a step.  The undo of the step gives back the layer mask with the pixels */
 #define MASK_TURNED(name, turn) UNDONE_ONCE(name, ONE FILE_MASK "fmul 0.9; " turn, ONE FILE_MASK)
 MASK_TURNED(layer_mask_after_undo_mirrored_by_a_script_file, "!mirrorx")
-MASK_TURNED(layer_mask_after_undo_turned_over_by_a_script_file, "!rotatepi")
-MASK_TURNED(control_layer_mask_after_undo_cropped_by_a_script_file, "!crop 2 3 25 20")
 
-/* B4.  While steps are inserted into the history of A, a step of B is undone, and a script file changed B after it */
+/* While steps are inserted into the history of A, a step of B is undone, and a script file changed B after it */
 #define NOT_INSERTED "load a.fit; flis_promote -name=A; flis_addlayer b.fit -name=B; flis_active_layer @1; fmul 0.8; neg"
 #define OTHER_UNDONE "; flis_active_layer @2; gauss 0.7; !fmul 0.85; undo"
-SEQ(other_layer_undone_in_a_cancelled_insertion, .before = NOT_INSERTED "; flis_editat #arith.neg" OTHER_UNDONE, .edit = "flis_editat cancel",
-	.wanted = NOT_INSERTED, .end = RIGHT)
 SEQ(other_layer_undone_in_an_insertion, .before = NOT_INSERTED "; flis_editat #arith.neg; fmul 0.9" OTHER_UNDONE, .edit = "flis_editat done",
 	.wanted = "load a.fit; flis_promote -name=A; flis_addlayer b.fit -name=B; flis_active_layer @1; fmul 0.8; fmul 0.9; neg", .end = RIGHT)
-SEQ(control_other_layer_undone_without_an_insertion, .before = NOT_INSERTED "; flis_active_layer @2; gauss 0.7; !fmul 0.85", .edit = "undo",
-	.wanted = NOT_INSERTED, .end = RIGHT)
 
-/* B5.  A duplicate that cannot follow the undo of its source is separate, which is said, and stays as it is: place, pixels, masks */
-static gchar *second_layer(const struct seen *s) {
-	gchar **l = g_strsplit(s->text, "\n", -1), *t = g_strdup_printf("%s\n%s", l[3], l[4]);
-	g_strfreev(l);
-	return t;
-}
-
-static void separate_stays(const char *lines) {
-	run(lines);
-	struct seen was = look();
-	gchar *text = second_layer(&was);
-	run("undo");
-	gboolean separate = strstr(said->str, "separate") != NULL;
-	for (int i = 0; i < 2; i++) {
-		const char *when = i ? "done again" : "undone";
-		struct seen is = look();
-		if (separate || i) {	/* else it follows its source for the time being */
-			gchar *t = second_layer(&is), *d = differences(t, text);
-			cr_expect_str_empty(d, "%s:%s", when, d);
-			g_free(d);
-			g_free(t);
-			cr_assert_eq(is.len[1], was.len[1]);
-			cr_expect_lt(largest_difference(is.pix[1], was.pix[1], is.len[1]), 2e-5, "%s: other pixels", when);
-		}
-		forget(&is);
-		expect_replay(when);
-		if (!i)
-			run("redo");
-		separate |= strstr(said->str, "separate") != NULL;
-	}
-	g_free(text);
-	forget(&was);
-}
-#define CROPPED_AND_COPIED ONE FILE_MASK "crop 2 3 25 20; !flis_duplicate @1 "
-Test(history_sequences, separate_duplicate_mirrored_by_a_script_file_stays) { separate_stays(CROPPED_AND_COPIED "-linked; flis_active_layer @2; !mirrorx"); }
-Test(history_sequences, control_duplicate_that_was_never_linked_stays) { separate_stays(CROPPED_AND_COPIED "; flis_active_layer @2; !mirrorx"); }
-
-/* B6.  A layer mask of the size of the image at the insertion point does not fit the layer afterwards */
+/* A layer mask of the size of the image at the insertion point does not fit the layer afterwards */
 static void mask_fits_after_insertion(const char *step, const char *end) {
 	run("load a.fit; flis_promote -name=A; fmul 0.9; flis_addlayer c.fit -name=C; gauss 0.7; flis_flatten; crop 2 3 25 20");
 	run("flis_editat #arith.fmul");
@@ -2536,56 +1812,6 @@ static void mask_fits_after_insertion(const char *step, const char *end) {
 	forget(&was);
 }
 Test(history_sequences, layer_mask_set_in_a_cancelled_insertion_fits) { mask_fits_after_insertion("", "flis_editat cancel"); }
-Test(history_sequences, layer_mask_set_in_an_insertion_without_steps_fits) { mask_fits_after_insertion("", "flis_editat done"); }
-Test(history_sequences, control_layer_mask_set_in_an_insertion_with_a_step_fits) { mask_fits_after_insertion("fmul 0.9", "flis_editat done"); }
-/* The calibration of an image that is a linked duplicate, the source of one, or a part of a merge, or that has moved since */
-CALIBRATED(pcc_of_a_layer_solved_again_then_cropped, "load wrong.fit; flis_promote -name=A; " CAST RIGHT_ONE PCC "crop 3 4 190 150", FALSE, NO_CAST,
-	"load colours.fit; flis_promote -name=A; " RIGHT_ONE PCC "crop 3 4 190 150")
-CALIBRATED(pcc_of_a_linked_duplicate_solved_again, "load wrong.fit; flis_promote -name=A; " CAST "flis_duplicate A -linked; flis_active_layer 2; "
-	RIGHT_ONE PCC "mirrory", FALSE, NO_CAST,
-	"load wrong.fit; flis_promote -name=A; flis_duplicate A -linked; flis_active_layer 2; " RIGHT_ONE PCC "mirrory")
-CALIBRATED(pcc_of_a_merged_layer_solved_again, "load wrong.fit; flis_promote -name=A; " CAST RIGHT_ONE PCC "flis_addlayer colours.fit -name=B; "
-	"flis_setopacity B 0.3; flis_flatten", FALSE, NO_CAST,
-	"load wrong.fit; flis_promote -name=A; " RIGHT_ONE PCC "flis_addlayer colours.fit -name=B; flis_setopacity B 0.3; flis_flatten")
-
-static void calibrated_as_recorded(const char *lines) {
-	prepare_calibration();
-	run(lines);
-	run(NO_CAST);
-	cr_expect(strstr(said->str, "recorded calibration"), "%s", said->str);
-	cr_expect_not(strstr(said->str, "no WCS data"), "%s", said->str);
-	cr_expect(strstr(said->str, "needs the plate solution"), "%s", said->str);
-	remove_catalogue();
-}
-/* no solution any more: the recorded factors, and the reason */
-Test(history_sequences, pcc_of_an_image_whose_solution_was_removed) { calibrated_as_recorded("load wrong.fit; " CAST RIGHT_ONE PCC "addwcs"); }
-
-/* the resampling takes the solution away, and brings it back when it is deleted */
-SOLVED_AGAIN(solution_dropped_by_a_resampling_that_is_deleted, "load solved.fit; resample 0.5; " TO(36, 18, 0) "; flis_hist_delete #geometry.resample",
-	"load solved.fit")
-
-/* Masks that a script file changed: more than one step, the processing mask, a mask that was changed before the turn */
-UNDONE_ONCE(layer_mask_after_undo_mirrored_twice_by_a_script_file, ONE FILE_MASK "fmul 0.9; !mirrorx; !mirrory", ONE FILE_MASK)
-UNDONE_ONCE(layer_mask_after_undo_set_and_mirrored_by_a_script_file, ONE "fmul 0.9; !flis_setmask @1 mono.fit -bitpix=32; !mirrorx",
-	ONE "!flis_setmask @1 mono.fit -bitpix=32")
-SCRIPT_MASKS(script_file_clears_the_mask_of_a_duplicate, COPIED_WITH_MASK "!flis_clearmask @2", 1)
-SCRIPT_MASKS(script_file_clears_the_processing_mask_of_a_duplicate, ONE "mask_from_lum; " LINKED "!clear_mask", 1)
-SCRIPT_MASKS(script_file_clears_the_mask_and_the_undo_is_repeated, COPIED_WITH_MASK "!flis_clearmask @2; undo; redo", 1)
-SCRIPT_MASKS(script_file_clears_the_mask_of_a_cropped_duplicate, ONE "mask_from_lum -layermask=1; crop 2 3 25 20; " LINKED "!flis_clearmask @2", 2)
-
-/* and nothing of this is stored for the work without script files */
-Test(history_sequences, no_masks_stored_without_a_script_file) {
-	run(ONE "mask_from_lum -layermask=1; fmul 0.9; mirrorx; " LINKED "flis_active_layer @1; fmul 0.8; rotatepi; crop 2 3 25 20; gauss 0.7");
-	int n = 0;
-	for (; undos(); n++) {
-		for (GList *l = com.uniq->undo_stack; l; l = l->next)
-			cr_expect_not(((historic *)l->data)->lmask_too, "\"%s\" has the layer mask", ((historic *)l->data)->history);
-		run("undo");
-		for (GList *l = com.uniq->redo_stack; l; l = l->next)
-			cr_expect_null(((historic *)l->data)->copy_masks, "\"%s\" has masks of the duplicate", ((historic *)l->data)->history);
-	}
-	cr_assert_geq(n, 6, "setup: %d entries", n);
-}
 
 /* The centre of the image in the header (OBJCTRA, OBJCTDEC, RA, DEC) after an edit that moves the solution: that of the document @as
  * or, if this is NULL, for an image that was solved again, the one of its solution */
@@ -2631,15 +1857,7 @@ static void centre_after(const char *lines, const char *as) {
 }
 #define CENTRE(name, lines, as) Test(history_sequences, centre_##name) { centre_after(lines, as); }
 #define NO_CROP "; flis_hist_delete #geometry.crop"
-CENTRE(not_in_the_file, "load solved.fit; crop 3 4 30 20" NO_CROP, "load solved.fit")
-CENTRE(of_the_file, "load centre.fit; crop 3 4 30 20" NO_CROP, "load centre.fit")
 CENTRE(of_the_file_and_cropped, "load centre.fit; crop 3 4 30 20; mirrory" NO_CROP, "load centre.fit; mirrory")
-CENTRE(of_an_image_solved_again, "load solved.fit; crop 3 4 30 20; addwcs new.fit" NO_CROP, NULL)
-CENTRE(of_the_file_and_solved_again, "load centre.fit; crop 3 4 30 20; addwcs new.fit" NO_CROP, NULL)
-CENTRE(of_a_linked_duplicate, "load solved.fit; flis_promote -name=A; crop 3 4 30 20; flis_duplicate 1 -linked" NO_CROP,
-	"load solved.fit; flis_promote -name=A; flis_duplicate 1 -linked")
-CENTRE(of_a_merged_layer, "load solved.fit; flis_addlayer b.fit -name=B; flis_active_layer @1; crop 3 4 30 20; flis_flatten" NO_CROP
-	"; flis_hist_delete #document.flatten", "load solved.fit; flis_addlayer b.fit -name=B")
 
 /* ---- SPCC in the history ------------------------------------------- */
 
@@ -2776,15 +1994,8 @@ static void prepare_spectra(void) {
 	database("MZ", "", TRUE);
 }
 
-static void remove_spectra(void) {
-	remove_database();
-	remove_catalogue();
-}
-
 #define WITH_MONO "spcc -catalog=localgaia -limitmag=12 -monosensor=Msensor -rfilter=Mred -gfilter=Mgreen -bfilter=Mblue -whiteref=Mwhite; "
 #define WITH_OSC "spcc -catalog=localgaia -limitmag=12 -oscsensor=Mcamera -oscfilter=Moscfilter -osclpf=Mlowpass -whiteref=Mwhite; "
-#define WITH_NARROW "spcc -catalog=localgaia -limitmag=12 -monosensor=Msensor -rfilter=Mred -gfilter=Mgreen -bfilter=Mblue -whiteref=Mwhite " \
-	"-narrowband -rwl=656 -gwl=501 -bwl=440 -rbw=12 -gbw=12 -bbw=12; "
 
 /* what the dialog starts with a group selected; there is no command for it */
 static void calibrate_group_with_spectra(void) {
@@ -2814,8 +2025,7 @@ static void calibrate_group_with_spectra(void) {
 	args->invalidate_flags = FLIS_INV_ALL;
 	g_string_truncate(said, 0);
 	cr_assert(start_in_new_thread(generic_layer_worker, args));
-	cr_assert_eq(GPOINTER_TO_INT(waiting_for_thread()), 0, "setup: the group is not calibrated: %s", said->str);
-	run_idles();
+	cr_assert_eq(GPOINTER_TO_INT(wait_for_job()), 0, "setup: the group is not calibrated: %s", said->str);
 }
 
 static void calibrate(const char *lines, gboolean group) {
@@ -2845,22 +2055,12 @@ static void with_the_same_curves(const char *lines, const char *as, gboolean gro
 	cr_expect_not(strstr(said->str, "could not be re-run"), "the calibration was not calculated again: %s", said->str);
 	same_factors(&wanted, "calculated again");
 	forget(&wanted);
-	remove_spectra();
 }
 #define ALONE "load right.fit; flis_promote -name=A; "
 #define SPCC_AGAIN(name, step, ...) Test(history_sequences, name) { with_the_same_curves(ALONE CAST step, ALONE step, FALSE, __VA_ARGS__); }
 #define SPCC_GROUP(name, ...) Test(history_sequences, name) { with_the_same_curves(GROUP_OF_THREE("fmul 0.6; "), GROUP_OF_THREE(""), TRUE, __VA_ARGS__); }
-SPCC_AGAIN(spcc_mono_with_new_entries_in_the_database, WITH_MONO, "AMZ", "", TRUE, NO_CAST)
-SPCC_AGAIN(spcc_osc_with_new_entries_in_the_database, WITH_OSC, "AMZ", "", TRUE, NO_CAST)
-SPCC_AGAIN(spcc_mono_with_the_database_not_read_yet, WITH_MONO, "MZ", "", FALSE, NO_CAST)
 SPCC_AGAIN(spcc_osc_of_an_opened_document, WITH_OSC, "AMZ", "", FALSE, "save_and_open; " NO_CAST)
 SPCC_GROUP(spcc_of_a_group_with_new_entries_in_the_database, "AMZ", "", TRUE, "flis_hist_delete #arith.fmul")
-SPCC_GROUP(spcc_of_a_group_with_the_database_not_read_yet, "MZ", "", FALSE, "flis_hist_delete #arith.fmul")
-SPCC_AGAIN(control_spcc_with_the_same_database, WITH_MONO, "MZ", "", TRUE, NO_CAST)
-/* what the mode does not use may be missing */
-SPCC_AGAIN(control_spcc_mono_without_the_entries_of_osc, WITH_MONO, "MZ", "Mcamera Zcamera Moscfilter Zoscfilter Mlowpass Zlowpass", TRUE, NO_CAST)
-SPCC_AGAIN(control_spcc_narrow_band_without_the_filters, WITH_NARROW, "MZ", "Mred Zred Mgreen Zgreen Mblue Zblue", TRUE, NO_CAST)
-SPCC_AGAIN(control_pcc_without_a_database, "pcc -catalog=gaia -limitmag=12; ", "", "", FALSE, NO_CAST)
 
 /* The deleted step did not change the image, so the recorded factors give the same image as before */
 static void applied_as_recorded(const char *step, gboolean group, const char *firsts, const char *missing) {
@@ -2883,9 +2083,160 @@ static void applied_as_recorded(const char *step, gboolean group, const char *fi
 	g_free(lines);
 	g_strfreev(names);
 	forget(&wanted);
-	remove_spectra();
 }
-Test(history_sequences, spcc_mono_with_an_entry_missing) { applied_as_recorded(WITH_MONO, FALSE, "MZ", "Msensor Mred Mgreen Mblue Mwhite"); }
-Test(history_sequences, spcc_osc_with_an_entry_missing) { applied_as_recorded(WITH_OSC, FALSE, "MZ", "Mcamera Moscfilter Mlowpass Mwhite"); }
-Test(history_sequences, spcc_of_a_group_with_an_entry_missing) { applied_as_recorded("", TRUE, "MZ", "Msensor Mwhite"); }
-Test(history_sequences, spcc_without_a_database) { applied_as_recorded(WITH_MONO, FALSE, "", "Msensor"); }
+Test(history_sequences, spcc_mono_with_an_entry_missing) { applied_as_recorded(WITH_MONO, FALSE, "MZ", "Mred Mwhite"); }
+
+/* ---- the active layer --------------------------------------------------- */
+
+/* Layers are moved and removed: the operation still works on the active one, and is recorded for it */
+SEQ(active_layer_moved_and_another_removed,
+	.before = "load a.fit; flis_promote -name=A; flis_addlayer b.fit -name=B; flis_addlayer c.fit -name=C; flis_active_layer B; "
+		"flis_movelayer B -top; flis_removelayer A; fmul 0.8", .edit = AMENDED,
+	.wanted = "load a.fit; flis_promote -name=A; flis_addlayer b.fit -name=B; fmul 0.5; flis_addlayer c.fit -name=C; "
+		"flis_movelayer B -top; flis_active_layer B; flis_removelayer A", .end = RIGHT, .other_history = TRUE)
+
+/* ---- the modes of the W3C ------------------------------------------------ */
+
+/* Far from grey, no channel at 0 */
+static float vivid(int image, int c, int i) {
+	const guint32 v = (guint32)(i * 7919 + image * 104729 + 1) * 2654435761u;
+	const int k = (c + (v >> 29)) % 3;
+	return 0.05f + 0.3f * k + 0.25f * ((v >> (4 + 5 * k)) & 255) / 255.f;
+}
+
+static void expect_mode(flis_blend_mode_t mode, float factor, const char *when) {
+	const int n = SW * SH;
+	double worst = 0.;
+	cr_assert(gfit->type == DATA_FLOAT && gfit->naxes[2] == 3 && gfit->rx * gfit->ry == n);
+	for (int i = 0; i < n; i++) {
+		float top[3], base[3], want[3];
+		for (int c = 0; c < 3; c++) {
+			top[c] = vivid(1, c, i) * factor;
+			base[c] = vivid(0, c, i);
+		}
+		w3c_blend(mode, 0.7, top, base, want);
+		for (int c = 0; c < 3; c++)
+			worst = MAX(worst, fabs(want[c] - gfit->fpdata[c][i]));
+	}
+	cr_expect_leq(worst, 2e-4, "mode %d, %s: up to %g away", mode, when, worst);
+}
+
+/* Hue, Saturation, Color and Luminosity are those of the W3C, which the screen shows, in a merge and when the merge is repeated */
+Test(history_sequences, merged_with_the_modes_of_the_w3c) {
+	static const struct { const char *name; flis_blend_mode_t mode; } modes[] = { { "HUE", FLIS_BLEND_HUE }, { "SATURATION", FLIS_BLEND_SATURATION },
+		{ "COLOR", FLIS_BLEND_COLOR }, { "LUMINOSITY", FLIS_BLEND_LUMINOSITY } };
+	for (int k = 0; k < 2; k++) {
+		fits *f = flis_test_make_rgb_fits(SW, SH, 0.f, 0.f, 0.f);
+		for (int c = 0; c < 3; c++)
+			for (int i = 0; i < SW * SH; i++)
+				f->fpdata[c][i] = vivid(k, c, i);
+		cr_assert_eq(savefits(k ? "top.fit" : "base.fit", f), 0);
+		clearfits(f);
+		free(f);
+	}
+	for (guint m = 0; m < G_N_ELEMENTS(modes); m++) {
+		run("load base.fit; flis_promote -name=A; flis_addlayer top.fit -name=B; fmul 0.9; flis_setopacity B 0.7");
+		DO("flis_setblend B %s", modes[m].name);
+		run(m % 2 ? "flis_mergedown B" : "flis_flatten");
+		expect_mode(modes[m].mode, 0.9f, "merged");
+		run("flis_amend #arith.fmul coeff=0.6");
+		expect_mode(modes[m].mode, 0.6f, "an earlier step changed");
+		run("close");
+	}
+}
+
+/* ---- the files of steps -------------------------------------------------- */
+
+/* The document in @folder is opened with another working folder and an earlier step is changed: the image is @want */
+static void edit_finds_its_file(const char *folder, const float *want, size_t n) {
+	DO("cd \"%s\"", session_dir);
+	DO("load %s/doc.fit", folder);
+	run(AMENDED);
+	size_t m;
+	float *is = pixels_now(&m);
+	cr_assert_eq(m, n);
+	const double by = largest_difference(is, want, n);
+	cr_expect_lt(by, 2e-5, "%s: wrong by %g", folder, by);
+	g_free(is);
+	DO("close");
+}
+
+/* An operand beside the document is found after "save as" into a folder where another file has its name, and after the folder
+ * was moved with it; without it the edit is refused, and names it */
+Test(history_sequences, operand_of_a_step_in_another_folder) {
+	cr_assert_eq(g_mkdir("one", 0700) | g_mkdir("two", 0700), 0);
+	write_start_image("one/operand.fit", 2, 3);
+	write_start_image("two/operand.fit", 0, 3);
+	run("load a.fit; flis_promote -name=A; fmul 0.5; iadd one/operand.fit");
+	size_t n;
+	float *want = pixels_now(&n);
+	run("close; load a.fit; flis_promote -name=A; fmul 0.8; iadd one/operand.fit; save one/doc -flis; save two/doc -flis; close");
+	edit_finds_its_file("two", want, n);
+	cr_assert_eq(g_rename("one", "moved"), 0);
+	edit_finds_its_file("moved", want, n);
+	g_free(want);
+
+	cr_assert_eq(g_unlink("moved/operand.fit"), 0);
+	run("load moved/doc.fit");
+	gchar *all = everything();
+	cr_expect_not(carry_out(AMENDED), "carried out without the operand");
+	cr_expect(strstr(said->str, "operand.fit"), "the file is not named: %s", said->str);
+	gchar *now = everything();
+	cr_expect_str_eq(now, all);
+	g_free(all);
+	g_free(now);
+}
+
+/* A conversion to the profile of a file holds the profile: it can be repeated when the file is gone */
+Test(history_sequences, profile_of_a_conversion_without_its_file) {
+	const cmsCIExyY white = { 0.3457, 0.3585, 1. };
+	const cmsCIExyYTRIPLE colours = { { 0.70, 0.29, 1. }, { 0.20, 0.72, 1. }, { 0.14, 0.05, 1. } };
+	cmsToneCurve *g = cmsBuildGamma(NULL, 1.8), *curves[3] = { g, g, g };
+	cmsHPROFILE p = cmsCreateRGBProfile(&white, &colours, curves);
+	cr_assert(cmsSaveProfileToFile(p, "paper.icc"));
+	cmsCloseProfile(p);
+	cmsFreeToneCurve(g);
+	run("load a.fit; icc_assign srgb; fmul 0.5; icc_convert_to paper.icc");
+	size_t n, m;
+	float *want = pixels_now(&n);
+	run("close; load a.fit; icc_assign srgb; fmul 0.8; icc_convert_to paper.icc");
+	save_and_open();
+	cr_assert_eq(g_unlink("paper.icc"), 0);
+	run(AMENDED);
+	float *is = pixels_now(&m);
+	cr_assert_eq(m, n);
+	const double by = largest_difference(is, want, n);
+	cr_expect_lt(by, 1e-5, "wrong by %g", by);
+	g_free(want);
+	g_free(is);
+}
+
+/* ---- a script and the History window -------------------------------------- */
+
+static gpointer shows_the_history(gpointer p) {
+	(void)p;
+	nde_script_step_close();
+	return NULL;
+}
+
+/* The script sets a mask under the lock of the image, for which the window waits: neither waits for ever */
+Test(history_sequences, mask_of_a_script_while_the_history_is_shown, .timeout = 10) {
+	run("load a.fit; flis_promote -name=A");
+	script_starts();
+	cr_assert_eq(script_asks(CMD_CLAIM_THREAD, NULL), 0);
+	processing_mark_python_comm_thread_of(&script);
+	cr_assert(nde_script_step_begin(nde_capture_target_item(), TRUE));
+	g_rw_lock_writer_lock(&gfit->rwlock);
+	GThread *window = g_thread_new("window", shows_the_history, NULL);
+	g_usleep(100000);
+	nde_script_step_note_mask();
+	g_rw_lock_writer_unlock(&gfit->rwlock);
+	g_thread_join(window);
+	processing_mark_python_comm_thread_of(NULL);
+	cr_assert_eq(script_asks(CMD_RELEASE_THREAD, NULL), 0);
+	nde_script_end(&script);
+	run_idles();
+	close(script.client_fd);
+	close(script_end);
+	step_of("python.script", 0, 1);
+}

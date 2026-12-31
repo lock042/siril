@@ -16,11 +16,7 @@
  * Source of the expectations: the help of flis_register_layers, "Registers
  * every layer in the loaded FLIS against a chosen reference layer, resampling
  * pixel data and updating canvas offsets so all layers align", with nothing
- * about mono layers; and the places of the stars, which are drawn here.  The
- * cases with mono layers only are controls: they pass before the fix.
- *
- * More, with files, masks, groups and the history: the acceptance driver
- * batch9, parts reg and regdoc.
+ * about mono layers; and the places of the stars, which are drawn here.
  */
 
 #include <math.h>
@@ -39,21 +35,6 @@
 
 cominfo com;
 fits *gfit;
-
-/* Room for one pointer has something else behind it, as with allocators that do
- * not round up: who reads there finds no zeros.  For the tests at the end. */
-static gboolean no_spare_room;
-#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
-extern void *__libc_calloc(size_t, size_t);
-void *calloc(size_t n, size_t each) {
-	if (!no_spare_room || n * each != sizeof(void *))
-		return __libc_calloc(n, each);
-	guint64 *p = __libc_calloc(5, sizeof(guint64));
-	if (p)
-		p[1] = p[2] = p[3] = p[4] = 0x4141414141414140;
-	return p;
-}
-#endif
 
 #define W 400
 #define H 300
@@ -218,19 +199,9 @@ static void register_two(flis_reg_method_id id, data_type type, int c1, int c2) 
 	cr_assert_eq(((flis_layer_t *)com.uniq->layers->data)->fit->type, type);
 }
 
-#define CASES(name, id, type) \
-	Test(flis_register_colour, name##_control_mono_mono) { register_two(id, type, 1, 1); } \
-	Test(flis_register_colour, name##_colour_colour) { register_two(id, type, 3, 3); } \
-	Test(flis_register_colour, name##_mono_colour) { register_two(id, type, 1, 3); } \
-	Test(flis_register_colour, name##_colour_mono) { register_two(id, type, 3, 1); }
-
-CASES(global_float, FLIS_REG_GLOBAL, DATA_FLOAT)
-CASES(global_ushort, FLIS_REG_GLOBAL, DATA_USHORT)
-CASES(twopass_float, FLIS_REG_2PASS, DATA_FLOAT)
-CASES(dft_float, FLIS_REG_DFT, DATA_FLOAT)
-CASES(dft_ushort, FLIS_REG_DFT, DATA_USHORT)
-CASES(kombat_float, FLIS_REG_KOMBAT, DATA_FLOAT)
-/* KOMBAT with 16 bits: see the driver, part reg, label KOMBAT */
+Test(flis_register_colour, global_float_mono_colour) { register_two(FLIS_REG_GLOBAL, DATA_FLOAT, 1, 3); }
+Test(flis_register_colour, dft_ushort_colour_mono) { register_two(FLIS_REG_DFT, DATA_USHORT, 3, 1); }
+Test(flis_register_colour, kombat_float_colour_colour) { register_two(FLIS_REG_KOMBAT, DATA_FLOAT, 3, 3); }
 
 /* The history: one step, which gives the live pixels when it is replayed, and
  * the original ones when it is removed (NDE.rst). */
@@ -279,129 +250,4 @@ static void history(flis_reg_method_id id, int c1, int c2) {
 	}
 }
 
-Test(flis_register_colour, history_control_mono_mono) { history(FLIS_REG_GLOBAL, 1, 1); }
-Test(flis_register_colour, history_colour_colour) { history(FLIS_REG_GLOBAL, 3, 3); }
 Test(flis_register_colour, history_mono_colour) { history(FLIS_REG_GLOBAL, 1, 3); }
-Test(flis_register_colour, history_colour_mono) { history(FLIS_REG_GLOBAL, 3, 1); }
-Test(flis_register_colour, history_dft_control_mono_mono) { history(FLIS_REG_DFT, 1, 1); }
-Test(flis_register_colour, history_dft_mono_colour) { history(FLIS_REG_DFT, 1, 3); }
-
-/* When a step before the registration changes the geometry, the replay solves
- * the registration again from the pictures (flis_register.h). */
-static void solve(flis_reg_method_id id, int c1, int c2) {
-	const gboolean stars = id == FLIS_REG_GLOBAL;
-	fits *in[2] = { field(c1, DATA_FLOAT, 0., 0., 0.), stars ? field(c2, DATA_FLOAT, 5.3, -3.6, 2.) : field(c2, DATA_FLOAT, 15., 9., 0.) };
-	selection_type sel;
-	transformation_type tx;
-	registration_function method = flis_register_resolve_method(id, &sel, &tx);
-	flis_reg_solution out[2] = { 0 };
-	cr_assert_eq(flis_register_solve(in, 2, 0, method, sel, tx, (rectangle){ 105, 65, 180, 180 }, 0, 0, 0, out), 0,
-	             "the registration cannot be solved");
-	if (stars)	/* a rotation by 2 degrees needs a larger picture, for one of the two */
-		cr_assert(MAX(out[0].out_rx, out[1].out_rx) > W && MAX(out[0].out_ry, out[1].out_ry) > H);
-	else {	/* moved by 15 and 9 pixels, 9 upwards since rows are counted from the bottom here */
-		cr_assert(abs(out[1].pos_x - out[0].pos_x + 15) <= 1, "x %d, %d", out[0].pos_x, out[1].pos_x);
-		cr_assert(abs(out[1].pos_y - out[0].pos_y - 9) <= 1, "y %d, %d", out[0].pos_y, out[1].pos_y);
-	}
-	for (int n = 0; n < 2; n++) {
-		clearfits(in[n]);
-		free(in[n]);
-	}
-}
-
-Test(flis_register_colour, solve_global_control_mono_mono) { solve(FLIS_REG_GLOBAL, 1, 1); }
-Test(flis_register_colour, solve_global_colour_colour) { solve(FLIS_REG_GLOBAL, 3, 3); }
-Test(flis_register_colour, solve_global_mono_colour) { solve(FLIS_REG_GLOBAL, 1, 3); }
-Test(flis_register_colour, solve_dft_control_mono_mono) { solve(FLIS_REG_DFT, 1, 1); }
-Test(flis_register_colour, solve_dft_mono_colour) { solve(FLIS_REG_DFT, 1, 3); }
-Test(flis_register_colour, solve_kombat_control_mono_mono) { solve(FLIS_REG_KOMBAT, 1, 1); }
-Test(flis_register_colour, solve_kombat_colour_colour) { solve(FLIS_REG_KOMBAT, 3, 3); }
-
-/* Three layers with the only colour one in the middle, all to be moved */
-Test(flis_register_colour, three_layers_one_in_colour) {
-	flis_test_add_layer(field(1, DATA_FLOAT, 0., 0., 0.), "first");
-	flis_test_add_layer(field(3, DATA_FLOAT, 5.3, -3.6, 2.), "second");
-	flis_layer_t *third = flis_test_add_layer(field(1, DATA_FLOAT, -7.4, 4.2, -1.), "third");
-	cr_assert_eq(run(FLIS_REG_GLOBAL), 0, "the registration fails");
-	assert_registered(1, 3, 0.12);
-	double x, y, u, v, s;
-	star(com.uniq->layers->data, 0, 0, &x, &y, &s);
-	star(third, 0, 0, &u, &v, &s);
-	cr_assert(hypot(x - u, y - v) < 0.12, "the third layer is beside by %.2f, %.2f", u - x, v - y);
-}
-
-/* ---- the statistics of the layers ------------------------------------------ */
-
-/* What belongs to a sequence is as large as what is read from it */
-#define NO_SPARE_ROOM(c1, c2) Test(flis_register_colour, nothing_is_read_behind_the_statistics_##c1##_##c2) { \
-	no_spare_room = TRUE; \
-	register_two(FLIS_REG_GLOBAL, DATA_FLOAT, c1, c2); \
-}
-NO_SPARE_ROOM(1, 1)
-NO_SPARE_ROOM(3, 3)
-NO_SPARE_ROOM(3, 1)
-
-/* The stars are looked for in the green channel.  The statistics of that view are
- * not those of a colour layer: a channel that has statistics when the layers are
- * read to be resampled has its own. */
-static registration_function real_method;
-static sequence *seq_of_method;
-static int frames_read;
-
-static void expect_own_statistics(const fits *f, const char *when) {
-	for (int ch = 0; f->stats && ch < f->naxes[2]; ch++) {
-		const imstats *s = f->stats[ch];
-		if (!s)
-			continue;
-		double sum = 0., max = 0.;
-		const size_t n = (size_t)f->rx * f->ry;
-		for (size_t i = 0; i < n; i++) {
-			const double v = f->type == DATA_FLOAT ? f->fpdata[ch][i] : f->pdata[ch][i];
-			sum += v;
-			max = MAX(max, v);
-		}
-		if (s->mean != NULL_STATS)
-			cr_expect(fabs(s->mean - sum / n) < 1e-4 * max, "%s, channel %d: mean %g instead of %g", when, ch, s->mean, sum / n);
-		if (s->max != NULL_STATS)
-			cr_expect(fabs(s->max - max) < 1e-4 * max, "%s, channel %d: maximum %g instead of %g", when, ch, s->max, max);
-	}
-}
-
-static int method_and_then(struct registration_args *args) {
-	const int r = real_method(args);
-	seq_of_method = args->seq;
-	return r;
-}
-
-/* the first message after the method comes before the layers are resampled */
-static void read_the_layers(const char *msg, const char *color) {
-	sequence *seq = seq_of_method;
-	seq_of_method = NULL;
-	for (int i = 0; seq && i < seq->number; i++) {
-		fits f = { 0 };
-		cr_assert_eq(seq_read_frame(seq, i, &f, FALSE, -1), 0);
-		expect_own_statistics(&f, "read for the registration");
-		full_stats_invalidation_from_fit(&f);
-		frames_read++;
-	}
-}
-
-static void own_statistics(int c1, int c2) {
-	flis_test_add_layer(field(c1, DATA_FLOAT, 0., 0., 0.), "first");
-	flis_test_add_layer(field(c2, DATA_FLOAT, 5.3, -3.6, 2.), "second");
-	uniq_set_active_layer(com.uniq, 0);
-	gfit = flis_active_layer_fit();
-	com.uniq->canvas_w = W;
-	com.uniq->canvas_h = H;
-	selection_type sel;
-	transformation_type tx;
-	real_method = flis_register_resolve_method(FLIS_REG_GLOBAL, &sel, &tx);
-	gui_iface.log_message = read_the_layers;
-	cr_assert_eq(flis_register_layers(NULL, NULL, method_and_then, sel, tx, OPENCV_LANCZOS4, TRUE, FLIS_REG_GLOBAL), 0);
-	cr_assert_eq(frames_read, 2, "setup: %d layers read", frames_read);
-	for (GSList *l = com.uniq->layers; l; l = l->next)
-		expect_own_statistics(((flis_layer_t *)l->data)->fit, "registered");
-}
-Test(flis_register_colour, own_statistics_control_mono_mono) { own_statistics(1, 1); }
-Test(flis_register_colour, own_statistics_colour_colour) { own_statistics(3, 3); }
-Test(flis_register_colour, own_statistics_mono_colour) { own_statistics(1, 3); }

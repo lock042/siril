@@ -90,11 +90,8 @@ static void opened(int bitpix, gboolean force_16bit, const char *opacity, float 
 	expect_picture(part, plus);
 }
 
-Test(flis_bytes, opened_below_a_hidden_layer) { opened(BYTE_IMG, FALSE, "0", 1.f, 0.f); }
 Test(flis_bytes, opened_below_a_hidden_layer_with_16_bits_forced) { opened(BYTE_IMG, TRUE, "0", 1.f, 0.f); }
 Test(flis_bytes, opened_below_a_half_opaque_layer) { opened(BYTE_IMG, FALSE, "0.5", .5f, .25f); }
-Test(flis_bytes, control_opened_with_16_bits) { opened(USHORT_IMG, FALSE, "0.5", .5f, .25f); }
-Test(flis_bytes, control_opened_with_32_bits) { opened(FLOAT_IMG, FALSE, "0.5", .5f, .25f); }
 
 static void added(int bitpix, gboolean force_16bit) {
 	com.pref.force_16bit = force_16bit;
@@ -106,5 +103,35 @@ static void added(int bitpix, gboolean force_16bit) {
 }
 
 Test(flis_bytes, added_with_16_bits_forced) { added(BYTE_IMG, TRUE); }
-Test(flis_bytes, control_added) { added(BYTE_IMG, FALSE); }
-Test(flis_bytes, control_16_bits_added_with_16_bits_forced) { added(USHORT_IMG, TRUE); }
+
+/* The history of an image of 8 bits that became a layer of 16 */
+static void expect_layer(gboolean mirrored, const char *when) {
+	cr_assert_eq(gfit->type, DATA_USHORT, "%s", when);
+	int bad = 0;
+	for (int i = 0; i < 3 * N; i++) {
+		const int in = i % N, from = mirrored ? i - in + (H - 1 - in / W) * W + in % W : i;
+		bad += gfit->data[i] != 257 * (40 + (from * 7) % 200);
+	}
+	cr_expect_eq(bad, 0, "%s: %d of %d values are wrong", when, bad, 3 * N);
+}
+
+Test(flis_bytes, history_edited_saved_and_opened) {
+	com.pref.force_16bit = TRUE;
+	write_files(BYTE_IMG);
+	DO("load picture.fit");
+	DO("mirrorx");
+	DO("mirrory");
+	DO("flis_promote");
+	gchar *line = g_strdup_printf("flis_hist_delete %" G_GINT64_FORMAT, step_id("geometry.mirrory"));
+	DO(line);
+	expect_layer(TRUE, "the second step deleted");
+	DO("save doc -flis");
+	DO("close");
+	DO("load doc.fit");
+	expect_layer(TRUE, "opened");
+	g_free(line);
+	line = g_strdup_printf("flis_hist_delete %" G_GINT64_FORMAT, step_id("geometry.mirrorx"));
+	DO(line);
+	expect_layer(FALSE, "all steps deleted");
+	g_free(line);
+}

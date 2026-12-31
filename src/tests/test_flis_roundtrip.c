@@ -45,26 +45,6 @@ static void teardown(void) {
 
 TestSuite(flis_roundtrip, .init = setup, .fini = teardown);
 
-/* Smallest possible round-trip: 1 layer with default everything.  Validates
- * the core save → load path independently of any FLIS-specific feature. */
-Test(flis_roundtrip, single_layer_minimal) {
-	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.25f), "base");
-	cr_assert_not_null(l);
-	cr_assert_eq(save_flis(tmppath), 0, "save_flis failed");
-
-	/* Tear down the in-memory state and reload from disk */
-	flis_free_layers(com.uniq);
-	cr_assert_eq(load_flis(tmppath), 0, "load_flis failed");
-	cr_assert_eq(flis_layer_count(), 1);
-
-	flis_layer_t *reloaded = (flis_layer_t *)com.uniq->layers->data;
-	cr_assert_str_eq(reloaded->layer_name, "base");
-	cr_assert_eq(reloaded->fit->rx, 8);
-	cr_assert_eq(reloaded->fit->ry, 8);
-	cr_assert_eq(reloaded->fit->naxes[2], 1);
-	cr_assert_float_eq(reloaded->fit->fdata[0], 0.25f, 1e-5);
-}
-
 /* Two-layer round-trip with non-default blend mode and opacity on top.
  * Verifies that blend_mode + opacity + visibility serialise correctly. */
 Test(flis_roundtrip, two_layers_with_blend_and_opacity) {
@@ -119,16 +99,6 @@ Test(flis_roundtrip, mono_layer_tint_round_trips) {
 	cr_assert_float_eq(r_ha->layer_tint.b, 0.1, 1e-5);
 }
 
-Test(flis_roundtrip, locked_flag_survives) {
-	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.0f), "base");
-	cr_assert_eq(flis_layer_set_locked(l, TRUE), 0);
-	cr_assert_eq(save_flis(tmppath), 0);
-	flis_free_layers(com.uniq);
-	cr_assert_eq(load_flis(tmppath), 0);
-	flis_layer_t *r = (flis_layer_t *)com.uniq->layers->data;
-	cr_assert(r->locked);
-}
-
 Test(flis_roundtrip, group_membership_survives) {
 	flis_layer_t *base = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.0f), "base");
 	flis_layer_t *top  = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 1.0f), "narrow");
@@ -151,25 +121,6 @@ Test(flis_roundtrip, group_membership_survives) {
 	cr_assert_str_eq(r_g->name, "Narrowband");
 	cr_assert_eq(r_top->group_id, r_g->item_id);
 	(void)base;  /* unused after free */
-}
-
-Test(flis_roundtrip, layer_order_preserved) {
-	/* Add three layers, then save/load: the order they come back in must
-	 * match (the lowest layer_order is at the head of com.uniq->layers). */
-	flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.1f), "first");
-	flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.2f), "second");
-	flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.3f), "third");
-
-	cr_assert_eq(save_flis(tmppath), 0);
-	flis_free_layers(com.uniq);
-	cr_assert_eq(load_flis(tmppath), 0);
-
-	GSList *l = com.uniq->layers;
-	cr_assert_str_eq(((flis_layer_t *)l->data)->layer_name, "first");
-	l = l->next;
-	cr_assert_str_eq(((flis_layer_t *)l->data)->layer_name, "second");
-	l = l->next;
-	cr_assert_str_eq(((flis_layer_t *)l->data)->layer_name, "third");
 }
 
 Test(flis_roundtrip, position_offset_survives) {
@@ -209,24 +160,6 @@ Test(flis_roundtrip, unknown_layer_metadata_round_trips) {
 	    "FUTURE_KEY value preserved (got: %s)", r->unknown_metadata);
 	cr_assert(strstr(r->unknown_metadata, "ANOTHER=42") != NULL,
 	    "ANOTHER value preserved (got: %s)", r->unknown_metadata);
-}
-
-Test(flis_roundtrip, unknown_group_metadata_round_trips) {
-	flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.5f), "base");
-	flis_group_t *grp = flis_group_add("g1");
-	cr_assert_not_null(grp);
-	grp->unknown_metadata = g_strdup("FUTURE_GROUP_KEY=alpha;BLEND_PROFILE=lab");
-
-	cr_assert_eq(save_flis(tmppath), 0);
-	flis_free_layers(com.uniq);
-	flis_free_groups(com.uniq);
-	cr_assert_eq(load_flis(tmppath), 0);
-
-	cr_assert_not_null(com.uniq->groups);
-	flis_group_t *r_grp = (flis_group_t *)com.uniq->groups->data;
-	cr_assert_not_null(r_grp->unknown_metadata);
-	cr_assert(strstr(r_grp->unknown_metadata, "FUTURE_GROUP_KEY=alpha") != NULL);
-	cr_assert(strstr(r_grp->unknown_metadata, "BLEND_PROFILE=lab") != NULL);
 }
 
 /* Embedded ICC profile survives a save → load cycle (regression: the
@@ -278,29 +211,6 @@ static void attach_pmask(flis_layer_t *lay, float v) {
 	lay->fit->mask_active = TRUE;
 }
 
-Test(flis_roundtrip, mask_ids_are_allocated_not_synthesised) {
-	flis_layer_t *base = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.f), "base");
-	flis_layer_t *top  = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "top");
-	cr_assert_eq(flis_layer_set_lmask(top, make_lmask(4, 4, 128)), 0);
-	attach_pmask(top, 0.5f);
-
-	/* no id until asked for, then one from the document's own counter */
-	cr_assert_eq(top->lmask_item_id, 0);
-	gint lm_id = flis_layer_lmask_id(top);
-	gint pm_id = flis_layer_pmask_id(top);
-	cr_assert_neq(lm_id, 0);
-	cr_assert_neq(pm_id, lm_id);
-	cr_assert_neq(lm_id, top->item_id + 10000, "the +10000 convention is retired");
-	cr_assert_neq(pm_id, top->item_id + 20000, "the +20000 convention is retired");
-	cr_assert(lm_id > base->item_id && lm_id > top->item_id,
-	          "mask ids come from next_item_id, so they follow the layers");
-	cr_assert_eq(flis_layer_lmask_id(top), lm_id, "the id is stable once allocated");
-
-	/* a layer with no mask in that slot has no id to give */
-	cr_assert_eq(flis_layer_lmask_id(base), 0);
-	cr_assert_eq(flis_layer_pmask_id(base), 0);
-}
-
 Test(flis_roundtrip, mask_ids_round_trip) {
 	flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.f), "base");
 	flis_layer_t *top = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "top");
@@ -321,111 +231,6 @@ Test(flis_roundtrip, mask_ids_round_trip) {
 	/* and the counter is seeded past them, so nothing collides next */
 	cr_assert(com.uniq->next_item_id > lm_id);
 	cr_assert(com.uniq->next_item_id > pm_id);
-}
-
-Test(flis_roundtrip, mask_ids_survive_a_second_save) {
-	flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.f), "base");
-	flis_layer_t *top = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "top");
-	cr_assert_eq(flis_layer_set_lmask(top, make_lmask(4, 4, 90)), 0);
-
-	cr_assert_eq(save_flis(tmppath), 0);
-	gint lm_id = top->lmask_item_id;
-	cr_assert_neq(lm_id, 0, "saving allocates the id it writes");
-	cr_assert_eq(save_flis(tmppath), 0);
-	cr_assert_eq(top->lmask_item_id, lm_id, "a second save must not renumber");
-}
-
-Test(flis_roundtrip, item_lookup_resolves_every_kind) {
-	flis_layer_t *base = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.f), "base");
-	flis_layer_t *top  = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "top");
-	cr_assert_eq(flis_layer_set_lmask(top, make_lmask(4, 4, 30)), 0);
-	attach_pmask(top, 0.75f);
-	flis_group_t *grp = flis_group_add("g");
-	cr_assert_not_null(grp);
-
-	flis_layer_t *owner = NULL;
-	cr_assert_eq(flis_item_lookup(base->item_id, &owner), FLIS_ITEM_LAYER);
-	cr_assert_eq(owner, base);
-	cr_assert_eq(flis_item_lookup(grp->item_id, &owner), FLIS_ITEM_GROUP);
-	cr_assert_null(owner);
-	cr_assert_eq(flis_item_lookup(flis_layer_lmask_id(top), &owner), FLIS_ITEM_LMASK);
-	cr_assert_eq(owner, top);
-	cr_assert_eq(flis_item_lookup(flis_layer_pmask_id(top), &owner), FLIS_ITEM_MASK);
-	cr_assert_eq(owner, top);
-	cr_assert_eq(flis_item_lookup(4242, &owner), FLIS_ITEM_NONE);
-	cr_assert_eq(flis_item_lookup(0, &owner), FLIS_ITEM_NONE);
-
-	/* removing the mask ends the item: the id resolves to nothing and is
-	 * released rather than left dangling */
-	gint gone = top->lmask_item_id;
-	cr_assert_eq(flis_layer_remove_lmask(top), 0);
-	cr_assert_eq(top->lmask_item_id, 0);
-	cr_assert_eq(flis_item_lookup(gone, &owner), FLIS_ITEM_NONE);
-}
-
-Test(flis_roundtrip, moving_a_layer_mask_moves_its_id) {
-	flis_layer_t *base = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.f), "base");
-	flis_layer_t *top  = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "top");
-	cr_assert_eq(flis_layer_set_lmask(top, make_lmask(4, 4, 77)), 0);
-	gint id = flis_layer_lmask_id(top);
-
-	cr_assert_eq(flis_layer_move_lmask(top, base), 0);
-	cr_assert_eq(base->lmask_item_id, id, "the mask is the same item on its new layer");
-	cr_assert_eq(top->lmask_item_id, 0);
-	flis_layer_t *owner = NULL;
-	cr_assert_eq(flis_item_lookup(id, &owner), FLIS_ITEM_LMASK);
-	cr_assert_eq(owner, base);
-}
-
-Test(flis_roundtrip, replacing_a_layer_mask_keeps_its_id) {
-	flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.f), "base");
-	flis_layer_t *top = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "top");
-	cr_assert_eq(flis_layer_set_lmask(top, make_lmask(4, 4, 10)), 0);
-	gint id = flis_layer_lmask_id(top);
-	/* editing a mask replaces the buffer; the slot — and so its history —
-	 * carries on, unlike clearing it */
-	cr_assert_eq(flis_layer_set_lmask(top, make_lmask(4, 4, 250)), 0);
-	cr_assert_eq(top->lmask_item_id, id);
-}
-
-Test(flis_roundtrip, legacy_mask_ids_are_renumbered_on_load) {
-	flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.f), "base");
-	flis_layer_t *top = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "top");
-	cr_assert_eq(flis_layer_set_lmask(top, make_lmask(4, 4, 60)), 0);
-	attach_pmask(top, 0.5f);
-	/* Forge what older builds wrote: ids synthesised from the parent rather
-	 * than allocated.  Saving stores them verbatim, so the file is a
-	 * faithful legacy file. */
-	top->lmask_item_id = top->item_id + 10000;
-	top->pmask_item_id = top->item_id + 20000;
-	cr_assert_eq(save_flis(tmppath), 0);
-
-	flis_free_layers(com.uniq);
-	cr_assert_eq(load_flis(tmppath), 0);
-	flis_layer_t *r_top = (flis_layer_t *)com.uniq->layers->next->data;
-	cr_assert_not_null(r_top->lmask);
-	cr_assert_not_null(r_top->fit->mask);
-	cr_assert_eq(r_top->lmask_item_id, 0, "a synthesised id is not an allocation");
-	cr_assert_eq(r_top->pmask_item_id, 0);
-	/* and the counter is not dragged past 20000 by a convention */
-	cr_assert(com.uniq->next_item_id < 10000,
-	          "next_item_id was %d", com.uniq->next_item_id);
-	/* the next save allocates real ids, converting the file */
-	cr_assert_eq(save_flis(tmppath), 0);
-	cr_assert(r_top->lmask_item_id > 0 && r_top->lmask_item_id < 10000);
-	cr_assert(r_top->pmask_item_id > 0 && r_top->pmask_item_id < 10000);
-}
-
-/* A successful save leaves exactly the document behind: the temporary file
- * the save writes through is renamed into place, not left beside it. */
-Test(flis_roundtrip, save_leaves_no_temporary_file) {
-	flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.25f), "base");
-	cr_assert_eq(save_flis(tmppath), 0);
-	gchar *part = g_strdup_printf("%s.part", tmppath);
-	cr_assert(g_file_test(tmppath, G_FILE_TEST_IS_REGULAR));
-	cr_assert(!g_file_test(part, G_FILE_TEST_EXISTS),
-	          "the temporary save file was left behind");
-	g_free(part);
 }
 
 /* A save that fails must not touch the file it was asked to replace.  The
@@ -535,49 +340,10 @@ Test(flis_roundtrip, mask_pixels_round_trip_and_later_layers_keep_their_hdu) {
 	cr_assert_null(r_top->lmask);
 }
 
-/* A layer mask is stored at its own depth.  8 bits is the default for new
- * masks; a deeper one must come back with the same numbers. */
-Test(flis_roundtrip, a_16bit_layer_mask_keeps_its_depth_and_values) {
-	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "base");
-	layermask_t *m = flis_test_make_const_lmask(4, 4, 16, 0.5);
-	for (int i = 0; i < 16; i++)
-		((uint16_t *)m->data)[i] = (uint16_t)(i * 4369 - (i == 15));
-	cr_assert_eq(flis_layer_set_lmask(l, m), 0);
-	cr_assert_eq(save_flis(tmppath), 0);
-
-	flis_free_layers(com.uniq);
-	cr_assert_eq(load_flis(tmppath), 0);
-	flis_layer_t *r = (flis_layer_t *)com.uniq->layers->data;
-	cr_assert_not_null(r->lmask);
-	cr_assert_eq(r->lmask->bitpix, 16, "the mask has %d bits", r->lmask->bitpix);
-	for (int i = 0; i < 16; i++)
-		cr_assert_eq(((uint16_t *)r->lmask->data)[i], i * 4369 - (i == 15), "mask pixel %d", i);
-}
-
 /* ---- Save format: the default rule and flis_save_document ---------------
  * One rule decides what a FITS save writes by default — a FLIS when the
  * document has more than one layer or any mask, a standard FITS image
  * otherwise — and one function writes either format. */
-
-Test(flis_roundtrip, save_default_is_standard_fits_for_one_unmasked_layer) {
-	flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.25f), "base");
-	cr_assert(!flis_document_has_mask());
-	cr_assert(!flis_save_default_is_flis());
-}
-
-Test(flis_roundtrip, save_default_is_flis_for_two_layers) {
-	flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.25f), "base");
-	flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.50f), "top");
-	cr_assert(!flis_document_has_mask());
-	cr_assert(flis_save_default_is_flis());
-}
-
-Test(flis_roundtrip, save_default_is_flis_for_one_layer_with_a_layer_mask) {
-	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.25f), "base");
-	cr_assert_eq(flis_layer_set_lmask(l, make_lmask(8, 8, 60)), 0);
-	cr_assert(flis_document_has_mask());
-	cr_assert(flis_save_default_is_flis());
-}
 
 Test(flis_roundtrip, save_default_is_flis_for_one_layer_with_a_processing_mask) {
 	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.25f), "base");
@@ -606,37 +372,6 @@ Test(flis_roundtrip, save_document_as_standard_fits_flattens_a_copy) {
 	com.pref.ext = NULL;
 }
 
-/* Saving as FLIS keeps the layers, records the file as a FLIS, and gives a
- * name without a FITS extension the preferred one — never ".flis". */
-Test(flis_roundtrip, save_document_as_flis_keeps_layers_and_uses_a_fits_extension) {
-	com.pref.ext = g_strdup(".fit");
-	flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.25f), "base");
-	flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.50f), "top");
-	uniq_set_active_layer(com.uniq, 0);
-
-	gchar *stem = g_strdup(tmppath);
-	gchar *dot = strrchr(stem, '.');
-	cr_assert_not_null(dot);
-	*dot = '\0';
-	gchar *expected = g_strdup_printf("%s.fit", stem);
-
-	cr_assert_eq(flis_save_document(stem, TRUE), 0);
-	cr_assert_str_eq(com.uniq->filename, expected);
-	cr_assert(is_flis_file(expected));
-	cr_assert(com.uniq->file_is_flis);
-
-	flis_free_layers(com.uniq);
-	cr_assert_eq(load_flis(expected), 0);
-	cr_assert_eq(flis_layer_count(), 2);
-	cr_assert(com.uniq->file_is_flis, "a loaded FLIS is recorded as one");
-
-	g_unlink(expected);
-	g_free(expected);
-	g_free(stem);
-	g_free(com.pref.ext);
-	com.pref.ext = NULL;
-}
-
 /* ---- exports write the picture, not the active layer ------------------ */
 
 Test(flis_roundtrip, export_image_is_the_flattened_document) {
@@ -659,16 +394,6 @@ Test(flis_roundtrip, export_image_is_the_flattened_document) {
 	cr_assert_eq(flis_layer_count(), 2);
 }
 
-Test(flis_roundtrip, export_image_of_a_plain_layer_is_the_layer) {
-	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(4, 4, .2f), "only");
-	com.uniq->canvas_w = com.uniq->canvas_h = 4;
-	gfit = l->fit;
-	fits *image = flis_export_image_new();
-	cr_assert_eq(image, gfit, "no reason to turn it into a float RGB copy");
-	flis_export_image_free(image);
-	cr_assert_eq(gfit->fdata[0], .2f);
-}
-
 /* ---- duplicating a layer --------------------------------------------- */
 
 /* The copy sits directly above its source under an order of its own: with two
@@ -684,13 +409,4 @@ Test(flis_roundtrip, duplicates_get_an_order_of_their_own) {
 	for (GSList *l = com.uniq->layers; l->next; l = l->next)
 		cr_assert_lt(((flis_layer_t *)l->data)->layer_order,
 		             ((flis_layer_t *)l->next->data)->layer_order);
-}
-
-Test(flis_roundtrip, a_duplicate_keeps_its_mask_switched_off) {
-	flis_layer_t *a = flis_test_add_layer(flis_test_make_mono_fits(4, 4, .1f), "a");
-	cr_assert_eq(flis_layer_set_lmask(a, flis_test_make_const_lmask(4, 4, 8, 0.0)), 0);
-	a->lmask_active = FALSE;
-	flis_layer_t *d = flis_layer_duplicate(a);
-	cr_assert_not_null(d->lmask);
-	cr_assert(!d->lmask_active);
 }

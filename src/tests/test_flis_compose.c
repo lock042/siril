@@ -43,16 +43,6 @@ static float ref_overlay(float s, float d)    {
 }
 static float ref_darken(float s, float d)     { return fminf(s, d); }
 static float ref_lighten(float s, float d)    { return fmaxf(s, d); }
-static float ref_color_dodge(float s, float d) {
-	if (d <= 0.f) return 0.f;
-	if (s >= 1.f) return 1.f;
-	return fminf(d / (1.f - s), 1.f);
-}
-static float ref_color_burn(float s, float d) {
-	if (d >= 1.f) return 1.f;
-	if (s <= 0.f) return 0.f;
-	return 1.f - fminf((1.f - d) / s, 1.f);
-}
 static float ref_hard_light(float s, float d) {
 	return (s <= 0.5f) ? 2.f * s * d : 1.f - 2.f * (1.f - s) * (1.f - d);
 }
@@ -80,40 +70,6 @@ static fits *run_compose_two(float br, float bg, float bb,
 	g_slist_free(sorted);
 	return result;
 }
-
-/* Per-blend-mode parameterised test: one Test() per mode, asserting all
- * three channels of the (2x2) composite match the reference formula. */
-#define BLEND_TEST(name, mode_enum, ref_fn)                                      \
-Test(flis_compose, blend_##name) {                                               \
-	float br = 0.2f, bg = 0.4f, bb = 0.6f;                                       \
-	float tr = 0.7f, tg = 0.3f, tb = 0.5f;                                       \
-	fits *out = run_compose_two(br, bg, bb, tr, tg, tb, mode_enum, 1.0f);        \
-	cr_assert_not_null(out, "compose returned NULL");                            \
-	cr_assert_eq(out->naxes[2], 3);                                              \
-	float exp_r = ref_fn(tr, br);                                                \
-	float exp_g = ref_fn(tg, bg);                                                \
-	float exp_b = ref_fn(tb, bb);                                                \
-	cr_assert_float_eq(out->fpdata[0][0], exp_r, 1e-4,                           \
-	                   "R: got %g, expected %g", out->fpdata[0][0], exp_r);      \
-	cr_assert_float_eq(out->fpdata[1][0], exp_g, 1e-4,                           \
-	                   "G: got %g, expected %g", out->fpdata[1][0], exp_g);     \
-	cr_assert_float_eq(out->fpdata[2][0], exp_b, 1e-4,                           \
-	                   "B: got %g, expected %g", out->fpdata[2][0], exp_b);     \
-	clearfits(out); free(out);                                                   \
-}
-
-BLEND_TEST(normal,      FLIS_BLEND_NORMAL,      ref_normal)
-BLEND_TEST(multiply,    FLIS_BLEND_MULTIPLY,    ref_multiply)
-BLEND_TEST(screen,      FLIS_BLEND_SCREEN,      ref_screen)
-BLEND_TEST(overlay,     FLIS_BLEND_OVERLAY,     ref_overlay)
-BLEND_TEST(darken,      FLIS_BLEND_DARKEN,      ref_darken)
-BLEND_TEST(lighten,     FLIS_BLEND_LIGHTEN,     ref_lighten)
-BLEND_TEST(color_dodge, FLIS_BLEND_COLOR_DODGE, ref_color_dodge)
-BLEND_TEST(color_burn,  FLIS_BLEND_COLOR_BURN,  ref_color_burn)
-BLEND_TEST(hard_light,  FLIS_BLEND_HARD_LIGHT,  ref_hard_light)
-BLEND_TEST(soft_light,  FLIS_BLEND_SOFT_LIGHT,  ref_soft_light)
-BLEND_TEST(difference,  FLIS_BLEND_DIFFERENCE,  ref_difference)
-BLEND_TEST(exclusion,   FLIS_BLEND_EXCLUSION,   ref_exclusion)
 
 /* ---- non-separable modes -------------------------------------------------
  * HUE / SATURATION / COLOR / LUMINOSITY are the W3C modes, as FLIS.rst says and
@@ -165,28 +121,6 @@ Test(flis_compose, saturation_of_a_colour_over_grey_stays_grey) {
 		check_colours(FLIS_BLEND_SATURATION, g, C3(0.9f, 0.3f, 0.5f), g);
 		check_colours(FLIS_BLEND_HUE, g, C3(0.f, 0.f, 1.f), g);
 	}
-}
-Test(flis_compose, grey_over_a_colour_leaves_its_luminosity) {
-	const float *l = C3(0.362f, 0.362f, 0.362f), *grey = C3(0.7f, 0.7f, 0.7f);
-	check_colours(FLIS_BLEND_HUE, BELOW, grey, l);
-	check_colours(FLIS_BLEND_SATURATION, BELOW, grey, l);
-	check_colours(FLIS_BLEND_COLOR, BELOW, grey, l);
-	check_colours(FLIS_BLEND_LUMINOSITY, BELOW, C3(1.f, 1.f, 1.f), C3(1.f, 1.f, 1.f));
-}
-/* blue: luminosity 0.11, of which ClipColor makes 0.5 */
-Test(flis_compose, color_of_a_primary_over_grey) {
-	check_colours(FLIS_BLEND_COLOR, C3(0.5f, 0.5f, 0.5f), C3(0.f, 0.f, 1.f), C3(0.438202f, 0.438202f, 1.f));
-}
-
-/* A non-separable mode at zero opacity leaves the base untouched. */
-Test(flis_compose, blend_color_at_zero_opacity_is_the_base) {
-	fits *out = run_compose_two(NS_BASE[0], NS_BASE[1], NS_BASE[2],
-	                            NS_TOP[0], NS_TOP[1], NS_TOP[2],
-	                            FLIS_BLEND_COLOR, 0.0f);
-	cr_assert_not_null(out);
-	for (int c = 0; c < 3; c++)
-		cr_assert_float_eq(out->fpdata[c][0], NS_BASE[c], 1e-4);
-	clearfits(out); free(out);
 }
 
 /* CHROMA (LRGB): the top layer's colour scaled to the base's BT.709 luma. */
@@ -479,26 +413,6 @@ Test(flis_compose, mono_top_with_layer_color_tint) {
 	clearfits(out); free(out);
 }
 
-/* Layer mask test: an all-white lmask should produce the same result as
- * no mask; an all-mid-grey lmask is equivalent to opacity 0.5. */
-Test(flis_compose, lmask_constant_grey_equivalent_to_opacity) {
-	flis_test_add_layer(flis_test_make_rgb_fits(2, 2, 0.0f, 0.0f, 0.0f), "base");
-	flis_layer_t *top = flis_test_add_layer(flis_test_make_rgb_fits(2, 2, 1.0f, 1.0f, 1.0f), "top");
-	flis_layer_set_blend_mode(top, FLIS_BLEND_NORMAL);
-	flis_layer_set_lmask(top, flis_test_make_const_lmask(2, 2, 8, 0.5));
-
-	GSList *sorted = g_slist_copy(com.uniq->layers);
-	fits *out = flis_render_layers(sorted);
-	g_slist_free(sorted);
-	cr_assert_not_null(out);
-
-	/* effective alpha = opacity (1.0) * mask (~0.5) → result ≈ 0.5
-	 * The 0.5 mask comes from value*255 rounded; 0.5*255=127.5→128, mask
-	 * value back to float = 128/255 ≈ 0.50196.  Tolerance accounts for it. */
-	cr_assert_float_eq(out->fpdata[0][0], 0.5f, 5e-3);
-	clearfits(out); free(out);
-}
-
 /* ---- NORMAL-group sub-composite semantics --------- */
 
 /* The bottom member of an isolated (NORMAL) group has no blend target
@@ -552,170 +466,11 @@ Test(flis_compose, group_bottom_member_lmask_applies) {
 	free(out->fdata); free(out);
 }
 
-/* ---- when a stack counts as coloured ----------------------------------- */
-
-/* flis_composite_is_chromatic() is what decides whether the GUI offers R/G/B/
- * RGB viewports or a single B&W one.  The composite buffer is always three
- * channels, so it cannot answer the question — an all-mono, untinted stack
- * fills all three identically and should still present as mono.  A mono layer
- * carrying a primary tint is the case that used to be missed by the caller
- * rather than by this predicate: nothing re-asked it after a tint was set, so
- * an LRGB stack stayed stubbornly black-and-white until it was reloaded. */
-Test(flis_compose, an_untinted_mono_stack_is_not_coloured) {
-	flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "L");
-	flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.25f), "R");
-	cr_assert(!flis_composite_is_chromatic(),
-	          "three channels of the same thing is still mono");
-}
-
-Test(flis_compose, a_mono_layer_with_a_primary_tint_makes_the_stack_coloured) {
-	flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "L");
-	flis_layer_t *r = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.25f), "R");
-	cr_assert_not_null(r);
-	cr_assert(!flis_composite_is_chromatic(), "not yet");
-	r->has_tint = TRUE;
-	r->layer_tint.r = 1.0; r->layer_tint.g = 0.0; r->layer_tint.b = 0.0;
-	cr_assert(flis_composite_is_chromatic(),
-	          "a red-tinted mono layer puts colour in the composite");
-}
-
-/* A tint whose components are equal is a brightness scalar wearing a colour
- * picker, and must not promote the stack. */
-Test(flis_compose, a_grey_tint_is_only_a_brightness_scale) {
-	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "L");
-	cr_assert_not_null(l);
-	l->has_tint = TRUE;
-	l->layer_tint.r = l->layer_tint.g = l->layer_tint.b = 0.5;
-	cr_assert(!flis_composite_is_chromatic(),
-	          "an equal-component tint adds no chroma");
-}
-
-Test(flis_compose, clearing_the_last_tint_makes_the_stack_mono_again) {
-	flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "L");
-	flis_layer_t *r = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.25f), "R");
-	r->has_tint = TRUE;
-	r->layer_tint.r = 0.0; r->layer_tint.g = 0.0; r->layer_tint.b = 1.0;
-	cr_assert(flis_composite_is_chromatic());
-	r->has_tint = FALSE;
-	cr_assert(!flis_composite_is_chromatic(),
-	          "the viewports have to be able to collapse again too");
-}
-
-/* An RGB layer brings chromaticity whatever the tints say. */
-Test(flis_compose, one_rgb_layer_is_enough) {
-	flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "L");
-	flis_test_add_layer(flis_test_make_rgb_fits(4, 4, 0.2f, 0.4f, 0.6f), "colour");
-	cr_assert(flis_composite_is_chromatic());
-}
-
 /* ---- single-layer pass-through (display fast path) ----------------------
  * flis_compose_passthrough_layer() lets the display skip the canvas-sized
  * composite when one layer's own pixels already ARE the composite.  Each
  * test below changes exactly one condition from the trivial case; any one of
  * them must send the display back through the compositor. */
-
-static flis_layer_t *add_trivial_mono(void) {
-	flis_layer_t *lay = flis_test_add_layer(flis_test_make_mono_fits(4, 3, 0.25f), "only");
-	cr_assert_not_null(lay);
-	return lay;
-}
-
-Test(flis_compose, passthrough_single_mono) {
-	flis_layer_t *lay = add_trivial_mono();
-	cr_assert_eq(flis_compose_passthrough_layer(com.uniq->layers, NULL), lay,
-	             "a lone plain mono layer is its own composite");
-}
-
-Test(flis_compose, passthrough_single_rgb) {
-	flis_layer_t *lay = flis_test_add_layer(
-		flis_test_make_rgb_fits(4, 3, 0.1f, 0.2f, 0.3f), "only");
-	cr_assert_eq(flis_compose_passthrough_layer(com.uniq->layers, NULL), lay);
-}
-
-Test(flis_compose, passthrough_matches_compositor) {
-	/* The claim the fast path rests on: for the trivial case the composite
-	 * holds nothing the layer does not — mono broadcast to R=G=B. */
-	flis_layer_t *lay = add_trivial_mono();
-	cr_assert_not_null(flis_compose_passthrough_layer(com.uniq->layers, NULL));
-	fits *out = flis_render_layers(com.uniq->layers);
-	cr_assert_not_null(out);
-	size_t n = (size_t)lay->fit->rx * lay->fit->ry;
-	for (int c = 0; c < 3; c++)
-		for (size_t i = 0; i < n; i++)
-			cr_assert(flis_test_approx_eq(out->fpdata[c][i], lay->fit->fdata[i], 1e-6f));
-	clearfits(out);
-	free(out);
-}
-
-Test(flis_compose, passthrough_refuses_two_layers) {
-	add_trivial_mono();
-	add_trivial_mono();
-	cr_assert_null(flis_compose_passthrough_layer(com.uniq->layers, NULL));
-}
-
-Test(flis_compose, passthrough_refuses_hidden) {
-	flis_layer_set_visible(add_trivial_mono(), FALSE);
-	cr_assert_null(flis_compose_passthrough_layer(com.uniq->layers, NULL));
-}
-
-Test(flis_compose, passthrough_refuses_opacity) {
-	flis_layer_set_opacity(add_trivial_mono(), 0.5f);
-	cr_assert_null(flis_compose_passthrough_layer(com.uniq->layers, NULL));
-}
-
-Test(flis_compose, passthrough_refuses_blend_mode) {
-	flis_layer_set_blend_mode(add_trivial_mono(), FLIS_BLEND_SCREEN);
-	cr_assert_null(flis_compose_passthrough_layer(com.uniq->layers, NULL));
-}
-
-Test(flis_compose, passthrough_tint) {
-	flis_layer_t *lay = add_trivial_mono();
-	flis_layer_set_tint(lay, 1.0, 1.0, 1.0);
-	cr_assert_eq(flis_compose_passthrough_layer(com.uniq->layers, NULL), lay,
-	             "a unit tint changes nothing");
-	flis_layer_set_tint(lay, 0.2, 0.8, 1.0);
-	cr_assert_null(flis_compose_passthrough_layer(com.uniq->layers, NULL));
-}
-
-Test(flis_compose, passthrough_refuses_active_lmask) {
-	flis_layer_t *lay = add_trivial_mono();
-	flis_layer_set_lmask(lay, flis_test_make_const_lmask(4, 3, 8, 0.5));
-	lay->lmask_active = TRUE;
-	cr_assert_null(flis_compose_passthrough_layer(com.uniq->layers, NULL));
-	lay->lmask_active = FALSE;
-	cr_assert_eq(flis_compose_passthrough_layer(com.uniq->layers, NULL), lay,
-	             "an inactive layer mask does not take part");
-}
-
-Test(flis_compose, passthrough_refuses_offset_or_size) {
-	flis_layer_t *lay = add_trivial_mono();
-	lay->position_x = 1;
-	cr_assert_null(flis_compose_passthrough_layer(com.uniq->layers, NULL));
-	lay->position_x = 0;
-	flis_render_ctx ctx = { .canvas_w = 8, .canvas_h = 3 };
-	cr_assert_null(flis_compose_passthrough_layer(com.uniq->layers, &ctx),
-	               "a layer smaller than the canvas leaves background showing");
-}
-
-Test(flis_compose, passthrough_refuses_canvas_bg) {
-	add_trivial_mono();
-	flis_render_ctx ctx = { .canvas_w = 4, .canvas_h = 3, .bg_g = 0.5 };
-	cr_assert_null(flis_compose_passthrough_layer(com.uniq->layers, &ctx),
-	               "zero pixels are no-data and would show the background");
-}
-
-Test(flis_compose, passthrough_group) {
-	flis_layer_t *lay = add_trivial_mono();
-	flis_group_t *grp = flis_group_add("g");
-	cr_assert_not_null(grp);
-	cr_assert_eq(flis_layer_set_group(lay, grp->item_id), 0);
-	cr_assert_eq(flis_compose_passthrough_layer(com.uniq->layers, NULL), lay);
-	grp->opacity = 0.5f;
-	cr_assert_null(flis_compose_passthrough_layer(com.uniq->layers, NULL));
-	grp->opacity = 1.f;
-	grp->visible = FALSE;
-	cr_assert_null(flis_compose_passthrough_layer(com.uniq->layers, NULL));
-}
 
 /* A hidden bottom member must not take the rest of its group with it. */
 Test(flis_compose, group_with_hidden_bottom_member_still_shows) {

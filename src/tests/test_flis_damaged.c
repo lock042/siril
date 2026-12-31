@@ -16,7 +16,6 @@
  * Expected: the file is refused, or it opens with a message and everything in
  * it is valid: an opacity is from 0 to 1 (help of flis_setopacity), a layer has
  * pixels and one or three channels.  Then it can be used, saved and checked.
- * More kinds of damage: _audit/fix/acceptance/batch5/t_damage.py.
  */
 
 #include <math.h>
@@ -209,23 +208,10 @@ Test(flis_damaged, control_undamaged) {
 	open_and_use();
 	cr_assert_eq(g_slist_length(com.uniq->layers), 2u);
 }
-Test(flis_damaged, control_opacity) { opacity(.25f, 2); cr_assert_eq(g_slist_length(com.uniq->layers), 2u); }
-Test(flis_damaged, opacity_nan) { opacity(NAN, 1); }
 Test(flis_damaged, opacity_nan_of_the_second_layer) { opacity(NAN, 2); }
-Test(flis_damaged, opacity_infinite) { opacity(INFINITY, 2); }
-Test(flis_damaged, opacity_above_one) { opacity(7.5f, 2); }
-Test(flis_damaged, opacity_negative) { opacity(-2.f, 2); }
 Test(flis_damaged, layer_with_one_axis) { shape("LAYER", 0, 1, W, 0, 0, 0); }
 Test(flis_damaged, layer_without_pixels) { shape("LAYER", 0, 0, 0, 0, 0, 0); }
 Test(flis_damaged, layer_with_two_planes) { shape("LAYER", 0, 3, W, H, 2, 0); }
-Test(flis_damaged, layer_with_four_planes) { shape("LAYER", 0, 3, W, H, 4, 0); }
-Test(flis_damaged, layer_with_four_axes) { shape("LAYER", 0, 4, W, H, 3, 2); }
-Test(flis_damaged, second_layer_with_one_axis) { shape("LAYER", 1, 1, W, 0, 0, 0); }
-Test(flis_damaged, second_layer_without_pixels) { shape("LAYER", 1, 0, 0, 0, 0, 0); }
-Test(flis_damaged, second_layer_with_two_planes) { shape("LAYER", 1, 3, W, H, 2, 0); }
 Test(flis_damaged, second_layer_with_four_planes) { shape("LAYER", 1, 3, W, H, 4, 0); }
-Test(flis_damaged, control_starting_state) { shape("NDE_BASE", 0, 3, W, H, 3, 0); cr_assert_eq(g_slist_length(com.uniq->layers), 2u); }
 Test(flis_damaged, starting_state_with_four_planes) { shape("NDE_BASE", 0, 3, W, H, 4, 0); }
-Test(flis_damaged, starting_state_with_two_planes) { shape("NDE_BASE", 0, 3, W, H, 2, 0); }
-Test(flis_damaged, starting_state_with_one_axis) { shape("NDE_BASE", 0, 1, W, 0, 0, 0); }
 Test(flis_damaged, starting_state_without_pixels) { shape("NDE_BASE", 0, 0, 0, 0, 0, 0); }

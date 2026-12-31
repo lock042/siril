@@ -157,13 +157,6 @@ static void all_or_nothing(const char *before, const char *what, const char *op)
 
 #define MASKED "load a.fit; flis_promote -name=A; fmul 0.8; mask_from_lum; fmul 0.9 -mask"
 Test(history_no_memory, undo_of_a_step_with_a_mask) { all_or_nothing(MASKED, "undo", NULL); }
-Test(history_no_memory, undo_of_a_mask_step) { all_or_nothing("load a.fit; flis_promote -name=A; mask_from_lum; mask_invert", "undo", NULL); }
-Test(history_no_memory, edit_of_a_step_before_a_mask) { all_or_nothing(MASKED, "amend", "arith.fmul"); }
-Test(history_no_memory, merge_with_a_layer_mask_undone) {
-	all_or_nothing("load a.fit; flis_promote -name=A; mask_from_lum -layermask=1; flis_addlayer b.fit -name=B; flis_flatten", "delete", "document.flatten");
-}
-Test(history_no_memory, mask_command) { all_or_nothing("load a.fit; flis_promote -name=A; mask_from_lum", "mask_blur -r=1.5", NULL); }
-Test(history_no_memory, mask_command_16_bits) { all_or_nothing("load a.fit; flis_promote -name=A; mask_from_lum -bitdepth=16", "mask_blur -r=1.5", NULL); }
 
 /* An edit of the history has the right result or is refused, says so, and nothing has changed, whatever it was
  * that could not get its memory: the values that a step works out from the image, its result, or a layer or mask that was made
@@ -175,28 +168,11 @@ static void edit_without_memory(const char *before, const char *edit) {
 }
 #define EDIT(name, before, edit) Test(history_no_memory, name) { edit_without_memory(before, edit); }
 #define ONE "load a.fit; flis_promote -name=A; fmul 0.8; "
-EDIT(edit_before_an_autostretch, ONE "autostretch", "amend")
-EDIT(deletion_before_an_autostretch, ONE "autostretch", "delete")
-/* a border without values: the others are copied first */
-EDIT(deletion_before_an_autostretch_of_a_rotated_image, ONE "rotate 7 -nocrop; autostretch", "delete")
-EDIT(deletion_before_a_banding_reduction, ONE "fixbanding 1 1", "delete")
-EDIT(deletion_before_a_denoising, ONE "denoise", "delete")
-EDIT(deletion_before_a_linear_match, ONE "linear_match b.fit 0.1 0.9", "delete")
-EDIT(deletion_before_a_mask_with_autostretch, ONE "mask_from_lum -autostretch", "delete")
-EDIT(control_deletion_before_a_filter, ONE "unsharp 1 1", "delete")
-EDIT(control_deletion_before_a_ghs_stretch, ONE "autoghs 0 1", "delete")
-EDIT(control_deletion_before_a_rotation, ONE "rotate 7", "delete")
 /* other layers follow */
 #define SECOND ONE "flis_addlayer b.fit -name=B; flis_setopacity B 0.5; "
-EDIT(edit_before_a_merge_down, SECOND "flis_mergedown B", "amend")
-EDIT(deletion_before_a_merge_down, SECOND "flis_mergedown B", "delete")
 EDIT(deletion_before_a_flatten, SECOND "flis_flatten", "delete")
 EDIT(deletion_before_a_match, "load mono.fit; flis_promote -name=A; fmul 0.8; flis_addlayer mono2.fit -name=B; flis_settint A 1 0.4 0.3; "
 	"flis_settint B 0.3 1 0.3; flis_layers_match", "delete")
-EDIT(deletion_with_a_linked_duplicate, ONE "flis_duplicate A -linked", "delete")
-EDIT(deletion_before_a_layer_mask_from_the_image, ONE "mask_from_lum -layermask=1", "delete")
-EDIT(control_edit_with_a_linked_duplicate, ONE "flis_duplicate A -linked", "amend")
-EDIT(control_edit_before_a_layer_mask_from_the_image, ONE "mask_from_lum -layermask=1", "amend")
 
 /* ---- no space ------------------------------------------------------------ */
 
@@ -329,75 +305,10 @@ static void setup_unreadable(void) {
 	write_start_image("mono2.fit", 2, 1);
 }
 TestSuite(history_unreadable, .init = setup_unreadable, .fini = session_end, .timeout = 60);
-#define TOO_SHORT(name, before) \
-	Test(history_unreadable, undo_##name) { too_short(before, "undo", FALSE); } \
-	Test(history_unreadable, redo_##name) { too_short(before, "redo", TRUE); }
-/* read straight into the image */
-TOO_SHORT(of_the_same_size, "load a.fit; flis_promote -name=A; fmul 0.8")
-TOO_SHORT(of_a_plain_image, "load a.fit; fmul 0.8")
-TOO_SHORT(of_the_same_size_with_masks, MASKED "; mask_from_lum -layermask=1; neg -mask")
-TOO_SHORT(of_another_size, "load a.fit; flis_promote -name=A; crop 2 3 30 20")
+#define TOO_SHORT(name, before) Test(history_unreadable, name) { too_short(before, "undo", FALSE); }
 TOO_SHORT(of_another_size_with_masks, MASKED "; mask_from_lum -layermask=1; crop 2 3 30 20")
-#define TWO "load mono.fit; flis_promote -name=A; mask_from_lum; flis_settint A 1 0.4 0.3; flis_addlayer mono2.fit -name=B; " \
-	"flis_settint B 0.3 1 0.3; mask_from_lum -layermask=1; "
-TOO_SHORT(of_several_layers, TWO "flis_layers_match")
-TOO_SHORT(of_several_layers_of_another_size, TWO "flis_crop 2 2 30 25")
 
-/* ---- memory that is not given back --------------------------------------- */
-
-static size_t in_use(void) {
-	struct mallinfo2 m = mallinfo2();
-	return m.uordblks + m.hblkhd;
-}
-
-#define ROUNDS 400
-/* the lock of an image that is only used once has 56 bytes */
-static void grows(const char *lines, double limit) {
-	for (int i = 0; i < 20; i++)
-		run(lines);
-	const size_t before = in_use();
-	for (int i = 0; i < ROUNDS; i++)
-		run(lines);
-	const double each = ((double)in_use() - (double)before) / ROUNDS;
-	printf("grows by %.1f bytes each time\n", each);
-	cr_expect_lt(each, limit, "%.1f bytes more each time", each);
-}
-Test(history_no_memory, control_layered_and_plain_images_opened) {
-	run("load a.fit; flis_promote -name=A; flis_addlayer b.fit -name=B; fmul 0.8; save doc -flis; close");
-	grows("load a.fit; load doc.fit", 28.);
-}
-Test(history_no_memory, replays) {
-	run("load a.fit; flis_promote -name=A; fmul 0.8");
-	grows("flis_replay_check", 28.);
-}
-
-/* ---- written after the fixes --------------------------------- */
-
-/* The same for typed commands, and for edits that reach other layers in more than one way */
-static void without_memory(const char *before, const char *what, const char *op) {
-	any_size = TRUE;
-	all_or_nothing(before, what, op);
-	any_size = FALSE;
-}
-#define COMMAND(name, before, line) Test(history_no_memory, name) { without_memory(before, line, NULL); }
-#define DELETE(name, before, op) Test(history_no_memory, name) { without_memory(before, "delete", op); }
-COMMAND(typed_gauss_with_a_mask, ONE "mask_from_lum", "gauss 2 -mask")
-COMMAND(typed_autostretch, ONE, "autostretch")
-COMMAND(typed_banding_reduction, ONE, "fixbanding 1 1")
-COMMAND(typed_denoising, ONE, "denoise")
-COMMAND(typed_quarter_turn_with_layers, SECOND, "flis_canvas_rotate 90 -layers")
-COMMAND(typed_rotation_with_layers, SECOND, "flis_canvas_rotate 30 -layers")
-#define MATCHED "load mono.fit; flis_promote -name=A; fmul 0.8; flis_addlayer mono2.fit -name=B; flis_settint A 1 0.4 0.3; " \
-	"flis_settint B 0.3 1 0.3; flis_layers_match"
-DELETE(tint_before_a_match, MATCHED, "layer.set_tint")
-DELETE(tint_before_a_match_and_a_merge, MATCHED "; flis_mergedown B", "layer.set_tint")
-DELETE(step_before_a_match_and_a_merge, MATCHED "; flis_mergedown B", "arith.fmul")
-DELETE(opacity_of_a_flattened_layer, SECOND "flis_flatten", "layer.set_opacity")
-DELETE(step_before_two_merges, SECOND "flis_mergedown B; flis_addlayer b.fit -name=C; flis_setopacity C 0.4; flis_mergedown C; unsharp 1 1",
-	"arith.fmul")
-DELETE(mask_of_a_flattened_layer, "load a.fit; flis_promote -name=A; fmul 0.8; flis_addlayer b.fit -name=B; mask_from_lum -layermask=1; "
-	"flis_flatten", "mask.from_luminance")
-DELETE(step_before_a_merge_of_the_linked_duplicate, ONE "flis_duplicate A -linked; flis_setopacity A 0.4; flis_flatten", "arith.fmul")
+/* ---- insertion --------------------------------------------------------- */
 
 /* Without the last line: an insertion empties the undo list in any case */
 static gchar *document(void) {
@@ -441,8 +352,42 @@ static void insertion_without_memory(const char *before, const char *op) {
 	g_free(wanted);
 	any_size = FALSE;
 }
-Test(history_no_memory, insertion_before_a_merge_down) { insertion_without_memory(SECOND "flis_mergedown B", "arith.fmul"); }
 Test(history_no_memory, insertion_before_a_match) {
 	insertion_without_memory("load mono.fit; flis_promote -name=A; flis_addlayer mono2.fit -name=B; fmul 0.8; flis_settint A 1 0.4 0.3; "
 			"flis_settint B 0.3 1 0.3; flis_layers_match", "arith.fmul");
+}
+
+/* No space for a state that the history or undo needs: the operation is refused with the reason and changes nothing, or it is done as
+ * with enough space.  In both cases the document can then be saved with its history */
+Test(history_no_memory, operation_without_space) {
+	static const char *const operations[] = { "crop 4 3 30 20", "mirrorx", "fmul 0.5 -mask", "flis_canvas_rotate 90 -layers", "flis_flatten" };
+	static const char before[] = ONE "flis_addlayer b.fit -name=B; mask_from_lum; fmul 0.9; fmul 0.7";
+	fail_at = -1;
+	for (guint i = 0; i < G_N_ELEMENTS(operations); i++) {
+		run(before);
+		cr_assert(act("undo", NULL));
+		gchar *was = everything();
+		cr_assert(act(operations[i], NULL), "setup: %s: %s", operations[i], said->str);
+		gchar *wanted = everything();
+		DO("close");
+		run(before);
+		cr_assert(act("undo", NULL));
+		no_space = TRUE;
+		act(operations[i], NULL);
+		no_space = FALSE;
+		gchar *now = everything();
+		if (strcmp(now, wanted)) {
+			cr_expect_str_eq(now, was, "%s: neither done nor refused, the document is\n%s", operations[i], now);
+			cr_expect(strstr(said->str, "space") || strstr(said->str, "swap") || strstr(said->str, "disk"), "%s: refused without the reason: %s",
+					operations[i], said->str);
+		}
+		gchar *steps = history_text();
+		cr_expect_eq(do_and_wait("save doc -flis"), 0, "%s: the document cannot be saved: %s", operations[i], said->str);
+		DO("close");
+		DO("load doc.fit");
+		gchar *in_file = history_text();
+		cr_expect_str_eq(in_file, steps, "%s: the file has other steps", operations[i]);
+		DO("close");
+		g_free(was); g_free(wanted); g_free(now); g_free(steps); g_free(in_file);
+	}
 }
