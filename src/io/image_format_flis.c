@@ -4791,9 +4791,9 @@ gboolean flis_locks_refuse_op(GSList *layers, const char *what) {
 }
 
 gboolean flis_fit_lock_refuses_op(const fits *fit, const char *what) {
-    /* An insertion asked when it started, and may show an image that is not
-     * the one of the active layer. */
-    if (!is_current_image_flis() || nde_edit_at_active())
+    /* An insertion asked when it started, and may show an image that is not the one of
+     * its layer.  Another layer that is selected meanwhile is asked for. */
+    if (!is_current_image_flis() || nde_true_image((fits *)fit) != fit)
         return FALSE;
     return flis_lock_refuses_op(flis_layer_get_by_fit(fit), what);
 }
@@ -5948,6 +5948,8 @@ int flis_promote_from_gfit(const gchar *name) {
         return 1;
     }
     if (name && flis_name_refused(name)) return 1;
+    /* it shows an earlier state, maybe of another size, and gets its own pixels back */
+    if (nde_history_edit_refuses_op(_("Making a layered image"))) return 1;
 
     /* a step of the plain image: it moves to the layer with the others */
     nde_script_step_close();

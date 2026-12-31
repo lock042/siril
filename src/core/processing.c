@@ -2451,7 +2451,7 @@ the_end:;
 					if (lay && (orig->rx != argfit->rx || orig->ry != argfit->ry) && !undo_prep)
 						undo_layer_resized(lay, 0, 0);
 					/* it fits the later pixels while steps are inserted */
-					if (!nde_edit_at_active())
+					if (nde_true_image(argfit) == argfit)
 						flis_layer_drop_unfitting_lmask(lay);
 					flis_stack_writer_unlock();
 				}
