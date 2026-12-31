@@ -294,3 +294,68 @@ Test(history_cards, a_step_inserted_before_others, .init = setup, .fini = sessio
 	g_free(l[1]);
 	g_free(at);
 }
+
+/* E6.  The same on the lowest layer, which has the cards: those from the file come first, the profile stays between
+ * the steps where it was, the inserted step is where the history has it.  Also after a later step was undone and
+ * done again, and in a file that is opened again */
+#define FROM_FILE "a card f\n"
+
+/* the beginnings of all cards of the document */
+static gchar *all_cards(void) {
+	GSList *c = history_cards_new(((flis_layer_t *)com.uniq->layers->data)->fit);
+	GString *t = g_string_new(NULL);
+	for (GSList *k = c; k; k = k->next)
+		g_string_append_printf(t, "%.8s\n", (const char *)k->data);
+	g_slist_free_full(c, g_free);
+	return g_string_free(t, FALSE);
+}
+
+static void expect_cards(const char *wanted, const char *when) {
+	gchar *is = all_cards();
+	cr_expect_str_eq(is, wanted, "%s, the cards are\n%s-- expected:\n%s", when, is, wanted);
+	g_free(is);
+}
+
+/* neg is inserted before the step called @op; @end: "done" or "cancel" */
+static void insert_on_the_lowest_layer(const char *op, const char *end, const char *wanted) {
+	DO("load rgb.fit");
+	DO("flis_promote -name=A");
+	DO("fmul 0.9");
+	com.script = TRUE;
+	DO("icc_assign srgb");
+	com.script = FALSE;
+	DO("offset 100");
+	expect_cards(FROM_FILE "Scalar m\nAssigned\nOffset: \n", "setup");
+	gchar *line = g_strdup_printf("flis_editat %" G_GINT64_FORMAT, step_id(op));
+	DO(line);
+	wait_for_edit();
+	g_free(line);
+	DO("neg");
+	line = g_strdup_printf("flis_editat %s", end);
+	DO(line);
+	wait_for_edit();
+	g_free(line);
+	expect_cards(wanted, end);
+	DO("mirrorx");
+	cr_assert_eq(undo_display_data(UNDO), 0);
+	expect_cards(wanted, "a later step undone");
+	cr_assert_eq(undo_display_data(REDO), 0);
+	gchar *later = g_strdup_printf("%sMirror X\n", wanted);
+	expect_cards(later, "a later step done again");
+	DO("save doc -flis");
+	DO("close");
+	DO("load doc.fit");
+	expect_cards(later, "saved and opened");
+	g_free(later);
+}
+
+Test(history_cards, a_step_inserted_before_the_first_of_the_lowest_layer, .init = setup, .fini = session_end, .timeout = 30) {
+	insert_on_the_lowest_layer("arith.fmul", "done", FROM_FILE "Negative\nScalar m\nAssigned\nOffset: \n");
+}
+/* the profile was there when it was inserted */
+Test(history_cards, a_step_inserted_before_a_later_one_of_the_lowest_layer, .init = setup, .fini = session_end, .timeout = 30) {
+	insert_on_the_lowest_layer("arith.offset", "done", FROM_FILE "Scalar m\nAssigned\nNegative\nOffset: \n");
+}
+Test(history_cards, control_a_cancelled_insertion_on_the_lowest_layer, .init = setup, .fini = session_end, .timeout = 30) {
+	insert_on_the_lowest_layer("arith.fmul", "cancel", FROM_FILE "Scalar m\nAssigned\nOffset: \n");
+}
