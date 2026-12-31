@@ -4727,16 +4727,13 @@ int load_flis(const gchar *filename) {
     }
 
     /* The text of each header, once, for the time when the layer is shown.  With the
-     * steps of the history, as after a change: hence at the end. */
+     * steps of the history, as after a change: hence at the end.  Other threads only
+     * read that of the image which is shown. */
     gui_iface.set_suppress_redraws(TRUE);
-    for (GSList *l = layers; l; l = l->next) {
-        fits *fit = ((flis_layer_t *)l->data)->fit;
-        if (!fit)
-            continue;
-        g_rw_lock_writer_lock(&fit->rwlock);
-        update_fits_header(fit);
-        g_rw_lock_writer_unlock(&fit->rwlock);
-    }
+    g_rw_lock_writer_lock(&gfit->rwlock);
+    for (GSList *l = layers; l; l = l->next)
+        update_fits_header(((flis_layer_t *)l->data)->fit);
+    g_rw_lock_writer_unlock(&gfit->rwlock);
     gui_iface.set_suppress_redraws(FALSE);
 
     siril_log_message(_("FLIS: loaded %d layer(s) from %s (%dx%d canvas)\n"),
