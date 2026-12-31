@@ -233,6 +233,8 @@ static int run_script(const char *what) {
 			r = script_asks(CMD_DECLARE_REPLAYABLE, "{\"version\":1,\"args\":[]}");
 		} else if (!strcmp(l[i], "args")) {
 			r = script_asks(CMD_RECORD_REPLAY_ARGS, "{\"version\":1,\"argv\":[]}");
+		} else if (!strcmp(l[i], "show")) {
+			nde_script_step_close_to_show();	/* as the History window */
 		} else if (save || write) {
 			cr_assert_eq(script_asks(CMD_CLAIM_THREAD, NULL), 0, "setup: the script does not get the image");
 			r = (save && script_asks(CMD_UNDO_SAVE_STATE, "my filter")) || (write && script_inverts());
@@ -931,6 +933,22 @@ SCRIPT_STEP(control_repeatable_script_saves_and_writes, "declare, save+write, mt
 SCRIPT_STEP(control_repeatable_script_commands_then_writes, "declare, mtf 0 0.3 1, write, args", 1)
 SCRIPT_STEP(control_repeatable_script_two_commands, "declare, mtf 0 0.3 1, neg, args", 1)
 
+/* Written after the fix.  The history is shown in between, which ends the step of the script for a moment */
+SCRIPT_STEP(repeatable_script_shows_then_commands, "declare, write, show, mtf 0 0.3 1, args", 1)
+SCRIPT_STEP(repeatable_script_shows_twice, "declare, write, show, write, show, mtf 0 0.3 1, write, args", 1)
+SCRIPT_STEP(repeatable_script_shows_after_the_command, "declare, write, mtf 0 0.3 1, show, write, neg, args", 1)
+SCRIPT_STEP(repeatable_script_shows_then_makes_a_mask, "declare, write, show, mask_from_lum, args", 1)
+SCRIPT_STEP(repeatable_script_shows_and_goes_on_later, "declare, write, show, args, mtf 0 0.3 1", 1)
+/* without the arguments it is an opaque step, as before */
+SCRIPT_STEP(repeatable_script_shows_without_arguments, "declare, write, show, mtf 0 0.3 1", 1)
+#define WITH_MASKS ONE "flis_setmask A mono.fit -bitpix=32; mask_from_lum; "
+Test(history_sequences, repeatable_script_crops_layer_with_masks) { script_after_a_step(WITH_MASKS, "declare, write, crop 4 6 30 20, write, args", 1); }
+Test(history_sequences, repeatable_script_makes_another_mask) { script_after_a_step(WITH_MASKS, "declare, write, mask_invert, write, mtf 0 0.3 1, args", 1); }
+/* the profile has an entry of its own */
+SCRIPT_STEP(repeatable_script_assigns_a_profile, "declare, write, icc_assign srgb, mtf 0 0.3 1, args", 2)
+/* the start of its step is not known any more */
+SCRIPT_STEP(script_declared_after_it_was_shown, "write, show, declare, args, mtf 0 0.3 1", 0)
+
 /* E4.  Cancelling "leaves the image exactly as it was" (nde_replay.h, nde_edit_at_end()), so the layers have the properties
  * again that they had before; what is recorded has to be what is shown.  As after each edit of the history nothing can be undone
  * (NDE.rst).  After "done" the properties stay */
@@ -953,6 +971,25 @@ INSERTION(control_properties_after_an_insertion, "fmul 0.5; " PROPERTIES("B"), "
 	.wanted = TWO_TINTS "flis_setopacity A 0.9; fmul 0.9; fmul 0.5; neg; " PROPERTIES("B"))
 /* no step is inserted then */
 INSERTION(control_other_properties_after_an_insertion, PROPERTIES("A"), "done", .other_history = TRUE, .wanted = LAYERS "; " PROPERTIES("A"))
+
+/* Written after the fix.  The layers have what they had before, also if the history alone cannot tell: A had its opacity before the merge */
+SEQ(property_of_a_merged_layer_after_a_cancelled_insertion, .edit = "flis_editat cancel", .end = RIGHT,
+	.before = "load a.fit; flis_promote -name=A; flis_setopacity A 0.5; flis_addlayer b.fit -name=B; flis_mergedown B; fmul 0.9; neg; "
+		"flis_editat #arith.neg; flis_setopacity A 0.3",
+	.wanted = "load a.fit; flis_promote -name=A; flis_setopacity A 0.5; flis_addlayer b.fit -name=B; flis_mergedown B; fmul 0.9; neg")
+
+/* The steps cannot be applied, so they go as if they were cancelled */
+Test(history_sequences, properties_after_an_insertion_that_fails) {
+	run("load a.fit; flis_promote -name=A; flis_addlayer b.fit -name=B; fmul 0.9; iadd c.fit; neg");
+	gchar *layers = document_text(), *steps = history_text();
+	run("flis_editat #arith.fmul; fmul 0.5; " PROPERTIES("B") "; " PROPERTIES("A"));
+	g_unlink("c.fit");
+	cr_assert_not(carry_out("flis_editat done"), "setup: nothing fails without the operand");
+	gchar *layers_now = document_text(), *steps_now = history_text();
+	cr_expect_str_eq(layers_now, layers);
+	cr_expect_str_eq(steps_now, steps);
+	g_free(layers); g_free(steps); g_free(layers_now); g_free(steps_now);
+}
 
 #if defined(__GLIBC__) && defined(__GLIBC_PREREQ)
 #if __GLIBC_PREREQ(2, 33)
