@@ -412,11 +412,11 @@ gboolean get_white_reference(struct photometric_cc_data *args, xpsampled *spectr
 
 /* FALSE, with a message, if an entry of the database is missing */
 gboolean get_spectrum_from_args(struct photometric_cc_data *args, xpsampled* spectrum, int chan) {
-	if (args->spcc_mono_sensor)
-		return get_entry_spectrum(args, SPCC_MONO_SENSOR, chan, spectrum) &&
-			(args->nb_mode || multiply_by_entry(args, SPCC_FILTER_R + chan, chan, spectrum));
-
-	if (!get_entry_spectrum(args, SPCC_OSC_SENSOR, chan, spectrum) ||
+	if (args->spcc_mono_sensor) {
+		if (!get_entry_spectrum(args, SPCC_MONO_SENSOR, chan, spectrum) ||
+				(!args->nb_mode && !multiply_by_entry(args, SPCC_FILTER_R + chan, chan, spectrum)))
+			return FALSE;
+	} else if (!get_entry_spectrum(args, SPCC_OSC_SENSOR, chan, spectrum) ||
 			(!args->nb_mode && !multiply_by_entry(args, SPCC_FILTER_OSC, chan, spectrum)) ||
 			(args->is_dslr && !multiply_by_entry(args, SPCC_FILTER_LPF, chan, spectrum)))
 		return FALSE;
