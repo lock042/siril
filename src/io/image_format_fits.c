@@ -1034,6 +1034,16 @@ int siril_fits_create_diskfile(fitsfile **fptr, const char *filename, int *statu
 	return *status;
 }
 
+/* The header of @fit as a saved file has it, written to @fptr by @tmpfit.  With the
+ * HISTORY cards of the image, which copy_fits_metadata() leaves out */
+static void write_header_of(fits *fit, fits *tmpfit, fitsfile *fptr) {
+	copy_fits_metadata(fit, tmpfit);
+	tmpfit->fptr = fptr;
+	tmpfit->history = fit->history;
+	save_fits_header(tmpfit);
+	tmpfit->history = NULL;
+}
+
 // updates the header string from fit->header
 // by creating an in-memory fits file (as oppsed to on-disk file)
 void update_fits_header(fits *fit) {
@@ -1062,9 +1072,7 @@ void update_fits_header(fits *fit) {
 		return;
 	}
 	fits tmpfit = { 0 };
-	copy_fits_metadata(fit, &tmpfit);
-	tmpfit.fptr = fptr;
-	save_fits_header(&tmpfit);
+	write_header_of(fit, &tmpfit, fptr);
 	if (fit->header)
 		free(fit->header);
 	/* copy_header() and closing would make room for all the pixels: read the
@@ -4036,10 +4044,7 @@ int updateFITSKeyword(fits *fit, const gchar *key, const gchar *newkey, const gc
 	}
 
 	fits tmpfit = { 0 };
-	copy_fits_metadata(fit, &tmpfit);
-
-	tmpfit.fptr = fptr;
-	save_fits_header(&tmpfit);
+	write_header_of(fit, &tmpfit, fptr);
 
 	if (key && fits_read_card(fptr, key, card, &status)) { // key is NULL if only comment
 		siril_log_debug("Keyword does not exist\n");

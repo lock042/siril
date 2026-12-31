@@ -4726,6 +4726,19 @@ int load_flis(const gchar *filename) {
         g_ptr_array_unref(nde_cats);
     }
 
+    /* The text of each header, once, for the time when the layer is shown.  With the
+     * steps of the history, as after a change: hence at the end. */
+    gui_iface.set_suppress_redraws(TRUE);
+    for (GSList *l = layers; l; l = l->next) {
+        fits *fit = ((flis_layer_t *)l->data)->fit;
+        if (!fit)
+            continue;
+        g_rw_lock_writer_lock(&fit->rwlock);
+        update_fits_header(fit);
+        g_rw_lock_writer_unlock(&fit->rwlock);
+    }
+    gui_iface.set_suppress_redraws(FALSE);
+
     siril_log_message(_("FLIS: loaded %d layer(s) from %s (%dx%d canvas)\n"),
                       g_slist_length(layers), filename, canvas_w, canvas_h);
     if (kept->lost) {
@@ -6510,6 +6523,8 @@ flis_layer_t *flis_layer_add(fits *fit, const gchar *name) {
     fits_widen_8bit(fit);
     flis_layer_t *layer = flis_layer_new(fit, name);
     if (!layer) return NULL;
+    if (!fit->header)
+        update_fits_header(fit);
 
     layer->item_id     = com.uniq->next_item_id++;
     layer->layer_order = flis_max_layer_order() + FLIS_ORDER_STEP;
@@ -7909,6 +7924,7 @@ flis_layer_t *flis_layer_duplicate(const flis_layer_t *src) {
      * deep copies so the duplicate carries complete metadata, including the
      * plate-solve solution needed for future co-registration. */
     copy_fits_metadata(src->fit, new_fit);
+    update_fits_header(new_fit);
 
     gchar *new_name = flis_name_shortened(src->layer_name ? src->layer_name : "Layer", " copy");
     flis_layer_t *dup = flis_layer_new(new_fit, new_name);
