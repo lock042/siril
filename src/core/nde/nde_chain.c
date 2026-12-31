@@ -598,18 +598,19 @@ gint64 nde_chain_invalidation_floor(const nde_chain *chain, guint from_idx, gint
 	return floor;
 }
 
+struct item { gint id; gboolean is_flis; };
+
+static gboolean is_pixel_step(const nde_record *rec, gpointer data) {
+	const struct item *item = data;
+	return nde_record_is_pixel_step_of(rec, item->id, item->is_flis);
+}
+
 gboolean nde_item_has_pixel_history(gint item_id) {
-	/* The snapshot is the only lock taken (the history leaf, briefly): no
+	/* Asked before each step.  The history leaf is the only lock taken: no
 	 * checkpoint lookups, no descriptor parsing, no script hashing — which is
 	 * why this is not nde_chain_build(item_id)->records->len. */
-	GPtrArray *live = nde_history_snapshot(NULL);
-	gboolean is_flis = is_current_image_flis();
-	gboolean found = FALSE;
-	for (guint i = 0; !found && live && i < live->len; i++)
-		found = nde_record_is_pixel_step_of(g_ptr_array_index(live, i), item_id, is_flis);
-	if (live)
-		g_ptr_array_unref(live);
-	return found;
+	struct item item = { item_id, is_current_image_flis() };
+	return nde_history_has(is_pixel_step, &item);
 }
 
 gchar *nde_chain_lock_cause(const nde_chain *chain) {

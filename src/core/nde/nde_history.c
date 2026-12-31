@@ -821,6 +821,19 @@ GPtrArray *nde_history_snapshot(gint64 *next_id_out) {
 	return out;
 }
 
+gboolean nde_history_has(nde_record_pred pred, gpointer data) {
+	gboolean found = FALSE;
+	g_mutex_lock(&nde_mutex);
+	const nde_history *h = com.uniq ? com.uniq->nde_history : NULL;
+	const gboolean overlaid = com.uniq && overlay && overlay_thread == g_thread_self();
+	const GPtrArray *records = overlaid ? overlay : h ? h->records : NULL;
+	const guint n = overlaid ? overlay->len : h ? h->live_count : 0;
+	for (guint i = 0; i < n && !found; i++)
+		found = pred(g_ptr_array_index(records, i), data);
+	g_mutex_unlock(&nde_mutex);
+	return found;
+}
+
 void nde_history_overlay(GPtrArray *log) {
 	g_mutex_lock(&nde_mutex);
 	/* what was calculated for one is not valid for the other */

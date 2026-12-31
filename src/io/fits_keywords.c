@@ -900,6 +900,7 @@ struct walk {
 	const GSList *own;	// the next card of the image itself
 	guint own_done;
 	const GPtrArray *steps;
+	guint *older;		// for each step: cards of the image that are older than it and all after it
 	guint next;		// step
 	guint *before;		// for each step: value of count.  Then the steps are left out
 };
@@ -923,11 +924,7 @@ static void walk_text(struct walk *w, const char *text) {
 static void walk_steps(struct walk *w, guint end) {
 	for (; w->next < end; w->next++) {
 		const nde_record *rec = g_ptr_array_index(w->steps, w->next);
-		/* a step that was put before others has a larger number than they have */
-		guint own = rec->cards_before;
-		for (guint i = w->next + 1; i < w->steps->len; i++)
-			own = MIN(own, ((nde_record *)g_ptr_array_index(w->steps, i))->cards_before);
-		walk_own(w, own);
+		walk_own(w, w->older[w->next]);
 		if (w->before) {
 			w->before[w->next] = w->count;
 			continue;
@@ -946,6 +943,11 @@ static void walk_steps(struct walk *w, guint end) {
  * what was done before or without a history.  All in the order in which it was done. */
 static void walk_history(struct walk *w) {
 	gchar *open_cards = nde_script_step_cards();
+	/* a step that was put before others has a larger number than they have */
+	w->older = w->steps ? g_new(guint, w->steps->len + 1) : NULL;
+	guint older = G_MAXUINT;
+	for (guint i = w->steps ? w->steps->len : 0; i > 0; i--)
+		w->older[i - 1] = older = MIN(older, ((nde_record *)g_ptr_array_index(w->steps, i - 1))->cards_before);
 	for (GList *l = g_list_last(undo_get_stack(UNDO)); l; l = l->prev) {
 		const historic *h = (historic *)l->data;
 		if (!h->nde_record_id) {
@@ -958,9 +960,12 @@ static void walk_history(struct walk *w) {
 			continue;
 		}
 		const gint64 last = h->nde_record_id_last ? h->nde_record_id_last : h->nde_record_id;
-		for (guint i = w->next; w->steps && i < w->steps->len; i++)
-			if (((nde_record *)g_ptr_array_index(w->steps, i))->record_id == last)
+		for (guint i = w->next; w->steps && i < w->steps->len; i++) {
+			if (((nde_record *)g_ptr_array_index(w->steps, i))->record_id == last) {
 				walk_steps(w, i + 1);
+				break;
+			}
+		}
 	}
 	if (w->steps)
 		walk_steps(w, w->steps->len);
@@ -968,6 +973,7 @@ static void walk_history(struct walk *w) {
 	if (open_cards && !w->before)
 		walk_text(w, open_cards);
 	g_free(open_cards);
+	g_free(w->older);
 }
 
 GSList *history_cards_new(const fits *fit) {
