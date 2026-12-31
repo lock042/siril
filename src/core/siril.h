@@ -924,6 +924,8 @@ typedef struct {
 	/* If TRUE, only layer_props is restored on undo; pixel, mask, and
 	 * lmask data are not touched.  Used by undo_save_flis_multi_layer_props(). */
 	gboolean        props_only;
+	gboolean        with_place;      /* restored whatever the entry's changes are:
+	                                  * a script changed the size of the layer */
 	gint            lmask_item_id;   /* which masks these are (0: none) */
 	gint            pmask_item_id;
 	/* Layer mask snapshot for compound undo (NULL = no lmask at save time) */

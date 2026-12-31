@@ -90,7 +90,7 @@ siril-1.5.0
 * Fixed one undo not being enough for one action: moving a layer mask onto a layer that has one, histogram and GHT stretches applied with the preview off, and masks sent to a layer
 * Fixed undo of a property of a layer reverting its other properties and its position too if they were changed since
 * Fixed the undo list showing names of commands for the changes of layer properties
-* Fixed undo of a script that resizes a layer not bringing back its layer mask
+* Fixed undo of a script that resizes a layer not bringing back its layer mask, and undo of a layer match before such a script leaving the layer at another place
 * Fixed linked duplicates losing their layer mask or staying at the wrong place when a step from before the duplication is undone or done again. One that cannot follow its source becomes separate, with a message
 * Fixed Python scripts that save an undo state and then change nothing, or are refused, leaving an undo step and losing the redo list, and later work that could no longer be done again after this step was undone
 * Fixed undo of a Python script that makes a mask and then changes the image bringing back only the mask

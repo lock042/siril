@@ -466,7 +466,7 @@ static void restore_layer_entry(flis_layer_t *lay, const historic_layer_entry_t 
 
 	/* Props */
 	if (e->layer_props) {
-		apply_layer_props(lay, e->layer_props, changes);
+		apply_layer_props(lay, e->layer_props, changes && e->with_place ? changes | UNDO_POSITION : changes);
 		lay->lmask_active = e->layer_props->lmask_active;
 	}
 
@@ -1316,8 +1316,11 @@ struct reverted {
 static gboolean puts_back(const historic *h, gint id, guint changes) {
 	const flis_layer_props_t *props = h->flis_layer_id == id ? h->layer_props : NULL;
 	for (guint i = 0; !props && i < h->n_multi_entries; i++)
-		if (h->multi_entries[i].flis_layer_id == id)
+		if (h->multi_entries[i].flis_layer_id == id) {
 			props = h->multi_entries[i].layer_props;
+			if (h->multi_entries[i].with_place && (changes & UNDO_POSITION))
+				return TRUE;
+		}
 	return props && (!h->changes || (h->changes & changes));
 }
 
@@ -2143,6 +2146,7 @@ static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *to
 				undo_free_item(h);
 				return NOT_STORED;
 			}
+			ne->with_place = e->with_place;
 			idx++;
 		}
 		for (GSList *l = later; l; l = l->next)
@@ -2876,6 +2880,9 @@ void undo_layer_resized(flis_layer_t *layer, gint dx, gint dy) {
 			}
 			forgotten = TRUE;
 		} else if (puts_pixels_back(h, layer->item_id)) {
+			for (guint i = 0; i < h->n_multi_entries; i++)	/* the place goes with the size */
+				if (h->multi_entries[i].flis_layer_id == layer->item_id)
+					h->multi_entries[i].with_place = TRUE;
 			if (!h->snap || h->full_layer || h->lmask_filename)
 				break;
 			if (!mask) {
