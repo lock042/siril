@@ -689,6 +689,7 @@ gboolean nde_follow_execute(nde_trial *t) {
 		siril_log_error("%s\n", err);
 		nde_trial_separate_copies(t);
 	}
+	nde_trial_put_own_masks(t);
 	g_free(err);
 	nde_trial_free(t);
 	return ok;

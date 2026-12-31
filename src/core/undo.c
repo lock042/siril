@@ -509,6 +509,10 @@ static void undo_free_item(historic *h) {
 	g_free(h->layer_props);
 	drop_lmask_file(h->lmask_filename);
 	drop_lmask_file(h->source_lmask.filename);
+	for (guint i = 0; h->copy_masks && i < h->copy_masks->len; i++)
+		drop_lmask_file(g_array_index(h->copy_masks, historic_copy_mask_t, i).mask.filename);
+	if (h->copy_masks)
+		g_array_unref(h->copy_masks);
 	if (h->multi_entries) {
 		for (guint i = 0; i < h->n_multi_entries; i++)
 			free_layer_entry(&h->multi_entries[i]);
@@ -1522,6 +1526,61 @@ static gboolean starts_follow(const historic *h, GArray *before, nde_trial *foll
 	return copies;
 }
 
+/* The redo entry @cp of @top: the duplicates made since will follow their sources.  A redo makes
+ * their masks again from those of the sources, so it needs the ones that are not the same:
+ * a script file has changed them.  Else nothing is stored.  FALSE if there is no space. */
+static gboolean store_copy_masks(historic *cp, const historic *top) {
+	GPtrArray *live = is_current_image_flis() && nde_history_has_links() ? nde_history_snapshot(NULL) : NULL;
+	gboolean ok = TRUE;
+	for (guint i = 0; live && i < live->len; i++) {
+		const nde_record *rec = g_ptr_array_index(live, i);
+		if (rec->record_id < top->nde_next_id || !nde_duplicate_source(rec))
+			continue;
+		for (int processing = 0; processing < 2 && ok; processing++) {
+			if (!nde_duplicate_has_own_mask(rec, !processing))
+				continue;
+			const flis_layer_t *lay = flis_layer_get_by_id(rec->target_item_id);
+			const mask_t *mask = processing ? lay->fit->mask : NULL;
+			layermask_t as_lmask = { .w = lay->fit->rx, .h = lay->fit->ry };
+			if (mask) {
+				as_lmask.bitpix = mask->bitpix;
+				as_lmask.data = mask->data;
+			}
+			historic_copy_mask_t c = { .layer_id = lay->item_id, .processing = processing };
+			c.mask.active = processing ? lay->fit->mask_active : lay->lmask_active;
+			c.mask.item_id = processing ? lay->pmask_item_id : lay->lmask_item_id;
+			ok = !undo_build_lmask_swapfile(processing ? &as_lmask : lay->lmask, &c.mask.filename,
+			                                &c.mask.w, &c.mask.h, &c.mask.bitpix);
+			if (!cp->copy_masks)
+				cp->copy_masks = g_array_new(FALSE, FALSE, sizeof(historic_copy_mask_t));
+			g_array_append_val(cp->copy_masks, c);
+		}
+	}
+	if (live)
+		g_ptr_array_unref(live);
+	return ok;
+}
+
+/* FALSE if they cannot be read */
+static gboolean read_copy_masks(const historic *h, GArray **out) {
+	gboolean ok = TRUE;
+	*out = NULL;
+	for (guint i = 0; h->copy_masks && i < h->copy_masks->len && ok; i++) {
+		const historic_copy_mask_t *c = &g_array_index(h->copy_masks, historic_copy_mask_t, i);
+		nde_own_mask own = { .item_id = c->layer_id, .lmask = !c->processing, .active = c->mask.active,
+			.mask_item = c->mask.item_id };
+		ok = read_lmask(c->mask.filename, c->mask.w, c->mask.h, c->mask.bitpix, &own.mask);
+		if (!*out) {
+			*out = g_array_new(FALSE, FALSE, sizeof(nde_own_mask));
+			g_array_set_clear_func(*out, nde_own_mask_clear);
+		}
+		g_array_append_val(*out, own);
+	}
+	if (!ok)
+		g_clear_pointer(out, g_array_unref);
+	return ok;
+}
+
 /* The history as an undo to @to will make it */
 static GPtrArray *history_as_undone(const historic *to, const historic *from, gboolean resized) {
 	struct reverted r = { .to = to, .from = from, .flis = is_current_image_flis(), .resized = resized };
@@ -1535,7 +1594,7 @@ static gboolean followers_of_undo(const historic *to, const historic *from, gboo
 	if (!is_current_image_flis() || !nde_history_has_links())
 		return TRUE;
 	gchar *err = NULL;
-	*out = nde_trial_of_undo(history_as_undone(to, from, resized), to->nde_next_id, FALSE, &err);
+	*out = nde_trial_of_undo(history_as_undone(to, from, resized), to->nde_next_id, FALSE, NULL, &err);
 	if (err)
 		siril_log_error(_("Undo: %s\n"), err);
 	g_free(err);
@@ -1547,7 +1606,12 @@ static gboolean followers_of_redo(const historic *to, nde_trial **out) {
 	if (!is_current_image_flis() || !nde_history_has_links())
 		return TRUE;
 	gchar *err = NULL;
-	*out = nde_trial_of_undo(nde_history_as_put_back(to->nde_taken), to->nde_next_id, TRUE, &err);
+	GArray *own_masks;
+	if (!read_copy_masks(to, &own_masks)) {
+		siril_log_error(_("The saved state could not be restored\n"));
+		return FALSE;
+	}
+	*out = nde_trial_of_undo(nde_history_as_put_back(to->nde_taken), to->nde_next_id, TRUE, own_masks, &err);
 	if (err)
 		siril_log_error(_("Redo: %s\n"), err);
 	g_free(err);
@@ -1996,6 +2060,11 @@ int undo_display_data(int dir) {
 			 * redo makes the records live again (nde sketch §13.3) */
 			historic *cp = com.uniq->redo_stack->data;
 			inherit_operation(cp, top);
+			if (!store_copy_masks(cp, top)) {
+				undo_refused(&com.uniq->redo_stack, cp, locked);
+				undo_storage_refused(_("Undo"));
+				return 1;
+			}
 			nde_trial *followers;
 			if (!followers_of_undo(top, cp, cp->rx != top->rx || cp->ry != top->ry, &followers)) {
 				undo_refused(&com.uniq->redo_stack, cp, locked);

@@ -944,6 +944,13 @@ typedef struct {
 	gint     item_id;
 } historic_lmask_t;
 
+/* A mask of the linked duplicate @layer_id that is not the one of its source */
+typedef struct {
+	gint     layer_id;
+	gboolean processing;        /* the processing mask, not the layer mask */
+	historic_lmask_t mask;
+} historic_copy_mask_t;
+
 struct historic_struct {
 	/* Main pixel snapshot — since convergence phase C2 this lives in the
 	 * shared refcounted snapshot store (core/nde/nde_snapstore.h): the entry
@@ -989,6 +996,7 @@ struct historic_struct {
 	gint    lmask_dest_layer_id;  /* target for lmask-move undo.  The mask above
 	                               * is then the one of the target, */
 	historic_lmask_t source_lmask;	/* and this that of lmask_layer_id */
+	GArray *copy_masks;	/* of a redo entry: historic_copy_mask_t, NULL if there are none */
 	gboolean lmask_active;
 	/* Which masks the saved ones are (0: none), for all kinds of entries */
 	gint    lmask_item_id;

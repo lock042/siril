@@ -117,7 +117,20 @@ gint nde_trial_copy(const nde_trial *t, guint i);
  *  worked out.  Before one that will make the history @after (taken): NULL if
  *  no duplicate can change, or with @err if one that has to cannot.  @next_id: that
  *  of the entry; the duplicates that were recorded since follow the source. */
-nde_trial *nde_trial_of_undo(GPtrArray *after, gint64 next_id, gboolean redo, gchar **err);
+nde_trial *nde_trial_of_undo(GPtrArray *after, gint64 next_id, gboolean redo, GArray *own_masks, gchar **err);
+/** For @own_masks (taken, may be NULL), nde_own_mask: masks that the duplicates had in the state that is
+ *  put back, and which are not those of their sources: a script file changed them, or those of the source,
+ *  without an entry.  They get them when all is done, instead of those of the source. */
+typedef struct {
+	gint         item_id;
+	gboolean     lmask, active;
+	layermask_t *mask;          /* or none; also a processing mask */
+	gint         mask_item;
+} nde_own_mask;
+void nde_own_mask_clear(gpointer own);
+/** Has the linked duplicate made by @rec another mask than its source now? */
+gboolean nde_duplicate_has_own_mask(const nde_record *rec, gboolean lmask);
+void nde_trial_put_own_masks(nde_trial *t);
 /** The undo has moved the duplicate @item_id with its source: back again if it turns out that
  *  it stays as it is.  @t can be NULL. */
 void nde_trial_moved_copy(nde_trial *t, gint item_id, gint dx, gint dy);

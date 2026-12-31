@@ -386,11 +386,13 @@ void nde_follow_undo(nde_trial *t) {
 	if (!t)
 		return;
 	if (nde_trial_follow_source(t)) {
+		nde_trial_put_own_masks(t);
 		nde_trial_free(t);
 		return;
 	}
 	if (!replay_conductor_start(nde_follow_worker, t, NULL)) {
 		nde_trial_separate_copies(t);
+		nde_trial_put_own_masks(t);
 		nde_trial_free(t);
 		return;
 	}

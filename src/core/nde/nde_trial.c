@@ -121,6 +121,7 @@ struct nde_trial {
 	gint        item_id;
 	GArray     *solutions;  /* struct solution, NULL: not looked at yet */
 	GArray     *followers;  /* struct follower */
+	GArray     *own_masks;  /* nde_own_mask, or NULL */
 	GArray     *gone;       /* gint, nde_trial_mask_is_gone() */
 	struct history before, after;
 	gboolean    holds;      /* stored masks that no history names yet */
@@ -254,6 +255,8 @@ void nde_trial_free(nde_trial *t) {
 	g_array_unref(t->stale_items);
 	g_array_unref(t->gone);
 	g_array_unref(t->followers);
+	if (t->own_masks)
+		g_array_unref(t->own_masks);
 	if (t->solutions)
 		g_array_unref(t->solutions);
 	for (guint i = 0; i < t->copies->len; i++)
@@ -1213,6 +1216,16 @@ static gboolean had_mask_of_source(const nde_trial *t, const nde_record *rec, gb
 	return FALSE;
 }
 
+/* It gets another one in the end: nde_trial_put_own_masks() */
+static gboolean gets_own_mask(const nde_trial *t, gint item_id, gboolean lmask) {
+	for (guint i = 0; t->own_masks && i < t->own_masks->len; i++) {
+		const nde_own_mask *own = &g_array_index(t->own_masks, nde_own_mask, i);
+		if (own->item_id == item_id && !own->lmask == !lmask)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 /* Does the undo change the mask that the duplicate @lay made by the step number
  * @i of the new history has from its source? */
 static gboolean mask_changes(nde_trial *t, guint i, const flis_layer_t *lay, gboolean lmask) {
@@ -1221,7 +1234,7 @@ static gboolean mask_changes(nde_trial *t, guint i, const flis_layer_t *lay, gbo
 	const gint mask_item = nde_duplicate_mask_item(rec, lmask);
 	const nde_pin *source = nde_duplicate_mask_source(rec, mask_item);
 	const gboolean has = lmask ? lay->lmask != NULL : lay->fit->mask != NULL;
-	if (!source)
+	if (!source || gets_own_mask(t, lay->item_id, lmask))
 		return FALSE;
 	/* it can have been removed from the duplicate */
 	if (!has && last_step_of(&t->before, source->item_id, was) && !had_mask_of_source(t, rec, lmask))
@@ -1258,21 +1271,74 @@ static void find_followers(nde_trial *t, gint64 next_id) {
 	}
 }
 
-nde_trial *nde_trial_of_undo(GPtrArray *after, gint64 next_id, gboolean redo, gchar **err) {
+gboolean nde_duplicate_has_own_mask(const nde_record *rec, gboolean lmask) {
+	const flis_layer_t *lay = flis_layer_get_by_id(rec->target_item_id);
+	const flis_layer_t *src = flis_layer_get_by_id(nde_duplicate_source(rec)->item_id);
+	return layer_fit(lay) && layer_fit(src) &&
+			!(lmask ? same_lmasks(lay->lmask, src->lmask) : same_masks(lay->fit, src->fit));
+}
+
+void nde_own_mask_clear(gpointer own) {
+	layermask_free(((nde_own_mask *)own)->mask);
+}
+
+void nde_trial_put_own_masks(nde_trial *t) {
+	for (guint i = 0; t->own_masks && i < t->own_masks->len; i++) {
+		nde_own_mask *own = &g_array_index(t->own_masks, nde_own_mask, i);
+		flis_layer_t *lay = flis_layer_get_by_id(own->item_id);
+		if (!layer_fit(lay) || !nde_duplicate_linked_to(own->item_id))
+			continue;       /* it was separated: it stays as it is */
+		if (own->mask && (own->mask->w != lay->fit->rx || own->mask->h != lay->fit->ry)) {
+			siril_log_warning(_("A mask of the linked duplicate '%s' does not fit it any more and was not put back\n"),
+			                  lay->layer_name ? lay->layer_name : "?");
+			continue;
+		}
+		if (own->lmask) {
+			flis_stack_writer_lock();
+			layermask_t *old = lay->lmask;
+			lay->lmask = g_steal_pointer(&own->mask);
+			lay->lmask_item_id = own->mask_item;
+			lay->lmask_active = own->active;
+			flis_stack_writer_unlock();
+			layermask_free_deferred(old);
+			gui_iface.flis_invalidate_composite();
+		} else {
+			mask_t *mask = own->mask ? calloc(1, sizeof(mask_t)) : NULL;
+			if (mask) {
+				mask->bitpix = own->mask->bitpix;
+				mask->data = g_steal_pointer(&own->mask->data);
+			}
+			const gboolean quiesced = nde_commit_lock(lay->fit);
+			mask_t *old = lay->fit->mask;
+			lay->fit->mask = mask;
+			lay->fit->mask_active = mask && own->active;
+			lay->pmask_item_id = own->mask_item;
+			nde_commit_unlock(lay->fit, quiesced);
+			if (old)
+				free_mask(old);
+			gui_iface.on_mask_state_changed();
+		}
+	}
+}
+
+nde_trial *nde_trial_of_undo(GPtrArray *after, gint64 next_id, gboolean redo, GArray *own_masks, gchar **err) {
 	gboolean linked = FALSE;
 	for (guint i = 0; after && i < after->len && !linked; i++)
 		linked = nde_duplicate_source(g_ptr_array_index(after, i)) != NULL;
 	if (!linked) {
 		if (after)
 			g_ptr_array_unref(after);
+		if (own_masks)
+			g_array_unref(own_masks);
 		return NULL;
 	}
 	nde_trial *t = trial_new(0, after);
+	t->own_masks = own_masks;
 	t->is_undo = TRUE;
 	t->is_redo = redo;
 	gboolean ok = find_copies(t, TRUE, err);
 	find_followers(t, next_id);
-	gboolean changes = t->copies->len > 0 || t->followers->len > 0;
+	gboolean changes = t->copies->len > 0 || t->followers->len > 0 || own_masks;
 	for (guint i = 0; i < t->after.log->len && ok; i++) {
 		const nde_record *rec = record_at(&t->after, i);
 		const flis_layer_t *lay = nde_duplicate_source(rec) ? flis_layer_get_by_id(rec->target_item_id) : NULL;
@@ -1354,6 +1420,8 @@ static layermask_t *lmask_copied(const layermask_t *from) {
 static gboolean mask_follows(nde_trial *t, guint i, const flis_layer_t *lay, gboolean lmask) {
 	const nde_record *rec = record_at(&t->after, i);
 	const flis_layer_t *src = flis_layer_get_by_id(nde_duplicate_source(rec)->item_id);
+	if (gets_own_mask(t, lay->item_id, lmask))
+		return FALSE;
 	if (layer_fit(src) && had_mask_of_source(t, rec, lmask))
 		return lmask ? !same_lmasks(lay->lmask, src->lmask) : !same_masks(lay->fit, src->fit);
 	return mask_changes(t, i, lay, lmask);
