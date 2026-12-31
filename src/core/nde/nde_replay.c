@@ -1258,7 +1258,9 @@ static nde_state *resolve_item_state_bound(gint item_id, gint64 upto_record_id,
 		return out;
 	}
 	nde_state *start = nde_checkpoint_baseline_get(item_id);
-	if (!start && c->records->len == 0) {
+	/* one that is there but could not be read is another matter: the live pixels are
+	 * still those from before the edit that is going on */
+	if (!start && c->records->len == 0 && !nde_checkpoint_baseline_exists(item_id)) {
 		/* Nothing was ever recorded against this item, so no baseline was
 		 * ever taken — and none is needed: with no operations to undo, its
 		 * current pixels ARE its original state.  This is the ordinary case
