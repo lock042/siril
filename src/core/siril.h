@@ -984,6 +984,8 @@ struct historic_struct {
 	size_t  lmask_w;
 	size_t  lmask_h;
 	guint8  lmask_bitpix;
+	gboolean lmask_too;         /* of a pixel entry: it puts the layer mask (or none) back too */
+	gint64  lmask_next_id;      /* then: the id of the next record when it was stored */
 	gint    lmask_dest_layer_id;  /* target for lmask-move undo.  The mask above
 	                               * is then the one of the target, */
 	historic_lmask_t source_lmask;	/* and this that of lmask_layer_id */

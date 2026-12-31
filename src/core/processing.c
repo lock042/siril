@@ -2390,7 +2390,7 @@ the_end:;
 					ok = nde_store_result(&stored, hook_fit);
 			}
 			if (ok && !undo_prep && !lent && is_current_image_flis()
-			    && (hook_fit->rx != argfit->rx || hook_fit->ry != argfit->ry)) {
+			    && (geom_carried || hook_fit->rx != argfit->rx || hook_fit->ry != argfit->ry)) {
 				const flis_layer_t *lay = flis_layer_get_by_fit(argfit);
 				ok = !lay || undo_keep_lmask(lay);
 			}

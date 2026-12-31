@@ -1324,7 +1324,7 @@ static int undo_restore(fits *fit, historic *hist) {
 		target = lay->fit;
 	}
 	const gboolean resized = target->rx != hist->rx || target->ry != hist->ry;
-	const gboolean with_lmask = lay && resized && hist->lmask_filename;
+	const gboolean with_lmask = lay && hist->lmask_too;
 	layermask_t *lm = NULL;
 	if (with_lmask && !read_lmask_of(hist, &lm))
 		return 1;
@@ -1336,14 +1336,15 @@ static int undo_restore(fits *fit, historic *hist) {
 		lay->has_tint = hist->flis_has_tint;
 		lay->layer_tint = (flis_tint_t){ hist->flis_tint[0], hist->flis_tint[1], hist->flis_tint[2] };
 		if (resized) {
-			/* The place of the layer goes with its size, as for a crop,
-			 * and the layer mask too if it was saved because of that. */
+			/* The place of the layer goes with its size, as for a crop */
 			lay->position_x = hist->flis_position_x;
 			lay->position_y = hist->flis_position_y;
-			if (with_lmask)
-				put_lmask_of(lay, hist, lm);
-			flis_layer_drop_unfitting_lmask(lay);
 		}
+		/* the layer mask too if a later step without entry changed it with the pixels */
+		if (with_lmask)
+			put_lmask_of(lay, hist, lm);
+		if (resized)
+			flis_layer_drop_unfitting_lmask(lay);
 	}
 	return rv;
 }
@@ -1426,6 +1427,9 @@ static gboolean is_reverted(const nde_record *rec, gpointer data) {
 		r->last = rec->record_id;
 		return TRUE;
 	}
+	/* the layer mask in it has these steps already */
+	if (h->lmask_too && h->lmask_item_id == id && rec->record_id < h->lmask_next_id)
+		return FALSE;
 	return r->flis && (has_mask(h, id) || has_mask(r->from, id));
 }
 
@@ -1719,7 +1723,7 @@ gboolean undo_script_step_needs_layer(gint64 step, const historic *start) {
 		h->lmask_active = start->lmask_active;
 	} else {
 		snapshot_layer_props(lay, &props);
-		if (!h->lmask_filename && historic_store_lmask(h, lay))
+		if (!h->lmask_too && historic_store_lmask(h, lay))
 			return FALSE;
 	}
 	props.position_x = h->flis_position_x;
@@ -2291,6 +2295,15 @@ static int historic_store_lmask(historic *h, const flis_layer_t *lay) {
 	                                 &h->lmask_w, &h->lmask_h, &h->lmask_bitpix);
 }
 
+/* A pixel entry gets the layer mask too, because a step without entry is going to change it */
+static int add_lmask(historic *h, const flis_layer_t *lay) {
+	if (historic_store_lmask(h, lay))
+		return 1;
+	h->lmask_too = TRUE;
+	h->lmask_next_id = nde_history_next_id();
+	return 0;
+}
+
 /* The masks of both layers, for the move of one */
 static int historic_store_lmasks(historic *h, const flis_layer_t *source, const flis_layer_t *dest) {
 	historic_lmask_t *s = &h->source_lmask;
@@ -2502,8 +2515,8 @@ static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *to
 	if (undo_push_to(stack, src_fit, top->history, FLIS_UNDO_LAYER_AUTO))
 		return NOT_STORED;
 	/* A mask that does not fit the size to come is dropped with this step. */
-	if (lay && lay->lmask && (lay->lmask->w != top->rx || lay->lmask->h != top->ry)
-	    && historic_store_lmask((historic *)(*stack)->data, lay)) {
+	if (lay && (top->lmask_too || (lay->lmask && (lay->lmask->w != top->rx || lay->lmask->h != top->ry)))
+	    && add_lmask((historic *)(*stack)->data, lay)) {
 		undo_free_item((*stack)->data);
 		*stack = g_list_delete_link(*stack, *stack);
 		return NOT_STORED;
@@ -3073,8 +3086,8 @@ gboolean undo_keep_lmask(const flis_layer_t *layer) {
 		historic *h = l->data;
 		if (!entry_addresses_layer(h, layer->item_id))
 			continue;
-		return !h->snap || h->full_layer || h->lmask_filename || h->flis_layer_id != layer->item_id
-			|| layer->lmask->w != h->rx || layer->lmask->h != h->ry || !historic_store_lmask(h, layer);
+		return !h->snap || h->full_layer || h->lmask_too || h->flis_layer_id != layer->item_id
+			|| layer->lmask->w != h->rx || layer->lmask->h != h->ry || !add_lmask(h, layer);
 	}
 	return TRUE;
 }
@@ -3124,11 +3137,11 @@ void undo_layer_resized(flis_layer_t *layer, gint dx, gint dy) {
 			for (guint i = 0; i < h->n_multi_entries; i++)	/* the place goes with the size */
 				if (h->multi_entries[i].flis_layer_id == layer->item_id)
 					h->multi_entries[i].with_place = TRUE;
-			if (!h->snap || h->full_layer || h->lmask_filename)
+			if (!h->snap || h->full_layer || h->lmask_too)
 				break;
 			if (!mask) {
 				if (layer->lmask && layer->lmask->w == h->rx && layer->lmask->h == h->ry
-				    && historic_store_lmask(h, layer))
+				    && add_lmask(h, layer))
 					siril_log_warning(_("The layer mask could not be saved, undo will not bring it back\n"));
 			} else if (mask->lmask_w == h->rx && mask->lmask_h == h->ry) {
 				h->lmask_filename = g_steal_pointer(&mask->lmask_filename);
@@ -3137,6 +3150,8 @@ void undo_layer_resized(flis_layer_t *layer, gint dx, gint dy) {
 				h->lmask_bitpix = mask->lmask_bitpix;
 				h->lmask_item_id = mask->lmask_item_id;
 				h->lmask_active = mask->lmask_active;
+				h->lmask_too = TRUE;
+				h->lmask_next_id = mask->nde_next_id;
 			}
 			break;
 		} else {
