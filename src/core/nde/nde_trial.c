@@ -1260,7 +1260,7 @@ static void keep_separate(nde_trial *t, const nde_record *rec, GHashTable *kept)
 	const gint item_id = rec->target_item_id;
 	const flis_layer_t *lay = flis_layer_get_by_id(item_id);
 	const gint64 began = nde_duplicate_source(rec)->record_id;
-	keep(item_id, t->is_undo && began > 0 && position_of(&t->before, began) < 0, kept);
+	keep(item_id, t->is_undo && ((began > 0 && position_of(&t->before, began) < 0) || undo_moved_copy(rec->record_id)), kept);
 	nde_duplicate_unlink(item_id);
 	siril_log_warning(_("The linked duplicate '%s' could not follow its source: it stays as it is, and is separate now\n"),
 	                  lay && lay->layer_name ? lay->layer_name : "?");

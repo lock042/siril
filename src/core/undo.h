@@ -142,6 +142,9 @@ void undo_changed_without(const char *what);
  * those of the layer @item_id, those that put layers back at their places on the
  * canvas, or all; with a compound one also the older ones. */
 void undo_forget_layer(gint item_id);
+/* Is the linked duplicate of the step @link_id at another place now because older steps
+ * are undone? */
+gboolean undo_moved_copy(gint64 link_id);
 /* What was undone of @item_id does not fit its present state */
 void undo_forget_redo_of_layer(gint item_id);
 /* @layer gets pixels of another size without an entry: call it before its layer
