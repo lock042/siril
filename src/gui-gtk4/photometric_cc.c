@@ -72,6 +72,7 @@ static void set_bg_sigma(struct photometric_cc_data *args);
 static void read_spcc_args(struct photometric_cc_data *args);
 static gboolean spcc_args_are_complete(const struct photometric_cc_data *args);
 gboolean populate_spcc_combos(gpointer user_data);
+void populate_nb_spinbuttons();
 void on_spcc_toggle_nb_toggled(GtkCheckButton *button, gpointer user_data);
 void on_spcc_sensor_switch_state_set(GtkSwitch *widget, gboolean state, gpointer user_data);
 
@@ -93,15 +94,67 @@ static struct {
 	/* What the dialog showed after it was filled in.  A setting that still is
 	 * the same at the end is that of the record: the dialog cannot show each. */
 	struct photometric_cc_data *shown;
+	/* An SPCC step: what the controls use in place of the user's favourites */
+	gboolean own_favourites;
+	struct spcc_favourites favourites;
+	guint white_ref;	/* what was selected before, it is no preference */
 } pcc_amend;
 
 static gboolean pcc_amending(void) {
 	return pcc_amend.record_id != 0;
 }
 
+/* The controls of the sensors and filters write what they show there, and read
+ * from there which of them are visible.  While a step is edited, this is not to
+ * change the preferences, which can be saved or used by a command meanwhile. */
+static struct spcc_favourites *favourites(void) {
+	return pcc_amend.own_favourites ? &pcc_amend.favourites : &com.pref.spcc;
+}
+
+static void free_own_favourites(void) {
+	struct spcc_favourites *f = &pcc_amend.favourites;
+	gchar **names[] = { &f->redpref, &f->greenpref, &f->bluepref, &f->lpfpref,
+			&f->oscfilterpref, &f->monosensorpref, &f->oscsensorpref };
+	for (guint i = 0; i < G_N_ELEMENTS(names); i++)
+		g_clear_pointer(names[i], g_free);
+}
+
+static void copy_favourites(void) {
+	struct spcc_favourites *f = &pcc_amend.favourites;
+	free_own_favourites();
+	*f = com.pref.spcc;
+	gchar **names[] = { &f->redpref, &f->greenpref, &f->bluepref, &f->lpfpref,
+			&f->oscfilterpref, &f->monosensorpref, &f->oscsensorpref };
+	for (guint i = 0; i < G_N_ELEMENTS(names); i++)
+		*names[i] = g_strdup(*names[i]);
+	pcc_amend.own_favourites = TRUE;
+}
+
+/* The controls show the user's favourites again.  They still write to the copy
+ * while they are set. */
+static void show_favourites_again(void) {
+	const char *spins[] = { "spcc_nb_r_wl", "spcc_nb_g_wl", "spcc_nb_b_wl",
+			"spcc_nb_r_bw", "spcc_nb_g_bw", "spcc_nb_b_bw" };
+	/* a text that was not entered yet would be read when the dialog is hidden */
+	for (guint i = 0; i < G_N_ELEMENTS(spins); i++)
+		gtk_spin_button_update(GTK_SPIN_BUTTON(lookup_widget(spins[i])));
+	nde_editor_restore_ranges();
+	copy_favourites();
+	populate_spcc_combos(NULL);
+	GtkDropDown *white_ref = GTK_DROP_DOWN(lookup_widget("combo_spcc_whitepoint"));
+	if (pcc_amend.white_ref != GTK_INVALID_LIST_POSITION)
+		gtk_drop_down_set_selected(white_ref, pcc_amend.white_ref);
+	siril_toggle_set_active(lookup_widget("spcc_toggle_nb"), favourites()->nb_mode);
+	populate_nb_spinbuttons();
+	pcc_amend.own_favourites = FALSE;
+	free_own_favourites();
+}
+
 static void pcc_amend_apply(gboolean spcc);
 
 void pcc_end_amend(void) {
+	if (pcc_amend.own_favourites)
+		show_favourites_again();
 	pcc_amend.record_id = 0;
 	if (pcc_amend.shown)
 		free_photometric_cc_data(pcc_amend.shown);
@@ -530,17 +583,17 @@ void initialize_photometric_cc_dialog() {
 
 void populate_nb_spinbuttons() {
 	GtkSpinButton *button = GTK_SPIN_BUTTON(lookup_widget("spcc_nb_r_wl"));
-	gtk_spin_button_set_value(button, com.pref.spcc.red_wl);
+	gtk_spin_button_set_value(button, favourites()->red_wl);
 	button = GTK_SPIN_BUTTON(lookup_widget("spcc_nb_g_wl"));
-	gtk_spin_button_set_value(button, com.pref.spcc.green_wl);
+	gtk_spin_button_set_value(button, favourites()->green_wl);
 	button = GTK_SPIN_BUTTON(lookup_widget("spcc_nb_b_wl"));
-	gtk_spin_button_set_value(button, com.pref.spcc.blue_wl);
+	gtk_spin_button_set_value(button, favourites()->blue_wl);
 	button = GTK_SPIN_BUTTON(lookup_widget("spcc_nb_r_bw"));
-	gtk_spin_button_set_value(button, com.pref.spcc.red_bw);
+	gtk_spin_button_set_value(button, favourites()->red_bw);
 	button = GTK_SPIN_BUTTON(lookup_widget("spcc_nb_g_bw"));
-	gtk_spin_button_set_value(button, com.pref.spcc.green_bw);
+	gtk_spin_button_set_value(button, favourites()->green_bw);
 	button = GTK_SPIN_BUTTON(lookup_widget("spcc_nb_b_bw"));
-	gtk_spin_button_set_value(button, com.pref.spcc.blue_bw);
+	gtk_spin_button_set_value(button, favourites()->blue_bw);
 }
 
 void initialize_spectrophotometric_cc_dialog() {
@@ -589,8 +642,8 @@ void initialize_spectrophotometric_cc_dialog() {
 	gtk_widget_set_visible(spcc_do_plot, TRUE);
 	gtk_widget_grab_focus(button_spcc_ok);
 	gtk_widget_set_visible(gaia_status_check, TRUE);
-	gtk_widget_set_visible(spcc_nb_controls, com.pref.spcc.nb_mode);
-	siril_toggle_set_active(GTK_WIDGET(spcc_toggle_nb), com.pref.spcc.nb_mode);
+	gtk_widget_set_visible(spcc_nb_controls, favourites()->nb_mode);
+	siril_toggle_set_active(GTK_WIDGET(spcc_toggle_nb), favourites()->nb_mode);
 	gtk_widget_set_visible(spcc_toggle_nb, TRUE);
 	gtk_expander_set_expanded(GTK_EXPANDER(spcc_options), TRUE);
 
@@ -637,11 +690,11 @@ void initialize_spectrophotometric_cc_dialog() {
 
 	gtk_label_set_text(GTK_LABEL(lookup_widget("astrometry_catalog_label")), "");
 	g_signal_handlers_block_by_func(G_OBJECT(monoselector), on_spcc_sensor_switch_state_set, NULL);
-	gtk_switch_set_active(monoselector, com.pref.spcc.is_mono);
+	gtk_switch_set_active(monoselector, favourites()->is_mono);
 	g_signal_handlers_unblock_by_func(G_OBJECT(monoselector), on_spcc_sensor_switch_state_set, NULL);
-	on_spcc_sensor_switch_state_set(monoselector, com.pref.spcc.is_mono, lookup_widget("spcc_label_switch"));
+	on_spcc_sensor_switch_state_set(monoselector, favourites()->is_mono, lookup_widget("spcc_label_switch"));
 	g_signal_handlers_block_by_func(G_OBJECT(spcc_toggle_nb), on_spcc_toggle_nb_toggled, NULL);
-	siril_toggle_set_active(GTK_WIDGET(spcc_toggle_nb), com.pref.spcc.nb_mode);
+	siril_toggle_set_active(GTK_WIDGET(spcc_toggle_nb), favourites()->nb_mode);
 	g_signal_handlers_unblock_by_func(G_OBJECT(spcc_toggle_nb), on_spcc_toggle_nb_toggled, NULL);
 	populate_nb_spinbuttons();
 }
@@ -839,6 +892,9 @@ gboolean pcc_open_amend(gint64 record_id) {
 	pcc_amend.is_joint = is_joint;
 	pcc_amend.spcc_catalog = d->catalog;
 	if (d->spcc) {
+		copy_favourites();
+		pcc_amend.white_ref = gtk_drop_down_get_selected(
+				GTK_DROP_DOWN(lookup_widget("combo_spcc_whitepoint")));
 		/* The sensor/filter combos fill from the SPCC metadata, which may
 		 * not have been touched this session — synchronously here (main
 		 * thread), so the prefill below lands on populated models. */
@@ -1086,7 +1142,7 @@ static void read_spcc_args(struct photometric_cc_data *args) {
 		osc_sensor *oscsen = (osc_sensor*) osc->data;
 		args->is_dslr = oscsen->channel[0].is_dslr;
 	} else {
-		args->is_dslr = com.pref.spcc.is_dslr;
+		args->is_dslr = favourites()->is_dslr;
 	}
 
 	args->selected_filter_lpf = gtk_drop_down_get_selected(GTK_DROP_DOWN(filters_lpf));
@@ -1431,37 +1487,37 @@ gboolean populate_spcc_combos(gpointer user_data) {
 		goto end;
 	}
 	// Validate preferences exist (basic check)
-	if (!com.pref.spcc.oscfilterpref) {
+	if (!favourites()->oscfilterpref) {
 		siril_log_debug("populate_spcc_combos: WARNING - oscfilterpref is NULL\n");
 	}
 
 	// Initialize filters with error handling
 	spcc_debug_print("populate_spcc_combos: populating OSC filters\n");
-	fill_combo_from_glist(oscfilters, com.spcc_data.osc_filters, -1, com.pref.spcc.oscfilterpref);
+	fill_combo_from_glist(oscfilters, com.spcc_data.osc_filters, -1, favourites()->oscfilterpref);
 
 	spcc_debug_print("populate_spcc_combos: populating red filters\n");
-	fill_combo_from_glist(rfilters, com.spcc_data.mono_filters[RLAYER], RLAYER, com.pref.spcc.redpref);
+	fill_combo_from_glist(rfilters, com.spcc_data.mono_filters[RLAYER], RLAYER, favourites()->redpref);
 
 	spcc_debug_print("populate_spcc_combos: populating green filters\n");
-	fill_combo_from_glist(gfilters, com.spcc_data.mono_filters[GLAYER], GLAYER, com.pref.spcc.greenpref);
+	fill_combo_from_glist(gfilters, com.spcc_data.mono_filters[GLAYER], GLAYER, favourites()->greenpref);
 
 	spcc_debug_print("populate_spcc_combos: populating blue filters\n");
-	fill_combo_from_glist(bfilters, com.spcc_data.mono_filters[BLAYER], BLAYER, com.pref.spcc.bluepref);
+	fill_combo_from_glist(bfilters, com.spcc_data.mono_filters[BLAYER], BLAYER, favourites()->bluepref);
 
 	spcc_debug_print("populate_spcc_combos: populating LP filters\n");
-	fill_combo_from_glist(lpfilters, com.spcc_data.osc_lpf, -1, com.pref.spcc.lpfpref);
+	fill_combo_from_glist(lpfilters, com.spcc_data.osc_lpf, -1, favourites()->lpfpref);
 
 	spcc_debug_print("populate_spcc_combos: populating mono sensors\n");
-	fill_combo_from_glist(monosensors, com.spcc_data.mono_sensors, -1, com.pref.spcc.monosensorpref);
+	fill_combo_from_glist(monosensors, com.spcc_data.mono_sensors, -1, favourites()->monosensorpref);
 
 	spcc_debug_print("populate_spcc_combos: populating OSC sensors\n");
-	fill_combo_from_glist(oscsensors, com.spcc_data.osc_sensors, -1, com.pref.spcc.oscsensorpref);
+	fill_combo_from_glist(oscsensors, com.spcc_data.osc_sensors, -1, favourites()->oscsensorpref);
 
 	spcc_debug_print("populate_spcc_combos: populating white point\n");
 	fill_combo_from_glist(whitepoint, com.spcc_data.wb_ref, -1, "Average Spiral Galaxy");
 
 	spcc_debug_print("populate_spcc_combos: setting switch state\n");
-	gtk_switch_set_active(switch_widget, com.pref.spcc.is_mono);
+	gtk_switch_set_active(switch_widget, favourites()->is_mono);
 
 	siril_log_debug("populate_spcc_combos: completed successfully\n");
 end:
@@ -1485,7 +1541,7 @@ static void set_osc_lpf_visibility() {
 		osc_sensor *oscsensor = (osc_sensor*) osc->data;
 		is_dslr = oscsensor->channel[0].is_dslr;
 	} else {
-		is_dslr = com.pref.spcc.is_dslr;
+		is_dslr = favourites()->is_dslr;
 	}
 	GtkWidget *widget = lookup_widget("label_spcc_filters_lpf");
 	gtk_widget_set_visible(widget, (is_dslr && sensor_is_osc));
@@ -1496,7 +1552,7 @@ static void set_osc_lpf_visibility() {
 }
 
 void on_spcc_sensor_switch_state_set(GtkSwitch *widget, gboolean state, gpointer user_data) {
-	com.pref.spcc.is_mono = state;
+	favourites()->is_mono = state;
 	GtkLabel *label = GTK_LABEL(user_data);
     GtkWidget *w;
 
@@ -1509,11 +1565,11 @@ void on_spcc_sensor_switch_state_set(GtkSwitch *widget, gboolean state, gpointer
 	w = lookup_widget("details_spcc_sensors_osc");
 	gtk_widget_set_visible(w, !state);
 	w = lookup_widget("label_spcc_filters_osc");
-	gtk_widget_set_visible(w, !state && !com.pref.spcc.nb_mode);
+	gtk_widget_set_visible(w, !state && !favourites()->nb_mode);
 	w = lookup_widget("combo_spcc_filters_osc");
-	gtk_widget_set_visible(w, !state && !com.pref.spcc.nb_mode);
+	gtk_widget_set_visible(w, !state && !favourites()->nb_mode);
 	w = lookup_widget("details_spcc_filters_osc");
-	gtk_widget_set_visible(w, !state && !com.pref.spcc.nb_mode);
+	gtk_widget_set_visible(w, !state && !favourites()->nb_mode);
 	w = lookup_widget("combo_spcc_sensors_mono");
 	gtk_widget_set_visible(w, state);
 	w = lookup_widget("label_spcc_sensors_mono");
@@ -1521,23 +1577,23 @@ void on_spcc_sensor_switch_state_set(GtkSwitch *widget, gboolean state, gpointer
 	w = lookup_widget("details_spcc_sensors_mono");
 	gtk_widget_set_visible(w, state);
 	w = lookup_widget("combo_spcc_filters_r");
-	gtk_widget_set_visible(w, state && !com.pref.spcc.nb_mode);
+	gtk_widget_set_visible(w, state && !favourites()->nb_mode);
 	w = lookup_widget("label_spcc_filters_r");
-	gtk_widget_set_visible(w, state && !com.pref.spcc.nb_mode);
+	gtk_widget_set_visible(w, state && !favourites()->nb_mode);
 	w = lookup_widget("details_spcc_filters_r");
-	gtk_widget_set_visible(w, state && !com.pref.spcc.nb_mode);
+	gtk_widget_set_visible(w, state && !favourites()->nb_mode);
 	w = lookup_widget("combo_spcc_filters_g");
-	gtk_widget_set_visible(w, state && !com.pref.spcc.nb_mode);
+	gtk_widget_set_visible(w, state && !favourites()->nb_mode);
 	w = lookup_widget("label_spcc_filters_g");
-	gtk_widget_set_visible(w, state && !com.pref.spcc.nb_mode);
+	gtk_widget_set_visible(w, state && !favourites()->nb_mode);
 	w = lookup_widget("details_spcc_filters_g");
-	gtk_widget_set_visible(w, state && !com.pref.spcc.nb_mode);
+	gtk_widget_set_visible(w, state && !favourites()->nb_mode);
 	w = lookup_widget("combo_spcc_filters_b");
-	gtk_widget_set_visible(w, state && !com.pref.spcc.nb_mode);
+	gtk_widget_set_visible(w, state && !favourites()->nb_mode);
 	w = lookup_widget("label_spcc_filters_b");
-	gtk_widget_set_visible(w, state && !com.pref.spcc.nb_mode);
+	gtk_widget_set_visible(w, state && !favourites()->nb_mode);
 	w = lookup_widget("details_spcc_filters_b");
-	gtk_widget_set_visible(w, state && !com.pref.spcc.nb_mode);
+	gtk_widget_set_visible(w, state && !favourites()->nb_mode);
 	set_osc_lpf_visibility();
 }
 
@@ -1838,80 +1894,80 @@ void on_spcc_combo_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) 
 	(void)pspec;
 	if (combo == GTK_DROP_DOWN(lookup_widget("combo_spcc_sensors_osc"))) {
 		int index = gtk_drop_down_get_selected(combo);
-		if (com.pref.spcc.oscsensorpref) {
-			g_free(com.pref.spcc.oscsensorpref);
-			com.pref.spcc.oscsensorpref = NULL;
+		if (favourites()->oscsensorpref) {
+			g_free(favourites()->oscsensorpref);
+			favourites()->oscsensorpref = NULL;
 		}
 		GList *list = g_list_nth(com.spcc_data.osc_sensors, index);
 		if (list) {
 			spcc_object* object = (spcc_object*) list->data;
-			com.pref.spcc.oscsensorpref = g_strdup(object->model);
+			favourites()->oscsensorpref = g_strdup(object->model);
 		}
 	} else if (combo == GTK_DROP_DOWN(lookup_widget("combo_spcc_sensors_mono"))) {
 		int index = gtk_drop_down_get_selected(combo);
-		if (com.pref.spcc.monosensorpref) {
-			g_free(com.pref.spcc.monosensorpref);
-			com.pref.spcc.monosensorpref = NULL;
+		if (favourites()->monosensorpref) {
+			g_free(favourites()->monosensorpref);
+			favourites()->monosensorpref = NULL;
 		}
 		GList *list = g_list_nth(com.spcc_data.mono_sensors, index);
 		if (list) {
 			spcc_object* object = (spcc_object*) list->data;
-			com.pref.spcc.monosensorpref = g_strdup(object->name);
+			favourites()->monosensorpref = g_strdup(object->name);
 		}
 	} else if (combo == GTK_DROP_DOWN(lookup_widget("combo_spcc_filters_osc"))) {
 		int index = gtk_drop_down_get_selected(combo);
-		if (com.pref.spcc.oscfilterpref) {
-			g_free(com.pref.spcc.oscfilterpref);
-			com.pref.spcc.oscfilterpref = NULL;
+		if (favourites()->oscfilterpref) {
+			g_free(favourites()->oscfilterpref);
+			favourites()->oscfilterpref = NULL;
 		}
 		GList *list = g_list_nth(com.spcc_data.osc_filters, index);
 		if (list) {
 			spcc_object* object = (spcc_object*) list->data;
-			com.pref.spcc.oscfilterpref = g_strdup(object->name);
+			favourites()->oscfilterpref = g_strdup(object->name);
 		}
 	} else if (combo == GTK_DROP_DOWN(lookup_widget("combo_spcc_filters_r"))) {
 		int index = gtk_drop_down_get_selected(combo);
-		if (com.pref.spcc.redpref) {
-			g_free(com.pref.spcc.redpref);
-			com.pref.spcc.redpref = NULL;
+		if (favourites()->redpref) {
+			g_free(favourites()->redpref);
+			favourites()->redpref = NULL;
 		}
 		GList *list = g_list_nth(com.spcc_data.mono_filters[RLAYER], index);
 		if (list) {
 			spcc_object* object = (spcc_object*) list->data;
-			com.pref.spcc.redpref = g_strdup(object->name);
+			favourites()->redpref = g_strdup(object->name);
 		}
 	} else if (combo == GTK_DROP_DOWN(lookup_widget("combo_spcc_filters_g"))) {
 		int index = gtk_drop_down_get_selected(combo);
-		if (com.pref.spcc.greenpref) {
-			g_free(com.pref.spcc.greenpref);
-			com.pref.spcc.greenpref = NULL;
+		if (favourites()->greenpref) {
+			g_free(favourites()->greenpref);
+			favourites()->greenpref = NULL;
 		}
 		GList *list = g_list_nth(com.spcc_data.mono_filters[GLAYER], index);
 		if (list) {
 			spcc_object* object = (spcc_object*) list->data;
-			com.pref.spcc.greenpref = g_strdup(object->name);
+			favourites()->greenpref = g_strdup(object->name);
 		}
 	} else if (combo == GTK_DROP_DOWN(lookup_widget("combo_spcc_filters_b"))) {
 		int index = gtk_drop_down_get_selected(combo);
-		if (com.pref.spcc.bluepref) {
-			g_free(com.pref.spcc.bluepref);
-			com.pref.spcc.bluepref = NULL;
+		if (favourites()->bluepref) {
+			g_free(favourites()->bluepref);
+			favourites()->bluepref = NULL;
 		}
 		GList *list = g_list_nth(com.spcc_data.mono_filters[BLAYER], index);
 		if (list) {
 			spcc_object* object = (spcc_object*) list->data;
-			com.pref.spcc.bluepref = g_strdup(object->name);
+			favourites()->bluepref = g_strdup(object->name);
 		}
 	} else if (combo == GTK_DROP_DOWN(lookup_widget("combo_spcc_filters_lpf"))) {
 		int index = gtk_drop_down_get_selected(combo);
-		if (com.pref.spcc.lpfpref) {
-			g_free(com.pref.spcc.lpfpref);
-			com.pref.spcc.lpfpref = NULL;
+		if (favourites()->lpfpref) {
+			g_free(favourites()->lpfpref);
+			favourites()->lpfpref = NULL;
 		}
 		GList *list = g_list_nth(com.spcc_data.osc_lpf, index);
 		if (list) {
 			spcc_object* object = (spcc_object*) list->data;
-			com.pref.spcc.lpfpref = g_strdup(object->name);
+			favourites()->lpfpref = g_strdup(object->name);
 		}
 	}
 	set_osc_lpf_visibility();
@@ -1919,35 +1975,35 @@ void on_spcc_combo_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) 
 
 void on_spcc_toggle_nb_toggled(GtkCheckButton *button, gpointer user_data) {
 	gboolean state = siril_toggle_get_active(GTK_WIDGET(button));
-	com.pref.spcc.nb_mode = state;
+	favourites()->nb_mode = state;
 	gtk_widget_set_visible(lookup_widget("spcc_nb_controls"), state);
-	gtk_widget_set_visible(lookup_widget("label_spcc_filters_r"), !state && com.pref.spcc.is_mono);
-	gtk_widget_set_visible(lookup_widget("combo_spcc_filters_r"), !state && com.pref.spcc.is_mono);
-	gtk_widget_set_visible(lookup_widget("details_spcc_filters_r"), !state && com.pref.spcc.is_mono);
-	gtk_widget_set_visible(lookup_widget("label_spcc_filters_g"), !state && com.pref.spcc.is_mono);
-	gtk_widget_set_visible(lookup_widget("combo_spcc_filters_g"), !state && com.pref.spcc.is_mono);
-	gtk_widget_set_visible(lookup_widget("details_spcc_filters_g"), !state && com.pref.spcc.is_mono);
-	gtk_widget_set_visible(lookup_widget("label_spcc_filters_b"), !state && com.pref.spcc.is_mono);
-	gtk_widget_set_visible(lookup_widget("combo_spcc_filters_b"), !state && com.pref.spcc.is_mono);
-	gtk_widget_set_visible(lookup_widget("details_spcc_filters_b"), !state && com.pref.spcc.is_mono);
-	gtk_widget_set_visible(lookup_widget("label_spcc_filters_osc"), !state && !com.pref.spcc.is_mono);
-	gtk_widget_set_visible(lookup_widget("combo_spcc_filters_osc"), !state && !com.pref.spcc.is_mono);
-	gtk_widget_set_visible(lookup_widget("details_spcc_filters_osc"), !state && !com.pref.spcc.is_mono);
+	gtk_widget_set_visible(lookup_widget("label_spcc_filters_r"), !state && favourites()->is_mono);
+	gtk_widget_set_visible(lookup_widget("combo_spcc_filters_r"), !state && favourites()->is_mono);
+	gtk_widget_set_visible(lookup_widget("details_spcc_filters_r"), !state && favourites()->is_mono);
+	gtk_widget_set_visible(lookup_widget("label_spcc_filters_g"), !state && favourites()->is_mono);
+	gtk_widget_set_visible(lookup_widget("combo_spcc_filters_g"), !state && favourites()->is_mono);
+	gtk_widget_set_visible(lookup_widget("details_spcc_filters_g"), !state && favourites()->is_mono);
+	gtk_widget_set_visible(lookup_widget("label_spcc_filters_b"), !state && favourites()->is_mono);
+	gtk_widget_set_visible(lookup_widget("combo_spcc_filters_b"), !state && favourites()->is_mono);
+	gtk_widget_set_visible(lookup_widget("details_spcc_filters_b"), !state && favourites()->is_mono);
+	gtk_widget_set_visible(lookup_widget("label_spcc_filters_osc"), !state && !favourites()->is_mono);
+	gtk_widget_set_visible(lookup_widget("combo_spcc_filters_osc"), !state && !favourites()->is_mono);
+	gtk_widget_set_visible(lookup_widget("details_spcc_filters_osc"), !state && !favourites()->is_mono);
 }
 
 void on_nb_spin_changed(GtkSpinButton *button, gpointer user_data) {
 	if (button == GTK_SPIN_BUTTON(lookup_widget("spcc_nb_r_wl"))) {
-		com.pref.spcc.red_wl = gtk_spin_button_get_value(button);
+		favourites()->red_wl = gtk_spin_button_get_value(button);
 	} else if (button == GTK_SPIN_BUTTON(lookup_widget("spcc_nb_g_wl"))) {
-		com.pref.spcc.green_wl = gtk_spin_button_get_value(button);
+		favourites()->green_wl = gtk_spin_button_get_value(button);
 	} else if (button == GTK_SPIN_BUTTON(lookup_widget("spcc_nb_b_wl"))) {
-		com.pref.spcc.blue_wl = gtk_spin_button_get_value(button);
+		favourites()->blue_wl = gtk_spin_button_get_value(button);
 	} else if (button == GTK_SPIN_BUTTON(lookup_widget("spcc_nb_r_bw"))) {
-		com.pref.spcc.red_bw = gtk_spin_button_get_value(button);
+		favourites()->red_bw = gtk_spin_button_get_value(button);
 	} else if (button == GTK_SPIN_BUTTON(lookup_widget("spcc_nb_g_bw"))) {
-		com.pref.spcc.green_bw = gtk_spin_button_get_value(button);
+		favourites()->green_bw = gtk_spin_button_get_value(button);
 	} else if (button == GTK_SPIN_BUTTON(lookup_widget("spcc_nb_b_bw"))) {
-		com.pref.spcc.blue_bw = gtk_spin_button_get_value(button);
+		favourites()->blue_bw = gtk_spin_button_get_value(button);
 	}
 }
 
