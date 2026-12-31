@@ -68,10 +68,12 @@ if criterion_dep.found()
 
      test('soper_test', soper_exec, suite: 'arithmetic')
 
+     # its cases of the spcc command look at the job instead of running it
+     spcc_job_link_arg = platform_linux ? ['-Wl,--wrap=start_in_new_thread'] : []
      photometry_exec = executable('photometry_test',
                                   'photometry_test.c',
                                   dependencies : [siril_dep, criterion_dep],
-                                  link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
+                                  link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all', spcc_job_link_arg],
                                   c_args : siril_c_flag,
                                   cpp_args : siril_cpp_flag)
 
