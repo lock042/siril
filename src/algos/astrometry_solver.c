@@ -916,7 +916,8 @@ gpointer plate_solver(gpointer p) {
 			/* not while the image is locked: the GTK main thread waits for the
 			 * image when it closes a step */
 			step_number = nde_script_step_number();
-			if (in_script_step && !nde_script_step_store_start(_("Plate Solve"))) {
+			if (in_script_step && (!nde_script_step_store_start(_("Plate Solve"))
+					|| !nde_script_step_covers_layer(_("Plate Solve")))) {
 				args->ret = SOLVE_NOT_STORED;
 				goto clearup;
 			}

@@ -193,6 +193,11 @@ gboolean undo_has_script_step(gint64 step, gboolean on_top);
  * If its entry has only the mask from before the step, it gets the pixels too.
  * FALSE: there is no space for them. */
 gboolean undo_script_step_needs_pixels(gint64 step, fits *fit);
+/* The geometry of the layer is going to change in this step: if its entry has only the
+ * pixels, it gets the layer mask, the place and the properties too.  @start is the layer
+ * at the start of the step, NULL if the present one is the same but for the pixels.
+ * FALSE: there is no space for them. */
+gboolean undo_script_step_needs_layer(gint64 step, const historic *start);
 /* This step is in the history now, as @record_id */
 void undo_couple_script_step(gint64 step, gint64 record_id);
 /* This step ended with the pixels that it began with, and @fit is the image: its entry

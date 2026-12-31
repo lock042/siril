@@ -2224,7 +2224,8 @@ gpointer generic_image_worker(gpointer p) {
 	 * after the first one (its step covers all its commands), or during an NDE
 	 * replay (a replayed Tier-C script's cmd() ops reproduce existing
 	 * history). */
-	if (in_script_step && !nde_script_step_store_start(desc)) {
+	if (in_script_step && (!nde_script_step_store_start(desc)
+			|| (args->geometry_changing && !nde_script_step_covers_layer(desc)))) {
 		args->retval = 1;
 		goto the_end;
 	}
@@ -2254,7 +2255,8 @@ gpointer generic_image_worker(gpointer p) {
 			perr = undo_prepare_flis_layer_full(argfit, geom_active,
 			                                    geom_pre_lmask, &geom_pre_props,
 			                                    desc, &undo_prep);
-			undo_prepared_set_changes(undo_prep, UNDO_POSITION);
+			/* a later part of the step of a script can take the tint away */
+			undo_prepared_set_changes(undo_prep, script_undo ? UNDO_POSITION | UNDO_TINT : UNDO_POSITION);
 		} else {
 			/* Explicit layer attribution, captured at job start: a layer
 			 * switch during the hook cannot misattribute the entry. */

@@ -1624,6 +1624,39 @@ gboolean undo_script_step_needs_pixels(gint64 step, fits *fit) {
 	return TRUE;
 }
 
+static int historic_store_lmask(historic *h, const flis_layer_t *lay);
+
+gboolean undo_script_step_needs_layer(gint64 step, const historic *start) {
+	historic *h = entry_of_script_step(step);
+	const flis_layer_t *lay = h && h->snap && !h->full_layer && is_current_image_flis() ?
+			flis_layer_get_by_id(h->flis_layer_id) : NULL;
+	if (!lay)
+		return TRUE;
+	flis_layer_props_t props;
+	if (start && start->full_layer && start->flis_layer_id == h->flis_layer_id) {
+		props = *start->layer_props;
+		drop_lmask_file(h->lmask_filename);
+		h->lmask_filename = start->lmask_filename ? g_atomic_rc_box_acquire(start->lmask_filename) : NULL;
+		h->lmask_w = start->lmask_w;
+		h->lmask_h = start->lmask_h;
+		h->lmask_bitpix = start->lmask_bitpix;
+		h->lmask_item_id = start->lmask_item_id;
+		h->lmask_active = start->lmask_active;
+	} else {
+		snapshot_layer_props(lay, &props);
+		if (!h->lmask_filename && historic_store_lmask(h, lay))
+			return FALSE;
+	}
+	props.position_x = h->flis_position_x;
+	props.position_y = h->flis_position_y;
+	props.has_tint = h->flis_has_tint;
+	props.tint = (flis_tint_t){ h->flis_tint[0], h->flis_tint[1], h->flis_tint[2] };
+	h->layer_props = g_memdup2(&props, sizeof props);
+	h->changes = UNDO_POSITION | UNDO_TINT | UNDO_LMASK_ACTIVE;
+	h->full_layer = TRUE;
+	return TRUE;
+}
+
 void undo_couple_script_step(gint64 step, gint64 record_id) {
 	historic *h = entry_of_script_step(step);
 	if (!h)
@@ -1786,7 +1819,6 @@ int undo_save_state_with_icc(fits *fit, cmsHPROFILE pre_icc,
 /* Defined below the FLIS save helpers; used by undo_display_data. */
 enum { NOT_STORED = 2 };	/* there is no space for the present state */
 static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *top);
-static int historic_store_lmask(historic *h, const flis_layer_t *lay);
 
 int undo_display_data(int dir) {
 	switch (dir) {

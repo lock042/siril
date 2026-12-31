@@ -728,6 +728,18 @@ void nde_script_step_note_mask(void) {
 		g_atomic_int_set(&mask_noted, 1);
 }
 
+gboolean nde_script_step_covers_layer(const char *what) {
+	gboolean stored = TRUE;
+	g_rec_mutex_lock(&step_mutex);
+	struct script *script = calling_script();
+	if (script && step.script == script) {
+		const gint64 number = step_to_undo(script);
+		stored = undo_script_step_needs_layer(number, number == step.number ? step.start : NULL);
+	}
+	g_rec_mutex_unlock(&step_mutex);
+	return stored || !undo_storage_refused(what);
+}
+
 void nde_script_step_note_geometry(void) {
 	g_rec_mutex_lock(&step_mutex);
 	if (step.script && step.script == calling_script())
