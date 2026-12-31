@@ -221,14 +221,19 @@ static int script_inverts(void) {
 }
 
 /* "py: a, b": a script that does this and ends.  With the image locked, "save": undo_save_state() without changing
- * it; "write": set_image_pixeldata(); "save+write": both.  Else a command */
+ * it; "write": set_image_pixeldata(); "save+write": both.  "declare": declare_replayable(), "args": record_replay_args(),
+ * so it can be repeated.  Else a command */
 static int run_script(const char *what) {
 	gchar **l = g_strsplit(what, ",", -1);
 	int r = 0;
 	script_starts();
 	for (int i = 0; l[i] && !r; i++) {
 		const gboolean save = g_str_has_prefix(g_strstrip(l[i]), "save"), write = g_str_has_suffix(l[i], "write");
-		if (save || write) {
+		if (!strcmp(l[i], "declare")) {
+			r = script_asks(CMD_DECLARE_REPLAYABLE, "{\"version\":1,\"args\":[]}");
+		} else if (!strcmp(l[i], "args")) {
+			r = script_asks(CMD_RECORD_REPLAY_ARGS, "{\"version\":1,\"argv\":[]}");
+		} else if (save || write) {
 			cr_assert_eq(script_asks(CMD_CLAIM_THREAD, NULL), 0, "setup: the script does not get the image");
 			r = (save && script_asks(CMD_UNDO_SAVE_STATE, "my filter")) || (write && script_inverts());
 			cr_assert_eq(script_asks(CMD_RELEASE_THREAD, NULL), 0);
@@ -866,3 +871,107 @@ Test(history_sequences, registration_of_aligned_layers_leaves_no_entry) {
 	g_free(now);
 	g_free(all);
 }
+
+/* ---- batch 19 ------------------------------------------------------------- */
+
+/* E3.  The decision: as soon as a command of a script that can be repeated has an undo entry, this takes back the whole step
+ * of the script, to the pixels from before its first write; the next undo takes back what the user did before.
+ * A script that only writes and saves no state keeps having none.  Redo gives each state again */
+struct moment { gchar *document, *history; };
+
+static struct moment now(void) {
+	return (struct moment){ document_text(), history_text() };
+}
+
+static void is_as(const struct moment *wanted, const char *when) {
+	const struct moment m = now();
+	gchar *d = differences(m.document, wanted->document), *h = differences(m.history, wanted->history);
+	cr_expect_str_empty(d, "%s:%s", when, d);
+	cr_expect_str_empty(h, "%s, history:%s", when, h);
+	g_free(d);
+	g_free(h);
+	g_free(m.document);
+	g_free(m.history);
+}
+
+/* @entries: how many the script has */
+static void script_after_a_step(const char *start, const char *script, guint entries) {
+	run(start);
+	const struct moment first = now();
+	run("fmul 0.9");
+	const struct moment before = now();
+	const guint n = undos();
+	gchar *line = g_strdup_printf("py: %s", script);
+	run(line);
+	const struct moment end = now();
+	cr_assert_str_neq(end.document, before.document, "setup: the script did nothing");
+	cr_expect_eq(undos(), n + entries, "%s: %u undo entries, expected %u", script, undos() - n, entries);
+	for (int turn = 1; turn <= 2 && entries; turn++) {
+		for (guint i = 0; i < entries; i++)
+			run("undo");
+		is_as(&before, turn == 1 ? "the script undone" : "the script undone, second time");
+		run("undo");
+		is_as(&first, turn == 1 ? "the step before undone" : "the step before undone, second time");
+		run("redo");
+		is_as(&before, "the step before done again");
+		for (guint i = 0; i < entries; i++)
+			run("redo");
+		is_as(&end, "all done again");
+	}
+	g_free(line);
+}
+#define PLAIN "load a.fit; "
+#define SCRIPT_STEP(name, script, entries) \
+	Test(history_sequences, name##_plain) { script_after_a_step(PLAIN, script, entries); } \
+	Test(history_sequences, name##_layered) { script_after_a_step(ONE, script, entries); }
+SCRIPT_STEP(repeatable_script_writes_then_commands, "declare, write, mtf 0 0.3 1, args", 1)
+SCRIPT_STEP(repeatable_script_command_between_writes, "declare, write, mtf 0 0.3 1, write, args", 1)
+SCRIPT_STEP(control_repeatable_script_only_writes, "declare, write, args", 0)
+SCRIPT_STEP(control_repeatable_script_saves_and_writes, "declare, save+write, mtf 0 0.3 1, args", 1)
+SCRIPT_STEP(control_repeatable_script_commands_then_writes, "declare, mtf 0 0.3 1, write, args", 1)
+SCRIPT_STEP(control_repeatable_script_two_commands, "declare, mtf 0 0.3 1, neg, args", 1)
+
+/* E4.  Cancelling "leaves the image exactly as it was" (nde_replay.h, nde_edit_at_end()), so the layers have the properties
+ * again that they had before; what is recorded has to be what is shown.  As after each edit of the history nothing can be undone
+ * (NDE.rst).  After "done" the properties stay */
+#define LAYERS TWO_TINTS "flis_setopacity A 0.9; flis_setopacity B 0.8; fmul 0.9; neg"
+#define PROPERTIES(layer) "flis_settint " layer " -clear; flis_setopacity " layer " 0.4; flis_setblend " layer " screen; flis_setvisible " layer " off"
+#define INSERTED(what) LAYERS "; flis_editat #arith.neg; " what
+#define INSERTION(name, what, how, ...) SEQ(name, .before = INSERTED(what), .edit = "flis_editat " how, .end = RIGHT, __VA_ARGS__)
+INSERTION(properties_after_a_cancelled_insertion, PROPERTIES("B"), "cancel", .wanted = LAYERS)
+INSERTION(properties_and_pixels_after_a_cancelled_insertion, "fmul 0.5; " PROPERTIES("B") "; offset 100", "cancel", .wanted = LAYERS)
+INSERTION(other_properties_after_a_cancelled_insertion, PROPERTIES("A"), "cancel", .wanted = LAYERS)
+INSERTION(match_after_a_cancelled_insertion, "flis_settint B -clear", "cancel", .after = "flis_layers_match", .wanted = LAYERS "; flis_layers_match")
+INSERTION(match_after_a_cancelled_insertion_other_layer, "flis_settint A 0.2 0.3 1", "cancel", .after = "flis_layers_match",
+	.wanted = LAYERS "; flis_layers_match")
+INSERTION(property_undone_before_the_cancellation, "flis_setopacity B 0.4; flis_setopacity B 0.3; undo; undo; redo", "cancel", .wanted = LAYERS)
+INSERTION(control_undo_after_a_cancelled_insertion, "flis_setopacity B 0.4", "cancel", .after = "flis_setopacity B 0.7; fmul 0.8; undo_all; redo_all",
+	.wanted = LAYERS "; flis_setopacity B 0.7; fmul 0.8")
+INSERTION(control_nothing_after_a_cancelled_insertion, "", "cancel", .wanted = LAYERS)
+INSERTION(control_pixels_after_a_cancelled_insertion, "fmul 0.5; offset 100", "cancel", .after = "flis_layers_match", .wanted = LAYERS "; flis_layers_match")
+INSERTION(control_properties_after_an_insertion, "fmul 0.5; " PROPERTIES("B"), "done", .other_history = TRUE,
+	.wanted = TWO_TINTS "flis_setopacity A 0.9; fmul 0.9; fmul 0.5; neg; " PROPERTIES("B"))
+/* no step is inserted then */
+INSERTION(control_other_properties_after_an_insertion, PROPERTIES("A"), "done", .other_history = TRUE, .wanted = LAYERS "; " PROPERTIES("A"))
+
+#if defined(__GLIBC__) && defined(__GLIBC_PREREQ)
+#if __GLIBC_PREREQ(2, 33)
+#include <malloc.h>
+
+/* E5.  A refused geometry operation gives back its copy of the layer mask: the memory in use does not grow with
+ * the number of refusals */
+Test(history_sequences, refused_rotation_of_a_layer_with_a_layer_mask_keeps_no_memory) {
+	const size_t mask = SW * SH * sizeof(float);
+	run(ONE "flis_setmask A mono.fit -bitpix=32; fmul 0.9; neg; flis_editat #arith.neg");
+	size_t before = 0;
+	for (int i = 0; i < 30; i++) {
+		if (i == 10)
+			before = mallinfo2().uordblks;
+		carry_out("rotate 90");
+		cr_assert(strstr(said->str, "cannot be done"), "setup: the rotation is not refused: %s", said->str);
+	}
+	const long more = (long)mallinfo2().uordblks - (long)before;
+	cr_expect_lt(more, (long)(10 * mask), "20 refused rotations keep %ld bytes; the layer mask has %zu", more, mask);
+}
+#endif
+#endif
