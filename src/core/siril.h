@@ -935,6 +935,15 @@ typedef struct {
 	guint8          lmask_bitpix;
 } historic_layer_entry_t;
 
+/* A stored layer mask; no filename: there was none */
+typedef struct {
+	gchar   *filename;
+	size_t   w, h;
+	guint8   bitpix;
+	gboolean active;
+	gint     item_id;
+} historic_lmask_t;
+
 struct historic_struct {
 	/* Main pixel snapshot — since convergence phase C2 this lives in the
 	 * shared refcounted snapshot store (core/nde/nde_snapstore.h): the entry
@@ -976,7 +985,8 @@ struct historic_struct {
 	size_t  lmask_h;
 	guint8  lmask_bitpix;
 	gint    lmask_dest_layer_id;  /* target for lmask-move undo.  The mask above
-	                               * is then the one to put back on the target */
+	                               * is then the one of the target, */
+	historic_lmask_t source_lmask;	/* and this that of lmask_layer_id */
 	gboolean lmask_active;
 	/* Which masks the saved ones are (0: none), for all kinds of entries */
 	gint    lmask_item_id;
@@ -1036,6 +1046,7 @@ struct historic_struct {
 	/* The same of this entry itself, also if it was made by an undo or redo: the
 	 * places in it are those before this record */
 	gint64 places_before;
+	guint unread;	/* how often it could not be put back.  Once: perhaps there was no memory */
 	/* Of a redo entry: nde_history_take_back()'s result of the undo */
 	guint nde_taken;
 	/* The step of a script during which the script saved this entry, or 0

@@ -507,6 +507,7 @@ static void undo_free_item(historic *h) {
 	/* FLIS-aware fields */
 	g_free(h->layer_props);
 	drop_lmask_file(h->lmask_filename);
+	drop_lmask_file(h->source_lmask.filename);
 	if (h->multi_entries) {
 		for (guint i = 0; i < h->n_multi_entries; i++)
 			free_layer_entry(&h->multi_entries[i]);
@@ -1093,6 +1094,41 @@ static gboolean convert_starts(GPtrArray *after) {
 	return ok;
 }
 
+static gboolean has_size_of(const fits *fit, size_t w, size_t h) {
+	return fit && fit->rx == w && fit->ry == h;
+}
+
+/* Is there still what @h belongs to, in the size that it needs?  If not, it can never
+ * be put back. */
+static gboolean fits_document(const historic *h) {
+	const gint ids[] = { h->flis_layer_id, h->lmask_layer_id, h->lmask_dest_layer_id,
+	                     h->reorder_layer_a_id, h->reorder_layer_b_id };
+	const gboolean is_flis = is_current_image_flis();
+	if (h->n_multi_entries) {	/* those of missing layers are left out */
+		gboolean any = FALSE;
+		for (guint i = 0; is_flis && i < h->n_multi_entries && !any; i++)
+			any = flis_layer_get_by_id(h->multi_entries[i].flis_layer_id) != NULL;
+		return any;
+	}
+	if (!is_flis)
+		return h->icc_only || (h->pmask_only ? has_size_of(gfit, h->rx, h->ry) : h->snap && !h->full_layer);
+	for (guint i = 0; i < G_N_ELEMENTS(ids); i++) {
+		const flis_layer_t *lay = ids[i] != FLIS_UNDO_LAYER_NONE ? flis_layer_get_by_id(ids[i]) : NULL;
+		if (ids[i] != FLIS_UNDO_LAYER_NONE && (!lay || !lay->fit))
+			return FALSE;
+	}
+	const flis_layer_t *lay = h->flis_layer_id != FLIS_UNDO_LAYER_NONE ? flis_layer_get_by_id(h->flis_layer_id) : NULL;
+	const flis_layer_t *source = h->lmask_layer_id != FLIS_UNDO_LAYER_NONE ? flis_layer_get_by_id(h->lmask_layer_id) : NULL;
+	const flis_layer_t *dest = h->lmask_dest_layer_id != FLIS_UNDO_LAYER_NONE ? flis_layer_get_by_id(h->lmask_dest_layer_id) : NULL;
+	/* a mask has no size of its own; the pixels of the others come with theirs */
+	if ((h->pmask_only || (source && lay)) && !has_size_of(lay ? lay->fit : gfit, h->rx, h->ry))
+		return FALSE;
+	if (dest)
+		return (!h->source_lmask.filename || has_size_of(source->fit, h->source_lmask.w, h->source_lmask.h))
+			&& (!h->lmask_filename || has_size_of(dest->fit, h->lmask_w, h->lmask_h));
+	return !source || !h->lmask_filename || has_size_of(source->fit, h->lmask_w, h->lmask_h);
+}
+
 /* Dispatch a historic entry to the right restore path based on its
  * flavour flags.  All FLIS entries route through here; plain-FITS entries
  * fall through to undo_restore_plain. */
@@ -1224,20 +1260,18 @@ static int undo_restore(fits *fit, historic *hist) {
 			siril_log_warning(_("Undo: layer for mask move no longer exists\n"));
 			return 1;
 		}
-		layermask_t *lm;	/* the mask that dest had */
-		if (!read_lmask_of(hist, &lm))
+		/* Both are stored: a script can have changed them since */
+		const historic_lmask_t *s = &hist->source_lmask;
+		layermask_t *of_src, *of_dest;
+		if (!read_lmask(s->filename, s->w, s->h, s->bitpix, &of_src))
 			return 1;
-		/* dest currently holds the mask; move it back to src */
-		const gboolean src_locked = src->locked, dest_locked = dest->locked;
-		src->locked = dest->locked = FALSE;	/* see restore_lmask() */
-		int retval = flis_layer_move_lmask(dest, src);
-		if (retval)
-			layermask_free(lm);
-		else
-			retval = put_lmask_of(dest, hist, lm);
-		src->locked = src_locked;
-		dest->locked = dest_locked;
-		return retval;
+		if (!read_lmask_of(hist, &of_dest)) {
+			layermask_free(of_src);
+			return 1;
+		}
+		restore_lmask(src, of_src, s->item_id);	/* its size was looked at before */
+		src->lmask_active = s->active;
+		return put_lmask_of(dest, hist, of_dest);
 	}
 
 	/* Layer reorder: swap saved layer_order values back. */
@@ -1351,7 +1385,7 @@ static gboolean puts_tint_back(const historic *h, gint id) {
 
 /* Whether the mask @id is one that undoing @h puts back or takes away */
 static gboolean has_mask(const historic *h, gint id) {
-	if (h->pmask_item_id == id || h->lmask_item_id == id)
+	if (h->pmask_item_id == id || h->lmask_item_id == id || h->source_lmask.item_id == id)
 		return TRUE;
 	for (guint i = 0; i < h->n_multi_entries; i++)
 		if (h->multi_entries[i].lmask_item_id == id || h->multi_entries[i].pmask_item_id == id)
@@ -1569,9 +1603,10 @@ static gboolean restore_or_nothing(historic *top, historic *cp, int dir) {
 	                                                                  : nde_history_as_put_back(top->nde_taken));
 	if (failed == NDE_SNAP_HALF_READ || !stored)
 		undo_restore(gfit, cp);
-	if (failed)
+	if (failed) {
+		top->unread++;
 		siril_log_error(_("The saved state could not be restored\n"));
-	else if (!stored)
+	} else if (!stored)
 		undo_storage_refused(dir == UNDO ? _("Undo") : _("Redo"));
 	else if (dir == UNDO)
 		places_go_with_canvas(top, cp);
@@ -1859,6 +1894,30 @@ int undo_save_state_with_icc(fits *fit, cmsHPROFILE pre_icc,
 enum { NOT_STORED = 2 };	/* there is no space for the present state */
 static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *top);
 
+/* The entry on top can never be put back.  It goes, or no other could be reached.  Those
+ * behind an entry of several layers do not fit without it, and nothing can be done again
+ * without what was done before it. */
+static void forget_top(int dir) {
+	GList **stack = dir == UNDO ? &com.uniq->undo_stack : &com.uniq->redo_stack;
+	historic *top = (*stack)->data;
+	const gboolean all = (*stack)->next && (dir == REDO || top->n_multi_entries);
+	siril_log_warning(dir == UNDO ? _("Undo: %s: the layer or mask of this step was changed or removed since, or its saved "
+	                                  "state cannot be read: it can no longer be undone\n")
+	                              : _("Redo: %s: the layer or mask of this step was changed or removed since, or its saved "
+	                                  "state cannot be read: it can no longer be done again\n"), top->history);
+	if (all) {
+		if (dir == UNDO)
+			siril_log_message(_("The steps before it can no longer be undone either\n"));
+		else
+			siril_log_message(_("The steps after it can no longer be done again either\n"));
+		free_stack(stack);
+	} else {
+		*stack = g_list_delete_link(*stack, *stack);
+		undo_free_item(top);
+	}
+	gui_iface.update_menu_state();
+}
+
 int undo_display_data(int dir) {
 	switch (dir) {
 	case UNDO:
@@ -1882,6 +1941,11 @@ int undo_display_data(int dir) {
 			gui_iface.preview_op_begin();
 			if (!close_script_step_before(top)) {
 				gui_iface.preview_op_end(FALSE);
+				return 1;
+			}
+			if (!fits_document(top)) {
+				gui_iface.preview_op_end(FALSE);
+				forget_top(UNDO);
 				return 1;
 			}
 			const gboolean in_open_step = is_in_open_step(top);
@@ -1936,6 +2000,8 @@ int undo_display_data(int dir) {
 				if (followers)
 					nde_trial_free(followers);
 				undo_refused(&com.uniq->redo_stack, cp, locked);
+				if (top->unread > 1)
+					forget_top(UNDO);
 				return 1;
 			}
 			com.uniq->undo_stack = g_list_delete_link(com.uniq->undo_stack, com.uniq->undo_stack);
@@ -2009,6 +2075,11 @@ int undo_display_data(int dir) {
 				gui_iface.preview_op_end(FALSE);
 				break;
 			}
+			if (!fits_document(top)) {
+				gui_iface.preview_op_end(FALSE);
+				forget_top(REDO);
+				return 1;
+			}
 			nde_stored stored = { 0 };
 			const gboolean records = redo_records_script_step(top), in_open_step = is_in_open_step(top);
 			if (records && !nde_store_result_again(&stored, top->snap, gfit)) {
@@ -2063,6 +2134,8 @@ int undo_display_data(int dir) {
 					nde_trial_free(followers);
 				undo_refused(&com.uniq->undo_stack, cp, locked);
 				nde_stored_done(&stored);
+				if (top->unread > 1)
+					forget_top(REDO);
 				return 1;
 			}
 			com.uniq->redo_stack = g_list_delete_link(com.uniq->redo_stack, com.uniq->redo_stack);
@@ -2212,6 +2285,17 @@ static int historic_store_lmask(historic *h, const flis_layer_t *lay) {
 	                                 &h->lmask_w, &h->lmask_h, &h->lmask_bitpix);
 }
 
+/* The masks of both layers, for the move of one */
+static int historic_store_lmasks(historic *h, const flis_layer_t *source, const flis_layer_t *dest) {
+	historic_lmask_t *s = &h->source_lmask;
+	h->lmask_layer_id      = source->item_id;
+	h->lmask_dest_layer_id = dest->item_id;
+	s->active = source->lmask_active;
+	s->item_id = source->lmask_item_id;
+	return undo_build_lmask_swapfile(source->lmask, &s->filename, &s->w, &s->h, &s->bitpix)
+		|| historic_store_lmask(h, dest);
+}
+
 /* Push an entry to the undo stack and discard any pending redo. */
 static void flis_push_historic(historic *h) {
 	undo_commit(h);
@@ -2349,21 +2433,18 @@ static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *to
 		return 0;
 	}
 
-	/* Atomic lmask-move: restoring {src, dest} moves the mask dest→src, so
-	 * the counterpart is the same pair with the roles swapped, and the mask
-	 * that src has until then. */
+	/* Atomic lmask-move: the masks that both have until then. */
 	if (!top->snap && !top->layer_props
 	    && top->lmask_layer_id != FLIS_UNDO_LAYER_NONE
 	    && top->lmask_dest_layer_id != FLIS_UNDO_LAYER_NONE) {
-		flis_layer_t *lay = flis_layer_get_by_id(top->lmask_layer_id);
-		if (!lay) return 1;
+		const flis_layer_t *src = flis_layer_get_by_id(top->lmask_layer_id);
+		const flis_layer_t *dest = flis_layer_get_by_id(top->lmask_dest_layer_id);
+		if (!src || !dest) return 1;
 		historic *h = flis_alloc_historic(top->history);
-		if (historic_store_lmask(h, lay)) {
+		if (historic_store_lmasks(h, src, dest)) {
 			undo_free_item(h);
 			return NOT_STORED;
 		}
-		h->lmask_layer_id      = top->lmask_dest_layer_id;
-		h->lmask_dest_layer_id = top->lmask_layer_id;
 		*stack = g_list_prepend(*stack, h);
 		return 0;
 	}
@@ -2509,9 +2590,7 @@ int undo_prepare_flis_lmask_move(flis_layer_t *source, flis_layer_t *dest,
 	if (!source || !dest || !is_current_image_flis() || !single_image_is_loaded())
 		return 1;
 	historic *h = flis_alloc_historic(message);
-	h->lmask_layer_id      = source->item_id;
-	h->lmask_dest_layer_id = dest->item_id;
-	if (historic_store_lmask(h, dest)) {	/* the move destroys it */
+	if (historic_store_lmasks(h, source, dest)) {
 		undo_free_item(h);
 		return 1;
 	}
