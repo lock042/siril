@@ -114,7 +114,8 @@ static fits *image_of(gint item_id) {
 	if (lay)
 		return lay->fit;
 	/* a plain image, or an item that is borrowed for an insertion */
-	return item_id == nde_capture_target_item() ? gfit : NULL;
+	fits *borrowed = nde_edit_at_borrowed_image(item_id);
+	return borrowed ? borrowed : item_id == nde_capture_target_item() ? gfit : NULL;
 }
 
 static void look(struct before *b, const fits *fit) {

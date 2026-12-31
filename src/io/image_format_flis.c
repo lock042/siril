@@ -7863,7 +7863,7 @@ int flis_layer_remove_recorded(flis_layer_t *layer) {
      * records past the insertion harmlessly (insert_qualifies_locked). */
     gint ins_item = 0;
     if (nde_history_insert_point_target(&ins_item)
-        && (layer->item_id == ins_item
+        && (layer->item_id == ins_item || nde_edit_at_borrows_layer(layer->item_id)
             || (layer->lmask_item_id && layer->lmask_item_id == ins_item)
             || (layer->pmask_item_id && layer->pmask_item_id == ins_item))) {
         siril_log_error(_("This layer cannot be removed while a step is being "
@@ -7879,6 +7879,11 @@ int flis_layer_remove_recorded(flis_layer_t *layer) {
 
 static flis_layer_t *duplicate_and_record(const flis_layer_t *src, gboolean linked) {
     gint ins_item = 0;
+    if (nde_edit_at_borrows_layer(src->item_id)) {
+        siril_log_error(_("This layer cannot be duplicated while it shows an earlier image, into whose edit "
+                          "history a step is being inserted: finish or cancel the insertion first\n"));
+        return NULL;
+    }
     if (linked && nde_history_insert_point_target(&ins_item) && (src->item_id == ins_item ||
             (src->lmask_item_id && src->lmask_item_id == ins_item) ||
             (src->pmask_item_id && src->pmask_item_id == ins_item))) {

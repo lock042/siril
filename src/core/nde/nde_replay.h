@@ -556,6 +556,10 @@ gboolean nde_edit_at_begin_execute(gint64 record_id, gchar **err);
  * merged result instead of landing where it was aimed.
  */
 gint nde_edit_at_borrowed_item(void);
+/** Does the layer show such an item now, and not its own pixels? */
+gboolean nde_edit_at_borrows_layer(gint layer_id);
+/** The image that shows it, NULL if @item_id is not borrowed. */
+struct ffit *nde_edit_at_borrowed_image(gint item_id);
 
 /** The image that comes back into @fit when the preview of a step or the insertion
  *  ends, with its HISTORY cards; @fit if it does not show an earlier state now. */

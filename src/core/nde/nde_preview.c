@@ -467,6 +467,7 @@ static struct {
 	 * layer on the way out; the composites that consume the item are
 	 * recomputed instead. */
 	gboolean borrowed;
+	gint     host;       /* the layer whose pixels are away meanwhile, 0: a plain image */
 	/* A region tail replay failed once; stop attempting it for the rest of
 	 * this preview (nde_region_tail_apply). */
 	gboolean tail_failed;
@@ -505,6 +506,30 @@ gboolean nde_amend_preview_ending(void) {
 	return r;
 }
 
+/* The image that shows the earlier state.  For a borrowed item it is that of the layer that was
+ * the active one: another one can be added or selected before the insertion ends. */
+static fits *apv_target(gboolean borrowed, gint host, gint item_id) {
+	if (!borrowed)
+		return nde_edit_target_fits(item_id);
+	const flis_layer_t *lay = host ? flis_layer_get_by_id(host) : NULL;
+	return !host ? gfit : lay ? lay->fit : NULL;
+}
+
+gboolean nde_edit_at_borrows_layer(gint layer_id) {
+	g_mutex_lock(&apv_mutex);
+	const gboolean r = apv.active && apv.insert && apv.borrowed && apv.host == layer_id;
+	g_mutex_unlock(&apv_mutex);
+	return r;
+}
+
+fits *nde_edit_at_borrowed_image(gint item_id) {
+	g_mutex_lock(&apv_mutex);
+	const gboolean r = apv.active && apv.insert && apv.borrowed && apv.item_id == item_id;
+	const gint host = apv.host;
+	g_mutex_unlock(&apv_mutex);
+	return r ? apv_target(TRUE, host, item_id) : NULL;
+}
+
 /* The item a capture must be stamped with while an insertion is open on an
  * item that has no layer: without this the record would carry whatever layer
  * is active, which is how an insertion aimed at a merge input used to end up
@@ -512,17 +537,20 @@ gboolean nde_amend_preview_ending(void) {
 gint nde_edit_at_borrowed_item(void) {
 	g_mutex_lock(&apv_mutex);
 	gint id = (apv.active && apv.insert && apv.borrowed) ? apv.item_id : 0;
+	const gint host = apv.host;
 	g_mutex_unlock(&apv_mutex);
-	return id;
+	/* another layer can be selected meanwhile, which has its own history */
+	const flis_layer_t *active = id && host ? flis_active_layer() : NULL;
+	return active && active->item_id != host ? 0 : id;
 }
 
 fits *nde_true_image(fits *fit) {
 	g_mutex_lock(&apv_mutex);
 	fits *saved = apv.installed ? apv.saved : NULL;
 	const gboolean borrowed = apv.borrowed;
-	const gint item_id = apv.item_id;
+	const gint item_id = apv.item_id, host = apv.host;
 	g_mutex_unlock(&apv_mutex);
-	return saved && fit == (borrowed ? gfit : nde_edit_target_fits(item_id)) ? saved : fit;
+	return saved && fit == apv_target(borrowed, host, item_id) ? saved : fit;
 }
 
 gint64       nde_amend_preview_record_id(void)  { return apv.record_id; }
@@ -584,6 +612,7 @@ static void apv_clear_state_locked(void) {
 	apv.ending = FALSE;
 	apv.session++;
 	apv.borrowed = FALSE;
+	apv.host = 0;
 	apv.tail_failed = FALSE;
 	apv.record_id = 0;
 	apv.item_id = -1;
@@ -892,7 +921,8 @@ static gboolean apv_begin_execute(gint64 record_id, gboolean insert, gchar **err
 
 	/* A borrowed item has no fits of its own; the display holds its state for
 	 * the duration and gives it back on the way out. */
-	fits *target = borrow ? gfit : nde_edit_target_fits(item_id);
+	const gint host = borrow && is_current_image_flis() && flis_active_layer() ? flis_active_layer()->item_id : 0;
+	fits *target = apv_target(borrow, host, item_id);
 	if (!target) {
 		*err = g_strdup(_("the record's target layer no longer exists"));
 		nde_fits_free(pre_k);
@@ -936,6 +966,7 @@ static gboolean apv_begin_execute(gint64 record_id, gboolean insert, gchar **err
 	apv.installed = TRUE;
 	apv.insert = insert;
 	apv.borrowed = borrow;
+	apv.host = host;
 	apv.record_id = record_id;
 	apv.item_id = item_id;
 	apv.op_id = op_id_copy;
@@ -977,6 +1008,7 @@ gboolean nde_amend_preview_end_execute(gboolean apply, const gchar *new_params, 
 	gint64 record_id = apv.record_id;
 	gint item_id = apv.item_id;
 	gboolean borrowed = apv.borrowed;
+	const gint host = apv.host;
 	fits *saved = apv.saved;
 	apv_clear_state_locked();
 	g_mutex_unlock(&apv_mutex);
@@ -989,7 +1021,7 @@ gboolean nde_amend_preview_end_execute(gboolean apply, const gchar *new_params, 
 	 * what carries the amend to the image is the composite recompute the
 	 * edit does. */
 	if (saved) {
-		fits *target = borrowed ? gfit : nde_edit_target_fits(item_id);
+		fits *target = apv_target(borrowed, host, item_id);
 		if (target) {
 			apv_swap_into_target(target, saved);
 		} else {
@@ -1380,6 +1412,7 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 	gint64 anchor_id = apv.record_id;
 	gint item_id = apv.item_id;
 	gboolean borrowed = apv.borrowed;
+	const gint host = apv.host;
 	fits *saved = apv.saved;
 	mask_t *mask = apv.mask;
 	gboolean mask_active = apv.mask_active;
@@ -1394,7 +1427,7 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 	/* Restore the true pixels and metadata first, exactly as the amend
 	 * preview does.  `saved` comes back holding the pre-anchor state PLUS
 	 * whatever was inserted — the starting point for the forward replay. */
-	fits *target = borrowed ? gfit : nde_edit_target_fits(item_id);
+	fits *target = apv_target(borrowed, host, item_id);
 	/* With them goes the mask, which an inserted geometry step has transformed:
 	 * that one is kept aside for the result. */
 	mask_t *new_mask = NULL;
