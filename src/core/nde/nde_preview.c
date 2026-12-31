@@ -452,6 +452,7 @@ gboolean nde_reorder_start(gint64 record_id, gint64 anchor_id, gboolean after) {
  * reservation serializes them; apv_mutex is a leaf guard for the flag reads
  * that happen on other threads (GUI enablement, the nde_edit_execute guard). */
 static GMutex apv_mutex;
+struct layer_props { gint item_id; flis_layer_props_t p; };
 static struct {
 	gboolean active;     /* start accepted, until end / failed begin */
 	gboolean installed;  /* pre-K currently swapped into the target */
@@ -476,6 +477,8 @@ static struct {
 	fits    *saved;      /* true pixels while installed (owned) */
 	mask_t  *mask;       /* insert: copy of the mask those pixels had (owned) */
 	gboolean mask_active;
+	GArray  *props;      /* insert: of struct layer_props, before it (owned) */
+	gint64   next_id;    /* insert: of the first step that is recorded in it */
 	nde_amend_preview_ready_fn on_ready;
 	gpointer on_ready_user;
 } apv;
@@ -566,17 +569,22 @@ static void apv_clear_state_locked(void) {
 	apv.saved = NULL;
 	apv.mask = NULL;
 	apv.mask_active = FALSE;
+	apv.props = NULL;
+	apv.next_id = 0;
 }
 
 void nde_amend_preview_discard(void) {
 	g_mutex_lock(&apv_mutex);
 	fits *saved = apv.saved;
 	mask_t *mask = apv.mask;
+	GArray *props = apv.props;
 	if (apv.active)
 		apv_clear_state_locked();
 	else
-		saved = NULL, mask = NULL;
+		saved = NULL, mask = NULL, props = NULL;
 	g_mutex_unlock(&apv_mutex);
+	if (props)
+		g_array_unref(props);
 	if (saved) {
 		nde_fits_free(saved);
 	}
@@ -614,6 +622,70 @@ static void put_mask(fits *target, mask_t *mask, gboolean active) {
 	gui_iface.on_mask_state_changed();
 	if (target == gfit)
 		gui_iface.update_mask_enable(mask && active);
+}
+
+static GArray *properties_of_layers(void) {
+	GArray *props = g_array_new(FALSE, TRUE, sizeof(struct layer_props));
+	flis_stack_reader_lock();
+	for (GSList *l = is_current_image_flis() ? com.uniq->layers : NULL; l; l = l->next) {
+		struct layer_props e = { .item_id = ((flis_layer_t *)l->data)->item_id };
+		flis_layer_capture_props(l->data, &e.p);
+		g_array_append_val(props, e);
+	}
+	flis_stack_reader_unlock();
+	return props;
+}
+
+/* Give the layer @item_id the properties that are recorded as steps as they were in
+ * @props.  One that was added since has those that the history tells. */
+static void put_properties_back(const GArray *props, gint item_id) {
+	flis_layer_props_t p = { 0 };
+	gboolean found = FALSE;
+	for (guint i = 0; i < props->len && !found; i++) {
+		const struct layer_props *e = &g_array_index(props, struct layer_props, i);
+		found = e->item_id == item_id;
+		if (found)
+			p = e->p;
+	}
+	if (!found) {
+		gint blend;
+		double tint[3];
+		nde_compositing_fold(item_id, &p.opacity, &blend, &p.visible, &p.has_tint, tint);
+		p.blend_mode = blend;
+		p.tint = (flis_tint_t){ tint[0], tint[1], tint[2] };
+	}
+	flis_stack_writer_lock();
+	flis_layer_t *lay = flis_layer_get_by_id(item_id);
+	if (lay) {
+		lay->opacity = p.opacity;
+		lay->blend_mode = p.blend_mode;
+		lay->visible = p.visible;
+		lay->has_tint = p.has_tint;
+		lay->layer_tint = p.tint;
+	}
+	flis_stack_writer_unlock();
+}
+
+/* The @inserted steps go, and so do the properties of all layers that were recorded as
+ * steps since @next_id: those of the other layers are at the end of the history. */
+static void drop_insertion(GArray *inserted, const GArray *props, gint64 next_id) {
+	GArray *ids = g_array_new(FALSE, FALSE, sizeof(gint64)), *items = g_array_new(FALSE, FALSE, sizeof(gint));
+	GPtrArray *log = nde_history_snapshot(NULL);
+	g_array_append_vals(ids, inserted->data, inserted->len);
+	for (guint i = 0; log && i < log->len; i++) {
+		const nde_record *rec = g_ptr_array_index(log, i);
+		if (rec->record_id >= next_id && nde_compositing_is_op(rec->op_id)) {
+			g_array_append_val(ids, rec->record_id);
+			g_array_append_val(items, rec->target_item_id);
+		}
+	}
+	if (log)
+		g_ptr_array_unref(log);
+	nde_history_drop_records(ids);
+	for (guint i = 0; i < items->len; i++)
+		put_properties_back(props, g_array_index(items, gint, i));
+	g_array_unref(ids);
+	g_array_unref(items);
 }
 
 /* TRUE when one of the @inserted steps resized, moved or flipped the image. */
@@ -812,6 +884,8 @@ static gboolean apv_begin_execute(gint64 record_id, gboolean insert, gchar **err
 		 * undo too — sketch §7, there is no meta-undo.) */
 		undo_flush();
 	}
+	GArray *props = insert ? properties_of_layers() : NULL;
+	const gint64 next_id = nde_history_next_id();
 
 	/* A geometry step inserted here transforms the mask in place. */
 	mask_t *mask = insert ? copy_mask(target) : NULL;
@@ -834,6 +908,8 @@ static gboolean apv_begin_execute(gint64 record_id, gboolean insert, gchar **err
 	apv.saved = pre_k;
 	apv.mask = mask;
 	apv.mask_active = mask_active;
+	apv.props = props;
+	apv.next_id = next_id;
 	g_mutex_unlock(&apv_mutex);
 	return TRUE;
 
@@ -1271,6 +1347,8 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 	fits *saved = apv.saved;
 	mask_t *mask = apv.mask;
 	gboolean mask_active = apv.mask_active;
+	g_autoptr(GArray) props = apv.props;
+	const gint64 next_id = apv.next_id;
 	apv_clear_state_locked();
 	g_mutex_unlock(&apv_mutex);
 
@@ -1311,8 +1389,10 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 			free_mask(new_mask);
 		nde_fits_free(saved);
 		/* Nothing is committed, so the inserted records describe pixels that
-		 * no longer exist anywhere.  Drop them. */
-		nde_history_drop_records(inserted);
+		 * no longer exist anywhere.  Drop them.  If there is none to apply, only
+		 * other layers were changed: they stay so. */
+		if (!apply || inserted->len > 0)
+			drop_insertion(inserted, props, next_id);
 		gboolean abandoned = apply && disturbed && inserted->len > 0;
 		g_array_unref(inserted);
 		undo_flush();
@@ -1430,7 +1510,7 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 		nde_snapstore_invalidate_from(item_id, inval_floor);
 		/* The target already holds the true pixels; take the log back to
 		 * match them so the two never disagree. */
-		nde_history_drop_records(inserted);
+		drop_insertion(inserted, props, next_id);
 		nde_history_set_mask_pins(old_pins);
 		if (old_pins)
 			g_ptr_array_unref(old_pins);

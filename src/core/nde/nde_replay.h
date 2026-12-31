@@ -478,8 +478,10 @@ gboolean nde_edit_at_start(gint64 record_id,
  * Close the insertion point.  @apply TRUE commits: restore the true pixels,
  * replay the anchor and its successors over the inserted work, swap in.
  * @apply FALSE (or a commit that cannot proceed) discards the inserted
- * records and leaves the image exactly as it was.  Cancelling with no point
- * open is a tolerated no-op.
+ * records and leaves the image exactly as it was, with the properties of all
+ * layers.  What has another step meanwhile stays (pixels of other layers, order,
+ * added layers), and so does what is no step (names, groups, layer masks).
+ * Cancelling with no point open is a tolerated no-op.
  */
 gboolean nde_edit_at_end(gboolean apply);
 
