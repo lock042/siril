@@ -334,6 +334,11 @@ gboolean __wrap_start_in_new_thread(ProcessingFunc func, gpointer data) {
 	return TRUE;
 }
 
+/* The curves of the database are lines, each kind (its number in write_database()) with its own slope; those of "A..." are flat */
+static double curve(char letter, int kind, double wl) {
+	return letter == 'M' ? 1. - 0.1 * (kind + 1) * (wl - 300.) / 1000. : 1.;
+}
+
 static void write_database(const char *folder) {
 	static const struct { const char *name, *type, *channel; } kinds[] = { { "sensor", "MONO_SENSOR", "" }, { "red", "MONO_FILTER", "RED" },
 		{ "green", "MONO_FILTER", "GREEN" }, { "blue", "MONO_FILTER", "BLUE" }, { "oscfilter", "OSC_FILTER", "" }, { "lpf", "OSC_LPF", "" },
@@ -342,11 +347,16 @@ static void write_database(const char *folder) {
 	for (const char *letter = "AM"; *letter; letter++)
 		for (int camera = 0; camera < 2; camera++) {
 			GString *s = g_string_new("[");
-			for (int i = camera ? 7 : 0; i < (camera ? 10 : 7); i++)
+			for (int i = camera ? 7 : 0; i < (camera ? 10 : 7); i++) {
 				g_string_append_printf(s, "%s{\"type\":\"%s\",\"model\":\"%c%s\",\"name\":\"%c%s\",\"manufacturer\":\"none\",\"dataSource\":\"test\","
-						"\"dataQualityMarker\":1,\"version\":1,\"is_dslr\":%s,\"channel\":\"%s\",\"wavelength\":{\"units\":\"nm\",\"value\":[300,1100]},"
-						"\"values\":{\"range\":1,\"value\":[1,1]}}", s->len > 1 ? "," : "", kinds[i].type, *letter, kinds[i].name, *letter, kinds[i].name,
+						"\"dataQualityMarker\":1,\"version\":1,\"is_dslr\":%s,\"channel\":\"%s\",\"wavelength\":{\"units\":\"nm\",\"value\":["
+						"300,500,700,800,900,1100]},\"values\":{\"range\":1,\"value\":[", s->len > 1 ? "," : "", kinds[i].type, *letter, kinds[i].name, *letter, kinds[i].name,
 						*letter == 'M' ? "true" : "false", *kinds[i].channel ? kinds[i].channel : "ALL");
+				const double wl[] = { 300., 500., 700., 800., 900., 1100. };
+				for (int k = 0; k < 6; k++)
+					g_string_append_printf(s, "%s%.4f", k ? "," : "", curve(*letter, i, wl[k]));
+				g_string_append(s, "]}}");
+			}
 			g_string_append_c(s, ']');
 			gchar *file = g_strdup_printf("%s/%c%d.json", folder, *letter, camera);
 			cr_assert(g_file_set_contents(file, s->str, -1, NULL));
@@ -533,5 +543,59 @@ Test(science, spcc_pressure_default_and_older_form) {
 	expect_pressure(" -slp=", 0., FALSE);
 	expect_pressure(" -pressure=abc", 0., FALSE);
 	remove_session(home);
+}
+
+/* The response of each channel is the product of the curves @kinds[channel] (-1: none), and with the correction also of the transmission
+ * of the atmosphere, at each wavelength */
+static void expect_response(struct photometric_cc_data *args, const int kinds[3][3]) {
+	gchar *home = new_session(args->spcc_mono_sensor);
+	load_all_spcc_metadata();
+	/* the entries "M..." */
+	args->selected_sensor_m = args->selected_filter_r = args->selected_filter_g = args->selected_filter_b = 1;
+	args->selected_sensor_osc = args->selected_filter_osc = args->selected_filter_lpf = 1;
+	fits image = { .keywords.airmass = 1.5 };
+	args->fit = &image;
+	args->atmos_pressure = 1013.25;
+	args->atmos_pressure_is_slp = TRUE;
+	args->atmos_obs_height = 500.;
+	xpsampled air = init_xpsampled();
+	fill_xpsampled_from_atmos_model(&air, args);
+	cr_assert(air.y[0] > 0. && air.y[0] < 0.7 * air.y[XPSAMPLED_LEN - 1], "setup: the air has to absorb blue light");
+	for (int chan = 0; chan < 3; chan++) {
+		xpsampled without = init_xpsampled(), with = init_xpsampled();
+		args->atmos_corr = FALSE;
+		cr_assert(get_spectrum_from_args(args, &without, chan));
+		args->atmos_corr = TRUE;
+		cr_assert(get_spectrum_from_args(args, &with, chan));
+		int wrong = 0, wrong_ratio = 0, first = -1;
+		for (int i = 0; i < XPSAMPLED_LEN; i++) {
+			double wanted = 1.;
+			for (int k = 0; k < 3; k++)
+				if (kinds[chan][k] >= 0)
+					wanted *= curve('M', kinds[chan][k], without.x[i]);
+			wrong += !(fabs(without.y[i] - wanted) < 1e-6);
+			if (!(fabs(with.y[i] / without.y[i] - air.y[i]) < 1e-6) && !wrong_ratio++)
+				first = i;
+		}
+		cr_expect_eq(wrong, 0, "channel %d without correction: wrong at %d wavelengths", chan, wrong);
+		cr_expect_eq(wrong_ratio, 0, "channel %d: correction wrong at %d of %d wavelengths, at %g nm %.4f instead of %.4f", chan, wrong_ratio,
+				XPSAMPLED_LEN, with.x[MAX(first, 0)], with.y[MAX(first, 0)] / without.y[MAX(first, 0)], air.y[MAX(first, 0)]);
+	}
+	remove_session(home);
+}
+
+Test(science, spcc_atmosphere_mono) {
+	struct photometric_cc_data args = { .spcc = TRUE, .spcc_mono_sensor = TRUE };
+	expect_response(&args, (const int[3][3]) { { 0, 1, -1 }, { 0, 2, -1 }, { 0, 3, -1 } });
+}
+
+Test(science, spcc_atmosphere_mono_narrowband) {	/* without the filters */
+	struct photometric_cc_data args = { .spcc = TRUE, .spcc_mono_sensor = TRUE, .nb_mode = TRUE };
+	expect_response(&args, (const int[3][3]) { { 0, -1, -1 }, { 0, -1, -1 }, { 0, -1, -1 } });
+}
+
+Test(science, spcc_atmosphere_osc) {	/* control */
+	struct photometric_cc_data args = { .spcc = TRUE, .is_dslr = TRUE };
+	expect_response(&args, (const int[3][3]) { { 7, 4, 5 }, { 8, 4, 5 }, { 9, 4, 5 } });
 }
 #endif
