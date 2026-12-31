@@ -75,7 +75,7 @@ static void add_reason(nde_chain *chain, const char *fmt, ...) {
  * it and drop the headless refusal in favour of sandbox policy. */
 gchar *nde_tier_c_refusal(const nde_record *rec, gboolean to_run, gchar **sha256) {
 	if (rec->mask_active)
-		return g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s) ran with an active mask — mask replay is not supported yet"),
+		return g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s) is a script that ran with an active mask, it cannot be run again"),
 		                       rec->record_id, rec->op_id);
 	GHashTable *kv = rec->params ? nde_kv_parse(rec->params) : NULL;
 	if (!kv)
