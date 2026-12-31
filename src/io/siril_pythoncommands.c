@@ -1243,9 +1243,8 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 		case CMD_SEND_COMMAND: {
 			// Ensure null-terminated string for command
 			char* cmd = g_strndup(payload, payload_length);
+			const script_kind_t kind = processing_set_script_kind(MAX(processing_script_kind(), PYTHON_COMMAND));
 			com.python_command = TRUE;
-			const script_kind_t kind = processing_script_kind();
-			processing_set_script_kind(MAX(kind, PYTHON_COMMAND));
 			processing_take_own_lock_refusal();
 			int retval = processcommand(cmd, TRUE);
 			com.python_command = FALSE;

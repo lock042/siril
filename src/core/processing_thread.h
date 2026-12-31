@@ -133,12 +133,15 @@ gboolean processing_in_worker_thread (void);
  * decides about waiting or about leaving out an idle asks this: com.script and
  * com.python_command say that a script works, not that it is the one who asks. */
 typedef enum {
+	KIND_NOT_MARKED = -1,	/* only in processing_set_script_kind() */
 	NOT_A_SCRIPT,		/* the user; always in the GTK main thread */
 	PYTHON_COMMAND,		/* a command of a Python script, cmd() */
 	COMMAND_SCRIPT		/* a command of a .ssf script, of the pipe or of siril-cli */
 } script_kind_t;
 script_kind_t processing_script_kind (void);
-/* Marks the calling thread, or the job that it runs.  Returns what it was before. */
+/* Marks the calling thread, or the job that it runs.  Returns the mark that it had
+ * before, to give it back later: KIND_NOT_MARKED for a thread without a mark.  The
+ * mark does not depend on com.script, so the order of the two does not matter. */
 script_kind_t processing_set_script_kind (script_kind_t kind);
 
 /* Python comm threads mark themselves at startup so job submissions can carry
@@ -184,13 +187,24 @@ gboolean processing_is_reserved_for_python(void);
  * that the user has been told.  @what is the name of the action, or NULL.
  * It is always FALSE for what the script does itself and for other scripts. */
 gboolean processing_script_refuses(const char *what);
-/* For the commands that change or replace the image without a job: waits, like
- * submitting a job does, until no other script has claimed the thread.  FALSE if the
- * calling script has ended meanwhile.  Does not wait in the GTK main thread. */
+/* Waits, like submitting a job does, until no other script has claimed the thread.
+ * FALSE if the calling script has ended meanwhile.  Does not wait in the GTK main
+ * thread. */
 gboolean processing_wait_for_other_script(void);
+/* The same around a command that reads or changes the image, before it looks at it: waits
+ * until no other script has claimed the thread, and no script can claim it before the
+ * end.  Commands that waited take turns, each waits for the end of the one before.
+ * The end is called for every command, whether it began here or not. */
+gboolean processing_image_command_begin(void);
+void     processing_image_command_end(void);
 /* Whether a job of the calling thread was refused since the last call because its
  * script has claimed the thread itself. */
 gboolean processing_take_own_lock_refusal(void);
+/* The calling thread starts a script for a command of @parent, a script that waits
+ * until the new one has ended, or NULL.  processing_script_has_started() notes it: what
+ * the parent has claimed is not waited for by its child. */
+void processing_set_waiting_script(gpointer parent);
+void processing_script_has_started(gpointer script);
 /* @script has ended: its commands that are waiting return without having run.  Call
  * it again with @gone when its thread has ended, before @script is freed. */
 void processing_script_has_ended(gpointer script, gboolean gone);

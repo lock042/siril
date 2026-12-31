@@ -34,6 +34,7 @@ fits *gfit;
 
 #include "algos/geometry.h"
 #include "core/masks.h"
+#include "core/nde/nde_replay.h"
 #include "core/nde/nde_script_scope.h"
 #include "core/op_descriptor.h"
 #include "core/op_descriptors.h"
@@ -342,6 +343,45 @@ static void waiting_command(gboolean other_layer) {
 }
 Test(operation_target, a_waiting_command_of_another_script) { waiting_command(TRUE); }
 Test(operation_target, control_a_waiting_command_and_the_same_layer) { waiting_command(FALSE); }
+
+/* ---- the editor of a history step (finding A6 of the second audit) */
+
+static gint editor_open;
+static gboolean dialog_open(void) { return editor_open; }
+static void editor_ready(gboolean ok, gpointer user) {
+	cr_assert(ok, "setup: the step cannot be edited: %s", said->str);
+	editor_open = 1;	/* here the program opens its dialog */
+}
+
+/* The replay has ended and the dialog is not open yet, because the main loop is
+ * busy; what it handles next is a click on another layer.  Expected: refused, as
+ * during an operation and with a processing dialog open (decision of the
+ * maintainer, 2026-12-30), and possible again when the editor was closed. */
+Test(operation_target, layer_change_between_the_replay_and_the_editor_of_a_step) {
+	GMainContext *loop = g_main_context_default();
+	DO("fmul 0.5");
+	gui_iface.is_dialog_open = dialog_open;
+	cr_assert(g_main_context_acquire(loop));	/* this thread is the user interface */
+	cr_assert(nde_amend_preview_start(step_id("arith.fmul"), editor_ready, NULL), "setup: %s", said->str);
+	while (processing_is_reserved_for_replay())
+		g_usleep(300);
+	cr_assert(!editor_open, "setup: the editor is open already");
+	const gint a = flis_active_layer()->item_id;
+	cr_expect_not_null(flis_switch_active_layer_gui(1), "the layer was changed while a step of another one is edited");
+	cr_expect_eq(flis_active_layer()->item_id, a);
+	while (!editor_open)
+		g_main_context_iteration(loop, FALSE);
+	cr_expect_not_null(flis_switch_active_layer_gui(1), "the layer was changed while the editor is open");
+	cr_expect_eq(flis_active_layer()->item_id, a);
+	nde_amend_preview_end(FALSE, NULL);
+	editor_open = 0;
+	while (nde_amend_preview_active() || processing_is_reserved_for_replay())
+		g_main_context_iteration(loop, FALSE);
+	run_idles();
+	cr_expect_null(flis_switch_active_layer_gui(1), "refused after the editor was closed");
+	cr_expect_neq(flis_active_layer()->item_id, a);
+	g_main_context_release(loop);
+}
 
 /* ---- commands that replace the image or make layers of it; plain image */
 

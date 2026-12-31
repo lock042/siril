@@ -353,6 +353,7 @@ struct flis_kept {
     GHashTable *mask_meta;  /* METADATA of the masks, by their ITEM_ID */
     GString    *lost;       /* names of what is missing, or NULL */
     gchar      *lost_from;  /* and the file it is missing in */
+    int         nb_states;  /* the number of HDUs of its history that the file should have */
     GHashTable *lossy;      /* ITEM_IDs of the layers whose pixels were compressed with loss */
 };
 
@@ -374,6 +375,19 @@ gboolean flis_layer_was_lossy(int item_id) {
             const nde_pin *pin = g_ptr_array_index(r->inputs, k);
             if (!g_str_has_prefix(pin->role ? pin->role : "", "mask") && g_hash_table_contains(lossy, GINT_TO_POINTER(pin->item_id)))
                 g_hash_table_add(lossy, GINT_TO_POINTER(r->target_item_id));
+        }
+        if (!nde_joint_is_op(r->op_id) || nde_joint_is_geometric_op(r->op_id))
+            continue;
+        /* the factor of each layer comes from the pixels of all */
+        gboolean any = FALSE;
+        for (guint k = 0; k < nde_record_output_count(r); k++) {
+            const nde_pin *pin = nde_record_output(r, k);
+            any |= pin && g_hash_table_contains(lossy, GINT_TO_POINTER(pin->item_id));
+        }
+        for (guint k = 0; any && k < nde_record_output_count(r); k++) {
+            const nde_pin *pin = nde_record_output(r, k);
+            if (pin)
+                g_hash_table_add(lossy, GINT_TO_POINTER(pin->item_id));
         }
     }
     if (records)
@@ -2294,7 +2308,9 @@ gboolean flis_gfit_retarget_in_progress(void) {
 const char *flis_layer_change_refused(void) {
     if (gui_iface.is_dialog_open())
         return _("Cannot change the selected layer while a processing dialog is open");
-    if (processing_is_used_by_another())
+    /* a step of the active layer is being edited: before its dialog opens, or while
+     * its end waits for the thread */
+    if (processing_is_used_by_another() || (nde_amend_preview_active() && !nde_edit_at_active()))
         return _("Cannot change the selected layer while an operation is in progress");
     return NULL;
 }
@@ -3270,20 +3286,17 @@ static gchar *hist_read_str_cell(fitsfile *fptr, int col, long row, long width,
     return buf;
 }
 
-/* The number of HDUs that belong to the edit history, besides its table.  They are
- * found by name, as another program can change the order.  The current HDU stays. */
-static int count_state_hdus(fitsfile *fptr, int nhdus) {
-    int n = 0, hdu = 1, status = 0;
-    fits_get_hdu_num(fptr, &hdu);
-    for (int h = 2; h <= nhdus; h++) {
-        char name[FLEN_VALUE] = { 0 };
-        status = 0;
-        if (!fits_movabs_hdu(fptr, h, NULL, &status) && !fits_read_key(fptr, TSTRING, "EXTNAME", name, NULL, &status))
-            n += !g_ascii_strncasecmp(name, "NDE_", 4) || !g_ascii_strcasecmp(name, "FLIS_NDE_CAT");
-    }
-    status = 0;
-    fits_movabs_hdu(fptr, hdu, NULL, &status);
-    return n;
+static void note_history_damaged(struct flis_kept *kept) {
+    siril_log_warning(_("FLIS: the file is damaged, a part of the edit history is missing\n"));
+    kept_note_lost(kept, _("a part of the edit history"));
+}
+
+static gboolean is_op_name(const gchar *name) {
+    if (!name)
+        return FALSE;
+    while (g_ascii_isgraph(*name))
+        name++;
+    return !*name;
 }
 
 /*
@@ -3318,13 +3331,10 @@ static nde_history *read_flis_hist(fitsfile *fptr, int nhdus, const char *flis, 
     long nrows = 0;
     fits_get_num_rows(fptr, &nrows, &status);
     /* files of older versions do not have these */
-    int wanted_rows = 0, wanted_hdus = 0, kstatus = 0;
+    int wanted_rows = 0, kstatus = 0;
     fits_read_key(fptr, TINT, "FLISHROW", &wanted_rows, NULL, &kstatus); kstatus = 0;
-    fits_read_key(fptr, TINT, "FLISHEXT", &wanted_hdus, NULL, &kstatus);
-    if (nrows < wanted_rows || count_state_hdus(fptr, nhdus) < wanted_hdus) {
-        siril_log_warning(_("FLIS: the file is damaged, a part of the edit history is missing\n"));
-        kept_note_lost(kept, _("a part of the edit history"));
-    }
+    fits_read_key(fptr, TINT, "FLISHEXT", &kept->nb_states, NULL, &kstatus);
+    gboolean damaged = nrows < wanted_rows;
     int cols[FLIS_HIST_NCOLS];
     long widths[FLIS_HIST_NCOLS] = { 0 };
     static const char *colnames[FLIS_HIST_NCOLS] = {
@@ -3397,6 +3407,10 @@ static nde_history *read_flis_hist(fitsfile *fptr, int nhdus, const char *flis, 
             kept_note_lost(kept, _("a part of the edit history"));
             break;
         }
+        /* every step has a number and a name; without them the row was overwritten.
+         * It stays, so that nobody takes the next steps for all that was done. */
+        if (rid <= 0 || !is_op_name(rec->op_id))
+            damaged = TRUE;
         rec->record_id      = rid;
         rec->op_version     = ver;
         rec->scope          = scp;
@@ -3407,9 +3421,33 @@ static nde_history *read_flis_hist(fitsfile *fptr, int nhdus, const char *flis, 
             max_id = rid;
         g_ptr_array_add(hist->records, rec);
     }
+    if (damaged)
+        note_history_damaged(kept);
     hist->live_count = hist->records->len;
     hist->next_record_id = MAX((gint64)seq, max_id + 1);
     return hist;
+}
+
+/* The items that the history refers to: as a record's target, as the source of an
+ * input pin or as a secondary output.  The writer's set, mirrored (see
+ * write_nde_base_hdus): an input consumed by a composite may have no records of its
+ * own and still need its baseline back. */
+static GHashTable *history_items(const nde_history *hist) {
+    GHashTable *ids = g_hash_table_new(g_direct_hash, g_direct_equal);
+    for (guint i = 0; i < hist->records->len; i++) {
+        nde_record *rec = g_ptr_array_index(hist->records, i);
+        g_hash_table_add(ids, GINT_TO_POINTER(rec->target_item_id));
+        for (guint p = 0; rec->inputs && p < rec->inputs->len; p++) {
+            const nde_pin *pin = g_ptr_array_index(rec->inputs, p);
+            g_hash_table_add(ids, GINT_TO_POINTER(pin->item_id));
+        }
+        for (guint p = 0; p < nde_record_output_count(rec); p++) {
+            const nde_pin *pin = nde_record_output(rec, p);
+            if (pin)
+                g_hash_table_add(ids, GINT_TO_POINTER(pin->item_id));
+        }
+    }
+    return ids;
 }
 
 /* One in-flight baseline read during load: an item_id + its reconstructed
@@ -3440,24 +3478,7 @@ static GPtrArray *read_nde_base_hdus(fitsfile *fptr, pixel_readers *readers, int
                                      nde_history *hist, struct flis_kept *kept) {
     if (!hist || !hist->records || hist->records->len == 0)
         return NULL;
-    /* Set of item_ids the history still refers to — as a record's target, as
-     * the source of an input pin or as a secondary output.  The writer's set, mirrored (see
-     * write_nde_base_hdus): an input consumed by a composite may have no
-     * records of its own and still need its baseline back. */
-    GHashTable *live_ids = g_hash_table_new(g_direct_hash, g_direct_equal);
-    for (guint i = 0; i < hist->records->len; i++) {
-        nde_record *rec = g_ptr_array_index(hist->records, i);
-        g_hash_table_add(live_ids, GINT_TO_POINTER(rec->target_item_id));
-        for (guint p = 0; rec->inputs && p < rec->inputs->len; p++) {
-            const nde_pin *pin = g_ptr_array_index(rec->inputs, p);
-            g_hash_table_add(live_ids, GINT_TO_POINTER(pin->item_id));
-        }
-        for (guint p = 0; p < nde_record_output_count(rec); p++) {
-            const nde_pin *pin = nde_record_output(rec, p);
-            if (pin)
-                g_hash_table_add(live_ids, GINT_TO_POINTER(pin->item_id));
-        }
-    }
+    GHashTable *live_ids = history_items(hist);
 
     GPtrArray *out = NULL;
     for (int h = 2; h <= nhdus; h++) {
@@ -3644,6 +3665,23 @@ static GPtrArray *read_nde_head_hdus(fitsfile *fptr, int nhdus) {
         read_orig_bitpix_key(fptr, c->fit);
     }
     return out;
+}
+
+/* The number of HDUs of a file that is being written.  cfitsio counts the last one only
+ * when it has data or was ended. */
+static int count_written_hdus(fitsfile *fptr, int *status) {
+    int n = 0;
+    fits_flush_file(fptr, status);
+    fits_get_num_hdus(fptr, &n, status);
+    return n;
+}
+
+/* How many of these states belong to something in the history */
+static int count_used_states(const GPtrArray *states, GHashTable *items) {
+    int n = 0;
+    for (guint i = 0; states && i < states->len; i++)
+        n += g_hash_table_contains(items, GINT_TO_POINTER(((nde_ckpt_load_t *)states->pdata[i])->item_id));
+    return n;
 }
 
 int save_flis(const gchar *filename) {
@@ -3893,10 +3931,8 @@ int save_flis(const gchar *filename) {
      * these fails the save: the file is written to a temporary path, so the
      * user keeps the previous document rather than getting one that has
      * silently lost its edit history. */
-    int first_hist_hdu = 0;
     status = 0;
-    fits_get_num_hdus(fptr, &first_hist_hdu, &status);
-    first_hist_hdu++;
+    const int first_hist_hdu = count_written_hdus(fptr, &status) + 1;
     if (saved_ok && nde_records) {
         if (write_flis_hist_hdu(fptr, nde_records, nde_next_id, filename)) {
             siril_log_error(_("FLIS: failed to write the NDE history table\n"));
@@ -3922,8 +3958,9 @@ int save_flis(const gchar *filename) {
         int nb_hdus = 0;
         status = 0;
         if (saved_ok) {
-            fits_get_num_hdus(fptr, &nb_hdus, &status);
-            const int nb_states = count_state_hdus(fptr, nb_hdus);
+            nb_hdus = count_written_hdus(fptr, &status);
+            /* what follows the table; not by name, layers can have any */
+            const int nb_states = nb_hdus - first_hist_hdu;
             fits_movabs_hdu(fptr, first_hist_hdu, NULL, &status);
             if (fits_modify_key_lng(fptr, "FLISHEXT", nb_states, NULL, &status)) {
                 report_fits_error(status);
@@ -3974,22 +4011,62 @@ int save_flis(const gchar *filename) {
 /* Public API — load_flis                                                */
 /* ===================================================================== */
 
+static const char *const own_hdus[] = { "FLIS_META", "FLIS_HIST", "FLIS_NDE_CAT", "NDE_BASE", "NDE_CKPT", "NDE_MASK", "NDE_HEAD" };
+
+/* The same as has_parts_of_flis(), without the sizes in the headers: a wrong one hides
+ * all that comes after it.  A header begins at a multiple of 2880 bytes, so its cards
+ * are found in any case; what is no FITS has none. */
+static gboolean file_has_cards_of_flis(fitsfile *fptr) {
+    enum { BLOCK = 2880, CARD = 80, NB = 256 };
+    char name[FLEN_FILENAME] = { 0 };
+    int status = 0;
+    LONGLONG header = 0, data = 0, end = 0;
+    fits_file_name(fptr, name, &status);
+    fits_movabs_hdu(fptr, 1, NULL, &status);
+    fits_get_hduaddrll(fptr, &header, &data, &end, &status);
+    GFile *file = g_file_new_for_path(name);
+    GInputStream *stream = status ? NULL : (GInputStream *)g_file_read(file, NULL, NULL);
+    g_object_unref(file);
+    if (!stream)
+        return TRUE;    /* nobody knows: better not opened than without its layers */
+
+    guchar *buf = g_malloc(NB * BLOCK);
+    gsize n = 0;
+    gboolean found = FALSE;
+    LONGLONG at = 0;
+    do {
+        if (!g_input_stream_read_all(stream, buf, NB * BLOCK, &n, NULL, NULL))
+            found = TRUE;    /* as above */
+        for (gsize i = 0; i + CARD <= n && !found; i += CARD) {
+            const char *card = (const char *)buf + i;
+            if (at + (LONGLONG)i < data)
+                continue;    /* a plain image has the keywords of the preview */
+            found = !strncmp(card, "FLIS_TYPE=", 10);
+            for (int k = 0; k < G_N_ELEMENTS(own_hdus) && !found && !strncmp(card, "EXTNAME = '", 11); k++)
+                found = !g_ascii_strncasecmp(card + 11, own_hdus[k], strlen(own_hdus[k]));
+        }
+        at += n;
+    } while (n == NB * BLOCK && !found);
+    g_object_unref(stream);
+    g_free(buf);
+    return found;
+}
+
 /* Without a table of layers: whether the file is a damaged one with layers, which must
  * not be taken for its preview, or a plain image with the keywords of a FLIS that a
  * program kept (PLN-8).  Such an image has no other parts of a FLIS. */
 static gboolean has_parts_of_flis(fitsfile *fptr) {
-    static const char *own[] = { "FLIS_META", "FLIS_HIST", "FLIS_NDE_CAT", "NDE_BASE", "NDE_CKPT", "NDE_MASK" };
     for (int h = 2; ; h++) {
         int status = 0;
         char text[FLEN_VALUE] = { 0 };
         if (fits_movabs_hdu(fptr, h, NULL, &status))
-            return status != END_OF_FILE;    /* what comes after this cannot be found */
+            return file_has_cards_of_flis(fptr);
         if (!fits_read_key(fptr, TSTRING, "FLIS_TYPE", text, NULL, &status))
             return TRUE;
         status = 0;
         fits_read_key(fptr, TSTRING, "EXTNAME", text, NULL, &status);
-        for (int i = 0; i < G_N_ELEMENTS(own); i++)
-            if (!g_ascii_strcasecmp(text, own[i]))
+        for (int i = 0; i < G_N_ELEMENTS(own_hdus); i++)
+            if (!g_ascii_strcasecmp(text, own_hdus[i]))
                 return TRUE;
     }
 }
@@ -4190,6 +4267,16 @@ int load_flis(const gchar *filename) {
     /* Embedded star catalogues, registered AFTER nde_history_attach() (the
      * attach purges the registry along with the other NDE stores). */
     GPtrArray *nde_cats = read_flis_nde_cat_hdus(fptr, nhdus, nde_hist);
+    /* Something can be missing, or be there and belong to nothing or not be readable:
+     * the next save would drop it. */
+    if (nde_hist && !kept->lost) {
+        GHashTable *items = history_items(nde_hist);
+        const int used = (nde_baselines ? nde_baselines->len : 0) + (nde_cats ? nde_cats->len : 0)
+            + count_used_states(nde_ckpts, items) + count_used_states(nde_masks, items) + count_used_states(nde_heads, items);
+        if (used < kept->nb_states)
+            note_history_damaged(kept);
+        g_hash_table_destroy(items);
+    }
     guint nde_hash_scope = 0, nde_hash_present = 0;
     gboolean nde_hash_mismatch = FALSE;
 

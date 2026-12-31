@@ -1321,10 +1321,18 @@ static gboolean card_names_file(const char *card, const char *format) {
 	return FALSE;
 }
 
-/* Whether @text has @word as a word, and a value after it like "=0.5" or ": 3" */
+/* Whether @text has @word as a word, and a value after it like "=0.5" or ": 3".  It can
+ * be the first part of a word that ends with a colon, "Asinh-transformatie:". */
 static gboolean has_word_with_value(const char *text, const char *word) {
 	for (const char *p = text; (p = strstr(p, word)); p++) {
 		const char *end = p + strlen(word);
+		if (*end == '-') {
+			const char *rest = end + 1;
+			while (g_ascii_isalpha(*rest))
+				rest++;
+			if (*rest == ':')
+				end = rest;
+		}
 		if ((p > text && p[-1] != ' ' && p[-1] != '(') || (*end && !strchr(" (:=,", *end)))
 			continue;
 		for (const char *v = end; (v = strpbrk(v, ":=")); ) {
@@ -1360,13 +1368,15 @@ static gboolean fit_appears_stretched(fits* fit) {
 }
 
 /* Whether the last thing that was done is the extraction of a channel.  The texts are
- * those of extract_channels_worker() and of its commands; a file name can have the word. */
+ * those of extract_channels_worker() and of its commands; a file name can have the word.
+ * The colon of Chinese has three bytes, which are blanks in a card. */
 static gboolean is_extracted_channel(const fits *fit) {
 	const char *card = fit->naxes[2] == 1 && fit->history ? g_slist_last(fit->history)->data : "";
 	if (!g_str_has_prefix(card, "Extraction"))
 		return FALSE;
 	card += strlen("Extraction");
-	return *(card + (*card == ' ')) == ':';
+	const size_t blanks = strspn(card, " ");
+	return card[blanks] == ':' || blanks >= 3 || g_str_has_prefix(card, "\xef\xbc\x9a");
 }
 
 /* Adapted from GIMP code */

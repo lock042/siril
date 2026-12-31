@@ -3881,6 +3881,7 @@ int execute_python_script(gchar* script_name, gboolean from_file, gboolean sync,
 
 	// Create worker thread
 	commstate.python_conn->script_kind = processing_script_kind();
+	processing_script_has_started(commstate.python_conn);
 	commstate.worker_thread = g_thread_new("python-comm",
 										connection_worker,
 										commstate.python_conn);

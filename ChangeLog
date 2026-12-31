@@ -324,6 +324,9 @@ siril-1.5.0
 * Fixed operations ending on another layer, or without a step in the edit history or an undo state, when another layer was selected while they ran
 * The commands `new` and `flis_promote` are refused while an operation is running
 * Fixed Siril hanging when the window was used while a script or a Python command ran: for example star detection, plate solving, setting a region of interest or Apply without a preview
+* Commands of several scripts at the same time no longer mix their arguments or results. A command that waits for the image_lock() of another script checks the image when its turn comes, and commands that waited for the same lock are done one after the other
+* Fixed Siril hanging when a Python script started another one with `pyscript` inside image_lock(). Commands that need the processing thread are refused there, as in the first script; `autostretch`, `mtf` and the `ght` commands are now among them
+* Damaged layered files: a file with a wrong size in a header is refused instead of being opened as its preview, and more kinds of losses in the edit history are told on opening and saving
 * Fixed the wavelets dialog that could not be closed any more after the decomposition had failed
 * The window can be used while an image is plate solved
 
