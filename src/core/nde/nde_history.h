@@ -225,6 +225,10 @@ const nde_pin *nde_record_output(const nde_record *rec, guint i);
  */
 guint nde_history_drop_mask_input(gint64 record_id, gint mask_item_id);
 
+/** The merge @record_id has the layer @item_id at another place now, also because of
+ *  another step (nde_composite_params_place()). */
+void nde_history_place_input(gint64 record_id, gint item_id, gint x, gint y);
+
 /** Remove the pins of @record_id on what it was made from, or only the one with this
  *  @role: its parameters stay (nde_duplicate.h). */
 void nde_history_drop_inputs(gint64 record_id, const char *role);

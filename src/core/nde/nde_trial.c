@@ -79,6 +79,12 @@ struct follower {
 	gboolean lmask, mask;
 };
 
+/* A layer that a merge consumed, at the place that the merge has for it now */
+struct placed {
+	gint64 record_id;
+	gint   item_id, x, y;
+};
+
 struct nde_trial {
 	gint        item_id;
 	GArray     *followers;  /* struct follower */
@@ -88,6 +94,7 @@ struct nde_trial {
 	GArray     *live;       /* struct live_mask */
 	GHashTable *made;       /* checksum of a mask in @after -> guint64* state */
 	GArray     *stale_items;    /* gint */
+	GArray     *placed;         /* struct placed */
 	GArray     *copies;         /* struct remade, in the order of the history */
 	GHashTable *starts;         /* what the copies start from: item_id -> nde_start* */
 	gboolean    preparing;
@@ -149,6 +156,7 @@ static nde_trial *trial_new(gint item_id, GPtrArray *after) {
 	history_take(&t->before, nde_history_snapshot(NULL));
 	history_take(&t->after, after);
 	t->copies = g_array_new(FALSE, TRUE, sizeof(struct remade));
+	t->placed = g_array_new(FALSE, FALSE, sizeof(struct placed));
 	t->starts = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, start_free);
 	t->live = g_array_new(FALSE, TRUE, sizeof(struct live_mask));
 	t->made = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
@@ -195,6 +203,7 @@ void nde_trial_free(nde_trial *t) {
 	for (guint i = 0; i < t->copies->len; i++)
 		nde_state_free(copy_at(t, i)->result);
 	g_array_unref(t->copies);
+	g_array_unref(t->placed);
 	g_hash_table_destroy(t->starts);
 	g_hash_table_destroy(t->made);
 	history_free(&t->before);
@@ -921,6 +930,63 @@ gint nde_trial_copy(const nde_trial *t, guint i) {
 	return i < t->copies->len ? copy_at(t, i)->item_id : 0;
 }
 
+/* Did one of the steps before the number @before move the layer @item_id on the canvas,
+ * or its source before it was duplicated? */
+static gboolean is_moved(const struct history *h, gint item_id, guint before) {
+	guint where;
+	const nde_record *link = link_of(h, item_id, &where);
+	if (link && is_moved(h, nde_duplicate_source(link)->item_id, where))
+		return TRUE;
+	for (guint i = 0; i < before; i++) {
+		const nde_record *rec = record_at(h, i);
+		if (nde_record_is_geometry_of(rec, item_id) ? rec->scope == NDE_SCOPE_CANVAS || nde_joint_is_geometric_op(rec->op_id)
+				: rec->target_item_id == item_id && nde_record_is_script_geometry(rec))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* The places of the layers that the merge number @i consumed.  The replay gives that of a
+ * layer which has a step that moves it (composite_apply()), for another one the merge has
+ * it: if the edit took the last such step away, it is where the start of the layer says. */
+static gboolean prepare_places(nde_trial *t, guint i, gchar **err) {
+	nde_record *rec = record_at(&t->after, i);
+	const gint was = nde_composite_is_op(rec->op_id) ? position_of(&t->before, rec->record_id) : -1;
+	nde_composite_state *st = was < 0 ? NULL : nde_composite_state_parse(rec->params);
+	gboolean ok = TRUE;
+	for (guint k = 0; st && k < st->inputs->len && ok; k++) {
+		const nde_composite_input *in = &g_array_index(st->inputs, nde_composite_input, k);
+		if (!strcmp(geometry_sum(&t->before, in->item_id, was), geometry_sum(&t->after, in->item_id, i))
+				|| (!is_moved(&t->before, in->item_id, was) && !is_moved(&t->after, in->item_id, i)))
+			continue;
+		gchar *why = NULL;
+		nde_state *state = NULL;
+		see(&t->after);
+		nde_chain *chain = nde_chain_build(in->item_id);
+		if (!chain->has_geometry) {
+			nde_replay_set_joint_reanchor(TRUE);
+			state = nde_replay_resolve_before(in->item_id, rec->record_id, &why);
+			nde_replay_set_joint_reanchor(FALSE);
+		}
+		nde_chain_free(chain);
+		see(NULL);
+		if (why) {
+			*err = g_strdup_printf(_("the merged layer '%s' cannot be put in its new place: %s"), in->name ? in->name : "?", why);
+			g_free(why);
+			ok = FALSE;
+		} else if (state && state->has_pos && (state->pos_x != in->position_x || state->pos_y != in->position_y)) {
+			const struct placed p = { rec->record_id, in->item_id, state->pos_x, state->pos_y };
+			g_array_append_val(t->placed, p);
+			gchar *params = nde_composite_params_place(rec->params, p.item_id, p.x, p.y);
+			g_free(rec->params);
+			rec->params = params;
+		}
+		nde_state_free(state);
+	}
+	nde_composite_state_free(st);
+	return ok;
+}
+
 static gboolean prepare(nde_trial *t, gchar **err) {
 	/* what cannot be done at all first, before anything is calculated */
 	if (!t->is_undo && !find_copies(t, FALSE, err))
@@ -941,6 +1007,8 @@ static gboolean prepare(nde_trial *t, gchar **err) {
 			if (masked && !rec->mask_active)
 				break;     /* the pin was removed, and a step has one mask */
 		}
+		if (!t->is_undo && !prepare_places(t, i, err))
+			return FALSE;
 	}
 	GSList *layers = is_current_image_flis() && com.uniq ? com.uniq->layers : NULL;
 	gboolean ok = TRUE;
@@ -1360,6 +1428,10 @@ void nde_trial_commit(nde_trial *t) {
 		return;
 	nde_trial_leave(t);
 	nde_history_set_mask_pins(t->after.log);
+	for (guint i = 0; i < t->placed->len; i++) {
+		const struct placed *p = &g_array_index(t->placed, struct placed, i);
+		nde_history_place_input(p->record_id, p->item_id, p->x, p->y);
+	}
 	/* merged layers whose processing mask is gone */
 	for (guint i = 0; i < t->after.log->len; i++)
 		for (guint k = 0; nde_composite_is_op(record_at(&t->after, i)->op_id) && k < t->gone->len; k++)

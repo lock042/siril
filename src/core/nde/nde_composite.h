@@ -207,6 +207,10 @@ gboolean nde_composite_validate(const char *old_params, const char *new_params,
  */
 gchar *nde_composite_params_drop_mask(const char *params, gint mask_item_id);
 
+/** @params with the layer @item_id at another place: an edit took away the step that had
+ *  moved it (nde_trial.c).  NULL if they do not have this layer. */
+gchar *nde_composite_params_place(const char *params, gint item_id, gint x, gint y);
+
 /**
  * TRUE when @rec is a composite record carrying both the input pins and the
  * state its re-run needs — that is, when it can be a replayable chain member

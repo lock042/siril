@@ -436,6 +436,21 @@ gchar *nde_composite_params_drop_mask(const char *params, gint mask_item_id) {
 	return out;
 }
 
+gchar *nde_composite_params_place(const char *params, gint item_id, gint x, gint y) {
+	nde_composite_state *st = nde_composite_state_parse(params);
+	gchar *out = NULL;
+	for (guint i = 0; st && i < st->inputs->len && !out; i++) {
+		nde_composite_input *in = &g_array_index(st->inputs, nde_composite_input, i);
+		if (in->item_id != item_id)
+			continue;
+		in->position_x = x;
+		in->position_y = y;
+		out = state_encode(st);
+	}
+	nde_composite_state_free(st);
+	return out;
+}
+
 /* Re-derive a RETAINED input's recorded compositing state (blend / opacity /
  * visibility) from the item's amended history and patch it into every live
  * replayable composite record that pins the item.  This is what makes a

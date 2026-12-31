@@ -1204,6 +1204,32 @@ guint nde_history_drop_mask_input(gint64 record_id, gint mask_item_id) {
 	return changed;
 }
 
+void nde_history_place_input(gint64 record_id, gint item_id, gint x, gint y) {
+	/* as above, outside the mutex */
+	GPtrArray *live = nde_history_snapshot(NULL);
+	gchar *params = NULL;
+	for (guint i = 0; live && i < live->len && !params; i++) {
+		const nde_record *rec = g_ptr_array_index(live, i);
+		if (rec->record_id == record_id)
+			params = nde_composite_params_place(rec->params, item_id, x, y);
+	}
+	if (live)
+		g_ptr_array_unref(live);
+	if (!params)
+		return;
+	g_mutex_lock(&nde_mutex);
+	nde_generation++;
+	nde_history *h = com.uniq ? com.uniq->nde_history : NULL;
+	const gint idx = h ? find_index_locked(h, record_id) : -1;
+	if (idx >= 0) {
+		nde_record *rec = g_ptr_array_index(h->records, idx);
+		g_free(rec->params);
+		rec->params = g_steal_pointer(&params);
+	}
+	g_mutex_unlock(&nde_mutex);
+	g_free(params);
+}
+
 static gboolean amend_commit(gint64 record_id, const gchar *new_params,
                              gchar *new_summary, gchar *new_cards, GPtrArray *new_pins,
                              GPtrArray *new_outputs, gchar **err) {

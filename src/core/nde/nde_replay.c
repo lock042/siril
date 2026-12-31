@@ -576,6 +576,15 @@ void nde_replay_settle_position(nde_state *state, const nde_chain *chain,
 		                 before_id, state);
 }
 
+/* Is one of the first @upto steps of @chain one that a script moved the layer in?  Its
+ * stored result says where to, the start of the chain does not. */
+static gboolean moved_by_script(const nde_chain *chain, guint upto) {
+	for (guint i = 0; i < upto && i < chain->records->len; i++)
+		if (nde_record_is_script_geometry(g_ptr_array_index(chain->records, i)))
+			return TRUE;
+	return FALSE;
+}
+
 void nde_replay_arm_position(nde_state *start, const nde_chain *chain, guint from) {
 	if (!start)
 		return;
@@ -595,7 +604,7 @@ void nde_replay_arm_position(nde_state *start, const nde_chain *chain, guint fro
 	 *   - a restart state carrying none at all — one saved before positions
 	 *     were stored with pixels, or from a chain that had not moved anything
 	 *     yet. */
-	if ((joint_geometry_reanchor && !chain->has_geometry) || !start->has_pos) {
+	if ((joint_geometry_reanchor && !chain->has_geometry && !moved_by_script(chain, from)) || !start->has_pos) {
 		start->has_pos = nde_checkpoint_baseline_position(chain->item_id,
 		                                                  &start->pos_x,
 		                                                  &start->pos_y);
