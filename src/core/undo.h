@@ -142,6 +142,8 @@ void undo_changed_without(const char *what);
  * those of the layer @item_id, those that put layers back at their places on the
  * canvas, or all; with a compound one also the older ones. */
 void undo_forget_layer(gint item_id);
+/* What was undone of @item_id does not fit its present state */
+void undo_forget_redo_of_layer(gint item_id);
 /* @layer gets pixels of another size without an entry: call it before its layer
  * mask is changed or dropped, for the undo of the step before. */
 void undo_layer_resized(flis_layer_t *layer, gint dx, gint dy);

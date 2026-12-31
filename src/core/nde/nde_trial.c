@@ -41,6 +41,7 @@
 #include "core/proto.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
+#include "core/undo.h"
 #include "io/image_format_fits.h"
 #include "io/image_format_flis.h"
 
@@ -91,6 +92,7 @@ struct nde_trial {
 	GHashTable *starts;         /* what the copies start from: item_id -> nde_start* */
 	gboolean    preparing;
 	gboolean    is_undo;        /* the duplicates only, see nde_trial_of_undo() */
+	gboolean    is_redo;        /* the undo of an undo */
 	gboolean    image_is_canvas;    /* before the edit, see lone_image() */
 };
 
@@ -1022,7 +1024,7 @@ static void find_followers(nde_trial *t, gint64 next_id) {
 	}
 }
 
-nde_trial *nde_trial_of_undo(GPtrArray *after, gint64 next_id, gchar **err) {
+nde_trial *nde_trial_of_undo(GPtrArray *after, gint64 next_id, gboolean redo, gchar **err) {
 	gboolean linked = FALSE;
 	for (guint i = 0; after && i < after->len && !linked; i++)
 		linked = nde_duplicate_source(g_ptr_array_index(after, i)) != NULL;
@@ -1033,6 +1035,7 @@ nde_trial *nde_trial_of_undo(GPtrArray *after, gint64 next_id, gchar **err) {
 	}
 	nde_trial *t = trial_new(0, after);
 	t->is_undo = TRUE;
+	t->is_redo = redo;
 	gboolean ok = find_copies(t, TRUE, err);
 	find_followers(t, next_id);
 	gboolean changes = t->copies->len > 0 || t->followers->len > 0;
@@ -1142,18 +1145,20 @@ static gboolean copy_pixels(const flis_layer_t *src, const struct remade *copy, 
 	g_rw_lock_reader_unlock(&src->fit->rwlock);
 	if (ret)
 		return FALSE;
-	/* it has been moved already */
+	/* it and its start have been moved already, which can be at different places if a
+	 * canvas step from between is undone too */
 	const flis_layer_t *lay = flis_layer_get_by_id(copy->item_id);
+	/* for the steps that redo brings back */
+	if (nde_checkpoint_baseline_exists(copy->item_id)) {
+		state->has_pos = nde_checkpoint_baseline_position(copy->item_id, &state->pos_x, &state->pos_y);
+		p->start = nde_snap_create_shared(state, NDE_SNAP_PIN);
+		if (!p->start)
+			return FALSE;
+		nde_snap_set_keywords_known(p->start);
+	}
 	state->has_pos = TRUE;
 	state->pos_x = lay->position_x;
 	state->pos_y = lay->position_y;
-	/* for the steps that redo brings back */
-	if (!nde_checkpoint_baseline_exists(copy->item_id))
-		return TRUE;
-	p->start = nde_snap_create_shared(state, NDE_SNAP_PIN);
-	if (!p->start)
-		return FALSE;
-	nde_snap_set_keywords_known(p->start);
 	return TRUE;
 }
 
@@ -1200,6 +1205,8 @@ static void install_parts(const nde_record *rec, struct parts *p) {
 		flis_stack_writer_lock();
 		lay->lmask = g_steal_pointer(&p->lmask);
 		lay->lmask_item_id = lay->lmask ? nde_duplicate_mask_item(rec, TRUE) : 0;
+		if (lay->lmask && src->lmask_item_id)
+			flis_layer_lmask_id(lay);
 		lay->lmask_active = src->lmask_active;
 		flis_stack_writer_unlock();
 		layermask_free_deferred(old_lmask);
@@ -1209,6 +1216,8 @@ static void install_parts(const nde_record *rec, struct parts *p) {
 		lay->fit->mask = g_steal_pointer(&p->mask);
 		lay->fit->mask_active = lay->fit->mask && src->fit->mask_active;
 		lay->pmask_item_id = lay->fit->mask ? nde_duplicate_mask_item(rec, FALSE) : 0;
+		if (lay->fit->mask && src->pmask_item_id)
+			flis_layer_pmask_id(lay);
 		nde_commit_unlock(lay->fit, quiesced);
 		gui_iface.on_mask_state_changed();
 	}
@@ -1228,10 +1237,15 @@ static gboolean copy_changes(nde_trial *t, guint i, const struct remade **copy) 
 	return *copy || (layer_fit(lay) && (mask_changes(t, i, lay, TRUE) || mask_changes(t, i, lay, FALSE)));
 }
 
-/* The duplicate @item_id stays as it is.  So do its own duplicates, and what
+/* The duplicate made by @rec stays as it is.  So do its own duplicates, and what
  * these start from is still true: @kept has the items for which that is so. */
-static void keep_separate(gint item_id, GHashTable *kept) {
+static void keep_separate(nde_trial *t, const nde_record *rec, GHashTable *kept) {
+	const gint item_id = rec->target_item_id;
 	const flis_layer_t *lay = flis_layer_get_by_id(item_id);
+	/* its own undone steps began with what the source was when it was made */
+	const gint64 began = nde_duplicate_source(rec)->record_id;
+	if (t->is_undo && began > 0 && position_of(&t->before, began) < 0)
+		undo_forget_redo_of_layer(item_id);
 	g_hash_table_add(kept, GINT_TO_POINTER(item_id));
 	nde_duplicate_unlink(item_id);
 	siril_log_warning(_("The linked duplicate '%s' could not follow its source: it stays as it is, and is separate now\n"),
@@ -1258,11 +1272,25 @@ static gboolean has_unknown_mask(nde_trial *t, guint i) {
 	return FALSE;
 }
 
+/* Can that duplicate get it?  If the history knows nothing of the mask that it has, it
+ * keeps it when an undo takes that of the source. */
+static gboolean unknown_mask_can_follow(nde_trial *t, guint i, gboolean pixels) {
+	const nde_record *rec = record_at(&t->after, i);
+	const flis_layer_t *lay = flis_layer_get_by_id(rec->target_item_id);
+	const flis_layer_t *src = flis_layer_get_by_id(nde_duplicate_source(rec)->item_id);
+	if (lay->locked || !is_like_source(t, i) ||
+			(!pixels && (lay->fit->rx != src->fit->rx || lay->fit->ry != src->fit->ry)))
+		return FALSE;
+	if (t->is_redo)
+		return TRUE;
+	return (src->lmask || !lay->lmask || lay->lmask_item_id) && (src->fit->mask || !lay->fit->mask || lay->pmask_item_id);
+}
+
 void nde_trial_separate_unknown(nde_trial *t) {
 	GHashTable *kept = g_hash_table_new(g_direct_hash, g_direct_equal);
 	for (guint i = 0; i < t->after.log->len; i++)
 		if (has_unknown_mask(t, i) && !source_is_kept(record_at(&t->after, i), kept))
-			keep_separate(record_at(&t->after, i)->target_item_id, kept);
+			keep_separate(t, record_at(&t->after, i), kept);
 	g_hash_table_destroy(kept);
 }
 
@@ -1275,14 +1303,14 @@ gboolean nde_trial_follow_source(nde_trial *t) {
 	GHashTable *kept = g_hash_table_new(g_direct_hash, g_direct_equal);
 	for (guint i = 0; i < t->after.log->len; i++) {
 		const nde_record *rec = record_at(&t->after, i);
-		const gboolean changes = copy_changes(t, i, &copy);
-		if ((!changes && !has_unknown_mask(t, i)) || source_is_kept(rec, kept))
+		const gboolean unknown = has_unknown_mask(t, i);
+		if ((!copy_changes(t, i, &copy) && !unknown) || source_is_kept(rec, kept))
 			continue;
 		struct parts parts = { 0 };
-		if (changes && make_parts(t, i, copy, &parts))
+		if ((!unknown || unknown_mask_can_follow(t, i, copy != NULL)) && make_parts(t, i, copy, &parts))
 			install_parts(rec, &parts);
 		else
-			keep_separate(rec->target_item_id, kept);
+			keep_separate(t, rec, kept);
 		parts_free(&parts);
 	}
 	g_hash_table_destroy(kept);
@@ -1296,7 +1324,7 @@ void nde_trial_separate_copies(nde_trial *t) {
 	for (guint i = 0; i < t->after.log->len; i++) {
 		const nde_record *rec = record_at(&t->after, i);
 		if (copy_changes(t, i, &copy) && !source_is_kept(rec, kept))
-			keep_separate(rec->target_item_id, kept);
+			keep_separate(t, rec, kept);
 	}
 	g_hash_table_destroy(kept);
 }

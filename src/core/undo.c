@@ -1391,13 +1391,14 @@ static void history_take_back(const historic *to, historic *from, gboolean resiz
 
 struct place {
 	gint item_id, x, y;
+	gboolean followed;      /* a duplicate that went with its source */
 };
 
 static GArray *places_of_layers(void) {
 	GArray *places = g_array_new(FALSE, FALSE, sizeof(struct place));
 	for (GSList *l = is_current_image_flis() ? com.uniq->layers : NULL; l; l = l->next) {
 		const flis_layer_t *lay = l->data;
-		const struct place p = { lay->item_id, lay->position_x, lay->position_y };
+		const struct place p = { lay->item_id, lay->position_x, lay->position_y, FALSE };
 		g_array_append_val(places, p);
 	}
 	return places;
@@ -1413,20 +1414,27 @@ static gboolean has_moved(const struct place *p, gint *dx, gint *dy) {
 
 /* The undo or redo of @h moved layers, which were at @before.  The linked duplicates
  * that were made of them after the operation go with them. */
-static void copies_follow(const historic *h, const GArray *before) {
+static void copies_follow(const historic *h, GArray *before) {
 	GPtrArray *live = is_current_image_flis() && nde_history_has_links() ? nde_history_snapshot(NULL) : NULL;
 	for (guint i = 0; live && i < live->len; i++) {
 		const nde_record *rec = g_ptr_array_index(live, i);
 		const nde_pin *source = nde_duplicate_source(rec);
 		flis_layer_t *copy = source && rec->record_id >= h->nde_next_id ? flis_layer_get_by_id(rec->target_item_id) : NULL;
 		gint dx, dy;
+		gboolean moved = FALSE;
 		for (guint k = 0; copy && k < before->len; k++) {
 			const struct place *p = &g_array_index(before, struct place, k);
 			if (p->item_id == source->item_id && has_moved(p, &dx, &dy)) {
 				copy->position_x += dx;
 				copy->position_y += dy;
+				/* also if its own steps are undone now */
+				nde_checkpoint_shift_item(copy->item_id, dx, dy);
+				moved = TRUE;
 			}
 		}
+		for (guint k = 0; moved && k < before->len; k++)
+			if (g_array_index(before, struct place, k).item_id == copy->item_id)
+				g_array_index(before, struct place, k).followed = TRUE;
 	}
 	if (live)
 		g_ptr_array_unref(live);
@@ -1441,7 +1449,7 @@ static void starts_follow(const historic *h, GArray *before) {
 	for (guint i = 0; h->nde_record_id && i < before->len; i++) {
 		const struct place *p = &g_array_index(before, struct place, i);
 		gint dx, dy;
-		if (has_moved(p, &dx, &dy) && !puts_pixels_back(h, p->item_id) && nde_item_starts_at_place(p->item_id) &&
+		if (!p->followed && has_moved(p, &dx, &dy) && !puts_pixels_back(h, p->item_id) && nde_item_starts_at_place(p->item_id) &&
 				!nde_canvas_step_is_repeated(h->nde_record_id_last ? h->nde_record_id_last : h->nde_record_id,
 				                             p->item_id))
 			nde_checkpoint_shift_item(p->item_id, dx, dy);
@@ -1462,7 +1470,7 @@ static gboolean followers_of_undo(const historic *to, const historic *from, gboo
 	if (!is_current_image_flis() || !nde_history_has_links())
 		return TRUE;
 	gchar *err = NULL;
-	*out = nde_trial_of_undo(history_as_undone(to, from, resized), to->nde_next_id, &err);
+	*out = nde_trial_of_undo(history_as_undone(to, from, resized), to->nde_next_id, FALSE, &err);
 	if (err)
 		siril_log_error(_("Undo: %s\n"), err);
 	g_free(err);
@@ -1474,7 +1482,7 @@ static gboolean followers_of_redo(const historic *to, nde_trial **out) {
 	if (!is_current_image_flis() || !nde_history_has_links())
 		return TRUE;
 	gchar *err = NULL;
-	*out = nde_trial_of_undo(nde_history_as_put_back(to->nde_taken), to->nde_next_id, &err);
+	*out = nde_trial_of_undo(nde_history_as_put_back(to->nde_taken), to->nde_next_id, TRUE, &err);
 	if (err)
 		siril_log_error(_("Redo: %s\n"), err);
 	g_free(err);
@@ -2827,6 +2835,29 @@ void undo_forget_layer(gint item_id) {
 	}
 	if (forgotten)
 		say_forgotten();
+	gui_iface.update_menu_state();
+}
+
+void undo_forget_redo_of_layer(gint item_id) {
+	gboolean forgotten = FALSE;
+	for (GList *l = undo_get_stack(REDO), *next; l; l = next) {
+		historic *h = l->data;
+		next = l->next;
+		if (!entry_addresses_layer(h, item_id))
+			continue;
+		forgotten = TRUE;
+		const gboolean compound = h->n_multi_entries > 0;
+		com.uniq->redo_stack = g_list_delete_link(com.uniq->redo_stack, l);
+		undo_free_item(h);
+		while (compound && next) {	/* those that were done later do not fit without it */
+			GList *later = next;
+			next = later->next;
+			undo_free_item(later->data);
+			com.uniq->redo_stack = g_list_delete_link(com.uniq->redo_stack, later);
+		}
+	}
+	if (forgotten)
+		siril_log_message(_("What was undone of this layer does not fit it any more: it cannot be done again\n"));
 	gui_iface.update_menu_state();
 }
 

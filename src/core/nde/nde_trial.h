@@ -106,7 +106,7 @@ gint nde_trial_copy(const nde_trial *t, guint i);
  *  worked out.  Before one that will make the history @after (taken): NULL if
  *  no duplicate can change, or with @err if one that has to cannot.  @next_id: that
  *  of the entry; the duplicates that were recorded since follow the source. */
-nde_trial *nde_trial_of_undo(GPtrArray *after, gint64 next_id, gchar **err);
+nde_trial *nde_trial_of_undo(GPtrArray *after, gint64 next_id, gboolean redo, gchar **err);
 /** When it is done, and the duplicates are at their new places: copy what the source is
  *  now into them.  No step is replayed.  FALSE, and nothing is changed, if that is not
  *  enough because one has own steps now: then nde_trial_prepare() and the rest are
