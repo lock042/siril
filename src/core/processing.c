@@ -2226,6 +2226,8 @@ gpointer generic_image_worker(gpointer p) {
 		args->retval = 1;
 		goto the_end;
 	}
+	if (in_script_step && args->geometry_changing)
+		nde_script_step_note_geometry();
 	undo_state = use_swap && !(args->skip_generic_undo || args->for_preview
 	                           || com.script
 	                           || (in_script_step && !script_undo)

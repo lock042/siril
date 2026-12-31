@@ -22,6 +22,7 @@
 
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
+#include "core/nde/nde_replay.h"
 #include "core/nde/nde_script_consent.h"
 #include "core/nde/nde_script_scope.h"
 #include "core/pixel_hash.h"
@@ -41,6 +42,7 @@ struct before {
 	data_type type;
 	guint64  hash;
 	gboolean mask_changed;     /* the step changed what is not in the pixels */
+	gboolean geometry;         /* it has a geometry operation */
 	gboolean had_mask;
 	gint     pos_x, pos_y;     /* of a layer */
 	guint    cards;            /* number of its HISTORY cards */
@@ -224,8 +226,10 @@ static gboolean take_past_step(struct script *script, struct before *b, gint64 *
 	if (taken) {
 		add_card_before(rec->cards ? rec->cards : rec->summary);
 		const gboolean mask_changed = b->mask_changed || past->before.mask_changed;
+		const gboolean geometry = b->geometry || past->before.geometry;
 		*b = past->before;
 		b->mask_changed = mask_changed;
+		b->geometry = geometry;
 		*number = past->number;
 	}
 	g_free(err);
@@ -258,6 +262,9 @@ static gint64 record_step(struct script *script, const struct before *before, co
 		.tier = told ? NDE_TIER_C : NDE_TIER_B, .scope = NDE_SCOPE_LAYER,
 		.target_item = item_id, .post = fit, .stored = stored,
 	};
+	struct before now = { .item_id = item_id };
+	look_around(&now, fit);
+	const gboolean moves = now.pos_x != before->pos_x || now.pos_y != before->pos_y;
 	if (told) {
 		GString *kv = nde_kv_start();
 		nde_kv_add_str(kv, "script", script->path);
@@ -267,9 +274,7 @@ static gint64 record_step(struct script *script, const struct before *before, co
 		/* A replay takes over the pixels only (nde_tier_c_refusal()) */
 		if (before->mask_changed && (before->had_mask || fit->mask))
 			nde_kv_add_bool(kv, "mask", TRUE);
-		struct before now = { .item_id = item_id };
-		look_around(&now, fit);
-		if (now.pos_x != before->pos_x || now.pos_y != before->pos_y)
+		if (moves)
 			nde_kv_add_bool(kv, "moves", TRUE);
 		req.params = nde_kv_end(kv);
 		record = nde_capture(&req);
@@ -277,6 +282,8 @@ static gint64 record_step(struct script *script, const struct before *before, co
 		struct past_step *past = g_new(struct past_step, 1);
 		past->before = *before;
 		past->number = number;
+		if (before->geometry || moves || (before->looked && (fit->rx != before->rx || fit->ry != before->ry)))
+			req.params = nde_script_geometry_params();
 		past->record_id = record = nde_capture(&req);
 		script->past = g_slist_prepend(script->past, past);
 	}
@@ -681,6 +688,13 @@ void nde_script_step_note_mask(void) {
 	/* the step was opened before, and stays open while the script has the image */
 	if (nde_script_is_origin())
 		g_atomic_int_set(&mask_noted, 1);
+}
+
+void nde_script_step_note_geometry(void) {
+	g_rec_mutex_lock(&step_mutex);
+	if (step.script && step.script == calling_script())
+		step.before.geometry = TRUE;
+	g_rec_mutex_unlock(&step_mutex);
 }
 
 gboolean nde_script_step_close(void) {

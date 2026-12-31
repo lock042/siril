@@ -379,9 +379,13 @@ static const gchar *geometry_sum(struct history *h, gint item_id, guint before) 
 	const nde_record *link = link_of(h, item_id, &where);
 	if (link)
 		g_string_append_printf(s, "copy of %s\n", geometry_sum(h, nde_duplicate_source(link)->item_id, where));
-	for (guint i = 0; i < before; i++)
-		if (nde_record_is_geometry_of(record_at(h, i), item_id))
+	for (guint i = 0; i < before; i++) {
+		const nde_record *rec = record_at(h, i);
+		if (nde_record_is_geometry_of(rec, item_id))
 			add_step(h, s, i);
+		else if (rec->target_item_id == item_id && nde_record_is_script_geometry(rec))
+			g_string_append_printf(s, "script %" G_GINT64_FORMAT "\n", rec->record_id);
+	}
 	return remember(h, key, s);
 }
 

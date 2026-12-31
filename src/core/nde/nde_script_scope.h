@@ -116,6 +116,8 @@ void     nde_script_step_before_card(void);
 /* The calling script changed something that is not in the pixels, the mask: the
  * open step is recorded whatever the pixels are. */
 void     nde_script_step_note_mask(void);
+/* A geometry operation is a part of the open step */
+void     nde_script_step_note_geometry(void);
 
 /* Something other than the open step is going to change the image or its history,
  * or to save it: record what the script has done until now.  FALSE if the result

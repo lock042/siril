@@ -1631,11 +1631,14 @@ static void record_redone_script_step(nde_stored *stored) {
 	fits *fit = is_flis ? (lay ? lay->fit : NULL) : gfit;
 	if (!fit)
 		return;
+	const gboolean resized = fit->rx != h->rx || fit->ry != h->ry;
+	const gboolean moved = lay && (lay->position_x != h->flis_position_x || lay->position_y != h->flis_position_y);
 	const nde_capture_req req = {
 		.op_id = "python.script", .version = 1, .summary = h->history, .cards = h->step_cards,
 		.tier = NDE_TIER_B, .scope = NDE_SCOPE_LAYER,
 		.target_item = is_flis ? lay->item_id : NDE_ITEM_IMAGE,
 		.post = fit, .stored = stored,
+		.params = resized || moved ? nde_script_geometry_params() : NULL,
 	};
 	g_rw_lock_reader_lock(&fit->rwlock);
 	h->nde_record_id = nde_capture(&req);

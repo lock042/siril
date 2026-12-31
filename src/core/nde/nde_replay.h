@@ -206,6 +206,11 @@ gboolean nde_record_deletable(const struct nde_record *rec);
  *  became a layer.  An undo to a state before it does not take it back. */
 gboolean nde_record_widens_8bit(const struct nde_record *rec);
 
+/** The params of the opaque step of a script that changed the size, the place or the
+ *  orientation of the image, and whether @rec is one that did, or that moved a layer. */
+gchar *nde_script_geometry_params(void);
+gboolean nde_record_is_script_geometry(const struct nde_record *rec);
+
 /**
  * TRUE when @item_id names nothing in the document any more but is still an
  * input to a composite — a RETAINED INPUT (nde_composite.h).  Its steps stay

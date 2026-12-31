@@ -236,6 +236,23 @@ gboolean nde_record_widens_8bit(const nde_record *rec) {
 	return from == 8;
 }
 
+gchar *nde_script_geometry_params(void) {
+	GString *kv = nde_kv_start();
+	nde_kv_add_bool(kv, "geometry", TRUE);
+	return nde_kv_end(kv);
+}
+
+gboolean nde_record_is_script_geometry(const nde_record *rec) {
+	if (g_strcmp0(rec->op_id, "python.script") || !rec->params)
+		return FALSE;
+	GHashTable *kv = nde_kv_parse(rec->params);
+	gboolean geometry = FALSE;
+	if (!nde_kv_get_bool(kv, "geometry", &geometry))
+		nde_kv_get_bool(kv, "moves", &geometry);
+	g_hash_table_unref(kv);
+	return geometry;
+}
+
 gboolean nde_record_is_geometry_of(const nde_record *rec, gint item_id) {
 	if (!(nde_op_class_for(rec->op_id)->traits & NDE_OPT_GEOMETRIC))
 		return FALSE;
@@ -346,9 +363,9 @@ nde_chain *nde_chain_build_excluding(gint item_id, gint64 exclude_record_id) {
 			/* Scope CANVAS as well as geometric: a geometry step recorded
 			 * on a plain image before the promote is a pixel step of the
 			 * layer (nde_history_rebind_item) and never moved it. */
-			if (geometric && mine && is_flis &&
-			    (rec->scope == NDE_SCOPE_CANVAS || nde_joint_is_geometric_op(rec->op_id)) &&
-			    starts_at_place(chain))
+			if (mine && is_flis && ((geometric &&
+			    (rec->scope == NDE_SCOPE_CANVAS || nde_joint_is_geometric_op(rec->op_id))) ||
+			    nde_record_is_script_geometry(rec)) && starts_at_place(chain))
 				chain->has_geometry = TRUE;
 			continue;
 		}
