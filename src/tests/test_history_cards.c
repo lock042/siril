@@ -681,3 +681,26 @@ Test(history_cards, header_while_steps_are_inserted_on_a_merged_layer, .init = s
 	g_free(before);
 	g_free(after);
 }
+
+/* 7.  Plate solving is allowed at an insertion point, with a warning, as a colour calibration can be inserted then.  The image is
+ * flat, so it ends for want of stars, before it needs a catalogue */
+Test(history_cards, plate_solving_at_an_insertion_point_is_not_refused, .init = setup, .fini = session_end, .timeout = 30) {
+	DO("load rgb.fit");
+	DO("fill 9000");
+	DO("offset 1000");
+	DO("neg");
+	for (int open = 0; open < 2; open++) {
+		if (open) {
+			gchar *line = g_strdup_printf("flis_editat %" G_GINT64_FORMAT, step_id("arith.neg"));
+			DO(line);
+			wait_for_edit();
+			g_free(line);
+		}
+		do_command("platesolve 80,41 -focal=530 -pixelsize=3.76 -catalog=nomad");
+		waiting_for_thread();
+		run_idles();
+		cr_expect(strstr(said->str, "Plate solving image from"), "not started: %s", said->str);
+		cr_expect(!strstr(said->str, "cannot be done while"), "refused: %s", said->str);
+		cr_expect_eq(!!strstr(said->str, "not kept when the insertion"), open, "the warning: %s", said->str);
+	}
+}
