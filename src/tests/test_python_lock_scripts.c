@@ -115,3 +115,87 @@ Test(python_lock_scripts, a_command_without_a_job_waits_for_the_release) {
 	g_thread_join(t);
 	cr_expect(c.accepted);
 }
+
+/* Written after the fix of finding A1 of the second audit, as the next three */
+
+static gpointer image_command(gpointer p) {
+	struct command *c = p;
+	processing_mark_python_comm_thread_of(c->script);
+	c->accepted = processing_image_command_begin();
+	g_atomic_int_inc(&c->ran);
+	while (c->accepted && g_atomic_int_get(&c->ran) == 1)	/* until the test lets it end */
+		g_usleep(1000);
+	processing_image_command_end();
+	g_atomic_int_set(&c->returned, 1);
+	return NULL;
+}
+
+/* A script that a command of another one has started, inside its lock: the first waits
+ * for the end of the second, so the second must not wait for the first */
+Test(python_lock_scripts, a_child_does_not_wait_for_its_parent) {
+	lock_as(&one);
+	processing_set_waiting_script(&one);
+	processing_script_has_started(&two);
+	processing_set_waiting_script(NULL);
+	struct command c = { .script = &two, .without_job = TRUE }, d = { .script = &two };
+	g_thread_join(g_thread_new("two", run_command, &c));
+	cr_expect(c.accepted);
+	g_thread_join(g_thread_new("two", run_command, &d));
+	cr_expect(!d.accepted, "a job was started while the parent holds the thread");
+	cr_expect(d.own_lock, "the caller cannot tell why it was refused");
+	processing_script_has_ended(&two, FALSE);
+	processing_script_has_ended(&two, TRUE);
+
+	/* a later script with the same address is no child */
+	struct command e = { .script = &two, .without_job = TRUE };
+	GThread *t = g_thread_new("two", run_command, &e);
+	g_usleep(100000);
+	cr_expect(!g_atomic_int_get(&e.returned), "it did not wait");
+	python_releases_thread();
+	g_thread_join(t);
+	cr_expect(e.accepted);
+}
+
+static gpointer claim(gpointer p) {
+	processing_mark_python_comm_thread_of(&one);
+	cr_expect_eq(claim_thread_for_python(), 0);
+	g_atomic_int_set((gint *)p, 1);
+	return NULL;
+}
+
+Test(python_lock_scripts, a_lock_waits_for_the_end_of_a_command) {
+	struct command c = { .script = &two };
+	gint claimed = 0;
+	GThread *t = g_thread_new("two", image_command, &c);
+	while (!g_atomic_int_get(&c.ran))
+		g_usleep(1000);
+	GThread *u = g_thread_new("one", claim, &claimed);
+	g_usleep(100000);
+	cr_expect(!g_atomic_int_get(&claimed), "the image was claimed while a command works on it");
+	g_atomic_int_inc(&c.ran);
+	g_thread_join(t);
+	g_thread_join(u);
+	cr_expect(claimed);
+	python_releases_thread();
+}
+
+Test(python_lock_scripts, waiting_commands_take_turns) {
+	static int three;
+	struct command c[] = { { .script = &two }, { .script = &three } };
+	GThread *t[2];
+	lock_as(&one);
+	for (int i = 0; i < 2; i++)
+		t[i] = g_thread_new("command", image_command, &c[i]);
+	g_usleep(100000);
+	cr_expect_eq(c[0].ran + c[1].ran, 0, "they did not wait");
+	python_releases_thread();
+	g_usleep(100000);
+	cr_expect_eq(g_atomic_int_get(&c[0].ran) + g_atomic_int_get(&c[1].ran), 1, "not one after the other");
+	int first = g_atomic_int_get(&c[0].ran) ? 0 : 1;
+	g_atomic_int_inc(&c[first].ran);
+	g_thread_join(t[first]);
+	g_usleep(100000);
+	cr_expect_eq(g_atomic_int_get(&c[!first].ran), 1, "the second does not get its turn");
+	g_atomic_int_inc(&c[!first].ran);
+	g_thread_join(t[!first]);
+}
