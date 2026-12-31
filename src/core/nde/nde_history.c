@@ -654,6 +654,13 @@ gint64 nde_history_next_id(void) {
 	return id;
 }
 
+static gboolean is_inserted(const nde_history *h, gint64 record_id) {
+	for (guint i = 0; h->ins_ids && i < h->ins_ids->len; i++)
+		if (g_array_index(h->ins_ids, gint64, i) == record_id)
+			return TRUE;
+	return FALSE;
+}
+
 /* The records that go get the number @number; returns how many there are */
 static guint take_back(nde_history *h, gint64 first, gint64 last, gint64 next_id,
                        nde_record_pred reverted, gpointer data, guint number) {
@@ -663,7 +670,7 @@ static guint take_back(nde_history *h, gint64 first, gint64 last, gint64 next_id
 	for (guint i = 0, at = 0; at < h->live_count; at++) {
 		nde_record *rec = g_ptr_array_index(h->records, i);
 		const gboolean own = from >= 0 && (gint)at >= from && (gint)at <= to;
-		if (!own && !(rec->record_id >= next_id && reverted(rec, data))) {
+		if (!own && !(rec->record_id >= next_id && !is_inserted(h, rec->record_id) && reverted(rec, data))) {
 			i++;
 			continue;
 		}
@@ -772,15 +779,12 @@ guint nde_history_take_back(gint64 first, gint64 last, gint64 next_id,
 	nde_history *h = com.uniq->nde_history;
 	guint n = 0;
 	if (h && h->ins_before) {
-		/* an inserted step waits for its redo elsewhere, another one, of a mask or
-		 * the canvas, at the end as usual; the steps after the point stay */
-		gboolean inserted = FALSE;
-		for (guint i = 0; i < h->ins_ids->len && !inserted; i++)
-			inserted = g_array_index(h->ins_ids, gint64, i) == first;
-		if (inserted)
+		/* an inserted step waits for its redo elsewhere, another one, of a mask,
+		 * the canvas or another layer, at the end as usual; the inserted steps stay */
+		if (is_inserted(h, first))
 			insert_on_undo_locked(h, first);
 		else
-			n = take_back(h, first, last, G_MAXINT64, reverted, data, ++last_taken);
+			n = take_back(h, first, last, next_id, reverted, data, ++last_taken);
 	} else if (h) {
 		last_taken++;
 		n = take_back(h, first, last, next_id, reverted, data, last_taken);
