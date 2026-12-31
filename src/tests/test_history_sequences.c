@@ -2581,3 +2581,26 @@ Test(history_sequences, pcc_of_an_image_whose_solution_was_removed) { calibrated
 /* the resampling takes the solution away, and brings it back when it is deleted */
 SOLVED_AGAIN(solution_dropped_by_a_resampling_that_is_deleted, "load solved.fit; resample 0.5; " TO(36, 18, 0) "; flis_hist_delete #geometry.resample",
 	"load solved.fit")
+
+/* Masks that a script file changed: more than one step, the processing mask, a mask that was changed before the turn */
+UNDONE_ONCE(layer_mask_after_undo_mirrored_twice_by_a_script_file, ONE FILE_MASK "fmul 0.9; !mirrorx; !mirrory", ONE FILE_MASK)
+UNDONE_ONCE(layer_mask_after_undo_set_and_mirrored_by_a_script_file, ONE "fmul 0.9; !flis_setmask @1 mono.fit -bitpix=32; !mirrorx",
+	ONE "!flis_setmask @1 mono.fit -bitpix=32")
+SCRIPT_MASKS(script_file_clears_the_mask_of_a_duplicate, COPIED_WITH_MASK "!flis_clearmask @2", 1)
+SCRIPT_MASKS(script_file_clears_the_processing_mask_of_a_duplicate, ONE "mask_from_lum; " LINKED "!clear_mask", 1)
+SCRIPT_MASKS(script_file_clears_the_mask_and_the_undo_is_repeated, COPIED_WITH_MASK "!flis_clearmask @2; undo; redo", 1)
+SCRIPT_MASKS(script_file_clears_the_mask_of_a_cropped_duplicate, ONE "mask_from_lum -layermask=1; crop 2 3 25 20; " LINKED "!flis_clearmask @2", 2)
+
+/* and nothing of this is stored for the work without script files */
+Test(history_sequences, no_masks_stored_without_a_script_file) {
+	run(ONE "mask_from_lum -layermask=1; fmul 0.9; mirrorx; " LINKED "flis_active_layer @1; fmul 0.8; rotatepi; crop 2 3 25 20; gauss 0.7");
+	int n = 0;
+	for (; undos(); n++) {
+		for (GList *l = com.uniq->undo_stack; l; l = l->next)
+			cr_expect_not(((historic *)l->data)->lmask_too, "\"%s\" has the layer mask", ((historic *)l->data)->history);
+		run("undo");
+		for (GList *l = com.uniq->redo_stack; l; l = l->next)
+			cr_expect_null(((historic *)l->data)->copy_masks, "\"%s\" has masks of the duplicate", ((historic *)l->data)->history);
+	}
+	cr_assert_geq(n, 6, "setup: %d entries", n);
+}
