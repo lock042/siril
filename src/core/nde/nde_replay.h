@@ -488,6 +488,8 @@ gboolean nde_edit_at_end(gboolean apply);
 /** TRUE while an insertion point is open (a strict subset of
  *  nde_amend_preview_active()); the anchor's record id, or 0. */
 gboolean nde_edit_at_active(void);
+/** Tell the user, while a point is open, that @what (a header, no step) goes with it. */
+void nde_edit_at_warn_not_kept(const char *what);
 gint64   nde_edit_at_record_id(void);
 
 /* ---- pinned mask inputs (graph step 4) ----------------------------------

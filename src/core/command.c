@@ -14596,7 +14596,7 @@ int process_platesolve(int nb) {
 			args->filename = g_strdup_printf("image");
 		}
 	}
-	if (nde_history_edit_refuses_op(_("Plate solving"))) {
+	if (nde_amend_refuses_op(_("Plate solving"))) {
 		retval = CMD_GENERIC_ERROR;
 		goto clean_and_exit_platesolve;
 	}

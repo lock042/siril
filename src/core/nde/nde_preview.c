@@ -1623,6 +1623,12 @@ gboolean nde_edit_at_active(void) {
 	return r;
 }
 
+void nde_edit_at_warn_not_kept(const char *what) {
+	if (nde_edit_at_active())
+		siril_log_warning(_("%s: the result can be used while steps are being inserted into the edit "
+		                    "history, but it is not kept when the insertion is finished or cancelled\n"), what);
+}
+
 gint64 nde_edit_at_record_id(void) {
 	g_mutex_lock(&apv_mutex);
 	gint64 id = (apv.active && apv.insert) ? apv.record_id : 0;
