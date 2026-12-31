@@ -97,7 +97,6 @@ static struct {
 	/* An SPCC step: what the controls use in place of the user's favourites */
 	gboolean own_favourites;
 	struct spcc_favourites favourites;
-	guint white_ref;	/* what was selected before, it is no preference */
 } pcc_amend;
 
 static gboolean pcc_amending(void) {
@@ -130,31 +129,66 @@ static void copy_favourites(void) {
 	pcc_amend.own_favourites = TRUE;
 }
 
+/* The settings that are no preferences, with what they were before the edit */
+static struct { const char *name; double value; } other_settings[] = {
+	{ "ComboBoxPCCCatalog" }, { "combo_spcc_whitepoint" },
+	{ "S_PCC_Mag_Limit" }, { "GtkSpinPCC_Mag_Limit" },
+	{ "bg_tol_lower" }, { "bg_tol_upper" }, { "button_cc_bkg_auto" },
+	{ "spin_cc_bkg_x" }, { "spin_cc_bkg_y" }, { "spin_cc_bkg_w" }, { "spin_cc_bkg_h" },
+	{ "spcc_atmos_corr" }, { "spcc_height" }, { "spcc_pressure" }, { "spcc_pressure_is_slp" },
+};
+
+static void remember_other_settings(void) {
+	for (guint i = 0; i < G_N_ELEMENTS(other_settings); i++) {
+		GtkWidget *w = lookup_widget(other_settings[i].name);
+		other_settings[i].value = GTK_IS_DROP_DOWN(w) ? gtk_drop_down_get_selected(GTK_DROP_DOWN(w)) :
+				GTK_IS_SPIN_BUTTON(w) ? gtk_spin_button_get_value(GTK_SPIN_BUTTON(w)) :
+				siril_toggle_get_active(w);
+	}
+}
+
+static void show_other_settings_again(void) {
+	for (guint i = 0; i < G_N_ELEMENTS(other_settings); i++) {
+		GtkWidget *w = lookup_widget(other_settings[i].name);
+		const double value = other_settings[i].value;
+		if (GTK_IS_SPIN_BUTTON(w))
+			gtk_spin_button_set_value(GTK_SPIN_BUTTON(w), value);
+		else if (!GTK_IS_DROP_DOWN(w))
+			siril_toggle_set_active(w, value != 0.0);
+		else if (value != GTK_INVALID_LIST_POSITION)	/* the list was empty */
+			gtk_drop_down_set_selected(GTK_DROP_DOWN(w), value);
+	}
+}
+
 /* The controls show the user's favourites again.  They still write to the copy
  * while they are set. */
 static void show_favourites_again(void) {
-	const char *spins[] = { "spcc_nb_r_wl", "spcc_nb_g_wl", "spcc_nb_b_wl",
-			"spcc_nb_r_bw", "spcc_nb_g_bw", "spcc_nb_b_bw" };
-	/* a text that was not entered yet would be read when the dialog is hidden */
-	for (guint i = 0; i < G_N_ELEMENTS(spins); i++)
-		gtk_spin_button_update(GTK_SPIN_BUTTON(lookup_widget(spins[i])));
-	nde_editor_restore_ranges();
 	copy_favourites();
 	populate_spcc_combos(NULL);
-	GtkDropDown *white_ref = GTK_DROP_DOWN(lookup_widget("combo_spcc_whitepoint"));
-	if (pcc_amend.white_ref != GTK_INVALID_LIST_POSITION)
-		gtk_drop_down_set_selected(white_ref, pcc_amend.white_ref);
 	siril_toggle_set_active(lookup_widget("spcc_toggle_nb"), favourites()->nb_mode);
 	populate_nb_spinbuttons();
 	pcc_amend.own_favourites = FALSE;
 	free_own_favourites();
 }
 
+/* A text that was not entered yet would be read when the dialog is hidden */
+static void enter_texts(GtkWidget *widget) {
+	if (GTK_IS_SPIN_BUTTON(widget))
+		gtk_spin_button_update(GTK_SPIN_BUTTON(widget));
+	for (GtkWidget *w = gtk_widget_get_first_child(widget); w; w = gtk_widget_get_next_sibling(w))
+		enter_texts(w);
+}
+
 static void pcc_amend_apply(gboolean spcc);
 
 void pcc_end_amend(void) {
+	if (!pcc_amending())
+		return;
+	enter_texts(lookup_widget("s_pcc_dialog"));
+	nde_editor_restore_ranges();
 	if (pcc_amend.own_favourites)
 		show_favourites_again();
+	show_other_settings_again();
 	pcc_amend.record_id = 0;
 	if (pcc_amend.shown)
 		free_photometric_cc_data(pcc_amend.shown);
@@ -888,13 +922,12 @@ gboolean pcc_open_amend(gint64 record_id) {
 		return FALSE;   /* kv-grid fallback still shows the raw blob */
 	/* set before the dialog is initialised: the catalogue choices consult it */
 	pcc_end_amend();
+	remember_other_settings();
 	pcc_amend.record_id = record_id;
 	pcc_amend.is_joint = is_joint;
 	pcc_amend.spcc_catalog = d->catalog;
 	if (d->spcc) {
 		copy_favourites();
-		pcc_amend.white_ref = gtk_drop_down_get_selected(
-				GTK_DROP_DOWN(lookup_widget("combo_spcc_whitepoint")));
 		/* The sensor/filter combos fill from the SPCC metadata, which may
 		 * not have been touched this session — synchronously here (main
 		 * thread), so the prefill below lands on populated models. */
@@ -1222,19 +1255,10 @@ void fill_combo_from_glist(GtkWidget *widget, GList *list, int channel, const gc
 
 	GtkDropDown *combo = GTK_DROP_DOWN(widget);
 
-	// Block change-notification while we rebuild the model.  GtkDropDown
-	// fires "notify::selected" instead of GtkComboBox's "changed".
-	guint signal_id = g_signal_lookup("notify", G_TYPE_OBJECT);
-	if (signal_id == 0) {
-		siril_log_debug("fill_combo_from_glist: failed to lookup 'notify' signal\n");
-		return;
-	}
-
-	guint n_blocked = g_signal_handlers_block_matched(G_OBJECT(combo),
-		(GSignalMatchType) (G_SIGNAL_MATCH_ID | G_SIGNAL_MATCH_DETAIL),
-		signal_id,
-		g_quark_from_static_string("selected"),
-		NULL, NULL, NULL);
+	// Block our handler while we rebuild the model, not those of GTK, which
+	// come and go with the entries.
+	g_signal_handlers_block_matched(combo, G_SIGNAL_MATCH_FUNC, 0, 0, NULL,
+			on_spcc_combo_changed, NULL);
 
 	// Clear the model
 	siril_drop_down_clear_strings(combo);
@@ -1375,13 +1399,8 @@ void fill_combo_from_glist(GtkWidget *widget, GList *list, int channel, const gc
 	spcc_debug_print("fill_combo_from_glist: successfully added %d items to combo\n", item_count);
 
 cleanup:
-	// Unblock handlers we blocked
-	if (n_blocked > 0) {
-		g_signal_handlers_unblock_matched(G_OBJECT(combo),
-			G_SIGNAL_MATCH_ID,
-			signal_id,
-			0, NULL, NULL, NULL);
-	}
+	g_signal_handlers_unblock_matched(combo, G_SIGNAL_MATCH_FUNC, 0, 0, NULL,
+			on_spcc_combo_changed, NULL);
 
 	// Set active index with validation
 	if (active_index >= 0 && active_index < item_count) {
