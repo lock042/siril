@@ -21,6 +21,7 @@
 /* Python scripts in the edit history: see nde_script_scope.h. */
 
 #include "core/nde/nde_checkpoint.h"
+#include "core/nde/nde_compositing.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_script_consent.h"
@@ -91,6 +92,7 @@ static gboolean step_is_named;     /* the last one tells of what the script did 
 static gint64 last_number;
 static gint step_is_open;          /* to look without the mutex */
 static gint mask_noted;            /* the script of the open step changed a mask */
+static gint tint_noted;            /* it made the layer lose its tint */
 static gint document_serial;
 static gpointer working_for;       /* nde_script_command_works(): the script */
 
@@ -369,6 +371,9 @@ static gboolean close_step(const fits *left, gboolean locked, gboolean to_show) 
 		step.before.mask_changed = TRUE;
 	struct before before = step.before;
 	gint64 number = step.number;
+	/* the tint is not in the pixels, and they can be mono again */
+	const flis_layer_t *lay = is_current_image_flis() ? flis_layer_get_by_id(before.item_id) : NULL;
+	const gboolean lost_tint = g_atomic_int_compare_and_exchange(&tint_noted, 1, 0) && fit && lay && !lay->has_tint;
 	nde_stored result = { 0 };
 	struct before now = { 0 };
 	gboolean nothing = fit != NULL;     /* it changed nothing */
@@ -377,7 +382,8 @@ static gboolean close_step(const fits *left, gboolean locked, gboolean to_show) 
 			left = fit;
 		if (before.looked && !before.mask_changed)
 			look(&now, left);
-		if ((before.mask_changed || differs(&before, &now)) && !nde_store_result(&result, left) && step.start) {
+		if ((before.mask_changed || lost_tint || differs(&before, &now)) && !nde_store_result(&result, left) && step.start) {
+			g_atomic_int_set(&tint_noted, lost_tint);
 			if (!locked)
 				g_rw_lock_reader_unlock(&fit->rwlock);
 			if (!was_locked && !goes_on)
@@ -390,7 +396,7 @@ static gboolean close_step(const fits *left, gboolean locked, gboolean to_show) 
 	g_atomic_int_set(&step_is_open, 0);
 	const gboolean had_start = step.start != NULL;
 	if (fit) {
-		if (before.mask_changed || differs(&before, &now)) {
+		if (before.mask_changed || lost_tint || differs(&before, &now)) {
 			const gboolean told = script->args && !step.not_told;
 			if (told) {
 				script->shown = FALSE;
@@ -405,7 +411,9 @@ static gboolean close_step(const fits *left, gboolean locked, gboolean to_show) 
 				if (before.looked && !now.looked)
 					look(&now, left);
 			}
-			if (before.mask_changed || differs(&before, &now)) {
+			if (lost_tint)     /* first, the step of the script has to be the last one */
+				nde_compositing_record_lost_tint(lay);
+			if (before.mask_changed || lost_tint || differs(&before, &now)) {
 				undo_couple_script_step(number, record_step(script, &before, left, told, number, &result));
 				nothing = FALSE;
 			}
@@ -458,6 +466,7 @@ static gboolean open_step(struct script *script, gint item_id, gboolean pixels) 
 		step.fresh = TRUE;
 		void_cards();
 		g_atomic_int_set(&mask_noted, 0);
+		g_atomic_int_set(&tint_noted, 0);
 	}
 	g_rw_lock_reader_lock(&fit->rwlock);
 	if (step.fresh)
@@ -593,7 +602,7 @@ static gboolean step_did_something(void) {
 	if (step.fresh)
 		return FALSE;
 	fits *fit = image_of(step.before.item_id);
-	if (!fit || step.before.mask_changed || g_atomic_int_get(&mask_noted))
+	if (!fit || step.before.mask_changed || g_atomic_int_get(&mask_noted) || g_atomic_int_get(&tint_noted))
 		return TRUE;
 	struct before now = { 0 };
 	g_rw_lock_reader_lock(&fit->rwlock);
@@ -727,6 +736,13 @@ void nde_script_step_note_mask(void) {
 	/* the step was opened before, and stays open while the script has the image */
 	if (nde_script_is_origin())
 		g_atomic_int_set(&mask_noted, 1);
+}
+
+gboolean nde_script_step_note_lost_tint(void) {
+	if (!nde_script_step_is_mine())
+		return FALSE;
+	g_atomic_int_set(&tint_noted, 1);
+	return TRUE;
 }
 
 gboolean nde_script_step_covers_layer(const char *what) {

@@ -116,6 +116,9 @@ void     nde_script_step_before_card(void);
 /* The calling script changed something that is not in the pixels, the mask: the
  * open step is recorded whatever the pixels are. */
 void     nde_script_step_note_mask(void);
+/* The calling script gave its layer pixels in colour, and the tint went with it: this
+ * will be recorded with the step.  FALSE: it has no step open. */
+gboolean nde_script_step_note_lost_tint(void);
 /* The calling script is going to change the geometry of the layer in the open step, as
  * the operation @what: its undo entry gets all that this can change.  FALSE, and the user
  * is told, if there is no space for that. */

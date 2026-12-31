@@ -41,6 +41,7 @@
 #include "core/icc_profile.h"
 #include "core/masks.h"
 #include "core/nde/nde_checkpoint.h"
+#include "core/nde/nde_compositing.h"
 #include "core/nde/nde_duplicate.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_op_class.h"
@@ -1707,6 +1708,7 @@ static void record_redone_script_step(nde_stored *stored) {
 		.params = resized || moved ? nde_script_geometry_params() : NULL,
 	};
 	g_rw_lock_reader_lock(&fit->rwlock);
+	nde_compositing_record_lost_tint(lay);
 	h->nde_record_id = nde_capture(&req);
 	g_rw_lock_reader_unlock(&fit->rwlock);
 }

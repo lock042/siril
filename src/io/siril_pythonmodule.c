@@ -34,6 +34,7 @@
 #include "core/icc_profile.h"
 #include "core/masks.h"
 #include "core/nde/nde_checkpoint.h"
+#include "core/nde/nde_compositing.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_script_scope.h"
@@ -802,6 +803,7 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 		flis_stack_writer_unlock();
 	}
 	/* Only a mono layer has a tint */
+	const flis_layer_t *lost_tint = NULL;
 	if (info->channels == 3 && fit == gfit && is_current_image_flis() &&
 	    !processing_is_reserved_for_replay()) {
 		flis_stack_writer_lock();
@@ -809,9 +811,12 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 		if (lay && lay->has_tint) {
 			lay->has_tint = FALSE;
 			lay->layer_tint = (flis_tint_t){ 1.0, 1.0, 1.0 };
+			lost_tint = lay;
 		}
 		flis_stack_writer_unlock();
 	}
+	if (lost_tint && !nde_script_step_note_lost_tint())
+		nde_compositing_record_lost_tint(lost_tint);
 	// Cleanup shared memory
 	#ifdef _WIN32
 		UnmapViewOfFile(shm_ptr);

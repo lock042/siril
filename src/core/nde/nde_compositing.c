@@ -388,6 +388,17 @@ void nde_compositing_fold(gint item_id, gfloat *out_opacity,
 	                          out_tinted, out_tint);
 }
 
+void nde_compositing_record_lost_tint(const flis_layer_t *lay) {
+	gboolean tinted = FALSE;
+	if (lay && !lay->has_tint)
+		nde_compositing_fold(lay->item_id, NULL, NULL, NULL, &tinted, NULL);
+	if (!tinted)
+		return;
+	GString *kv = nde_kv_start();
+	nde_kv_add_bool(kv, "tinted", FALSE);
+	nde_capture_structural(OP_SET_TINT, NDE_SCOPE_LAYER, lay->item_id, nde_kv_end(kv), _("Clear tint"));
+}
+
 gboolean nde_compositing_recompute(gint item_id, gchar **err) {
 	g_return_val_if_fail(err != NULL, FALSE);
 	*err = NULL;

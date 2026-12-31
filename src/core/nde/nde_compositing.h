@@ -67,6 +67,7 @@
  */
 
 #include <glib.h>
+#include "io/image_format_flis.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -116,6 +117,10 @@ void nde_compositing_fold_upto(gint item_id, gint64 upto_record_id,
 /* TRUE when @item_id's live history contains a tint record (gates tint
  * folding for documents recorded before tint capture existed). */
 gboolean nde_compositing_has_tint_record(gint item_id);
+
+/** The layer @lay has no tint any more because its pixels are in colour now, or were: if
+ *  the history says that it has one, this is recorded as "Clear tint". */
+void nde_compositing_record_lost_tint(const flis_layer_t *lay);
 
 /**
  * The fold starts from the state a layer was in before the log's first word
