@@ -37,6 +37,7 @@
 #include "algos/geometry.h"
 #include "algos/photometric_cc.h"
 #include "algos/PSF.h"
+#include "algos/spcc.h"
 #include "algos/wavelet_denoise.h"
 #include "compositing/align_rgb.h"
 #include "core/icc_profile.h"
@@ -1812,6 +1813,52 @@ Test(nde_serializers, photometric_cc_roundtrip) {
 	cr_assert_null(op->deserialize("catalog=1;spcc=0;t0=-2;t1=2", op->version),
 	               "PCC record without kw keys must yield NULL");
 	g_free(blob);
+}
+
+/* Written after the fix.  The entries of the SPCC database are recorded by name, those that the mode uses only */
+Test(nde_serializers, spcc_entries_by_name) {
+	const op_descriptor *op = op_descriptor_by_id("color.photometric_cc");
+	struct photometric_cc_data in = { .spcc = TRUE, .bg_auto = TRUE, .is_dslr = TRUE };
+	const char *odd = "a;b=c\\d%s\n\"e\" \u03b1";
+	for (spcc_entry e = 0; e < SPCC_NB_ENTRIES; e++)
+		spcc_entry_set_name(&in, e, odd, e == SPCC_WHITE_REF ? odd : NULL);
+	for (int mode = 0; mode < 4; mode++) {
+		in.spcc_mono_sensor = mode & 1;
+		in.nb_mode = mode >> 1;
+		gchar *blob = op->serialize(&in);
+		struct photometric_cc_data *out = op->deserialize(blob, op->version);
+		cr_assert_not_null(out);
+		for (spcc_entry e = 0; e < SPCC_NB_ENTRIES; e++) {
+			cr_expect_str_eq(out->entry_name[e] ? out->entry_name[e] : "none", spcc_entry_is_used(&in, e) ? odd : "none",
+					"mode %d, entry %d", mode, e);
+			cr_expect_eq(*spcc_entry_position(out, e), -1);
+		}
+		cr_expect_str_eq(out->entry_model[SPCC_WHITE_REF] ? out->entry_model[SPCC_WHITE_REF] : "none", odd);
+		FREE_VIA_DESTRUCTOR(out);
+		g_free(blob);
+	}
+}
+
+/* Written after the fix.  The database has two white references with the same name */
+extern gboolean spcc_metadata_loaded;
+Test(nde_serializers, spcc_entries_with_the_same_name) {
+	const op_descriptor *op = op_descriptor_by_id("color.photometric_cc");
+	spcc_object first = { .name = "twin", .model = "one" }, second = { .name = "twin", .model = "two" },
+		other = { .name = "white", .model = "three" }, camera[3] = { { .model = "camera" }, { 0 }, { 0 } };
+	com.spcc_data.wb_ref = g_list_append(g_list_append(g_list_append(NULL, &first), &second), &other);
+	com.spcc_data.osc_sensors = g_list_append(NULL, camera);
+	spcc_metadata_loaded = TRUE;
+	for (int i = 0; i < 3; i++) {
+		struct photometric_cc_data in = { .spcc = TRUE, .bg_auto = TRUE, .nb_mode = TRUE, .selected_white_ref = i };
+		cr_assert(spcc_find_entries(&in, TRUE));
+		cr_expect_eq(in.entry_model[SPCC_WHITE_REF] != NULL, i < 2);
+		gchar *blob = op->serialize(&in);
+		struct photometric_cc_data *out = op->deserialize(blob, op->version);
+		cr_assert(spcc_find_entries(out, TRUE));
+		cr_expect_eq(out->selected_white_ref, i);
+		FREE_VIA_DESTRUCTOR(out);
+		g_free(blob);
+	}
 }
 
 /* Golden apply-the-branch test: construct params with have_effective and known
