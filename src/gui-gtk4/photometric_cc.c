@@ -69,7 +69,8 @@ static rectangle get_bkg_selection();
 void on_combophoto_catalog_changed(GObject *obj, GParamSpec *pspec, gpointer user_data);
 void on_ComboBoxSPCCCatalog_changed(GObject *obj, GParamSpec *pspec, gpointer user_data);
 static void set_bg_sigma(struct photometric_cc_data *args);
-static int set_spcc_args(struct photometric_cc_data *args);
+static void read_spcc_args(struct photometric_cc_data *args);
+static gboolean spcc_args_are_complete(const struct photometric_cc_data *args);
 gboolean populate_spcc_combos(gpointer user_data);
 void on_spcc_toggle_nb_toggled(GtkCheckButton *button, gpointer user_data);
 void on_spcc_sensor_switch_state_set(GtkSwitch *widget, gboolean state, gpointer user_data);
@@ -79,8 +80,33 @@ void reset_spcc_filters() {
 	spcc_filters_initialized = FALSE;
 }
 
-/* Forward: the amend context lives with start_photometric_cc below. */
-static gboolean pcc_amending(void);
+/* ---- NDE amend mode (nde_editors.c) -------------------------------------
+ * Editing a recorded PCC/SPCC step — single-image or a group joint record —
+ * reopens THIS dialog pre-filled from the record; OK routes the new
+ * parameters through the ordinary amend, whose replay re-runs the analysis
+ * against the record's embedded star catalogue.  No live preview: the
+ * pipeline runs at commit, and a joint record writes to several layers. */
+static struct {
+	gint64   record_id;   /* 0 = not amending */
+	gboolean is_joint;
+	siril_cat_index spcc_catalog;	/* that of the record, then the chosen one */
+	/* What the dialog showed after it was filled in.  A setting that still is
+	 * the same at the end is that of the record: the dialog cannot show each. */
+	struct photometric_cc_data *shown;
+} pcc_amend;
+
+static gboolean pcc_amending(void) {
+	return pcc_amend.record_id != 0;
+}
+
+static void pcc_amend_apply(gboolean spcc);
+
+void pcc_end_amend(void) {
+	pcc_amend.record_id = 0;
+	if (pcc_amend.shown)
+		free_photometric_cc_data(pcc_amend.shown);
+	pcc_amend.shown = NULL;
+}
 
 void on_buttonPCC_close_clicked(GtkButton *button, gpointer user_data) {
 	pcc_end_amend();
@@ -157,6 +183,15 @@ static void populate_spcc_catalogue_choices(void) {
 		spcc_choice_cat[spcc_nchoices++] = CAT_REMOTE_GAIA_XPCTS;
 	if (remote & SPCC_RELEASE_DR3)
 		spcc_choice_cat[spcc_nchoices++] = CAT_REMOTE_GAIA_XPSAMP;
+	/* the recorded one is shown even if it is not available now */
+	const siril_cat_index wanted = pcc_amending() ? pcc_amend.spcc_catalog : spcc_user_choice;
+	if (pcc_amending() && wanted != CAT_UNDEF) {
+		guint i = 0;
+		while (i < spcc_nchoices && spcc_choice_cat[i] != wanted)
+			i++;
+		if (i == spcc_nchoices)
+			spcc_choice_cat[spcc_nchoices++] = wanted;
+	}
 	gboolean none = spcc_nchoices == 0;
 	if (none)
 		spcc_choice_cat[spcc_nchoices++] = CAT_UNDEF;
@@ -165,7 +200,7 @@ static void populate_spcc_catalogue_choices(void) {
 	guint restore = 0;
 	for (guint i = 0; i < spcc_nchoices; i++) {
 		labels[i] = spcc_choice_label(spcc_choice_cat[i]);
-		if (spcc_choice_cat[i] == spcc_user_choice)
+		if (spcc_choice_cat[i] == wanted)
 			restore = i;
 	}
 
@@ -265,56 +300,21 @@ static void refresh_spcc_remote_status(gboolean force) {
 #endif
 }
 
-/* The dialog's state as a fresh params struct — shared by the ordinary run
- * and the NDE amend path, which must record exactly what a fresh run would.
- * NULL when the SPCC selections are incomplete (already reported).
- * require_catalog: refuse when no SPCC catalogue is available; the amend path
- * passes FALSE because its replay recomputes from the record's embedded star
- * catalogue and keeps the recorded catalogue (see pcc_amend_apply). */
-static struct photometric_cc_data *pcc_args_from_widgets(gboolean spcc, gboolean require_catalog) {
+/* The dialog's state as a fresh params struct */
+static struct photometric_cc_data *pcc_args_from_widgets(gboolean spcc) {
 	GtkCheckButton *auto_bkg = GTK_CHECK_BUTTON(lookup_widget("button_cc_bkg_auto"));
 	struct photometric_cc_data *pcc_args = calloc(1, sizeof(struct photometric_cc_data));
 	set_bg_sigma(pcc_args);
-	if (spcc) {
-		pcc_args->catalog = get_spcc_catalog_from_GUI();
-		if (pcc_args->catalog == CAT_UNDEF && require_catalog) {
-			free(pcc_args);
-			siril_message_dialog(GTK_MESSAGE_ERROR, _("No catalogue available"),
-					_("No local photometric catalogue is configured and no remote Gaia catalogue is available."));
-			return NULL;
-		}
-		pcc_args->spcc = TRUE;
-		if (set_spcc_args(pcc_args)) {
-			free(pcc_args);
-			return NULL;
-		}
-	} else {
-		pcc_args->catalog = get_photometry_catalog_from_GUI();
-		pcc_args->spcc = FALSE;
-	}
+	pcc_args->spcc = spcc;
+	pcc_args->catalog = spcc ? get_spcc_catalog_from_GUI() : get_photometry_catalog_from_GUI();
+	if (spcc)
+		read_spcc_args(pcc_args);
 	pcc_args->bg_auto = siril_toggle_get_active(GTK_WIDGET(auto_bkg));
 	pcc_args->bg_area = get_bkg_selection();
 	pcc_args->mag_mode = LIMIT_MAG_AUTO;
 	get_mag_settings_from_GUI(&pcc_args->mag_mode, &pcc_args->magnitude_arg);
 	pcc_args->destroy_fn = free_photometric_cc_data;
 	return pcc_args;
-}
-
-/* ---- NDE amend mode (nde_editors.c) -------------------------------------
- * Editing a recorded PCC/SPCC step — single-image or a group joint record —
- * reopens THIS dialog pre-filled from the record; OK routes the new
- * parameters through the ordinary amend, whose replay re-runs the analysis
- * against the record's embedded star catalogue.  No live preview: the
- * pipeline runs at commit, and a joint record writes to several layers. */
-static struct {
-	gint64   record_id;   /* 0 = not amending */
-	gboolean is_joint;
-} pcc_amend;
-
-static void pcc_amend_apply(gboolean spcc);
-
-void pcc_end_amend(void) {
-	pcc_amend.record_id = 0;
 }
 
 /* The dialog shows the area on the canvas.  A recorded step on a layer has it in
@@ -338,10 +338,6 @@ static void pcc_amend_layer_offset(int *ox, int *oy) {
 		g_ptr_array_unref(snap);
 }
 
-static gboolean pcc_amending(void) {
-	return pcc_amend.record_id != 0;
-}
-
 static void start_photometric_cc(gboolean spcc) {
 	if (pcc_amend.record_id) {
 		pcc_amend_apply(spcc);
@@ -358,9 +354,17 @@ static void start_photometric_cc(gboolean spcc) {
 		return;
 	}
 
-	struct photometric_cc_data *pcc_args = pcc_args_from_widgets(spcc, TRUE);
-	if (!pcc_args)
+	struct photometric_cc_data *pcc_args = pcc_args_from_widgets(spcc);
+	if (spcc && pcc_args->catalog == CAT_UNDEF) {
+		free_photometric_cc_data(pcc_args);
+		siril_message_dialog(GTK_MESSAGE_ERROR, _("No catalogue available"),
+				_("No local photometric catalogue is configured and no remote Gaia catalogue is available."));
 		return;
+	}
+	if (spcc && !spcc_args_are_complete(pcc_args)) {
+		free_photometric_cc_data(pcc_args);
+		return;
+	}
 	pcc_args->fit = gfit;
 	/* The field is on the canvas, like the composite of a group; here it is for
 	 * the active layer */
@@ -742,11 +746,29 @@ static struct photometric_cc_data *record_pcc_params(gint64 record_id,
 	return d;
 }
 
-/* Push the recorded parameters onto the dialog's widgets.  The catalogue
- * combos are left alone: at replay the star data comes from the catalogue
- * embedded with the record, so which service it once came from is not an
- * editable input. */
+/* The entry of the list of PCC catalogues, see get_photometry_catalog_from_GUI() */
+static guint pcc_catalog_position(siril_cat_index cat) {
+	switch (cat) {
+		case CAT_NOMAD:
+		case CAT_LOCAL_KSTARS:
+			return 0;
+		case CAT_APASS:
+			return 1;
+		case CAT_GAIADR3:
+		case CAT_GAIADR3_DIRECT:
+		case CAT_LOCAL_GAIA_ASTRO:
+			return 2;
+		default:
+			return GTK_INVALID_LIST_POSITION;
+	}
+}
+
+/* Push the recorded parameters onto the dialog's widgets.  The SPCC catalogue is
+ * set where its list is filled, populate_spcc_catalogue_choices(). */
 static void pcc_prefill_from(const struct photometric_cc_data *d) {
+	if (!d->spcc)
+		gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("ComboBoxPCCCatalog")),
+		                           pcc_catalog_position(d->catalog));
 	siril_toggle_set_active(lookup_widget("button_cc_bkg_auto"), d->bg_auto);
 	if (!d->bg_auto) {
 		int ox, oy;
@@ -783,17 +805,18 @@ static void pcc_prefill_from(const struct photometric_cc_data *d) {
 		{ "combo_spcc_filters_lpf",  d->selected_filter_lpf },
 	};
 	for (guint i = 0; i < G_N_ELEMENTS(combos); i++) {
-		if (combos[i].sel >= 0)
-			gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget(combos[i].w)),
-			                           (guint)combos[i].sel);
+		gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget(combos[i].w)),
+		                           combos[i].sel >= 0 ? (guint)combos[i].sel : GTK_INVALID_LIST_POSITION);
 	}
 	siril_toggle_set_active(lookup_widget("spcc_atmos_corr"), d->atmos_corr);
-	nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spcc_height")),
-	                          d->atmos_obs_height);
-	nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spcc_pressure")),
-	                          d->atmos_pressure);
-	siril_toggle_set_active(lookup_widget("spcc_pressure_is_slp"),
-	                        d->atmos_pressure_is_slp);
+	if (d->atmos_corr) {	/* else they are not recorded */
+		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spcc_height")),
+		                          d->atmos_obs_height);
+		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spcc_pressure")),
+		                          d->atmos_pressure);
+		siril_toggle_set_active(lookup_widget("spcc_pressure_is_slp"),
+		                        d->atmos_pressure_is_slp);
+	}
 	siril_toggle_set_active(lookup_widget("spcc_toggle_nb"), d->nb_mode);
 	if (d->nb_mode) {
 		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spcc_nb_r_wl")), d->nb_center[RLAYER]);
@@ -811,8 +834,10 @@ gboolean pcc_open_amend(gint64 record_id) {
 	if (!d)
 		return FALSE;   /* kv-grid fallback still shows the raw blob */
 	/* set before the dialog is initialised: the catalogue choices consult it */
+	pcc_end_amend();
 	pcc_amend.record_id = record_id;
 	pcc_amend.is_joint = is_joint;
+	pcc_amend.spcc_catalog = d->catalog;
 	if (d->spcc) {
 		/* The sensor/filter combos fill from the SPCC metadata, which may
 		 * not have been touched this session — synchronously here (main
@@ -825,9 +850,45 @@ gboolean pcc_open_amend(gint64 record_id) {
 	}
 	siril_open_dialog("s_pcc_dialog");
 	pcc_prefill_from(d);
+	pcc_amend.shown = pcc_args_from_widgets(d->spcc);
 	if (d->destroy_fn)
 		d->destroy_fn(d);
 	return TRUE;
+}
+
+/* Take each setting that was not changed in the dialog from the record */
+static void keep_recorded_settings(struct photometric_cc_data *pa, const struct photometric_cc_data *old) {
+	const struct photometric_cc_data *shown = pcc_amend.shown;
+#define KEEP(setting) do { if (pa->setting == shown->setting) pa->setting = old->setting; } while (0)
+	KEEP(t0);
+	KEEP(t1);
+	if (pa->mag_mode == shown->mag_mode && pa->magnitude_arg == shown->magnitude_arg) {
+		pa->mag_mode = old->mag_mode;
+		pa->magnitude_arg = old->magnitude_arg;
+	}
+	/* the same catalogue can be local now, or not available */
+	KEEP(catalog);
+	if (!pa->spcc)
+		return;
+	KEEP(selected_white_ref);
+	KEEP(selected_sensor_m);
+	if (pa->selected_sensor_osc == shown->selected_sensor_osc)
+		pa->is_dslr = old->is_dslr;	/* belongs to the sensor */
+	KEEP(selected_sensor_osc);
+	KEEP(selected_filter_r);
+	KEEP(selected_filter_g);
+	KEEP(selected_filter_b);
+	KEEP(selected_filter_osc);
+	KEEP(selected_filter_lpf);
+	if (old->atmos_corr) {	/* else they are not recorded */
+		KEEP(atmos_obs_height);
+		KEEP(atmos_pressure);
+	}
+	for (int c = 0; old->nb_mode && c < 3; c++) {
+		KEEP(nb_center[c]);
+		KEEP(nb_bandwidth[c]);
+	}
+#undef KEEP
 }
 
 /* OK while amending: serialize the dialog's state into the record — the
@@ -835,9 +896,7 @@ gboolean pcc_open_amend(gint64 record_id) {
 static void pcc_amend_apply(gboolean spcc) {
 	const gint64 rid = pcc_amend.record_id;
 	const gboolean joint = pcc_amend.is_joint;
-	struct photometric_cc_data *pa = pcc_args_from_widgets(spcc, FALSE);
-	if (!pa)
-		return;   /* invalid selections; the dialog stays open */
+	struct photometric_cc_data *pa = pcc_args_from_widgets(spcc);
 	int ox, oy;
 	pcc_amend_layer_offset(&ox, &oy);
 	pa->bg_area.x -= ox;
@@ -847,9 +906,7 @@ static void pcc_amend_apply(gboolean spcc) {
 	gboolean was_joint = FALSE;
 	struct photometric_cc_data *old = record_pcc_params(rid, &was_joint);
 	if (old) {
-		/* no SPCC catalogue available now (offline): keep the recorded one */
-		if (pa->catalog == CAT_UNDEF)
-			pa->catalog = old->catalog;
+		keep_recorded_settings(pa, old);
 		memcpy(pa->eff_kw, old->eff_kw, sizeof(pa->eff_kw));
 		memcpy(pa->eff_bg, old->eff_bg, sizeof(pa->eff_bg));
 		pa->have_fallback = old->have_fallback || old->have_effective;
@@ -862,6 +919,10 @@ static void pcc_amend_apply(gboolean spcc) {
 		pa->cmf = old->cmf;
 		if (old->destroy_fn)
 			old->destroy_fn(old);
+	}
+	if (spcc && !spcc_args_are_complete(pa)) {
+		free_photometric_cc_data(pa);
+		return;   /* reported; the dialog stays open */
 	}
 	gchar *pblob = op_desc_photometric_cc.serialize(pa);
 	gchar *blob = pblob;
@@ -894,7 +955,7 @@ static void pcc_amend_apply(gboolean spcc) {
 	/* refresh via nde_history_changed.  If refused, the dialog stays open to try
 	 * again. */
 	if (nde_amend_start(rid, blob)) {
-		pcc_amend.record_id = 0;
+		pcc_end_amend();
 		siril_close_dialog("s_pcc_dialog");
 	}
 	g_free(blob);
@@ -959,7 +1020,9 @@ void on_ComboBoxSPCCCatalog_changed(GObject *obj, GParamSpec *pspec, gpointer us
 	(void)pspec;
 	GtkLabel *photocat_label = GTK_LABEL(lookup_widget("photometric_catalog_label"));
 	siril_cat_index cat = get_spcc_catalog_from_GUI();
-	if (!spcc_populating)
+	if (!spcc_populating && pcc_amending())
+		pcc_amend.spcc_catalog = cat;
+	else if (!spcc_populating)
 		spcc_user_choice = cat;
 	switch (cat) {
 		case CAT_REMOTE_GAIA_XPCTS:
@@ -983,7 +1046,7 @@ static void set_bg_sigma(struct photometric_cc_data *args) {
 	args->t1 = gtk_spin_button_get_value(GTK_SPIN_BUTTON(upper_widget));
 }
 
-static int set_spcc_args(struct photometric_cc_data *args) {
+static void read_spcc_args(struct photometric_cc_data *args) {
 	GtkWidget *mono_sensor_check = lookup_widget("spcc_sensor_switch");
 	GtkWidget *whiteref = lookup_widget("combo_spcc_whitepoint");
 	GtkWidget *monosensor = lookup_widget("combo_spcc_sensors_mono");
@@ -1035,23 +1098,26 @@ static int set_spcc_args(struct photometric_cc_data *args) {
 	args->nb_bandwidth[RLAYER] = gtk_spin_button_get_value(GTK_SPIN_BUTTON(nb_r_bw));
 	args->nb_bandwidth[GLAYER] = gtk_spin_button_get_value(GTK_SPIN_BUTTON(nb_g_bw));
 	args->nb_bandwidth[BLAYER] = gtk_spin_button_get_value(GTK_SPIN_BUTTON(nb_b_bw));
-	// Check for problems
+}
+
+/* FALSE, with a message, if something is not selected */
+static gboolean spcc_args_are_complete(const struct photometric_cc_data *args) {
 	if (args->spcc_mono_sensor) {
 		if (args->selected_sensor_m == -1 || args->selected_filter_r == -1 ||
 						args->selected_filter_g == -1 || args->selected_filter_b == -1 ||
 						args->selected_white_ref == -1) {
 			siril_log_error(_("Error: ensure mono sensor, R, G and B filters and white reference are selected.\n"));
-			return 1;
+			return FALSE;
 		}
 	} else {
 		if (args->selected_sensor_osc == -1 || (args->selected_filter_osc == -1 && !args->nb_mode) ||
 					(args->selected_filter_lpf == -1 && args->is_dslr == TRUE) ||
 					args->selected_white_ref == -1) {
 			siril_log_error(_("Error: ensure OSC sensor, OSC filter or NB filter values, and white reference are selected.\n"));
-			return 1;
+			return FALSE;
 		}
 	}
-	return 0;
+	return TRUE;
 }
 
 void on_spcc_combo_changed(GObject *obj, GParamSpec *pspec, gpointer user_data);
@@ -1604,7 +1670,8 @@ static void normalize_y(spcc_object *object, double min_wl, double max_wl) {
 
 void on_spcc_plot_all_clicked(GtkButton *button, gpointer user_data) {
 	struct photometric_cc_data args = { 0 };
-	if (set_spcc_args(&args))
+	read_spcc_args(&args);
+	if (!spcc_args_are_complete(&args))
 		return;
 	GList *sensor_list = args.spcc_mono_sensor ? com.spcc_data.mono_sensors : com.spcc_data.osc_sensors;
 	GList *filter_list_r = com.spcc_data.mono_filters[RLAYER];
@@ -1907,7 +1974,7 @@ void on_spcc_plot_atmos_clicked(GtkButton* button, gpointer user_data) {
 	// Generate data
 	xpsampled data = init_xpsampled();
 	struct photometric_cc_data args = { 0 };
-	set_spcc_args(&args);
+	read_spcc_args(&args);
 	args.fit = gfit;
 	fill_xpsampled_from_atmos_model(&data, &args);
 	gchar *spl_legend = g_strdup_printf(_("Atmospheric model\nHeight: %d m\nPressure: %.2f hPa (%s)"), (int) args.atmos_obs_height, args.atmos_pressure, args.atmos_pressure_is_slp ? N_("sea level") : N_("local"));
