@@ -1515,15 +1515,19 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 		/* Joint records after the insertion read this item's changed prefix —
 		 * their other participants need recomputing too. */
 		GArray *jt = nde_edit_joint_targets(item_id, first_inserted, FALSE);
-		nde_cascade_from(item_id, trial, jt, FALSE);
-		nde_trial_free(trial);
-		nde_chain_free(chain);
-		if (old_pins)
-			g_ptr_array_unref(old_pins);
+		const gboolean ok = nde_look_ahead(item_id, trial, NULL, jt, FALSE, err);
+		if (ok) {
+			nde_cascade_from(item_id, trial, jt, FALSE);
+			nde_trial_free(trial);
+			nde_chain_free(chain);
+			if (old_pins)
+				g_ptr_array_unref(old_pins);
+			g_array_unref(inserted);
+			nde_edit_finish(NULL, _("Insertion applied"));
+		}
 		g_array_unref(jt);
-		g_array_unref(inserted);
-		nde_edit_finish(NULL, _("Insertion applied"));
-		return TRUE;
+		if (ok)
+			return TRUE;
 	} else {
 		gui_iface.set_progress(0.f, _("Recomputing edit history..."));
 		/* Cached states at or after the insertion describe the pre-insert
@@ -1537,6 +1541,10 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 		                                  chain->records->len, err);
 		saved = NULL;   /* consumed either way */
 	}
+	/* Joint records after the insertion read the changed prefix. */
+	GArray *jt = nde_edit_joint_targets(item_id, first_inserted, FALSE);
+	if (result && !nde_look_ahead(item_id, trial, result, jt, FALSE, err))
+		g_clear_pointer(&result, nde_state_free);
 	nde_chain_free(chain);
 
 	if (!result) {
@@ -1551,6 +1559,7 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 		if (old_pins)
 			g_ptr_array_unref(old_pins);
 		nde_trial_free(trial);
+		g_array_unref(jt);
 		g_array_unref(inserted);
 		undo_flush();
 		gui_iface.set_progress(PROGRESS_RESET, _("Insertion failed — nothing was changed"));
@@ -1570,12 +1579,11 @@ gboolean nde_edit_at_end_execute(gboolean apply, gchar **err) {
 	};
 	if (!nde_commit_replayed(&cc, NULL, NULL, err)) {
 		nde_trial_free(trial);
+		g_array_unref(jt);
 		gui_iface.set_progress(PROGRESS_RESET, _("Insertion failed — nothing was changed"));
 		return FALSE;
 	}
 
-	/* Joint records after the insertion read the changed prefix. */
-	GArray *jt = nde_edit_joint_targets(item_id, first_inserted, FALSE);
 	nde_cascade_from(item_id, trial, jt, FALSE);
 	nde_trial_free(trial);
 	g_array_unref(jt);

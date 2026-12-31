@@ -25,6 +25,7 @@
 #include "algos/colors.h"        /* get_coeff_for_wb */
 #include "algos/geometry.h"      /* warp_masks */
 #include "algos/photometric_cc.h"    /* photometric_cc_image_hook (group L2) */
+#include "algos/siril_wcs.h"
 #include "algos/statistics.h"
 #include "core/nde/nde_checkpoint.h"     /* baseline offsets (register L2 anchor) */
 #include "core/nde/nde_compositing.h"
@@ -33,6 +34,7 @@
 #include "core/nde/nde_op_class.h"
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_replay_internal.h"  /* nde_canvas_moves */
+#include "core/nde/nde_trial.h"
 #include "filters/synthstar.h"
 #include "core/op_descriptors.h"
 #include "core/proto.h"          /* get_normalized_value */
@@ -1451,6 +1453,42 @@ guint nde_joint_analysis_runs(void) {
 	return analysis_runs;
 }
 
+/* A layer with the solution and the place that it will have after the running edit; its
+ * parts are borrowed */
+static flis_layer_t *future_layer(const flis_layer_t *live) {
+	const nde_state *next = live && live->fit ? nde_trial_result_of(live->item_id) : NULL;
+	flis_layer_t *lay = g_new0(flis_layer_t, 1);
+	fits *fit = lay->fit = g_new0(fits, 1);
+	if (!live || !live->fit)
+		return lay;
+	const fits *solved = next && has_wcs(next->pix) ? next->pix : live->fit;
+	fit->keywords = live->fit->keywords;
+	fit->keywords.wcsdata = solved->keywords.wcsdata;
+	fit->keywords.wcslib = solved->keywords.wcslib;
+	fit->unknown_keys = live->fit->unknown_keys;
+	fit->pixelkey = live->fit->pixelkey;
+	fit->focalkey = live->fit->focalkey;
+	fit->ry = next ? next->pix->ry : live->fit->ry;
+	lay->position_x = next && next->has_pos ? next->pos_x : live->position_x;
+	lay->position_y = next && next->has_pos ? next->pos_y : live->position_y;
+	return lay;
+}
+
+static void future_layer_free(gpointer p) {
+	g_free(((flis_layer_t *)p)->fit);
+	g_free(p);
+}
+
+static void take_solution(fits *composite, const struct nde_joint_group_calib_data *p) {
+	GSList *layers = NULL;
+	for (guint i = 0; i < p->n; i++)
+		layers = g_slist_append(layers, future_layer(flis_layer_get_by_id(p->parts[i].item_id)));
+	for (GSList *l = com.uniq->layers; l; l = l->next)
+		layers = g_slist_append(layers, future_layer(l->data));
+	flis_composite_take_solution(composite, layers);
+	g_slist_free_full(layers, future_layer_free);
+}
+
 /* The group composite as of the record's position: synthetic layer shells
  * over the resolved pixels (the borrowed-struct pattern nde_composite.c's
  * replay established), compositing state from the positional fold.  NULL
@@ -1482,8 +1520,9 @@ static fits *render_group_composite(const struct nde_record *rec,
 		lays[i].visible    = visible;
 		lays[i].has_tint   = tinted;
 		lays[i].layer_tint = (flis_tint_t){ tint[0], tint[1], tint[2] };
-		lays[i].position_x = live ? live->position_x : 0;
-		lays[i].position_y = live ? live->position_y : 0;
+		const nde_state *next = nde_trial_result_of(p->parts[i].item_id);
+		lays[i].position_x = next && next->has_pos ? next->pos_x : live ? live->position_x : 0;
+		lays[i].position_y = next && next->has_pos ? next->pos_y : live ? live->position_y : 0;
 		lays[i].group_id   = live ? live->group_id : p->group_id;
 		list = g_slist_append(list, &lays[i]);
 	}
@@ -1502,11 +1541,7 @@ static fits *render_group_composite(const struct nde_record *rec,
 	}
 	/* For the photometric pipeline, as in the live analysis */
 	if (out && com.uniq) {
-		GSList *members = NULL;
-		for (guint i = 0; i < p->n; i++)
-			members = g_slist_append(members, flis_layer_get_by_id(p->parts[i].item_id));
-		flis_composite_take_solution(out, members);
-		g_slist_free(members);
+		take_solution(out, p);
 	}
 	return out;
 }

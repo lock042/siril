@@ -202,7 +202,11 @@ gboolean nde_commit_result(gint item_id, nde_state *result);
 gboolean nde_follow_execute(nde_trial *t);
 
 /* Everything derived from @item_id's pixels, rebuilt in dependency order.
- * Runs AFTER the pixel and log commits — see the definition. */
+ * First calculated BEFORE the pixel and log commits, from the history of @t and the new
+ * value @result of the item: FALSE with @err, the edit must be refused.  Then put in place
+ * AFTER them — see the definition. */
+gboolean nde_look_ahead(gint item_id, nde_trial *t, const nde_state *result,
+                        GArray *joint_targets, gboolean joint_reanchor, gchar **err);
 void nde_cascade_from(gint item_id, nde_trial *t,
                       GArray *joint_targets, gboolean joint_reanchor);
 

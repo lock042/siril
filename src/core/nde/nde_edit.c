@@ -149,10 +149,38 @@ gboolean nde_commit_result(gint item_id, nde_state *result) {
 	return target != NULL;
 }
 
+/* Why the images that depend on the edited one cannot be calculated.  While looking
+ * ahead (nde_trial.h) the first failure ends it. */
+static gchar *ahead_error = NULL;
+static gboolean cascade_reanchors = FALSE;
+
+/* The end of looking ahead: TRUE if all could be calculated */
+static gboolean end_look_ahead(nde_trial *t, gchar **err) {
+	nde_trial_looked_ahead(t);
+	const gboolean ok = !ahead_error;
+	if (ok)
+		return TRUE;
+	g_free(*err);
+	*err = g_strdup_printf(_("an image that depends on this one cannot be calculated again: %s"), ahead_error);
+	g_clear_pointer(&ahead_error, g_free);
+	return FALSE;
+}
+
 /* Recompute an item's pixels from its (unchanged) log and commit them.  For
  * when something the item DEPENDS ON changed: the log is already right, only
- * the pixels are stale. */
+ * the pixels are stale.  They are calculated while looking ahead, before the edit is
+ * committed, and only put in place afterwards. */
 static gboolean recompute_item(gint item_id, gchar **err) {
+	const gboolean ahead = nde_trial_looks_ahead();
+	nde_state *ready = NULL;
+	if (ahead && (ahead_error || nde_trial_has_result(item_id, cascade_reanchors)))
+		return !ahead_error;
+	if (!ahead && nde_trial_take_result(item_id, &ready)) {
+		if (!ready || nde_commit_result(item_id, ready))
+			return TRUE;
+		*err = g_strdup(_("the target layer no longer exists"));
+		return FALSE;
+	}
 	nde_chain *chain = nde_chain_build(item_id);
 	const gint start_at = nde_chain_recompute_start(chain);
 	if (start_at < 0) {
@@ -175,8 +203,14 @@ static gboolean recompute_item(gint item_id, gchar **err) {
 	if (!start && (from || !chain->from_composite)) {
 		if (!*err)
 			*err = g_strdup(_("failed to load the baseline checkpoint"));
+		if (ahead)
+			ahead_error = g_strdup(*err);
 		nde_chain_free(chain);
 		return FALSE;
+	}
+	if (ahead) {
+		nde_trial_forget_states(item_id);
+		nde_trial_keep_result(item_id, NULL, FALSE);
 	}
 	nde_replay_arm_position(start, chain, from);
 	nde_snapstore_invalidate_from(item_id, 0);
@@ -184,8 +218,12 @@ static gboolean recompute_item(gint item_id, gchar **err) {
 	                                             chain->records->len, err);
 	nde_replay_settle_position(result, chain, chain->records->len, 0);
 	nde_chain_free(chain);
-	if (!result)
-		return FALSE;
+	if (ahead && result)
+		nde_trial_keep_result(item_id, result, cascade_reanchors);
+	else if (ahead)
+		ahead_error = g_strdup(*err ? *err : "?");
+	if (!result || ahead)
+		return result != NULL;
 
 	if (nde_commit_result(item_id, result))
 		return TRUE;
@@ -252,7 +290,7 @@ static void cascade_composite_consumers(gint item_id) {
 				continue;
 			/* The composite reads its inputs by replay, so anything cached for
 			 * the consumer at or after this record describes the OLD input. */
-			nde_snapstore_invalidate_from(consumer, 0);
+			nde_trial_forget_states(consumer);
 			/* A consumer that was itself composited away has no layer to commit
 			 * into: nothing shows its pixels, and what has to be recomputed is
 			 * whatever consumed IT.  Merging a group is exactly this — a run of
@@ -264,7 +302,7 @@ static void cascade_composite_consumers(gint item_id) {
 			gchar *cerr = NULL;
 			if (recompute_item(consumer, &cerr)) {
 				redone++;
-			} else {
+			} else if (!nde_trial_looks_ahead()) {
 				siril_log_warning(_("The layer this was merged into could not be recomputed, so it still shows the old result: %s\n"),
 				                  cerr ? cerr : "?");
 			}
@@ -275,7 +313,7 @@ static void cascade_composite_consumers(gint item_id) {
 	g_hash_table_destroy(seen);
 	if (live)
 		g_ptr_array_unref(live);
-	if (redone) {
+	if (redone && !nde_trial_looks_ahead()) {
 		gui_iface.flis_invalidate_composite();
 		siril_log_info(_("Change applied to %u merged image(s)\n"), redone);
 	}
@@ -290,7 +328,11 @@ static void cascade_composite_consumers(gint item_id) {
  * own coordinate, so nde_history_delete takes it with the record. */
 static gboolean delete_retained_mask(gint64 record_id, gint mask_item, gchar **err) {
 	GArray *layers = g_array_new(FALSE, FALSE, sizeof(gint));   /* masked inputs */
+	GArray *merges = g_array_new(FALSE, FALSE, sizeof(gint64));
+	GPtrArray *names = g_ptr_array_new_with_free_func(g_free);
 	GPtrArray *live = nde_history_snapshot(NULL);
+	nde_trial *t = nde_trial_new(0);
+	nde_trial_delete(t, record_id);
 	for (guint i = 0; live && i < live->len; i++) {
 		const nde_record *rec = g_ptr_array_index(live, i);
 		if (!nde_composite_is_op(rec->op_id) ||
@@ -304,30 +346,40 @@ static gboolean delete_retained_mask(gint64 record_id, gint mask_item, gchar **e
 					&g_array_index(st->inputs, nde_composite_input, k);
 			if (in->mask_item_id != mask_item)
 				continue;
-			if (nde_history_drop_mask_input(rec->record_id, mask_item)) {
-				siril_log_message(_("The layer mask no longer applies to '%s' in "
-				                    "step %" G_GINT64_FORMAT "\n"),
-				                  in->name ? in->name : "?", rec->record_id);
-				g_array_append_val(layers, in->item_id);
-			}
+			nde_trial_merge_has_no_mask(t, rec->record_id, mask_item);
+			g_array_append_val(merges, rec->record_id);
+			g_ptr_array_add(names, g_strdup(in->name ? in->name : "?"));
+			g_array_append_val(layers, in->item_id);
 		}
 		nde_composite_state_free(st);
 	}
 	if (live)
 		g_ptr_array_unref(live);
 
-	if (!nde_history_delete(record_id, err)) {
-		g_array_free(layers, TRUE);
-		return FALSE;
-	}
 	/* Recompute through the LAYER the mask was applied to: that is the pin the
 	 * composites still carry, and it reaches the retained and transitive cases
 	 * the same way any other upstream change does. */
+	nde_trial_look_ahead(t, NULL);
 	for (guint i = 0; i < layers->len; i++)
 		cascade_composite_consumers(g_array_index(layers, gint, i));
+	const gboolean ok = end_look_ahead(t, err) && nde_history_delete(record_id, err);
+	if (ok) {
+		for (guint i = 0; i < merges->len; i++)
+			if (nde_history_drop_mask_input(g_array_index(merges, gint64, i), mask_item))
+				siril_log_message(_("The layer mask no longer applies to '%s' in "
+				                    "step %" G_GINT64_FORMAT "\n"),
+				                  (const char *)g_ptr_array_index(names, i), g_array_index(merges, gint64, i));
+		nde_trial_installs_results(t);
+		for (guint i = 0; i < layers->len; i++)
+			cascade_composite_consumers(g_array_index(layers, gint, i));
+	}
+	nde_trial_free(t);
 	g_array_free(layers, TRUE);
-	nde_edit_finish(NULL, _("Edit history updated"));
-	return TRUE;
+	g_array_free(merges, TRUE);
+	g_ptr_array_unref(names);
+	if (ok)
+		nde_edit_finish(NULL, _("Edit history updated"));
+	return ok;
 }
 
 /* A removed layer whose history other layers still need: it has no pixels to change */
@@ -348,7 +400,7 @@ static void cascade_stale_masks(nde_trial *t, gint done) {
 		/* A consumer that was itself composited away has no pixels of its own
 		 * to write; what shows the change is whatever consumed IT. */
 		if (nde_item_is_retained_input(items[i])) {
-			nde_snapstore_invalidate_from(items[i], 0);
+			nde_trial_forget_states(items[i]);
 			cascade_composite_consumers(items[i]);
 			continue;
 		}
@@ -361,13 +413,13 @@ static void cascade_stale_masks(nde_trial *t, gint done) {
 			GArray *jt = nde_edit_joint_targets(items[i], 0, FALSE);
 			cascade_joint_targets(jt);
 			g_array_unref(jt);
-		} else {
+		} else if (!nde_trial_looks_ahead()) {
 			siril_log_warning(_("Item %d used this mask but could not be recomputed, so it still shows the old result: %s\n"),
 			                  items[i], err ? err : "?");
 		}
 		g_free(err);
 	}
-	if (redone)
+	if (redone && !nde_trial_looks_ahead())
 		siril_log_info(_("Mask change applied to %u image(s)\n"), redone);
 }
 
@@ -513,7 +565,7 @@ static void cascade_joint_targets(GArray *targets) {
 	for (guint i = 0; i < targets->len; i++) {
 		gint p = g_array_index(targets, gint, i);
 		/* Everything cached for the participant may embody the old factor. */
-		nde_snapstore_invalidate_from(p, 0);
+		nde_trial_forget_states(p);
 		if (is_removed(p))
 			continue;
 		if (nde_item_is_retained_input(p)) {
@@ -525,14 +577,14 @@ static void cascade_joint_targets(GArray *targets) {
 		if (recompute_item(p, &cerr)) {
 			redone++;
 			cascade_composite_consumers(p);
-		} else {
+		} else if (!nde_trial_looks_ahead()) {
 			siril_log_warning(_("A jointly calibrated layer could not be recomputed, so it still shows the old scaling: %s\n"),
 			                  cerr ? cerr : "?");
 		}
 		g_free(cerr);
 	}
 	joint_cascading = FALSE;
-	if (redone) {
+	if (redone && !nde_trial_looks_ahead()) {
 		gui_iface.flis_invalidate_composite();
 		siril_log_info(_("Change applied to %u jointly calibrated layer(s)\n"), redone);
 	}
@@ -603,7 +655,8 @@ gboolean nde_edit_refused_by_lock(gint64 record_id, gint64 other_id) {
 /* The linked duplicates that the edit @t changed: put them in place, before
  * anything that uses them is calculated, and then do this too */
 static void cascade_copies(nde_trial *t) {
-	nde_trial_commit_copies(t);
+	if (!nde_trial_looks_ahead())
+		nde_trial_commit_copies(t);
 	guint n = 0;
 	for (gint item; (item = nde_trial_copy(t, n)); n++) {
 		cascade_composite_consumers(item);
@@ -611,7 +664,7 @@ static void cascade_copies(nde_trial *t) {
 		cascade_joint_targets(jt);
 		g_array_unref(jt);
 	}
-	if (n) {
+	if (n && !nde_trial_looks_ahead()) {
 		gui_iface.flis_invalidate_composite();
 		siril_log_info(_("Change applied to %u linked duplicate(s)\n"), n);
 	}
@@ -619,9 +672,15 @@ static void cascade_copies(nde_trial *t) {
 
 gboolean nde_follow_execute(nde_trial *t) {
 	gchar *err = NULL;
-	const gboolean ok = nde_trial_prepare(t, &err);
+	gboolean ok = nde_trial_prepare(t, &err);
+	if (ok) {
+		nde_trial_look_ahead(t, NULL);
+		cascade_copies(t);
+		ok = end_look_ahead(t, &err);
+	}
 	if (ok) {
 		nde_trial_commit(t);
+		nde_trial_installs_results(t);
 		cascade_copies(t);
 		nde_trial_install_other_masks(t);
 		nde_trial_separate_unknown(t);
@@ -652,17 +711,47 @@ gboolean nde_follow_execute(nde_trial *t) {
  * commit too — the participants of a deleted joint record are gone from the
  * log afterwards — and stays the caller's to free.
  *
- * Runs AFTER the pixel and log commits: every step of it recomputes from the
- * committed log.
+ * Runs twice.  nde_look_ahead() does it BEFORE the pixel and log commits, in the new
+ * history that is not there yet: it only calculates the images, and if one cannot be
+ * calculated, for lack of memory for instance, the edit is refused and nothing has changed.
+ * nde_cascade_from() runs after the commits and puts them in place.  An image whose later
+ * steps are opaque is an exception: it is known before that it cannot follow, and it stays as it
+ * is with a warning.
  */
-void nde_cascade_from(gint item_id, nde_trial *t,
-                         GArray *joint_targets, gboolean joint_reanchor) {
+static void recompute_dependents(gint item_id, nde_trial *t,
+                                 GArray *joint_targets, gboolean joint_reanchor) {
 	cascade_copies(t);
 	cascade_stale_masks(t, item_id);
 	cascade_composite_consumers(item_id);
 	nde_replay_set_joint_reanchor(joint_reanchor);
+	cascade_reanchors = joint_reanchor;
 	cascade_joint_targets(joint_targets);
+	cascade_reanchors = FALSE;
 	nde_replay_set_joint_reanchor(FALSE);
+}
+
+/* The same for a step that changes properties of the layer only: @retained, it was merged */
+static void recompute_after_compositing(gint item_id, gboolean retained, nde_trial *t, GArray *joint_targets) {
+	if (retained)
+		cascade_composite_consumers(item_id);
+	if (joint_targets->len) {
+		cascade_copies(t);
+		cascade_stale_masks(t, 0);
+	}
+	cascade_joint_targets(joint_targets);
+}
+
+gboolean nde_look_ahead(gint item_id, nde_trial *t, const nde_state *result,
+                        GArray *joint_targets, gboolean joint_reanchor, gchar **err) {
+	nde_trial_look_ahead(t, result);
+	recompute_dependents(item_id, t, joint_targets, joint_reanchor);
+	return end_look_ahead(t, err);
+}
+
+void nde_cascade_from(gint item_id, nde_trial *t,
+                         GArray *joint_targets, gboolean joint_reanchor) {
+	nde_trial_installs_results(t);
+	recompute_dependents(item_id, t, joint_targets, joint_reanchor);
 	nde_trial_install_other_masks(t);
 	nde_trial_settle_canvas(t);
 }
@@ -800,7 +889,7 @@ static gboolean delete_mask(GPtrArray *log, guint first, gint mask_item, gchar *
 	}
 	g_hash_table_destroy(gone);
 	gui_iface.set_progress(0.f, _("Recomputing edit history..."));
-	gboolean ok = nde_trial_prepare(trial, err);
+	gboolean ok = nde_trial_prepare(trial, err) && nde_look_ahead(mask_item, trial, NULL, NULL, FALSE, err);
 	for (guint i = 0; ok && i < ids->len; i++)
 		ok = nde_history_delete(g_array_index(ids, gint64, i), err);
 	if (ok) {
@@ -958,11 +1047,17 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 		else
 			nde_trial_delete(t, record_id);
 		gboolean ok = !jt->len || nde_trial_prepare(t, err);
-		if (ok && jt->len) {
+		/* a merged layer changes the steps of the merge, too */
+		const gboolean retained = item_id >= 0 && !flis_layer_get_by_id(item_id);
+		if (ok && (jt->len || retained)) {
 			nde_joint_cache_invalidate();
-			nde_trial_enter(t);
+			nde_trial_look_ahead(t, NULL);
+			if (retained)
+				nde_composite_refresh_input_state_in(nde_trial_log(t), item_id);
 			ok = joint_steps_work(jt, position, err);
-			nde_trial_leave(t);
+			if (ok)
+				recompute_after_compositing(item_id, retained, t, jt);
+			ok = end_look_ahead(t, err) && ok;
 		}
 		if (!ok) {
 			nde_joint_cache_invalidate();
@@ -976,10 +1071,7 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 			g_array_unref(jt);
 			return FALSE;
 		}
-		/* a merged layer changes the steps of the merge, too */
-		const gboolean retained = nde_item_is_retained_input(item_id);
-		if (item_id >= 0 && !flis_layer_get_by_id(item_id)
-		    && nde_item_is_retained_input(item_id)) {
+		if (retained) {
 			/* The layer was consumed by a composite (flatten / merge), so
 			 * there is nothing live to re-fold onto — but its recorded
 			 * compositing state lives on inside the consuming composite's
@@ -992,7 +1084,6 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 				g_array_unref(jt);
 				return FALSE;
 			}
-			cascade_composite_consumers(item_id);
 		} else if (!nde_compositing_recompute(item_id, err)) {
 			nde_trial_free(t);
 			g_array_unref(jt);
@@ -1004,10 +1095,9 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 				nde_joint_cache_invalidate();
 			else
 				nde_joint_cache_renew();
-			cascade_copies(t);
-			cascade_stale_masks(t, 0);
 		}
-		cascade_joint_targets(jt);
+		nde_trial_installs_results(t);
+		recompute_after_compositing(item_id, retained, t, jt);
 		g_array_unref(jt);
 		nde_trial_install_other_masks(t);
 		nde_trial_free(t);
@@ -1269,7 +1359,7 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 			}
 		}
 		nde_chain_free(chain);
-		ok = ok && edit_log_commit(&log_change, err);
+		ok = ok && nde_look_ahead(item_id, trial, NULL, NULL, FALSE, err) && edit_log_commit(&log_change, err);
 		if (!ok) {
 			nde_trial_free(trial);
 			gui_iface.set_progress(PROGRESS_RESET, _("Edit failed — nothing was changed"));
@@ -1315,7 +1405,11 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 	 * tail start — the frozen prefix's effect is embodied in the restart
 	 * pixels either way. */
 	guint start_idx = 0;
-	GArray *joined = nde_edit_joint_targets(item_id, record_id, FALSE);
+	/* Collected while the edited record is still live: an amend or delete
+	 * of anything on this chain changes what every joint record at-or-after
+	 * it derives for its OTHER participants (a deleted joint record's own
+	 * participants included — post-commit its list is gone). */
+	GArray *joint_targets = nde_edit_joint_targets(item_id, record_id, FALSE);
 	nde_trial_enter(trial);
 	nde_state *start = nde_edit_restart_state(chain, boundary, record_id, &start_idx, err);
 	nde_replay_arm_position(start, chain, start_idx);
@@ -1327,13 +1421,22 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 			nde_replay_apply_records(start, chain, start_idx,
 			                         chain->records->len, err);
 	nde_replay_settle_position(result, chain, chain->records->len, 0);
-	if (result && !joint_steps_work(joined, position, err))
+	/* A subset amend may have ADDED participants that no live record names yet */
+	if (is_joint && new_params)
+		joint_merge_post_commit_targets(joint_targets, item_id, record_id);
+	if (result && !joint_steps_work(joint_targets, position, err))
 		g_clear_pointer(&result, nde_state_free);
-	g_array_unref(joined);
 	nde_trial_leave(trial);
+	/* Participants of a GEOMETRIC joint record are sitting where its warp put
+	 * them, so their recompute has to re-anchor from the baseline — the chain
+	 * it replays may no longer contain anything that moves them (deleting the
+	 * registration is exactly that case). */
+	if (result && !nde_look_ahead(item_id, trial, result, joint_targets, is_joint_geometry, err))
+		g_clear_pointer(&result, nde_state_free);
 	nde_chain_free(chain);
 	if (!result) {
 		nde_trial_free(trial);
+		g_array_unref(joint_targets);
 		/* Deposits made by a failed replay describe an uncommitted chain —
 		 * drop them along with anything else at-or-after the edit.  Factors
 		 * the trial cached describe the uncommitted params — same fate. */
@@ -1348,11 +1451,6 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 	 * log commit below would otherwise leave them poisoning the still-
 	 * current generation. */
 	nde_joint_cache_invalidate();
-	/* Collected while the edited record is still live: an amend or delete
-	 * of anything on this chain changes what every joint record at-or-after
-	 * it derives for its OTHER participants (a deleted joint record's own
-	 * participants included — post-commit its list is gone). */
-	GArray *joint_targets = nde_edit_joint_targets(item_id, record_id, FALSE);
 
 	/* Resolve the target fits.  gfit for plain images; the layer's fit for
 	 * FLIS (identical pointer when it is the active layer). */
@@ -1380,16 +1478,6 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 		return FALSE;
 	}
 
-	/* The edit moved this participant's contribution, so every sibling's
-	 * scaling is now derived from stale factors.  A subset amend may have
-	 * ADDED participants the pre-commit collection could not see — merge a
-	 * post-commit pass. */
-	if (is_joint && new_params)
-		joint_merge_post_commit_targets(joint_targets, item_id, record_id);
-	/* Participants of a GEOMETRIC joint record are sitting where its warp put
-	 * them, so their recompute has to re-anchor from the baseline — the chain
-	 * it replays may no longer contain anything that moves them (deleting the
-	 * registration is exactly that case). */
 	nde_cascade_from(item_id, trial, joint_targets, is_joint_geometry);
 	nde_trial_free(trial);
 	g_array_unref(joint_targets);
@@ -2044,7 +2132,9 @@ gboolean nde_reorder_execute(gint64 record_id, gint64 anchor_id, gboolean after,
 		return FALSE;
 	}
 	nde_trial_update_chain(trial, chain);
-	GArray *joined = nde_edit_joint_targets(item_id, boundary_pre_id, FALSE);
+	/* A move across a joint member changes the prefix it reads — collected
+	 * pre-commit, like every other joint disturbance. */
+	GArray *joint_targets = nde_edit_joint_targets(item_id, boundary_pre_id, FALSE);
 	const guint position = position_in_history(boundary_pre_id);
 	nde_trial_enter(trial);
 	nde_snapstore_invalidate_from(item_id, inval_min);
@@ -2061,13 +2151,15 @@ gboolean nde_reorder_execute(gint64 record_id, gint64 anchor_id, gboolean after,
 			nde_replay_apply_records(start, chain, start_idx,
 			                         chain->records->len, err);
 	nde_replay_settle_position(result, chain, chain->records->len, 0);
-	if (result && !joint_steps_work(joined, position, err))
+	if (result && !joint_steps_work(joint_targets, position, err))
 		g_clear_pointer(&result, nde_state_free);
-	g_array_unref(joined);
 	nde_trial_leave(trial);
+	if (result && !nde_look_ahead(item_id, trial, result, joint_targets, FALSE, err))
+		g_clear_pointer(&result, nde_state_free);
 	nde_chain_free(chain);
 	if (!result) {
 		nde_trial_free(trial);
+		g_array_unref(joint_targets);
 		nde_snapstore_invalidate_from(item_id, inval_min);
 		nde_joint_cache_invalidate();
 		gui_iface.set_progress(PROGRESS_RESET, _("Edit failed — nothing was changed"));
@@ -2076,9 +2168,6 @@ gboolean nde_reorder_execute(gint64 record_id, gint64 anchor_id, gboolean after,
 	/* Same trial-cache discipline as nde_edit_execute: the factors above were
 	 * derived from the permuted-but-uncommitted order. */
 	nde_joint_cache_invalidate();
-	/* A move across a joint member changes the prefix it reads — collected
-	 * pre-commit, cascaded post-commit like every other joint disturbance. */
-	GArray *joint_targets = nde_edit_joint_targets(item_id, boundary_pre_id, FALSE);
 
 	/* Atomic commit — the same tail as nde_edit_execute, including its retained
 	 * branch: an item a merge consumed has no layer to swap into, and the

@@ -161,6 +161,8 @@ void nde_composite_state_free(nde_composite_state *st);
  * the item's amended history) into every live replayable composite record
  * that pins it.  See the definition for the model. */
 gboolean nde_composite_refresh_input_state(gint item_id, gchar **err);
+/** The same in the records of @log, which is the history that this thread sees now. */
+void nde_composite_refresh_input_state_in(GPtrArray *log, gint item_id);
 
 /** TRUE for the op ids that ARE composite nodes. */
 gboolean nde_composite_is_op(const char *op_id);

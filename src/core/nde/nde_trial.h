@@ -121,6 +121,32 @@ void nde_follow_undo(nde_trial *t);
 /** If it fails, the undo is done already. */
 void nde_trial_separate_copies(nde_trial *t);
 
+/** The other images that change with the edited one, through a merge, a calibration or a
+ *  mask: they are calculated in the new history before anything is changed, so that an
+ *  edit for which there is no memory is refused.  Between the first two of these the calling thread
+ *  sees the new history; @result (nullable) is what the edited image will be. */
+void nde_trial_look_ahead(nde_trial *t, const nde_state *result);
+void nde_trial_looked_ahead(nde_trial *t);
+gboolean nde_trial_looks_ahead(void);
+/** The merge @record_id no longer applies the mask @mask_item to one of its layers. */
+void nde_trial_merge_has_no_mask(nde_trial *t, gint64 record_id, gint mask_item);
+/** The new history, to be completed before it is entered. */
+GPtrArray *nde_trial_log(nde_trial *t);
+/** What the cache has of @item_id describes its old input.  Once the edit is done this was
+ *  cleared already while looking ahead. */
+void nde_trial_forget_states(gint item_id);
+/** The result of @item_id (taken), after nde_trial_forget_states(); @reanchor: it was made
+ *  with nde_replay_set_joint_reanchor().  FALSE from the second: there is none that is still right. */
+void nde_trial_keep_result(gint item_id, nde_state *result, gboolean reanchor);
+gboolean nde_trial_has_result(gint item_id, gboolean reanchor);
+/** The history has been changed: these results are true, and so are the states that
+ *  their replays left in the cache. */
+void nde_trial_installs_results(nde_trial *t);
+/** FALSE if @item_id was not calculated; NULL in @result if it was, and is in place. */
+gboolean nde_trial_take_result(gint item_id, nde_state **result);
+/** While looking ahead: what will be there in place of the image @item_id, or NULL. */
+const nde_state *nde_trial_result_of(gint item_id);
+
 /** The images with steps whose mask is another one now. */
 guint nde_trial_stale_items(const nde_trial *t, gint **items);
 /** Whether the mask @item_id was made again */

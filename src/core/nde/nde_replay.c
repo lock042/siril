@@ -1265,14 +1265,17 @@ static nde_state *resolve_item_state_bound(gint item_id, gint64 upto_record_id,
 		 * ever taken — and none is needed: with no operations to undo, its
 		 * current pixels ARE its original state.  This is the ordinary case
 		 * for a mask built as the very first thing done to an image. */
-		fits *live = nde_edit_target_fits(item_id);
+		const nde_state *next = nde_trial_result_of(item_id);
+		fits *live = next ? next->pix : nde_edit_target_fits(item_id);
 		fits *copy = live ? calloc(1, sizeof(fits)) : NULL;
 		if (copy) {
-			g_rw_lock_reader_lock(&live->rwlock);
+			if (!next)
+				g_rw_lock_reader_lock(&live->rwlock);
 			int rc = copyfits(live, copy, CP_DEEPCOPY | CP_ALLOC, -1);
-			g_rw_lock_reader_unlock(&live->rwlock);
+			if (!next)
+				g_rw_lock_reader_unlock(&live->rwlock);
 			if (rc) {
-				free(copy);
+				nde_fits_free(copy);
 				copy = NULL;
 			}
 		}

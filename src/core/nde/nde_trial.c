@@ -85,6 +85,14 @@ struct placed {
 	gint   item_id, x, y;
 };
 
+/* An image that depends on the edited one, calculated before anything is changed */
+struct ahead {
+	nde_state *state;        /* NULL: not ready, or in place */
+	gboolean   calculated;
+	gboolean   reanchor;     /* with nde_replay_set_joint_reanchor() */
+	guint      forgotten;    /* the value of nde_trial.forgotten at that time */
+};
+
 struct nde_trial {
 	gint        item_id;
 	GArray     *followers;  /* struct follower */
@@ -97,6 +105,12 @@ struct nde_trial {
 	GArray     *placed;         /* struct placed */
 	GArray     *copies;         /* struct remade, in the order of the history */
 	GHashTable *starts;         /* what the copies start from: item_id -> nde_start* */
+	GHashTable *ahead;          /* item_id -> struct ahead* */
+	guint       forgotten;      /* how often the cache of one of these was cleared */
+	GHashTable *deposited;      /* item_id of those with new states in the cache */
+	const nde_state *result;    /* of the edited image itself, not owned */
+	gboolean    looks_ahead;
+	gboolean    installs;       /* the edit is done, these are put in place */
 	gboolean    preparing;
 	gboolean    is_undo;        /* the duplicates only, see nde_trial_of_undo() */
 	gboolean    is_redo;        /* the undo of an undo */
@@ -150,6 +164,11 @@ static void start_free(gpointer p) {
 	g_free(start);
 }
 
+static void ahead_free(gpointer p) {
+	nde_state_free(((struct ahead *)p)->state);
+	g_free(p);
+}
+
 static nde_trial *trial_new(gint item_id, GPtrArray *after) {
 	nde_trial *t = g_new0(nde_trial, 1);
 	t->item_id = item_id;
@@ -158,6 +177,8 @@ static nde_trial *trial_new(gint item_id, GPtrArray *after) {
 	t->copies = g_array_new(FALSE, TRUE, sizeof(struct remade));
 	t->placed = g_array_new(FALSE, FALSE, sizeof(struct placed));
 	t->starts = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, start_free);
+	t->ahead = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, ahead_free);
+	t->deposited = g_hash_table_new(g_direct_hash, g_direct_equal);
 	t->live = g_array_new(FALSE, TRUE, sizeof(struct live_mask));
 	t->made = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	t->stale_items = g_array_new(FALSE, FALSE, sizeof(gint));
@@ -193,6 +214,14 @@ void nde_trial_free(nde_trial *t) {
 	nde_trial_leave(t);
 	if (current == t)
 		current = NULL;
+	/* the edit was not done, so the states that these replays left in the cache are not true */
+	GHashTableIter it;
+	gpointer item;
+	g_hash_table_iter_init(&it, t->deposited);
+	while (!t->installs && g_hash_table_iter_next(&it, &item, NULL))
+		nde_snapstore_invalidate_from(GPOINTER_TO_INT(item), 0);
+	g_hash_table_destroy(t->deposited);
+	g_hash_table_destroy(t->ahead);
 	for (guint i = 0; i < t->live->len; i++)
 		if (g_array_index(t->live, struct live_mask, i).mask)
 			free_mask(g_array_index(t->live, struct live_mask, i).mask);
@@ -269,7 +298,11 @@ void nde_trial_leave(nde_trial *t) {
 }
 
 gboolean nde_trial_may_deposit(gint item_id) {
-	return !nde_history_is_overlaid() || (current && current->item_id == item_id && !current->preparing);
+	if (!nde_history_is_overlaid())
+		return TRUE;
+	if (current && current->looks_ahead)
+		g_hash_table_add(current->deposited, GINT_TO_POINTER(item_id));
+	return current && (current->looks_ahead || (current->item_id == item_id && !current->preparing));
 }
 
 /* ---- what a value depends on --------------------------------------------- */
@@ -920,7 +953,7 @@ void nde_trial_commit_copies(nde_trial *t) {
 	g_hash_table_remove_all(t->starts);
 	for (guint i = 0; i < t->copies->len; i++) {
 		struct remade *copy = copy_at(t, i);
-		nde_snapstore_invalidate_from(copy->item_id, 0);
+		nde_trial_forget_states(copy->item_id);
 		if (copy->result && !nde_commit_result(copy->item_id, g_steal_pointer(&copy->result)))
 			copy->live = FALSE;
 	}
@@ -1437,6 +1470,105 @@ void nde_trial_commit(nde_trial *t) {
 		for (guint k = 0; nde_composite_is_op(record_at(&t->after, i)->op_id) && k < t->gone->len; k++)
 			if (is_gone(t, g_array_index(t->gone, gint, k), i))
 				nde_history_drop_mask_input(record_at(&t->after, i)->record_id, g_array_index(t->gone, gint, k));
+}
+
+/* ---- the images that depend on the edited one ---------------------------- */
+
+void nde_trial_merge_has_no_mask(nde_trial *t, gint64 record_id, gint mask_item) {
+	nde_record *rec = record_at(&t->after, position_of(&t->after, record_id));
+	gchar *params = nde_composite_is_op(rec->op_id) ? nde_composite_params_drop_mask(rec->params, mask_item) : NULL;
+	if (!params)
+		return;
+	g_free(rec->params);
+	rec->params = params;
+	const nde_pin *pin = nde_record_input_by_item(rec, mask_item);
+	g_autofree gchar *role = pin ? g_strdup(pin->role) : NULL;
+	if (role)
+		nde_record_drop_input(rec, role);
+}
+
+void nde_trial_look_ahead(nde_trial *t, const nde_state *result) {
+	current = t;
+	t->looks_ahead = TRUE;
+	t->result = result;
+	/* as nde_trial_commit() does it in the real history */
+	for (guint i = 0; i < t->after.log->len; i++)
+		for (guint k = 0; k < t->gone->len; k++)
+			if (is_gone(t, g_array_index(t->gone, gint, k), i))
+				nde_trial_merge_has_no_mask(t, record_at(&t->after, i)->record_id, g_array_index(t->gone, gint, k));
+	nde_trial_enter(t);
+}
+
+void nde_trial_looked_ahead(nde_trial *t) {
+	nde_trial_leave(t);
+	t->looks_ahead = FALSE;
+	t->result = NULL;
+}
+
+gboolean nde_trial_looks_ahead(void) {
+	return current && current->looks_ahead;
+}
+
+GPtrArray *nde_trial_log(nde_trial *t) {
+	return t->after.log;
+}
+
+static struct ahead *ahead_of(gint item_id) {
+	return current ? g_hash_table_lookup(current->ahead, GINT_TO_POINTER(item_id)) : NULL;
+}
+
+void nde_trial_forget_states(gint item_id) {
+	struct ahead *a = ahead_of(item_id);
+	if (nde_trial_looks_ahead()) {
+		/* again only if another one was cleared since: it may have been read before that */
+		if (a && a->forgotten == current->forgotten)
+			return;
+		if (!a) {
+			a = g_new0(struct ahead, 1);
+			g_hash_table_insert(current->ahead, GINT_TO_POINTER(item_id), a);
+		}
+		a->forgotten = ++current->forgotten;
+	} else if (a) {
+		return;    /* done, and what is there now is right */
+	}
+	nde_snapstore_invalidate_from(item_id, 0);
+}
+
+gboolean nde_trial_has_result(gint item_id, gboolean reanchor) {
+	const struct ahead *a = ahead_of(item_id);
+	return a && a->state && a->reanchor == reanchor && a->forgotten == current->forgotten;
+}
+
+void nde_trial_keep_result(gint item_id, nde_state *result, gboolean reanchor) {
+	struct ahead *a = ahead_of(item_id);
+	if (a->calculated)     /* another one now, and what was made from it is not right any more */
+		a->forgotten = ++current->forgotten;
+	nde_state_free(a->state);
+	a->state = result;
+	a->calculated = result != NULL;
+	a->reanchor = reanchor;
+}
+
+gboolean nde_trial_take_result(gint item_id, nde_state **result) {
+	struct ahead *a = ahead_of(item_id);
+	*result = a ? g_steal_pointer(&a->state) : NULL;
+	return a && a->calculated;
+}
+
+void nde_trial_installs_results(nde_trial *t) {
+	t->installs = TRUE;
+}
+
+const nde_state *nde_trial_result_of(gint item_id) {
+	if (!nde_trial_looks_ahead())
+		return NULL;
+	const struct ahead *a = ahead_of(item_id);
+	if (a && a->state)
+		return a->state;
+	for (guint i = 0; i < current->copies->len; i++)
+		if (copy_at(current, i)->item_id == item_id)
+			return copy_at(current, i)->result;
+	return current->item_id == item_id ? current->result : NULL;
 }
 
 static void mask_removed(const fits *target) {
