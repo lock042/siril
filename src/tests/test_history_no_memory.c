@@ -370,3 +370,79 @@ Test(history_no_memory, replays) {
 	run("load a.fit; flis_promote -name=A; fmul 0.8");
 	grows("flis_replay_check", 28.);
 }
+
+/* ---- written after the fixes of batch 21 --------------------------------- */
+
+/* The same for typed commands, and for edits that reach other layers in more than one way */
+static void without_memory(const char *before, const char *what, const char *op) {
+	any_size = TRUE;
+	all_or_nothing(before, what, op);
+	any_size = FALSE;
+}
+#define COMMAND(name, before, line) Test(history_no_memory, name) { without_memory(before, line, NULL); }
+#define DELETE(name, before, op) Test(history_no_memory, name) { without_memory(before, "delete", op); }
+COMMAND(typed_gauss_with_a_mask, ONE "mask_from_lum", "gauss 2 -mask")
+COMMAND(typed_autostretch, ONE, "autostretch")
+COMMAND(typed_banding_reduction, ONE, "fixbanding 1 1")
+COMMAND(typed_denoising, ONE, "denoise")
+COMMAND(typed_quarter_turn_with_layers, SECOND, "flis_canvas_rotate 90 -layers")
+COMMAND(typed_rotation_with_layers, SECOND, "flis_canvas_rotate 30 -layers")
+#define MATCHED "load mono.fit; flis_promote -name=A; fmul 0.8; flis_addlayer mono2.fit -name=B; flis_settint A 1 0.4 0.3; " \
+	"flis_settint B 0.3 1 0.3; flis_layers_match"
+DELETE(tint_before_a_match, MATCHED, "layer.set_tint")
+DELETE(tint_before_a_match_and_a_merge, MATCHED "; flis_mergedown B", "layer.set_tint")
+DELETE(step_before_a_match_and_a_merge, MATCHED "; flis_mergedown B", "arith.fmul")
+DELETE(opacity_of_a_flattened_layer, SECOND "flis_flatten", "layer.set_opacity")
+DELETE(step_before_two_merges, SECOND "flis_mergedown B; flis_addlayer b.fit -name=C; flis_setopacity C 0.4; flis_mergedown C; unsharp 1 1",
+	"arith.fmul")
+DELETE(mask_of_a_flattened_layer, "load a.fit; flis_promote -name=A; fmul 0.8; flis_addlayer b.fit -name=B; mask_from_lum -layermask=1; "
+	"flis_flatten", "mask.from_luminance")
+DELETE(step_before_a_merge_of_the_linked_duplicate, ONE "flis_duplicate A -linked; flis_setopacity A 0.4; flis_flatten", "arith.fmul")
+
+/* Without the last line: an insertion empties the undo list in any case */
+static gchar *document(void) {
+	gchar *s = everything();
+	char *undo = strstr(s, "undo ");
+	if (undo)
+		*undo = '\0';
+	return s;
+}
+
+static void insertion_without_memory(const char *before, const char *op) {
+	any_size = TRUE;
+	fail_at = -1;
+	run(before);
+	gchar *was = document(), *wanted = NULL;
+	int wrong = 0;
+	for (int n = -1; ; n++) {
+		fail_at = -1;
+		DO("close");
+		run(before);
+		gchar *line = g_strdup_printf("flis_editat %" G_GINT64_FORMAT "; fmul 0.9", step_of(op, 0, 1));
+		run(line);
+		g_free(line);
+		fail_at = n;
+		const gboolean done = act("flis_editat done", NULL);
+		gchar *now = document();
+		if (n < 0) {
+			wanted = now;
+			cr_assert(done && strcmp(was, wanted), "setup: %s", said->str);
+			continue;
+		}
+		const gboolean end = !failed;
+		if (!end && strcmp(now, done ? wanted : was))
+			cr_expect(wrong++ > 2, "allocation %d failed, the call says %s, but the document is\n%sinstead of\n%sIt said: %s", n + 1,
+					done ? "done" : "not done", now, done ? wanted : was, said->str);
+		g_free(now);
+		if (end)
+			break;
+	}
+	g_free(was);
+	g_free(wanted);
+	any_size = FALSE;
+}
+Test(history_no_memory, insertion_before_a_merge_down) { insertion_without_memory(SECOND "flis_mergedown B", "arith.fmul"); }
+Test(history_no_memory, insertion_before_a_match) {
+	insertion_without_memory("load mono.fit; flis_promote -name=A; flis_addlayer mono2.fit -name=B; fmul 0.8; flis_settint A 1 0.4 0.3; "
+			"flis_settint B 0.3 1 0.3; flis_layers_match", "arith.fmul");
+}
