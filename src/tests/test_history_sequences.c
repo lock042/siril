@@ -22,6 +22,10 @@
  * edit that cannot be carried out is refused with a message and changes
  * nothing.  In both cases the document can still be replayed, saved, opened
  * and edited.
+ *
+ * Batch 18: undo and redo when a script changed the image or a layer was made
+ * after the step that is undone.  What a script does with a command, from a
+ * file or in Python, has the same result as the command typed by the user.
  */
 
 #include <criterion/criterion.h>
@@ -32,9 +36,17 @@ fits *gfit;
 
 #include "core/masks.h"
 #include "core/nde/nde_replay.h"
+#include "core/nde/nde_script_scope.h"
 #include "core/processing.h"
+#include "io/siril_pythoncommands.h"
+#include "io/siril_pythonmodule.h"
 #include "tests/command_session.h"
 #include "tests/session_state.h"
+
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 /* How the edit may end */
 enum { RIGHT = 1, REFUSED = 2, EITHER = 3 };
@@ -49,7 +61,13 @@ struct sequence {
 	const char *if_refused;	/* what follows if the edit was refused */
 	int end;
 	gboolean other_history;	/* the wanted document has other steps: do not compare them */
+	double tolerance;	/* of the pixels, 0: the usual one */
+	gboolean mask_unnumbered;	/* a mask made by a script gets its number only when it is saved: do not compare it */
+	gboolean may_separate;	/* or the second layer, a duplicate, is told to be separate and stays as it is */
+	gboolean fixed;		/* steps before a conversion of the profile cannot be changed: do not try */
 };
+static double tolerance = 2e-5;
+static gboolean mask_numbers = TRUE;
 
 static void add_keywords(const char *name, double focal) {
 	fitsfile *f;
@@ -66,14 +84,35 @@ static void add_keywords(const char *name, double focal) {
 	cr_assert_eq(status, 0, "setup: the keywords of %s", name);
 }
 
+/* The image of write_start_image() in three channels, as if its values were linear: with the curve of sRGB (IEC 61966-2-1) */
+static void write_as_srgb(const char *name, int seed) {
+	const int n = SW * SH;
+	fitsfile *f;
+	int status = 0;
+	float *p = g_new(float, n * 3);
+	for (int i = 0; i < n * 3; i++) {
+		const double v = start_value(seed, i / n, i % n);
+		p[i] = v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1. / 2.4) - 0.055;
+	}
+	write_start_image(name, seed, 3);
+	fits_open_file(&f, name, READWRITE, &status);
+	fits_write_img(f, TFLOAT, 1, n * 3, p, &status);
+	fits_close_file(f, &status);
+	cr_assert_eq(status, 0, "setup: %s", name);
+	g_free(p);
+}
+
 static void setup(void) {
 	static const struct { const char *name; int seed, channels; } images[] = {
 		{ "a.fit", 0, 3 }, { "b.fit", 1, 3 }, { "c.fit", 2, 3 }, { "mono.fit", 3, 1 }, { "mono2.fit", 2, 1 }, { "mono3.fit", 1, 1 } };
 	session_begin(FALSE);
+	initialize_profiles_and_transforms();
 	for (guint i = 0; i < G_N_ELEMENTS(images); i++) {
 		write_start_image(images[i].name, images[i].seed, images[i].channels);
 		add_keywords(images[i].name, 500. + i);
 	}
+	write_as_srgb("as_srgb.fit", 1);
+	add_keywords("as_srgb.fit", 501.);
 }
 TestSuite(history_sequences, .init = setup, .fini = session_end, .timeout = 60);
 
@@ -109,10 +148,111 @@ static void save_and_open(void) {
 	DO("load doc.fit");
 }
 
+/* A Python script without the process: its requests are answered by the function that the thread
+ * of its connection calls */
+static Connection script;
+static int script_end;	/* of the socket */
+
+static void sync_call(GSourceFunc f, gpointer p) {	/* there is no main loop; what it does is not the script's */
+	gpointer origin = processing_origin();
+	processing_mark_python_comm_thread_of(NULL);
+	f(p);
+	processing_mark_python_comm_thread_of(origin);
+}
+
+static void script_starts(void) {
+	int fd[2];
+	cr_assert_eq(socketpair(AF_UNIX, SOCK_STREAM, 0, fd), 0);
+	memset(&script, 0, sizeof script);
+	script.client_fd = fd[0];
+	script_end = fd[1];
+	fcntl(script_end, F_SETFL, O_NONBLOCK);
+	g_mutex_init(&script.g_shm_mutex);
+	script.g_shm_initialized = TRUE;
+	gui_iface.execute_idle_sync = sync_call;
+	cr_assert(g_file_set_contents("tool.py", "pass\n", -1, NULL));
+	gchar *path = g_build_filename(session_dir, "tool.py", NULL);
+	nde_script_open(&script, path);
+	g_free(path);
+}
+
+static int script_sends(uint8_t request, const void *data, uint32_t n) {
+	char buffer[1024], answer[4096];
+	const CommandHeader h = { .command = request, .length = GUINT32_TO_BE(n) };
+	memcpy(buffer, &h, sizeof h);
+	if (n)
+		memcpy(buffer + sizeof h, data, n);
+	processing_mark_python_comm_thread_of(&script);
+	process_connection(&script, buffer, sizeof h + n);
+	processing_mark_python_comm_thread_of(NULL);
+	const ssize_t got = read(script_end, answer, sizeof answer);
+	cr_assert_geq(got, (ssize_t)sizeof(ResponseHeader), "setup: the script gets no answer");
+	const ResponseHeader *r = (void *)answer;
+	if (r->status || request != CMD_SEND_COMMAND)
+		return r->status;
+	int32_t result;
+	memcpy(&result, answer + sizeof *r, sizeof result);
+	result = GINT32_FROM_BE(result);
+	return result == CMD_NO_WAIT ? CMD_OK : result;
+}
+
+static int script_asks(uint8_t request, const char *text) {
+	return script_sends(request, text, text ? strlen(text) + (request == CMD_SEND_COMMAND) : 0);
+}
+
+/* set_image_pixeldata() with 1 - x, for float images */
+static int script_inverts(void) {
+	const uint32_t w = gfit->rx, h = gfit->ry, c = gfit->naxes[2];
+	const size_t n = (size_t)w * h * c;
+	incoming_image_info_t info = { .width = GUINT32_TO_BE(w), .height = GUINT32_TO_BE(h), .channels = GUINT32_TO_BE(c),
+		.data_type = GUINT32_TO_BE(1), .size = GUINT64_TO_BE(n * sizeof(float)) };
+	g_snprintf(info.shm_name, sizeof info.shm_name, "/siril-sequences-%d", (int)getpid());
+	const int fd = shm_open(info.shm_name, O_RDWR | O_CREAT | O_EXCL, 0600);
+	cr_assert(fd >= 0 && !ftruncate(fd, n * sizeof(float)), "setup: no shared memory");
+	float *p = mmap(NULL, n * sizeof(float), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	cr_assert_neq((void *)p, MAP_FAILED);
+	for (size_t i = 0; i < n; i++)
+		p[i] = 1.f - gfit->fdata[i];
+	munmap(p, n * sizeof(float));
+	close(fd);
+	const int r = script_sends(CMD_SET_PIXELDATA, &info, sizeof info);
+	shm_unlink(info.shm_name);
+	return r;
+}
+
+/* "py: a, b": a script that does this and ends.  With the image locked, "save": undo_save_state() without changing
+ * it; "write": set_image_pixeldata(); "save+write": both.  Else a command */
+static int run_script(const char *what) {
+	gchar **l = g_strsplit(what, ",", -1);
+	int r = 0;
+	script_starts();
+	for (int i = 0; l[i] && !r; i++) {
+		const gboolean save = g_str_has_prefix(g_strstrip(l[i]), "save"), write = g_str_has_suffix(l[i], "write");
+		if (save || write) {
+			cr_assert_eq(script_asks(CMD_CLAIM_THREAD, NULL), 0, "setup: the script does not get the image");
+			r = (save && script_asks(CMD_UNDO_SAVE_STATE, "my filter")) || (write && script_inverts());
+			cr_assert_eq(script_asks(CMD_RELEASE_THREAD, NULL), 0);
+		} else {
+			r = script_asks(CMD_SEND_COMMAND, l[i]);
+			gpointer job = waiting_for_thread();
+			while (processing_is_job_active())
+				g_usleep(300);
+			r = r ? r : GPOINTER_TO_INT(job);
+		}
+		run_idles();
+	}
+	nde_script_end(&script);
+	run_idles();
+	close(script.client_fd);
+	close(script_end);
+	g_strfreev(l);
+	return r;
+}
+
 /* One command, also undo and redo; TRUE if it was carried out */
 static gboolean carry_out(const char *text) {
 	gchar *line = expand(text);
-	const gboolean script = line[0] == '!';
+	const gboolean script = line[0] == '!';	/* as in a script file */
 	int r = 0;
 	if (!strcmp(line, "save_and_open")) {
 		save_and_open();
@@ -130,6 +270,18 @@ static gboolean carry_out(const char *text) {
 		while (processing_is_reserved_for_replay() || processing_is_job_active())
 			g_usleep(300);
 		run_idles();
+	} else if (!strcmp(line, "undo_all") || !strcmp(line, "redo_all")) {
+		const gboolean undo = line[0] == 'u';
+		g_string_truncate(said, 0);
+		for (int i = 0; !r && (undo ? undos() : redos()); i++) {
+			cr_assert_lt(i, 20, "%s does not end", line);
+			r = undo_display_data(undo ? UNDO : REDO);
+			waiting_for_thread();
+			run_idles();
+		}
+	} else if (g_str_has_prefix(line, "py: ")) {
+		g_string_truncate(said, 0);
+		r = run_script(line + 4);
 	} else {
 		com.script = script;
 		r = do_and_wait(line + script);
@@ -169,7 +321,9 @@ static struct seen look(void) {
 	for (char *at; (at = strstr(s.history, ";placed=")); )
 		memmove(at, at + strcspn(at, "\n"), strlen(at + strcspn(at, "\n")) + 1);
 	GString *t = g_string_new(NULL);
-	g_string_append_printf(t, "canvas %u x %u\n", com.uniq->canvas_w, com.uniq->canvas_h);
+	gchar *profile = current_icc_profile() ? siril_color_profile_get_description(current_icc_profile()) : NULL;
+	g_string_append_printf(t, "canvas %u x %u, profile %s\n", com.uniq->canvas_w, com.uniq->canvas_h, profile ? profile : "none");
+	g_free(profile);
 	guint order = 0;
 	for (GSList *l = com.uniq->layers; l; l = l->next, s.n++) {
 		const flis_layer_t *y = l->data;
@@ -182,7 +336,7 @@ static struct seen look(void) {
 				"    focal length %.2f pixel %.2f x %.2f binning %u x %u exposure %.2f object %s filter %s\n",
 				y->layer_name, f->rx, f->ry, f->naxes[2], y->position_x, y->position_y, y->opacity, y->visible, y->blend_mode,
 				y->has_tint, y->has_tint ? y->layer_tint.r : 0., y->has_tint ? y->layer_tint.g : 0., y->has_tint ? y->layer_tint.b : 0., m,
-				f->mask ? f->mask_active : 0, f->mask ? y->pmask_item_id : 0, lm,
+				f->mask ? f->mask_active : 0, f->mask && mask_numbers ? y->pmask_item_id : 0, lm,
 				f->keywords.focal_length, f->keywords.pixel_size_x, f->keywords.pixel_size_y, f->keywords.binning_x, f->keywords.binning_y,
 				f->keywords.exposure, f->keywords.object, f->keywords.filter);
 		cr_expect(!s.n || y->layer_order > order, "two layers with one place in the stack: '%s' has %u, the one below %u",
@@ -221,7 +375,7 @@ static void compare(const struct seen *is, const struct seen *wanted, gboolean h
 	for (int i = 0; i < is->n && i < wanted->n; i++) {
 		if (is->len[i] == wanted->len[i]) {
 			const double by = largest_difference(is->pix[i], wanted->pix[i], is->len[i]);
-			cr_expect_lt(by, 2e-5, "%s: layer %d is wrong by %g", when, i + 1, by);
+			cr_expect_lt(by, tolerance, "%s: layer %d is wrong by %g", when, i + 1, by);
 		}
 	}
 	if (history) {
@@ -271,13 +425,32 @@ static void expect_editable(const struct seen *goal, const char *when) {
 		double worst = 0.;
 		for (size_t k = 0; k < n; k++)
 			worst = MAX(worst, fabs(y->fit->fdata[k] - 0.8 * goal->pix[i][k]));
-		cr_expect_lt(worst, 2e-5, "%s: '%s' is wrong by %g after another edit", when, y->layer_name, worst);
+		cr_expect_lt(worst, tolerance, "%s: '%s' is wrong by %g after another edit", when, y->layer_name, worst);
 	}
 	expect_replay("after another edit");
 }
 
+/* The wanted document if the second layer is separate now: this layer is what it was */
+static void with_the_old_copy(struct seen *wanted, const struct seen *was) {
+	gchar **w = g_strsplit(wanted->text, "\n", -1), **o = g_strsplit(was->text, "\n", -1);
+	cr_assert(wanted->n == 2 && was->n == 2, "setup: not two layers");
+	for (int i = 3; i < 5; i++) {	/* the canvas, and two lines for each layer */
+		g_free(w[i]);
+		w[i] = g_strdup(o[i]);
+	}
+	g_free(wanted->text);
+	wanted->text = g_strjoinv("\n", w);
+	g_free(wanted->pix[1]);
+	wanted->len[1] = was->len[1];
+	wanted->pix[1] = g_memdup2(was->pix[1], was->len[1] * sizeof(float));
+	g_strfreev(w);
+	g_strfreev(o);
+}
+
 static void check(const struct sequence *q) {
 	struct seen wanted = { 0 }, other = { 0 };
+	tolerance = q->tolerance > 0. ? q->tolerance : 2e-5;
+	mask_numbers = !q->mask_unnumbered;
 	if (q->wanted) {
 		run(q->wanted);
 		wanted = look();
@@ -303,6 +476,9 @@ static void check(const struct sequence *q) {
 		g_free(now);
 	}
 	g_free(all);
+	const gboolean separate = done && q->may_separate && strstr(said->str, "separate");
+	if (separate)
+		with_the_old_copy(&wanted, &was);
 	/* what follows is done in both cases, the wanted document is only right for one */
 	if (q->after && done)
 		run(q->after);
@@ -314,7 +490,7 @@ static void check(const struct sequence *q) {
 		was = look();
 	}
 	const struct seen *goal = done ? &wanted : &was;
-	const gboolean history = !done || !q->other_history;
+	const gboolean history = !done || (!q->other_history && !separate);
 	struct seen is = look();
 	if (done && q->or_wanted && !strcmp(is.history, other.history))
 		goal = &other;	/* its own steps say that this one was made */
@@ -326,7 +502,8 @@ static void check(const struct sequence *q) {
 	compare(&is, goal, history, "saved and opened");
 	forget(&is);
 	expect_replay("saved and opened");
-	expect_editable(goal, "saved and opened");
+	if (!q->fixed)
+		expect_editable(goal, "saved and opened");
 	forget(&wanted);
 	forget(&other);
 	forget(&was);
@@ -559,4 +736,133 @@ Test(history_sequences, layer_of_a_match_removed) {
 	g_free(all);
 	forget(&wanted);
 	save_and_open();
+}
+
+/* ---- batch 18: undo and redo with scripts and with layers made later ------ */
+
+/* B-1.  The undo entry of the match has the image from before it, so the crop of the script is undone with it;
+ * by hand, two undos give this document */
+#define TWO_TINTS TINTED "flis_settint B 0.3 1 0.2; "
+#define MATCHED_CROPPED TWO_TINTS "flis_layers_match; !crop 5 6 20 18"
+SEQ(match_undone_after_a_script_cropped, .before = MATCHED_CROPPED, .edit = "undo", .wanted = TWO_TINTS, .end = RIGHT)
+SEQ(match_undone_and_redone_after_a_script_cropped, .before = MATCHED_CROPPED, .edit = "undo", .after = "redo", .wanted = MATCHED_CROPPED,
+	.end = RIGHT)
+SEQ(control_match_and_crop_undone, .before = TWO_TINTS "flis_layers_match; crop 5 6 20 18", .edit = "undo", .after = "undo", .wanted = TWO_TINTS,
+	.end = RIGHT)
+
+/* B-2, B-4.  Decision 27: a linked duplicate follows undo and redo of its source, so it is what it would be if it
+ * had been made without the step; a layer mask is "of the same kind as the pixels".  What cannot be calculated again, a mask
+ * from a file or the step of a script (B-9), can separate it, with a message */
+#define ONE "load a.fit; flis_promote -name=A; "
+#define LINK "; flis_duplicate A -linked"
+#define LINKED_AFTER(name, start, step) \
+	SEQ(name##_undone, .before = ONE start step LINK, .edit = "undo", .wanted = ONE start LINK, .end = RIGHT, .may_separate = TRUE) \
+	SEQ(name##_undone_and_redone, .before = ONE start step LINK, .edit = "undo", .after = "redo", .wanted = ONE start step LINK, .end = RIGHT, \
+		.may_separate = TRUE)
+LINKED_AFTER(linked_with_a_layer_mask_crop, "flis_setmask A mono.fit; ", "crop 1 1 20 18")
+LINKED_AFTER(linked_canvas_turned, "fmul 0.9; ", "flis_canvas_rotate 90")
+LINKED_AFTER(linked_script_binned, "", "py: binxy 2")
+LINKED_AFTER(control_linked_binned, "", "binxy 2")
+SEQ(linked_two_turns_undone_and_redone, .before = ONE "rotate 7; flis_canvas_rotate 90" LINK, .edit = "undo", .after = "undo; redo; redo",
+	.wanted = ONE "rotate 7; flis_canvas_rotate 90" LINK, .end = RIGHT)
+
+/* B-5.  "undoing the entry takes back exactly one step" (nde_script_scope.h), and undo gives the state before it */
+#define SCRIPTED(name, script) \
+	SEQ(name##_undone, .before = ONE "fmul 0.9; " script, .edit = "undo_all", .after = "redo", .wanted = ONE "fmul 0.9", .end = RIGHT) \
+	SEQ(name##_undone_and_redone, .before = ONE "fmul 0.9; " script, .edit = "undo_all", .after = "redo_all", .wanted = ONE "fmul 0.9; " script, .end = RIGHT, \
+		.mask_unnumbered = TRUE)
+SCRIPTED(script_makes_a_mask_and_changes_pixels, "py: mask_from_lum, neg")
+SCRIPTED(control_script_changes_pixels_and_makes_a_mask, "py: neg, mask_from_lum")
+
+/* B-3.  A script that saved an undo state and changed nothing has no step (NDE.rst, "Tier C"), and what the user did
+ * after it can be undone and done again */
+#define WORKED(script) ONE "fmul 0.9; " script "fmul 0.5; offset 100"
+SEQ(work_after_a_script_that_changed_nothing, .before = WORKED("py: save; "), .edit = "undo_all", .after = "redo_all", .wanted = WORKED(""), .end = RIGHT)
+SEQ(work_after_a_script_that_mirrored_twice, .before = WORKED("py: mirrorx, mirrorx; "), .edit = "undo_all", .after = "redo_all", .wanted = WORKED(""),
+	.end = RIGHT)
+SEQ(control_work_after_a_script, .before = WORKED("py: save, neg; "), .edit = "undo_all", .after = "redo_all", .wanted = WORKED("py: save, neg; "),
+	.end = RIGHT)
+
+/* B-6.  The step is deleted, so the layer is where it was before */
+#define TWO "load a.fit; flis_addlayer b.fit -name=B; "
+SEQ(turn_of_a_python_script_deleted, .before = TWO "py: rotate 90", .edit = "flis_hist_delete #python.script", .wanted = TWO, .end = RIGHT)
+SEQ(control_turn_of_a_script_file_deleted, .before = TWO "!rotate 90", .edit = "flis_hist_delete #geometry.rotation", .wanted = TWO, .end = RIGHT)
+SEQ(control_turn_deleted, .before = TWO "rotate 90", .edit = "flis_hist_delete #geometry.rotation", .wanted = TWO, .end = RIGHT)
+
+/* B-7.  A conversion of the profile does not change what the image looks like, and neither does its undo: each layer has the
+ * pixels that show the same colour in the profile of the document.  For a duplicate these are those of its source in
+ * sRGB, whether it is linked or not.  Or the undo is refused.  Tolerance: COLOUR */
+#define COLOUR 1e-4
+#define CONVERTED "icc_assign sRGB; icc_convert_to sRGBlinear; "
+#define COLOURS(name, start, layer, wanted_layer, ...) \
+	SEQ(name##_conversion_undone, .before = start CONVERTED layer, .edit = "undo", .wanted = start "icc_assign sRGB; " wanted_layer, \
+		.end = EITHER, .other_history = TRUE, .tolerance = COLOUR) \
+	SEQ(name##_conversion_undone_and_redone, .before = start CONVERTED layer, .edit = "undo", .after = "redo", \
+		.wanted = start CONVERTED layer, .end = EITHER, .other_history = TRUE, .tolerance = COLOUR, .fixed = TRUE)
+COLOURS(linked_duplicate, ONE, "flis_duplicate A -linked", "flis_duplicate A -linked")
+COLOURS(separate_duplicate, ONE, "flis_duplicate A", "flis_duplicate A")
+COLOURS(tinted_duplicate, "load mono.fit; flis_promote -name=A; flis_settint A 1 0.3 0.2; ", "flis_duplicate A", "flis_duplicate A")
+COLOURS(control_no_new_layer, TWO, "", "")
+/* its values were those of the linear profile: as_srgb.fit has them calculated for sRGB */
+COLOURS(added_layer, ONE, "flis_addlayer b.fit -name=B", "flis_addlayer as_srgb.fit -name=B")
+
+/* A write to a locked layer is refused, so there is nothing to undo */
+Test(history_sequences, refused_write_of_a_script_leaves_no_entry) {
+	run(ONE "fmul 0.9; flis_setlocked A on");
+	gchar *all = everything();
+	cr_assert(!carry_out("py: save+write"), "setup: the locked layer was changed");
+	gchar *now = everything(), *d = differences(now, all);
+	cr_expect_str_empty(d, "refused, but:%s", d);
+	g_free(d);
+	g_free(now);
+	g_free(all);
+}
+
+/* B-8.  While the insertion point is open the layer has its earlier size, afterwards the one that its layer mask has */
+#define TURNED_MASK "load mono.fit; rotate 90; save turned; close; "
+#define MERGED(first) TURNED_MASK "load a.fit; flis_addlayer b.fit -name=B; " first "neg; flis_flatten; rotate 90; flis_setmask @1 turned.fit"
+SEQ(layer_mask_after_an_insertion, .before = MERGED("") "; flis_editat #arith.neg; fmul 0.5", .edit = "flis_editat done", .wanted = MERGED("fmul 0.5; "),
+	.end = RIGHT)
+SEQ(layer_mask_after_a_cancelled_insertion, .before = MERGED("") "; flis_editat #arith.neg; fmul 0.5", .edit = "flis_editat cancel", .wanted = MERGED(""),
+	.end = RIGHT)
+
+/* B-10.  "The live records describe the current pixels" (NDE.rst): pixels that a script wrote, which have no undo entry
+ * of their own, are still there after the undo of the mask, or not; a later edit starts from what is there */
+Test(history_sequences, written_pixels_after_the_undo_of_a_mask) {
+	run(ONE "py: mask_from_lum, write");
+	carry_out("undo");
+	expect_replay("undone");
+	size_t n, m;
+	float *before = pixels_now(&n);
+	run("fmul 0.5");
+	gchar *all = everything();
+	if (carry_out("flis_amend #arith.fmul coeff=0.6")) {
+		float *after = pixels_now(&m);
+		cr_assert_eq(n, m);
+		for (size_t i = 0; i < n; i++)
+			before[i] *= 0.6f;
+		const double by = largest_difference(after, before, n);
+		cr_expect_lt(by, 2e-5, "the edit of a later step gives pixels that are wrong by %g", by);
+		g_free(after);
+	} else {
+		gchar *now = everything();
+		cr_expect_str_eq(now, all, "refused, but the document has changed");
+		cr_expect(said->len > 0, "refused without a message");
+		g_free(now);
+	}
+	g_free(before);
+	g_free(all);
+}
+
+/* Layers that are aligned already: whether this counts as a failure or as a success without a change, there is nothing to undo
+ * and no step ("a failed or aborted operation then leaves no no-op entry", core/undo.h) */
+Test(history_sequences, registration_of_aligned_layers_leaves_no_entry) {
+	run("load mono.fit; flis_addlayer mono.fit -name=B; boxselect 4 2 32 32");
+	gchar *all = everything();
+	carry_out("flis_register_layers -method=dft");
+	gchar *now = everything(), *d = differences(now, all);
+	cr_expect_str_empty(d, "nothing was to be done, but:%s", d);
+	g_free(d);
+	g_free(now);
+	g_free(all);
 }
