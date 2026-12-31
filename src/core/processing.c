@@ -2440,7 +2440,9 @@ the_end:;
 					flis_layer_t *lay = flis_layer_get_by_fit(argfit);
 					if (lay && (orig->rx != argfit->rx || orig->ry != argfit->ry) && !undo_prep)
 						undo_layer_resized(lay, 0, 0);
-					flis_layer_drop_unfitting_lmask(lay);
+					/* it fits the later pixels while steps are inserted */
+					if (!nde_edit_at_active())
+						flis_layer_drop_unfitting_lmask(lay);
 					flis_stack_writer_unlock();
 				}
 			}
