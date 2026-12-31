@@ -370,6 +370,19 @@ static gchar *shown_header(void) {
 	return g_strdup(said->str);
 }
 
+/* with single spaces, as a number is written with or without a point, and without the time when the text was made */
+static gchar *shown_header_narrow(void) {
+	gchar *h = shown_header(), *to = h;
+	for (const gchar *from = h; *from; from++)
+		if (*from != ' ' || from[1] != ' ')
+			*to++ = *from;
+	*to = '\0';
+	char *date = strstr(h, "\nDATE "), *next = date ? strchr(date + 1, '\n') : NULL;
+	if (next)
+		memmove(date, next, strlen(next) + 1);
+	return h;
+}
+
 static void expect_of_the_file(const char *when) {
 	gchar *h = shown_header();
 	cr_expect(strstr(h, "FOCALLEN=                 530."), "%s, the header has no FOCALLEN:\n%s", when, h);
@@ -386,7 +399,7 @@ static void header_with_an_insertion_point(const char *layers, const char *work,
 	DO("fmul 0.9");
 	DO("offset 100");
 	expect_of_the_file("setup");
-	gchar *before = shown_header();
+	gchar *before = shown_header_narrow();
 	gchar *line = g_strdup_printf("flis_editat %" G_GINT64_FORMAT, step_id("arith.offset"));
 	DO(line);
 	wait_for_edit();
@@ -402,7 +415,7 @@ static void header_with_an_insertion_point(const char *layers, const char *work,
 	g_free(line);
 	if (open)
 		return;
-	gchar *after = shown_header();
+	gchar *after = shown_header_narrow();
 	cr_expect_str_eq(after, before, "after \"%s\" the header is\n%s-- before it was\n%s", end, after, before);
 	g_free(before);
 	g_free(after);
@@ -435,19 +448,6 @@ static const struct { const char *name, *open, *select; } images_edited[] = {
 	{ "upper layer", "load mono.fit; flis_promote -name=A; flis_addlayer rgb.fit -name=B", "flis_active_layer B" },
 	{ "plain image", "load rgb.fit", NULL },
 };
-
-/* with single spaces, as a number is written with or without a point, and without the time when the text was made */
-static gchar *shown_header_narrow(void) {
-	gchar *h = shown_header(), *to = h;
-	for (const gchar *from = h; *from; from++)
-		if (*from != ' ' || from[1] != ' ')
-			*to++ = *from;
-	*to = '\0';
-	char *date = strstr(h, "\nDATE "), *next = date ? strchr(date + 1, '\n') : NULL;
-	if (next)
-		memmove(date, next, strlen(next) + 1);
-	return h;
-}
 
 static void expect_edited(const struct header_edit *e, const char *image, const char *end, const char *when) {
 	gchar *h = shown_header_narrow();
@@ -548,3 +548,55 @@ Test(history_cards, control_plate_solution_removed_without_an_insertion_point, .
 	add_solution();
 	edit_header(&solution_removed, 0, NULL);
 }
+
+/* 8.  A layered file that is opened again shows the keywords of each layer, and with the lowest layer the HISTORY card of the file it was
+ * made from, as before it was saved: "dumpheader" has them at once, and after another layer was selected.  Which steps are named
+ * is left open, as in 5.  @layers: 0 for a plain image */
+static void set_object(const char *file, const char *object) {
+	fitsfile *f;
+	int status = 0;
+	fits_open_file(&f, file, READWRITE, &status);
+	fits_update_key(f, TSTRING, "OBJECT", (void *)object, "", &status);
+	fits_close_file(f, &status);
+	cr_assert_eq(status, 0, "setup: the keyword in %s", file);
+}
+
+static void expect_header_of(const char *object, gboolean card, const char *when) {
+	gchar *h = shown_header_narrow(), *key = g_strdup_printf("OBJECT = '%s", object);
+	const char *lines[] = { key, "FOCALLEN= 530", "XPIXSZ = 3.76", card ? "HISTORY a card from before" : key };
+	for (guint i = 0; i < G_N_ELEMENTS(lines); i++)
+		cr_expect(strstr(h, lines[i]), "%s, the header has no \"%s\":\n%s", when, lines[i], h);
+	g_free(key);
+	g_free(h);
+}
+
+static void header_after_opening(int layers) {
+	set_object("rgb.fit", "M31");
+	set_object("mono.fit", "M57");
+	DO("load rgb.fit");
+	if (layers)
+		DO("flis_promote -name=A");
+	DO("fmul 0.9");
+	expect_header_of("M31", TRUE, "setup");
+	if (layers == 2) {
+		DO("flis_addlayer mono.fit -name=B");
+		expect_header_of("M57", FALSE, "setup, upper layer");
+	}
+	DO(layers ? "save doc -flis" : "save doc");
+	DO("close");
+	DO("load doc.fit");
+	if (layers)
+		cr_assert_eq(g_slist_length(com.uniq->layers), layers, "setup: the layers");
+	/* which layer is selected after opening is not the matter here */
+	const gboolean lowest = !layers || flis_active_layer() == com.uniq->layers->data;
+	expect_header_of(lowest ? "M31" : "M57", lowest, "opened");
+	if (layers == 2) {
+		DO("flis_active_layer B");
+		expect_header_of("M57", FALSE, "upper layer selected");
+		DO("flis_active_layer A");
+		expect_header_of("M31", TRUE, "lowest layer selected again");
+	}
+}
+Test(history_cards, header_after_a_file_with_one_layer_is_opened, .init = setup, .fini = session_end, .timeout = 30) { header_after_opening(1); }
+Test(history_cards, header_after_a_file_with_two_layers_is_opened, .init = setup, .fini = session_end, .timeout = 30) { header_after_opening(2); }
+Test(history_cards, control_header_after_a_plain_file_is_opened, .init = setup, .fini = session_end, .timeout = 30) { header_after_opening(0); }
