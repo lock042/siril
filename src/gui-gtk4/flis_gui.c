@@ -7663,9 +7663,8 @@ static int canvas_apply_hook(struct generic_layer_args *args) {
 		int rotate_ret = flis_canvas_rotate_layers(-a->angle, &first, &last);
 		undo_conclude_layers(undo, want_resize ? MIN(rotate_ret, 0) : rotate_ret);
 		if (rotate_ret) {
-			/* A mid-loop failure leaves some layers already rotated —
-			 * refresh the display anyway so it doesn't show stale
-			 * pixels (the end idle skips invalidation on failure). */
+			/* The canvas may have been resized: refresh the display anyway
+			 * (the end idle skips invalidation on failure). */
 			gui_iface.flis_invalidate_composite();
 			gui_iface.flis_gui_update();
 			return 1;

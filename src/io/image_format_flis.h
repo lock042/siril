@@ -782,8 +782,8 @@ void flis_canvas_turned_position(double angle, gint old_w, gint old_h, gint new_
  *
  * Rotate the pixels and the position of all layers around the centre of the
  * canvas, whose size does not change.  The caller saves the undo entry, with
- * pixels, and holds the stack writer lock.  Returns a negative value if it
- * failed when some layers may already be rotated.
+ * pixels, and holds the stack writer lock.  All layers are calculated before the
+ * first one is changed: if it fails, nothing has changed.
  */
 int flis_canvas_rotate_layers(double angle, gint64 *first, gint64 *last);
 

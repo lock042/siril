@@ -5662,72 +5662,93 @@ int flis_canvas_rotate(double angle) {
     return 0;
 }
 
-/* One layer of flis_canvas_rotate_layers(), done with the hook of the rotation
+/* One layer of flis_canvas_rotate_layers(), before it is put in place: done with the hook of the rotation
  * of a single layer so that the history replays exactly this.  That rotation
  * is around the centre of the layer: the canvas record has the rest.  The
  * canvas gets the size @new_w x @new_h afterwards. */
-static int rotate_layer_around(flis_layer_t *lay, double angle, gint new_w, gint new_h,
-                               GString *placed, gint64 *record) {
-    int ret = 1;
-    fits *pix = calloc(1, sizeof(fits));
-    struct rotation_args *op = new_rotation_args();
-    layermask_t *lmask = lay->lmask ? layermask_clone(lay->lmask) : NULL;
-    if (!pix || !op || (lay->lmask && !lmask)) {
+struct turned_layer {
+    flis_layer_t *lay;
+    fits *pix;
+    layermask_t *lmask;
+    struct rotation_args *op;
+    gint x, y;
+};
+
+static void turned_layer_free(gpointer p) {
+    struct turned_layer *t = p;
+    layermask_free(t->lmask);
+    if (t->op)
+        free_rotation_args(t->op);
+    if (t->pix) {
+        clearfits(t->pix);
+        free(t->pix);
+    }
+    g_free(t);
+}
+
+/* NULL: there is no memory for it.  The layer is not changed yet */
+static struct turned_layer *rotate_layer_around(flis_layer_t *lay, double angle, gint new_w, gint new_h) {
+    struct turned_layer *t = g_new0(struct turned_layer, 1);
+    t->lay = lay;
+    fits *pix = t->pix = calloc(1, sizeof(fits));
+    struct rotation_args *op = t->op = new_rotation_args();
+    t->lmask = lay->lmask ? layermask_clone(lay->lmask) : NULL;
+    if (!pix || !op || (lay->lmask && !t->lmask)) {
         PRINT_ALLOC_ERR;
-        goto end;
+        goto fail;
     }
     if (copyfits(lay->fit, pix, CP_DEEPCOPY | CP_ALLOC, -1))
-        goto end;
+        goto fail;
     op->area = (rectangle){ 0, 0, (int)pix->rx, (int)pix->ry };
     op->angle = angle;
     op->interpolation = OPENCV_LANCZOS4;
     op->cropped = 0;    /* expand to the bounding box */
     op->clamp = TRUE;
-    gint x = lay->position_x, y = lay->position_y;
-    const double cx = x + pix->rx / 2.0;
-    const double cy = y + pix->ry / 2.0;
+    t->x = lay->position_x;
+    t->y = lay->position_y;
+    const double cx = t->x + pix->rx / 2.0;
+    const double cy = t->y + pix->ry / 2.0;
     struct generic_img_args args = {
         .fit = pix, .user = op, .max_threads = com.max_thread,
-        .layer_pos_x = &x, .layer_pos_y = &y, .layer_lmask = &lmask,
+        .layer_pos_x = &t->x, .layer_pos_y = &t->y, .layer_lmask = &t->lmask,
     };
     if (rotation_image_hook(&args, pix, com.max_thread))
-        goto end;
-
+        goto fail;
     flis_canvas_turned_position(angle, flis_canvas_rx(), flis_canvas_ry(), new_w, new_h,
-                                cx, cy, pix->rx, pix->ry, &x, &y);
-    nde_state pre = { .pix = pix, .pos_x = lay->position_x,
+                                cx, cy, pix->rx, pix->ry, &t->x, &t->y);
+    return t;
+fail:
+    turned_layer_free(t);
+    return NULL;
+}
+
+/* Put it in place and record it */
+static gint64 install_turned_layer(struct turned_layer *t, GString *placed) {
+    flis_layer_t *lay = t->lay;
+    nde_state pre = { .pix = t->pix, .pos_x = lay->position_x,
                       .pos_y = lay->position_y, .has_pos = TRUE };
-    fits_swap_all_except_rwlock(lay->fit, pix);
+    fits_swap_all_except_rwlock(lay->fit, t->pix);
     layermask_t *old = lay->lmask;
-    lay->lmask = lmask;
-    lmask = old;
-    lay->position_x = x;
-    lay->position_y = y;
+    lay->lmask = t->lmask;
+    t->lmask = old;
+    lay->position_x = t->x;
+    lay->position_y = t->y;
     flis_layer_touch_modified(lay);
 
-    gchar *summary = rotation_log_hook(op, SUMMARY);
+    gchar *summary = rotation_log_hook(t->op, SUMMARY);
     nde_capture_req req = {
         .op          = &op_desc_rotation,
-        .user        = op,
+        .user        = t->op,
         .summary     = summary,
         .tier        = NDE_DERIVE,
         .scope       = NDE_DERIVE,
         .target_item = lay->item_id,
         .pre         = &pre,
     };
-    *record = nde_capture(&req);
+    const gint64 record = nde_capture(&req);
     g_free(summary);
     flis_placed_add(placed, lay);
-    ret = 0;
-end:
-    layermask_free(lmask);
-    if (op)
-        free_rotation_args(op);
-    if (pix) {
-        clearfits(pix);
-        free(pix);
-    }
-    return ret;
+    return record;
 }
 
 static int rotate_all_layers(double angle, gboolean turn_canvas, gint64 *first, gint64 *last) {
@@ -5745,24 +5766,32 @@ static int rotate_all_layers(double angle, gboolean turn_canvas, gint64 *first, 
         return undo_storage_refused(_("Rotating the canvas"));
     }
     const rectangle selection = com.selection;  /* changed by the hook */
-    GString *placed = g_string_new(NULL);
-    int ret = 0;
-    for (GSList *l = com.uniq->layers; l && !ret; l = l->next) {
+    /* all of them first: one that fails must not leave the others turned */
+    GPtrArray *turned = g_ptr_array_new_with_free_func(turned_layer_free);
+    gboolean ok = TRUE;
+    for (GSList *l = com.uniq->layers; l && ok; l = l->next) {
         flis_layer_t *lay = (flis_layer_t *)l->data;
         if (!lay || !lay->fit) continue;
-        gint64 id = 0;
-        ret = rotate_layer_around(lay, angle, new_w, new_h, placed, &id);
-        if (!*first)
-            *first = id;
+        struct turned_layer *t = rotate_layer_around(lay, angle, new_w, new_h);
+        if (t)
+            g_ptr_array_add(turned, t);
+        ok = t != NULL;
     }
-    if (ret)
-        siril_log_error(_("Canvas rotate: failed to rotate layer pixels.\n"));
     com.selection = selection;
-    if (ret && !*first) {   /* nothing is changed */
+    if (!ok) {   /* nothing is changed */
+        siril_log_error(_("Canvas rotate: failed to rotate layer pixels.\n"));
+        g_ptr_array_unref(turned);
         nde_stored_withdraw(&stored);
-        g_string_free(placed, TRUE);
         return 1;
     }
+    GString *placed = g_string_new(NULL);
+    while (turned->len) {
+        const gint64 id = install_turned_layer(g_ptr_array_index(turned, 0), placed);
+        if (!*first)
+            *first = id;
+        g_ptr_array_remove_index(turned, 0);     /* the old pixels are not needed any more */
+    }
+    g_ptr_array_unref(turned);
     if (turn_canvas) {
         com.uniq->canvas_w = (guint)new_w;
         com.uniq->canvas_h = (guint)new_h;
@@ -5777,7 +5806,7 @@ static int rotate_all_layers(double angle, gboolean turn_canvas, gint64 *first, 
     if (!*first)
         *first = *last;
     gui_iface.flis_invalidate_composite();
-    return ret ? -1 : 0;
+    return 0;
 }
 
 int flis_canvas_rotate_layers(double angle, gint64 *first, gint64 *last) {
