@@ -149,10 +149,12 @@ if criterion_dep.found()
 
      test('stretch_test', stretch_exec, suite: 'science')
 
+     # its cases of the spcc command look at the job instead of running it
+     spcc_job_link_arg = platform_linux ? ['-Wl,--wrap=start_in_new_thread'] : []
      photometry_exec = executable('photometry_test',
                                   'photometry_test.c',
                                   dependencies : [siril_dep, criterion_dep],
-                                  link_args : siril_link_arg,
+                                  link_args : [siril_link_arg, spcc_job_link_arg],
                                   c_args : siril_c_flag,
                                   cpp_args : siril_cpp_flag)
 

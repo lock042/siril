@@ -19,13 +19,19 @@
  */
 
 #include <criterion/criterion.h>
+#include <glib/gstdio.h>
 #include <gsl/gsl_matrix.h>
 #include <wcslib.h>
 
 #include "algos/photometry.h"
 #include "algos/photometric_cc.h"
 #include "algos/PSF.h"
+#include "algos/spcc.h"
 #include "core/siril.h"
+#include "core/command.h"
+#include "core/command_line_processor.h"
+#include "core/processing.h"
+#include "core/siril_app_dirs.h"
 #include "io/image_format_fits.h"
 #include "io/siril_catalogues.h"
 
@@ -312,3 +318,139 @@ Test(science, spcc_stars_without_spectra) {
 	clearfits(fit);
 	free(fit);
 }
+
+#ifdef __linux__	/* start_in_new_thread() is replaced by the linker, see meson.build */
+/* The first spcc command of a session uses the entries that it names, and refuses names that the database does not have, as the second one
+ * does.  Nothing is calculated: the job of the command is looked at instead of being started.  Each case is a process of its own, so the
+ * lists of the database are not loaded at its start */
+static int started;		/* number of jobs */
+static struct photometric_cc_data job;	/* the last one; its pointers are not valid */
+
+gboolean __wrap_start_in_new_thread(ProcessingFunc func, gpointer data) {
+	struct generic_img_args *args = data;
+	started++;
+	job = *(struct photometric_cc_data *)args->user;
+	free_generic_img_args(args);
+	return TRUE;
+}
+
+static void write_database(const char *folder) {
+	static const struct { const char *name, *type, *channel; } kinds[] = { { "sensor", "MONO_SENSOR", "" }, { "red", "MONO_FILTER", "RED" },
+		{ "green", "MONO_FILTER", "GREEN" }, { "blue", "MONO_FILTER", "BLUE" }, { "oscfilter", "OSC_FILTER", "" }, { "lpf", "OSC_LPF", "" },
+		{ "white", "WB_REF", "" }, { "camera", "OSC_SENSOR", "RED" }, { "camera", "OSC_SENSOR", "GREEN" }, { "camera", "OSC_SENSOR", "BLUE" } };
+	/* one file for each letter and one for its camera; "M..." is used, so that it is not the first of its list.  Mcamera is a DSLR */
+	for (const char *letter = "AM"; *letter; letter++)
+		for (int camera = 0; camera < 2; camera++) {
+			GString *s = g_string_new("[");
+			for (int i = camera ? 7 : 0; i < (camera ? 10 : 7); i++)
+				g_string_append_printf(s, "%s{\"type\":\"%s\",\"model\":\"%c%s\",\"name\":\"%c%s\",\"manufacturer\":\"none\",\"dataSource\":\"test\","
+						"\"dataQualityMarker\":1,\"version\":1,\"is_dslr\":%s,\"channel\":\"%s\",\"wavelength\":{\"units\":\"nm\",\"value\":[300,1100]},"
+						"\"values\":{\"range\":1,\"value\":[1,1]}}", s->len > 1 ? "," : "", kinds[i].type, *letter, kinds[i].name, *letter, kinds[i].name,
+						*letter == 'M' ? "true" : "false", *kinds[i].channel ? kinds[i].channel : "ALL");
+			g_string_append_c(s, ']');
+			gchar *file = g_strdup_printf("%s/%c%d.json", folder, *letter, camera);
+			cr_assert(g_file_set_contents(file, s->str, -1, NULL));
+			g_free(file);
+			g_string_free(s, TRUE);
+		}
+}
+
+static void remove_database(const char *home, const char *folder) {
+	for (const char *letter = "AM"; *letter; letter++)
+		for (int camera = 0; camera < 2; camera++) {
+			gchar *file = g_strdup_printf("%s/%c%d.json", folder, *letter, camera);
+			g_unlink(file);
+			g_free(file);
+		}
+	g_rmdir(folder);
+	g_rmdir(home);
+}
+
+static int spcc(const char *arguments) {
+	gchar *line = g_strconcat("spcc ", arguments, NULL), **words = g_strsplit(line, " ", -1);
+	const int nb = g_strv_length(words);
+	for (int i = 0; i <= nb; i++)
+		word[i] = words[i];
+	started = 0;
+	memset(&job, 0, sizeof job);
+	const int retval = process_spcc(nb);
+	memset(word, 0, sizeof word);
+	g_strfreev(words);
+	g_free(line);
+	return retval;
+}
+
+static const char *entry(GList *list, int position) {
+	const spcc_object *o = g_list_nth_data(list, position);
+	return o ? o->name : "(none)";
+}
+
+/* The command twice: accepted with the entries "M...", or refused */
+static void spcc_twice(gboolean mono, const char *arguments, gboolean accepted) {
+	gchar *home = g_dir_make_tmp("siril-spcc-XXXXXX", NULL);
+	cr_assert(home);
+	/* before GLib looks at them: not the settings and the database of the user */
+	const char *variables[] = { "HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME" };
+	for (int i = 0; i < 4; i++)
+		g_setenv(variables[i], home, TRUE);
+	initialize_siril_directories();
+	const gchar *folder = siril_get_spcc_repo_path();
+	cr_assert(g_str_has_prefix(folder, home), "setup: the database would be the user's");
+	cr_assert_eq(g_mkdir(folder, 0755), 0);
+	write_database(folder);
+	com.headless = TRUE;
+	com.max_thread = 1;
+	com.pref.spcc.is_mono = mono;
+	for (int i = 0; i < G_N_ELEMENTS(com.pref.catalogue_paths); i++)
+		com.pref.catalogue_paths[i] = "";
+	struct wcsprm wcs = { 0 };	/* "plate solved" is all that the command wants to know */
+	fits image = { .keywords.wcslib = &wcs };
+	gfit = &image;
+	cr_assert(!com.spcc_data.mono_sensors && !com.spcc_data.osc_sensors && !com.spcc_data.wb_ref, "setup: the lists are loaded");
+
+	for (int i = 0; i < 2; i++) {
+		const char *which = i ? "second" : "first";
+		const int retval = spcc(arguments);
+		if (!accepted) {
+			cr_expect_eq(retval, CMD_ARG_ERROR, "%s command: not refused, returned %d", which, retval);
+			cr_expect_eq(started, 0, "%s command: a job was started", which);
+			continue;
+		}
+		cr_expect_eq(retval, CMD_OK, "%s command: returned %d", which, retval);
+		cr_expect_eq(started, 1, "%s command: %d jobs", which, started);
+		cr_expect_eq(job.spcc_mono_sensor, mono, "%s command: wrong kind of sensor", which);
+#define USES(list, position, name) cr_expect_str_eq(entry(com.spcc_data.list, job.position), name, "%s command: uses %s instead of %s", \
+		which, entry(com.spcc_data.list, job.position), name)
+		if (mono) {
+			USES(mono_sensors, selected_sensor_m, "Msensor");
+			USES(mono_filters[0], selected_filter_r, "Mred");
+			USES(mono_filters[1], selected_filter_g, "Mgreen");
+			USES(mono_filters[2], selected_filter_b, "Mblue");
+		} else {
+			const osc_sensor *camera = g_list_nth_data(com.spcc_data.osc_sensors, job.selected_sensor_osc);
+			cr_expect(camera && !strcmp(camera->channel[0].model, "Mcamera"), "%s command: uses %s instead of Mcamera", which,
+					camera ? camera->channel[0].model : "(none)");
+			cr_expect(job.is_dslr, "%s command: Mcamera is a DSLR", which);
+			USES(osc_filters, selected_filter_osc, "Moscfilter");
+			USES(osc_lpf, selected_filter_lpf, "Mlpf");
+		}
+		USES(wb_ref, selected_white_ref, "Mwhite");
+	}
+	if (accepted && !mono)	/* only a DSLR has a low pass filter */
+		cr_expect_eq(spcc("-oscsensor=Acamera -oscfilter=Moscfilter -osclpf=unknown -whiteref=Mwhite"), CMD_OK, "refused for a filter that is not used");
+	remove_database(home, folder);
+	gfit = NULL;
+	g_free(home);
+}
+
+#define MONO(sensor, red, white) TRUE, "-monosensor=" sensor " -rfilter=" red " -gfilter=Mgreen -bfilter=Mblue -whiteref=" white
+#define OSC(sensor, filter, lpf, white) FALSE, "-oscsensor=" sensor " -oscfilter=" filter " -osclpf=" lpf " -whiteref=" white
+Test(science, first_spcc_mono) { spcc_twice(MONO("Msensor", "Mred", "Mwhite"), TRUE); }
+Test(science, first_spcc_osc) { spcc_twice(OSC("Mcamera", "Moscfilter", "Mlpf", "Mwhite"), TRUE); }
+Test(science, first_spcc_unknown_mono_sensor) { spcc_twice(MONO("unknown", "Mred", "Mwhite"), FALSE); }
+Test(science, first_spcc_unknown_mono_filter) { spcc_twice(MONO("Msensor", "unknown", "Mwhite"), FALSE); }
+Test(science, first_spcc_unknown_osc_sensor) { spcc_twice(OSC("unknown", "Moscfilter", "Mlpf", "Mwhite"), FALSE); }
+Test(science, first_spcc_unknown_osc_filter) { spcc_twice(OSC("Mcamera", "unknown", "Mlpf", "Mwhite"), FALSE); }
+Test(science, first_spcc_unknown_lpf_of_a_dslr) { spcc_twice(OSC("Mcamera", "Moscfilter", "unknown", "Mwhite"), FALSE); }
+Test(science, first_spcc_unknown_white_reference) { spcc_twice(MONO("Msensor", "Mred", "unknown"), FALSE); }
+#endif
