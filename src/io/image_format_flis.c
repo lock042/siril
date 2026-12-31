@@ -1718,8 +1718,13 @@ static fits *load_layer_from_hdu(fitsfile *fptr, pixel_readers *readers, int hdu
     /* Read FITS keywords (exposure, WCS, etc.) into the layer's fits struct.
      * This preserves per-layer science metadata for round-tripping. */
     f->fptr = fptr;
-    read_fits_header(f);
+    const int no_header = read_fits_header(f);
     f->fptr = NULL;
+    if (no_header) {
+        clearfits(f);
+        free(f);
+        f = NULL;
+    }
 
 restore:
     status = 0;
@@ -3660,8 +3665,14 @@ static GPtrArray *read_nde_head_hdus(fitsfile *fptr, int nhdus) {
         if (!c->fit)
             continue;
         c->fit->fptr = fptr;
-        read_fits_header(c->fit);
+        const int no_header = read_fits_header(c->fit);
         c->fit->fptr = NULL;
+        if (no_header) {
+            clearfits(c->fit);
+            free(c->fit);
+            c->fit = NULL;
+            continue;
+        }
         read_orig_bitpix_key(fptr, c->fit);
     }
     return out;

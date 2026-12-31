@@ -101,7 +101,20 @@ wcsprm_t *wcs_deepcopy(wcsprm_t *wcssrc, int *status) {
 }
 
 
+/* what wcspih() reads the header with */
+#define WCSPIH_BUFFER (16384 + 2)
+
+/* Without this keyword there are no celestial coordinates */
+static gboolean has_ctype(const char *header, int nkeyrec) {
+	for (int i = 0; i < nkeyrec; i++)
+		if (!strncmp(header + 80 * i, "CTYPE", 5))
+			return TRUE;
+	return FALSE;
+}
+
 wcsprm_t *load_WCS_from_hdr(char *header, int nkeyrec) {
+	if (!has_ctype(header, nkeyrec))
+		return NULL;
 	wcsprm_t *data = NULL, *wcs = NULL;
 	int nreject, nwcs;
 	int ctrl = 0;
@@ -161,6 +174,16 @@ wcsprm_t *load_WCS_from_hdr(char *header, int nkeyrec) {
 	return wcs;
 }
 
+
+gboolean wcs_can_be_read(void) {
+	void *volatile buffer = malloc(WCSPIH_BUFFER);	/* volatile: or the compiler removes both */
+	if (!buffer) {
+		PRINT_ALLOC_ERR;
+		return FALSE;
+	}
+	free(buffer);
+	return TRUE;
+}
 
 gboolean load_WCS_from_fits(fits* fit) {
 	int status = 0;

@@ -12,7 +12,7 @@
 #define FITS_DOUBLE_BLOC_SIZE 2 * IOBUFLEN // 2 * 2880, the size of a double FITS block, used to allocate bigger chunk and avoid reallocating
 
 /****************** image_format_fits.h ******************/
-void read_fits_header(fits *fit);
+int read_fits_header(fits *fit);
 char *copy_header(fits *fit);
 
 typedef struct {

@@ -185,15 +185,17 @@ static void fits_read_history(fitsfile *fptr, GSList **history) {
 }
 
 /* reading the FITS header to get useful information
- * stored in the fit, requires an opened file descriptor */
-void read_fits_header(fits *fit) {
+ * stored in the fit, requires an opened file descriptor. Returns 1 without memory */
+int read_fits_header(fits *fit) {
 	/* use new keywords structure */
-	read_fits_keywords(fit);
+	if (read_fits_keywords(fit) || !wcs_can_be_read())
+		return 1;
 
 	/* so now, fill the wcslib structure. */
 	load_WCS_from_fits(fit);
 
 	fits_read_history(fit->fptr, &(fit->history));
+	return 0;
 }
 
 GSList *read_header_keyvals_strings(fitsfile *fptr) {
@@ -2021,7 +2023,8 @@ int read_fits_metadata(fits *fit) {
 
 	read_icc_profile_from_fits(fit); // read color management data
 
-	read_fits_header(fit);	// stores useful header data in fit
+	if (read_fits_header(fit))	// stores useful header data in fit
+		return 1;
 	fit->header = copy_header(fit);
 
 	return 0;

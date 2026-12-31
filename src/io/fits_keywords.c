@@ -1243,6 +1243,8 @@ int read_fits_keywords(fits *fit) {
 	// Initialize keywords and get hash table
 	GHashTable *keys_hash;
 	KeywordInfo *keys = initialize_keywords(fit, &keys_hash);
+	if (!keys)
+		return 1;
 	int status = 0;
 	int key_number = 1;
 	GString *unknown_keys = g_string_new(NULL);

@@ -235,6 +235,12 @@ static int find_linear_coeff_ushort(fits *target_fit, fits *reference_fit, doubl
 		ssize_t j = 0;
 		double *x = malloc(ref_size * sizeof(double));
 		double *y = malloc(ref_size * sizeof(double));
+		if (!x || !y) {
+			PRINT_ALLOC_ERR;
+			free(x);
+			free(y);
+			return -1;
+		}
 		for (size_t i = 0; i < ref_size; i++) {
 			if (inInterval(reference_fit->pdata[channel][i], low, high) && (reference_fit->pdata[channel][i] != 0)) {
 				if (target_fit->type == DATA_FLOAT && (target_fit->fpdata[channel][i] != 0)) {
@@ -285,6 +291,12 @@ static int find_linear_coeff_float(fits *target_fit, fits *reference_fit, double
 		ssize_t j = 0;
 		double *x = malloc(ref_size * sizeof(double));
 		double *y = malloc(ref_size * sizeof(double));
+		if (!x || !y) {
+			PRINT_ALLOC_ERR;
+			free(x);
+			free(y);
+			return -1;
+		}
 		for (size_t i = 0; i < ref_size; i++) {
 			if (inInterval(reference_fit->fpdata[channel][i], low, high) && (reference_fit->fpdata[channel][i] != 0)) {
 				if (target_fit->type == DATA_FLOAT && (target_fit->fpdata[channel][i] != 0)) {

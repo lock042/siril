@@ -348,7 +348,8 @@ static int fitseq_read_frame_internal(fitseq *fitseq, int index, fits *dest, gbo
 		siril_log_warning(_("Warning: bitpix of image %d in FITS sequence is different from the first image, trying to read it anyway\n"), index + 1);
 	}
 
-	read_fits_header(dest);	// stores useful header data in fit
+	if (read_fits_header(dest))	// stores useful header data in fit
+		return -1;
 	dest->header = copy_header(dest); // for display
 
 	if (read_fits_with_convert(dest, fitseq->filename, force_float)) {

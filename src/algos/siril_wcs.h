@@ -42,6 +42,9 @@ void reset_wcsdata(fits *fit);
 void free_wcs(fits *fit);
 wcsprm_t *wcs_deepcopy(wcsprm_t *wcssrc, int *status);
 wcsprm_t *load_WCS_from_hdr(char *header, int nkeyrec);
+/* wcspih() of wcslib, which reads the solution, ends in a crash if there is no memory for
+ * its buffer: FALSE if there is none */
+gboolean wcs_can_be_read(void);
 gboolean load_WCS_from_fits(fits* fit);
 // this one directly uses the WCSLIB struct
 void pix2wcs2(wcsprm_t *wcslib, double x, double y, double *r, double *d);
