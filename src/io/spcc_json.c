@@ -39,6 +39,12 @@ void osc_sensor_free(osc_sensor *data, gboolean free_struct);
 spcc_object* spcc_object_copy(spcc_object *data);
 gboolean spcc_metadata_loaded = FALSE;
 
+/* The lists are read by the first thread that needs them, the others wait.
+ * They are filled here, and are in com.spcc_data when they are complete and
+ * sorted; nothing changes them after that. */
+static GMutex lists_mutex;
+static struct spcc_data_store new_lists;
+
 static int load_spcc_object_from_file(const gchar *jsonFilePath, spcc_object *data, int index, gboolean from_osc_sensor) {
 	if (!jsonFilePath)
 		return FALSE;
@@ -321,7 +327,7 @@ static gboolean processJsonFile(const char *file_path) {
 			// Place the data into the correct list based on its type
 			switch (data->type) {
 				case MONO_SENSORS:
-					com.spcc_data.mono_sensors = g_list_append(com.spcc_data.mono_sensors, data);
+					new_lists.mono_sensors = g_list_append(new_lists.mono_sensors, data);
 					break;
 
 				case OSC_SENSORS:
@@ -333,7 +339,7 @@ static gboolean processJsonFile(const char *file_path) {
 				for (int chan = RLAYER; chan <= BLAYER; chan++) {
 					if ((int)data->channel & (1 << chan)) {
 						if (!added) {
-							com.spcc_data.mono_filters[chan] = g_list_append(com.spcc_data.mono_filters[chan], data);
+							new_lists.mono_filters[chan] = g_list_append(new_lists.mono_filters[chan], data);
 							added = TRUE;
 						} else {
 							// If a spcc object has already been added to one channel and needs adding
@@ -341,7 +347,7 @@ static gboolean processJsonFile(const char *file_path) {
 							// the objects
 							spcc_object *copy = spcc_object_copy(data);
 							if (copy) {
-								com.spcc_data.mono_filters[chan] = g_list_append(com.spcc_data.mono_filters[chan], copy);
+								new_lists.mono_filters[chan] = g_list_append(new_lists.mono_filters[chan], copy);
 							} else {
 								siril_log_debug("Error copying SPCC object for channel duplication\n");
 							}
@@ -354,15 +360,15 @@ static gboolean processJsonFile(const char *file_path) {
 				break;
 
 				case OSC_FILTERS:
-					com.spcc_data.osc_filters = g_list_append(com.spcc_data.osc_filters, data);
+					new_lists.osc_filters = g_list_append(new_lists.osc_filters, data);
 					break;
 
 				case OSC_LPFS:
-					com.spcc_data.osc_lpf = g_list_append(com.spcc_data.osc_lpf, data);
+					new_lists.osc_lpf = g_list_append(new_lists.osc_lpf, data);
 					break;
 
 				case WB_REFS:
-					com.spcc_data.wb_ref = g_list_append(com.spcc_data.wb_ref, data);
+					new_lists.wb_ref = g_list_append(new_lists.wb_ref, data);
 					break;
 
 				default:
@@ -380,7 +386,7 @@ static gboolean processJsonFile(const char *file_path) {
 					#ifdef JSON_DEBUG
 					siril_log_debug("Read JSON object: %s\n", osc->channel[0].model);
 					#endif
-					com.spcc_data.osc_sensors = g_list_append(com.spcc_data.osc_sensors, osc);
+					new_lists.osc_sensors = g_list_append(new_lists.osc_sensors, osc);
 					yyjson_doc_free(doc);
 					return TRUE;
 				} else {
@@ -818,43 +824,52 @@ static void debug_null_list_entries(GList **list) {
 	}
 }
 
-void load_all_spcc_metadata() {
-	// Ensure any previous content in the lists is removed and freed properly
-	g_list_free_full(com.spcc_data.wb_ref, (GDestroyNotify) spcc_object_destroy);
-	com.spcc_data.wb_ref = NULL;
-	g_list_free_full(com.spcc_data.osc_lpf, (GDestroyNotify)spcc_object_destroy);
-	com.spcc_data.osc_lpf = NULL;
-	g_list_free_full(com.spcc_data.osc_filters, (GDestroyNotify)spcc_object_destroy);
-	com.spcc_data.osc_filters = NULL;
-	g_list_free_full(com.spcc_data.mono_sensors, (GDestroyNotify)spcc_object_destroy);
-	com.spcc_data.mono_sensors = NULL;
-	g_list_free_full(com.spcc_data.osc_sensors, (GDestroyNotify)osc_sensor_destroy);
-	com.spcc_data.osc_sensors = NULL;
-	for (int i = 0 ; i < 3 ; i++) {
-		g_list_free_full(com.spcc_data.mono_filters[i], (GDestroyNotify)spcc_object_destroy);
-		com.spcc_data.mono_filters[i] = NULL;
-	}
+static void free_spcc_lists(struct spcc_data_store *lists) {
+	g_list_free_full(lists->wb_ref, (GDestroyNotify)spcc_object_destroy);
+	g_list_free_full(lists->osc_lpf, (GDestroyNotify)spcc_object_destroy);
+	g_list_free_full(lists->osc_filters, (GDestroyNotify)spcc_object_destroy);
+	g_list_free_full(lists->mono_sensors, (GDestroyNotify)spcc_object_destroy);
+	g_list_free_full(lists->osc_sensors, (GDestroyNotify)osc_sensor_destroy);
+	for (int i = 0 ; i < 3 ; i++)
+		g_list_free_full(lists->mono_filters[i], (GDestroyNotify)spcc_object_destroy);
+}
 
+static void load_lists() {
+	memset(&new_lists, 0, sizeof(new_lists));
 	const gchar *path = siril_get_spcc_repo_path();
 	processDirectory(path);
 	siril_log_debug("SPCC JSON metadata loaded\n");
 
-	debug_null_list_entries(&com.spcc_data.wb_ref);
-	debug_null_list_entries(&com.spcc_data.osc_lpf);
-	debug_null_list_entries(&com.spcc_data.osc_filters);
-	debug_null_list_entries(&com.spcc_data.mono_sensors);
+	debug_null_list_entries(&new_lists.wb_ref);
+	debug_null_list_entries(&new_lists.osc_lpf);
+	debug_null_list_entries(&new_lists.osc_filters);
+	debug_null_list_entries(&new_lists.mono_sensors);
 
-	com.spcc_data.wb_ref = g_list_sort(com.spcc_data.wb_ref, compare_spcc_object_names);
-	com.spcc_data.osc_sensors = g_list_sort(com.spcc_data.osc_sensors, compare_osc_object_models);
-	com.spcc_data.osc_lpf = g_list_sort(com.spcc_data.osc_lpf, compare_spcc_object_names);
-	com.spcc_data.osc_filters = g_list_sort(com.spcc_data.osc_filters, compare_spcc_object_names);
-	com.spcc_data.mono_sensors = g_list_sort(com.spcc_data.mono_sensors, compare_spcc_object_names);
+	new_lists.wb_ref = g_list_sort(new_lists.wb_ref, compare_spcc_object_names);
+	new_lists.osc_sensors = g_list_sort(new_lists.osc_sensors, compare_osc_object_models);
+	new_lists.osc_lpf = g_list_sort(new_lists.osc_lpf, compare_spcc_object_names);
+	new_lists.osc_filters = g_list_sort(new_lists.osc_filters, compare_spcc_object_names);
+	new_lists.mono_sensors = g_list_sort(new_lists.mono_sensors, compare_spcc_object_names);
 	for (int i = 0 ; i < 3 ; i++)
-		com.spcc_data.mono_filters[i] = g_list_sort(com.spcc_data.mono_filters[i], compare_spcc_object_names);
+		new_lists.mono_filters[i] = g_list_sort(new_lists.mono_filters[i], compare_spcc_object_names);
+
+	struct spcc_data_store previous = com.spcc_data;
+	com.spcc_data = new_lists;
+	free_spcc_lists(&previous);
 	spcc_metadata_loaded = TRUE;
 }
 
+/* Reads the lists again: only while nothing else uses them */
+void load_all_spcc_metadata() {
+	g_mutex_lock(&lists_mutex);
+	load_lists();
+	g_mutex_unlock(&lists_mutex);
+}
+
+/* Can be called by each thread; the lists are complete on return */
 void load_spcc_metadata_if_needed() {
+	g_mutex_lock(&lists_mutex);
 	if (!spcc_metadata_loaded)
-		load_all_spcc_metadata();
+		load_lists();
+	g_mutex_unlock(&lists_mutex);
 }
