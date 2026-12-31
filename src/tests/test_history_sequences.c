@@ -1729,3 +1729,25 @@ MOVED_MASK(moved_layer_mask_moved_back_by_a_script_file, "!flis_movemask B @1")
 MOVED_MASK(moved_layer_mask_replaced_by_a_script_file, "!flis_setmask B mono2.fit -bitpix=32")
 MOVED_MASK(control_moved_layer_mask_cleared_by_hand, "flis_clearmask B")
 MOVED_MASK(control_moved_layer_mask_other_step_of_a_script_file, "!flis_setopacity B 0.5; !flis_setopacity B 1")
+
+/* 4.  A step of a merged layer that is deleted takes its effect on the plate solution of this layer with it */
+static void solution_after(const char *lines, const char *as) {
+	write_with_row_order("solved.fit", "TOP-DOWN", TRUE);
+	run(as);
+	struct seen wanted = look_solved();
+	DO("close");
+	run(lines);
+	struct seen is = look_solved();
+	compare(&is, &wanted, TRUE, "deleted");
+	forget(&is);
+	forget(&wanted);
+}
+Test(history_sequences, solution_of_a_merged_layer_mirror_deleted) {
+	solution_after(SOLVED_MERGED "mirrory; gauss 0.7; flis_hist_delete #geometry.mirrory", SOLVED_MERGED "gauss 0.7");
+}
+Test(history_sequences, control_solution_of_a_layer_mirror_deleted) {
+	solution_after("load solved.fit; flis_promote -name=A; mirrory; gauss 0.7; flis_hist_delete #geometry.mirrory", "load solved.fit; flis_promote -name=A; gauss 0.7");
+}
+Test(history_sequences, control_solution_of_a_merged_layer_other_step_deleted) {
+	solution_after(SOLVED_MERGED "mirrory; gauss 0.7; flis_hist_delete #filters.gauss", SOLVED_MERGED "mirrory");
+}
