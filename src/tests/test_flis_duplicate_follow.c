@@ -195,6 +195,48 @@ Test(flis_duplicate_follow, rotation_undone) {
 	undo_gives("rotatepi; rotate 90", "", "rotatepi");
 }
 
+/* All undone and all done again, the own steps of the duplicate too; written after the fix */
+static void all_undone_and_redone(const char *steps, const char *after) {
+	make(steps, after);
+	struct seen with = look();
+	const double pixel = flis_layer_get_by_id(copy)->fit->keywords.pixel_size_x;
+	const int n = g_list_length(com.uniq->undo_stack);
+	for (int i = 0; i < n; i++) {
+		cr_assert_eq(undo_display_data(UNDO), 0);
+		replay_agrees("undone");
+	}
+	for (int i = 0; i < n; i++) {
+		cr_assert_eq(undo_display_data(REDO), 0);
+		replay_agrees("redone");
+	}
+	struct seen is = look();
+	expect_same(&is, &with, "all redone");
+	cr_expect_float_eq(flis_layer_get_by_id(copy)->fit->keywords.pixel_size_x, pixel, 1e-6);
+	cr_expect_eq(nde_duplicate_linked_to(copy), source, "it is separate");
+}
+Test(flis_duplicate_follow, all_undone_a_move_and_a_binning) {
+	all_undone_and_redone("fmul 0.8; flis_setposition $S 4 7", "binxy 2");
+}
+Test(flis_duplicate_follow, all_undone_a_canvas_step_after_the_duplication) {
+	all_undone_and_redone("crop 1 1 20 18", "flis_canvas_rotate 90; rotate 7");
+}
+Test(flis_duplicate_follow, all_undone_a_resampling) {
+	all_undone_and_redone("binxy 2; resample -width=30", "");
+}
+Test(flis_duplicate_follow, all_undone_a_mask_that_became_a_layer_mask) {
+	all_undone_and_redone("mask_from_channel -channel=0; mask_from_lum -layermask=$S", "");
+}
+/* it is separated on the way: what it had then cannot be done again */
+Test(flis_duplicate_follow, own_steps_of_a_separated_duplicate) {
+	make("flis_setmask $S m.fit; flis_canvas_rotate 90 -layers", "asinh 3");
+	while (com.uniq->undo_stack)
+		cr_assert_eq(undo_display_data(UNDO), 0);
+	cr_expect_eq(nde_duplicate_linked_to(copy), 0);
+	while (com.uniq->redo_stack)
+		cr_assert_eq(undo_display_data(REDO), 0);
+	replay_agrees("redone");
+}
+
 /* ---- masks --------------------------------------------------------------- */
 
 Test(flis_duplicate_follow, layer_mask_with_own_steps) {
