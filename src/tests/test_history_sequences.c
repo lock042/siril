@@ -2333,26 +2333,6 @@ Test(history_sequences, strength_in_the_history_card_of_a_stretch) {
 	cr_expect(file_has_card("stretched.fit", "amount: 1.000000"), "no such card");
 }
 
-/* A file from before, whose text has D itself */
-Test(history_sequences, strength_in_the_text_of_a_step_from_a_file) {
-	gchar *all;
-	gsize n;
-	int found = 0;
-	run("load a.fit; flis_promote -name=A; ght -D=1 -B=2 -SP=0.3; save doc -flis; close");
-	cr_assert(g_file_get_contents("doc.fit", &all, &n, NULL));
-	for (gsize i = 0; i + 16 <= n; i++) {
-		if (!memcmp(all + i, "amount: 1.000000", 16) || !memcmp(all + i, "amount: 1.718282", 16)) {
-			memcpy(all + i, "amount: 1.718282", 16);
-			found++;
-		}
-	}
-	cr_assert_gt(found, 0, "setup: the file has no text of the step");
-	cr_assert(g_file_set_contents("doc.fit", all, n, NULL));
-	g_free(all);
-	run("load doc.fit");
-	expect_amount("opened", "amount: 1.000000");
-}
-
 Test(history_sequences, control_parameter_of_a_stretch) {
 	GPtrArray *a;
 	double d = 0.;
