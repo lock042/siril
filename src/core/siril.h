@@ -1040,8 +1040,8 @@ struct historic_struct {
 	gint64 nde_script_step;
 	/* Of a redo entry: the script undid it itself during that step, so that the
 	 * history does not have it */
-	gboolean moved_copies;	/* redo entry: linked duplicates went with their source */
 	gboolean undone_by_script;
+	gboolean moved_copies;	/* redo entry: linked duplicates went with their source */
 
 	/* HISTORY cards of what a script undid in its open step (nde_script_step_swap_cards()) */
 	gchar *step_cards;
