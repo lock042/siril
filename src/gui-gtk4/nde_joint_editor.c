@@ -331,6 +331,9 @@ typedef struct {
 	struct nde_joint_register_data *reg;   /* owned typed params */
 	GtkWidget *method_dd, *tx_dd, *interp_dd, *ref_dd, *clamp_toggle;
 	GArray    *ref_ids;                    /* parallel to ref_dd items */
+	/* What is selected before any change.  The recorded value may be none of
+	 * the list, and is kept unless another one is chosen. */
+	guint      method_shown, tx_shown, interp_shown;
 	GtkWidget *window;
 } register_editor;
 
@@ -345,14 +348,13 @@ static void register_editor_free(gpointer p) {
 	g_free(ed);
 }
 
-/* Index of @value in @values.  If the record carries something the dropdown does
- * not list (a blob from a newer build, or a hand-edited one), nothing is
- * selected, and the value is kept unless another one is chosen. */
+/* Index of @value in @values, or that of the first if it is none of them (a
+ * record from a newer build, or one edited by hand). */
 static guint index_of_int(const gint *values, guint n, gint value) {
 	for (guint i = 0; i < n; i++)
 		if (values[i] == value)
 			return i;
-	return GTK_INVALID_LIST_POSITION;
+	return 0;
 }
 
 static void on_register_cancel(GtkButton *btn, gpointer user) {
@@ -377,6 +379,7 @@ static void on_register_method_changed(GObject *obj, GParamSpec *pspec,
 			gtk_drop_down_set_selected(GTK_DROP_DOWN(ed->tx_dd), i);
 			break;
 		}
+	ed->tx_shown = GTK_INVALID_LIST_POSITION;   /* the recorded one was for another method */
 }
 
 /* Apply = amend with the record's own params, settings replaced and nothing
@@ -391,13 +394,13 @@ static void on_register_apply(GtkButton *btn, gpointer user) {
 		return;
 
 	guint i = gtk_drop_down_get_selected(GTK_DROP_DOWN(ed->method_dd));
-	gint method = i < G_N_ELEMENTS(REG_METHOD_VALUES)
+	gint method = i != ed->method_shown
 	            ? (gint)REG_METHOD_VALUES[i] : ed->reg->method;
 	i = gtk_drop_down_get_selected(GTK_DROP_DOWN(ed->tx_dd));
-	gint tx = i < G_N_ELEMENTS(REG_TX_VALUES)
+	gint tx = i != ed->tx_shown
 	        ? (gint)REG_TX_VALUES[i] : ed->reg->tx_type;
 	i = gtk_drop_down_get_selected(GTK_DROP_DOWN(ed->interp_dd));
-	gint interp = i < G_N_ELEMENTS(REG_INTERP_VALUES)
+	gint interp = i != ed->interp_shown
 	            ? (gint)REG_INTERP_VALUES[i] : ed->reg->interpolation;
 	gboolean clamp = siril_toggle_get_active(ed->clamp_toggle);
 	i = gtk_drop_down_get_selected(GTK_DROP_DOWN(ed->ref_dd));
@@ -550,6 +553,9 @@ gboolean nde_register_open_amend(gint64 record_id) {
 	siril_toggle_set_active(ed->clamp_toggle, reg->clamp);
 	gtk_box_append(GTK_BOX(box), ed->clamp_toggle);
 
+	ed->method_shown = gtk_drop_down_get_selected(GTK_DROP_DOWN(ed->method_dd));
+	ed->tx_shown = gtk_drop_down_get_selected(GTK_DROP_DOWN(ed->tx_dd));
+	ed->interp_shown = gtk_drop_down_get_selected(GTK_DROP_DOWN(ed->interp_dd));
 	g_signal_connect(ed->method_dd, "notify::selected",
 	                 G_CALLBACK(on_register_method_changed), ed);
 

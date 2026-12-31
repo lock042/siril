@@ -91,6 +91,7 @@ static GtkWidget *bkg_amend_note = NULL;
  * through nde_amend_preview_end; the recorded samples= key is preserved via
  * the deserialize → overwrite → reserialize round trip. */
 static gboolean bkg_amend_mode = FALSE;
+static guint ag_downsample_shown;	/* in amend mode, before any change */
 
 static void bkg_sync_method(void);
 
@@ -533,11 +534,11 @@ static void bkg_prefill_from_amend(void) {
 		nde_editor_set_value(ag_protect_amount_spin, ag->protect_amount);
 		siril_toggle_set_active(GTK_WIDGET(ag_simplified_check), ag->simplified);
 		nde_editor_set_value(ag_degree_spin, ag->degree);
-		guint sel = GTK_INVALID_LIST_POSITION;	/* another value, see the Apply */
 		for (guint i = 0; i < G_N_ELEMENTS(ag_downsample_values); i++)
 			if (ag_downsample_values[i] == ag->downsample)
-				sel = i;
-		gtk_drop_down_set_selected(ag_downsample_combo, sel);
+				gtk_drop_down_set_selected(ag_downsample_combo, i);
+		/* the recorded value may be none of these */
+		ag_downsample_shown = gtk_drop_down_get_selected(ag_downsample_combo);
 	} else {
 		gtk_drop_down_set_selected(bkg_interp_combo, p->interpolation_method);
 		gtk_notebook_set_current_page(bkg_notebook, p->interpolation_method);
@@ -641,7 +642,7 @@ void on_background_ok_button_clicked(GtkButton *button, gpointer user_data) {
 		if (applied->method == BACKGROUND_METHOD_AUTO) {
 			const int downsample = applied->autograd.downsample;
 			fill_autograd_from_ui(&applied->autograd);
-			if (gtk_drop_down_get_selected(ag_downsample_combo) == GTK_INVALID_LIST_POSITION)
+			if (gtk_drop_down_get_selected(ag_downsample_combo) == ag_downsample_shown)
 				applied->autograd.downsample = downsample;
 		} else {
 			applied->interpolation_method = get_interpolation_method();
