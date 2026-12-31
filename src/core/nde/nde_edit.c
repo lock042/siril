@@ -30,6 +30,7 @@
 
 #include <math.h>
 
+#include "algos/siril_wcs.h"
 #include "algos/statistics.h"
 #include "core/fits_region.h"
 #include "core/gui_iface.h"
@@ -1752,7 +1753,9 @@ gboolean nde_composite_undo_execute(gint64 record_id, gchar **err) {
 			*err = g_strdup_printf(_("'%s' could not be rebuilt"),
 			                       in->name ? in->name : _("a consumed layer"));
 		if (header) {
-			/* a replay gives only a few of the keywords */
+			/* a replay gives only a few of the keywords, and an older solution
+			 * if the layer was solved again before the merge */
+			free_wcs(back_as[i]->pix);
 			nde_commit_restore_metadata(in->item_id, back_as[i]->pix, header);
 			clearfits(header);
 			free(header);
