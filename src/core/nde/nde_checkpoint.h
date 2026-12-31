@@ -138,6 +138,8 @@ nde_state *nde_checkpoint_baseline_get(gint item_id);
  *  frees, or NULL if there is none. */
 gboolean nde_checkpoint_header_store(const fits *fit, gint item_id);
 gboolean nde_checkpoint_header_get(gint item_id, fits **out);
+/** Such a copy of the header of @fit; NULL without memory. */
+fits *nde_checkpoint_header_copy(const fits *fit);
 
 /** TRUE when a baseline is recorded for @item_id. */
 gboolean nde_checkpoint_baseline_exists(gint item_id);

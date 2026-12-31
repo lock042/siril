@@ -30,6 +30,7 @@
 
 #include <math.h>
 
+#include "algos/siril_wcs.h"
 #include "algos/statistics.h"
 #include "core/fits_region.h"
 #include "core/gui_iface.h"
@@ -553,6 +554,29 @@ static void apv_swap_into_target(fits *target, fits *incoming) {
 	gui_iface.redraw_image(REDRAW_ALL);
 }
 
+/* Give @state, an earlier one of the item @item_id, the header of the image: that of
+ * @target or, if this is NULL, the one kept for a layer that a merge consumed.  The plate
+ * solution is not for @state if it @moves later.  FALSE if there is no memory. */
+static gboolean keep_header(const fits *target, gint item_id, gboolean moves, fits *state) {
+	fits *header = NULL;
+	if (!target) {
+		if (!nde_checkpoint_header_get(item_id, &header))
+			return FALSE;
+	} else if (!(header = nde_checkpoint_header_copy(target))) {
+		return FALSE;
+	}
+	if (header) {
+		if (moves) {
+			free_wcs(header);
+			reset_wcsdata(header);
+		}
+		nde_commit_restore_metadata(item_id, state, header);
+		nde_fits_free(header);
+	}
+	update_fits_header(state);
+	return TRUE;
+}
+
 static void apv_clear_state_locked(void) {
 	apv.active = FALSE;
 	apv.installed = FALSE;
@@ -854,6 +878,11 @@ static gboolean apv_begin_execute(gint64 record_id, gboolean insert, gchar **err
 	fits *pre_k = (!start && *err) ? NULL :
 			nde_state_release(nde_replay_apply_records(start, chain, start_idx,
 			                                           (guint)e, err));
+	gboolean moves = FALSE;
+	for (guint i = e; i < chain->records->len && !moves; i++) {
+		const nde_record *rec = g_ptr_array_index(chain->records, i);
+		moves = nde_record_is_geometry_of(rec, item_id) || nde_record_is_script_geometry(rec);
+	}
 	nde_chain_free(chain);
 	if (!pre_k) {
 		if (!*err)
@@ -866,6 +895,13 @@ static gboolean apv_begin_execute(gint64 record_id, gboolean insert, gchar **err
 	fits *target = borrow ? gfit : nde_edit_target_fits(item_id);
 	if (!target) {
 		*err = g_strdup(_("the record's target layer no longer exists"));
+		nde_fits_free(pre_k);
+		goto fail_free;
+	}
+
+	/* A replayed state has only the keywords that the steps change */
+	if (!keep_header(borrow ? NULL : target, item_id, moves, pre_k)) {
+		*err = g_strdup(_("out of memory"));
 		nde_fits_free(pre_k);
 		goto fail_free;
 	}

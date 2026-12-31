@@ -984,7 +984,7 @@ gint64 nde_checkpoint_bytes(void) {
 /* Drop / purge                                                            */
 /* ======================================================================= */
 
-static fits *header_copy(const fits *fit) {
+fits *nde_checkpoint_header_copy(const fits *fit) {
 	fits *header = calloc(1, sizeof(fits));
 	if (!header || copyfits((fits *)fit, header, CP_FORMAT | CP_METADATA_HEAP, -1)) {
 		PRINT_ALLOC_ERR;
@@ -995,7 +995,7 @@ static fits *header_copy(const fits *fit) {
 }
 
 gboolean nde_checkpoint_header_store(const fits *fit, gint item_id) {
-	fits *header = header_copy(fit), *old = NULL;
+	fits *header = nde_checkpoint_header_copy(fit), *old = NULL;
 	if (!header)
 		return FALSE;
 	gpointer key;
@@ -1016,7 +1016,7 @@ gboolean nde_checkpoint_header_get(gint item_id, fits **out) {
 	g_mutex_lock(&cp_mutex);
 	struct nde_checkpoints *t = tables_locked();
 	const fits *header = t ? g_hash_table_lookup(t->headers, GINT_TO_POINTER(item_id)) : NULL;
-	*out = header ? header_copy(header) : NULL;
+	*out = header ? nde_checkpoint_header_copy(header) : NULL;
 	const gboolean ok = *out || !header;
 	g_mutex_unlock(&cp_mutex);
 	return ok;
