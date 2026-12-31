@@ -93,6 +93,7 @@ siril-1.5.0
 * Fixed undo of a script that resizes a layer not bringing back its layer mask, and undo of a layer match before such a script leaving the layer at another place
 * Fixed deleting a step of a Python script that turned, cropped or resized a layer leaving the layer at another place
 * Fixed a layer losing its layer mask when steps are inserted before a merge that has made it
+* Registering layers that are aligned already changes nothing now: they are not resampled, and there is no undo step and no lost redo
 * Fixed linked duplicates losing their layer mask or staying at the wrong place when a step from before the duplication is undone or done again. One that cannot follow its source becomes separate, with a message
 * Fixed Python scripts that save an undo state and then change nothing, or are refused, leaving an undo step and losing the redo list, and later work that could no longer be done again after this step was undone
 * Fixed undo of a Python script that makes a mask and then changes the image bringing back only the mask

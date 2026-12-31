@@ -6800,7 +6800,7 @@ static int op_register_layers_hook(struct generic_layer_args *args) {
 	                              p->interp, p->clamp, p->method_id);
 	undo_conclude_layers(undo, rv);
 	if (owned) g_slist_free(targets);
-	return rv;
+	return rv == FLIS_REG_ALIGNED ? 0 : rv;
 }
 
 static const opencv_interpolation REGISTER_INTERP_VALUES[] = {

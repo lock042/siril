@@ -365,6 +365,19 @@ static gboolean layer_inside_canvas(gint x, gint y, gint rx, gint ry) {
 	       && y + ry <= (gint)com.uniq->canvas_h;
 }
 
+/* Is @lay where its transform @H would put it, to a hundredth of a pixel? */
+static gboolean is_in_place(const flis_layer_t *lay, Homography *H, const flis_layer_t *ref, Homography *Href) {
+	for (int corner = 0; corner < 4; corner++) {
+		const double x = corner & 1 ? lay->fit->rx - 1. : 0., y = corner & 2 ? lay->fit->ry - 1. : 0.;
+		double to_x = x, to_y = y;
+		cvTransfPoint(&to_x, &to_y, *H, *Href, 1.);
+		if (!(fabs(to_x - x - (lay->position_x - ref->position_x)) < 0.01 &&
+		      fabs(to_y - y - (lay->position_y - ref->position_y)) < 0.01))
+			return FALSE;
+	}
+	return TRUE;
+}
+
 static int register_layers(flis_layer_t *ref_lay, gboolean ref_required,
                            GSList *target_layers, registration_function method,
                            selection_type sel_req, transformation_type tx_type,
@@ -652,6 +665,24 @@ static int register_layers(flis_layer_t *ref_lay, gboolean ref_required,
 		siril_log_warning(_("flis_register_layers: could not align %s — "
 		                    "left untouched, in place\n"), unaligned->str);
 		g_string_free(unaligned, TRUE);
+	}
+
+	/* Another resampling would only take sharpness from them */
+	gboolean aligned = !nde_replaying;
+	for (int k = 0; k < n_parts && aligned; k++)
+		aligned = out_of_slot[parts[k].seq_idx] < 0 ||
+				((has_wcs(parts[k].lay->fit) || !has_wcs(ref_used->fit)) &&
+				 is_in_place(parts[k].lay, &seq->regparam[0][parts[k].seq_idx].H,
+				             ref_used, &seq->regparam[0][seq->reference_image].H));
+	if (aligned) {
+		siril_log_message(_("Register layers: the layers are aligned already, nothing was changed\n"));
+		g_free(out_of_slot);
+		nde_stored_withdraw(&stored);
+		free(regargs.regparam); regargs.regparam = NULL;
+		free_sequence(seq, TRUE);
+		g_free(parts);
+		if (reserved) unreserve_thread();
+		return FLIS_REG_ALIGNED;
 	}
 
 	/* Apply transforms — resamples layer pixel data + records bounding-box

@@ -19404,6 +19404,8 @@ int process_flis_register_layers(int nb) {
 			(ref, NULL, method, sel_req, tx, interp, clamp, method_id);
 	undo_conclude_layers(undo, ret);
 	flis_stack_writer_unlock();
+	if (ret == FLIS_REG_ALIGNED)
+		return CMD_OK;
 	if (ret) {
 		siril_log_error(_("flis_register_layers failed\n"));
 		return CMD_GENERIC_ERROR;

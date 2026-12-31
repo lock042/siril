@@ -70,6 +70,10 @@ gboolean flis_register_selection_ok(selection_type sel_req,
 gboolean flis_register_check_selection(selection_type sel_req, const flis_layer_t *ref,
                                        GSList *layers);
 
+/* What the two below return if the layers are aligned already: a success, but nothing
+ * was changed or recorded. */
+#define FLIS_REG_ALIGNED 2
+
 /**
  * flis_register_layers:
  * @ref_lay:        reference layer (NULL → first layer of @target_layers)
@@ -102,7 +106,7 @@ gboolean flis_register_check_selection(selection_type sel_req, const flis_layer_
  * layer's position_x / position_y, the reference stays where it is.  Captures ONE joint NDE record
  * (flis.register, nde_joint.h) spanning every participant.  Synchronous —
  * wrap in a worker thread for async dispatch.  Returns 0 on success,
- * non-zero on failure (logged).
+ * FLIS_REG_ALIGNED, or another value on failure (logged).
  */
 int flis_register_layers(flis_layer_t *ref_lay,
                          GSList       *target_layers,
