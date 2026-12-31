@@ -731,6 +731,46 @@ gboolean nde_header_differs(const nde_header *a, const nde_header *b) {
 	return matrix_differs(a->cdelt, b->cdelt, 2) || matrix_differs(a->pc, b->pc, 4);
 }
 
+void nde_snap_header(const nde_snap *s, nde_header *h) {
+	header_from(h, &s->keys, s->wcslib);
+}
+
+gboolean nde_header_same_solution(const nde_header *a, const nde_header *b) {
+	if (!a->naxis || !b->naxis)
+		return !a->naxis && !b->naxis;
+	double largest = 0.;
+	for (int i = 0; i < 4; i++)
+		largest = MAX(largest, fabs(a->pc[i] * a->cdelt[i / 2]));
+	for (int i = 0; i < 4; i++)
+		if (!(fabs(a->pc[i] * a->cdelt[i / 2] - b->pc[i] * b->cdelt[i / 2]) <= 1e-8 * largest))
+			return FALSE;
+	for (int i = 0; i < 2; i++)
+		if (!(fabs(a->crval[i] - b->crval[i]) <= 1e-9) || !(fabs(a->crpix[i] - b->crpix[i]) <= 1e-4))
+			return FALSE;
+	return TRUE;
+}
+
+fits *nde_snap_read_header(const nde_snap *s) {
+	fits *out = calloc(1, sizeof(fits));
+	if (!out)
+		return NULL;
+	out->naxis = s->nchans == 3 ? 3 : 2;
+	out->rx = out->naxes[0] = s->rx;
+	out->ry = out->naxes[1] = s->ry;
+	out->naxes[2] = s->nchans;
+	out->type = s->type;
+	int status = 0;
+	if (s->wcslib)
+		out->keywords.wcslib = wcs_deepcopy(s->wcslib, &status);
+	out->keywords.wcsdata = s->wcsdata;
+	nde_keywords_set(&s->keys, out);
+	if (status) {
+		nde_fits_free(out);
+		return NULL;
+	}
+	return out;
+}
+
 gboolean nde_snap_keywords_differ(const nde_snap *s, const fits *f) {
 	nde_header a, b;
 	header_from(&a, &s->keys, s->wcslib);

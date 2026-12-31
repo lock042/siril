@@ -89,6 +89,10 @@ int rotation_image_hook(struct generic_img_args *args, fits *fit, int nb_threads
 /* Legacy functions - still used for sequences */
 int fits_binning(fits *fit, int factor, gboolean mean);
 int crop(fits *fit, rectangle *bounds);
+/* What the operation @op_id with the parameters @user does to the place of the pixels, for
+ * reframe_wcs().  @size: an image with the size and the CFA pattern before it, which gets the
+ * size after it.  @drops: the plate solution is removed.  FALSE if it cannot be done. */
+gboolean geometry_step_transform(const char *op_id, const void *user, fits *size, Homography *H, gboolean *drops);
 void mirrorx(fits *fit, gboolean verbose);
 void mirrory(fits *fit, gboolean verbose);
 int verbose_resize_gaussian(fits *image, int toX, int toY, opencv_interpolation interpolation, gboolean clamp, gboolean update_wcs);

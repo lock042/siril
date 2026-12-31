@@ -1536,18 +1536,12 @@ static int crop_float(fits *fit, rectangle *bounds) {
 	return 0;
 }
 
-int crop(fits *fit, rectangle *bounds) {
-	gui_iface.on_geometry_changed(); // ROI is cleared on geometry-altering operations
-	gboolean tmp_mask_active = fit->mask_active;
-	set_mask_active(fit, FALSE);
-	if (bounds->w <= 0 || bounds->h <= 0 || bounds->x < 0 || bounds->y < 0) return -1;
-	if (bounds->x + bounds->w > fit->rx) return -1;
-	if (bounds->y + bounds->h > fit->ry) return -1;
+/* FALSE if @fit has no pattern */
+static gboolean round_to_cfa_pattern(const fits *fit, rectangle *bounds) {
 	int cfa = get_cfa_pattern_index_from_string(fit->keywords.bayer_pattern); // we don't need the validated value here because we just want to know if it's CFA, XTRANS or NONE
 	switch (cfa) {
 		case BAYER_FILTER_NONE:
-			apply_crop_to_gps_data(fit, bounds); // this is only for mono images
-			break;
+			return FALSE;
 		case BAYER_FILTER_RGGB: // Fallthrough intentional
 		case BAYER_FILTER_BGGR:
 		case BAYER_FILTER_GBRG:
@@ -1556,23 +1550,31 @@ int crop(fits *fit, rectangle *bounds) {
 			bounds->y &= ~1;
 			bounds->w &= ~1;
 			bounds->h &= ~1;
-			if(bounds->w < 2)
-				bounds->w = 2;
-			if (bounds->h < 2)
-				bounds->h = 2;
-			siril_log_message(_("Rounding selection to match CFA pattern\n"));
 			break;
 		default: // X-trans
 			bounds->x = round_down_to_multiple(bounds->x, 6);
 			bounds->y = round_down_to_multiple(bounds->y, 6);
 			bounds->w = round_down_to_multiple(bounds->w, 6);
 			bounds->h = round_down_to_multiple(bounds->h, 6);
-			if (bounds->w < 2)
-				bounds->w = 2;
-			if (bounds->h < 2)
-				bounds->h = 2;
-			siril_log_message(_("Rounding selection to match CFA pattern\n"));
 	}
+	if (bounds->w < 2)
+		bounds->w = 2;
+	if (bounds->h < 2)
+		bounds->h = 2;
+	return TRUE;
+}
+
+int crop(fits *fit, rectangle *bounds) {
+	gui_iface.on_geometry_changed(); // ROI is cleared on geometry-altering operations
+	gboolean tmp_mask_active = fit->mask_active;
+	set_mask_active(fit, FALSE);
+	if (bounds->w <= 0 || bounds->h <= 0 || bounds->x < 0 || bounds->y < 0) return -1;
+	if (bounds->x + bounds->w > fit->rx) return -1;
+	if (bounds->y + bounds->h > fit->ry) return -1;
+	if (get_cfa_pattern_index_from_string(fit->keywords.bayer_pattern) == BAYER_FILTER_NONE)
+		apply_crop_to_gps_data(fit, bounds); // this is only for mono images
+	else if (round_to_cfa_pattern(fit, bounds))
+		siril_log_message(_("Rounding selection to match CFA pattern\n"));
 	int orig_rx = fit->rx; // required to compute flips afterwards
 	int orig_ry = fit->ry; // required to compute flips afterwards
 	int target_rx, target_ry;
@@ -1618,6 +1620,62 @@ int crop(fits *fit, rectangle *bounds) {
 		update_fits_header(fit);
 	}
 	return 0;
+}
+
+gboolean geometry_step_transform(const char *op_id, const void *user, fits *size, Homography *H, gboolean *drops) {
+	const int rx = size->rx, ry = size->ry;
+	int new_rx = rx, new_ry = ry;
+	*drops = FALSE;
+	cvGetEye(H);
+	if (!strcmp(op_id, op_desc_mirrorx.id)) {
+		H->h11 = -1.;
+		H->h12 = ry;
+		return TRUE;
+	} else if (!strcmp(op_id, op_desc_mirrory.id)) {
+		H->h00 = -1.;
+		H->h02 = rx;
+		return TRUE;
+	} else if (!strcmp(op_id, op_desc_binning.id)) {
+		const int factor = ((const struct binning_args *)user)->factor;
+		if (factor < 1 || factor > rx || factor > ry)
+			return FALSE;
+		new_rx = rx / factor;
+		new_ry = ry / factor;
+		H->h00 = H->h11 = 1. / factor;
+		cvApplyFlips(H, factor * new_ry, new_ry);
+	} else if (!strcmp(op_id, op_desc_resample.id)) {
+		const struct resample_args *p = user;
+		new_rx = p->toX;
+		new_ry = p->toY;
+		H->h00 = 1. / ((float)rx / (float)new_rx);
+		H->h11 = 1. / ((float)ry / (float)new_ry);
+		cvApplyFlips(H, ry, new_ry);
+		*drops = !p->update_wcs;
+	} else if (!strcmp(op_id, op_desc_crop.id)) {
+		rectangle area = ((const struct crop_args *)user)->area;
+		round_to_cfa_pattern(size, &area);
+		GetMatrixReframe(size, area, 0., 1, &new_rx, &new_ry, H);
+		cvApplyFlips(H, ry, new_ry);
+	} else if (!strcmp(op_id, op_desc_rotation.id)) {
+		const struct rotation_args *p = user;
+		const rectangle all = { 0, 0, rx, ry }, area = p->whole ? all : p->area;
+		const int angle = (int)p->angle;
+		/* as in rotation_image_hook() */
+		const gboolean fast = p->angle == angle && angle % 90 == 0 && !memcmp(&area, &all, sizeof(rectangle));
+		if (fast && angle % 360 == 0)
+			return TRUE;
+		GetMatrixReframe(size, area, p->angle, fast ? 0 : p->cropped, &new_rx, &new_ry, H);
+		cvApplyFlips(H, ry, new_ry);
+		if (fast) {
+			new_rx = angle % 180 ? ry : rx;
+			new_ry = angle % 180 ? rx : ry;
+		}
+	} else {
+		return FALSE;
+	}
+	size->rx = new_rx;
+	size->ry = new_ry;
+	return new_rx > 0 && new_ry > 0;
 }
 
 gint64 crop_compute_size_hook(struct generic_seq_args *args, int nb_frames) {

@@ -793,6 +793,17 @@ nde_state *nde_checkpoint_output_get(gint64 record_id) {
 	return out;
 }
 
+fits *nde_checkpoint_start_header(gint item_id, gint64 record_id) {
+	g_mutex_lock(&cp_mutex);
+	nde_snap *s = record_id ? output_locked(record_id) : baseline_locked(item_id);
+	if (s)
+		nde_snap_ref(s);
+	g_mutex_unlock(&cp_mutex);
+	fits *header = s ? nde_snap_read_header(s) : NULL;
+	nde_snap_unref(s);
+	return header;
+}
+
 gboolean nde_checkpoint_output_exists(gint64 record_id) {
 	g_mutex_lock(&cp_mutex);
 	gboolean e = output_locked(record_id) != NULL;

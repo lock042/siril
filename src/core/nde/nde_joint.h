@@ -253,6 +253,13 @@ gboolean nde_joint_register_canvas_size(const struct nde_record *rec, gint *w, g
  *  FALSE if it registers the layers again. */
 gboolean nde_joint_register_is_as_recorded(const struct nde_record *rec, const GPtrArray *log);
 
+/** What the registration @rec of @log does to the place of the pixels of @item_id, for
+ *  reframe_wcs().  @size: its size, changed to the new one.  If the recorded transforms are
+ *  not those of @log, they are calculated with the history that the thread sees if @solve is
+ *  TRUE; if not, *@costly is set.  FALSE if there is no result. */
+gboolean nde_joint_register_transform(const struct nde_record *rec, const GPtrArray *log, gint item_id,
+                                      gboolean solve, fits *size, Homography *T, gboolean *costly);
+
 /**
  * Make @rec's output list its participant list: a joint record writes every
  * layer it read, so each one is an output (nde_history.h).

@@ -113,6 +113,7 @@ src_files = [
   'core/nde/nde_script_scope.c',
   'core/nde/nde_duplicate.c',
   'core/nde/nde_trial.c',
+  'core/nde/nde_solution.c',
   'core/nde/nde_graph.c',
   'core/nde/nde_retention.c',
   'core/nde/nde_snapstore.c',

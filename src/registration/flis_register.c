@@ -322,9 +322,7 @@ static void flis_reg_H_to_array(const Homography *H, double out[9]) {
 	out[6] = H->h20; out[7] = H->h21; out[8] = H->h22;
 }
 
-void flis_register_move_wcs(fits *fit, Homography H, int src_ry) {
-	if (!has_wcs(fit))
-		return;
+Homography flis_register_wcs_transform(Homography H, int src_ry, int out_ry) {
 	/* from the pixel centres of OpenCV, rows from the top, to the convention of
 	 * the plate solution */
 	Homography half = { 0 }, back = { 0 }, T = { 0 };
@@ -334,7 +332,14 @@ void flis_register_move_wcs(fits *fit, Homography H, int src_ry) {
 	back.h02 = back.h12 = -0.5;
 	cvMultH(H, back, &T);
 	cvMultH(half, T, &T);
-	cvApplyFlips(&T, src_ry, fit->ry);
+	cvApplyFlips(&T, src_ry, out_ry);
+	return T;
+}
+
+void flis_register_move_wcs(fits *fit, Homography H, int src_ry) {
+	if (!has_wcs(fit))
+		return;
+	Homography T = flis_register_wcs_transform(H, src_ry, fit->ry);
 	reframe_astrometry_data(fit, &T);
 }
 

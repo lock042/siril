@@ -1289,6 +1289,38 @@ gboolean nde_joint_register_apply_to_mask(const struct nde_record *rec, fits *ho
 	return TRUE;
 }
 
+gboolean nde_joint_register_transform(const struct nde_record *rec, const GPtrArray *log, gint item_id,
+                                      gboolean solve, fits *size, Homography *T, gboolean *costly) {
+	struct nde_joint_register_data *p = register_deserialize(rec->params, rec->op_version);
+	gint idx = -1;
+	for (guint k = 0; p && k < p->n; k++)
+		if (p->parts[k].item_id == item_id)
+			idx = (gint)k;
+	if (idx >= 0 && !solve && !register_geometry_unchanged(rec, p, log)) {
+		*costly = TRUE;
+		idx = -1;
+	}
+	if (idx >= 0) {
+		flis_reg_solution *sol;
+		if (solve) {
+			sol = register_solution(rec, p, NULL, item_id);
+		} else {
+			sol = g_new0(flis_reg_solution, p->n);
+			register_solutions_from_record(p, sol);
+		}
+		const flis_reg_solution *s = &sol[idx];
+		const Homography H = { .h00 = s->H[0], .h01 = s->H[1], .h02 = s->H[2],
+			.h10 = s->H[3], .h11 = s->H[4], .h12 = s->H[5],
+			.h20 = s->H[6], .h21 = s->H[7], .h22 = s->H[8] };
+		*T = flis_register_wcs_transform(H, size->ry, s->out_ry);
+		size->rx = s->out_rx;
+		size->ry = s->out_ry;
+		g_free(sol);
+	}
+	nde_joint_register_data_free(p);
+	return idx >= 0;
+}
+
 gboolean nde_joint_register_canvas_size(const struct nde_record *rec, gint *w, gint *h) {
 	const flis_layer_t *base = com.uniq && com.uniq->layers ? com.uniq->layers->data : NULL;
 	struct nde_joint_register_data *p = register_deserialize(rec->params, rec->op_version);

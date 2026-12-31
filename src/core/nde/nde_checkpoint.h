@@ -143,6 +143,9 @@ fits *nde_checkpoint_header_copy(const fits *fit);
 
 /** TRUE when a baseline is recorded for @item_id. */
 gboolean nde_checkpoint_baseline_exists(gint item_id);
+/** The baseline of @item_id or, if @record_id is not 0, the output of that step without the
+ *  pixels (nde_snap_read_header()).  NULL if there is none. */
+fits *nde_checkpoint_start_header(gint item_id, gint64 record_id);
 /** TRUE when it is that of an 8-bit image, whatever the image is now. */
 gboolean nde_checkpoint_baseline_is_8bit(gint item_id);
 

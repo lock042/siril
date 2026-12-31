@@ -199,6 +199,15 @@ void nde_header_get(nde_header *h, const fits *f);
  *  image without, also two that cancel each other. */
 gboolean nde_header_differs(const nde_header *a, const nde_header *b);
 
+/** Is there the same plate solution in both, or none?  Not as strict as
+ *  nde_header_differs(): one of them may have been moved in another way. */
+gboolean nde_header_same_solution(const nde_header *a, const nde_header *b);
+/** What nde_header_get() gives for the stored image. */
+void nde_snap_header(const nde_snap *s, nde_header *h);
+/** The size, the keywords and the plate solution of the stored image in one without
+ *  pixels; to nde_fits_free(). */
+fits *nde_snap_read_header(const nde_snap *s);
+
 /** Does @f have other keywords or another plate solution than @s? */
 gboolean nde_snap_keywords_differ(const nde_snap *s, const fits *f);
 

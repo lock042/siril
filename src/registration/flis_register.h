@@ -132,6 +132,8 @@ int flis_register_layers_to(flis_layer_t *ref_lay,
 /* Move the plate solution of @fit, whose pixels were warped with @H by
  * cvTransformImage() and which was @src_ry high. */
 void flis_register_move_wcs(fits *fit, Homography H, int src_ry);
+/* The transform that it uses, for an image which is @out_ry high after it. */
+Homography flis_register_wcs_transform(Homography H, int src_ry, int out_ry);
 
 /* One participant's registration RESULT: the transform the warp needs, the
  * size it warps into and where the layer lands on the canvas.  Produced by
