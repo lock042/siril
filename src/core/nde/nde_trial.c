@@ -1020,6 +1020,17 @@ static gboolean prepare_places(nde_trial *t, guint i, gchar **err) {
 	return ok;
 }
 
+static gboolean mask_changes(nde_trial *t, guint i, const flis_layer_t *lay, gboolean lmask);
+
+/* Has the mask of this layer to be made again?  An undo gives the layers that the undone
+ * step has changed their own masks back: only a duplicate that follows its source has not
+ * got them yet. */
+static gboolean mask_is_due(nde_trial *t, const flis_layer_t *lay, gboolean lmask) {
+	guint where;
+	return !t->is_undo || will_be_remade(t, lay->item_id) ||
+			(link_of(&t->after, lay->item_id, &where) && mask_changes(t, where, lay, lmask));
+}
+
 static gboolean prepare(nde_trial *t, gchar **err) {
 	/* what cannot be done at all first, before anything is calculated */
 	if (!t->is_undo && !find_copies(t, FALSE, err))
@@ -1049,13 +1060,11 @@ static gboolean prepare(nde_trial *t, gchar **err) {
 		ok = prepare_live(t, NDE_ITEM_IMAGE, gfit, NDE_ITEM_PLAIN_MASK, NULL, err);
 	for (GSList *l = layers; l && ok; l = l->next) {
 		flis_layer_t *lay = l->data;
-		guint where;
-		/* the undone step has its own masks */
-		if (!lay->fit || (t->is_undo && !link_of(&t->after, lay->item_id, &where)))
+		if (!lay->fit)
 			continue;
-		if (lay->fit->mask && lay->fit->mask->data)
+		if (lay->fit->mask && lay->fit->mask->data && mask_is_due(t, lay, FALSE))
 			ok = prepare_live(t, lay->item_id, lay->fit, lay->pmask_item_id, NULL, err);
-		if (ok && lay->lmask && lay->lmask->data)
+		if (ok && lay->lmask && lay->lmask->data && mask_is_due(t, lay, TRUE))
 			ok = prepare_live(t, lay->item_id, lay->fit, lay->lmask_item_id, lay->lmask, err);
 		ok = ok && (t->is_undo || prepare_other(t, lay->item_id, lay->layer_name, err));
 	}
