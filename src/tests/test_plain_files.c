@@ -156,13 +156,14 @@ static gboolean told(void) {
 	return t;
 }
 
-/* The place of the header of the HDU called @hdu, and of its card @card */
+/* The place of the header of the HDU called @hdu, or of "PRIMARY", and of its card @card */
 static char *find_card(char *raw, gsize len, const char *hdu, const char *card, char **start) {
 	gchar *name = g_strdup_printf("EXTNAME = '%s", hdu), *key = g_strdup_printf("%-8s", card);
 	char *at = NULL;
-	for (gsize h = 2880; h < len && !at; h += 2880)
-		if (!strncmp(raw + h, "XTENSION", 8)) {
-			gboolean this = FALSE;
+	const gboolean first = !strcmp(hdu, "PRIMARY");
+	for (gsize h = first ? 0 : 2880; h < len && !at; h += 2880)
+		if (first || !strncmp(raw + h, "XTENSION", 8)) {
+			gboolean this = first;
 			char *found = NULL;
 			for (char *c = raw + h; c < raw + len && strncmp(c, "END     ", 8); c += 80) {
 				this |= !strncmp(c, name, strlen(name));
@@ -230,6 +231,10 @@ Test(plain_files, damaged_table_kind) { layers_not_lost("FLIS_META", "XTENSION",
 Test(plain_files, damaged_table_column) { layers_not_lost("FLIS_META", "TTYPE5", "'XXXXXXXX'"); }
 Test(plain_files, damaged_profile_before_the_table) { layers_not_lost("ICCProfile", "NAXIS1", "abc"); }
 
+/* A size that leads behind the end of the file: the layers are not lost either */
+Test(plain_files, damaged_size_of_the_preview) { layers_not_lost("PRIMARY", "NAXIS3", "2000000000"); }
+Test(plain_files, damaged_size_of_the_profile) { layers_not_lost("ICCProfile", "NAXIS1", "900516"); }
+
 /* PLN-8 (5921ab863): a plain image with the keywords of a FLIS that another
  * program kept is opened, and saved over */
 Test(plain_files, control_plain_image_with_the_keywords) {
@@ -260,6 +265,38 @@ Test(plain_files, control_plain_image_with_the_keywords) {
 	}
 }
 
+/* The same if something that is no FITS follows the image, whatever its
+ * length: the FITS standard has readers ignore what comes after the last HDU
+ * (section 3.5, special records), and c7dc97cc0 opened such files */
+Test(plain_files, plain_image_with_the_keywords_and_other_bytes_after_it) {
+	static const struct { char byte; int n; const char *text; } after[] = {
+		{ 0, 2880, "zeros" }, { ' ', 2880, "blanks" }, { 'x', 5000, "text" }, { 'x', 7, "a short text" } };
+	fitsfile *f;
+	int status = 0, yes = 1;
+	DO("load a");
+	gchar *want = document_text(), *image;
+	gsize len;
+	DO("save kept -fits");
+	fits_open_diskfile(&f, "kept.fit", READWRITE, &status);
+	fits_update_key(f, TLOGICAL, "FLIS", &yes, "", &status);
+	fits_close_file(f, &status);
+	cr_assert_eq(status, 0, "setup");
+	cr_assert(g_file_get_contents("kept.fit", &image, &len, NULL));
+	for (int i = 0; i < G_N_ELEMENTS(after); i++) {
+		gchar *b = g_malloc(len + after[i].n);
+		memcpy(b, image, len);
+		memset(b + len, after[i].byte, after[i].n);
+		cr_assert(g_file_set_contents("kept.fit", b, len + after[i].n, NULL));
+		cr_expect_eq(do_and_wait("load kept"), 0, "%s after its end: not opened: %s", after[i].text, said->str);
+		gchar *is = document_text();
+		cr_expect_str_eq(is, want, "%s after its end", after[i].text);
+		g_free(is);
+		g_free(b);
+	}
+	g_free(image);
+	g_free(want);
+}
+
 /* Decision of batch 8 (question 2): opening a file incompletely and saving over
  * it warns.  Here the lost part is one of the history. */
 static void loss_is_told(const char *hdu, const char *card, const char *value) {
@@ -275,6 +312,64 @@ Test(plain_files, lost_starting_copy) { loss_is_told("NDE_BASE", "BITPIX", "abc"
 Test(plain_files, lost_end_of_the_file) { loss_is_told("NDE_BASE", "XTENSION", NULL); }
 Test(plain_files, lost_rows_of_the_history) { loss_is_told("FLIS_HIST", "NAXIS2", "0"); }
 Test(plain_files, lost_last_rows_of_the_history) { loss_is_told("FLIS_HIST", "NAXIS2", "2"); }
+/* the HDU is there, and cannot be read or belongs to nothing */
+Test(plain_files, lost_starting_copy_of_no_layer) { loss_is_told("NDE_BASE", "FLIS_ID", "77"); }
+Test(plain_files, lost_starting_copy_of_no_kind) { loss_is_told("NDE_BASE", "XTENSION", "'abc     '"); }
+
+/* the number of rows is right, there is nothing in them */
+Test(plain_files, lost_contents_of_the_history) {
+	gchar *raw;
+	gsize len;
+	char *start;
+	make_doc();
+	cr_assert(g_file_get_contents("doc.fit", &raw, &len, NULL));
+	int row = atoi(find_card(raw, len, "FLIS_HIST", "NAXIS1", &start) + 10), rows = atoi(find_card(raw, len, "FLIS_HIST", "NAXIS2", &start) + 10);
+	char *end = start;
+	while (strncmp(end, "END     ", 8))
+		end += 80;
+	memset(start + ((end - start) / 2880 + 1) * 2880, 0, (size_t)row * rows);
+	cr_assert(g_file_set_contents("doc.fit", raw, len, NULL));
+	g_free(raw);
+	if (do_and_wait("load doc"))
+		return;
+	cr_expect(told(), "nothing is said on opening");
+	do_and_wait("save doc");
+	cr_expect(told(), "nothing is said on saving over the file");
+}
+
+/* A merge adds HDUs to the history: they are counted, and have checksums if asked for.
+ * The last one has no data. */
+Test(plain_files, lost_last_state_of_a_merge) {
+	make_doc();
+	run("load doc;flis_mergedown B;save doc;load doc");
+	cr_expect(!strstr(said->str, "damaged"), "control: %s", said->str);
+	g_free(normal);
+	normal = g_strdup(said->str);
+	DO("save doc -chksum");
+	fitsfile *f;
+	int status = 0, nb = 0;
+	fits_open_diskfile(&f, "doc.fit", READWRITE, &status);
+	fits_get_num_hdus(f, &nb, &status);
+	for (int i = 1; i <= nb; i++) {
+		int data = 0, all = 0;
+		char name[FLEN_VALUE] = "", none[FLEN_VALUE];
+		fits_movabs_hdu(f, i, NULL, &status);
+		fits_read_key(f, TSTRING, "EXTNAME", name, NULL, &status);
+		status = 0;
+		cr_expect(!fits_read_key(f, TSTRING, "CHECKSUM", none, NULL, &status), "HDU %d of %d, %s, has no CHECKSUM", i, nb, name);
+		status = 0;
+		fits_verify_chksum(f, &data, &all, &status);
+		cr_expect(data != -1 && all != -1, "HDU %d, %s, has a wrong checksum", i, name);
+	}
+	char last[FLEN_VALUE] = "";
+	fits_read_key(f, TSTRING, "EXTNAME", last, NULL, &status);
+	cr_assert(g_str_has_prefix(last, "NDE_"), "setup: the last HDU is %s", last);
+	fits_delete_hdu(f, NULL, &status);
+	fits_close_file(f, &status);
+	cr_assert_eq(status, 0, "setup");
+	if (!do_and_wait("load doc"))
+		cr_expect(told(), "the last HDU of the history, %s, is missing: nothing is said on opening", last);
+}
 
 /* FLIS.rst: what a program does not know in the METADATA of a layer is kept */
 static void long_metadata(int n) {
@@ -512,4 +607,33 @@ Test(plain_files, control_check_of_the_other_layer_saved_again_without_compressi
 	check_says(NOTHING_SAID, "the layer of 16 bits");
 	gfit->data[SW * SH / 2 + 3] += 9000;
 	check_says(AN_ERROR, "other pixels in the layer of 16 bits");
+}
+
+/* A factor of flis_layers_match that comes from the pixels of a lossy layer: the
+ * same warning.  Three grades of the compression, because cfitsio rounds in another way each time. */
+static double matched(const char *compression) {
+	write_start_image("m.fit", 1, 1);
+	write_start_image("n.fit", 2, 1);
+	write_start_image("o.fit", 0, 1);
+	run("load o;flis_promote -name=A;fmul 0.9;flis_settint A 1 0 0");
+	saved_and_opened(compression);
+	run("flis_addlayer m.fit -name=B;fmul 1.1;flis_settint B 0 1 0;flis_addlayer n.fit -name=C;fmul 1.1;flis_settint C 0 0 1;flis_layers_match;flis_active_layer C");
+	do_and_wait("flis_replay_check");
+	return deviation();
+}
+Test(plain_files, check_of_a_layer_matched_to_a_lossy_one) {
+	static const char *const grade[] = { "rice 1", "rice 0.5", "rice 0.2" };
+	int nb = 0;
+	for (int i = 0; i < G_N_ELEMENTS(grade); i++)
+		if (matched(grade[i]) > 1e-4) {
+			check_says(A_WARNING, grade[i]);
+			nb++;
+		}
+	cr_assert_gt(nb, 0, "setup: the compression changed too little");
+}
+Test(plain_files, control_check_of_a_matched_layer) {
+	cr_expect_lt(matched(NULL), 1e-6);
+	check_says(NOTHING_SAID, "not compressed");
+	gfit->fdata[SW * SH / 2 + 3] += 0.3f;
+	check_says(AN_ERROR, "other pixels");
 }
