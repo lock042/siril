@@ -3340,7 +3340,7 @@ int process_unsharp(int nb) {
 int process_update_key(int nb) {
 	gchar *key = NULL, *value = NULL, *comment = NULL;
 
-	if (nde_amend_refuses_op(_("Changing the header")))
+	if (nde_history_edit_refuses_op(_("Changing the header")))
 		return CMD_GENERIC_ERROR;
 
 	/* manage options */
@@ -14596,7 +14596,7 @@ int process_platesolve(int nb) {
 			args->filename = g_strdup_printf("image");
 		}
 	}
-	if (nde_amend_refuses_op(_("Plate solving"))) {
+	if (nde_history_edit_refuses_op(_("Plate solving"))) {
 		retval = CMD_GENERIC_ERROR;
 		goto clean_and_exit_platesolve;
 	}
@@ -15752,7 +15752,7 @@ int process_spcc_list(int nb) {
 int process_addwcs(int nb) {
 	if (nb > 3)
 		return CMD_WRONG_N_ARG;
-	if (nde_amend_refuses_op(_("Changing the plate solution")))
+	if (nde_history_edit_refuses_op(_("Changing the plate solution")))
 		return CMD_GENERIC_ERROR;
 
 	if (nb == 1) {

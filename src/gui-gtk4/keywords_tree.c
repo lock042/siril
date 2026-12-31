@@ -18,6 +18,7 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "core/nde/nde_replay.h"
 #include "core/proto.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
@@ -123,6 +124,16 @@ typedef struct {
 	gulong editing_handler;
 } KeyEditCtx;
 
+/* A change of the header is no step: while steps are inserted or one is edited, it would
+ * be lost with the image that is shown then.  As the command update_key */
+static gboolean header_change_refused(void) {
+	return nde_history_edit_refuses_op(_("Changing the header"));
+}
+
+static int change_header(const gchar *key, const gchar *newkey, const gchar *value, const gchar *comment) {
+	return header_change_refused() || updateFITSKeyword(gfit, key, newkey, value, comment, TRUE, FALSE);
+}
+
 static void on_key_edit_done(GtkEditableLabel *lbl, KeyEditCtx *ctx);
 
 static void key_edit_ctx_destroy(gpointer data) {
@@ -188,7 +199,7 @@ static void on_key_edit_done(GtkEditableLabel *lbl, KeyEditCtx *ctx) {
 					} else {
 						gtk_editable_set_text(GTK_EDITABLE(lbl), row->key);
 					}
-				} else if (!updateFITSKeyword(gfit, row->key, (gchar*)new_val, NULL, NULL, TRUE, FALSE)) {
+				} else if (!change_header(row->key, new_val, NULL, NULL)) {
 					g_free(row->key);
 					row->key = g_strdup(new_val);
 				} else {
@@ -209,7 +220,7 @@ static void on_key_edit_done(GtkEditableLabel *lbl, KeyEditCtx *ctx) {
 					} else {
 						gtk_editable_set_text(GTK_EDITABLE(lbl), row->value);
 					}
-				} else if (!updateFITSKeyword(gfit, row->key, NULL, valstring, row->comment, TRUE, FALSE)) {
+				} else if (!change_header(row->key, NULL, valstring, row->comment)) {
 					g_free(row->value);
 					row->value = g_strdup(valstring);
 					gtk_editable_set_text(GTK_EDITABLE(lbl), valstring);
@@ -232,7 +243,7 @@ static void on_key_edit_done(GtkEditableLabel *lbl, KeyEditCtx *ctx) {
 					} else {
 						gtk_editable_set_text(GTK_EDITABLE(lbl), row->comment);
 					}
-				} else if (!updateFITSKeyword(gfit, row->key, NULL, row->value, commentstring, TRUE, FALSE)) {
+				} else if (!change_header(row->key, NULL, row->value, commentstring)) {
 					g_free(row->comment);
 					row->comment = g_strdup(commentstring);
 				} else {
@@ -537,8 +548,13 @@ static void remove_selected_keys() {
 			rows[i] = SIRIL_KEYWORD_ROW(g_list_model_get_item(G_LIST_MODEL(key_sortmodel), pos));
 		}
 		gtk_bitset_unref(bs);
+		const gboolean refused = header_change_refused();
 		for (guint64 i = 0; i < n; i++) {
 			if (!rows[i]) continue;
+			if (refused) {
+				g_object_unref(rows[i]);
+				continue;
+			}
 			updateFITSKeyword(gfit, rows[i]->key, NULL, NULL, NULL, TRUE, FALSE);
 			guint store_pos;
 			if (g_list_store_find(key_store, rows[i], &store_pos))
@@ -860,7 +876,7 @@ void on_add_keyword_button_clicked(GtkButton *button, gpointer user_data) {
 						continue;
 					}
 				} else {
-					updateFITSKeyword(gfit, key, NULL, valstring[0] == '\0' ? NULL : valstring, comment, TRUE, FALSE);
+					change_header(key, NULL, valstring[0] == '\0' ? NULL : valstring, comment);
 					gui_function(refresh_keywords_dialog, NULL);
 					scroll_to_end();
 					break;

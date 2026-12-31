@@ -24,6 +24,7 @@
 #include "algos/astrometry_solver.h"
 #include "algos/search_objects.h"
 #include "algos/siril_wcs.h"
+#include "core/nde/nde_replay.h"
 #include "core/processing.h"
 #include "core/siril_log.h"
 #include "gui-gtk4/callbacks.h"
@@ -565,8 +566,10 @@ static void start_image_plate_solve() {
 	control_window_switch_to_tab(OUTPUT_LOGS);
 	if (!fill_plate_solver_structure_from_GUI(args)) {
 		if (!args->for_sequence) {
-			if (!start_in_new_thread(plate_solver, args)) {
+			/* the solution is no step: while steps are inserted it would be lost */
+			if (nde_history_edit_refuses_op(_("Plate solving")) || !start_in_new_thread(plate_solver, args)) {
 				free_astrometry_data(args);
+				set_cursor_waiting(FALSE);
 			}
 		} else {
 			start_sequence_astrometry(&com.seq, args);

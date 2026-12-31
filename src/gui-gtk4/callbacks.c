@@ -3187,9 +3187,9 @@ static gboolean show_image_information(gpointer user_data) {
 }
 
 /* The user has changed a value of the image, which is shown again if a script uses
- * the image */
+ * the image, or if steps are inserted: the change would be lost with the image shown then */
 static gboolean information_change_refused(void) {
-	if (information_is_updated || !processing_script_refuses(_("Changing the image information")))
+	if (information_is_updated || !nde_history_edit_refuses_op(_("Changing the image information")))
 		return FALSE;
 	g_idle_add(show_image_information, NULL);
 	return TRUE;

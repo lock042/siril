@@ -2868,6 +2868,10 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 				gui_iface.set_suppress_redraws(FALSE);
 				if (success)
 					undo_drop_redo();
+				/* the script shall not fail for this: it may set the pixels as well */
+				if (success && nde_edit_at_active())
+					siril_log_warning(_("The header that the script sets is not kept: "
+					                    "steps are being inserted into the edit history\n"));
 			}
 			break;
 		}
