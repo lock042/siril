@@ -81,6 +81,9 @@ gboolean nde_path_change(const nde_path *from, const nde_path *to, Homography *H
 gchar *nde_script_step_params(gint item_id, gboolean geometry, gboolean only_moved,
                               const nde_header *was, const nde_header *is);
 
+/** For the parameters of a script that can be repeated: it only wrote pixels of another size. */
+void nde_script_step_resizes(GString *kv, guint rx_was, guint ry_was, guint rx, guint ry);
+
 /** Is @step, opaque, one that got an image which had been solved again before it?  Its
  *  result has that solution, the steps before it do not. */
 gboolean nde_step_of_solved_again(const struct nde_record *step);

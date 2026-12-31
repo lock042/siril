@@ -300,6 +300,10 @@ static gint64 record_step(struct script *script, const struct before *before, co
 			nde_kv_add_bool(kv, "mask", TRUE);
 		if (moves)
 			nde_kv_add_bool(kv, "moves", TRUE);
+		if (before->geometry)
+			nde_kv_add_bool(kv, "geometry", TRUE);
+		else if (before->looked && (fit->rx != before->rx || fit->ry != before->ry))
+			nde_script_step_resizes(kv, before->rx, before->ry, fit->rx, fit->ry);
 		nde_header header;
 		nde_header_get(&header, fit);
 		if (!nde_header_same_solution(&before->solution, &header))

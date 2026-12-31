@@ -54,8 +54,30 @@ static gboolean says(const nde_record *rec, const char *key) {
 	return r;
 }
 
+static const char *const size_keys[] = { "rx_was", "ry_was", "rx", "ry" };
+
+void nde_script_step_resizes(GString *kv, guint rx_was, guint ry_was, guint rx, guint ry) {
+	const guint size[] = { rx_was, ry_was, rx, ry };
+	nde_kv_add_bool(kv, "geometry", TRUE);
+	for (guint i = 0; i < G_N_ELEMENTS(size); i++)
+		nde_kv_add_int(kv, size_keys[i], size[i]);
+}
+
+/* Did the script @rec only write pixels of another size?  @size as in size_keys */
+static gboolean resizes(const nde_record *rec, gint64 *size) {
+	if (!says(rec, "geometry"))
+		return FALSE;
+	GHashTable *kv = nde_kv_parse(rec->params);
+	gboolean r = TRUE;
+	for (guint i = 0; i < G_N_ELEMENTS(size_keys); i++)
+		r = r && nde_kv_get_int(kv, size_keys[i], &size[i]);
+	g_hash_table_unref(kv);
+	return r;
+}
+
 gboolean nde_step_moves_somehow(const nde_record *rec) {
-	return says(rec, "solution") || (says(rec, "geometry") && !says(rec, "only_moved"));
+	gint64 size[4];
+	return says(rec, "solution") || (says(rec, "geometry") && !says(rec, "only_moved") && !resizes(rec, size));
 }
 
 gboolean nde_step_of_solved_again(const nde_record *step) {
@@ -157,6 +179,15 @@ static void through_step(nde_path *p, const GPtrArray *log, const nde_record *re
 	p->dropped = p->dropped || drops;
 }
 
+/* Pixels of another size do not touch the solution, so for this they are where they were.  What the
+ * script makes of an image of another size is not known. */
+static void through_script(nde_path *p, const gint64 *size) {
+	if (p->rx != size[0] || p->ry != size[1])
+		p->valid = FALSE;
+	p->rx = size[2];
+	p->ry = size[3];
+}
+
 void nde_path_get(nde_path *p, const GPtrArray *log, guint before, gint item_id, gboolean work) {
 	memset(p, 0, sizeof(*p));
 	guint from = 0;
@@ -186,8 +217,11 @@ void nde_path_get(nde_path *p, const GPtrArray *log, guint before, gint item_id,
 	}
 	for (guint i = from; i < before; i++) {
 		const nde_record *rec = step_at(log, i);
+		gint64 size[4];
 		if (rec->target_item_id == item_id && nde_step_moves_somehow(rec))
 			begin(p, item_id, rec->record_id, nde_checkpoint_start_header(item_id, rec->record_id));
+		else if (p->valid && rec->target_item_id == item_id && resizes(rec, size))
+			through_script(p, size);
 		else if (p->valid && nde_record_is_geometry_of(rec, item_id))
 			through_step(p, log, rec, item_id, work);
 	}
@@ -200,8 +234,11 @@ void nde_path_from(nde_path *p, const GPtrArray *log, guint from, gint item_id, 
 	p->ry = ry;
 	for (guint i = from; i < log->len; i++) {
 		const nde_record *rec = step_at(log, i);
+		gint64 size[4];
 		if (rec->target_item_id == item_id && nde_step_moves_somehow(rec))
 			p->valid = FALSE;
+		else if (p->valid && rec->target_item_id == item_id && resizes(rec, size))
+			through_script(p, size);
 		else if (p->valid && nde_record_is_geometry_of(rec, item_id))
 			through_step(p, log, rec, item_id, FALSE);
 	}
