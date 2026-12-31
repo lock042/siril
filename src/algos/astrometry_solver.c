@@ -43,6 +43,7 @@
 #include "core/masks.h"
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
+#include "core/nde/nde_replay.h"
 #include "core/nde/nde_script_scope.h"
 #include "core/op_descriptors.h"
 #include "core/processing.h"
@@ -905,6 +906,8 @@ gpointer plate_solver(gpointer p) {
 		goto clearup;
 	}
 	if (takes_preview_out) {
+		/* allowed, as steps that need the solution can be inserted */
+		nde_edit_at_warn_not_kept(_("Plate Solve"));
 		gui_iface.preview_op_begin();
 		/* it can flip the image */
 		if (args->flip_image && !processing_is_reserved_for_replay()) {
