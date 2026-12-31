@@ -29,6 +29,8 @@ cominfo com;
 fits *gfit;
 
 #include "tests/command_session.h"
+#include "io/fits_keywords.h"
+#include "core/nde/nde_replay.h"
 
 #define W 60
 #define H 48
@@ -138,3 +140,157 @@ ParameterizedTestParameters(history_cards, layered) {
 	return cr_make_param_array(op_case, (void *)ops, N_OPS);
 }
 ParameterizedTest(op_case *c, history_cards, layered, .init = setup, .fini = session_end, .timeout = 60) { check(c, TRUE); }
+
+/* ---- the order of the cards --------------------------------------------------
+ *
+ * "All in the order in which it was done" (io/fits_keywords.c), where done means the
+ * order of the steps in the history: a step that was put before others is named
+ * before them, and a card that is no step stays where it was between the steps that
+ * were there when it was written.  So a card of the image stands before a step only if
+ * it is older than that step and than all steps after it (nde_record.cards_before).
+ * The lists are written down here by hand from this rule. */
+
+struct card_step {
+	guint older;		/* so many cards of the image were there */
+	const char *text;	/* its cards, one in each line */
+};
+
+/* What an entry of undo is about: the steps @first to @last, counted from 1, or
+ * with @label something that is no step */
+struct card_entry { int first, last; const char *label; guint older; gboolean of_script; };
+
+struct card_order {
+	const char *what;
+	const char *own;		/* the cards of the image */
+	struct card_step steps[8];
+	struct card_entry undo[5];	/* the oldest first */
+	const char *wanted, *others;	/* all, and those that are no steps */
+	guint before[8];		/* so many of @others are before the step */
+};
+
+#define ALL G_MAXUINT
+static const struct card_order orders[] = {
+	{ "nothing inserted", "a b c", { { 1, "S1" }, { 1, "S2" }, { 2, "S3" }, { 3, "S4" } }, { { 0 } }, "a S1 S2 b S3 c S4", "a b c", { 1, 1, 2, 3 } },
+	{ "one inserted before all", "a b c", { { 3, "new" }, { 1, "S1" }, { 2, "S2" } }, { { 0 } }, "a new S1 b S2 c", "a b c", { 1, 1, 2 } },
+	{ "inserted at two places", "a b c", { { 3, "new1" }, { 1, "S1" }, { 3, "new2" }, { 2, "S2" }, { 3, "S3" } }, { { 0 } },
+		"a new1 S1 b new2 S2 c S3", "a b c", { 1, 1, 2, 2, 3 } },
+	/* the step that says where they belong is not the next one, and not the last one */
+	{ "several inserted, one after the other", "a b c d", { { 2, "new1" }, { 4, "new2" }, { 3, "new3" }, { 0, "S1" }, { 4, "S2" } }, { { 0 } },
+		"new1 new2 new3 S1 a b c d S2", "a b c d", { 0, 0, 0, 0, 4 } },
+	{ "older than nothing: from a file without the number", "a b", { { ALL, "S1" }, { ALL, "S2" } }, { { 0 } }, "a b S1 S2", "a b", { 2, 2 } },
+	{ "the same before a numbered one", "a b", { { ALL, "S1" }, { 1, "S2" }, { ALL, "S3" } }, { { 0 } }, "a S1 S2 b S3", "a b", { 1, 1, 2 } },
+	{ "a script with several cards", "a b c", { { 3, "P1\nP2" }, { 1, "S1" }, { 2, "Q1\nQ2\nQ3" } }, { { 0 } }, "a P1 P2 S1 b Q1 Q2 Q3 c", "a b c",
+		{ 1, 1, 2 } },
+	/* with undo: the steps are reached in parts, but one that is not reached yet counts, too */
+	{ "undo entries of steps", "a b c", { { 3, "new" }, { 3, "S1" }, { 1, "S2" }, { 2, "S3" } }, { { 1, 1 }, { 2, 2 }, { 3, 4 } }, "a new S1 S2 b S3 c",
+		"a b c", { 1, 1, 1, 2 } },
+	{ "undo entries that are no steps", "a b c", { { 2, "new" }, { 1, "S1" }, { 2, "S2" }, { 3, "S3" } },
+		{ { 1, 2 }, { 0, 0, "L1", 2 }, { 3, 3 }, { 0, 0, "L2", 2 }, { 4, 4 } }, "a new S1 b L1 S2 L2 c S3", "a b L1 L2 c", { 1, 1, 3, 5 } },
+	/* a script has the cards itself, and an entry without a text says nothing */
+	{ "undo entries of a script", "a b", { { 2, "new" }, { 1, "P1\nP2" }, { 2, "S1" } }, { { 1, 1 }, { 0, 0, "my filter", 1, TRUE }, { 2, 2 }, { 0, 0, "", 2 } },
+		"a new P1 P2 b S1", "a b", { 1, 1, 2 } },
+};
+
+static gchar *joined(const GSList *cards) {
+	GString *s = g_string_new(NULL);
+	for (const GSList *l = cards; l; l = l->next)
+		g_string_append_printf(s, "%s%s", s->len ? " " : "", (const char *)l->data);
+	return g_string_free(s, FALSE);
+}
+
+Test(history_cards, the_order_of_steps_and_other_cards, .init = setup, .fini = session_end, .timeout = 30) {
+	for (guint c = 0; c < G_N_ELEMENTS(orders); c++) {
+		const struct card_order *o = &orders[c];
+		DO("load mono.fit");
+		undo_flush();
+		nde_history_attach(NULL);
+		g_slist_free_full(gfit->history, g_free);
+		gfit->history = NULL;
+		gchar **own = g_strsplit(o->own, " ", -1);
+		for (int i = 0; own[i]; i++)
+			gfit->history = g_slist_append(gfit->history, g_strdup(own[i]));
+		gint64 id[8] = { 0 };
+		guint n = 0;
+		for (; n < 8 && o->steps[n].text; n++) {
+			nde_record *r = nde_record_new();
+			r->op_id = g_strdup("test.step");
+			r->summary = g_strdup("not this");
+			r->cards = g_strdup(o->steps[n].text);
+			r->cards_before = o->steps[n].older;
+			id[n] = nde_history_append(r);
+		}
+		for (int i = 0; i < 5 && (o->undo[i].first || o->undo[i].label); i++) {
+			const struct card_entry *e = &o->undo[i];
+			historic *h = g_new0(historic, 1);
+			h->mask_fd = -1;
+			h->nde_record_id = e->first ? id[e->first - 1] : 0;
+			h->nde_record_id_last = e->last > e->first ? id[e->last - 1] : 0;
+			g_strlcpy(h->history, e->label ? e->label : "not this", sizeof h->history);
+			h->cards_before = e->older;
+			h->nde_script_step = e->of_script ? 7 : 0;
+			com.uniq->undo_stack = g_list_prepend(com.uniq->undo_stack, h);
+		}
+		GSList *l = history_cards_new(gfit);
+		gchar *is = joined(l);
+		cr_expect_str_eq(is, o->wanted, "%s: the cards are \"%s\", expected \"%s\"", o->what, is, o->wanted);
+		g_slist_free_full(l, g_free);
+		g_free(is);
+
+		/* as it is written to a file with the history */
+		GPtrArray *steps = nde_history_snapshot(NULL);
+		cr_assert_eq(steps->len, n, "setup: %u steps", steps->len);
+		l = history_cards_beside(steps);
+		is = joined(l);
+		cr_expect_str_eq(is, o->others, "%s: the cards beside the steps are \"%s\", expected \"%s\"", o->what, is, o->others);
+		for (guint i = 0; i < n; i++) {
+			const guint before = ((nde_record *)steps->pdata[i])->cards_before;
+			cr_expect_eq(before, o->before[i], "%s: %u other cards before step %u, expected %u", o->what, before, i + 1, o->before[i]);
+		}
+		g_ptr_array_unref(steps);
+		g_slist_free_full(l, g_free);
+		g_free(is);
+		g_strfreev(own);
+		g_list_free_full(com.uniq->undo_stack, g_free);
+		com.uniq->undo_stack = NULL;
+	}
+}
+
+/* The same with commands: a step inserted before others, and a profile assigned by a script file, which is no
+ * step and has no undo entry.  The cards belong to the lowest layer, the steps are those of the other one */
+static void wait_for_edit(void) {
+	while (processing_is_reserved_for_replay() || processing_is_job_active())
+		g_usleep(300);
+	run_idles();
+}
+
+Test(history_cards, a_step_inserted_before_others, .init = setup, .fini = session_end, .timeout = 30) {
+	DO("load rgb.fit");
+	DO("flis_promote -name=A");
+	DO("flis_addlayer rgb.fit -name=B");
+	DO("fmul 0.9");
+	com.script = TRUE;
+	DO("icc_assign srgb");
+	com.script = FALSE;
+	DO("offset 100");
+	gchar *l[2] = { NULL, NULL }, *at = g_strdup_printf("flis_editat %" G_GINT64_FORMAT, step_id("arith.fmul"));
+	for (int i = 0; i < 2; i++) {
+		if (i) {
+			DO(at);
+			wait_for_edit();
+			DO("neg");
+			DO("flis_editat done");
+			wait_for_edit();
+		}
+		GSList *c = history_cards_new(((flis_layer_t *)com.uniq->layers->data)->fit);
+		GString *t = g_string_new(NULL);
+		for (GSList *k = c; k; k = k->next)
+			g_string_append_printf(t, "%.8s\n", (const char *)k->data);
+		l[i] = g_string_free(t, FALSE);
+		g_slist_free_full(c, g_free);
+	}
+	cr_expect_str_eq(l[0], "a card f\nAdd laye\nScalar m\nAssigned\nOffset: \n", "before: %s", l[0]);
+	cr_expect_str_eq(l[1], "a card f\nAdd laye\nNegative\nScalar m\nAssigned\nOffset: \n", "with the inserted step: %s", l[1]);
+	g_free(l[0]);
+	g_free(l[1]);
+	g_free(at);
+}
