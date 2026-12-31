@@ -27,6 +27,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -679,18 +680,33 @@ void nde_snap_set_keywords_known(nde_snap *s) {
 	s->keys.binning_y = MAX(s->keys.binning_y, 1);
 }
 
+/* Turning an image and turning it back leaves rounding errors in the last digits of the
+ * reference pixel and of the matrix.  A solution that differs by no more than this gives
+ * no star another place: a millionth of a pixel at the reference pixel, and with the
+ * matrix less than that at the edge of the largest image.  Two solutions of an image, or
+ * one and the same moved or turned by the smallest amount, are much further apart. */
+#define SAME_PIXEL  1e-6
+#define SAME_MATRIX 1e-12
+
+static gboolean matrix_differs(const double *a, const double *b, int n) {
+	double largest = 0.;
+	for (int i = 0; i < n; i++)
+		largest = MAX(largest, fabs(a[i]));
+	for (int i = 0; i < n; i++)
+		if (!(fabs(a[i] - b[i]) <= SAME_MATRIX * largest))
+			return TRUE;
+	return FALSE;
+}
+
 static gboolean wcs_differs(const struct wcsprm *a, const struct wcsprm *b) {
 	if (!a || !b)
 		return a != b;
 	if (a->naxis != b->naxis)
 		return TRUE;
 	for (int i = 0; i < a->naxis; i++)
-		if (a->crval[i] != b->crval[i] || a->crpix[i] != b->crpix[i] || a->cdelt[i] != b->cdelt[i])
+		if (a->crval[i] != b->crval[i] || !(fabs(a->crpix[i] - b->crpix[i]) <= SAME_PIXEL))
 			return TRUE;
-	for (int i = 0; i < a->naxis * a->naxis; i++)
-		if (a->pc[i] != b->pc[i])
-			return TRUE;
-	return FALSE;
+	return matrix_differs(a->cdelt, b->cdelt, a->naxis) || matrix_differs(a->pc, b->pc, a->naxis * a->naxis);
 }
 
 gboolean nde_snap_keywords_differ(const nde_snap *s, const fits *f) {
