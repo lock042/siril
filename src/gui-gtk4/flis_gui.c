@@ -1666,7 +1666,7 @@ static void build_mask(GtkWidget *box) {
 static gchar *build_hist_detail(const nde_record *rec) {
 	GString *s = g_string_new(NULL);
 	/* The row shows the operation's name; the full capture summary —
-	 * "Color saturation 34%, threshold 1.00" — lives here. */
+	 * "Color saturation 0.34, threshold 1.00" — lives here. */
 	if (rec->summary && *rec->summary)
 		g_string_append_printf(s, "%s\n", rec->summary);
 	/* Prefer the pin: it names WHICH mask and in what state, where
@@ -4448,7 +4448,29 @@ static void refresh_panel(void) {
 				&& pair[1] != act->item_id && flis_layer_get_by_id(pair[1]))
 			pending_select_new_layer = TRUE;
 	}
-	if (pending_select_new_layer) {
+	guint restored = 0;
+	if (!pending_select_new_layer && prev_sel->len > 0) {
+		gtk_selection_model_unselect_all(GTK_SELECTION_MODEL(g_panel->list_sel));
+		const guint nstore = g_list_model_get_n_items(G_LIST_MODEL(g_panel->list_store));
+		for (guint i = 0; i < nstore; i++) {
+			GObject *o = g_list_model_get_item(G_LIST_MODEL(g_panel->list_store), i);
+			FlisRowItem *ri = (FlisRowItem *)o;
+			gboolean match = FALSE;
+			for (guint k = 0; k < prev_sel->len && !match; k++) {
+				gint *pair = &g_array_index(prev_sel, gint, k * 2);
+				match = (ri->kind == pair[0] && ri->item_id == pair[1]);
+			}
+			g_object_unref(o);
+			if (match) {
+				gtk_selection_model_select_item(
+						GTK_SELECTION_MODEL(g_panel->list_sel), i, FALSE);
+				restored++;
+			}
+		}
+	}
+	/* Nothing is selected when an image is shown for the first time, or when the
+	 * selected rows are gone: then it is the active layer. */
+	if (!restored) {
 		pending_select_new_layer = FALSE;
 		flis_layer_t *act = flis_active_layer();
 		if (act) {
@@ -4469,22 +4491,6 @@ static void refresh_panel(void) {
 					break;
 				}
 			}
-		}
-	} else if (prev_sel->len > 0) {
-		gtk_selection_model_unselect_all(GTK_SELECTION_MODEL(g_panel->list_sel));
-		const guint nstore = g_list_model_get_n_items(G_LIST_MODEL(g_panel->list_store));
-		for (guint i = 0; i < nstore; i++) {
-			GObject *o = g_list_model_get_item(G_LIST_MODEL(g_panel->list_store), i);
-			FlisRowItem *ri = (FlisRowItem *)o;
-			gboolean match = FALSE;
-			for (guint k = 0; k < prev_sel->len && !match; k++) {
-				gint *pair = &g_array_index(prev_sel, gint, k * 2);
-				match = (ri->kind == pair[0] && ri->item_id == pair[1]);
-			}
-			g_object_unref(o);
-			if (match)
-				gtk_selection_model_select_item(
-						GTK_SELECTION_MODEL(g_panel->list_sel), i, FALSE);
 		}
 	}
 	g_array_unref(prev_sel);
