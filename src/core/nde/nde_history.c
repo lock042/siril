@@ -886,7 +886,8 @@ GPtrArray *nde_history_snapshot_all(guint *live_count_out) {
 	return out;
 }
 
-gboolean nde_history_item_is_pinned(gint item_id) {
+/* @record_id: -1 for any state of it */
+static gboolean is_pinned(gint item_id, gint64 record_id) {
 	if (!com.uniq)
 		return FALSE;
 	gboolean pinned = FALSE;
@@ -897,7 +898,7 @@ gboolean nde_history_item_is_pinned(gint item_id) {
 		const nde_record *rec = g_ptr_array_index(h->records, i);
 		for (guint k = 0; rec->inputs && k < rec->inputs->len; k++) {
 			const nde_pin *pin = g_ptr_array_index(rec->inputs, k);
-			if (pin->item_id == item_id) {
+			if (pin->item_id == item_id && (record_id < 0 || pin->record_id == record_id)) {
 				pinned = TRUE;
 				break;
 			}
@@ -905,6 +906,14 @@ gboolean nde_history_item_is_pinned(gint item_id) {
 	}
 	g_mutex_unlock(&nde_mutex);
 	return pinned;
+}
+
+gboolean nde_history_item_is_pinned(gint item_id) {
+	return is_pinned(item_id, -1);
+}
+
+gboolean nde_history_step_is_pinned(gint item_id, gint64 record_id) {
+	return is_pinned(item_id, record_id);
 }
 
 gboolean nde_history_needs_layer(gint item_id, gint lmask, gint pmask) {

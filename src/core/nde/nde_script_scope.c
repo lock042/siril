@@ -208,10 +208,11 @@ static nde_record *last_step_of_image(gint64 record_id) {
 	return rec;
 }
 
+/* and nothing was made from the image as this step left it */
 static gboolean is_last_step(const struct past_step *past, const struct before *b) {
 	return past->before.document == b->document
 			&& nde_history_last_record_for_item(b->item_id) == past->record_id
-			&& !nde_history_item_is_pinned(b->item_id);
+			&& !nde_history_step_is_pinned(b->item_id, past->record_id);
 }
 
 static void free_past(gpointer p) {
