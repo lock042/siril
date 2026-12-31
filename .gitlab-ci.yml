@@ -146,45 +146,30 @@ siril-lint-gtk-includes:
   cache: {}
   artifacts: {}
 
+# Only builds; the tests are in siril-headless-build, so criterion is not needed
 siril-deb-meson:
   extends: .siril-debian/testing-base
   script:
-    - meson setup --prefix="${INSTALL_PREFIX}" ${BUILD_DIR} -Db_coverage=true -Dcriterion=true
+    - meson setup --prefix="${INSTALL_PREFIX}" ${BUILD_DIR}
     - ninja -C ${BUILD_DIR} install
-    - meson test -C ${BUILD_DIR} -v --no-suite perfs
-    - cd ${BUILD_DIR}
-    - gcovr --xml-pretty --exclude-unreachable-branches --exclude-directories subprojects --exclude-directories  src/tests  --root ../ -o coverage.xml --print-summary
-    - cd ..
+  dependencies: []
+  needs: ["build-image"]
   artifacts:
     paths:
-      - ${BUILD_DIR}/meson-logs/testlog.junit.xml
-      - ${BUILD_DIR}/coverage.xml
-    reports:
-      junit: ${BUILD_DIR}/meson-logs/testlog.junit.xml
-      coverage_report:
-        coverage_format: cobertura
-        path: ${BUILD_DIR}/coverage.xml
+      - ${BUILD_DIR}/meson-logs/meson-log.txt
 
 
-siril-deb-meson-gtk:
-  extends: .siril-debian/testing-base
-  script:
-    - meson setup --prefix="${INSTALL_PREFIX}" ${BUILD_DIR} -Dgtk=true -Db_coverage=true -Dcriterion=true
-    - ninja -C ${BUILD_DIR} install
-    - meson test -C ${BUILD_DIR} -v --no-suite perfs
-  artifacts:
-    paths:
-      - ${BUILD_DIR}/meson-logs/testlog.junit.xml
-    reports:
-      junit: ${BUILD_DIR}/meson-logs/testlog.junit.xml
-
-
+# Builds without GTK, runs the tests and reports the coverage
 siril-headless-build:
   extends: .siril-debian/testing-base
   script:
     - meson setup --prefix="${INSTALL_PREFIX}" ${BUILD_DIR} -Dgtk=false -Db_coverage=true -Dcriterion=true
     - ninja -C ${BUILD_DIR} install
     - meson test -C ${BUILD_DIR} -v --no-suite perfs
+    - cd ${BUILD_DIR}
+    - gcovr --xml-pretty --exclude-unreachable-branches --exclude-directories subprojects --exclude-directories  src/tests  --root ../ -o coverage.xml --print-summary
+    - cd ..
+  coverage: '/^\s*lines:\s*\d+\.\d+%/'
   artifacts:
     expire_in: 1 week
     when: always
@@ -194,6 +179,9 @@ siril-headless-build:
       - ${BUILD_DIR}/coverage.xml
     reports:
       junit: ${BUILD_DIR}/meson-logs/testlog.junit.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: ${BUILD_DIR}/coverage.xml
 
 ################################################################################
 # Packaging
