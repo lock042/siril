@@ -30,6 +30,7 @@
 
 #include <math.h>
 
+#include "algos/astrometry_solver.h"
 #include "algos/siril_wcs.h"
 #include "algos/statistics.h"
 #include "core/fits_region.h"
@@ -46,6 +47,7 @@
 #include "core/nde/nde_script_consent.h"
 #include "core/nde/nde_script_scope.h"
 #include "core/nde/nde_snapstore.h"
+#include "core/nde/nde_solution.h"
 #include "core/op_descriptor.h"
 #include "core/processing.h"
 #include "core/processing_thread.h"
@@ -583,9 +585,10 @@ static void apv_swap_into_target(fits *target, fits *incoming) {
 }
 
 /* Give @state, an earlier one of the item @item_id, the header of the image: that of
- * @target or, if this is NULL, the one kept for a layer that a merge consumed.  The plate
- * solution is not for @state if it @moves later.  FALSE if there is no memory. */
-static gboolean keep_header(const fits *target, gint item_id, gboolean moves, fits *state) {
+ * @target or, if this is NULL, the one kept for a layer that a merge consumed.  Its plate
+ * solution can be newer than that of @state.  If the pixels @moves later, @back takes it
+ * to where they are in @state; NULL: this is not known.  FALSE if there is no memory. */
+static gboolean keep_header(const fits *target, gint item_id, gboolean moves, Homography *back, fits *state) {
 	fits *header = NULL;
 	if (!target) {
 		if (!nde_checkpoint_header_get(item_id, &header))
@@ -594,9 +597,16 @@ static gboolean keep_header(const fits *target, gint item_id, gboolean moves, fi
 		return FALSE;
 	}
 	if (header) {
-		if (moves) {
+		if (moves && !back) {
 			free_wcs(header);
 			reset_wcsdata(header);
+		} else {
+			free_wcs(state);
+			if (moves) {
+				header->rx = header->naxes[0] = state->rx;
+				header->ry = header->naxes[1] = state->ry;
+				reframe_astrometry_data(header, back);
+			}
 		}
 		nde_commit_restore_metadata(item_id, state, header);
 		nde_fits_free(header);
@@ -910,7 +920,20 @@ static gboolean apv_begin_execute(gint64 record_id, gboolean insert, gchar **err
 	gboolean moves = FALSE;
 	for (guint i = e; i < chain->records->len && !moves; i++) {
 		const nde_record *rec = g_ptr_array_index(chain->records, i);
-		moves = nde_record_is_geometry_of(rec, item_id) || nde_record_is_script_geometry(rec);
+		moves = nde_record_is_geometry_of(rec, item_id) || nde_record_is_script_geometry(rec) || nde_step_moves_somehow(rec);
+	}
+	Homography back = { 0 };
+	gboolean goes_back = FALSE;
+	if (moves) {
+		guint pos = 0;
+		while (pos < chain->snapshot->len && ((nde_record *)g_ptr_array_index(chain->snapshot, pos))->record_id != record_id)
+			pos++;
+		nde_path now, then;
+		nde_path_get(&now, chain->snapshot, chain->snapshot->len, item_id, FALSE);
+		nde_path_get(&then, chain->snapshot, pos, item_id, FALSE);
+		goes_back = nde_path_change(&now, &then, &back);
+		nde_path_clear(&now);
+		nde_path_clear(&then);
 	}
 	nde_chain_free(chain);
 	if (!pre_k) {
@@ -930,7 +953,7 @@ static gboolean apv_begin_execute(gint64 record_id, gboolean insert, gchar **err
 	}
 
 	/* A replayed state has only the keywords that the steps change */
-	if (!keep_header(borrow ? NULL : target, item_id, moves, pre_k)) {
+	if (!keep_header(borrow ? NULL : target, item_id, moves, goes_back ? &back : NULL, pre_k)) {
 		*err = g_strdup(_("out of memory"));
 		nde_fits_free(pre_k);
 		goto fail_free;
