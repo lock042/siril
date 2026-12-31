@@ -35,6 +35,7 @@ cominfo com;
 fits *gfit;
 
 #include "core/masks.h"
+#include "core/pixel_hash.h"
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_script_scope.h"
 #include "core/processing.h"
@@ -1538,4 +1539,28 @@ AT_MERGED(control_insertion_new_layer, NOT_MERGED, "flis_addlayer c.fit -name=D"
 /* a step was inserted before, and it is not kept */
 Test(history_sequences, inserted_step_cancelled_with_another_layer_selected) {
 	insertion_leaves_the_layers(THIRD, "fmul 0.5; flis_active_layer @2", "flis_editat cancel");
+}
+
+/* Written after the fixes of batch 21: what else took any layer for the one of the insertion */
+static void insertion_refuses(const char *start, const char *command, const char *message) {
+	run(start);
+	const gboolean layers = is_current_image_flis();
+	guint64 was = 0, is = 0, end = 0;
+	fits_pixel_hash(gfit, &was);
+	carry_out(command);
+	cr_expect(strstr(said->str, message) != NULL, "\"%s\" is refused without saying why", command);
+	fits_pixel_hash(gfit, &is);
+	cr_expect(is == was && is_current_image_flis() == layers, "\"%s\" has changed something", command);
+	run("flis_editat cancel");
+	fits_pixel_hash(gfit, &end);
+	cr_expect(layers ? end == was : end != was, "the image has not got its pixels back");
+}
+Test(history_sequences, insertion_into_a_plain_image_new_layer) {
+	insertion_refuses("load a.fit; fmul 0.8; neg; flis_editat #arith.neg", "flis_addlayer b.fit -name=B", "inserted");
+}
+Test(history_sequences, insertion_into_a_plain_image_promoted) {
+	insertion_refuses("load a.fit; fmul 0.8; neg; flis_editat #arith.neg; gauss 1", "flis_promote -name=A", "inserted");
+}
+Test(history_sequences, insertion_other_layer_is_locked) {
+	insertion_refuses(NOT_MERGED "; flis_setlocked @2 on; flis_editat #arith.neg; flis_active_layer @2", "gauss 1", "locked");
 }
