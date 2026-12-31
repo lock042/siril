@@ -1012,3 +1012,75 @@ Test(history_sequences, refused_rotation_of_a_layer_with_a_layer_mask_keeps_no_m
 }
 #endif
 #endif
+
+/* ---- batch 20 ------------------------------------------------------------- */
+
+/* 1.  A command of a script file has no undo entry.  The undo of an earlier step may take the tint back together with its step
+ * (as the crop of B-1), or leave both; what is recorded has to be what is shown ("the live records describe the current
+ * pixels", NDE.rst), so a match uses the tint that the history has */
+#define MONO "load mono.fit; flis_promote -name=A; "
+#define TINT_BY_SCRIPT(name, start, script, ...) \
+	SEQ(name##_undone, .before = start "fmul 0.8; " script, .edit = "undo", .wanted = start, .or_wanted = start script, .end = RIGHT) \
+	SEQ(name##_undone_and_redone, .before = start "fmul 0.8; " script, .edit = "undo", .after = "redo", .wanted = start "fmul 0.8; " script, .end = RIGHT)
+TINT_BY_SCRIPT(tint_set_by_a_script, MONO, "!flis_settint A 1 0.5 0.2")
+TINT_BY_SCRIPT(tint_changed_by_a_script, MONO "flis_settint A 0.3 1 0.2; ", "!flis_settint A 1 0.5 0.2")
+TINT_BY_SCRIPT(tint_cleared_by_a_script, MONO "flis_settint A 0.3 1 0.2; ", "!flis_settint A -clear")
+/* the opacity is not in the entry of a step that changed the pixels */
+TINT_BY_SCRIPT(control_opacity_set_by_a_script, MONO, "!flis_setopacity A 0.4")
+#define THREE_LAYERS "load mono.fit; flis_addlayer mono2.fit -name=B; flis_settint B 0.3 1 0.2; flis_addlayer mono3.fit -name=C; "
+SEQ(match_after_the_undo_of_a_step_before_the_tint_of_a_script, .before = THREE_LAYERS "fmul 0.8; !flis_settint C 1 0.5 0.2; undo",
+	.edit = "flis_layers_match -subset=2,3", .wanted = THREE_LAYERS "flis_layers_match -subset=2,3",
+	.or_wanted = THREE_LAYERS "!flis_settint C 1 0.5 0.2; flis_layers_match -subset=2,3", .end = RIGHT)
+/* the tint of another layer has nothing to do with the undone step */
+SEQ(control_tint_of_another_layer_set_by_a_script, .before = THREE_LAYERS "fmul 0.8; !flis_settint B 1 0.5 0.2", .edit = "undo",
+	.wanted = THREE_LAYERS "!flis_settint B 1 0.5 0.2", .end = RIGHT)
+SEQ(control_tint_and_step_undone, .before = MONO "fmul 0.8; flis_settint A 1 0.5 0.2", .edit = "undo", .after = "undo", .wanted = MONO, .end = RIGHT)
+
+/* 2.  A step that moved a layer (its geometry) is changed or deleted after the layer was merged: the merged image is the one of the
+ * layer at its place without this step, or with the changed one, and if the merge is then taken back the layer is there.
+ * As in "from scratch"; the same without a merge: control_turn_deleted */
+#define CROPPED "crop 5 6 20 18; "
+#define CROPPED_CHANGED "crop 9 8 20 18; "
+#define HALF "flis_setopacity B 0.5; "
+#define MERGED_AFTER(name, step, edit_, instead, merge, op) \
+	SEQ(name##_merged, .before = TWO HALF step merge, .edit = edit_, .wanted = TWO HALF instead merge, .end = RIGHT, .other_history = TRUE) \
+	SEQ(name##_unmerged, .before = TWO HALF step merge "; " edit_, .edit = "flis_hist_delete #" op, .wanted = TWO HALF instead, .end = RIGHT)
+#define DOWN "flis_mergedown B", "layer.merge_down"
+#define FLAT "flis_flatten", "document.flatten"
+#define MERGED_AFTER_(...) MERGED_AFTER(__VA_ARGS__)
+MERGED_AFTER_(crop_deleted_after_merge_down, CROPPED, "flis_hist_delete #geometry.crop", "", DOWN)
+MERGED_AFTER_(crop_deleted_after_flatten, CROPPED, "flis_hist_delete #geometry.crop", "", FLAT)
+MERGED_AFTER_(turn_deleted_after_merge_down, "rotate 90; ", "flis_hist_delete #geometry.rotation", "", DOWN)
+MERGED_AFTER_(turn_of_a_script_deleted_after_merge_down, "py: rotate 90; ", "flis_hist_delete #python.script", "", DOWN)
+MERGED_AFTER_(crop_changed_after_merge_down, CROPPED, "flis_amend #geometry.crop x=9|y=8|w=20|h=18", CROPPED_CHANGED, DOWN)
+MERGED_AFTER_(one_of_two_crops_deleted_after_merge_down, "crop 2 3 40 30; " CROPPED, "flis_hist_delete #geometry.crop", CROPPED, DOWN)
+MERGED_AFTER_(control_step_deleted_after_merge_down, CROPPED "fmul 0.8; ", "flis_hist_delete #arith.fmul", CROPPED, DOWN)
+MERGED_AFTER_(control_mirror_deleted_after_merge_down, "mirrorx; ", "flis_hist_delete #geometry.mirrorx", "", DOWN)
+MERGED_AFTER_(control_moved_and_step_deleted_after_merge_down, "flis_setposition B 5 3; fmul 0.8; ", "flis_hist_delete #arith.fmul",
+	"flis_setposition B 5 3; ", DOWN)
+MERGED_AFTER_(moved_and_crop_deleted_after_merge_down, "flis_setposition B 5 3; " CROPPED, "flis_hist_delete #geometry.crop",
+	"flis_setposition B 5 3; ", DOWN)
+/* a linked duplicate that a script turned: turning the canvas afterwards does not hide that it is at the wrong place */
+#define COPY TWO "rotate 90 -nocrop; flis_duplicate B -linked; "
+SEQ(turn_of_a_linked_duplicate_deleted_after_merge_down, .before = COPY "py: rotate 90; flis_mergedown @3; flis_hist_delete #python.script",
+	.edit = "flis_hist_delete #layer.merge_down", .after = "flis_canvas_rotate 90; flis_canvas_rotate 270 -layers",
+	.wanted = COPY "flis_canvas_rotate 90; flis_canvas_rotate 270 -layers", .end = RIGHT)
+
+/* 3.  The canvas was changed, then a script wrote pixels (a step without an undo entry), then the change of the canvas is undone:
+ * the layer is at its earlier place again and stays there when a later step is edited */
+#define SMALL ONE "crop 5 6 20 18; "
+#define WRITTEN_AFTER(name, start, canvas, script) \
+	SEQ(name, .before = start canvas "; " script "; undo; fmul 0.9", .edit = AMENDED, .wanted = start script "; fmul 0.5", .end = RIGHT) \
+	SEQ(name##_redone, .before = start canvas "; " script "; undo; redo; fmul 0.9", .edit = AMENDED, .wanted = start canvas "; " script "; fmul 0.5", \
+		.end = RIGHT, .other_history = TRUE)
+#define WRITES "py: write"
+WRITTEN_AFTER(canvas_turned_script_writes, SMALL, "flis_canvas_rotate 90", WRITES)
+WRITTEN_AFTER(canvas_mirrored_script_writes, SMALL, "flis_canvas_mirrorx", WRITES)
+WRITTEN_AFTER(canvas_resized_script_writes, SMALL, "flis_canvas_resize -w=60 -h=50 -dx=6 -dy=7", WRITES)
+WRITTEN_AFTER(layer_moved_script_writes, SMALL, "flis_setposition A 1 2", WRITES)
+WRITTEN_AFTER(control_canvas_resized_script_writes_first_step, ONE, "flis_canvas_resize -w=60 -h=50 -dx=6 -dy=7", WRITES)
+WRITTEN_AFTER(control_canvas_turned_script_file, SMALL, "flis_canvas_rotate 90", "!neg")
+SEQ(control_canvas_turned_script_writes_nothing_undone, .before = SMALL "flis_canvas_rotate 90; " WRITES "; fmul 0.9", .edit = AMENDED,
+	.wanted = SMALL "flis_canvas_rotate 90; " WRITES "; fmul 0.5", .end = RIGHT)
+SEQ(canvas_turned_script_writes_flattened, .before = SMALL "flis_canvas_rotate 90; " WRITES "; undo", .edit = "flis_flatten",
+	.wanted = SMALL WRITES "; flis_flatten", .end = RIGHT)

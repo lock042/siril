@@ -359,3 +359,60 @@ Test(history_cards, a_step_inserted_before_a_later_one_of_the_lowest_layer, .ini
 Test(history_cards, control_a_cancelled_insertion_on_the_lowest_layer, .init = setup, .fini = session_end, .timeout = 30) {
 	insert_on_the_lowest_layer("arith.fmul", "cancel", FROM_FILE "Scalar m\nAssigned\nOffset: \n");
 }
+
+/* ---- batch 20 ----------------------------------------------------------------
+ *
+ * 5.  While steps are inserted, the image shown is the one from an earlier step of the same file: "dumpheader", and the
+ * window with the header, which shows the same text, have the keywords and the cards of this file.  Which steps
+ * are named there is left open.  After "done" and "cancel" the header is as before */
+static gchar *shown_header(void) {
+	do_command("dumpheader");
+	return g_strdup(said->str);
+}
+
+static void expect_of_the_file(const char *when) {
+	gchar *h = shown_header();
+	cr_expect(strstr(h, "FOCALLEN=                 530."), "%s, the header has no FOCALLEN:\n%s", when, h);
+	cr_expect(strstr(h, "HISTORY a card from before"), "%s, the header lacks the HISTORY card of the file:\n%s", when, h);
+	g_free(h);
+}
+
+/* @open: whether the header is looked at while the insertion point is open */
+static void header_with_an_insertion_point(const char *layers, const char *work, const char *end, gboolean open) {
+	gchar **l = g_strsplit(layers, "; ", -1);
+	for (int i = 0; l[i]; i++)
+		DO(l[i]);
+	g_strfreev(l);
+	DO("fmul 0.9");
+	DO("offset 100");
+	expect_of_the_file("setup");
+	gchar *before = shown_header();
+	gchar *line = g_strdup_printf("flis_editat %" G_GINT64_FORMAT, step_id("arith.offset"));
+	DO(line);
+	wait_for_edit();
+	g_free(line);
+	if (open)
+		expect_of_the_file("the insertion point is open");
+	DO(work);
+	if (open)
+		expect_of_the_file("a step was inserted");
+	line = g_strdup_printf("flis_editat %s", end);
+	DO(line);
+	wait_for_edit();
+	g_free(line);
+	if (open)
+		return;
+	gchar *after = shown_header();
+	cr_expect_str_eq(after, before, "after \"%s\" the header is\n%s-- before it was\n%s", end, after, before);
+	g_free(before);
+	g_free(after);
+}
+#define HEADER(name, ...) \
+	Test(history_cards, name, .init = setup, .fini = session_end, .timeout = 30) { header_with_an_insertion_point(__VA_ARGS__); }
+#define LOWEST "load rgb.fit; flis_promote -name=A; flis_addlayer mono.fit -name=B; flis_active_layer A"
+HEADER(header_while_steps_are_inserted_on_the_lowest_layer, LOWEST, "neg", "done", TRUE)
+HEADER(header_while_a_crop_is_inserted_on_the_lowest_layer, LOWEST, "crop 2 2 40 40", "done", TRUE)
+HEADER(header_while_steps_are_inserted_on_the_upper_layer, "load mono.fit; flis_promote -name=A; flis_addlayer rgb.fit -name=B", "neg", "done", TRUE)
+HEADER(header_while_steps_are_inserted_on_a_plain_image, "load rgb.fit", "neg", "done", TRUE)
+HEADER(control_header_after_an_insertion, LOWEST, "neg", "done", FALSE)
+HEADER(control_header_after_a_cancelled_insertion, LOWEST, "neg", "cancel", FALSE)
