@@ -1,6 +1,6 @@
 # Siril
 
-> Copyright &copy; 2012-2023, Team free-astro
+> Copyright &copy; 2012-2027, Team free-astro
 > <<https://free-astro.org/index.php/Siril>>
 > <<https://www.siril.org>>
 
