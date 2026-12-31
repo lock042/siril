@@ -961,7 +961,7 @@ static gboolean prepare_start(nde_trial *t, const nde_record *rec, gchar **err) 
 	/* one without own steps is what it starts from, nothing has to be stored */
 	if (nde_checkpoint_baseline_exists(copy->item_id)) {
 		if (!nde_keywords_known(start->pix)) {
-			/* a merged image is calculated without them */
+			/* the state is from before they were kept */
 			nde_state *old = nde_checkpoint_baseline_get(copy->item_id);
 			if (old) {
 				nde_keywords keys;

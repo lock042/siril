@@ -1231,6 +1231,10 @@ gboolean flis_document_has_wcs_donor(void);
  *  the first solved layer of @members, or else of the document. */
 void flis_composite_take_solution(fits *composite, GSList *members);
 
+/** @f has the plate solution of a layer that is @layer_ry high and at (@pos_x, @pos_y),
+ *  but its pixels are those of the canvas, @canvas_ry high. */
+void flis_wcs_from_layer_to_canvas(fits *f, gint pos_x, gint pos_y, guint layer_ry, guint canvas_ry);
+
 /**
  * is_current_image_flis:
  *

@@ -6349,15 +6349,12 @@ static int bitpix_rank(int bitpix) {
     return bitpix < 0 ? 100 - bitpix : bitpix;
 }
 
-/* @f has the plate solution of @lay, whose image is @layer_ry high, but its
- * pixels are those of the canvas, @canvas_ry high. */
-static void wcs_from_layer_to_canvas(fits *f, const flis_layer_t *lay,
-                                     guint layer_ry, guint canvas_ry) {
+void flis_wcs_from_layer_to_canvas(fits *f, gint pos_x, gint pos_y, guint layer_ry, guint canvas_ry) {
     Homography H = { 0 };
-    const gint y = (gint)canvas_ry - lay->position_y - (gint)layer_ry;
-    if ((!lay->position_x && !y) || !has_wcs(f)) return;
+    const gint y = (gint)canvas_ry - pos_y - (gint)layer_ry;
+    if ((!pos_x && !y) || !has_wcs(f)) return;
     cvGetEye(&H);
-    H.h02 = lay->position_x;
+    H.h02 = pos_x;
     H.h12 = y;
     reframe_astrometry_data(f, &H);
 }
@@ -6455,7 +6452,7 @@ fits *flis_export_image_trial(void) {
                 flat->keywords.wcsdata = lay->fit->keywords.wcsdata;
             }
         }
-        wcs_from_layer_to_canvas(flat, lay, lay->fit->ry, flat->ry);
+        flis_wcs_from_layer_to_canvas(flat, lay->position_x, lay->position_y, lay->fit->ry, flat->ry);
         break;
     }
     flis_stack_reader_unlock();
@@ -7661,7 +7658,7 @@ int flis_merge_down_layer(flis_layer_t *top) {
     bottom->pmask_item_id = 0;
 
     /* Install merged pixels into the bottom layer */
-    wcs_from_layer_to_canvas(bottom->fit, bottom, bottom->fit->ry, merged->ry);
+    flis_wcs_from_layer_to_canvas(bottom->fit, bottom->position_x, bottom->position_y, bottom->fit->ry, merged->ry);
     flis_layer_install_render(bottom, merged);
 
     /* The merged render is canvas-sized and canvas-aligned, and any mono
@@ -7806,7 +7803,7 @@ int flis_flatten_all(void) {
     base->group_id   = 0;
 
     /* Install the flattened pixels */
-    wcs_from_layer_to_canvas(base->fit, base, base->fit->ry, flat->ry);
+    flis_wcs_from_layer_to_canvas(base->fit, base->position_x, base->position_y, base->fit->ry, flat->ry);
     flis_layer_install_render(base, flat);
 
     /* The flattened render is canvas-sized and canvas-aligned; a previous
@@ -9023,7 +9020,7 @@ void flis_composite_take_solution(fits *composite, GSList *members) {
         }
     if (!donor) return;
     copy_fits_metadata(donor->fit, composite);
-    wcs_from_layer_to_canvas(composite, donor, donor->fit->ry, composite->ry);
+    flis_wcs_from_layer_to_canvas(composite, donor->position_x, donor->position_y, donor->fit->ry, composite->ry);
 }
 
 /* Render the colour composite of @members (group sub-composite: screen

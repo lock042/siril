@@ -25,6 +25,7 @@
 
 #include <math.h>
 
+#include "algos/siril_wcs.h"
 #include "algos/statistics.h"
 #include "core/arithm.h"
 #include "core/fits_region.h"
@@ -661,6 +662,24 @@ static nde_state *resolve_item_state(gint item_id, gint64 upto_record_id,
 static nde_state *resolve_item_state_bound(gint item_id, gint64 upto_record_id,
                                            gboolean exclusive, gchar **err);
 
+/* Give @out, an image of the canvas, the solution and keywords of @first, which is at
+ * (@pos_x, @pos_y) */
+static void composite_take_header(fits *out, const fits *first, gint pos_x, gint pos_y) {
+	nde_keywords keys;
+	nde_keywords_get(&keys, first);
+	nde_keywords_set(&keys, out);
+	if (!has_wcs((fits *)first))
+		return;
+	int status = -1;
+	out->keywords.wcslib = wcs_deepcopy(first->keywords.wcslib, &status);
+	if (status) {
+		siril_log_debug("composite: could not copy wcslib struct\n");
+		return;
+	}
+	out->keywords.wcsdata = first->keywords.wcsdata;
+	flis_wcs_from_layer_to_canvas(out, pos_x, pos_y, first->ry, out->ry);
+}
+
 /* Run one composite member (graph step 7, nde_composite.h) — merge-down with
  * two inputs, flatten with all of them.
  *
@@ -669,6 +688,9 @@ static nde_state *resolve_item_state_bound(gint item_id, gint64 upto_record_id,
  * pin is deliberately NOT followed — resolving it through the chain machinery
  * would recurse, since its chain contains this very record.  Every other input
  * is a live edge, re-derived by replaying its own chain.
+ *
+ * The result has the plate solution and keywords of the first input, as the live
+ * merge and flatten give them, for the later steps to carry along.
  *
  * Returns a new fits; @base is left alone on both paths and stays the caller's
  * to free.  On success the layer's position becomes the canvas origin, because
@@ -721,19 +743,28 @@ static nde_state *composite_apply(nde_state *base, const nde_record *rec,
 			}
 			continue;
 		}
-		if (!in->visible)
+		if (!in->visible && i)
 			continue;   /* contributes nothing: not worth a replay */
 		const nde_pin *pin = nde_record_input_by_item(rec, in->item_id);
 		if (!pin) {
+			if (!in->visible)
+				continue;
 			*err = g_strdup_printf(_("record %" G_GINT64_FORMAT ": the layer '%s' it consumed is not recorded as an input"),
 			                       rec->record_id, in->name ? in->name : "?");
 			ok = FALSE;
 			break;
 		}
-		resolved[i] = resolve_item_state(pin->item_id, pin->record_id, err);
+		gchar *why = NULL;
+		resolved[i] = resolve_item_state(pin->item_id, pin->record_id, &why);
+		if (!resolved[i] && !in->visible) {   /* only the solution is missing */
+			g_free(why);
+			continue;
+		}
 		ok = resolved[i] != NULL;
-		if (!ok)
+		if (!ok) {
+			*err = why;
 			break;
+		}
 		pixels[i] = resolved[i]->pix;
 		if (resolved[i]->has_pos) {
 			/* A geometry member owns this input's position — the same rule
@@ -750,6 +781,10 @@ static nde_state *composite_apply(nde_state *base, const nde_record *rec,
 		}
 	}
 	fits *out = ok ? nde_composite_render(st, pixels, masks, err) : NULL;
+	if (out && n && pixels[0]) {
+		const nde_composite_input *first = &g_array_index(st->inputs, nde_composite_input, 0);
+		composite_take_header(out, pixels[0], first->position_x, first->position_y);
+	}
 	for (guint i = 0; i < n; i++) {
 		nde_state_free(resolved[i]);
 		if (masks[i]) {
@@ -1073,9 +1108,9 @@ void nde_commit_restore_metadata(gint item_id, fits *target, fits *old) {
 	 * its keywords struct, so clearfits(@old) frees it properly.
 	 *
 	 * ONLY when the replay actually produced a WCS, though.  A replay that
-	 * carries none did not UN-SOLVE the image: composite results
-	 * (composite_apply) are pixels only, because there is no plate solve to
-	 * derive from a blend.  Keeping the replayed NULL silently dropped the
+	 * carries none did not UN-SOLVE the image: it can have been solved after
+	 * the state that the replay started from, and solving is no step of the
+	 * history.  Keeping the replayed NULL silently dropped the
 	 * merged image's solve on the FIRST amend, and the next edit needing a WCS
 	 * donor — the group-calibration replay hunting for a solved layer to
 	 * donate one to its composite — then failed outright with "no WCS data or
