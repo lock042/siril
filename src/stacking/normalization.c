@@ -583,8 +583,8 @@ static int _compute_estimators_for_images(struct stacking_args *args, int i, int
 				siril_log_debug("%lu pixels for images %d and %d on layer %d\n", Nij, i + 1, j + 1, n);
 				seq->ostats[n][ijth].medij = (float)histogram_median_float(datai, Nij, SINGLE_THREADED);
 				seq->ostats[n][ijth].medji = (float)histogram_median_float(dataj, Nij, SINGLE_THREADED);
-				seq->ostats[n][ijth].madij = (float)siril_stats_float_mad(datai, Nij, seq->ostats[n][ijth].medij, SINGLE_THREADED, NULL);
-				seq->ostats[n][ijth].madji = (float)siril_stats_float_mad(dataj, Nij, seq->ostats[n][ijth].medji, SINGLE_THREADED, NULL);
+				seq->ostats[n][ijth].madij = (float)max(0.0, siril_stats_float_mad(datai, Nij, seq->ostats[n][ijth].medij, SINGLE_THREADED, NULL));
+				seq->ostats[n][ijth].madji = (float)max(0.0, siril_stats_float_mad(dataj, Nij, seq->ostats[n][ijth].medji, SINGLE_THREADED, NULL));
 			} else {
 				siril_log_debug("Lite overlap stats for images %d and %d on layer %d read from cache\n", i + 1, j + 1, n);
 			}

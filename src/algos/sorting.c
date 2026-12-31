@@ -567,7 +567,7 @@ void sortnet (WORD *a, size_t n) {
  * (C) Emmanuel Brandt 2019-02
  * @param a array of unsigned short to search
  * @param n size of the array
- * @return median as a double (for n odd)
+ * @return median as a double (for n odd), -1 if there is no memory
  * Use temp storage h to build the histogram. Complexity O(2*N) in time and
  * O(N) in memory if single threaded or O(N+N*nb_threads) if multi-threaded
  */
@@ -594,32 +594,33 @@ double histogram_median(WORD *a, size_t n, threading_type threading) {
 	}
 #ifdef _OPENMP
 	else {
-		/* parallel version */
+		/* parallel version, with one histogram per thread */
+		unsigned int *all = (unsigned int*) calloc((size_t)threading * (USHRT_MAX + 1), s);
+		if (!all) {
+			PRINT_ALLOC_ERR;
+			free(h);
+			return -1.0;
+		}
 #pragma omp parallel num_threads(threading) if (threading > 1)
 		{
-			unsigned int *hthr = (unsigned int*) calloc(USHRT_MAX + 1, s);
-			if (!hthr) {
-				PRINT_ALLOC_ERR;
-			}
-			else {
+			unsigned int *hthr = all + (size_t)omp_get_thread_num() * (USHRT_MAX + 1);
 #pragma omp for schedule(static) nowait
-				for (size_t i = 0; i < n; i++) {
-					hthr[a[i]]++;
-				}
-				/* this critical block doesn't only apply to this parallel group,
-				 * but to the callers as well, so it prevents this function from
-				 * running in parallel with one thread for each call */
+			for (size_t i = 0; i < n; i++) {
+				hthr[a[i]]++;
+			}
+			/* this critical block doesn't only apply to this parallel group,
+			 * but to the callers as well, so it prevents this function from
+			 * running in parallel with one thread for each call */
 #pragma omp critical
-				{
-					// add per-thread histogram to main histogram
+			{
+				// add per-thread histogram to main histogram
 #pragma omp simd
-					for (int ii = 0; ii <= USHRT_MAX; ++ii) {
-						h[ii] += hthr[ii];
-					}
+				for (int ii = 0; ii <= USHRT_MAX; ++ii) {
+					h[ii] += hthr[ii];
 				}
-				free(hthr);
 			}
 		}
+		free(all);
 	}
 #endif
 

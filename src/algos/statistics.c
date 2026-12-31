@@ -134,6 +134,7 @@ float siril_stats_ushort_sd_32(const WORD data[], const int N) {
 /* For a univariate data set X1, X2, ..., Xn, the MAD is defined as the median
  * of the absolute deviations from the data's median:
  *  MAD = median (| Xi − median(X) |)
+ * Returns -1 if there is no memory.
  */
 float siril_stats_ushort_mad(const WORD* data, const size_t n, const double m,
 		threading_type threads) {
@@ -142,7 +143,7 @@ float siril_stats_ushort_mad(const WORD* data, const size_t n, const double m,
 	WORD *tmp = malloc(n * sizeof(WORD));
 	if (!tmp) {
 		PRINT_ALLOC_ERR;
-		return 0.0f;
+		return -1.0f;
 	}
 
 #ifdef _OPENMP
@@ -375,6 +376,12 @@ static imstats* statistics_internal_ushort(fits *fit, int layer, rectangle *sele
 		}
 		siril_log_debug("- stats %p fit %p (%d): computing median\n", stat, fit, layer);
 		stat->median = histogram_median(data, stat->ngoodpix, threads);
+		if (stat->median < 0.) {
+			stat->median = NULL_STATS;
+			if (stat_is_local) free(stat);
+			if (free_data) free(data);
+			return NULL;
+		}
 	}
 
 	/* Calculation of average absolute deviation from the median */
@@ -395,6 +402,12 @@ static imstats* statistics_internal_ushort(fits *fit, int layer, rectangle *sele
 		}
 		siril_log_debug("- stats %p fit %p (%d): computing mad\n", stat, fit, layer);
 		stat->mad = siril_stats_ushort_mad(data, stat->ngoodpix, stat->median, threads);
+		if (stat->mad < 0.) {
+			stat->mad = NULL_STATS;
+			if (stat_is_local) free(stat);
+			if (free_data) free(data);
+			return NULL;
+		}
 	}
 
 	/* Calculation of Bidweight Midvariance */
@@ -1213,7 +1226,7 @@ int copy_cached_stats_for_image(sequence *seq, int image, imstats **channels) {
 }
 
 int sos_update_noise_float(float *array, long nx, long ny, long nchans, double *noise) {
-	int status, retval = 0;
+	int status = 0, retval = 0;
 	float *colarray[3];
 	double fSigma = 0.0;
 	if (nchans == 1) {

@@ -74,6 +74,7 @@ static void select_area_float(fits *fit, float *data, int layer, const rectangle
 /* For a univariate data set X1, X2, ..., Xn, the MAD is defined as the median
  * of the absolute deviations from the data's median:
  *  MAD = median (| Xi − median(X) |)
+ * Returns -1 if there is no memory.
  */
 double siril_stats_float_mad(const float *data, const size_t n, const double m, threading_type threads, float *buffer) {
 	double mad;
@@ -81,7 +82,7 @@ double siril_stats_float_mad(const float *data, const size_t n, const double m, 
 	float *tmp = buffer ? buffer : malloc(n * sizeof(float));
 	if (!tmp) {
 		PRINT_ALLOC_ERR;
-		return 0.0;
+		return -1.0;
 	}
 
 #ifdef _OPENMP
@@ -217,6 +218,8 @@ int IKSSlite(float *data, size_t n, const float median, float mad, double *locat
 
 	*location = histogram_median_float(data, kept, threads);
 	mad = siril_stats_float_mad(data, kept, *location, threads, NULL);
+	if (mad < 0.0f)
+		return 1;
 	if (mad == 0.0f) {
 		siril_log_error(_("MAD is null. Statistics cannot be computed.\n"));
 		return 1;
@@ -445,6 +448,12 @@ imstats* statistics_internal_float(fits *fit, int layer, rectangle *selection, i
 		}
 		siril_log_debug("- stats %p fit %p (%d): computing mad\n", stat, fit, layer);
 		stat->mad = siril_stats_float_mad(data, stat->ngoodpix, stat->median / stat->normValue, threads, NULL) * stat->normValue;
+		if (stat->mad < 0.) {
+			stat->mad = NULL_STATS;
+			if (stat_is_local) free(stat);
+			if (free_data) free(data);
+			return NULL;
+		}
 	}
 
 	/* Calculation of Bidweight Midvariance */

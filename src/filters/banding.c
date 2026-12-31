@@ -340,6 +340,8 @@ static int BandingEngine_ushort(fits *fit, double sigma, double amount, gboolean
 			} else {
 				// bad design: histogram_median doesn't modify input data UNLESS size < 10
 				row_median = histogram_median(line, fit->rx, SINGLE_THREADED);
+				if (row_median < 0.)
+					retval = 1;
 			}
 
 			row_value[row] = image_background - row_median;
