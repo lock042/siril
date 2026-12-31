@@ -375,6 +375,19 @@ gboolean flis_layer_was_lossy(int item_id) {
             if (!g_str_has_prefix(pin->role ? pin->role : "", "mask") && g_hash_table_contains(lossy, GINT_TO_POINTER(pin->item_id)))
                 g_hash_table_add(lossy, GINT_TO_POINTER(r->target_item_id));
         }
+        if (!nde_joint_is_op(r->op_id) || nde_joint_is_geometric_op(r->op_id))
+            continue;
+        /* the factor of each layer comes from the pixels of all */
+        gboolean any = FALSE;
+        for (guint k = 0; k < nde_record_output_count(r); k++) {
+            const nde_pin *pin = nde_record_output(r, k);
+            any |= pin && g_hash_table_contains(lossy, GINT_TO_POINTER(pin->item_id));
+        }
+        for (guint k = 0; any && k < nde_record_output_count(r); k++) {
+            const nde_pin *pin = nde_record_output(r, k);
+            if (pin)
+                g_hash_table_add(lossy, GINT_TO_POINTER(pin->item_id));
+        }
     }
     if (records)
         g_ptr_array_unref(records);
