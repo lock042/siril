@@ -2658,3 +2658,252 @@ CENTRE(of_a_linked_duplicate, "load solved.fit; flis_promote -name=A; crop 3 4 3
 	"load solved.fit; flis_promote -name=A; flis_duplicate 1 -linked")
 CENTRE(of_a_merged_layer, "load solved.fit; flis_addlayer b.fit -name=B; flis_active_layer @1; crop 3 4 30 20; flis_flatten" NO_CROP
 	"; flis_hist_delete #document.flatten", "load solved.fit; flis_addlayer b.fit -name=B")
+
+/* ---- batch 25: SPCC in the history ------------------------------------------- */
+
+/* A replay of SPCC calculates with the sensor, the filters, the low pass filter and the white reference of the run that was recorded,
+ * whatever else the database has by then, and when it was not read yet in this session.  If one of them is no longer there, the recorded
+ * factors are applied, and a message names it.  The database (the folder of the user's data is the one of the session), the catalogue
+ * with the spectra and the curves are made here */
+#include "algos/spcc.h"
+extern gboolean spcc_metadata_loaded;	/* FALSE: the state at the start of the program */
+
+/* Within its band the response falls or rises; the entries that are not used ("A...", "Z...") do the opposite of the used ones ("M...").
+ * The stars have one level in a band, and the white reference has a slope, so only the right ones give the right factors */
+static double curve(int type, int band, gboolean used, double wl) {
+	const double c = 0.9 * cos(G_PI * (wl - 360.) / 120.), within = used ? 1. + c : 1. - c;
+	if (type == WB_REFS)
+		return pow(wl / 550., used ? 3. : -4.);
+	if (band < 0)
+		return within;
+	const double from[] = { 600., 480., 360. };
+	return wl >= from[band] && wl <= from[band] + 120. ? (type == OSC_SENSORS ? within : sqrt(within)) : 0.;
+}
+
+static void write_entry(char first, int type, int band) {
+	static const char *types[] = { NULL, "MONO_SENSOR", "OSC_SENSOR", "MONO_FILTER", "OSC_FILTER", "OSC_LPF", "WB_REF" };
+	static const char *names[] = { NULL, "sensor", "camera", NULL, "oscfilter", "lowpass", "white" };
+	static const char *bands[] = { "RED", "GREEN", "BLUE" }, *filters[] = { "red", "green", "blue" };
+	const char *name = type == MONO_FILTERS ? filters[band] : names[type];
+	GString *s = g_string_new("[");
+	for (int b = 0; b < (type == OSC_SENSORS ? 3 : 1); b++) {
+		const int of = type == OSC_SENSORS ? b : band;
+		g_string_append_printf(s, "%s{\"type\":\"%s\",\"model\":\"%c%s\",\"name\":\"%c%s%s\",\"manufacturer\":\"none\",\"dataSource\":\"test\","
+				"\"dataQualityMarker\":1,\"version\":1,\"is_dslr\":true,", b ? "," : "", types[type], first, name, first, name,
+				type == OSC_SENSORS ? filters[b] : "");
+		if (of >= 0)
+			g_string_append_printf(s, "\"channel\":\"%s\",", bands[of]);
+		for (int v = 0; v < 2; v++) {
+			g_string_append(s, v ? "]},\"values\":{\"range\":1,\"value\":[" : "\"wavelength\":{\"units\":\"nm\",\"value\":[");
+			for (int wl = 330; wl <= 1030; wl += 5)
+				g_string_append_printf(s, "%s%.5f", wl > 330 ? "," : "", v ? curve(type, of, first == 'M', wl) : wl);
+		}
+		g_string_append(s, "]}}");
+	}
+	g_string_append_c(s, ']');
+	gchar *file = g_strdup_printf("%s/%c%s.json", siril_get_spcc_repo_path(), first, name);
+	cr_assert(g_file_set_contents(file, s->str, -1, NULL));
+	g_free(file);
+	g_string_free(s, TRUE);
+}
+
+static void remove_database(void) {
+	const gchar *path = siril_get_spcc_repo_path();
+	GDir *d = g_dir_open(path, 0, NULL);
+	for (const gchar *n; d && (n = g_dir_read_name(d)); ) {
+		gchar *file = g_build_filename(path, n, NULL);
+		g_unlink(file);
+		g_free(file);
+	}
+	if (d)
+		g_dir_close(d);
+	g_rmdir(path);
+}
+
+/* The entries @firsts of each kind, without the names in @without.  Read again now, or not read yet as in a new session */
+static void database(const char *firsts, const char *without, gboolean read_now) {
+	static const struct { const char *name; int type, band; } kinds[] = { { "sensor", MONO_SENSORS, -1 }, { "red", MONO_FILTERS, 0 },
+		{ "green", MONO_FILTERS, 1 }, { "blue", MONO_FILTERS, 2 }, { "camera", OSC_SENSORS, -1 }, { "oscfilter", OSC_FILTERS, -1 },
+		{ "lowpass", OSC_LPFS, -1 }, { "white", WB_REFS, -1 } };
+	remove_database();
+	load_all_spcc_metadata();	/* empty */
+	cr_assert(!com.spcc_data.mono_sensors && !com.spcc_data.wb_ref, "setup: a database of somebody else");
+	if (*firsts)
+		cr_assert_eq(g_mkdir_with_parents(siril_get_spcc_repo_path(), 0755), 0);
+	for (const char *f = firsts; *f; f++)
+		for (guint i = 0; i < G_N_ELEMENTS(kinds); i++) {
+			gchar *name = g_strdup_printf("%c%s", *f, kinds[i].name);
+			gchar **not = g_strsplit(without, " ", -1);
+			if (!g_strv_contains((const gchar * const *)not, name))
+				write_entry(*f, kinds[i].type, kinds[i].band);
+			g_strfreev(not);
+			g_free(name);
+		}
+	spcc_metadata_loaded = FALSE;
+	if (read_now)
+		load_all_spcc_metadata();
+}
+
+static guint16 half(double v) {	/* 2^-14 <= v < 2^16 */
+	int e;
+	const double m = frexp(v, &e);
+	return ((e + 14) << 10) + (int)((2. * m - 1.) * 1024.);
+}
+
+/* The local Gaia catalogue with the stars of write_colours(); all of them are in the healpixel 1 of the level 1 */
+static void prepare_spectra(void) {
+	g_setenv("XDG_DATA_HOME", session_dir, TRUE);
+	prepare_calibration();
+	cr_assert(g_str_has_prefix(siril_get_spcc_repo_path(), session_dir), "setup: the database would be the user's");
+	g_free(com.pref.catalogue_paths[5]);
+	com.pref.catalogue_paths[5] = g_strdup(session_dir);
+	guint8 header[128] = "Siril Gaia DR3 xp_sampled, test";
+	header[48] = 3;		/* DR3 */
+	header[49] = 1;		/* level of the index */
+	header[50] = 2;		/* xp_sampled */
+	header[51] = 1;		/* in 12 parts, of the level 0, with 4 healpixels each; the search looks at the neighbours, too */
+	FILE *f = NULL;
+	for (int part = 11; part >= 0; part--) {
+		const guint32 n = part ? 0 : PSTARS, index[4] = { 0, n, n, n };
+		header[53] = part;
+		header[57] = 4 * part;
+		header[61] = 4 * part + 3;
+		gchar *name = g_strdup_printf("siril_cat0_healpix1_xpsamp_%d.dat", part);
+		if (f)
+			fclose(f);
+		f = g_fopen(name, "wb");
+		cr_assert(f && fwrite(header, sizeof header, 1, f) == 1 && fwrite(index, sizeof index, 1, f) == 1);
+		g_free(name);
+	}
+	run("load right.fit");
+	for (int k = 0; k < PSTARS; k++) {
+		double x, y, ra, dec;
+		star_place(k, &x, &y);
+		pix2wcs(gfit, x + 0.5, y + 0.5, &ra, &dec);
+		SourceEntryXPsamp s = { .ra_scaled = ra / 360. * INT32_MAX, .dec_scaled = dec / 360. * INT32_MAX, .mag_scaled = 9000 + 50 * k };
+		for (int i = 0; i < XPSAMPLED_LEN; i++) {	/* the colours of the image, with soft steps between the bands */
+			const double wl = 336. + 2. * i, r = 1. / (1. + exp((600. - wl) / 3.)), b = 1. / (1. + exp((wl - 480.) / 3.));
+			const double level = r * (1. + 0.1 * (k % 3)) + b * (1. + 0.1 * ((k + 2) % 3)) + (1. - r - b) * (1. + 0.1 * ((k + 1) % 3));
+			s.flux[i] = half(level * 550. / wl);
+		}
+		cr_assert_eq(fwrite(&s, sizeof s, 1, f), 1);
+	}
+	fclose(f);
+	DO("close");
+	com.pref.spcc.is_mono = TRUE;
+	database("MZ", "", TRUE);
+}
+
+static void remove_spectra(void) {
+	remove_database();
+	remove_catalogue();
+}
+
+#define WITH_MONO "spcc -catalog=localgaia -limitmag=12 -monosensor=Msensor -rfilter=Mred -gfilter=Mgreen -bfilter=Mblue -whiteref=Mwhite; "
+#define WITH_OSC "spcc -catalog=localgaia -limitmag=12 -oscsensor=Mcamera -oscfilter=Moscfilter -osclpf=Mlowpass -whiteref=Mwhite; "
+#define WITH_NARROW "spcc -catalog=localgaia -limitmag=12 -monosensor=Msensor -rfilter=Mred -gfilter=Mgreen -bfilter=Mblue -whiteref=Mwhite " \
+	"-narrowband -rwl=656 -gwl=501 -bwl=440 -rbw=12 -gbw=12 -bbw=12; "
+
+/* what the dialog starts with a group selected; there is no command for it */
+static void calibrate_group_with_spectra(void) {
+	struct photometric_cc_data *pcc = calloc(1, sizeof(*pcc));
+	pcc->catalog = CAT_LOCAL_GAIA_XPSAMP;
+	pcc->mag_mode = LIMIT_MAG_ABSOLUTE;
+	pcc->magnitude_arg = 12.;
+	pcc->bg_auto = TRUE;
+	pcc->t0 = -2.8;
+	pcc->t1 = 2.;
+	pcc->spcc = pcc->spcc_mono_sensor = TRUE;
+	pcc->selected_sensor_m = get_favourite_spccobject(com.spcc_data.mono_sensors, "Msensor");
+	pcc->selected_filter_r = get_favourite_spccobject(com.spcc_data.mono_filters[0], "Mred");
+	pcc->selected_filter_g = get_favourite_spccobject(com.spcc_data.mono_filters[1], "Mgreen");
+	pcc->selected_filter_b = get_favourite_spccobject(com.spcc_data.mono_filters[2], "Mblue");
+	pcc->selected_white_ref = get_favourite_spccobject(com.spcc_data.wb_ref, "Mwhite");
+	pcc->selected_sensor_osc = pcc->selected_filter_osc = pcc->selected_filter_lpf = -1;
+	pcc->destroy_fn = free_photometric_cc_data;
+	struct flis_group_calib_args *p = new_flis_group_calib_args();
+	p->kind = FLIS_GROUP_CALIB_PCC;
+	p->group_id = ((flis_group_t *)com.uniq->groups->data)->item_id;
+	p->pcc = pcc;
+	struct generic_layer_args *args = calloc(1, sizeof(*args));
+	args->layer_hook = flis_group_calibration_hook;
+	args->user = p;
+	args->description = g_strdup("Spectrophotometric CC (group)");
+	args->invalidate_flags = FLIS_INV_ALL;
+	g_string_truncate(said, 0);
+	cr_assert(start_in_new_thread(generic_layer_worker, args));
+	cr_assert_eq(GPOINTER_TO_INT(waiting_for_thread()), 0, "setup: the group is not calibrated: %s", said->str);
+	run_idles();
+}
+
+static void calibrate(const char *lines, gboolean group) {
+	run(lines);
+	if (group)
+		calibrate_group_with_spectra();
+	cr_assert_not(strstr(said->str, "could not be re-run"), "setup: %s", said->str);
+}
+
+static void same_factors(const struct seen *wanted, const char *when) {
+	struct seen is = look();
+	tolerance = 1e-4;
+	compare(&is, wanted, FALSE, when);
+	forget(&is);
+}
+
+/* The step before the calibration is deleted when the database is another one: the image of @as, calculated again */
+static void with_the_same_curves(const char *lines, const char *as, gboolean group, const char *firsts, const char *without, gboolean read_now,
+		const char *edit) {
+	prepare_spectra();
+	calibrate(as, group);
+	struct seen wanted = look();
+	DO("close");
+	calibrate(lines, group);
+	database(firsts, without, read_now);
+	run(edit);
+	cr_expect_not(strstr(said->str, "could not be re-run"), "the calibration was not calculated again: %s", said->str);
+	same_factors(&wanted, "calculated again");
+	forget(&wanted);
+	remove_spectra();
+}
+#define ALONE "load right.fit; flis_promote -name=A; "
+#define SPCC_AGAIN(name, step, ...) Test(history_sequences, name) { with_the_same_curves(ALONE CAST step, ALONE step, FALSE, __VA_ARGS__); }
+#define SPCC_GROUP(name, ...) Test(history_sequences, name) { with_the_same_curves(GROUP_OF_THREE("fmul 0.6; "), GROUP_OF_THREE(""), TRUE, __VA_ARGS__); }
+SPCC_AGAIN(spcc_mono_with_new_entries_in_the_database, WITH_MONO, "AMZ", "", TRUE, NO_CAST)
+SPCC_AGAIN(spcc_osc_with_new_entries_in_the_database, WITH_OSC, "AMZ", "", TRUE, NO_CAST)
+SPCC_AGAIN(spcc_mono_with_the_database_not_read_yet, WITH_MONO, "MZ", "", FALSE, NO_CAST)
+SPCC_AGAIN(spcc_osc_of_an_opened_document, WITH_OSC, "AMZ", "", FALSE, "save_and_open; " NO_CAST)
+SPCC_GROUP(spcc_of_a_group_with_new_entries_in_the_database, "AMZ", "", TRUE, "flis_hist_delete #arith.fmul")
+SPCC_GROUP(spcc_of_a_group_with_the_database_not_read_yet, "MZ", "", FALSE, "flis_hist_delete #arith.fmul")
+SPCC_AGAIN(control_spcc_with_the_same_database, WITH_MONO, "MZ", "", TRUE, NO_CAST)
+/* what the mode does not use may be missing */
+SPCC_AGAIN(control_spcc_mono_without_the_entries_of_osc, WITH_MONO, "MZ", "Mcamera Zcamera Moscfilter Zoscfilter Mlowpass Zlowpass", TRUE, NO_CAST)
+SPCC_AGAIN(control_spcc_narrow_band_without_the_filters, WITH_NARROW, "MZ", "Mred Zred Mgreen Zgreen Mblue Zblue", TRUE, NO_CAST)
+SPCC_AGAIN(control_pcc_without_a_database, "pcc -catalog=gaia -limitmag=12; ", "", "", FALSE, NO_CAST)
+
+/* The deleted step did not change the image, so the recorded factors give the same image as before */
+static void applied_as_recorded(const char *step, gboolean group, const char *firsts, const char *missing) {
+	const char *start = group ? GROUP_OF_THREE("fmul 1; ") : ALONE "ccm 1 0 0 0 1 0 0 0 1; ";
+	prepare_spectra();
+	gchar *lines = g_strconcat(start, step, NULL), **names = g_strsplit(missing, " ", -1);
+	calibrate(lines, group);
+	struct seen wanted = look();
+	for (int i = 0; names[i]; i++) {
+		if (i) {
+			DO("close");
+			database("MZ", "", TRUE);
+			calibrate(lines, group);
+		}
+		database(firsts, names[i], TRUE);
+		run(group ? "flis_hist_delete #arith.fmul" : NO_CAST);
+		cr_expect(strstr(said->str, names[i]), "%s is missing, and nothing says so: %s", names[i], said->str);
+		same_factors(&wanted, names[i]);
+	}
+	g_free(lines);
+	g_strfreev(names);
+	forget(&wanted);
+	remove_spectra();
+}
+Test(history_sequences, spcc_mono_with_an_entry_missing) { applied_as_recorded(WITH_MONO, FALSE, "MZ", "Msensor Mred Mgreen Mblue Mwhite"); }
+Test(history_sequences, spcc_osc_with_an_entry_missing) { applied_as_recorded(WITH_OSC, FALSE, "MZ", "Mcamera Moscfilter Mlowpass Mwhite"); }
+Test(history_sequences, spcc_of_a_group_with_an_entry_missing) { applied_as_recorded("", TRUE, "MZ", "Msensor Mwhite"); }
+Test(history_sequences, spcc_without_a_database) { applied_as_recorded(WITH_MONO, FALSE, "", "Msensor"); }
