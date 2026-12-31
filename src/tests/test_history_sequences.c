@@ -44,6 +44,7 @@ fits *gfit;
 #include "tests/session_state.h"
 
 #include <fcntl.h>
+#include <wcslib.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -200,9 +201,9 @@ static int script_asks(uint8_t request, const char *text) {
 	return script_sends(request, text, text ? strlen(text) + (request == CMD_SEND_COMMAND) : 0);
 }
 
-/* set_image_pixeldata() with 1 - x, for float images */
-static int script_inverts(void) {
-	const uint32_t w = gfit->rx, h = gfit->ry, c = gfit->naxes[2];
+/* set_image_pixeldata() with 1 - x, for float images; with @c channels, each a copy of the first if there are others now */
+static int script_inverts(uint32_t c) {
+	const uint32_t w = gfit->rx, h = gfit->ry;
 	const size_t n = (size_t)w * h * c;
 	incoming_image_info_t info = { .width = GUINT32_TO_BE(w), .height = GUINT32_TO_BE(h), .channels = GUINT32_TO_BE(c),
 		.data_type = GUINT32_TO_BE(1), .size = GUINT64_TO_BE(n * sizeof(float)) };
@@ -212,7 +213,7 @@ static int script_inverts(void) {
 	float *p = mmap(NULL, n * sizeof(float), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	cr_assert_neq((void *)p, MAP_FAILED);
 	for (size_t i = 0; i < n; i++)
-		p[i] = 1.f - gfit->fdata[i];
+		p[i] = 1.f - gfit->fdata[c == gfit->naxes[2] ? i : i % ((size_t)w * h)];
 	munmap(p, n * sizeof(float));
 	close(fd);
 	const int r = script_sends(CMD_SET_PIXELDATA, &info, sizeof info);
@@ -221,14 +222,14 @@ static int script_inverts(void) {
 }
 
 /* "py: a, b": a script that does this and ends.  With the image locked, "save": undo_save_state() without changing
- * it; "write": set_image_pixeldata(); "save+write": both.  "declare": declare_replayable(), "args": record_replay_args(),
+ * it; "write": set_image_pixeldata(); "save+write": both; "write3" and "write1": with this number of channels.  "declare": declare_replayable(), "args": record_replay_args(),
  * so it can be repeated.  Else a command */
 static int run_script(const char *what) {
 	gchar **l = g_strsplit(what, ",", -1);
 	int r = 0;
 	script_starts();
 	for (int i = 0; l[i] && !r; i++) {
-		const gboolean save = g_str_has_prefix(g_strstrip(l[i]), "save"), write = g_str_has_suffix(l[i], "write");
+		const gboolean save = g_str_has_prefix(g_strstrip(l[i]), "save"), write = strstr(l[i], "write") != NULL;
 		if (!strcmp(l[i], "declare")) {
 			r = script_asks(CMD_DECLARE_REPLAYABLE, "{\"version\":1,\"args\":[]}");
 		} else if (!strcmp(l[i], "args")) {
@@ -237,7 +238,7 @@ static int run_script(const char *what) {
 			nde_script_step_close_to_show();	/* as the History window */
 		} else if (save || write) {
 			cr_assert_eq(script_asks(CMD_CLAIM_THREAD, NULL), 0, "setup: the script does not get the image");
-			r = (save && script_asks(CMD_UNDO_SAVE_STATE, "my filter")) || (write && script_inverts());
+			r = (save && script_asks(CMD_UNDO_SAVE_STATE, "my filter")) || (write && script_inverts(g_str_has_suffix(l[i], "3") ? 3 : g_str_has_suffix(l[i], "1") ? 1 : gfit->naxes[2]));
 			cr_assert_eq(script_asks(CMD_RELEASE_THREAD, NULL), 0);
 		} else {
 			r = script_asks(CMD_SEND_COMMAND, l[i]);
@@ -1158,3 +1159,193 @@ SEQ(canvas_turned_two_scripts_write_undone_twice, .before = SMALL "flis_canvas_r
 	.edit = AMENDED, .wanted = SMALL WRITES "; fmul 0.5", .end = RIGHT)
 SEQ(canvas_turned_two_scripts_write_redone, .before = SMALL "flis_canvas_rotate 90; flis_canvas_mirrorx; " WRITES "; undo; undo; redo; redo; fmul 0.9",
 	.edit = AMENDED, .wanted = SMALL "flis_canvas_rotate 90; flis_canvas_mirrorx; " WRITES "; fmul 0.5", .end = RIGHT, .other_history = TRUE)
+/* ---- batch 21 ------------------------------------------------------------- */
+
+/* K1.  One undo takes back the whole script, whatever its first command was: pixels, layer mask, place, history.  Redo gives all of
+ * it again (NDE.rst: a script is one step; E3 for a script that can be repeated).  The commands after the first one mirror or turn
+ * the layer, and its layer mask with it */
+#define LMASK ONE "flis_setmask A mono.fit -bitpix=32; "
+#define SCRIPT_UNDONE(name, start, script) Test(history_sequences, name) { script_after_a_step(start, script, 1); }
+SCRIPT_UNDONE(script_stretches_and_mirrors, LMASK, "autostretch, mirrorx")
+SCRIPT_UNDONE(script_stretches_and_turns_over, LMASK, "mtf 0 0.3 1, rotatepi")
+SCRIPT_UNDONE(script_stretches_and_rotates, LMASK, "mtf 0 0.3 1, rotate 7")
+SCRIPT_UNDONE(script_stretches_and_mirrors_moved_layer, LMASK "flis_setposition A 5 3; ", "mtf 0 0.3 1, mirrorx")
+SCRIPT_UNDONE(script_stretches_and_mirrors_mask_from_the_image, ONE "mask_from_lum -layermask=1; ", "mtf 0 0.3 1, mirrorx")
+SCRIPT_UNDONE(script_saves_a_state_and_mirrors, LMASK, "save, mirrorx")
+SCRIPT_UNDONE(script_saves_a_state_writes_and_mirrors, LMASK, "save+write, mirrorx")
+/* a script that can be repeated */
+SCRIPT_UNDONE(repeatable_script_saves_a_state_and_mirrors, LMASK, "declare, save, mirrorx, args")
+SCRIPT_UNDONE(repeatable_script_saves_a_state_stretches_and_mirrors, LMASK, "declare, save, mtf 0 0.3 1, mirrorx, args")
+SCRIPT_UNDONE(repeatable_script_saves_a_state_writes_and_mirrors, LMASK, "declare, save+write, mirrorx, args")
+/* these have another size afterwards */
+SCRIPT_UNDONE(control_script_stretches_and_turns, LMASK, "mtf 0 0.3 1, rotate 90")
+SCRIPT_UNDONE(control_script_stretches_and_crops, LMASK, "mtf 0 0.3 1, crop 4 6 30 20")
+/* the geometry comes first */
+SCRIPT_UNDONE(control_script_mirrors_and_stretches, LMASK, "mirrorx, mtf 0 0.3 1")
+SCRIPT_UNDONE(control_script_turns_and_stretches, LMASK, "rotate 90, mtf 0 0.3 1")
+SCRIPT_UNDONE(control_script_stretches_and_mirrors_no_layer_mask, ONE, "mtf 0 0.3 1, mirrorx")
+SCRIPT_UNDONE(control_script_stretches_and_mirrors_plain_image, PLAIN "mask_from_lum; ", "mtf 0 0.3 1, mirrorx")
+/* here the entry has the image from before the first write or command */
+SCRIPT_UNDONE(control_repeatable_script_stretches_and_mirrors, LMASK, "declare, mtf 0 0.3 1, mirrorx, args")
+SCRIPT_UNDONE(control_repeatable_script_writes_stretches_and_mirrors, LMASK, "declare, write, mtf 0 0.3 1, mirrorx, args")
+
+static void write_with_row_order(const char *name, const char *row_order, gboolean solved) {
+	static const struct { const char *key; double value; } solution[] = { { "CRVAL1", 80. }, { "CRVAL2", 41. }, { "CRPIX1", 20.3 }, { "CRPIX2", 16.7 },
+		{ "CD1_1", -3e-4 }, { "CD1_2", 1e-5 }, { "CD2_1", 1e-5 }, { "CD2_2", 3e-4 }, { "EQUINOX", 2000. } };
+	fitsfile *f;
+	int status = 0;
+	write_start_image(name, 0, 3);
+	fits_open_file(&f, name, READWRITE, &status);
+	fits_update_key(f, TSTRING, "ROWORDER", (char *)row_order, "", &status);
+	if (solved) {
+		fits_update_key(f, TSTRING, "CTYPE1", "RA---TAN", "", &status);
+		fits_update_key(f, TSTRING, "CTYPE2", "DEC--TAN", "", &status);
+		for (guint i = 0; i < G_N_ELEMENTS(solution); i++) {
+			double v = solution[i].value;
+			fits_update_key(f, TDOUBLE, solution[i].key, &v, "", &status);
+		}
+	}
+	fits_close_file(f, &status);
+	cr_assert_eq(status, 0, "setup: %s", name);
+}
+
+/* What a mirror changes in the header */
+static gchar *row_order_and_solution(void) {
+	const struct wcsprm *w = gfit->keywords.wcslib;
+	return g_strdup_printf("rows '%s' reference pixel %.6f %.6f", gfit->keywords.row_order, w ? w->crpix[0] : 0., w ? w->crpix[1] : 0.);
+}
+
+Test(history_sequences, control_script_stretches_and_mirrors_solved_image) {
+	write_with_row_order("solved.fit", "TOP-DOWN", TRUE);
+	run("load solved.fit; flis_promote -name=A; flis_setmask A mono.fit -bitpix=32");
+	gchar *before = row_order_and_solution();
+	run("py: mtf 0 0.3 1, mirrorx");
+	gchar *after = row_order_and_solution();
+	cr_assert_str_neq(before, after, "setup: the mirror changed no keyword");
+	run("undo");
+	gchar *undone = row_order_and_solution();
+	run("redo");
+	gchar *redone = row_order_and_solution();
+	cr_expect_str_eq(undone, before);
+	cr_expect_str_eq(redone, after);
+	g_free(before); g_free(after); g_free(undone); g_free(redone);
+}
+
+/* K2.  As E3, with an image that a mask or a linked duplicate was made from, which keeps its earlier states: one undo takes back
+ * all that the script did, also what it wrote before the history was shown */
+#define SHOWN(name, start) \
+	SCRIPT_UNDONE(repeatable_script_shown_##name, start, "declare, write, show, mtf 0 0.3 1, args") \
+	SCRIPT_UNDONE(repeatable_script_shown_and_mirrored_##name, start, "declare, write, show, mirrorx, args") \
+	SCRIPT_UNDONE(control_repeatable_script_not_shown_##name, start, "declare, write, mtf 0 0.3 1, args")
+SHOWN(layer_mask_from_the_image, ONE "mask_from_lum -layermask=1; ")
+SHOWN(mask_from_the_image, ONE "mask_from_lum; ")
+SHOWN(mask_from_a_plain_image, PLAIN "mask_from_lum; ")
+SHOWN(linked_duplicate, ONE "flis_duplicate A -linked; flis_active_layer 1; ")
+SCRIPT_UNDONE(repeatable_script_shown_twice_mask_from_the_image, ONE "mask_from_lum; ", "declare, write, show, write, show, mtf 0 0.3 1, write, args")
+SCRIPT_UNDONE(repeatable_script_shown_and_makes_another_mask, ONE "mask_from_lum; ", "declare, write, show, mask_from_lum, write, args")
+SCRIPT_UNDONE(control_repeatable_script_shown_other_layer_mask, LMASK, "declare, write, show, mirrorx, args")
+SCRIPT_UNDONE(control_repeatable_script_shown_separate_duplicate, ONE "flis_duplicate A; flis_active_layer 1; ", "declare, write, show, mtf 0 0.3 1, args")
+SCRIPT_UNDONE(control_repeatable_script_shown_merged, TWO "flis_setopacity B 0.5; flis_mergedown B; ", "declare, write, show, mtf 0 0.3 1, args")
+SCRIPT_UNDONE(control_repeatable_script_shown_flattened, TWO "flis_setopacity B 0.5; flis_flatten; ", "declare, write, show, mtf 0 0.3 1, args")
+/* the mask is that of the image before the script, also when it is made again */
+#define FROM_IMAGE(coeff, mask) ONE "fmul " coeff "; " mask
+#define MASK_STAYS(name, mask, show) \
+	SEQ(name, .before = FROM_IMAGE("0.8", mask) "; py: declare, write, " show "mtf 0 0.3 1, args; undo", .edit = AMENDED, \
+		.wanted = FROM_IMAGE("0.5", mask), .end = RIGHT)
+MASK_STAYS(layer_mask_after_the_undo_of_a_shown_script, "mask_from_lum -layermask=1", "show, ")
+MASK_STAYS(mask_after_the_undo_of_a_shown_script, "mask_from_lum", "show, ")
+MASK_STAYS(control_layer_mask_after_the_undo_of_a_script, "mask_from_lum -layermask=1", "")
+MASK_STAYS(control_mask_after_the_undo_of_a_script, "mask_from_lum", "")
+
+/* K3.  "The live records describe the current pixels" (NDE.rst): a script made the layer RGB, which has no tint, and then mono again.
+ * Whatever is calculated later has no tint, either: as if the layer had never had one.  Its steps may differ */
+#define TINTED_BY(tint_of_b) "load mono.fit; flis_promote -name=A; fmul 0.5; flis_addlayer mono2.fit -name=B; flis_addlayer mono3.fit -name=C; " \
+	"flis_settint A 1 0.3 0.2; flis_settint C 0.2 0.6 1; " tint_of_b "flis_active_layer 2; "
+#define ALL_TINTED TINTED_BY("flis_settint B 0.3 1 0.2; ")
+#define B_UNTINTED TINTED_BY("")
+#define LOSES_TINT "py: write3; py: write1; "
+#define DELETED "flis_hist_delete #arith.fmul"
+#define TINT_LOST(name, script, work, edit_) \
+	SEQ(name, .before = ALL_TINTED script work, .edit = edit_, .wanted = B_UNTINTED script work "; " edit_, .end = RIGHT, .other_history = TRUE)
+TINT_LOST(tint_lost_in_a_script_match_step_deleted, LOSES_TINT, "flis_layers_match", DELETED)
+TINT_LOST(tint_lost_in_a_script_match_step_changed, LOSES_TINT, "flis_layers_match", "flis_amend #arith.fmul coeff=0.7")
+TINT_LOST(tint_lost_in_a_script_match_opened, LOSES_TINT, "flis_layers_match; save_and_open", DELETED)
+TINT_LOST(tint_lost_in_a_script_opened_match, LOSES_TINT, "save_and_open; flis_layers_match", DELETED)
+TINT_LOST(tint_lost_in_a_script_with_states_match, "py: save+write3; py: save+write1; ", "flis_layers_match", DELETED)
+TINT_LOST(tint_lost_in_one_script_match, "py: save+write3, save+write1; ", "flis_layers_match", DELETED)
+TINT_LOST(tint_lost_in_a_script_redone_match, "py: save+write3; py: save+write1; ", "undo; undo; redo; redo; flis_layers_match", DELETED)
+TINT_LOST(control_tint_lost_in_a_script_flatten, LOSES_TINT, "flis_flatten", DELETED)
+TINT_LOST(control_tint_lost_in_a_script_merge_down, LOSES_TINT, "flis_mergedown B", DELETED)
+TINT_LOST(control_tint_lost_in_a_script_still_rgb, "py: write3; ", "flis_flatten", DELETED)
+TINT_LOST(control_tint_lost_and_set_again, LOSES_TINT, "flis_settint B 1 0.2 0.9; flis_layers_match", DELETED)
+/* the undo of the script brings the tint back, redo removes it */
+SEQ(control_tint_lost_in_a_script_undone, .before = ALL_TINTED "py: save+write3", .edit = "undo", .wanted = ALL_TINTED, .end = RIGHT)
+SEQ(control_tint_lost_in_a_script_redone, .before = ALL_TINTED "py: save+write3; undo", .edit = "redo", .wanted = B_UNTINTED "py: save+write3",
+	.end = RIGHT, .other_history = TRUE)
+SEQ(control_tint_lost_in_a_script_undone_match, .before = ALL_TINTED "py: save+write3; py: save+write1; undo; undo; flis_layers_match", .edit = DELETED,
+	.wanted = ALL_TINTED "flis_layers_match; " DELETED, .end = RIGHT)
+/* a mono image keeps its tint */
+SEQ(control_tint_kept_by_a_script, .before = ALL_TINTED "py: write; flis_layers_match", .edit = DELETED,
+	.wanted = TINTED_BY("flis_settint B 0.3 1 0.2; flis_active_layer 2; py: write; ") "flis_layers_match; " DELETED, .end = RIGHT, .other_history = TRUE)
+
+/* The step of the script is deleted.  Whether the tint is there again or not, what is calculated is what is shown */
+Test(history_sequences, tint_lost_in_a_script_that_is_deleted) {
+	#define THEN_MATCHED "flis_layers_match; " DELETED
+	run(ALL_TINTED "py: save+write3; flis_hist_delete #python.script");
+	const flis_layer_t *b = g_slist_nth_data(com.uniq->layers, 1);
+	const gboolean tinted = b->has_tint;
+	run(THEN_MATCHED);
+	struct seen is = look();
+	DO("close");
+	run(tinted ? ALL_TINTED THEN_MATCHED : B_UNTINTED THEN_MATCHED);
+	struct seen wanted = look();
+	compare(&is, &wanted, FALSE, tinted ? "the tint is there again" : "the tint is not there");
+	forget(&is);
+	forget(&wanted);
+}
+
+/* K4.  The decision of batch 18: a script that changed nothing leaves no entry and the redo list as it was, unless its entry would
+ * bring something back, as keywords or the plate solution */
+static void changes_nothing(const char *start, const char *script) {
+	write_with_row_order("top.fit", "TOP-DOWN", FALSE);
+	write_with_row_order("solved.fit", "TOP-DOWN", TRUE);
+	run(start);
+	run("fmul 0.9; neg; undo");
+	gchar *all = everything(), *keys = row_order_and_solution();
+	run(script);
+	gchar *is = everything(), *keys_now = row_order_and_solution(), *d = differences(is, all);
+	cr_assert_str_eq(keys_now, keys, "setup: the script changed the header");
+	cr_expect_str_empty(d, "%s:%s", script, d);
+	g_free(d); g_free(is); g_free(all); g_free(keys); g_free(keys_now);
+}
+#define CHANGES_NOTHING(name, start, script) Test(history_sequences, name) { changes_nothing(start, script); }
+/* the solution is the same except for the rounding of the last digit */
+CHANGES_NOTHING(script_turns_over_twice_solved_image, "load solved.fit; flis_promote -name=A; ", "py: rotatepi, rotatepi")
+CHANGES_NOTHING(script_turns_and_turns_back_solved_image, "load solved.fit; flis_promote -name=A; ", "py: rotate 90, rotate 270")
+CHANGES_NOTHING(control_script_mirrors_twice, "load top.fit; flis_promote -name=A; ", "py: mirrorx, mirrorx")
+CHANGES_NOTHING(control_script_mirrors_twice_plain_image, "load top.fit; ", "py: mirrorx, mirrorx")
+CHANGES_NOTHING(control_script_mirrors_twice_layer_mask, "load top.fit; flis_promote -name=A; flis_setmask A mono.fit -bitpix=32; ", "py: mirrorx, mirrorx")
+CHANGES_NOTHING(control_script_mirrors_twice_solved_image, "load solved.fit; flis_promote -name=A; ", "py: mirrorx, mirrorx")
+CHANGES_NOTHING(control_repeatable_script_mirrors_twice, "load top.fit; flis_promote -name=A; ", "py: declare, mirrorx, mirrorx, args")
+CHANGES_NOTHING(control_script_turns_over_twice, "load top.fit; flis_promote -name=A; ", "py: rotatepi, rotatepi")
+
+/* a.fit has no ROWORDER.  After two mirrors it has one, so there is something to undo */
+Test(history_sequences, control_script_mirrors_twice_no_row_order) {
+	run(ONE "fmul 0.9");
+	const guint n = undos();
+	gchar *before = row_order_and_solution(), *all = everything();
+	run("py: mirrorx, mirrorx");
+	gchar *after = row_order_and_solution();
+	if (strcmp(before, after)) {
+		cr_assert_eq(undos(), n + 1, "the script changed a keyword, and this cannot be undone");
+		run("undo");
+		gchar *undone = row_order_and_solution();
+		cr_expect_str_eq(undone, before);
+		g_free(undone);
+	} else {
+		gchar *is = everything();
+		cr_expect_str_eq(is, all);
+		g_free(is);
+	}
+	g_free(before); g_free(after); g_free(all);
+}
