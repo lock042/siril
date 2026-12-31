@@ -469,6 +469,32 @@ Test(flis_register_nde, graph_shows_one_spanning_node) {
 		             "participant %d must pin at the register record", item);
 }
 
+/* Written after the fix.  The same picture at another place needs no resampling, but it has
+ * to be moved: this failed and left an undo entry. */
+Test(flis_register_nde, same_picture_at_another_place) {
+	flis_test_add_layer(make_star_field(FIX_W, FIX_H, 0, 0), "base");
+	flis_test_add_layer(make_star_field(FIX_W, FIX_H, 0, 0), "same");
+	uniq_set_active_layer(com.uniq, 0);
+	gfit = flis_active_layer_fit();
+	com.uniq->canvas_w = FIX_W;
+	com.uniq->canvas_h = FIX_H;
+	com.pref.mem_mode = RATIO;
+	com.pref.memory_ratio = 0.9;
+	com.selection = (rectangle){ 100, 50, 128, 128 };
+	flis_layer_t *same = flis_layer_get_by_id(2);
+	const float pixel = same->fit->fdata[FIX_W * 60 + 111];
+	same->position_x = 8;
+	same->position_y = 6;
+	cr_assert_eq(run_register(), 0);
+	cr_expect_eq(same->position_x, 0);
+	cr_expect_eq(same->position_y, 0);
+	cr_expect_eq(same->fit->fdata[FIX_W * 60 + 111], pixel);
+	const gint64 id = find_register_record();
+	cr_expect(id > 0);
+	cr_expect_eq(run_register(), FLIS_REG_ALIGNED);
+	cr_expect_eq(find_register_record(), id);
+}
+
 /* Reordering is defined on ONE chain, and a record that is a member of
  * several has no single neighbour to move past. */
 Test(flis_register_nde, record_refuses_reorder) {

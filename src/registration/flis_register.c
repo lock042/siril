@@ -667,11 +667,16 @@ static int register_layers(flis_layer_t *ref_lay, gboolean ref_required,
 		g_string_free(unaligned, TRUE);
 	}
 
+	/* The images are the same pixel by pixel: at most their places have to change */
+	gboolean only_places = TRUE;
+	for (int s = 0; s < n_layers; s++)
+		only_places = only_places && (out_of_slot[s] < 0 ||
+				guess_transform_from_H(seq->regparam[0][s].H) == IDENTITY_TRANSFORMATION);
 	/* Another resampling would only take sharpness from them */
 	gboolean aligned = !nde_replaying;
 	for (int k = 0; k < n_parts && aligned; k++)
 		aligned = out_of_slot[parts[k].seq_idx] < 0 ||
-				((has_wcs(parts[k].lay->fit) || !has_wcs(ref_used->fit)) &&
+				((only_places || has_wcs(parts[k].lay->fit) || !has_wcs(ref_used->fit)) &&
 				 is_in_place(parts[k].lay, &seq->regparam[0][parts[k].seq_idx].H,
 				             ref_used, &seq->regparam[0][seq->reference_image].H));
 	if (aligned) {
@@ -708,7 +713,14 @@ static int register_layers(flis_layer_t *ref_lay, gboolean ref_required,
 		parts[k].history = f->history;
 		f->history = NULL;
 	}
-	ret = register_apply_reg(&regargs);
+	if (only_places) {	/* register_apply_reg() refuses to do nothing */
+		free(regargs.regparam);
+		regargs.regparam = calloc(n_registered, sizeof(regdata));
+		cvGetEye(&regargs.framingd.Htransf);
+		ret = !regargs.regparam;
+	} else {
+		ret = register_apply_reg(&regargs);
+	}
 	for (int k = 0; k < n_parts; k++) {
 		flis_layer_t *lay = parts[k].lay;
 		g_slist_free_full(lay->fit->history, g_free);
