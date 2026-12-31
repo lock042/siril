@@ -4,6 +4,10 @@
 
 # Criterion based unit-tests
 if criterion_dep.found()
+     # For all tests: the images are too small for more threads, and several
+     # programs run at the same time, which can take long on a busy machine
+     add_test_setup('two_threads', env : ['OMP_NUM_THREADS=2'], timeout_multiplier : 4, is_default : true)
+
      sorting_exec = executable('sorting',
                                'sorting.c',
                                dependencies : [siril_dep, criterion_dep],
@@ -362,7 +366,7 @@ if criterion_dep.found()
                                 link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
                                 c_args : siril_c_flag,
                                 cpp_args : siril_cpp_flag)
-     test('test_flis_bytes', test_flis_bytes_exec, suite: 'flis', args: ['-j2'], timeout: 240)
+     test('test_flis_bytes', test_flis_bytes_exec, suite: 'flis', args: ['-j2'])
 
      test_history_sequences_exec = executable('test_history_sequences',
                                 'test_history_sequences.c',
@@ -370,7 +374,7 @@ if criterion_dep.found()
                                 link_args : siril_link_arg,
                                 c_args : siril_c_flag,
                                 cpp_args : siril_cpp_flag)
-     test('test_history_sequences', test_history_sequences_exec, suite: 'flis', args: ['-j2'], timeout: 120)
+     test('test_history_sequences', test_history_sequences_exec, suite: 'flis')
 
      test_history_no_memory_exec = executable('test_history_no_memory',
                                 'test_history_no_memory.c',
@@ -378,7 +382,7 @@ if criterion_dep.found()
                                 link_args : siril_link_arg,
                                 c_args : siril_c_flag,
                                 cpp_args : siril_cpp_flag)
-     test('test_history_no_memory', test_history_no_memory_exec, suite: 'flis', args: ['-j2'], timeout: 120)
+     test('test_history_no_memory', test_history_no_memory_exec, suite: 'flis', args: ['-j2'])
 
      test_arith_depth_exec = executable('test_arith_depth',
                                 'test_arith_depth.c',
@@ -386,7 +390,7 @@ if criterion_dep.found()
                                 link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
                                 c_args : siril_c_flag,
                                 cpp_args : siril_cpp_flag)
-     test('test_arith_depth', test_arith_depth_exec, suite: 'flis', args: ['-j2'], timeout: 240)
+     test('test_arith_depth', test_arith_depth_exec, suite: 'flis', args: ['-j2'])
 
      test_nde_persist_exec = executable('test_nde_persist',
                                 'test_nde_persist.c',
@@ -410,7 +414,7 @@ if criterion_dep.found()
                                 link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
                                 c_args : siril_c_flag,
                                 cpp_args : siril_cpp_flag)
-     test('test_undo_steps', test_undo_steps_exec, suite: 'flis', timeout: 120)
+     test('test_undo_steps', test_undo_steps_exec, suite: 'flis')
 
      test_flis_selection_exec = executable('test_flis_selection',
                                 'test_flis_selection.c',
@@ -418,7 +422,7 @@ if criterion_dep.found()
                                 link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
                                 c_args : siril_c_flag,
                                 cpp_args : siril_cpp_flag)
-     test('test_flis_selection', test_flis_selection_exec, suite: 'flis', timeout: 180)
+     test('test_flis_selection', test_flis_selection_exec, suite: 'flis')
 
      test_flis_damaged_exec = executable('test_flis_damaged',
                                 'test_flis_damaged.c',
@@ -426,7 +430,7 @@ if criterion_dep.found()
                                 link_args : [siril_link_arg, '-Wl,--unresolved-symbols=ignore-all'],
                                 c_args : siril_c_flag,
                                 cpp_args : siril_cpp_flag)
-     test('test_flis_damaged', test_flis_damaged_exec, suite: 'flis', timeout: 180)
+     test('test_flis_damaged', test_flis_damaged_exec, suite: 'flis')
 
      test_plain_regressions_exec = executable('test_plain_regressions',
                                 'test_plain_regressions.c',

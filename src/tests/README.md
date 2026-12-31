@@ -37,6 +37,14 @@ Criterion is integrated to meson and it's the right way to run the unit tests:
     # run the test ser_test and show the output
     meson test -v ser_test
 
+They run in the continuous integration, in the build without GTK, so a new test
+has to pass there too. Such a test is about the correctness of something
+critical: wrong pixels without a message, something lost by save, open, undo or
+an edit of the history, a crash, or a file that cannot be read again. It uses the
+smallest images that are possible, takes less than two seconds, leaves no files
+behind and does not depend on the settings of the user. OpenMP has two threads
+in all tests, which is set at the beginning of `meson.build`.
+
 ### Using test script
 
 To compile the test programs, compile siril with the autotools/make method,
