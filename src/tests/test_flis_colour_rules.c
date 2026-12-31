@@ -12,21 +12,20 @@
 
 /*
  * test_flis_colour_rules — what the composite and the operations on several
- * layers do with colours (LAY-09, LAY-18, LAY-21, LAY-22) and with a lock
- * (LAY-07).
+ * layers do with colours and with a lock.
  *
  * Source of the expectations:
- *  - LAY-09: FLIS.rst, "16 W3C modes".  The formulas below are those of W3C
+ *  - FLIS.rst, "16 W3C modes".  The formulas below are those of W3C
  *    Compositing and Blending Level 1, section 10.2, written from there.
  *    test_flis_compose has the same four modes with HSL formulas: the two
- *    cannot both be right, which is the finding.
- *  - LAY-21: user guide, "source pixels whose channels are all exactly 0 are
+ *    cannot both be right, so one is wrong.
+ *  - User guide, "source pixels whose channels are all exactly 0 are
  *    treated as no data".
- *  - LAY-22: help of flis_flatten, "Composites all visible layers of the
+ *  - Help of flis_flatten, "Composites all visible layers of the
  *    loaded FLIS into a single base layer".
- *  - LAY-18: by the same no-data rule a pixel of 0 stays one; a scaled 16-bit
+ *  - By the same no-data rule a pixel of 0 stays one; a scaled 16-bit
  *    value is the nearest whole number.
- *  - LAY-07: decided by the maintainer: a locked layer refuses changes of its
+ *  - Decided by the maintainer: a locked layer refuses changes of its
  *    properties; the group is one.
  * Tests with "control" in the name pass before the fix.
  */

@@ -12,7 +12,7 @@
 
 /*
  * test_nde_tier_c — chain-validity logic for Tier-C (replayable Python
- * script) records, nde-phase5 replay half.  Exercises the re-run gate through
+ * script) records.  Exercises the re-run gate through
  * nde_chain_build: a valid recipe (existing script, matching sha256, GUI
  * mode) makes the chain replayable; a failing gate (stale script, missing
  * file, headless) degrades the record to a barrier with a restart point when

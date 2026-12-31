@@ -12,7 +12,7 @@
 
 /*
  * test_flis_active_layer: moving, adding or removing layers must not change
- * which layer is worked on.  (Audit finding UND-01.)
+ * which layer is worked on.
  *
  * Where the expectations come from:
  *  - FLIS.rst, "The active layer and gfit": gfit is the fits of the active
@@ -457,7 +457,7 @@ Test(flis_active_layer, merge_layers_below_the_active_one) {
 
 /* An edit made before the move is undone and redone after it.  The move itself
  * has no undo step.  Only pixels are compared: whether undo also takes back
- * the move in the history is another finding (UND-07). */
+ * the move in the history is another matter. */
 static void edit_move_undo_redo(void (*move)(void)) {
 	click(B);
 	float *before = g_memdup2(layer(B)->fit->fdata, W * H * sizeof(float));
@@ -485,8 +485,7 @@ Test(flis_active_layer, edit_then_move_then_undo) { edit_move_undo_redo(past_by_
 Test(flis_active_layer, edit_then_move_another_then_undo) { edit_move_undo_redo(other_by_row); }
 Test(flis_active_layer, edit_then_remove_another_then_undo) { edit_move_undo_redo(remove_below); }
 
-/* A property has its own kind of undo step, which also sorts the layers.
- * (Audit reproduction s8: the redo never returned.) */
+/* A property has its own kind of undo step, which also sorts the layers. */
 Test(flis_active_layer, property_then_move_then_undo) {
 	click(D);
 	cr_assert_eq(undo_save_flis_layer_props(layer(B), "opacity"), 0);

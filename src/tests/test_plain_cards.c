@@ -13,7 +13,7 @@
  * test_plain_cards — the HISTORY cards of a plain FITS image, and what they
  * must not decide.
  *
- * Source of the expectations: decision for batch 15 of the final audit.  The
+ * Source of the expectations: decided by the maintainer.  The
  * cards have no "Opened" card, and the full text with all values as the version
  * before layers and history (7c761ced3) wrote it in a script; all steps are
  * there, in the order in which they were done, also after undo and after an
@@ -340,7 +340,7 @@ Test(plain_cards, processed_channel_in_every_language) {
 	}
 }
 
-/* Decision for batch 15: the name of a file or a script decides nothing */
+/* Decided: the name of a file or a script decides nothing */
 Test(plain_cards, no_extracted_channel_from_a_name) {
 	static const char *const cards[] = { "Image subtraction of Extraction.fit", "Image addition of Extraction 1.fit",
 		"Soustraction d'image de Extraction 1.fit" /* po/fr.po, "Image subtraction of %s" */,
@@ -391,7 +391,7 @@ Test(plain_cards, stretched_image_in_every_language) {
 	}
 }
 
-/* Names (decision for batch 15), and the linear step of GHS, which 7c761ced3 left out */
+/* Names, and the linear step of GHS, which 7c761ced3 left out */
 Test(plain_cards, no_stretch_from_a_name_or_a_linear_step) {
 	static const char *const cards[] = { "Asinh-test.py", "GHS-stretch 2.py", "M31-Asinh-GHS.py",
 		"Image subtraction of Asinh-gain=100.fit", "Image division by dark-GHS-gain=100.fit",

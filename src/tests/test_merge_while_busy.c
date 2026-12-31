@@ -14,7 +14,7 @@
  * test_merge_while_busy — merging by command while something else has the
  * layers.
  *
- * Decision of the maintainer (answer 65): "it probably shouldn't be possible to
+ * Decision of the maintainer: "it probably shouldn't be possible to
  * action a layer merge while they are still busy".  So flis_mergedown,
  * flis_mergegroup and flis_flatten, given while an operation runs, are refused at once, say why,
  * and nothing is changed; the operation that runs is not disturbed, and

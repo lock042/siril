@@ -14,7 +14,7 @@
  * test_flis_selection — the area selected on the canvas of a layered image is
  * the area that is measured or changed in the active layer.
  *
- * The rules are the maintainer's (audit findings LAY-03 and LAY-04):
+ * The rules are the maintainer's:
  *  - the selection is on the canvas, boxselect sets it, the canvas is its limit;
  *  - a command that works on the active layer uses the part of the selection
  *    that is on it, and says so when that is not all of it;

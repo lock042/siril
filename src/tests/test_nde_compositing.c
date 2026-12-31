@@ -11,8 +11,8 @@
  */
 
 /*
- * test_nde_compositing — live compositing-state records (graph step 1,
- * nde-graph-design-note.md §6.1).  layer.set_opacity / set_blend /
+ * test_nde_compositing — live compositing-state records.
+ * layer.set_opacity / set_blend /
  * set_visible are inputs to the COMPOSITOR, not pixel operations: editing one
  * re-folds the log onto the layer and re-renders, with no chain build and no
  * replay.  These tests cover the fold (last-value-wins, reset points,

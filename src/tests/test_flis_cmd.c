@@ -16,8 +16,7 @@
  * _group_info) directly, without going through the script-engine
  * front end.  Subprocess script-engine tests would be a useful
  * adjunct but the direct calls are sufficient to validate the
- * command implementations themselves; the prerequisite check and
- * the parser integration were verified manually at the end of §1.6.
+ * command implementations themselves.
  *
  * The CSV output of flis_layer_list and flis_group_list is the
  * load-bearing piece for downstream test harnesses (compare
@@ -166,7 +165,7 @@ Test(flis_cmd, group_info_by_unknown_fails) {
 	cr_assert_eq(process_flis_group_info(2), CMD_ARG_ERROR);
 }
 
-/* ---- flis_active_layer (stage 3.2 follow-up) -------------------------- */
+/* ---- flis_active_layer -------------------------- */
 
 Test(flis_cmd, active_layer_no_arg_reports_current) {
 	load_two_layer_fixture();
@@ -210,7 +209,7 @@ Test(flis_cmd, active_layer_set_by_unknown_name_fails) {
 }
 
 /* -----------------------------------------------------------------
- * flis_addlayer (§4.3 slice 1)
+ * flis_addlayer
  *
  * The command wraps flis_addlayer_hook with start_in_new_thread, but
  * the test harness doesn't run a processing thread; we exercise the
@@ -359,7 +358,7 @@ Test(flis_cmd, addlayer_command_rejects_unknown_option) {
 }
 
 /* -----------------------------------------------------------------
- * flis_setmask / flis_clearmask (§4.3 slice 2)
+ * flis_setmask / flis_clearmask
  * ----------------------------------------------------------------- */
 
 Test(flis_cmd, setmask_hook_loads_mask_at_8bit_default) {
@@ -481,7 +480,7 @@ Test(flis_cmd, clearmask_command_rejects_zero_args) {
 }
 
 /* -----------------------------------------------------------------
- * flis_addgroup / flis_setgroup (§4.3 slice 3)
+ * flis_addgroup / flis_setgroup
  * ----------------------------------------------------------------- */
 
 Test(flis_cmd, addgroup_hook_creates_group_with_autoname) {
@@ -605,7 +604,7 @@ Test(flis_cmd, setgroup_command_rejects_short_args) {
 }
 
 /* -----------------------------------------------------------------
- * flis_reorder (§4.3 slice 4)
+ * flis_reorder
  *
  * No command; panel-only DnD path.  Tests exercise the hook directly.
  * load_two_layer_fixture gives layer_order: base=10, Ha=20.
@@ -711,7 +710,7 @@ Test(flis_cmd, reorder_hook_onto_ungrouped_clears_source_group) {
 }
 
 /* -----------------------------------------------------------------
- * flis_setposition (§4.3 slice 6)
+ * flis_setposition
  * ----------------------------------------------------------------- */
 
 Test(flis_cmd, setposition_hook_moves_non_base_layer) {
@@ -736,10 +735,9 @@ Test(flis_cmd, setposition_hook_moves_non_base_layer) {
 	cr_assert_eq(ha->position_y, 456);
 }
 
-/* §7 canvas decoupling: the base layer (= bottom-of-stack) is now a
+/* The base layer (= bottom-of-stack) is now a
  * regular layer with its own position.  Setting its position succeeds
- * and the layer moves like any other.  Pre-§7 this op was refused
- * because the base implicitly defined the canvas origin. */
+ * and the layer moves like any other. */
 Test(flis_cmd, setposition_hook_moves_base_layer) {
 	load_two_layer_fixture();
 	flis_layer_t *base = (flis_layer_t *)com.uniq->layers->data;
@@ -771,7 +769,7 @@ Test(flis_cmd, setposition_command_rejects_non_integer) {
 }
 
 /* -----------------------------------------------------------------
- * flis_exportlayer (§4.3 slice 7)
+ * flis_exportlayer
  * ----------------------------------------------------------------- */
 
 Test(flis_cmd, exportlayer_hook_writes_file) {
@@ -817,7 +815,7 @@ Test(flis_cmd, exportlayer_command_rejects_missing_file_arg) {
 }
 
 /* -----------------------------------------------------------------
- * Layer property commands (§4.3 slice 8)
+ * Layer property commands
  * ----------------------------------------------------------------- */
 
 Test(flis_cmd, setname_renames_layer) {
@@ -1247,7 +1245,7 @@ Test(flis_cmd, history_bad_format_rejected) {
 	cr_assert_eq(process_flis_history(2), CMD_ARG_ERROR);
 }
 
-/* flis_amend / flis_hist_delete (P3.C): the success path spawns a
+/* flis_amend / flis_hist_delete: the success path spawns a
  * processing job the direct-call harness cannot join, so it is covered by
  * the siril-cli e2e script; here we lock down the argument parsing, which
  * runs (and returns) before any job is submitted. */

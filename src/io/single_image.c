@@ -619,7 +619,7 @@ gboolean open_single_image_from_gfit(gpointer user_data) {
 	gui_iface.redraw_image(REDRAW_ALL);
 	/* Tell the layers panel to refresh.  Unconditional so opening a
 	 * non-FLIS file also clears the previously-shown layers (panel
-	 * survives across image switches per §4.1).  flis_gui_update
+	 * survives across image switches).  flis_gui_update
 	 * schedules an idle that's a no-op if the panel isn't visible,
 	 * so this is cheap when the user hasn't opened the panel. */
 	gui_iface.flis_gui_update();
@@ -847,7 +847,7 @@ static void notify_data_modified(gboolean only_active_layer) {
 		return;
 	invalidate_stats_from_fit(gfit);
 	/* FLIS: the modification just happened on gfit (= the active layer's
-	 * pixels).  Both the §3.1 CPU composite cache and the §3.2 per-layer
+	 * pixels).  Both the CPU composite cache and the per-layer
 	 * GPU texture cache hold the previous version of that layer — drop
 	 * them so the next redraw sees the new pixels. */
 	if (is_current_image_flis()) {

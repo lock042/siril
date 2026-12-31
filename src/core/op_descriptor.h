@@ -14,9 +14,8 @@
  * relevant descriptor and the worker fills the args fields from it (see
  * op_descriptor_fill_img_args() / op_descriptor_fill_mask_args()).
  *
- * The \c serialize / \c deserialize members are reserved for the
- * nondestructive-editing branch (flis-nde-sketch.md §11) and are always NULL in
- * this MR.
+ * With \c serialize and \c deserialize the edit history can run the operation
+ * again; without them its step is opaque.
  */
 
 #include "core/siril.h"   /* fits, log_hook_detail */
@@ -51,8 +50,8 @@ typedef enum {
 	                                 * sub-rectangle of the image.  Declares
 	                                 * capability only, NOT locality: how much
 	                                 * surrounding context the hook needs is a
-	                                 * separate question (roi-nde-plan.md
-	                                 * §1.1), and a pixel-local op needing none
+	                                 * separate question (roi_halo),
+	                                 * and a pixel-local op needing none
 	                                 * is still ROI-capable.  This is what
 	                                 * generic_image_worker consults to decide
 	                                 * whether a preview run may be computed on
@@ -73,7 +72,7 @@ typedef struct op_descriptor {
 	float       mem_ratio;    /* default; args->mem_ratio != 0 overrides */
 	guint32     flags;
 
-	/* Nondestructive-editing serialization (flis-nde-sketch.md §11): both
+	/* Nondestructive-editing serialization: both
 	 * set for Tier-A (replayable) ops, both NULL otherwise. */
 	gchar    *(*serialize)(gconstpointer user);
 	gpointer  (*deserialize)(const gchar *blob, int version);
@@ -83,7 +82,7 @@ typedef struct op_descriptor {
 	 * the history ask here, so both take the same values.  NULL: any value. */
 	gchar    *(*check)(gconstpointer user);
 
-	/* Optional replay preparation (nde-phase2-3-plan.md decision 6): called
+	/* Optional replay preparation: called
 	 * by the replay driver after deserialize and before applying the record,
 	 * with the parsed params table and the fits the record will run on.
 	 * For ops whose inputs live outside the params struct — background

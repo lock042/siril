@@ -12,9 +12,9 @@
 
 /*
  * flis_gpu_compose.c — per-layer per-tile texture cache + GSK push_blend
- * compositing path (stages 3.2 + 3.3).
+ * compositing path.
  *
- * Cache shape (post-§3.3 slice 3): a small fixed-size array of slots,
+ * Cache shape: a small fixed-size array of slots,
  * keyed by layer item_id.  Each slot holds:
  *   - tiles[] : a tile_cols × tile_rows array of GdkTexture *.  Each
  *               tile is up to FLIS_TILE_DIM × FLIS_TILE_DIM pixels (edge
@@ -46,15 +46,14 @@
  *   - Any layer may be sparse / offset: a canvas_bg colour node forms
  *     the deepest bottom of the chain, so every layer (base included)
  *     blends against the background with its own mode, matching the
- *     §7 CPU walk.
+ *     CPU walk.
  *
- * Known divergence from the CPU oracle (documented, §3.7 territory):
+ * Known divergence from the CPU oracle:
  *   the GPU blends DISPLAY-STRETCHED 8-bit tile values, the CPU path
  *   blends linear floats and stretches the composite.  For a
  *   non-linear LUT with non-Normal blends or partial opacity,
  *   stretch(blend(a,b)) ≠ blend(stretch(a),stretch(b)); eliminating
- *   this needs shader-side colour management (GSK shaders are out of
- *   scope for this stage).
+ *   this needs shader-side colour management (not done).
  */
 
 #include <math.h>
@@ -691,7 +690,7 @@ gboolean flis_gpu_compose_compatible(GSList *layers) {
 	for (GSList *l = layers; l; l = l->next) {
 		flis_layer_t *lay = (flis_layer_t *)l->data;
 		if (!lay || !lay->fit) return FALSE;
-		/* §7 note: the render emits a canvas_bg colour node as the
+		/* The render emits a canvas_bg colour node as the
 		 * deepest bottom of the blend chain, so the bottom layer no
 		 * longer needs to cover the canvas at the origin — every layer
 		 * (including the base) blends against the background with its
@@ -742,8 +741,7 @@ static void render_item_free(struct render_item *it) {
 
 /* Compute the widget-space rect a layer's whole texture would occupy
  * (origin = layer's display position; size = layer extent × xx/yy).
- * See companion comment in slice 1 commit for the position_y
- * convention (top-down display offset, matches CPU compose oracle). */
+ * position_y is a top-down display offset, as in the CPU composite. */
 static void layer_dst_rect(const flis_layer_t *lay, const struct cache_slot *slot,
                             guint canvas_w, guint canvas_h,
                             const graphene_rect_t *canvas_dst,
@@ -1134,7 +1132,7 @@ gboolean flis_gpu_compose_render(GtkSnapshot *snapshot,
 	gboolean keep_finer = TRUE, finer_fits = FALSE;
 	const int desired_mip = choose_mip(layers, zoom, visible_canvas, &keep_finer, &finer_fits);
 
-	/* ---- Phase 1: assemble render items in z-order. ---- */
+	/* ---- Assemble render items in z-order. ---- */
 	GArray *items = g_array_new(FALSE, TRUE, sizeof(struct render_item));
 	GHashTable *consumed_groups = g_hash_table_new(g_direct_hash, g_direct_equal);
 
@@ -1195,13 +1193,13 @@ gboolean flis_gpu_compose_render(GtkSnapshot *snapshot,
 	/* With no item left (every layer hidden) this draws the background alone,
 	 * like the compositor. */
 
-	/* ---- Phase 2: emit the nested push_blend chain over items.
+	/* ---- Emit the nested push_blend chain over items.
 	 *
 	 * The deepest bottom is a canvas_bg colour node (stretched through
 	 * the current display LUT, mirroring the CPU path which fills the
 	 * composite with canvas_bg before the LUT is applied).  Every item
 	 * — including the base layer — is then the top of one push_blend
-	 * carrying its own blend mode, exactly like the §7 CPU walk where
+	 * carrying its own blend mode, exactly like the CPU walk where
 	 * the base composites against the background. ---- */
 	const int n = items->len;
 	for (int i = 0; i < n; i++) {

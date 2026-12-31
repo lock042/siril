@@ -231,7 +231,7 @@ Test(flis_undo_gui, purge_with_layer_none_is_noop) {
 	             "purge with sentinel must touch nothing");
 }
 
-/* ----- restore path: undo/redo round-trips (C3/C4 regressions) -------- */
+/* ----- restore path: undo/redo round-trips -------- */
 
 /* Redo of a props-only entry must reapply the property change.  Before
  * the counterpart-capture fix, undo_display_data pushed a flavour-blind
@@ -264,7 +264,7 @@ Test(flis_undo_gui, props_undo_redo_round_trip) {
 }
 
 /* A plain pixel entry saved while layer A was active must restore into
- * layer A even if the active layer has changed since (C4: entries now
+ * layer A even if the active layer has changed since (entries now
  * record the layer identity; before, undo wrote A's pixels into whatever
  * layer was active, resizing it to A's dims). */
 Test(flis_undo_gui, plain_undo_restores_into_saved_layer) {
@@ -385,7 +385,7 @@ Test(flis_undo_gui, pmask_undo_restores_into_saved_layer) {
 	cr_assert_null(b->fit->mask);
 }
 
-/* ----- NDE provenance coupling (nde sketch §13.3) ----- */
+/* ----- NDE provenance coupling ----- */
 
 Test(flis_undo_gui, nde_tag_top_entry) {
 	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "x");
@@ -423,7 +423,7 @@ Test(flis_undo_gui, nde_undo_redo_moves_live_count) {
 	nde_history_attach(NULL);
 }
 
-/* ----- C2: pixel snapshots live in the shared store (convergence) ----- */
+/* ----- Pixel snapshots live in the shared store ----- */
 
 Test(flis_undo_gui, snapstore_pre_post_tags_follow_undo_redo) {
 	flis_layer_t *a = flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.25f), "a");

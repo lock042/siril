@@ -11,10 +11,9 @@
  */
 
 /*
- * test_flis_sparse — §6.1 sparse-layer correctness audit.
+ * test_flis_sparse — sparse-layer correctness.
  *
- * Layers may extend past the canvas in any direction (FLIS spec
- * §6.2 / §12.2 + §7 canvas decoupling).  These tests exercise the
+ * Layers may extend past the canvas in any direction.  These tests exercise the
  * key code paths (compositor, coordinate transform, canvas helpers)
  * with deliberately out-of-canvas positions to confirm everything
  * clips rather than crashes / produces garbage.
@@ -197,7 +196,7 @@ Test(flis_sparse, rotate_handles_sparse_positions) {
 	cr_assert_eq(top->position_y, 100);
 }
 
-/* ---- USHORT sparse-layer compose (C5 regression) -------------------- */
+/* ---- USHORT sparse-layer compose -------------------- */
 
 /* Build a constant-value USHORT fits, mono or RGB. */
 static fits *make_ushort_fits(int rx, int ry, int chans, WORD value) {
@@ -269,7 +268,7 @@ Test(flis_sparse, ushort_rgb_layer_larger_than_canvas_composes_exactly) {
 	free(out->fdata); free(out);
 }
 
-/* ---- displayed-mask dimension gate (C6 regression) ------------------ */
+/* ---- displayed-mask dimension gate ------------------ */
 
 /* flis_get_displayed_mask hands its buffer to callers that index it with
  * gfit-linear indices and mask_t carries no dimensions: it must refuse to

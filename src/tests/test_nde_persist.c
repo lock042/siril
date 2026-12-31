@@ -11,7 +11,7 @@
  */
 
 /*
- * test_nde_persist — FLIS_HIST persistence round-trips (nde sketch §14/§18):
+ * test_nde_persist — FLIS_HIST persistence round-trips:
  *   - save with history → load → record field equality, ids + FLISHSEQ kept
  *   - unknown op_id preservation
  *   - only the live prefix persists (dead tail dropped)
@@ -589,7 +589,7 @@ Test(nde_persist, declared_but_missing_table_loads_empty) {
 	cr_assert_eq(nde_history_live_count(), 0);
 }
 
-/* ---- NDE_BASE baseline persistence (plan P2.C) ------------------------ */
+/* ---- NDE_BASE baseline persistence ------------------------ */
 
 /* Build a float fits with a per-pixel ramp so bit-exactness is meaningful. */
 static fits *ramp_float(int rx, int ry, int nch, float base) {
@@ -732,8 +732,8 @@ Test(nde_persist, no_history_no_baselines) {
 	cr_assert_not(nde_checkpoint_baseline_exists(lid));
 }
 
-/* Pre-phase-2 file (FLIS_HIST present, NDE_BASE HDUs deleted): loads fine and
- * adopts no baseline — the chain is simply not replayable (decision 5). */
+/* Older file (FLIS_HIST present, NDE_BASE HDUs deleted): loads fine and
+ * adopts no baseline — the chain is simply not replayable. */
 Test(nde_persist, pre_phase2_no_baseline_loads) {
 	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.25f), "base");
 	gint lid = l->item_id;
@@ -743,7 +743,7 @@ Test(nde_persist, pre_phase2_no_baseline_loads) {
 	            NDE_TIER_A, NDE_SCOPE_LAYER, lid, FALSE);
 	cr_assert_eq(save_flis(tmppath), 0);
 
-	/* Delete every NDE_BASE HDU, mimicking a pre-phase-2 writer. */
+	/* Delete every NDE_BASE HDU, mimicking a older writer. */
 	int status = 0, nhdus = 0;
 	fitsfile *fptr = NULL;
 	fits_open_diskfile(&fptr, tmppath, READWRITE, &status);
@@ -774,7 +774,7 @@ Test(nde_persist, pre_phase2_no_baseline_loads) {
 	clearfits(seed); free(seed);
 }
 
-/* ---- NDE_CKPT output-checkpoint persistence (plan P4.3) --------------- */
+/* ---- NDE_CKPT output-checkpoint persistence --------------- */
 
 /* Count NDE_CKPT HDUs in the saved file. */
 static int count_ckpt_hdus(const char *path) {
@@ -877,7 +877,7 @@ Test(nde_persist, an_eight_bit_checkpoint_reloads_as_eight_bit) {
 }
 
 /* The checkpoint must round-trip LOSSLESSLY under the user's lossy tile
- * compression, exactly like NDE_BASE (decision 4). */
+ * compression, exactly like NDE_BASE. */
 Test(nde_persist, ckpt_lossless_under_user_compression) {
 	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(16, 16, 0.25f), "base");
 	gint lid = l->item_id;
@@ -904,7 +904,7 @@ Test(nde_persist, ckpt_lossless_under_user_compression) {
 	clearfits(post); free(post);
 }
 
-/* A barrier WITHOUT a checkpoint (pre-phase-4 capture) writes no HDU; a
+/* A barrier WITHOUT a checkpoint (older capture) writes no HDU; a
  * non-barrier Tier-A record never writes one either. */
 Test(nde_persist, barrier_without_checkpoint_writes_no_hdu) {
 	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.25f), "base");
@@ -933,7 +933,7 @@ Test(nde_persist, truncated_barrier_checkpoint_not_written) {
 	cr_assert(nde_checkpoint_output_exists(bid));
 
 	/* Undo the barrier then append: the dead-tail truncation drops its
-	 * checkpoint (P4.2 lifecycle) — the surviving record is not a barrier. */
+	 * checkpoint — the surviving record is not a barrier. */
 	nde_history_on_undo(bid);
 	append_full("stretch.asinh", 1, "beta=5", "Asinh",
 	            NDE_TIER_A, NDE_SCOPE_LAYER, lid, FALSE);
@@ -946,8 +946,8 @@ Test(nde_persist, truncated_barrier_checkpoint_not_written) {
 	clearfits(post); free(post);
 }
 
-/* Pre-phase-4 file (NDE_CKPT HDUs deleted): loads fine, adopts no checkpoint
- * — the barrier stays a full blocker (decision 5 analogue). */
+/* Older file (NDE_CKPT HDUs deleted): loads fine, adopts no checkpoint
+ * — the barrier stays a full blocker. */
 Test(nde_persist, pre_phase4_no_ckpt_loads) {
 	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.25f), "base");
 	gint lid = l->item_id;
@@ -957,7 +957,7 @@ Test(nde_persist, pre_phase4_no_ckpt_loads) {
 	nde_checkpoint_output_store(post, bid, lid);
 	cr_assert_eq(save_flis(tmppath), 0);
 
-	/* Delete every NDE_CKPT HDU, mimicking a pre-phase-4 writer. */
+	/* Delete every NDE_CKPT HDU, mimicking a older writer. */
 	int status = 0, nhdus = 0;
 	fitsfile *fptr = NULL;
 	fits_open_diskfile(&fptr, tmppath, READWRITE, &status);
@@ -1012,7 +1012,7 @@ Test(nde_persist, reordered_history_persists_in_new_order) {
 	g_ptr_array_unref(snap);
 }
 
-/* ---- input pins (graph step 4) ---------------------------------------- */
+/* ---- input pins ---------------------------------------- */
 
 Test(nde_persist, input_pins_round_trip) {
 	flis_test_add_layer(flis_test_make_mono_fits(4, 4, 0.5f), "base");

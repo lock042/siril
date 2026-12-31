@@ -199,7 +199,7 @@ static void old_card(char *card, const char *hash) {
 enum {
 	NEW,		/* as this build saves it */
 	OLD,		/* as the first builds did */
-	DOUBLED,	/* theirs saved again: with the cards, and the hash, of the session before (FMT-02) */
+	DOUBLED,	/* theirs saved again: with the cards, and the hash, of the session before */
 	CARRIED,	/* a file of this build, changed and saved again by an older one, which keeps the
 				 * card it does not know, before its own ones, with the hash of the former pixels */
 	N_STYLES

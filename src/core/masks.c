@@ -39,7 +39,7 @@
 #include "filters/synthstar.h"
 
 /* ===========================================================================
- * NDE serializers for the mask ops (flis-nde-sketch.md §11-§12)
+ * NDE serializers for the mask ops
  * ===========================================================================
  *
  * Making these Tier A (replayable/amendable) rather than Tier B matters more
@@ -178,7 +178,7 @@ static gchar *mask_from_stars_check(gconstpointer user) {
 	return NULL;
 }
 
-/* File-operand ops (Convention 1, phase 4.5): mask.from_channel and
+/* File-operand ops: mask.from_channel and
  * mask.from_luminance take an OPTIONAL external image.  When filename is set
  * the mask is built from that file, otherwise from the current image, so an
  * empty/absent operand_path must round-trip as "no file" (NULL) rather than as

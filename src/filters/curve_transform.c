@@ -35,7 +35,7 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-/* NDE serializers (flis-nde-sketch.md §11, §14).  apply_curve reads the
+/* NDE serializers.  apply_curve reads the
  * algorithm and, per channel, the points list plus its luminance range mask
  * (range_enabled / lum_min / lum_max / feather).  channels[].active is NOT
  * serialized: apply_curve derives it from the points list itself.  Nor are

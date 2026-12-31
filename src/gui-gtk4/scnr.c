@@ -45,7 +45,7 @@ static GtkSpinButton *scnr_spin = NULL;
 static GtkCheckButton *scnr_preserve_light = NULL;
 static GtkWidget *scnr_amend_note = NULL;
 
-/* Amend mode (convergence C5): the dialog edits an existing history record.
+/* Amend mode: the dialog edits an existing history record.
  * gfit holds the pre-record state installed by nde_amend_preview_start.  SCNR
  * only previews regions, which is not available in this mode, so there is no
  * backup to arm or clear: the display simply shows the installed pre-record

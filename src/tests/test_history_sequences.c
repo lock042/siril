@@ -775,7 +775,7 @@ Test(history_sequences, layer_of_a_match_removed) {
 	save_and_open();
 }
 
-/* ---- batch 18: undo and redo with scripts and with layers made later ------ */
+/* ---- undo and redo with scripts and with layers made later ------ */
 
 /* B-1.  The undo entry of the match has the image from before it, so the crop of the script is undone with it;
  * by hand, two undos give this document */
@@ -903,8 +903,6 @@ Test(history_sequences, registration_of_aligned_layers_leaves_no_entry) {
 	g_free(now);
 	g_free(all);
 }
-
-/* ---- batch 19 ------------------------------------------------------------- */
 
 /* E3.  The decision: as soon as a command of a script that can be repeated has an undo entry, this takes back the whole step
  * of the script, to the pixels from before its first write; the next undo takes back what the user did before.
@@ -1043,8 +1041,6 @@ Test(history_sequences, refused_rotation_of_a_layer_with_a_layer_mask_keeps_no_m
 #endif
 #endif
 
-/* ---- batch 20 ------------------------------------------------------------- */
-
 /* 1.  A command of a script file has no undo entry.  The undo of an earlier step may take the tint back together with its step
  * (as the crop of B-1), or leave both; what is recorded has to be what is shown ("the live records describe the current
  * pixels", NDE.rst), so a match uses the tint that the history has */
@@ -1114,8 +1110,6 @@ SEQ(control_canvas_turned_script_writes_nothing_undone, .before = SMALL "flis_ca
 	.wanted = SMALL "flis_canvas_rotate 90; " WRITES "; fmul 0.5", .end = RIGHT)
 SEQ(canvas_turned_script_writes_flattened, .before = SMALL "flis_canvas_rotate 90; " WRITES "; undo", .edit = "flis_flatten",
 	.wanted = SMALL WRITES "; flis_flatten", .end = RIGHT)
-
-/* ---- batch 20, written after the fixes ------------------------------------ */
 
 /* 2.  The same with a layer mask, a group, a registration, a duplicate, two merges, and a turn by a script before the deleted step */
 #define ONE_DELETED(name, start, step, id, instead, merge) \
@@ -1188,8 +1182,6 @@ SEQ(canvas_turned_two_scripts_write_undone_twice, .before = SMALL "flis_canvas_r
 	.edit = AMENDED, .wanted = SMALL WRITES "; fmul 0.5", .end = RIGHT)
 SEQ(canvas_turned_two_scripts_write_redone, .before = SMALL "flis_canvas_rotate 90; flis_canvas_mirrorx; " WRITES "; undo; undo; redo; redo; fmul 0.9",
 	.edit = AMENDED, .wanted = SMALL "flis_canvas_rotate 90; flis_canvas_mirrorx; " WRITES "; fmul 0.5", .end = RIGHT, .other_history = TRUE)
-/* ---- batch 21 ------------------------------------------------------------- */
-
 /* K1.  One undo takes back the whole script, whatever its first command was: pixels, layer mask, place, history.  Redo gives all of
  * it again (NDE.rst: a script is one step; E3 for a script that can be repeated).  The commands after the first one mirror or turn
  * the layer, and its layer mask with it */
@@ -1333,7 +1325,7 @@ Test(history_sequences, tint_lost_in_a_script_that_is_deleted) {
 	forget(&wanted);
 }
 
-/* K4.  The decision of batch 18: a script that changed nothing leaves no entry and the redo list as it was, unless its entry would
+/* K4.  Decided: a script that changed nothing leaves no entry and the redo list as it was, unless its entry would
  * bring something back, as keywords or the plate solution */
 static void changes_nothing(const char *start, const char *script) {
 	write_with_row_order("top.fit", "TOP-DOWN", FALSE);
@@ -1381,7 +1373,7 @@ Test(history_sequences, control_script_mirrors_twice_no_row_order) {
 
 /* L1.  A linked duplicate has the masks that it was made with.  The undo of an earlier step of its source changes the duplicate, too: then
  * its masks are those of the source, or the duplicate is told to be separate and keeps what it had, or the undo is refused with a
- * message (batch 18).  A mask is not lost in either case, and after redo each layer has all that it had before.  The last step here is one
+ * message.  A mask is not lost in either case, and after redo each layer has all that it had before.  The last step here is one
  * of a script file, which has no undo entry */
 struct masks { int n; int item[8]; gchar *of[8][2]; gboolean active[8][2]; };	/* of the processing mask and the layer mask */
 
@@ -1569,7 +1561,7 @@ Test(history_sequences, inserted_step_cancelled_with_another_layer_selected) {
 	insertion_leaves_the_layers(THIRD, "fmul 0.5; flis_active_layer @2", "flis_editat cancel");
 }
 
-/* Written after the fixes of batch 21: what else took any layer for the one of the insertion */
+/* Written after the fixes: what else took any layer for the one of the insertion */
 static void insertion_refuses(const char *start, const char *command, const char *message) {
 	run(start);
 	const gboolean layers = is_current_image_flis();
@@ -1592,8 +1584,6 @@ Test(history_sequences, insertion_into_a_plain_image_promoted) {
 Test(history_sequences, insertion_other_layer_is_locked) {
 	insertion_refuses(NOT_MERGED "; flis_setlocked @2 on; flis_editat #arith.neg; flis_active_layer @2", "gauss 1", "locked");
 }
-
-/* ---- batch 22 ------------------------------------------------------------- */
 
 /* As look(), with the plate solution of each layer */
 static struct seen look_solved(void) {
@@ -1780,7 +1770,7 @@ Test(history_sequences, control_solution_of_a_merged_layer_other_step_deleted) {
 	solution_after(SOLVED_MERGED "mirrory; gauss 0.7; flis_hist_delete #filters.gauss", SOLVED_MERGED "mirrory");
 }
 
-/* Written after the fixes of batch 22: other edits of a merged layer (nothing can be inserted into a history with
+/* Written after the fixes: other edits of a merged layer (nothing can be inserted into a history with
  * a geometry step), and one whose first layer is hidden or elsewhere on the canvas */
 #define EDITED(name, lines, as) Test(history_sequences, name) { solution_after(lines, as); }
 EDITED(solution_of_a_merged_layer_crop_amended, SOLVED_MERGED "crop 3 4 30 20; mirrory; flis_amend #geometry.crop x=5|y=2|w=30|h=20",
@@ -1839,8 +1829,6 @@ Test(history_sequences, lost_entry_layer_undo) { lost_entry(FALSE, TRUE); }
 Test(history_sequences, lost_entry_file_redo) { lost_entry(TRUE, FALSE); }
 Test(history_sequences, lost_entry_layer_redo) { lost_entry(TRUE, TRUE); }
 
-/* ---- batch 23 ------------------------------------------------------------- */
-
 /* An image is solved again, or its solution is removed, after steps that are then edited.  Solving is no step of the history: the
  * image keeps the solution that it has now, moved with the pixels if the edit changes the geometry, and never gets an older one back.
  * In @lines "NEW" stands for the new solution, whose reference pixel is 5 pixels further in x.  @as gives the same image and the
@@ -1893,7 +1881,7 @@ SOLVED_AGAIN(control_solved_first_then_edited, "load a.fit; gauss 0.7; neg; " NE
 SOLVED_AGAIN(control_solved_first_then_mirror_deleted, "load a.fit; gauss 0.7; " NEW "mirrory; flis_hist_delete #geometry.mirrory", "load new.fit")
 SOLVED_AGAIN(control_solved_again_undo_redo, "load solved.fit; gauss 0.7; neg; " NEW "undo; redo", "load new.fit")
 
-/* Written after the fixes of batch 23.  NEW describes the image as it is at that moment.  In the first cases the step is deleted and
+/* Written after the fixes.  NEW describes the image as it is at that moment.  In the first cases the step is deleted and
  * done once more at the end, which must give the new solution again: the deletion moved it back exactly */
 #define THERE_AGAIN(name, start, step, op) \
 	SOLVED_AGAIN(name, start step "; " NEW "neg; flis_hist_delete #" op "; " step, "load new.fit")
@@ -2018,8 +2006,6 @@ Test(history_sequences, solved_again_registration_deleted_and_repeated, .timeout
 Test(history_sequences, solved_again_registration_step_before_it_deleted, .timeout = 60) {
 	solved_after_registration("flis_hist_delete #geometry.rotation", FALSE);
 }
-
-/* ---- batch 24 ------------------------------------------------------------- */
 
 /* A linear solution: the reference pixel, 3e-4 degrees for a pixel, north up */
 static void solve_file(const char *name, double x, double y) {
@@ -2373,8 +2359,6 @@ Test(history_sequences, control_parameter_of_a_stretch) {
 	g_ptr_array_unref(a);
 }
 
-/* ---- batch 24, second part ------------------------------------------------- */
-
 /* One undo gives the document of @undone (NULL: not compared), one redo what it was before.  The history gives what is shown */
 static void undone_once(const char *lines, const char *undone) {
 	struct seen wanted = { 0 };
@@ -2554,8 +2538,6 @@ static void mask_fits_after_insertion(const char *step, const char *end) {
 Test(history_sequences, layer_mask_set_in_a_cancelled_insertion_fits) { mask_fits_after_insertion("", "flis_editat cancel"); }
 Test(history_sequences, layer_mask_set_in_an_insertion_without_steps_fits) { mask_fits_after_insertion("", "flis_editat done"); }
 Test(history_sequences, control_layer_mask_set_in_an_insertion_with_a_step_fits) { mask_fits_after_insertion("fmul 0.9", "flis_editat done"); }
-/* ---- batch 24, written after the fixes -------------------------------------- */
-
 /* The calibration of an image that is a linked duplicate, the source of one, or a part of a merge, or that has moved since */
 CALIBRATED(pcc_of_a_layer_solved_again_then_cropped, "load wrong.fit; flis_promote -name=A; " CAST RIGHT_ONE PCC "crop 3 4 190 150", FALSE, NO_CAST,
 	"load colours.fit; flis_promote -name=A; " RIGHT_ONE PCC "crop 3 4 190 150")
@@ -2659,7 +2641,7 @@ CENTRE(of_a_linked_duplicate, "load solved.fit; flis_promote -name=A; crop 3 4 3
 CENTRE(of_a_merged_layer, "load solved.fit; flis_addlayer b.fit -name=B; flis_active_layer @1; crop 3 4 30 20; flis_flatten" NO_CROP
 	"; flis_hist_delete #document.flatten", "load solved.fit; flis_addlayer b.fit -name=B")
 
-/* ---- batch 25: SPCC in the history ------------------------------------------- */
+/* ---- SPCC in the history ------------------------------------------- */
 
 /* A replay of SPCC calculates with the sensor, the filters, the low pass filter and the white reference of the run that was recorded,
  * whatever else the database has by then, and when it was not read yet in this session.  If one of them is no longer there, the recorded

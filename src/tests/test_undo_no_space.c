@@ -15,7 +15,7 @@
  * test_undo_no_space — undo and redo, and opening a layered file, when the
  * swap folder is full.
  *
- * The maintainer on operations (answer 3): "if the state save fails because the
+ * The maintainer on operations: "if the state save fails because the
  * disk is full then the operation should never be carried out".  Undo stores
  * the present state for redo, and redo the one for undo, so the same holds for
  * them (default of the coordinator):

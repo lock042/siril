@@ -11,7 +11,7 @@
  */
 
 /*
- * test_flis_layers_match — exercises the §5.7 `flis_layers_match` command
+ * test_flis_layers_match — exercises the `flis_layers_match` command
  * (background neutralisation across tinted mono layers).  The underlying
  * primitive (`flis_background_neutralise_layers`) is already covered by
  * its own tests; this file focuses on the command surface: argument

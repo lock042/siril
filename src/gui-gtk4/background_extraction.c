@@ -80,7 +80,7 @@ static GtkWidget *ag_degree_label = NULL;
 static GtkDropDown *ag_downsample_combo = NULL;
 static GtkWidget *bkg_amend_note = NULL;
 
-/* Amend mode (convergence C5): the dialog edits an existing history record.
+/* Amend mode: the dialog edits an existing history record.
  * gfit holds the pre-record state installed by nde_amend_preview_start.  BGE
  * has no live preview in amend mode (its compute/apply split does not fit the
  * backup preview cheaply): the method, the sample-generation and the preview

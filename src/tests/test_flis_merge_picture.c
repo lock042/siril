@@ -12,7 +12,7 @@
 
 /*
  * test_flis_merge_picture — a merge keeps the picture, or
- * flis_merge_changes_picture() has said before that it may not (LAY-06); and
+ * flis_merge_changes_picture() has said before that it may not; and
  * the recorded step gives the same pixels.  Random documents of three or four
  * layers with masks, offsets, empty pixels, modes, opacities and groups.
  * Written after the fix.

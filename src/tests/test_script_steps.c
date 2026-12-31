@@ -12,9 +12,9 @@
 /*
  * test_script_steps — what the commands say about the step of a Python script.
  *
- * PYT-14: flis_history names the class of each step.  NDE.rst knows three: A
+ * flis_history names the class of each step.  NDE.rst knows three: A
  * and B, and C for a script that declared itself replayable.
- * PYT-15: "Any failure here leaves both pixels and log untouched" (NDE.rst),
+ * "Any failure here leaves both pixels and log untouched" (NDE.rst),
  * and the user has to learn what stands in the way: which script, and whether
  * it is gone, changed, or cannot run without a window.  The words are free:
  * one of several for each reason is enough, with the file name of the script.

@@ -12,12 +12,12 @@
 
 /*
  * test_flis_compose — white-box tests of the compositing kernel
- * (flis_render_layers).  For each spec §5 blend mode, feed two
+ * (flis_render_layers).  For each blend mode, feed two
  * constant-colour layers and compare the output to a W3C reference
  * formula evaluated at the test colours.  This is the canonical
- * correctness oracle for the FLIS compositing arithmetic; the §1.2
+ * correctness oracle for the FLIS compositing arithmetic; the
  * flatten / merge-down tests exercise the same arithmetic through
- * the user-visible pipelines, and the §3.5 display test exercises
+ * the user-visible pipelines, and the display test exercises
  * it through the GPU snapshot path — all three must agree.
  */
 
@@ -441,7 +441,7 @@ Test(flis_compose, invisible_top_layer_skipped) {
 }
 
 /* Mono layer with no tint: pixel value broadcasts uniformly to all three
- * RGB channels (spec §6.5 default behaviour). */
+ * RGB channels (the default). */
 Test(flis_compose, mono_top_no_tint_broadcasts_to_rgb) {
 	flis_test_add_layer(flis_test_make_rgb_fits(2, 2, 0.1f, 0.2f, 0.3f), "base");
 	flis_layer_t *mono = flis_test_add_layer(flis_test_make_mono_fits(2, 2, 0.5f), "mono");
@@ -460,7 +460,7 @@ Test(flis_compose, mono_top_no_tint_broadcasts_to_rgb) {
 }
 
 /* Mono with LAYER_COLOR tint: pixel value is multiplied by the tint vector
- * before blending (spec §6.5).  Ha red tint (1.0, 0.2, 0.1) on a mono
+ * before blending.  Ha red tint (1.0, 0.2, 0.1) on a mono
  * value of 0.5 produces RGB (0.5, 0.1, 0.05) as the effective source. */
 Test(flis_compose, mono_top_with_layer_color_tint) {
 	flis_test_add_layer(flis_test_make_rgb_fits(2, 2, 0.0f, 0.0f, 0.0f), "base");
@@ -499,7 +499,7 @@ Test(flis_compose, lmask_constant_grey_equivalent_to_opacity) {
 	clearfits(out); free(out);
 }
 
-/* ---- NORMAL-group sub-composite semantics (M-F7 regression) --------- */
+/* ---- NORMAL-group sub-composite semantics --------- */
 
 /* The bottom member of an isolated (NORMAL) group has no blend target
  * inside the group buffer, so its blend mode is rightly ignored — but

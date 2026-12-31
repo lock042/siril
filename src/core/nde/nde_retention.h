@@ -24,7 +24,7 @@
  * \file nde_retention.h
  * \brief One storage budget for everything nondestructive editing keeps.
  *
- * ONE BUDGET, TWO KINDS OF DATA (design note §7).  `com.pref.nde_cache_mb` is
+ * ONE BUDGET, TWO KINDS OF DATA.  `com.pref.nde_cache_mb` is
  * not the cache's budget — it is the budget for ALL edit-history storage,
  * measured against nde_snapstore_total_bytes().  What differs between the two
  * kinds of stored data is whether the budget may take them:

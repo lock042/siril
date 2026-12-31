@@ -40,7 +40,7 @@
  * command / GUI-apply / preview sites use different progress labels, kept as
  * per-site description overrides. */
 
-/* PERMANENT Tier B (maintainer verdict, NDE phase 4.5): wavelets.wrecons keeps
+/* PERMANENT Tier B (maintainer verdict): wavelets.wrecons keeps
  * NO serializer BY DESIGN.  The hook reads a decomposition transform file
  * (r/g/b_rawdata.wave in the tmpdir) produced by a separate `wavelet`
  * decomposition step that is not itself a descriptor op — the pixel output is

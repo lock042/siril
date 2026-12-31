@@ -4073,7 +4073,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 		}
 
 		case CMD_DECLARE_REPLAYABLE: {
-			/* NDE phase 5: the script declares its argument schema (JSON built
+			/* The script declares its argument schema (JSON built
 			 * by sirilpy from the argparse parser).  Outside a capture scope
 			 * (e.g. during a replay re-run) this is a harmless no-op — scripts
 			 * must behave identically either way. */
@@ -4090,7 +4090,7 @@ static void process_request(Connection* conn, const gchar* buffer, gsize length)
 		}
 
 		case CMD_RECORD_REPLAY_ARGS: {
-			/* NDE phase 5: the script commits its final argument values (a JSON
+			/* The script commits its final argument values (a JSON
 			 * argv array built by sirilpy).  This is the commit signal that
 			 * upgrades the script's record to Tier-C; a well-behaved script
 			 * sends it only on Apply, never on preview or cancel.  No-op when

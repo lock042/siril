@@ -122,7 +122,7 @@ static void image_display_init_statics(void) {
 static void invalidate_image_render_cache(int vport);
 
 /* =========================================================================
- * FLIS display composite cache (stage 3.1 — correctness baseline)
+ * FLIS display composite cache (correctness baseline)
  * =========================================================================
  *
  * The display pipeline works on a single fits* (gfit) and remaps its
@@ -132,12 +132,9 @@ static void invalidate_image_render_cache(int vport);
  * private fits* and swap gfit to point at it for the duration of
  * remap_all() (see the swap at the top of that function).
  *
- * This stage-3.1 implementation rebuilds the entire composite on every
- * invalidation.  Stages 3.2 and 3.3 layer a per-layer GdkTexture cache
- * and per-tile materialisation on top, eliminating the full-canvas
- * rebuild for property-only changes.  flis_display_composite remains
- * useful as the CPU fallback and correctness oracle in those later
- * stages.
+ * The entire composite is rebuilt on every invalidation.  It is the
+ * fallback of the GPU path (flis_gpu_compose.c), which keeps a texture
+ * cache per layer and needs no rebuild when only properties change.
  *
  * Threading: built and accessed under gui.cairo_mutex inside remap_all.
  * The mutex covers both the composite build and the gfit swap, so
@@ -158,7 +155,7 @@ static int flis_composite_ensure_built(void) {
 		return 1;
 	if (!flis_composite_dirty && flis_display_composite)
 		return 0;
-	/* M-F12: the render walks the layer list and reads every layer's
+	/* The render walks the layer list and reads every layer's
 	 * pixel buffers; worker hooks mutate both under the stack writer
 	 * lock.  Order: gui.cairo_mutex (held by our callers) → stack.
 	 *
@@ -215,9 +212,9 @@ static int flis_composite_ensure_built(void) {
  * dirty either picks up TRUE (rebuilds) or FALSE (skips); both are
  * acceptable in a brief race.
  *
- * Also drops the §3.2 per-layer GPU texture cache.  Coarse — every
+ * Also drops the per-layer GPU texture cache.  Coarse — every
  * layer's texture is invalidated even if only one changed — but the
- * granular API (§3.4) is more complex than is justified at this
+ * granular API is more complex than is justified at this
  * stage.  In practice the gui_iface callers (image_format_flis.c
  * mutators) want all-or-nothing invalidation anyway. */
 static void flis_composite_invalidate(void) {
@@ -279,7 +276,7 @@ fits *flis_display_get_composite(void) {
 	return get_composite(&busy);
 }
 
-/* Stage 3.4 — narrow-flag invalidation chokepoint.  Dispatched by
+/* Narrow-flag invalidation chokepoint.  Dispatched by
  * gui_iface.flis_display_invalidate().  Translates declarative
  * "what changed" flags into the minimal cache-drop pattern.
  *
@@ -1586,7 +1583,7 @@ static void materialise_worker(gpointer data, gpointer user) {
 
 		g_mutex_unlock(&gui.cairo_mutex);   /* keep the reader lock for the fill */
 
-		/* Phase 2 — heavy fill, NO cairo_mutex held.  If
+		/* Heavy fill, NO cairo_mutex held.  If
 		 * lock_viewport_transform returned one it also returned holding the display transform
 		 * lock, which we keep across the fill (the handle must stay alive) and
 		 * release before re-acquiring cairo_mutex — never the reverse order. */
@@ -2210,7 +2207,7 @@ static void fill_viewports(fits *fit) {
 	}
 
 	if (!failed && dst[0]) {
-		// Mask overlay, which honours the panel's mask-view radio (§4.2)
+		// Mask overlay, which honours the panel's mask-view radio
 		mask_t overlay_mask = { 0 };
 		gboolean apply_mask =
 		    (fit->mask_active && com.pref.gui.mask_tints_vports
@@ -2889,8 +2886,7 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 			? GSK_SCALING_FILTER_TRILINEAR
 			: GSK_SCALING_FILTER_NEAREST;
 
-		/* FLIS GPU compose dispatch (stage 3.2 + groups/sparse from
-		 * §3.3): if every layer in the stack is GPU-compatible (no
+		/* FLIS GPU compose dispatch: if every layer in the stack is GPU-compatible (no
 		 * CHROMA blend, all blend modes GSK-translatable — see
 		 * flis_gpu_compose_compatible; sparse/offset base layers are
 		 * fine, a canvas_bg colour node bottoms the blend chain),
@@ -2902,7 +2898,7 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 		 * Falls back to the per-tile path below for plain FITS, for
 		 * FLIS with any unsupported layer, or when only one layer is
 		 * present (tile path is already efficient for single-image
-		 * display).  The §3.1 CPU composite continues to fill the
+		 * display).  The CPU composite continues to fill the
 		 * tile buffers as a safety net for the fallback case.
 		 *
 		 * Only the RGB vport shows the full-colour composite; the
@@ -2957,7 +2953,7 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 			}
 		}
 		if (gpu_display_state_ok && is_current_image_flis() && flis_stack_reader_trylock()) {
-			/* M-F12: the predicate and the render both walk the layer
+			/* The predicate and the render both walk the layer
 			 * list and read layer pixel buffers — hold the stack reader
 			 * lock across the whole span so a worker hook cannot free a
 			 * layer mid-render.  Order: stack → g_cache_mutex (taken
@@ -2976,7 +2972,7 @@ static void siril_image_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) 
 					(float)(canvas_h * sy));
 				/* Pass the canvas-space visible rect so the GPU compose
 				 * path can cull per-layer tiles that fall outside the
-				 * viewport (§3.3 slice 3). */
+				 * viewport. */
 				graphene_rect_t vis_canvas = GRAPHENE_RECT_INIT(
 					(float)vis_xmin, (float)vis_ymin,
 					(float)(vis_xmax - vis_xmin),
@@ -4908,7 +4904,7 @@ void invalidate_autostretch_cache(void) {
 
 void remap_all() {
 	/* The render source is DERIVED, not stored: the composite built from
-	 * com.uniq->layers for a FLIS document (stage 3.1), otherwise the plain
+	 * com.uniq->layers for a FLIS document, otherwise the plain
 	 * image in gfit.  This used to be done by pointing gfit at the composite
 	 * for the duration of the remap and putting it back at the end, which
 	 * every other reader of the global saw too — a worker measuring the image
@@ -4921,9 +4917,7 @@ void remap_all() {
 	 * the locks of gfit, which also has the mask that tints the image.  If an
 	 * operation has one of them, the image is remapped when it is free.
 	 *
-	 * Future stages 3.2/3.3 replace this with a per-layer GdkTexture cache and
-	 * per-tile materialisation; the composite cache here remains the CPU
-	 * fallback and the correctness oracle. */
+	 * This is the fallback of the GPU path (flis_gpu_compose.c). */
 	fits *locked = gfit_reader_trylock();
 	gboolean busy = !locked;
 	fits *composite = locked ? get_composite(&busy) : NULL;
@@ -5002,7 +4996,7 @@ gboolean redraw_mask_idle(gpointer p) {
 			g_timeout_add(100, redraw_mask_idle, p);
 		return FALSE;
 	}
-	/* §4.2 mask-view radio: route through flis_get_displayed_mask so the
+	/* Route through flis_get_displayed_mask so the
 	 * tab paints whichever source (processing or active-layer lmask) the
 	 * user picked.  For non-FLIS the helper just returns gfit->mask. */
 	mask_t display_mask = { 0 };

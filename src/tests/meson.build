@@ -349,7 +349,7 @@ if criterion_dep.found()
 
      test('fits_scaling_test', fits_scaling_exec)
 
-     # ----- FLIS tests (stage 1.7) -----
+     # ----- FLIS tests -----
      test_flis_lifecycle_exec = executable('test_flis_lifecycle',
                                 'test_flis_lifecycle.c',
                                 dependencies : [siril_dep, criterion_dep],

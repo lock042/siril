@@ -246,7 +246,7 @@ int fitseq_open(const char *filename, fitseq *fitseq, int iomode) {
 		free(candidate_filename);
 		return -1;
 	}
-	/* §5.8: a FLIS file is a multi-HDU FITS with a FLISCORE marker in the
+	/* A FLIS file is a multi-HDU FITS with a FLISCORE marker in the
 	 * primary HDU.  Without this check fitseq_open would happily try to
 	 * read the FLIS_META HDU as an image frame and produce garbage frame
 	 * data; the user must flatten the FLIS before treating it as a

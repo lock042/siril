@@ -143,7 +143,7 @@ Test(flis_lifecycle, is_current_image_flis_reflects_layers_state) {
 	cr_assert(is_current_image_flis(), "one layer → FLIS");
 }
 
-/* ---- move past a group preserves the group's internal order (M-F8) -- */
+/* ---- move past a group preserves the group's internal order -- */
 
 Test(flis_lifecycle, move_past_group_preserves_group_order) {
 	flis_layer_t *L = flis_test_add_layer(flis_test_make_mono_fits(2, 2, 0.1f), "L");

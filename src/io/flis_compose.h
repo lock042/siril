@@ -37,11 +37,7 @@
  *          and must clearfits()+free() the result.
  *
  * This is the kernel called by the merge-down, flatten, thumbnail-
- * generation, and (stage 3 fallback) display paths.  Stage 3's GPU
- * compose path uses it as the correctness oracle in pixel-equivalence
- * tests.  Stage 3 itself will also add region-based and BGRA8 entry
- * points for the tiled display pipeline; those land in this same file
- * when they are needed.
+ * generation, and (as the fallback of the GPU path) display paths.
  */
 fits *flis_render_layers(GSList *layers);
 

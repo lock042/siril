@@ -593,7 +593,7 @@ Test(flis_register_nde, record_carries_participant_signatures) {
 	g_free(params);
 }
 
-/* The intent half (spec item 6): an upstream geometry AMEND flips a
+/* The intent half: an upstream geometry AMEND flips a
  * participant's signature, so the record takes L2 and RE-SOLVES the
  * registration instead of replaying a transform that no longer describes the
  * pixels it is applied to.  An upstream NON-geometry amend leaves the

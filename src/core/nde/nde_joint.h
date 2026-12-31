@@ -276,7 +276,7 @@ void nde_joint_sync_outputs(struct nde_record *rec);
 
 /** The output pin list nde_joint_sync_outputs() would install, built from a
  *  params blob alone — for an amend, which has to prepare it before taking the
- *  history mutex (§6a: no allocation under the leaf lock).  NULL when @op_id is
+ *  history mutex (no allocation under the leaf lock).  NULL when @op_id is
  *  not a joint op or @params do not parse.  Caller owns the array. */
 GPtrArray *nde_joint_output_pins(const char *op_id, const char *params,
                                  gint target_item_id);

@@ -61,7 +61,7 @@ static void add_reason(nde_chain *chain, const char *fmt, ...) {
 		chain->first_block = chain->records->len;
 }
 
-/* ---- Tier-C: replayable Python scripts (nde-phase5) -------------------- */
+/* ---- Tier-C: replayable Python scripts -------------------- */
 
 /* Gate + validity check for re-running a Tier-C record's script.  Returns the
  * first reason the re-run is not possible (heap string), or NULL when it is.
@@ -125,7 +125,7 @@ gchar *nde_tier_c_refusal(const nde_record *rec, gboolean to_run, gchar **sha256
 	return reason;
 }
 
-/* TRUE when the record's params pin an external image file (Convention 1) —
+/* TRUE when the record's params pin an external image file —
  * a mask built from one needs no image input, because the hook loads it. */
 static gboolean record_names_a_file(const nde_record *rec) {
 	if (!rec->params)
@@ -173,7 +173,7 @@ static gchar *member_invalid_reason(const nde_record *rec) {
 	 * exempt because theirs is a solved case: the hook applies one
 	 * participant's share per replay of that participant's chain, which is why
 	 * a joint record can be a member of several chains at once.  Refuse the
-	 * rest until the apply path can carry N results (nde-simplify-plan S5.7). */
+	 * rest until the apply path can carry N results. */
 	if (nde_record_output_count(rec) > 1 && !nde_joint_is_op(rec->op_id))
 		return g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s) produces more than one image — replaying that is not supported yet"),
 		                       rec->record_id, rec->op_id ? rec->op_id : "?");
@@ -332,7 +332,7 @@ nde_chain *nde_chain_build_excluding(gint item_id, gint64 exclude_record_id) {
 	chain->member_flags = g_array_new(FALSE, TRUE, sizeof(guint8));
 	chain->first_block = G_MAXUINT;
 	gboolean is_flis = is_current_image_flis();
-	/* Barrier tracking (phase 4): tail_possible follows the LAST freeze
+	/* Barrier tracking: tail_possible follows the LAST freeze
 	 * cause in document order — TRUE when it left a restart point. */
 	gboolean tail_possible = TRUE;
 	/* A geometry step of the image transforms its masks too, so it is also a
@@ -411,7 +411,7 @@ nde_chain *nde_chain_build_excluding(gint item_id, gint64 exclude_record_id) {
 				 * the layer already was.  So the replay has to start from a
 				 * known position: with one recorded against the baseline
 				 * this is an ordinary member, without one there is nothing
-				 * to anchor to (graph step 5). */
+				 * to anchor to. */
 				if (starts_at_place(chain)) {
 					member = TRUE;
 					chain->has_geometry = TRUE;
@@ -431,7 +431,7 @@ nde_chain *nde_chain_build_excluding(gint item_id, gint64 exclude_record_id) {
 				member = TRUE;
 			} else if (destructive && rec->target_item_id == item_id) {
 				if (nde_composite_record_replayable(rec)) {
-					/* A composite node (graph step 7): its inputs are
+					/* A composite node: its inputs are
 					 * pinned and its per-input state recorded, so the
 					 * merge re-runs like any other member and the steps
 					 * before it stay editable. */
@@ -484,7 +484,7 @@ nde_chain *nde_chain_build_excluding(gint item_id, gint64 exclude_record_id) {
 					tail_possible = TRUE;
 					chain->restart_ckpt_id = rec->record_id;
 				} else {
-					/* Checkpoint-less barrier (pre-phase-4 capture): hard
+					/* Checkpoint-less barrier (older capture): hard
 					 * blocker for itself and everything after it. */
 					g_ptr_array_add(chain->reasons, invalid);
 					if (chain->records->len < chain->first_block)

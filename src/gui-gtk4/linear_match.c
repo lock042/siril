@@ -92,7 +92,7 @@ void on_linearmatch_apply_clicked(GtkButton *button, gpointer user_data) {
 		return;
 	}
 
-	/* pass the path so the record pins the reference (phase 4.5 Convention 1) */
+	/* pass the path so the record pins the reference */
 	struct linear_match_data *data = new_linear_match_data(&ref, low, high, filename);
 	g_free(filename);
 	if (!data) {

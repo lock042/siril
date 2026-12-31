@@ -108,7 +108,7 @@ void main_stack(struct stacking_args *args) {
 gpointer stack_function_handler(gpointer p) {
 	struct stacking_args *args = (struct stacking_args *)p;
 
-	/* §5.8: stacking writes its result into gfit, which is the active
+	/* Stacking writes its result into gfit, which is the active
 	 * layer's fit for a FLIS.  Letting a sequence stack overwrite an
 	 * active layer would silently corrupt the FLIS document.  Refuse
 	 * cleanly — the user should close or flatten the FLIS first. */

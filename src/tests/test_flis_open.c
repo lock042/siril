@@ -11,7 +11,7 @@
  */
 
 /*
- * test_flis_open — stage 2 integration tests.  Covers:
+ * test_flis_open — integration tests.  Covers:
  *   • readfits() FLIS dispatch: a file with FLIS=T in HDU 0 is routed to
  *     load_flis, populating com.uniq->layers without going through the
  *     normal FITS read path.
@@ -57,7 +57,7 @@ TestSuite(flis_open, .init = setup, .fini = teardown);
 
 /* Build a 2-layer fixture in memory, save it, free, reload via readfits
  * (the public path scripts and the GUI take), and assert the layer stack
- * is restored.  This is the key §2.1 round-trip — exercises the FLIS=T
+ * is restored.  This is the key round-trip — exercises the FLIS=T
  * header check inside readfits, not just save_flis/load_flis directly. */
 Test(flis_open, readfits_dispatches_flis_files_to_load_flis) {
 	/* Build and save a 2-layer FLIS */
@@ -232,7 +232,7 @@ Test(flis_open, flis_file_is_not_a_fitseq) {
 	             "FLIS file detected as a FITS sequence (frames=%d)", frames);
 }
 
-/* ---- crafted-file hardening (M-F15 regression) ---------------------- */
+/* ---- crafted-file hardening ---------------------- */
 
 #include <string.h>
 

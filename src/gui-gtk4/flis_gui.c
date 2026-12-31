@@ -11,7 +11,7 @@
  */
 
 /*
- * flis_gui.c — FLIS layers panel.  Stage 4 §4.1 + §4.2.
+ * flis_gui.c — FLIS layers panel.
  *
  * Organisation:
  *   • Row-model GObject (FlisRowItem) — wraps either a flis_layer_t* or
@@ -25,7 +25,7 @@
  *     property widgets to the currently-selected layer.
  *   • Action handlers — every widget signal routes through a
  *     dispatch_op() helper that builds a generic_layer_args, sets
- *     invalidate_flags appropriately (per §3.4), and submits to
+ *     invalidate_flags appropriately, and submits to
  *     generic_layer_worker.
  *
  * Why procedural: the layer list and property panel morph with
@@ -135,7 +135,7 @@ static flis_group_t *row_group(FlisRowItem *row) {
 }
 
 /* ---- NdeHistRowItem: main-thread display mirror of one nde_record ------
- * Holds copied strings only (sketch §6a/§16): the bind path never touches
+ * Holds copied strings only: the bind path never touches
  * the canonical log, and the mirror survives records whose target layer
  * has since been deleted. */
 #define NDE_TYPE_HIST_ROW_ITEM (nde_hist_row_item_get_type())
@@ -151,19 +151,19 @@ struct _NdeHistRowItem {
 	gchar   *when;       /* "Applied <local date and time>" (NULL if unknown) */
 	gchar   *tech;       /* record identity + raw parameters, for "Details" */
 	gboolean dead;       /* beyond live_count (undone) → dimmed */
-	/* Edit/Delete UI state (P3.D) — resolved at refresh from the snapshot. */
+	/* Edit/Delete UI state — resolved at refresh from the snapshot. */
 	gint64   record_id;
 	gboolean amendable;  /* nde_record_amendable() — Tier A + deserializer */
 	gboolean deletable;  /* nde_record_deletable() — not structural/compositing */
 	gchar   *params;     /* raw kv blob copy (NULL when the record has none) */
-	gchar   *op_id;      /* descriptor id — native-editor registry key (C4) */
-	/* Phase-4 barrier freeze state (nde-phase4-plan.md P4.4), from the
+	gchar   *op_id;      /* descriptor id — native-editor registry key */
+	/* Barrier freeze state, from the
 	 * per-item chain verdicts computed once per distinct item in
 	 * refresh_history — no per-row replay. */
 	gboolean frozen;     /* at-or-before the item's last barrier (chain member) */
 	gboolean barrier;    /* an opaque restart-point member */
 	gboolean last_barrier;/* the most recent barrier: Edit off, Delete unlocks */
-	/* Reorder state (C5): the adjacent CHAIN members of the same item (not the
+	/* Reorder state: the adjacent CHAIN members of the same item (not the
 	 * adjacent panel rows, which interleave other layers / structural records).
 	 * record_id 0 means no such neighbour.  *_in_tail says the neighbour lies
 	 * in the editable tail; in_tail says this row does. */
@@ -248,7 +248,7 @@ struct flis_panel {
 	GtkWidget *mask_view_proc_radio;
 	GtkWidget *mask_view_layer_radio;
 
-	/* History section (NDE provenance, sketch §16) — a window of its own,
+	/* History section (NDE provenance) — a window of its own,
 	 * raised from the header-bar clock button.  It began as a popover with
 	 * an optional tear-off; the graph view retired that, since a graph two
 	 * or three columns wide never fitted a popover and the tear-off had
@@ -263,7 +263,7 @@ struct flis_panel {
 	GtkWidget  *hist_insert_label;
 	GtkWidget  *hist_fits_hint;     /* plain-FITS: history is in-memory only */
 	/* One NODE per history item, each holding that item's own ordered step
-	 * list (design note §9.1).  A linear document has exactly one, so it
+	 * list.  A linear document has exactly one, so it
 	 * looks like the single list this replaced. */
 	GtkWidget  *hist_container;      /* vertical box of node frames */
 	GPtrArray  *hist_nodes;          /* hist_node_ui*, rebuilt per refresh */
@@ -278,8 +278,8 @@ struct flis_panel {
 	GtkWidget  *hist_edit_btn;       /* "Edit parameters…" in the popover */
 	GtkWidget  *hist_insert_btn;     /* "Insert before…" in the popover */
 	GtkWidget  *hist_delete_btn;     /* "Delete step" in the popover */
-	GtkWidget  *hist_move_up_btn;    /* "Move up" in the popover (C5) */
-	GtkWidget  *hist_move_down_btn;  /* "Move down" in the popover (C5) */
+	GtkWidget  *hist_move_up_btn;    /* "Move up" in the popover */
+	GtkWidget  *hist_move_down_btn;  /* "Move down" in the popover */
 	NdeHistRowItem *hist_popover_row;/* row the popover currently targets (ref held) */
 
 	/* Refresh suppression: TRUE while we're programmatically syncing
@@ -946,7 +946,7 @@ static void on_row_setup(GtkListItemFactory *f, GtkListItem *item, gpointer u) {
 	gtk_box_append(GTK_BOX(rw->row_box), rw->name_label);
 	gtk_box_append(GTK_BOX(rw->row_box), rw->kind_badge);
 
-	/* Drag source + drop target for drag-to-reorder (§4.3 slice 4).
+	/* Drag source + drop target for drag-to-reorder.
 	 * Attached once per row widget; bind updates rw->current_item_id
 	 * so the callbacks see the right layer.  No teardown needed —
 	 * controllers are owned by the row_box widget. */
@@ -1656,7 +1656,7 @@ static void build_mask(GtkWidget *box) {
 	gtk_box_append(GTK_BOX(box), g_panel->mask_frame);
 }
 
-/* ---- History section (NDE provenance, sketch §16) -------------------
+/* ---- History section (NDE provenance) -------------------
  * Read-only mirror of the document's edit log.  All content is copied
  * strings prepared in refresh_history() from a snapshot — GTK callbacks
  * never read the canonical log. */
@@ -1783,8 +1783,7 @@ static gchar *build_hist_tech(const nde_record *rec) {
 
 
 /* Consequence line shown before any amend/delete runs: an edit recomputes
- * the image from the baseline and clears the undo stack (no meta-undo,
- * sketch §7 decision 1).  Shared by the delete confirmation and the edit
+ * the image from the baseline and clears the undo stack (no meta-undo).  Shared by the delete confirmation and the edit
  * dialog so the wording stays identical. */
 #define HIST_EDIT_CONSEQUENCE \
 	_("This recomputes the image from the edit history and clears the undo history.")
@@ -1799,7 +1798,7 @@ static const char *hist_edit_consequence(const NdeHistRowItem *r) {
 	return HIST_EDIT_CONSEQUENCE;
 }
 
-/* ---- history drag-to-reorder (C5 via DnD) ------------------------------
+/* ---- history drag-to-reorder ------------------------------
  * Each row is both a drag source (when the step is movable) and a drop
  * target (when it is a same-item chain member in the editable tail).  While
  * a drag is live, invalid targets are de-highlighted via .nde-drop-dim.
@@ -2054,7 +2053,7 @@ static void on_hist_row_setup(GtkListItemFactory *f, GtkListItem *item, gpointer
 	g_object_set_data(G_OBJECT(item), "hist-lock",    lock);
 	g_object_set_data(G_OBJECT(item), "hist-summary", summary);
 
-	/* Drag-to-reorder (C5): the row is both drag source and drop target. */
+	/* Drag-to-reorder: the row is both drag source and drop target. */
 	GtkDragSource *dsrc = gtk_drag_source_new();
 	gtk_drag_source_set_actions(dsrc, GDK_ACTION_MOVE);
 	g_signal_connect(dsrc, "prepare",    G_CALLBACK(on_hist_drag_prepare), row);
@@ -2107,7 +2106,7 @@ static void on_hist_row_bind(GtkListItemFactory *f, GtkListItem *item, gpointer 
 	/* Barrier and frozen rows carry the lock icon (subtle, next to the
 	 * badge); a dead row keeps its dimming — dead wins over frozen. */
 	gtk_widget_set_visible(lock, r->barrier || r->frozen);
-	/* Undone records (§16) and frozen prefixes both read as dimmed. */
+	/* Undone records and frozen prefixes both read as dimmed. */
 	if (r->dead || r->frozen)
 		gtk_widget_add_css_class(row, "dim-label");
 	else
@@ -3182,9 +3181,9 @@ static void on_hist_row_secondary_pressed(GtkGestureClick *g, int n, double x,
 	hist_popover_show_for(r, gtk_widget_get_parent(GTK_WIDGET(row)));
 }
 
-/* Per-record freeze marks derived from the P4.1 chain verdicts (P4.4).
+/* Per-record freeze marks derived from the chain verdicts.
  * frozen/barrier/last_barrier mirror NdeHistRowItem; keyed by record_id.
- * The reorder fields (C5) carry the adjacent same-chain members. */
+ * The reorder fields carry the adjacent same-chain members. */
 typedef struct {
 	gboolean frozen, barrier, last_barrier;
 	gboolean in_tail;
@@ -3211,7 +3210,7 @@ static void hist_freeze_mark_free(gpointer p) {
 /* Fold one item's chain into @map (record_id → hist_freeze_mark).  A chain
  * member at index < tail_start is frozen; the member at tail_start-1 that is
  * itself a barrier is "the last barrier" (frozen for Edit, still deletable).
- * A mark is stashed for EVERY member (C5 reorder needs the tail members too);
+ * A mark is stashed for EVERY member (reorder needs the tail members too);
  * it records each member's adjacent chain members and their tail membership.
  * Non-member records (structural/document-wide) never appear here. */
 static void hist_fold_chain_marks(GHashTable *map, const nde_chain *chain) {
@@ -3557,7 +3556,7 @@ static void refresh_history(void) {
 	}
 
 	/* Build the freeze-verdict map once per DISTINCT target item present in
-	 * the snapshot (records are tens, items a handful): reuse the real P4.1
+	 * the snapshot (records are tens, items a handful): reuse the real
 	 * chain verdicts rather than re-deriving the barrier rules here.  This is
 	 * a snapshot+validate pass only (nde_chain_build never replays). */
 	GHashTable *freeze = g_hash_table_new_full(g_int64_hash, g_int64_equal,
@@ -3857,7 +3856,7 @@ static void build_history_popover(void) {
 	gtk_revealer_set_child(GTK_REVEALER(g_panel->hist_insert_revealer), ins);
 	gtk_box_append(GTK_BOX(vbox), g_panel->hist_insert_revealer);
 
-	/* Plain FITS images keep their history in memory only (sketch §13.2);
+	/* Plain FITS images keep their history in memory only;
 	 * shown whenever records exist for a non-FLIS image. */
 	g_panel->hist_fits_hint = gtk_label_new(
 			_("Kept in memory only — save as FLIS to persist this history"));
@@ -4327,7 +4326,7 @@ static void remember_selection(void) {
 
 static void refresh_panel(void) {
 	if (!g_panel) return;
-	/* M-F12: the rebuild walks com.uniq->layers/groups and reads layer
+	/* The rebuild walks com.uniq->layers/groups and reads layer
 	 * fields; hold the stack reader lock so a worker hook can't free a
 	 * layer mid-walk.  Main thread only; no fits/cairo locks and no
 	 * blocking calls are made inside (GTK widget setters only).
@@ -4686,7 +4685,7 @@ static void sync_property_widgets(const struct panel_sel *s) {
 /* =========================================================================
  * Operation dispatch helpers
  *
- * Every panel mutation routes through generic_layer_worker (§1.5).  The
+ * Every panel mutation routes through generic_layer_worker.  The
  * hook is a tiny closure over (target_item_id, op_kind, payload) — when
  * com.script is set the worker short-circuits the undo gate, matching
  * the headless command-driven path.
@@ -4694,7 +4693,7 @@ static void sync_property_widgets(const struct panel_sel *s) {
  * For property-only mutations (visibility, blend, opacity, tint), the
  * hook calls the matching flis_layer_set_* primitive.  The dispatch
  * helper sets invalidate_flags to the narrowest applicable
- * FLIS_INV_* combination (§3.4).
+ * FLIS_INV_* combination.
  * ========================================================================= */
 
 enum op_kind {
@@ -4763,8 +4762,8 @@ static int apply_layer_prop(struct op_payload *op, flis_layer_t *lay) {
 }
 
 /* NDE record for a PROPERTY op on @item_id — the compositing kinds only
- * (sketch §13.2 records visibility/blend/opacity; lock/tint are display
- * attributes not recorded in phase 1).  Returns the record id, 0 when the
+ * (visibility, blend mode, opacity, tint; the lock is a display attribute
+ * and not recorded).  Returns the record id, 0 when the
  * kind captures nothing. */
 static gint64 capture_layer_prop(struct op_payload *op, gint item_id) {
 	GString *kv;
@@ -4898,7 +4897,7 @@ static int op_hook(struct generic_layer_args *args) {
 		default: rc = 1; break;
 	}
 
-	/* NDE provenance capture (sketch §13.2) — intent-site: this GUI funnel is
+	/* NDE provenance capture — intent-site: this GUI funnel is
 	 * reached only from user intent, whereas the low-level flis_layer_set_*
 	 * setters are ALSO called by load and by test fixtures, so capture must
 	 * NOT live in them.  Capture here, after the mutation succeeded.
@@ -4906,7 +4905,7 @@ static int op_hook(struct generic_layer_args *args) {
 	 * group ops are deliberately excluded here: move_up/down self-record
 	 * in the backend; the rest are display attributes not recorded
 	 * (tint joined the recorded compositing set alongside
-	 * visibility/blend/opacity — sketch §13.2 as extended).
+	 * visibility/blend/opacity).
 	 * layer_props_hook() records what it changes. */
 	if (rc == 0) {
 		switch (op->kind) {
@@ -5151,7 +5150,7 @@ static const char *follow_selection(void) {
 	g_panel->selected_item_id = s.item_id;
 	remember_selection();
 
-	/* §4.5 checkoff: selecting a layer rebinds gfit (and uniq->fit,
+	/* Selecting a layer rebinds gfit (and uniq->fit,
 	 * uniq->chans, uniq->active_layer) so tools that operate on gfit
 	 * — asinh, GHS, MTF, histogram, etc. — act on the right layer.
 	 * Composite cache is intentionally NOT rebuilt; the display still
@@ -5614,9 +5613,7 @@ static void on_tint_color_chosen(GtkColorDialogButton *btn, GParamSpec *p, gpoin
 	dispatch_op(op, _("Layer tint color"), FLIS_INV_LAYER_PIXELS);
 }
 
-/* Toolbar handlers — these are stubs that print a TODO until the
- * matching flis_* commands ship in §4.3.  The structural wiring is in
- * place; only the body of each handler awaits its command. */
+/* Toolbar handlers. */
 /* Builds the same flis_addlayer_args + generic_layer_args struct the
  * flis_addlayer command builds, then submits to generic_layer_worker
  * — guaranteed parity with the command path.  Takes ownership of @path. */
@@ -5674,8 +5671,7 @@ static void on_add_clicked(GtkButton *b, gpointer u) {
 		flis_add_layer_from_path(siril_file_browser_get_path(fb));
 }
 /* Confirmation dialog callback for Remove Layer.  Remove is destructive
- * and not undoable on this branch (the §1.4 undo plumbing for layer
- * removal was deemed too costly given typical FLIS sizes), so a
+ * and not undoable (too costly given typical FLIS sizes), so a
  * GtkAlertDialog warns before dispatching. */
 static void on_remove_confirm_resp(GObject *src, GAsyncResult *res, gpointer ud) {
 	GtkAlertDialog *ad = GTK_ALERT_DIALOG(src);
@@ -5897,7 +5893,7 @@ static void on_move_down_clicked(GtkButton *b, gpointer u) {
 	(void)b; (void)u;
 	move_selected(FALSE);
 }
-/* Mask sub-frame handlers (slice 2).
+/* Mask sub-frame handlers.
  *
  * status_btn click  → toggles lmask_active on the selected layer
  * toggle_btn click  → if layer has a mask: removes it via flis_clearmask_hook
@@ -6648,7 +6644,7 @@ static void on_ctx_export_layer(GSimpleAction *a, GVariant *v, gpointer u) {
 		flis_export_layer_to_path(s.item_id, siril_file_browser_get_path(fb));
 }
 
-/* ---- Layers match (§5.7 — background neutralise) ---------------------
+/* ---- Layers match (background neutralise) ---------------------
  *
  * Wraps flis_background_neutralise_layers in a generic_layer_worker
  * so progress / logging / completion idle all behave like other layer
@@ -6740,7 +6736,7 @@ static void on_ctx_layers_match(GSimpleAction *a, GVariant *v, gpointer u) {
 		free_generic_layer_args(gargs);  /* busy refusal: nothing ran */
 }
 
-/* ---- Register layers (§5.6) -----------------------------------------
+/* ---- Register layers -----------------------------------------
  *
  * Tiny procedural dialog: reference layer dropdown + interpolation
  * dropdown + clamp toggle, then Cancel / Register.  On Register, the
@@ -7090,15 +7086,13 @@ static void on_ctx_register_layers(GSimpleAction *a, GVariant *v, gpointer u) {
 }
 
 /* =========================================================================
- * Canvas properties dialog (§7 GUI)
+ * Canvas properties dialog
  *
  * One modeless dialog holding every canvas-scoped operation: resize,
  * fit-to-layers, rotate, mirror.  The dialog stays open so the user can
  * chain several ops; the "Current" label refreshes after each one.
- * Each op saves a multi-layer-props undo entry before running so the
- * layer positions revert atomically (canvas dim change is not yet part
- * of the undo bundle — same caveat as the canvas commands per §7.10
- * deferred).
+ * Each op saves a multi-layer-props undo entry before running, so the
+ * layer positions and the canvas size revert together.
  * ========================================================================= */
 
 /* Drag modes for the resize-preview drawingarea.  RESIZE_* corresponds

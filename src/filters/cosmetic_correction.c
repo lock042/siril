@@ -41,7 +41,7 @@
 /* NDE serializers for filters.cosmetic (auto-detect path).  autoDetectThreaded
  * reads sigma[2], amount and is_cfa; fit/seq/seqEntry/threading are runtime
  * context and are skipped.  (filters.cosme is a distinct op that reads a .lst
- * file operand — pinned via Convention 1; its serializers are below.) */
+ * file operand — pinned by its path; its serializers are below.) */
 static gchar *cosmetic_serialize(gconstpointer user) {
 	const struct cosmetic_data *d = user;
 	GString *kv = nde_kv_start();
@@ -103,7 +103,7 @@ const op_descriptor op_desc_cosmetic = {
 	.check = cosmetic_check,
 };
 
-/* NDE serializers for filters.cosme (phase 4.5 Convention 1 — file operand).
+/* NDE serializers for filters.cosme (file operand).
  * The op reads a .lst defect file via a GFile; is_cfa is POD.  The serializer
  * extracts the path from the GFile and pins it (+hash/size at capture);
  * replay_pre verifies and rebuilds the GFile into params->file (freed by

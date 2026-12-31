@@ -11,7 +11,7 @@
  */
 
 /*
- * test_flis_canvas — exercises the §7 canvas-scoped helpers
+ * test_flis_canvas — exercises the canvas-scoped helpers
  * (flis_canvas_resize / _fit_to_layers / _rotate / _mirrorx / _mirrory)
  * and the canvas state fields on com.uniq populated by
  * flis_promote_from_gfit + load_flis (round-trip + missing-keys

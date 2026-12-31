@@ -12,7 +12,7 @@
 
 /*
  * test_nde_conductor — the off-worker NDE replay conductor's reservation and
- * identity gate (phase 5, C-ops foundation).  These are MULTITHREADED tests:
+ * identity gate (C-ops foundation).  These are MULTITHREADED tests:
  * they drive the real processing worker and the SLOT_REPLAY primitives with
  * concurrent threads to exercise the points where the gate could go wrong,
  * rather than confirming via the synchronous _execute cores (which never touch

@@ -737,7 +737,7 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 		return FALSE;
 	}
 
-	/* NDE baseline (phase 2): a script is about to overwrite the document's
+	/* NDE baseline: a script is about to overwrite the document's
 	 * pixels — snapshot the pre-op pixels NOW, before the free below wipes
 	 * them.  Only for the document image (fit == gfit).  The record captured
 	 * further down is Tier B (opaque), so this baseline is never used for
@@ -826,7 +826,7 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 		close(fd);
 	#endif
 
-	/* NDE provenance (sketch §13.2): a script rewrote the document's pixels.
+	/* NDE provenance: a script rewrote the document's pixels.
 	 * Only capture for the document image (fit == gfit); the handlers can also
 	 * write to non-gfit fits, which carry no provenance log.  Tier B (opaque):
 	 * no replayable params exist and no script name is on the Connection.
@@ -852,7 +852,7 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 	return !answer_success || send_response(conn, STATUS_OK, NULL, 0);
 }
 
-/* NDE provenance (sketch §13.2): a script set/updated the document's mask.
+/* NDE provenance: a script set/updated the document's mask.
  * Only for the document image (fit == gfit); Tier B (opaque). */
 static void record_mask_change(const fits *fit) {
 	if (fit != gfit)

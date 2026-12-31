@@ -12,7 +12,7 @@
 /*
  * test_plain_headless — siril-cli and a plain image: no states, no history.
  *
- * Decision of the maintainer (batch 15 of the final audit): without a window a
+ * Decision of the maintainer: without a window a
  * plain image stores no states and records no history, so siril-cli works with
  * a full swap folder.  The history starts when the image becomes one with
  * layers (flis_promote, flis_addlayer, save -flis) or gets a mask: the image of

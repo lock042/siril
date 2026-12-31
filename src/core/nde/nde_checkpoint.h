@@ -24,7 +24,7 @@
  * \file nde_checkpoint.h
  * \brief In-session baseline pixel-snapshot store for nondestructive editing.
  *
- * Phase 2 (replay) rebuilds a document's pixels from a per-item BASELINE
+ * Replay rebuilds a document's pixels from a per-item BASELINE
  * checkpoint through the recorded op chain.  This module keeps that baseline:
  * the pre-op pixels of the FIRST operation captured against a layer item_id
  * (−1 = plain single image), snapshotted to a delete-on-close swap file so
@@ -43,7 +43,7 @@
  * swap-file handles, never pixel work).  It must NEVER be held together with
  * the nde history mutex.  All public functions are callable from any thread.
  *
- * Lifetime coupling (flis-nde-sketch.md §7 decision 13): the swap-file
+ * Lifetime coupling: the swap-file
  * storage is deliberately FACTORED (a clean write/read pair) so it can later
  * become the shared refcounted snapshot store that undo and NDE both draw on.
  * Nothing here may assume checkpoints and undo entries have independent
@@ -214,7 +214,7 @@ single *nde_checkpoint_detach_current(void);
  *  next document warns afresh.  Called from nde_retention_notice_reset(). */
 void nde_checkpoint_notice_reset(void);
 
-/* ---- output checkpoints (phase-4 barriers, nde-phase4-plan.md) ----------
+/* ---- output checkpoints (barriers) ----------
  * A barrier record's POST-op pixels, keyed by record_id: the restart point
  * that lets everything after the barrier stay editable.  Same lossless /
  * leaf-lock discipline as baselines; a checkpoint dies with its record
@@ -291,7 +291,7 @@ void nde_mask_states_hold(gboolean hold);
  * tagged for @from_item onto @to_item (see flis_promote_from_gfit). */
 void nde_checkpoint_rebind_item(gint from_item, gint to_item);
 
-/* ---- retention (design note §7; policy lives in nde_retention.c) --------
+/* ---- retention (policy lives in nde_retention.c) --------
  * Checkpoints are EDITABILITY PINS, not cache: dropping one does not cost
  * time, it removes something the user could do.  So they are evicted only
  * after the cache pool is exhausted, and never silently.

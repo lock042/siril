@@ -241,7 +241,7 @@ struct generic_img_args {
 	 * that must change with them, INSTEAD of the live layer's.
 	 *  - generic_image_worker points them at copies taken when the job starts
 	 *    and installs the result together with the pixels.
-	 *  - The NDE replay driver (graph step 5) carries the position alongside
+	 *  - The NDE replay driver carries the position alongside
 	 *    its scratch fits, because a layer's replay value is pixels plus its
 	 *    position on the canvas.  It has no mask to evolve: layer masks are
 	 *    items with a history of their own.
@@ -250,7 +250,7 @@ struct generic_img_args {
 	gint *layer_pos_x;
 	gint *layer_pos_y;
 	struct _layermask_t **layer_lmask;
-	/* NDE replay invocation (nde-phase2-3-plan.md P2.A).  The replay driver
+	/* NDE replay invocation.  The replay driver
 	 * calls generic_image_worker() DIRECTLY from inside its own processing
 	 * job, applying one record to a PRIVATE fits (never gfit — asserted).
 	 * With this flag the worker suppresses progress, per-op logging,
@@ -317,7 +317,7 @@ gboolean end_generic_sequence(gpointer p);
  *
  * Headless undo gate: the worker itself does NOT save undo — that
  * remains the hook's responsibility.  But the public undo_save_flis_*
- * family already short-circuits when com.script is set (per §C.1a),
+ * family already short-circuits when com.script is set,
  * so hooks that call them get the right behaviour in both modes
  * without any extra plumbing here.
  *
@@ -363,7 +363,7 @@ struct generic_layer_args {
 	float         mem_ratio;        /* reserved; set 0 to skip memory check */
 	int           max_threads;      /* reserved */
 	int           retval;           /* set by the hook; 0 = success */
-	/* Stage 3.4 — display-cache invalidation declaration.  Leave 0 to
+	/* Display-cache invalidation declaration.  Leave 0 to
 	 * default to FLIS_INV_ALL (the safe legacy behaviour); otherwise
 	 * set to the narrowest applicable FLIS_INV_* flag(s) and, when
 	 * using LAYER_PIXELS / LAYER_PROPS, set invalidate_item_id. */

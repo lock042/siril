@@ -218,14 +218,14 @@ struct icc_data {
 	cmsUInt32Number intent;     /* rendering intent for convert_to */
 	gboolean bpc;               /* black point compensation, if bpc_known; else */
 	gboolean bpc_known;         /* the hook uses the setting, and notes it here */
-	/* NDE (phase 4.5 Convention 4): how @profile was obtained, stashed at the
+	/* NDE: how @profile was obtained, stashed at the
 	 * construction site BEFORE the profile was created, so the conversion can
 	 * be replayed.  One of "builtin:<name>", "file:<abs path>" or "blob:<base64
 	 * of the profile>" (icc_source_for_file(); the "working" profile is always
 	 * embedded, since its meaning floats with user settings).  Owned; freed by
 	 * free_icc_data. */
 	gchar *profile_source;
-	/* NDE (Convention 4): the SOURCE colour profile the conversion was FROM,
+	/* NDE: the SOURCE colour profile the conversion was FROM,
 	 * pinned as a blob at capture (the live com.uniq profile has no stable
 	 * identifier).  Needed so a replay onto a scratch fits uses the correct
 	 * source rather than com.uniq's live (post-conversion) profile.  Owned. */

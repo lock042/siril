@@ -62,7 +62,7 @@ static GtkWidget *toggle_mask_stars_invert = NULL;
 static gboolean mask_from_file_mode = FALSE;
 static gchar *selected_mask_filename = NULL;
 
-/* §5.2 mask-target combo, injected procedurally into each mask
+/* Mask-target combo, injected procedurally into each mask
  * creation dialog so the user can route the result to an FLIS layer's
  * lmask instead of the processing mask.  One static per dialog because
  * each lives in its own window; the parallel GArray maps a dropdown
@@ -111,7 +111,7 @@ static GtkDropDown *combo_feather_type = NULL;
 static GtkSpinButton *spin_multiply_factor = NULL;
 
 /* ----------------------------------------------------------------------
- * §5.2 — mask-target combo, shared across the three creation dialogs.
+ * Mask-target combo, shared across the three creation dialogs.
  *
  * On first call we synthesise a "Target: [dropdown]" row and prepend it
  * to the dialog's content area.  Every subsequent call refreshes the

@@ -11,7 +11,7 @@
  */
 
 /*
- * test_flis_mask_route — exercises the §5.2 FLIS layermask routing in
+ * test_flis_mask_route — exercises the FLIS layermask routing in
  * generic_mask_worker.  When args->target_layer_id is set and the
  * mask_hook produces a mask on args->fit->mask, the worker moves that
  * mask onto the named layer's lmask slot and clears args->fit->mask.
@@ -435,7 +435,7 @@ Test(flis_mask_route, resident_scope_does_not_swallow_user_mask_op) {
 }
 
 /* A mask op of a command has an undo entry of its own (decision of the
- * maintainer, question 8), coupled to its own record.  In a script it has
+ * maintainer), coupled to its own record.  In a script it has
  * none, as for other commands.  In both cases it must not re-tag the entry of
  * the previous operation — that would re-couple the previous operation's
  * snapshot to the mask record and desynchronise undo from the history. */

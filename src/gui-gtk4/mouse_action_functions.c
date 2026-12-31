@@ -804,7 +804,7 @@ gboolean main_action_click(mouse_data *data) {
 	 * gfit bounds, and the user clicking on it would otherwise be
 	 * gated off by data->inside.  Handle before the inside gate. */
 	if (*data->mouse_status == MOUSE_ACTION_FLIS_DRAG_LAYER) {
-		/* §7 canvas decoupling: every layer (including the bottom layer
+		/* Every layer (including the bottom layer
 		 * formerly known as the "base") carries its own canvas position
 		 * and is draggable. */
 		if (is_current_image_flis() && com.uniq && com.uniq->layers) {

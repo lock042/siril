@@ -110,7 +110,7 @@ void background_image_changed(void);
 void background_show_again(void);
 
 /* Open the dialog in amend mode for history record @record_id
- * (nde_editors registry, convergence C5). */
+ * (nde_editors registry). */
 gboolean bge_open_amend(gint64 record_id);
 
 #endif /* SRC_ALGOS_BACKGROUND_EXTRACTION_H_ */

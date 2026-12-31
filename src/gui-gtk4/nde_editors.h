@@ -26,14 +26,13 @@
 struct op_descriptor;
 
 /*
- * Native amend editors (convergence C4).
+ * Native amend editors.
  *
  * Maps an op_descriptor id to the dialog that can edit a history record
  * of that op in place (amend mode: pre-filled widgets, live preview
  * against the pre-record state, Apply routed through the amend path).
  * This table lives GUI-side by design — core must not reference GUI
- * code, so it is NOT a field on op_descriptor (recorded deviation from
- * sketch §7 decision 12).
+ * code, so it is NOT a field on op_descriptor.
  *
  * The History panel's Edit button consults it; the generic kv-grid
  * editor remains the fallback for unregistered ops.

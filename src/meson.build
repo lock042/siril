@@ -396,8 +396,8 @@ gui_filenames = [
   'utils.c',
   'wavelets.c',
   'file_browser.c',  # custom GtkDirectoryList-based file picker with preview
-  'flis_gpu_compose.c',  # per-layer GdkTexture cache + GSK push_blend (stage 3.2)
-  'flis_gui.c',          # FLIS layers panel (stage 4)
+  'flis_gpu_compose.c',  # per-layer GdkTexture cache + GSK push_blend
+  'flis_gui.c',          # FLIS layers panel
   'nde_graph_view.c',    # History window: nodes by level, edges drawn (#61)
 ]
 

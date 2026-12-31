@@ -291,7 +291,7 @@ int process_stop_ls(int nb);
 
 int	process_show(int nb);
 
-/* FLIS introspection commands (stage 1.6) */
+/* FLIS introspection commands */
 int process_flis_info(int nb);
 int process_flis_layer_list(int nb);
 int process_flis_group_list(int nb);
@@ -304,13 +304,13 @@ int process_flis_hist_delete(int nb);
 int process_flis_hist_move(int nb);
 int process_flis_editat(int nb);
 
-/* FLIS file operations (stage 2.3) */
+/* FLIS file operations */
 int process_flis_promote(int nb);
 
-/* FLIS active-layer get/set (stage 3.2 follow-up) */
+/* FLIS active-layer get/set */
 int process_flis_active_layer(int nb);
 
-/* FLIS layer-stack mutation commands (stage 4.3) */
+/* FLIS layer-stack mutation commands */
 int process_flis_addlayer(int nb);
 int process_flis_setmask(int nb);
 int process_flis_clearmask(int nb);
@@ -335,11 +335,11 @@ int process_flis_removegroup(int nb);
 int process_flis_removelayer(int nb);
 int process_flis_setmaskactive(int nb);
 
-/* FLIS multi-layer integration ops (stage 5.6 / 5.7) */
+/* FLIS multi-layer integration ops */
 int process_flis_layers_match(int nb);
 int process_flis_register_layers(int nb);
 
-/* FLIS canvas-scoped operations (stage 7) */
+/* FLIS canvas-scoped operations */
 int process_flis_canvas_resize(int nb);
 int process_flis_canvas_crop(int nb);
 int process_flis_canvas_fit(int nb);

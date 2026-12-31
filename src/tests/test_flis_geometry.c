@@ -19,7 +19,7 @@
  *   - flis_update_layer_offset_after_rotate
  *   - flis_update_layer_offset_after_mirrorx / _mirrory
  *
- * §7 canvas decoupling: every layer (including the base / bottom-of-
+ * Every layer (including the base / bottom-of-
  * stack) behaves identically.  Only the active layer's position is
  * updated.  Canvas-scoped equivalents — which DO touch all layers —
  * live in flis_canvas_* and are covered by their own test file.
@@ -37,9 +37,7 @@ fits *gfit;
 TestSuite(flis_geometry, .init = flis_test_init_com, .fini = flis_test_cleanup_com);
 
 /* Crop on the bottom (formerly "base") layer only repositions that layer;
- * other layers are untouched.  Pre-§7 this case shifted every layer; the
- * new contract is "every layer behaves like any other layer", and canvas-
- * scoped shifts are a separate operation. */
+ * other layers are untouched.  Canvas-scoped shifts are a separate operation. */
 Test(flis_geometry, crop_bottom_layer_only_moves_itself) {
 	flis_test_add_layer(flis_test_make_mono_fits(100, 100, 0.0f), "base");
 	flis_layer_t *top = flis_test_add_layer(flis_test_make_mono_fits(20, 20, 0.5f), "patch");

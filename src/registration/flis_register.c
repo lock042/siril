@@ -41,7 +41,7 @@
  * Adapted from the flis branch's gui/flis_gui.c flis_register_worker,
  * stripped of all GUI state so the same primitive serves both the
  * layers-panel "Register Layers…" dialog and the `flis_register_layers`
- * command (§C.2).
+ * command.
  */
 
 #include <math.h>

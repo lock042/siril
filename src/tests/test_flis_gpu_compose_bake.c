@@ -12,7 +12,7 @@
 
 /*
  * test_flis_gpu_compose_bake — pixel-equivalence harness for the
- * GPU-compose path's CPU side (stage 3.3 slice 4).  Exercises
+ * GPU-compose path's CPU side.  Exercises
  * flis_compose_bake_tile_bgra8 / flis_compose_bake_lmask_g8 directly
  * with synthetic fixtures, no GTK involvement.
  *
@@ -27,7 +27,7 @@
  *   - Edge tile sizing (right/bottom edges may be smaller than tile_dim)
  *   - Lmask bake at 8/16/32 bitpix, with the same y-flip semantics
  *
- * What's NOT covered (slice 4 deliberately):
+ * What's NOT covered:
  *   - GSK blend-mode rendering itself — that would need a headless
  *     GTK init and an offscreen renderer.  GSK's blend math is W3C
  *     and tested upstream; the failures we've actually hit are in our

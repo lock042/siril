@@ -38,7 +38,7 @@
 #include "core/siril_log.h"
 #include "io/image_format_fits.h"
 
-/* NDE serializers (flis-nde-sketch.md §11-§12).  ccm_process reads the 3x3
+/* NDE serializers.  ccm_process reads the 3x3
  * matrix and power; keys m00..m22 (row-major) + power.  fit/seq/seqEntry are
  * runtime context. */
 static gchar *ccm_serialize(gconstpointer user) {

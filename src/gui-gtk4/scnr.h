@@ -4,7 +4,7 @@
 #include <glib.h>
 
 /* Open the dialog in amend mode for history record @record_id
- * (nde_editors registry, convergence C5). */
+ * (nde_editors registry). */
 gboolean scnr_open_amend(gint64 record_id);
 void apply_scnr_cancel(void);
 

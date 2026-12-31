@@ -2222,7 +2222,7 @@ gboolean set_GUI_CWD(gpointer user_data) {
 			basename = _("(untitled FLIS)");
 		}
 		if (active && n_layers > 0) {
-			/* §7: canvas is a first-class document property; surface its
+			/* Canvas is a first-class document property; surface its
 			 * dimensions alongside the active-layer indicator so users
 			 * can tell at a glance whether the canvas matches a given
 			 * layer's pixel dims. */

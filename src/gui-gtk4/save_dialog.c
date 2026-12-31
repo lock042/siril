@@ -173,7 +173,7 @@ static void save_dialog_init_statics(void) {
  * the file list matches existing files.  `suggested` marks the matching filter
  * default so the dropdown agrees with the pre-filled name.
  *
- * A FLIS is a FITS file (spec §10.5) and carries a FITS extension; whether a
+ * A FLIS is a FITS file and carries a FITS extension; whether a
  * save writes a FLIS or a standard FITS image is chosen in the format popup,
  * not by the extension. */
 static void set_filters_save_browser(SirilFileBrowser *fb, image_type suggested) {

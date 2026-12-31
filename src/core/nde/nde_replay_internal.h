@@ -113,7 +113,7 @@ nde_state *nde_replay_resolve_before(gint item_id, gint64 before_record_id,
  * mask (a mask is a mono image with its own item id and its own history). */
 fits *nde_mask_chain_replay(const nde_chain *chain, guint upto, gchar **err);
 
-/* The phase-4 restart point: the state the chain's editable tail begins from. */
+/* The restart point: the state the chain's editable tail begins from. */
 nde_state *nde_replay_chain_restart_state(const nde_chain *chain, gchar **err);
 
 /* Install / remove @rec's pinned mask on a scratch fits for one op. */

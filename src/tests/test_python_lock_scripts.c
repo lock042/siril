@@ -116,8 +116,6 @@ Test(python_lock_scripts, a_command_without_a_job_waits_for_the_release) {
 	cr_expect(c.accepted);
 }
 
-/* Written after the fix of finding A1 of the second audit, as the next three */
-
 static gpointer image_command(gpointer p) {
 	struct command *c = p;
 	processing_mark_python_comm_thread_of(c->script);

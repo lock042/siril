@@ -242,7 +242,7 @@ void livestacking_queue_file(char *file) {
 int start_livestacking(gboolean with_filewatcher) {
 	if (live_stacker_thread)
 		return 1;
-	/* §5.8: livestacking takes plain FITS frames from CWD and accumulates
+	/* Livestacking takes plain FITS frames from CWD and accumulates
 	 * them into a stacked single-image result.  If the user already has a
 	 * FLIS loaded, that state has no place in livestacking — refuse and
 	 * leave the FLIS untouched. */

@@ -52,7 +52,7 @@
  * skip_generic_undo (siril_colorspace_transform writes its own FITS history),
  * so no mem check is needed here. Assign/remove no longer touch pixels — they
  * go through icc_state_worker — so they have no descriptor. */
-/* NDE serializers (phase 4.5 Convention 4 — ICC profile source).  The record
+/* NDE serializers (ICC profile source).  The record
  * stores how the target profile was obtained (profile_source: builtin token /
  * embedded blob / file path + sha if it is too large for that) plus the rendering intent, so a plain-image
  * conversion replays the pixel transform onto a scratch fits.  A pre-batch
@@ -539,7 +539,7 @@ cmsHPROFILE srgb_monitor_perceptual() {
 	return cmsOpenProfileFromMem(sRGB_v4_ICC_preference_icc, sRGB_v4_ICC_preference_icc_len);
 }
 
-/* ---- NDE Convention 4: profile source <-> cmsHPROFILE (shared helper) ------
+/* ---- Profile source <-> cmsHPROFILE (shared helper) ------
  *
  * The named built-ins map a stable token to a generator.  The table is the
  * single source of truth used by BOTH the command parser (which turns a CLI
@@ -2483,7 +2483,7 @@ int icc_convert_to_hook(struct generic_img_args *gargs, fits *fit, int threads) 
 		siril_log_error(_("Image has no color profile assigned to convert from. Assign a profile first.\n"));
 		return 1;
 	}
-	/* NDE (Convention 4): pin the source profile as a blob so replay converts
+	/* NDE: pin the source profile as a blob so replay converts
 	 * from the right source.  Done at the live apply only (src_override unset). */
 	if (!args->src_override && !args->src_profile_source)
 		args->src_profile_source = icc_source_blob_from_profile(src_profile);
@@ -2509,7 +2509,7 @@ int icc_convert_to_hook(struct generic_img_args *gargs, fits *fit, int threads) 
 	}
 	gargs->skip_generic_undo = TRUE;
 
-	/* NDE baseline (phase 2): this hook runs with skip_generic_undo set, so the
+	/* NDE baseline: this hook runs with skip_generic_undo set, so the
 	 * worker's own capture block never fires — capture the baseline here, from
 	 * @fit's pre-op pixels, BEFORE the transform below.  Same condition as the
 	 * provenance capture further down (document image, not a preview copy). */
@@ -2546,7 +2546,7 @@ int icc_convert_to_hook(struct generic_img_args *gargs, fits *fit, int threads) 
 	 * (the guard above requires it), so the call would only buy a
 	 * pointless main-thread hop for the unchanged status icon.
 	 *
-	 * NDE replay-safety (Convention 4): current_image_set_icc_profile() and
+	 * NDE replay-safety: current_image_set_icc_profile() and
 	 * refresh_icc_transforms() mutate GLOBAL colour-management state (com.uniq's
 	 * profile, the display transform).  The swap-path condition matches the
 	 * baseline/undo/capture gates above (gargs->fit == gfit && !for_preview):
@@ -2564,9 +2564,8 @@ int icc_convert_to_hook(struct generic_img_args *gargs, fits *fit, int threads) 
 	/* NDE provenance: only now, after the transform succeeded and on the
 	 * swap-path condition (never on preview or a private working copy) —
 	 * but WITHOUT the com.script exclusion the undo save carries: scripts
-	 * must leave provenance; that exclusion exists for undo cost only
-	 * (sketch §13.1).  Phase 4.5 Convention 4: icc.convert now has a
-	 * serializer, so a plain-image conversion captures as Tier A (replayable)
+	 * must leave provenance; that exclusion exists for undo cost only.
+	 * icc.convert has a serializer, so a plain-image conversion captures as Tier A (replayable)
 	 * — pass @args so the serializer can read the stashed profile_source. */
 	if (!gargs->for_preview && gargs->fit == gfit) {
 		/* the step is the HISTORY card */
@@ -2624,8 +2623,7 @@ int icc_convert_flis_layer_hook(struct generic_layer_args *largs) {
 	 * here: the image is already managed (the guard above requires it),
 	 * and that call would hop to the main thread for the status icon via
 	 * execute_idle_and_wait_for_it — a blocking main-loop call, which is
-	 * forbidden while the layer worker holds the stack writer lock
-	 * (M-F12 rule 1). */
+	 * forbidden while the layer worker holds the stack writer lock. */
 	current_image_set_icc_profile(copyICCProfile(args->profile));
 	g_free(label);
 	g_free(prof_desc);

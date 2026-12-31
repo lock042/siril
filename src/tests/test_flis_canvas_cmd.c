@@ -11,7 +11,7 @@
  */
 
 /*
- * test_flis_canvas_cmd — exercises the §7 canvas-scoped commands
+ * test_flis_canvas_cmd — exercises the canvas-scoped commands
  * (process_flis_canvas_resize / _fit / _rotate / _mirrorx / _mirrory).
  *
  * Each command wraps a primitive that's tested in detail by

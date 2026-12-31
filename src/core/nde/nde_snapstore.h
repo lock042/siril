@@ -22,13 +22,12 @@
 
 /**
  * \file nde_snapstore.h
- * \brief Shared refcounted pixel-snapshot store (convergence phase C1,
- * nde-convergence-plan.md; sketch §7 decision 13).
+ * \brief Shared refcounted pixel-snapshot store.
  *
  * One snapshot = one delete-on-close swap file holding a fits' pixels plus
  * the geometry/WCS needed to reconstruct it.  Snapshots are refcounted;
  * owners today are the NDE checkpoint tables (baseline pinned per item,
- * barrier outputs per record), the LRU cache pool below, and — from C2 —
+ * barrier outputs per record), the LRU cache pool below, and
  * undo entries' main pixel snapshots.
  *
  * TAG REGISTRY: a snapshot may carry one position tag
@@ -261,7 +260,7 @@ void nde_snapstore_pool_purge(void);
 /**
  * Payload bytes of EVERY live snapshot, whoever owns it — pool, checkpoint
  * tables, undo.  This, not the pool alone, is what the single retention
- * budget is measured against (design note §7).
+ * budget is measured against.
  */
 gint64 nde_snapstore_total_bytes(void);
 

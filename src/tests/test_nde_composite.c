@@ -11,8 +11,7 @@
  */
 
 /*
- * test_nde_composite — merge-down as a replayable composite node
- * (design note §3 and §9.0).
+ * test_nde_composite — merge-down as a replayable composite node.
  *
  * The bug that motivated this: duplicate a layer, edit each copy, merge down,
  * and the pre-merge steps are visible but inert.  They were never lost — the
@@ -744,7 +743,7 @@ Test(nde_composite, the_merge_step_is_offered_for_editing) {
 }
 
 /* An edit changes how a step composited, never what it composited: the graph
- * is not rewired by editing parameters (design note §5.4). */
+ * is not rewired by editing parameters. */
 Test(nde_composite, a_composite_cannot_be_rewired_by_an_amend) {
 	gint top_item = 0;
 	two_edited_layers_merged(NULL, &top_item, FLIS_BLEND_NORMAL, 0.5f);

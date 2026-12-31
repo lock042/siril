@@ -12,7 +12,7 @@
 
 /*
  * test_flis_panel_functions — what the commands for the actions of the layers
- * panel call (GUI-23), and the names (GUI-16).  Written after the fix.
+ * panel call, and the names.  Written after the fix.
  */
 
 #include <criterion/criterion.h>

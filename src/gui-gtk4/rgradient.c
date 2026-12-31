@@ -44,7 +44,7 @@ static GtkEntry *rgradient_xc = NULL, *rgradient_yc = NULL;
 static GtkRange *rgradient_scale_radial = NULL, *rgradient_scale_rot = NULL;
 static GtkWidget *rgradient_amend_note = NULL;
 
-/* Amend mode (convergence C5b): the dialog edits a filters.rgradient history
+/* Amend mode: the dialog edits a filters.rgradient history
  * record.  gfit holds the pre-record state installed by
  * nde_amend_preview_start.  rgradient has no preview machinery (dialogs.c
  * has_preview=FALSE), so there is no backup to arm or clear: the display shows

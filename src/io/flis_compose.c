@@ -29,9 +29,9 @@
  *   - merge-down  (flis_merge_down_layer in image_format_flis.c)
  *   - flatten     (flis_flatten_all)
  *   - thumbnail   (save-time HDU 0 generation)
- *   - tests       (per-blend-mode pixel-correctness suites in stage 1.7)
+ *   - tests       (per-blend-mode pixel-correctness suites)
  *
- * The display layer (src/gui-gtk4/image_display.c, stage 3) keeps the
+ * The display layer (src/gui-gtk4/image_display.c) keeps the
  * composite cache and the texture upload pipeline; it calls this kernel
  * when the per-layer GdkTexture path is unavailable (fallback) and uses
  * it as the correctness oracle for the GPU compose path.
@@ -1071,7 +1071,7 @@ static gboolean group_already_drawn(GSList *layers, const GSList *node, gint gro
     return FALSE;
 }
 
-/* The main composite: §7, every layer (including the bottom one) blends with
+/* The main composite: every layer (including the bottom one) blends with
  * its own mode onto the canvas background already in the band. */
 static void render_main_band(const render_job *job, GSList *layers,
                              gint b0, gint b1, band_scratch *scratch,
@@ -1163,7 +1163,7 @@ static fits *flis_render_layers_internal(GSList *layers,
                                          gboolean first_raw) {
     if (!layers) return NULL;
 
-    /* §7: canvas dimensions are a document property, separate from any single
+    /* Canvas dimensions are a document property, separate from any single
      * layer.  Both main and sub-composites use the canvas dimensions so that
      * group members' position_x/y resolve in the same coordinate frame as the
      * rest of the composite.  Defensive fallback to the first layer's dims for
@@ -1211,7 +1211,7 @@ static fits *flis_render_layers_internal(GSList *layers,
      * the profile directly from com.uniq.  The composite is a transient
      * buffer used during remap. */
 
-    /* §7: the main composite starts from canvas_bg.  Sub-composites have no
+    /* The main composite starts from canvas_bg.  Sub-composites have no
      * background. */
     const float bg[3] = {
         sub_composite ? 0.f : (float)ctx->bg_r,

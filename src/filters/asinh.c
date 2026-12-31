@@ -15,7 +15,7 @@
 #include "core/siril.h"
 #include "filters/asinh.h"
 
-/* NDE serializers (flis-nde-sketch.md §11-§12).  asinh_image_hook reads
+/* NDE serializers.  asinh_image_hook reads
  * beta, offset, human_luminance, clip_mode — all serialized.  The
  * construction sites leave destroy_fn NULL (POD, framework free-fallback);
  * the deserializer sets destroy_fn = free (behaviourally identical). */

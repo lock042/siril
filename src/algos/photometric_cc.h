@@ -67,7 +67,7 @@ struct photometric_cc_data {
 	double nb_center[3]; // for SPCC
 	double nb_bandwidth[3]; // for SPCC
 	cmsCIExyYTRIPLE primaries; // used for SPCC source profile
-	/* NDE (phase 4.5 Convention 3): the COMPUTED white-balance coefficients and
+	/* NDE: the COMPUTED white-balance coefficients and
 	 * background factors actually applied.  Stashed in photometric_cc() right
 	 * before apply_photometric_color_correction (both PCC and SPCC paths) so
 	 * replay applies them directly — the catalog/network/FWHM pipeline never

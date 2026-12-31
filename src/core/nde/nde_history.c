@@ -20,7 +20,7 @@
 
 /*
  * Nondestructive-editing operation log — see nde_history.h for the design
- * contract and flis-nde-sketch.md §10–20 for the phase-1 plan.
+ * contract.
  */
 
 #include "core/gui_iface.h"
@@ -47,7 +47,7 @@
 
 /* Leaf lock guarding the CURRENT document's log (com.uniq->nde_history and
  * the fields inside it).  Nothing else is ever acquired while this is held —
- * keep it that way (sketch §6a). */
+ * keep it that way. */
 static GMutex nde_mutex;
 
 /* Log generation: bumped under the mutex by every mutating entry point, and
@@ -1027,8 +1027,8 @@ void nde_history_mask_pin_coords(GHashTable *record_ids, GHashTable *baseline_it
 
 gint64 nde_history_last_record_for_item(gint item_id) {
 	gint64 id = 0;
-	/* Over a snapshot rather than under the leaf mutex: §6a forbids
-	 * allocating while it is held, and the snapshot is what iterating a
+	/* Over a snapshot rather than under the leaf mutex: nothing may be
+	 * allocated while it is held, and the snapshot is what iterating a
 	 * record's outputs is safe over. */
 	GPtrArray *live = nde_history_snapshot(NULL);
 	for (guint i = 0; live && i < live->len; i++) {
@@ -1165,7 +1165,7 @@ static gint find_mutable_locked(nde_history *h, gint64 record_id,
 guint nde_history_drop_mask_input(gint64 record_id, gint mask_item_id) {
 	if (!com.uniq || !com.uniq->nde_history || mask_item_id <= 0)
 		return 0;
-	/* The params transform runs OUTSIDE the mutex (§6a: no allocation-heavy
+	/* The params transform runs OUTSIDE the mutex (no allocation-heavy
 	 * work under the leaf lock), so read the blob, rewrite it, then swap. */
 	gchar *old_params = NULL;
 	g_mutex_lock(&nde_mutex);
@@ -1246,7 +1246,7 @@ void nde_history_place_input(gint64 record_id, gint item_id, gint x, gint y) {
 static gboolean amend_commit(gint64 record_id, const gchar *new_params,
                              gchar *new_summary, gchar *new_cards, GPtrArray *new_pins,
                              GPtrArray *new_outputs, gchar **err) {
-	/* Strings prepared before locking (§6a discipline).  @new_pins and
+	/* Strings prepared before locking (no allocation under the mutex).  @new_pins and
 	 * @new_outputs (owned by this function, NULL = keep) replace the record's
 	 * edges — the JOINT subset amend re-derives both alongside the params, so
 	 * that chain membership, the graph and provenance all track the new
@@ -1371,7 +1371,7 @@ gboolean nde_history_amend(gint64 record_id, const gchar *new_params, gchar **er
 	 * INPUT at its last record BEFORE the joint record's log position — the
 	 * same coordinate the original capture used — and as an OUTPUT, since the
 	 * operation writes every layer it reads.  Both prepared here rather than
-	 * in amend_commit because §6a forbids allocating under the history mutex.
+	 * in amend_commit because nothing may be allocated under the history mutex.
 	 * NULL for every other amend. */
 	GPtrArray *new_pins = NULL, *new_outputs = NULL;
 	if (nde_joint_is_op(op_id) &&
@@ -1504,7 +1504,7 @@ gboolean nde_history_reorder(gint64 record_id, gint64 before_id, gchar **err) {
 	return ok;
 }
 
-/* ---- edit-at insertion point (graph step 2) ---------------------------- */
+/* ---- edit-at insertion point ---------------------------- */
 
 gboolean nde_history_insert_point_set(gint64 before_id, gint item_id, gchar **err) {
 	g_return_val_if_fail(err != NULL, FALSE);
@@ -1713,8 +1713,7 @@ void nde_history_notify_panel(void) {
 /* ======================================================================= */
 
 /* TRUE when @rec is a barrier: a live chain-member record that cannot be
- * replayed — Tier B, or Tier A whose mask was not kept (nde-phase4 plan
- * "barrier model").  A masked record with a RESOLVABLE pin is not a barrier:
+ * replayed — Tier B, or Tier A whose mask was not kept.  A masked record with a RESOLVABLE pin is not a barrier:
  * the replay puts the stored mask back and reproduces the op — the same rule
  * the generic worker's capture applies (processing.c).  Barriers store their
  * POST-op pixels as an output checkpoint so everything after them stays
@@ -1730,7 +1729,7 @@ static gboolean record_is_barrier(const nde_record *rec) {
  * (which takes ownership and assigns the id) and notify the panel.  @rec is
  * fully owned; on no-document the append frees it and returns 0.  When @post
  * is non-NULL and the record is a barrier, store its POST-op pixels as the
- * record's output checkpoint (nde-phase4 P4.3) — done AFTER append so the id
+ * record's output checkpoint — done AFTER append so the id
  * is assigned, and OUTSIDE the history mutex (append has already unlocked). */
 static gint64 capture_finish(nde_record *rec, const char *summary,
                              const fits *post, nde_stored *stored) {
@@ -1865,7 +1864,7 @@ gint64 nde_capture(const nde_capture_req *req) {
 		}
 	}
 
-	/* Baseline checkpoint (nde phase 2): the pre-op pixels are what replaying
+	/* Baseline checkpoint: the pre-op pixels are what replaying
 	 * this item's chain starts from.  Cheap no-op if one already exists, and
 	 * the offset below is a no-op unless this call actually created it. */
 	if (req->pre)
@@ -2018,7 +2017,7 @@ gchar *nde_impl_string(void) {
 }
 
 /* ======================================================================= */
-/* key=value params codec (sketch §12)                                     */
+/* key=value params codec                                                  */
 /* ======================================================================= */
 
 static gboolean key_is_valid(const char *key) {
@@ -2174,7 +2173,7 @@ gboolean nde_kv_get_float(GHashTable *kv, const char *key, float *out) {
 }
 
 /* ======================================================================= */
-/* External-input operands (phase 4.5 Convention 1)                        */
+/* External-input operands                                                 */
 /* ======================================================================= */
 
 gchar *nde_file_sha256(const char *path, gint64 *size_out) {

@@ -20,9 +20,7 @@
 
 /*
  * Shared refcounted pixel-snapshot store — see nde_snapstore.h for the
- * contract and nde-convergence-plan.md C1 for the design.  The swap-file
- * payload code was factored out of nde_checkpoint.c (which now stores
- * nde_snap references), which in turn mirrored undo.c's swap machinery.
+ * contract.
  */
 
 #include <errno.h>
@@ -104,8 +102,7 @@ static gint64 pool_bytes;
 static GSList *shareable;          /* snap_file* whose hash is known (NO ref) */
 /* Every live snapshot's payload, whoever owns it — the pool, the checkpoint
  * tables, an undo entry — and once if several share it.  The retention budget
- * is one number over ALL NDE storage (design note §7), and since convergence C1
- * every owner holds an nde_snap, so this counter is the whole of it. */
+ * is one number over ALL NDE storage, and every owner holds an nde_snap, so this counter is the whole of it. */
 static gint64 live_bytes;
 static gint64 tier_bytes[NDE_STORE_NTIERS];   /* live_bytes split by tier */
 static nde_snapstore_stats_t stats;

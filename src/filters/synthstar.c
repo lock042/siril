@@ -38,7 +38,7 @@
 #include "filters/unclip.h"
 #include "io/image_format_fits.h"
 
-/* ---- captured effective star list (NDE phase 4.5 Convention 2) ------------
+/* ---- captured effective star list ------------
  *
  * synthstar and unpurple both derive their output from com.stars (or, when the
  * list is empty, from a fresh star detection that reads com.pref — so param-only
@@ -624,7 +624,7 @@ int generate_synthstars(fits *fit, struct synthstar_data *prov,
 		siril_log_message(_("Synthesizing %d stars...\n"), nb_stars);
 	}
 
-	/* NDE Convention 2: record provenance for replay (capture only — an
+	/* Record provenance for replay (capture only — an
 	 * override implies we are already replaying).  EXPLICIT (com.stars used):
 	 * pin the effective list.  DELEGATED (auto-detected): record the detection
 	 * parameters and DROP the list, so replay re-detects against amended

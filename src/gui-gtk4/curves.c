@@ -170,7 +170,7 @@ void curves_icc_changed(void) {
 }
 static GtkWidget *curves_amend_note = NULL;
 
-/* Amend mode (convergence C5): the dialog edits an existing history record.
+/* Amend mode: the dialog edits an existing history record.
  * gfit holds the pre-record state installed by nde_amend_preview_start; the
  * record's point list opens in the real curve editor, previews run against
  * the pre-record backup, and Apply/Cancel route through

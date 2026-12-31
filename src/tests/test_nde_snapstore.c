@@ -11,9 +11,8 @@
  */
 
 /*
- * test_nde_snapstore — the shared refcounted snapshot store (convergence
- * phase C1, nde-convergence-plan.md): lifecycle, tag registry ownership
- * semantics, read/read_into equivalence, LRU pool budget + eviction +
+ * test_nde_snapstore — the shared refcounted snapshot store: lifecycle,
+ * tag registry ownership semantics, read/read_into equivalence, LRU pool budget + eviction +
  * invalidation, stats.
  */
 
@@ -327,7 +326,7 @@ Test(nde_snapstore, same_tag_deposit_replaces) {
 	clearfits(f); free(f);
 }
 
-/* ---- F3: whole transfers, positional reads ---------------------------- */
+/* ---- Whole transfers, positional reads ---------------------------- */
 
 /* A payload moved in many pieces — what every snapshot over 1 GiB does — must
  * come back bit-exact through both readers.  An odd chunk size splits floats
@@ -445,7 +444,7 @@ Test(nde_snapstore, concurrent_readers_see_the_same_pixels) {
 	clearfits(f); free(f);
 }
 
-/* ---- F4: a full directory takes its space from the cache first --------- */
+/* ---- A full directory takes its space from the cache first --------- */
 
 static void pool_two_entries(void) {
 	for (gint64 id = 1; id <= 2; id++) {
@@ -495,7 +494,7 @@ Test(nde_snapstore, space_error_with_empty_pool_fails_once) {
 	clearfits(f); free(f);
 }
 
-/* ---- F5: a pool deposit does not hide a pinned state ------------------- */
+/* ---- A pool deposit does not hide a pinned state ------------------- */
 
 Test(nde_snapstore, pool_deposit_does_not_displace_a_pin) {
 	fits *pin_px = make_fixture(8, 8, 0.11f);

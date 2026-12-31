@@ -1261,7 +1261,7 @@ static void free_imoper_data(void *data) {
 	free(imoper);
 }
 
-/* NDE serializers (phase 4.5 Convention 1 — file operands).  imoper_image_hook
+/* NDE serializers (file operands).  imoper_image_hook
  * loads the operand from data->filename itself, so the serializer just PINS
  * that path (hash+size computed from the file at capture) and replay_pre only
  * VERIFIES it — no filesystem load here.  oper/force_to_float are POD. */
@@ -1282,7 +1282,7 @@ static gpointer imoper_deserialize(const gchar *blob, int version) {
 	gint64 oper;
 	gboolean force_to_float;
 	const char *path = nde_kv_get_str(kv, "operand_path");
-	/* records captured before phase 4.5 lack the operand keys → not
+	/* records of older versions lack the operand keys → not
 	 * replayable (they stay honestly Tier B-flagged at capture time). */
 	NDE_KV_REQUIRE(kv, nde_kv_get_int(kv, "oper", &oper) &&
 	                   nde_kv_get_bool(kv, "force_to_float", &force_to_float) &&
@@ -1467,7 +1467,7 @@ int process_imoper(int nb) {
 struct addmax_data {
 	void (*destructor)(void *);
 	fits *operand_fit;
-	char *operand_path;      /* pinned operand path (phase 4.5 Convention 1) */
+	char *operand_path;      /* pinned operand path */
 	gboolean force_to_float; /* readfits force_float used at construction */
 };
 
@@ -1491,7 +1491,7 @@ static gchar *addmax_log_hook(gpointer p, log_hook_detail detail) {
 	return g_strdup_printf(_("Add max operation"));
 }
 
-/* NDE serializers (phase 4.5 Convention 1).  The hook consumes a pre-loaded
+/* NDE serializers.  The hook consumes a pre-loaded
  * operand_fit; the params struct pins the source path (+hash/size) and
  * replay_pre readfits() it into operand_fit (freed by addmax_destructor). */
 static gchar *addmax_serialize(gconstpointer user) {
@@ -1585,7 +1585,7 @@ int process_addmax(int nb) {
 	}
 	data->destructor = addmax_destructor;
 	data->operand_fit = operand_fit;
-	/* pin the operand for NDE replay (phase 4.5 Convention 1) */
+	/* pin the operand for NDE replay */
 	data->operand_path = strdup(filename);
 	data->force_to_float = force_to_float;
 
@@ -1620,7 +1620,7 @@ struct fdiv_data {
 	void (*destructor)(void *);
 	fits *operand_fit;
 	float norm;
-	char *operand_path;      /* pinned operand path (phase 4.5 Convention 1) */
+	char *operand_path;      /* pinned operand path */
 	gboolean force_to_float; /* readfits force_float used at construction */
 };
 
@@ -1647,7 +1647,7 @@ static gchar *fdiv_log_hook(gpointer p, log_hook_detail detail) {
 	return g_strdup_printf(_("Image division with normalization: %.6f"), args->norm);
 }
 
-/* NDE serializers (phase 4.5 Convention 1).  norm is POD; the operand is
+/* NDE serializers.  norm is POD; the operand is
  * pinned by path and readfits()-loaded by replay_pre into operand_fit (freed
  * by fdiv_destructor). */
 static gchar *fdiv_serialize(gconstpointer user) {
@@ -1765,7 +1765,7 @@ int process_fdiv(int nb) {
 	data->destructor = fdiv_destructor;
 	data->operand_fit = operand_fit;
 	data->norm = norm;
-	/* pin the operand for NDE replay (phase 4.5 Convention 1) */
+	/* pin the operand for NDE replay */
 	data->operand_path = strdup(filename);
 	data->force_to_float = force_to_float;
 	if (op_descriptor_refuses(&op_desc_fdiv, data)) {
@@ -2287,7 +2287,7 @@ int process_epf(int nb) {
 	if (sigma_space > 20.0 && d == 0)
 			siril_log_warning(_("Warning: spatial sigma > approx. 20 with auto diameter may result in lengthy execution times.\n"));
 
-	gchar *guide_path = NULL;   /* pinned guide path for NDE replay (Convention 1) */
+	gchar *guide_path = NULL;   /* pinned guide path for NDE replay */
 	if (filename != NULL)
 		filter = EP_GUIDED; // passing guideimage name is enough to set to guided
 	if (filter == EP_GUIDED) {
@@ -2343,7 +2343,7 @@ int process_epf(int nb) {
 	params->filter = filter;
 	params->verbose = TRUE;
 	params->applying = TRUE;
-	/* pin a separate guide image for NDE replay (phase 4.5 Convention 1);
+	/* pin a separate guide image for NDE replay;
 	 * self-guide (guidefit == gfit) needs no path.  Takes ownership. */
 	params->guide_path = guide_path;   /* NULL for self/non-guided */
 
@@ -4300,7 +4300,7 @@ static gchar *autoghs_unlinked_log_hook(gpointer p, log_hook_detail detail) {
 			data->shadows_clipping, data->amount, data->b, data->lp, data->hp);
 }
 
-/* NDE serializers (flis-nde-sketch.md §11-§12).  autoghs_unlinked_hook reads
+/* NDE serializers.  autoghs_unlinked_hook reads
  * shadows_clipping, amount, b, hp, lp, clip_mode; SP is derived per-channel
  * from image statistics at replay time, not stored.  The struct uses
  * destroy_fn = free (POD, no owned pointers). */
@@ -15618,7 +15618,7 @@ int process_icc_convert_to(int nb) {
 			return CMD_GENERIC_ERROR;
 		}
 	}
-	/* NDE (Convention 4): resolve the profile via the shared source→profile
+	/* NDE: resolve the profile via the shared source→profile
 	 * helper and stash how it was obtained (builtin token, file path, or an
 	 * embedded blob for the settings-dependent "working" profile) so the
 	 * conversion can be replayed. */
@@ -16948,14 +16948,14 @@ int process_catmag_mono(int nb) {
 
 // Process functions refactored
 
-/* Forward decl of the §C.1 layer-arg parser (defined further down in the
+/* Forward decl of the layer-arg parser (defined further down in the
  * flis_* command block).  Lets the mask_from_* commands share the same
  * <id|"name"> resolution as the rest of the FLIS surface. */
 static flis_layer_t *resolve_layer_arg(const char *arg);
 
 /* Parse the value of a -layermask=<id|"name"> option.  Returns the
  * resolved layer's stable item_id, or 0 on failure (logging the cause).
- * Used by every mask_from_* command to honour the §5.2 routing contract:
+ * Used by every mask_from_* command to honour the routing contract:
  * when present, the mask is stored on the named layer's lmask instead
  * of gfit's processing mask. */
 static gint parse_layermask_value(const char *arg) {
@@ -17727,12 +17727,11 @@ int process_mask_from_color(int nb) {
 }
 
 /* ===========================================================================
- * FLIS introspection commands (stage 1.6)
+ * FLIS introspection commands
  * ===========================================================================
  *
  * Five read-only commands that expose FLIS state to scripts and to the
- * command console.  Together they form the headless test harness for
- * stage 1: a .ssf script can open a FLIS, dump its structure to CSV, run
+ * command console: a .ssf script can open a FLIS, dump its structure to CSV, run
  * an operation, and diff the post-state CSV against a golden file.  The
  * commands run from the command thread, take no locks beyond reading
  * com.uniq, and never mutate state.
@@ -17748,7 +17747,7 @@ int process_mask_from_color(int nb) {
  * message when no FLIS is loaded.
  */
 
-/* Map a flis_blend_mode_t to its spec-compliant name (Section 5). */
+/* Map a flis_blend_mode_t to its name in the file format. */
 static const char *flis_blend_mode_name(flis_blend_mode_t m) {
 	switch (m) {
 		case FLIS_BLEND_NORMAL:       return "NORMAL";
@@ -18103,7 +18102,7 @@ static gchar *params_to_show(const char *params) {
 }
 
 /* flis_history [-format=text|csv] — print the nondestructive edit history of
- * the loaded image (sketch §17).  SINGLE_IMAGE-gated, not FLIS_IMAGE: a plain
+ * the loaded image.  SINGLE_IMAGE-gated, not FLIS_IMAGE: a plain
  * image's in-memory log is inspectable too (it persists only if saved as
  * a FLIS). */
 int process_flis_history(int nb) {
@@ -18177,8 +18176,7 @@ int process_flis_history(int nb) {
 
 int process_flis_replay_check(int nb) {
 	if (flis_refuse_more_args(nb, 0)) return CMD_ARG_ERROR;
-	/* Conductor-hosted since nde-phase5 (nde_replay.c): the check replays
-	 * under SLOT_REPLAY like every other replay path, which Tier-C script
+	/* Runs on the conductor thread: the check replays under SLOT_REPLAY like every other replay path, which Tier-C script
 	 * re-runs require.  The reservation refusal is logged there. */
 	gint item_id = nde_checkpoint_active_item_id();
 	if (!nde_replay_check_start(item_id))
@@ -18199,7 +18197,7 @@ static gboolean parse_record_id_arg(const char *arg, gint64 *out) {
 	return TRUE;
 }
 
-/* flis_amend / flis_hist_delete (nde-phase2-3-plan.md P3.C): thin parsers
+/* flis_amend / flis_hist_delete: thin parsers
  * that funnel into the amend/delete commit machinery in nde_replay.c.  No
  * logic beyond argument parsing and the python-reservation guard; the
  * _start wrappers spawn the job and own the whole replay+swap+commit. */
@@ -18492,7 +18490,7 @@ int process_flis_active_layer(int nb) {
  * as a new layer on top of the current FLIS stack.  Mirrors the panel's
  * Add Layer toolbar button: both build a flis_addlayer_args payload and
  * submit through generic_layer_worker so undo, logging, HISTORY and
- * invalidation are identical between paths (§4.3 parity). */
+ * invalidation are identical between paths. */
 int process_flis_addlayer(int nb) {
 	if (nb < 2) {
 		siril_log_error(_("Usage: flis_addlayer <file> [-name=\"X\"]\n"));
@@ -18774,7 +18772,7 @@ int process_flis_exportlayer(int nb) {
 }
 
 /* -----------------------------------------------------------------
- * Layer property commands (§4.3 slice 8) — set name / blend mode /
+ * Layer property commands — set name / blend mode /
  * opacity / visibility / locked / tint.  Thin wrappers around the
  * existing flis_layer_set_* primitives.  Following the pattern of
  * flis_active_layer, they call the primitive directly (no worker)
@@ -19279,7 +19277,7 @@ int process_flis_layers_match(int nb) {
 		}
 	}
 
-	/* M-F12: this command mutates layer pixels on the calling thread
+	/* This command mutates layer pixels on the calling thread
 	 * (script / console), not through the layer worker — take the stack
 	 * writer lock over the undo snapshot (which reads layer pixels) and
 	 * the mutation together. */
@@ -19400,7 +19398,7 @@ int process_flis_register_layers(int nb) {
 	if (flis_locks_refuse_op(NULL, _("Registering layers")))
 		return CMD_GENERIC_ERROR;
 
-	/* M-F12: direct mutation on the calling thread — same exclusive
+	/* Direct mutation on the calling thread — same exclusive
 	 * discipline as the panel path (whose hook runs under the layer
 	 * worker's stack writer lock). */
 	flis_stack_writer_lock();
@@ -19430,7 +19428,7 @@ int process_flis_register_layers(int nb) {
 }
 
 /* =====================================================================
- * §7 canvas-scoped commands: act on the FLIS document's canvas
+ * Canvas-scoped commands: act on the FLIS document's canvas
  * (com.uniq->canvas_w/h) and shift every layer's position to track
  * the change.  Layer pixel data is never touched.
  *
@@ -19476,7 +19474,7 @@ int process_flis_canvas_resize(int nb) {
 		siril_log_error(_("flis_canvas_resize: -w= and -h= are required\n"));
 		return CMD_ARG_ERROR;
 	}
-	/* M-F12: direct mutation on the calling thread — writer lock over
+	/* Direct mutation on the calling thread — writer lock over
 	 * the undo snapshot and the canvas op together. */
 	flis_stack_writer_lock();
 	historic *undo = NULL;
@@ -19509,7 +19507,7 @@ int process_flis_canvas_fit(int nb) {
 			return CMD_ARG_ERROR;
 		}
 	}
-	/* M-F12: direct mutation on the calling thread — writer lock over
+	/* Direct mutation on the calling thread — writer lock over
 	 * the undo snapshot and the canvas op together. */
 	flis_stack_writer_lock();
 	historic *undo = NULL;
@@ -19590,7 +19588,7 @@ int process_flis_canvas_rotate(int nb) {
 		return CMD_ARG_ERROR;
 	}
 	if (flis_locks_refuse_op(NULL, _("Rotating the canvas"))) return CMD_GENERIC_ERROR;
-	/* M-F12: direct mutation on the calling thread — writer lock over
+	/* Direct mutation on the calling thread — writer lock over
 	 * the undo snapshot and the canvas op together. */
 	flis_stack_writer_lock();
 	historic *undo = NULL;
@@ -19624,7 +19622,7 @@ int process_flis_canvas_mirrorx(int nb) {
 		siril_log_error(_("flis_canvas_mirrorx: requires a FLIS image\n"));
 		return CMD_GENERIC_ERROR;
 	}
-	/* M-F12: direct mutation on the calling thread — writer lock over
+	/* Direct mutation on the calling thread — writer lock over
 	 * the undo snapshot and the canvas op together. */
 	flis_stack_writer_lock();
 	historic *undo = NULL;
@@ -19649,7 +19647,7 @@ int process_flis_canvas_mirrory(int nb) {
 		siril_log_error(_("flis_canvas_mirrory: requires a FLIS image\n"));
 		return CMD_GENERIC_ERROR;
 	}
-	/* M-F12: direct mutation on the calling thread — writer lock over
+	/* Direct mutation on the calling thread — writer lock over
 	 * the undo snapshot and the canvas op together. */
 	flis_stack_writer_lock();
 	historic *undo = NULL;

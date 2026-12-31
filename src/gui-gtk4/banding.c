@@ -44,7 +44,7 @@ static GtkEntry *banding_seq_entry = NULL;
 static GtkWidget *banding_spin_ksigma = NULL;
 static GtkWidget *banding_amend_note = NULL;
 
-/* Amend mode (convergence C5b): the dialog edits an existing history record.
+/* Amend mode: the dialog edits an existing history record.
  * gfit holds the pre-record state installed by nde_amend_preview_start.
  * Banding has no preview machinery (dialogs.c has_preview=FALSE), so there is
  * no backup to arm or clear: the display shows the installed pre-record state

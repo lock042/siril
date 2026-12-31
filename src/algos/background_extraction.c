@@ -46,19 +46,18 @@
 #include "io/sequence.h"
 #include "opencv/opencv.h"
 
-/* NDE serializers (flis-nde-sketch.md §11, §15).  remove_gradient_image_hook
+/* NDE serializers.  remove_gradient_image_hook
  * reads all the genuine params below plus the autograd sub-struct (flattened
  * with an ag_ prefix).
  *
- * CRITICAL (§15): dither/randomize/grad_descent make param-only replay
+ * CRITICAL: dither/randomize/grad_descent make param-only replay
  * nondeterministic — the same nb_of_samples/tolerance would place different
  * samples on a rerun.  To make the operation reproducible, serialize the
  * EFFECTIVE sample positions from com.grad_samples (valid samples only) as
  * samples=x1,y1:x2,y2:...  (%.17g, locale-independent).  There is no field in
- * struct background_data to hold them, so for phase 1 the samples key lives in
- * the blob ONLY: it round-trips through FLIS_HIST untouched and the
- * deserializer parses-and-discards it.  Phase 2's replay driver will read the
- * key back into com.grad_samples before invoking the hook.  Serialize tolerates
+ * struct background_data to hold them, so the samples key lives in the blob
+ * ONLY: the deserializer ignores it, and the replay_pre hook reads it back into
+ * com.grad_samples before the image hook runs.  Serialize tolerates
  * com.grad_samples == NULL (key omitted).  mem_ratio and threads are
  * per-invocation and are not serialized; fit/seq/seqEntry/from_ui are runtime. */
 /* Serialize the valid sample positions of @list ("x,y:x,y..."), NULL when
@@ -119,7 +118,7 @@ static gchar *remove_gradient_serialize(gconstpointer user) {
 	nde_kv_add_bool(kv, "ag_simplified", p->autograd.simplified);
 	nde_kv_add_int(kv, "ag_degree", p->autograd.degree);
 	nde_kv_add_int(kv, "ag_downsample", p->autograd.downsample);
-	/* effective sample positions (§15) — the hook stashes them for the
+	/* effective sample positions — the hook stashes them for the
 	 * command path (whose cleanup frees com.grad_samples before capture
 	 * runs); the GUI capture path reads the live list.  Omitted when no
 	 * samples were placed (auto model). */
@@ -160,9 +159,9 @@ static gpointer remove_gradient_deserialize(const gchar *blob, int version) {
 	                   nde_kv_get_bool(kv, "ag_simplified", &tmp.autograd.simplified) &&
 	                   nde_kv_get_int(kv, "ag_degree", &ag_degree) &&
 	                   nde_kv_get_int(kv, "ag_downsample", &ag_downsample));
-	/* The "samples" key (§15) is intentionally ignored here: struct
+	/* The "samples" key is intentionally ignored here: struct
 	 * background_data has no field for it.  It survives verbatim in the blob
-	 * and phase 2's replay driver will load it into com.grad_samples. */
+	 * and the replay_pre hook loads it into com.grad_samples. */
 	/* absent in older histories, and when the dithering is switched on later */
 	gint64 seed = 1;
 	nde_kv_get_int(kv, "dither_seed", &seed);
@@ -229,7 +228,7 @@ static gchar *remove_gradient_check(gconstpointer user) {
  * commands share remove_gradient_image_hook. Default label "Background
  * extraction"; the "Automatic gradient removal" sites and the GUI mem_ratios
  * are per-site overrides. mem_ratio default 0 (command sites do no mem check). */
-/* Replay preparation (nde-phase2-3-plan.md decision 6): the image hook reads
+/* Replay preparation: the image hook reads
  * com.grad_samples, an external input the params struct cannot carry, so the
  * record's `samples=` key holds the EFFECTIVE positions that were used
  * (dither/randomize/grad-descent make param-only re-placement
@@ -2104,7 +2103,7 @@ int remove_gradient_image_hook(struct generic_img_args *gargs, fits *fit, int th
 		g_mutex_lock(&bgsamples_mutex);
 		/* Stash the effective positions for NDE capture, which runs after
 		 * this hook returns — the !from_ui cleanup below would otherwise
-		 * erase them from the record (P2.E finding). */
+		 * erase them from the record. */
 		if (!args->effective_samples)
 			args->effective_samples = samples_positions_string(com.grad_samples);
 		if (!args->from_ui) {
@@ -2164,7 +2163,7 @@ int remove_gradient_image_hook(struct generic_img_args *gargs, fits *fit, int th
 		g_mutex_lock(&bgsamples_mutex);
 		/* Stash the effective positions for NDE capture, which runs after
 		 * this hook returns — the !from_ui cleanup below would otherwise
-		 * erase them from the record (P2.E finding). */
+		 * erase them from the record. */
 		if (!args->effective_samples)
 			args->effective_samples = samples_positions_string(com.grad_samples);
 		if (!args->from_ui) {

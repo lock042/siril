@@ -146,7 +146,7 @@ static gint64 append_step(const char *op, const char *params, gint target) {
 	return nde_history_append(rec);
 }
 
-/* ---- FMT-05: which HDU belongs to a layer --------------------------------- */
+/* ---- which HDU belongs to a layer --------------------------------- */
 
 Test(flis_files, layers_are_found_by_id_when_an_hdu_was_inserted) {
 	add("base", 0.25f);
@@ -196,7 +196,7 @@ Test(flis_files, control_an_unchanged_file_opens) {
 	cr_expect_float_eq(first_pixel(by_name("top")), 0.5f, 1e-6);
 }
 
-/* ---- FMT-10: the names of the specification ------------------------------- */
+/* ---- the names of the specification ------------------------------- */
 
 Test(flis_files, control_the_canvas_is_read_from_the_keywords_of_the_specification) {
 	add("base", 0.25f);
@@ -269,7 +269,7 @@ Test(flis_files, control_the_old_keywords_of_the_canvas_are_read) {
 	cr_expect_eq(flis_canvas_ry(), 45, "height %u", flis_canvas_ry());
 }
 
-/* ---- FMT-11: nothing of another program gets lost ------------------------- */
+/* ---- nothing of another program gets lost ------------------------- */
 
 Test(flis_files, an_image_of_another_program_is_kept) {
 	add("base", 0.25f);
@@ -325,7 +325,7 @@ Test(flis_files, an_image_without_keywords_of_flis_is_kept) {
 	cr_expect_str_eq(owner, "another program");
 }
 
-/* ---- FMT-12, LAY-08: the preview ------------------------------------------ */
+/* ---- the preview ------------------------------------------ */
 
 /* The preview of two layers: left half dark, right half bright, or the other
  * way round.  Returns mean of left minus mean of right half. */
@@ -366,7 +366,7 @@ Test(flis_files, the_preview_shows_what_is_visible) {
 	cr_expect_gt(preview_contrast(path2), 0., "the preview does not show the only visible layer");
 }
 
-/* ---- FMT-13: another bit depth than in memory ----------------------------- */
+/* ---- another bit depth than in memory ----------------------------- */
 
 Test(flis_files, a_history_survives_saving_with_16_bits) {
 	flis_layer_t *a = add("base", 0.123456f);
@@ -390,7 +390,7 @@ Test(flis_files, control_a_history_survives_saving_with_32_bits) {
 	cr_expect_not(nde_history_is_stale());
 }
 
-/* ---- FMT-04: a history that does not match stays marked ------------------- */
+/* ---- a history that does not match stays marked ------------------- */
 
 Test(flis_files, a_marked_history_is_still_marked_after_a_save) {
 	flis_layer_t *a = add("base", 0.25f);
@@ -411,7 +411,7 @@ Test(flis_files, a_marked_history_is_still_marked_after_a_save) {
 	          "the history looks valid again, but does not lead to these pixels");
 }
 
-/* ---- FMT-14: names -------------------------------------------------------- */
+/* ---- names -------------------------------------------------------- */
 
 Test(flis_files, a_long_name_is_not_cut_inside_a_character) {
 	const char *name = "NGC 7000 H-alpha 300 s stack 01\xc3\xa9 tail";
@@ -433,7 +433,7 @@ Test(flis_files, control_a_name_of_32_bytes_is_kept) {
 	cr_expect_str_eq(((flis_layer_t *)com.uniq->layers->data)->layer_name, name);
 }
 
-/* ---- LAY-17: layer masks at their own depth -------------------------------- */
+/* ---- layer masks at their own depth -------------------------------- */
 
 /* Every pixel has another value, which 8 bits cannot hold */
 static layermask_t *fine_mask(guint8 bits) {
@@ -536,7 +536,7 @@ Test(flis_files, a_duplicated_layer_keeps_a_mask_of_32_bits) { duplicated(32); }
 Test(flis_files, a_duplicated_layer_keeps_a_mask_of_16_bits) { duplicated(16); }
 Test(flis_files, control_a_duplicated_layer_keeps_a_mask_of_8_bits) { duplicated(8); }
 
-/* ---- FMT-17: states before the history of every layer a step wrote -------- */
+/* ---- states before the history of every layer a step wrote -------- */
 
 static int count_bases(const char *file, gint id) {
 	fitsfile *f = edit(file);
@@ -585,7 +585,7 @@ Test(flis_files, the_baseline_of_every_written_layer_comes_back) {
 	cr_expect_eq(count_bases(path2, ib), 1, "saving again loses the state of the second layer");
 }
 
-/* ---- FMT-18: checksums ---------------------------------------------------- */
+/* ---- checksums ---------------------------------------------------- */
 
 static void check_sums(gboolean wanted) {
 	add("base", 0.25f);
@@ -621,7 +621,7 @@ Test(flis_files, control_no_checksums_otherwise) {
 	check_sums(FALSE);
 }
 
-/* ---- PLN-8: a plain image with the keyword FLIS --------------------------- */
+/* ---- a plain image with the keyword FLIS --------------------------- */
 
 Test(flis_files, a_keyword_alone_does_not_make_a_layered_file) {
 	fitsfile *f = NULL;

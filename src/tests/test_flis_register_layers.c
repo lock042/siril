@@ -11,7 +11,7 @@
  */
 
 /*
- * test_flis_register_layers — surface tests for the §5.6
+ * test_flis_register_layers — surface tests for the
  * `flis_register_layers` command and the underlying primitive in
  * src/registration/flis_register.c.
  *

@@ -11,7 +11,7 @@
  */
 /*
  * test_plain_files — files and commands of plain images, and what is told when
- * a file with layers is damaged (batch 15 of the final audit).  The source of
+ * a file with layers is damaged.  The source of
  * each expectation is said at each group.
  */
 
@@ -235,7 +235,7 @@ Test(plain_files, damaged_profile_before_the_table) { layers_not_lost("ICCProfil
 Test(plain_files, damaged_size_of_the_preview) { layers_not_lost("PRIMARY", "NAXIS3", "2000000000"); }
 Test(plain_files, damaged_size_of_the_profile) { layers_not_lost("ICCProfile", "NAXIS1", "900516"); }
 
-/* PLN-8 (5921ab863): a plain image with the keywords of a FLIS that another
+/* A plain image with the keywords of a FLIS that another
  * program kept is opened, and saved over */
 Test(plain_files, control_plain_image_with_the_keywords) {
 	for (int profile = 0; profile < 2; profile++) {
@@ -297,7 +297,7 @@ Test(plain_files, plain_image_with_the_keywords_and_other_bytes_after_it) {
 	g_free(want);
 }
 
-/* Decision of batch 8 (question 2): opening a file incompletely and saving over
+/* Decision: opening a file incompletely and saving over
  * it warns.  Here the lost part is one of the history. */
 static void loss_is_told(const char *hdu, const char *card, const char *value) {
 	make_doc();

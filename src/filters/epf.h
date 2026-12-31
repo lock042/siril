@@ -20,8 +20,8 @@ struct epfargs {
 	ep_filter_t filter;
 	gboolean verbose;
 	gboolean applying;
-	char *guide_path;       /* pinned guide-image path for a file guide (phase 4.5
-	                         * Convention 1); NULL for self-guide / non-guided */
+	char *guide_path;       /* pinned guide-image path for a file guide;
+	                         * NULL for self-guide / non-guided */
 	/* Region preview: set by epf_image_hook from the worker's own state.
 	 * When for_roi is set, `fit` is a crop of roi_rect out of the image and
 	 * a separate guide has to be cropped to match. */

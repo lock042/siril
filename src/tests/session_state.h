@@ -130,7 +130,7 @@ static inline gchar *everything(void) {
 }
 
 /* The record of the @n-th live step called @op of the item, counted from 1;
- * item 0: of any */
+ * Of any */
 static inline gint64 step_of(const char *op, int item, int n) {
 	gint64 id = 0;
 	GPtrArray *a = nde_history_snapshot(NULL);

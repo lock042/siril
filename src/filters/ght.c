@@ -34,7 +34,7 @@
 #include "filters/ght.h"
 
 /* ---------------------------------------------------------------------- *
- *  NDE serializers (flis-nde-sketch.md §11-§12).  Shared by the GHS and   *
+ *  NDE serializers.  Shared by the GHS and   *
  *  AutoGHS descriptors — both take struct ght_data with a heap            *
  *  *params_ght, which the deserializer allocates; destroy_ght_data frees   *
  *  it.  auto_display_compensation (adc) is kept for the versions that     *

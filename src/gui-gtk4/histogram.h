@@ -42,8 +42,8 @@ void histogram_icc_changed(void);
 void apply_histo_cancel();
 void toggle_histogram_window_visibility(int _invocation);
 
-/* Open the dialog in amend mode for a history record (nde_editors registry,
- * convergence C5).  MTF edits a stretch.mtf record; GHS a stretch.ghs one. */
+/* Open the dialog in amend mode for a history record (nde_editors
+ * registry).  MTF edits a stretch.mtf record; GHS a stretch.ghs one. */
 gboolean histogram_mtf_open_amend(gint64 record_id);
 gboolean histogram_ghs_open_amend(gint64 record_id);
 

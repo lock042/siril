@@ -11,7 +11,7 @@
  */
 
 /*
- * test_nde_outputs — which items a record WRITES (nde-simplify-plan step 5):
+ * test_nde_outputs — which items a record WRITES:
  *   - the invariant every older reader depends on: output 0 is the target,
  *     however the producer ordered its outputs
  *   - a record that never said keeps costing nothing and writes its target

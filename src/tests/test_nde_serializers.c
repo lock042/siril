@@ -19,8 +19,8 @@
  */
 
 /*
- * test_nde_serializers — NDE phase-1 serialize/deserialize round-trips
- * (flis-nde-sketch.md §10-§15).  Every op with an op_descriptor serializer
+ * test_nde_serializers — NDE serialize/deserialize round-trips.
+ * Every op with an op_descriptor serializer
  * builds a params struct with distinctive non-default values (negatives,
  * binary-inexact floats, enums > 0), serializes, deserializes, and asserts
  * bit-exact field equality plus a valid destructor.  Malformed and
@@ -575,7 +575,7 @@ Test(nde_serializers, bkg_remove_gradient_roundtrip) {
 	in.autograd.degree = 4;
 	in.autograd.downsample = 2;
 
-	/* effective sample positions (§15): one valid, one invalid (must be skipped) */
+	/* effective sample positions: one valid, one invalid (must be skipped) */
 	background_sample s0 = { 0 }, s1 = { 0 };
 	s0.valid = TRUE; s0.position.x = 12.5; s0.position.y = 0.1;
 	s1.valid = FALSE; s1.position.x = 99.0; s1.position.y = 99.0;
@@ -666,39 +666,38 @@ Test(nde_serializers, bkg_remove_gradient_v1_simplified_refused) {
 }
 
 /* ------------------------------------------------------------------ *
- *  Registry: the set of ops with serializers is exactly phase 1.     *
+ *  Registry: the set of ops with serializers is exactly this one.    *
  *  Keeps the set deliberate — a new serializer without an entry here *
  *  (or an accidental one) fails the build.                           *
  * ------------------------------------------------------------------ */
 
-static const char *phase1_ids[] = {
-	/* batch 1 — geometry */
+static const char *serialized_ids[] = {
+	/* geometry */
 	"geometry.crop", "geometry.rotation", "geometry.mirrorx",
 	"geometry.mirrory", "geometry.binning", "geometry.resample",
-	/* batch 2 — stretches, scnr, median, ccm */
+	/* stretches, scnr, median, ccm */
 	"stretch.mtf", "stretch.mtf_inverse", "stretch.log",
 	"stretch.ghs", "stretch.autoghs", "stretch.autoghs_unlinked",
 	"stretch.asinh", "filters.scnr", "filters.median", "color.ccm",
-	/* batch 3 — curves, background extraction */
+	/* curves, background extraction */
 	"stretch.curves", "bkg.remove_gradient",
-	/* post-phase-3 additions (maintainer-requested coverage) */
 	"color.saturation",
-	/* Opus batch — remaining mechanically-serializable ops */
+	/* arithmetic and filters */
 	"arith.thresh", "arith.nozero", "arith.ffill", "arith.fill",
 	"arith.offset", "arith.limit", "arith.precision", "arith.neg", "arith.fmul",
 	"filters.gauss", "filters.unsharp", "filters.ddp", "filters.denoise",
 	"color.grey_flat", "cfa.fix_xtrans",
 	"filters.banding", "filters.clahe", "filters.cosmetic",
 	"filters.rgradient", "wavelets.atrous",
-	/* phase 4.5 batch 1 — file operands (Convention 1) */
+	/* file operands */
 	"arith.imoper", "arith.addmax", "arith.fdiv",
 	"color.linear_match", "filters.cosme", "filters.epf",
-	/* phase 4.5 batch 2 — star lists (Conv. 2), PCC/SPCC (Conv. 3), ICC (Conv. 4).
+	/* star lists, PCC/SPCC, ICC.
 	 * fft + wrecons stay permanently Tier B by design. */
 	"star.synthstar", "filters.unpurple", "color.photometric_cc", "icc.convert",
 	/* star provenance refinement: unclip promoted to Tier A (DELEGATED conf) */
 	"star.unclip",
-	/* graph step 4.2 — the mask.* ops (core/masks.c).  All 13 live mask ops,
+	/* the mask.* ops (core/masks.c).  All 13 live mask ops,
 	 * including the four param-less ones: a Tier-B mask record would be a
 	 * barrier in its chain.  mask.mtf_autostretch is an image op with no live
 	 * call sites and is deliberately excluded. */
@@ -706,19 +705,17 @@ static const char *phase1_ids[] = {
 	"mask.clear", "mask.threshold", "mask.blur", "mask.feather",
 	"mask.multiply", "mask.invert", "mask.autostretch", "mask.bitpix",
 	"mask.from_color", "mask.from_gradient",
-	/* Polygons drawn into a mask with the mouse (audit finding RPL-8), and ssr
-	 * (RPL-7).  Both changed the image without a record, so that an edit of an
-	 * earlier step lost them. */
+	/* Polygons drawn into a mask with the mouse and ssr */
 	"mask.polygon", "star.ssr",
 	/* The last of the direct-apply colour tools.  Background neutralization
 	 * and colour calibration were never routed through generic_image_worker,
 	 * so they had no descriptor and nowhere to hang a serializer; they have
-	 * one now, the calibration recording its computed coefficients per
-	 * Convention 3.  RGB alignment records its method and the effective
+	 * one now, the calibration recording its computed coefficients.
+	 * RGB alignment records its method and the effective
 	 * registration area and re-runs the detection at replay — the delegated
 	 * provenance star.unclip settled on. */
 	"color.background_neutralization", "color.calibration", "color.rgb_align",
-	/* Convention 2 applied to a PSF: the kernel the deconvolution actually
+	/* the kernel the deconvolution actually
 	 * used is stashed and replayed, never re-estimated. */
 	"filters.deconvolve",
 	/* Per-layer factorisation of the multi-layer colour operations (layers
@@ -736,7 +733,7 @@ static const char *phase1_ids[] = {
 	"flis.register",
 };
 
-Test(nde_serializers, serializer_set_is_phase1) {
+Test(nde_serializers, serializer_set) {
 	size_t n = 0;
 	const op_descriptor *const *all = op_descriptor_all(&n);
 	cr_assert(all != NULL);
@@ -745,11 +742,11 @@ Test(nde_serializers, serializer_set_is_phase1) {
 		if (!op->serialize)
 			continue;
 		gboolean found = FALSE;
-		for (size_t j = 0; j < G_N_ELEMENTS(phase1_ids); j++) {
-			if (!strcmp(op->id, phase1_ids[j])) { found = TRUE; break; }
+		for (size_t j = 0; j < G_N_ELEMENTS(serialized_ids); j++) {
+			if (!strcmp(op->id, serialized_ids[j])) { found = TRUE; break; }
 		}
 		cr_assert(found, "descriptor '%s' has a serializer but is not in the "
-		                 "expected phase-1 set", op->id);
+		                 "expected set", op->id);
 	}
 }
 
@@ -1206,7 +1203,7 @@ Test(nde_serializers, atrous_roundtrip) {
 }
 
 /* ------------------------------------------------------------------ *
- *  phase 4.5 batch 1 — file operands (Convention 1).                 *
+ *  File operands.                                                    *
  *                                                                    *
  *  These serializers hash the operand FILE at capture, so each test *
  *  writes a small temp file and asserts operand_path/_sha256/_size   *
@@ -1480,10 +1477,10 @@ Test(nde_serializers, epf_file_guide_roundtrip) {
 }
 
 /* ==================================================================== *
- *  phase 4.5 batch 2 — Conventions 2 (stars), 3 (PCC/SPCC), 4 (ICC).   *
+ *  Star lists, PCC/SPCC and ICC.                                       *
  * ==================================================================== */
 
-/* ---- Convention 2: star-list blob codec + synthstar/unpurple ---- */
+/* ---- Star-list blob codec + synthstar/unpurple ---- */
 
 /* Build a small manufactured psf_star array with distinctive fields. */
 static psf_star **make_test_stars(int n) {
@@ -1897,7 +1894,7 @@ Test(nde_serializers, photometric_cc_apply_branch_golden) {
 	free(f.fdata);
 }
 
-/* ---- Convention 4: ICC profile source ---- */
+/* ---- ICC profile source ---- */
 
 Test(nde_serializers, icc_convert_builtin_roundtrip) {
 	const op_descriptor *op = op_descriptor_by_id("icc.convert");
@@ -2419,7 +2416,7 @@ Test(nde_serializers, rgb_align_roundtrip) {
 	g_free(blob);
 }
 
-/* Convention 2 applied to a PSF: the kernel travels with the record, because
+/* The kernel travels with the record, because
  * it never lived in the params struct — it lives in com.kernel, put there by a
  * makepsf run this record knows nothing about. */
 Test(nde_serializers, deconvolve_carries_the_kernel_it_used) {

@@ -41,7 +41,7 @@
 #include "io/ser.h"
 #include "io/single_image.h"
 
-/* NDE serializers (phase 4.5 Convention 2 — captured effective kernel).
+/* NDE serializers (captured effective kernel).
  *
  * The PSF is an operand, not a parameter: get_kernel() puts it in com.kernel,
  * and which kernel that is depends on a makepsf run that happened before this
@@ -50,7 +50,7 @@
  * floats, alongside the non-blind stage parameters that are genuinely this op's
  * own.  Replay reinstalls the kernel and runs as PSF_PREVIOUS; psftype and the
  * generator parameters are recorded for the panel to show, not to act on.  This
- * is PCC's contract (Convention 3) applied to a PSF: replay the computed
+ * is PCC's contract applied to a PSF: replay the computed
  * result, never re-run the estimator.
  *
  * A PSF that varies across the image is thousands of kernels, but they are all

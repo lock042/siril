@@ -31,7 +31,7 @@
 #include "filters/linear_match.h"
 #include "io/image_format_fits.h"
 
-/* NDE serializers (phase 4.5 Convention 1 — file operands).  low/high are POD;
+/* NDE serializers (file operands).  low/high are POD;
  * the reference image is pinned by path (+hash/size at capture) and loaded by
  * replay_pre into the embedded `ref` via the new_linear_match_data ownership
  * dance (which zeroes the caller's fits so clearfits frees each buffer once). */
@@ -143,7 +143,7 @@ struct linear_match_data *new_linear_match_data(fits *ref_fit, double low, doubl
 	data->destroy_fn = free_linear_match_data;
 	data->low = low;
 	data->high = high;
-	/* pin the reference for NDE replay (phase 4.5 Convention 1) */
+	/* pin the reference for NDE replay */
 	data->operand_path = ref_path ? strdup(ref_path) : NULL;
 	data->force_to_float = (ref_fit->type == DATA_FLOAT);
 	/* Caller must have already loaded ref_fit; we take ownership of its data */

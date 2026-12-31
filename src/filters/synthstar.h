@@ -6,7 +6,7 @@
 /* Destructor-first params struct for star.synthstar / star.unclip (formerly
  * paramless): carries the NDE replay provenance of the consumed star set.
  *
- * Two provenance modes, decided at capture (NDE Convention 2 refinement):
+ * Two provenance modes, decided at capture:
  *  - EXPLICIT (star_auto == FALSE): the op consumed a pre-existing com.stars
  *    the user detected earlier.  That choice is pinned as stars_blob and
  *    reinstalled verbatim at replay — bit-exact.
@@ -27,7 +27,7 @@ struct synthstar_data {
 
 struct synthstar_data *new_synthstar_data(void);
 
-/* Star-list <-> blob codec (Convention 2), shared with unpurple. */
+/* Star-list <-> blob codec, shared with unpurple. */
 gchar *synthstar_stars_to_blob(psf_star **stars, int nb_stars);
 psf_star **synthstar_stars_from_blob(const char *blob, int *nb_out);
 

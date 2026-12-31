@@ -27,7 +27,7 @@
 
 #include "core/siril.h"   /* fits, single, gfit, com, WORD, DATA_FLOAT etc. */
 
-/* Forward decl for §4.3 worker-hook signatures.  Full definition in
+/* Forward decl for the worker-hook signatures.  Full definition in
  * core/processing.h; we don't include it here to avoid pulling in the
  * whole processing-thread surface for files that only need FLIS data
  * structures. */
@@ -65,7 +65,7 @@ typedef enum {
      * Colour direction from the source (top) layer, luminance from the
      * destination canvas.  Suitable for combining a narrowband colour layer
      * with a luminance layer: place the colour layer on top in this mode.
-     * See FLIS spec Section 6.4 (mode name "LRGB_COLOR"). */
+     * Its name in the file is "LRGB_COLOR". */
     FLIS_BLEND_CHROMA      = 65536,
     FLIS_BLEND_PASS_THROUGH = 131072,   /* Groups only: members composite directly at natural z-order */
 } flis_blend_mode_t;
@@ -73,7 +73,7 @@ typedef enum {
 #define FLIS_BLND_ALL 262143  /* bitmask declaring all 18 modes supported */
 
 /* -----------------------------------------------------------------------
- * Display-cache invalidation flags (stage 3.4).
+ * Display-cache invalidation flags.
  *
  * The display layer keeps two caches: the CPU float composite
  * (image_display.c) and the per-layer GdkTexture tile grid
@@ -110,7 +110,7 @@ typedef enum {
  * Default (no tint) is {1.0, 1.0, 1.0} — neutral broadcast.
  * Example: Hα red:       {1.0, 0.2, 0.1}
  *          Oiii blue-green: {0.2, 0.8, 1.0}
- * See FLIS spec Section 6.5 and LAYER_COLOR metadata key.
+ * In the file: the LAYER_COLOR metadata key.
  * ----------------------------------------------------------------------- */
 typedef struct {
     double r, g, b;
@@ -153,7 +153,7 @@ typedef struct _flis_group_t {
     gboolean          collapsed;  /* UI only: list rows hidden when TRUE          */
     gchar            *created;    /* ISO 8601 or NULL                             */
     gchar            *modified;   /* ISO 8601 or NULL                             */
-    /* §6.3 forward-compat — see comment on flis_layer_t::unknown_metadata. */
+    /* See comment on flis_layer_t::unknown_metadata. */
     gchar            *unknown_metadata;
 } flis_group_t;
 
@@ -261,7 +261,7 @@ typedef struct _flis_layer_t {
     gboolean          locked;        /* TRUE: layer locked against edits  */
     gint              group_id;      /* item_id of owning flis_group_t; 0 = ungrouped */
 
-    /* §6.3 forward-compat: METADATA key=value pairs this build does not
+    /* METADATA key=value pairs this build does not
      * recognise are preserved here on load and re-emitted on save so a
      * future Siril version's layer fields survive a round-trip through
      * this build.  Format: "k=v;k=v;..." (no trailing separator;
@@ -384,14 +384,14 @@ void layermask_free(layermask_t *mask);
  * headless).  Use instead of layermask_free whenever the free happens on
  * a worker thread and the mask may be the active layer's lmask —
  * redraw_mask_idle reads that on the main thread without the stack lock
- * (see the M-F12 comment in image_format_flis.c). */
+ * (see "FLIS stack lock" in image_format_flis.c). */
 void layermask_free_deferred(layermask_t *mask);
 
 /**
  * flis_get_displayed_mask:
  *
  * Fills @out_mask with the mask source currently selected by the FLIS
- * panel's mask-view radio (§4.2): gfit's processing mask (default) or
+ * panel's mask-view radio: gfit's processing mask (default) or
  * the active layer's lmask wrapped as a mask_t (bitpix + data; the
  * caller uses gfit->rx / gfit->ry for dimensions — which match the
  * lmask's w/h by the data model's set_lmask invariant).
@@ -696,7 +696,7 @@ void flis_update_all_layer_offsets_after_rotate(gint old_rx, gint old_ry,
 void flis_update_layer_offset_after_mirrorx(void);
 void flis_update_layer_offset_after_mirrory(void);
 
-/* ---- pure offset arithmetic (graph step 5) -----------------------------
+/* ---- pure offset arithmetic -----------------------------
  * The helpers above move the LIVE active layer.  The NDE replay runs the same
  * operations on a private fits and has to evolve a CARRIED offset instead —
  * a layer's replay value is pixels plus its position, not pixels alone.  Both
@@ -718,7 +718,7 @@ void flis_layer_offset_recentre(gint *pos_x, gint *pos_y,
  * flis_canvas_rx / flis_canvas_ry:
  *
  * Return the canvas width / height — a document property of the loaded
- * FLIS, independent of any layer (§7).  For non-FLIS images these
+ * FLIS, independent of any layer.  For non-FLIS images these
  * simply return gfit->rx / gfit->ry, so callers can use them
  * unconditionally.
  */
@@ -726,7 +726,7 @@ guint flis_canvas_rx(void);
 guint flis_canvas_ry(void);
 
 /* ---------------------------------------------------------------------
- * §7 canvas-scoped operations.  Each acts on com.uniq->canvas_w/h AND
+ * Canvas-scoped operations.  Each acts on com.uniq->canvas_w/h AND
  * on every layer's position_x/y so layers track the canvas change.
  * Layer pixel data is NOT modified — these are document-geometry ops,
  * not per-layer geometry ops.  All return 0 on success, non-zero on
@@ -1271,7 +1271,7 @@ gboolean is_current_image_flis(void);
 flis_layer_t *flis_layer_add(fits *fit, const gchar *name);
 
 /* -----------------------------------------------------------------------
- * Worker-hook payloads (§4.3)
+ * Worker-hook payloads
  *
  * Per-op argument structs paired with hook functions that the panel
  * and the matching flis_* commands both submit through
@@ -1308,7 +1308,7 @@ int  flis_clearmask_hook(struct generic_layer_args *args);
 int  flis_flatten_hook(struct generic_layer_args *args);
 
 /* -----------------------------------------------------------------------
- * FLIS stack lock (M-F12) — see the comment block in image_format_flis.c
+ * FLIS stack lock — see the comment block in image_format_flis.c
  * for the lock-ordering rules.  Writers: dispatch-level mutation sites
  * (worker hooks, direct-mutating commands).  Readers: main-thread walks
  * of com.uniq->layers that dereference layer payloads (GPU compose,
@@ -1683,7 +1683,7 @@ int flis_layer_move_lmask(flis_layer_t *from, flis_layer_t *to);
  * @r, @g, @b: tint colour components, normalised to [0.0, 1.0].
  *
  * Sets the LAYER_COLOR tint applied to this mono layer when compositing
- * into an RGB stack (FLIS spec Section 6.5).
+ * into an RGB stack.
  *
  * Returns: 0 on success, non-zero if @layer is locked or is not MONO.
  */

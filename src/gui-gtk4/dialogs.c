@@ -313,7 +313,7 @@ gboolean siril_prepare_dialog(gchar *id) {
 }
 
 void siril_open_dialog(gchar *id) {
-	(void)0; /* Phase 14: gtk_window_get_position / gtk_window_move are gone
+	(void)0; /* gtk_window_get_position / gtk_window_move are gone
 	          * in GTK4; window placement is now compositor-driven.  We no
 	          * longer record/restore positions across reopens. */
 	SirilDialogEntry entry = get_entry_by_id(id);

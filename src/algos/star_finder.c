@@ -1451,7 +1451,7 @@ gpointer findstar_worker(gpointer p) {
 	fits *green_fit = NULL;
 	fits *orig = NULL;
 	gboolean has_selection = args->selection.w != 0 && args->selection.h != 0;
-	/* §5.5 contract: for FLIS, star detection runs against the active layer
+	/* For FLIS, star detection runs against the active layer
 	 * only — never the composite.  The caller passes gfit which the data
 	 * model guarantees IS the active layer's fit, so the contract is met by
 	 * construction.  Log it once per run so the behaviour is visible. */

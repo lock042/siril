@@ -41,7 +41,7 @@
 #include "io/single_image.h"
 
 static cmsHPROFILE target = NULL; // Target profile for the GUI tool
-/* NDE (Convention 4): how `target` was chosen, kept in lockstep with it so the
+/* NDE: how `target` was chosen, kept in lockstep with it so the
  * ICC conversion can be replayed.  "builtin:<name>" for the combo built-ins,
  * that of icc_source_for_file() for a chosen profile file. */
 static gchar *target_source = NULL;
@@ -437,7 +437,7 @@ void on_icc_convertto_clicked(GtkButton* button, gpointer* user_data) {
 	icc_args->destroy_fn = free_icc_data;
 	icc_args->profile = copyICCProfile(target);
 	icc_args->intent = com.pref.icc.export_intent;
-	/* NDE (Convention 4): stash how the target was chosen so the conversion is
+	/* NDE: stash how the target was chosen so the conversion is
 	 * replayable; fall back to embedding the profile bytes as a blob if the
 	 * source string is somehow unset. */
 	icc_args->profile_source = target_source ? g_strdup(target_source)

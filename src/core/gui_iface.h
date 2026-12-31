@@ -275,7 +275,7 @@ typedef struct {
 	 * changed.  Prefer flis_display_invalidate with the narrowest flag
 	 * where possible. */
 	void     (*flis_invalidate_composite)(void);
-	/* Stage 3.4 — narrow-flag display-cache invalidation chokepoint.
+	/* Narrow-flag display-cache invalidation chokepoint.
 	 * @flags: one or more FLIS_INV_* bits (image_format_flis.h).
 	 * @item_id: layer id (required for FLIS_INV_LAYER_PIXELS /
 	 *          FLIS_INV_LAYER_PROPS; ignored otherwise).
@@ -293,7 +293,7 @@ typedef struct {
 	void     (*flis_composite_free)(void);
 	/* Refresh the FLIS layers panel (rebuild the list, sync property
 	 * widgets to current state).  No-op when the panel hasn't been
-	 * created yet — the real implementation lands in stage 4. */
+	 * created yet. */
 	void     (*flis_gui_update)(void);
 	/* Fired by uniq_set_active_layer after EVERY active-layer retarget
 	 * (user switch, load, worker hooks).  The implementation must be
@@ -321,7 +321,7 @@ typedef struct {
 	/* The NDE provenance log changed (append / undo / redo / attach).
 	 * Called from any thread, never with the nde leaf mutex held; the
 	 * implementation must only schedule a coalesced idle that refreshes
-	 * the History section's main-thread mirror (sketch §6a/§16). */
+	 * the History section's main-thread mirror. */
 	void     (*nde_history_changed)(void);
 
 	/* F additions – Application lifecycle -------------------------------- */

@@ -13,7 +13,7 @@
 /*
  * test_arith_depth — image arithmetic between an 8-bit and a 16-bit image.
  *
- * Decision of the maintainer (question 71: "An 8-bit operand in image
+ * Decision of the maintainer ("An 8-bit operand in image
  * arithmetic counts at full brightness (255 = white) with 16-bit images"):
  * "OK, and the result is 16-bit".  This holds whichever of the two is the open
  * image.  So an 8-bit image with a 16-bit operand becomes what the same picture

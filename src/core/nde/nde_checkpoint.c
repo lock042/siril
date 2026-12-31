@@ -21,10 +21,9 @@
 /*
  * NDE checkpoint tables of the loaded image (com.uniq->nde_checkpoints, freed
  * with it; no image, no tables) — baselines per layer item and barrier output
- * checkpoints per record.  Since convergence phase C1
- * (nde-convergence-plan.md) the pixel payloads live in the shared
+ * checkpoints per record.  The pixel payloads live in the shared
  * refcounted snapshot store (nde_snapstore.[ch]); this module only OWNS
- * references and keys them.  The public API is unchanged from phase 2.
+ * references and keys them.
  *
  * Locking: cp_mutex guards the tables, and com.uniq while they are looked up
  * (hence nde_checkpoint_attach_current() and _detach_current()), and is a strict LEAF — but
@@ -36,7 +35,7 @@
  *
  * Tagging: baselines register in the snapstore tag registry as
  * POST(record 0) of their item; barrier outputs as POST(record_id).  The
- * registry is how C3's cached-restart resolution finds them alongside
+ * registry is how the search for a cached restart finds them alongside
  * undo-owned and pool snapshots — one lookup path for every source.
  */
 
@@ -673,7 +672,7 @@ gboolean nde_checkpoint_baseline_lost(gint item_id) {
 }
 
 /* ======================================================================= */
-/* Output checkpoints (phase-4 barriers)                                   */
+/* Output checkpoints (barriers)                                           */
 /* ======================================================================= */
 
 /* Take out the masks for which @wanted returns TRUE, for unref_all() */
@@ -967,7 +966,7 @@ void nde_mask_states_collect(void) {
 }
 
 /* ======================================================================= */
-/* Retention (design note §7 — driven by nde_retention.c)                  */
+/* Retention (driven by nde_retention.c)                                   */
 /* ======================================================================= */
 
 gint64 nde_checkpoint_bytes(void) {

@@ -971,10 +971,7 @@ static void impl_redraw_mask_idle(gboolean remap_tints) {
 		queue_redraw_mask(remap_tints);
 }
 
-/* FLIS composite invalidation — stage 1.2 no-op stub.  Replaced in
- * stage 3.4 with a real implementation that drops per-layer GdkTexture
- * tile caches and queues a snapshot redraw via flis_display_invalidate(). */
-/* Stage 3.1 — the FLIS display composite cache lives in image_display.c
+/* The FLIS display composite cache lives in image_display.c
  * as static state.  These wrappers expose only the cache-management
  * operations to gui_iface so non-GUI code (image_format_flis primitives,
  * single_image close path) can invalidate / release without including
@@ -1001,7 +998,7 @@ static void *impl_flis_get_composite(void) {
 }
 
 
-extern void flis_gui_update_from_idle(void);  /* flis_gui.h, stage 4 */
+extern void flis_gui_update_from_idle(void);  /* flis_gui.h */
 
 /* ── Active-layer-change reconciler ──────────────────────────────────────
  *

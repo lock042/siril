@@ -12,7 +12,7 @@
 
 /*
  * test_flis_worker — exercises the generic_layer_worker dispatch
- * machinery introduced at stage 1.5.  The worker is normally invoked
+ * machinery.  The worker is normally invoked
  * via start_in_new_thread (asynchronous, with an idle callback to do
  * the GUI refresh).  For the test we call the worker function directly
  * — runs synchronously on the test thread, makes assertions simple,
@@ -21,7 +21,7 @@
  *
  * Two principal axes are tested:
  *   • the hook fires and its retval is propagated;
- *   • the headless undo gate per §C.1a — a hook that calls
+ *   • the headless undo gate — a hook that calls
  *     undo_save_flis_* saves nothing when com.script is TRUE.
  */
 
@@ -59,7 +59,7 @@ static int failing_hook(struct generic_layer_args *args) {
 }
 
 /* Hook that calls undo_save_flis_layer_props with the worker's target
- * layer — used to verify the §C.1a headless gate. */
+ * layer — used to verify the headless gate. */
 static int undo_recording_hook(struct generic_layer_args *args) {
 	undo_save_flis_layer_props(args->layer, "test op");
 	return 0;
@@ -173,7 +173,7 @@ Test(flis_worker, hook_failure_propagates_to_retval) {
 	cr_assert_eq(GPOINTER_TO_INT(rv), 1, "failing hook should yield retval=1");
 }
 
-/* §C.1a: with com.script = TRUE, a hook that calls undo_save_flis_*
+/* With com.script = TRUE, a hook that calls undo_save_flis_*
  * saves nothing — the undo machinery short-circuits at the entry to
  * each save function.  The worker itself does not gate undo; the gate
  * lives in the undo save functions per the design. */

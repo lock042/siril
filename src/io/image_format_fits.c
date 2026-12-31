@@ -1525,7 +1525,7 @@ file_opened:
 	 * For non-gfit destinations (e.g. a preview or an operand loaded into
 	 * a private fits) we deliberately fall through to the normal FITS
 	 * reader, which reads the HDU-0 thumbnail and returns a flat 8-bit RGB
-	 * — exactly the legacy-viewer fallback the spec promises (§10.5). */
+	 * — exactly the legacy-viewer fallback the spec promises. */
 	if (fit == gfit) {
 		if (flis_fptr_is_flis(fit->fptr)) {
 			int flis_status = 0;

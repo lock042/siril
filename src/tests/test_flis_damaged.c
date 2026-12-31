@@ -11,8 +11,7 @@
  */
 
 /*
- * test_flis_damaged — a layered file with damaged contents (audit findings
- * FMT-06, FMT-07 and FMT-09) does not crash the program.
+ * test_flis_damaged — a layered file with damaged contents does not crash the program.
  *
  * Expected: the file is refused, or it opens with a message and everything in
  * it is valid: an opacity is from 0 to 1 (help of flis_setopacity), a layer has

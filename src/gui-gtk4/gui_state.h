@@ -214,7 +214,7 @@ struct guiinf {
 
 	gboolean          translating;      /* panning in progress */
 
-	/*** FLIS canvas drag-layer state (§4.3 — toolbar drag toggle).
+	/*** FLIS canvas drag-layer state (toolbar drag toggle).
 	 * Cursor start position is in UNCLAMPED image coords (point,
 	 * doubles) so dragging past the canvas edge keeps producing
 	 * correct deltas — FLIS supports negative position_x/y and

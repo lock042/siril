@@ -360,7 +360,7 @@ Test(history_cards, control_a_cancelled_insertion_on_the_lowest_layer, .init = s
 	insert_on_the_lowest_layer("arith.fmul", "cancel", FROM_FILE "Scalar m\nAssigned\nOffset: \n");
 }
 
-/* ---- batch 20 ----------------------------------------------------------------
+/* --------------------------------------------------------------------------
  *
  * 5.  While steps are inserted, the image shown is the one from an earlier step of the same file: "dumpheader", and the
  * window with the header, which shows the same text, have the keywords and the cards of this file.  Which steps
@@ -600,8 +600,6 @@ static void header_after_opening(int layers) {
 Test(history_cards, header_after_a_file_with_one_layer_is_opened, .init = setup, .fini = session_end, .timeout = 30) { header_after_opening(1); }
 Test(history_cards, header_after_a_file_with_two_layers_is_opened, .init = setup, .fini = session_end, .timeout = 30) { header_after_opening(2); }
 Test(history_cards, control_header_after_a_plain_file_is_opened, .init = setup, .fini = session_end, .timeout = 30) { header_after_opening(0); }
-
-/* ---- batch 20, written after the fixes ------------------------------------ */
 
 static guint times_in(const char *text, const char *what) {
 	guint n = 0;

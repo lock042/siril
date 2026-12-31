@@ -121,7 +121,7 @@ EXTERNC typedef struct estk_data {
     float star_angle[3];
     gboolean previewing; // Added field
     gboolean mask_aware; // Added for mask operations
-    /* NDE Convention 2 (nde-phase45-plan.md) — the effective PSF.  The kernel
+    /* The effective PSF.  The kernel
      * this op deconvolves with is not in this struct and never was: it lives in
      * com.kernel, put there by a SEPARATE makepsf run, and PSF_PREVIOUS
      * deliberately consumes whatever the last one left behind.  Serializing the

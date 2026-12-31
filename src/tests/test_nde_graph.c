@@ -11,7 +11,7 @@
  */
 
 /*
- * test_nde_graph — the history read as the DAG it is (design note §9.1):
+ * test_nde_graph — the history read as the DAG it is:
  *   - a LINEAR document is one node, which is why it draws as today's list
  *   - a mask is its own node, joined to its consumer by a real edge
  *   - records stay in LOG ORDER inside a node (order is meaning there)

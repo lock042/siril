@@ -49,7 +49,7 @@ GtkSpinButton *spin_epf_d = NULL, *spin_epf_sigma_spatial = NULL, *spin_epf_sigm
 GtkCheckButton *guided_filter_selfguide = NULL, *epf_preview = NULL;
 static GtkWidget *epf_amend_note = NULL;
 
-/* Amend mode (convergence C5b): the dialog edits an existing history record.
+/* Amend mode: the dialog edits an existing history record.
  * gfit holds the pre-record state installed by nde_amend_preview_start;
  * previews run against it through the ordinary backup machinery, and Apply/
  * Cancel route through nde_amend_preview_end instead of a worker run + undo
@@ -58,7 +58,7 @@ static gboolean epf_amend_mode = FALSE;
 
 // Static for loaded guide image
 static fits loaded_fit = { 0 };
-// Path of the loaded guide image, pinned into the record (phase 4.5 Convention 1)
+// Path of the loaded guide image, pinned into the record
 static gchar *loaded_fit_path = NULL;
 
 /* TRUE between epf_startup() and the end of the dialog.  The dialog is closed by
@@ -199,7 +199,7 @@ static int epf_process_with_worker(gboolean for_preview) {
 						return 1;
 					}
 				}
-				/* pin the separate guide image for NDE replay (Convention 1) */
+				/* pin the separate guide image for NDE replay */
 				params->guide_path = g_strdup(loaded_fit_path);
 			} else {
 				free_epf_args(params);

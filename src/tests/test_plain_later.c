@@ -10,7 +10,7 @@
  * (at your option) any later version.
  */
 /*
- * test_plain_later — written after the fixes of batch 15, by who made them:
+ * test_plain_later — written after the fixes, by who made them:
  * cases that the tests written before do not have.
  */
 

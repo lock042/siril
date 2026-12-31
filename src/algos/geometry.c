@@ -43,7 +43,7 @@
 #include "opencv/opencv.h"
 
 /* ---------------------------------------------------------------------- *
- *  NDE serializers (flis-nde-sketch.md §11-§12).  Each pair serializes    *
+ *  NDE serializers.  Each pair serializes    *
  *  exactly the fields the matching image_hook reads that affect output    *
  *  pixels; runtime context (fit/seq/threads/destroy_fn) is skipped.       *
  *  All geometry param structs are POD; deserializers set destroy_fn to    *

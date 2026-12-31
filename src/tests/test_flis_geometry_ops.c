@@ -15,7 +15,7 @@
  * verify they invoke the correct flis_update_layer_offset_after_*
  * helper after the in-place fit modification.
  *
- * §7 canvas decoupling: the helpers update only the active layer's
+ * The helpers update only the active layer's
  * canvas position; other layers are never touched.  Canvas-scoped
  * operations live in flis_canvas_* and are covered separately.
  */
@@ -224,7 +224,7 @@ Test(flis_geometry_ops, hook_is_safe_when_no_flis_loaded) {
 	gfit = NULL;
 }
 
-/* ---------------- graph step 5: the carried layer offset ---------------- */
+/* ---------------- the carried layer offset ---------------- */
 
 /* During an NDE replay the op runs on a PRIVATE fits, so the "am I the active
  * layer" test is false and the live layer must not move — but the replay

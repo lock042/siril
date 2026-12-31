@@ -11,12 +11,12 @@
  */
 
 /*
- * test_nde_replay — NDE replay engine (phase 2, nde-phase2-3-plan.md).
- * P2.A: the nde_replay flag lets the replay driver call
+ * test_nde_replay — NDE replay engine.
+ * The nde_replay flag lets the replay driver call
  * generic_image_worker() directly on a PRIVATE fits with zero side
  * effects: no undo entry, no provenance record, no HISTORY card, no
  * idles/completion machinery (the caller owns args).
- * P2.E extends this file with per-op golden round-trips.
+ * Then per-op golden round-trips.
  */
 
 #include <criterion/criterion.h>
@@ -124,7 +124,7 @@ Test(nde_replay, worker_flag_reports_hook_failure) {
 	free(f);
 }
 
-/* ---------------- P2.D: chain build / validate / replay ---------------- */
+/* ---------------- Chain build / validate / replay ---------------- */
 
 /* Build a Tier-A chain artificially: baseline + captured records, exactly
  * what the capture sites produce, without driving the full gfit swap path. */
@@ -237,7 +237,7 @@ Test(nde_replay, chain_blockers_are_reported) {
 }
 
 /* ===================================================================== *
- *  P2.E — per-op golden round-trips through the REAL capture path.       *
+ *  Per-op golden round-trips through the REAL capture path.       *
  *                                                                        *
  *  Each test: build a fixture with structured content → apply the op via *
  *  generic_image_worker() on gfit exactly as a headless command does     *
@@ -371,7 +371,7 @@ static void golden_teardown(fits *result, fits *f) {
 	gfit = NULL;
 }
 
-/* ---- F1: a baseline is only ever the item's origin ---- */
+/* ---- A baseline is only ever the item's origin ---- */
 
 /* Swap the snapshot directory for one that does not exist, so every
  * nde_snap_create() fails the way a full disk would.  Returns the real one. */
@@ -828,7 +828,7 @@ Test(nde_replay, golden_bge_tolerance_and_samples_reinstall) {
 }
 
 Test(nde_replay, golden_bge_command_path_captures_samples) {
-	/* Regression for the P2.E finding: with from_ui == FALSE (the command
+	/* With from_ui == FALSE (the command
 	 * path) the hook frees com.grad_samples on success BEFORE the worker's
 	 * capture serializes the record.  The hook now stashes the effective
 	 * positions into args->effective_samples first, so the record still
@@ -875,7 +875,7 @@ Test(nde_replay, golden_bge_command_path_captures_samples) {
 	golden_teardown(result, f);
 }
 
-/* ---------------- P3.B: amend / delete commit machinery ---------------- */
+/* ---------------- Amend / delete commit machinery ---------------- */
 
 Test(nde_replay, amend_execute_recomputes_pixels_and_log) {
 	fits *f = flis_test_make_mono_fits(16, 12, 0.f);
@@ -1119,8 +1119,7 @@ Test(nde_replay, compositing_state_records_do_not_block_chains) {
 	cr_assert_eq(chain->records->len, 1, "property records are not chain members");
 	nde_chain_free(chain);
 
-	/* Deleting a property record takes the compositing fast path (graph step
-	 * 1): it commits the log and re-folds the layer, without building a chain
+	/* Deleting a property record takes the compositing fast path: it commits the log and re-folds the layer, without building a chain
 	 * or replaying a single pixel.  It used to be refused outright. */
 	gint64 prop_id;
 	{
@@ -1165,8 +1164,7 @@ Test(nde_replay, document_scope_pixel_ops_block_chains) {
 	/* and it is NOT deletable: removing a document-wide pixel record
 	 * would require recomputing EVERY layer's chain, but the delete
 	 * machinery recomputes only the target item — cross-layer
-	 * consistency demands the refusal (multi-layer recompute is
-	 * phase-4+ territory). */
+	 * consistency demands the refusal. */
 	gint64 doc_id;
 	{
 		GPtrArray *snap = nde_history_snapshot(NULL);
@@ -1185,7 +1183,7 @@ Test(nde_replay, document_scope_pixel_ops_block_chains) {
 	golden_teardown(NULL, f);
 }
 
-/* ---------------- P4.1: barrier model ---------------- */
+/* ---------------- Barrier model ---------------- */
 
 /* Apply one op headlessly to @f via the replay-flag worker (no capture). */
 static void apply_direct(const op_descriptor *op, gpointer user, fits *f) {
@@ -1210,7 +1208,7 @@ Test(nde_replay, barrier_checkpoint_enables_tail_editing) {
 	u1->beta = 15.0f; u1->offset = 0.02f; u1->clip_mode = RESCALE;
 	cr_assert_eq(apply_op_real(&op_desc_asinh, u1), 0);
 
-	/* B: opaque freehand + output checkpoint.  P4.3's capture wiring stores
+	/* B: opaque freehand + output checkpoint.  The capture wiring stores
 	 * the checkpoint automatically from the POST-op fits at a barrier
 	 * capture — exercise that path (pass gfit) rather than a manual store. */
 	gfit->fdata[3] = 0.987f;
@@ -1300,7 +1298,7 @@ Test(nde_replay, non_last_barrier_delete_refused_and_ckpt_less_barrier_blocks) {
 	cr_assert_eq(apply_op_real(&op_desc_mirrorx, m1), 0);   /* A1 */
 
 	gfit->fdata[5] = 0.911f;
-	/* b1: barrier capture wires its own output checkpoint from gfit (P4.3). */
+	/* b1: barrier capture wires its own output checkpoint from gfit. */
 	gint64 b1 = nde_capture_opaque("python.set_pixeldata", NDE_SCOPE_LAYER, -1, "b1", gfit);
 	cr_assert(nde_checkpoint_output_exists(b1));
 	fits b1_pixels = { 0 };
@@ -1311,7 +1309,7 @@ Test(nde_replay, non_last_barrier_delete_refused_and_ckpt_less_barrier_blocks) {
 	cr_assert_eq(apply_op_real(&op_desc_mirrorx, m2), 0);   /* A2 */
 
 	gfit->fdata[6] = 0.077f;
-	/* b2: pass NULL — simulate a pre-phase-4 capture with no checkpoint. */
+	/* b2: pass NULL — simulate an older capture with no checkpoint. */
 	gint64 b2 = nde_capture_opaque("python.set_pixeldata", NDE_SCOPE_LAYER, -1, "b2", NULL);
 
 	struct mirror_args *m3 = calloc(1, sizeof(*m3));
@@ -1361,11 +1359,11 @@ Test(nde_replay, non_last_barrier_delete_refused_and_ckpt_less_barrier_blocks) {
 	golden_teardown(NULL, f);
 }
 
-/* ---------------- P4.3: capture-wiring stores output checkpoints -------- */
+/* ---------------- Capture-wiring stores output checkpoints -------- */
 
 /* A barrier capture (Tier B) via nde_capture_opaque with a POST fits stores
  * an output checkpoint keyed by the returned record id; without a fits it
- * does not (the pre-phase-4 no-restart-point behaviour). */
+ * does not (the older no-restart-point behaviour). */
 Test(nde_replay, capture_opaque_wires_output_checkpoint) {
 	fits *f = flis_test_make_mono_fits(8, 8, 0.3f);
 	gfit = f;
@@ -1383,7 +1381,7 @@ Test(nde_replay, capture_opaque_wires_output_checkpoint) {
 	assert_pixels_bit_exact(ck, f, "opaque-checkpoint");
 	clearfits(ck); free(ck);
 
-	/* without a post fits → no checkpoint (pre-phase-4 barrier) */
+	/* without a post fits → no checkpoint (older barrier) */
 	gint64 b2 = nde_capture_opaque("python.set_pixeldata", NDE_SCOPE_LAYER, -1,
 	                               "freehand-nockpt", NULL);
 	cr_assert(b2 > 0);
@@ -1454,9 +1452,7 @@ Test(nde_replay, masked_dialog_capture_pins_the_mask_instead_of_freezing) {
 }
 
 /* The generic_image_worker capture block stores an output checkpoint for a
- * serializer-less (Tier B) op applied via the real path.  (This coverage used
- * op_desc_epf before phase 4.5 upgraded EPF to Tier A — Convention 1 file
- * operands — so it now drives op_desc_bg (stats.bg): a genuinely
+ * serializer-less (Tier B) op applied via the real path.  (It drives op_desc_bg (stats.bg): a genuinely
  * serializer-less op with no external inputs that runs headlessly.  It does not
  * mutate pixels, so the stored checkpoint equals gfit after the op, which is
  * exactly the barrier-restart invariant under test.)  bg needs a heap user with
@@ -1504,7 +1500,7 @@ Test(nde_replay, worker_block_stores_checkpoint_for_serializerless_op) {
 	golden_teardown(NULL, f);
 }
 
-/* ---------------- phase 4.5: file-operand replay_pre (Convention 1) --------
+/* ---------------- File-operand replay_pre --------
  *
  * imoper (arith.imoper) pins its operand file: the hook re-reads it from the
  * recorded path and replay_pre verifies existence/size/sha before the apply.
@@ -1631,7 +1627,7 @@ Test(nde_replay, truncation_drops_output_checkpoints) {
 	fits *f = flis_test_make_mono_fits(8, 8, 0.5f);
 	gfit = f;
 	nde_checkpoint_baseline_ensure(f, -1);
-	/* barrier capture wires the checkpoint from the post fits (P4.3). */
+	/* barrier capture wires the checkpoint from the post fits. */
 	gint64 b = nde_capture_opaque("python.set_pixeldata", NDE_SCOPE_LAYER, -1, "b", f);
 	cr_assert(nde_checkpoint_output_exists(b));
 
@@ -1645,7 +1641,7 @@ Test(nde_replay, truncation_drops_output_checkpoints) {
 	golden_teardown(NULL, f);
 }
 
-/* ---------------- phase 4.5 Convention 2: synthstar golden replay ----------
+/* ---------------- Synthstar golden replay ----------
  *
  * synthstar is detection-free when com.stars is populated: install a
  * manufactured star list, apply synthstar via the real capture path (which
@@ -1965,7 +1961,7 @@ Test(nde_replay, unclip_delegated_records_conf_and_replays) {
 	golden_teardown(result, f);
 }
 
-/* ---------------- C3: cached restarts + deposits + invalidation -------- */
+/* ---------------- Cached restarts + deposits + invalidation -------- */
 
 Test(nde_replay, second_amend_restarts_from_cached_deposit) {
 	com.pref.nde_cache_mb = 256;   /* fixture memsets com — enable the pool */
@@ -2096,7 +2092,7 @@ Test(nde_replay, truncation_evicts_pool_deposits) {
 	golden_teardown(NULL, f);
 }
 
-/* ---------------- C3.5: reordering ---------------- */
+/* ---------------- Reordering ---------------- */
 
 /* Build the standard reorder fixture: asinh(15) then mtf — deliberately
  * non-commuting so order changes the pixels. */
@@ -2213,7 +2209,7 @@ Test(nde_replay, reorder_refusals) {
 	golden_teardown(NULL, f);
 }
 
-/* ---------------- C4: amend preview ---------------- */
+/* ---------------- Amend preview ---------------- */
 
 Test(nde_replay, amend_preview_installs_pre_state_and_restores_bit_exact) {
 	com.pref.nde_cache_mb = 256;   /* fixture memsets com — enable the pool */
@@ -2377,7 +2373,7 @@ Test(nde_replay, amend_preview_apply_uses_deposited_restart) {
 	golden_teardown(NULL, f);
 }
 
-/* ---------------- phase 9: region-scoped tail replay ---------------- */
+/* ---------------- Region-scoped tail replay ---------------- */
 
 /* The worker's region-preview algorithm, spelled out here so the claim can be
  * checked against the only thing it means: crop the pre-op image, grown by
@@ -2613,7 +2609,7 @@ Test(nde_replay, amend_preview_refusals) {
 	golden_teardown(NULL, f);
 }
 
-/* ---------------- graph step 2: edit at / insert before K ---------------- */
+/* ---------------- edit at / insert before K ---------------- */
 
 /* Heap asinh params, the shape apply_op_real / apply_direct expect. */
 static asinh_params *asinh_beta(float beta) {
@@ -2685,7 +2681,7 @@ Test(nde_replay, edit_at_inserts_a_step_and_replays_forward) {
 	golden_teardown(NULL, f);
 }
 
-/* ---- F2: pool invalidation is positional, not by id ---- */
+/* ---- Pool invalidation is positional, not by id ---- */
 
 /* A Tier-A member that is valid in the chain but fails when it is replayed:
  * a zero-size crop deserializes fine and is refused by its hook. */
@@ -2921,7 +2917,7 @@ Test(nde_replay, edit_at_refusals) {
 	golden_teardown(NULL, f);
 }
 
-/* ---------------- graph step 4: pinned mask inputs ---------------- */
+/* ---------------- pinned mask inputs ---------------- */
 
 /* Attach a non-uniform float mask to @f so a masked op differs visibly from
  * an unmasked one — a uniform mask would make the assertions vacuous. */
@@ -3089,7 +3085,7 @@ Test(nde_replay, an_unmasked_record_replays_without_a_mask) {
 	golden_teardown(NULL, f);
 }
 
-/* ---------------- graph step 5: geometry on a layered document ---------- */
+/* ---------------- geometry on a layered document ---------- */
 
 /* Geometry on a FLIS layer used to be a hard blocker: the op replays fine on
  * a scratch fits, but a layer's value is pixels AND its position, and the
@@ -3705,7 +3701,7 @@ Test(nde_replay, flis_geometry_without_a_start_position_is_a_blocker) {
 	gfit = NULL;
 }
 
-/* ---------------- graph step 6a: mask chains replay ---------------- */
+/* ---------------- mask chains replay ---------------- */
 
 /* Run a mask op through the real capture path, so it lands in the log the
  * way a user's would. */
@@ -3892,7 +3888,7 @@ Test(nde_replay, a_mask_with_no_recorded_origin_is_a_blocker) {
 	golden_teardown(NULL, f);
 }
 
-/* ---------------- graph step 6b: reverse invalidation ---------------- */
+/* ---------------- reverse invalidation ---------------- */
 
 /* Build: mask from channel 0, blur it by @radius, then a masked stretch.
  * Returns the resulting image pixels (caller g_free()s) and its size. */
@@ -4166,7 +4162,7 @@ Test(nde_replay, a_mask_is_rebuilt_with_the_geometry_steps_after_it) {
 			cr_assert_eq(memcmp(mask, mask2, nm), 0, "when %d, crop %d: the mask", when, crop);
 
 			/* The step that made the mask can be deleted: the later step runs
-			 * without a mask (decision of the maintainer, question 14).  The
+			 * without a mask (decision of the maintainer).  The
 			 * geometry step is a step of the image too, and stays. */
 			cr_assert(reserve_thread());
 			cr_assert(nde_delete_execute(when ? 2 : 3, &err), "when %d, crop %d: %s", when, crop, err ? err : "?");
@@ -4452,7 +4448,7 @@ Test(nde_replay, an_eight_bit_masked_op_replays_bit_exactly) {
 /* Retention's promise is that an evicted pin is a VISIBLE loss.  This is the
  * other end of it: once the pinned mask is gone the step says so and becomes a
  * barrier, freezing what precedes it, rather than silently replaying without
- * the mask and producing different pixels (design note §7 — a silent
+ * the mask and producing different pixels (a silent
  * capability downgrade is worse than a refusal). */
 Test(nde_replay, losing_a_pinned_mask_freezes_the_step_rather_than_lying) {
 	com.pref.nde_cache_mb = 256;
@@ -4529,7 +4525,7 @@ Test(nde_replay, losing_the_baseline_blocks_the_chain_not_a_member) {
 }
 
 
-/* ---- F6: an undo state that cannot be saved: the operation is not done ---- */
+/* ---- An undo state that cannot be saved: the operation is not done ---- */
 
 static gboolean free_args_idle(gpointer p) {
 	free_generic_img_args(p);
@@ -4598,7 +4594,7 @@ static void undo_teardown(fits *f, fits *copy) {
 	golden_teardown(NULL, f);
 }
 
-/* Decision of the maintainer (question 3): "if the state save fails because the
+/* Decision of the maintainer: "if the state save fails because the
  * disk is full then the operation should never be carried out".  There is no
  * question whether to go on without undo. */
 static void expect_not_done(int rc, fits *copy, const char *when) {

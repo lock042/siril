@@ -45,7 +45,7 @@ GtkSpinButton *spin_sos_iters = NULL, *spin_rho = NULL, *spin_denoise_modulation
 GtkCheckButton *check_denoise_cosmetic = NULL, *check_denoise_suppress_artefacts = NULL;
 static GtkWidget *denoise_amend_note = NULL;
 
-/* Amend mode (convergence C5b): the dialog edits an existing history record.
+/* Amend mode: the dialog edits an existing history record.
  * gfit holds the pre-record state installed by nde_amend_preview_start; the
  * backup is armed with it so the ROI-preview path still works.  Apply/Cancel
  * route through nde_amend_preview_end instead of a worker run + undo save.

@@ -550,12 +550,12 @@ static void run_case(const edit_case *c) {
 #define ALL_GEOMETRIES LIST("mirrorx", "mirrory", "crop 20 15 150 110", "rotatePi", "rotate 90", "binxy 2", "resample 0.5")
 #define FEW_GEOMETRIES LIST("mirrorx", "crop 20 15 150 110", "rotate 90")
 
-/* ---- RPL-2: one mask, used before and after a geometry step ------------- */
+/* ---- one mask, used before and after a geometry step ------------- */
 /* NDE.rst, "Barriers": what a masked step needs is "the mask in effect at
  * capture"; with another one it would be applied "through the wrong mask".
  * The step before the crop ran with the whole mask, the one after it with the
- * cropped one.  Not REFUSAL_OK: both masks come from recorded steps, and that
- * such a history can never be edited again is a part of the finding. */
+ * cropped one.  Not REFUSAL_OK: both masks come from recorded steps, and such
+ * a history must stay editable. */
 SUITE(nde_scratch_mask_used_twice);
 
 CASE(nde_scratch_mask_used_twice, amend_the_first_use_there_and_back,
@@ -634,7 +634,7 @@ CASE(nde_scratch_mask_used_twice, control_used_only_after,
 	.want = LIST(MASK, "GEOMETRY", "fmul 1.7 -mask"),
 	.geometries = FEW_GEOMETRIES)
 
-/* ---- RPL-3: a mask rebuilt because a step before it changed ------------- */
+/* ---- a mask rebuilt because a step before it changed ------------- */
 /* NDE.rst, "Invalidation runs both ways": "editing the image must re-derive
  * the mask; and a mask consumed by later steps must then push those forward". */
 SUITE(nde_scratch_derived_mask);
@@ -692,7 +692,7 @@ CASE(nde_scratch_derived_mask, control_geometry_without_mask,
 	.want = LIST("fmul 0.4", "GEOMETRY", "fmul 1.5"),
 	.geometries = ALL_GEOMETRIES)
 
-/* ---- RPL-3, second part: the geometry step after the mask is edited ----- */
+/* ---- the geometry step after the mask is edited ----- */
 SUITE(nde_scratch_geometry_after_mask);
 
 CASE(nde_scratch_geometry_after_mask, delete_a_flip,
@@ -751,9 +751,9 @@ CASE(nde_scratch_geometry_after_mask, control_change_a_crop_without_mask,
 	.edits = LIST("amend geometry.crop 1 x=5;y=30;w=90;h=80"),
 	.want = LIST("fmul 0.9", "crop 5 30 90 80", "fmul 1.5"))
 
-/* ---- RPL-4: a geometry step before the registration of the layers ------- */
+/* ---- a geometry step before the registration of the layers ------- */
 /* From the comments of nde_joint.c: the registration is solved again when the
- * geometry before it changes.  Mono: colour layers are not registered (LAY-05). */
+ * geometry before it changes.  Mono: colour layers are not registered. */
 SUITE(nde_scratch_register);
 
 #define REGISTER "flis_register_layers -method=global -ref=A"
@@ -815,7 +815,7 @@ CASE(nde_scratch_register, control_amend_a_crop_after_the_registration,
 	.edits = LIST("amend geometry.crop 1 x=8;y=10;w=170;h=125"),
 	.want = LIST(REGISTER, "crop 8 10 170 125", "fmul 0.8"), .flags = REG_FLAGS)
 
-/* ---- RPL-5: automatic colour calibration -------------------------------- */
+/* ---- automatic colour calibration -------------------------------- */
 /* Sources: the documents do not agree about an edit BEFORE the calibration.
  * NDE.rst (Serializer conventions, 3) and colors.h: "Serialize the computed
  * values and re-apply them; never re-run the derivation".  The serializer of
@@ -933,7 +933,7 @@ Test(nde_scratch_calibration, an_edit_before_it_uses_the_new_or_the_recorded_fac
 			kw2[0], kw2[1], kw2[2], fresh, kw[0], kw[1], kw[2], kept);
 }
 
-/* ---- RPL-6: alignment of the channels on one star ----------------------- */
+/* ---- alignment of the channels on one star ----------------------- */
 /* align_rgb.c: "the recorded area stands in for the live selection". */
 SUITE(nde_scratch_rgbalign);
 
@@ -1005,7 +1005,7 @@ Test(nde_scratch_rgbalign, the_star_is_aligned_and_the_selection_kept) {
 					"channel %d is %.2f pixels off in %c", c, centre(&out->l[0], c, v) - centre(&out->l[0], 0, v), v ? 'y' : 'x');
 }
 
-/* ---- RPL-7: commands that change the image without a record ------------- */
+/* ---- commands that change the image without a record ------------- */
 /* NDE.rst: "Every operation that changes pixels is recorded".  Such a step may
  * be opaque: then an edit before it may be refused, but the steps after it
  * "stay editable" (Barriers). */

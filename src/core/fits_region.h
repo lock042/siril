@@ -26,7 +26,7 @@
  *
  * The pair is the primitive under the region-preview path in
  * generic_image_worker, and is intended to serve region-scoped processing more
- * generally — see roi-nde-plan.md.
+ * generally.
  *
  * COORDINATE CONVENTION.  \c area is in DISPLAY convention: x/y measured from
  * the TOP-left, which is what gui.roi.selection holds once

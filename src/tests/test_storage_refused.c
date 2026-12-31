@@ -14,7 +14,7 @@
  * test_storage_refused — a state that the history or undo needs cannot be
  * stored, because the swap folder is full: the operation is not carried out.
  *
- * Decision of the maintainer (answer 3): "if the state save fails because the
+ * Decision of the maintainer: "if the state save fails because the
  * disk is full then the operation should never be carried out.  Thus it should
  * always be possible to save the current image with its history, as long as
  * there is sufficient space on the image-saving disk."  So, for every

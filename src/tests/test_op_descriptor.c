@@ -62,7 +62,7 @@ Test(op_descriptor, registry_invariants) {
 		cr_assert(op != NULL, "descriptor %zu is NULL", i);
 		cr_assert(valid_id(op->id), "descriptor '%s' has malformed id", op->id ? op->id : "(null)");
 		cr_assert(op->version >= 1, "descriptor '%s' has version < 1", op->id);
-		/* Hook invariant (relaxed for the NDE layer_hook, sketch §11):
+		/* Hook invariant (relaxed for the NDE layer_hook):
 		 * mask_hook is exclusive of the other two — a mask op is never also an
 		 * image/layer op — but image_hook and layer_hook MAY coexist on one
 		 * descriptor (the same logical op run on a plain image vs a FLIS

@@ -28,7 +28,7 @@ struct linear_match_data {
 	fits ref;                   /* Reference image (owned by this struct) */
 	double low;
 	double high;
-	char *operand_path;         /* pinned reference path (phase 4.5 Convention 1) */
+	char *operand_path;         /* pinned reference path */
 	gboolean force_to_float;    /* readfits force_float used at construction */
 };
 

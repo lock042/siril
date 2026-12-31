@@ -42,7 +42,7 @@ static GtkDropDown *satu_combo = NULL;
 static GtkRange *satu_scale = NULL, *satu_scale_bkg = NULL;
 static GtkWidget *satu_amend_note = NULL;
 
-/* Amend mode (convergence C5): the dialog edits an existing history record.
+/* Amend mode: the dialog edits an existing history record.
  * gfit holds the pre-record state installed by nde_amend_preview_start;
  * previews run against it through the ordinary backup machinery, and Apply/
  * Cancel route through nde_amend_preview_end instead of a worker run + undo

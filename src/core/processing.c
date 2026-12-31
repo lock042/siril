@@ -1745,8 +1745,7 @@ gpointer generic_image_worker(gpointer p) {
 	 * before anything reads those fields. No-op for un-migrated sites. */
 	op_descriptor_fill_img_args(args);
 	assert(args->image_hook);
-	/* Replay records apply to a PRIVATE fits only (nde-phase2-3-plan.md
-	 * decision 1): the non-swap path is what makes undo, NDE capture and
+	/* Replay records apply to a PRIVATE fits only: the non-swap path is what makes undo, NDE capture and
 	 * the HISTORY fallback skip without further gating. */
 	g_assert(!args->nde_replay || args->fit != gfit);
 
@@ -2613,7 +2612,7 @@ the_end:;
 		}
 	}
 
-	/* NDE provenance capture (nde sketch §13.1).  Same gate as undo below
+	/* NDE provenance capture.  Same gate as undo below
 	 * EXCEPT com.script: scripts must leave provenance — the script
 	 * exclusion on undo exists for swap-file cost, not correctness.  Must
 	 * run before the completion idle is scheduled: the idle frees args
@@ -2722,7 +2721,7 @@ the_end:;
 		if (!retval) {
 			/* The result is installed: push the entry built before the
 			 * hook, and couple it to the provenance record so undo/redo of
-			 * this op moves live_count (nde sketch §13.3). */
+			 * this op moves live_count. */
 			undo_prepared_set_label(undo_prep, summary);
 			undo_commit(undo_prep);
 			undo_tag_top_nde_record(nde_rec_id);
@@ -2772,8 +2771,8 @@ the_end:;
  * lmask slot and clears the processing-mask slot; a routing failure (no FLIS
  * / layer gone / dimension mismatch) leaves the mask as the processing mask —
  * better than dropping it on the floor.  The caller holds @fit's writer lock;
- * taking the stack lock under it is the allowed direction (fits → stack,
- * M-F12; see the rules in image_format_flis.c).  Returns the item id of the
+ * taking the stack lock under it is the allowed direction (fits → stack;
+ * see the rules in image_format_flis.c).  Returns the item id of the
  * layer whose lmask received the mask, else 0. */
 static gint mask_route_and_activate(struct generic_mask_args *args, fits *fit) {
 	gint routed_to_layer = 0;
@@ -2989,7 +2988,7 @@ gpointer generic_mask_worker(gpointer p) {
 		goto the_end;
 	}
 
-	/* §5.2 routing pre-check: when the mask is destined for a layer's
+	/* Routing pre-check: when the mask is destined for a layer's
 	 * lmask, validate the target BEFORE generating anything.  The
 	 * post-hoc check in the routing block below (kept as a backstop)
 	 * used to leave the freshly-built mask on the processing slot on a
@@ -3081,7 +3080,7 @@ gpointer generic_mask_worker(gpointer p) {
 			if (undo_prep) {
 				undo_prepared_set_label(undo_prep, undo_msg);
 			} else if (args->target_layer_id != 0 && is_current_image_flis()) {
-				/* §5.2 routed op (target validated by the pre-check above):
+				/* Routed op (target validated by the pre-check above):
 				 * the meaningful pre-state is the target layer's lmask —
 				 * plus the processing mask the hook will clobber while
 				 * generating, if one exists.  A flavour-blind pixel
@@ -3304,11 +3303,11 @@ the_end:
 			 * existing mask (blur, invert, threshold) reads the mask alone,
 			 * and pinning an image it never looked at would invent a
 			 * dependency.  An op reading an external file records that file
-			 * in its own params instead (Convention 1), so it needs no pin
+			 * in its own params instead, so it needs no pin
 			 * either. */
 			gboolean from_image = (args->op->flags & OP_MASK_FROM_IMAGE) != 0;
 			if (from_image && params) {
-				/* Convention 1: an operand file in the params means the
+				/* An operand file in the params means the
 				 * mask came from THAT, not from the loaded image. */
 				GHashTable *kv = nde_kv_parse(params);
 				const char *path = nde_kv_get_str(kv, "operand_path");
@@ -3384,12 +3383,12 @@ the_end:
 }
 
 /* ===========================================================================
- * generic_layer_worker (stage 1.5) — standardised wrapper for FLIS layer ops
+ * generic_layer_worker — standardised wrapper for FLIS layer ops
  * ===========================================================================
  *
  * Mirrors generic_image_worker / generic_mask_worker for layer-scoped work.
  * The worker handles thread coordination, progress reporting, error logging,
- * and the end-of-op idle that refreshes the GUI.  The undo gate per §C.1a
+ * and the end-of-op idle that refreshes the GUI.  The undo gate
  * lives inside the public undo_save_flis_* functions (each short-circuits
  * when com.script is set); hooks call those directly and get the correct
  * headless behaviour for free.
@@ -3487,7 +3486,7 @@ gpointer generic_layer_worker(gpointer p) {
 
 	gui_iface.set_progress(0.1, _("Processing layer..."));
 
-	/* M-F12: hooks mutate com.uniq->layers and free/replace layer
+	/* Hooks mutate com.uniq->layers and free/replace layer
 	 * payloads; the main thread walks the same list in the GPU compose
 	 * snapshot path, the prefetch idle, and the layers panel.  Exclusive
 	 * lock for the whole hook.  Hooks must obey the stack-lock rules in
@@ -3516,7 +3515,7 @@ gpointer generic_layer_worker(gpointer p) {
 
 	int retval = args->retval;
 
-	/* NDE provenance capture (sketch §13.1/§13.2) — descriptor-primary layer
+	/* NDE provenance capture — descriptor-primary layer
 	 * ops only.  Gated on args->op != NULL: legacy FLIS op_hooks (op == NULL)
 	 * self-record at their intent/backend sites (Part A) and must NOT be
 	 * double-recorded here.  Today only icc.convert reaches this branch.  The
@@ -3533,10 +3532,10 @@ gpointer generic_layer_worker(gpointer p) {
 		 * hard blockers in nde_chain_build (a document-wide pixel record fails
 		 * closed).  So they are recorded Tier B (opaque) here even when the
 		 * descriptor carries a serializer: icc.convert's single-image serializer
-		 * (phase 4.5 Convention 4) only encodes the target profile for the
+		 * only encodes the target profile for the
 		 * plain-image pixel transform — it does NOT describe the multi-layer +
 		 * tint conversion a FLIS document undergoes, which must stay a full
-		 * blocker (phase-4 model).  Keeping it Tier B keeps the record honestly
+		 * blocker.  Keeping it Tier B keeps the record honestly
 		 * opaque rather than carrying misleading, unreplayable params. */
 		gchar *summary = args->log_hook ?
 				args->log_hook(args->user, SUMMARY) : g_strdup(args->description);

@@ -17,7 +17,7 @@
 #include <gtk/gtk.h>
 
 /*
- * flis_gui — FLIS layers panel (stage 4).
+ * flis_gui — FLIS layers panel.
  *
  * Modeless top-level GtkWindow that owns the layer list, the per-layer
  * property panel, the layer-mask sub-frame, the toolbar, and the

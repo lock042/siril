@@ -14,7 +14,7 @@
 /*
  * test_flis_duplicate_history — a duplicate of a layer and the history.
  *
- * Decision of the maintainer (answer 27 and its later change).  A duplicate is
+ * Decision of the maintainer.  A duplicate is
  *  - SEPARATE, the default: "treated as a brand new set of pixels that don't
  *    change if the source's prior history changes".  Edit, delete, move, undo
  *    and redo in the source do not touch it;

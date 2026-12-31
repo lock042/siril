@@ -12,7 +12,7 @@
 
 /*
  * test_flis_register_colour_more — what the views of the green channel must
- * not touch.  Written after the fix of LAY-29, beside test_flis_register_colour.
+ * not touch.  Beside test_flis_register_colour.
  */
 
 #include <math.h>

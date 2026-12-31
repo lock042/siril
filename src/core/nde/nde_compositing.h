@@ -22,7 +22,7 @@
 
 /**
  * \file nde_compositing.h
- * \brief Live compositing-state history records (nde-graph-design-note.md §6.1).
+ * \brief Live compositing-state history records.
  *
  * `layer.set_opacity`, `layer.set_blend` and `layer.set_visible` are NOT pixel
  * operations: they are inputs to the compositor, which reads them from live

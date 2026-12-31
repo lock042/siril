@@ -576,20 +576,20 @@ typedef struct {
 	cmsHPROFILE icc_profile;
 	gboolean    color_managed;
 
-	/* §4.2 mask-view radio: which mask source feeds the mask tab + the
+	/* Mask-view radio: which mask source feeds the mask tab + the
 	 * tint overlay on image vports.  0 = processing mask (gfit->mask,
 	 * the default), 1 = layer mask (active layer's lmask).  Only takes
 	 * effect when both sources exist; the panel's radio row is hidden
 	 * otherwise. */
 	gint flis_mask_view;  /* 0 = PROC, 1 = LAYER */
 
-	/* §7 canvas decoupling: the FLIS canvas is a document property,
+	/* The FLIS canvas is a document property,
 	 * independent of any layer.  Every layer (including the base) is
 	 * composited at its own dimensions, positioned at position_x/y on
 	 * the canvas; pixels not covered by any layer take canvas_bg.
 	 *
 	 * Populated on FLIS load (from FLISSIZX/Y and CANVASBG, defaulting from the
-	 * base layer when those keys are absent — see §7.1 leniency) and
+	 * base layer when those keys are absent) and
 	 * on flis_promote_from_gfit (canvas = the promoted fits dims).
 	 * Zero on non-FLIS images. */
 	guint canvas_w, canvas_h;
@@ -952,7 +952,7 @@ typedef struct {
 } historic_copy_mask_t;
 
 struct historic_struct {
-	/* Main pixel snapshot — since convergence phase C2 this lives in the
+	/* Main pixel snapshot, in the
 	 * shared refcounted snapshot store (core/nde/nde_snapstore.h): the entry
 	 * owns one reference; NULL means the flavour saved no pixels
 	 * (props-only, icc-only, reorder, pmask-only...).  Masks below and the
@@ -1040,7 +1040,7 @@ struct historic_struct {
 	historic_layer_entry_t *multi_entries;
 	guint                   n_multi_entries;
 
-	/* ---- NDE provenance coupling (sketch §13.3) ----------------------- */
+	/* ---- NDE provenance coupling ----------------------- */
 	/* Id of the nde_record captured for the same operation, 0 = none.
 	 * Restoring this entry takes the record out of the live history, or puts
 	 * it back; counterpart entries pushed to the opposite stack inherit the

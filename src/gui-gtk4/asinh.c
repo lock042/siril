@@ -31,7 +31,7 @@ static GtkDropDown *asinh_clipmode_combo = NULL;
 static GtkWidget *asinh_clip_settings_widget = NULL;
 static GtkWidget *asinh_amend_note = NULL;
 
-/* Amend mode (convergence C4): the dialog edits an existing history
+/* Amend mode: the dialog edits an existing history
  * record.  gfit holds the pre-record state installed by
  * nde_amend_preview_start; previews run against it through the ordinary
  * backup machinery, and Apply/Cancel route through

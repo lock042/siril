@@ -14,9 +14,9 @@
  * test_nde_storage — what the edit history stores beside undo, and that both
  * stay right whatever happens to the other one.
  *
- *   nde_storage_*   the first operation on an image (SPD-1, SPD-8)
- *   nde_maskjob_*   making a mask (SPD-3)
- *   nde_maskpin_*   operations through a mask (SPD-4)
+ *   nde_storage_*   the first operation on an image
+ *   nde_maskjob_*   making a mask
+ *   nde_maskpin_*   operations through a mask
  *
  * Suites that end in _cost judge how much is stored, written or allocated; the
  * others judge pixels, masks, places and the history.
@@ -26,7 +26,7 @@
  * with this calculation is NDE.rst: "Ctrl-Z is always bit-exact" and "the
  * image recomputed by replaying the log".  That one stored copy is enough for
  * undo's first entry and the starting state of the history is the maintainer's
- * decision on SPD-1/8; that is also what the version without a history stored.
+ * decision; that is also what the version without a history stored.
  *
  * Storage is counted from outside, as open or named files in the swap folders,
  * each file once.  So it does not matter how a copy is shared.
@@ -635,7 +635,7 @@ static void check_edits(int d, const step *steps, int n, const char *when) {
 }
 
 /* ======================================================================== */
-/* SPD-1, SPD-8: correctness                                                */
+/* Correctness                                                */
 /* ======================================================================== */
 
 SUITE(nde_storage);
@@ -1016,7 +1016,7 @@ Test(nde_storage, closing_frees_the_storage) {
 }
 
 /* ======================================================================== */
-/* SPD-1, SPD-8: cost                                                       */
+/* Cost                                                       */
 /* ======================================================================== */
 
 SUITE(nde_storage_cost);
@@ -1074,7 +1074,7 @@ Test(nde_storage_cost, the_copy_lives_as_long_as_it_is_needed) {
 }
 
 /* ======================================================================== */
-/* SPD-3: making a mask                                                     */
+/* Making a mask                                                     */
 /* ======================================================================== */
 
 SUITE(nde_maskjob);
@@ -1085,7 +1085,7 @@ static void *pixels_of(const fits *f) {
 
 /* No mask command touches the image, neither with undo nor in a script; a
  * later step through the mask and its undo are right.  Each has one undo entry,
- * in a script none (decision of the maintainer, question 8). */
+ * in a script none (decision of the maintainer). */
 Test(nde_maskjob, masks_leave_the_image_alone) {
 	const char *const commands[] = { "mask_from_channel -channel=0 -bitdepth=8", "mask_from_channel -channel=0 -bitdepth=16 -autostretch",
 			"mask_from_lum -bitdepth=32", "mask_from_lum -invert -bitdepth=8", "mask_from_color -cr=0.2 -cg=0.25 -cb=0.3 -tol=0.2", "mask_blur -r=2",
@@ -1111,7 +1111,7 @@ Test(nde_maskjob, masks_leave_the_image_alone) {
 }
 
 /* The mask is right, also as the input of a step, of undo and of an edit.
- * Each mask command has an undo entry (decision of the maintainer, question 8). */
+ * Each mask command has an undo entry (decision of the maintainer). */
 Test(nde_maskjob, a_mask_is_used) {
 	for EACH_DOCUMENT(d) {
 		const step a[] = { { 'k' }, { 'm', 0.5, TRUE }, { 'i' }, { 'm', 0.8, TRUE } };
@@ -1314,7 +1314,7 @@ static gint64 peak_memory(gboolean reset) {
 }
 
 /* A mask of 8 bits is a twelfth of an RGB image of 32 bits.  The mask worker
- * has no use for more than that and some rows (causes in SPD-3: the version
+ * has no use for more than that and some rows (the version
  * before had no copy). */
 Test(nde_maskjob_cost, a_mask_needs_no_copy_of_the_image) {
 	fits *f = NULL;
@@ -1342,7 +1342,7 @@ Test(nde_maskjob_cost, a_mask_needs_no_copy_of_the_image) {
 }
 
 /* ======================================================================== */
-/* SPD-4: operations through a mask                                         */
+/* Operations through a mask                                         */
 /* ======================================================================== */
 
 /* Two masks, all in all alike or not */

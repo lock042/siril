@@ -178,8 +178,8 @@ gboolean undo_by_script(int dir);
 
 /**
  * undo_tag_top_nde_record:
- * Couple the newest undo entry to NDE provenance record @record_id (sketch
- * §13.3).  Called by the capture site immediately after a successful
+ * Couple the newest undo entry to NDE provenance record @record_id.
+ * Called by the capture site immediately after a successful
  * undo_save_* for the same operation, on the same thread.  No-op for
  * record_id 0 or an empty stack.
  */
@@ -217,9 +217,9 @@ void undo_script_step_goes_on(gint64 step, gint64 next);
 void undo_tag_top_nde_record_range(gint64 first_id, gint64 last_id);
 
 /* ----------------------------------------------------------------------- */
-/* FLIS undo API — added at stage 1.4.  All functions below save undo      */
+/* FLIS undo API.  All functions below save undo                            */
 /* state for FLIS layer mutations.  They are no-ops in a script file        */
-/* (com.script == TRUE); the gate lives in the worker layer in stage 1.5   */
+/* (com.script == TRUE); the gate lives in the worker layer,               */
 /* but each save function also short-circuits if no single image is loaded.*/
 /* All functions return 0 on success, non-zero on failure.                  */
 /* ----------------------------------------------------------------------- */

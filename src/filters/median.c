@@ -32,7 +32,7 @@
 #include "core/siril.h"
 #include "filters/median.h"
 
-/* NDE serializers (flis-nde-sketch.md §11-§12).  The median hook reads ksize,
+/* NDE serializers.  The median hook reads ksize,
  * amount, iterations (fit is a runtime pointer, previewing is preview state).
  * Construction sites leave destroy_fn NULL (POD, framework free-fallback); the
  * deserializer sets destroy_fn = free (behaviourally identical). */

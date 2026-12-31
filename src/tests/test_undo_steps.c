@@ -148,7 +148,7 @@ Test(undo_steps, control_two_steps_back_and_forth) {
 	expect_value(a, 0.2);
 }
 
-/* ---- UND-06: the entries of a removed layer -------------------------------
+/* ---- the entries of a removed layer -------------------------------
  * FLIS.rst: "flis_undo_purge_layer(item_id) removes that layer's entries from both
  * stacks - call it before the layer is destroyed".  These are controls: what is left
  * works.  That the panel does so is tested in the window. */
@@ -188,7 +188,7 @@ Test(undo_steps, control_a_layer_with_an_undone_step_is_removed) {
 	expect_value(a, left ? 0.1 : 0.2);
 }
 
-/* ---- UND-08: a change without an entry after an undo ----------------------- */
+/* ---- a change without an entry after an undo ----------------------- */
 
 static void changed_by_a_script(int (*command)(int), const char *line) {
 	multiply("0.5");
@@ -220,7 +220,7 @@ Test(undo_steps, a_script_sets_a_position_after_an_undo) {
 	cr_expect_eq(b->position_x, 3);
 }
 
-/* ---- UND-07: records of what an undo does not take back --------------------- */
+/* ---- records of what an undo does not take back --------------------- */
 
 Test(undo_steps, a_step_of_a_script_outlives_the_undo_of_an_older_one) {
 	multiply("0.5");
@@ -235,7 +235,7 @@ Test(undo_steps, a_step_of_a_script_outlives_the_undo_of_an_older_one) {
 	cr_expect_eq(recorded("arith.fmul", b->item_id), b->fit->fdata[5] < 0.3f, "value %f, %d records", b->fit->fdata[5], recorded("arith.fmul", b->item_id));
 }
 
-/* ---- UND-09, UND-16: the property commands --------------------------------- */
+/* ---- the property commands --------------------------------- */
 
 static void property(int (*command)(int), const char *line, const char *op) {
 	multiply("0.5");
@@ -274,7 +274,7 @@ Test(undo_steps, command_tint) {
 	cr_expect_not(b->has_tint);
 }
 
-/* ---- UND-13: undo of one property ------------------------------------------ */
+/* ---- undo of one property ------------------------------------------ */
 
 Test(undo_steps, undo_of_an_opacity_keeps_what_was_set_after_it) {
 	cr_assert_eq(run(process_flis_setopacity, "flis_setopacity B 0.5") & ~CMD_NOTIFY_GFIT_MODIFIED, CMD_OK);
@@ -290,7 +290,7 @@ Test(undo_steps, undo_of_an_opacity_keeps_what_was_set_after_it) {
 	cr_expect_str_eq(b->layer_name, "New");
 }
 
-/* ---- UND-10, UND-14: nothing happens ---------------------------------------- */
+/* ---- nothing happens ---------------------------------------- */
 
 static guint undos_before;
 static void one_step_to_redo(void) {

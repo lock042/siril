@@ -200,7 +200,7 @@ Test(flis_flatten, sparse_layer_outside_extent_preserved) {
 	cr_assert_float_eq(fit->fpdata[0][3 * 8 + 3], 0.1f, 1e-5);
 }
 
-/* ---- merge-down must not bake the surviving layer's own params (M-F6) */
+/* ---- merge-down must not bake the surviving layer's own params */
 
 Test(flis_flatten, merge_down_bottom_params_not_baked) {
 	flis_layer_t *bottom = flis_test_add_layer(

@@ -32,7 +32,7 @@
 #include "io/image_format_fits.h"
 #include "opencv/opencv.h"
 
-/* NDE serializers (phase 4.5 Convention 2 — captured effective star list).
+/* NDE serializers (captured effective star list).
  *
  * When withstarmask is TRUE the binary star mask is GENERATED from com.stars at
  * the construction site, so we stash the effective star list (`stars=` blob,
@@ -242,7 +242,7 @@ int generate_binary_starmask(fits *fit, fits **star_mask, double threshold,
 		return -1;
 	}
 
-	/* NDE Convention 2: record provenance for replay (capture only — an
+	/* Record provenance for replay (capture only — an
 	 * override implies we are already replaying).  EXPLICIT ⇒ pin the effective
 	 * list; DELEGATED ⇒ record the detection params (the list is dropped, so
 	 * replay re-detects against amended upstream pixels). */

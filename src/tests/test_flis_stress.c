@@ -11,7 +11,7 @@
  */
 
 /*
- * test_flis_stress — §6.4 stress tests.
+ * test_flis_stress — stress tests.
  *
  * Unit-test-scale stress: many small layers + every blend mode + every
  * group configuration.  We don't measure wall-time here (the stress

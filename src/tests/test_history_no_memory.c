@@ -165,7 +165,7 @@ Test(history_no_memory, merge_with_a_layer_mask_undone) {
 Test(history_no_memory, mask_command) { all_or_nothing("load a.fit; flis_promote -name=A; mask_from_lum", "mask_blur -r=1.5", NULL); }
 Test(history_no_memory, mask_command_16_bits) { all_or_nothing("load a.fit; flis_promote -name=A; mask_from_lum -bitdepth=16", "mask_blur -r=1.5", NULL); }
 
-/* K5 (batch 21).  An edit of the history has the right result or is refused, says so, and nothing has changed, whatever it was
+/* An edit of the history has the right result or is refused, says so, and nothing has changed, whatever it was
  * that could not get its memory: the values that a step works out from the image, its result, or a layer or mask that was made
  * from the image.  A result that is not there must not be taken for one */
 static void edit_without_memory(const char *before, const char *edit) {
@@ -371,7 +371,7 @@ Test(history_no_memory, replays) {
 	grows("flis_replay_check", 28.);
 }
 
-/* ---- written after the fixes of batch 21 --------------------------------- */
+/* ---- written after the fixes --------------------------------- */
 
 /* The same for typed commands, and for edits that reach other layers in more than one way */
 static void without_memory(const char *before, const char *what, const char *op) {

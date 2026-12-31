@@ -22,7 +22,7 @@
 
 /**
  * \file nde_composite.h
- * \brief The composite node: N inputs blended into one (design note §3, §9.0).
+ * \brief The composite node: N inputs blended into one.
  *
  * Merge-down and flatten are the same computation — the compositor — differing
  * in how many inputs they consume and in one contract detail (below).  This
@@ -189,7 +189,7 @@ nde_composite_state *nde_composite_state_parse(const char *params);
  * want to reconsider: "that layer was merged in at 50%, make it 70%".
  *
  * What it refuses is everything else.  Changing which items the node consumes
- * would be rewiring the graph, which no edit does (design note §5.4); changing
+ * would be rewiring the graph, which no edit does; changing
  * the canvas, the input count, or the raw-first contract would describe an
  * operation that never happened.
  */

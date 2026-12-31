@@ -19,7 +19,7 @@
  */
 
 /*
- * test_nde_history — NDE provenance core (phase 1, sketch §18):
+ * test_nde_history — NDE provenance core:
  *   - by-id registry lookups over the op_descriptor list
  *   - key=value codec escaping round-trips
  *   - append / live_count / on_undo / on_redo / truncate-on-append semantics
@@ -451,7 +451,7 @@ Test(nde_history, capture_from_descriptor) {
 	g_ptr_array_unref(snap);
 }
 
-/* ---------------- P3.A: amend / delete ---------------- */
+/* ---------------- Amend / delete ---------------- */
 
 static gint64 append_tier_a(const char *op_id, const char *params) {
 	nde_record *rec = nde_record_new();
@@ -566,7 +566,7 @@ Test(nde_history, delete_removes_live_records) {
 	g_ptr_array_unref(all);
 }
 
-/* ---------------- graph step 2: edit-at insertion point ---------------- */
+/* ---------------- edit-at insertion point ---------------- */
 
 /* Append a Tier-A record with an explicit scope/target, so the qualification
  * rules can be exercised without a document. */
@@ -833,7 +833,7 @@ Test(nde_history, truncate_dead_drops_the_undone_tail) {
 	g_ptr_array_unref(all);
 }
 
-/* ---------------- graph step 4: input pins ---------------- */
+/* ---------------- input pins ---------------- */
 
 Test(nde_history, input_pins_add_lookup_and_replace) {
 	nde_record *rec = nde_record_new();

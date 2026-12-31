@@ -198,7 +198,7 @@ static gpointer nde_edit_worker(gpointer p) {
 	return GINT_TO_POINTER(ok ? 0 : 1);
 }
 
-/* flis_replay_check worker (P2.D, conductor-hosted since nde-phase5): builds
+/* flis_replay_check worker (on the conductor thread): builds
  * and replays the chain, logging validation reasons or the deviation report.
  * Runs under SLOT_REPLAY so Tier-C script re-runs behave exactly as they do
  * in the edit paths (capture/undo suppressed, script commands admitted).
@@ -443,7 +443,7 @@ gboolean nde_reorder_start(gint64 record_id, gint64 anchor_id, gboolean after) {
 }
 
 /* ======================================================================= */
-/* Amend preview (convergence C4)                                          */
+/* Amend preview                                                           */
 /* ======================================================================= */
 
 /* Single instance.  While `installed`, the record's target fits holds the
@@ -979,7 +979,7 @@ static gboolean apv_begin_execute(gint64 record_id, gboolean insert, gchar **err
 		/* The undo stack describes the true lineage, which is about to leave
 		 * the screen; Ctrl-Z against the pre-K state would restore pixels
 		 * nothing in the log describes.  (Every other history edit flushes
-		 * undo too — sketch §7, there is no meta-undo.) */
+		 * undo too, there is no meta-undo.) */
 		undo_flush();
 	}
 	GArray *props = insert ? properties_of_layers() : NULL;
@@ -1070,7 +1070,7 @@ gboolean nde_amend_preview_end_execute(gboolean apply, const gchar *new_params, 
 }
 
 /* ======================================================================= */
-/* Region-scoped tail replay (roi-nde-plan.md phase 9)                     */
+/* Region-scoped tail replay                                               */
 /* ======================================================================= */
 
 /* Taken once per preview run.  The halo the crop is grown by and the records
@@ -1110,7 +1110,7 @@ static gchar *region_tail_member_reason(const nde_record *rec, guint8 flags,
 	 * tail would keep one, silently — so the tail would be replaying a
 	 * different computation than the full chain does.  The honest version
 	 * carries all N region states forward, which is only worth building
-	 * against a real multi-output operation (nde-simplify-plan S5.10). */
+	 * against a real multi-output operation. */
 	if (nde_record_output_count(rec) > 1)
 		return g_strdup_printf(_("\"%s\" produces more than one image"), name);
 	if (!op || !op->deserialize)
@@ -1180,7 +1180,7 @@ static nde_region_tail *region_tail_plan(const op_descriptor *editing,
 		 *
 		 * The composite could not be replayed on a rectangle anyway: it reads
 		 * its other inputs at full size.  Making it able to is exactly the
-		 * windowed composite (roi-nde-plan.md phase 9 items 3 and 5), which is
+		 * windowed composite, which is
 		 * why that is where this belongs and not in a coordinate patch. */
 		if (why)
 			*why = g_strdup(_("this image was merged into another, so only the "
@@ -1408,7 +1408,7 @@ gboolean nde_region_tail_apply(nde_region_tail *plan, fits *region,
 }
 
 /* ======================================================================= */
-/* Edit at / insert before K (graph step 2)                                */
+/* Edit at / insert before K                                               */
 /* ======================================================================= */
 
 /* Same install as the amend preview, but the exit verb differs: instead of

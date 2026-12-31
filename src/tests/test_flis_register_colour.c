@@ -11,8 +11,7 @@
  */
 
 /*
- * test_flis_register_colour — registering documents that have colour layers
- * (LAY-29, LAY-05).
+ * test_flis_register_colour — registering documents that have colour layers.
  *
  * Source of the expectations: the help of flis_register_layers, "Registers
  * every layer in the loaded FLIS against a chosen reference layer, resampling

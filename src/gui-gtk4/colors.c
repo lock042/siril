@@ -50,7 +50,7 @@
 #include "io/sequence.h"
 #include "io/single_image.h"
 
-/* Amend mode (convergence C5b): the CCM dialog edits a color.ccm history
+/* Amend mode: the CCM dialog edits a color.ccm history
  * record.  gfit holds the pre-record state installed by
  * nde_amend_preview_start.  CCM has no preview machinery (dialogs.c
  * has_preview=FALSE), so there is no backup to arm or clear: the display shows

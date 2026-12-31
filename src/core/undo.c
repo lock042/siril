@@ -96,7 +96,7 @@ static int undo_build_mask_swapfile(fits *fit) {
 }
 
 /* =====================================================================
- * FLIS swap-file builders — filename-mode (stage 1.4)
+ * FLIS swap-file builders — filename-mode
  * =====================================================================
  *
  * Filename-mode is required by multi-layer FLIS undo because keeping N
@@ -843,7 +843,7 @@ gboolean undo_storage_refused(const char *what) {
 /* Restore the entry's main pixels into @fit via the snapshot store
  * (realloc + pdata rewiring + stats invalidation), then re-apply the
  * metadata the entry carries itself (WCS, focal length) — historic_struct
- * remains the authority for those, exactly as before C2. */
+ * remains the authority for those. */
 static int undo_get_data(fits *fit, historic *hist) {
 	const int failed = hist->snap ? nde_snap_read_into(hist->snap, fit) : 1;
 	if (failed)
@@ -1705,8 +1705,8 @@ void undo_tag_top_nde_record(gint64 record_id) {
 		return;
 	historic *h = com.uniq->undo_stack->data;
 	h->nde_record_id = record_id;
-	/* Convergence C2: the entry's pixel snapshot IS the state just before
-	 * the record — index it so cached-restart resolution (C3) can find it.
+	/* The entry's pixel snapshot IS the state just before
+	 * the record — index it so cached-restart resolution can find it.
 	 * The item id convention matches the chain's (-1 = plain image, which
 	 * is what FLIS_UNDO_LAYER_NONE happens to be). */
 	if (h->snap)
@@ -2057,7 +2057,7 @@ int undo_display_data(int dir) {
 				return 1;
 			}
 			/* the counterpart inherits the provenance coupling so a later
-			 * redo makes the records live again (nde sketch §13.3) */
+			 * redo makes the records live again */
 			historic *cp = com.uniq->redo_stack->data;
 			inherit_operation(cp, top);
 			if (!store_copy_masks(cp, top)) {
@@ -2314,13 +2314,13 @@ int undo_flush() {
 
 
 /* =====================================================================
- * FLIS undo API — public save functions (stage 1.4)
+ * FLIS undo API — public save functions
  * =====================================================================
  *
  * All of these:
  *   • short-circuit (return 0) when com.script is set — headless runs save
- *     no undo state per the §C.1a principle.  This is in addition to the
- *     gating in generic_layer_worker (§1.5); duplicated here so callers
+ *     no undo state.  This is in addition to the
+ *     gating in generic_layer_worker; duplicated here so callers
  *     outside the worker framework (e.g. opacity drag-end) are also safe.
  *   • short-circuit (return 1) when no single image is loaded.
  *   • discard the redo stack (new operation invalidates the redo branch).

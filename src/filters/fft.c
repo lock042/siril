@@ -37,7 +37,7 @@
 #include "io/image_format_fits.h"
 
 /* Op descriptor — single source of truth for this operation (op_descriptor.h) */
-/* PERMANENT Tier B (maintainer verdict, NDE phase 4.5): filters.fft keeps NO
+/* PERMANENT Tier B (maintainer verdict): filters.fft keeps NO
  * serializer BY DESIGN.  Its forward/inverse transform operates on a tmpdir
  * multi-file lifecycle (separate modulus/phase files the user manages between
  * an fftd and a later ffti), which a params blob cannot capture; checkpoints

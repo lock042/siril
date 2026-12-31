@@ -12,7 +12,7 @@
 
 /*
  * flis_gpu_compose.h — per-layer per-tile GdkTexture cache + GSK
- * push_blend composition path (stages 3.2 + 3.3).
+ * push_blend composition path.
  *
  * For FLIS files whose layer stack can be expressed in GSK
  * primitives (translatable blend modes, base-layer covers canvas),
@@ -42,7 +42,7 @@
 
 /* Returns TRUE if every layer in @layers can be rendered via the
  * GPU compose path.  When this returns FALSE the caller must fall
- * back to the §3.1 CPU composite.  Reasons to fall back:
+ * back to the CPU composite.  Reasons to fall back:
  *   • Any layer uses FLIS_BLEND_CHROMA (LRGB — no GSK equivalent)
  *   • The base layer is sparse, or in a non-PASS_THROUGH group
  *   • A group's blend mode has no GSK equivalent

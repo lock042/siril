@@ -31,7 +31,7 @@
  * the history — it just stops projecting the graph onto a single list.
  *
  * Why it exists as a separate, GUI-free module: the graph view is the core
- * History UI (design note §9.1), and the part worth testing is the shape,
+ * History UI, and the part worth testing is the shape,
  * not the widgets.  A node's records stay in log order, because ORDER IS
  * MEANING inside a node: position, not id, is what the user reorders.
  *
@@ -195,7 +195,7 @@ GPtrArray *nde_graph_consumers_of(const nde_graph *g, gint item_id);
 
 /**
  * TRUE for an edge that runs against the levels — the destination sits at or
- * before the source.  These are the cycle at item granularity (§9.1.1): real,
+ * before the source.  These are the cycle at item granularity: real,
  * drawable, and deliberately given no vote on where anything sits.
  */
 gboolean nde_graph_edge_is_feedback(const nde_graph *g, const nde_graph_edge *e);

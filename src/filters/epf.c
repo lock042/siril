@@ -29,7 +29,7 @@
 #include "io/image_format_fits.h"
 #include "opencv/opencv.h"
 
-/* NDE serializers (phase 4.5 Convention 1 — file operands).
+/* NDE serializers (file operands).
  *
  * The bilateral filter and self-guided filter take no external file: bilateral
  * (guidefit == NULL) serializes plain POD; the self-guided filter emits the
@@ -71,7 +71,7 @@ static gpointer epf_deserialize(const gchar *blob, int version) {
 	                   nde_kv_get_int(kv, "filter", &filter));
 	const char *guide = nde_kv_get_str(kv, "guide");
 	/* A guided record must carry a guide token (self/file); a file guide must
-	 * carry a path.  A record without these (pre-phase-4.5 guided capture) is
+	 * carry a path.  A record without these (older guided capture) is
 	 * not replayable. */
 	if (filter == EP_GUIDED) {
 		NDE_KV_REQUIRE(kv, guide);

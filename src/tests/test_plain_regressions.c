@@ -108,7 +108,7 @@ static fits *read_image(const char *name) {
 	return f;
 }
 
-/* ---- values in quotes (PLN-3) -------------------------------------------- */
+/* ---- values in quotes -------------------------------------------- */
 
 static double slope(int c, int x, int y) { return (3000 + 40 * x + 7 * y + c) / 65535.; }
 
@@ -144,7 +144,7 @@ static void settings_are_imported(const char *file) {
 Test(plain_regressions, import_of_a_quoted_file) { settings_are_imported("\"my.ini\""); }
 Test(plain_regressions, import_of_a_file) { settings_are_imported("my.ini"); }
 
-/* ---- split -lab (PLN-4) -------------------------------------------------- */
+/* ---- split -lab -------------------------------------------------- */
 
 static double colour(int c, int x, int y) { return .35 + .4 * x / W + (c == 0 ? .1 : c == 1 ? -.05 : .02) * sin(y / 3.); }
 
@@ -207,7 +207,7 @@ static void lab_of_the_profile(data_type type) {
 Test(plain_regressions, lab_of_the_profile_16_bits) { lab_of_the_profile(DATA_USHORT); }
 Test(plain_regressions, lab_of_the_profile_32_bits) { lab_of_the_profile(DATA_FLOAT); }
 
-/* ---- JPEG XL (PLN-5) ----------------------------------------------------- */
+/* ---- JPEG XL ----------------------------------------------------- */
 
 #ifdef HAVE_LIBJXL
 /* Files made with libjxl alone, 24x16 pixels, 8 bits.  Grey: a profile with

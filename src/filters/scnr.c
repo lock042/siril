@@ -28,7 +28,7 @@
 #include "core/siril_log.h"
 #include "filters/scnr.h"
 
-/* NDE serializers (flis-nde-sketch.md §11-§12).  scnr_process reads type,
+/* NDE serializers.  scnr_process reads type,
  * amount, preserve — all serialized.  verbose/applying are preview/runtime
  * context and are skipped. */
 static gchar *scnr_serialize(gconstpointer user) {

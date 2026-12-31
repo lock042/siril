@@ -776,7 +776,7 @@ static void run_case(const edit_case *c) {
 #define STRICT_STARS "setfindstar -sigma=20 -roundness=0.9 -minbeta=5 -moffat"
 #define BARRIER "wavelet 3 1", "wrecons 1.2 1 1"		/* cannot be repeated: "permanently" Tier B, NDE.rst */
 
-/* ---- RPL-9: a geometry step before one that moves the layers with the canvas */
+/* ---- a geometry step before one that moves the layers with the canvas */
 /* The help of the canvas commands: "every layer's centre is rotated around the
  * old canvas centre", "every layer's vertical position is reflected across the
  * canvas centre".  Where the layer lands depends on its size at that moment, so
@@ -889,9 +889,9 @@ CASE(nde_edits_canvas, control_a_crop_after_it,
 	.want = LIST(PLACED, "GEOMETRY", "crop 10 5 91 72"),
 	.geometries = CANVAS_STEPS, .flags = ON_LAYERS)
 
-/* ---- RPL-10: the registration of the layers is deleted ------------------ */
+/* ---- the registration of the layers is deleted ------------------ */
 /* Without the registration the layers are where they were before it, and the
- * canvas has the size it had.  Mono, as in the registration tests of batch 3. */
+ * canvas has the size it had.  Mono, as in the registration tests. */
 SUITE(nde_edits_registration);
 
 #define REG(how) "flis_register_layers -method=" how
@@ -946,7 +946,7 @@ CASE(nde_edits_registration, control_delete_the_step_before_it,
 	.edits = LIST("delete arith.fmul 1"),
 	.want = LIST(REG("global -ref=A"), "fmul 0.8"), .flags = ON_MONO_LAYERS)
 
-/* ---- RPL-11, RPL-22: the header ----------------------------------------- */
+/* ---- the header ----------------------------------------- */
 SUITE(nde_edits_header);
 
 #define WITH_HEADER (HEADER | FEW)
@@ -1005,8 +1005,8 @@ CASE(nde_edits_header, delete_a_binning_and_the_pixel_size,
 	.edits = LIST("delete geometry.binning 1"),
 	.want = LIST("fmul 0.9", "fmul 0.8"), .flags = WITH_HEADER)
 
-/* From here on without focal length and pixel size, so that RPL-11 does not
- * hide what the other keywords say: RPL-22, ROWORDER; and those of a geometry step. */
+/* From here on without focal length and pixel size, so that they do not
+ * hide what the other keywords say; and those of a geometry step. */
 #define REST_OF_HEADER (WITH_HEADER | NO_OPTICS)
 #define DELETE_GEOMETRY(name, op, command, order) \
 	CASE(nde_edits_header, name, \
@@ -1070,7 +1070,7 @@ Test(nde_edits_header, control_without_an_edit) {
 	}
 }
 
-/* ---- RPL-13: a step of the mask is deleted ------------------------------ */
+/* ---- a step of the mask is deleted ------------------------------ */
 SUITE(nde_edits_mask_deleted);
 
 #define LAST_MASK_STEP(name, op, command) \
@@ -1134,7 +1134,7 @@ CASE(nde_edits_mask_deleted, control_amended_instead,
 	.edits = LIST("amend mask.blur 1 radius=5"),
 	.want = LIST(MASK, "mask_blur -r=5", "fmul 2 -mask"), .flags = FEW)
 
-/* ---- RPL-14: what depends on the edited step is behind a barrier -------- */
+/* ---- what depends on the edited step is behind a barrier -------- */
 /* NDE.rst, "Barriers": "replay begins there instead of the baseline, so
  * everything after it stays editable". */
 SUITE(nde_edits_barrier);
@@ -1197,7 +1197,7 @@ CASE(nde_edits_barrier, control_a_step_before_it_is_refused,
 	.edits = LIST("amend arith.fmul 1 coeff=0.5"),
 	.want = LIST("fmul 0.5", BARRIER, "fmul 0.8"), .flags = FEW | REFUSAL_OK)
 
-/* ---- RPL-15: the mask comes from a file --------------------------------- */
+/* ---- the mask comes from a file --------------------------------- */
 SUITE(nde_edits_mask_file);
 
 #define FROM_FILE LIST("mask_from_channel -channel=0 -filename=m.fit", "mask_from_lum -filename=m.fit", "mask_from_lum -filename=m.fit -bitdepth=32")
@@ -1251,7 +1251,7 @@ CASE(nde_edits_mask_file, control_a_mask_of_the_image,
 	.edits = LIST("amend mask.blur 1 radius=6"),
 	.want = LIST("fmul 0.9", MASK, "mask_blur -r=6", "fmul 2 -mask"), .flags = FEW)
 
-/* ---- RPL-16: the size changes before the mask is made ------------------- */
+/* ---- the size changes before the mask is made ------------------- */
 /* The mask is made from the image by a recorded step: from scratch it has the
  * new size, and nothing prevents that.  Not REFUSAL_OK for this reason. */
 SUITE(nde_edits_size_before_mask);
@@ -1342,7 +1342,7 @@ CASE(nde_edits_size_before_mask, control_a_crop_without_a_mask,
 	.edits = LIST("delete geometry.crop 1"),
 	.want = LIST("fmul 0.9", "fmul 2"), .flags = FEW)
 
-/* ---- RPL-17: the settings of the star finder ---------------------------- */
+/* ---- the settings of the star finder ---------------------------- */
 /* NDE.rst, Serializer conventions, 2: "DELEGATED pins the finder parameters so
  * replay re-detects".  A step that finds stars is repeated with the settings it
  * ran with, whatever they are now; they are part of .steps where they are not
@@ -1395,7 +1395,7 @@ Test(nde_edits_star_settings, the_settings_of_the_user_are_kept) {
 	cr_assert(!memcmp(&before, &com.pref.starfinder_conf, sizeof before), "the settings of the star finder were changed");
 }
 
-/* ---- RPL-20: a step gives the same when it is repeated ------------------ */
+/* ---- a step gives the same when it is repeated ------------------ */
 /* NDE.rst, Serializer conventions: "replay must be deterministic"; "with
  * unchanged input, replay must give exactly the original result". */
 SUITE(nde_edits_repeatable);
@@ -1428,7 +1428,7 @@ CASE(nde_edits_repeatable, control_others_with_other_threads,
 	.edits = LIST("also setcpu 3", THERE_AND_BACK),
 	.geometries = LIST("gauss 1.5", "clahe 2 8", "fmedian 5 0.8", "epf -d=3"), .flags = FEW | BACK)
 
-/* ---- RPL-21: files of a step, the document opened from another folder --- */
+/* ---- files of a step, the document opened from another folder --- */
 /* NDE.rst, Serializer conventions, 1: the file is pinned by its path, size and
  * checksum.  It is where it was and has not changed: the working folder of
  * Siril is no part of that. */
@@ -1465,9 +1465,9 @@ CASE(nde_edits_operands, control_the_file_is_gone,
 	.want = LIST("fmul 0.7", "GEOMETRY", "fmul 0.8"),
 	.geometries = LIST("iadd op.fit", "fdiv op.fit 0.5"), .flags = FEW | ONLY_32 | FILES | REFUSAL_OK)
 
-/* ---- RPL-25: automatic stretches after an edit -------------------------- */
+/* ---- automatic stretches after an edit -------------------------- */
 /* Decided: unlinked and linked auto-stretch both recalculate, as the white
- * balance does (ROADMAP.md, RPL-25; NDE.rst, Serializer conventions, 3: "when
+ * balance does (NDE.rst, Serializer conventions, 3: "when
  * an earlier step changes, the factors must be worked out again"). */
 SUITE(nde_edits_autostretch);
 
@@ -1515,7 +1515,7 @@ CASE(nde_edits_autostretch, control_typed_values,
 	.want = LIST("asinh 20", "GEOMETRY", "fmul 0.8"),
 	.geometries = LIST("mtf 0.05 0.3 1", "ght -D=2 -B=1 -SP=0.1", "linstretch -BP=0.02"), .flags = FEW)
 
-/* ---- RPL-18: parameters out of range ------------------------------------ */
+/* ---- parameters out of range ------------------------------------ */
 /* Source: the commands.  A value that the command of the operation refuses is
  * no value for the history either; the test checks that the command does refuse
  * it.  With NULL the command takes the value, or crashes with it (gauss nan),
@@ -1633,7 +1633,7 @@ CASE(nde_edits_range, control_blur, .steps = LIST("gauss 1.5"), .edits = LIST("c
 CASE(nde_edits_range, control_blur_strongly, .steps = LIST("gauss 1.5"), .edits = LIST("change filters.gauss 1 sigma=25"), .want = LIST("gauss 25"), .flags = FEW)
 CASE(nde_edits_range, control_asinh, .steps = LIST("asinh 5"), .edits = LIST("change stretch.asinh 1 beta=2000"), .want = LIST("asinh 2000"), .flags = FEW)
 
-/* ---- RPL-19: the listing of the history is complete --------------------- */
+/* ---- the listing of the history is complete --------------------- */
 /* Help of flis_history: it "prints ... parameters"; help of flis_amend: "the
  * full replacement parameter blob in the same form that flis_history prints". */
 SUITE(nde_edits_listing);
@@ -1674,7 +1674,7 @@ static void complete_listing(const char *command) {
 Test(nde_edits_listing, text) { complete_listing("flis_history"); }
 Test(nde_edits_listing, csv) { complete_listing("flis_history -format=csv"); }
 
-/* ---- RPL-24: the reason that is given ----------------------------------- */
+/* ---- the reason that is given ----------------------------------- */
 SUITE(nde_edits_reasons);
 
 /* Runs one edit that is refused, or gives the wanted image; returns what was said */

@@ -11,7 +11,6 @@
 
 /*
  * test_operation_target — another layer is asked for while an operation runs
- * (findings A1, A3, A4, A6, A7b, A9, A10 of the final audit).
  *
  * Where the expectations come from:
  *  - Maintainer, 2026-12-30: selecting another layer is refused during every
@@ -344,7 +343,7 @@ static void waiting_command(gboolean other_layer) {
 Test(operation_target, a_waiting_command_of_another_script) { waiting_command(TRUE); }
 Test(operation_target, control_a_waiting_command_and_the_same_layer) { waiting_command(FALSE); }
 
-/* ---- the editor of a history step (finding A6 of the second audit) */
+/* ---- the editor of a history step */
 
 static gint editor_open;
 static gboolean dialog_open(void) { return editor_open; }

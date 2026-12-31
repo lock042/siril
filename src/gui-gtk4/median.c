@@ -43,7 +43,7 @@
 static GtkWidget *median_roi_preview_btn = NULL;
 static GtkWidget *median_amend_note = NULL;
 
-/* Amend mode (convergence C5): the dialog edits an existing history record.
+/* Amend mode: the dialog edits an existing history record.
  * gfit holds the pre-record state installed by nde_amend_preview_start; Apply/
  * Cancel route through nde_amend_preview_end instead of a worker run + undo
  * save. */

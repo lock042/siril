@@ -62,17 +62,17 @@ static void cascade_joint_targets(GArray *targets);
 static void cascade_joint_targets(GArray *targets);
 
 /* ======================================================================= */
-/* Amend-and-replay commit machinery (phase 3, P3.B)                       */
+/* Amend-and-replay commit machinery                                       */
 /* ======================================================================= */
 
-/* Convergence C3: find the LATEST usable cached restart for an edit of
+/* Find the LATEST usable cached restart for an edit of
  * record @edit_id on the (trial) @chain, at-or-before the edit boundary.
  * Candidate states for restarting at member index j (state embodying
  * members [0..j-1]) are PRE(boundary id) and POST(members[j-1].id); for a
  * DELETE, PRE-states of members positioned after the deleted record embody
  * the deleted op and are invalid — bounding the j==e candidate by @edit_id
  * itself (its own PRE) covers both edit kinds.  Falls back to the chain's
- * phase-4 restart (barrier checkpoint or baseline) at tail_start.
+ * restart (barrier checkpoint or baseline) at tail_start.
  * Returns the restart state (caller owns) and *start_idx, or NULL+@err. */
 nde_state *nde_edit_restart_state(const nde_chain *chain, guint e,
                                   gint64 boundary_pre_id,
@@ -110,7 +110,7 @@ nde_state *nde_edit_restart_state(const nde_chain *chain, guint e,
 			return state;
 		}
 	}
-	/* Fall back to the phase-4 restart point. */
+	/* Fall back to the restart point. */
 	nde_state *start = nde_replay_chain_restart_state(chain, err);
 	if (!start && *err)
 		return NULL;
@@ -118,7 +118,7 @@ nde_state *nde_edit_restart_state(const nde_chain *chain, guint e,
 	return start;
 }
 
-/* ---- reverse invalidation (graph step 6) --------------------------------
+/* ---- reverse invalidation --------------------------------
  * An input pin points one way, from consumer to source, because that is the
  * direction provenance is captured in.  Propagation runs the other way: when
  * a source changes, everything pinned to it is stale.  There is no reverse
@@ -239,7 +239,7 @@ static gboolean merges_item(const nde_record *rec, gint item_id) {
 }
 
 /* TRUE when @item_id names nothing in the document any more but IS still an
- * input to a composite — a RETAINED INPUT (design note §5.1).  Its records are
+ * input to a composite — a RETAINED INPUT.  Its records are
  * live and editable; what an edit to them recomputes is not its own value,
  * which has nowhere to go, but every composite downstream of it.
  *
@@ -1108,7 +1108,7 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 		return TRUE;
 	}
 
-	/* Position/freeze check on the CURRENT chain (phase-4 barrier model):
+	/* Position/freeze check on the CURRENT chain (barrier model):
 	 * edits are permitted only in the editable tail — records strictly
 	 * after the last freeze cause — plus the delete of the last barrier
 	 * itself.  Everything earlier is hard-frozen: recomputing it would
@@ -1393,7 +1393,7 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 	 * The smallest id among every member at-or-after the boundary, and the
 	 * edited record itself (for a delete it is no longer a member). */
 	const gint64 inval_floor = nde_chain_invalidation_floor(chain, boundary, record_id);
-	/* Convergence C3 invalidation, BEFORE replay: pool states at-or-after
+	/* Invalidation, BEFORE replay: pool states at-or-after
 	 * the edit describe the OLD chain and must not survive (they are never
 	 * consulted as restarts for THIS edit, but they would be stale for the
 	 * next one).  The replay below re-deposits fresh states as it goes.

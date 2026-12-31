@@ -45,7 +45,7 @@ static GtkSpinButton *cosme_sigma_cold = NULL, *cosme_sigma_hot = NULL;
 static GtkEntry *cosme_seq_entry = NULL;
 static GtkWidget *cosme_amend_note = NULL;
 
-/* Amend mode (convergence C5b): the dialog edits a filters.cosmetic history
+/* Amend mode: the dialog edits a filters.cosmetic history
  * record.  gfit holds the pre-record state installed by
  * nde_amend_preview_start.  Cosmetic has no preview machinery (dialogs.c
  * has_preview=FALSE), so there is no backup to arm or clear: the display shows

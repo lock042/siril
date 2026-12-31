@@ -98,7 +98,7 @@
 #include "opencv/opencv.h"
 
 /* =====================================================================
- * FLIS stack lock (M-F12).
+ * FLIS stack lock.
  *
  * Protects the STRUCTURE of com.uniq->layers / com.uniq->groups and the
  * lifetime of flis_layer_t payloads (fit pixel buffers, lmask) against
@@ -546,7 +546,7 @@ static gchar *build_metadata_string(const flis_layer_t *layer) {
                                layer->layer_tint.g,
                                layer->layer_tint.b);
 
-    /* §6.3 forward-compat: re-emit any keys we didn't recognise at
+    /* Re-emit any keys we didn't recognise at
      * load time, so future Siril versions' fields survive a round-
      * trip through this build. */
     if (layer->unknown_metadata && layer->unknown_metadata[0])
@@ -569,13 +569,13 @@ static void add_unknown_metadata(GString **unknown, const char *key, const char 
 
 /*
  * Parse a METADATA string into the relevant fields of a flis_layer_t.
- * Unknown entries are kept (per spec Section 8).
+ * Unknown entries are kept.
  */
 static void parse_metadata_string(const char *meta, flis_layer_t *layer) {
     if (!meta || meta[0] == '\0')
         return;
 
-    /* §6.3 forward-compat: collect any pair we don't recognise into
+    /* Collect any pair we don't recognise into
      * layer->unknown_metadata so it survives the next save unchanged. */
     GString *unknown = NULL;
 
@@ -624,7 +624,7 @@ static void parse_metadata_string(const char *meta, flis_layer_t *layer) {
 /*
  * Parse a group's METADATA string.  Recognised keys: COLLAPSED, CREATED,
  * MODIFIED.  Unknown keys are stashed in group->unknown_metadata for
- * lossless round-trip (§6.3).
+ * lossless round-trip.
  */
 static void parse_group_metadata_string(const char *meta, flis_group_t *group) {
     if (!meta || !meta[0]) return;
@@ -848,7 +848,7 @@ static int write_thumbnail_hdu(fitsfile *fptr, GSList *layers,
     fits_write_key(fptr, TSTRING,  "FLISVER", FLIS_VERSION_STRING, "FLIS version",                 &status);
     fits_write_key(fptr, TLOGICAL, "FLISICC", &(int){icc_present}, "ICC profile present",          &status);
     fits_write_key(fptr, TLOGICAL, "FLISTHMB",&(int){1},       "Primary HDU contains thumbnail",   &status);
-    /* §7: canvas size lives on com.uniq independently of any layer.  Earlier
+    /* Canvas size lives on com.uniq independently of any layer.  Earlier
      * builds wrote CANVASW/CANVASH, which the loader still accepts. */
     ival = (int)canvas_w;
     fits_write_key(fptr, TINT,     "FLISSIZX",&ival,           "Canvas width in pixels",           &status);
@@ -868,7 +868,7 @@ static int write_thumbnail_hdu(fitsfile *fptr, GSList *layers,
                        "Canvas background fill (R G B in [0,1])", &status);
     }
 
-    /* §6.2 capability flags — declare what features this writer supports
+    /* Capability flags — declare what features this writer supports
      * so older readers can decide whether they understand the file's
      * contents.  These are per-implementation capabilities; the file's
      * actual feature use is signalled separately (e.g. FLISICC above
@@ -887,11 +887,11 @@ static int write_thumbnail_hdu(fitsfile *fptr, GSList *layers,
     fits_write_key(fptr, TLOGICAL, "FLISGRP", &(int){1},        "Layer groups supported",         &status);
     fits_write_key(fptr, TLOGICAL, "FLISEFF", &(int){0},        "Effects metadata supported",     &status);
     /* FLISNDE signals that THIS file carries a FLIS_HIST provenance table
-     * (nde sketch §14.2) — a presence flag like FLISICC, not a capability. */
+     * — a presence flag like FLISICC, not a capability. */
     fits_write_key(fptr, TLOGICAL, "FLISNDE", &(int){nde_present}, "NDE history table present",   &status);
     /* FLISEXT: comma-separated list of optional FLIS extensions this
-     * writer understands.  SPARSE = layers may extend past the canvas
-     * (§6.2 sparse-layer correctness).  Future extensions append. */
+     * writer understands.  SPARSE = layers may extend past the canvas.
+     * Future extensions append. */
     fits_write_key(fptr, TSTRING,  "FLISEXT", "SPARSE",         "Optional extensions supported",  &status);
 
     if (status) {
@@ -1090,7 +1090,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
             int vis   = grp->visible ? 1 : 0;
             gchar *name = flis_name_shortened(grp->name ? grp->name : "Group", "");
             /* Build metadata string for group: COLLAPSED + timestamps +
-             * §6.3 forward-compat re-emit of unrecognised keys. */
+             * re-emit of unrecognised keys. */
             GString *gms = g_string_new(NULL);
             g_string_append_printf(gms, "COLLAPSED=%d;CREATED=%s;MODIFIED=%s",
                 grp->collapsed ? 1 : 0,
@@ -1155,7 +1155,7 @@ static int write_flis_meta_hdu(fitsfile *fptr, GSList *layers,
  * The flis_id and flis_type keywords are added after the pixel write.
  */
 /*
- * The external-edit check (nde sketch §14.4): a hash of a layer's pixels,
+ * The external-edit check: a hash of a layer's pixels,
  * computed at save and compared at load.  It only round-trips when the on-disk
  * representation is lossless, so there is none under tile compression.
  * PIXXH64 is fits_pixel_hash() as 16 hexadecimal digits.  The first builds with
@@ -1737,7 +1737,7 @@ restore:
 #define NO_PIXEL_HASH "0000000000000000"
 
 /*
- * External-edit check (nde sketch §14.4), for the layer that was just written.
+ * External-edit check, for the layer that was just written.
  * Skipped under tile compression: float quantisation is lossy, so the loaded
  * buffer would never hash-match and every file would present as stale.
  */
@@ -2355,7 +2355,7 @@ static gint layer_order_cmp(gconstpointer a, gconstpointer b) {
 }
 
 /* =====================================================================
- * FLIS_HIST — NDE provenance table (nde sketch §14)
+ * FLIS_HIST — NDE provenance table
  * ===================================================================== */
 
 /* Column count WRITTEN.  The table grows by appending, and the reader resolves
@@ -2531,12 +2531,12 @@ static int write_flis_hist_hdu(fitsfile *fptr, GPtrArray *records, gint64 next_i
 }
 
 /* ===================================================================== */
-/* NDE_BASE — baseline pixel checkpoints (nde phase 2, plan P2.C)         */
+/* NDE_BASE — baseline pixel checkpoints                                  */
 /*                                                                       */
 /* One image HDU per baseline, EXTNAME='NDE_BASE', FLIS_ID=<item_id>.    */
 /* Written after FLIS_HIST, only for item_ids that have live records.    */
-/* Persisted LOSSLESSLY regardless of the user's compression preference  */
-/* (decision 4): float baselines would poison every replay if quantised. */
+/* Persisted LOSSLESSLY regardless of the user's compression preference:  */
+/* float baselines would poison every replay if quantised.               */
 /* ===================================================================== */
 
 /* Switch @fptr to lossless GZIP tile compression with float quantisation
@@ -2748,7 +2748,7 @@ static int write_nde_base_hdus(fitsfile *fptr, GPtrArray *records) {
 }
 
 /* ===================================================================== */
-/* NDE_CKPT — barrier output checkpoints (nde phase 4, plan P4.3)         */
+/* NDE_CKPT — barrier output checkpoints                                  */
 /*                                                                       */
 /* One image HDU per LIVE barrier record that has an in-session output   */
 /* checkpoint, EXTNAME='NDE_CKPT', RECORD_ID=<record_id>, FLIS_ID=<item>.*/
@@ -2805,7 +2805,7 @@ static int write_nde_ckpt_hdu(fitsfile *fptr, const char *type, const nde_state 
  * versions also have the masks of steps here, see nde_masks_adopt_legacy.)
  * Shares NDE_BASE's lossless compression wrapper so checkpoints round-trip
  * bit-exactly whatever the user's compression pref; restored after.  Records
- * without a checkpoint (pre-phase-4, deleted, truncated) produce no HDU. */
+ * without a checkpoint (older, deleted, truncated) produce no HDU. */
 static int write_nde_ckpt_hdus(fitsfile *fptr, GPtrArray *records) {
     int failures = 0;
     gboolean wrote_any = FALSE;
@@ -3308,7 +3308,7 @@ static gboolean is_op_name(const gchar *name) {
  * Locate (by EXTNAME scan over @nhdus HDUs) and read the FLIS_HIST table.
  * Returns a fully-populated history (all records live) or NULL when the
  * table is absent or unreadable.  Unknown OP_IDs load fine — op identity is
- * just a string (§14.3).  Leaves the file positioned at an arbitrary HDU.
+ * just a string.  Leaves the file positioned at an arbitrary HDU.
  */
 static nde_history *read_flis_hist(fitsfile *fptr, int nhdus, const char *flis, struct flis_kept *kept) {
     int status = 0;
@@ -3742,14 +3742,14 @@ int save_flis(const gchar *filename) {
     GSList *sorted = g_slist_copy(com.uniq->layers);
     sorted = g_slist_sort(sorted, (GCompareFunc)layer_order_cmp);
 
-    /* NDE provenance (nde sketch §14): snapshot the live records up front —
+    /* NDE provenance: snapshot the live records up front —
      * FLISNDE on the primary HDU must reflect whether the table follows.
      * Only the live prefix is persisted, so the file's history always
      * matches its pixels. */
     gint64 nde_next_id = 1;
     GPtrArray *nde_records = nde_history_snapshot(&nde_next_id);
 
-    /* §7: canvas dimensions live on com.uniq, independent of any layer.
+    /* Canvas dimensions live on com.uniq, independent of any layer.
      * Fall back to base dims only if the canvas wasn't initialised (which
      * shouldn't happen for a loaded/promoted FLIS but is defensive). */
     flis_layer_t *base = (flis_layer_t *)sorted->data;
@@ -3949,11 +3949,11 @@ int save_flis(const gchar *filename) {
             siril_log_error(_("FLIS: failed to write the NDE history table\n"));
             saved_ok = 0;
         }
-        /* NDE baselines ride after FLIS_HIST (plan P2.C), one lossless image
+        /* NDE baselines ride after FLIS_HIST, one lossless image
          * HDU per item that has a live record and a captured baseline. */
         if (saved_ok && write_nde_base_hdus(fptr, nde_records))
             saved_ok = 0;
-        /* NDE output checkpoints ride after NDE_BASE (plan P4.3), one lossless
+        /* NDE output checkpoints ride after NDE_BASE, one lossless
          * image HDU per live barrier record that has an in-session checkpoint. */
         if (saved_ok && write_nde_ckpt_hdus(fptr, nde_records))
             saved_ok = 0;
@@ -4065,7 +4065,7 @@ static gboolean file_has_cards_of_flis(fitsfile *fptr) {
 
 /* Without a table of layers: whether the file is a damaged one with layers, which must
  * not be taken for its preview, or a plain image with the keywords of a FLIS that a
- * program kept (PLN-8).  Such an image has no other parts of a FLIS. */
+ * program kept.  Such an image has no other parts of a FLIS. */
 static gboolean has_parts_of_flis(fitsfile *fptr) {
     for (int h = 2; ; h++) {
         int status = 0;
@@ -4149,7 +4149,7 @@ int load_flis(const gchar *filename) {
     }
     status = 0;
 
-    /* §7: read canvas dimensions from FLISSIZX/Y.  Fall back to CANVASW/H
+    /* Read canvas dimensions from FLISSIZX/Y.  Fall back to CANVASW/H
      * for files written by earlier builds.  If neither is present,
      * default-fill from the base layer's dims after the layer loads
      * further down. */
@@ -4197,7 +4197,7 @@ int load_flis(const gchar *filename) {
     fits_read_key(fptr, TLOGICAL, "FLISICC", &icc_present, NULL, &status);
     status = 0;
 
-    /* NDE history presence flag (nde sketch §14.2); absent == false. */
+    /* NDE history presence flag; absent == false. */
     int nde_flag = 0;
     fits_read_key(fptr, TLOGICAL, "FLISNDE", &nde_flag, NULL, &status);
     status = 0;
@@ -4254,7 +4254,7 @@ int load_flis(const gchar *filename) {
         return 1;
     }
 
-    /* NDE provenance table (nde sketch §14.3): located by EXTNAME scan, like
+    /* NDE provenance table: located by EXTNAME scan, like
      * FLIS_META itself.  Unknown OP_IDs load fine; a declared-but-missing
      * table degrades to a warning and an empty history. */
     nde_history *nde_hist = read_flis_hist(fptr, nhdus, filename, kept);
@@ -4262,15 +4262,15 @@ int load_flis(const gchar *filename) {
         kept_note_lost(kept, _("the edit history"));
         siril_log_warning(_("FLIS: file declares an NDE history (FLISNDE) but no readable FLIS_HIST table was found\n"));
     }
-    /* NDE baselines (plan P2.C): read the NDE_BASE HDUs while the file is
+    /* NDE baselines: read the NDE_BASE HDUs while the file is
      * open, for item_ids that carry a live record.  Adopted into the
      * checkpoint store AFTER nde_history_attach() (attach purges the store).
-     * Pre-phase-2 files simply have no NDE_BASE HDUs → chains not replayable. */
+     * Older files simply have no NDE_BASE HDUs → chains not replayable. */
     pixel_readers readers = { { NULL } };
     GPtrArray *nde_baselines = read_nde_base_hdus(fptr, &readers, nhdus, nde_hist, kept);
-    /* NDE output checkpoints (plan P4.3): read the NDE_CKPT HDUs while the file
+    /* NDE output checkpoints: read the NDE_CKPT HDUs while the file
      * is open, for record_ids present in the loaded history.  Adopted into the
-     * store AFTER nde_history_attach() (attach purges the store).  Pre-phase-4
+     * store AFTER nde_history_attach() (attach purges the store).  Older
      * files simply have no NDE_CKPT HDUs → barriers stay full blockers. */
     GPtrArray *nde_ckpts = read_nde_ckpt_hdus(fptr, &readers, nhdus, nde_hist, kept);
     GPtrArray *nde_masks = nde_hist ? read_nde_mask_hdus(fptr, &readers, nhdus, kept) : NULL;
@@ -4330,7 +4330,7 @@ int load_flis(const gchar *filename) {
         grp->opacity    = row->opacity;
         grp->visible    = row->visible;
         grp->blend_mode = str_to_blend_mode(row->blend_mode);
-        /* §6.3: route through the shared parser so unrecognised keys
+        /* Route through the shared parser so unrecognised keys
          * are captured for re-emit on save. */
         parse_group_metadata_string(row->metadata, grp);
         groups = g_slist_append(groups, grp);
@@ -4375,7 +4375,7 @@ int load_flis(const gchar *filename) {
         g_hash_table_insert(id_map,
                             GINT_TO_POINTER(row->item_id), layer);
 
-        /* External-edit check (nde sketch §14.4) — only meaningful
+        /* External-edit check — only meaningful
          * when the file carries a history.  Absent hashes are legal
          * (compressed saves skip them); mixed presence or a mismatch marks
          * the history stale. */
@@ -4648,7 +4648,7 @@ int load_flis(const gchar *filename) {
     /* Set active layer to the base (index 0 = lowest layer_order after sort) */
     uniq_set_active_layer(com.uniq, 0);
 
-    /* §7: commit canvas dimensions and background to com.uniq.  If neither
+    /* Commit canvas dimensions and background to com.uniq.  If neither
      * FLISSIZX/Y nor CANVASW/H was found on disk (pre-canvas-stage file)
      * default-fill from the base layer's pixel dims, matching the
      * historical implicit canvas == base convention. */
@@ -4693,7 +4693,7 @@ int load_flis(const gchar *filename) {
         g_ptr_array_unref(nde_baselines);
     }
 
-    /* Adopt the persisted output checkpoints (plan P4.3) — also AFTER attach,
+    /* Adopt the persisted output checkpoints — also AFTER attach,
      * since attach purges the store.  Only checkpoints for record_ids present
      * in the loaded history were read (read_nde_ckpt_hdus). */
     if (nde_ckpts) {
@@ -5036,7 +5036,7 @@ gboolean flis_convert_layers_icc(GSList *layers, cmsHPROFILE old_profile, cmsHPR
  * @sel_x, @sel_y: top-left of the crop selection in canvas coordinates
  *                 (i.e. com.selection.x and com.selection.y before the crop)
  *
- * §7 canvas decoupling: every layer is equivalent — no special case for the
+ * Every layer is equivalent — no special case for the
  * base.  Cropping a layer leaves the data sitting at the selection top-left
  * in canvas coords; set position_x = sel_x, position_y = sel_y.  To shrink
  * the canvas to a region, use the separate flis_canvas_crop operation.
@@ -5078,7 +5078,7 @@ void flis_update_layer_offset_after_crop(gint sel_x, gint sel_y) {
  * @old_rx, @old_ry: layer dimensions before the resize
  * @new_rx, @new_ry: layer dimensions after the resize
  *
- * §7: the layer's pixel data changes size but its centre on the canvas
+ * The layer's pixel data changes size but its centre on the canvas
  * stays fixed.  position_x/y are adjusted by half the dimension delta so
  * the centre is preserved.  Use flis_canvas_resize for canvas-scoped
  * resizing.
@@ -5108,7 +5108,7 @@ void flis_update_layer_offset_after_resize(gint old_rx, gint old_ry,
  * @new_rx, @new_ry: layer dimensions after the rotation
  * @angle:           rotation angle in degrees (positive = CCW in Siril convention)
  *
- * §7: the layer's pixel data is rotated but its centre on the canvas stays
+ * The layer's pixel data is rotated but its centre on the canvas stays
  * fixed.  position_x/y are adjusted by half the dimension delta so the
  * centre is preserved.  @angle is unused for this per-layer helper (the
  * pixel transform itself has already happened); it is retained in the
@@ -5172,7 +5172,7 @@ void flis_update_all_layer_offsets_after_rotate(gint old_rx, gint old_ry,
                       angle, old_rx, old_ry, new_rx, new_ry);
 }
 
-/* §7: mirroring a layer about its own centre doesn't change the layer's
+/* Mirroring a layer about its own centre doesn't change the layer's
  * canvas position, since the centre is invariant under reflection.  These
  * helpers just invalidate the composite so the next redraw picks up the
  * new pixel data; use flis_canvas_mirrorx / _mirrory for canvas-scoped
@@ -5188,7 +5188,7 @@ void flis_update_layer_offset_after_mirrory(void) {
 }
 
 /* =====================================================================
- * §7 canvas-scoped operations.
+ * Canvas-scoped operations.
  *
  * Each updates com.uniq->canvas_w/h AND every layer's position_x/y
  * (layer pixel data is not touched).  Composite invalidated; layers
@@ -5216,7 +5216,7 @@ static void flis_placed_add(GString *placed, const flis_layer_t *lay) {
         g_string_append_printf(placed, "%s%d", placed->len ? "," : "", lay->item_id);
 }
 
-/* NDE provenance (sketch §13.2) of an operation on the canvas.  Takes @kv and
+/* NDE provenance of an operation on the canvas.  Takes @kv and
  * @placed. */
 static gint64 flis_canvas_record(const char *op_id, GString *kv, GString *placed,
                                  const char *summary) {
@@ -5873,7 +5873,7 @@ gboolean flis_canvas_to_pixel_index(gint cx, gint cy_disp, guint canvas_ry,
     (void)canvas_ry;  /* unused — kept for API stability */
     gint pos_x = 0, pos_y = 0;
 
-    /* §7: every layer (including the base) sits at its own position_x/y
+    /* Every layer (including the base) sits at its own position_x/y
      * on the canvas.  No special-case for the base layer. */
     if (is_current_image_flis() && com.uniq && com.uniq->layers) {
         flis_layer_t *active = flis_active_layer();
@@ -5972,7 +5972,7 @@ int flis_promote_from_gfit(const gchar *name) {
     com.uniq->layers = g_slist_prepend(NULL, base);
     uniq_set_active_layer(com.uniq, 0);
 
-    /* §7: canvas dimensions = the promoted fits's dims; bg = black.  Every
+    /* Canvas dimensions = the promoted fits's dims; bg = black.  Every
      * subsequent layer is positioned on this canvas. */
     com.uniq->canvas_w    = (guint)gfit->rx;
     com.uniq->canvas_h    = (guint)gfit->ry;
@@ -6394,7 +6394,7 @@ fits *flis_export_image_trial(void) {
         return gfit;
 
     /* A flattened COPY: the in-memory layer stack must survive.  Reader lock:
-     * this may run on a save worker thread (M-F12). */
+     * this may run on a save worker thread. */
     flis_stack_reader_lock();
     const flis_layer_t *plain = flis_compose_passthrough_layer(com.uniq->layers, NULL);
     cmsHPROFILE profile = current_icc_profile();
@@ -6589,7 +6589,7 @@ flis_layer_t *flis_layer_add(fits *fit, const gchar *name) {
 
 /* -----------------------------------------------------------------------
  * flis_addlayer_hook — shared by the panel's Add Layer toolbar handler
- * and the flis_addlayer command (§4.3 parity contract).  Reads the FITS
+ * and the flis_addlayer command.  Reads the FITS
  * file named in args->user, derives the layer name from the basename if
  * one wasn't supplied, transfers ownership to flis_layer_add.  Returns
  * 0 on success, non-zero on failure (file read / alloc / flis_layer_add).
@@ -6684,7 +6684,7 @@ int flis_addlayer_hook(struct generic_layer_args *args) {
      * layer after refresh, which is the natural UX. */
     args->invalidate_item_id = added->item_id;
 
-    /* NDE provenance (sketch §13.2): this backend funnel is reached only
+    /* NDE provenance: this backend funnel is reached only
      * from user intent — the panel Add-Layer handler and the flis_addlayer
      * command both route here; load and the flis_test_add_layer fixture use
      * the lower-level flis_layer_add primitive instead — so capture here.
@@ -6697,7 +6697,7 @@ int flis_addlayer_hook(struct generic_layer_args *args) {
     g_free(base);
     nde_capture_structural("layer.add", NDE_SCOPE_DOCUMENT, added->item_id,
                            nde_kv_end(kv), _("Add layer"));
-    /* NDE baseline (phase 2): a new layer's baseline is its pixels at add.  Without
+    /* NDE baseline: a new layer's baseline is its pixels at add.  Without
      * space, the first operation on the layer stores it, or is refused. */
     nde_stored stored = { 0 };
     nde_store_baseline(&stored, added->fit, added->item_id);
@@ -6838,7 +6838,7 @@ int flis_setmask_hook(struct generic_layer_args *args) {
 }
 
 /* -----------------------------------------------------------------------
- * flis_addgroup_hook / flis_setgroup_hook (§4.3 slice 3).  Shared by the
+ * flis_addgroup_hook / flis_setgroup_hook.  Shared by the
  * panel's Create Group / Move-to-group entries and the matching
  * flis_addgroup / flis_setgroup commands.  Both produce identical state
  * changes via the existing flis_group_add / flis_layer_set_group
@@ -6939,7 +6939,7 @@ int flis_setgroup_hook(struct generic_layer_args *args) {
 }
 
 /* -----------------------------------------------------------------------
- * flis_reorder_hook (§4.3 slice 4) — drag-to-reorder.  Moves the source
+ * flis_reorder_hook — drag-to-reorder.  Moves the source
  * layer to sit immediately above (or below) the target layer in the
  * stack.  Avoids layer_order collisions by sweeping the target slot
  * and bumping any layer already there one step up.  Re-sorts.
@@ -7009,7 +7009,7 @@ int flis_reorder_hook(struct generic_layer_args *args) {
     flis_resort_layers(active);
     flis_layer_touch_modified(src);
 
-    /* NDE provenance (sketch §13.2): the drag-to-reorder path is DISTINCT
+    /* NDE provenance: the drag-to-reorder path is DISTINCT
      * from flis_layer_move_up/_down (verified: it computes new_order
      * directly rather than calling those primitives), so it captures its own
      * layer.reorder record with the resulting order.  No undo entry is saved
@@ -7024,7 +7024,7 @@ int flis_reorder_hook(struct generic_layer_args *args) {
 }
 
 /* -----------------------------------------------------------------------
- * flis_setposition_hook (§4.3 slice 6) — set a layer's position_x/y for
+ * flis_setposition_hook — set a layer's position_x/y for
  * sparse-layer placement.  A locked layer stays where it is.
  * ----------------------------------------------------------------------- */
 
@@ -7058,7 +7058,7 @@ int flis_setposition_hook(struct generic_layer_args *args) {
     nde_kv_add_int(kv, "dy", a->y - lay->position_y);
     GString *placed = g_string_new(NULL);
     flis_placed_add(placed, lay);
-    /* §7 canvas decoupling: every layer (including the base) carries its
+    /* Every layer (including the base) carries its
      * own position on the canvas — no special-case for the base. */
     lay->position_x = a->x;
     lay->position_y = a->y;
@@ -7071,7 +7071,7 @@ int flis_setposition_hook(struct generic_layer_args *args) {
 }
 
 /* -----------------------------------------------------------------------
- * flis_exportlayer_hook (§4.3 slice 7) — write a layer's fits* to a
+ * flis_exportlayer_hook — write a layer's fits* to a
  * standalone FITS file via savefits.  No mutation of the FLIS state.
  * ----------------------------------------------------------------------- */
 
@@ -7626,7 +7626,7 @@ int flis_merge_down_layer(flis_layer_t *top) {
     gchar *top_name_copy = g_strdup(top->layer_name ? top->layer_name : "?");
     const char *bottom_name = bottom->layer_name ? bottom->layer_name : "?";
 
-    /* NDE composite node (design note §3): everything the merge consumes has
+    /* NDE composite node: everything the merge consumes has
      * to be recoverable afterwards, and this is the last moment at which it
      * all still exists — the state, the pins and a baseline per input.  See
      * nde_composite.h; the record itself is appended once the mutation is
@@ -7694,7 +7694,7 @@ int flis_merge_down_layer(flis_layer_t *top) {
     siril_log_message(_("FLIS: merged '%s' down into '%s'\n"),
                       top_name_copy, bottom_name);
 
-    /* NDE (sketch §13.2, design note §3): merge purges per-layer undo (records
+    /* NDE: merge purges per-layer undo (records
      * are KEPT — provenance).  No undo entry survives, so the record is
      * uncoupled.  The merge CONSUMES both inputs and produces a new item: the
      * result is not the bottom layer with more steps on it, it is a new thing
@@ -7820,7 +7820,7 @@ int flis_flatten_all(void) {
     siril_log_message(_("FLIS: image flattened to single layer '%s'\n"),
                       base->layer_name ? base->layer_name : "?");
 
-    /* NDE (sketch §13.2, design note §3): flatten purges all per-layer undo
+    /* NDE: flatten purges all per-layer undo
      * (records are KEPT — provenance), so the record is uncoupled.  As with
      * merge down, every layer is CONSUMED and the flattened result is a NEW
      * item — the base layer is among the inputs, not the survivor of them. */
@@ -8011,7 +8011,7 @@ flis_layer_t *flis_layer_duplicate(const flis_layer_t *src) {
     dup->created     = flis_now_iso8601();
     dup->modified    = g_strdup(dup->created);
 
-    /* §6.3: forward-compat metadata travels with the duplicate so a
+    /* Forward-compat metadata travels with the duplicate so a
      * future-Siril attribute on the source isn't dropped on a copy. */
     if (src->unknown_metadata)
         dup->unknown_metadata = g_strdup(src->unknown_metadata);
@@ -8099,7 +8099,7 @@ int flis_layer_move_up(flis_layer_t *layer) {
 
     flis_layer_touch_modified(layer);
 
-    /* NDE provenance (sketch §13.2): reachable only from user intent
+    /* NDE provenance: reachable only from user intent
      * (panel move-up, drag reorder uses flis_reorder_hook instead).  Couple
      * to the undo entry saved above so Ctrl-Z retires this record too. */
     GString *kv = nde_kv_start();
@@ -8167,7 +8167,7 @@ int flis_layer_move_down(flis_layer_t *layer) {
 
     flis_layer_touch_modified(layer);
 
-    /* NDE provenance (sketch §13.2): see flis_layer_move_up. */
+    /* NDE provenance: see flis_layer_move_up. */
     GString *kv = nde_kv_start();
     nde_kv_add_int(kv, "dir", -1);
     nde_capture_structural("layer.reorder", NDE_SCOPE_DOCUMENT,

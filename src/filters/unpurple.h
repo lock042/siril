@@ -33,7 +33,7 @@ struct unpurpleargs {
 	gboolean withstarmask;
 	gboolean verbose;
 	gboolean applying;
-	/* NDE Convention 2 provenance of the mask's star set (see synthstar.h).
+	/* NDE provenance of the mask's star set (see synthstar.h).
 	 * EXPLICIT (star_auto FALSE): stars_blob pins the consumed com.stars.
 	 * DELEGATED (star_auto TRUE): star_conf records the auto-detection params,
 	 * re-run at replay; stars_blob unused. */

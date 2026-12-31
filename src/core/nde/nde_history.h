@@ -31,7 +31,7 @@
  *
  * Threading: the canonical log is guarded by an internal GMutex that is a
  * strict LEAF in the lock order — no other lock is acquired and no blocking
- * call is made while it is held (see flis-nde-sketch.md §6a).  All public
+ * call is made while it is held.  All public
  * functions may be called from any thread.  Callers prepare strings BEFORE
  * calling so the critical sections stay a few pointer operations long.
  *
@@ -73,13 +73,13 @@ typedef enum {
 typedef enum {
 	NDE_TIER_A = 0,  /* replayable: op has serialize/deserialize */
 	NDE_TIER_B = 1,  /* opaque: recorded for provenance, not replayable */
-	NDE_TIER_C = 2,  /* replayable Python script (phase 5): re-run the script
+	NDE_TIER_C = 2,  /* replayable Python script: re-run the script
 	                  * with recorded args (params carry script/sha256/args).
 	                  * Always checkpointed — until the replay half lands it
 	                  * degrades safely to Tier-B-barrier semantics. */
 } nde_tier;
 
-/* An EDGE of a record (graph step 4).  A record has always named its one
+/* An EDGE of a record.  A record has always named its one
  * output — target_item_id — and nothing else; that implicit model says "this
  * record depends on the previous record of the same item, and on nothing
  * else", and every gap in the history is a case where that is false.  A pin
@@ -334,9 +334,9 @@ typedef struct nde_history {
 	GPtrArray *records;      /* of nde_record*, position == order */
 	guint      live_count;   /* records[0..live_count-1] reflect current pixels */
 	gint64     next_record_id;
-	gboolean   stale;        /* load-time pixel hash mismatch — see §14.4 */
+	gboolean   stale;        /* load-time pixel hash mismatch */
 
-	/* Edit-at insertion point (graph step 2).  While ins_before is non-zero
+	/* Edit-at insertion point.  While ins_before is non-zero
 	 * new qualifying records are INSERTED before that record instead of
 	 * appended; see nde_history_insert_point_set(). */
 	gint64     ins_before;    /* anchor record id; 0 = ordinary append mode */
@@ -364,7 +364,7 @@ void        nde_record_free(nde_record *rec);
 gint64 nde_history_append(nde_record *rec);
 
 /**
- * Undo/redo coherence (sketch §13.3): called by undo_display_data() after a
+ * Undo/redo coherence: called by undo_display_data() after a
  * successful restore of an undo entry tagged with @record_id.  on_undo moves
  * live_count back to just before that record; on_redo forward to include it.
  * Unknown ids are ignored with a debug log (the record may have been
@@ -451,9 +451,9 @@ gint nde_history_max_item_id(const nde_history *h);
 /** Free a detached history object (also used by free_image_data via attach(NULL)). */
 void nde_history_free(nde_history *h);
 
-/* ---- amend-and-replay log mutations (phase 3, nde-phase2-3-plan.md P3.A) --
+/* ---- amend-and-replay log mutations --
  * These are the LOG-side commits: the pixel side must already have been
- * replayed and swapped in successfully (nde_amend_execute / P3.B owns the
+ * replayed and swapped in successfully (nde_amend_execute() owns the
  * ordering).  Both operate on LIVE Tier-A records only.  Callers must own
  * the processing slot so capture/undo cannot interleave.                    */
 
@@ -487,7 +487,7 @@ gboolean nde_history_delete(gint64 record_id, gchar **err);
  */
 gboolean nde_history_reorder(gint64 record_id, gint64 before_id, gchar **err);
 
-/* ---- edit-at insertion point (graph step 2) -----------------------------
+/* ---- edit-at insertion point -----------------------------
  * "Edit at K" installs the state just before record K into the image and
  * lets the user run ordinary operations there.  The log side of that is an
  * armed insertion point: while it is armed nde_history_append() inserts
@@ -557,9 +557,7 @@ void     nde_history_set_stale(gboolean stale);
 gboolean nde_history_is_stale(void);
 
 /**
- * Schedule a panel refresh.  Phase-1 placeholder until the History panel
- * lands (work-order step 8): currently a no-op kept so capture sites are
- * already wired.
+ * Schedule a refresh of the History panel.
  */
 void nde_history_notify_panel(void);
 
@@ -587,8 +585,8 @@ guint nde_image_cards_count(void);
 /**
  * Build+append a structural (Tier A) record in one call and return the new
  * record id (0 = nothing recorded, e.g. no document loaded).  Structural ops
- * carry their params inline (a handful of ints, sketch §13.2) — no serializer
- * machinery; phase-2 replays them from op_id + params.  Takes ownership of
+ * carry their params inline (a handful of ints) — no serializer
+ * machinery; the replay applies them from op_id + params.  Takes ownership of
  * @params (may be NULL); @summary and @op_id are copied.  timestamp/impl are
  * filled here.  Callers MUST invoke this only AFTER the mutation succeeded,
  * never on a failure path (records must reflect real pixel/document changes).
@@ -659,20 +657,19 @@ gint64 nde_capture_structural_pinned(const char *op_id, gint scope,
 /**
  * Build+append an opaque (Tier B, params == NULL) record and return the new
  * record id.  For mutations recorded for provenance only, with no replayable
- * parameters (python pixel/mask writes — sketch §13.2).  @summary and @op_id
+ * parameters (python pixel/mask writes).  @summary and @op_id
  * are copied.  Same success-only capture discipline as nde_capture_structural.
  *
  * @post (may be NULL) is the POST-op image at capture: an opaque record is a
  * barrier, so when @post is non-NULL its pixels are stored as the record's
- * output checkpoint (the restart point that keeps the tail editable —
- * nde-phase4 P4.3).  Pass NULL when no post-op image is available.
+ * output checkpoint (the restart point that keeps the tail editable).  Pass NULL when no post-op image is available.
  */
 gint64 nde_capture_opaque(const char *op_id, gint scope,
                           gint target_item_id, const char *summary,
                           const fits *post);
 
 /**
- * Build+append a replayable-script (Tier C, phase 5) record and return the
+ * Build+append a replayable-script (Tier C) record and return the
  * new record id.  For a declaring Python script's committed effect: @params
  * is the kv blob carrying the script path, its sha256 and the recorded arg
  * values (ownership transferred, may be NULL — then it is a plain barrier).
@@ -698,8 +695,8 @@ gint64 nde_capture_script(const char *op_id, gint scope,
  *
  * @post (may be NULL) is the POST-op image at capture: when the resolved
  * record is a barrier (Tier B, or Tier A whose mask was not kept) and @post
- * is non-NULL, its pixels are stored as the record's output checkpoint
- * (nde-phase4 P4.3).  Non-barrier records ignore @post.
+ * is non-NULL, its pixels are stored as the record's output checkpoint.
+ * Non-barrier records ignore @post.
  *
  * @mask_aware says whether the caller's worker run blended through the
  * processing mask (args->mask_aware on the apply).  TRUE + a live active
@@ -839,7 +836,7 @@ gchar *nde_iso8601_now(void);
 /** Heap producing-implementation string, matching the FLISIMPL keyword. */
 gchar *nde_impl_string(void);
 
-/* ---- key=value params codec (sketch §12) -------------------------------- *
+/* ---- key=value params codec -------------------------------- *
  * Semicolon-delimited key=value pairs, same family as the layer METADATA
  * column.  Values are backslash-escaped for ';', '=', '\' and newline; keys
  * are restricted to [A-Za-z0-9_] (enforced by assertion — keys are
@@ -864,7 +861,7 @@ GHashTable *nde_kv_parse(const char *blob);
 
 /**
  * Streamed SHA-256 of the file at @path (lowercase hex of the raw FILE bytes,
- * NOT the decoded pixels — Convention 1 of the external-input serializers).
+ * NOT the decoded pixels).
  * On success returns a newly-allocated hex string (caller g_free()s) and,
  * when @size_out is non-NULL, stores the file size in bytes.  Returns NULL
  * (and leaves @size_out untouched) when the file is missing or unreadable.
@@ -873,7 +870,7 @@ GHashTable *nde_kv_parse(const char *blob);
 gchar *nde_file_sha256(const char *path, gint64 *size_out);
 
 /**
- * The parameters of a step with the path of its file (Convention 1), checked
+ * The parameters of a step with the path of its file, checked
  * for a replay: the file at the recorded path when its size and checksum are
  * the recorded ones, else the file of that name beside the open image.  A step
  * without a file gets its parameters unchanged.  Returns NULL and sets @err,
@@ -892,7 +889,7 @@ gchar *nde_operand_to_file(const char *params, const char *flis);
 gchar *nde_operand_from_file(gchar *params, const char *flis);
 
 /**
- * Pin an external file operand (Convention 1): writes operand_path plus, when
+ * Pin an external file operand: writes operand_path plus, when
  * the file can be read, operand_xxh64 (its XXH64 in hexadecimal; operand_sha256 in
  * records of older versions) and operand_size.  A NULL @path is
  * written as the empty string, which is how deserialize spells "no operand

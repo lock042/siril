@@ -22,13 +22,13 @@
 
 /**
  * \file nde_replay.h
- * \brief NDE replay engine (phase 2, nde-phase2-3-plan.md P2.D).
+ * \brief NDE replay engine.
  *
  * Rebuilds an item's pixels headlessly: baseline checkpoint → each Tier-A
  * record deserialized and applied through generic_image_worker with the
- * nde_replay flag, always into a PRIVATE fits (never gfit).  Phase 2 uses
- * it for verification (flis_replay_check); phase 3's amend-and-replay
- * feeds an edited chain through the same driver.
+ * nde_replay flag, always into a PRIVATE fits (never gfit).  flis_replay_check
+ * verifies the history with it, and an edit of the history feeds the changed
+ * chain through the same driver.
  *
  * Threading: nde_chain_replay() MUST run inside a processing job (the
  * caller owns the slot — one continuous occupancy for the whole chain, so
@@ -77,7 +77,7 @@ typedef struct {
 	GPtrArray *reasons;    /* gchar*: hard blockers (checkpoint-less barriers,
 	                        * document-wide records, missing baseline...) */
 
-	/* Phase-4 barrier model (nde-phase4-plan.md).  A barrier is a member
+	/* Barrier model.  A barrier is a member
 	 * that cannot be replayed; with an output checkpoint it is a restart
 	 * point instead of a hard blocker.  records[tail_start..] is the
 	 * editable tail (everything strictly after the last freeze cause). */
@@ -89,7 +89,7 @@ typedef struct {
 	gboolean   has_geometry;    /* a member moves the layer on the canvas, so
 	                             * the replay must carry the layer's offset and
 	                             * the restart point must supply one */
-	gboolean   has_composite;   /* a member is a composite node (graph step 7):
+	gboolean   has_composite;   /* a member is a composite node:
 	                             * the chain consumes ANOTHER item's pixels, so
 	                             * replaying it replays that item's chain too */
 	gboolean   from_composite;  /* the FIRST member is that composite: the item
@@ -263,12 +263,12 @@ void nde_replay_set_current_record(gint64 record_id);
  */
 struct ffit *nde_chain_replay_tail(const nde_chain *chain, gchar **err);
 
-/* ---- amend-and-replay commit machinery (phase 3, P3.B) ------------------
+/* ---- amend-and-replay commit machinery ------------------
  * An amend/delete recomputes the target's pixels from the baseline through
  * the modified chain, then commits atomically: scratch replay first, a
  * single writer-locked swap into the target fits, then the log-side commit
  * (nde_history_amend/delete) and an undo_flush() — there is no meta-undo
- * (sketch §7 decision, UI confirms before calling).  Failure at any
+ * (the UI confirms before calling).  Failure at any
  * pre-commit stage leaves pixels and log untouched.                        */
 
 /**
@@ -291,7 +291,7 @@ gboolean nde_amend_start(gint64 record_id, const gchar *new_params);
 gboolean nde_delete_start(gint64 record_id);
 
 /**
- * Reorder (C3.5): move live Tier-A chain member @record_id so it sits
+ * Reorder: move live Tier-A chain member @record_id so it sits
  * before (@after == FALSE) or after (@after == TRUE) chain member
  * @anchor_id of the SAME item.  Both the old and the new position must
  * lie in the editable tail (crossing an opaque barrier refuses with the
@@ -313,7 +313,7 @@ gboolean nde_reorder_start(gint64 record_id, gint64 anchor_id, gboolean after);
  */
 gboolean nde_replay_check_start(gint item_id);
 
-/* ---- amend preview (convergence C4) -------------------------------------
+/* ---- amend preview -------------------------------------
  * While record K is being edited in its native dialog, the target image
  * temporarily shows the chain up to K−1 (downstream steps hidden); the
  * dialog previews against that state through the ordinary preview-backup
@@ -377,7 +377,7 @@ const gchar *nde_amend_preview_params(void);
 gboolean nde_amend_preview_begin_execute(gint64 record_id, gchar **err);
 gboolean nde_amend_preview_end_execute(gboolean apply, const gchar *new_params, gchar **err);
 
-/* ---- region-scoped tail replay (roi-nde-plan.md phase 9) ----------------
+/* ---- region-scoped tail replay ----------------
  * The amend preview shows the chain up to K−1 with the steps AFTER K hidden,
  * so the user tunes a parameter against a state the image will never look
  * like.  Recomputing K+1…head every slider tick is what makes it honest, and
@@ -456,7 +456,7 @@ void nde_region_tail_free(nde_region_tail *plan);
  */
 gboolean nde_region_tail_available(int *halo, gchar **why);
 
-/* ---- edit at / insert before K (graph step 2) ---------------------------
+/* ---- edit at / insert before K ---------------------------
  * The same pre-K install as the amend preview, with a different exit verb.
  * Instead of re-opening the anchor's own dialog, the user runs ORDINARY
  * operations against the pre-anchor state; nde_history_append() inserts them
@@ -495,7 +495,7 @@ gboolean nde_edit_at_active(void);
 void nde_edit_at_warn_not_kept(const char *what);
 gint64   nde_edit_at_record_id(void);
 
-/* ---- pinned mask inputs (graph step 4) ----------------------------------
+/* ---- pinned mask inputs ----------------------------------
  * A record that ran under a mask carries a "mask" input pin naming the mask
  * item and the record after which its state is wanted (nde_history.h).  For
  * the replay to reproduce the operation rather than refuse it, that state has

@@ -63,7 +63,7 @@
 // Type of invocation - HISTO_STRETCH or GHT_STRETCH
 static int invocation = NO_STRETCH_SET_YET;
 
-/* Amend mode (convergence C5): the dialog edits an existing history record
+/* Amend mode: the dialog edits an existing history record
  * (op_desc_mtf when invocation==HISTO_STRETCH, op_desc_ghs when
  * invocation==GHT_STRETCH).  gfit holds the pre-record state installed by
  * nde_amend_preview_start; previews run against it through the ordinary

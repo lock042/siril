@@ -12,7 +12,7 @@
 
 /*
  * test_nde_retention — one storage budget over ALL nondestructive-editing
- * storage, with two eviction priorities (design note §7):
+ * storage, with two eviction priorities:
  *   - the budget is measured against every live snapshot, not the pool alone
  *   - the speed cache yields to editability pins, never the other way round
  *   - pins go oldest-first, output checkpoints before baselines

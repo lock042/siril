@@ -19,8 +19,7 @@
  */
 
 /*
- * NDE replay engine — see nde_replay.h for the contract and
- * nde-phase2-3-plan.md P2.D for the design.
+ * NDE replay engine — see nde_replay.h for the contract.
  */
 
 #include <math.h>
@@ -56,7 +55,7 @@
 
 #include "yyjson.h"
 
-/* ---- Tier-C: replayable Python scripts (nde-phase5) -------------------- */
+/* ---- Tier-C: replayable Python scripts -------------------- */
 
 /* Parse the recorded {"version":1,"argv":[...]} JSON into a NULL-terminated
  * argv vector (g_strfreev).  Absent/empty args yield an empty vector, not an
@@ -124,7 +123,7 @@ gint nde_replay_script_item(void) {
 }
 
 /* Re-run a Tier-C record's script with its recorded arguments, transforming
- * @scratch in place (approach B, nde-phase5-plan).  The script can only see
+ * @scratch in place (approach B).  The script can only see
  * the document image, so the replay state is presented AS gfit for the run:
  * swap scratch's pixels into the gfit struct, run the script synchronously on
  * the conductor (for_replay — no capture scope, comm thread admitted under
@@ -648,7 +647,7 @@ void nde_commit_layer_position(gint item_id, const nde_state *result) {
  * there are then no cached statistics to drop.  @done_msg is the caller's,
  * already translated, because what was done differs and the user is told. */
 void nde_edit_finish(fits *target, const char *done_msg) {
-	/* No meta-undo (sketch §7): stale undo entries would restore pixels the
+	/* No meta-undo: stale undo entries would restore pixels the
 	 * log no longer describes. */
 	undo_flush();
 	if (target)
@@ -686,7 +685,7 @@ static void composite_take_header(fits *out, const fits *first, gint pos_x, gint
 	flis_wcs_from_layer_to_canvas(out, pos_x, pos_y, first->ry, out->ry);
 }
 
-/* Run one composite member (graph step 7, nde_composite.h) — merge-down with
+/* Run one composite member (nde_composite.h) — merge-down with
  * two inputs, flatten with all of them.
  *
  * @base is the accumulated replay state, which is one of the inputs already
@@ -924,8 +923,8 @@ nde_state *nde_replay_apply_records(nde_state *state, const nde_chain *chain,
 			goto fail;
 		}
 		if (rec->tier == NDE_TIER_C) {
-			/* Replayable Python script: re-run it on the accumulated state
-			 * (nde-phase5).  Chain membership already vetted the recipe via
+			/* Replayable Python script: re-run it on the accumulated state.
+			 * Chain membership already vetted the recipe via
 			 * member_invalid_reason, but the gate re-checks — the file can
 			 * change between chain build and execution. */
 			if (tier_c_rerun(scratch, rec, chain->item_id, err))
@@ -1079,7 +1078,7 @@ nde_state *nde_replay_apply_records(nde_state *state, const nde_chain *chain,
 		}
 		/* the next step may calculate with them */
 		invalidate_stats_from_fit(scratch);
-		/* Convergence C3: deposit the intermediate state so the NEXT edit
+		/* Deposit the intermediate state so the NEXT edit
 		 * restarts here instead of the baseline — when the rule says it is
 		 * worth writing.  Pure cache — silent when the budget pref is 0 or
 		 * the write fails. */

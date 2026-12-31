@@ -187,7 +187,7 @@ Test(flis_roundtrip, position_offset_survives) {
 	cr_assert_eq(r_top->position_y, 3);
 }
 
-/* §6.3 forward-compat: any METADATA key the loader does not recognise
+/* Any METADATA key the loader does not recognise
  * (e.g. attributes added by a future Siril release) is stashed on the
  * layer / group and re-emitted on save so the round-trip is lossless. */
 Test(flis_roundtrip, unknown_layer_metadata_round_trips) {
@@ -229,7 +229,7 @@ Test(flis_roundtrip, unknown_group_metadata_round_trips) {
 	cr_assert(strstr(r_grp->unknown_metadata, "BLEND_PROFILE=lab") != NULL);
 }
 
-/* Embedded ICC profile survives a save → load cycle (C1 regression: the
+/* Embedded ICC profile survives a save → load cycle (regression: the
  * loader freed the file profile handle before copying it into com.uniq —
  * a use-after-free that meant the profile never round-tripped). */
 Test(flis_roundtrip, embedded_icc_profile_survives) {
@@ -257,7 +257,7 @@ Test(flis_roundtrip, embedded_icc_profile_survives) {
 	             "reloaded profile is not a valid RGB profile");
 }
 
-/* ---------------- graph step 3: real item ids for masks ---------------- */
+/* ---------------- real item ids for masks ---------------- */
 
 static layermask_t *make_lmask(size_t w, size_t h, uint8_t v) {
 	layermask_t *m = calloc(1, sizeof(layermask_t));

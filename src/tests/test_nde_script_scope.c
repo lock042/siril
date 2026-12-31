@@ -11,7 +11,7 @@
  */
 
 /*
- * test_nde_script_scope — the phase-5 script provenance scope decision logic
+ * test_nde_script_scope — the script provenance scope decision logic
  * (nde_script_scope.c).  Drives begin / mark / declare / end directly (no
  * Python needed) and checks the at-most-one-record net-effect decision:
  * read-only → nothing; net pixel change → Tier-B; previewed-then-reverted →

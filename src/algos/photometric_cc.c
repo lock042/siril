@@ -61,7 +61,7 @@ static const char *spcc_entry_key[SPCC_NB_ENTRIES] = {
 };
 
 /* NDE serializers.
- * v1 (phase 4.5 Convention 3): the record carried only the COMPUTED kw/bg
+ * v1: the record carried only the COMPUTED kw/bg
  * and replay applied them verbatim.
  * v2 (joint-calibration lineage, nde_joint.h): the record carries the full
  * ANALYSIS INPUTS and the pipeline re-runs at replay against the replayed
@@ -151,7 +151,7 @@ static gpointer photometric_cc_deserialize(const gchar *blob, int version) {
 	    nde_kv_get_float(kv, "bg0", &bg[0]) &&
 	    nde_kv_get_float(kv, "bg1", &bg[1]) &&
 	    nde_kv_get_float(kv, "bg2", &bg[2]);
-	/* A v1 record without kw/bg predates Convention 3 and has nothing to
+	/* A v1 record without kw/bg has nothing to
 	 * replay; a v2 record replays from its analysis inputs regardless. */
 	NDE_KV_REQUIRE(kv, auto_replay || have_eff);
 	struct photometric_cc_data *d = calloc(1, sizeof(*d));
@@ -1187,7 +1187,7 @@ int photometric_cc(struct photometric_cc_data *args) {
 		ret = get_pcc_white_balance_coeffs(args, kw);
 
 	if (!ret) {
-		/* NDE (Convention 3): stash the COMPUTED coefficients + background
+		/* NDE: stash the COMPUTED coefficients + background
 		 * factors actually applied, immediately before the apply, on both the
 		 * PCC and SPCC paths.  The worker's capture block serializes them so
 		 * replay applies these values directly with no catalog/network/FWHM. */
@@ -1384,7 +1384,7 @@ int photometric_cc_image_hook(struct generic_img_args *img_args, fits *fit, int 
 	struct photometric_cc_data *args = (struct photometric_cc_data *)img_args->user;
 	args->fit = fit;  /* use the hook's fit, not gfit directly */
 
-	/* v1 replay fast path (Convention 3): the record carries only the
+	/* v1 replay fast path: the record carries only the
 	 * COMPUTED white-balance coefficients + background factors — apply them
 	 * directly, skipping catalog/network/FWHM/detection entirely.  This runs
 	 * headlessly on a scratch fits (fit != gfit, no GUI), which is exactly what

@@ -11,7 +11,7 @@
  */
 
 /*
- * test_nde_checkpoint — the in-session baseline checkpoint store (P2.B):
+ * test_nde_checkpoint — the in-session baseline checkpoint store:
  *   - ensure/get round-trip is pixel-EXACT for ushort and float
  *   - ensure is idempotent (first pre-op pixels win, later ones ignored)
  *   - exists / drop / purge behave
@@ -187,7 +187,7 @@ Test(nde_checkpoint, captures_pre_first_op_state) {
 }
 
 /* ======================================================================= */
-/* F1: a baseline is only ever created for an item with no pixel history   */
+/* A baseline is only ever created for an item with no pixel history       */
 /* ======================================================================= */
 
 /* A FLIS document, so layer items and joint records are real.  The history is

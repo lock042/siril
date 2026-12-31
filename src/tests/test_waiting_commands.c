@@ -11,8 +11,7 @@
 
 /*
  * test_waiting_commands — a command waits because another script holds
- * image_lock(), and other commands are given meanwhile (finding A1 of the
- * second audit).
+ * image_lock(), and other commands are given meanwhile.
  *
  * Expected: it is done with its own words, or refused if the image has changed
  * so that it can no longer work on it; never done with the words of another

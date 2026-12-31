@@ -34,7 +34,7 @@
 #include "filters/mtf.h"
 
 /* ---------------------------------------------------------------------- *
- *  NDE serializers (flis-nde-sketch.md §11-§12).  Shared by the forward   *
+ *  NDE serializers.  Shared by the forward   *
  *  and inverse MTF descriptors — both take struct mtf_data.               *
  *                                                                         *
  *  Fields serialized: linked; the linked params (prefix p_); and when     *
