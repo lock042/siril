@@ -32,7 +32,10 @@ struct {
 	cmd_prerequires prerequires;
 } command;
 
-extern char *word[MAX_COMMAND_WORDS];  // NULL terminated
+/* The words of the command, NULL terminated.  Each thread has its own: commands of
+ * scripts and of the user can be given at the same time, or wait for each other. */
+char *(*command_words(void))[MAX_COMMAND_WORDS];
+#define word (*command_words())
 
 gboolean image_cfa_warning_check();
 

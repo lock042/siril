@@ -173,7 +173,10 @@ static gpointer paramless_deserialize_v1(const gchar *blob, int version) {
  * they return CMD_OK on success
  */
 
-char *word[MAX_COMMAND_WORDS];	// NULL terminated
+char *(*command_words(void))[MAX_COMMAND_WORDS] {
+	static _Thread_local char *words[MAX_COMMAND_WORDS];
+	return &words;
+}
 
 // Returns TRUE if the sequence does not contain CFA images
 // Otherwise, returns FALSE and prints a warning
