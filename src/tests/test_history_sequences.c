@@ -618,6 +618,9 @@ SEQ(mask_of_a_script_step_undone, .before = "load a.fit; flis_promote -name=A; m
 SEQ(canvas_undone_after_a_script_turned_the_layer,
 	.before = "load a.fit; flis_promote -name=A; flis_canvas_resize -w=50 -h=40 -dx=1 -dy=2; !rotate 90 -nocrop", .edit = "undo",
 	.wanted = "load a.fit; flis_promote -name=A; !rotate 90 -nocrop", .end = EITHER)
+/* the processing mask is turned back with the layer */
+SEQ(canvas_turn_of_a_layer_with_a_mask_undone, .before = "load a.fit; flis_promote -name=A; mask_from_lum; flis_canvas_rotate 90 -layers", .edit = "undo",
+	.wanted = "load a.fit; flis_promote -name=A; mask_from_lum", .end = RIGHT)
 SEQ(mask_step_undone_at_an_insertion_point,
 	.before = "load a.fit; flis_promote -name=A; fmul 0.9; neg; mask_from_channel -channel=0; flis_editat #arith.neg; mask_threshold -lo=0.3 -hi=0.6",
 	.edit = "undo", .after = "flis_editat done",

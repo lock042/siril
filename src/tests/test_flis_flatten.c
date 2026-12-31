@@ -142,3 +142,22 @@ Test(flis_flatten, flatten_leaves_the_base_ungrouped) {
 	clearfits(before); free(before);
 	clearfits(after); free(after);
 }
+
+/* The merged layer takes over the opacity of the group, which is gone */
+Test(flis_flatten, a_merged_group_keeps_its_opacity) {
+	flis_test_add_layer(flis_test_make_rgb_fits(2, 2, .2f, .2f, .2f), "base");
+	flis_layer_t *a = flis_test_add_layer(flis_test_make_rgb_fits(2, 2, .8f, .8f, .8f), "a");
+	flis_layer_t *b = flis_test_add_layer(flis_test_make_rgb_fits(2, 2, .6f, .6f, .6f), "b");
+	flis_group_t *g = flis_group_add("g");
+	g->blend_mode = FLIS_BLEND_NORMAL;
+	g->opacity = 0.5f;
+	a->group_id = b->group_id = g->item_id;
+	fits *before = flis_render_layers(com.uniq->layers);
+	cr_assert_float_eq(before->fpdata[0][0], .4f, 1e-5);
+	cr_assert_eq(flis_merge_group(g), 0);
+	cr_assert_eq(flis_layer_count(), 2);
+	fits *after = flis_render_layers(com.uniq->layers);
+	cr_assert_float_eq(after->fpdata[0][0], .4f, 1e-5);
+	clearfits(before); free(before);
+	clearfits(after); free(after);
+}
