@@ -1876,14 +1876,24 @@ void nde_trial_give_solution(gint item_id, gint64 record_id, fits *state) {
 		g_ptr_array_unref(log);
 }
 
-/* Do it with the solution that @fit has */
-static void settle_solution(struct solution *s, fits *fit) {
+static gboolean same_solution(const fits *a, const fits *b) {
+	nde_header h, k;
+	nde_header_get(&h, a);
+	nde_header_get(&k, b);
+	return h.naxis && nde_header_same_solution(&h, &k);
+}
+
+/* Do it with the solution that @fit has.  @replayed (nullable): what the replay gave */
+static void settle_solution(struct solution *s, fits *fit, const fits *replayed) {
 	const flis_layer_t *lay = flis_layer_get_by_id(s->item_id);
 	if (s->done)
 		return;     /* recomputed once more: it is right already */
 	s->done = TRUE;
 	if (s->fate == SOLUTION_MOVES) {
 		reframe_astrometry_data(fit, &s->H);
+		/* the centre is written only if a step does it; else it is that of the file, or none */
+		if (replayed && same_solution(fit, replayed))
+			fit->keywords.wcsdata = replayed->keywords.wcsdata;
 	} else if (s->fate == SOLUTION_GOES) {
 		free_wcs(fit);
 		reset_wcsdata(fit);
@@ -1893,23 +1903,18 @@ static void settle_solution(struct solution *s, fits *fit) {
 	}
 }
 
-/* A merged layer that was not solved again: the solution that its steps give now */
-static void take_replayed(nde_trial *t, gint item_id, fits *header) {
+/* What the steps of a merged layer give now, NULL if that is not possible */
+static nde_state *replay_merged(nde_trial *t, gint item_id) {
 	for (guint i = 0; i < t->after.log->len; i++) {
 		const nde_record *rec = record_at(&t->after, i);
 		if (!nde_composite_is_op(rec->op_id) || rec->target_item_id == item_id || !nde_record_input_by_item(rec, item_id))
 			continue;
 		gchar *err = NULL;
 		nde_state *state = nde_replay_resolve_before(item_id, rec->record_id, &err);
-		if (state && state->pix->keywords.wcslib) {
-			free_wcs(header);
-			header->keywords.wcslib = g_steal_pointer(&state->pix->keywords.wcslib);
-			header->keywords.wcsdata = state->pix->keywords.wcsdata;
-		}
-		nde_state_free(state);
 		g_free(err);
-		return;
+		return state;
 	}
+	return NULL;
 }
 
 /* The headers that are kept for merged layers, for the time when the merge is undone */
@@ -1923,9 +1928,15 @@ static void settle_kept_solutions(nde_trial *t) {
 			header->rx = header->naxes[0] = s->rx;
 			header->ry = header->naxes[1] = s->ry;
 		}
-		if (s->fate == SOLUTION_REPLAYED)
-			take_replayed(t, s->item_id, header);
-		settle_solution(s, header);
+		nde_state *state = s->fate == SOLUTION_GOES ? NULL : replay_merged(t, s->item_id);
+		if (s->fate == SOLUTION_REPLAYED && state && state->pix->keywords.wcslib) {
+			/* not solved again */
+			free_wcs(header);
+			header->keywords.wcslib = g_steal_pointer(&state->pix->keywords.wcslib);
+			header->keywords.wcsdata = state->pix->keywords.wcsdata;
+		}
+		settle_solution(s, header, state ? state->pix : NULL);
+		nde_state_free(state);
 		nde_checkpoint_header_store(header, s->item_id);
 		nde_fits_free(header);
 	}
@@ -1939,10 +1950,10 @@ gboolean nde_trial_keeps_solution(gint item_id, const fits *replayed) {
 	return s && (s->fate != SOLUTION_REPLAYED || s->done);
 }
 
-void nde_trial_settle_solution(gint item_id, fits *fit) {
+void nde_trial_settle_solution(gint item_id, fits *fit, const fits *replayed) {
 	struct solution *s = solution_of(current, item_id);
 	if (s)
-		settle_solution(s, fit);
+		settle_solution(s, fit, replayed);
 }
 
 /* ---- when it is done ----------------------------------------------------- */

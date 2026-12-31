@@ -1166,7 +1166,7 @@ void nde_commit_restore_metadata(gint item_id, fits *target, fits *old) {
 		target->keywords.wcslib       = replay_wcslib;
 	}
 	if (keeps_solution)
-		nde_trial_settle_solution(item_id, target);
+		nde_trial_settle_solution(item_id, target, old);     /* @old has the replayed one now */
 	if (replay_keys)
 		nde_keywords_set(&replayed, target);
 	/* whether they are known, and so saved */

@@ -2604,3 +2604,57 @@ Test(history_sequences, no_masks_stored_without_a_script_file) {
 	}
 	cr_assert_geq(n, 6, "setup: %d entries", n);
 }
+
+/* The centre of the image in the header (OBJCTRA, OBJCTDEC, RA, DEC) after an edit that moves the solution: that of the document @as
+ * or, if this is NULL, for an image that was solved again, the one of its solution */
+static gchar *centres(void) {
+	GString *s = g_string_new(NULL);
+	for (GSList *l = is_current_image_flis() ? com.uniq->layers : NULL; l || !s->len; l = l ? l->next : NULL) {
+		const wcs_info *w = &(l ? ((flis_layer_t *)l->data)->fit : gfit)->keywords.wcsdata;
+		g_string_append_printf(s, "'%s' '%s' %.6f %.6f\n", w->objctra, w->objctdec, w->ra, w->dec);
+	}
+	return g_string_free(s, FALSE);
+}
+
+static void centre_after(const char *lines, const char *as) {
+	fitsfile *f;
+	int status = 0;
+	write_with_row_order("solved.fit", "TOP-DOWN", TRUE);
+	write_with_row_order("new.fit", "TOP-DOWN", TRUE);
+	write_with_row_order("centre.fit", "TOP-DOWN", TRUE);	/* and what the telescope wrote */
+	fits_open_file(&f, "new.fit", READWRITE, &status);
+	fits_update_key(f, TDOUBLE, "CRVAL2", &(double){ 41.5 }, "", &status);
+	fits_close_file(f, &status);
+	fits_open_file(&f, "centre.fit", READWRITE, &status);
+	fits_update_key(f, TSTRING, "OBJCTRA", "05 21 00.000", "", &status);
+	fits_update_key(f, TSTRING, "OBJCTDEC", "+41 03 00.000", "", &status);
+	fits_close_file(f, &status);
+	cr_assert_eq(status, 0, "setup: the files");
+	run(lines);
+	gchar *is = centres();
+	if (as) {
+		DO("close");
+		run(as);
+		gchar *wanted = centres();
+		cr_expect_str_eq(is, wanted);
+		g_free(wanted);
+	} else {
+		double ra, dec;
+		center2wcs(gfit, &ra, &dec);
+		cr_expect_float_eq(dec, 41.5, 0.01, "setup: the solution is at %f", dec);
+		cr_expect(fabs(gfit->keywords.wcsdata.ra - ra) < 1e-6 && fabs(gfit->keywords.wcsdata.dec - dec) < 1e-6, "%s: right is %f %f", is, ra, dec);
+		cr_expect(g_str_has_prefix(gfit->keywords.wcsdata.objctdec, "+41 2") || g_str_has_prefix(gfit->keywords.wcsdata.objctdec, "+41 3"), "%s", is);
+	}
+	g_free(is);
+}
+#define CENTRE(name, lines, as) Test(history_sequences, centre_##name) { centre_after(lines, as); }
+#define NO_CROP "; flis_hist_delete #geometry.crop"
+CENTRE(not_in_the_file, "load solved.fit; crop 3 4 30 20" NO_CROP, "load solved.fit")
+CENTRE(of_the_file, "load centre.fit; crop 3 4 30 20" NO_CROP, "load centre.fit")
+CENTRE(of_the_file_and_cropped, "load centre.fit; crop 3 4 30 20; mirrory" NO_CROP, "load centre.fit; mirrory")
+CENTRE(of_an_image_solved_again, "load solved.fit; crop 3 4 30 20; addwcs new.fit" NO_CROP, NULL)
+CENTRE(of_the_file_and_solved_again, "load centre.fit; crop 3 4 30 20; addwcs new.fit" NO_CROP, NULL)
+CENTRE(of_a_linked_duplicate, "load solved.fit; flis_promote -name=A; crop 3 4 30 20; flis_duplicate 1 -linked" NO_CROP,
+	"load solved.fit; flis_promote -name=A; flis_duplicate 1 -linked")
+CENTRE(of_a_merged_layer, "load solved.fit; flis_addlayer b.fit -name=B; flis_active_layer @1; crop 3 4 30 20; flis_flatten" NO_CROP
+	"; flis_hist_delete #document.flatten", "load solved.fit; flis_addlayer b.fit -name=B")

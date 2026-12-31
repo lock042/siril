@@ -90,7 +90,7 @@ gboolean nde_trial_keeps_steps_until(gint item_id, gint64 barrier_id);
  *  none, and once it has its new pixels, nde_trial_settle_solution() makes this one right for
  *  them.  FALSE: it takes the one of the replay (@replayed). */
 gboolean nde_trial_keeps_solution(gint item_id, const fits *replayed);
-void nde_trial_settle_solution(gint item_id, fits *fit);
+void nde_trial_settle_solution(gint item_id, fits *fit, const fits *replayed);
 /** For a step that uses the solution (calibration): give @state, what a replay has of @item_id
  *  just before the step @record_id, the present solution of the image, where the pixels are
  *  then.  None if that is not known.  The one of the replay is left if a later step removed it, or
