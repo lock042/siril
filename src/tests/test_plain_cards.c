@@ -252,3 +252,155 @@ Test(plain_cards, extracted_channel) {
 	icc_auto_assign_or_convert(gfit, ICC_ASSIGN_ON_STRETCH);
 	cr_expect(has_profile(), "control: another image gets none");
 }
+
+/* ---- cards of a Siril in another language ---------------------------------- */
+
+/* @file: the start image with one HISTORY card.  A card is ASCII: the bytes of
+ * other letters are blanks in the file (cfitsio writes them so) */
+static void write_with_card(const char *file, int channels, const char *text) {
+	fitsfile *f;
+	int status = 0;
+	char card[FLEN_CARD];
+	write_start_image(file, 0, channels);
+	fits_open_diskfile(&f, file, READWRITE, &status);
+	fits_write_history(f, text, &status);
+	fits_read_card(f, "HISTORY", card, &status);
+	fits_close_file(f, &status);
+	cr_assert_eq(status, 0, "setup: %s", text);
+	cr_assert(g_str_is_ascii(card), "setup: %s", card);
+}
+
+/* A stretch in the window, with the default preference */
+static gboolean gets_profile_when_stretched(void) {
+	session_is(WINDOW);
+	com.pref.icc.autoassignment = ICC_ASSIGN_ON_STRETCH;
+	icc_auto_assign_or_convert(gfit, ICC_ASSIGN_ON_STRETCH);
+	session_is(SIRIL_CLI);
+	return has_profile();
+}
+
+/* po/<language>.po, "%s: extract RGB channel" and the same with HSL, HSV, LAB; all
+ * that are not fuzzy (a fuzzy text is not used).  "%s" is always "Extraction", and
+ * the number of the channel follows (extract_channels_worker()). */
+static const char *const extraction[][2] = {
+	{ "en", "%s: extract RGB channel" },
+	{ "de", "%s: RGB-Kanal extrahieren" },
+	{ "de", "%s: HSL-Kanal extrahieren" },
+	{ "de", "%s: HSV-Kanal extrahieren" },
+	{ "de", "%s: LAB-Kanal extrahieren" },
+	{ "fr", "%s : extraction du canal RVB" },
+	{ "fr", "%s : extraction du canal TSL" },
+	{ "fr", "%s : extraction du canal TSV" },
+	{ "fr", "%s : extraction du canal LAB" },
+	{ "pt_BR", "%s: extrair canal RGB" },
+	{ "pt_BR", "%s: extrair canal HSL" },
+	{ "pt_BR", "%s: extrair canal HSV" },
+	{ "pt_BR", "%s: extrai o canal LAB" },
+	{ "ru", "%s: извлечь канал RGB" },
+	{ "ru", "%s: извлечь канал HSL" },
+	{ "ru", "%s: извлечь канал HSV" },
+	{ "ru", "%s: извлечь канал LAB" },
+	{ "zh_CN", "%s：提取RGB通道" },
+	{ "zh_CN", "%s：提取HSL通道" },
+	{ "zh_CN", "%s：提取 HSV 通道" },
+	{ "zh_CN", "%s：提取LAB通道" },
+	{ "zh_TW", "%s：提取 RGB 通道" },
+	{ "zh_TW", "%s：提取 HSL 通道" },
+	{ "zh_TW", "%s：提取 HSV 通道" },
+	{ "zh_TW", "%s：提取 LAB 通道" },
+};
+
+static void load_channel(int i) {
+	gchar *text = g_strdup_printf(extraction[i][1], "Extraction");
+	gchar *card = g_strdup_printf("%s %d", text, i % 3);
+	write_with_card("channel.fit", 1, card);
+	DO("load channel");
+	cr_assert(!has_profile(), "setup");
+	g_free(card);
+	g_free(text);
+}
+
+/* The rule of extracted_channel does not depend on the language.  7c761ced3 looked
+ * for the word "Extraction", which all translations have. */
+Test(plain_cards, extracted_channel_in_every_language) {
+	session_is(SIRIL_CLI);
+	for (int i = 0; i < G_N_ELEMENTS(extraction); i++) {
+		load_channel(i);
+		cr_expect(!gets_profile_when_stretched(), "%s, \"%s\": a channel gets a profile", extraction[i][0], extraction[i][1]);
+	}
+}
+
+/* Only the last card tells it: an image that was processed afterwards is another one */
+Test(plain_cards, processed_channel_in_every_language) {
+	session_is(SIRIL_CLI);
+	for (int i = 0; i < G_N_ELEMENTS(extraction); i++) {
+		load_channel(i);
+		run("fmul 0.5;save o;load o");
+		cr_expect(gets_profile_when_stretched(), "%s, \"%s\", then fmul: no profile", extraction[i][0], extraction[i][1]);
+	}
+}
+
+/* Decision for batch 15: the name of a file or a script decides nothing */
+Test(plain_cards, no_extracted_channel_from_a_name) {
+	static const char *const cards[] = { "Image subtraction of Extraction.fit", "Image addition of Extraction 1.fit",
+		"Soustraction d'image de Extraction 1.fit" /* po/fr.po, "Image subtraction of %s" */,
+		"Extraction.py", "Extraction_Ha.py", "Extraction RGB.py" };
+	session_is(SIRIL_CLI);
+	for (int i = 0; i < G_N_ELEMENTS(cards); i++) {
+		write_with_card("mono.fit", 1, cards[i]);
+		DO("load mono");
+		cr_expect(gets_profile_when_stretched(), "\"%s\": taken for a channel", cards[i]);
+	}
+}
+
+/* po/<language>.po, "Asinh Transformation: (stretch=%6.1lf, bp=%7.5lf)" and
+ * "GHS ... pivot: ...": the translations with "Asinh" or "GHS" and values.  The fuzzy
+ * ones too: they were in use before a3b9ed058, and such files exist.  Of the eight texts
+ * for GHS, with and without ASINH, INV and SAT, one of each wording.  Not here: French
+ * and Russian with "asinh" in small letters, which 7c761ced3 did not find either. */
+static const char *const stretched[][2] = {
+	{ "en", "Asinh Transformation: (stretch=%6.1lf, bp=%7.5lf)" },
+	{ "de", "Asinh Transformation: (stretch=%6.1lf, bp=%7.5lf)" },
+	{ "el", "Μετασχηματισμός Asinh: (τέντωμα=%6.1lf, bp=%7.5lf)" },
+	{ "es_ES", "Transformación Asinh: (stretch=%6.1lf, bp=%7.5lf)" },
+	{ "it_IT", "Trasformazione Asinh: (stretch=%6.1lf, punto di nero=%7.5lf)" },
+	{ "nl_BE", "Asinh-transformatie: (stretch=%6.1lf, bp=%7.5lf)" },
+	{ "en", "GHS pivot: %.6f, amount: %.6f, local: %.6f [%.6f %.6f]" },
+	{ "de", "GHS Pivot: %.3f, Stärke: %.2f, Lokal: %.2f [%.2f %.2f]" },
+	{ "fr", "GHS pivot\u00a0: %.6f, montant\u00a0: %.6f, local\u00a0: %.6f [%.6f %.6f]" },
+	{ "it_IT", "Pivot GHS: %.3f, importo: %.2f, locale: %.2f [%.2f %.2f]" },
+	{ "it_IT", "Pivot GHS Inv Sat: %.3f, importo: %.2f, locale: %.2f [%.2f %.2f]" },
+	{ "it_IT", "GHS INV pivot: %.3f, importo: %.2f, locale: %.2f [%.2f %.2f]" },
+	{ "nl_BE", "GHS pivot: %.3f, hoeveelheid: %.2f, lokaal: %.2f [%.2f %.2f]" },
+	{ "nl_BE", "GHS ASINH INV SAT spil: %.3f, hoeveelheid: %.2f [%.2f %.2f]" },
+	{ "ru", "GHS ASINH INV SAT точка симметрии: %.3f, сила: %.2f [%.2f %.2f]" },
+	{ "uk", "Точка симетрії GHS: %.3f, сила: %.2f, локально: %.2f [%.2f %.2f]" },
+	{ "uk", "Точка симетрії GHS INV: %.3f, сила: %.2f, локально: %.2f [%.2f %.2f]" },
+	{ "zh_CN", "GHS ASINH INV SAT 拐点: %.3f, 量: %.2f [%.2f %.2f]" },
+};
+
+/* As control_profile_of_a_stretched_image; 7c761ced3 looked for the words only */
+Test(plain_cards, stretched_image_in_every_language) {
+	session_is(SIRIL_CLI);
+	for (int i = 0; i < G_N_ELEMENTS(stretched); i++) {
+		gchar *card = g_strdup_printf(stretched[i][1], 0.2, 0.1, 0.3, 0.0, 1.0);
+		write_with_card("old.fit", 3, card);
+		DO("load old");
+		cr_expect(has_profile(), "%s, \"%s\": not taken for stretched", stretched[i][0], card);
+		g_free(card);
+	}
+}
+
+/* Names (decision for batch 15), and the linear step of GHS, which 7c761ced3 left out */
+Test(plain_cards, no_stretch_from_a_name_or_a_linear_step) {
+	static const char *const cards[] = { "Asinh-test.py", "GHS-stretch 2.py", "M31-Asinh-GHS.py",
+		"Image subtraction of Asinh-gain=100.fit", "Image division by dark-GHS-gain=100.fit",
+		"Soustraction d'image de Asinh-gain=100.fit" /* po/fr.po, "Image subtraction of %s" */,
+		"GHS LINEAR BP: 0.10" /* also po/nl_BE.po, po/zh_CN.po */ };
+	session_is(SIRIL_CLI);
+	for (int i = 0; i < G_N_ELEMENTS(cards); i++) {
+		write_with_card("old.fit", 3, cards[i]);
+		DO("load old");
+		cr_expect(!has_profile(), "\"%s\": taken for stretched", cards[i]);
+	}
+}
