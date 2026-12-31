@@ -160,9 +160,21 @@ typedef enum {
 static slot_owner_t slot_owner = SLOT_FREE;
 static gpointer python_claimer = NULL;   /* SLOT_PYTHON: its processing_origin() */
 
+/* The commands that work on the image, by threads that may wait: a script cannot
+ * claim the slot between what they read from the image and what they do to it. */
+static gint commands_at_image = 0;
+static GPrivate at_image_tls = G_PRIVATE_INIT(NULL);
+/* The thread of the command whose turn it is, of those that had to wait: the others
+ * wait until it has ended.  Both are protected by queue_mutex. */
+static GThread *turn_thread = NULL;
+
 /* The scripts that have ended while a command of them may still be waiting, a
  * set of their processing_origin().  Protected by queue_mutex. */
 static GHashTable *ended_scripts = NULL;
+/* Scripts that were started by a command of another script, which waits for their
+ * end: processing_origin() of both, child to parent.  Protected by queue_mutex. */
+static GHashTable *script_parents = NULL;
+static GPrivate waiting_script_tls = G_PRIVATE_INIT(NULL);
 /* Not NULL in a thread whose job was refused because its own script holds the slot */
 static GPrivate own_lock_tls = G_PRIVATE_INIT(NULL);
 
@@ -170,6 +182,18 @@ static GPrivate own_lock_tls = G_PRIVATE_INIT(NULL);
 static gboolean caller_has_ended_locked(void) {
     gpointer script = processing_origin();
     return script && ended_scripts && g_hash_table_contains(ended_scripts, script);
+}
+
+/* Caller must hold queue_mutex.  Whether the calling script holds the slot, or one
+ * that waits for its end: waiting for the release would last for ever then. */
+static gboolean claimed_by_caller_locked(void) {
+    if (slot_owner != SLOT_PYTHON)
+        return FALSE;
+    for (gpointer script = processing_origin(); script;
+            script = script_parents ? g_hash_table_lookup(script_parents, script) : NULL)
+        if (script == python_claimer)
+            return TRUE;
+    return FALSE;
 }
 
 /* ── Replay owner identity (SLOT_REPLAY) ─────────────────────────────────
@@ -198,18 +222,16 @@ static gboolean replay_admits_self_locked(void) {
 /* ── Pending-result cache ────────────────────────────────────────────────
 *
 * When a blocking submission completes (script / python-command context),
-* the worker deposits the job's return value here before signalling the
-* submitter's job->cond.  The immediately-following waiting_for_thread()
-* call consumes it without needing to wait again.
+* the submitter keeps the job's return value here.  The immediately-following
+* waiting_for_thread() call consumes it without needing to wait again.  Each
+* thread has its own: another script can run a job between the two.
 *
 * pending_result_valid is kept separate from pending_result because NULL
 * (0) is a legitimate return value from a ProcessingFunc — it cannot serve
 * as a sentinel to indicate "no result cached".
-*
-* Protected by queue_mutex.
 */
-static gpointer pending_result       = NULL;
-static gboolean pending_result_valid = FALSE;
+static _Thread_local gpointer pending_result       = NULL;
+static _Thread_local gboolean pending_result_valid = FALSE;
 
 /* ── Active-job flag ─────────────────────────────────────────────────────
 *
@@ -376,14 +398,6 @@ static gpointer worker_thread_main(gpointer user_data G_GNUC_UNUSED) {
 
         g_mutex_lock(&queue_mutex);
         active_job_running = FALSE;
-        /* Only cache the result for blocking (script/python-command) jobs.
-        * Fire-and-forget jobs have no caller waiting on pending_result, and
-        * overwriting it would corrupt the result of a subsequent blocking
-        * job whose waiting_for_thread() call consumes it.               */
-        if (!job->fire_and_forget) {
-            pending_result       = job->result;
-            pending_result_valid = TRUE;
-        }
         g_cond_broadcast(&queue_cond);
         g_mutex_unlock(&queue_mutex);
 
@@ -488,7 +502,7 @@ static gboolean refused_by_own_lock(void) {
     if (!script || processing_in_worker_thread())
         return FALSE;
     g_mutex_lock(&queue_mutex);
-    const gboolean own = slot_owner == SLOT_PYTHON && python_claimer == script;
+    const gboolean own = claimed_by_caller_locked();
     g_mutex_unlock(&queue_mutex);
     if (own) {
         siril_log_error(_("This command cannot run while the script itself holds the image "
@@ -504,28 +518,90 @@ gboolean processing_take_own_lock_refusal(void) {
     return refused;
 }
 
+void processing_set_waiting_script(gpointer parent) {
+    g_private_set(&waiting_script_tls, parent);
+}
+
+void processing_script_has_started(gpointer script) {
+    gpointer parent = g_private_get(&waiting_script_tls);
+    if (!parent)
+        return;
+    g_mutex_lock(&queue_mutex);
+    if (!script_parents)
+        script_parents = g_hash_table_new(NULL, NULL);
+    g_hash_table_insert(script_parents, script, parent);
+    g_mutex_unlock(&queue_mutex);
+}
+
+static gboolean is_of_script(gpointer child, gpointer parent, gpointer script) {
+    return child == script || parent == script;
+}
+
 void processing_script_has_ended(gpointer script, gboolean gone) {
     g_mutex_lock(&queue_mutex);
     if (!ended_scripts)
         ended_scripts = g_hash_table_new(NULL, NULL);
-    if (gone)
+    if (gone) {
         g_hash_table_remove(ended_scripts, script);
-    else
+        if (script_parents)
+            g_hash_table_foreach_remove(script_parents, is_of_script, script);
+    } else
         g_hash_table_add(ended_scripts, script);
     g_cond_broadcast(&queue_cond);
     g_mutex_unlock(&queue_mutex);
 }
 
-gboolean processing_wait_for_other_script(void) {
-    if (processing_in_worker_thread() || g_main_context_is_owner(g_main_context_default()))
+/* Waits until no other script holds the slot.  Those that waited go on one after the
+ * other: each command until its end, so the next one finds the image that it left,
+ * and none is refused because another one works. */
+static gboolean wait_for_other_script(gboolean works_on_image) {
+    if (processing_in_worker_thread() || g_main_context_is_owner(g_main_context_default())
+            || g_private_get(&at_image_tls))
         return TRUE;
-    gpointer script = processing_origin();
+    GThread *self = g_thread_self();
+    gboolean waited = FALSE, ended;
     g_mutex_lock(&queue_mutex);
-    gboolean ended;
-    while (!(ended = caller_has_ended_locked()) && slot_owner == SLOT_PYTHON && (!script || python_claimer != script))
+    while (!(ended = caller_has_ended_locked())) {
+        const gboolean claimed = slot_owner == SLOT_PYTHON && !claimed_by_caller_locked();
+        /* the script of a replay works for the command whose turn it is */
+        const gboolean not_my_turn = slot_owner != SLOT_REPLAY && turn_thread != self
+            && (turn_thread || (waited && (commands_at_image > 0 || processing_is_job_active())));
+        if (!claimed && !not_my_turn)
+            break;
+        waited = TRUE;
         g_cond_wait(&queue_cond, &queue_mutex);
+    }
+    if (!ended) {
+        /* only a command has an end that gives it back */
+        if (waited && (works_on_image || g_private_get(&commands_tls)))
+            turn_thread = self;
+        if (works_on_image) {
+            commands_at_image++;
+            g_private_set(&at_image_tls, GINT_TO_POINTER(1));
+        }
+    }
     g_mutex_unlock(&queue_mutex);
     return !ended;
+}
+
+gboolean processing_wait_for_other_script(void) {
+    return wait_for_other_script(FALSE);
+}
+
+gboolean processing_image_command_begin(void) {
+    return wait_for_other_script(TRUE);
+}
+
+void processing_image_command_end(void) {
+    g_mutex_lock(&queue_mutex);
+    if (g_private_get(&at_image_tls)) {
+        g_private_set(&at_image_tls, NULL);
+        commands_at_image--;
+    }
+    if (turn_thread == g_thread_self())
+        turn_thread = NULL;
+    g_cond_broadcast(&queue_cond);
+    g_mutex_unlock(&queue_mutex);
 }
 
 /*****************************************************************************
@@ -549,11 +625,8 @@ gboolean processing_submit_job(ProcessingFunc func, gpointer data) {
     * Run synchronously instead, then cache the result.
     */
     if (processing_in_worker_thread()) {
-        gpointer result = func(data);
-        g_mutex_lock(&queue_mutex);
-        pending_result       = result;
+        pending_result       = func(data);
         pending_result_valid = TRUE;
-        g_mutex_unlock(&queue_mutex);
         return TRUE;
     }
 
@@ -641,15 +714,16 @@ gboolean processing_submit_job(ProcessingFunc func, gpointer data) {
 
     if (must_wait) {
         /*
-        * Block until the worker signals job->cond.  By that point the
-        * worker has already written pending_result (see worker loop), so
-        * the next waiting_for_thread() call retrieves it instantly.
+        * Block until the worker signals job->cond, and keep the result for
+        * the next waiting_for_thread() call.
         */
         g_mutex_lock(&job->mutex);
         while (!job->completed)
             g_cond_wait(&job->cond, &job->mutex);
         g_mutex_unlock(&job->mutex);
 
+        pending_result       = job->result;
+        pending_result_valid = TRUE;
         processing_job_free(job);
     }
 
@@ -702,10 +776,9 @@ void processing_command_end(void) {
 gboolean processing_is_used_by_another(void) {
     if (processing_in_worker_thread())
         return FALSE;
-    gpointer script = processing_origin();
     g_mutex_lock(&queue_mutex);
     const slot_owner_t owner = slot_owner;
-    const gboolean own = owner == SLOT_PYTHON && script && python_claimer == script;
+    const gboolean own = claimed_by_caller_locked();
     g_mutex_unlock(&queue_mutex);
     if (own)
         return FALSE;
@@ -785,11 +858,17 @@ int claim_thread_for_python(void) {
     /*
     * Wait until any running job finishes and the pending queue drains.
     * The worker broadcasts queue_cond after each job completes (with
-    * job_active_flag already cleared), so this wakes reliably.
+    * job_active_flag already cleared), so this wakes reliably.  A command of
+    * another script that has looked at the image has to end first, too.
     */
-    while (g_atomic_int_get(&job_active_flag) ||
-        !g_queue_is_empty(&job_queue)) {
+    while (slot_owner == SLOT_FREE && (g_atomic_int_get(&job_active_flag) ||
+        !g_queue_is_empty(&job_queue) || commands_at_image > 0 || turn_thread)) {
         g_cond_wait(&queue_cond, &queue_mutex);
+    }
+    if (slot_owner != SLOT_FREE) {   /* somebody else was faster */
+        siril_log_warning(_("Processing thread is already reserved.\n"));
+        g_mutex_unlock(&queue_mutex);
+        return 1;
     }
 
     slot_owner = SLOT_PYTHON;
@@ -999,7 +1078,7 @@ gboolean start_in_new_thread(ProcessingFunc func, gpointer data) {
     */
     if (!processing_submit_job(func, data)) {
         if (!processing_in_worker_thread() && !replay_admitted)
-            g_atomic_int_set(&job_active_flag, 0);
+            unreserve_thread();   /* wakes those who wait for the end of the job */
         if (!com.headless)
             gui_iface.set_busy(FALSE);
         remove_child_from_children(PROCESSING_THREAD_PSEUDO_PID);
@@ -1047,20 +1126,16 @@ gpointer waiting_for_thread(void) {
     /* ── Fast path: result cached by a prior blocking submit ─────────── */
     /*
     * In script / python-command context, start_in_new_thread already blocked
-    * until the job finished.  The worker deposited the result in
-    * pending_result before signalling; we just retrieve it here.  This doesn't
+    * until the job finished, and kept its result.  This doesn't
     * block, so it comes before the guard below: siril-cli runs its scripts in
     * the main thread, and has to know that a command failed.
     */
-    g_mutex_lock(&queue_mutex);
     if (pending_result_valid) {
         result               = pending_result;
         pending_result       = NULL;
         pending_result_valid = FALSE;
-        g_mutex_unlock(&queue_mutex);
         goto strip_and_return;
     }
-    g_mutex_unlock(&queue_mutex);
 
     /* ── Guard: never block the GTK main thread ──────────────────────── */
     /*
@@ -1091,27 +1166,16 @@ gpointer waiting_for_thread(void) {
     * broadcasts after every job completion.
     *
     * IMPORTANT: If a new job starts between the fast-path check above and
-    * entering this loop, we may end up waiting for the wrong job.  The
-    * pending_result_valid re-check after the loop mitigates this: if a
-    * blocking job completed while we were waiting, its result is returned.
+    * entering this loop, we may end up waiting for the wrong job.
     *
-    * NOTE: for fire-and-forget jobs pending_result is never set by the worker
-    * (see worker loop comment — overwriting it would corrupt a subsequent
-    * blocking job's result).  Therefore the result of the awaited job is NOT
-    * recoverable here and this function will return 0.  All command-path
-    * callers that need the return value must ensure they submit via a blocking
+    * NOTE: the result of a fire-and-forget job is NOT recoverable here and
+    * this function will return 0.  All command-path callers that need the
+    * return value must ensure they submit via a blocking
     * context (com.script = TRUE or com.python_command = TRUE) so that the
     * fast path above is taken instead.
     */
     while (active_job_running)
         g_cond_wait(&queue_cond, &queue_mutex);
-
-    if (pending_result_valid) {
-        result               = pending_result;
-        pending_result       = NULL;
-        pending_result_valid = FALSE;
-    }
-
     g_mutex_unlock(&queue_mutex);
 
 strip_and_return:

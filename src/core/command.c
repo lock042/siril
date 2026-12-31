@@ -16531,11 +16531,13 @@ typedef struct _pyscript_data {
 	gchar **argv_script;
 	gboolean from_cli;
 	script_kind_t kind;	/* who waits for the end of the script */
+	gpointer parent;	/* the Python script that does, or NULL */
 } pyscript_data;
 
 gpointer execute_python_script_wrapper(gpointer user_data) {
 	pyscript_data *data = (pyscript_data*) user_data;
 	processing_set_script_kind(data->kind);
+	processing_set_waiting_script(data->parent);
 	execute_python_script(data->script_name, TRUE, TRUE, data->argv_script, FALSE, data->from_cli, FALSE, FALSE);
 	// execute_python_script() frees data->script_name
 	g_strfreev(data->argv_script);
@@ -16605,6 +16607,7 @@ int process_pyscript(int nb) {
 		data->argv_script = argv_script;
 		data->from_cli = TRUE;
 		data->kind = async ? NOT_A_SCRIPT : processing_script_kind();
+		data->parent = async ? NULL : processing_origin();
 
 		// Cannot use start_in_new_thread here because of the possibility of the python script
 		// calling siril.cmd() and running commands that themselves require the processing thread

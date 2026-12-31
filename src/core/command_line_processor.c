@@ -221,6 +221,8 @@ static gboolean command_needs_image_without_preview(const char *name) {
 	return FALSE;
 }
 
+static int execute_command_on_image(int i, int wordnb);
+
 int execute_command(int wordnb) {
 	// search for the command in the list
 	if (word[0] == NULL) return 1;
@@ -246,6 +248,19 @@ int execute_command(int wordnb) {
 		}
 	}
 
+	/* before anything is read from the image: the script that has claimed the
+	 * thread can still change it, or select another layer */
+	const gboolean needs_image = command_changes_image_itself(commands[i].name) ||
+		(commands[i].prerequires & (REQ_CMD_SINGLE_IMAGE | REQ_CMD_SEQUENCE | REQ_CMD_NO_THREAD));
+	int retval = CMD_GENERIC_ERROR;
+	if (!needs_image || processing_image_command_begin())
+		retval = execute_command_on_image(i, wordnb);
+	processing_image_command_end();
+	return retval;
+}
+
+/* @i: its number in the list */
+static int execute_command_on_image(int i, int wordnb) {
 	/* verify prerequires */
 	/* we check that (REQ_CMD_SINGLE_IMAGE | REQ_CMD_SEQUENCE) is inside the bitmask */
 	if ((commands[i].prerequires & (REQ_CMD_SINGLE_IMAGE | REQ_CMD_SEQUENCE)) == (REQ_CMD_SINGLE_IMAGE | REQ_CMD_SEQUENCE)) {
@@ -287,11 +302,6 @@ int execute_command(int wordnb) {
 		}
 	}
 
-	/* before anything is read from the image: the script that has claimed the
-	 * thread can still change it, or select another layer */
-	if ((command_changes_image_itself(commands[i].name) || (commands[i].prerequires & (REQ_CMD_SINGLE_IMAGE | REQ_CMD_SEQUENCE | REQ_CMD_NO_THREAD))) &&
-			!processing_wait_for_other_script())
-		return CMD_GENERIC_ERROR;
 	/* the other commands are refused when they submit their job */
 	if (command_changes_image_itself(commands[i].name) && processing_script_refuses(commands[i].name))
 		return CMD_GENERIC_ERROR;
@@ -461,8 +471,6 @@ gpointer execute_script(gpointer p) {
 			continue;
 		};
 
-		/* the commands of a Python script are parsed into word[] too */
-		gchar *name = g_strdup(word[0]);
 		retval = execute_command(wordnb);
 		remove_child_from_children((GPid) -2); // remove the processing thread child
 		// reference (speculative - not always necessary, but simplest to
@@ -471,7 +479,6 @@ gpointer execute_script(gpointer p) {
 			siril_log_error(_("Error in line %d ('%s'): %s.\n"), line, buffer, cmd_err_to_str(retval));
 			siril_log_message(_("Exiting batch processing.\n"));
 			g_free (buffer);
-			g_free(name);
 			break;
 		}
 		if (retval != CMD_NO_WAIT && waiting_for_thread()) {
@@ -481,12 +488,10 @@ gpointer execute_script(gpointer p) {
 				siril_log_message(_("Exiting batch processing.\n"));
 			}
 			g_free (buffer);
-			g_free(name);
 			break;	// abort script on command failure
 		}
 		endmem = get_available_memory() / BYTES_IN_A_MB;
-		siril_log_debug("End of command %s, memory difference: %d MB\n", name, startmem - endmem);
-		g_free(name);
+		siril_log_debug("End of command %s, memory difference: %d MB\n", word[0], startmem - endmem);
 		startmem = endmem;
 		memset(word, 0, sizeof word);
 		g_free (buffer);
