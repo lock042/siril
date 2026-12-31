@@ -28,6 +28,7 @@
 #include "core/op_descriptor.h"
 #include "core/siril.h"
 #include "core/siril_log.h"
+#include "gui-gtk4/nde_editors.h"
 #include "gui-gtk4/nde_joint_editor.h"
 #include "gui-gtk4/photometric_cc.h"
 #include "gui-gtk4/utils.h"
@@ -233,11 +234,11 @@ gboolean nde_joint_open_amend(gint64 record_id) {
 		gtk_grid_attach(GTK_GRID(grid), ll, 0, 2, 1, 1);
 		ed->spin_low = gtk_spin_button_new_with_range(0.0, 1.0, 0.001);
 		gtk_spin_button_set_digits(GTK_SPIN_BUTTON(ed->spin_low), 3);
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(ed->spin_low), ed->calib->low);
+		nde_editor_set_value(ed->spin_low, ed->calib->low);
 		gtk_grid_attach(GTK_GRID(grid), ed->spin_low, 1, 2, 1, 1);
 		ed->spin_high = gtk_spin_button_new_with_range(0.0, 1.0, 0.001);
 		gtk_spin_button_set_digits(GTK_SPIN_BUTTON(ed->spin_high), 3);
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(ed->spin_high), ed->calib->high);
+		nde_editor_set_value(ed->spin_high, ed->calib->high);
 		gtk_grid_attach(GTK_GRID(grid), ed->spin_high, 2, 2, 1, 1);
 		gtk_box_append(GTK_BOX(box), grid);
 	} else if (ed->calib && ed->calib->kind == 0 && ed->calib->manual) {
@@ -249,8 +250,7 @@ gboolean nde_joint_open_amend(gint64 record_id) {
 		for (int c = 0; c < 3; c++) {
 			ed->spin_mkw[c] = gtk_spin_button_new_with_range(0.0, 10.0, 0.00001);
 			gtk_spin_button_set_digits(GTK_SPIN_BUTTON(ed->spin_mkw[c]), 5);
-			gtk_spin_button_set_value(GTK_SPIN_BUTTON(ed->spin_mkw[c]),
-			                          ed->calib->manual_kw[c]);
+			nde_editor_set_value(ed->spin_mkw[c], ed->calib->manual_kw[c]);
 			gtk_grid_attach(GTK_GRID(grid), ed->spin_mkw[c], 1 + c, 0, 1, 1);
 		}
 		gtk_box_append(GTK_BOX(box), grid);
@@ -345,15 +345,14 @@ static void register_editor_free(gpointer p) {
 	g_free(ed);
 }
 
-/* Index of @value in @values, or @fallback when the record carries something
- * the dropdown does not list (a blob from a newer build, or a hand-edited
- * one).  Never leaves the user staring at a control that misreports the
- * record. */
-static guint index_of_int(const gint *values, guint n, gint value, guint fallback) {
+/* Index of @value in @values.  If the record carries something the dropdown does
+ * not list (a blob from a newer build, or a hand-edited one), nothing is
+ * selected, and the value is kept unless another one is chosen. */
+static guint index_of_int(const gint *values, guint n, gint value) {
 	for (guint i = 0; i < n; i++)
 		if (values[i] == value)
 			return i;
-	return fallback;
+	return GTK_INVALID_LIST_POSITION;
 }
 
 static void on_register_cancel(GtkButton *btn, gpointer user) {
@@ -504,7 +503,7 @@ gboolean nde_register_open_amend(gint64 record_id) {
 	                                G_N_ELEMENTS(REG_METHOD_NAMES),
 	                                index_of_int(mvals,
 	                                             G_N_ELEMENTS(REG_METHOD_VALUES),
-	                                             reg->method, 0));
+	                                             reg->method));
 
 	gint tvals[G_N_ELEMENTS(REG_TX_VALUES)];
 	for (guint i = 0; i < G_N_ELEMENTS(REG_TX_VALUES); i++)
@@ -512,8 +511,7 @@ gboolean nde_register_open_amend(gint64 record_id) {
 	ed->tx_dd = register_dd_row(grid, 1, _("Transformation"), REG_TX_NAMES,
 	                            G_N_ELEMENTS(REG_TX_NAMES),
 	                            index_of_int(tvals, G_N_ELEMENTS(REG_TX_VALUES),
-	                                         reg->tx_type,
-	                                         G_N_ELEMENTS(REG_TX_VALUES) - 1));
+	                                         reg->tx_type));
 
 	gint ivals[G_N_ELEMENTS(REG_INTERP_VALUES)];
 	for (guint i = 0; i < G_N_ELEMENTS(REG_INTERP_VALUES); i++)
@@ -523,8 +521,7 @@ gboolean nde_register_open_amend(gint64 record_id) {
 	                                G_N_ELEMENTS(REG_INTERP_NAMES),
 	                                index_of_int(ivals,
 	                                             G_N_ELEMENTS(REG_INTERP_VALUES),
-	                                             reg->interpolation,
-	                                             G_N_ELEMENTS(REG_INTERP_VALUES) - 1));
+	                                             reg->interpolation));
 
 	/* Reference: the record's OWN participants, not the live layer list — the
 	 * participating layers are fixed by the record and a reference outside

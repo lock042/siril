@@ -73,7 +73,9 @@ void nde_amend_note_update(GtkWidget *note, gboolean amend_mode,
 
 /* Show a recorded value in a GtkSpinButton, GtkRange or GtkAdjustment.  Commands
  * allow more than some dialogs do: the range is made wider until the dialog is
- * closed, instead of changing the value. */
+ * closed, instead of changing the value.  Until then all spin buttons for this
+ * value in the same window also keep the digits that they do not show, unless
+ * their text is changed.  Not for a GtkAdjustment, which does not know them. */
 void nde_editor_set_value(gpointer widget, double value);
 void nde_editor_restore_ranges(void);
 
