@@ -1751,3 +1751,27 @@ Test(history_sequences, control_solution_of_a_layer_mirror_deleted) {
 Test(history_sequences, control_solution_of_a_merged_layer_other_step_deleted) {
 	solution_after(SOLVED_MERGED "mirrory; gauss 0.7; flis_hist_delete #filters.gauss", SOLVED_MERGED "mirrory");
 }
+
+/* Written after the fixes of batch 22: other edits of a merged layer (nothing can be inserted into a history with
+ * a geometry step), and one whose first layer is hidden or elsewhere on the canvas */
+#define EDITED(name, lines, as) Test(history_sequences, name) { solution_after(lines, as); }
+EDITED(solution_of_a_merged_layer_crop_amended, SOLVED_MERGED "crop 3 4 30 20; mirrory; flis_amend #geometry.crop x=5|y=2|w=30|h=20",
+	SOLVED_MERGED "crop 5 2 30 20; mirrory")
+EDITED(solution_of_a_merged_layer_crop_moved, SOLVED_MERGED "crop 3 4 30 20; mirrory; flis_hist_move #geometry.crop -after=#geometry.mirrory",
+	SOLVED_MERGED "mirrory; crop 3 4 30 20")
+#define SOLVED_ELSEWHERE "load solved.fit; flis_addlayer b.fit -name=B; flis_canvas_resize -w=60 -h=50 -dx=5 -dy=3; "
+EDITED(solution_of_a_layer_merged_elsewhere_mirror_deleted, SOLVED_ELSEWHERE "flis_flatten; mirrory; gauss 0.7; flis_hist_delete #geometry.mirrory",
+	SOLVED_ELSEWHERE "flis_flatten; gauss 0.7")
+EDITED(solution_of_a_layer_merged_with_a_hidden_one_mirror_deleted, SOLVED_ELSEWHERE "flis_setvisible @1 off; flis_flatten; mirrory; gauss 0.7; "
+	"flis_hist_delete #geometry.mirrory", SOLVED_ELSEWHERE "flis_setvisible @1 off; flis_flatten; gauss 0.7")
+EDITED(solution_of_a_layer_merged_down_twice_mirror_deleted, SOLVED_ELSEWHERE "flis_mergedown B; crop 2 2 40 40; flis_addlayer c.fit -name=C; flis_mergedown C; "
+	"mirrory; gauss 0.7; flis_hist_delete #geometry.mirrory",
+	SOLVED_ELSEWHERE "flis_mergedown B; crop 2 2 40 40; flis_addlayer c.fit -name=C; flis_mergedown C; gauss 0.7")
+
+/* the entry that a redo makes has the place on the canvas of then; two sizes; mirrored; an entry for several layers */
+THERE_AND_BACK(place_after_undo_twice_canvas_resized_by_a_script_file, A_ALONE "fmul 0.9; !binxy 2; " WIDER "undo; redo", A_ALONE WIDER)
+THERE_AND_BACK(place_after_undo_of_two_sizes_canvas_resized_by_a_script_file, A_ALONE "fmul 0.9; !crop 3 4 30 20; gauss 0.7; !binxy 2; " WIDER, A_ALONE WIDER)
+THERE_AND_BACK(place_after_undo_canvas_mirrored_by_a_script_file, A_ALONE WIDER "fmul 0.9; !binxy 2; !flis_canvas_mirrorx; !flis_canvas_mirrory",
+	A_ALONE WIDER "!flis_canvas_mirrorx; !flis_canvas_mirrory")
+#define TWO_MONO "load mono.fit; flis_promote -name=A; flis_addlayer mono2.fit -name=B; !flis_settint @1 1 0.3 0.2; !flis_settint B 0.3 1 0.2; "
+THERE_AND_BACK(place_after_undo_of_several_layers_canvas_resized_by_a_script_file, TWO_MONO "flis_layers_match; !binxy 2; " WIDER, TWO_MONO WIDER)
