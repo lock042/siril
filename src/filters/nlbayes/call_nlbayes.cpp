@@ -81,7 +81,8 @@ extern "C" int do_nlbayes(fits *fit, const float modulation, unsigned sos, int d
     // [0,1]); the whole SOS loop then runs entirely in img_t<float>, so there
     // is no raw-buffer / vector / img_t juggling.
     img_t<float> orig = imgops::from_fits(fit);
-    sos_update_noise_float(orig.data.data(), width, height, nchans, &intermediate_bgnoise);
+    if (sos_update_noise_float(orig.data.data(), width, height, nchans, &intermediate_bgnoise))
+      return EXIT_FAILURE;
     lastfSigma = (float) intermediate_bgnoise;
 
     img_t<float> vout = orig;                 // running denoised result
@@ -105,7 +106,8 @@ extern "C" int do_nlbayes(fits *fit, const float modulation, unsigned sos, int d
       for (unsigned i = 0; i < whc; i++)
         v.data[i] = rho * vout.data[i] + (1.f - rho) * orig.data[i];
       // Update image noise measurement
-      sos_update_noise_float(v.data.data(), width, height, nchans, &intermediate_bgnoise);
+      if (sos_update_noise_float(v.data.data(), width, height, nchans, &intermediate_bgnoise))
+        return EXIT_FAILURE;
       fSigma = (float) intermediate_bgnoise;
       if (fSigma > lastfSigma * 1.01f) {
         // Note we only check this on the first iteration: if the first iteration converges then subsequent iterations appear to converge reliably, however the noise level on successive iterations does not necessarily decrease monotonically.
@@ -124,7 +126,8 @@ extern "C" int do_nlbayes(fits *fit, const float modulation, unsigned sos, int d
         float norm = 65536.f * 2.f * sqrtf(11.f / 8.f);
         transform(v.data.begin(), v.data.end(), v.data.begin(),
               bind(divides<float>(), std::placeholders::_1, norm));
-        sos_update_noise_float(v.data.data(), width, height, nchans, &intermediate_bgnoise);
+        if (sos_update_noise_float(v.data.data(), width, height, nchans, &intermediate_bgnoise))
+          return EXIT_FAILURE;
         fSigma = (float) intermediate_bgnoise;
       }
 
@@ -203,14 +206,15 @@ extern "C" int do_nlbayes(fits *fit, const float modulation, unsigned sos, int d
     // Write back, preserving the fit's bit depth: float images stay float, ushort
     // images are re-quantised to 16-bit. to_fits (re)allocates/updates the fits
     // buffers and metadata to match.
+    bool written;
     if (fit->type == DATA_USHORT) {
       img_t<WORD> wout(vout.w, vout.h, vout.d);
       for (int i = 0; i < vout.size; i++)
         wout.data[i] = roundf_to_WORD(vout.data[i] * USHRT_MAX_SINGLE);
-      imgops::to_fits(wout, fit);
+      written = imgops::to_fits(wout, fit);
     } else {
-      imgops::to_fits(vout, fit);
+      written = imgops::to_fits(vout, fit);
     }
 
-    return EXIT_SUCCESS;
+    return written ? EXIT_SUCCESS : EXIT_FAILURE;
 }

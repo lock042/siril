@@ -87,8 +87,9 @@ inline img_t<float> from_fits(const fits* fit, bool clip = true) {
 //!                              set to BYTE_IMG to record the 8-bit origin
 //! This is a plain type conversion (no [0,1] range scaling); callers that work
 //! in the normalised [0,1] convention quantise to the desired type first.
+//! Returns false if there is no memory for it: the fits is as it was.
 template <typename T>
-void to_fits(const img_t<T>& im, fits* fit) {
+bool to_fits(const img_t<T>& im, fits* fit) {
     static_assert(std::is_same<T, float>::value || std::is_same<T, double>::value ||
                   std::is_same<T, uint8_t>::value || std::is_same<T, uint16_t>::value,
                   "to_fits supports img_t of float, double, uint8_t or uint16_t");
@@ -98,7 +99,7 @@ void to_fits(const img_t<T>& im, fits* fit) {
     void* buf = malloc(nbdata * (floaty ? sizeof(float) : sizeof(WORD)));
     if (!buf) {
         PRINT_ALLOC_ERR;
-        return;
+        return false;
     }
     if constexpr (floaty) {
         float* f = static_cast<float*>(buf);
@@ -120,6 +121,7 @@ void to_fits(const img_t<T>& im, fits* fit) {
 
     if constexpr (std::is_same<T, uint8_t>::value)
         fit->orig_bitpix = BYTE_IMG;  // record the 8-bit origin (data lives in a uint16 buffer)
+    return true;
 }
 
 }  // namespace imgops
