@@ -35,6 +35,7 @@
 #include "core/masks.h"
 #include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_history.h"
+#include "core/nde/nde_replay.h"
 #include "core/nde/nde_script_scope.h"
 #include "core/OS_utils.h"
 #include "core/processing.h"
@@ -795,7 +796,9 @@ gboolean handle_set_pixeldata_request(Connection *conn, fits *fit, const char* p
 		flis_layer_t *lay = flis_layer_get_by_fit(fit);
 		if (lay)
 			undo_layer_resized(lay, 0, 0);
-		flis_layer_drop_unfitting_lmask(lay);
+		/* it fits the later pixels while steps are inserted */
+		if (!nde_edit_at_active())
+			flis_layer_drop_unfitting_lmask(lay);
 		flis_stack_writer_unlock();
 	}
 	/* Only a mono layer has a tint */
