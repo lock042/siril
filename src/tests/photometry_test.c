@@ -302,8 +302,8 @@ static const char *entry(GList *list, int position) {
 	return o ? o->name : "(none)";
 }
 
-/* The command twice: accepted with the entries "M...", or refused */
-static void spcc_twice(gboolean mono, const char *arguments, gboolean accepted) {
+/* The database, a solved image and the preference; returns the folder for remove_session() */
+static gchar *new_session(gboolean is_mono) {
 	gchar *home = g_dir_make_tmp("siril-spcc-XXXXXX", NULL);
 	cr_assert(home);
 	/* before GLib looks at them: not the settings and the database of the user */
@@ -317,13 +317,23 @@ static void spcc_twice(gboolean mono, const char *arguments, gboolean accepted) 
 	write_database(folder);
 	com.headless = TRUE;
 	com.max_thread = 1;
-	com.pref.spcc.is_mono = mono;
+	com.pref.spcc.is_mono = is_mono;
 	for (int i = 0; i < G_N_ELEMENTS(com.pref.catalogue_paths); i++)
 		com.pref.catalogue_paths[i] = "";
-	struct wcsprm wcs = { 0 };	/* "plate solved" is all that the command wants to know */
+	static struct wcsprm wcs;	/* "plate solved" is all that the command wants to know */
 	gfit.keywords.wcslib = &wcs;
 	cr_assert(!com.spcc_data.mono_sensors && !com.spcc_data.osc_sensors && !com.spcc_data.wb_ref, "setup: the lists are loaded");
+	return home;
+}
 
+static void remove_session(gchar *home) {
+	remove_database(home, siril_get_spcc_repo_path());
+	gfit.keywords.wcslib = NULL;
+	g_free(home);
+}
+
+/* The command twice: accepted with the entries "M...", or refused */
+static void run_twice(gboolean mono, const char *arguments, gboolean accepted) {
 	for (int i = 0; i < 2; i++) {
 		const char *which = i ? "second" : "first";
 		const int retval = spcc(arguments);
@@ -354,9 +364,12 @@ static void spcc_twice(gboolean mono, const char *arguments, gboolean accepted) 
 	}
 	if (accepted && !mono)	/* only a DSLR has a low pass filter */
 		cr_expect_eq(spcc("-oscsensor=Acamera -oscfilter=Moscfilter -osclpf=unknown -whiteref=Mwhite"), CMD_OK, "refused for a filter that is not used");
-	remove_database(home, folder);
-	gfit.keywords.wcslib = NULL;
-	g_free(home);
+}
+
+static void spcc_twice(gboolean mono, const char *arguments, gboolean accepted) {
+	gchar *home = new_session(mono);
+	run_twice(mono, arguments, accepted);
+	remove_session(home);
 }
 
 #define MONO(sensor, red, white) TRUE, "-monosensor=" sensor " -rfilter=" red " -gfilter=Mgreen -bfilter=Mblue -whiteref=" white
@@ -369,4 +382,71 @@ Test(science, first_spcc_unknown_osc_sensor) { spcc_twice(OSC("unknown", "Moscfi
 Test(science, first_spcc_unknown_osc_filter) { spcc_twice(OSC("Mcamera", "unknown", "Mlpf", "Mwhite"), FALSE); }
 Test(science, first_spcc_unknown_lpf_of_a_dslr) { spcc_twice(OSC("Mcamera", "Moscfilter", "unknown", "Mwhite"), FALSE); }
 Test(science, first_spcc_unknown_white_reference) { spcc_twice(MONO("Msensor", "Mred", "unknown"), FALSE); }
+
+static void prefer_entries(void) {
+	com.pref.spcc.monosensorpref = "Msensor";
+	com.pref.spcc.redpref = "Mred";
+	com.pref.spcc.greenpref = "Mgreen";
+	com.pref.spcc.bluepref = "Mblue";
+	com.pref.spcc.oscsensorpref = "Mcamera";
+	com.pref.spcc.oscfilterpref = "Moscfilter";
+	com.pref.spcc.lpfpref = "Mlpf";
+}
+
+/* A mono sensor that is named is used although the preference is OSC, with the filters that are named or preferred */
+Test(science, spcc_mono_sensor_with_osc_preferred) {
+	gchar *home = new_session(FALSE);
+	run_twice(MONO("Msensor", "Mred", "Mwhite"), TRUE);
+	prefer_entries();
+	com.pref.spcc.monosensorpref = "Asensor";
+	run_twice(TRUE, "-monosensor=Msensor -whiteref=Mwhite", TRUE);
+	remove_session(home);
+}
+
+/* control: an OSC sensor that is named is used although the preference is mono; without a name the preference decides */
+Test(science, spcc_osc_sensor_or_preferred_sensor) {
+	gchar *home = new_session(TRUE);
+	run_twice(OSC("Mcamera", "Moscfilter", "Mlpf", "Mwhite"), TRUE);
+	prefer_entries();
+	run_twice(TRUE, "-whiteref=Mwhite", TRUE);
+	com.pref.spcc.is_mono = FALSE;
+	run_twice(FALSE, "-whiteref=Mwhite", TRUE);
+	remove_session(home);
+}
+
+static void expect_pressure(const char *arguments, double pressure, gboolean at_sea_level) {
+	gchar *line = g_strconcat("-monosensor=Msensor -rfilter=Mred -gfilter=Mgreen -bfilter=Mblue -whiteref=Mwhite -atmos", arguments, NULL);
+	const int retval = spcc(line);
+	g_free(line);
+	if (pressure == 0.) {
+		cr_expect(retval == CMD_ARG_ERROR && !started, "\"%s\": not refused, returned %d", arguments, retval);
+		return;
+	}
+	cr_expect(retval == CMD_OK && started == 1, "\"%s\": returned %d", arguments, retval);
+	if (!started)
+		return;
+	cr_expect(job.atmos_corr, "\"%s\": no correction", arguments);
+	cr_expect_float_eq(job.atmos_pressure, pressure, 1e-9, "\"%s\": pressure %g instead of %g", arguments, job.atmos_pressure, pressure);
+	cr_expect_eq(!!job.atmos_pressure_is_slp, at_sea_level, "\"%s\": taken as the pressure at %s", arguments, at_sea_level ? "the site" : "sea level");
+}
+
+/* -pressure= is the one at the site, -slp= the one at sea level */
+Test(science, spcc_pressure_at_the_site_or_at_sea_level) {
+	gchar *home = new_session(TRUE);
+	expect_pressure(" -pressure=900", 900., FALSE);
+	expect_pressure(" -slp=1000", 1000., TRUE);
+	remove_session(home);
+}
+
+/* control: the default, the older form (-slp says what -pressure= is), and values that are no numbers */
+Test(science, spcc_pressure_default_and_older_form) {
+	gchar *home = new_session(TRUE);
+	expect_pressure("", 1013.25, TRUE);
+	expect_pressure(" -slp -pressure=900", 900., TRUE);
+	expect_pressure(" -pressure=900 -slp", 900., TRUE);
+	expect_pressure(" -slp=abc", 0., FALSE);
+	expect_pressure(" -slp=", 0., FALSE);
+	expect_pressure(" -pressure=abc", 0., FALSE);
+	remove_session(home);
+}
 #endif
