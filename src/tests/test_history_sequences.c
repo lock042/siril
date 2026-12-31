@@ -34,12 +34,15 @@
 cominfo com;
 fits *gfit;
 
+#include "algos/photometric_cc.h"
 #include "algos/siril_wcs.h"
 #include "core/masks.h"
 #include "core/pixel_hash.h"
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_script_scope.h"
 #include "core/processing.h"
+#include "core/siril_app_dirs.h"
+#include "io/siril_catalogues.h"
 #include "io/siril_pythoncommands.h"
 #include "io/siril_pythonmodule.h"
 #include "tests/command_session.h"
@@ -1990,4 +1993,378 @@ Test(history_sequences, solved_again_registration_deleted_and_repeated, .timeout
 }
 Test(history_sequences, solved_again_registration_step_before_it_deleted, .timeout = 60) {
 	solved_after_registration("flis_hist_delete #geometry.rotation", FALSE);
+}
+
+/* ---- batch 24 ------------------------------------------------------------- */
+
+/* A linear solution: the reference pixel, 3e-4 degrees for a pixel, north up */
+static void solve_file(const char *name, double x, double y) {
+	const struct { const char *key; double value; } solution[] = { { "CRVAL1", 80. }, { "CRVAL2", 41. }, { "CRPIX1", x }, { "CRPIX2", y },
+		{ "CD1_1", -3e-4 }, { "CD1_2", 0. }, { "CD2_1", 0. }, { "CD2_2", 3e-4 }, { "EQUINOX", 2000. } };
+	fitsfile *f;
+	int status = 0;
+	fits_open_file(&f, name, READWRITE, &status);
+	fits_update_key(f, TSTRING, "CTYPE1", "RA---TAN", "", &status);
+	fits_update_key(f, TSTRING, "CTYPE2", "DEC--TAN", "", &status);
+	for (guint i = 0; i < G_N_ELEMENTS(solution); i++) {
+		double v = solution[i].value;
+		fits_update_key(f, TDOUBLE, solution[i].key, &v, "", &status);
+	}
+	fits_close_file(f, &status);
+	cr_assert_eq(status, 0, "setup: the solution of %s", name);
+}
+
+/* 1.  Layers that are registered: the solution of each shows the stars where they are in its pixels, whatever the heights.
+ * The stars of write_stars() that are in both images; their positions in the sky come from the first one as it was */
+static void solution_shows_the_stars(const char *cut_a, const char *cut_b) {
+	static const int stars[] = { 7, 16, 25 };
+	double ra[3], dec[3];
+	write_stars("stars.fit", 0., 0.);
+	write_stars("stars2.fit", 15., 9.);
+	solve_file("stars.fit", 150., 120.);
+	solve_file("stars2.fit", 165., 129.);
+	run("load stars.fit");
+	for (int i = 0; i < 3; i++)	/* the first pixel has the number 1 in the solution of a file, and its centre is at 0.5 for Siril */
+		pix2wcs(gfit, 20.5 + (stars[i] * 97) % 260, 20.5 + (stars[i] * 61) % 200, &ra[i], &dec[i]);
+	run("flis_promote -name=A; flis_addlayer stars2.fit -name=B");
+	run(cut_a);
+	run(cut_b);
+	cr_assert_eq(do_and_wait("flis_register_layers -method=global -ref=A"), 0, "setup: %s", said->str);
+	for (GSList *l = com.uniq->layers; l; l = l->next) {
+		const flis_layer_t *y = l->data;
+		fits *f = y->fit;
+		cr_assert(f->keywords.wcslib, "'%s' has lost its solution", y->layer_name);
+		for (int i = 0; i < 3; i++) {
+			double px, py, sum = 0., sx = 0., sy = 0.;
+			wcs2pix(f, ra[i], dec[i], &px, &py);
+			cr_expect(px > 8. && py > 8. && px < f->rx - 8. && py < f->ry - 8., "'%s': star %d is outside, at %.1f %.1f of %ux%u",
+					y->layer_name, stars[i], px, py, f->rx, f->ry);
+			for (int v = MAX(0, (int)py - 6); v <= MIN((int)f->ry - 1, (int)py + 6); v++)
+				for (int u = MAX(0, (int)px - 6); u <= MIN((int)f->rx - 1, (int)px + 6); u++) {
+					const double w = MAX(0., f->fdata[v * f->rx + u] - 0.08);
+					sum += w; sx += w * (u + 0.5); sy += w * (v + 0.5);
+				}
+			cr_expect_gt(sum, 1., "'%s': no star at %.1f %.1f, where the solution shows star %d", y->layer_name, px, py, stars[i]);
+			if (sum > 1.)
+				cr_expect(fabs(sx / sum - px) < 1. && fabs(sy / sum - py) < 1., "'%s': star %d is at %.2f %.2f, the solution shows it at %.2f %.2f",
+						y->layer_name, stars[i], sx / sum, sy / sum, px, py);
+		}
+	}
+}
+#define REGISTERED(name, cut_a, cut_b) Test(history_sequences, name, .timeout = 60) { solution_shows_the_stars(cut_a, cut_b); }
+REGISTERED(solution_of_a_registered_layer_of_less_height, "", "flis_active_layer B; crop 0 4 300 232")
+REGISTERED(solution_of_a_registered_layer_of_more_height, "flis_active_layer A; crop 0 4 300 232", "")
+REGISTERED(control_solution_of_a_registered_layer_of_the_same_height, "", "")
+
+/* 2.  The photometric calibration.  Its catalogue is in the folder of downloads, so nothing is asked for in the network, and the step
+ * keeps it for the replay.  The stars have different colours, so other places give other factors */
+#define PW 200
+#define PH 160
+#define PSTARS 24
+static void star_place(int k, double *x, double *y) {
+	*x = 22. + (k % 6) * 31. + (k * 7) % 5;
+	*y = 22. + (k / 6) * 37. + (k * 11) % 7;
+}
+
+static void write_colours(const char *name, int only) {
+	static const double colour[3] = { 0.55, 0.4, 0.3 };
+	const int channels = only < 0 ? 3 : 1;
+	fits *f = NULL;
+	cr_assert_eq(new_fit_image(&f, PW, PH, channels, DATA_FLOAT), 0);
+	for (int c = 0; c < channels; c++) {
+		const int of = only < 0 ? c : only;
+		guint32 r = 12345 + of;
+		for (int i = 0; i < PW * PH; i++) {
+			r = r * 1664525u + 1013904223u;
+			f->fpdata[c][i] = 0.05f + 0.01f * of + 0.002f * ((r >> 16) / 65536.f - 0.5f);
+		}
+		for (int k = 0; k < PSTARS; k++) {
+			double cx, cy;
+			star_place(k, &cx, &cy);
+			for (int y = cy - 9; y < cy + 10; y++)
+				for (int x = cx - 9; x < cx + 10; x++)
+					f->fpdata[c][y * PW + x] += colour[of] * (0.7 + 0.02 * k) * (1. + 0.1 * ((k + of) % 3))
+							* exp(-((x - cx) * (x - cx) + (y - cy) * (y - cy)) / 5.);
+		}
+	}
+	cr_assert_eq(savefits(name, f), 0);
+	clearfits(f);
+	free(f);
+}
+
+/* The images: not solved; with an older, wrong solution; and with the right one, which RIGHT_ONE copies */
+#define RIGHT_ONE "addwcs right.fit; "
+static void prepare_calibration(void) {
+	static const char *mono[] = { "red.fit", "green.fit", "blue.fit" };
+	write_colours("colours.fit", -1);
+	write_colours("wrong.fit", -1);
+	write_colours("right.fit", -1);
+	solve_file("wrong.fit", 115.5, 98.);	/* between the stars */
+	solve_file("right.fit", 100., 80.);
+	for (int i = 0; i < 3; i++)
+		write_colours(mono[i], i);
+	solve_file("red.fit", 115.5, 98.);
+
+	g_setenv("XDG_CONFIG_HOME", session_dir, TRUE);
+	initialize_siril_directories();
+	cr_assert_str_eq(siril_get_config_dir(), session_dir, "setup: the catalogue would be in the user's folder");
+	run("load right.fit");
+	siril_catalogue *cat = siril_catalog_fill_from_fit(gfit, CAT_GAIADR3, 12.f);
+	gchar *folder = g_build_filename(session_dir, PACKAGE, "download_cache", NULL);
+	gchar *name = g_strdup_printf("%s/cat_%02d_%08.4f_%+08.4f_%3.2f_%3.1f.csv", folder, (int)CAT_GAIADR3, cat->center_ra, cat->center_dec,
+			cat->radius, cat->limitmag);
+	GString *s = g_string_new("ra,dec,pmra,pmdec,mag,bmag,teff");
+	for (int k = 0; k < PSTARS; k++) {
+		double x, y, ra, dec;
+		star_place(k, &x, &y);
+		pix2wcs(gfit, x + 0.5, y + 0.5, &ra, &dec);
+		g_string_append_printf(s, "\n%.8f,%.8f,0,0,%.2f,%.2f,%d", ra, dec, 9. + 0.05 * k, 9.6 + 0.05 * k, 5000 + 100 * (k % 7));
+	}
+	cr_assert_eq(g_mkdir_with_parents(folder, 0755), 0);
+	cr_assert(g_file_set_contents(name, s->str, -1, NULL));
+	g_string_free(s, TRUE);
+	g_free(name);
+	g_free(folder);
+	siril_catalog_free(cat);
+	DO("close");
+}
+
+static void remove_catalogue(void) {	/* session_end() removes files only */
+	gchar *folder = g_build_filename(session_dir, PACKAGE, "download_cache", NULL), *above = g_path_get_dirname(folder);
+	GDir *d = g_dir_open(folder, 0, NULL);
+	for (const gchar *n; d && (n = g_dir_read_name(d)); ) {
+		gchar *path = g_build_filename(folder, n, NULL);
+		g_unlink(path);
+		g_free(path);
+	}
+	if (d)
+		g_dir_close(d);
+	g_rmdir(folder);
+	g_rmdir(above);
+	g_free(folder);
+	g_free(above);
+}
+
+#define PCC "pcc -catalog=gaia -limitmag=12; "
+/* what the dialog starts with a group selected; there is no command for it */
+static void calibrate_group(void) {
+	struct photometric_cc_data *pcc = calloc(1, sizeof(*pcc));
+	pcc->catalog = CAT_GAIADR3;
+	pcc->mag_mode = LIMIT_MAG_ABSOLUTE;
+	pcc->magnitude_arg = 12.;
+	pcc->bg_auto = TRUE;
+	pcc->t0 = -2.8;
+	pcc->t1 = 2.;
+	pcc->destroy_fn = free_photometric_cc_data;
+	struct flis_group_calib_args *p = new_flis_group_calib_args();
+	p->kind = FLIS_GROUP_CALIB_PCC;
+	p->group_id = ((flis_group_t *)com.uniq->groups->data)->item_id;
+	p->pcc = pcc;
+	struct generic_layer_args *args = calloc(1, sizeof(*args));
+	args->layer_hook = flis_group_calibration_hook;
+	args->user = p;
+	args->description = g_strdup("Photometric CC (group)");
+	args->invalidate_flags = FLIS_INV_ALL;
+	g_string_truncate(said, 0);
+	cr_assert(start_in_new_thread(generic_layer_worker, args));
+	cr_assert_eq(GPOINTER_TO_INT(waiting_for_thread()), 0, "setup: the group is not calibrated: %s", said->str);
+	run_idles();
+}
+
+/* @edit after @lines gives the image of @as, in which the calibration saw the right solution from the start */
+static void calibrated_again(const char *lines, gboolean group, const char *edit, const char *as) {
+	prepare_calibration();
+	run(as);
+	if (group)
+		calibrate_group();
+	struct seen wanted = look();
+	const int n = is_current_image_flis() ? 0 : gfit->rx * gfit->ry * 3;
+	float *goal = n ? g_memdup2(gfit->fdata, n * sizeof(float)) : NULL;
+	DO("close");
+	run(lines);
+	if (group)
+		calibrate_group();
+	run(edit);
+	cr_expect_not(strstr(said->str, "no WCS data"), "the calibration did not see the solution: %s", said->str);
+	cr_expect_not(strstr(said->str, "could not be re-run"), "the calibration was not calculated again: %s", said->str);
+	if (n) {
+		cr_assert_eq(gfit->rx * gfit->ry * 3, n);
+		const double by = largest_difference(gfit->fdata, goal, n);
+		cr_expect_lt(by, 1e-4, "the calibrated image is wrong by %g", by);
+	} else {
+		struct seen is = look();
+		tolerance = 1e-4;
+		compare(&is, &wanted, FALSE, "calibrated again");
+		forget(&is);
+	}
+	g_free(goal);
+	forget(&wanted);
+	remove_catalogue();
+}
+#define CALIBRATED(name, ...) Test(history_sequences, name) { calibrated_again(__VA_ARGS__); }
+#define CAST "ccm 1 0 0 0 0.6 0 0 0 1; "
+#define NO_CAST "flis_hist_delete #color.ccm"
+CALIBRATED(pcc_of_an_image_solved_after_the_deleted_step, "load colours.fit; " CAST RIGHT_ONE PCC, FALSE, NO_CAST, "load colours.fit; " RIGHT_ONE PCC)
+/* the start has an older, wrong solution, and the present one is that of the mirrored pixels */
+CALIBRATED(pcc_of_an_image_solved_again_then_mirrored, "load wrong.fit; " CAST RIGHT_ONE PCC "mirrory", FALSE, NO_CAST,
+	"load colours.fit; " RIGHT_ONE PCC "mirrory")
+CALIBRATED(control_pcc_of_an_image_solved_from_the_start, "load right.fit; " CAST PCC, FALSE, NO_CAST, "load right.fit; " PCC)
+#define GROUP_OF_THREE(step) "load red.fit; flis_promote -name=R; " step RIGHT_ONE "flis_addlayer green.fit -name=G; flis_addlayer blue.fit -name=B; " \
+	"flis_settint R 1 0 0; flis_settint G 0 1 0; flis_settint B 0 0 1; flis_setblend G screen; flis_setblend B screen; flis_addgroup -name=Q; " \
+	"flis_setgroup R Q; flis_setgroup G Q; flis_setgroup B Q"
+CALIBRATED(pcc_of_a_group_with_a_layer_solved_again, GROUP_OF_THREE("fmul 0.6; "), TRUE, "flis_hist_delete #arith.fmul", GROUP_OF_THREE(""))
+
+/* 3.  A resampling with equal factors is amended to other ones, or to one that does not take the solution along: the solution shows the
+ * same sky in the new pixels, or it is removed, and this is said */
+static void fits_or_is_removed(const char *start, const char *amended, double fx, double fy) {
+	double ra[3], dec[3];
+	write_with_row_order("solved.fit", "TOP-DOWN", TRUE);
+	run("load solved.fit");
+	for (int i = 0; i < 3; i++)
+		pix2wcs(gfit, 6. + 16. * i, 30. - 11. * i, &ra[i], &dec[i]);
+	DO("close");
+	run(start);
+	run("resample 0.5");
+	run(amended);
+	cr_assert_eq(gfit->rx, (guint)(SW * fx), "setup: %u pixels wide", gfit->rx);
+	if (!gfit->keywords.wcslib) {
+		cr_expect(strstr(said->str, "solution") && strstr(said->str, "removed"), "the solution is gone and nothing is said: %s", said->str);
+		return;
+	}
+	for (int i = 0; i < 3; i++) {
+		double x, y;
+		wcs2pix(gfit, ra[i], dec[i], &x, &y);
+		cr_expect(fabs(x - fx * (6. + 16. * i)) < 0.6 && fabs(y - fy * (30. - 11. * i)) < 0.6,
+				"point %d: the solution shows %.2f %.2f, right is %.2f %.2f", i, x, y, fx * (6. + 16. * i), fy * (30. - 11. * i));
+	}
+}
+#define TO(x, y, wcs) "flis_amend #geometry.resample toX=" #x "|toY=" #y "|interp=4|clamp=1|update_wcs=" #wcs
+Test(history_sequences, resampling_amended_to_unequal_factors) { fits_or_is_removed("load solved.fit", TO(36, 18, 0), 0.75, 0.5); }
+Test(history_sequences, resampling_of_a_layer_amended_to_leave_the_solution) { fits_or_is_removed("load solved.fit; flis_promote -name=A", TO(12, 9, 0), 0.25, 0.25); }
+Test(history_sequences, control_resampling_amended_to_equal_factors) { fits_or_is_removed("load solved.fit", TO(12, 9, 1), 0.25, 0.25); }
+SOLVED_AGAIN(resampling_amended_to_unequal_factors_and_back, "load solved.fit; resample 0.5; " TO(36, 18, 0) "; " TO(24, 18, 1), "load solved.fit; resample 0.5")
+SOLVED_AGAIN(resampling_amended_to_unequal_factors_and_back_and_deleted, "load solved.fit; resample 0.5; " TO(36, 18, 0) "; " TO(24, 18, 1)
+	"; flis_hist_delete #geometry.resample", "load solved.fit")
+
+/* 4.  A solution that was removed or replaced stays away, also if the replay starts at a stored state from the time when it was there */
+SOLVED_AGAIN(removed_solution_of_a_stored_state_mirror_deleted, "load a.fit; gauss 0.7; " NEW "mirrorx; addwcs; flis_hist_delete #geometry.mirrorx", NULL)
+SOLVED_AGAIN(replaced_solution_of_a_stored_state_mirror_deleted, "load solved.fit; crop 5 6 30 20; mirrory; undo; " NEW
+	"redo; flis_hist_delete #geometry.mirrory", "load solved.fit; crop 5 6 30 20")
+SOLVED_AGAIN(control_removed_solution_of_a_layer_mirror_deleted, "load a.fit; flis_promote -name=A; gauss 0.7; " NEW
+	"mirrorx; addwcs; flis_hist_delete #geometry.mirrorx", NULL)
+
+/* 6.  At an insertion point the image has the pixel size of its pixels there */
+static void pixel_size_at(const char *step, const char *op) {
+	run("load a.fit");	/* 3.76 um */
+	run(step);
+	cr_assert_float_eq(gfit->keywords.pixel_size_x, 7.52, 1e-3, "setup: %f", gfit->keywords.pixel_size_x);
+	gchar *line = g_strdup_printf("flis_editat #%s", op);
+	run(line);
+	g_free(line);
+	cr_expect_eq(gfit->rx, SW);
+	cr_expect_float_eq(gfit->keywords.pixel_size_x, 3.76, 1e-3, "x: %f um for the pixels before the step, right is 3.76", gfit->keywords.pixel_size_x);
+	cr_expect_float_eq(gfit->keywords.pixel_size_y, 3.76, 1e-3, "y: %f um for the pixels before the step, right is 3.76", gfit->keywords.pixel_size_y);
+	run("flis_editat cancel");
+	cr_expect_float_eq(gfit->keywords.pixel_size_x, 7.52, 1e-3, "after the insertion: %f um", gfit->keywords.pixel_size_x);
+}
+Test(history_sequences, pixel_size_at_an_insertion_point_before_a_resampling) { pixel_size_at("resample 0.5", "geometry.resample"); }
+
+/* 8.  The text of a stretch gives the strength as the slider and the command have it, ln(1 + D); the step keeps D */
+static const nde_record *last_step(GPtrArray **a) {
+	*a = nde_history_snapshot(NULL);
+	cr_assert(*a && (*a)->len, "setup: no step");
+	return (*a)->pdata[(*a)->len - 1];
+}
+
+static void expect_amount(const char *command, const char *amount) {
+	GPtrArray *a;
+	const nde_record *r = last_step(&a);
+	cr_expect(r->summary && strstr(r->summary, amount), "%s: the history has \"%s\" instead of \"%s\"", command, r->summary, amount);
+	g_ptr_array_unref(a);
+}
+
+Test(history_sequences, strength_in_the_text_of_a_stretch) {
+	static const char *const commands[] = { "ght -D=1 -B=2 -SP=0.3", "ght -D=1 -B=2 -SP=0.3 -sat", "invght -D=1 -B=2 -SP=0.3", "invght -D=1 -B=2 -SP=0.3 -sat",
+		"modasinh -D=1 -SP=0.3", "modasinh -D=1 -SP=0.3 -sat", "invmodasinh -D=1 -SP=0.3", "invmodasinh -D=1 -SP=0.3 -sat",
+		"autoghs -linked 0 1.718281828" /* takes D itself */ };
+	run("load a.fit");
+	for (guint i = 0; i < G_N_ELEMENTS(commands); i++) {
+		run(commands[i]);
+		cr_expect(strstr(said->str, "amount: 1.000000"), "%s: the log has %s", commands[i], said->str);
+		expect_amount(commands[i], "amount: 1.000000");
+		run("undo");
+	}
+	/* the text is made again when the step is amended */
+	run("ght -D=1 -B=2 -SP=0.3");
+	GPtrArray *a;
+	gchar **values = g_strsplit(last_step(&a)->params, ";", -1);
+	for (int i = 0; values[i]; i++) {
+		if (g_str_has_prefix(values[i], "D=")) {
+			g_free(values[i]);
+			values[i] = g_strdup("D=6.38905609893");
+		}
+	}
+	gchar *joined = g_strjoinv("|", values), *line = g_strdup_printf("flis_amend #stretch.ghs %s", joined);
+	g_ptr_array_unref(a);
+	run(line);
+	expect_amount("amended", "amount: 2.000000");
+	g_free(line);
+	g_free(joined);
+	g_strfreev(values);
+}
+
+static gboolean file_has_card(const char *name, const char *text) {
+	fitsfile *f;
+	int status = 0, n = 0;
+	gboolean found = FALSE;
+	char card[FLEN_CARD];
+	fits_open_file(&f, name, READONLY, &status);
+	fits_get_hdrspace(f, &n, NULL, &status);
+	for (int i = 1; i <= n && !status; i++)
+		if (!fits_read_record(f, i, card, &status) && g_str_has_prefix(card, "HISTORY") && strstr(card, text))
+			found = TRUE;
+	fits_close_file(f, &status);
+	cr_assert_eq(status, 0, "setup: %s", name);
+	return found;
+}
+Test(history_sequences, strength_in_the_history_card_of_a_stretch) {
+	run("load a.fit; ght -D=1 -B=2 -SP=0.3; save stretched");
+	cr_assert(file_has_card("stretched.fit", "GHS pivot: 0.300000"), "setup: no card of the stretch");
+	cr_expect(file_has_card("stretched.fit", "amount: 1.000000"), "no such card");
+}
+
+/* A file from before, whose text has D itself */
+Test(history_sequences, strength_in_the_text_of_a_step_from_a_file) {
+	gchar *all;
+	gsize n;
+	int found = 0;
+	run("load a.fit; flis_promote -name=A; ght -D=1 -B=2 -SP=0.3; save doc -flis; close");
+	cr_assert(g_file_get_contents("doc.fit", &all, &n, NULL));
+	for (gsize i = 0; i + 16 <= n; i++) {
+		if (!memcmp(all + i, "amount: 1.000000", 16) || !memcmp(all + i, "amount: 1.718282", 16)) {
+			memcpy(all + i, "amount: 1.718282", 16);
+			found++;
+		}
+	}
+	cr_assert_gt(found, 0, "setup: the file has no text of the step");
+	cr_assert(g_file_set_contents("doc.fit", all, n, NULL));
+	g_free(all);
+	run("load doc.fit");
+	expect_amount("opened", "amount: 1.000000");
+}
+
+Test(history_sequences, control_parameter_of_a_stretch) {
+	GPtrArray *a;
+	double d = 0.;
+	run("load a.fit; ght -D=1 -B=2 -SP=0.3");
+	const nde_record *r = last_step(&a);
+	const char *at = strstr(r->params, "D=");
+	cr_assert(at, "setup: %s", r->params);
+	d = g_ascii_strtod(at + 2, NULL);
+	cr_expect_float_eq(d, G_E - 1., 1e-6, "D is %f", d);
+	g_ptr_array_unref(a);
+	run("linstretch -BP=0.1");
+	r = last_step(&a);
+	cr_expect(strstr(r->summary, "0.100000"), "%s", r->summary);
+	g_ptr_array_unref(a);
 }
