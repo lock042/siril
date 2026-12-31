@@ -38,20 +38,23 @@ fits *gfit;
 
 static gboolean no_space, armed, failed;
 static int fail_at, seen_so_far;
+static gboolean any_size;	/* not only these of an image or a mask: all that the program itself wants */
 #if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
 #define CAN_FAIL 1
 extern void *__libc_malloc(size_t), *__libc_calloc(size_t, size_t), *__libc_realloc(void *, size_t);
 /* an image, with one or three channels, or a mask, with 8, 16 or 32 bits */
-static gboolean fails(size_t size) {
+extern char __executable_start, etext;
+static gboolean fails(size_t size, const void *caller) {
 	const size_t n = SW * SH;
-	if (!armed || (size != n && size != 2 * n && size != 4 * n && size != 12 * n) || seen_so_far++ != fail_at)
+	if (!armed || (any_size ? size < n || (const char *)caller < &__executable_start || (const char *)caller > &etext
+				: size != n && size != 2 * n && size != 4 * n && size != 12 * n) || g_atomic_int_add(&seen_so_far, 1) != fail_at)
 		return FALSE;
 	failed = TRUE;
 	return TRUE;
 }
-void *malloc(size_t size) { return fails(size) ? NULL : __libc_malloc(size); }
-void *realloc(void *p, size_t size) { return fails(size) ? NULL : __libc_realloc(p, size); }
-void *calloc(size_t n, size_t each) { return fails(n * each) ? NULL : __libc_calloc(n, each); }
+void *malloc(size_t size) { return fails(size, __builtin_return_address(0)) ? NULL : __libc_malloc(size); }
+void *realloc(void *p, size_t size) { return fails(size, __builtin_return_address(0)) ? NULL : __libc_realloc(p, size); }
+void *calloc(size_t n, size_t each) { return fails(n * each, __builtin_return_address(0)) ? NULL : __libc_calloc(n, each); }
 ssize_t write(int fd, const void *p, size_t n) {
 	if (fd > 2 && no_space) {
 		errno = ENOSPC;
@@ -161,6 +164,39 @@ Test(history_no_memory, merge_with_a_layer_mask_undone) {
 }
 Test(history_no_memory, mask_command) { all_or_nothing("load a.fit; flis_promote -name=A; mask_from_lum", "mask_blur -r=1.5", NULL); }
 Test(history_no_memory, mask_command_16_bits) { all_or_nothing("load a.fit; flis_promote -name=A; mask_from_lum -bitdepth=16", "mask_blur -r=1.5", NULL); }
+
+/* K5 (batch 21).  An edit of the history has the right result or is refused, says so, and nothing has changed, whatever it was
+ * that could not get its memory: the values that a step works out from the image, its result, or a layer or mask that was made
+ * from the image.  A result that is not there must not be taken for one */
+static void edit_without_memory(const char *before, const char *edit) {
+	any_size = TRUE;
+	all_or_nothing(before, edit, "arith.fmul");
+	any_size = FALSE;
+}
+#define EDIT(name, before, edit) Test(history_no_memory, name) { edit_without_memory(before, edit); }
+#define ONE "load a.fit; flis_promote -name=A; fmul 0.8; "
+EDIT(edit_before_an_autostretch, ONE "autostretch", "amend")
+EDIT(deletion_before_an_autostretch, ONE "autostretch", "delete")
+/* a border without values: the others are copied first */
+EDIT(deletion_before_an_autostretch_of_a_rotated_image, ONE "rotate 7 -nocrop; autostretch", "delete")
+EDIT(deletion_before_a_banding_reduction, ONE "fixbanding 1 1", "delete")
+EDIT(deletion_before_a_denoising, ONE "denoise", "delete")
+EDIT(deletion_before_a_linear_match, ONE "linear_match b.fit 0.1 0.9", "delete")
+EDIT(deletion_before_a_mask_with_autostretch, ONE "mask_from_lum -autostretch", "delete")
+EDIT(control_deletion_before_a_filter, ONE "unsharp 1 1", "delete")
+EDIT(control_deletion_before_a_ghs_stretch, ONE "autoghs 0 1", "delete")
+EDIT(control_deletion_before_a_rotation, ONE "rotate 7", "delete")
+/* other layers follow */
+#define SECOND ONE "flis_addlayer b.fit -name=B; flis_setopacity B 0.5; "
+EDIT(edit_before_a_merge_down, SECOND "flis_mergedown B", "amend")
+EDIT(deletion_before_a_merge_down, SECOND "flis_mergedown B", "delete")
+EDIT(deletion_before_a_flatten, SECOND "flis_flatten", "delete")
+EDIT(deletion_before_a_match, "load mono.fit; flis_promote -name=A; fmul 0.8; flis_addlayer mono2.fit -name=B; flis_settint A 1 0.4 0.3; "
+	"flis_settint B 0.3 1 0.3; flis_layers_match", "delete")
+EDIT(deletion_with_a_linked_duplicate, ONE "flis_duplicate A -linked", "delete")
+EDIT(deletion_before_a_layer_mask_from_the_image, ONE "mask_from_lum -layermask=1", "delete")
+EDIT(control_edit_with_a_linked_duplicate, ONE "flis_duplicate A -linked", "amend")
+EDIT(control_edit_before_a_layer_mask_from_the_image, ONE "mask_from_lum -layermask=1", "amend")
 
 /* ---- no space ------------------------------------------------------------ */
 
