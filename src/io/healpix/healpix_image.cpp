@@ -1,4 +1,4 @@
-// Copyright (C) 2012-2026 team free-astro (see more in AUTHORS file)
+// Copyright (C) 2012-2027 team free-astro (see more in AUTHORS file)
 // Reference site is https://siril.org
 // SPDX-License-Identifier: GPL-3.0-or-later
 
