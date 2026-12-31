@@ -34,6 +34,7 @@
 cominfo com;
 fits *gfit;
 
+#include "algos/siril_wcs.h"
 #include "core/masks.h"
 #include "core/pixel_hash.h"
 #include "core/nde/nde_replay.h"
@@ -1864,3 +1865,129 @@ SOLVED_AGAIN(solved_first_after_mirror_which_is_deleted, "load a.fit; mirrory; "
 SOLVED_AGAIN(control_solved_first_then_edited, "load a.fit; gauss 0.7; neg; " NEW DELETE_GAUSS, "load new.fit")
 SOLVED_AGAIN(control_solved_first_then_mirror_deleted, "load a.fit; gauss 0.7; " NEW "mirrory; flis_hist_delete #geometry.mirrory", "load new.fit")
 SOLVED_AGAIN(control_solved_again_undo_redo, "load solved.fit; gauss 0.7; neg; " NEW "undo; redo", "load new.fit")
+
+/* Written after the fixes of batch 23.  NEW describes the image as it is at that moment.  In the first cases the step is deleted and
+ * done once more at the end, which must give the new solution again: the deletion moved it back exactly */
+#define THERE_AGAIN(name, start, step, op) \
+	SOLVED_AGAIN(name, start step "; " NEW "neg; flis_hist_delete #" op "; " step, "load new.fit")
+THERE_AGAIN(solved_again_rotation_deleted, "load solved.fit; ", "rotate 30", "geometry.rotation")
+THERE_AGAIN(solved_again_rotation_by_90_deleted, "load solved.fit; ", "rotate 90", "geometry.rotation")
+THERE_AGAIN(solved_again_crop_deleted, "load solved.fit; ", "crop 5 6 20 18", "geometry.crop")
+THERE_AGAIN(solved_again_binning_deleted, "load solved.fit; ", "binxy 2", "geometry.binning")
+THERE_AGAIN(solved_again_resampling_deleted, "load solved.fit; ", "resample -width=30", "geometry.resample")
+THERE_AGAIN(solved_again_mirrorx_deleted, "load a.fit; ", "mirrorx", "geometry.mirrorx")
+THERE_AGAIN(solved_again_crop_of_a_layer_deleted, LAYERED, "crop 5 6 20 18", "geometry.crop")
+THERE_AGAIN(solved_again_layer_opened_crop_deleted, LAYERED, "crop 5 6 20 18; save_and_open", "geometry.crop")
+SOLVED_AGAIN(solved_again_crop_amended, "load solved.fit; crop 3 4 30 20; " NEW "neg; flis_amend #geometry.crop x=5|y=2|w=30|h=20; flis_amend #geometry.crop x=3|y=4|w=30|h=20",
+	"load new.fit")
+SOLVED_AGAIN(solved_again_opened_then_edited, LAYERED "gauss 0.7; neg; " NEW "save_and_open; " DELETE_GAUSS "; save_and_open", "load new.fit")
+SOLVED_AGAIN(solved_again_two_edits, "load solved.fit; mirrory; gauss 0.7; " NEW "neg; " DELETE_GAUSS "; flis_hist_delete #geometry.mirrory; mirrory", "load new.fit")
+SOLVED_AGAIN(solution_removed_then_mirror_deleted, "load solved.fit; mirrory; addwcs; neg; flis_hist_delete #geometry.mirrory", NULL)
+/* insertion */
+SOLVED_AGAIN(solved_again_then_inserted, "load solved.fit; gauss 0.7; neg; " NEW "flis_editat #arith.neg; fmul 0.5; flis_editat done", "load new.fit")
+SOLVED_AGAIN(solved_again_insertion_cancelled, "load solved.fit; gauss 0.7; neg; " NEW "flis_editat #arith.neg; fmul 0.5; flis_editat cancel", "load new.fit")
+SOLVED_AGAIN(solution_at_an_insertion_point, "load solved.fit; gauss 0.7; neg; " NEW "flis_editat #arith.neg", "load new.fit")
+SOLVED_AGAIN(solution_at_an_insertion_point_before_a_mirror, "load solved.fit; gauss 0.7; mirrory; " NEW "flis_editat #filters.gauss", "load new.fit; mirrory")
+/* linked duplicates */
+SOLVED_AGAIN(solved_again_duplicate_mirror_of_the_source_deleted, LAYERED "mirrory; " COPIED "flis_active_layer @2; " NEW
+	"flis_active_layer @1; flis_hist_delete #geometry.mirrory; flis_active_layer @2", "load new.fit; mirrory")
+SOLVED_AGAIN(solved_again_source_mirror_deleted_duplicate, LAYERED "mirrory; " COPIED "flis_active_layer @1; " NEW
+	"flis_hist_delete #geometry.mirrory; flis_active_layer @2", "load solved.fit")
+SOLVED_AGAIN(solved_again_duplicate_with_a_step, LAYERED "mirrory; " COPIED "flis_active_layer @2; crop 5 6 20 18; " NEW
+	"flis_active_layer @1; flis_hist_delete #geometry.mirrory; flis_active_layer @2", "load new.fit; mirrory; crop 10 0 38 36")
+#define COPY_SOLVED LAYERED "mirrory; " COPIED "flis_active_layer @2; " NEW "flis_active_layer @1; "
+SOLVED_AGAIN(solved_again_duplicate_mirror_of_the_source_undone, COPY_SOLVED "undo; flis_active_layer @2", "load new.fit; mirrory")
+SOLVED_AGAIN(solved_again_duplicate_mirror_of_the_source_redone, COPY_SOLVED "undo; redo; flis_active_layer @2", "load new.fit")
+SOLVED_AGAIN(control_solution_of_a_duplicate_mirror_of_the_source_undone, LAYERED "mirrory; " COPIED "undo; flis_active_layer @2", "load solved.fit")
+/* merged layers: the lowest one was turned or cropped before the merge */
+SOLVED_AGAIN(solved_again_merged_mirror_before_the_merge_deleted, LAYERED "mirrory; flis_addlayer b.fit -name=B; flis_flatten; " NEW
+	"flis_hist_delete #geometry.mirrory", "load new.fit; mirrory")
+SOLVED_AGAIN(solved_again_merged_crop_before_the_merge_deleted, LAYERED "crop 5 6 20 18; flis_addlayer b.fit -name=B; flis_flatten; " NEW
+	"flis_hist_delete #geometry.crop", "load new.fit")
+SOLVED_AGAIN(solved_again_before_the_merge, LAYERED "gauss 0.7; " NEW "flis_addlayer b.fit -name=B; flis_flatten; " DELETE_GAUSS, "load new.fit")
+#define UNMERGE "flis_hist_delete #document.flatten; flis_active_layer @1"
+SOLVED_AGAIN(solved_again_merged_and_unmerged, LAYERED "gauss 0.7; " NEW "flis_addlayer b.fit -name=B; flis_flatten; " UNMERGE, "load new.fit")
+SOLVED_AGAIN(solved_again_merged_edited_and_unmerged, LAYERED "gauss 0.7; " NEW "flis_addlayer b.fit -name=B; flis_flatten; " DELETE_GAUSS "; " UNMERGE, "load new.fit")
+SOLVED_AGAIN(solved_again_merged_mirror_deleted_and_unmerged, LAYERED "mirrory; " NEW "flis_addlayer b.fit -name=B; flis_flatten; flis_hist_delete #geometry.mirrory; "
+	UNMERGE, "load new.fit; mirrory")
+/* a script that turned the image, which cannot be repeated */
+#define TURNED_BY_SCRIPT "py: mirrory, write; "
+#define SCRIPT_GONE "flis_hist_delete #python.script"
+SOLVED_AGAIN(control_solution_after_a_script_that_is_deleted, "load solved.fit; " TURNED_BY_SCRIPT SCRIPT_GONE, "load solved.fit")
+SOLVED_AGAIN(solved_again_after_a_script_that_is_deleted, "load solved.fit; " TURNED_BY_SCRIPT NEW SCRIPT_GONE, NULL)
+SOLVED_AGAIN(solved_again_before_a_script_that_is_deleted, "load solved.fit; neg; " NEW TURNED_BY_SCRIPT SCRIPT_GONE, NULL)
+SOLVED_AGAIN(solved_again_before_a_script_later_step_deleted, "load solved.fit; neg; " NEW TURNED_BY_SCRIPT "gauss 0.7; " DELETE_GAUSS, "load new.fit; mirrory")
+SOLVED_AGAIN(solved_again_before_a_script_that_writes_is_deleted, "load solved.fit; neg; " NEW "py: write; " SCRIPT_GONE, "load new.fit")
+SOLVED_AGAIN(solved_again_layer_with_a_script_opened, LAYERED TURNED_BY_SCRIPT "mirrorx; " NEW "save_and_open; flis_hist_delete #geometry.mirrorx; mirrorx", "load new.fit")
+
+/* The terms of the distortion move too */
+Test(history_sequences, solved_again_with_distortion_mirror_deleted) {
+	static const char *keys[] = { "A_2_0", "A_1_1", "B_0_2", "B_1_1" };
+	fitsfile *f;
+	int status = 0, two = 2;
+	write_with_row_order("solved.fit", "TOP-DOWN", TRUE);
+	write_with_row_order("new.fit", "TOP-DOWN", TRUE);
+	fits_open_file(&f, "new.fit", READWRITE, &status);
+	fits_update_key(f, TSTRING, "CTYPE1", "RA---TAN-SIP", "", &status);
+	fits_update_key(f, TSTRING, "CTYPE2", "DEC--TAN-SIP", "", &status);
+	fits_update_key(f, TINT, "A_ORDER", &two, "", &status);
+	fits_update_key(f, TINT, "B_ORDER", &two, "", &status);
+	for (guint i = 0; i < G_N_ELEMENTS(keys); i++) {
+		double v = 1e-4 * (i + 1);
+		fits_update_key(f, TDOUBLE, keys[i], &v, "", &status);
+	}
+	fits_close_file(f, &status);
+	cr_assert_eq(status, 0, "setup: new.fit");
+	run("load new.fit; mirrory");
+	cr_assert(gfit->keywords.wcslib && gfit->keywords.wcslib->lin.dispre, "setup: no distortion");
+	double ra[2][3], dec[2][3];
+	for (int k = 0; k < 2; k++) {
+		if (k)
+			run("close; load solved.fit; mirrory; " NEW "neg; flis_hist_delete #geometry.mirrory");
+		cr_assert(gfit->keywords.wcslib && gfit->keywords.wcslib->lin.dispre, "the distortion is lost");
+		for (int i = 0; i < 3; i++)
+			pix2wcs(gfit, 3. + 14. * i, 30. - 9. * i, &ra[k][i], &dec[k][i]);
+	}
+	for (int i = 0; i < 3; i++) {
+		cr_expect_float_eq(ra[0][i], ra[1][i], 1e-8, "point %d: %.10f %.10f", i, ra[0][i], ra[1][i]);
+		cr_expect_float_eq(dec[0][i], dec[1][i], 1e-8, "point %d: %.10f %.10f", i, dec[0][i], dec[1][i]);
+	}
+}
+
+/* The second layer is turned, aligned with the first one, and solved then.  Without the alignment its solution turns back; without the
+ * turn before it the alignment is calculated again, and the stars are at the same place as before */
+static void place_of_solution(double at[2]) {	/* on the canvas, the layer can get another size */
+	const flis_layer_t *lay = flis_active_layer();
+	cr_assert(gfit->keywords.wcslib, "the solution is lost");
+	at[0] = gfit->keywords.wcslib->crpix[0] + lay->position_x;
+	at[1] = gfit->keywords.wcslib->crpix[1] - lay->position_y - (double)gfit->ry;
+}
+
+static void solved_after_registration(const char *delete, gboolean moves) {
+	double was[2], is[2];
+	write_with_row_order("new.fit", "TOP-DOWN", TRUE);
+	write_stars("stars.fit", 0., 0.);
+	write_stars("stars2.fit", 15., 9.);
+	run(STARS "flis_active_layer B; rotate 3");
+	cr_assert_eq(do_and_wait("flis_register_layers -method=global -ref=A"), 0, "setup: %s", said->str);
+	run("flis_active_layer B; " NEW);
+	place_of_solution(was);
+	const double cd = gfit->keywords.wcslib->cd[1];
+	for (int i = 0; i < (moves ? 2 : 1); i++) {
+		gchar *line = expand(i ? "flis_register_layers -method=global -ref=A" : delete);
+		cr_assert_eq(do_and_wait(line), 0, "%s: %s", line, said->str);
+		g_free(line);
+		place_of_solution(is);
+		if (!i && moves)
+			cr_expect_gt(fabs(gfit->keywords.wcslib->cd[1] - cd), 1e-5, "it has not turned back");
+	}
+	cr_expect_float_eq(is[0], was[0], 0.7, "x %f, was %f", is[0], was[0]);	/* the place is a whole number of pixels */
+	cr_expect_float_eq(is[1], was[1], 0.7, "y %f, was %f", is[1], was[1]);
+	cr_expect_float_eq(gfit->keywords.wcslib->cd[1], cd, 1e-6, "matrix %g, was %g", gfit->keywords.wcslib->cd[1], cd);
+}
+Test(history_sequences, solved_again_registration_deleted_and_repeated, .timeout = 60) {
+	solved_after_registration("flis_hist_delete #flis.register", TRUE);
+}
+Test(history_sequences, solved_again_registration_step_before_it_deleted, .timeout = 60) {
+	solved_after_registration("flis_hist_delete #geometry.rotation", FALSE);
+}
