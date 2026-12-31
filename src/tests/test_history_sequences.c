@@ -226,9 +226,29 @@ static int script_inverts(uint32_t c) {
 	return r;
 }
 
+/* set_image_pixeldata() with the first @w x @h pixels of each channel, so the image gets another size */
+static int script_cuts(uint32_t w, uint32_t h) {
+	const uint32_t c = gfit->naxes[2];
+	const size_t n = (size_t)w * h * c;
+	incoming_image_info_t info = { .width = GUINT32_TO_BE(w), .height = GUINT32_TO_BE(h), .channels = GUINT32_TO_BE(c),
+		.data_type = GUINT32_TO_BE(1), .size = GUINT64_TO_BE(n * sizeof(float)) };
+	g_snprintf(info.shm_name, sizeof info.shm_name, "/siril-sequences-%d", (int)getpid());
+	const int fd = shm_open(info.shm_name, O_RDWR | O_CREAT | O_EXCL, 0600);
+	cr_assert(fd >= 0 && !ftruncate(fd, n * sizeof(float)), "setup: no shared memory");
+	float *p = mmap(NULL, n * sizeof(float), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	cr_assert_neq((void *)p, MAP_FAILED);
+	for (size_t i = 0; i < n; i++)
+		p[i] = gfit->fpdata[i / (w * h)][i % (w * h) / w * gfit->rx + i % w];
+	munmap(p, n * sizeof(float));
+	close(fd);
+	const int r = script_sends(CMD_SET_PIXELDATA, &info, sizeof info);
+	shm_unlink(info.shm_name);
+	return r;
+}
+
 /* "py: a, b": a script that does this and ends.  With the image locked, "save": undo_save_state() without changing
  * it; "write": set_image_pixeldata(); "save+write": both; "write3" and "write1": with this number of channels.  "declare": declare_replayable(), "args": record_replay_args(),
- * so it can be repeated.  Else a command */
+ * so it can be repeated.  "cut": set_image_pixeldata() with 16 x 16 pixels.  Else a command */
 static int run_script(const char *what) {
 	gchar **l = g_strsplit(what, ",", -1);
 	int r = 0;
@@ -241,6 +261,10 @@ static int run_script(const char *what) {
 			r = script_asks(CMD_RECORD_REPLAY_ARGS, "{\"version\":1,\"argv\":[]}");
 		} else if (!strcmp(l[i], "show")) {
 			nde_script_step_close_to_show();	/* as the History window */
+		} else if (!strcmp(l[i], "cut")) {
+			cr_assert_eq(script_asks(CMD_CLAIM_THREAD, NULL), 0, "setup: the script does not get the image");
+			r = script_cuts(16, 16);
+			cr_assert_eq(script_asks(CMD_RELEASE_THREAD, NULL), 0);
 		} else if (save || write) {
 			cr_assert_eq(script_asks(CMD_CLAIM_THREAD, NULL), 0, "setup: the script does not get the image");
 			r = (save && script_asks(CMD_UNDO_SAVE_STATE, "my filter")) || (write && script_inverts(g_str_has_suffix(l[i], "3") ? 3 : g_str_has_suffix(l[i], "1") ? 1 : gfit->naxes[2]));
@@ -2348,3 +2372,185 @@ Test(history_sequences, control_parameter_of_a_stretch) {
 	cr_expect(strstr(r->summary, "0.100000"), "%s", r->summary);
 	g_ptr_array_unref(a);
 }
+
+/* ---- batch 24, second part ------------------------------------------------- */
+
+/* One undo gives the document of @undone (NULL: not compared), one redo what it was before.  The history gives what is shown */
+static void undone_once(const char *lines, const char *undone) {
+	struct seen wanted = { 0 };
+	write_with_row_order("solved.fit", "TOP-DOWN", TRUE);
+	if (undone) {
+		run(undone);
+		wanted = look_solved();
+		DO("close");
+	}
+	run(lines);
+	struct seen end = look_solved();
+	run("undo");
+	struct seen is = look_solved();
+	if (undone)
+		compare(&is, &wanted, TRUE, "undone");
+	forget(&is);
+	run("redo");
+	is = look_solved();
+	compare(&is, &end, TRUE, "done again");
+	forget(&is);
+	forget(&end);
+	forget(&wanted);
+}
+#define UNDONE_ONCE(name, lines, undone) Test(history_sequences, name) { undone_once(lines, undone); }
+
+/* B1.  A script that can be repeated gives the image another size through its pixels.  The solution of what comes after it is that of the
+ * same steps without the script, or without the step that is undone */
+#define SOLVED_CUT(how) "load solved.fit; flis_promote -name=A; crop 1 1 20 18; py: " how "; "
+#define SOLVED_NOT_CUT "load solved.fit; flis_promote -name=A; crop 1 1 20 18; "
+#define REPEATABLE "declare, cut, args"
+EDITED(solution_script_that_cuts_deleted_mirrored, SOLVED_CUT(REPEATABLE) "mirrorx; " SCRIPT_GONE, SOLVED_NOT_CUT "mirrorx")
+EDITED(solution_script_that_cuts_deleted_cropped, SOLVED_CUT(REPEATABLE) "crop 2 1 10 9; " SCRIPT_GONE, SOLVED_NOT_CUT "crop 2 1 10 9")
+UNDONE_ONCE(solution_of_a_linked_duplicate_after_a_script_that_cuts, SOLVED_CUT(REPEATABLE) "resample 0.5; !flis_duplicate @1 -linked",
+	SOLVED_CUT(REPEATABLE) "!flis_duplicate @1 -linked")
+EDITED(control_solution_script_that_cuts_deleted_nothing_after_it, SOLVED_CUT(REPEATABLE) SCRIPT_GONE, SOLVED_NOT_CUT)
+
+/* What was said without the names of the undone operations, which can have "mask" in them */
+static gboolean says_of_masks(const char *text) {
+	gchar **l = g_strsplit(text, "\n", -1);
+	gboolean found = FALSE;
+	for (int i = 0; l[i]; i++)
+		found |= !g_str_has_prefix(l[i], "Undo") && !g_str_has_prefix(l[i], "Redo") && !g_str_has_prefix(l[i], "Running command")
+			&& (strstr(l[i], "mask") || strstr(l[i], "separate"));
+	g_strfreev(l);
+	return found;
+}
+
+/* B2.  A script file changes the masks of a linked duplicate or of its source.  After @steps undos and redos each layer has the masks and
+ * the pixels that it had, or it is said that a mask is missing or that the duplicate is separate.  In no case has it the mask of another */
+static void masks_after_a_script_file(const char *lines, int steps) {
+	run(lines);
+	struct seen was = look();
+	struct masks end = masks_now();
+	gboolean told = FALSE;
+	for (int i = 0; i < 2 * steps; i++) {
+		if (!(i < steps ? undos() : redos())) {	/* an entry was dropped */
+			cr_expect(told, "nothing to %s, and nothing was said", i < steps ? "undo" : "redo");
+			continue;
+		}
+		const gboolean done = carry_out(i < steps ? "undo" : "redo");
+		told |= !done || says_of_masks(said->str);
+		expect_replay(i < steps ? "undone" : "done again");
+	}
+	struct masks is = masks_now();
+	cr_assert_eq(is.n, end.n, "%d layers instead of %d", is.n, end.n);
+	for (int i = 0; i < is.n; i++) {
+		for (int k = 0; k < 2; k++) {
+			const char *what = k ? "layer mask" : "processing mask";
+			if (g_strcmp0(is.of[i][k], end.of[i][k]))
+				cr_expect(told && !is.of[i][k], "done again: the %s of layer %d is %.8s, it was %.8s%s", what, is.item[i],
+						is.of[i][k] ? is.of[i][k] : "none", end.of[i][k] ? end.of[i][k] : "none", told ? "" : ", and nothing is said");
+		}
+	}
+	struct seen now = look();
+	for (int i = 0; i < now.n; i++) {
+		cr_expect_eq(now.len[i], was.len[i], "layer %d has another size", i + 1);
+		if (now.len[i] == was.len[i])
+			cr_expect_lt(largest_difference(now.pix[i], was.pix[i], now.len[i]), 2e-5, "layer %d has other pixels", i + 1);
+	}
+	forget(&now);
+	forget(&was);
+	save_and_open();
+	struct masks opened = masks_now();
+	for (int i = 0; i < is.n && i < opened.n; i++)
+		cr_expect(!g_strcmp0(is.of[i][1], opened.of[i][1]), "saved and opened: layer %d has another layer mask", is.item[i]);
+	forget_masks(&opened);
+	forget_masks(&is);
+	forget_masks(&end);
+}
+#define SCRIPT_MASKS(name, lines, steps) Test(history_sequences, name) { masks_after_a_script_file(lines, steps); }
+#define COPIED_WITH_MASK ONE "mask_from_lum -layermask=1; " LINKED
+SCRIPT_MASKS(script_file_clears_the_mask_of_the_source_of_a_duplicate, TWO "mask_from_lum -layermask=2; flis_duplicate 2 -linked; !flis_clearmask 2", 1)
+SCRIPT_MASKS(script_file_moves_the_mask_to_the_duplicate, COPIED_WITH_MASK "!flis_movemask @1 @2", 1)
+SCRIPT_MASKS(script_file_sets_the_mask_of_a_duplicate, COPIED_WITH_MASK "!flis_setmask @2 mono.fit -bitpix=32", 1)
+SCRIPT_MASKS(script_file_mirrors_a_duplicate_with_a_mask, COPIED_WITH_MASK "fmul 0.9; !mirrorx", 2)
+SCRIPT_MASKS(control_mask_of_a_duplicate_set_by_hand, COPIED_WITH_MASK "flis_setmask @2 mono.fit -bitpix=32", 2)
+
+/* B3.  A script file mirrors or turns the layer after a step.  The undo of the step gives back the layer mask with the pixels */
+#define MASK_TURNED(name, turn) UNDONE_ONCE(name, ONE FILE_MASK "fmul 0.9; " turn, ONE FILE_MASK)
+MASK_TURNED(layer_mask_after_undo_mirrored_by_a_script_file, "!mirrorx")
+MASK_TURNED(layer_mask_after_undo_turned_over_by_a_script_file, "!rotatepi")
+MASK_TURNED(control_layer_mask_after_undo_cropped_by_a_script_file, "!crop 2 3 25 20")
+
+/* B4.  While steps are inserted into the history of A, a step of B is undone, and a script file changed B after it */
+#define NOT_INSERTED "load a.fit; flis_promote -name=A; flis_addlayer b.fit -name=B; flis_active_layer @1; fmul 0.8; neg"
+#define OTHER_UNDONE "; flis_active_layer @2; gauss 0.7; !fmul 0.85; undo"
+SEQ(other_layer_undone_in_a_cancelled_insertion, .before = NOT_INSERTED "; flis_editat #arith.neg" OTHER_UNDONE, .edit = "flis_editat cancel",
+	.wanted = NOT_INSERTED, .end = RIGHT)
+SEQ(other_layer_undone_in_an_insertion, .before = NOT_INSERTED "; flis_editat #arith.neg; fmul 0.9" OTHER_UNDONE, .edit = "flis_editat done",
+	.wanted = "load a.fit; flis_promote -name=A; flis_addlayer b.fit -name=B; flis_active_layer @1; fmul 0.8; fmul 0.9; neg", .end = RIGHT)
+SEQ(control_other_layer_undone_without_an_insertion, .before = NOT_INSERTED "; flis_active_layer @2; gauss 0.7; !fmul 0.85", .edit = "undo",
+	.wanted = NOT_INSERTED, .end = RIGHT)
+
+/* B5.  A duplicate that cannot follow the undo of its source is separate, which is said, and stays as it is: place, pixels, masks */
+static gchar *second_layer(const struct seen *s) {
+	gchar **l = g_strsplit(s->text, "\n", -1), *t = g_strdup_printf("%s\n%s", l[3], l[4]);
+	g_strfreev(l);
+	return t;
+}
+
+static void separate_stays(const char *lines) {
+	run(lines);
+	struct seen was = look();
+	gchar *text = second_layer(&was);
+	run("undo");
+	gboolean separate = strstr(said->str, "separate") != NULL;
+	for (int i = 0; i < 2; i++) {
+		const char *when = i ? "done again" : "undone";
+		struct seen is = look();
+		if (separate || i) {	/* else it follows its source for the time being */
+			gchar *t = second_layer(&is), *d = differences(t, text);
+			cr_expect_str_empty(d, "%s:%s", when, d);
+			g_free(d);
+			g_free(t);
+			cr_assert_eq(is.len[1], was.len[1]);
+			cr_expect_lt(largest_difference(is.pix[1], was.pix[1], is.len[1]), 2e-5, "%s: other pixels", when);
+		}
+		forget(&is);
+		expect_replay(when);
+		if (!i)
+			run("redo");
+		separate |= strstr(said->str, "separate") != NULL;
+	}
+	g_free(text);
+	forget(&was);
+}
+#define CROPPED_AND_COPIED ONE FILE_MASK "crop 2 3 25 20; !flis_duplicate @1 "
+Test(history_sequences, separate_duplicate_mirrored_by_a_script_file_stays) { separate_stays(CROPPED_AND_COPIED "-linked; flis_active_layer @2; !mirrorx"); }
+Test(history_sequences, control_duplicate_that_was_never_linked_stays) { separate_stays(CROPPED_AND_COPIED "; flis_active_layer @2; !mirrorx"); }
+
+/* B6.  A layer mask of the size of the image at the insertion point does not fit the layer afterwards */
+static void mask_fits_after_insertion(const char *step, const char *end) {
+	run("load a.fit; flis_promote -name=A; fmul 0.9; flis_addlayer c.fit -name=C; gauss 0.7; flis_flatten; crop 2 3 25 20");
+	run("flis_editat #arith.fmul");
+	cr_assert_eq(gfit->rx, SW, "setup: the image at the insertion point");
+	carry_out("flis_setmask @1 mono.fit -bitpix=32");	/* or it is refused */
+	gboolean told = says_of_masks(said->str);
+	run(step);
+	run(end);
+	told |= says_of_masks(said->str);
+	struct seen was = { 0 };
+	for (int i = 0; i < 2; i++) {
+		const flis_layer_t *y = com.uniq->layers->data;
+		cr_expect(!y->lmask || (y->lmask->w == y->fit->rx && y->lmask->h == y->fit->ry), "%s: a layer mask of %zux%zu on a layer of %ux%u",
+				i ? "saved and opened" : end, (size_t)(y->lmask ? y->lmask->w : 0), (size_t)(y->lmask ? y->lmask->h : 0), y->fit->rx, y->fit->ry);
+		cr_expect(y->lmask || told, "the layer mask is gone and nothing is said");
+		if (!i) {
+			was = look();
+			save_and_open();
+		}
+	}
+	struct seen is = look();
+	compare(&is, &was, TRUE, "saved and opened");
+	forget(&is);
+	forget(&was);
+}
+Test(history_sequences, layer_mask_set_in_a_cancelled_insertion_fits) { mask_fits_after_insertion("", "flis_editat cancel"); }
+Test(history_sequences, layer_mask_set_in_an_insertion_without_steps_fits) { mask_fits_after_insertion("", "flis_editat done"); }
+Test(history_sequences, control_layer_mask_set_in_an_insertion_with_a_step_fits) { mask_fits_after_insertion("fmul 0.9", "flis_editat done"); }
