@@ -12,6 +12,7 @@ siril-1.4.7
 * Fixed sirilpy get_seq_frame_header() hiding the reason of an error
 * Fixed a function of the interface no longer following the selection after the automatic region of interest was switched off
 * Fixed the plate solution of registered images with maximum framing when their height differs from that of the reference image
+* Fixed the first spcc command of a session using the first sensor, filters and white reference of the database instead of the requested ones, and spcc -narrowband asking for filters
 
 siril-1.4.6
 12/17/26
