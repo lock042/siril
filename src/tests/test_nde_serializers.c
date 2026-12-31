@@ -1760,9 +1760,8 @@ Test(nde_serializers, photometric_cc_roundtrip) {
 	in.atmos_obs_height = 1250.0;
 	in.atmos_pressure = 1013.25;
 	in.spcc_mono_sensor = TRUE;
-	in.selected_sensor_m = 7;
-	in.selected_filter_r = 3;
-	in.selected_white_ref = 2;
+	spcc_entry_set_name(&in, SPCC_MONO_SENSOR, "sensor", NULL);
+	spcc_entry_set_name(&in, SPCC_WHITE_REF, "white", NULL);
 	in.nb_mode = TRUE;
 	in.nb_center[0] = 656.28; in.nb_center[1] = 500.7; in.nb_center[2] = 672.4;
 	in.nb_bandwidth[0] = 3.0; in.nb_bandwidth[1] = 3.5; in.nb_bandwidth[2] = 4.0;
@@ -1791,9 +1790,8 @@ Test(nde_serializers, photometric_cc_roundtrip) {
 	cr_assert_eq(out->atmos_corr, TRUE);
 	cr_assert(memcmp(&out->atmos_obs_height, &in.atmos_obs_height, sizeof(double)) == 0);
 	cr_assert_eq(out->spcc_mono_sensor, TRUE);
-	cr_assert_eq(out->selected_sensor_m, 7);
-	cr_assert_eq(out->selected_filter_r, 3);
-	cr_assert_eq(out->selected_white_ref, 2);
+	cr_assert_str_eq(out->entry_name[SPCC_MONO_SENSOR], "sensor");
+	cr_assert_str_eq(out->entry_name[SPCC_WHITE_REF], "white");
 	cr_assert_eq(out->nb_mode, TRUE);
 	cr_assert(memcmp(out->nb_center, in.nb_center, sizeof(in.nb_center)) == 0);
 	cr_assert(memcmp(out->nb_bandwidth, in.nb_bandwidth, sizeof(in.nb_bandwidth)) == 0);
