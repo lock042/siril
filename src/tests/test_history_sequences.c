@@ -1276,3 +1276,193 @@ Test(history_sequences, control_script_mirrors_twice_no_row_order) {
 	}
 	g_free(before); g_free(after); g_free(all);
 }
+
+/* L1.  A linked duplicate has the masks that it was made with.  The undo of an earlier step of its source changes the duplicate, too: then
+ * its masks are those of the source, or the duplicate is told to be separate and keeps what it had, or the undo is refused with a
+ * message (batch 18).  A mask is not lost in either case, and after redo each layer has all that it had before.  The last step here is one
+ * of a script file, which has no undo entry */
+struct masks { int n; int item[8]; gchar *of[8][2]; gboolean active[8][2]; };	/* of the processing mask and the layer mask */
+
+static struct masks masks_now(void) {
+	struct masks m = { 0 };
+	for (GSList *l = com.uniq->layers; l; l = l->next, m.n++) {
+		const flis_layer_t *y = l->data;
+		const fits *f = y->fit;
+		cr_assert_lt(m.n, 8);
+		m.item[m.n] = y->item_id;
+		m.of[m.n][0] = f->mask ? mask_text(f->mask->data, f->mask->bitpix, (size_t)f->rx * f->ry) : NULL;
+		m.active[m.n][0] = f->mask && f->mask_active;
+		if (y->lmask)
+			cr_expect(y->lmask->w == f->rx && y->lmask->h == f->ry, "'%s' has a layer mask of another size", y->layer_name);
+		m.of[m.n][1] = y->lmask ? mask_text(y->lmask->data, y->lmask->bitpix, y->lmask->w * y->lmask->h) : NULL;
+		m.active[m.n][1] = y->lmask && y->lmask_active;
+	}
+	return m;
+}
+
+static void forget_masks(struct masks *m) {
+	for (int i = 0; i < m->n; i++) {
+		g_free(m->of[i][0]);
+		g_free(m->of[i][1]);
+	}
+}
+
+/* Each layer has the masks of @was, its own or those of the source as it is now */
+static void no_mask_is_lost(const struct masks *was, const char *when) {
+	struct masks m = masks_now();
+	int source = 0;
+	while (source < m.n && m.item[source] != 1)
+		source++;
+	cr_assert(m.n == was->n && source < m.n, "setup: the layers");
+	for (int i = 0; i < m.n; i++) {
+		for (int k = 0; k < 2; k++) {
+			const char *what = k ? "layer mask" : "processing mask";
+			if (!was->of[i][k])
+				continue;
+			cr_expect(m.of[i][k], "%s: layer %d has lost its %s", when, m.item[i], what);
+			if (!m.of[i][k])
+				continue;
+			cr_expect(!strcmp(m.of[i][k], was->of[i][k]) || !g_strcmp0(m.of[i][k], m.of[source][k]),
+					"%s: the %s of layer %d is neither the one that it had nor that of its source", when, what, m.item[i]);
+			cr_expect_eq(m.active[i][k], was->active[i][k], "%s: the %s of layer %d is %s now", when, what, m.item[i], m.active[i][k] ? "on" : "off");
+		}
+	}
+	forget_masks(&m);
+}
+
+static void masks_follow(const char *lines) {
+	run(lines);
+	struct masks was = masks_now();
+	struct seen before = look();
+	gchar *all = everything();
+	const gboolean done = carry_out("undo");
+	if (!done) {
+		gchar *now = everything(), *d = differences(now, all);
+		cr_expect_str_empty(d, "refused, but the document has changed:%s", d);
+		cr_expect(said->len > 0, "refused without a message");
+		g_free(d);
+		g_free(now);
+	} else {
+		gboolean separate = strstr(said->str, "separate") != NULL;
+		no_mask_is_lost(&was, "undone");
+		expect_replay("undone");
+		run("redo");
+		separate |= strstr(said->str, "separate") != NULL;
+		no_mask_is_lost(&was, "done again");
+		if (!separate) {
+			struct seen is = look();
+			compare(&is, &before, TRUE, "done again");
+			forget(&is);
+		}
+	}
+	struct masks end = masks_now();
+	save_and_open();
+	no_mask_is_lost(&end, "saved and opened");
+	save_and_open();
+	no_mask_is_lost(&end, "saved and opened twice");
+	expect_replay("saved and opened");
+	forget_masks(&was);
+	forget_masks(&end);
+	forget(&before);
+	g_free(all);
+}
+#define MASKS_FOLLOW(name, lines) Test(history_sequences, name) { masks_follow(ONE lines); }
+#define FILE_MASK "flis_setmask A mono.fit -bitpix=32; "
+#define LINKED "flis_duplicate 1 -linked; "
+#define TURN_ALL "flis_canvas_rotate 90 -layers; "
+#define IN_SCRIPT "!gauss 0.7"
+/* one duplicate, the layer mask comes from a file */
+MASKS_FOLLOW(layer_mask_of_a_linked_duplicate_mirror_undone, FILE_MASK "mirrorx; " LINKED IN_SCRIPT)
+MASKS_FOLLOW(layer_mask_of_a_linked_duplicate_turn_undone, FILE_MASK "rotate 90; " LINKED IN_SCRIPT)
+MASKS_FOLLOW(layer_mask_of_a_linked_duplicate_crop_undone, FILE_MASK "crop 2 3 20 18; " LINKED IN_SCRIPT)
+MASKS_FOLLOW(layer_mask_of_a_linked_duplicate_canvas_turn_undone, FILE_MASK TURN_ALL LINKED IN_SCRIPT)
+/* one duplicate is older than the step, its masks come from the image */
+MASKS_FOLLOW(mask_of_an_older_linked_duplicate_canvas_turn_undone, "mask_from_lum; " LINKED TURN_ALL LINKED IN_SCRIPT)
+MASKS_FOLLOW(layer_mask_of_an_older_linked_duplicate_canvas_turn_undone, "mask_from_lum -layermask=1; " LINKED TURN_ALL LINKED IN_SCRIPT)
+MASKS_FOLLOW(both_masks_of_a_linked_duplicate_canvas_turn_undone,
+	"mask_from_channel -channel=0 -layermask=1; mask_from_lum -bitdepth=16; save_and_open; " LINKED TURN_ALL LINKED IN_SCRIPT)
+MASKS_FOLLOW(masks_of_a_duplicate_of_a_linked_duplicate, FILE_MASK "mirrorx; " LINKED "flis_duplicate 2 -linked; " IN_SCRIPT)
+/* nothing without an undo entry comes after the duplicate */
+MASKS_FOLLOW(control_masks_of_linked_duplicates_no_later_step, FILE_MASK "mask_from_lum; " LINKED TURN_ALL LINKED)
+MASKS_FOLLOW(control_masks_of_a_linked_duplicate_step_of_a_python_script, "mask_from_lum; mirrorx; " LINKED "py: gauss 0.7; undo")
+MASKS_FOLLOW(control_masks_of_a_linked_duplicate_step_by_hand, FILE_MASK "mirrorx; " LINKED "gauss 0.7; undo")
+MASKS_FOLLOW(control_masks_of_a_separate_duplicate, FILE_MASK "mirrorx; flis_duplicate 1; " IN_SCRIPT)
+MASKS_FOLLOW(control_masks_of_a_linked_duplicate_masks_from_the_image, "mask_from_lum; mask_from_channel -channel=0 -layermask=1; mirrorx; " LINKED IN_SCRIPT)
+
+/* L2.  Steps are inserted into the history of a layer that was merged since, so the merged image shows this layer for the time being.
+ * Afterwards it shows itself again, and no other layer has changed: which one is active in the end does not matter.  What a
+ * duplicate that was made in between has, the insertion point or the merged image, is not decided: both are right.  Or the command
+ * is refused at an insertion point with a message */
+static void insertion_leaves_the_layers(const char *start, const char *command, const char *end) {
+	int item[8];
+	run(start);
+	struct seen was = look();
+	int n = 0;
+	for (GSList *l = com.uniq->layers; l; l = l->next)
+		item[n++] = ((flis_layer_t *)l->data)->item_id;
+	run("flis_editat #arith.neg");
+	struct seen fresh = { 0 };
+	gchar **l = g_strsplit(command, ";", -1);
+	for (int i = 0; l[i]; i++)
+		if (!carry_out(g_strstrip(l[i])))
+			cr_expect(said->len > strlen("Running command: \n") + strlen(l[i]), "\"%s\" is refused without a message", l[i]);
+	g_strfreev(l);
+	fresh = look();
+	int fresh_item[8], m = 0;
+	for (GSList *x = com.uniq->layers; x; x = x->next)
+		fresh_item[m++] = ((flis_layer_t *)x->data)->item_id;
+	run(end);
+	for (int round = 0; round < 2; round++) {
+		const char *when = round ? "saved and opened" : end;
+		struct seen is = look();
+		int k = 0;
+		cr_assert_eq(is.n, m, "%s: %d layers instead of %d", when, is.n, m);
+		for (GSList *x = com.uniq->layers; x; x = x->next, k++) {
+			const flis_layer_t *y = x->data;
+			int old = 0;
+			while (old < n && item[old] != y->item_id)
+				old++;
+			if (old < n) {
+				cr_expect_eq(is.len[k], was.len[old], "%s: '%s' has another size", when, y->layer_name);
+				if (is.len[k] == was.len[old])
+					cr_expect_lt(largest_difference(is.pix[k], was.pix[old], is.len[k]), 2e-5, "%s: '%s' has other pixels than before", when, y->layer_name);
+				continue;
+			}
+			int now = 0;	/* a new one: as it was made, or as its source is */
+			while (now < m && fresh_item[now] != y->item_id)
+				now++;
+			gboolean right = now < m && is.len[k] == fresh.len[now] && largest_difference(is.pix[k], fresh.pix[now], is.len[k]) < 2e-5;
+			if (g_str_has_suffix(y->layer_name, "copy"))
+				right |= is.len[k] == was.len[0] && largest_difference(is.pix[k], was.pix[0], is.len[k]) < 2e-5;
+			cr_expect(right, "%s: the new layer '%s' has other pixels", when, y->layer_name);
+		}
+		forget(&is);
+		expect_replay(when);
+		if (!round)
+			save_and_open();
+	}
+	forget(&was);
+	forget(&fresh);
+}
+#define AT_MERGED(name, start, command) \
+	Test(history_sequences, name##_then_done) { insertion_leaves_the_layers(start, command, "flis_editat done"); } \
+	Test(history_sequences, name##_then_cancelled) { insertion_leaves_the_layers(start, command, "flis_editat cancel"); }
+#define PAIR "load a.fit; flis_promote -name=A; fmul 0.8; flis_addlayer b.fit -name=B; neg; flis_setopacity B 0.5; "
+#define THIRD PAIR "flis_mergedown B; flis_addlayer c.fit -name=C; flis_active_layer @1"
+AT_MERGED(insertion_into_a_merged_layer_duplicate, PAIR "flis_mergedown B", "flis_duplicate @1")
+AT_MERGED(insertion_into_a_merged_layer_duplicate_cropped, PAIR "flis_flatten; crop 2 3 20 18", "flis_duplicate @1")
+AT_MERGED(insertion_into_a_merged_layer_linked_duplicate, PAIR "flis_flatten", "flis_duplicate @1 -linked")
+AT_MERGED(insertion_into_a_merged_layer_new_layer, PAIR "flis_flatten", "flis_addlayer c.fit -name=D")
+AT_MERGED(insertion_into_a_merged_layer_other_layer_selected, THIRD, "flis_active_layer @2")
+AT_MERGED(control_insertion_into_a_merged_layer_nothing_done, THIRD, "flis_setopacity @1 0.4; flis_setopacity @1 1")
+AT_MERGED(control_insertion_into_a_merged_layer_selected_again, THIRD, "flis_active_layer @2; flis_active_layer @1")
+/* the layer was not merged */
+#define NOT_MERGED "load a.fit; flis_promote -name=A; fmul 0.8; neg; flis_addlayer b.fit -name=B; flis_active_layer @1"
+AT_MERGED(control_insertion_other_layer_selected, NOT_MERGED, "flis_active_layer @2")
+AT_MERGED(control_insertion_duplicate, NOT_MERGED, "flis_duplicate @1")
+AT_MERGED(control_insertion_linked_duplicate, NOT_MERGED, "flis_duplicate @1 -linked")
+AT_MERGED(control_insertion_new_layer, NOT_MERGED, "flis_addlayer c.fit -name=D")
+/* a step was inserted before, and it is not kept */
+Test(history_sequences, inserted_step_cancelled_with_another_layer_selected) {
+	insertion_leaves_the_layers(THIRD, "fmul 0.5; flis_active_layer @2", "flis_editat cancel");
+}
