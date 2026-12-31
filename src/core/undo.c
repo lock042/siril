@@ -1467,7 +1467,7 @@ static gboolean has_moved(const struct place *p, gint *dx, gint *dy) {
 
 /* The undo or redo of @h moved layers, which were at @before.  The linked duplicates
  * that were made of them after the operation go with them. */
-static gboolean copies_follow(const historic *h, GArray *before) {
+static gboolean copies_follow(const historic *h, GArray *before, nde_trial *followers) {
 	gboolean any = FALSE;
 	GPtrArray *live = is_current_image_flis() && nde_history_has_links() ? nde_history_snapshot(NULL) : NULL;
 	for (guint i = 0; live && i < live->len; i++) {
@@ -1483,6 +1483,7 @@ static gboolean copies_follow(const historic *h, GArray *before) {
 				copy->position_y += dy;
 				/* also if its own steps are undone now */
 				nde_checkpoint_shift_item(copy->item_id, dx, dy);
+				nde_trial_moved_copy(followers, copy->item_id, dx, dy);
 				any = moved = TRUE;
 			}
 		}
@@ -1500,8 +1501,8 @@ static gboolean copies_follow(const historic *h, GArray *before) {
  * the start of the history of one of them or, if this is older and a replay repeats the
  * operation, only their results.  To be called while the records of @h are live.  TRUE if
  * linked duplicates went with them. */
-static gboolean starts_follow(const historic *h, GArray *before) {
-	const gboolean copies = copies_follow(h, before);
+static gboolean starts_follow(const historic *h, GArray *before, nde_trial *followers) {
+	const gboolean copies = copies_follow(h, before, followers);
 	const gint64 last = h->nde_record_id_last ? h->nde_record_id_last : h->nde_record_id;
 	for (guint i = 0; last && i < before->len; i++) {
 		const struct place *p = &g_array_index(before, struct place, i);
@@ -2010,7 +2011,7 @@ int undo_display_data(int dir) {
 				return 1;
 			}
 			com.uniq->undo_stack = g_list_delete_link(com.uniq->undo_stack, com.uniq->undo_stack);
-			cp->moved_copies = starts_follow(top, places);
+			cp->moved_copies = starts_follow(top, places, followers);
 			history_take_back(top, cp, cp->rx != top->rx || cp->ry != top->ry);
 			pass_step_cards(cp, top, in_open_step);
 			cp->undone_by_script = in_open_step;
@@ -2150,7 +2151,7 @@ int undo_display_data(int dir) {
 				nde_history_on_redo(top->nde_record_id_last ?
 				                    top->nde_record_id_last : top->nde_record_id);
 			pass_step_cards(cp, top, in_open_step);
-			starts_follow(top, places);
+			starts_follow(top, places, followers);
 
 			gui_iface.invalidate_histogram();
 			g_rw_lock_writer_unlock(&locked->rwlock); // Finished with writer lock

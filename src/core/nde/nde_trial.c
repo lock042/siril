@@ -81,6 +81,7 @@ struct remade {
 struct follower {
 	gint64   record_id;
 	gboolean lmask, mask;
+	gint     item_id, dx, dy;    /* nde_trial_moved_copy() */
 };
 
 /* A layer that a merge consumed, at the place that the merge has for it now */
@@ -1252,7 +1253,7 @@ static void find_followers(nde_trial *t, gint64 next_id) {
 		const flis_layer_t *src = source ? flis_layer_get_by_id(source->item_id) : NULL;
 		if (!layer_fit(lay) || !layer_fit(src))
 			continue;
-		const struct follower f = { rec->record_id, same_lmasks(lay->lmask, src->lmask), same_masks(lay->fit, src->fit) };
+		const struct follower f = { rec->record_id, same_lmasks(lay->lmask, src->lmask), same_masks(lay->fit, src->fit), rec->target_item_id, 0, 0 };
 		g_array_append_val(t->followers, f);
 	}
 }
@@ -1288,6 +1289,16 @@ nde_trial *nde_trial_of_undo(GPtrArray *after, gint64 next_id, gboolean redo, gc
 		return t;
 	nde_trial_free(t);
 	return NULL;
+}
+
+void nde_trial_moved_copy(nde_trial *t, gint item_id, gint dx, gint dy) {
+	for (guint i = 0; t && i < t->followers->len; i++) {
+		struct follower *f = &g_array_index(t->followers, struct follower, i);
+		if (f->item_id == item_id) {
+			f->dx += dx;
+			f->dy += dy;
+		}
+	}
 }
 
 /* Is the duplicate made by the step number @i what its source is now?  Yes if
@@ -1471,7 +1482,17 @@ static gboolean copy_changes(nde_trial *t, guint i, const struct remade **copy) 
 
 /* The duplicate @item_id stays as it is: @kept has those, with TRUE if what the source is
  * now is not what they were made from, so that their own undone steps do not fit. */
-static void keep(gint item_id, gboolean earlier, GHashTable *kept) {
+static void keep(nde_trial *t, gint item_id, gboolean earlier, GHashTable *kept) {
+	for (guint i = 0; i < t->followers->len; i++) {
+		struct follower *f = &g_array_index(t->followers, struct follower, i);
+		flis_layer_t *lay = f->item_id == item_id && (f->dx || f->dy) ? flis_layer_get_by_id(item_id) : NULL;
+		if (!lay)
+			continue;
+		lay->position_x -= f->dx;
+		lay->position_y -= f->dy;
+		nde_checkpoint_shift_item(item_id, -f->dx, -f->dy);
+		f->dx = f->dy = 0;
+	}
 	g_hash_table_insert(kept, GINT_TO_POINTER(item_id), GINT_TO_POINTER(earlier));
 	if (earlier)
 		undo_forget_redo_of_layer(item_id);
@@ -1483,18 +1504,18 @@ static void keep_separate(nde_trial *t, const nde_record *rec, GHashTable *kept)
 	const gint item_id = rec->target_item_id;
 	const flis_layer_t *lay = flis_layer_get_by_id(item_id);
 	const gint64 began = nde_duplicate_source(rec)->record_id;
-	keep(item_id, t->is_undo && ((began > 0 && position_of(&t->before, began) < 0) || undo_moved_copy(rec->record_id)), kept);
+	keep(t, item_id, t->is_undo && ((began > 0 && position_of(&t->before, began) < 0) || undo_moved_copy(rec->record_id)), kept);
 	nde_duplicate_unlink(item_id);
 	siril_log_warning(_("The linked duplicate '%s' could not follow its source: it stays as it is, and is separate now\n"),
 	                  lay && lay->layer_name ? lay->layer_name : "?");
 }
 
 /* Is @rec a duplicate whose source is one of @kept?  Then it is, too. */
-static gboolean source_is_kept(const nde_record *rec, GHashTable *kept) {
+static gboolean source_is_kept(nde_trial *t, const nde_record *rec, GHashTable *kept) {
 	gpointer earlier;
 	if (!nde_duplicate_source(rec) || !g_hash_table_lookup_extended(kept, GINT_TO_POINTER(nde_duplicate_source(rec)->item_id), NULL, &earlier))
 		return FALSE;
-	keep(rec->target_item_id, GPOINTER_TO_INT(earlier), kept);
+	keep(t, rec->target_item_id, GPOINTER_TO_INT(earlier), kept);
 	return TRUE;
 }
 
@@ -1527,7 +1548,7 @@ static gboolean unknown_mask_can_follow(nde_trial *t, guint i, gboolean pixels) 
 void nde_trial_separate_unknown(nde_trial *t) {
 	GHashTable *kept = g_hash_table_new(g_direct_hash, g_direct_equal);
 	for (guint i = 0; i < t->after.log->len; i++)
-		if (!source_is_kept(record_at(&t->after, i), kept) && has_unknown_mask(t, i))
+		if (!source_is_kept(t, record_at(&t->after, i), kept) && has_unknown_mask(t, i))
 			keep_separate(t, record_at(&t->after, i), kept);
 	g_hash_table_destroy(kept);
 }
@@ -1543,7 +1564,7 @@ gboolean nde_trial_follow_source(nde_trial *t) {
 	for (guint i = 0; i < t->after.log->len; i++) {
 		const nde_record *rec = record_at(&t->after, i);
 		const gboolean unknown = has_unknown_mask(t, i);
-		if (source_is_kept(rec, kept) || (!copy_changes(t, i, &copy) && !unknown))
+		if (source_is_kept(t, rec, kept) || (!copy_changes(t, i, &copy) && !unknown))
 			continue;
 		struct parts parts = { 0 };
 		if ((!unknown || unknown_mask_can_follow(t, i, copy != NULL)) && make_parts(t, i, copy, &parts))
@@ -1562,7 +1583,7 @@ void nde_trial_separate_copies(nde_trial *t) {
 	GHashTable *kept = g_hash_table_new(g_direct_hash, g_direct_equal);
 	for (guint i = 0; i < t->after.log->len; i++) {
 		const nde_record *rec = record_at(&t->after, i);
-		if (!source_is_kept(rec, kept) && copy_changes(t, i, &copy))
+		if (!source_is_kept(t, rec, kept) && copy_changes(t, i, &copy))
 			keep_separate(t, rec, kept);
 	}
 	g_hash_table_destroy(kept);

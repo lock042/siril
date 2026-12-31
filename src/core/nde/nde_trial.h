@@ -118,6 +118,9 @@ gint nde_trial_copy(const nde_trial *t, guint i);
  *  no duplicate can change, or with @err if one that has to cannot.  @next_id: that
  *  of the entry; the duplicates that were recorded since follow the source. */
 nde_trial *nde_trial_of_undo(GPtrArray *after, gint64 next_id, gboolean redo, gchar **err);
+/** The undo has moved the duplicate @item_id with its source: back again if it turns out that
+ *  it stays as it is.  @t can be NULL. */
+void nde_trial_moved_copy(nde_trial *t, gint item_id, gint dx, gint dy);
 /** When it is done, and the duplicates are at their new places: copy what the source is
  *  now into them.  No step is replayed.  FALSE, and nothing is changed, if that is not
  *  enough because one has own steps now: then nde_trial_prepare() and the rest are
