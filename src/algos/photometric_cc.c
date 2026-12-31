@@ -48,6 +48,18 @@
 #include "filters/synthstar.h"
 #include "io/healpix/healpix_cat.h"
 
+/* The entries of the database are recorded by their names */
+static const char *spcc_entry_key[SPCC_NB_ENTRIES] = {
+	[SPCC_MONO_SENSOR] = "sp_m",
+	[SPCC_FILTER_R] = "sp_fr",
+	[SPCC_FILTER_G] = "sp_fg",
+	[SPCC_FILTER_B] = "sp_fb",
+	[SPCC_OSC_SENSOR] = "sp_osc",
+	[SPCC_FILTER_OSC] = "sp_fosc",
+	[SPCC_FILTER_LPF] = "sp_lpf",
+	[SPCC_WHITE_REF] = "sp_wref",
+};
+
 /* NDE serializers.
  * v1 (phase 4.5 Convention 3): the record carried only the COMPUTED kw/bg
  * and replay applied them verbatim.
@@ -86,14 +98,16 @@ static gchar *photometric_cc_serialize(gconstpointer user) {
 	if (d->spcc) {
 		nde_kv_add_bool(kv, "sp_mono", d->spcc_mono_sensor);
 		nde_kv_add_bool(kv, "sp_dslr", d->is_dslr);
-		nde_kv_add_int(kv, "sp_osc", d->selected_sensor_osc);
-		nde_kv_add_int(kv, "sp_m", d->selected_sensor_m);
-		nde_kv_add_int(kv, "sp_fosc", d->selected_filter_osc);
-		nde_kv_add_int(kv, "sp_fr", d->selected_filter_r);
-		nde_kv_add_int(kv, "sp_fg", d->selected_filter_g);
-		nde_kv_add_int(kv, "sp_fb", d->selected_filter_b);
-		nde_kv_add_int(kv, "sp_lpf", d->selected_filter_lpf);
-		nde_kv_add_int(kv, "sp_wref", d->selected_white_ref);
+		for (spcc_entry e = 0; e < SPCC_NB_ENTRIES; e++) {
+			if (!spcc_entry_is_used(d, e) || !d->entry_name[e])
+				continue;
+			nde_kv_add_str(kv, spcc_entry_key[e], d->entry_name[e]);
+			if (d->entry_model[e]) {
+				gchar *key = g_strconcat(spcc_entry_key[e], "_model", NULL);
+				nde_kv_add_str(kv, key, d->entry_model[e]);
+				g_free(key);
+			}
+		}
 		nde_kv_add_bool(kv, "sp_nb", d->nb_mode);
 		if (d->nb_mode) {
 			for (int c = 0; c < 3; c++) {
@@ -173,14 +187,14 @@ static gpointer photometric_cc_deserialize(const gchar *blob, int version) {
 			nde_kv_get_bool(kv, "atm_slp", &d->atmos_pressure_is_slp);
 			nde_kv_get_bool(kv, "sp_mono", &d->spcc_mono_sensor);
 			nde_kv_get_bool(kv, "sp_dslr", &d->is_dslr);
-			if (nde_kv_get_int(kv, "sp_osc", &iv))  d->selected_sensor_osc = (int)iv;
-			if (nde_kv_get_int(kv, "sp_m", &iv))    d->selected_sensor_m = (int)iv;
-			if (nde_kv_get_int(kv, "sp_fosc", &iv)) d->selected_filter_osc = (int)iv;
-			if (nde_kv_get_int(kv, "sp_fr", &iv))   d->selected_filter_r = (int)iv;
-			if (nde_kv_get_int(kv, "sp_fg", &iv))   d->selected_filter_g = (int)iv;
-			if (nde_kv_get_int(kv, "sp_fb", &iv))   d->selected_filter_b = (int)iv;
-			if (nde_kv_get_int(kv, "sp_lpf", &iv))  d->selected_filter_lpf = (int)iv;
-			if (nde_kv_get_int(kv, "sp_wref", &iv)) d->selected_white_ref = (int)iv;
+			for (spcc_entry e = 0; e < SPCC_NB_ENTRIES; e++) {
+				gchar *key = g_strconcat(spcc_entry_key[e], "_model", NULL);
+				const gchar *name = g_hash_table_lookup(kv, spcc_entry_key[e]);
+				*spcc_entry_position(d, e) = -1;	/* spcc_find_entries() */
+				if (name && *name)
+					spcc_entry_set_name(d, e, name, g_hash_table_lookup(kv, key));
+				g_free(key);
+			}
 			/* absent in older histories */
 			d->have_settings = synthstar_conf_from_kv(kv, &d->star_conf) &&
 			                   nde_kv_get_double(kv, "ph_ap", &d->aperture_factor) &&
@@ -542,6 +556,15 @@ static int get_spcc_white_balance_coeffs(struct photometric_cc_data *args, float
 		siril_log_error(_("Error: the stars of this catalogue have no spectra, SPCC cannot use it\n"));
 		return 1;
 	}
+	xpsampled response[3] = { init_xpsampled(), init_xpsampled(), init_xpsampled() };
+	xpsampled white_spectrum = init_xpsampled();
+	const gchar *white_name = NULL;
+	for (int chan = 0; chan < 3; chan++) {
+		if (!get_spectrum_from_args(args, &response[chan], chan))
+			return 1;
+	}
+	if (!get_white_reference(args, &white_spectrum, &white_name))
+		return 1;
 	double *irg = malloc(sizeof(double) * nb_stars);
 	double *ibg = malloc(sizeof(double) * nb_stars);
 	double *crg = malloc(sizeof(double) * nb_stars);
@@ -550,7 +573,6 @@ static int get_spcc_white_balance_coeffs(struct photometric_cc_data *args, float
 	gboolean plotrg = args->nb_mode ? should_plot(RLAYER, args) : TRUE;
 	gboolean plotbg = args->nb_mode ? should_plot(BLAYER, args) : TRUE;
 	gboolean *maskrg = NULL, *maskbg = NULL;
-	xpsampled response[3] = { init_xpsampled(), init_xpsampled(), init_xpsampled() };
 
 	for (int k = 0 ; k < nb_stars; k++) {
 		irg[k] = DBL_MAX;
@@ -569,7 +591,6 @@ static int get_spcc_white_balance_coeffs(struct photometric_cc_data *args, float
 	gint errors[PSF_ERR_MAX_VALUE] = { 0 };
 	double minwl[3], maxwl[3];
 	for (int chan = 0 ; chan < 3 ; chan++) {
-		get_spectrum_from_args(args, &response[chan], chan);
 		/* The idea here is that in narrowband mode we integrate the interpolated response (with no filtering
 		 * included) over a very precise wavelength range, so as to get an accurate value. In broadband mode
 		 * we include the effect of the filter in the response and we integrate over the full xp_sampled
@@ -675,12 +696,6 @@ static int get_spcc_white_balance_coeffs(struct photometric_cc_data *args, float
 	free(ps);
 	// Calculate white reference ratios
 	double white_flux[3];
-	xpsampled white_spectrum = init_xpsampled();
-	GList *selected_white = g_list_nth(com.spcc_data.wb_ref, args->selected_white_ref);
-	spcc_object *white = (spcc_object *) selected_white->data;
-	load_spcc_object_arrays(white);
-	init_xpsampled_from_library(&white_spectrum, white);
-	spcc_object_free_arrays(white);
 	xpsampled white_expected[3] = { init_xpsampled(), init_xpsampled(), init_xpsampled() };
 	for (int chan = 0 ; chan < 3 ; chan++) {
 		multiply_xpsampled(&white_expected[chan], &response[chan], &white_spectrum);
@@ -762,7 +777,6 @@ static int get_spcc_white_balance_coeffs(struct photometric_cc_data *args, float
 	kw[BLAYER] = kb / maxk;
 
 	if (args->do_plot) {
-		spcc_object *object = (spcc_object*) selected_white->data;
 		gchar *caption = generate_caption();
 		int ngoodrg = 0, ngoodbg = 0;
 		siril_plot_group *spl_group = siril_plot_group_new();
@@ -824,7 +838,7 @@ static int get_spcc_white_balance_coeffs(struct photometric_cc_data *args, float
 		}
 
 		g_free(caption);
-		add_summary_tiles(spl_group, nb_stars, ngood, ngoodrg, ngoodbg, object->name, kw);
+		add_summary_tiles(spl_group, nb_stars, ngood, ngoodrg, ngoodbg, white_name, kw);
 		if (spl_group->items)
 			gui_iface.show_siril_plot_group(spl_group);
 		else
@@ -1208,6 +1222,8 @@ int photometric_cc(struct photometric_cc_data *args) {
 void free_photometric_cc_data(void *p) {
 	struct photometric_cc_data *data = (struct photometric_cc_data *)p;
 	g_free(data->datalink_path);
+	for (spcc_entry e = 0; e < SPCC_NB_ENTRIES; e++)
+		spcc_entry_set_name(data, e, NULL, NULL);
 	if (data->new_profile)
 		cmsCloseProfile(data->new_profile);
 	free(data);
@@ -1254,6 +1270,10 @@ static int analyse_with_settings(struct generic_img_args *img_args, fits *fit, i
 		siril_log_error(_("Cannot run the standalone photometric color calibration on this image because it has no WCS data or it is not supported\n"));
 		return 1;
 	}
+
+	/* nothing is calculated for a monochrome image */
+	if (args->spcc && isrgb(fit) && !spcc_find_entries(args, TRUE))
+		return 1;
 
 	/* spcc command needing the remote catalogue: done here rather than in
 	 * the command because it may block on the network */

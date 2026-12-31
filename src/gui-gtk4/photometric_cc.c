@@ -70,7 +70,7 @@ void on_combophoto_catalog_changed(GObject *obj, GParamSpec *pspec, gpointer use
 void on_ComboBoxSPCCCatalog_changed(GObject *obj, GParamSpec *pspec, gpointer user_data);
 static void set_bg_sigma(struct photometric_cc_data *args);
 static void read_spcc_args(struct photometric_cc_data *args);
-static gboolean spcc_args_are_complete(const struct photometric_cc_data *args);
+static gboolean spcc_args_are_complete(struct photometric_cc_data *args);
 gboolean populate_spcc_combos(gpointer user_data);
 void populate_nb_spinbuttons();
 void on_spcc_toggle_nb_toggled(GtkCheckButton *button, gpointer user_data);
@@ -97,7 +97,22 @@ static struct {
 	/* An SPCC step: what the controls use in place of the user's favourites */
 	gboolean own_favourites;
 	struct spcc_favourites favourites;
+	/* GtkDropDown cannot show that nothing is selected.  A recorded entry
+	 * that the database does not have is a last item, after those of the
+	 * database, until the edit ends */
+	gboolean has_missing_entry[SPCC_NB_ENTRIES];
 } pcc_amend;
+
+static const char *spcc_combo[SPCC_NB_ENTRIES] = {
+	[SPCC_MONO_SENSOR] = "combo_spcc_sensors_mono",
+	[SPCC_FILTER_R] = "combo_spcc_filters_r",
+	[SPCC_FILTER_G] = "combo_spcc_filters_g",
+	[SPCC_FILTER_B] = "combo_spcc_filters_b",
+	[SPCC_OSC_SENSOR] = "combo_spcc_sensors_osc",
+	[SPCC_FILTER_OSC] = "combo_spcc_filters_osc",
+	[SPCC_FILTER_LPF] = "combo_spcc_filters_lpf",
+	[SPCC_WHITE_REF] = "combo_spcc_whitepoint",
+};
 
 static gboolean pcc_amending(void) {
 	return pcc_amend.record_id != 0;
@@ -163,6 +178,13 @@ static void show_other_settings_again(void) {
 /* The controls show the user's favourites again.  They still write to the copy
  * while they are set. */
 static void show_favourites_again(void) {
+	for (spcc_entry e = 0; e < SPCC_NB_ENTRIES; e++) {
+		if (pcc_amend.has_missing_entry[e]) {
+			GListModel *items = gtk_drop_down_get_model(GTK_DROP_DOWN(lookup_widget(spcc_combo[e])));
+			gtk_string_list_remove(GTK_STRING_LIST(items), g_list_model_get_n_items(items) - 1);
+		}
+		pcc_amend.has_missing_entry[e] = FALSE;
+	}
 	copy_favourites();
 	populate_spcc_combos(NULL);
 	siril_toggle_set_active(lookup_widget("spcc_toggle_nb"), favourites()->nb_mode);
@@ -852,7 +874,7 @@ static guint pcc_catalog_position(siril_cat_index cat) {
 
 /* Push the recorded parameters onto the dialog's widgets.  The SPCC catalogue is
  * set where its list is filled, populate_spcc_catalogue_choices(). */
-static void pcc_prefill_from(const struct photometric_cc_data *d) {
+static void pcc_prefill_from(struct photometric_cc_data *d) {
 	if (!d->spcc)
 		gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("ComboBoxPCCCatalog")),
 		                           pcc_catalog_position(d->catalog));
@@ -881,19 +903,19 @@ static void pcc_prefill_from(const struct photometric_cc_data *d) {
 		return;
 	gtk_switch_set_active(GTK_SWITCH(lookup_widget("spcc_sensor_switch")),
 	                      d->spcc_mono_sensor);
-	struct { const char *w; int sel; } combos[] = {
-		{ "combo_spcc_whitepoint",   d->selected_white_ref },
-		{ "combo_spcc_sensors_mono", d->selected_sensor_m },
-		{ "combo_spcc_sensors_osc",  d->selected_sensor_osc },
-		{ "combo_spcc_filters_r",    d->selected_filter_r },
-		{ "combo_spcc_filters_g",    d->selected_filter_g },
-		{ "combo_spcc_filters_b",    d->selected_filter_b },
-		{ "combo_spcc_filters_osc",  d->selected_filter_osc },
-		{ "combo_spcc_filters_lpf",  d->selected_filter_lpf },
-	};
-	for (guint i = 0; i < G_N_ELEMENTS(combos); i++) {
-		gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget(combos[i].w)),
-		                           combos[i].sel >= 0 ? (guint)combos[i].sel : GTK_INVALID_LIST_POSITION);
+	for (spcc_entry e = 0; e < SPCC_NB_ENTRIES; e++) {
+		if (!d->entry_name[e])	/* not used by the step: the favourite stays */
+			continue;
+		GtkDropDown *combo = GTK_DROP_DOWN(lookup_widget(spcc_combo[e]));
+		int position = *spcc_entry_position(d, e);
+		if (position < 0) {
+			position = g_list_model_get_n_items(gtk_drop_down_get_model(combo));
+			gchar *text = g_strdup_printf(_("%s (not in the database)"), d->entry_name[e]);
+			siril_drop_down_append_text(combo, text);
+			g_free(text);
+			pcc_amend.has_missing_entry[e] = TRUE;
+		}
+		gtk_drop_down_set_selected(combo, position);
 	}
 	siril_toggle_set_active(lookup_widget("spcc_atmos_corr"), d->atmos_corr);
 	if (d->atmos_corr) {	/* else they are not recorded */
@@ -931,7 +953,8 @@ gboolean pcc_open_amend(gint64 record_id) {
 		/* The sensor/filter combos fill from the SPCC metadata, which may
 		 * not have been touched this session — synchronously here (main
 		 * thread), so the prefill below lands on populated models. */
-		load_spcc_metadata_if_needed();
+		if (!spcc_find_entries(d, FALSE))
+			siril_log_debug("the SPCC database does not have all that the step uses\n");
 		populate_spcc_combos(NULL);
 		initialize_spectrophotometric_cc_dialog();
 	} else {
@@ -943,6 +966,20 @@ gboolean pcc_open_amend(gint64 record_id) {
 	if (d->destroy_fn)
 		d->destroy_fn(d);
 	return TRUE;
+}
+
+static void keep_recorded_entries(struct photometric_cc_data *pa, const struct photometric_cc_data *old) {
+	/* An unchanged selection keeps its recorded name, also if the database
+	 * does not have it */
+	for (spcc_entry e = 0; e < SPCC_NB_ENTRIES; e++) {
+		const gboolean kept = *spcc_entry_position(pa, e) == *spcc_entry_position(pcc_amend.shown, e);
+		if (kept && old->entry_name[e])
+			spcc_entry_set_name(pa, e, old->entry_name[e], old->entry_model[e]);
+		else
+			spcc_name_entry(pa, e);
+		if (kept && old->entry_name[e] && e == SPCC_OSC_SENSOR)
+			pa->is_dslr = old->is_dslr;	/* belongs to the sensor */
+	}
 }
 
 /* Take each setting that was not changed in the dialog from the record */
@@ -959,16 +996,7 @@ static void keep_recorded_settings(struct photometric_cc_data *pa, const struct 
 	KEEP(catalog);
 	if (!pa->spcc)
 		return;
-	KEEP(selected_white_ref);
-	KEEP(selected_sensor_m);
-	if (pa->selected_sensor_osc == shown->selected_sensor_osc)
-		pa->is_dslr = old->is_dslr;	/* belongs to the sensor */
-	KEEP(selected_sensor_osc);
-	KEEP(selected_filter_r);
-	KEEP(selected_filter_g);
-	KEEP(selected_filter_b);
-	KEEP(selected_filter_osc);
-	KEEP(selected_filter_lpf);
+	keep_recorded_entries(pa, old);
 	if (old->atmos_corr) {	/* else they are not recorded */
 		KEEP(atmos_obs_height);
 		KEEP(atmos_pressure);
@@ -1190,21 +1218,16 @@ static void read_spcc_args(struct photometric_cc_data *args) {
 }
 
 /* FALSE, with a message, if something is not selected */
-static gboolean spcc_args_are_complete(const struct photometric_cc_data *args) {
-	if (args->spcc_mono_sensor) {
-		if (args->selected_sensor_m == -1 || args->selected_filter_r == -1 ||
-						args->selected_filter_g == -1 || args->selected_filter_b == -1 ||
-						args->selected_white_ref == -1) {
+static gboolean spcc_args_are_complete(struct photometric_cc_data *args) {
+	for (spcc_entry e = 0; e < SPCC_NB_ENTRIES; e++) {
+		/* the name: of a step in the history, which can be missing */
+		if (!spcc_entry_is_used(args, e) || args->entry_name[e] || *spcc_entry_position(args, e) != -1)
+			continue;
+		if (args->spcc_mono_sensor)
 			siril_log_error(_("Error: ensure mono sensor, R, G and B filters and white reference are selected.\n"));
-			return FALSE;
-		}
-	} else {
-		if (args->selected_sensor_osc == -1 || (args->selected_filter_osc == -1 && !args->nb_mode) ||
-					(args->selected_filter_lpf == -1 && args->is_dslr == TRUE) ||
-					args->selected_white_ref == -1) {
+		else
 			siril_log_error(_("Error: ensure OSC sensor, OSC filter or NB filter values, and white reference are selected.\n"));
-			return FALSE;
-		}
+		return FALSE;
 	}
 	return TRUE;
 }

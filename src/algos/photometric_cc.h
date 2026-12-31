@@ -15,6 +15,19 @@ typedef enum {
 	CHANNEL_LOWEST
 } normalization_channel;
 
+/* What SPCC takes from its database */
+typedef enum {
+	SPCC_MONO_SENSOR,
+	SPCC_FILTER_R,
+	SPCC_FILTER_G,
+	SPCC_FILTER_B,
+	SPCC_OSC_SENSOR,
+	SPCC_FILTER_OSC,
+	SPCC_FILTER_LPF,
+	SPCC_WHITE_REF,
+	SPCC_NB_ENTRIES
+} spcc_entry;
+
 struct photometric_cc_data {
 	destructor destroy_fn;		/* Must be first member */
 	fits *fit;			// the image to process
@@ -44,6 +57,11 @@ struct photometric_cc_data {
 	int selected_filter_b; // for SPCC
 	int selected_filter_lpf; // for SPCC
 	int selected_white_ref; // for SPCC
+	/* The selected_* are positions in the sorted lists of the database, valid
+	 * in this session only.  A history has the names (of an OSC sensor: the
+	 * model), and the model if entries of the list have the same name. */
+	gchar *entry_name[SPCC_NB_ENTRIES];
+	gchar *entry_model[SPCC_NB_ENTRIES];
 	gboolean do_plot; // for SPCC
 	gboolean nb_mode; // for SPCC
 	double nb_center[3]; // for SPCC

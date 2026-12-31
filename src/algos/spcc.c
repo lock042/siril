@@ -247,55 +247,186 @@ double xpsampled_wl_weighted_sum(xpsampled *a) {
 	return integrate_xpsampled(&b, XPSAMPLED_MIN_WL, XPSAMPLED_MAX_WL);
 }
 
-void get_spectrum_from_args(struct photometric_cc_data *args, xpsampled* spectrum, int chan) {
-	xpsampled spectrum2 = { spectrum->x, { 0.0 } };
-
-	if (args->spcc_mono_sensor) {
-		GList *sensor = g_list_nth(com.spcc_data.mono_sensors, args->selected_sensor_m);
-		load_spcc_object_arrays( (spcc_object*) sensor->data);
-		init_xpsampled_from_library(spectrum, (spcc_object*) sensor->data);
-		spcc_object_free_arrays( (spcc_object*) sensor->data);
-		if (!args->nb_mode) {
-			int selected_filter = chan == 0 ? args->selected_filter_r : chan == 1 ? args->selected_filter_g : args->selected_filter_b;
-			GList *filter = g_list_nth(com.spcc_data.mono_filters[chan], selected_filter);
-			load_spcc_object_arrays( (spcc_object*) filter->data);
-			init_xpsampled_from_library(&spectrum2, (spcc_object*) filter->data);
-			spcc_object_free_arrays( (spcc_object*) filter->data);
-			multiply_xpsampled(spectrum, spectrum, &spectrum2);
-		}
-	} else {
-		// Sensor
-		GList *object = g_list_nth(com.spcc_data.osc_sensors, args->selected_sensor_osc);
-		osc_sensor *osc = (osc_sensor*) object->data;
-		spcc_object *sensor = &osc->channel[chan];
-		load_spcc_object_arrays( (spcc_object*) sensor);
-		init_xpsampled_from_library(spectrum, sensor);
-		spcc_object_free_arrays( (spcc_object*) sensor);
-		// Filter
-		if (!args->nb_mode) {
-			GList *filter = g_list_nth(com.spcc_data.osc_filters, args->selected_filter_osc);
-			load_spcc_object_arrays( (spcc_object*) filter->data);
-			init_xpsampled_from_library(&spectrum2, (spcc_object*) filter->data);
-			spcc_object_free_arrays( (spcc_object*) filter->data);
-			multiply_xpsampled(spectrum, spectrum, &spectrum2);
-		}
-		// DSLR LPF (if required)
-		if (args->is_dslr) {
-			GList *lpf_list_entry = g_list_nth(com.spcc_data.osc_lpf, args->selected_filter_lpf);
-			spcc_object *lpf = (spcc_object*) lpf_list_entry->data;
-			load_spcc_object_arrays(lpf);
-			xpsampled spectrum3 = { spectrum->x, { 0.0 } };
-			init_xpsampled_from_library(&spectrum3, lpf);
-			spcc_object_free_arrays(lpf);
-			multiply_xpsampled(spectrum, spectrum, &spectrum3);
-		}
-		// Atmospheric correction (if required)
-		if (args->atmos_corr) {
-			xpsampled spectrum4 = { spectrum->x, { 0.0 } };
-			fill_xpsampled_from_atmos_model(&spectrum4, args);
-			multiply_xpsampled(spectrum, spectrum, &spectrum4);
-		}
+static GList *spcc_entry_list(spcc_entry which) {
+	switch (which) {
+		case SPCC_MONO_SENSOR:	return com.spcc_data.mono_sensors;
+		case SPCC_FILTER_R:	return com.spcc_data.mono_filters[RLAYER];
+		case SPCC_FILTER_G:	return com.spcc_data.mono_filters[GLAYER];
+		case SPCC_FILTER_B:	return com.spcc_data.mono_filters[BLAYER];
+		case SPCC_OSC_SENSOR:	return com.spcc_data.osc_sensors;
+		case SPCC_FILTER_OSC:	return com.spcc_data.osc_filters;
+		case SPCC_FILTER_LPF:	return com.spcc_data.osc_lpf;
+		default:		return com.spcc_data.wb_ref;
 	}
+}
+
+int *spcc_entry_position(struct photometric_cc_data *args, spcc_entry which) {
+	switch (which) {
+		case SPCC_MONO_SENSOR:	return &args->selected_sensor_m;
+		case SPCC_FILTER_R:	return &args->selected_filter_r;
+		case SPCC_FILTER_G:	return &args->selected_filter_g;
+		case SPCC_FILTER_B:	return &args->selected_filter_b;
+		case SPCC_OSC_SENSOR:	return &args->selected_sensor_osc;
+		case SPCC_FILTER_OSC:	return &args->selected_filter_osc;
+		case SPCC_FILTER_LPF:	return &args->selected_filter_lpf;
+		default:		return &args->selected_white_ref;
+	}
+}
+
+static const gchar *spcc_entry_label(spcc_entry which) {
+	switch (which) {
+		case SPCC_MONO_SENSOR:	return _("mono sensor");
+		case SPCC_FILTER_R:	return _("red filter");
+		case SPCC_FILTER_G:	return _("green filter");
+		case SPCC_FILTER_B:	return _("blue filter");
+		case SPCC_OSC_SENSOR:	return _("OSC sensor");
+		case SPCC_FILTER_OSC:	return _("OSC filter");
+		case SPCC_FILTER_LPF:	return _("DSLR low-pass filter");
+		default:		return _("white reference");
+	}
+}
+
+gboolean spcc_entry_is_used(const struct photometric_cc_data *args, spcc_entry which) {
+	switch (which) {
+		case SPCC_MONO_SENSOR:	return args->spcc_mono_sensor;
+		case SPCC_FILTER_R:
+		case SPCC_FILTER_G:
+		case SPCC_FILTER_B:	return args->spcc_mono_sensor && !args->nb_mode;
+		case SPCC_OSC_SENSOR:	return !args->spcc_mono_sensor;
+		case SPCC_FILTER_OSC:	return !args->spcc_mono_sensor && !args->nb_mode;
+		case SPCC_FILTER_LPF:	return !args->spcc_mono_sensor && args->is_dslr;
+		default:		return TRUE;
+	}
+}
+
+/* NULL if there is none at this position.  For an OSC sensor: its channel @chan */
+static spcc_object *spcc_entry_at(spcc_entry which, int position, int chan) {
+	gpointer entry = position < 0 ? NULL : g_list_nth_data(spcc_entry_list(which), position);
+	if (!entry)
+		return NULL;
+	return which == SPCC_OSC_SENSOR ? &((osc_sensor *)entry)->channel[chan] : (spcc_object *)entry;
+}
+
+static const gchar *spcc_name_of(spcc_entry which, const spcc_object *entry) {
+	return which == SPCC_OSC_SENSOR ? entry->model : entry->name;
+}
+
+void spcc_entry_set_name(struct photometric_cc_data *args, spcc_entry which, const gchar *name, const gchar *model) {
+	gchar *new_name = g_strdup(name), *new_model = g_strdup(model);
+	g_free(args->entry_name[which]);
+	g_free(args->entry_model[which]);
+	args->entry_name[which] = new_name;
+	args->entry_model[which] = new_model;
+}
+
+/* The name of the entry at the selected position, no name if there is none */
+void spcc_name_entry(struct photometric_cc_data *args, spcc_entry which) {
+	const spcc_object *entry = spcc_entry_at(which, *spcc_entry_position(args, which), 0);
+	if (!entry) {
+		spcc_entry_set_name(args, which, NULL, NULL);
+		return;
+	}
+	const gchar *name = spcc_name_of(which, entry);
+	int same = 0, i = 0;
+	for (GList *l = spcc_entry_list(which); l; l = l->next)
+		same += !g_strcmp0(spcc_name_of(which, spcc_entry_at(which, i++, 0)), name);
+	spcc_entry_set_name(args, which, name, same > 1 ? entry->model : NULL);
+}
+
+/* The position of the entry with the recorded name, -1 if the database has none */
+static int spcc_named_position(const struct photometric_cc_data *args, spcc_entry which) {
+	const int n = g_list_length(spcc_entry_list(which));
+	for (int i = 0; i < n; i++) {
+		const spcc_object *entry = spcc_entry_at(which, i, 0);
+		if (entry && !g_strcmp0(spcc_name_of(which, entry), args->entry_name[which]) &&
+				(!args->entry_model[which] || !g_strcmp0(entry->model, args->entry_model[which])))
+			return i;
+	}
+	return -1;
+}
+
+/* Before a calibration: the positions of what the args have a name for, and
+ * the names of what was selected by its position.  FALSE, with a message for
+ * each if @verbose, if something that this calibration uses is missing.
+ * The lists do not change after they were read, so the positions stay valid. */
+gboolean spcc_find_entries(struct photometric_cc_data *args, gboolean verbose) {
+	gboolean complete = TRUE;
+	load_spcc_metadata_if_needed();
+	for (spcc_entry e = 0; e < SPCC_NB_ENTRIES; e++) {
+		if (args->entry_name[e])
+			*spcc_entry_position(args, e) = spcc_named_position(args, e);
+		if (!spcc_entry_is_used(args, e))
+			continue;
+		if (!args->entry_name[e])
+			spcc_name_entry(args, e);
+		if (args->entry_name[e] && *spcc_entry_position(args, e) >= 0)
+			continue;
+		complete = FALSE;
+		if (!verbose)
+			continue;
+		if (!args->entry_name[e])
+			siril_log_error(_("SPCC: the %s is not known\n"), spcc_entry_label(e));
+		else if (args->entry_model[e])
+			siril_log_error(_("SPCC: the %s \"%s\" (%s) is not in the SPCC database\n"), spcc_entry_label(e), args->entry_name[e], args->entry_model[e]);
+		else
+			siril_log_error(_("SPCC: the %s \"%s\" is not in the SPCC database\n"), spcc_entry_label(e), args->entry_name[e]);
+	}
+	return complete;
+}
+
+/* The curve of an entry.  Its points are read into a copy, because the dialog
+ * can read or free those of the entry at the same time */
+static gboolean get_entry_spectrum(struct photometric_cc_data *args, spcc_entry which, int chan, xpsampled *spectrum) {
+	const spcc_object *entry = spcc_entry_at(which, *spcc_entry_position(args, which), chan);
+	if (!entry) {
+		siril_log_error(_("SPCC: the %s is not known\n"), spcc_entry_label(which));
+		return FALSE;
+	}
+	spcc_object copy = *entry;
+	copy.x = copy.y = NULL;
+	copy.n = 0;
+	copy.arrays_loaded = FALSE;
+	const gboolean valid = load_spcc_object_arrays(&copy) && copy.n >= 5;	/* the interpolation needs them */
+	if (valid)
+		init_xpsampled_from_library(spectrum, &copy);
+	else
+		siril_log_error(_("SPCC: the data of the %s \"%s\" cannot be read\n"), spcc_entry_label(which), spcc_name_of(which, entry));
+	spcc_object_free_arrays(&copy);
+	return valid;
+}
+
+static gboolean multiply_by_entry(struct photometric_cc_data *args, spcc_entry which, int chan, xpsampled *spectrum) {
+	xpsampled other = { spectrum->x, { 0.0 } };
+	if (!get_entry_spectrum(args, which, chan, &other))
+		return FALSE;
+	multiply_xpsampled(spectrum, spectrum, &other);
+	return TRUE;
+}
+
+gboolean get_white_reference(struct photometric_cc_data *args, xpsampled *spectrum, const gchar **name) {
+	if (!get_entry_spectrum(args, SPCC_WHITE_REF, 0, spectrum))
+		return FALSE;
+	*name = spcc_entry_at(SPCC_WHITE_REF, args->selected_white_ref, 0)->name;
+	return TRUE;
+}
+
+/* FALSE, with a message, if an entry of the database is missing */
+gboolean get_spectrum_from_args(struct photometric_cc_data *args, xpsampled* spectrum, int chan) {
+	if (args->spcc_mono_sensor)
+		return get_entry_spectrum(args, SPCC_MONO_SENSOR, chan, spectrum) &&
+			(args->nb_mode || multiply_by_entry(args, SPCC_FILTER_R + chan, chan, spectrum));
+
+	if (!get_entry_spectrum(args, SPCC_OSC_SENSOR, chan, spectrum) ||
+			(!args->nb_mode && !multiply_by_entry(args, SPCC_FILTER_OSC, chan, spectrum)) ||
+			(args->is_dslr && !multiply_by_entry(args, SPCC_FILTER_LPF, chan, spectrum)))
+		return FALSE;
+	// Atmospheric correction (if required)
+	if (args->atmos_corr) {
+		xpsampled spectrum4 = { spectrum->x, { 0.0 } };
+		fill_xpsampled_from_atmos_model(&spectrum4, args);
+		multiply_xpsampled(spectrum, spectrum, &spectrum4);
+	}
+	return TRUE;
 }
 
 // Set a source profile constructed from the computed primaries of the sensor /
@@ -321,17 +452,12 @@ int spcc_set_source_profile(struct photometric_cc_data *args) {
 	cmsWriteTag(profile, cmsSigCopyrightTag, copyright);
 	cmsWriteTag (profile, cmsSigMediaWhitePointTag, &d50_illuminant_specs_media_whitepoint);
 	cmsMLU *description = cmsMLUalloc(NULL, 1);
-	GList *sensorlistitem, *filterlistitem;
-	if (args->spcc_mono_sensor) {
-		sensorlistitem = g_list_nth(com.spcc_data.mono_sensors, args->selected_sensor_m);
-		filterlistitem = g_list_nth(com.spcc_data.mono_filters[0], args->selected_filter_r);
-	} else {
-		sensorlistitem = g_list_nth(com.spcc_data.osc_sensors, args->selected_sensor_osc);
-		filterlistitem = g_list_nth(com.spcc_data.osc_filters, args->selected_filter_osc);
-	}
-	spcc_object *sensor = (spcc_object*) sensorlistitem->data;
-	spcc_object *filter = (spcc_object*) filterlistitem->data;
-	gchar *description_text = g_strdup_printf("Siril linear SPCC source profile. Sensor: %s, filters: %s", args->spcc_mono_sensor ? sensor->name : sensor->model, filter->model);
+	const spcc_entry sensor_type = args->spcc_mono_sensor ? SPCC_MONO_SENSOR : SPCC_OSC_SENSOR;
+	const spcc_entry filter_type = args->spcc_mono_sensor ? SPCC_FILTER_R : SPCC_FILTER_OSC;
+	const spcc_object *sensor = spcc_entry_at(sensor_type, *spcc_entry_position(args, sensor_type), 0);
+	const spcc_object *filter = spcc_entry_at(filter_type, *spcc_entry_position(args, filter_type), 0);
+	gchar *description_text = g_strdup_printf("Siril linear SPCC source profile. Sensor: %s, filters: %s",
+			sensor ? spcc_name_of(sensor_type, sensor) : "none", filter ? filter->model : "none");
 	cmsMLUsetASCII(description, "en", "US", description_text);
 	cmsWriteTag(profile, cmsSigProfileDescriptionTag, description);
 	cmsMLUfree(description);

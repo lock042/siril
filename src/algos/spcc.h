@@ -19,7 +19,15 @@ double xpsampled_wl_weighted_sum(xpsampled *a);
 void flux_to_relcount(xpsampled *xps);
 gpointer spectrophotometric_cc_standalone(gpointer p);
 cmsCIExyY xpsampled_to_xyY(xpsampled* xps, const cmf_pref cmf, const double minwl, const double maxwl);
-void get_spectrum_from_args(struct photometric_cc_data *args, xpsampled* spectrum, int chan);
+gboolean get_spectrum_from_args(struct photometric_cc_data *args, xpsampled* spectrum, int chan);
+gboolean get_white_reference(struct photometric_cc_data *args, xpsampled *spectrum, const gchar **name);
+
+// The entries of the database that a calibration uses
+int *spcc_entry_position(struct photometric_cc_data *args, spcc_entry which);
+gboolean spcc_entry_is_used(const struct photometric_cc_data *args, spcc_entry which);
+void spcc_entry_set_name(struct photometric_cc_data *args, spcc_entry which, const gchar *name, const gchar *model);
+void spcc_name_entry(struct photometric_cc_data *args, spcc_entry which);
+gboolean spcc_find_entries(struct photometric_cc_data *args, gboolean verbose);
 int spcc_set_source_profile(struct photometric_cc_data *args);
 
 // In io/spcc_json.c
