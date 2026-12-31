@@ -813,6 +813,15 @@ static gboolean copy_failed(gint item_id, gchar *why, gchar **err) {
 	return FALSE;
 }
 
+/* Did a step of a script change the geometry of @item_id before the step @end?  The
+ * chain cannot repeat it and does not tell where it put the layer. */
+static gboolean script_placed(const nde_trial *t, gint item_id, const nde_record *end) {
+	for (guint i = 0; i < t->after.log->len && record_at(&t->after, i) != end; i++)
+		if (record_at(&t->after, i)->target_item_id == item_id && nde_record_is_script_geometry(record_at(&t->after, i)))
+			return TRUE;
+	return FALSE;
+}
+
 /* The state that the duplicate made by @rec starts from in the new history */
 static gboolean prepare_start(nde_trial *t, const nde_record *rec, gchar **err) {
 	const struct remade *copy = NULL;
@@ -824,8 +833,9 @@ static gboolean prepare_start(nde_trial *t, const nde_record *rec, gchar **err) 
 	gchar *why = NULL;
 	see(&t->after);
 	/* without its geometry steps the source is where its own start was */
-	nde_replay_set_joint_reanchor(copy->geometry);
-	nde_state *start = nde_replay_resolve_before(nde_duplicate_source(rec)->item_id, rec->record_id, &why);
+	const gint source = nde_duplicate_source(rec)->item_id;
+	nde_replay_set_joint_reanchor(copy->geometry && !script_placed(t, source, rec));
+	nde_state *start = nde_replay_resolve_before(source, rec->record_id, &why);
 	nde_replay_set_joint_reanchor(FALSE);
 	see(NULL);
 	if (!start)
@@ -1434,8 +1444,13 @@ void nde_trial_install_other_masks(nde_trial *t) {
 	}
 }
 
-static gboolean has_resampling(const struct history *h, gint item_id) {
-	for (guint i = 0; i < h->log->len; i++)
+/* or the source of a linked duplicate, before that was made */
+static gboolean has_resampling(const struct history *h, gint item_id, guint end) {
+	guint where;
+	const nde_record *link = link_of(h, item_id, &where);
+	if (link && has_resampling(h, nde_duplicate_source(link)->item_id, where))
+		return TRUE;
+	for (guint i = 0; i < end; i++)
 		if (!g_strcmp0(record_at(h, i)->op_id, op_desc_resample.id) &&
 				nde_record_is_geometry_of(record_at(h, i), item_id))
 			return TRUE;
@@ -1444,7 +1459,8 @@ static gboolean has_resampling(const struct history *h, gint item_id) {
 
 gboolean nde_trial_changes_scale(gint item_id) {
 	/* the new size is recorded: the factor depends on the steps before it */
-	return current && (has_resampling(&current->before, item_id) || has_resampling(&current->after, item_id)) &&
+	return current && (has_resampling(&current->before, item_id, current->before.log->len) ||
+			has_resampling(&current->after, item_id, current->after.log->len)) &&
 			strcmp(geometry_sum(&current->before, item_id, current->before.log->len),
 			       geometry_sum(&current->after, item_id, current->after.log->len));
 }
