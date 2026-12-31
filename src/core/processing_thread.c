@@ -964,6 +964,10 @@ void replay_bind_conductor(void) {
 }
 
 void replay_release_slot(void) {
+    /* as at the end of a job: the idle that the replay has added comes first */
+    const gboolean has_end_idle = !com.headless && processing_script_kind() == NOT_A_SCRIPT;
+    if (has_end_idle)
+        g_atomic_int_inc(&ends_pending);
     g_mutex_lock(&queue_mutex);
     if (slot_owner == SLOT_REPLAY) {
         slot_owner = SLOT_FREE;
@@ -973,6 +977,8 @@ void replay_release_slot(void) {
     }
     g_cond_broadcast(&queue_cond);   /* wake GUI / other-script waiters */
     g_mutex_unlock(&queue_mutex);
+    if (has_end_idle)
+        g_idle_add(end_is_done, NULL);
     gui_iface.set_busy(FALSE);
 }
 

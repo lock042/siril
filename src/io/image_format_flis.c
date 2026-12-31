@@ -2294,7 +2294,9 @@ gboolean flis_gfit_retarget_in_progress(void) {
 const char *flis_layer_change_refused(void) {
     if (gui_iface.is_dialog_open())
         return _("Cannot change the selected layer while a processing dialog is open");
-    if (processing_is_used_by_another())
+    /* a step of the active layer is being edited: before its dialog opens, or while
+     * its end waits for the thread */
+    if (processing_is_used_by_another() || (nde_amend_preview_active() && !nde_edit_at_active()))
         return _("Cannot change the selected layer while an operation is in progress");
     return NULL;
 }
