@@ -1118,25 +1118,25 @@ gchar *generate_ght_log_message(const ght_params *params) {
 		log_string = g_strdup_printf(
 			sat ? _("GHS SAT pivot: %.6f, amount: %.6f, local: %.6f [%.6f %.6f]")
 			    : _("GHS pivot: %.6f, amount: %.6f, local: %.6f [%.6f %.6f]"),
-			params->SP, params->D, params->B, params->LP, params->HP);
+			params->SP, log1pf(params->D), params->B, params->LP, params->HP);
 		break;
 	case STRETCH_PAYNE_INVERSE:
 		log_string = g_strdup_printf(
 			sat ? _("GHS INV SAT pivot: %.6f, amount: %.6f, local: %.6f [%.6f %.6f]")
 			    : _("GHS INV pivot: %.6f, amount: %.6f, local: %.6f [%.6f %.6f]"),
-			params->SP, params->D, params->B, params->LP, params->HP);
+			params->SP, log1pf(params->D), params->B, params->LP, params->HP);
 		break;
 	case STRETCH_ASINH:
 		log_string = g_strdup_printf(
 			sat ? _("GHS ASINH SAT pivot: %.6f, amount: %.6f [%.6f %.6f]")
 			    : _("GHS ASINH pivot: %.6f, amount: %.6f [%.6f %.6f]"),
-			params->SP, params->D, params->LP, params->HP);
+			params->SP, log1pf(params->D), params->LP, params->HP);
 		break;
 	case STRETCH_INVASINH:
 		log_string = g_strdup_printf(
 			sat ? _("GHS ASINH INV SAT pivot: %.6f, amount: %.6f [%.6f %.6f]")
 			    : _("GHS ASINH INV pivot: %.6f, amount: %.6f [%.6f %.6f]"),
-			params->SP, params->D, params->LP, params->HP);
+			params->SP, log1pf(params->D), params->LP, params->HP);
 		break;
 	default:
 		log_string = g_strdup_printf(_("GHS LINEAR: BP shift (new BP: %.6f)"), params->BP);
