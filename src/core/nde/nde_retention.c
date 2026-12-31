@@ -50,11 +50,8 @@ static void announce(gint64 over) {
 	                    "regardless — only cached intermediate results are "
 	                    "discarded, so nothing becomes un-editable.\n"),
 	                  com.pref.nde_cache_mb, (double)over / (1024.0 * 1024.0));
-	/* Name the setting rather than a Preferences page: this one has no GUI
-	 * control, so "see Preferences" would send the user looking for something
-	 * that is not there.  And be accurate about what raising it buys — not
-	 * editability, which is never traded away, but the cache that makes an
-	 * edit fast instead of slow. */
+	/* What raising it buys is not editability, which is never traded away, but
+	 * the cache that makes an edit fast. */
 	siril_log_message(_("Raise core.nde_cache_mb to keep more intermediate "
 	                    "results and make history edits faster.\n"));
 }

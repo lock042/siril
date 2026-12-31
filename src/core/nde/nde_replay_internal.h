@@ -104,7 +104,7 @@ gboolean nde_canvas_size_at(const GPtrArray *log, guint before, gint *w, gint *h
  * joint record is itself a member of the sibling's chain — resolving "up to
  * and including" would replay it and recurse — and positional so steps
  * inserted between a sibling's last record and the joint record are
- * honoured.  Caller owns the result.  Job-slot contract as nde_chain_replay.
+ * honoured.  Caller owns the result.  Threading as nde_chain_replay.
  */
 nde_state *nde_replay_resolve_before(gint item_id, gint64 before_record_id,
                                      gchar **err);

@@ -251,8 +251,8 @@ struct generic_img_args {
 	gint *layer_pos_y;
 	struct _layermask_t **layer_lmask;
 	/* NDE replay invocation.  The replay driver
-	 * calls generic_image_worker() DIRECTLY from inside its own processing
-	 * job, applying one record to a PRIVATE fits (never gfit — asserted).
+	 * calls generic_image_worker() DIRECTLY on its conductor thread,
+	 * applying one record to a PRIVATE fits (never gfit — asserted).
 	 * With this flag the worker suppresses progress, per-op logging,
 	 * notify_gfit_data_modified and the whole completion tail: it schedules
 	 * no idle, never calls stop_processing_thread, frees nothing — the

@@ -73,10 +73,10 @@ typedef enum {
 typedef enum {
 	NDE_TIER_A = 0,  /* replayable: op has serialize/deserialize */
 	NDE_TIER_B = 1,  /* opaque: recorded for provenance, not replayable */
-	NDE_TIER_C = 2,  /* replayable Python script: re-run the script
-	                  * with recorded args (params carry script/sha256/args).
-	                  * Always checkpointed — until the replay half lands it
-	                  * degrades safely to Tier-B-barrier semantics. */
+	NDE_TIER_C = 2,  /* replayable Python script: re-run with the recorded
+	                  * args (params carry script/sha256/args) if the user
+	                  * agrees.  Always checkpointed: when it cannot be re-run
+	                  * it is a barrier like Tier B. */
 } nde_tier;
 
 /* An EDGE of a record.  A record has always named its one
@@ -96,10 +96,16 @@ typedef enum {
  *     @record_id is unused (0) — the state it names is the one this very
  *     record produces, so there is nothing to point at.
  *
- * The "image" input every pixel op consumes is implicit and never pinned —
- * it is the chain itself.  Roles name the EXTRA inputs: "mask" today. */
+ * The image that a pixel op changes is implicit and never pinned — it is the
+ * chain itself.  Roles name the EXTRA inputs:
+ *   "mask"               the mask the op ran with
+ *   "image"              of a mask op: the image the mask was made from
+ *   "base", "overlay"    the two layers of a merge-down
+ *   "in0", "in1"...      the layers of a flatten or a joint record
+ *   "mask0"..., "maskp0"...  layer and processing masks of those layers
+ *   "source", "source_lmask", "source_pmask"  of a linked duplicate */
 typedef struct nde_pin {
-	gchar  *role;      /* owned; "mask", later "overlay", "base"… */
+	gchar  *role;      /* owned */
 	gint    item_id;   /* the item at the far end of this edge */
 	gint64  record_id; /* input: its state after this record, 0 = its baseline.
 	                    * output: unused. */
@@ -454,8 +460,8 @@ void nde_history_free(nde_history *h);
 /* ---- amend-and-replay log mutations --
  * These are the LOG-side commits: the pixel side must already have been
  * replayed and swapped in successfully (nde_amend_execute() owns the
- * ordering).  Both operate on LIVE Tier-A records only.  Callers must own
- * the processing slot so capture/undo cannot interleave.                    */
+ * ordering).  Both operate on LIVE Tier-A records only.  Callers must hold
+ * the processing slot (replay_reserve_slot()) so capture/undo cannot interleave.                    */
 
 /**
  * Replace @record_id's params with @new_params (validated by a deserialize

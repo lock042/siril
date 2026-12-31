@@ -16,7 +16,8 @@
  *     deliberate.  Without a serializer the op is recorded as an opaque
  *     barrier and the user cannot edit any step before it;
  *  4. add replay_pre only if the hook reads something outside its params
- *     struct.  For an external file operand, pin it by path + size + SHA-256;
+ *     struct.  For an external file operand, pin it by path + size + XXH64
+ *     (nde_kv_add_operand());
  *  5. add a round-trip test to src/tests/test_nde_serializers.c;
  *  6. if the hook can compute a sub-rectangle of the image, set
  *     OP_ROI_CAPABLE so region previews can use it;

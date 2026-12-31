@@ -30,9 +30,10 @@
  * verifies the history with it, and an edit of the history feeds the changed
  * chain through the same driver.
  *
- * Threading: nde_chain_replay() MUST run inside a processing job (the
- * caller owns the slot — one continuous occupancy for the whole chain, so
- * python cannot interleave).  nde_chain_build() only snapshots and
+ * Threading: nde_chain_replay() runs on the conductor, a thread of its own and
+ * not the processing thread, while the slot is reserved with
+ * replay_reserve_slot() — one continuous occupancy for the whole chain, so
+ * python cannot interleave.  nde_chain_build() only snapshots and
  * validates; it is safe anywhere.
  *
  * REGIONS.  A replay that REBUILDS an item is never region-scoped: it applies
@@ -229,7 +230,7 @@ gboolean nde_item_is_retained_input(gint item_id);
  * Replay the WHOLE chain from the item's baseline into a freshly allocated
  * fits (caller clearfits()+frees()s).  Requires chain->replayable.  NULL on
  * failure with a heap message in @err (caller g_free()s).  Honours
- * cancellation between records.  Job-slot contract in the file header.
+ * cancellation between records.  Threading as in the file header.
  */
 struct ffit *nde_chain_replay(const nde_chain *chain, gchar **err);
 
@@ -259,7 +260,7 @@ void nde_replay_set_current_record(gint64 record_id);
  * Replay only the editable tail, starting from the chain's restart point
  * (the last barrier's output checkpoint, or the baseline when there is no
  * barrier).  Requires chain->tail_replayable.  An empty tail returns the
- * restart pixels themselves.  Same ownership/err/job contract as above.
+ * restart pixels themselves.  Same ownership/err/threading contract as above.
  */
 struct ffit *nde_chain_replay_tail(const nde_chain *chain, gchar **err);
 
@@ -272,7 +273,7 @@ struct ffit *nde_chain_replay_tail(const nde_chain *chain, gchar **err);
  * pre-commit stage leaves pixels and log untouched.                        */
 
 /**
- * Job-context implementations (the caller owns the processing slot; the
+ * The work itself (the caller has reserved the slot; the
  * _start wrappers and tests call these).  @new_params is the full new kv
  * blob for the record.  FALSE + heap @err message on any failure.
  */
@@ -280,8 +281,8 @@ gboolean nde_amend_execute(gint64 record_id, const gchar *new_params, gchar **er
 gboolean nde_delete_execute(gint64 record_id, gchar **err);
 
 /**
- * Spawn the edit as a processing job (refuses while the thread is reserved
- * for a Python script; errors are logged).  For the command layer and the
+ * Spawn the edit on the conductor thread (refuses while the slot is taken
+ * by a job or a Python script; errors are logged).  For the command layer and the
  * History panel.  @new_params NULL is not a delete — use the dedicated
  * wrapper.  Returns FALSE when the job could not start, and in a script,
  * where the call waits for the job, when it failed.  The other _start
@@ -330,7 +331,7 @@ gboolean nde_replay_check_start(gint item_id);
 typedef void (*nde_amend_preview_ready_fn)(gboolean ok, gpointer user);
 
 /**
- * Spawn the pre-K synthesis as a processing job and install the result
+ * Spawn the pre-K synthesis on the conductor thread and install the result
  * into the record's target image.  Only the record's target may be the
  * ACTIVE image (gfit): the dialog's preview pipeline works on gfit.
  * Returns FALSE when the job could not start (a preview is already
@@ -343,7 +344,7 @@ gboolean nde_amend_preview_start(gint64 record_id,
 /**
  * Leave amend-preview mode.  Restores the true pixels first (bit-exact
  * swap-back); with @apply TRUE then runs the normal amend of the edited
- * record with @new_params (the full new kv blob) as a processing job.
+ * record with @new_params (the full new kv blob) on the conductor thread.
  * Cancelling when no preview is active is a tolerated no-op.
  * In the GUI, a busy processing slot only delays the end: the dialog that
  * calls this is closing and cannot try again, and the image would keep the
@@ -371,7 +372,7 @@ gint         nde_amend_preview_op_version(void);
 const gchar *nde_amend_preview_params(void);
 
 /**
- * Job-context implementations (the caller owns the processing slot; the
+ * The work itself (the caller has reserved the slot; the
  * wrappers above and the tests call these).  FALSE + heap @err on failure.
  */
 gboolean nde_amend_preview_begin_execute(gint64 record_id, gchar **err);
@@ -505,9 +506,9 @@ gint64   nde_edit_at_record_id(void);
  * mask op means one state per masked operation instead of one per mask edit,
  * and two operations sharing a mask state share the stored copy.
  *
- * This is a pin, not a live edge: the stored state is what the mask WAS.
- * Re-deriving it by replaying the mask's own chain is a later step, and it
- * changes nothing here — the pin's coordinate is what both resolve.          */
+ * This is a pin, not a live edge: the stored state is what the mask WAS.  An
+ * edit of an earlier step makes the mask again by a replay of the mask's own
+ * chain, if its steps give it (nde_mask_origin).                             */
 
 /**
  * Store the mask currently on @fit as the state named by @rec's "mask" pin.
@@ -521,10 +522,11 @@ void nde_mask_pin_store(const struct nde_record *rec, const struct ffit *fit);
 gboolean nde_mask_pin_resolvable(const struct nde_record *rec);
 
 /**
- * Gate for the operations an open insertion point cannot survive: canvas
- * geometry on a LAYERED document, flatten and merge-down.  Their pixel
- * effect is not part of the inserted lineage, and closing the point restores
- * the true image over it — so they must not run while a point is open.
+ * Gate for the operations an open insertion point cannot survive: those on the
+ * canvas or several layers (merge, flatten, matching, calibration,
+ * registration), saving, changes of the header, moving, locking or unlinking
+ * a layer, making a mask from the image.  Closing the point restores the true
+ * image over what they did.
  * Returns TRUE (having logged an error naming @what, e.g. "Flattening") when
  * the caller must refuse; FALSE when there is nothing to refuse.
  */
@@ -547,7 +549,7 @@ gboolean nde_amend_refuses_op(const char *what);
  *  an insertion point nor a step being edited can survive: both gates above. */
 gboolean nde_history_edit_refuses_op(const char *what);
 
-/** Job-context implementations (the caller owns the processing slot). */
+/** The work itself (the caller has reserved the slot). */
 gboolean nde_edit_at_begin_execute(gint64 record_id, gchar **err);
 
 /**
@@ -585,7 +587,7 @@ struct ffit *nde_true_image(struct ffit *fit);
 gchar *nde_composite_undo_describe(gint64 record_id, guint *n_layers,
                                    guint *n_discarded, gchar **err);
 
-/** Perform it.  Job-slot contract as nde_chain_replay (the caller owns the
+/** Perform it.  Threading as nde_chain_replay (the caller has reserved the
  *  slot).  FALSE + @err leaves the document untouched. */
 gboolean nde_composite_undo_execute(gint64 record_id, gchar **err);
 

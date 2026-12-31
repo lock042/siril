@@ -249,9 +249,9 @@ gboolean processing_is_replay_conductor (void);
  *   - script or python-command thread → blocks (ordering guarantee preserved)
  *   - any other thread, incl. GTK main (on_command_activate) → fire-and-forget
  *
- * In the new model start_in_reserved_thread is identical to start_in_new_thread
- * because the single-worker queue provides the "only one at a time" guarantee
- * implicitly.
+ * start_in_new_thread refuses while another job is queued or runs.
+ * start_in_reserved_thread has no such check: the caller has claimed the thread
+ * with reserve_thread().
  *
  * start_and_wait_from_main_thread — submit a job from the GTK main thread and
  * pump the main loop until the job finishes.  The job MUST NOT call

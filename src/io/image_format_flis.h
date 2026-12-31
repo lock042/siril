@@ -621,13 +621,8 @@ gboolean flis_convert_layers_icc(GSList *layers, cmsHPROFILE old_profile, cmsHPR
  * @sel_x: x coordinate of the crop selection top-left (canvas pixels)
  * @sel_y: y coordinate of the crop selection top-left (canvas pixels)
  *
- * Updates FLIS layer offsets after a crop has been applied to gfit.
- * Call this immediately after the crop operation, passing the selection
- * origin that was in effect before the crop (i.e. com.selection.x/y).
- *
- * - Base layer cropped: all other layers' position_x/y are reduced by
- *   (sel_x, sel_y) so they remain correctly placed on the new canvas.
- * - Non-base layer cropped: that layer's position_x/y is set to (sel_x, sel_y).
+ * Moves the active layer to (sel_x, sel_y) after gfit was cropped.  Other
+ * layers and the canvas stay.
  *
  * Invalidates the composite. No-op if no FLIS is loaded.
  */
@@ -635,15 +630,13 @@ void flis_update_layer_offset_after_crop(gint sel_x, gint sel_y);
 
 /**
  * flis_update_layer_offset_after_resize:
- * @old_rx: canvas width before resize
- * @old_ry: canvas height before resize
- * @new_rx: canvas width after resize
- * @new_ry: canvas height after resize
+ * @old_rx: layer width before the resize
+ * @old_ry: layer height before the resize
+ * @new_rx: layer width after the resize
+ * @new_ry: layer height after the resize
  *
- * Updates FLIS layer offsets after a resize has been applied to gfit.
- *
- * - Base layer resized: all non-base layers' centres are scaled proportionally.
- * - Non-base layer resized: that layer's centre on the canvas is preserved.
+ * Moves the active layer after gfit was resized, so that its centre stays
+ * where it was.  Other layers and the canvas stay.
  *
  * Invalidates the composite. No-op if no FLIS is loaded.
  */
@@ -652,17 +645,14 @@ void flis_update_layer_offset_after_resize(gint old_rx, gint old_ry,
 
 /**
  * flis_update_layer_offset_after_rotate:
- * @old_rx: canvas width before rotation
- * @old_ry: canvas height before rotation
- * @new_rx: canvas width after rotation
- * @new_ry: canvas height after rotation
- * @angle:  rotation angle in degrees (positive = CCW in Siril convention)
+ * @old_rx: layer width before the rotation
+ * @old_ry: layer height before the rotation
+ * @new_rx: layer width after the rotation
+ * @new_ry: layer height after the rotation
+ * @angle:  not used
  *
- * Updates FLIS layer offsets after a rotation has been applied to gfit.
- *
- * - Base layer rotated: all non-base layers' centres are rotated by the same
- *   angle around the canvas centre and mapped into the new canvas.
- * - Non-base layer rotated: that layer's centre on the canvas is preserved.
+ * Moves the active layer after gfit was rotated, so that its centre stays
+ * where it was.  Other layers and the canvas stay.
  *
  * Invalidates the composite. No-op if no FLIS is loaded.
  */
@@ -673,8 +663,7 @@ void flis_update_layer_offset_after_rotate(gint old_rx, gint old_ry,
 /**
  * flis_update_all_layer_offsets_after_rotate:
  *
- * Group-rotation variant of flis_update_layer_offset_after_rotate.  Always
- * applies the "base layer rotated" logic: every non-base layer's canvas centre
+ * For the rotation of a whole layer group: every non-base layer's canvas centre
  * is rotated by @angle around the old canvas centre and mapped onto the new
  * canvas.  Use this when a whole layer group has been rotated (the group node
  * is the "active layer", not the base layer).

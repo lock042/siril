@@ -277,8 +277,8 @@ void layermask_free_deferred(layermask_t *lm) {
 /* -----------------------------------------------------------------------
  * FLIS_META binary table column definitions.
  *
- * The METADATA column uses the 1PA variable-length ASCII array format as
- * described in the FLIS spec.  Each row stores a semicolon-delimited
+ * The METADATA column is declared 1PA, a variable-length array of characters,
+ * but written and read as bytes: cfitsio cuts long strings.  Each row stores a semicolon-delimited
  * key=value string of arbitrary length in the FITS heap.  On read the
  * actual byte count is queried with fits_read_descript and a correctly
  * sized buffer is g_malloc'd per row; callers must free each
@@ -2557,8 +2557,7 @@ static int nde_base_set_lossless(fitsfile *fptr) {
 }
 
 /* Restore @fptr's compression state to the user's preference after the
- * lossless baseline writes (defensive — NDE_BASE HDUs are the last ones
- * written, but leave the fptr as save_flis's own settings expect). */
+ * lossless writes: other HDUs follow. */
 static void nde_base_restore_compression(fitsfile *fptr) {
     if (com.pref.comp.fits_enabled) {
         fits tmp_f = { .fptr = fptr };
@@ -2754,8 +2753,8 @@ static int write_nde_base_hdus(fitsfile *fptr, GPtrArray *records) {
 /* checkpoint, EXTNAME='NDE_CKPT', RECORD_ID=<record_id>, FLIS_ID=<item>.*/
 /* Written after NDE_BASE, LOSSLESSLY via the SAME force-GZIP/quantize-0 */
 /* wrapper NDE_BASE uses (shared, not copied) — a float checkpoint would */
-/* poison the tail replay if quantised.  A barrier is Tier B, or Tier A  */
-/* with a mask active at capture.                                        */
+/* poison the tail replay if quantised.  A barrier is Tier B, Tier C, or */
+/* Tier A with a mask that was not kept.                                 */
 /* ===================================================================== */
 
 /* Write @f as one NDE_CKPT image HDU tagged with @record_id / @item_id.  @f
@@ -3888,8 +3887,7 @@ int save_flis(const gchar *filename) {
                 float_data = malloc(npix * sizeof(float));
                 if (!float_data) {
                     /* Without the conversion buffer we would write 8/16-bit
-                     * bytes labelled as float32 — a buffer over-read.  Skip
-                     * this mask instead. */
+                     * bytes labelled as float32 — a buffer over-read. */
                     PRINT_ALLOC_ERR;
                     siril_log_error(_("FLIS: out of memory converting processing mask for '%s'\n"),
                                     lay->layer_name ? lay->layer_name : "?");

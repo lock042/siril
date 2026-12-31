@@ -148,7 +148,7 @@ typedef struct {
 	gint64  src_record_id;   /* 0 = the source item's baseline */
 	gint    dst_item_id;
 	gint64  dst_record_id;   /* the consuming record */
-	gchar  *role;            /* owned; "mask", later "base", "overlay"… */
+	gchar  *role;            /* owned; see nde_pin */
 	/**
 	 * When the source is a JOINT band, the participant whose state this
 	 * edge carries (0 otherwise).  The view draws the edge leaving the
