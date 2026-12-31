@@ -348,6 +348,7 @@ static gboolean close_step(const fits *left, gboolean locked, gboolean to_show) 
 	gint64 number = step.number;
 	nde_stored result = { 0 };
 	struct before now = { 0 };
+	gboolean nothing = fit != NULL;     /* it changed nothing */
 	if (fit) {
 		if (!left)
 			left = fit;
@@ -380,21 +381,26 @@ static gboolean close_step(const fits *left, gboolean locked, gboolean to_show) 
 				if (before.looked && !now.looked)
 					look(&now, left);
 			}
-			gint64 record = 0;
-			if (before.mask_changed || differs(&before, &now))
-				record = record_step(script, &before, left, told, number, &result);
-			undo_couple_script_step(number, record);
+			if (before.mask_changed || differs(&before, &now)) {
+				undo_couple_script_step(number, record_step(script, &before, left, told, number, &result));
+				nothing = FALSE;
+			}
 		}
 	}
 	nde_stored_done(&result);
 	void_cards();     /* also if the image is what it was before the step */
 	const gboolean had_start = step.start != NULL;
 	g_clear_pointer(&step.start, undo_discard);
-	undo_script_step_ends(step.number, FALSE);
+	if (nothing && !goes_on)
+		undo_script_step_was_nothing(number, left);
+	if (!nothing || !goes_on)
+		undo_script_step_ends(step.number, FALSE);
 	g_clear_pointer(&script->args, g_free);
 	if (goes_on && fit) {
 		step.script = script;
 		step.number = ++last_number;
+		if (nothing)
+			undo_script_step_goes_on(number, step.number);
 		step.fresh = FALSE;
 		step.before = (struct before){ .document = before.document, .item_id = before.item_id };
 		step.not_told = step.goes_back = FALSE;

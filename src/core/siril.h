@@ -1036,6 +1036,9 @@ struct historic_struct {
 	/* The step of a script during which the script saved this entry, or 0
 	 * (nde_script_step_number()). */
 	gint64 nde_script_step;
+	/* Of a redo entry: the script undid it itself during that step, so that the
+	 * history does not have it */
+	gboolean undone_by_script;
 
 	/* HISTORY cards of what a script undid in its open step (nde_script_step_swap_cards()) */
 	gchar *step_cards;

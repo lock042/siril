@@ -1584,10 +1584,9 @@ static void pass_step_cards(historic *cp, historic *top, gboolean in_open_step) 
 		cp->step_cards = nde_script_step_swap_cards(cp->step_cards);
 }
 
-/* A script undid a part of its step itself, so the history does not have it.  Now
- * someone does it again, and the script is not going to record it. */
+/* Someone does again what a script undid itself, and the script is not going to record it */
 static gboolean redo_records_script_step(const historic *h) {
-	return h->nde_script_step && !h->nde_record_id && h->nde_script_step != nde_script_step_number();
+	return h->undone_by_script && !h->nde_record_id && h->nde_script_step != nde_script_step_number();
 }
 
 /* @stored: its result, from before the redo */
@@ -1607,6 +1606,39 @@ static void record_redone_script_step(nde_stored *stored) {
 	g_rw_lock_reader_lock(&fit->rwlock);
 	h->nde_record_id = nde_capture(&req);
 	g_rw_lock_reader_unlock(&fit->rwlock);
+}
+
+/* Is what @h puts back the same as what @fit is, which has the same pixels? */
+static gboolean gives_nothing_back(const historic *h, const fits *fit) {
+	if (!h->snap || nde_snap_keywords_differ(h->snap, fit) || h->keywords.focal_length != fit->keywords.focal_length
+			|| h->keywords.mask_active != fit->mask_active)
+		return FALSE;
+	if (h->icc_recorded && (h->icc_was_managed != current_image_color_managed()
+			|| !profiles_identical(h->icc_profile, current_icc_profile())))
+		return FALSE;
+	const flis_layer_t *lay = is_current_image_flis() ? flis_layer_get_by_id(h->flis_layer_id) : NULL;
+	return !lay || (h->flis_position_x == lay->position_x && h->flis_position_y == lay->position_y);
+}
+
+void undo_script_step_was_nothing(gint64 step, const fits *fit) {
+	for (GList *l = undo_get_stack(UNDO), *next; l; l = next) {
+		historic *h = l->data;
+		next = l->next;
+		if (h->nde_script_step != step || !gives_nothing_back(h, fit))
+			continue;
+		/* steps that were recorded since have taken the undone ones out of the history */
+		if (h->nde_next_id == nde_history_next_id() && !com.uniq->redo_stack)
+			com.uniq->redo_stack = g_steal_pointer(&redo_set_aside);
+		com.uniq->undo_stack = g_list_delete_link(com.uniq->undo_stack, l);
+		undo_free_item(h);
+	}
+	gui_iface.update_menu_state();
+}
+
+void undo_script_step_goes_on(gint64 step, gint64 next) {
+	for (GList *l = undo_get_stack(UNDO); l; l = l->next)
+		if (((historic *) l->data)->nde_script_step == step)
+			((historic *) l->data)->nde_script_step = next;
 }
 
 int undo_save_state(fits *fit, const char *message, ...) {
@@ -1769,6 +1801,7 @@ int undo_display_data(int dir) {
 			starts_follow(top, places);
 			history_take_back(top, cp, cp->rx != top->rx || cp->ry != top->ry);
 			pass_step_cards(cp, top, in_open_step);
+			cp->undone_by_script = in_open_step;
 
 			gui_iface.invalidate_histogram();
 			invalidate_stats_from_fit(gfit);
