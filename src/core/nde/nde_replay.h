@@ -478,8 +478,10 @@ gboolean nde_edit_at_start(gint64 record_id,
  * Close the insertion point.  @apply TRUE commits: restore the true pixels,
  * replay the anchor and its successors over the inserted work, swap in.
  * @apply FALSE (or a commit that cannot proceed) discards the inserted
- * records and leaves the image exactly as it was.  Cancelling with no point
- * open is a tolerated no-op.
+ * records and leaves the image exactly as it was, with the properties of all
+ * layers.  What has another step meanwhile stays (pixels of other layers, order,
+ * added layers), and so does what is no step (names, groups, layer masks).
+ * Cancelling with no point open is a tolerated no-op.
  */
 gboolean nde_edit_at_end(gboolean apply);
 
@@ -552,6 +554,10 @@ gboolean nde_edit_at_begin_execute(gint64 record_id, gchar **err);
  * merged result instead of landing where it was aimed.
  */
 gint nde_edit_at_borrowed_item(void);
+
+/** The image that comes back into @fit when the preview of a step or the insertion
+ *  ends, with its HISTORY cards; @fit if it does not show an earlier state now. */
+struct ffit *nde_true_image(struct ffit *fit);
 
 /* ---- undoing a merge or a flatten ---------------------------------------
  * Deleting a composite step is not a chain edit: the step did not change an

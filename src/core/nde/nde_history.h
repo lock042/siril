@@ -370,6 +370,9 @@ void nde_history_on_redo(gint64 record_id);
 /* Whether undo also reverts what @rec did.  Called with the history's mutex. */
 typedef gboolean (*nde_record_pred)(const nde_record *rec, gpointer data);
 
+/* Whether @pred is true for a live record; without the copy of nde_history_snapshot() */
+gboolean nde_history_has(nde_record_pred pred, gpointer data);
+
 /* The id of the next record */
 gint64 nde_history_next_id(void);
 

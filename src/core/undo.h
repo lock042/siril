@@ -161,6 +161,9 @@ gboolean undo_storage_refused(const char *what);
  * back to it with undo_put_back(), without lock, if the result of a step cannot be
  * stored; else undo_discard().  Also in scripts.  NULL if there is no space. */
 historic *undo_keep_state(fits *fit);
+/* An undo entry that brings back this state, for the step @step of a script, which is
+ * recorded as @record_id or not yet (0).  Nothing is stored again.  NULL on failure. */
+historic *undo_entry_from_state(const historic *kept, const char *label, gint64 step, gint64 record_id);
 void undo_put_back(historic *h);
 /* The step of a script ends.  @taken_back: its undo entries go, and what could be
  * done again before it comes back. */
@@ -181,7 +184,8 @@ gboolean undo_by_script(int dir);
  * record_id 0 or an empty stack.
  */
 void undo_tag_top_nde_record(gint64 record_id);
-/* The entry just saved belongs to this step of a script (nde_script_step_number()) */
+/* The entry just saved belongs to this step of a script (nde_script_step_number()),
+ * if it does not know its step */
 void undo_tag_top_script_step(gint64 step);
 /* Whether there is an entry of this step to undo; @on_top: and it is the next one */
 gboolean undo_has_script_step(gint64 step, gboolean on_top);

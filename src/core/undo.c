@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #ifdef _WIN32
 #include <windows.h>
 #include <io.h>  /* _get_osfhandle */
@@ -193,11 +194,22 @@ static int undo_build_lmask_swapfile(layermask_t *lm,
 		return 1;
 	}
 
-	*out_filename = nameBuff;
+	*out_filename = g_atomic_rc_box_dup(strlen(nameBuff) + 1, nameBuff);
+	g_free(nameBuff);
 	*out_w        = lm->w;
 	*out_h        = lm->h;
 	*out_bitpix   = lm->bitpix;
 	return 0;
+}
+
+static void unlink_file(gpointer filename) {
+	g_unlink(filename);
+}
+
+/* @filename from undo_build_lmask_swapfile(), or NULL.  Two entries can have it. */
+static void drop_lmask_file(char *filename) {
+	if (filename)
+		g_atomic_rc_box_release_full(filename, unlink_file);
 }
 
 /* Read an entire swap file into a freshly allocated buffer.  Returns the
@@ -298,7 +310,7 @@ static void free_layer_entry(historic_layer_entry_t *e) {
 	if (!e) return;
 	if (e->filename)       { g_unlink(e->filename);       g_free(e->filename); }
 	if (e->mask_filename)  { g_unlink(e->mask_filename);  g_free(e->mask_filename); }
-	if (e->lmask_filename) { g_unlink(e->lmask_filename); g_free(e->lmask_filename); }
+	drop_lmask_file(e->lmask_filename);
 	g_free(e->layer_props);
 	if (e->wcslib) { wcsfree(e->wcslib); free(e->wcslib); }
 	if (e->icc_profile) cmsCloseProfile(e->icc_profile);
@@ -493,10 +505,7 @@ static void undo_free_item(historic *h) {
 	g_free(h->step_cards);
 	/* FLIS-aware fields */
 	g_free(h->layer_props);
-	if (h->lmask_filename) {
-		g_unlink(h->lmask_filename);
-		g_free(h->lmask_filename);
-	}
+	drop_lmask_file(h->lmask_filename);
 	if (h->multi_entries) {
 		for (guint i = 0; i < h->n_multi_entries; i++)
 			free_layer_entry(&h->multi_entries[i]);
@@ -1558,8 +1567,9 @@ void undo_tag_top_nde_record_range(gint64 first_id, gint64 last_id) {
 }
 
 void undo_tag_top_script_step(gint64 step) {
-	if (undo_get_stack(UNDO))
-		((historic *) com.uniq->undo_stack->data)->nde_script_step = step;
+	historic *h = undo_get_stack(UNDO) ? com.uniq->undo_stack->data : NULL;
+	if (h && !h->nde_script_step)
+		h->nde_script_step = step;
 }
 
 static historic *entry_of_script_step(gint64 step) {
@@ -2695,6 +2705,25 @@ historic *undo_keep_state(fits *fit) {
 		historic_record_icc(h, current_icc_profile(), current_image_color_managed());
 		h->changes = UNDO_POSITION | UNDO_TINT | UNDO_LMASK_ACTIVE;
 	}
+	return h;
+}
+
+historic *undo_entry_from_state(const historic *kept, const char *label, gint64 step, gint64 record_id) {
+	const int mask_fd = kept->mask_fd >= 0 ? dup(kept->mask_fd) : -1;
+	if (kept->mask_fd >= 0 && mask_fd < 0)
+		return NULL;
+	historic *h = g_memdup2(kept, sizeof *kept);
+	int status = -1;
+	h->mask_fd = mask_fd;
+	h->snap = nde_snap_ref(kept->snap);
+	if (h->lmask_filename)
+		g_atomic_rc_box_acquire(h->lmask_filename);
+	h->wcslib = wcs_deepcopy(kept->wcslib, &status);
+	h->icc_profile = copyICCProfile(kept->icc_profile);
+	h->layer_props = g_memdup2(kept->layer_props, sizeof *kept->layer_props);
+	undo_prepared_set_label(h, label);
+	h->nde_script_step = step;
+	h->nde_record_id = record_id;
 	return h;
 }
 

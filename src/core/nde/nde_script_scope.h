@@ -153,6 +153,12 @@ gboolean nde_script_step_before_undo_save(void);
  * because undoing the step would not bring back the image otherwise. */
 gboolean nde_script_step_needs_undo(void);
 
+/* If so, after nde_script_step_store_start(): a script that can be repeated may have
+ * changed the image in this step before, without an entry.  Then this one is not made
+ * of the present image, but takes back the whole step.  FALSE: it is made as usual.
+ * @out NULL: it cannot be made. */
+gboolean nde_script_step_undo_from_start(const char *label, historic **out);
+
 /* Number of the open step, 0 if there is none.  An undo entry that is saved during a
  * step carries it.  If the script undoes that during the step, this is a part of the
  * step; anyone else undoes the step. */

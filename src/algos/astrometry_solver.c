@@ -899,6 +899,7 @@ gpointer plate_solver(gpointer p) {
 	const gboolean takes_preview_out = !args->for_sequence && args->fit == gfit;
 	gboolean in_script_step = FALSE, script_undo = FALSE;
 	gint64 step_number = 0;
+	historic *undo = NULL;
 	if (!args->for_sequence && operation_target_was_left(args->fit, _("Plate Solve"))) {
 		args->ret = SOLVE_CANCELLED;
 		goto clearup;
@@ -916,6 +917,11 @@ gpointer plate_solver(gpointer p) {
 			 * image when it closes a step */
 			step_number = nde_script_step_number();
 			if (in_script_step && !nde_script_step_store_start(_("Plate Solve"))) {
+				args->ret = SOLVE_NOT_STORED;
+				goto clearup;
+			}
+			if (script_undo && nde_script_step_undo_from_start(_("Plate Solve"), &undo) && !undo) {
+				undo_storage_refused(_("Plate Solve"));
 				args->ret = SOLVE_NOT_STORED;
 				goto clearup;
 			}
@@ -1095,7 +1101,9 @@ gpointer plate_solver(gpointer p) {
 	if (!undo_err && !com.script && (!in_script_step || script_undo)) {
 		const char *undo_str = _("Plate Solve");
 		flis_layer_t *lay = flis_layer_get_by_fit(args->fit);
-		if (lay && lay->lmask && flips) {
+		if (undo) {
+			undo_commit(g_steal_pointer(&undo));
+		} else if (lay && lay->lmask && flips) {
 			// the mask of the layer will be flipped too
 			flis_layer_props_t props;
 			flis_layer_capture_props(lay, &props);
@@ -1205,6 +1213,7 @@ gpointer plate_solver(gpointer p) {
 	}
 
 clearup:
+	undo_discard(undo);
 	if (args->image_flipped && !args->for_sequence && takes_preview_out && in_script_step)
 		nde_script_add_card(NULL, _("Plate Solve: mirror"));
 	if (rwlocked) {

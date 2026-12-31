@@ -1834,21 +1834,6 @@ gpointer generic_image_worker(gpointer p) {
 	gint         geom_old_x = 0, geom_old_y = 0;
 	gint         geom_new_x = 0, geom_new_y = 0;
 	layermask_t *geom_lmask = NULL;
-	if (args->geometry_changing && on_image && !args->for_preview
-	    && !args->nde_replay && is_current_image_flis()) {
-		flis_stack_reader_lock();
-		const flis_layer_t *lay = flis_layer_get_by_fit(argfit);
-		if (lay) {
-			geom_carried = TRUE;
-			geom_old_x = geom_new_x = lay->position_x;
-			geom_old_y = geom_new_y = lay->position_y;
-			geom_lmask = layermask_clone(lay->lmask);
-			args->layer_pos_x = &geom_new_x;
-			args->layer_pos_y = &geom_new_y;
-			args->layer_lmask = &geom_lmask;
-		}
-		flis_stack_reader_unlock();
-	}
 
 	/* Where the layer is standing BEFORE the hook runs — half of the pre-op
 	 * state the NDE baseline is seeded from (nde_state.h).  Captured here
@@ -2032,6 +2017,23 @@ gpointer generic_image_worker(gpointer p) {
 			                desc ? desc : _("This operation"));
 			return img_worker_refuse(args, use_swap, desc);
 		}
+	}
+
+	/* The operation is not refused any more: from here on, all ends at the_end */
+	if (args->geometry_changing && on_image && !args->for_preview
+	    && !args->nde_replay && is_current_image_flis()) {
+		flis_stack_reader_lock();
+		const flis_layer_t *lay = flis_layer_get_by_fit(argfit);
+		if (lay) {
+			geom_carried = TRUE;
+			geom_old_x = geom_new_x = lay->position_x;
+			geom_old_y = geom_new_y = lay->position_y;
+			geom_lmask = layermask_clone(lay->lmask);
+			args->layer_pos_x = &geom_new_x;
+			args->layer_pos_y = &geom_new_y;
+			args->layer_lmask = &geom_lmask;
+		}
+		flis_stack_reader_unlock();
 	}
 
 	/* The operation works on the image, not on the preview of an open dialog.
@@ -2232,7 +2234,13 @@ gpointer generic_image_worker(gpointer p) {
 	                           || com.script
 	                           || (in_script_step && !script_undo)
 	                           || processing_is_reserved_for_replay());
-	if (undo_state) {
+	if (undo_state && script_undo && nde_script_step_undo_from_start(desc, &undo_prep)) {
+		if (!undo_prep) {
+			undo_storage_refused(desc);
+			args->retval = 1;
+			goto the_end;
+		}
+	} else if (undo_state) {
 		/* Built BEFORE the hook, from the LIVE fits under its reader lock,
 		 * like the mask worker.  Building first
 		 * is what lets a failure be decided before anything has changed,
@@ -3030,6 +3038,11 @@ gpointer generic_mask_worker(gpointer p) {
 		args->retval = 1;
 		goto the_end;
 	}
+	if (script_undo && nde_script_step_undo_from_start(NULL, &undo_prep) && !undo_prep) {
+		undo_storage_refused(args->description);
+		args->retval = 1;
+		goto the_end;
+	}
 
 	// Output print of operation description
 	if (args->description && verbose) {
@@ -3063,7 +3076,9 @@ gpointer generic_mask_worker(gpointer p) {
 		if (!args->command || script_undo || (!com.script && !in_script_step)) {
 			undo_msg = args->log_hook ? args->log_hook(args->user, SUMMARY) : g_strdup(args->description);
 			int perr = 0;
-			if (args->target_layer_id != 0 && is_current_image_flis()) {
+			if (undo_prep) {
+				undo_prepared_set_label(undo_prep, undo_msg);
+			} else if (args->target_layer_id != 0 && is_current_image_flis()) {
 				/* §5.2 routed op (target validated by the pre-check above):
 				 * the meaningful pre-state is the target layer's lmask —
 				 * plus the processing mask the hook will clobber while
