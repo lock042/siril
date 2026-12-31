@@ -27,6 +27,7 @@
 #include "core/nde/nde_script_consent.h"
 #include "core/nde/nde_script_scope.h"
 #include "core/nde/nde_snapstore.h"
+#include "core/nde/nde_solution.h"
 #include "core/pixel_hash.h"
 #include "core/processing_thread.h"
 #include "core/siril.h"
@@ -44,6 +45,7 @@ struct before {
 	data_type type;
 	guint64  hash;
 	nde_header header;         /* a mirror can change this alone */
+	nde_header solution;       /* the plate solution at the start, also if it did not look */
 	gboolean mask_changed;     /* the step changed what is not in the pixels */
 	gboolean geometry;         /* it has a geometry operation */
 	gboolean had_mask;
@@ -141,6 +143,7 @@ static gboolean differs(const struct before *a, const struct before *b) {
 static void look_around(struct before *b, const fits *fit) {
 	b->had_mask = fit->mask != NULL;
 	b->cards = g_slist_length(fit->history);
+	nde_header_get(&b->solution, fit);
 	const flis_layer_t *lay = is_current_image_flis() ? flis_layer_get_by_id(b->item_id) : NULL;
 	if (lay) {
 		b->pos_x = lay->position_x;
@@ -297,14 +300,20 @@ static gint64 record_step(struct script *script, const struct before *before, co
 			nde_kv_add_bool(kv, "mask", TRUE);
 		if (moves)
 			nde_kv_add_bool(kv, "moves", TRUE);
+		nde_header header;
+		nde_header_get(&header, fit);
+		if (!nde_header_same_solution(&before->solution, &header))
+			nde_kv_add_bool(kv, "solution", TRUE);
 		req.params = nde_kv_end(kv);
 		record = nde_capture(&req);
 	} else {
 		struct past_step *past = g_new0(struct past_step, 1);
 		past->before = *before;
 		past->number = number;
-		if (before->geometry || moves || (before->looked && (fit->rx != before->rx || fit->ry != before->ry)))
-			req.params = nde_script_geometry_params();
+		const gboolean geometry = before->geometry || (before->looked && (fit->rx != before->rx || fit->ry != before->ry));
+		nde_header header;
+		nde_header_get(&header, fit);
+		req.params = nde_script_step_params(item_id, geometry || moves, !geometry, &before->solution, &header);
 		past->record_id = record = nde_capture(&req);
 		if (script->repeatable && script->shown && !step.goes_back && !undo_has_script_step(number, FALSE))
 			past->start = g_steal_pointer(&step.start);

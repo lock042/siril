@@ -85,6 +85,12 @@ void nde_trial_install_other_masks(nde_trial *t);
 /** Are all the steps of @item_id up to @barrier_id, an opaque one, left alone by
  *  the running edit?  Then its stored result is a valid start. */
 gboolean nde_trial_keeps_steps_until(gint item_id, gint64 barrier_id);
+/** The plate solution of @item_id in the running edit.  Solving is no step of the history,
+ *  so what a replay gives can be older.  TRUE: the image keeps the one that it has now, or
+ *  none, and once it has its new pixels, nde_trial_settle_solution() makes this one right for
+ *  them.  FALSE: it takes the one of the replay, if that has one. */
+gboolean nde_trial_keeps_solution(gint item_id);
+void nde_trial_settle_solution(gint item_id, fits *fit);
 /** Does the running edit change by how much @item_id was resampled? */
 gboolean nde_trial_changes_scale(gint item_id);
 /** A registration gives the canvas the size of the lowest layer: do it again, or undo it, if

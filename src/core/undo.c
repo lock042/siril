@@ -48,6 +48,7 @@
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_script_scope.h"
 #include "core/nde/nde_snapstore.h"
+#include "core/nde/nde_solution.h"
 #include "core/nde/nde_trial.h"
 #include "core/processing_thread.h"
 #include "core/proto.h"
@@ -1772,12 +1773,16 @@ static void record_redone_script_step(nde_stored *stored) {
 		return;
 	const gboolean resized = fit->rx != h->rx || fit->ry != h->ry;
 	const gboolean moved = lay && (lay->position_x != h->flis_position_x || lay->position_y != h->flis_position_y);
+	nde_header was = { 0 }, is;
+	if (h->snap)
+		nde_snap_header(h->snap, &was);
+	nde_header_get(&is, fit);
 	const nde_capture_req req = {
 		.op_id = "python.script", .version = 1, .summary = h->history, .cards = h->step_cards,
 		.tier = NDE_TIER_B, .scope = NDE_SCOPE_LAYER,
 		.target_item = is_flis ? lay->item_id : NDE_ITEM_IMAGE,
 		.post = fit, .stored = stored,
-		.params = resized || moved ? nde_script_geometry_params() : NULL,
+		.params = nde_script_step_params(is_flis ? lay->item_id : NDE_ITEM_IMAGE, resized || moved, !resized, h->snap ? &was : &is, &is),
 	};
 	g_rw_lock_reader_lock(&fit->rwlock);
 	nde_compositing_record_lost_tint(lay);

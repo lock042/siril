@@ -236,12 +236,6 @@ gboolean nde_record_widens_8bit(const nde_record *rec) {
 	return from == 8;
 }
 
-gchar *nde_script_geometry_params(void) {
-	GString *kv = nde_kv_start();
-	nde_kv_add_bool(kv, "geometry", TRUE);
-	return nde_kv_end(kv);
-}
-
 gboolean nde_record_is_script_geometry(const nde_record *rec) {
 	if (g_strcmp0(rec->op_id, "python.script") || !rec->params)
 		return FALSE;

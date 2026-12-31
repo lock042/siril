@@ -206,9 +206,8 @@ gboolean nde_record_deletable(const struct nde_record *rec);
  *  became a layer.  An undo to a state before it does not take it back. */
 gboolean nde_record_widens_8bit(const struct nde_record *rec);
 
-/** The params of the opaque step of a script that changed the size, the place or the
- *  orientation of the image, and whether @rec is one that did, or that moved a layer. */
-gchar *nde_script_geometry_params(void);
+/** Is @rec an opaque step of a script that changed the size, the place or the orientation of
+ *  the image, or one that moved a layer (nde_script_step_params())? */
 gboolean nde_record_is_script_geometry(const struct nde_record *rec);
 
 /** Move @state, a layer on the canvas as it was before the record @first_id, as the

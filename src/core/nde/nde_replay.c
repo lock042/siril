@@ -1121,7 +1121,9 @@ void nde_commit_restore_metadata(gint item_id, fits *target, fits *old) {
 	 * donor — the group-calibration replay hunting for a solved layer to
 	 * donate one to its composite — then failed outright with "no WCS data or
 	 * it is not supported" and fell back to the stored calibration. */
-	const gboolean replay_solved = target->keywords.wcslib != NULL;
+	/* The replayed one can also be older than the present one: the running edit knows that. */
+	const gboolean keeps_solution = nde_trial_keeps_solution(item_id);
+	const gboolean replay_solved = !keeps_solution && target->keywords.wcslib != NULL;
 	wcs_info replay_wcsdata      = target->keywords.wcsdata;
 	struct wcsprm *replay_wcslib = target->keywords.wcslib;
 	/* Same for the keywords that the steps change with the pixels: deleting a
@@ -1139,14 +1141,16 @@ void nde_commit_restore_metadata(gint item_id, fits *target, fits *old) {
 	}
 	fkeywords rich = old->keywords;
 	old->keywords = target->keywords;         /* replay-minimal set... */
-	/* ...plus whichever WCS is being superseded (none, when we keep @rich's). */
-	old->keywords.wcslib = replay_solved ? rich.wcslib : NULL;
+	/* ...plus whichever WCS is being superseded. */
+	old->keywords.wcslib = replay_solved ? rich.wcslib : replay_wcslib;
 	target->keywords = rich;
 	fits_limits_follow(target, fits_is_8bit(old));
 	if (replay_solved) {
 		target->keywords.wcsdata      = replay_wcsdata;
 		target->keywords.wcslib       = replay_wcslib;
 	}
+	if (keeps_solution)
+		nde_trial_settle_solution(item_id, target);
 	if (replay_keys)
 		nde_keywords_set(&replayed, target);
 	/* whether they are known, and so saved */

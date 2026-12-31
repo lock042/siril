@@ -148,7 +148,8 @@ void nde_commit_drop_masks(gint item_id, const fits *target, const fits *old);
 void nde_commit_layer_position(gint item_id, const nde_state *result);
 
 /* Carry the pre-edit metadata (keywords, header text, FITS HISTORY) back onto
- * @target after a swap, keeping a WCS the replay produced. */
+ * @target after a swap, keeping a WCS the replay produced unless the running
+ * edit says that the present one is the right one (nde_trial_keeps_solution()). */
 void nde_commit_restore_metadata(gint item_id, fits *target, fits *old);
 
 /* What every successful history edit does once its own work is committed.
