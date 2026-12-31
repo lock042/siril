@@ -222,8 +222,9 @@ int saturation_image_hook(struct generic_img_args *args, fits *fit, int nb_threa
 
 gchar* satu_log_hook(gpointer p, log_hook_detail detail) {
 	saturation_params *params = (saturation_params *) p;
-	return g_strdup_printf(_("Color saturation %d%%, threshold %.2f"),
-		round_to_int(params->coeff * 100.0), params->background_factor);
+	/* the numbers of the dialog and of the command */
+	return g_strdup_printf(_("Color saturation %.2f, threshold %.2f"),
+		params->coeff, params->background_factor);
 }
 
 /* GUI callbacks moved to src/gui/saturation.c */

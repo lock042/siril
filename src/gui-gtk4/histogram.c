@@ -134,6 +134,9 @@ static gsl_histogram *hist_sat_backup = NULL;
 
 static float _midtones, _shadows, _highlights;
 
+/* TRUE while the controls are set from the variables, see show_parameters() */
+static gboolean showing_parameters = FALSE;
+
 static gboolean _click_on_histo = FALSE;
 static ScaleType _type_of_scale;
 static gboolean lp_warning_given, hp_warning_given = FALSE;
@@ -148,7 +151,6 @@ static void refresh_stats_fit(void);
 static void clear_hsl();
 static void stretch_dialog_compute_histograms(fits *thefit);
 void updateGHTcontrols(void);
-void on_payne_colour_stretch_model_changed(GObject *obj, GParamSpec *pspec, gpointer user_data);
 
 /* create_mtf_data, destroy_mtf_data, create_ght_data, destroy_ght_data
  * moved to filters/mtf.c and filters/ght.c */
@@ -270,23 +272,6 @@ static void histo_startup() {
 	if (stats_fit()->naxes[2] == 3 && _payne_colourstretchmodel == COL_SAT)
 		setup_hsl();
 
-	do_channel[0] = siril_toggle_get_active(GTK_WIDGET(toggles[0]));
-	do_channel[1] = siril_toggle_get_active(GTK_WIDGET(toggles[1]));
-	do_channel[2] = siril_toggle_get_active(GTK_WIDGET(toggles[2]));
-	if (stats_fit()->naxes[2] == 3 && !(do_channel[0] && do_channel[1] && do_channel[2])) {
-		if (_payne_colourstretchmodel == COL_HUMANLUM && invocation == GHT_STRETCH) {
-			siril_message_dialog( GTK_MESSAGE_WARNING, _("Channels warning"),
-				_("Not all colour channels are selected. Human luminance colour model cannot be used: setting even weighted luminance colour model."));
-			_payne_colourstretchmodel = COL_EVENLUM;
-			gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("combo_payne_colour_stretch_model")), COL_EVENLUM);
-		}
-		if (_payne_colourstretchmodel == COL_SAT && invocation == GHT_STRETCH) {
-			siril_message_dialog( GTK_MESSAGE_WARNING, _("Channels warning"),
-				_("Not all colour channels are selected. Saturation stretch cannot be used: setting independent channels colour model."));
-			_payne_colourstretchmodel = COL_INDEP;
-			gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("combo_payne_colour_stretch_model")), COL_INDEP);
-		}
-	}
 	take_hist_backup();
 }
 
@@ -514,6 +499,16 @@ static void _update_entry_text() {
 	buffer = g_strdup_printf("%.7f", _midtones);
 	gtk_editable_set_text(GTK_EDITABLE(histoMidEntry), buffer);
 	g_free(buffer);
+}
+
+/* The value in an entry, which shows fewer digits than @now has: @now if the text
+ * was not changed */
+static float entry_value(GtkEntry *entry, float now) {
+	const float value = g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entry)), NULL);
+	gchar *text = g_strdup_printf("%.7f", now);
+	const float shown = g_ascii_strtod(text, NULL);
+	g_free(text);
+	return value == shown ? now : value;
 }
 
 static void _update_clipped_pixels(size_t data) {
@@ -910,10 +905,38 @@ void on_histoZoom100_clicked(GtkButton *button, gpointer user_data) {
 	gtk_adjustment_set_value(histoAdjZoomV, 1.0);
 }
 
-static void reset_cursors_and_values(gboolean full_reset) {
-	/* With these values a preview would show the image as it is, and the job
-	 * would run on gfit while the dialog is being set up from it. */
-	set_notify_block(TRUE);
+static void show_what_click_sets(void) {
+	gtk_widget_set_tooltip_text(lookup_widget("drawingarea_histograms"), _stretchtype == STRETCH_LINEAR ?
+			_("Clicking on the linear stretch histogram sets BP") : _("Clicking on the histogram sets SP"));
+}
+
+/* Set all controls from the variables.  The handlers of the controls do nothing
+ * meanwhile: they read other controls, which are not set yet, or reset them. */
+static void show_parameters(void) {
+	showing_parameters = TRUE;
+	for (int i = 0; i < 3; i++)
+		siril_toggle_set_active(GTK_WIDGET(toggles[i]), do_channel[i]);
+	_update_entry_text();
+	/* this one holds ln(1 + D), see on_spin_ghtD_value_changed() */
+	nde_editor_set_value(lookup_widget("spin_ghtD"), log1pf(_D));
+	nde_editor_set_value(lookup_widget("spin_ghtB"), _B);
+	nde_editor_set_value(lookup_widget("spin_ghtSP"), _SP);
+	nde_editor_set_value(lookup_widget("spin_ghtLP"), _LP);
+	nde_editor_set_value(lookup_widget("spin_ghtHP"), _HP);
+	nde_editor_set_value(lookup_widget("spin_ghtBP"), _BP);
+	gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("combo_payneTyp")), _stretchtype);
+	gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("combo_payne_colour_stretch_model")), _payne_colourstretchmodel);
+	gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("histo_clip_mode")), _clip_mode);
+	if (invocation == GHT_STRETCH) {
+		show_what_click_sets();
+		updateGHTcontrols();
+	}
+	showing_parameters = FALSE;
+}
+
+/* The values that change nothing, in the variables and the controls */
+static void reset_parameters(gboolean full_reset) {
+	showing_parameters = TRUE;
 	siril_toggle_set_active(GTK_WIDGET(toggleGrid), TRUE);
 	siril_toggle_set_active(GTK_WIDGET(toggleCurve), TRUE);
 	siril_toggle_set_active(GTK_WIDGET(toggleOrig), BOOL_TRUE);
@@ -923,7 +946,10 @@ static void reset_cursors_and_values(gboolean full_reset) {
 	if (full_reset) {
 		siril_toggle_set_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("HistoCheckLogButton"))), (com.pref.gui.display_histogram_mode == LOG_DISPLAY ? TRUE : FALSE));
 		for (int i = 0; i < 3; ++i)
-			siril_toggle_set_active(GTK_WIDGET(toggles[i]), TRUE);
+			do_channel[i] = TRUE;
+		if (_payne_colourstretchmodel == COL_SAT)
+			clear_hsl();
+		_payne_colourstretchmodel = COL_INDEP;
 	}
 
 	if (invocation == HISTO_STRETCH) {
@@ -937,24 +963,20 @@ static void reset_cursors_and_values(gboolean full_reset) {
 		_LP = 0.0f;
 		_HP = 1.0f;
 		_BP = 0.0f;
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtD")), _D);
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtB")), _B);
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtSP")), _SP);
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtLP")), _LP);
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtHP")), _HP);
-		gtk_spin_button_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtBP")), _BP);
 		if (full_reset) {
-			gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("combo_payne_colour_stretch_model")), 0);
-			gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("combo_payneTyp")), 0);
-			gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("histo_clip_mode")), RGBBLEND);
+			_stretchtype = STRETCH_PAYNE_NORMAL;
+			_clip_mode = RGBBLEND;
 			siril_toggle_set_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("HistoCheckPreview"))), TRUE);
 		}
 	}
 	_init_clipped_pixels();
 	_initialize_clip_text();
-	_update_entry_text();
+	show_parameters();
+}
+
+static void reset_cursors_and_values(gboolean full_reset) {
+	reset_parameters(full_reset);
 	update_gfit_histogram_if_needed();
-	set_notify_block(FALSE);
 }
 
 static void queue_window_redraw() {
@@ -964,10 +986,10 @@ static void queue_window_redraw() {
 	gtk_widget_queue_draw(drawarea);
 }
 
-/* Fill the widgets and the parameter statics from the amended record through
- * the op's own deserializer — the same fields the apply path reads.  Runs
- * inside set_notify_block(TRUE/FALSE).  invocation must already match the
- * record's op (set by the open function). */
+/* Fill the parameter statics and the widgets from the amended record through
+ * the op's own deserializer — the same fields the apply path reads.  Afterwards
+ * histo_startup() must prepare what the colour model needs.  invocation must
+ * already match the record's op (set by the open function). */
 static void histo_prefill_from_amend(void) {
 	if (invocation == HISTO_STRETCH) {
 		struct mtf_data *d = op_desc_mtf.deserialize(nde_amend_preview_params(),
@@ -984,10 +1006,6 @@ static void histo_prefill_from_amend(void) {
 		do_channel[0] = d->params.do_red;
 		do_channel[1] = d->params.do_green;
 		do_channel[2] = d->params.do_blue;
-		siril_toggle_set_active(GTK_WIDGET(toggles[0]), do_channel[0]);
-		if (toggles[1]) siril_toggle_set_active(GTK_WIDGET(toggles[1]), do_channel[1]);
-		if (toggles[2]) siril_toggle_set_active(GTK_WIDGET(toggles[2]), do_channel[2]);
-		_update_entry_text();
 		destroy_mtf_data(d);
 	} else if (invocation == GHT_STRETCH) {
 		struct ght_data *d = op_desc_ghs.deserialize(nde_amend_preview_params(),
@@ -1004,24 +1022,9 @@ static void histo_prefill_from_amend(void) {
 		do_channel[0] = p->do_red;
 		do_channel[1] = p->do_green;
 		do_channel[2] = p->do_blue;
-		siril_toggle_set_active(GTK_WIDGET(toggles[0]), do_channel[0]);
-		if (toggles[1]) siril_toggle_set_active(GTK_WIDGET(toggles[1]), do_channel[1]);
-		if (toggles[2]) siril_toggle_set_active(GTK_WIDGET(toggles[2]), do_channel[2]);
-		/* this widget holds ln(1 + D), see on_spin_ghtD_value_changed() */
-		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtD")), log1pf(p->D));
-		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtB")), _B);
-		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtSP")), _SP);
-		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtLP")), _LP);
-		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtHP")), _HP);
-		nde_editor_set_value(GTK_SPIN_BUTTON(lookup_widget("spin_ghtBP")), _BP);
-		gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("combo_payneTyp")), _stretchtype);
-		gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("combo_payne_colour_stretch_model")), _payne_colourstretchmodel);
-		gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("histo_clip_mode")), _clip_mode);
-		updateGHTcontrols();
-		/* the handlers of the widgets have rounded the values */
-		_B  = p->B;  _D = p->D;  _LP = p->LP;  _SP = p->SP;  _HP = p->HP;  _BP = p->BP;
 		destroy_ght_data(d);
 	}
+	show_parameters();
 }
 
 /* Common amend-mode exit: tear down without touching the pixels (preview_end
@@ -1166,12 +1169,8 @@ void histogram_active_layer_changed(void) {
 		setup_hsl();
 	take_hist_backup();
 	gfit_reader_unlock(fit);
-	if (no_saturation) {
-		GObject *combo = G_OBJECT(lookup_widget("combo_payne_colour_stretch_model"));
-		g_signal_handlers_block_matched(combo, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, on_payne_colour_stretch_model_changed, NULL);
-		gtk_drop_down_set_selected(GTK_DROP_DOWN(combo), COL_INDEP);
-		g_signal_handlers_unblock_matched(combo, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, on_payne_colour_stretch_model_changed, NULL);
-	}
+	if (no_saturation)
+		show_parameters();
 	if (invocation == GHT_STRETCH)
 		updateGHTcontrols();
 	update_histo_mtf();
@@ -1399,22 +1398,50 @@ gboolean redraw_histo(GtkWidget *widget, cairo_t *cr, gpointer data) {
 	return FALSE;
 }
 
+/* Two colour models need all channels: use another one, with a message.  TRUE if
+ * the model was changed. */
+static gboolean fit_model_to_channels(void) {
+	const gboolean is_colour = stats_fit()->naxes[2] == 3;
+	if (invocation != GHT_STRETCH || (is_colour && do_channel[0] && do_channel[1] && do_channel[2]))
+		return FALSE;
+	if (_payne_colourstretchmodel == COL_SAT) {
+		_payne_colourstretchmodel = COL_INDEP;
+		siril_message_dialog( GTK_MESSAGE_WARNING, _("Channels warning"),
+			_("Not all colour channels are selected. Saturation stretch cannot be used: setting independent channels colour model."));
+		return TRUE;
+	}
+	if (_payne_colourstretchmodel == COL_HUMANLUM && is_colour) {
+		_payne_colourstretchmodel = COL_EVENLUM;
+		siril_message_dialog( GTK_MESSAGE_WARNING, _("Channels warning"),
+			_("Not all colour channels are selected. Human luminance colour model cannot be used: setting even weighted luminance colour model."));
+		return TRUE;
+	}
+	return FALSE;
+}
+
+/* After the change from or to the stretch of the saturation, the values belong to
+ * another histogram: begin with the default ones. */
+static void start_with_other_quantity(void) {
+	set_cursor_waiting(TRUE);
+	reset_cursors_and_values(FALSE);
+	histo_close(TRUE, TRUE, FALSE);
+	clear_hsl();
+	histo_startup();
+	set_cursor_waiting(FALSE);
+}
+
 void on_histo_toggled(GtkToggleButton *togglebutton, gpointer user_data) {
+	if (showing_parameters)
+		return;
 	do_channel[0] = siril_toggle_get_active(GTK_WIDGET(toggles[0]));
 	do_channel[1] = siril_toggle_get_active(GTK_WIDGET(toggles[1]));
 	do_channel[2] = siril_toggle_get_active(GTK_WIDGET(toggles[2]));
-	if (stats_fit()->naxes[2] == 3 && !(do_channel[0] && do_channel[1] && do_channel[2])) {
-		if (_payne_colourstretchmodel == COL_HUMANLUM && invocation == GHT_STRETCH) {
-			siril_message_dialog( GTK_MESSAGE_WARNING, _("Channels warning"),
-				_("Not all colour channels are selected. Human luminance colour model cannot be used: setting even weighted luminance colour model."));
-			_payne_colourstretchmodel = COL_EVENLUM;
-			gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("combo_payne_colour_stretch_model")), COL_EVENLUM);
-		}
-		if (_payne_colourstretchmodel == COL_SAT && invocation == GHT_STRETCH) {
-			siril_message_dialog( GTK_MESSAGE_WARNING, _("Channels warning"),
-				_("Not all colour channels are selected. Saturation stretch cannot be used: setting independent channels colour model."));
-			_payne_colourstretchmodel = COL_INDEP;
-			gtk_drop_down_set_selected(GTK_DROP_DOWN(lookup_widget("combo_payne_colour_stretch_model")), COL_INDEP);
+	const int previous = _payne_colourstretchmodel;
+	if (fit_model_to_channels()) {
+		show_parameters();
+		if (previous == COL_SAT && siril_preview_stop()) {
+			start_with_other_quantity();
+			return;
 		}
 	}
 
@@ -1432,25 +1459,24 @@ void on_histogram_window_show(GtkWidget *object, gpointer user_data) {
 	nde_amend_note_update(histo_amend_note, histo_amend_mode,
 	                      invocation == GHT_STRETCH ? &op_desc_ghs : &op_desc_mtf);
 
-	histo_startup();
-	_initialize_clip_text();
-	reset_cursors_and_values(TRUE);
-	refresh_stats_fit();
+	/* The parameters first: histo_startup() prepares the image for them */
+	reset_parameters(TRUE);
+	if (histo_amend_mode) {
+		showing_parameters = TRUE;
+		siril_toggle_set_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("HistoCheckPreview"))), TRUE);
+		showing_parameters = FALSE;
+		histo_prefill_from_amend();
+	}
 	g_mutex_lock(&com.histogram_mutex);
-	stretch_dialog_compute_histograms(stats_fit());
+	invalidate_gfit_histogram();
 	g_mutex_unlock(&com.histogram_mutex);
+	histo_startup();
 
 	if (histo_amend_mode) {
-		/* Show the RECORD's parameters, not a fresh autostretch: prefill
-		 * after reset_cursors_and_values so the record's values win.  The
-		 * ROI stays armed as histo_startup() left it: its backup IS the
+		/* The ROI stays armed as histo_startup() left it: its backup IS the
 		 * pre-record state, so a region preview crops the right pixels and
 		 * the worker replays the successors inside the rectangle
 		 * (nde_replay.h). */
-		set_notify_block(TRUE);
-		siril_toggle_set_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("HistoCheckPreview"))), TRUE);
-		histo_prefill_from_amend();
-		set_notify_block(FALSE);
 		update_histo_mtf();
 		queue_window_redraw();
 		/* One preview tick so the dialog opens showing the record applied
@@ -1485,11 +1511,13 @@ void on_button_histo_reset_clicked(GtkButton *button, gpointer user_data) {
 		return;
 	set_cursor_waiting(TRUE);
 	if (histo_amend_mode) {
-		/* Reset means "back to the record's recorded parameters" here. */
-		reset_cursors_and_values(FALSE);
-		set_notify_block(TRUE);
+		/* Reset means "back to the record's recorded parameters" here.  They
+		 * can have another colour model than the dialog now. */
+		reset_parameters(FALSE);
+		histo_close(TRUE, TRUE, FALSE);
+		clear_hsl();
 		histo_prefill_from_amend();
-		set_notify_block(FALSE);
+		histo_startup();
 		update_histo_mtf();
 		queue_window_redraw();
 		update_image *param = malloc(sizeof(update_image));
@@ -2043,10 +2071,6 @@ void toggle_histogram_window_visibility(int _invocation) {
 		return;
 	init_toggles();
 	invocation = _invocation;
-	for (int i=0;i<3;i++) {
-		do_channel[i] = TRUE;
-	}
-
 	if (gtk_widget_get_visible(lookup_widget("histogram_dialog"))) {
 		set_cursor_waiting(TRUE);
 		histo_close(TRUE, TRUE, TRUE);
@@ -2078,8 +2102,6 @@ void toggle_histogram_window_visibility(int _invocation) {
 		siril_preview_set_provisional_icc(!original_icc && current_icc_profile());
 		reset_cursors_and_values(TRUE);
 		copy_gfit_to_backup();
-		//Ensure the colour stretch model is initialised at startup
-		_payne_colourstretchmodel = gtk_drop_down_get_selected(GTK_DROP_DOWN(lookup_widget("combo_payne_colour_stretch_model")));
 		if (invocation == HISTO_STRETCH) {
 			setup_histo_dialog();
 		} else if (invocation == GHT_STRETCH) {
@@ -2269,6 +2291,8 @@ static void histo_release_cb(GtkGestureClick *gesture, int n_press,
 
 
 void on_spin_ghtD_value_changed(GtkSpinButton *button, gpointer user_data) {
+	if (showing_parameters)
+		return;
 	_D = (float) expm1(gtk_spin_button_get_value(button));
 	update_histo_mtf();
 	update_image *param = malloc(sizeof(update_image));
@@ -2278,6 +2302,8 @@ void on_spin_ghtD_value_changed(GtkSpinButton *button, gpointer user_data) {
 }
 
 void on_spin_ghtB_value_changed(GtkSpinButton *button, gpointer user_data) {
+	if (showing_parameters)
+		return;
 	_B = (float) gtk_spin_button_get_value(button);
 	if (fabsf(_B) < 1.e-3f) {
 		_B = 0.f;
@@ -2291,6 +2317,8 @@ void on_spin_ghtB_value_changed(GtkSpinButton *button, gpointer user_data) {
 }
 
 void on_spin_ghtLP_value_changed(GtkSpinButton *button, gpointer user_data) {
+	if (showing_parameters)
+		return;
 	_LP = (float) gtk_spin_button_get_value(button);
 	if (_LP > _SP) {
 		gtk_spin_button_set_value(button,_SP);
@@ -2307,6 +2335,8 @@ void on_spin_ghtLP_value_changed(GtkSpinButton *button, gpointer user_data) {
 }
 
 void on_spin_ghtSP_value_changed(GtkSpinButton *button, gpointer user_data) {
+	if (showing_parameters)
+		return;
 	GtkSpinButton *spin_HP = GTK_SPIN_BUTTON(lookup_widget("spin_ghtHP"));
 	GtkSpinButton *spin_LP = GTK_SPIN_BUTTON(lookup_widget("spin_ghtLP"));
 	_SP = (float) gtk_spin_button_get_value(button);
@@ -2373,6 +2403,8 @@ void on_eyedropper_SP_clicked(GtkButton *button, gpointer user_data) {
 }
 
 void on_spin_ghtHP_value_changed(GtkSpinButton *button, gpointer user_data) {
+	if (showing_parameters)
+		return;
 	_HP = (float) gtk_spin_button_get_value(button);
 	if (_HP < _SP) {
 		gtk_spin_button_set_value(button, _SP);
@@ -2390,6 +2422,8 @@ void on_spin_ghtHP_value_changed(GtkSpinButton *button, gpointer user_data) {
 }
 
 void on_spin_ghtBP_value_changed(GtkSpinButton *button, gpointer user_data) {
+	if (showing_parameters)
+		return;
 	_BP = (float) gtk_spin_button_get_value(button);
 	if (_stretchtype == STRETCH_LINEAR) {
 		update_histo_mtf();
@@ -2402,6 +2436,8 @@ void on_spin_ghtBP_value_changed(GtkSpinButton *button, gpointer user_data) {
 }
 
 void on_histo_clip_mode_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
+	if (showing_parameters)
+		return;
 	GtkDropDown *combo = GTK_DROP_DOWN(obj);
 	(void)pspec;
 	_clip_mode = (clip_mode_t) gtk_drop_down_get_selected(combo);
@@ -2414,13 +2450,12 @@ void on_histo_clip_mode_changed(GObject *obj, GParamSpec *pspec, gpointer user_d
 }
 
 void on_payneType_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
+	if (showing_parameters)
+		return;
 	GtkDropDown *combo = GTK_DROP_DOWN(obj);
 	(void)pspec;
 	_stretchtype = gtk_drop_down_get_selected(combo);
-		if (_stretchtype == STRETCH_LINEAR)
-			gtk_widget_set_tooltip_text(GTK_WIDGET(lookup_widget("drawingarea_histograms")), _("Clicking on the linear stretch histogram sets BP"));
-		else
-			gtk_widget_set_tooltip_text(GTK_WIDGET(lookup_widget("drawingarea_histograms")), _("Clicking on the histogram sets SP"));
+	show_what_click_sets();
 	updateGHTcontrols();
 	update_histo_mtf();
 	queue_window_redraw();
@@ -2431,62 +2466,36 @@ void on_payneType_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
 }
 
 void on_payne_colour_stretch_model_changed(GObject *obj, GParamSpec *pspec, gpointer user_data) {
+	if (showing_parameters)
+		return;
 	GtkDropDown *combo = GTK_DROP_DOWN(obj);
 	(void)pspec;
-	if (!siril_preview_stop())
+	if (!siril_preview_stop()) {
+		show_parameters();
 		return;
-	int tmp = gtk_drop_down_get_selected(combo);
-	if (tmp == COL_SAT) {
-		if (stats_fit()->naxes[2] != 3) {
-			siril_message_dialog( GTK_MESSAGE_WARNING, _("Channels warning"),
-			_("Not all colour channels are selected. Saturation stretch cannot be used: setting independent channels colour model."));
-			gtk_drop_down_set_selected(combo, COL_INDEP);
-			_payne_colourstretchmodel = COL_INDEP;
-		} else {
-			set_cursor_waiting(TRUE);
-			reset_cursors_and_values(FALSE);
-			histo_close(TRUE, TRUE, FALSE);
-			setup_hsl();
-			_payne_colourstretchmodel = tmp;
-			histo_startup();
-			set_cursor_waiting(FALSE);
-			return;
-		}
-	} else {
-		if (!(do_channel[0] && do_channel[1] && do_channel[2])) {
-			if (tmp == COL_HUMANLUM) {
-			siril_message_dialog( GTK_MESSAGE_WARNING, _("Channels warning"),
-				_("Not all colour channels are selected. Human luminance colour model cannot be used: setting even weighted luminance colour model."));
-			gtk_drop_down_set_selected(combo, COL_EVENLUM);
-			_payne_colourstretchmodel = COL_EVENLUM;
-			}
-		}
-		if (_payne_colourstretchmodel == COL_SAT) {
-			set_cursor_waiting(TRUE);
-			reset_cursors_and_values(FALSE);
-			histo_close(TRUE, TRUE, FALSE);
-			clear_hsl();
-			_payne_colourstretchmodel = tmp;
-			histo_startup();
-			set_cursor_waiting(FALSE);
-			return;
-		} else {
-			_payne_colourstretchmodel = tmp;
-			update_histo_mtf();
-			queue_window_redraw();
-			update_image *param = malloc(sizeof(update_image));
-			param->update_preview_fn = histo_update_preview;
-			param->show_preview = siril_toggle_get_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("HistoCheckPreview"))));
-			notify_update((gpointer) param);
-			return;
-		}
 	}
+	const int previous = _payne_colourstretchmodel;
+	_payne_colourstretchmodel = gtk_drop_down_get_selected(combo);
+	if (fit_model_to_channels())
+		show_parameters();
+	if (_payne_colourstretchmodel == previous)
+		return;
+	if (_payne_colourstretchmodel == COL_SAT || previous == COL_SAT) {
+		start_with_other_quantity();
+		return;
+	}
+	update_histo_mtf();
+	queue_window_redraw();
+	update_image *param = malloc(sizeof(update_image));
+	param->update_preview_fn = histo_update_preview;
+	param->show_preview = siril_toggle_get_active(GTK_WIDGET(GTK_CHECK_BUTTON(lookup_widget("HistoCheckPreview"))));
+	notify_update((gpointer) param);
 }
 
 gboolean on_histoShadEntry_focus_out_event(GtkWidget *widget, GdkEvent *event,
 		gpointer user_data) {
 	GtkEntry *entry = GTK_ENTRY(lookup_widget("histoShadEntry"));
-	float lo = g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entry)), NULL);
+	float lo = entry_value(entry, _shadows);
 	if (lo <= 0.f) lo = 0.f;
 	_shadows = lo;
 	set_cursor_waiting(TRUE);
@@ -2504,7 +2513,7 @@ gboolean on_histoShadEntry_focus_out_event(GtkWidget *widget, GdkEvent *event,
 }
 
 void on_histoShadEntry_activate(GtkEntry *entry, gpointer user_data) {
-	float lo = g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entry)), NULL);
+	float lo = entry_value(entry, _shadows);
 	if (lo <= 0.f) lo = 0.f;
 	_shadows = lo;
 	set_cursor_waiting(TRUE);
@@ -2520,7 +2529,7 @@ void on_histoShadEntry_activate(GtkEntry *entry, gpointer user_data) {
 }
 
 void on_histoMidEntry_activate(GtkEntry *entry, gpointer user_data) {
-	float mid = g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entry)), NULL);
+	float mid = entry_value(entry, _midtones);
 	_midtones = mid;
 	set_cursor_waiting(TRUE);
 	update_histo_mtf();
@@ -2538,7 +2547,7 @@ gboolean on_histoMidEntry_focus_out_event(GtkWidget *widget, GdkEvent *event,
 		gpointer user_data) {
 
 	GtkEntry *entry = GTK_ENTRY(lookup_widget("histoMidEntry"));
-	float mid = g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entry)), NULL);
+	float mid = entry_value(entry, _midtones);
 	_midtones = mid;
 	set_cursor_waiting(TRUE);
 	update_histo_mtf();
@@ -2557,7 +2566,7 @@ gboolean on_histoMidEntry_focus_out_event(GtkWidget *widget, GdkEvent *event,
 gboolean on_histoHighEntry_focus_out_event(GtkWidget *widget, GdkEvent *event,
 		gpointer user_data) {
 	GtkEntry *entry = GTK_ENTRY(lookup_widget("histoHighEntry"));
-	float hi = g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entry)), NULL);
+	float hi = entry_value(entry, _highlights);
 //	if (hi <= _shadows) hi = _shadows;
 	if (hi >= 1.f) hi = 1.f;
 	_highlights = hi;
@@ -2576,7 +2585,7 @@ gboolean on_histoHighEntry_focus_out_event(GtkWidget *widget, GdkEvent *event,
 }
 
 void on_histoHighEntry_activate(GtkEntry *entry, gpointer user_data) {
-	float hi = g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entry)), NULL);
+	float hi = entry_value(entry, _highlights);
 //	if (hi <= _shadows) hi = _shadows;
 	if (hi >= 1.f) hi = 1.f;
 	_highlights = hi;
@@ -2593,6 +2602,8 @@ void on_histoHighEntry_activate(GtkEntry *entry, gpointer user_data) {
 }
 
 void on_histo_preview_toggled(GtkCheckButton *button, gpointer user_data) {
+	if (showing_parameters)
+		return;
 	const gboolean show = siril_toggle_get_active(GTK_WIDGET(button));
 	if (!siril_preview_stop())
 		return;
@@ -2630,7 +2641,6 @@ static void histo_amend_open(int _invocation) {
 		original_icc = NULL;
 	}
 	single_image_stretch_applied = FALSE;
-	_payne_colourstretchmodel = gtk_drop_down_get_selected(GTK_DROP_DOWN(lookup_widget("combo_payne_colour_stretch_model")));
 	if (invocation == HISTO_STRETCH) {
 		setup_histo_dialog();
 	} else if (invocation == GHT_STRETCH) {

@@ -83,10 +83,11 @@ static GtkWidget *bkg_amend_note = NULL;
 /* Amend mode (convergence C5): the dialog edits an existing history record.
  * gfit holds the pre-record state installed by nde_amend_preview_start.  BGE
  * has no live preview in amend mode (its compute/apply split does not fit the
- * backup preview cheaply): the sample-generation and preview controls are
- * insensitive, and only the model-fit parameters that do NOT invalidate the
- * recorded sample positions are editable (correction, interpolation method,
- * polynomial degree, RBF smoothing, dither).  Apply routes the widget state
+ * backup preview cheaply): the method, the sample-generation and the preview
+ * controls are insensitive.  Of a model from samples, only the parameters that do
+ * NOT invalidate the recorded sample positions are editable (correction,
+ * interpolation method, polynomial degree, RBF smoothing, dither); of the
+ * automatic model, which has no samples, all are.  Apply routes the widget state
  * through nde_amend_preview_end; the recorded samples= key is preserved via
  * the deserialize → overwrite → reserialize round trip. */
 static gboolean bkg_amend_mode = FALSE;
@@ -179,11 +180,12 @@ void update_bkg_compute_button_sensitivity(void) {
 	gtk_widget_set_sensitive(bkg_compute_bkg_button, can_compute);
 }
 
+static const int ag_downsample_values[] = {8, 4, 2, 1};
+
 static int get_ag_downsample() {
-	static const int vals[] = {8, 4, 2, 1};
 	guint sel = gtk_drop_down_get_selected(ag_downsample_combo);
 	if (sel > 3) sel = 1;
-	return vals[sel];
+	return ag_downsample_values[sel];
 }
 
 static void fill_autograd_from_ui(struct autograd_data *ag) {
@@ -479,15 +481,14 @@ static void bkg_amend_lock_controls(void) {
 	gtk_widget_set_sensitive(GTK_WIDGET(bkg_randomize_btn), FALSE);
 	gtk_widget_set_sensitive(GTK_WIDGET(bkg_grad_descent_btn), FALSE);
 	gtk_widget_set_sensitive(GTK_WIDGET(bkg_keep_samples_btn), FALSE);
+	gtk_widget_set_sensitive(lookup_widget("background_generate"), FALSE);
+	gtk_widget_set_sensitive(lookup_widget("background_clear_all"), FALSE);
 	/* no live preview / compute / view switching / sequence in amend mode */
 	gtk_widget_set_sensitive(bkg_compute_bkg_button, FALSE);
 	gtk_widget_set_visible(bkg_compute_bkg_button, FALSE);
 	if (bkg_view_box)
 		gtk_widget_set_sensitive(bkg_view_box, FALSE);
 	gtk_widget_set_sensitive(GTK_WIDGET(bkg_seq_btn), FALSE);
-	/* the automatic (sample-free) model has no recorded samples to preserve,
-	 * so editing it here would be meaningless: keep the whole panel off */
-	gtk_widget_set_sensitive(bkg_auto_expander, FALSE);
 	/* Apply is always available (there is a recorded model to re-fit) */
 	gtk_widget_set_sensitive(bkg_ok_button, TRUE);
 	/* no interactive sample overlay in amend mode */
@@ -506,30 +507,47 @@ static void bkg_amend_unlock_controls(void) {
 	gtk_widget_set_sensitive(GTK_WIDGET(bkg_randomize_btn), TRUE);
 	gtk_widget_set_sensitive(GTK_WIDGET(bkg_grad_descent_btn), TRUE);
 	gtk_widget_set_sensitive(GTK_WIDGET(bkg_keep_samples_btn), TRUE);
+	gtk_widget_set_sensitive(lookup_widget("background_generate"), TRUE);
+	gtk_widget_set_sensitive(lookup_widget("background_clear_all"), TRUE);
 	gtk_widget_set_visible(bkg_compute_bkg_button, TRUE);
 	gtk_widget_set_sensitive(GTK_WIDGET(bkg_seq_btn), TRUE);
-	gtk_widget_set_sensitive(bkg_auto_expander, TRUE);
 }
 
-/* Prefill the editable widgets from the record.  Only the model-fit fields
- * are touched; sample-generation fields keep the record's values for display
- * but stay insensitive (bkg_amend_lock_controls). */
+/* Prefill the widgets of the record's method from the record.  Of a model from
+ * samples, the sample-generation fields show the record's values but stay
+ * insensitive (bkg_amend_lock_controls). */
 static void bkg_prefill_from_amend(void) {
 	struct background_data *p = op_desc_remove_gradient.deserialize(
 			nde_amend_preview_params(), nde_amend_preview_op_version());
 	if (!p)
 		return;
-	/* sample-based method: show its panel (the auto model has no samples) */
-	gtk_drop_down_set_selected(bkg_method_combo, BACKGROUND_METHOD_SAMPLES);
-	gtk_drop_down_set_selected(bkg_interp_combo, p->interpolation_method);
-	gtk_notebook_set_current_page(bkg_notebook, p->interpolation_method);
-	gtk_drop_down_set_selected(bkg_poly_order_combo, p->degree);
-	nde_editor_set_value(bkg_smoothing_spin, p->smoothing);
+	gtk_drop_down_set_selected(bkg_method_combo, p->method);
 	gtk_drop_down_set_selected(bkg_correction_combo, p->correction);
 	siril_toggle_set_active(GTK_WIDGET(bkg_dither_btn), p->dither);
-	/* display-only (insensitive) fields */
-	nde_editor_set_value(bkg_nb_samples_spin, p->nb_of_samples);
-	nde_editor_set_value(bkg_tolerance_scale, p->tolerance);
+	if (p->method == BACKGROUND_METHOD_AUTO) {
+		const struct autograd_data *ag = &p->autograd;
+		nde_editor_set_value(ag_scale_spin, ag->scale);
+		nde_editor_set_value(ag_smoothness_spin, ag->smoothness);
+		siril_toggle_set_active(GTK_WIDGET(ag_protect_check), ag->protect);
+		nde_editor_set_value(ag_protect_threshold_spin, ag->protect_threshold);
+		nde_editor_set_value(ag_protect_amount_spin, ag->protect_amount);
+		siril_toggle_set_active(GTK_WIDGET(ag_simplified_check), ag->simplified);
+		nde_editor_set_value(ag_degree_spin, ag->degree);
+		guint sel = GTK_INVALID_LIST_POSITION;	/* another value, see the Apply */
+		for (guint i = 0; i < G_N_ELEMENTS(ag_downsample_values); i++)
+			if (ag_downsample_values[i] == ag->downsample)
+				sel = i;
+		gtk_drop_down_set_selected(ag_downsample_combo, sel);
+	} else {
+		gtk_drop_down_set_selected(bkg_interp_combo, p->interpolation_method);
+		gtk_notebook_set_current_page(bkg_notebook, p->interpolation_method);
+		if (p->degree <= BACKGROUND_POLY_4)	/* else it is not used */
+			gtk_drop_down_set_selected(bkg_poly_order_combo, p->degree);
+		nde_editor_set_value(bkg_smoothing_spin, p->smoothing);
+		/* display-only (insensitive) fields */
+		nde_editor_set_value(bkg_nb_samples_spin, p->nb_of_samples);
+		nde_editor_set_value(bkg_tolerance_scale, p->tolerance);
+	}
 	if (p->destroy_fn)
 		p->destroy_fn(p);
 	else
@@ -620,9 +638,18 @@ void on_background_ok_button_clicked(GtkButton *button, gpointer user_data) {
 			return;
 		}
 		/* overwrite only the exposed, sample-preserving fields */
-		applied->interpolation_method = get_interpolation_method();
-		applied->degree = (poly_order)get_poly_order();
-		applied->smoothing = get_smoothing_parameter();
+		if (applied->method == BACKGROUND_METHOD_AUTO) {
+			const int downsample = applied->autograd.downsample;
+			fill_autograd_from_ui(&applied->autograd);
+			if (gtk_drop_down_get_selected(ag_downsample_combo) == GTK_INVALID_LIST_POSITION)
+				applied->autograd.downsample = downsample;
+		} else {
+			applied->interpolation_method = get_interpolation_method();
+			/* a step made by a command has no valid degree if it does not need it */
+			if (applied->interpolation_method == BACKGROUND_INTER_POLY)
+				applied->degree = get_poly_order();
+			applied->smoothing = get_smoothing_parameter();
+		}
 		applied->correction = get_correction_type();
 		applied->dither = is_dither_checked();
 		/* preserve the recorded sample positions across the round trip */

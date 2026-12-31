@@ -113,6 +113,42 @@ typedef struct {
 } widened_range;
 static GSList *widened = NULL;
 
+/* A spin button takes its value from its text when it loses the focus, for example
+ * because Apply is clicked, and the text has fewer digits than the value.  These
+ * have a value that is kept as long as the text is the one that shows it. */
+static GSList *exact_spins = NULL;
+
+static gint on_exact_input(GtkSpinButton *spin, gdouble *value, gpointer user) {
+	const double *exact = g_object_get_data(G_OBJECT(spin), "nde-exact");
+	if (!exact)
+		return FALSE;
+	gchar *text = g_strdup_printf("%0.*f", gtk_spin_button_get_digits(spin), *exact);
+	const gboolean unchanged = !strcmp(text, gtk_editable_get_text(GTK_EDITABLE(spin)));
+	g_free(text);
+	if (unchanged)
+		*value = *exact;
+	return unchanged;
+}
+
+/* All spin buttons of @widget and what is in it that show @a */
+static void keep_exact(GtkWidget *widget, const GtkAdjustment *a, double value) {
+	if (GTK_IS_SPIN_BUTTON(widget) && gtk_spin_button_get_adjustment(GTK_SPIN_BUTTON(widget)) == a) {
+		if (!g_object_get_data(G_OBJECT(widget), "nde-exact")) {
+			g_signal_connect(widget, "input", G_CALLBACK(on_exact_input), NULL);
+			exact_spins = g_slist_prepend(exact_spins, g_object_ref(widget));
+		}
+		g_object_set_data_full(G_OBJECT(widget), "nde-exact", g_memdup2(&value, sizeof value), g_free);
+	}
+	for (GtkWidget *w = gtk_widget_get_first_child(widget); w; w = gtk_widget_get_next_sibling(w))
+		keep_exact(w, a, value);
+}
+
+static void forget_exact(gpointer spin) {
+	g_signal_handlers_disconnect_by_func(spin, on_exact_input, NULL);
+	g_object_set_data(G_OBJECT(spin), "nde-exact", NULL);
+	g_object_unref(spin);
+}
+
 void nde_editor_set_value(gpointer widget, double value) {
 	GtkAdjustment *a = GTK_IS_ADJUSTMENT(widget) ? GTK_ADJUSTMENT(widget) :
 		GTK_IS_RANGE(widget) ? gtk_range_get_adjustment(GTK_RANGE(widget)) :
@@ -120,15 +156,21 @@ void nde_editor_set_value(gpointer widget, double value) {
 	const double lower = gtk_adjustment_get_lower(a), upper = gtk_adjustment_get_upper(a);
 	if (value < lower || value > upper) {
 		widened_range *w = g_new(widened_range, 1);
-		*w = (widened_range){ a, lower, upper };
+		*w = (widened_range){ g_object_ref(a), lower, upper };
 		widened = g_slist_prepend(widened, w);
 		gtk_adjustment_set_lower(a, MIN(lower, value));
 		gtk_adjustment_set_upper(a, MAX(upper, value));
 	}
 	gtk_adjustment_set_value(a, value);
+	if (GTK_IS_WIDGET(widget)) {
+		GtkRoot *root = gtk_widget_get_root(widget);
+		keep_exact(root ? GTK_WIDGET(root) : widget, a, value);
+	}
 }
 
 void nde_editor_restore_ranges(void) {
+	g_slist_free_full(exact_spins, forget_exact);
+	exact_spins = NULL;
 	if (!widened)
 		return;
 	set_notify_block(TRUE);	/* no preview if this changes a value */
@@ -137,6 +179,7 @@ void nde_editor_restore_ranges(void) {
 		gtk_adjustment_set_lower(w->adjustment, w->lower);
 		gtk_adjustment_set_upper(w->adjustment, w->upper);
 		gtk_adjustment_set_value(w->adjustment, CLAMP(gtk_adjustment_get_value(w->adjustment), w->lower, w->upper));
+		g_object_unref(w->adjustment);
 	}
 	set_notify_block(FALSE);
 	g_slist_free_full(widened, g_free);

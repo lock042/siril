@@ -2432,8 +2432,18 @@ gboolean on_curves_id_entry_focus_out_event(GtkWidget *widget, GdkEvent *event, 
 	return FALSE;
 }
 
+/* The value in an entry, which shows fewer digits than @now has: @now if the text
+ * was not changed */
+static double entry_value(GtkEntry *entry, double now) {
+	const float value = g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entry)), NULL);
+	gchar *text = g_strdup_printf("%.7f", now);
+	const float shown = g_ascii_strtod(text, NULL);
+	g_free(text);
+	return value == shown ? now : value;
+}
+
 void on_curves_x_entry_activate(GtkEntry *entry, gpointer user_data) {
-	float curve_x = g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entry)), NULL);
+	const double curve_x = entry_value(entry, selected_point->x);
 	GList *points = gui_channels[current_channel].points;
 	GList *iter; point *p;
 	for (iter = points; iter != NULL; iter = iter->next) {
@@ -2465,7 +2475,7 @@ gboolean on_curves_x_entry_focus_out_event(GtkWidget *widget, GdkEvent *event, g
 }
 
 void on_curves_y_entry_activate(GtkEntry *entry, gpointer user_data) {
-	float curve_y = g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entry)), NULL);
+	double curve_y = entry_value(entry, selected_point->y);
 	curve_y = (curve_y < 0) ? 0 : (curve_y > 1) ? 1 : curve_y;
 	selected_point->y = curve_y;
 	gtk_widget_queue_draw(curves_drawingarea);

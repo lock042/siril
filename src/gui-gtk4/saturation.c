@@ -85,12 +85,14 @@ static void satu_prefill_from_amend(void) {
 			nde_amend_preview_params(), nde_amend_preview_op_version());
 	if (!p)
 		return;
+	/* the handlers put them into the variables */
+	gtk_drop_down_set_selected(satu_combo, satu_hue_type_from_hues(p->h_min, p->h_max));
+	nde_editor_set_value(satu_scale, p->coeff);
+	nde_editor_set_value(satu_scale_bkg, p->background_factor);
+	/* and not if a control has the value already */
+	satu_hue_type = gtk_drop_down_get_selected(satu_combo);
 	satu_amount = p->coeff;
 	background_factor = p->background_factor;
-	satu_hue_type = satu_hue_type_from_hues(p->h_min, p->h_max);
-	gtk_drop_down_set_selected(satu_combo, satu_hue_type);
-	nde_editor_set_value(satu_scale, satu_amount);
-	nde_editor_set_value(satu_scale_bkg, background_factor);
 	free(p);   /* saturation_params is a plain POD, no destructor slot */
 }
 
@@ -318,6 +320,20 @@ void on_combo_saturation_changed(GObject *obj, GParamSpec *pspec, gpointer user_
 void on_satu_undo_clicked(GtkButton *button, gpointer user_data) {
 	if (!siril_preview_stop())
 		return;
+	if (satu_amend_mode) {
+		/* Reset means "back to the record's recorded parameters" here. */
+		set_notify_block(TRUE);
+		siril_toggle_set_active(GTK_WIDGET(satu_preview_btn), TRUE);
+		satu_prefill_from_amend();
+		set_notify_block(FALSE);
+		satu_show_preview = TRUE;
+		siril_preview_rearm();
+		update_image *param = malloc(sizeof(update_image));
+		param->update_preview_fn = satu_update_preview;
+		param->show_preview = TRUE;
+		notify_update((gpointer) param);
+		return;
+	}
 	set_cursor_waiting(TRUE);
 
 	set_notify_block(TRUE);

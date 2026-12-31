@@ -7430,12 +7430,13 @@ struct bg_data {
 	int nchannels;
 };
 
-/* There are no statistics then */
-static gboolean channel_is_black(const fits *fit, int layer, const rectangle *selection) {
+/* All pixels are 0 or not a number.  There are no statistics then, which is not an
+ * error like the lack of memory for them. */
+static gboolean channel_has_no_data(const fits *fit, int layer, const rectangle *selection) {
 	const rectangle area = selection ? *selection : (rectangle){ 0, 0, fit->rx, fit->ry };
 	for (size_t y = fit->ry - area.y - area.h; y < fit->ry - area.y; y++) {
 		for (size_t i = y * fit->rx + area.x; i < y * fit->rx + area.x + area.w; i++)
-			if (fit->type == DATA_USHORT ? fit->pdata[layer][i] != 0 : fit->fpdata[layer][i] != 0.f)
+			if (fit->type == DATA_USHORT ? fit->pdata[layer][i] != 0 : fit->fpdata[layer][i] != 0.f && !isnan(fit->fpdata[layer][i]))
 				return FALSE;
 	}
 	return TRUE;
@@ -7454,7 +7455,7 @@ static int bg_image_hook(struct generic_img_args *args, fits *fit, int threads) 
 	}
 
 	for (int layer = 0; layer < fit->naxes[2]; layer++) {
-		double bg = channel_is_black(fit, layer, sel_ptr) ? 0.0 : background(fit, layer, sel_ptr, MULTI_THREADED);
+		double bg = channel_has_no_data(fit, layer, sel_ptr) ? 0.0 : background(fit, layer, sel_ptr, MULTI_THREADED);
 		if (bg == -1.0)
 			return 1;
 		data->bg_values[layer] = bg;

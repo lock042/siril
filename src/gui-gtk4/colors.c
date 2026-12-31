@@ -610,31 +610,24 @@ void update_button_sensitivity(GtkWidget *entry, gpointer user_data) {
 }
 
 
+static GtkEntry *ccm_entry(int row, int col) {
+	static GtkEntry *entries[3][3] = { { NULL } };
+	if (!entries[row][col]) {
+		gchar *name = g_strdup_printf("entry_m%d%d", row, col);
+		entries[row][col] = GTK_ENTRY(gtk_builder_get_object(gui.builder, name));
+		g_free(name);
+	}
+	return entries[row][col];
+}
+
 /* Helper function to read matrix from GUI */
 static void get_ccm_values(ccm matrix, float *power) {
-	static GtkEntry *entry_m[3][3] = { { NULL } };
 	static GtkSpinButton *spin_power = NULL;
-	if (!entry_m[0][0]) {
-		entry_m[0][0] = GTK_ENTRY(gtk_builder_get_object(gui.builder, "entry_m00"));
-		entry_m[0][1] = GTK_ENTRY(gtk_builder_get_object(gui.builder, "entry_m01"));
-		entry_m[0][2] = GTK_ENTRY(gtk_builder_get_object(gui.builder, "entry_m02"));
-		entry_m[1][0] = GTK_ENTRY(gtk_builder_get_object(gui.builder, "entry_m10"));
-		entry_m[1][1] = GTK_ENTRY(gtk_builder_get_object(gui.builder, "entry_m11"));
-		entry_m[1][2] = GTK_ENTRY(gtk_builder_get_object(gui.builder, "entry_m12"));
-		entry_m[2][0] = GTK_ENTRY(gtk_builder_get_object(gui.builder, "entry_m20"));
-		entry_m[2][1] = GTK_ENTRY(gtk_builder_get_object(gui.builder, "entry_m21"));
-		entry_m[2][2] = GTK_ENTRY(gtk_builder_get_object(gui.builder, "entry_m22"));
+	if (!spin_power)
 		spin_power = GTK_SPIN_BUTTON(gtk_builder_get_object(gui.builder, "spin_ccm_power"));
-	}
-	matrix[0][0] = g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entry_m[0][0])), NULL);
-	matrix[0][1] = g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entry_m[0][1])), NULL);
-	matrix[0][2] = g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entry_m[0][2])), NULL);
-	matrix[1][0] = g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entry_m[1][0])), NULL);
-	matrix[1][1] = g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entry_m[1][1])), NULL);
-	matrix[1][2] = g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entry_m[1][2])), NULL);
-	matrix[2][0] = g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entry_m[2][0])), NULL);
-	matrix[2][1] = g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entry_m[2][1])), NULL);
-	matrix[2][2] = g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entry_m[2][2])), NULL);
+	for (int i = 0; i < 3; i++)
+		for (int j = 0; j < 3; j++)
+			matrix[i][j] = g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(ccm_entry(i, j))), NULL);
 
 	if (power) {
 		*power = gtk_spin_button_get_value(spin_power);
@@ -729,31 +722,30 @@ void on_ccm_restore_icc_clicked(GtkButton *button, gpointer user_data) {
 }
 
 static void update_ccm_matrix(ccm matrix) {
-	static GtkEntry *entry_m[3][3] = { { NULL } };
-	if (!entry_m[0][0]) {
-		entry_m[0][0] = GTK_ENTRY(gtk_builder_get_object(gui.builder, "entry_m00"));
-		entry_m[0][1] = GTK_ENTRY(gtk_builder_get_object(gui.builder, "entry_m01"));
-		entry_m[0][2] = GTK_ENTRY(gtk_builder_get_object(gui.builder, "entry_m02"));
-		entry_m[1][0] = GTK_ENTRY(gtk_builder_get_object(gui.builder, "entry_m10"));
-		entry_m[1][1] = GTK_ENTRY(gtk_builder_get_object(gui.builder, "entry_m11"));
-		entry_m[1][2] = GTK_ENTRY(gtk_builder_get_object(gui.builder, "entry_m12"));
-		entry_m[2][0] = GTK_ENTRY(gtk_builder_get_object(gui.builder, "entry_m20"));
-		entry_m[2][1] = GTK_ENTRY(gtk_builder_get_object(gui.builder, "entry_m21"));
-		entry_m[2][2] = GTK_ENTRY(gtk_builder_get_object(gui.builder, "entry_m22"));
+	for (int i = 0; i < 3; i++) {
+		for (int j = 0; j < 3; j++) {
+			/* the shortest text that is read as the same number */
+			gchar buf[G_ASCII_DTOSTR_BUF_SIZE];
+			for (int digits = 6; digits <= 9; digits++) {
+				gchar format[8];
+				g_snprintf(format, sizeof format, "%%.%dg", digits);
+				g_ascii_formatd(buf, sizeof buf, format, matrix[i][j]);
+				if ((float)g_ascii_strtod(buf, NULL) == matrix[i][j])
+					break;
+			}
+			gtk_editable_set_text(GTK_EDITABLE(ccm_entry(i, j)), buf);
+		}
 	}
-	gchar buf[G_ASCII_DTOSTR_BUF_SIZE+1];
-	gtk_editable_set_text(GTK_EDITABLE(entry_m[0][0]), g_ascii_dtostr(buf, G_ASCII_DTOSTR_BUF_SIZE, matrix[0][0]));
-	gtk_editable_set_text(GTK_EDITABLE(entry_m[0][1]), g_ascii_dtostr(buf, G_ASCII_DTOSTR_BUF_SIZE, matrix[0][1]));
-	gtk_editable_set_text(GTK_EDITABLE(entry_m[0][2]), g_ascii_dtostr(buf, G_ASCII_DTOSTR_BUF_SIZE, matrix[0][2]));
-	gtk_editable_set_text(GTK_EDITABLE(entry_m[1][0]), g_ascii_dtostr(buf, G_ASCII_DTOSTR_BUF_SIZE, matrix[1][0]));
-	gtk_editable_set_text(GTK_EDITABLE(entry_m[1][1]), g_ascii_dtostr(buf, G_ASCII_DTOSTR_BUF_SIZE, matrix[1][1]));
-	gtk_editable_set_text(GTK_EDITABLE(entry_m[1][2]), g_ascii_dtostr(buf, G_ASCII_DTOSTR_BUF_SIZE, matrix[1][2]));
-	gtk_editable_set_text(GTK_EDITABLE(entry_m[2][0]), g_ascii_dtostr(buf, G_ASCII_DTOSTR_BUF_SIZE, matrix[2][0]));
-	gtk_editable_set_text(GTK_EDITABLE(entry_m[2][1]), g_ascii_dtostr(buf, G_ASCII_DTOSTR_BUF_SIZE, matrix[2][1]));
-	gtk_editable_set_text(GTK_EDITABLE(entry_m[2][2]), g_ascii_dtostr(buf, G_ASCII_DTOSTR_BUF_SIZE, matrix[2][2]));
 }
 
+static void ccm_prefill_from_amend(void);
+
 void on_ccm_reset_clicked(GtkButton* button, gpointer user_data) {
+	if (ccm_amend_mode) {
+		/* Reset means "back to the record's recorded parameters" here. */
+		ccm_prefill_from_amend();
+		return;
+	}
 	ccm matrix = { { 0.f } };
 	matrix[0][0] = matrix[1][1] = matrix[2][2] = 1.0f;
 	update_ccm_matrix(matrix);
@@ -857,6 +849,8 @@ static void ccm_prefill_from_amend(void) {
 	static GtkSpinButton *spin_ccm_power = NULL;
 	if (!spin_ccm_power)
 		spin_ccm_power = GTK_SPIN_BUTTON(gtk_builder_get_object(gui.builder, "spin_ccm_power"));
+	/* "Custom": a preset that was chosen before can be chosen again */
+	gtk_drop_down_set_selected(GTK_DROP_DOWN(gtk_builder_get_object(gui.builder, "combo_ccm_preset")), 0);
 	update_ccm_matrix(p->matrix);
 	nde_editor_set_value(spin_ccm_power, p->power);
 	if (p->destroy_fn)

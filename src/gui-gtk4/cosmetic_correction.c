@@ -80,7 +80,6 @@ static void cosme_prefill_from_amend(void) {
 	                                                      nde_amend_preview_op_version());
 	if (!p)
 		return;
-	GtkAdjustment *adjCosmeAmount = GTK_ADJUSTMENT(gtk_builder_get_object(gui.builder, "adjCosmeAmount"));
 	gboolean cold_on = p->sigma[0] >= 0.0;
 	gboolean hot_on = p->sigma[1] >= 0.0;
 	siril_toggle_set_active(GTK_WIDGET(cosme_check_cold), cold_on);
@@ -89,7 +88,7 @@ static void cosme_prefill_from_amend(void) {
 		nde_editor_set_value(cosme_sigma_cold, p->sigma[0]);
 	if (hot_on)
 		nde_editor_set_value(cosme_sigma_hot, p->sigma[1]);
-	nde_editor_set_value(adjCosmeAmount, p->amount);
+	nde_editor_set_value(gtk_builder_get_object(gui.builder, "scaleCosmeAmount"), p->amount);
 	siril_toggle_set_active(GTK_WIDGET(cosme_cfa), p->is_cfa);
 	gtk_widget_set_sensitive(cosme_apply_btn, cold_on || hot_on);
 	if (p->destroy_fn)

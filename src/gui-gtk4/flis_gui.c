@@ -1666,7 +1666,7 @@ static void build_mask(GtkWidget *box) {
 static gchar *build_hist_detail(const nde_record *rec) {
 	GString *s = g_string_new(NULL);
 	/* The row shows the operation's name; the full capture summary —
-	 * "Color saturation 34%, threshold 1.00" — lives here. */
+	 * "Color saturation 0.34, threshold 1.00" — lives here. */
 	if (rec->summary && *rec->summary)
 		g_string_append_printf(s, "%s\n", rec->summary);
 	/* Prefer the pin: it names WHICH mask and in what state, where
@@ -3582,6 +3582,9 @@ static void refresh_history(void) {
 	 * items and leave gaps in every node. */
 	GHashTable *seq = g_hash_table_new(g_direct_hash, g_direct_equal);
 
+	const gint64 anchor = nde_edit_at_record_id();
+	guint anchor_pos = 0;	/* its number in the list */
+
 	if (snap) {
 		for (guint i = 0; i < snap->len; i++) {
 			const nde_record *rec = g_ptr_array_index(snap, i);
@@ -3597,11 +3600,13 @@ static void refresh_history(void) {
 			gpointer key = GINT_TO_POINTER(rec->target_item_id);
 			guint pos = GPOINTER_TO_UINT(g_hash_table_lookup(seq, key)) + 1;
 			g_hash_table_insert(seq, key, GUINT_TO_POINTER(pos));
+			if (anchor && rec->record_id == anchor)
+				anchor_pos = pos;
 			NdeHistRowItem *item = g_object_new(NDE_TYPE_HIST_ROW_ITEM, NULL);
 			item->badge   = g_strdup_printf(rec->tier == NDE_TIER_B ? "#%u·B" :
 			                                rec->tier == NDE_TIER_C ? "#%u·C" : "#%u", pos);
 			/* The operation's NAME, not its capture summary: "Color
-			 * saturation", not "Color saturation 34%, threshold 1.00".  The
+			 * saturation", not "Color saturation 0.34, threshold 1.00".  The
 			 * graph pays for every node's widest row in layout width; the
 			 * parameters live in the tooltip/popover detail.  Records with no
 			 * descriptor (composites, foreign ops) keep their summary — it is
@@ -3667,12 +3672,11 @@ static void refresh_history(void) {
 	g_clear_pointer(&hist_sats, g_hash_table_destroy);
 	gtk_revealer_set_reveal_child(GTK_REVEALER(g_panel->hist_stale_revealer),
 	                              nde_history_is_stale());
-	gint64 anchor = nde_edit_at_record_id();
 	if (anchor) {
 		gchar *msg = g_strdup_printf(
-				_("Inserting before step %" G_GINT64_FORMAT ". The image shows the "
+				_("Inserting before step #%u. The image shows the "
 				  "state just before it; operations you apply now are recorded here."),
-				anchor);
+				anchor_pos);
 		gtk_label_set_text(GTK_LABEL(g_panel->hist_insert_label), msg);
 		g_free(msg);
 	}
@@ -4444,7 +4448,29 @@ static void refresh_panel(void) {
 				&& pair[1] != act->item_id && flis_layer_get_by_id(pair[1]))
 			pending_select_new_layer = TRUE;
 	}
-	if (pending_select_new_layer) {
+	guint restored = 0;
+	if (!pending_select_new_layer && prev_sel->len > 0) {
+		gtk_selection_model_unselect_all(GTK_SELECTION_MODEL(g_panel->list_sel));
+		const guint nstore = g_list_model_get_n_items(G_LIST_MODEL(g_panel->list_store));
+		for (guint i = 0; i < nstore; i++) {
+			GObject *o = g_list_model_get_item(G_LIST_MODEL(g_panel->list_store), i);
+			FlisRowItem *ri = (FlisRowItem *)o;
+			gboolean match = FALSE;
+			for (guint k = 0; k < prev_sel->len && !match; k++) {
+				gint *pair = &g_array_index(prev_sel, gint, k * 2);
+				match = (ri->kind == pair[0] && ri->item_id == pair[1]);
+			}
+			g_object_unref(o);
+			if (match) {
+				gtk_selection_model_select_item(
+						GTK_SELECTION_MODEL(g_panel->list_sel), i, FALSE);
+				restored++;
+			}
+		}
+	}
+	/* Nothing is selected when an image is shown for the first time, or when the
+	 * selected rows are gone: then it is the active layer. */
+	if (!restored) {
 		pending_select_new_layer = FALSE;
 		flis_layer_t *act = flis_active_layer();
 		if (act) {
@@ -4465,22 +4491,6 @@ static void refresh_panel(void) {
 					break;
 				}
 			}
-		}
-	} else if (prev_sel->len > 0) {
-		gtk_selection_model_unselect_all(GTK_SELECTION_MODEL(g_panel->list_sel));
-		const guint nstore = g_list_model_get_n_items(G_LIST_MODEL(g_panel->list_store));
-		for (guint i = 0; i < nstore; i++) {
-			GObject *o = g_list_model_get_item(G_LIST_MODEL(g_panel->list_store), i);
-			FlisRowItem *ri = (FlisRowItem *)o;
-			gboolean match = FALSE;
-			for (guint k = 0; k < prev_sel->len && !match; k++) {
-				gint *pair = &g_array_index(prev_sel, gint, k * 2);
-				match = (ri->kind == pair[0] && ri->item_id == pair[1]);
-			}
-			g_object_unref(o);
-			if (match)
-				gtk_selection_model_select_item(
-						GTK_SELECTION_MODEL(g_panel->list_sel), i, FALSE);
 		}
 	}
 	g_array_unref(prev_sel);
