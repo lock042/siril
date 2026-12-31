@@ -1775,3 +1775,38 @@ THERE_AND_BACK(place_after_undo_canvas_mirrored_by_a_script_file, A_ALONE WIDER 
 	A_ALONE WIDER "!flis_canvas_mirrorx; !flis_canvas_mirrory")
 #define TWO_MONO "load mono.fit; flis_promote -name=A; flis_addlayer mono2.fit -name=B; !flis_settint @1 1 0.3 0.2; !flis_settint B 0.3 1 0.2; "
 THERE_AND_BACK(place_after_undo_of_several_layers_canvas_resized_by_a_script_file, TWO_MONO "flis_layers_match; !binxy 2; " WIDER, TWO_MONO WIDER)
+
+/* An entry that can never be put back goes with a message, and the older ones can be undone; the later ones are not done again without it */
+static void lost_entry(gboolean redo, gboolean layer_gone) {
+	run(TWO "flis_active_layer @1; fmul 0.9; flis_setmask @1 mono.fit -bitpix=32; flis_setmask @1 mono2.fit -bitpix=32");
+	if (redo)
+		run("undo; undo; redo; undo");
+	struct seen was = look();
+	historic *top = (redo ? com.uniq->redo_stack : com.uniq->undo_stack)->data;
+	cr_assert(top->lmask_filename && *top->lmask_filename, "setup: the entry has no stored mask");
+	if (layer_gone)
+		top->lmask_layer_id = 999;
+	else
+		cr_assert_eq(g_unlink(top->lmask_filename), 0);
+	const guint older = undos();
+	const char *command = redo ? "redo" : "undo";
+	if (!layer_gone) {	/* it may have been for want of memory */
+		cr_expect_not(carry_out(command));
+		cr_expect(redo ? redos() == 2 : undos() == older, "it is dropped at once");
+	}
+	cr_expect_not(carry_out(command));
+	cr_expect(strstr(said->str, redo ? "no longer be done again" : "no longer be undone"), "nothing is said: %s", said->str);
+	cr_expect_eq(redos(), 0);
+	cr_expect_eq(undos(), older - !redo);
+	struct seen is = look();
+	compare(&is, &was, TRUE, "not carried out");
+	forget(&is);
+	forget(&was);
+	run("undo_all");
+	cr_expect_eq(undos(), 0);
+	expect_replay("undone");
+}
+Test(history_sequences, lost_entry_file_undo) { lost_entry(FALSE, FALSE); }
+Test(history_sequences, lost_entry_layer_undo) { lost_entry(FALSE, TRUE); }
+Test(history_sequences, lost_entry_file_redo) { lost_entry(TRUE, FALSE); }
+Test(history_sequences, lost_entry_layer_redo) { lost_entry(TRUE, TRUE); }
