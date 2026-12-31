@@ -61,6 +61,7 @@ siril-1.5.0
 * Fixed operations using FFTs becoming extremely slow after image statistics were computed, because nested parallel processing stayed enabled
 * Fixed the stopping criterion of Richardson-Lucy deconvolution stopping at different iterations in different parts of images processed in slices
 * Fixed visible seams in deconvolved images when they are processed in slices, which happens when memory is short or with the maximum slice size preference
+* Fixed deconvolution sometimes ignoring the memory limit and processing the whole image at once when memory is short, instead of in slices
 * Fixed Wiener deconvolution making images darker, by 0.2% with the default alpha and more with lower ones
 * Fixed the alpha value in the log and history of deconvolution, which was inverted and shown as 0.000 or 0.001
 * Split Bregman deconvolution now sets alpha from the noise of the image and does 3 iterations by default. Scripts using sb or seqsb can get the previous results with -alpha=3000 -iters=1
