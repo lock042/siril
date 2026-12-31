@@ -1521,12 +1521,12 @@ static void insertion_leaves_the_layers(const char *start, const char *command, 
 #define AT_MERGED(name, start, command) \
 	Test(history_sequences, name##_then_done) { insertion_leaves_the_layers(start, command, "flis_editat done"); } \
 	Test(history_sequences, name##_then_cancelled) { insertion_leaves_the_layers(start, command, "flis_editat cancel"); }
-#define PAIR "load a.fit; flis_promote -name=A; fmul 0.8; flis_addlayer b.fit -name=B; neg; flis_setopacity B 0.5; "
-#define THIRD PAIR "flis_mergedown B; flis_addlayer c.fit -name=C; flis_active_layer @1"
-AT_MERGED(insertion_into_a_merged_layer_duplicate, PAIR "flis_mergedown B", "flis_duplicate @1")
-AT_MERGED(insertion_into_a_merged_layer_duplicate_cropped, PAIR "flis_flatten; crop 2 3 20 18", "flis_duplicate @1")
-AT_MERGED(insertion_into_a_merged_layer_linked_duplicate, PAIR "flis_flatten", "flis_duplicate @1 -linked")
-AT_MERGED(insertion_into_a_merged_layer_new_layer, PAIR "flis_flatten", "flis_addlayer c.fit -name=D")
+#define MERGE_PAIR "load a.fit; flis_promote -name=A; fmul 0.8; flis_addlayer b.fit -name=B; neg; flis_setopacity B 0.5; "
+#define THIRD MERGE_PAIR "flis_mergedown B; flis_addlayer c.fit -name=C; flis_active_layer @1"
+AT_MERGED(insertion_into_a_merged_layer_duplicate, MERGE_PAIR "flis_mergedown B", "flis_duplicate @1")
+AT_MERGED(insertion_into_a_merged_layer_duplicate_cropped, MERGE_PAIR "flis_flatten; crop 2 3 20 18", "flis_duplicate @1")
+AT_MERGED(insertion_into_a_merged_layer_linked_duplicate, MERGE_PAIR "flis_flatten", "flis_duplicate @1 -linked")
+AT_MERGED(insertion_into_a_merged_layer_new_layer, MERGE_PAIR "flis_flatten", "flis_addlayer c.fit -name=D")
 AT_MERGED(insertion_into_a_merged_layer_other_layer_selected, THIRD, "flis_active_layer @2")
 AT_MERGED(control_insertion_into_a_merged_layer_nothing_done, THIRD, "flis_setopacity @1 0.4; flis_setopacity @1 1")
 AT_MERGED(control_insertion_into_a_merged_layer_selected_again, THIRD, "flis_active_layer @2; flis_active_layer @1")
