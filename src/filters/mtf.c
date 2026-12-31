@@ -501,8 +501,18 @@ static void unlinked_midtones_balance(int nb_channels, const float *median, cons
 	}
 }
 
+/* Has the channel a value that the statistics count? */
+static gboolean has_values(const fits *fit, int channel) {
+	const size_t n = (size_t)fit->rx * fit->ry;
+	for (size_t i = 0; i < n; i++)
+		if (fit->type == DATA_FLOAT ? fit->fpdata[channel][i] != 0.f && !isnan(fit->fpdata[channel][i])
+				: fit->pdata[channel][i] != 0)
+			return TRUE;
+	return FALSE;
+}
+
 /* Median and MAD of all channels from the statistics of the image, which are
- * computed if they are not known yet.  Returns non-zero on failure. */
+ * computed if they are not known yet.  Returns 0, MTF_NO_VALUES or MTF_NO_MEMORY. */
 static int medians_from_stats(fits *fit, float *median, float *mad) {
 	imstats *stat[3];
 	const int nb_channels = (int)fit->naxes[2];
@@ -518,7 +528,12 @@ static int medians_from_stats(fits *fit, float *median, float *mad) {
 		}
 		free_stats(stat[i]);
 	}
-	return retval;
+	if (!retval)
+		return 0;
+	for (int i = 0; i < nb_channels; i++)
+		if (!has_values(fit, i))
+			return MTF_NO_VALUES;
+	return MTF_NO_MEMORY;
 }
 
 static void default_mtf_params(struct mtf_params *result) {
@@ -529,9 +544,10 @@ static void default_mtf_params(struct mtf_params *result) {
 
 int find_linked_midtones_balance(fits *fit, float shadows_clipping, float target_bg, struct mtf_params *result) {
 	float median[3], mad[3];
-	if (medians_from_stats(fit, median, mad)) {
+	const int failed = medians_from_stats(fit, median, mad);
+	if (failed) {
 		default_mtf_params(result);
-		return -1;
+		return failed;
 	}
 	linked_midtones_balance((int)fit->naxes[2], median, mad, shadows_clipping, target_bg, result);
 	return 0;
@@ -611,10 +627,11 @@ void apply_unlinked_mtf_to_fits(fits *from, fits *to, struct mtf_params *params)
 
 int find_unlinked_midtones_balance(fits *fit, float shadows_clipping, float target_bg, struct mtf_params *results) {
 	float median[3], mad[3];
-	if (medians_from_stats(fit, median, mad)) {
+	const int failed = medians_from_stats(fit, median, mad);
+	if (failed) {
 		for (int i = 0; i < fit->naxes[2]; ++i)
 			default_mtf_params(&results[i]);
-		return -1;
+		return failed;
 	}
 	unlinked_midtones_balance((int)fit->naxes[2], median, mad, shadows_clipping, target_bg, results);
 	return 0;
@@ -682,23 +699,25 @@ gchar *invmtf_log_hook(gpointer p, log_hook_detail detail) {
 		data->params.shadows, data->params.midtones, data->params.highlights);
 }
 
-void mtf_calculate_automatic(struct mtf_data *data, fits *fit) {
+int mtf_calculate_automatic(struct mtf_data *data, fits *fit) {
+	int retval;
 	if (data->linked) {
-		find_linked_midtones_balance(fit, data->shadows_clipping, data->target_bg, &data->params);
+		retval = find_linked_midtones_balance(fit, data->shadows_clipping, data->target_bg, &data->params);
 		data->params.do_red = data->params.do_green = data->params.do_blue = TRUE;
 	} else {
-		find_unlinked_midtones_balance(fit, data->shadows_clipping, data->target_bg, data->uparams);
+		retval = find_unlinked_midtones_balance(fit, data->shadows_clipping, data->target_bg, data->uparams);
 		for (int c = 0; c < 3; c++)
 			data->uparams[c].do_red = data->uparams[c].do_green = data->uparams[c].do_blue = TRUE;
 	}
+	return retval == MTF_NO_MEMORY;
 }
 
 int mtf_single_image_hook(struct generic_img_args *args, fits *fit, int threads) {
 	(void)threads;
 	struct mtf_data *data = (struct mtf_data *)args->user;
 	if (!data) return 1;
-	if (data->automatic && args->nde_replay)
-		mtf_calculate_automatic(data, fit);
+	if (data->automatic && args->nde_replay && mtf_calculate_automatic(data, fit))
+		return 1;
 	if (data->linked)
 		apply_linked_mtf_to_fits(fit, fit, data->params, TRUE);
 	else

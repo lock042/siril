@@ -1347,7 +1347,13 @@ int mask_create_from_image(fits *fit, gchar *filename, int chan, uint8_t bitpix,
 			return 1;
 		}
 		// Compute the autostretch parameters
-		find_linked_midtones_balance(source, AS_DEFAULT_SHADOWS_CLIPPING, AS_DEFAULT_TARGET_BACKGROUND, &gi_data->params);
+		if (find_linked_midtones_balance(source, AS_DEFAULT_SHADOWS_CLIPPING, AS_DEFAULT_TARGET_BACKGROUND, &gi_data->params) == MTF_NO_MEMORY) {
+			free(gi_args);
+			destroy_mtf_data(gi_data);
+			clearfits(source);
+			free(source);
+			return 1;
+		}
 		gi_data->params.do_red = gi_data->params.do_green =gi_data->params.do_blue = TRUE;
 
 		gi_args->fit = source;
@@ -1602,7 +1608,12 @@ int mask_autostretch(fits *fit) {
 		return 1;
 	}
 	// Compute the autostretch parameters
-	find_linked_midtones_balance(mfit, AS_DEFAULT_SHADOWS_CLIPPING, AS_DEFAULT_TARGET_BACKGROUND, params);
+	if (find_linked_midtones_balance(mfit, AS_DEFAULT_SHADOWS_CLIPPING, AS_DEFAULT_TARGET_BACKGROUND, params) == MTF_NO_MEMORY) {
+		free(params);
+		clearfits(mfit);
+		free(mfit);
+		return 1;
+	}
 	params->do_red = params->do_green = params->do_blue = TRUE;
 
 	// Compute the autostretch
@@ -2157,7 +2168,12 @@ int mask_from_channel_hook(struct generic_mask_args *args) {
 		fits *fit = args->fit;
 		if (data->autostretch && fit) {
 			fits *ffit = calloc(1, sizeof(fits));
-			copyfits(args->fit, ffit, CP_ALLOC | CP_COPYA | CP_FORMAT, -1);
+			if (!ffit || copyfits(args->fit, ffit, CP_ALLOC | CP_COPYA | CP_FORMAT, -1)) {
+				PRINT_ALLOC_ERR;
+				clearfits(ffit);
+				free(ffit);
+				return 1;
+			}
 			struct mtf_data *gi_data = create_mtf_data();
 			if (!gi_data) {
 				PRINT_ALLOC_ERR;
@@ -2180,7 +2196,13 @@ int mask_from_channel_hook(struct generic_mask_args *args) {
 				return 1;
 			}
 			// Compute the autostretch parameters
-			find_linked_midtones_balance(ffit, AS_DEFAULT_SHADOWS_CLIPPING, AS_DEFAULT_TARGET_BACKGROUND, &gi_data->params);
+			if (find_linked_midtones_balance(ffit, AS_DEFAULT_SHADOWS_CLIPPING, AS_DEFAULT_TARGET_BACKGROUND, &gi_data->params) == MTF_NO_MEMORY) {
+				free(gi_args);
+				destroy_mtf_data(gi_data);
+				clearfits(ffit);
+				free(ffit);
+				return 1;
+			}
 			gi_data->params.do_red = gi_data->params.do_green =gi_data->params.do_blue = TRUE;
 
 			gi_args->fit = ffit;
@@ -2234,7 +2256,12 @@ int mask_from_lum_hook(struct generic_mask_args *args) {
 		fits *fit = args->fit;
 		if (data->autostretch && fit) {
 			fits *ffit = calloc(1, sizeof(fits));
-			copyfits(args->fit, ffit, CP_ALLOC | CP_COPYA | CP_FORMAT, -1);
+			if (!ffit || copyfits(args->fit, ffit, CP_ALLOC | CP_COPYA | CP_FORMAT, -1)) {
+				PRINT_ALLOC_ERR;
+				clearfits(ffit);
+				free(ffit);
+				return 1;
+			}
 			struct mtf_data *gi_data = create_mtf_data();
 			if (!gi_data) {
 				PRINT_ALLOC_ERR;
@@ -2260,7 +2287,13 @@ int mask_from_lum_hook(struct generic_mask_args *args) {
 				return 1;
 			}
 			// Compute the autostretch parameters
-			find_linked_midtones_balance(ffit, AS_DEFAULT_SHADOWS_CLIPPING, AS_DEFAULT_TARGET_BACKGROUND, &gi_data->params);
+			if (find_linked_midtones_balance(ffit, AS_DEFAULT_SHADOWS_CLIPPING, AS_DEFAULT_TARGET_BACKGROUND, &gi_data->params) == MTF_NO_MEMORY) {
+				free(gi_args);
+				destroy_mtf_data(gi_data);
+				clearfits(ffit);
+				free(ffit);
+				return 1;
+			}
 			gi_data->params.do_red = gi_data->params.do_green =gi_data->params.do_blue = TRUE;
 
 			gi_args->fit = ffit;

@@ -950,7 +950,12 @@ static GSList *generate_samples_random(fits *fit, int nb_samples, int size,
 	fits *tmp = NULL;
 	new_fit_image_with_data(&tmp, fit->rx, fit->ry, 1, DATA_FLOAT, (void*) image);
 	struct mtf_params params;
-	find_unlinked_midtones_balance_default(tmp, &params);
+	if (find_unlinked_midtones_balance_default(tmp, &params) == MTF_NO_MEMORY) {
+		if (error) *error = "out of memory";
+		clearfits(tmp);
+		free(tmp);
+		return NULL;
+	}
 	apply_unlinked_mtf_to_fits(tmp, tmp, &params);
 	tmp->fdata = NULL;
 	clearfits(tmp);

@@ -19,6 +19,9 @@ float MTFp(float x, struct mtf_params params);
 void apply_linked_pseudoinverse_mtf_to_fits(fits *from, fits *to, struct mtf_params params, gboolean multithreaded);
 void apply_unlinked_pseudoinverse_mtf_to_fits(fits *from, fits *to, struct mtf_params *params, gboolean multithreaded);
 void apply_linked_mtf_to_fits(fits *from, fits *to, struct mtf_params params, gboolean multithreaded);
+/* These return 0, or give the default parameters and return one of the following: */
+enum { MTF_NO_VALUES = -1,	/* a channel is black */
+	MTF_NO_MEMORY = -2 };	/* the parameters are not those of the image */
 int find_linked_midtones_balance(fits *fit, float shadows_clipping, float target_bg, struct mtf_params *result);
 int find_linked_midtones_balance_default(fits *fit, struct mtf_params *result); // with default args
 
@@ -70,6 +73,7 @@ struct mtf_data {
 };
 
 /* Calculate the values of an automatic stretch from @fit */
-void mtf_calculate_automatic(struct mtf_data *data, fits *fit);
+/* Not zero: there is no memory for it */
+int mtf_calculate_automatic(struct mtf_data *data, fits *fit);
 
 #endif

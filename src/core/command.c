@@ -4597,7 +4597,12 @@ int process_autostretch(int nb) {
 	data->automatic = TRUE;
 	data->shadows_clipping = shadows_clipping;
 	data->target_bg = target_bg;
-	mtf_calculate_automatic(data, gfit);
+	if (mtf_calculate_automatic(data, gfit)) {
+		siril_log_error(_("Autostretch: there is not enough memory for the statistics of the image\n"));
+		destroy_mtf_data(data);
+		free(args);
+		return CMD_ALLOC_ERROR;
+	}
 
 	args->fit = gfit;
 	args->op = &op_desc_mtf;
