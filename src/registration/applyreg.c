@@ -437,8 +437,9 @@ int apply_reg_image_hook(struct generic_seq_args *args, int out_index, int in_in
 				cvMultH(Href, Hshift, &Hshift);
 				Hshift.h02 *= -1.;
 				// we use (int)(dst_ry / scale) to find the projected area origin size unscaled
-				// we also need to recast fit->ry bec. it's a uint
-				Hshift.h12 += (double)(int)(dst_ry / scale) - (double)fit->ry;
+				// the solution is the one of the reference, whose height can differ from this image's
+				int ref_ry = (regargs->seq->is_variable) ? regargs->seq->imgparam[regargs->reference_image].ry : regargs->seq->ry;
+				Hshift.h12 += (double)(int)(dst_ry / scale) - (double)ref_ry;
 				reframe_wcs(fit->keywords.wcslib, &Hshift);
 			}
 			if (scale != 1.f) {
