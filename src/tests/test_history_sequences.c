@@ -1564,3 +1564,190 @@ Test(history_sequences, insertion_into_a_plain_image_promoted) {
 Test(history_sequences, insertion_other_layer_is_locked) {
 	insertion_refuses(NOT_MERGED "; flis_setlocked @2 on; flis_editat #arith.neg; flis_active_layer @2", "gauss 1", "locked");
 }
+
+/* ---- batch 22 ------------------------------------------------------------- */
+
+/* As look(), with the plate solution of each layer */
+static struct seen look_solved(void) {
+	struct seen s = look();
+	GString *t = g_string_new(s.text);
+	for (GSList *l = com.uniq->layers; l; l = l->next) {
+		const flis_layer_t *y = l->data;
+		const struct wcsprm *w = y->fit->keywords.wcslib;
+		g_string_append_printf(t, "solution of '%s':", y->layer_name);
+		if (w)
+			g_string_append_printf(t, " %.4f %.4f at %.3f %.3f, matrix %.7f %.7f %.7f %.7f\n", w->crval[0], w->crval[1],
+					w->crpix[0], w->crpix[1], w->cd[0], w->cd[1], w->cd[2], w->cd[3]);
+		else
+			g_string_append(t, " none\n");
+	}
+	g_free(s.text);
+	s.text = g_string_free(t, FALSE);
+	return s;
+}
+
+/* All of @lines is undone, then all is done again.  Undone, the document is the one that @undone gives (NULL: not compared): what a
+ * script file did after an undone step, without an undo entry, stays if it is still in the history.  Done again, it is what it was.
+ * Right as well: a linked duplicate is told to be separate, or a step of a script file says that earlier ones can no longer be undone */
+static void there_and_back(const char *lines, const char *undone) {
+	struct seen wanted = { 0 };
+	write_with_row_order("solved.fit", "TOP-DOWN", TRUE);
+	if (undone) {
+		run(undone);
+		wanted = look_solved();
+		DO("close");
+	}
+	gboolean forgotten = FALSE;
+	gchar **l = g_strsplit(lines, ";", -1);
+	for (int i = 0; l[i]; i++) {
+		run(l[i]);
+		forgotten |= strstr(said->str, "no longer be undone") != NULL;
+	}
+	g_strfreev(l);
+	struct seen end = look_solved();
+	cr_expect(undos() || forgotten, "nothing can be undone, and this was not said");
+	if (undos()) {
+		run("undo_all");
+		gboolean separate = strstr(said->str, "separate") != NULL;
+		if (undone && !separate && !forgotten) {
+			struct seen is = look_solved();
+			compare(&is, &wanted, TRUE, "undone");
+			forget(&is);
+		}
+		expect_replay("undone");
+		run("redo_all");
+		separate |= strstr(said->str, "separate") != NULL;
+		if (!separate) {
+			struct seen is = look_solved();
+			compare(&is, &end, TRUE, "done again");
+			forget(&is);
+		}
+		expect_replay("done again");
+	}
+	forget(&wanted);
+	forget(&end);
+}
+#define THERE_AND_BACK(name, lines, undone) Test(history_sequences, name) { there_and_back(lines, undone); }
+
+/* 1.  A linked duplicate starts from what its source is, also from its plate solution */
+#define SOLVED_MERGED "load solved.fit; flis_addlayer b.fit -name=B; flis_flatten; "
+#define COPIED "flis_duplicate @1 -linked; "
+THERE_AND_BACK(solution_of_a_linked_duplicate_of_a_merged_layer, SOLVED_MERGED "mirrory; " COPIED "!gauss 0.7", SOLVED_MERGED COPIED "!gauss 0.7")
+THERE_AND_BACK(solution_of_a_linked_duplicate_of_a_merged_layer_turned_by_a_script_file, SOLVED_MERGED "mirrory; " COPIED "!rotate 90",
+	SOLVED_MERGED COPIED "!rotate 90")
+/* the duplicate is mirrored too, and duplicated */
+THERE_AND_BACK(solution_of_a_duplicate_of_a_mirrored_linked_duplicate, SOLVED_MERGED "mirrory; " COPIED "mirrory; flis_duplicate @2 -linked; !gauss 0.7",
+	SOLVED_MERGED COPIED "flis_duplicate @2 -linked; !gauss 0.7")
+/* the script changes the solution but no pixel, so the history has no step of it */
+#define SOLVED_EVEN "load solved.fit; flis_promote -name=A; !fill 0.3; "
+THERE_AND_BACK(solution_of_a_linked_duplicate_script_mirrors_even_image, SOLVED_EVEN "py: mirrorx; " COPIED, SOLVED_EVEN COPIED)
+THERE_AND_BACK(solution_of_a_linked_duplicate_script_mirrors_even_image_earlier_step, SOLVED_EVEN "offset 1000; py: mirrorx; " COPIED,
+	SOLVED_EVEN COPIED)
+THERE_AND_BACK(control_solution_of_a_linked_duplicate_of_a_merged_layer_step_by_hand, SOLVED_MERGED "mirrory; " COPIED "gauss 0.7", SOLVED_MERGED COPIED)
+THERE_AND_BACK(control_solution_of_a_linked_duplicate_not_merged, "load solved.fit; flis_promote -name=A; mirrory; " COPIED "!gauss 0.7",
+	"load solved.fit; flis_promote -name=A; " COPIED "!gauss 0.7")
+
+/* 2.  A script file resized the layer and changed the canvas after a step.  The undo of this step gives the layer its size again, the
+ * change of the canvas stays in the history: the layer is where this puts it */
+#define A_ALONE "load a.fit; flis_promote -name=A; "
+#define WIDER "!flis_canvas_resize -w=60 -h=50 -dx=1 -dy=2; "
+THERE_AND_BACK(place_after_undo_canvas_resized_by_a_script_file, A_ALONE "fmul 0.9; !binxy 2; " WIDER, A_ALONE WIDER)
+THERE_AND_BACK(place_after_undo_canvas_turned_by_a_script_file, A_ALONE "fmul 0.9; !binxy 2; !flis_canvas_rotate 90", A_ALONE "!flis_canvas_rotate 90")
+THERE_AND_BACK(place_after_undo_of_a_script_canvas_resized_first, TWO "py: save+write; " WIDER "!binxy 2", TWO WIDER)
+THERE_AND_BACK(control_place_after_undo_canvas_resized_same_size, A_ALONE "fmul 0.9; " WIDER, A_ALONE WIDER)
+THERE_AND_BACK(control_place_after_undo_canvas_resized_by_hand, A_ALONE "fmul 0.9; !binxy 2; flis_canvas_resize -w=60 -h=50 -dx=1 -dy=2", A_ALONE)
+
+/* 3.  A layer mask is moved from A to B, then @script changes it.  Everything can still be undone, whatever becomes of the entry of the
+ * move, and the document is then what it was before each step.  Only the mask of A may be missing after the undo of the move, if this is
+ * said.  Redo gives the end again */
+static gchar *without_masks(const struct seen *s) {
+	GRegex *r = g_regex_new(" mask .*", 0, 0, NULL);
+	gchar *t = g_regex_replace_literal(r, s->text, -1, 0, "", 0, NULL);
+	g_regex_unref(r);
+	return t;
+}
+
+static void moved_mask(const char *script) {
+	static const char *steps[] = { "fmul 0.9", "flis_setmask @1 mono.fit -bitpix=32", "flis_movemask @1 B" };
+	enum { STEPS = G_N_ELEMENTS(steps), MOVE = STEPS - 1 };
+	struct seen was[STEPS];
+	struct masks masks[STEPS];
+	run(TWO "flis_active_layer @1");
+	for (int i = 0; i < STEPS; i++) {
+		was[i] = look();
+		masks[i] = masks_now();
+		run(steps[i]);
+		cr_assert_eq(undos(), i + 1, "setup: the entries");
+	}
+	run(script);
+	struct seen end = look();
+	const guint all = undos();
+	gboolean told = FALSE;
+	for (guint tries = 0; undos() && tries < all + 3; tries++) {
+		const guint n = undos();
+		g_string_truncate(said, 0);
+		const gboolean done = carry_out("undo");
+		const char *label = strstr(said->str, "Move layer mask");	/* of the entry, it says nothing */
+		const gboolean mentions = strstr(label ? label + strlen("Move layer mask") : said->str, "mask") != NULL;
+		cr_expect(done || said->len, "an undo is refused without a message");
+		if (undos() >= STEPS && undos() < n)
+			continue;	/* of @script, typed */
+		const int i = undos();
+		told |= mentions && i == MOVE;
+		cr_expect(undos() < n, "\"%s\": the undo of \"%s\" is refused and stays: the older steps cannot be undone", script, steps[MOVE]);
+		if (undos() == n)
+			break;
+		struct seen is = look();
+		struct masks m = masks_now();
+		gchar *a = without_masks(&is), *b = without_masks(&was[i]), *d = differences(a, b);
+		cr_expect_str_empty(d, "\"%s\" undone:%s", steps[i], d);
+		for (int k = 0; k < is.n; k++) {
+			cr_expect_lt(largest_difference(is.pix[k], was[i].pix[k], is.len[k]), 2e-5, "\"%s\" undone: the pixels of layer %d", steps[i], k + 1);
+			const gboolean may_miss = i == MOVE && !k && told && !m.of[k][1];
+			cr_expect(may_miss || !g_strcmp0(m.of[k][1], masks[i].of[k][1]), "\"%s\" undone: the layer mask of layer %d is %.8s instead of %.8s%s",
+					steps[i], k + 1, m.of[k][1] ? m.of[k][1] : "none", masks[i].of[k][1] ? masks[i].of[k][1] : "none", told ? "" : ", and nothing is said");
+		}
+		g_free(a); g_free(b); g_free(d);
+		forget(&is);
+		forget_masks(&m);
+		expect_replay(steps[i]);
+	}
+	cr_expect_eq(undos(), 0, "%u steps cannot be undone", undos());
+	run("redo_all");
+	struct seen is = look();
+	compare(&is, &end, TRUE, "done again");
+	forget(&is);
+	forget(&end);
+	for (int i = 0; i < STEPS; i++) {
+		forget(&was[i]);
+		forget_masks(&masks[i]);
+	}
+}
+#define MOVED_MASK(name, script) Test(history_sequences, name) { moved_mask(script); }
+MOVED_MASK(moved_layer_mask_cleared_by_a_script_file, "!flis_clearmask B")
+MOVED_MASK(moved_layer_mask_moved_back_by_a_script_file, "!flis_movemask B @1")
+MOVED_MASK(moved_layer_mask_replaced_by_a_script_file, "!flis_setmask B mono2.fit -bitpix=32")
+MOVED_MASK(control_moved_layer_mask_cleared_by_hand, "flis_clearmask B")
+MOVED_MASK(control_moved_layer_mask_other_step_of_a_script_file, "!flis_setopacity B 0.5; !flis_setopacity B 1")
+
+/* 4.  A step of a merged layer that is deleted takes its effect on the plate solution of this layer with it */
+static void solution_after(const char *lines, const char *as) {
+	write_with_row_order("solved.fit", "TOP-DOWN", TRUE);
+	run(as);
+	struct seen wanted = look_solved();
+	DO("close");
+	run(lines);
+	struct seen is = look_solved();
+	compare(&is, &wanted, TRUE, "deleted");
+	forget(&is);
+	forget(&wanted);
+}
+Test(history_sequences, solution_of_a_merged_layer_mirror_deleted) {
+	solution_after(SOLVED_MERGED "mirrory; gauss 0.7; flis_hist_delete #geometry.mirrory", SOLVED_MERGED "gauss 0.7");
+}
+Test(history_sequences, control_solution_of_a_layer_mirror_deleted) {
+	solution_after("load solved.fit; flis_promote -name=A; mirrory; gauss 0.7; flis_hist_delete #geometry.mirrory", "load solved.fit; flis_promote -name=A; gauss 0.7");
+}
+Test(history_sequences, control_solution_of_a_merged_layer_other_step_deleted) {
+	solution_after(SOLVED_MERGED "mirrory; gauss 0.7; flis_hist_delete #filters.gauss", SOLVED_MERGED "mirrory");
+}
