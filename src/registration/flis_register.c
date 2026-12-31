@@ -244,8 +244,8 @@ gboolean flis_register_check_selection(selection_type sel_req, const flis_layer_
  *
  * This mirrors compute_Hmax() in applyreg.c, which is static; @scale is
  * fixed at 1 here because flis_register_layers never sets output_scale.
- * If that function's framing arithmetic ever changes, the L1 oracle test in
- * test_flis_register_nde.c is what will catch the drift. */
+ * If the framing arithmetic of that function changes, change it here too: a
+ * replayed registration would give other pixels. */
 static void flis_reg_compute_framed_transform(const Homography *Himg,
                                               const Homography *Href,
                                               int src_rx, int src_ry,

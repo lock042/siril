@@ -143,9 +143,7 @@ flis_layer_t *flis_compose_passthrough_layer(GSList *layers,
  * layer_h-1).  Returns TRUE on success, FALSE on bad inputs.
  *
  * Pure CPU; no GTK / GdkTexture dependency — this is the byte-baking
- * core that flis_gpu_compose.c wraps in gdk_memory_texture_new().  The
- * test harness in src/tests/test_flis_gpu_compose_bake.c exercises this
- * directly with synthetic fixtures.
+ * core that flis_gpu_compose.c wraps in gdk_memory_texture_new().
  */
 gboolean flis_compose_bake_tile_bgra8(const flis_layer_t *lay,
                                        int tile_dim,

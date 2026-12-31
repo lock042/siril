@@ -54,7 +54,7 @@ static gboolean area_within(const rectangle *area, uint32_t rx, uint32_t ry) {
  * other fits, so a crop of a crop, or a paste of a crop into a third image,
  * behaves the way a caller would expect.  (It did not always: this used to
  * emit a top-down region, which round-tripped perfectly through paste and then
- * silently mirrored anything else — see fits_region_test.c.) */
+ * silently mirrored anything else.) */
 static inline size_t src_row_of(uint32_t ry, int area_y, int area_h, uint32_t y) {
 	return (size_t)ry - (size_t)area_y - (size_t)area_h + y;
 }
