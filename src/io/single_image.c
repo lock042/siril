@@ -261,6 +261,7 @@ int open_single_image_internal(const char* filename) {
 		if (!com.headless)
 			gui_iface.execute_idle_sync(end_open_single_image, NULL);
 	} else {
+		gui_iface.add_recent_file(realname);
 		free(realname);
 	}
 	gui_iface.reset_cut_gui_filedependent(NULL);

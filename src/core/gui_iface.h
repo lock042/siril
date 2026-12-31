@@ -196,6 +196,8 @@ typedef struct {
 	void     (*on_sequence_closed)(gboolean loading_next);
 	/* Called after a single image is loaded into gfit and displayed. */
 	void     (*on_image_loaded)(void);
+	/* Add an opened file (image or SER) to the recent-files list. */
+	void     (*add_recent_file)(const char *path);
 	/* Called when the current single image is closed/unloaded. */
 	void     (*on_image_closed)(void);
 	/* Called after stacking completes successfully; gfit holds the result. */

@@ -102,6 +102,7 @@ static void stub_queue_redraw_mask(gboolean remap_tints) { (void)remap_tints; }
 
 static void stub_on_sequence_opened(void) {}
 static void stub_on_image_loaded(void) {}
+static void stub_add_recent_file(const char *path) { (void)path; }
 static void stub_on_image_closed(void) {}
 static void stub_on_stack_complete(void) {}
 static void stub_update_sequences_list(const char *seqname) { (void)seqname; }
@@ -347,6 +348,7 @@ SirilGuiInterface gui_iface = {
 	.queue_redraw_mask      = stub_queue_redraw_mask,
 	.on_sequence_opened     = stub_on_sequence_opened,
 	.on_image_loaded        = stub_on_image_loaded,
+	.add_recent_file        = stub_add_recent_file,
 	.on_image_closed        = stub_on_image_closed,
 	.on_stack_complete      = stub_on_stack_complete,
 	.update_sequences_list  = stub_update_sequences_list,

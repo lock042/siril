@@ -671,42 +671,49 @@ static void impl_on_image_closed(void) {
 		free_image_data_gui(NULL);
 }
 
+/* Only FITS, TIFF and SER are added, the formats shown in the recent-files
+ * menu.  add_full() with an explicit MIME type stores the entry even when
+ * application/fits is not in the system MIME database. */
+static gboolean add_recent_file_idle(gpointer p) {
+	gchar *path = p;
+	const gchar *mime = NULL;
+	switch (get_type_from_filename(path)) {
+	case TYPEFITS: mime = "application/fits"; break;
+	case TYPETIFF: mime = "image/tiff"; break;
+	case TYPESER:  mime = "video/ser"; break;
+	default: break;
+	}
+	gchar *uri = mime ? g_filename_to_uri(path, NULL, NULL) : NULL;
+	if (uri) {
+		GtkRecentData rd = {
+			.display_name = NULL,
+			.description  = NULL,
+			.mime_type    = (gchar *) mime,
+			.app_name     = (gchar *) g_get_application_name(),
+			.app_exec     = (gchar *) "siril %u",
+			.groups       = NULL,
+			.is_private   = FALSE,
+		};
+		gtk_recent_manager_add_full(gtk_recent_manager_get_default(), uri, &rd);
+		g_free(uri);
+		populate_recent_files_menu();
+	}
+	g_free(path);
+	return FALSE;
+}
+
+static void impl_add_recent_file(const char *path) {
+	gui_function(add_recent_file_idle, g_strdup(path));
+}
+
 static void impl_on_image_loaded(void) {
 	if (g_main_context_is_owner(g_main_context_default()))
 		open_single_image_from_gfit(NULL);
 	else
 		execute_idle_and_wait_for_it(open_single_image_from_gfit, NULL);
 
-	/* Register the freshly-opened single image with GtkRecentManager and
-	 * rebuild the header recent-files menu so the new entry appears
-	 * immediately.  Only FITS and TIFF are added — other formats are not
-	 * shown in the recent-files menu.  Use add_full() with an explicit MIME
-	 * type so the entry is stored reliably even when application/fits is not
-	 * registered in the system MIME database (which is common on Linux). */
-	if (com.uniq && com.uniq->filename && *com.uniq->filename) {
-		image_type t = get_type_from_filename(com.uniq->filename);
-		const gchar *mime = NULL;
-		if (t == TYPEFITS)       mime = "application/fits";
-		else if (t == TYPETIFF)  mime = "image/tiff";
-		if (mime) {
-			gchar *uri = g_filename_to_uri(com.uniq->filename, NULL, NULL);
-			if (uri) {
-				GtkRecentData rd = {
-					.display_name = NULL,
-					.description  = NULL,
-					.mime_type    = (gchar *) mime,
-					.app_name     = (gchar *) g_get_application_name(),
-					.app_exec     = (gchar *) "siril %u",
-					.groups       = NULL,
-					.is_private   = FALSE,
-				};
-				gtk_recent_manager_add_full(
-					gtk_recent_manager_get_default(), uri, &rd);
-				g_free(uri);
-			}
-			populate_recent_files_menu();
-		}
-	}
+	if (com.uniq && com.uniq->filename && *com.uniq->filename)
+		impl_add_recent_file(com.uniq->filename);
 }
 
 /* ── Clear-log-buffer idle (moved from command.c) ────────────────────────── */
@@ -1434,9 +1441,26 @@ static void impl_clear_previews(void) {
 	dispatch_void_gui_helper(clear_previews);
 }
 
+#ifdef HAVE_LIBHEIF
+struct heif_dialog_args {
+	struct heif_context *heif;
+	uint32_t *selected_image;
+	gboolean result;
+};
+
+static gboolean heif_dialog_idle(gpointer p) {
+	struct heif_dialog_args *args = p;
+	args->result = heif_dialog(args->heif, args->selected_image);
+	return FALSE;
+}
+#endif
+
 static gboolean impl_heif_dialog(gpointer heif, uint32_t *selected_image) {
 #ifdef HAVE_LIBHEIF
-	return heif_dialog((struct heif_context *)heif, selected_image);
+	/* reachable from the threaded image open worker */
+	struct heif_dialog_args args = { (struct heif_context *)heif, selected_image, FALSE };
+	execute_idle_and_wait_for_it(heif_dialog_idle, &args);
+	return args.result;
 #else
 	(void)heif; (void)selected_image;
 	return FALSE;
@@ -1533,6 +1557,7 @@ void siril_register_gui_iface(void) {
 	gui_iface.on_sequence_closed      = impl_on_sequence_closed;
 	gui_iface.populate_seq_combo      = impl_populate_seq_combo;
 	gui_iface.on_image_loaded         = impl_on_image_loaded;
+	gui_iface.add_recent_file         = impl_add_recent_file;
 	gui_iface.on_image_closed         = impl_on_image_closed;
 	gui_iface.set_gui_cwd             = impl_set_gui_cwd;
 	gui_iface.refresh_keywords_dialog = impl_refresh_keywords_dialog;
