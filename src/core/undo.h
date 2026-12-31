@@ -180,6 +180,10 @@ void undo_tag_top_nde_record(gint64 record_id);
 void undo_tag_top_script_step(gint64 step);
 /* Whether there is an entry of this step to undo; @on_top: and it is the next one */
 gboolean undo_has_script_step(gint64 step, gboolean on_top);
+/* The pixels of @fit, whose lock is held, are going to change in this step of a script.
+ * If its entry has only the mask from before the step, it gets the pixels too.
+ * FALSE: there is no space for them. */
+gboolean undo_script_step_needs_pixels(gint64 step, fits *fit);
 /* This step is in the history now, as @record_id; 0: it left nothing there */
 void undo_couple_script_step(gint64 step, gint64 record_id);
 

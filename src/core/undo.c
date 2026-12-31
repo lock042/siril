@@ -1529,6 +1529,34 @@ gboolean undo_has_script_step(gint64 step, gboolean on_top) {
 	return h && (!on_top || h == com.uniq->undo_stack->data);
 }
 
+gboolean undo_script_step_needs_pixels(gint64 step, fits *fit) {
+	historic *h = entry_of_script_step(step);
+	if (!h || !h->pmask_only)
+		return TRUE;
+	historic *full = undo_keep_state(fit);	/* shares its file with the start of the step */
+	if (!full)
+		return FALSE;
+	/* the mask and what tells which operation it is stay as they are */
+	const historic mask = *h;
+	const int present_mask = full->mask_fd;
+	*h = *full;
+	g_free(full);
+	if (present_mask >= 0)
+		g_close(present_mask, NULL);
+	h->mask_fd = mask.mask_fd;
+	h->mask_bitpix = mask.mask_bitpix;
+	h->pmask_item_id = mask.pmask_item_id;
+	h->keywords.mask_active = mask.keywords.mask_active;
+	memcpy(h->history, mask.history, sizeof h->history);
+	h->nde_record_id = mask.nde_record_id;
+	h->nde_record_id_last = mask.nde_record_id_last;
+	h->nde_next_id = mask.nde_next_id;
+	h->nde_script_step = mask.nde_script_step;
+	h->step_cards = mask.step_cards;
+	h->cards_before = mask.cards_before;
+	return TRUE;
+}
+
 void undo_couple_script_step(gint64 step, gint64 record_id) {
 	historic *h = entry_of_script_step(step);
 	if (!h)

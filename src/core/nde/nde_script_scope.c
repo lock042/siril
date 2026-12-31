@@ -501,6 +501,15 @@ gboolean nde_script_step_is_mine(void) {
 	return nde_script_step_is_open() && nde_script_is_origin();
 }
 
+/* step_mutex held.  The step whose undo entry takes back what is done now: the open one,
+ * or the one before it if both will be one step */
+static gint64 step_to_undo(struct script *script) {
+	if (undo_has_script_step(step.number, FALSE))
+		return step.number;
+	const struct past_step *past = past_step_of(script, step.before.item_id);
+	return past && is_last_step(past, &step.before) && undo_has_script_step(past->number, TRUE) ? past->number : 0;
+}
+
 gboolean nde_script_step_store_start(const char *what) {
 	gboolean stored = TRUE;
 	g_rec_mutex_lock(&step_mutex);
@@ -524,6 +533,12 @@ gboolean nde_script_step_store_start(const char *what) {
 				g_atomic_int_set(&step_is_open, 0);
 			}
 		}
+	}
+	fit = stored && script && step.script == script && step.before.looked ? image_of(step.before.item_id) : NULL;
+	if (fit) {
+		g_rw_lock_reader_lock(&fit->rwlock);
+		stored = undo_script_step_needs_pixels(step_to_undo(script), fit);
+		g_rw_lock_reader_unlock(&fit->rwlock);
 	}
 	g_rec_mutex_unlock(&step_mutex);
 	return stored || !undo_storage_refused(what);
