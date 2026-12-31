@@ -416,3 +416,135 @@ HEADER(header_while_steps_are_inserted_on_the_upper_layer, "load mono.fit; flis_
 HEADER(header_while_steps_are_inserted_on_a_plain_image, "load rgb.fit", "neg", "done", TRUE)
 HEADER(control_header_after_an_insertion, LOWEST, "neg", "done", FALSE)
 HEADER(control_header_after_a_cancelled_insertion, LOWEST, "neg", "cancel", FALSE)
+
+/* A change of the header is no step of the history, so an insertion point must not take it back without a word: either the
+ * command is refused with a message and the header stays as it is, or the change is there after "done" and after "cancel",
+ * also in a file that is opened again */
+struct header_edit {
+	const char *line;
+	const char *there, *gone;	/* what the header has then, and what it has not any more */
+};
+static const struct header_edit key_changed = { "update_key FOCALLEN 600", "FOCALLEN= 600", "FOCALLEN= 530" },
+	key_added = { "update_key OBJECT M31", "OBJECT = 'M31", NULL },
+	own_key_added = { "update_key MYKEY 7", "MYKEY = 7", NULL },	/* one that Siril does not know */
+	key_deleted = { "update_key -delete FOCALLEN", NULL, "FOCALLEN=" },
+	solution_removed = { "addwcs", NULL, "CRVAL1 =" };
+
+static const struct { const char *name, *open, *select; } images_edited[] = {
+	{ "lowest layer", LOWEST, "flis_active_layer A" },
+	{ "upper layer", "load mono.fit; flis_promote -name=A; flis_addlayer rgb.fit -name=B", "flis_active_layer B" },
+	{ "plain image", "load rgb.fit", NULL },
+};
+
+/* with single spaces, as a number is written with or without a point, and without the time when the text was made */
+static gchar *shown_header_narrow(void) {
+	gchar *h = shown_header(), *to = h;
+	for (const gchar *from = h; *from; from++)
+		if (*from != ' ' || from[1] != ' ')
+			*to++ = *from;
+	*to = '\0';
+	char *date = strstr(h, "\nDATE "), *next = date ? strchr(date + 1, '\n') : NULL;
+	if (next)
+		memmove(date, next, strlen(next) + 1);
+	return h;
+}
+
+static void expect_edited(const struct header_edit *e, const char *image, const char *end, const char *when) {
+	gchar *h = shown_header_narrow();
+	cr_expect(!e->there || strstr(h, e->there), "%s, \"%s\" succeeded, %s, %s: the header has no \"%s\":\n%s", image, e->line, end, when, e->there, h);
+	cr_expect(!e->gone || !strstr(h, e->gone), "%s, \"%s\" succeeded, %s, %s: the header has \"%s\":\n%s", image, e->line, end, when, e->gone, h);
+	g_free(h);
+}
+
+/* @end: "done", "cancel" or NULL, without an insertion point */
+static void edit_header(const struct header_edit *e, int image, const char *end) {
+	const char *name = images_edited[image].name, *how = end ? end : "no insertion";
+	gchar **l = g_strsplit(images_edited[image].open, "; ", -1);
+	for (int i = 0; l[i]; i++)
+		DO(l[i]);
+	g_strfreev(l);
+	DO("fmul 0.9");
+	DO("offset 100");
+	gchar *before = shown_header_narrow(), *line = g_strdup_printf("flis_editat %" G_GINT64_FORMAT, step_id("arith.offset"));
+	cr_assert(!e->gone || strstr(before, e->gone), "setup: no %s in\n%s", e->gone, before);
+	cr_assert(!e->there || !strstr(before, e->there), "setup: %s in\n%s", e->there, before);
+	if (end) {
+		DO(line);
+		wait_for_edit();
+	}
+	g_free(line);
+	gchar *open = shown_header_narrow();
+	const gboolean refused = do_command(e->line) != CMD_OK;
+	if (refused) {
+		cr_expect(end, "%s, \"%s\" is refused without an insertion point: %s", name, e->line, said->str);
+		gchar *text = g_strdup(said->str), *now = shown_header_narrow();
+		gchar *rest = strchr(text, '\n');	/* the first line names the command */
+		cr_expect(rest && *g_strstrip(rest), "%s, \"%s\" is refused without a message", name, e->line);
+		cr_expect_str_eq(now, open, "%s, \"%s\" was refused, but the header has changed:\n%s", name, e->line, now);
+		g_free(text);
+		g_free(now);
+	}
+	if (end) {
+		DO("neg");
+		line = g_strdup_printf("flis_editat %s", end);
+		DO(line);
+		wait_for_edit();
+		g_free(line);
+	}
+	if (refused) {
+		gchar *now = shown_header_narrow();
+		cr_expect_str_eq(now, before, "%s, \"%s\" was refused, but after \"%s\" the header has changed:\n%s", name, e->line, how, now);
+		g_free(now);
+	} else {
+		expect_edited(e, name, how, "in the image");
+		DO(images_edited[image].select ? "save doc -flis" : "save doc");
+		DO("close");
+		DO("load doc.fit");
+		if (images_edited[image].select)
+			DO(images_edited[image].select);
+		update_fits_header(gfit);	/* a layered file has no text of the header after it was opened */
+		expect_edited(e, name, how, "saved and opened");
+	}
+	DO("close");
+	g_free(before);
+	g_free(open);
+}
+#define EDITED(name, edit) \
+	Test(history_cards, name##_at_an_insertion_point_of_the_lowest_layer, .init = setup, .fini = session_end, .timeout = 30) { \
+		edit_header(&edit, 0, "done"); edit_header(&edit, 0, "cancel"); } \
+	Test(history_cards, name##_at_an_insertion_point_of_the_upper_layer, .init = setup, .fini = session_end, .timeout = 30) { \
+		edit_header(&edit, 1, "done"); edit_header(&edit, 1, "cancel"); } \
+	Test(history_cards, name##_at_an_insertion_point_of_a_plain_image, .init = setup, .fini = session_end, .timeout = 30) { \
+		edit_header(&edit, 2, "done"); edit_header(&edit, 2, "cancel"); } \
+	Test(history_cards, control_##name##_without_an_insertion_point, .init = setup, .fini = session_end, .timeout = 30) { \
+		for (int i = 0; i < 3; i++) edit_header(&edit, i, NULL); }
+EDITED(keyword_changed, key_changed)
+EDITED(keyword_added, key_added)
+EDITED(unknown_keyword_added, own_key_added)
+EDITED(keyword_deleted, key_deleted)
+
+/* The same with the plate solution, which belongs to the header, too: "addwcs" without a file removes it */
+static void add_solution(void) {
+	static const struct { const char *key; double value; } keys[] = { { "CRVAL1", 80. }, { "CRVAL2", 41. }, { "CRPIX1", 30.5 }, { "CRPIX2", 24.5 },
+		{ "CD1_1", -3e-4 }, { "CD1_2", 1e-5 }, { "CD2_1", 1e-5 }, { "CD2_2", 3e-4 }, { "EQUINOX", 2000. } };
+	fitsfile *f;
+	int status = 0;
+	fits_open_file(&f, "rgb.fit", READWRITE, &status);
+	fits_update_key(f, TSTRING, "CTYPE1", "RA---TAN", "", &status);
+	fits_update_key(f, TSTRING, "CTYPE2", "DEC--TAN", "", &status);
+	for (guint i = 0; i < G_N_ELEMENTS(keys); i++) {
+		double v = keys[i].value;
+		fits_update_key(f, TDOUBLE, keys[i].key, &v, "", &status);
+	}
+	fits_close_file(f, &status);
+	cr_assert_eq(status, 0, "setup: the plate solution");
+}
+Test(history_cards, plate_solution_removed_at_an_insertion_point, .init = setup, .fini = session_end, .timeout = 30) {
+	add_solution();
+	edit_header(&solution_removed, 0, "done");
+	edit_header(&solution_removed, 0, "cancel");
+}
+Test(history_cards, control_plate_solution_removed_without_an_insertion_point, .init = setup, .fini = session_end, .timeout = 30) {
+	add_solution();
+	edit_header(&solution_removed, 0, NULL);
+}
