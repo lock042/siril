@@ -1342,6 +1342,12 @@ static gboolean puts_pixels_back(const historic *h, gint id) {
 	return FALSE;
 }
 
+/* Undoing @h gives the layer @id its pixels alone, and the tint that these had
+ * (the end of undo_restore()) */
+static gboolean puts_tint_back(const historic *h, gint id) {
+	return h->snap && !h->full_layer && h->flis_layer_id == id;
+}
+
 /* Whether the mask @id is one that undoing @h puts back or takes away */
 static gboolean has_mask(const historic *h, gint id) {
 	if (h->pmask_item_id == id || h->lmask_item_id == id)
@@ -1364,6 +1370,8 @@ static gboolean is_reverted(const nde_record *rec, gpointer data) {
 		return FALSE;
 	if (!r->flis && id == NDE_ITEM_PLAIN_MASK)
 		return h->snap || h->pmask_only;
+	if (!g_strcmp0(rec->op_id, "layer.set_tint") && puts_tint_back(h, id))
+		return TRUE;
 	if (family == NDE_OPC_COMPOSITING)
 		return puts_back(h, id, !g_strcmp0(rec->op_id, "layer.set_opacity") ? UNDO_OPACITY :
 		                        !g_strcmp0(rec->op_id, "layer.set_blend") ? UNDO_BLEND :
