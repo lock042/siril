@@ -697,7 +697,7 @@ static gboolean is_known(nde_trial *t, gint mask_item, const gchar *sum, const f
 	return FALSE;
 }
 
-static gboolean will_be_remade(const nde_trial *t, gint item_id);
+static gboolean mask_is_due(nde_trial *t, const flis_layer_t *lay, gboolean lmask);
 static gboolean had_mask_of_source(const nde_trial *t, const nde_record *rec, gboolean lmask);
 static layermask_t *lmask_copied(const layermask_t *from);
 static mask_t *mask_copied(const fits *fit);
@@ -720,7 +720,7 @@ static const flis_layer_t *mask_giver(nde_trial *t, gint item_id, gboolean lmask
 				(masks[0] && rec->target_item_id == masks[0]) || (masks[1] && rec->target_item_id == masks[1]))
 			return NULL;
 	}
-	return will_be_remade(t, src->item_id) ? mask_giver(t, src->item_id, lmask) : src;
+	return mask_is_due(t, src, lmask) ? mask_giver(t, src->item_id, lmask) : src;
 }
 
 /* The mask of @src for @live.  FALSE without memory */
@@ -745,6 +745,10 @@ static gboolean take_mask_of(const flis_layer_t *src, struct live_mask *live) {
 	return live->mask != NULL;
 }
 
+static gchar *unknown_mask(void) {
+	return g_strdup(_("the mask of a linked duplicate cannot be made again by the steps of the history to match this change"));
+}
+
 static gboolean prepare_live(nde_trial *t, gint host, fits *fit, gint mask_item,
                              const layermask_t *lmask, gchar **err) {
 	const guint was = t->before.log->len, is = t->after.log->len;
@@ -752,6 +756,17 @@ static gboolean prepare_live(nde_trial *t, gint host, fits *fit, gint mask_item,
 	const gchar *old_sum = mask_sum(&t->before, mask_item, was);
 	if (!other_geometry && !strcmp(old_sum, mask_sum(&t->after, mask_item, is)))
 		return TRUE;
+	struct live_mask live = { .host = host, .item_id = mask_item, .lmask = lmask != NULL };
+	/* the undo gave it back to the source: no step has to tell what it is */
+	const flis_layer_t *src = t->is_undo ? mask_giver(t, host, live.lmask) : NULL;
+	if (src && (live.lmask ? src->lmask != NULL : src->fit->mask != NULL)) {
+		if (!take_mask_of(src, &live)) {
+			*err = g_strdup(_("out of memory"));
+			return FALSE;
+		}
+		g_array_append_val(t->live, live);
+		return TRUE;
+	}
 	g_rw_lock_reader_lock(&fit->rwlock);
 	fits *mask = live_mask_image(fit, lmask);
 	g_rw_lock_reader_unlock(&fit->rwlock);
@@ -763,7 +778,6 @@ static gboolean prepare_live(nde_trial *t, gint host, fits *fit, gint mask_item,
 	mask_fits_free(mask);
 	if (*err)
 		return FALSE;
-	struct live_mask live = { .host = host, .item_id = mask_item, .lmask = lmask != NULL };
 	if (derived && is_gone(t, mask_item, is)) {
 		live.deleted = TRUE;
 	} else if (derived) {
@@ -785,17 +799,8 @@ static gboolean prepare_live(nde_trial *t, gint host, fits *fit, gint mask_item,
 	} else if (!other_geometry) {
 		return TRUE;
 	} else if (t->is_undo) {
-		/* no step tells what it is, but the undo gave it back to the source */
-		const flis_layer_t *src = mask_giver(t, host, live.lmask);
-		if (!src || !(live.lmask ? src->lmask != NULL : src->fit->mask != NULL)) {
-			*err = g_strdup(_("the mask of a linked duplicate was not made by steps of the history, "
-			                  "so it cannot be made again to match this change"));
-			return FALSE;
-		}
-		if (!take_mask_of(src, &live)) {
-			*err = g_strdup(_("out of memory"));
-			return FALSE;
-		}
+		*err = unknown_mask();
+		return FALSE;
 	}
 	g_array_append_val(t->live, live);
 	return TRUE;
@@ -1091,6 +1096,27 @@ static gboolean mask_is_due(nde_trial *t, const flis_layer_t *lay, gboolean lmas
 			(link_of(&t->after, lay->item_id, &where) && mask_changes(t, where, lay, lmask));
 }
 
+static fits *layer_fit(const flis_layer_t *lay) {
+	return lay ? lay->fit : NULL;
+}
+
+/* The steps of a mask do not have what a script did to the geometry of its layer.  A duplicate
+ * that would lose its mask for this after an undo does not follow. */
+static gboolean masks_fit(nde_trial *t, gchar **err) {
+	for (guint i = 0; t->is_undo && i < t->live->len; i++) {
+		const struct live_mask *live = &g_array_index(t->live, struct live_mask, i);
+		const fits *fit = layer_fit(flis_layer_get_by_id(live->host));
+		for (guint k = 0; k < t->copies->len; k++)
+			if (copy_at(t, k)->item_id == live->host && copy_at(t, k)->result)
+				fit = copy_at(t, k)->result->pix;
+		if (live->mask && fit && (live->rx != fit->rx || live->ry != fit->ry)) {
+			*err = unknown_mask();
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
 static gboolean prepare(nde_trial *t, gchar **err) {
 	/* what cannot be done at all first, before anything is calculated */
 	if (!t->is_undo && !find_copies(t, FALSE, err))
@@ -1130,7 +1156,7 @@ static gboolean prepare(nde_trial *t, gchar **err) {
 	}
 	for (guint i = 0; i < t->copies->len && ok; i++)
 		ok = prepare_result(t, copy_at(t, i), err);
-	return ok;
+	return ok && masks_fit(t, err);
 }
 
 gboolean nde_trial_prepare(nde_trial *t, gchar **err) {
@@ -1144,10 +1170,6 @@ gboolean nde_trial_prepare(nde_trial *t, gchar **err) {
 }
 
 /* ---- linked duplicates after undo and redo ------------------------------- */
-
-static fits *layer_fit(const flis_layer_t *lay) {
-	return lay ? lay->fit : NULL;
-}
 
 /* Did the duplicate made by @rec have the mask of its source before the undo? */
 static gboolean had_mask_of_source(const nde_trial *t, const nde_record *rec, gboolean lmask) {
