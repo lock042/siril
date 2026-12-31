@@ -1834,21 +1834,6 @@ gpointer generic_image_worker(gpointer p) {
 	gint         geom_old_x = 0, geom_old_y = 0;
 	gint         geom_new_x = 0, geom_new_y = 0;
 	layermask_t *geom_lmask = NULL;
-	if (args->geometry_changing && on_image && !args->for_preview
-	    && !args->nde_replay && is_current_image_flis()) {
-		flis_stack_reader_lock();
-		const flis_layer_t *lay = flis_layer_get_by_fit(argfit);
-		if (lay) {
-			geom_carried = TRUE;
-			geom_old_x = geom_new_x = lay->position_x;
-			geom_old_y = geom_new_y = lay->position_y;
-			geom_lmask = layermask_clone(lay->lmask);
-			args->layer_pos_x = &geom_new_x;
-			args->layer_pos_y = &geom_new_y;
-			args->layer_lmask = &geom_lmask;
-		}
-		flis_stack_reader_unlock();
-	}
 
 	/* Where the layer is standing BEFORE the hook runs — half of the pre-op
 	 * state the NDE baseline is seeded from (nde_state.h).  Captured here
@@ -2032,6 +2017,23 @@ gpointer generic_image_worker(gpointer p) {
 			                desc ? desc : _("This operation"));
 			return img_worker_refuse(args, use_swap, desc);
 		}
+	}
+
+	/* The operation is not refused any more: from here on, all ends at the_end */
+	if (args->geometry_changing && on_image && !args->for_preview
+	    && !args->nde_replay && is_current_image_flis()) {
+		flis_stack_reader_lock();
+		const flis_layer_t *lay = flis_layer_get_by_fit(argfit);
+		if (lay) {
+			geom_carried = TRUE;
+			geom_old_x = geom_new_x = lay->position_x;
+			geom_old_y = geom_new_y = lay->position_y;
+			geom_lmask = layermask_clone(lay->lmask);
+			args->layer_pos_x = &geom_new_x;
+			args->layer_pos_y = &geom_new_y;
+			args->layer_lmask = &geom_lmask;
+		}
+		flis_stack_reader_unlock();
 	}
 
 	/* The operation works on the image, not on the preview of an open dialog.
