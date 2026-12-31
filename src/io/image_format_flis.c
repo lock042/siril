@@ -3648,6 +3648,15 @@ static GPtrArray *read_nde_head_hdus(fitsfile *fptr, int nhdus) {
     return out;
 }
 
+/* The number of HDUs of a file that is being written.  cfitsio counts the last one only
+ * when it has data or was ended. */
+static int count_written_hdus(fitsfile *fptr, int *status) {
+    int n = 0;
+    fits_flush_file(fptr, status);
+    fits_get_num_hdus(fptr, &n, status);
+    return n;
+}
+
 int save_flis(const gchar *filename) {
     /* the file has the pixels that a script made until now: its step too */
     nde_script_step_close();
@@ -3895,10 +3904,8 @@ int save_flis(const gchar *filename) {
      * these fails the save: the file is written to a temporary path, so the
      * user keeps the previous document rather than getting one that has
      * silently lost its edit history. */
-    int first_hist_hdu = 0;
     status = 0;
-    fits_get_num_hdus(fptr, &first_hist_hdu, &status);
-    first_hist_hdu++;
+    const int first_hist_hdu = count_written_hdus(fptr, &status) + 1;
     if (saved_ok && nde_records) {
         if (write_flis_hist_hdu(fptr, nde_records, nde_next_id, filename)) {
             siril_log_error(_("FLIS: failed to write the NDE history table\n"));
@@ -3924,7 +3931,7 @@ int save_flis(const gchar *filename) {
         int nb_hdus = 0;
         status = 0;
         if (saved_ok) {
-            fits_get_num_hdus(fptr, &nb_hdus, &status);
+            nb_hdus = count_written_hdus(fptr, &status);
             const int nb_states = count_state_hdus(fptr, nb_hdus);
             fits_movabs_hdu(fptr, first_hist_hdu, NULL, &status);
             if (fits_modify_key_lng(fptr, "FLISHEXT", nb_states, NULL, &status)) {
