@@ -88,9 +88,14 @@ gboolean nde_trial_keeps_steps_until(gint item_id, gint64 barrier_id);
 /** The plate solution of @item_id in the running edit.  Solving is no step of the history,
  *  so what a replay gives can be older.  TRUE: the image keeps the one that it has now, or
  *  none, and once it has its new pixels, nde_trial_settle_solution() makes this one right for
- *  them.  FALSE: it takes the one of the replay, if that has one. */
-gboolean nde_trial_keeps_solution(gint item_id);
+ *  them.  FALSE: it takes the one of the replay (@replayed). */
+gboolean nde_trial_keeps_solution(gint item_id, const fits *replayed);
 void nde_trial_settle_solution(gint item_id, fits *fit);
+/** For a step that uses the solution (calibration): give @state, what a replay has of @item_id
+ *  just before the step @record_id, the present solution of the image, where the pixels are
+ *  then.  None if that is not known.  The one of the replay is left if a later step removed it, or
+ *  if the image was not solved again.  With or without a running edit. */
+void nde_trial_give_solution(gint item_id, gint64 record_id, fits *state);
 /** Does the running edit change by how much @item_id was resampled? */
 gboolean nde_trial_changes_scale(gint item_id);
 /** A registration gives the canvas the size of the lowest layer: do it again, or undo it, if

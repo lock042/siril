@@ -52,6 +52,12 @@ typedef struct {
 void nde_path_get(nde_path *p, const GPtrArray *log, guint before, gint item_id, gboolean work);
 void nde_path_clear(nde_path *p);
 
+/** The same from an image of @rx x @ry before the step number @from to the end of @log, without
+ *  calculating with pixels; it has no start. */
+void nde_path_from(nde_path *p, const GPtrArray *log, guint from, gint item_id, guint rx, guint ry);
+/** From the end of @p to where it begins.  FALSE if that is not known. */
+gboolean nde_path_back(const nde_path *p, Homography *H);
+
 /** What @item_id was made from, before the step number @before of @log: the linked
  *  duplication or the merge and its number, NULL if it is not made from another image. */
 const struct nde_record *nde_item_origin(const GPtrArray *log, guint before, gint item_id, guint *where);

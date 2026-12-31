@@ -962,7 +962,7 @@ nde_state *nde_replay_apply_records(nde_state *state, const nde_chain *chain,
 				continue;
 			}
 			double s = 1.0, o = 0.0;
-			if (!nde_joint_factor_for_item(rec, scratch, chain->item_id,
+			if (!nde_joint_factor_for_item(rec, state, chain->item_id,
 			                               &s, &o, err))
 				goto fail;
 			flis_affine_layer_pixels(scratch, s, o);
@@ -1053,8 +1053,24 @@ nde_state *nde_replay_apply_records(nde_state *state, const nde_chain *chain,
 		args->layer_pos_x = moves ? pos_x : NULL;
 		args->layer_pos_y = moves ? pos_y : NULL;
 		args->max_threads = com.max_thread;
+		/* A calibration needs the solution that the image has now, which can be newer than
+		 * this state; the state itself stays as it is. */
+		const gboolean calibrates = !strcmp(rec->op_id, "color.photometric_cc");
+		const wcs_info own_data = scratch->keywords.wcsdata;
+		struct wcsprm *own = scratch->keywords.wcslib;
+		if (calibrates) {
+			int status = 0;
+			scratch->keywords.wcslib = wcs_deepcopy(own, &status);
+			nde_trial_give_solution(chain->item_id, rec->record_id, scratch);
+			replay_current_record = rec->record_id;
+		}
 		int rc = GPOINTER_TO_INT(generic_image_worker(args));
 		free_generic_img_args(args);   /* frees user via its destructor too */
+		if (calibrates) {
+			free_wcs(scratch);
+			scratch->keywords.wcslib = own;
+			scratch->keywords.wcsdata = own_data;
+		}
 		nde_mask_pin_clear(scratch);
 		if (rc) {
 			*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s) failed to apply"),
@@ -1122,7 +1138,7 @@ void nde_commit_restore_metadata(gint item_id, fits *target, fits *old) {
 	 * donate one to its composite — then failed outright with "no WCS data or
 	 * it is not supported" and fell back to the stored calibration. */
 	/* The replayed one can also be older than the present one: the running edit knows that. */
-	const gboolean keeps_solution = nde_trial_keeps_solution(item_id);
+	const gboolean keeps_solution = nde_trial_keeps_solution(item_id, target);
 	const gboolean replay_solved = !keeps_solution && target->keywords.wcslib != NULL;
 	wcs_info replay_wcsdata      = target->keywords.wcsdata;
 	struct wcsprm *replay_wcslib = target->keywords.wcslib;

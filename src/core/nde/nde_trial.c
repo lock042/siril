@@ -45,6 +45,7 @@
 #include "core/undo.h"
 #include "algos/astrometry_solver.h"
 #include "algos/siril_wcs.h"
+#include "opencv/opencv.h"
 #include "io/image_format_fits.h"
 #include "io/image_format_flis.h"
 
@@ -98,14 +99,16 @@ struct ahead {
 
 /* What happens to the plate solution of an image when it gets its new pixels */
 enum solution_fate {
+	SOLUTION_NOT_LOOKED_AT,
 	SOLUTION_STAYS,      /* also if there is none */
 	SOLUTION_MOVES,
-	SOLUTION_REPLAYED,   /* it is the one that the history leads to */
+	SOLUTION_REPLAYED,   /* the present one says nothing about it, or the replay has the same */
 	SOLUTION_GOES,       /* where the pixels are now is not known */
 };
 
 struct solution {
 	gint       item_id;
+	struct wcsprm *now;      /* before the edit, NULL: none */
 	enum solution_fate fate;
 	Homography H;            /* SOLUTION_MOVES */
 	guint      rx, ry;       /* the new size, 0: not known */
@@ -1109,6 +1112,7 @@ static gboolean prepare_places(nde_trial *t, guint i, gchar **err) {
 }
 
 static gboolean mask_changes(nde_trial *t, guint i, const flis_layer_t *lay, gboolean lmask);
+static void find_solutions(nde_trial *t);
 static void look_at_solutions(nde_trial *t);
 
 /* Has the mask of this layer to be made again?  An undo gives the layers that the undone
@@ -1188,6 +1192,7 @@ gboolean nde_trial_prepare(nde_trial *t, gchar **err) {
 	t->holds = TRUE;
 	nde_mask_states_hold(TRUE);
 	t->preparing = TRUE;
+	find_solutions(t);
 	const gboolean ok = prepare(t, err);
 	if (ok)
 		look_at_solutions(t);
@@ -1624,36 +1629,46 @@ static void path_in(struct history *h, gint item_id, nde_path *p) {
 	see(NULL);
 }
 
-/* What has to be done with @now, the present solution of the image @item_id.  Solving is no
- * step of the history, so the replay may have an older one or none. */
-static void look_at_solution(nde_trial *t, gint item_id, const struct wcsprm *now, gboolean merged) {
-	struct solution s = { .item_id = item_id, .merged = merged };
+/* What has to be done with the present solution of an image.  Solving is no step of the history,
+ * so the replay may have an older one or none, and so may the stored states that it starts from:
+ * the image keeps what it has, wherever the steps tell how the pixels move. */
+static void look_at_solution(nde_trial *t, struct solution *s) {
 	const guint was = t->before.log->len, is = t->after.log->len;
-	if (!same_frame(t, item_id, was, is)) {
-		nde_path from, to = { 0 };
-		nde_path_get(&from, t->before.log, was, item_id, FALSE);
-		gboolean known = from.valid && from.start;
-		if (!merged && nde_path_leads_to(&from, now) && !loses_solution(t)) {
-			s.fate = SOLUTION_REPLAYED;
-		} else if (!now) {
-			s.fate = known || from.costly ? SOLUTION_STAYS : SOLUTION_REPLAYED;
-		} else {
-			/* this may have to calculate with pixels */
-			nde_path_clear(&from);
-			path_in(&t->before, item_id, &from);
-			path_in(&t->after, item_id, &to);
-			known = from.valid && from.start;
-			if (nde_path_change(&from, &to, &s.H))
-				s.fate = SOLUTION_MOVES;
-			else
-				s.fate = !known || (nde_path_leads_to(&from, now) && !loses_solution(t)) ? SOLUTION_REPLAYED : SOLUTION_GOES;
-			s.rx = to.rx;
-			s.ry = to.ry;
-		}
+	if (same_frame(t, s->item_id, was, is)) {
+		s->fate = SOLUTION_STAYS;
+		return;
+	}
+	nde_path from, to;
+	nde_path_get(&from, t->before.log, was, s->item_id, FALSE);
+	nde_path_get(&to, t->after.log, is, s->item_id, FALSE);
+	const gboolean led_to = nde_path_leads_to(&from, s->now) && !loses_solution(t);
+	const gboolean same_start = from.item_id == to.item_id && from.record_id == to.record_id;
+	if (!s->now) {
+		/* a resampling can have taken it away, or a script */
+		if (from.dropped ? to.dropped : from.costly || (from.valid && from.start && (same_start || !led_to)))
+			s->fate = SOLUTION_STAYS;
+		else
+			s->fate = SOLUTION_REPLAYED;
+	} else if (nde_path_change(&from, &to, &s->H)) {
+		s->fate = SOLUTION_MOVES;
+	} else if (led_to && to.costly && !to.dropped && !s->merged) {
+		s->fate = SOLUTION_REPLAYED;     /* it does the registration anyway */
+	} else {
+		/* this may have to calculate with pixels */
 		nde_path_clear(&from);
 		nde_path_clear(&to);
+		path_in(&t->before, s->item_id, &from);
+		path_in(&t->after, s->item_id, &to);
+		if (nde_path_change(&from, &to, &s->H))
+			s->fate = SOLUTION_MOVES;
+		else
+			s->fate = !from.valid || !from.start || (nde_path_leads_to(&from, s->now) && !loses_solution(t)) ?
+					SOLUTION_REPLAYED : SOLUTION_GOES;
 	}
-	g_array_append_val(t->solutions, s);
+	s->rx = to.rx;
+	s->ry = to.ry;
+	nde_path_clear(&from);
+	nde_path_clear(&to);
 }
 
 static struct solution *solution_of(const nde_trial *t, gint item_id) {
@@ -1663,20 +1678,34 @@ static struct solution *solution_of(const nde_trial *t, gint item_id) {
 	return NULL;
 }
 
-/* To be called before anything of the edit is stored */
-static void look_at_solutions(nde_trial *t) {
+static void solution_clear(gpointer p) {
+	fits f = { 0 };
+	f.keywords.wcslib = ((struct solution *)p)->now;
+	free_wcs(&f);
+}
+
+static void add_solution(nde_trial *t, gint item_id, const fits *image, gboolean merged) {
+	struct solution s = { .item_id = item_id, .merged = merged };
+	int status = 0;
+	s.now = wcs_deepcopy(image->keywords.wcslib, &status);
+	g_array_append_val(t->solutions, s);
+}
+
+/* The solutions that there are before anything of the edit is stored */
+static void find_solutions(nde_trial *t) {
 	if (t->solutions)
 		return;
 	t->solutions = g_array_new(FALSE, FALSE, sizeof(struct solution));
+	g_array_set_clear_func(t->solutions, solution_clear);
 	if (!is_current_image_flis()) {
 		if (gfit)
-			look_at_solution(t, NDE_ITEM_IMAGE, gfit->keywords.wcslib, FALSE);
+			add_solution(t, NDE_ITEM_IMAGE, gfit, FALSE);
 		return;
 	}
 	for (GSList *l = com.uniq ? com.uniq->layers : NULL; l; l = l->next) {
 		const flis_layer_t *lay = l->data;
 		if (lay->fit)
-			look_at_solution(t, lay->item_id, lay->fit->keywords.wcslib, FALSE);
+			add_solution(t, lay->item_id, lay->fit, FALSE);
 	}
 	for (guint i = 0; i < t->before.log->len; i++) {
 		nde_composite_state *st = nde_composite_is_op(record_at(&t->before, i)->op_id) ?
@@ -1686,12 +1715,76 @@ static void look_at_solutions(nde_trial *t) {
 			fits *header = NULL;
 			if (!flis_layer_get_by_id(item_id) && !solution_of(t, item_id) &&
 					nde_checkpoint_header_get(item_id, &header) && header) {
-				look_at_solution(t, item_id, header->keywords.wcslib, TRUE);
+				add_solution(t, item_id, header, TRUE);
 				nde_fits_free(header);
 			}
 		}
 		nde_composite_state_free(st);
 	}
+}
+
+/* To be called before anything of the edit is stored */
+static void look_at_solutions(nde_trial *t) {
+	find_solutions(t);
+	for (guint i = 0; i < t->solutions->len; i++)
+		if (g_array_index(t->solutions, struct solution, i).fate == SOLUTION_NOT_LOOKED_AT)
+			look_at_solution(t, &g_array_index(t->solutions, struct solution, i));
+}
+
+void nde_trial_give_solution(gint item_id, gint64 record_id, fits *state) {
+	struct solution *s = solution_of(current, item_id);
+	if (s && current->is_undo && !will_be_remade(current, item_id))
+		s = NULL;       /* it is as in the new history already */
+	if (s && s->fate == SOLUTION_REPLAYED)
+		return;
+	fits *header = NULL;
+	const fits *live = s ? NULL : nde_edit_target_fits(item_id);
+	if (!s && !live && (!nde_checkpoint_header_get(item_id, &header) || !header))
+		return;
+	struct wcsprm *now = s ? s->now : (live ? live : header)->keywords.wcslib;
+	GPtrArray *log = nde_history_snapshot(NULL);
+	guint pos = 0;
+	while (log && pos < log->len && ((const nde_record *)log->pdata[pos])->record_id != record_id)
+		pos++;
+	nde_path from = { 0 }, to = { 0 };
+	Homography H, back;
+	gboolean known = FALSE, dropped = FALSE, keeps = !log;
+	cvGetEye(&H);
+	if (log && (!s || s->fate == SOLUTION_STAYS || s->fate == SOLUTION_MOVES)) {
+		/* back from the end of this history */
+		nde_path_from(&to, log, pos, item_id, state->rx, state->ry);
+		dropped = to.dropped;
+		known = nde_path_back(&to, &back);
+		if (known && s && s->fate == SOLUTION_MOVES)
+			cvMultH(back, s->H, &H);
+		else if (known)
+			H = back;
+	}
+	if (log && !known) {
+		/* back to the start in the old one, which can know more, and from there to the step: what is
+		 * calculated with pixels for that depends on earlier steps only */
+		const GPtrArray *old = s ? current->before.log : log;
+		nde_path_clear(&to);
+		nde_path_get(&from, old, old->len, item_id, FALSE);
+		nde_path_get(&to, log, pos, item_id, TRUE);
+		known = nde_path_change(&from, &to, &H);
+		dropped = from.dropped && !to.dropped;
+		keeps = !known && nde_path_leads_to(&from, now);
+	}
+	if (!keeps && (now || !known || !dropped)) {
+		int status = 0;
+		free_wcs(state);
+		reset_wcsdata(state);
+		state->keywords.wcslib = known ? wcs_deepcopy(now, &status) : NULL;
+		if (state->keywords.wcslib)
+			reframe_astrometry_data(state, &H);
+	}
+	nde_path_clear(&from);
+	nde_path_clear(&to);
+	if (header)
+		nde_fits_free(header);
+	if (log)
+		g_ptr_array_unref(log);
 }
 
 /* Do it with the solution that @fit has */
@@ -1749,8 +1842,11 @@ static void settle_kept_solutions(nde_trial *t) {
 	}
 }
 
-gboolean nde_trial_keeps_solution(gint item_id) {
-	const struct solution *s = solution_of(current, item_id);
+gboolean nde_trial_keeps_solution(gint item_id, const fits *replayed) {
+	struct solution *s = solution_of(current, item_id);
+	/* the replay has none, and the present one is not right for the new pixels */
+	if (s && s->fate == SOLUTION_REPLAYED && s->now && !replayed->keywords.wcslib)
+		s->fate = SOLUTION_GOES;
 	return s && (s->fate != SOLUTION_REPLAYED || s->done);
 }
 

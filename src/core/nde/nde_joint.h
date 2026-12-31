@@ -315,7 +315,7 @@ void nde_joint_cache_renew(void);
  * The factors the joint record @rec derives for ALL its participants, in
  * recorded participant order: on success *a_out / *b_out are heap arrays of
  * n scale / offset values (caller g_free()s both).  @self_item is the chain
- * being replayed and @self_scratch its accumulated pre-record state, used
+ * being replayed and @self its accumulated pre-record state, used
  * as that participant's pixels instead of resolving its chain (exactly as
  * composite_apply treats its base).  Other participants are resolved
  * positionally to just before the record.  Results are cached per (record,
@@ -323,7 +323,7 @@ void nde_joint_cache_renew(void);
  * FALSE + heap @err when a participant cannot be rebuilt or the analysis
  * fails with no stored fallback.
  */
-gboolean nde_joint_factors(const struct nde_record *rec, fits *self_scratch,
+gboolean nde_joint_factors(const struct nde_record *rec, const nde_state *self,
                            gint self_item, double **a_out, double **b_out,
                            gchar **err);
 
@@ -338,7 +338,7 @@ guint nde_joint_analysis_runs(void);
  * replay driver.  Same contract and caching.
  */
 gboolean nde_joint_factor_for_item(const struct nde_record *rec,
-                                   fits *self_scratch, gint self_item,
+                                   const nde_state *self, gint self_item,
                                    double *scale_out, double *offset_out,
                                    gchar **err);
 

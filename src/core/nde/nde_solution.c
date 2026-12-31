@@ -193,6 +193,28 @@ void nde_path_get(nde_path *p, const GPtrArray *log, guint before, gint item_id,
 	}
 }
 
+void nde_path_from(nde_path *p, const GPtrArray *log, guint from, gint item_id, guint rx, guint ry) {
+	memset(p, 0, sizeof(*p));
+	begin(p, item_id, 0, NULL);
+	p->rx = rx;
+	p->ry = ry;
+	for (guint i = from; i < log->len; i++) {
+		const nde_record *rec = step_at(log, i);
+		if (rec->target_item_id == item_id && nde_step_moves_somehow(rec))
+			p->valid = FALSE;
+		else if (p->valid && nde_record_is_geometry_of(rec, item_id))
+			through_step(p, log, rec, item_id, FALSE);
+	}
+}
+
+gboolean nde_path_back(const nde_path *p, Homography *H) {
+	*H = p->H;
+	if (!p->valid || !(fabs(H->h00 * H->h11 - H->h01 * H->h10) > 0.))
+		return FALSE;
+	cvInvertH(H);
+	return TRUE;
+}
+
 /* The solution of @from after @H */
 static gboolean moved_header(nde_header *h, const fits *from, const Homography *H) {
 	fits f = { 0 };
@@ -223,12 +245,9 @@ gboolean nde_path_leads_to(const nde_path *p, const struct wcsprm *solution) {
 }
 
 gboolean nde_path_change(const nde_path *from, const nde_path *to, Homography *H) {
-	if (!from->valid || !to->valid || from->item_id != to->item_id || from->record_id != to->record_id)
+	Homography back;
+	if (!to->valid || from->item_id != to->item_id || from->record_id != to->record_id || !nde_path_back(from, &back))
 		return FALSE;
-	Homography back = from->H;
-	if (!(fabs(back.h00 * back.h11 - back.h01 * back.h10) > 0.))
-		return FALSE;
-	cvInvertH(&back);
 	cvMultH(to->H, back, H);
 	return TRUE;
 }

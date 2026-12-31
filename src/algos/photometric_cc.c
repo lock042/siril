@@ -1232,6 +1232,11 @@ static int photometric_cc_analyse(struct generic_img_args *img_args, fits *fit, 
 static int analyse_with_settings(struct generic_img_args *img_args, fits *fit, int threads) {
 	struct photometric_cc_data *args = (struct photometric_cc_data *)img_args->user;
 	(void)threads;
+	if (!has_wcs(fit) && nde_replay_current_record_id()) {
+		siril_log_warning(_("The photometric calibration in the edit history needs the plate solution of the image as it was at this step, "
+		                    "but the image has none now, or where the pixels were then is not known\n"));
+		return 1;
+	}
 	if (!has_wcs(fit)) {
 		siril_log_error(_("Cannot run the standalone photometric color calibration on this image because it has no WCS data or it is not supported\n"));
 		return 1;

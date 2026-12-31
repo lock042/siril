@@ -1416,16 +1416,18 @@ fail:
 
 static gboolean resolve_participants(const struct nde_record *rec,
                                      const nde_joint_participant *parts, guint n,
-                                     fits *self_scratch, gint self_item,
-                                     fits **pixels, gboolean *owned, gchar **err) {
+                                     const nde_state *self, gint self_item,
+                                     fits **pixels, gboolean *owned, nde_state *places, gchar **err) {
 	gint *ids = g_new0(gint, n);
 	gchar **names = g_new0(gchar *, n);
 	for (guint k = 0; k < n; k++) {
 		ids[k] = parts[k].item_id;
 		names[k] = parts[k].name;
+		if (self && places && ids[k] == self_item)
+			places[k] = *self;
 	}
-	gboolean ok = resolve_participants_ids(rec, ids, names, n, self_scratch,
-	                                       self_item, TRUE, pixels, owned, NULL, err);
+	gboolean ok = resolve_participants_ids(rec, ids, names, n, self ? self->pix : NULL,
+	                                       self_item, TRUE, pixels, owned, places, err);
 	g_free(ids);
 	g_free(names);
 	return ok;
@@ -1485,40 +1487,56 @@ guint nde_joint_analysis_runs(void) {
 	return analysis_runs;
 }
 
-/* A layer with the solution and the place that it will have after the running edit; its
- * parts are borrowed */
-static flis_layer_t *future_layer(const flis_layer_t *live) {
-	const nde_state *next = live && live->fit ? nde_trial_result_of(live->item_id) : NULL;
-	flis_layer_t *lay = g_new0(flis_layer_t, 1);
-	fits *fit = lay->fit = g_new0(fits, 1);
-	if (!live || !live->fit)
-		return lay;
-	const fits *solved = next && has_wcs(next->pix) ? next->pix : live->fit;
-	fit->keywords = live->fit->keywords;
-	fit->keywords.wcsdata = solved->keywords.wcsdata;
-	fit->keywords.wcslib = solved->keywords.wcslib;
-	fit->unknown_keys = live->fit->unknown_keys;
-	fit->pixelkey = live->fit->pixelkey;
-	fit->focalkey = live->fit->focalkey;
-	fit->ry = next ? next->pix->ry : live->fit->ry;
-	lay->position_x = next && next->has_pos ? next->pos_x : live->position_x;
-	lay->position_y = next && next->has_pos ? next->pos_y : live->position_y;
-	return lay;
+/* The plate solution of @fit, what the layer @item_id was before @rec, for a composite in which
+ * it is at @x, @y.  FALSE if it has none */
+static gboolean give_solution(fits *composite, const struct nde_record *rec, gint item_id, const fits *fit, gint x, gint y) {
+	flis_layer_t *live = flis_layer_get_by_id(item_id), lay = { 0 };
+	fits header = { 0 };
+	int status = 0;
+	/* the present solution, and the present values of the other keywords */
+	header.keywords = (live && live->fit ? live->fit : fit)->keywords;
+	header.keywords.wcsdata = fit->keywords.wcsdata;
+	header.keywords.wcslib = wcs_deepcopy(fit->keywords.wcslib, &status);
+	header.unknown_keys = live && live->fit ? live->fit->unknown_keys : NULL;
+	header.pixelkey = fit->pixelkey;
+	header.focalkey = fit->focalkey;
+	header.rx = header.naxes[0] = fit->rx;
+	header.ry = header.naxes[1] = fit->ry;
+	nde_trial_give_solution(item_id, rec->record_id, &header);
+	const gboolean solved = has_wcs(&header);
+	lay.fit = &header;
+	lay.position_x = x;
+	lay.position_y = y;
+	if (solved) {
+		GSList one = { .data = &lay };
+		flis_composite_take_solution(composite, &one);
+	}
+	free_wcs(&header);
+	return solved;
 }
 
-static void future_layer_free(gpointer p) {
-	g_free(((flis_layer_t *)p)->fit);
-	g_free(p);
-}
-
-static void take_solution(fits *composite, const struct nde_joint_group_calib_data *p) {
-	GSList *layers = NULL;
-	for (guint i = 0; i < p->n; i++)
-		layers = g_slist_append(layers, future_layer(flis_layer_get_by_id(p->parts[i].item_id)));
-	for (GSList *l = com.uniq->layers; l; l = l->next)
-		layers = g_slist_append(layers, future_layer(l->data));
-	flis_composite_take_solution(composite, layers);
-	g_slist_free_full(layers, future_layer_free);
+/* As flis_composite_take_solution(): that of the first participant which has one, or else of any
+ * layer.  @lays: the participants at the time of @rec */
+static void take_solution(fits *composite, const struct nde_record *rec, const flis_layer_t *lays, guint n) {
+	for (guint i = 0; i < n; i++)
+		if (give_solution(composite, rec, lays[i].item_id, lays[i].fit, lays[i].position_x, lays[i].position_y))
+			return;
+	for (GSList *l = com.uniq->layers; l; l = l->next) {
+		const flis_layer_t *live = l->data;
+		gboolean done = live->fit == NULL;
+		for (guint i = 0; i < n && !done; i++)
+			done = lays[i].item_id == live->item_id;
+		if (done)
+			continue;
+		gchar *err = NULL;
+		nde_state *then = nde_replay_resolve_before(live->item_id, rec->record_id, &err);
+		done = then && give_solution(composite, rec, live->item_id, then->pix,
+				then->has_pos ? then->pos_x : live->position_x, then->has_pos ? then->pos_y : live->position_y);
+		nde_state_free(then);
+		g_free(err);
+		if (done)
+			return;
+	}
 }
 
 /* The group composite as of the record's position: synthetic layer shells
@@ -1527,7 +1545,7 @@ static void take_solution(fits *composite, const struct nde_joint_group_calib_da
  * when the render fails or does not composite to colour. */
 static fits *render_group_composite(const struct nde_record *rec,
                                     const struct nde_joint_group_calib_data *p,
-                                    fits **pixels) {
+                                    fits **pixels, const nde_state *places) {
 	flis_layer_t *lays = g_new0(flis_layer_t, p->n);
 	GSList *list = NULL;
 	for (guint i = 0; i < p->n; i++) {
@@ -1553,6 +1571,8 @@ static fits *render_group_composite(const struct nde_record *rec,
 		lays[i].has_tint   = tinted;
 		lays[i].layer_tint = (flis_tint_t){ tint[0], tint[1], tint[2] };
 		const nde_state *next = nde_trial_result_of(p->parts[i].item_id);
+		if (places[i].has_pos)
+			next = &places[i];
 		lays[i].position_x = next && next->has_pos ? next->pos_x : live ? live->position_x : 0;
 		lays[i].position_y = next && next->has_pos ? next->pos_y : live ? live->position_y : 0;
 		lays[i].group_id   = live ? live->group_id : p->group_id;
@@ -1566,15 +1586,16 @@ static fits *render_group_composite(const struct nde_record *rec,
 	 * black, no canvas background (flis_group_render_calib_composite). */
 	fits *out = flis_render_layers_ctx(list, &ctx, TRUE, FALSE);
 	g_slist_free(list);
-	g_free(lays);
 	if (out && out->naxes[2] != 3) {
 		nde_fits_free(out);
 		out = NULL;
 	}
 	/* For the photometric pipeline, as in the live analysis */
-	if (out && com.uniq) {
-		take_solution(out, p);
-	}
+	if (out && com.uniq && p->kind != 0)
+		take_solution(out, rec, lays, p->n);
+	/* this can have replayed other records */
+	nde_replay_set_current_record(rec->record_id);
+	g_free(lays);
 	return out;
 }
 
@@ -1585,7 +1606,7 @@ static fits *render_group_composite(const struct nde_record *rec,
  * medians, so even L1 adapts to the narrowband tint edit. */
 static void group_calib_derive_KO(const struct nde_record *rec,
                                   const struct nde_joint_group_calib_data *p,
-                                  fits **pixels, double K[3], double O[3]) {
+                                  fits **pixels, const nde_state *places, double K[3], double O[3]) {
 	memcpy(K, p->diag_K, 3 * sizeof(double));
 	memcpy(O, p->diag_O, 3 * sizeof(double));
 	if (p->kind == NDE_JOINT_GROUP_DIRECT)
@@ -1598,7 +1619,7 @@ static void group_calib_derive_KO(const struct nde_record *rec,
 		return;
 	}
 	if (p->kind == 0) {
-		fits *composite = render_group_composite(rec, p, pixels);
+		fits *composite = render_group_composite(rec, p, pixels, places);
 		if (!composite) {
 			siril_log_warning(_("Group calibration replay: the composite could not be re-rendered — using the stored calibration\n"));
 			return;
@@ -1627,7 +1648,7 @@ static void group_calib_derive_KO(const struct nde_record *rec,
 				pop->deserialize(p->pcc_blob, pop->version) : NULL;
 		gboolean derived = FALSE;
 		if (pcc && !pcc->have_effective) {
-			fits *composite = render_group_composite(rec, p, pixels);
+			fits *composite = render_group_composite(rec, p, pixels, places);
 			if (composite) {
 				struct generic_img_args ia = { 0 };
 				ia.user = pcc;
@@ -1657,7 +1678,7 @@ static void group_calib_derive_KO(const struct nde_record *rec,
 }
 
 static gboolean group_factors_compute(const struct nde_record *rec,
-                                      fits *self_scratch, gint self_item,
+                                      const nde_state *self, gint self_item,
                                       guint64 generation,
                                       double **a_out, double **b_out,
                                       gchar **err) {
@@ -1671,14 +1692,15 @@ static gboolean group_factors_compute(const struct nde_record *rec,
 	guint n = p->n;
 	fits **pixels = g_new0(fits *, n);
 	gboolean *owned = g_new0(gboolean, n);
+	nde_state *places = g_new0(nde_state, n);
 	double *tints = g_new0(double, n * 3);
 	double *medians = g_new0(double, n);
 	double *a = g_new0(double, n);
 	double *b = g_new0(double, n);
 	gboolean ok = FALSE;
 
-	if (!resolve_participants(rec, p->parts, n, self_scratch, self_item,
-	                          pixels, owned, err))
+	if (!resolve_participants(rec, p->parts, n, self, self_item,
+	                          pixels, owned, places, err))
 		goto out;
 	fold_participant_tints(rec, p->parts, n, tints);
 	if (!participant_medians(rec, p->parts, n, pixels, medians, err))
@@ -1690,7 +1712,7 @@ static gboolean group_factors_compute(const struct nde_record *rec,
 	 * cleared its current-record id; the analysis below (the PCC pipeline)
 	 * reads THIS record's embedded catalogue under that id — restore it. */
 	nde_replay_set_current_record(rec->record_id);
-	group_calib_derive_KO(rec, p, pixels, K, O);
+	group_calib_derive_KO(rec, p, pixels, places, K, O);
 	gchar *why = NULL;
 	if (flis_group_distribute(tints, medians, (int)n, K, O, a, b, &why)) {
 		/* L0: the recorded per-layer factors, verbatim, with a warning —
@@ -1716,6 +1738,7 @@ out:
 	}
 	g_free(pixels);
 	g_free(owned);
+	g_free(places);
 	g_free(tints);
 	g_free(medians);
 	g_free(a);
@@ -1724,7 +1747,7 @@ out:
 	return ok;
 }
 
-gboolean nde_joint_factors(const struct nde_record *rec, fits *self_scratch,
+gboolean nde_joint_factors(const struct nde_record *rec, const nde_state *self,
                            gint self_item, double **a_out, double **b_out,
                            gchar **err) {
 	g_return_val_if_fail(rec != NULL && a_out != NULL && b_out != NULL && err != NULL, FALSE);
@@ -1734,7 +1757,7 @@ gboolean nde_joint_factors(const struct nde_record *rec, fits *self_scratch,
 		return TRUE;
 
 	if (!g_strcmp0(rec->op_id, OP_GROUP_CALIBRATION))
-		return group_factors_compute(rec, self_scratch, self_item, generation,
+		return group_factors_compute(rec, self, self_item, generation,
 		                             a_out, b_out, err);
 	if (g_strcmp0(rec->op_id, OP_LAYERS_MATCH)) {
 		*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s): not a joint operation"),
@@ -1759,8 +1782,8 @@ gboolean nde_joint_factors(const struct nde_record *rec, fits *self_scratch,
 	guint8 *infeasible = g_new0(guint8, n);
 	gboolean ok = FALSE;
 
-	if (!resolve_participants(rec, p->parts, n, self_scratch, self_item,
-	                          pixels, owned, err))
+	if (!resolve_participants(rec, p->parts, n, self, self_item,
+	                          pixels, owned, NULL, err))
 		goto out;
 	fold_participant_tints(rec, p->parts, n, tints);
 	if (!participant_medians(rec, p->parts, n, pixels, medians, err))
@@ -1803,7 +1826,7 @@ out:
 }
 
 gboolean nde_joint_factor_for_item(const struct nde_record *rec,
-                                   fits *self_scratch, gint self_item,
+                                   const nde_state *self, gint self_item,
                                    double *scale_out, double *offset_out,
                                    gchar **err) {
 	g_return_val_if_fail(scale_out != NULL && offset_out != NULL && err != NULL, FALSE);
@@ -1825,7 +1848,7 @@ gboolean nde_joint_factor_for_item(const struct nde_record *rec,
 		return FALSE;
 	}
 	double *a = NULL, *b = NULL;
-	if (!nde_joint_factors(rec, self_scratch, self_item, &a, &b, err))
+	if (!nde_joint_factors(rec, self, self_item, &a, &b, err))
 		return FALSE;
 	*scale_out = a[idx];
 	*offset_out = b[idx];
