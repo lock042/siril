@@ -111,6 +111,9 @@ typedef struct nde_stored {
 /** What a replay of @item_id starts from, if there is nothing yet: @pre. */
 gboolean nde_store_baseline_at(nde_stored *s, const nde_state *pre, gint item_id);
 gboolean nde_store_baseline(nde_stored *s, const fits *pre, gint item_id);
+/** If @item_id has a starting state, but no step: something else changed the image,
+ *  and this state is @now instead. */
+gboolean nde_store_baseline_anew(nde_stored *s, const fits *now, gint item_id);
 /** The mask @mfit (as from mask_to_fits()) that the operation goes through. */
 gboolean nde_store_mask(nde_stored *s, const fits *mfit, gint item_id, gint64 record_id);
 /** The same of the processing mask of @fit, if it is active.  @item_id: 0 for none. */

@@ -597,12 +597,13 @@ gboolean flis_composite_is_chromatic(void);
 
 /**
  * flis_convert_layers_icc:
+ * @layers: list of flis_layer_t, those of the document or copies of them
  * @old_profile: the ICC profile currently assigned to the FLIS image
  * @new_profile:  the target ICC profile
  * @intent, @flags: for lcms2
  *
- * Converts the pixel data of every FLIS layer from @old_profile to
- * @new_profile.
+ * Converts the pixel data of @layers from @old_profile to @new_profile.  FALSE:
+ * lcms2 cannot do that.
  *
  * - RGB layers (naxes[2] >= 3) are transformed directly in-place.
  * - Mono layers (naxes[2] == 1) are broadcast to three equal RGB planes,
@@ -612,8 +613,8 @@ gboolean flis_composite_is_chromatic(void);
  * After the call the base layer carries @new_profile; non-base layers retain
  * icc_profile=NULL / color_managed=FALSE per the FLIS invariant.
  */
-void flis_convert_layers_icc(cmsHPROFILE old_profile, cmsHPROFILE new_profile,
-                             cmsUInt32Number intent, cmsUInt32Number flags);
+gboolean flis_convert_layers_icc(GSList *layers, cmsHPROFILE old_profile, cmsHPROFILE new_profile,
+                                 cmsUInt32Number intent, cmsUInt32Number flags);
 
 /**
  * flis_update_layer_offset_after_crop:

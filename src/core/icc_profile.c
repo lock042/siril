@@ -2602,11 +2602,12 @@ int icc_convert_flis_layer_hook(struct generic_layer_args *largs) {
 		g_free(prof_desc);
 		return 1;
 	}
-	undo_prepared_set_icc(undo, cur, TRUE);	/* undone together with the pixels */
-
 	note_bpc(args);
+	/* undone together with the pixels */
+	undo_prepared_set_conversion(undo, cur, args->intent, conversion_flags(args));
+
 	cmsHPROFILE old = copyICCProfile(cur);
-	flis_convert_layers_icc(old, args->profile, args->intent, conversion_flags(args));
+	flis_convert_layers_icc(com.uniq->layers, old, args->profile, args->intent, conversion_flags(args));
 	cmsCloseProfile(old);
 
 	/* Land the new document profile.  No current_image_color_manage()

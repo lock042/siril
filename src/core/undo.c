@@ -40,6 +40,7 @@
 #include "core/icc_profile.h"
 #include "core/masks.h"
 #include "core/nde/nde_checkpoint.h"
+#include "core/nde/nde_duplicate.h"
 #include "core/nde/nde_history.h"
 #include "core/nde/nde_op_class.h"
 #include "core/nde/nde_replay.h"
@@ -779,6 +780,14 @@ void undo_prepared_set_icc(historic *h, cmsHPROFILE profile, gboolean managed) {
 		historic_record_icc(h, profile, managed);
 }
 
+void undo_prepared_set_conversion(historic *h, cmsHPROFILE profile, cmsUInt32Number intent, cmsUInt32Number flags) {
+	if (!h)
+		return;
+	historic_record_icc(h, profile, TRUE);
+	h->converts = TRUE;
+	h->icc_intent = intent;
+	h->icc_flags = flags;
+}
 
 int undo_prepare_state(fits *fit, gint flis_layer_id, const char *label,
                        historic **out) {
@@ -966,6 +975,114 @@ static int undo_restore_masks(fits *fit, historic *hist, flis_layer_t *lmask_lay
 	return 0;
 }
 
+/* The layers that were made after the conversion of the profile that @h belongs to,
+ * and so are not in it */
+static GSList *layers_after_conversion(const historic *h) {
+	GSList *later = NULL;
+	for (GSList *l = h->converts ? com.uniq->layers : NULL; l; l = l->next) {
+		const flis_layer_t *lay = l->data;
+		gboolean has = !lay->fit;
+		for (guint i = 0; i < h->n_multi_entries && !has; i++)
+			has = h->multi_entries[i].flis_layer_id == lay->item_id;
+		if (!has)
+			later = g_slist_prepend(later, l->data);
+	}
+	return later;
+}
+
+/* Do steps of the history, other than its duplication, depend on the pixels of @item_id? */
+static gboolean has_dependent_steps(gint item_id) {
+	gboolean found = nde_item_has_pixel_history(item_id);
+	GPtrArray *live = nde_history_snapshot(NULL);
+	for (guint i = 0; live && i < live->len && !found; i++) {
+		const nde_record *rec = g_ptr_array_index(live, i);
+		found = !nde_duplicate_source(rec) && nde_record_input_by_item(rec, item_id);
+	}
+	if (live)
+		g_ptr_array_unref(live);
+	return found;
+}
+
+/* Those layers are converted, too, or the document does not look as it did */
+static gboolean can_convert_later_layers(const historic *h) {
+	GSList *later = layers_after_conversion(h);
+	gboolean possible = TRUE;
+	for (GSList *l = later; l && possible; l = l->next) {
+		const flis_layer_t *lay = l->data;
+		const char *name = lay->layer_name ? lay->layer_name : "?";
+		if (lay->locked)
+			siril_log_error(_("%s: layer '%s' was made after it and has to be converted with the others, but it is locked\n"),
+			                h->history, name);
+		else if (has_dependent_steps(lay->item_id))
+			siril_log_error(_("%s: layer '%s' was made after it and has been changed or used by steps that cannot be undone, "
+			                  "so the conversion cannot be undone either\n"), h->history, name);
+		else
+			continue;
+		possible = FALSE;
+	}
+	g_slist_free(later);
+	return possible;
+}
+
+static void free_converted(gpointer p) {
+	flis_layer_t *copy = p;
+	if (copy->fit) {
+		clearfits(copy->fit);
+		free(copy->fit);
+	}
+	g_free(copy);
+}
+
+/* What these layers are in the profile of @h.  FALSE: there is no memory for it */
+static gboolean convert_later_layers(const historic *h, GSList **converted) {
+	GSList *later = layers_after_conversion(h);
+	gboolean ok = TRUE;
+	for (GSList *l = later; l && ok; l = l->next) {
+		const flis_layer_t *lay = l->data;
+		flis_layer_t *copy = g_new0(flis_layer_t, 1);
+		*converted = g_slist_prepend(*converted, copy);
+		copy->item_id = lay->item_id;
+		copy->has_tint = lay->has_tint;
+		copy->layer_tint = lay->layer_tint;
+		copy->fit = calloc(1, sizeof(fits));
+		ok = copy->fit && !copyfits(lay->fit, copy->fit, CP_ALLOC | CP_COPYA | CP_FORMAT, -1);
+	}
+	g_slist_free(later);
+	return ok && (!*converted || flis_convert_layers_icc(*converted, current_icc_profile(), h->icc_profile,
+	                                                     h->icc_intent, h->icc_flags));
+}
+
+static void put_converted(const flis_layer_t *copy) {
+	flis_layer_t *lay = flis_layer_get_by_id(copy->item_id);
+	const size_t n = (size_t)lay->fit->rx * lay->fit->ry * lay->fit->naxes[2];
+	if (lay->fit->type == DATA_FLOAT)
+		memcpy(lay->fit->fdata, copy->fit->fdata, n * sizeof(float));
+	else
+		memcpy(lay->fit->data, copy->fit->data, n * sizeof(WORD));
+	lay->layer_tint = copy->layer_tint;
+	full_stats_invalidation_from_fit(lay->fit);
+}
+
+/* After the undo or redo of a conversion, which makes the history @after (taken):
+ * the starting states of the layers without a step are converted, too */
+static gboolean convert_starts(GPtrArray *after) {
+	nde_stored stored = { 0 };
+	gboolean ok = TRUE;
+	nde_history_overlay(after);
+	for (GSList *l = com.uniq->layers; l && ok; l = l->next) {
+		const flis_layer_t *lay = l->data;
+		ok = !lay->fit || nde_store_baseline_anew(&stored, lay->fit, lay->item_id);
+	}
+	nde_history_overlay(NULL);
+	if (after)
+		g_ptr_array_unref(after);
+	if (ok)
+		nde_stored_done(&stored);
+	else
+		nde_stored_withdraw(&stored);
+	return ok;
+}
+
 /* Dispatch a historic entry to the right restore path based on its
  * flavour flags.  All FLIS entries route through here; plain-FITS entries
  * fall through to undo_restore_plain. */
@@ -988,6 +1105,11 @@ static int undo_restore(fits *fit, historic *hist) {
 				siril_log_error(_("Undo: failed to restore layer (id %d)\n"),
 				                e->flis_layer_id);
 		}
+		GSList *converted = NULL;
+		ok = ok && convert_later_layers(hist, &converted);
+		for (GSList *l = converted; l && ok; l = l->next)
+			put_converted(l->data);
+		g_slist_free_full(converted, free_converted);
 		for (guint k = 0; k < n; k++) {
 			const historic_layer_entry_t *e = &hist->multi_entries[k];
 			flis_layer_t *lay = flis_layer_get_by_id(e->flis_layer_id);
@@ -1293,16 +1415,20 @@ static void starts_follow(const historic *h, GArray *before) {
 	g_array_unref(before);
 }
 
+/* The history as an undo to @to will make it */
+static GPtrArray *history_as_undone(const historic *to, const historic *from, gboolean resized) {
+	struct reverted r = { .to = to, .from = from, .flis = is_current_image_flis(), .resized = resized };
+	return nde_history_as_taken_back(to->nde_record_id, to->nde_record_id_last, to->nde_next_id, is_reverted, &r);
+}
+
 /* Before an undo to @to: the linked duplicates that change with it, NULL if there
  * are none.  FALSE if one of them cannot. */
 static gboolean followers_of_undo(const historic *to, const historic *from, gboolean resized, nde_trial **out) {
 	*out = NULL;
 	if (!is_current_image_flis() || !nde_history_has_links())
 		return TRUE;
-	struct reverted r = { .to = to, .from = from, .flis = TRUE, .resized = resized };
 	gchar *err = NULL;
-	*out = nde_trial_of_undo(nde_history_as_taken_back(to->nde_record_id, to->nde_record_id_last,
-	                                                   to->nde_next_id, is_reverted, &r), &err);
+	*out = nde_trial_of_undo(history_as_undone(to, from, resized), &err);
 	if (err)
 		siril_log_error(_("Undo: %s\n"), err);
 	g_free(err);
@@ -1329,16 +1455,23 @@ static void inherit_operation(historic *cp, const historic *top) {
 	cp->nde_script_step = top->nde_script_step;
 	cp->cards_before = top->cards_before;
 	cp->changes = top->changes;
+	cp->converts = top->converts;
+	cp->icc_intent = top->icc_intent;
+	cp->icc_flags = top->icc_flags;
 }
 
-/* Put back @top.  FALSE: that was not possible, and nothing has changed */
-static gboolean restore_or_nothing(historic *top, historic *cp) {
+/* Put back @top, for an undo or a redo.  FALSE: that was not possible, and nothing has changed */
+static gboolean restore_or_nothing(historic *top, historic *cp, int dir) {
 	const int failed = undo_restore(gfit, top);
-	if (failed == NDE_SNAP_HALF_READ)
+	const gboolean stored = failed || !top->converts || convert_starts(dir == UNDO ? history_as_undone(top, cp, FALSE)
+	                                                                  : nde_history_as_put_back(top->nde_taken));
+	if (failed == NDE_SNAP_HALF_READ || !stored)
 		undo_restore(gfit, cp);
 	if (failed)
 		siril_log_error(_("The saved state could not be restored\n"));
-	return !failed;
+	else if (!stored)
+		undo_storage_refused(dir == UNDO ? _("Undo") : _("Redo"));
+	return !failed && stored;
 }
 
 /* The undo is not carried out: @cp, just pushed, goes again */
@@ -1597,7 +1730,7 @@ int undo_display_data(int dir) {
 			siril_log_message(_("Undo: %s\n"), top->history);
 
 			GArray *places = places_of_layers();
-			if (!restore_or_nothing(top, cp)) {
+			if (!restore_or_nothing(top, cp, UNDO)) {
 				g_array_unref(places);
 				if (followers)
 					nde_trial_free(followers);
@@ -1722,7 +1855,7 @@ int undo_display_data(int dir) {
 			siril_log_message(_("Redo: %s\n"), top->history);
 
 			GArray *places = places_of_layers();
-			if (!restore_or_nothing(top, cp)) {
+			if (!restore_or_nothing(top, cp, REDO)) {
 				g_array_unref(places);
 				if (followers)
 					nde_trial_free(followers);
@@ -1892,12 +2025,13 @@ static void flis_push_historic(historic *h) {
 static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *top) {
 	/* Compound multi-layer: snapshot every layer the entry addresses. */
 	if (top->n_multi_entries > 0 && top->multi_entries) {
-		if (!is_current_image_flis()) return 1;
+		if (!is_current_image_flis() || !can_convert_later_layers(top)) return 1;
+		GSList *later = layers_after_conversion(top);
 		historic *h = flis_alloc_historic(top->history);
 		h->flis_canvas_w   = com.uniq ? com.uniq->canvas_w : 0;
 		h->flis_canvas_h   = com.uniq ? com.uniq->canvas_h : 0;
-		h->multi_entries   = g_new0(historic_layer_entry_t, top->n_multi_entries);
-		h->n_multi_entries = top->n_multi_entries;	/* full span for undo_free_item */
+		h->n_multi_entries = top->n_multi_entries + g_slist_length(later);	/* full span for undo_free_item */
+		h->multi_entries   = g_new0(historic_layer_entry_t, h->n_multi_entries);
 		guint idx = 0;
 		for (guint k = 0; k < top->n_multi_entries; k++) {
 			const historic_layer_entry_t *e = &top->multi_entries[k];
@@ -1913,11 +2047,19 @@ static int undo_push_counterpart_to(GList **stack, fits *fit, const historic *to
 				ne->position_x = lay->position_x;
 				ne->position_y = lay->position_y;
 			} else if (build_layer_entry(lay, ne)) {
+				g_slist_free(later);
 				undo_free_item(h);
 				return NOT_STORED;
 			}
 			idx++;
 		}
+		for (GSList *l = later; l; l = l->next)
+			if (build_layer_entry(l->data, &h->multi_entries[idx++])) {
+				g_slist_free(later);
+				undo_free_item(h);
+				return NOT_STORED;
+			}
+		g_slist_free(later);
 		h->n_multi_entries = idx;
 		if (top->icc_recorded)
 			historic_record_icc(h, current_icc_profile(), current_image_color_managed());

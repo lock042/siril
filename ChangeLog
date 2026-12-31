@@ -91,6 +91,7 @@ siril-1.5.0
 * Fixed undo of a property of a layer reverting its other properties and its position too if they were changed since
 * Fixed the undo list showing names of commands for the changes of layer properties
 * Fixed undo of a script that resizes a layer not bringing back its layer mask
+* Fixed wrong colours of layers that were added or duplicated after a conversion of the colour profile when the conversion is undone: they are converted back with the others
 * Fixed the result of an operation being discarded when another layer is selected while it runs: it is applied to the layer on which it was started
 * Fixed undo and redo from the mouse and from Python scripts being carried out while an operation runs. SirilInterface.undo() and .redo() now return when it is done, and raise an exception if it is refused
 * Fixed a colour profile that is assigned, removed or converted while the asinh, histogram, GHT or curves tool is open being lost on Cancel, and undo while one of them is open leaving its temporary profile in the redo step

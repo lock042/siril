@@ -319,10 +319,16 @@ static void add_step(struct history *h, GString *s, guint i) {
 	g_free(parts);
 }
 
+/* A conversion of the colour profile: it changed the pixels of all layers */
+static gboolean changes_all_layers(const nde_record *rec) {
+	return rec->scope == NDE_SCOPE_DOCUMENT && !g_strcmp0(rec->op_id, op_desc_icc_convert.id);
+}
+
 /* The pixels of an image before the step number @before */
 static const gchar *image_sum(struct history *h, gint item_id, guint before) {
 	const gboolean is_flis = is_current_image_flis();
-	while (before > 0 && !nde_record_is_pixel_step_of(record_at(h, before - 1), item_id, is_flis))
+	while (before > 0 && !nde_record_is_pixel_step_of(record_at(h, before - 1), item_id, is_flis)
+			&& !changes_all_layers(record_at(h, before - 1)))
 		before--;
 	gchar *key;
 	const gchar *sum = lookup(h, 'i', item_id, before, &key);
@@ -336,6 +342,10 @@ static const gchar *image_sum(struct history *h, gint item_id, guint before) {
 		g_string_append_printf(s, "copy of %s\n", image_sum(h, nde_duplicate_source(link)->item_id, where));
 	for (guint i = 0; i < before; i++) {
 		const nde_record *rec = record_at(h, i);
+		if (changes_all_layers(rec)) {
+			g_string_append_printf(s, "converted %" G_GINT64_FORMAT "\n", rec->record_id);
+			continue;
+		}
 		if (!nde_record_is_pixel_step_of(rec, item_id, is_flis))
 			continue;
 		if (rec->tier == NDE_TIER_B) {

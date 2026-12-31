@@ -116,6 +116,9 @@ void undo_prepared_set_label(historic *h, const char *label);
 /* undo_set_top_icc() for an entry not pushed yet: the colour profile the
  * document has before the operation.  @profile is copied; NULL means none. */
 void undo_prepared_set_icc(historic *h, cmsHPROFILE profile, gboolean managed);
+/* The operation converts all the layers from @profile to another one.  The undo does
+ * it with those that were made later. @intent, @flags: for lcms2 */
+void undo_prepared_set_conversion(historic *h, cmsHPROFILE profile, cmsUInt32Number intent, cmsUInt32Number flags);
 void undo_prepared_set_changes(historic *h, guint changes);
 /* What of @before is different in @now: undo_change flags */
 guint undo_props_changed(const flis_layer_props_t *before, const flis_layer_t *now);

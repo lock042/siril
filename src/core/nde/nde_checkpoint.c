@@ -282,8 +282,9 @@ static gboolean baseline_is_outdated(const nde_state *pre, gint item_id) {
 }
 
 /* @old: gets an outdated baseline that was replaced, for a baseline_withdraw().
- * NULL: an outdated one is not replaced, @pre may have less than the image had. */
-static int baseline_store(const nde_state *pre, gint item_id, nde_snap **old) {
+ * NULL: an outdated one is not replaced, @pre may have less than the image had.
+ * @anew: it is known to be outdated. */
+static int baseline_store(const nde_state *pre, gint item_id, nde_snap **old, gboolean anew) {
 	if (!pre || !pre->pix || !nde_history_is_kept())
 		return BASELINE_NOT_NEEDED;
 	/* Fast path: bail without any copy if a baseline already exists, or if
@@ -307,7 +308,7 @@ static int baseline_store(const nde_state *pre, gint item_id, nde_snap **old) {
 	 * Pixel history, not any record: a layer whose only records are
 	 * compositing state still shows its original pixels.  No lock is held
 	 * here, and the predicate takes only the history leaf. */
-	if (nde_item_has_pixel_history(item_id) || (have && !baseline_is_outdated(pre, item_id)))
+	if (nde_item_has_pixel_history(item_id) || (have && !anew && !baseline_is_outdated(pre, item_id)))
 		return BASELINE_NOT_NEEDED;
 
 	/* Prepare the (expensive) snapshot OUTSIDE the lock.  The undo entry of
@@ -342,7 +343,7 @@ static int baseline_store(const nde_state *pre, gint item_id, nde_snap **old) {
 }
 
 void nde_checkpoint_baseline_ensure_at(const nde_state *pre, gint item_id) {
-	if (baseline_store(pre, item_id, NULL) == BASELINE_FAILED)
+	if (baseline_store(pre, item_id, NULL, FALSE) == BASELINE_FAILED)
 		baseline_failed(item_id);
 }
 
@@ -365,15 +366,24 @@ static void baseline_withdraw(struct new_baseline *b) {
 	nde_snap_unref(s);
 }
 
-gboolean nde_store_baseline_at(nde_stored *s, const nde_state *pre, gint item_id) {
+static gboolean store_baseline(nde_stored *s, const nde_state *pre, gint item_id, gboolean anew) {
 	struct new_baseline b = { .item_id = item_id };
-	const int r = baseline_store(pre, item_id, &b.old);
+	const int r = baseline_store(pre, item_id, &b.old, anew);
 	if (r == BASELINE_NEW) {
 		if (!s->baselines)
 			s->baselines = g_array_new(FALSE, FALSE, sizeof b);
 		g_array_append_val(s->baselines, b);
 	}
 	return r != BASELINE_FAILED;
+}
+
+gboolean nde_store_baseline_at(nde_stored *s, const nde_state *pre, gint item_id) {
+	return store_baseline(s, pre, item_id, FALSE);
+}
+
+gboolean nde_store_baseline_anew(nde_stored *s, const fits *now, gint item_id) {
+	nde_state st = state_here(now, item_id);
+	return !nde_checkpoint_baseline_exists(item_id) || store_baseline(s, &st, item_id, TRUE);
 }
 
 gboolean nde_store_baseline(nde_stored *s, const fits *pre, gint item_id) {

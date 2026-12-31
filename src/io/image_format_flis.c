@@ -4806,10 +4806,9 @@ static void collapse_rgb_to_mono_word(WORD *r, WORD *g, WORD *b,
         out[i] = (WORD)(0.2126f * r[i] + 0.7152f * g[i] + 0.0722f * b[i] + 0.5f);
 }
 
-void flis_convert_layers_icc(cmsHPROFILE old_profile, cmsHPROFILE new_profile,
-                             cmsUInt32Number intent, cmsUInt32Number flags) {
-    if (!is_current_image_flis() || !com.uniq || !com.uniq->layers) return;
-    if (!old_profile || !new_profile) return;
+gboolean flis_convert_layers_icc(GSList *layers, cmsHPROFILE old_profile, cmsHPROFILE new_profile,
+                                 cmsUInt32Number intent, cmsUInt32Number flags) {
+    if (!old_profile || !new_profile) return FALSE;
 
     gboolean threaded = !processing_is_job_active();
 
@@ -4835,7 +4834,7 @@ void flis_convert_layers_icc(cmsHPROFILE old_profile, cmsHPROFILE new_profile,
         old_profile, TYPE_RGB_FLT, new_profile, TYPE_RGB_FLT,
         intent, flags);
 
-    for (GSList *l = com.uniq->layers; l; l = l->next) {
+    for (GSList *l = layers; l; l = l->next) {
         flis_layer_t *lay = (flis_layer_t *)l->data;
         if (!lay || !lay->fit) continue;
         fits *fit = lay->fit;
@@ -4909,6 +4908,7 @@ void flis_convert_layers_icc(cmsHPROFILE old_profile, cmsHPROFILE new_profile,
         }
     }
 
+    const gboolean possible = xform_float && xform_word && xform_tint;
     if (xform_float) cmsDeleteTransform(xform_float);
     if (xform_word)  cmsDeleteTransform(xform_word);
     if (xform_tint)  cmsDeleteTransform(xform_tint);
@@ -4916,6 +4916,7 @@ void flis_convert_layers_icc(cmsHPROFILE old_profile, cmsHPROFILE new_profile,
     /* Profile bookkeeping is now on com.uniq, not per-layer.  The caller
      * (icc_convert_to_hook) calls siril_colorspace_transform after this
      * which lands the new profile via current_image_set_icc_profile. */
+    return possible;
 }
 
 /* flis_update_layer_offset_after_crop:

@@ -1001,6 +1001,8 @@ struct historic_struct {
 	gboolean icc_recorded;     /* icc_profile / icc_was_managed hold the document's
 	                              state (a NULL profile then means "it had none").
 	                              FALSE: the entry says nothing about the profile. */
+	gboolean converts;         /* of a conversion of all the layers to another profile: */
+	cmsUInt32Number icc_intent, icc_flags;	/* for lcms2 */
 
 	/* ---- Canvas dimensions (compound FLIS entries) -------------------- */
 	/* Captured by the multi-layer save paths; canvas ops (resize / fit /
