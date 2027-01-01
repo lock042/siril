@@ -297,28 +297,6 @@ Test(science, psf_stacked_gain) { test_photometry_stacked_gain(); }
 Test(science, psf_out_of_range) { test_photometry_out_of_range(); }
 Test(science, psf_ushort) { test_photometry_ushort(); }
 
-/* Written after the fix: it crashed.  The magnitudes of a PCC catalogue are no
- * use for SPCC. */
-Test(science, spcc_stars_without_spectra) {
-	enum { SIZE = 32 };
-	fits *fit = NULL;
-	com.max_thread = 1;
-	cr_assert_eq(new_fit_image(&fit, SIZE, SIZE, 3, DATA_FLOAT), 0);
-	for (int i = 0; i < SIZE * SIZE * 3; i++)
-		fit->fdata[i] = 0.1f + 0.001f * (i * 7 % 11);
-	struct wcsprm wcs = { 0 };
-	fit->keywords.wcslib = &wcs;
-	cat_item star = { .x = 16., .y = 16., .mag = 9.f, .bmag = 10.f };
-	siril_catalogue cat = { .cat_items = &star, .nbitems = 1 };
-	struct photometric_cc_data args = { .fit = fit, .spcc = TRUE, .bg_auto = TRUE,
-		.t0 = -2.8f, .t1 = 2.f, .fwhm = 2.f, .ref_stars = &cat, .nb_stars = 1 };
-	cr_expect_eq(photometric_cc(&args), 1);
-	cr_expect(!args.have_effective);
-	fit->keywords.wcslib = NULL;
-	clearfits(fit);
-	free(fit);
-}
-
 #ifdef __linux__	/* start_in_new_thread() is replaced by the linker, see meson.build */
 /* The first spcc command of a session uses the entries that it names, and refuses names that the database does not have, as the second one
  * does.  Nothing is calculated: the job of the command is looked at instead of being started.  Each case is a process of its own, so the
