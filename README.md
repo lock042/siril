@@ -34,7 +34,7 @@ For compilation, these tools are needed in addition to the base development pack
 - **cmake**
 
 Then, mandatory build dependencies:
-- **glib-2.0** (>= 2.56.0) Glib Convenience Library
+- **glib-2.0** (>= 2.66.0) Glib Convenience Library
 - **lcms2** for color space management
 - **cfitsio** for FITS image read and write
 - **wcslib** (>=7.12) to handle astrometric data
