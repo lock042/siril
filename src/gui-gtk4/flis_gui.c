@@ -6205,8 +6205,8 @@ static void on_ctx_merge_down(GSimpleAction *a, GVariant *v, gpointer u) {
 			return;
 		}
 		gchar *msg = g_strdup_printf(_(
-		    "Merge all %u layers in group '%s' into the bottom-most "
-		    "member and remove the group?\n\n"
+		    "Merge all %u layers in group '%s' into one layer, which "
+		    "takes the place of the group?\n\n"
 		    "Undo for the merged layers is purged.%s"),
 		    s.n_members, s.name ? s.name : "?",
 		    merge_warning(flis_group_merge_changes_picture(grp)));

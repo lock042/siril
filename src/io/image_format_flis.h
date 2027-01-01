@@ -1462,7 +1462,8 @@ gboolean flis_group_merge_changes_picture(flis_group_t *group);
 
 /**
  * Merge all the layers of @group into the lowest one and remove the group.
- * The layer takes over the opacity and blend mode of the group.  Refused, with
+ * The layer takes over the name, opacity and blend mode of the group; if that is
+ * Pass Through, the lowest layer keeps its own mode.  Refused, with
  * nothing done, when a member is locked or hidden or the members are not next
  * to each other.  Returns 0 on success.
  */

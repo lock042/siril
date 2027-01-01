@@ -7400,6 +7400,18 @@ static gboolean group_holds_only(const flis_group_t *grp, const flis_layer_t *a,
     return TRUE;
 }
 
+/* TRUE when @lay is the lowest visible layer of a group that is composited on its
+ * own: there is nothing below it then, so its blend mode has no effect. */
+static gboolean lowest_of_own_composite(const flis_layer_t *lay, const flis_group_t *grp) {
+    if (!grp || grp->blend_mode == FLIS_BLEND_PASS_THROUGH) return FALSE;
+    for (GSList *l = com.uniq->layers; l && l->data != lay; l = l->next) {
+        const flis_layer_t *other = (const flis_layer_t *)l->data;
+        if (other->visible && other->group_id == grp->item_id)
+            return FALSE;
+    }
+    return TRUE;
+}
+
 typedef enum { MERGE_KEEPS, MERGE_NEEDS_BACKGROUND, MERGE_CHANGES } merge_result;
 
 /* What merging @top into @bottom does to the picture.
@@ -7427,9 +7439,12 @@ static merge_result merge_effect(const flis_layer_t *top, const flis_layer_t *bo
                 || !group_holds_only(gb, bottom, NULL)))
             return otherwise;
     }
-    if (bottom->blend_mode != FLIS_BLEND_NORMAL || ob < 1.f) return otherwise;
+    const gboolean on_nothing = gt == gb && lowest_of_own_composite(bottom, gb);
+    if ((bottom->blend_mode != FLIS_BLEND_NORMAL && !on_nothing) || ob < 1.f) return otherwise;
 
-    const gboolean top_plain = top->blend_mode == FLIS_BLEND_NORMAL && ot >= 1.f;
+    /* Screen over black gives the upper layer, as over nothing */
+    const gboolean top_plain = ot >= 1.f && (top->blend_mode == FLIS_BLEND_NORMAL
+            || (on_nothing && top->blend_mode == FLIS_BLEND_SCREEN));
     /* over an empty black canvas a transparent pixel is a darker one */
     const gboolean on_black = lowest && top->blend_mode == FLIS_BLEND_NORMAL
             && (!gb || gb->blend_mode == FLIS_BLEND_PASS_THROUGH)
@@ -7490,8 +7505,9 @@ gboolean flis_group_merge_changes_picture(flis_group_t *group) {
     GSList *members = is_there ? flis_group_get_layers(group) : NULL;   /* lowest first */
     const guint n = g_slist_length(members);
     gboolean changes = FALSE;
-    for (GSList *l = members; l && l->next && !changes; l = l->next) {
-        const merge_result r = merge_effect(l->next->data, l->data);
+    /* all are merged into the lowest one, see flis_merge_group() */
+    for (GSList *l = members ? members->next : NULL; l && !changes; l = l->next) {
+        const merge_result r = merge_effect(l->data, members->data);
         changes = r == MERGE_CHANGES || (r == MERGE_NEEDS_BACKGROUND && n > 2);
     }
     g_slist_free(members);
@@ -7499,8 +7515,9 @@ gboolean flis_group_merge_changes_picture(flis_group_t *group) {
     return changes;
 }
 
-/* Collapse every member into the lowest one, which takes over the opacity and
- * blend mode of the group, and remove the group. */
+/* Collapse every member into the lowest one, which takes over the name, opacity
+ * and blend mode of the group, and remove the group.  Pass Through is no mode of a
+ * layer: then the lowest member keeps its own. */
 int flis_merge_group(flis_group_t *grp) {
     if (nde_history_edit_refuses_op(_("Merging a group"))) return 1;
     if (!com.uniq || !grp) return 1;
@@ -7539,18 +7556,24 @@ int flis_merge_group(flis_group_t *grp) {
         return undo_storage_refused(_("Merge group"));
     }
     flis_layer_t *lowest = members->data;
-    GSList *rev = g_slist_reverse(members);
+    /* From the bottom to the top, as they are composited: each one is blended
+     * with all that is below it. */
     int rv = 0;
-    for (GSList *l = rev; l->next && !rv; l = l->next)
+    for (GSList *l = members->next; l && !rv; l = l->next)
         rv = flis_merge_down_layer((flis_layer_t *)l->data);
     nde_stored_done(&stored);
-    g_slist_free(rev);
+    g_slist_free(members);
     if (rv) return rv;
     if (lowest->group_id) {   /* 0: the group's settings are in the pixels */
         lowest->opacity *= grp->opacity;
-        if (grp->blend_mode != FLIS_BLEND_PASS_THROUGH && lowest->blend_mode == FLIS_BLEND_NORMAL)
+        if (grp->blend_mode != FLIS_BLEND_PASS_THROUGH)
             lowest->blend_mode = grp->blend_mode;
     }
+    if (grp->name) {
+        g_free(lowest->layer_name);
+        lowest->layer_name = g_strdup(grp->name);
+    }
+    flis_layer_mark_compositing_base(lowest);
     return flis_group_remove(grp);
 }
 
@@ -7702,6 +7725,7 @@ int flis_merge_down_layer(flis_layer_t *top) {
      * inputs.  The layer object, its name and its position are unchanged —
      * only its identity is new. */
     bottom->item_id = com.uniq->next_item_id++;
+    flis_layer_mark_compositing_base(bottom);   /* not that of the layer it was */
     nde_composite_capture_commit(nde_cap, "layer.merge_down", bottom->item_id,
                                  _("Merge down"));
     nde_stored_done(&stored);
