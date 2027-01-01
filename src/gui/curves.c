@@ -689,14 +689,18 @@ void toggle_curves_window_visibility() {
 		}
 		single_image_stretch_applied = FALSE;
 		// When opening the dialog with a single image loaded, we cache the original ICC
-		// profile (may be NULL) in case the user closes the dialog without applying a
-		// stretch, in which case we will revert.
+		// profile (may be NULL): it is restored on cancel and stored in the undo state.
 		if (single_image_is_loaded()) {
+			if (original_icc)
+				cmsCloseProfile(original_icc);
+			original_icc = copyICCProfile(gfit.icc_profile);
+			icc_auto_assign_or_convert(&gfit, ICC_ASSIGN_ON_STRETCH);
+			// If the image had a profile it may just have been converted: the pixels
+			// saved for undo / cancel are now in that space, so cache the new profile.
 			if (original_icc) {
 				cmsCloseProfile(original_icc);
 				original_icc = copyICCProfile(gfit.icc_profile);
 			}
-			icc_auto_assign_or_convert(&gfit, ICC_ASSIGN_ON_STRETCH);
 		} else {
 			if (original_icc) {
 				cmsCloseProfile(original_icc);
