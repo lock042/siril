@@ -175,6 +175,7 @@ siril-1.5.0
 * Fixed the display not updating when a Python script changes the display mode or the lo/hi cutoffs (!1162)
 * Fixed the spcc command ignoring -monosensor= when the preferred sensor is an OSC one, and using the first sensor, filters and white reference of the lists instead of the requested ones the first time it was run in siril-cli
 * Fixed SPCC reading outside of the table of the CIE color matching functions for wavelengths from 830 nm
+* Fixed the scripts and SPCC repositories being cloned and updated at startup after disabling them in the preferences, and core scripts staying in the menu
 
 **Improvements**
 * Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster

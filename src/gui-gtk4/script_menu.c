@@ -838,7 +838,7 @@ static int initialize_script_menu(gboolean verbose, gboolean first_run) {
 	}
 
 	// Add core scripts if they're not already in the menu
-	for (GSList *core_iter = com.repo_scripts; core_iter; core_iter = core_iter->next) {
+	for (GSList *core_iter = com.pref.use_scripts_repository ? com.repo_scripts : NULL; core_iter; core_iter = core_iter->next) {
 		const gchar *script_path = (gchar*)core_iter->data;
 		if (test_last_subdir(script_path, "core")) {
 			gboolean already_added = FALSE;

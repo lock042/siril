@@ -3073,7 +3073,7 @@ static PythonVenvInfo* prepare_venv_environment(const gchar *venv_path, GError *
 		// Headless runs have no script menu and nothing else reads com.repo_scripts, so
 		// don't leave a detached git thread running there for nothing.
 #ifdef HAVE_LIBGIT2
-		if (!com.headless)
+		if (!com.headless && com.pref.use_scripts_repository)
 			g_thread_unref(g_thread_new("update_scripts_list", update_repo_scripts_list_and_menu_in_thread, NULL));
 #endif
 	}

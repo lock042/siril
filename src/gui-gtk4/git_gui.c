@@ -744,10 +744,11 @@ void on_pref_use_gitscripts_toggled(GtkCheckButton *button, gpointer user_data) 
 	}
 	git_gui_init_statics();
 	gtk_widget_set_sensitive(git_pref_auto_updates, com.pref.use_scripts_repository);
-	gtk_widget_set_sensitive(git_manual_sync_btn, (com.pref.use_scripts_repository && com.script_repo_available));
+	/* Not conditional on the repository being available: it may not have been
+	 * cloned yet, which the manual update does */
+	gtk_widget_set_sensitive(git_manual_sync_btn, com.pref.use_scripts_repository);
 	if (git_columnview)
-		gtk_widget_set_sensitive(GTK_WIDGET(git_columnview),
-				(com.pref.use_scripts_repository && com.script_repo_available));
+		gtk_widget_set_sensitive(GTK_WIDGET(git_columnview), com.pref.use_scripts_repository);
 }
 
 void on_spcc_repo_enable_toggled(GtkCheckButton *button, gpointer user_data) {
@@ -758,7 +759,7 @@ void on_spcc_repo_enable_toggled(GtkCheckButton *button, gpointer user_data) {
 	}
 	git_gui_init_statics();
 	gtk_widget_set_sensitive(git_spcc_sync_startup, com.pref.spcc.use_spcc_repository);
-	gtk_widget_set_sensitive(git_spcc_manual_sync, (com.pref.spcc.use_spcc_repository && com.spcc_repo_available));
+	gtk_widget_set_sensitive(git_spcc_manual_sync, com.pref.spcc.use_spcc_repository);
 }
 
 /* The GtkCellRendererToggle / GtkTreeView signal handlers wired in the old
