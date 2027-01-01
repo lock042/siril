@@ -506,7 +506,7 @@ static void build_panel(void) {
 
 	GtkWidget *w = gtk_window_new();
 	g_panel->window = w;
-	gtk_window_set_title(GTK_WINDOW(w), _("FLIS Layers"));
+	gtk_window_set_title(GTK_WINDOW(w), _("Layers"));
 	/* Compact default size; the layer list inside the scrolled window
 	 * absorbs vertical growth, so we don't need a tall initial window. */
 	panel_window_remember_size(GTK_WINDOW(w), 320, 540,
