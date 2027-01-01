@@ -498,234 +498,132 @@ static gboolean is_menu_script(const char* script_path) {
 	return FALSE;
 }
 
-// gitscripts Repository synchronization and management
-int sync_gitscripts_repository(gboolean sync) {
-	int retval = 0;
-	git_repository *repo = NULL;
+/* Checks that the remote "origin" of a local repository is the expected one.
+ * Returns 0 if it is */
+static int check_repository_remote(git_repository *repo, const git_repo_spec *spec) {
 	git_remote *remote = NULL;
-
-	// URL of the remote repository
-	siril_log_debug("Repository URL: %s\n", SCRIPT_REPOSITORY_URL);
-
-	// Local directory where the repository will be cloned
-	const gchar *local_path = siril_get_scripts_repo_path();
-	const char *remote_name = "origin";
-
-	// Clone options
-	git_clone_options clone_opts = GIT_CLONE_OPTIONS_INIT;
-
-	// Check if directory exists
-	if (g_file_test(local_path, G_FILE_TEST_IS_DIR)) {
-		siril_log_debug("Directory exists, attempting to open repository...\n");
-
-		// Try to open existing repository
-		int error = siril_repository_open(&repo, local_path);
-		if (error == REPO_LOCKED) {
-			// Do not delete a repository that another process is using
-			com.script_repo_available = FALSE;
-			retval = 1;
-			goto cleanup;
-		}
-		if (error != 0) {
-			com.script_repo_available = FALSE;
-			siril_log_error(_("Failed to open repository.\n"));
-		} else {
-			// Check we are using the correct repository
-			error = git_remote_lookup(&remote, repo, remote_name);
-			if (error != 0) {
-				com.script_repo_available = FALSE;
-				siril_log_error(_("Failed to lookup remote.\n"));
-			} else {
-				const char *remote_url = git_remote_url(remote);
-				if (remote_url == NULL) {
-					com.script_repo_available = FALSE;
-					error = 1;
-					siril_log_error(
-						_("Cannot identify local repository's configured remote.\n"));
-				} else {
-					siril_log_debug("Remote URL: %s\n", remote_url);
-					if (strcmp(remote_url, SCRIPT_REPOSITORY_URL)) {
-						error = 1;
-						com.script_repo_available = FALSE;
-						gchar *msg = g_strdup_printf(
-							_("Local siril-scripts repository folder %s is not configured with %s as its remote.\n"),
-							local_path, SCRIPT_REPOSITORY_URL);
-						siril_log_error("%s", msg);
-						g_free(msg);
-					}
-				}
-			}
-		}
-
-		if (error == 0) {
-			// Repository opened successfully
-			siril_log_debug("Local scripts repository opened successfully...\n");
-			com.script_repo_available = TRUE;
-		} else {
-			// Failed to open repository - directory exists but isn't a valid repo
-			const git_error *e = giterr_last();
-			siril_log_debug("Cannot open repository: %s\n", e ? e->message : "");
-			siril_log_message(_("Existing directory is not a valid git repository or is "
-					"misconfigured. Cleaning up...\n"));
-
-			// Free all libgit2 resources before attempting directory deletion
-			if (remote) {
-				git_remote_free(remote);
-				remote = NULL;
-			}
-			if (repo) {
-				git_repository_free(repo);
-				repo = NULL;
-			}
-
-			// Delete the existing directory
-			GError *delete_error = NULL;
-			if (!delete_directory(local_path, &delete_error)) {
-				siril_log_error(_("Error deleting existing directory %s: %s\n"), local_path, delete_error->message);
-				g_error_free(delete_error);
-				com.script_repo_available = FALSE;
-				retval = 1;
-				goto cleanup;
-			}
-
-			// Now attempt to clone into the clean directory
-			if (is_online()) {
-				siril_log_message(_("Attempting to clone from remote source...\n"));
-				error = git_clone(&repo, SCRIPT_REPOSITORY_URL, local_path, &clone_opts);
-				if (error != 0) {
-					e = giterr_last();
-					siril_log_error(_("Error cloning repository into %s: %s\n"), local_path, e->message);
-					com.script_repo_available = FALSE;
-					retval = 1;
-					goto cleanup;
-				} else {
-					siril_log_message(_("Repository cloned successfully!\n"));
-					com.script_repo_available = TRUE;
-				}
-			} else {
-				siril_log_message(_("Siril is in offline mode. Will not attempt to clone remote repository.\n"));
-				com.script_repo_available = FALSE;
-				retval = 1;
-				goto cleanup;
-			}
-		}
-	} else {
-		// Directory doesn't exist - clone it
-		siril_log_debug("Directory doesn't exist, attempting to clone...\n");
-
-		if (is_online()) {
-			siril_log_message(_("Attempting to clone from remote source...\n"));
-			int error = git_clone(&repo, SCRIPT_REPOSITORY_URL, local_path, &clone_opts);
-			if (error != 0) {
-				const git_error *e = giterr_last();
-				siril_log_error(_("Error cloning repository into %s: %s\n"), local_path, e->message);
-				com.script_repo_available = FALSE;
-				retval = 1;
-				goto cleanup;
-			} else {
-				siril_log_message(_("Repository cloned successfully!\n"));
-				com.script_repo_available = TRUE;
-			}
-		} else {
-			siril_log_message(_("Siril is in offline mode. Will not attempt to clone remote repository.\n"));
-			com.script_repo_available = FALSE;
-			retval = 1;
-			goto cleanup;
-		}
-	}
-
-	// Final verification of repository URL
-	git_remote_free(remote); // from the check above, if any
-	remote = NULL;
-	int error = git_remote_lookup(&remote, repo, remote_name);
-	if (error != 0) {
+	int retval = 1;
+	if (git_remote_lookup(&remote, repo, "origin") != 0) {
 		siril_log_error(_("Failed to lookup remote.\n"));
-		retval = 1;
-		goto cleanup;
+		return retval;
 	}
 
 	const char *remote_url = git_remote_url(remote);
+	siril_log_debug("Remote URL: %s\n", remote_url ? remote_url : "none");
 	if (remote_url == NULL) {
-		siril_log_error(
-			_("Error: cannot identify local repository's configured remote.\n"));
-		retval = 1;
-		goto cleanup;
+		siril_log_error(_("Cannot identify local repository's configured remote.\n"));
+	} else if (strcmp(remote_url, spec->url)) {
+		siril_log_error(_("Local %s repository folder %s is not configured with %s as its remote.\n"),
+				spec->name, spec->path, spec->url);
+	} else {
+		retval = 0;
+	}
+	git_remote_free(remote);
+	return retval;
+}
+
+static int clone_repository(git_repository **repo, const git_repo_spec *spec) {
+	if (!is_online()) {
+		siril_log_message(_("Siril is in offline mode. Will not attempt to clone remote repository.\n"));
+		return 1;
+	}
+	siril_log_message(_("Attempting to clone from remote source...\n"));
+	git_clone_options clone_opts = GIT_CLONE_OPTIONS_INIT;
+	if (git_clone(repo, spec->url, spec->path, &clone_opts) != 0) {
+		const git_error *e = giterr_last();
+		siril_log_error(_("Error cloning repository into %s: %s\n"), spec->path, e ? e->message : "");
+		*repo = NULL;
+		return 1;
+	}
+	siril_log_message(_("Repository cloned successfully!\n"));
+	return 0;
+}
+
+/* Fetches the changes of the remote and resets the local files to them */
+static int update_repository(git_repository **repo, const git_repo_spec *spec, gboolean *available) {
+	int fetch_val = lg2_fetch(repo, spec->url);
+	if (!*repo) {
+		*available = FALSE;
+		return 1;
 	}
 
-	siril_log_debug("Remote URL: %s\n", remote_url);
-
-	if (strcmp(remote_url, SCRIPT_REPOSITORY_URL)) {
-		gchar *msg = g_strdup_printf(
-			_("Error: local siril-scripts repository folder is not "
-			"configured with %s as its remote. You should remove the folder %s "
-			"and restart Siril to re-clone the correct repository.\n"),
-			SCRIPT_REPOSITORY_URL, local_path);
-		siril_log_error("%s", msg);
-		gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Repository Error"), msg);
-		g_free(msg);
-		// Make scripts unavailable, as the contents of a random git repository
-		// could be complete rubbish
-		com.script_repo_available = FALSE;
-		retval = 1;
-		goto cleanup;
-	}
-
-	// Synchronise the repository if requested
-	if (sync) {
-		gui_repo_scripts_mutex_lock();
-
-		// fetch, analyse and merge changes from the remote
-		git_remote_free(remote);
-		remote = NULL;
-		int fetch_val = lg2_fetch(&repo, SCRIPT_REPOSITORY_URL);
-		if (!repo) {
-			gui_repo_scripts_mutex_unlock();
-			com.script_repo_available = FALSE;
-			retval = 1;
-			goto cleanup;
-		}
-
-		// Get the FETCH_HEAD reference, which a new clone does not have
-		git_object *target_commit = NULL;
-		error = git_revparse_single(&target_commit, repo, fetch_val == REPO_REPAIRED ? "HEAD" : "FETCH_HEAD");
-		if (error != 0) {
-			gui_repo_scripts_mutex_unlock();
-			siril_log_error(_("Error performing hard reset. If the problem "
-					"persists you may need to delete the local git repository and "
-					"allow Siril to re-clone it.\n"));
-			com.script_repo_available = FALSE;
-			retval = -1;
-			goto cleanup;
-		}
-
-		// Perform the reset
-		error = git_reset(repo, target_commit, GIT_RESET_HARD, NULL);
+	// Get the FETCH_HEAD reference, which a new clone does not have
+	git_object *target_commit = NULL;
+	int error = git_revparse_single(&target_commit, *repo, fetch_val == REPO_REPAIRED ? "HEAD" : "FETCH_HEAD");
+	if (error != 0) {
+		*available = FALSE;
+	} else {
+		error = git_reset(*repo, target_commit, GIT_RESET_HARD, NULL);
 		git_object_free(target_commit);
+	}
+	if (error != 0) {
+		siril_log_error(_("Error performing hard reset. If the problem "
+				"persists you may need to delete the local git repository and "
+				"allow Siril to re-clone it.\n"));
+		return -1;
+	}
+
+	if (!fetch_val || fetch_val == REPO_REPAIRED)
+		siril_log_info(_("Local %s repository is up-to-date!\n"), spec->name);
+	return 0;
+}
+
+/**
+* Opens a local repository, cloning it if it does not exist or is not a valid clone of
+* the remote, and optionally updates it.
+*
+* @param spec the repository
+* @param sync whether to fetch the changes of the remote. Local changes are discarded
+* @param available set to whether the local repository can be used
+* @return 0 on success
+*/
+int git_repo_sync(const git_repo_spec *spec, gboolean sync, gboolean *available) {
+	git_repository *repo = NULL;
+	int retval = 0;
+
+	siril_log_debug("Repository URL: %s\n", spec->url);
+	*available = FALSE;
+
+	if (g_file_test(spec->path, G_FILE_TEST_IS_DIR)) {
+		int error = siril_repository_open(&repo, spec->path);
+		if (error == REPO_LOCKED) {
+			// Do not delete a repository that another process is using
+			return 1;
+		}
+		if (error != 0)
+			siril_log_error(_("Failed to open repository.\n"));
+		else
+			error = check_repository_remote(repo, spec);
+
 		if (error != 0) {
-			gui_repo_scripts_mutex_unlock();
-			siril_log_error(_("Error performing hard reset. If the problem persists "
-					"you may need to delete the local git repository and allow Siril to "
-					"re-clone it.\n"));
-			retval = -1;
-			goto cleanup;
+			siril_log_message(_("Existing directory is not a valid git repository or is "
+					"misconfigured. Cleaning up...\n"));
+			// Release the repository before deleting its files
+			git_repository_free(repo);
+			repo = NULL;
+			GError *delete_error = NULL;
+			if (!delete_directory(spec->path, &delete_error)) {
+				siril_log_error(_("Error deleting existing directory %s: %s\n"), spec->path,
+						delete_error ? delete_error->message : "");
+				g_clear_error(&delete_error);
+				return 1;
+			}
 		}
-
-		// Print the "up-to-date" status message
-		if (!fetch_val || fetch_val == REPO_REPAIRED) {
-			siril_log_info(_("Local scripts repository is up-to-date!\n"));
-		}
-
-		gui_repo_scripts_mutex_unlock();
 	}
 
-cleanup:
-	if (remote) {
-		git_remote_free(remote);
-	}
-	if (repo) {
-		git_repository_free(repo);
+	if (!repo && clone_repository(&repo, spec))
+		return 1;
+	*available = TRUE;
+
+	if (sync) {
+		if (spec->mutex)
+			g_mutex_lock(spec->mutex);
+		retval = update_repository(&repo, spec, available);
+		if (spec->mutex)
+			g_mutex_unlock(spec->mutex);
 	}
 
+	git_repository_free(repo);
 	return retval;
 }
 
@@ -829,7 +727,13 @@ int auto_update_gitscripts(gboolean sync) {
 	int retval = 0;
 
 	// First, sync the repository
-	retval = sync_gitscripts_repository(sync);
+	const git_repo_spec spec = {
+		.name = "siril-scripts",
+		.url = SCRIPT_REPOSITORY_URL,
+		.path = siril_get_scripts_repo_path(),
+		.mutex = &gui_repo_scripts_mutex
+	};
+	retval = git_repo_sync(&spec, sync, &com.script_repo_available);
 	if (retval != 0) {
 		return retval;
 	}
@@ -843,197 +747,12 @@ int auto_update_gitscripts(gboolean sync) {
 }
 
 int auto_update_gitspcc(gboolean sync) {
-	int retval = 0;
-	git_repository *repo = NULL;
-	git_remote *remote = NULL;
-
-	// URL of the remote repository
-	siril_log_debug("Repository URL: %s\n", SPCC_REPOSITORY_URL);
-
-	// Local directory where the repository will be cloned
-	const gchar *local_path = siril_get_spcc_repo_path();
-	const char *remote_name = "origin";
-
-	// Clone options
-	git_clone_options clone_opts = GIT_CLONE_OPTIONS_INIT;
-	// Check if directory exists
-	if (g_file_test(local_path, G_FILE_TEST_IS_DIR)) {
-		siril_log_debug("Directory exists, attempting to open repository...\n");
-
-		// Try to open existing repository
-		int error = siril_repository_open(&repo, local_path);
-		if (error == REPO_LOCKED) {
-			// Do not delete a repository that another process is using
-			com.spcc_repo_available = FALSE;
-			retval = 1;
-			goto cleanup;
-		}
-		if (error != 0) {
-			com.spcc_repo_available = FALSE;
-			siril_log_error(_("Failed to open repository.\n"));
-		} else {
-			// Check we are using the correct repository
-			error = git_remote_lookup(&remote, repo, remote_name);
-			if (error != 0) {
-				com.spcc_repo_available = FALSE;
-				siril_log_error(_("Failed to lookup remote.\n"));
-			} else {
-
-				const char *remote_url = git_remote_url(remote);
-				if (remote_url == NULL) {
-					com.spcc_repo_available = FALSE;
-					error = 1;
-					siril_log_error(
-						_("Cannot identify local repository's configured remote.\n"));
-				} else {
-					siril_log_debug("Remote URL: %s\n", remote_url);
-					if (strcmp(remote_url, SPCC_REPOSITORY_URL)) {
-						error = 1;
-						com.spcc_repo_available = FALSE;
-						gchar *msg = g_strdup_printf(
-							_("Local siril-spcc-database repository folder %s is not configured with %s as its remote.\n"),
-							local_path, SPCC_REPOSITORY_URL);
-						siril_log_error("%s", msg);
-						g_free(msg);
-					}
-				}
-			}
-		}
-
-		if (error == 0) {
-			// Repository opened successfully
-			siril_log_debug("Local SPCC database repository opened successfully!\n");
-			com.spcc_repo_available = TRUE;
-		} else {
-			// Failed to open repository - directory exists but isn't a valid repo
-			const git_error *e = giterr_last();
-			siril_log_debug("Cannot open repository: %s\n", e ? e->message : "");
-			siril_log_message(_("Existing directory is not a valid git repository. Cleaning up...\n"));
-
-			// Delete the existing directory
-			GError *delete_error = NULL;
-			if (!delete_directory(local_path, &delete_error)) {
-				siril_log_error(_("Error deleting existing directory %s: %s\n"), local_path, delete_error->message);
-				g_error_free(delete_error);
-				com.spcc_repo_available = FALSE;
-				retval = 1;
-				goto cleanup;
-			}
-
-			// Now attempt to clone into the clean directory
-			siril_log_message(_("Attempting to clone from remote source...\n"));
-			error = git_clone(&repo, SPCC_REPOSITORY_URL, local_path, &clone_opts);
-			if (error != 0) {
-				e = giterr_last();
-				siril_log_error(_("Error cloning repository: %s\n"), e->message);
-				com.spcc_repo_available = FALSE;
-				retval = 1;
-				goto cleanup;
-			} else {
-				siril_log_message(_("Repository cloned successfully!\n"));
-				com.spcc_repo_available = TRUE;
-			}
-		}
-	} else {
-		// Directory doesn't exist - clone it
-		siril_log_debug("Directory doesn't exist, attempting to clone...\n");
-		siril_log_message(_("Attempting to clone from remote source...\n"));
-
-		int error = git_clone(&repo, SPCC_REPOSITORY_URL, local_path, &clone_opts);
-		if (error != 0) {
-			const git_error *e = giterr_last();
-			siril_log_error(_("Error cloning repository: %s\n"), e->message);
-			com.spcc_repo_available = FALSE;
-			retval = 1;
-			goto cleanup;
-		} else {
-			siril_log_message(_("Repository cloned successfully!\n"));
-			com.spcc_repo_available = TRUE;
-		}
-	}
-
-	// Check we are using the correct repository
-	git_remote_free(remote); // from the check above, if any
-	remote = NULL;
-	int error = git_remote_lookup(&remote, repo, remote_name);
-	if (error != 0) {
-		siril_log_error(_("Failed to lookup remote.\n"));
-		retval = 1;
-		goto cleanup;
-	}
-
-	const char *remote_url = git_remote_url(remote);
-	if (remote_url == NULL) {
-		siril_log_error(
-			_("Error: cannot identify local repository's configured remote.\n"));
-		retval = 1;
-		goto cleanup;
-	}
-
-	siril_log_debug("Remote URL: %s\n", remote_url);
-
-	if (strcmp(remote_url, SPCC_REPOSITORY_URL)) {
-		gchar *msg = g_strdup_printf(
-			_("Error: local siril-spcc-database repository folder is not "
-			"configured with %s as its remote. You should remove the folder %s "
-			"and restart Siril to re-clone the correct repository.\n"),
-			SPCC_REPOSITORY_URL, local_path);
-		siril_log_error("%s", msg);
-		gui_iface.message_dialog(SIRIL_MSG_ERROR, _("Repository Error"), msg);
-		g_free(msg);
-		// Make scripts unavailable, as the contents of a random git repository
-		// could be complete rubbish
-		com.spcc_repo_available = FALSE;
-		retval = 1;
-		goto cleanup;
-	}
-
-	// Synchronise the repository
-	if (sync) {
-		// fetch, analyse and merge changes from the remote
-		git_remote_free(remote);
-		remote = NULL;
-		int fetch_val = lg2_fetch(&repo, SPCC_REPOSITORY_URL);
-		if (!repo) {
-			com.spcc_repo_available = FALSE;
-			retval = 1;
-			goto cleanup;
-		}
-
-		// Get the FETCH_HEAD reference, which a new clone does not have
-		git_object *target_commit = NULL;
-		error = git_revparse_single(&target_commit, repo, fetch_val == REPO_REPAIRED ? "HEAD" : "FETCH_HEAD");
-		if (error != 0) {
-			siril_log_error(_("Error performing hard reset. If the problem "
-					"persists you may need to delete the local git repository and "
-					"allow Siril to re-clone it.\n"));
-			com.spcc_repo_available = FALSE;
-			retval = -1;
-			goto cleanup;
-		}
-
-		// Perform the reset
-		error = git_reset(repo, target_commit, GIT_RESET_HARD, NULL);
-		git_object_free(target_commit);
-		if (error != 0) {
-			siril_log_error(_("Error performing hard reset. If the problem "
-					"persists you may need to delete the local git repository and "
-					"allow Siril to re-clone it.\n"));
-			retval = -1;
-			goto cleanup;
-		}
-		siril_log_info(_("Local SPCC database repository is up-to-date!\n"));
-	}
-
-	// Cleanup
-cleanup:
-	if (remote) {
-		git_remote_free(remote);
-	}
-	if (repo) {
-		git_repository_free(repo);
-	}
-	return retval;
+	const git_repo_spec spec = {
+		.name = "siril-spcc-database",
+		.url = SPCC_REPOSITORY_URL,
+		.path = siril_get_spcc_repo_path()
+	};
+	return git_repo_sync(&spec, sync, &com.spcc_repo_available);
 }
 
 /**

@@ -231,6 +231,56 @@ Test(siril_git, repair_spcc) {
 	g_free(broken_url);
 }
 
+/* A directory that is not a clone of the expected repository is replaced, local changes are discarded, and nothing is cloned offline */
+Test(siril_git, sync) {
+	gchar *url = commit_to_remote("remote", "a.py", FALSE);
+	gchar *other_url = commit_to_remote("other", "b.py", FALSE);
+	gchar *dir = g_build_filename(tmpdir, "local", NULL);
+	git_repo_spec spec = { .name = "test", .url = url, .path = dir };
+	gboolean available = TRUE;
+
+	set_online_status(FALSE);
+	cr_expect_neq(git_repo_sync(&spec, TRUE, &available), 0);
+	cr_expect_not(available);
+	set_online_status(TRUE);
+
+	cr_expect_eq(git_repo_sync(&spec, TRUE, &available), 0);
+	cr_expect(available);
+	cr_expect(file_exists(dir, "a.py"));
+
+	/* only updated on request */
+	g_free(commit_to_remote("remote", "c.py", FALSE));
+	write_file(dir, "a.py", "changed\n");
+	cr_expect_eq(git_repo_sync(&spec, FALSE, &available), 0);
+	cr_expect_not(file_exists(dir, "c.py"));
+	cr_expect_eq(git_repo_sync(&spec, TRUE, &available), 0);
+	cr_expect(file_exists(dir, "c.py"));
+	gchar *path = g_build_filename(dir, "a.py", NULL), *content = NULL;
+	cr_expect(g_file_get_contents(path, &content, NULL, NULL));
+	cr_expect_str_eq(content, "content\n");
+	g_free(content);
+	g_free(path);
+
+	/* another remote */
+	spec.url = other_url;
+	cr_expect_eq(git_repo_sync(&spec, TRUE, &available), 0);
+	cr_expect(available);
+	cr_expect(file_exists(dir, "b.py"));
+	cr_expect_not(file_exists(dir, "a.py"));
+
+	/* not a repository */
+	cr_assert(delete_directory(dir, NULL));
+	cr_assert_eq(g_mkdir(dir, 0755), 0);
+	write_file(dir, "junk", "");
+	cr_expect_eq(git_repo_sync(&spec, TRUE, &available), 0);
+	cr_expect(available);
+	cr_expect_not(file_exists(dir, "junk"));
+
+	g_free(dir);
+	g_free(url);
+	g_free(other_url);
+}
+
 Test(siril_git, repair_fails) {
 	test_repair(FALSE);
 }

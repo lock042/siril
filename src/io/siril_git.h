@@ -6,6 +6,15 @@
 #include <glib.h>
 
 #ifdef HAVE_LIBGIT2
+/* A remote git repository and its local clone */
+typedef struct {
+	const gchar *name;	// for messages
+	const gchar *url;
+	const gchar *path;	// local directory
+	GMutex *mutex;		// held while the local files are updated, can be NULL
+} git_repo_spec;
+
+int git_repo_sync(const git_repo_spec *spec, gboolean sync, gboolean *available);
 int auto_update_gitscripts(gboolean sync);
 int auto_update_gitspcc(gboolean sync);
 void on_disable_gitscripts();
