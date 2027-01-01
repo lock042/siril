@@ -274,13 +274,16 @@ void nde_trial_free(nde_trial *t) {
 	g_free(t);
 }
 
-void nde_trial_amend(nde_trial *t, gint64 record_id, const gchar *new_params) {
+void nde_trial_amend(nde_trial *t, gint64 record_id, const gchar *new_params, gboolean serialized) {
 	const gint i = position_of(&t->after, record_id);
 	if (i < 0)
 		return;
 	nde_record *rec = record_at(&t->after, i);
 	g_free(rec->params);
 	rec->params = g_strdup(new_params);
+	const op_descriptor *op = serialized ? op_descriptor_by_id(rec->op_id) : NULL;
+	if (op)
+		rec->op_version = op->version;
 	nde_joint_sync_outputs(rec);
 }
 

@@ -163,8 +163,8 @@ void nde_edit_finish(fits *target, const char *done_msg);
 gchar *nde_edit_refused_stale(void);
 
 /* Shared core of amend (@new_params != NULL) and delete (NULL).  Conductor
- * context: the caller holds SLOT_REPLAY. */
-gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err);
+ * context: the caller holds SLOT_REPLAY.  @serialized: see nde_history_amend(). */
+gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gboolean serialized, gchar **err);
 
 /* The first member to replay when something that @chain depends on was changed by
  * the running edit: 0, or the one after its last opaque step if that is not

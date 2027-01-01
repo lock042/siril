@@ -38,11 +38,13 @@ fits *gfit;
 #include "algos/siril_wcs.h"
 #include "core/masks.h"
 #include "core/op_descriptor.h"
+#include "core/op_descriptors.h"
 #include "core/pixel_hash.h"
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_script_scope.h"
 #include "core/processing.h"
 #include "core/siril_app_dirs.h"
+#include "filters/banding.h"
 #include "io/siril_catalogues.h"
 #include "io/siril_pythoncommands.h"
 #include "io/siril_pythonmodule.h"
@@ -2447,4 +2449,53 @@ Test(history_sequences, edit_after_another_program_changed_the_file) {
 	cr_expect_str_eq(now, all, "the document has changed");
 	g_free(now);
 	g_free(all);
+}
+
+static nde_record *last_step(void) {
+	GPtrArray *all = com.uniq->nde_history->records;
+	return g_ptr_array_index(all, all->len - 1);
+}
+
+/* A step recorded with an older format of the parameters: a dialog writes the
+ * present format, the typed text has the recorded one.  Version 1 of banding
+ * has 1/k as sigma. */
+Test(history_sequences, step_in_an_older_format_amended) {
+#define BANDING "sigma=%s;amount=2;protect_highlights=1;applyRotation=0"
+	run(ONE "fixbanding 2 1");
+	struct seen wanted = look();
+	run("close; " ONE "fixbanding 2 4");
+	struct seen other = look();
+	cr_assert_gt(largest_difference(wanted.pix[0], other.pix[0], wanted.len[0]), 10 * tolerance, "setup: sigma changes nothing");
+	nde_record *rec = last_step();
+	cr_assert_str_eq(rec->op_id, "filters.banding");
+	const gint64 id = rec->record_id;
+	g_free(rec->params);
+	rec->params = g_strdup_printf(BANDING, "0.25");
+	rec->op_version = 1;
+	expect_replay("the old step");
+
+	DO("flis_amend %" G_GINT64_FORMAT " " BANDING, id, "0.5");
+	cr_expect_eq(last_step()->op_version, 1, "typed values: now version %d", last_step()->op_version);
+	expect_replay("typed values");
+
+	struct banding_data d = { .sigma = 1., .amount = 2., .protect_highlights = TRUE };
+	gchar *params = op_desc_banding.serialize(&d);
+	cr_assert(nde_amend_preview_start(id, NULL, NULL));
+	while (processing_is_reserved_for_replay())
+		g_usleep(300);
+	run_idles();
+	cr_assert(nde_amend_preview_active(), "setup: %s", said->str);
+	cr_assert(nde_amend_preview_end(TRUE, params));
+	while (processing_is_reserved_for_replay())
+		g_usleep(300);
+	run_idles();
+	g_free(params);
+	cr_expect_eq(last_step()->op_version, op_desc_banding.version, "the dialog: version %d", last_step()->op_version);
+	struct seen now = look();
+	const double by = largest_difference(now.pix[0], wanted.pix[0], wanted.len[0]);
+	cr_expect_lt(by, tolerance, "the dialog: wrong by %g", by);
+	expect_replay("the dialog");
+	forget(&now);
+	forget(&other);
+	forget(&wanted);
 }

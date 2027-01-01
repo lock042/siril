@@ -52,8 +52,8 @@ typedef struct nde_trial nde_trial;
 nde_trial *nde_trial_new(gint item_id);
 void nde_trial_free(nde_trial *t);
 
-/** The change. */
-void nde_trial_amend(nde_trial *t, gint64 record_id, const gchar *new_params);
+/** The change.  @serialized: see nde_history_amend(). */
+void nde_trial_amend(nde_trial *t, gint64 record_id, const gchar *new_params, gboolean serialized);
 void nde_trial_delete(nde_trial *t, gint64 record_id);
 /** The step that built the mask @mask_item is deleted: the steps that ran through
  *  this mask, and have no other one from steps before it now, run without a mask. */

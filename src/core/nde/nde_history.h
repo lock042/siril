@@ -469,8 +469,11 @@ void nde_history_free(nde_history *h);
  * its record_id, and truncate the dead tail (it described a pixel lineage
  * that no longer exists).  FALSE + heap message in @err on unknown/dead
  * record, Tier-B record, unknown op or unparsable params.
+ * @serialized: @new_params come from the serializer of the operation, so they
+ * have its present format and the record gets its present version.  Otherwise
+ * they are the recorded text with other values, and the version stays.
  */
-gboolean nde_history_amend(gint64 record_id, const gchar *new_params, gchar **err);
+gboolean nde_history_amend(gint64 record_id, const gchar *new_params, gboolean serialized, gchar **err);
 
 /**
  * Remove LIVE record @record_id from the log and truncate the dead tail.

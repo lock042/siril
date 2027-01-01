@@ -1243,7 +1243,7 @@ void nde_history_place_input(gint64 record_id, gint item_id, gint x, gint y) {
 	g_free(params);
 }
 
-static gboolean amend_commit(gint64 record_id, const gchar *new_params,
+static gboolean amend_commit(gint64 record_id, const gchar *new_params, int op_version,
                              gchar *new_summary, gchar *new_cards, GPtrArray *new_pins,
                              GPtrArray *new_outputs, gchar **err) {
 	/* Strings prepared before locking (no allocation under the mutex).  @new_pins and
@@ -1266,6 +1266,7 @@ static gboolean amend_commit(gint64 record_id, const gchar *new_params,
 			nde_record *rec = g_ptr_array_index(h->records, idx);
 			g_free(rec->params);
 			rec->params = params_copy;
+			rec->op_version = op_version;
 			g_free(rec->timestamp);
 			rec->timestamp = ts;
 			g_free(rec->impl);
@@ -1312,7 +1313,7 @@ static gboolean amend_commit(gint64 record_id, const gchar *new_params,
 	return TRUE;
 }
 
-gboolean nde_history_amend(gint64 record_id, const gchar *new_params, gchar **err) {
+gboolean nde_history_amend(gint64 record_id, const gchar *new_params, gboolean serialized, gchar **err) {
 	g_return_val_if_fail(err != NULL, FALSE);
 	*err = NULL;
 	if (!com.uniq || !com.uniq->nde_history) {
@@ -1355,9 +1356,11 @@ gboolean nde_history_amend(gint64 record_id, const gchar *new_params, gchar **er
 		                                        new_params, err);
 		g_free(op_id);
 		g_free(old_params);
-		return ok ? amend_commit(record_id, new_params, NULL, NULL, NULL, NULL, err)
+		return ok ? amend_commit(record_id, new_params, op_version, NULL, NULL, NULL, NULL, err)
 		          : FALSE;
 	}
+	if (serialized)
+		op_version = op->version;
 	gpointer trial = op->deserialize(new_params, op_version);
 	if (!trial) {
 		*err = g_strdup_printf(_("the new parameters for '%s' failed to parse"), op_id);
@@ -1425,7 +1428,7 @@ gboolean nde_history_amend(gint64 record_id, const gchar *new_params, gchar **er
 		free(trial);
 	g_free(op_id);
 
-	return amend_commit(record_id, new_params, new_summary, new_cards, new_pins,
+	return amend_commit(record_id, new_params, op_version, new_summary, new_cards, new_pins,
 	                    new_outputs, err);
 }
 

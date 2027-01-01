@@ -104,7 +104,7 @@ static void on_apply(GtkButton *btn, gpointer user) {
 	gchar *blob = op->serialize(ed->calib ? (gpointer)ed->calib
 	                                      : (gpointer)ed->match);
 	/* If refused, the window stays open to try again */
-	const gboolean started = nde_amend_start(ed->record_id, blob);
+	const gboolean started = nde_amend_start_serialized(ed->record_id, blob);
 	g_free(blob);
 	if (started)
 		gtk_window_destroy(GTK_WINDOW(ed->window));
@@ -427,7 +427,7 @@ static void on_register_apply(GtkButton *btn, gpointer user) {
 
 	gchar *blob = op->serialize(ed->reg);
 	/* If refused, the window stays open to try again */
-	const gboolean started = nde_amend_start(ed->record_id, blob);
+	const gboolean started = nde_amend_start_serialized(ed->record_id, blob);
 	g_free(blob);
 	if (started)
 		gtk_window_destroy(GTK_WINDOW(ed->window));

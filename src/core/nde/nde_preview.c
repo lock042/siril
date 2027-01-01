@@ -150,6 +150,7 @@ static gboolean replay_conductor_start(GThreadFunc fn, gpointer data, gboolean *
 struct nde_edit_job {
 	gint64 record_id;
 	gchar *new_params;   /* NULL = delete or reorder */
+	gboolean serialized; /* see nde_history_amend() */
 	gint64 anchor_id;    /* != 0 = reorder */
 	gboolean after;
 };
@@ -187,7 +188,7 @@ static gpointer nde_edit_worker(gpointer p) {
 	gui_iface.preview_op_begin();
 	gboolean ok = job->anchor_id ?
 			nde_reorder_execute(job->record_id, job->anchor_id, job->after, &errmsg) :
-			nde_edit_execute(job->record_id, job->new_params, &errmsg);
+			nde_edit_execute(job->record_id, job->new_params, job->serialized, &errmsg);
 	gui_iface.preview_op_end(ok);
 	if (!ok)
 		siril_log_error(_("Edit history change failed: %s\n"), errmsg ? errmsg : "?");
@@ -340,7 +341,7 @@ static gboolean edit_refused(gint64 record_id, gint64 other_id) {
 	return nde_edit_refused_by_lock(record_id, other_id);
 }
 
-static gboolean nde_edit_start(gint64 record_id, const gchar *new_params) {
+static gboolean nde_edit_start(gint64 record_id, const gchar *new_params, gboolean serialized) {
 	if (edit_refused(record_id, 0))
 		return FALSE;
 	if (!nde_script_consent_ask(record_id, 0, new_params != NULL))
@@ -348,6 +349,7 @@ static gboolean nde_edit_start(gint64 record_id, const gchar *new_params) {
 	struct nde_edit_job *job = g_new0(struct nde_edit_job, 1);
 	job->record_id = record_id;
 	job->new_params = g_strdup(new_params);
+	job->serialized = serialized;
 	gboolean ok;
 	if (!replay_conductor_start(nde_edit_worker, job, &ok)) {
 		g_free(job->new_params);
@@ -418,11 +420,16 @@ gboolean nde_composite_undo_start(gint64 record_id) {
 
 gboolean nde_amend_start(gint64 record_id, const gchar *new_params) {
 	g_return_val_if_fail(new_params != NULL, FALSE);
-	return nde_edit_start(record_id, new_params);
+	return nde_edit_start(record_id, new_params, FALSE);
+}
+
+gboolean nde_amend_start_serialized(gint64 record_id, const gchar *new_params) {
+	g_return_val_if_fail(new_params != NULL, FALSE);
+	return nde_edit_start(record_id, new_params, TRUE);
 }
 
 gboolean nde_delete_start(gint64 record_id) {
-	return nde_edit_start(record_id, NULL);
+	return nde_edit_start(record_id, NULL, FALSE);
 }
 
 gboolean nde_reorder_start(gint64 record_id, gint64 anchor_id, gboolean after) {
@@ -1065,7 +1072,7 @@ gboolean nde_amend_preview_end_execute(gboolean apply, const gchar *new_params, 
 	}
 
 	if (apply)
-		return nde_edit_execute(record_id, new_params, err);
+		return nde_edit_execute(record_id, new_params, TRUE, err);
 	return TRUE;
 }
 

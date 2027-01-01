@@ -518,7 +518,7 @@ gboolean nde_composite_refresh_input_state(gint item_id, gchar **err) {
 		if (!blob)
 			continue;
 		gchar *aerr = NULL;
-		ok = patched = nde_history_amend(rec->record_id, blob, &aerr);
+		ok = patched = nde_history_amend(rec->record_id, blob, FALSE, &aerr);
 		if (!ok)
 			*err = aerr ? aerr : g_strdup(_("could not update the composite record"));
 		g_free(blob);

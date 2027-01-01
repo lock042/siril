@@ -1071,7 +1071,7 @@ static void pcc_amend_apply(gboolean spcc) {
 	free_photometric_cc_data(pa);
 	/* refresh via nde_history_changed.  If refused, the dialog stays open to try
 	 * again. */
-	if (nde_amend_start(rid, blob)) {
+	if (nde_amend_start_serialized(rid, blob)) {
 		pcc_end_amend();
 		siril_close_dialog("s_pcc_dialog");
 	}

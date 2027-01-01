@@ -287,8 +287,12 @@ gboolean nde_delete_execute(gint64 record_id, gchar **err);
  * wrapper.  Returns FALSE when the job could not start, and in a script,
  * where the call waits for the job, when it failed.  The other _start
  * functions of the history edits do the same.
+ * nde_amend_start() takes the recorded text with other values,
+ * nde_amend_start_serialized() what the serializer of the operation returns:
+ * the format can have changed since the step was recorded.
  */
 gboolean nde_amend_start(gint64 record_id, const gchar *new_params);
+gboolean nde_amend_start_serialized(gint64 record_id, const gchar *new_params);
 gboolean nde_delete_start(gint64 record_id);
 
 /**
@@ -344,7 +348,8 @@ gboolean nde_amend_preview_start(gint64 record_id,
 /**
  * Leave amend-preview mode.  Restores the true pixels first (bit-exact
  * swap-back); with @apply TRUE then runs the normal amend of the edited
- * record with @new_params (the full new kv blob) on the conductor thread.
+ * record with @new_params (the full new kv blob, from the serializer of the
+ * operation) on the conductor thread.
  * Cancelling when no preview is active is a tolerated no-op.
  * In the GUI, a busy processing slot only delays the end: the dialog that
  * calls this is closing and cannot try again, and the image would keep the

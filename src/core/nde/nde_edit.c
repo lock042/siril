@@ -832,11 +832,12 @@ gchar *nde_edit_refused_stale(void) {
 typedef struct {
 	gint64       record_id;
 	const gchar *new_params;   /* NULL = delete */
+	gboolean     serialized;   /* see nde_history_amend() */
 } edit_log_change;
 
 static gboolean edit_log_commit(gpointer user, gchar **err) {
 	const edit_log_change *l = user;
-	return l->new_params ? nde_history_amend(l->record_id, l->new_params, err)
+	return l->new_params ? nde_history_amend(l->record_id, l->new_params, l->serialized, err)
 	                     : nde_history_delete(l->record_id, err);
 }
 
@@ -940,10 +941,10 @@ static gboolean is_layer_mask(GPtrArray *log, gint item_id) {
 	return FALSE;
 }
 
-gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err) {
+gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gboolean serialized, gchar **err) {
 	g_return_val_if_fail(err != NULL, FALSE);
 	*err = NULL;
-	edit_log_change log_change = { record_id, new_params };
+	edit_log_change log_change = { record_id, new_params, serialized };
 
 	if (nde_amend_preview_installed()) {
 		*err = g_strdup(edit_in_progress_reason());
@@ -1045,7 +1046,7 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 		 * whether these layers can be calculated again */
 		nde_trial *t = nde_trial_new(0);
 		if (new_params)
-			nde_trial_amend(t, record_id, log_change.new_params);
+			nde_trial_amend(t, record_id, log_change.new_params, serialized);
 		else
 			nde_trial_delete(t, record_id);
 		gboolean ok = !jt->len || nde_trial_prepare(t, err);
@@ -1325,6 +1326,9 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 		}
 		/* Validate the new params before replaying — one question, whatever
 		 * family this record belongs to (nde_op_class.h). */
+		const op_descriptor *op = serialized ? op_descriptor_by_id(target_rec->op_id) : NULL;
+		if (op)
+			target_rec->op_version = op->version;
 		if (!nde_op_class_params_valid(target_rec->op_id, target_rec->op_version,
 		                               target_rec->params, new_params, err)) {
 			nde_chain_free(chain);
@@ -1336,7 +1340,7 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 
 	nde_trial *trial = nde_trial_new(item_id);
 	if (new_params)
-		nde_trial_amend(trial, record_id, new_params);
+		nde_trial_amend(trial, record_id, new_params, serialized);
 	else
 		nde_trial_delete(trial, record_id);
 
@@ -1491,7 +1495,7 @@ gboolean nde_edit_execute(gint64 record_id, const gchar *new_params, gchar **err
 
 gboolean nde_amend_execute(gint64 record_id, const gchar *new_params, gchar **err) {
 	g_return_val_if_fail(new_params != NULL, FALSE);
-	return nde_edit_execute(record_id, new_params, err);
+	return nde_edit_execute(record_id, new_params, FALSE, err);
 }
 
 /* ======================================================================= */
@@ -1958,7 +1962,7 @@ gboolean nde_composite_undo_execute(gint64 record_id, gchar **err) {
 }
 
 gboolean nde_delete_execute(gint64 record_id, gchar **err) {
-	return nde_edit_execute(record_id, NULL, err);
+	return nde_edit_execute(record_id, NULL, FALSE, err);
 }
 
 /* Where a reorder puts the moved record: before @before_id, or last when 0. */
