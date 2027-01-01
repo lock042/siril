@@ -20,11 +20,8 @@ siril-1.5.0
 **Fixes**
 * Fixed issue with bgnoise calculation that could result in a small overestimate (#1817)
 * Fixed FITS images with floating point data stored as scaled integers being loaded as pure black and white
-* Fixed pyscript failing with "python not ready yet" in scripts run with -s (#1976)
-* Fixed crash when using PCC in a script with siril-cli. (!1100)
 * Fixed full-resolution rendering at zoom ≥ 100% for images exceeding Cairo's 32767-pixel limit
 * Fixed command help popover being too tall on low-resolution screens
-* Fixed Curves dropping the ICC profile of the image on undo or cancel (#1978)
 * Fixed aperture photometry and its uncertainties, and the gain set in preferences being overwritten by that of the last opened image (#1211)
 * Fixed wrong pixel values with Lanczos drizzle kernels, now refused for CFA images and pixel fractions below 1
 * Fixed the weights of the turbo drizzle kernel, now comparable with those of the square kernel
@@ -51,7 +48,7 @@ siril-1.5.0
 * Fixed the epf command crashing with its default parameters, and duplicate lines in HISTORY after some commands
 * Fixed the median filter leaving a black border around the image
 * Fixed wrong colours when debayering CFA images after a mirror, a rotation or some crops
-* Fixed extract_HaOIII with 16-bit GBRG images and images with an odd height
+* Fixed extract_HaOIII with images with an odd height
 * Fixed merging CFA sequences with excluded images, which mixed different images
 * Fixed random normalization when stacking monochrome images with -rgb_equal
 * Fixed the global registration without interpolation, which gave an unusable sequence
@@ -170,6 +167,7 @@ siril-1.4.7
 * Fixed saving of compressed 32-bit images (and drizzle weights) failing with "invalid ZDITHER0 value in file" with cfitsio 4.8.0 (#2047)
 * Fixed spurious "Cannot create sequence" warning after conversion or sequence processing (#2054)
 * Fixed rejection stopping at about half of the frames instead of 4 (#2051)
+* Fixed Curves dropping the ICC profile of the image on undo or cancel (#1978)
 
 siril-1.4.6
 12/17/26
@@ -303,7 +301,7 @@ siril-1.4.2-HF1
 * Removes deprecated build environment msys2/mingw64 from Windows build scripts
 
 siril-1.4.2
-18/02/26
+02/18/26
 
 **Fixes**
 * Fixed crash in RGB composition when trying to align RGB while L is loaded but not checked
