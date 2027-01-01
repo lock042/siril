@@ -33,6 +33,7 @@
 #include "core/processing_thread.h"
 #include "core/proto.h"
 #include "core/siril.h"
+#include "core/siril_app_dirs.h"
 #include "core/siril_language.h"
 #include "core/siril_log.h"
 #include "core/siril_networking.h"
@@ -2437,9 +2438,9 @@ gpointer initialize_script_menu_and_spcc_widgets_serially(gpointer user_data) {
 	execute_idle_and_wait_for_it(initialize_script_menu_idle, GINT_TO_POINTER(1)); // script menu first as it's quick based on an already loaded list
 	populate_spcc_combos_async(NULL); // this after, as it takes a little time to load the actual files
 	// Now, in threads, update the repositories and then update the combos and menu again to reflect any changes
-	if (com.pref.auto_script_update && is_online())
+	if (com.pref.use_scripts_repository && com.pref.auto_script_update && is_online())
 		g_thread_unref(g_thread_new("update_scripts", update_scripts, NULL)); // this is slow as will require repository syncing
-	if (com.pref.spcc.auto_spcc_update && is_online())
+	if (com.pref.spcc.use_spcc_repository && com.pref.spcc.auto_spcc_update && is_online())
 		g_thread_unref(g_thread_new("update_spcc", update_spcc, NULL)); // this is slow as will require repository syncing
 	return FALSE;
 }
@@ -2481,6 +2482,12 @@ gpointer initialize_scripts(gpointer user_data) {
 		execute_idle_and_wait_for_it(refresh_script_menu_idle, GINT_TO_POINTER(0));
 		gui_mutex_unlock();
 	}
+#ifdef HAVE_LIBGIT2
+	else if (g_file_test(siril_get_scripts_repo_path(), G_FILE_TEST_IS_DIR)) {
+		// Not syncing: list the scripts of the existing local repository
+		update_repo_scripts_list_and_menu_in_thread();
+	}
+#endif
 	return GINT_TO_POINTER(0);
 }
 gboolean first_start_cb(gpointer user_data) {
