@@ -1455,7 +1455,9 @@ SOLVED_AGAIN(solved_again_duplicate_mirror_of_the_source_undone, COPY_SOLVED "un
 
 /* The terms of the distortion move too */
 Test(history_sequences, solved_again_with_distortion_mirror_deleted) {
-	static const char *keys[] = { "A_2_0", "A_1_1", "B_0_2", "B_1_1" };
+	/* with the inverse terms: wcslib 8.10 refuses a distortion without them */
+	static const char *keys[] = { "A_2_0", "A_1_1", "B_0_2", "B_1_1", "AP_2_0", "AP_1_1", "BP_0_2", "BP_1_1" };
+	static const char *orders[] = { "A_ORDER", "B_ORDER", "AP_ORDER", "BP_ORDER" };
 	fitsfile *f;
 	int status = 0, two = 2;
 	write_with_row_order("solved.fit", "TOP-DOWN", TRUE);
@@ -1463,10 +1465,10 @@ Test(history_sequences, solved_again_with_distortion_mirror_deleted) {
 	fits_open_file(&f, "new.fit", READWRITE, &status);
 	fits_update_key(f, TSTRING, "CTYPE1", "RA---TAN-SIP", "", &status);
 	fits_update_key(f, TSTRING, "CTYPE2", "DEC--TAN-SIP", "", &status);
-	fits_update_key(f, TINT, "A_ORDER", &two, "", &status);
-	fits_update_key(f, TINT, "B_ORDER", &two, "", &status);
+	for (guint i = 0; i < G_N_ELEMENTS(orders); i++)
+		fits_update_key(f, TINT, orders[i], &two, "", &status);
 	for (guint i = 0; i < G_N_ELEMENTS(keys); i++) {
-		double v = 1e-4 * (i + 1);
+		double v = i < 4 ? 1e-4 * (i + 1) : -1e-4 * (i - 3);
 		fits_update_key(f, TDOUBLE, keys[i], &v, "", &status);
 	}
 	fits_close_file(f, &status);
