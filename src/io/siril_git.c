@@ -38,6 +38,9 @@
 #include "io/siril_pythonmodule.h"
 
 #define REPO_REPAIRED 999
+#define REPO_LOCKED 998
+// Age from which a git lock file is considered to be left over from a crash
+#define GIT_LOCK_STALE_SECONDS 600
 
 // #define DEBUG_GITSCRIPTS
 
@@ -58,55 +61,57 @@ const gchar *SCRIPT_REPOSITORY_URL = "https://gitlab.com/free-astro/siril-script
 const gchar *SPCC_REPOSITORY_URL = "https://gitlab.com/free-astro/siril-spcc-database";
 
 /**
-* Removes Git lock files from a repository directory path.
+* Removes stale Git lock files from a repository directory path.
 * This is a path-based version that doesn't require an open repository.
+* A lock modified recently may be held by another instance of Siril, or by git
+* itself, and is left alone.
 *
 * @param git_dir Path to the Git repository directory (typically the .git directory)
-* @return 0 on success, or the error code on failure
+* @return 0 on success, REPO_LOCKED if a lock may be in use, -1 on failure
 */
 static int remove_git_locks_by_path(const char *git_dir) {
 	GError *error = NULL;
-	gint ret = 0;
+	int ret = 0;
 
-	// Remove index.lock
-	gchar *index_lock_path = g_build_filename(git_dir, "index.lock", NULL);
-	if (g_unlink(index_lock_path) != 0 && errno != ENOENT) {
-		g_warning("Error removing index.lock: %s", g_strerror(errno));
-		ret = errno;
-	}
-	g_free(index_lock_path);
-
-	// Remove branch lock files
 	GDir *dir = g_dir_open(git_dir, 0, &error);
-	if (dir) {
-		const gchar *entry;
-		while ((entry = g_dir_read_name(dir)) != NULL) {
-			if (g_str_has_suffix(entry, ".lock")) {
-				gchar *lock_path = g_build_filename(git_dir, entry, NULL);
-				if (g_unlink(lock_path) != 0 && errno != ENOENT) {
-					g_warning("Error removing lock file '%s': %s", entry, g_strerror(errno));
-					ret = errno;
-				}
-				g_free(lock_path);
+	if (!dir) {
+		g_warning("Error opening Git directory '%s': %s", git_dir, error->message);
+		g_clear_error(&error);
+		return -1;
+	}
+
+	const gchar *entry;
+	while ((entry = g_dir_read_name(dir)) != NULL) {
+		if (!g_str_has_suffix(entry, ".lock"))
+			continue;
+		gchar *lock_path = g_build_filename(git_dir, entry, NULL);
+		GStatBuf st;
+		if (g_stat(lock_path, &st) == 0) {
+			gint64 age = g_get_real_time() / G_USEC_PER_SEC - (gint64) st.st_mtime;
+			if (ABS(age) < GIT_LOCK_STALE_SECONDS) {
+				siril_log_debug("Git lock file '%s' is recent, not removing it\n", lock_path);
+				if (!ret)
+					ret = REPO_LOCKED;
+			} else if (g_unlink(lock_path) != 0 && errno != ENOENT) {
+				g_warning("Error removing lock file '%s': %s", entry, g_strerror(errno));
+				ret = -1;
 			}
 		}
-		g_dir_close(dir);
-	} else {
-		g_warning("Error opening Git directory '%s': %s", git_dir, error->message);
-		ret = error->code;
-		g_clear_error(&error);
+		g_free(lock_path);
 	}
+	g_dir_close(dir);
 
 	return ret;
 }
 
 /**
 * Attempts to open a Git repository. If that fails due to locks,
-* removes lock files and tries again.
+* removes stale lock files and tries again.
 *
 * @param out Pointer to store the opened repository
 * @param path Path to the Git repository
-* @return 0 on success, error code on failure
+* @return 0 on success, REPO_LOCKED if the repository seems to be in use by
+* another process (it must then not be deleted), another error code on failure
 * WARNING: a failure here may be due to the path not existing so you cannot
 * rely on git_error_last being set. Check it is non-NULL before printing e->message!!
 */
@@ -117,41 +122,32 @@ static int siril_repository_open(git_repository **out, const gchar *path) {
 		return -1;
 	}
 	int retval = git_repository_open(out, path);
+	if (retval == 0)
+		return 0;
 
-	if (retval != 0) {  // Opening failed, try to fix by removing locks
-		// Construct the path to the .git directory
-		gchar *git_dir = NULL;
-
-		// Check if path itself is a .git directory or a working directory
-		if (g_str_has_suffix(path, ".git") || g_file_test(g_build_filename(path, ".git", NULL), G_FILE_TEST_IS_DIR)) {
-			// Path is either the .git directory or contains a .git directory
-			if (g_str_has_suffix(path, ".git")) {
-				// Path is the .git directory itself
-				git_dir = g_strdup(path);
-			} else {
-				// Path is the working directory, need to append .git
-				git_dir = g_build_filename(path, ".git", NULL);
-			}
-
-			// Remove any existing lock files
-			int error = remove_git_locks_by_path(git_dir);
-			g_free(git_dir);
-
-			if (error != 0) {
-				siril_log_error(_("Error removing Git lock files. You may need to delete the local "
-										"git repository and allow Siril to re-clone it.\n"));
-				return -1;
-			}
-
-			// Try opening again after removing locks
-			retval = git_repository_open(out, path);
-		} else {
-			// Not a valid git path
-			siril_log_error(_("Invalid Git repository path.\n"));
-		}
+	// Opening failed, try to fix by removing locks
+	// Path is either the .git directory itself or the working directory
+	gchar *git_dir = g_str_has_suffix(path, ".git") ? g_strdup(path) : g_build_filename(path, ".git", NULL);
+	if (!g_file_test(git_dir, G_FILE_TEST_IS_DIR)) {
+		siril_log_error(_("Invalid Git repository path.\n"));
+		g_free(git_dir);
+		return retval;
 	}
 
-	return retval;
+	int error = remove_git_locks_by_path(git_dir);
+	g_free(git_dir);
+	if (error == REPO_LOCKED) {
+		siril_log_warning(_("The local git repository %s is in use by another process, try again later.\n"), path);
+		return REPO_LOCKED;
+	}
+	if (error != 0) {
+		siril_log_error(_("Error removing Git lock files. You may need to delete the local "
+								"git repository and allow Siril to re-clone it.\n"));
+		return -1;
+	}
+
+	// Try opening again after removing locks
+	return git_repository_open(out, path);
 }
 
 int reset_repository(const gchar *local_path) {
@@ -192,7 +188,12 @@ int reset_repository(const gchar *local_path) {
 	return 0;
 }
 
-static int lg2_fetch(git_repository *repo) {
+/* Fetches from the remote "origin". If the local repository is found to be broken
+ * it is deleted and cloned again from url: *repo_p is then a new handle, or NULL if
+ * this failed, so the caller must not hold other objects of the repository.
+ * Returns 0 on success, REPO_REPAIRED if the repository was cloned again */
+static int lg2_fetch(git_repository **repo_p, const gchar *url) {
+	git_repository *repo = *repo_p;
 	git_remote *remote = NULL;
 	git_fetch_options fetch_opts = GIT_FETCH_OPTIONS_INIT;
 	const char *remote_name = "origin";
@@ -222,26 +223,30 @@ static int lg2_fetch(git_repository *repo) {
 			// If we can connect, assume this is probably the 1.4.0-beta2 bug
 			if (can_connect) {
 				siril_log_message(_("Detected 1.4.0-beta2 bug condition. Removing and re-cloning repository...\n"));
-				const char *repo_root = git_repository_workdir(repo);
+				gchar *repo_root = g_strdup(git_repository_workdir(repo));
+				// Release the repository before deleting its files
+				git_remote_free(remote);
+				remote = NULL;
+				git_repository_free(repo);
+				*repo_p = NULL;
 				GError *gerror = NULL;
-				delete_directory(repo_root, &gerror);
-				if (gerror) {
-					siril_log_error(_("Error removing repository directory: %s\n"), gerror->message);
+				if (!delete_directory(repo_root, &gerror)) {
+					siril_log_error(_("Error removing repository directory: %s\n"), gerror ? gerror->message : "");
 					g_clear_error(&gerror);
+					g_free(repo_root);
 					goto on_error;
 				}
 				// Clone options
 				git_clone_options clone_opts = GIT_CLONE_OPTIONS_INIT;
-				int value = git_clone(&repo, SCRIPT_REPOSITORY_URL, repo_root, &clone_opts);
-				if (value != 0) {
+				if (git_clone(repo_p, url, repo_root, &clone_opts) != 0) {
 					const git_error *e = giterr_last();
-					siril_log_error(_("Error cloning repository into %s: %s\n"), repo_root, e->message);
-					com.script_repo_available = FALSE;
-					goto on_error;
+					siril_log_error(_("Error cloning repository into %s: %s\n"), repo_root, e ? e->message : "");
+					*repo_p = NULL;
 				} else {
 					siril_log_message(_("Repository re-cloned successfully!\n"));
 					val = REPO_REPAIRED;
 				}
+				g_free(repo_root);
 			} else {
 				siril_log_error(_("Error fetching remote: Remote repository or references not found. "
 								"Check the repository URL and your connectivity.\n"));
@@ -259,10 +264,30 @@ on_error:
 	return val;
 }
 
-static char *find_str_before_comment(const char *str1, const char *str2, const char *str3) {
-	char *strpos = strstr(str1, str2);
-	const char *chrpos = strstr(str1, str3);
-	return !strpos ? NULL : (chrpos && chrpos < strpos) ? NULL : strpos;
+/* Checks a line of a Siril script for the requires command, whose arguments are
+ * the minimum version of Siril and optionally the version from which the script is
+ * obsolete, as in process_requires().
+ * Returns TRUE if the line is a requires command, and sets compatible */
+static gboolean parse_requires_line(const gchar *line, version_number current_version, gboolean *compatible) {
+	// Ignore comments, and the carriage return of files with Windows line endings
+	gchar *command = g_strndup(line, strcspn(line, "#\r"));
+	gchar **tokens = g_strsplit_set(command, " \t", -1);
+	const gchar *args[3] = { NULL };
+	int nb = 0;
+	for (int i = 0; tokens[i] && nb < 3; i++) {
+		if (*tokens[i])
+			args[nb++] = tokens[i];
+	}
+
+	gboolean found = nb > 0 && !g_ascii_strcasecmp(args[0], "requires");
+	if (found) {
+		*compatible = nb > 1 &&
+			compare_version(current_version, get_version_number_from_string(args[1])) >= 0 &&
+			(nb < 3 || compare_version(current_version, get_version_number_from_string(args[2])) < 0);
+	}
+	g_strfreev(tokens);
+	g_free(command);
+	return found;
 }
 
 static gboolean script_version_check(const gchar *filename) {
@@ -285,25 +310,10 @@ static gboolean script_version_check(const gchar *filename) {
 		goto ERROR_OR_COMPLETE;
 	data_input = g_data_input_stream_new(stream);
 	while ((buffer = g_data_input_stream_read_line_utf8(data_input, &length, NULL, &error)) && !error) {
-		gchar *ver = find_str_before_comment(buffer, "requires", "#");
-		if (ver) {
-			gchar **versions = g_strsplit(ver, " ", 2);
-			version_number required_version =
-				get_version_number_from_string(versions[1]);
-			version_number expired_version = {0};
-			int new_enough = compare_version(current_version, required_version);
-			int too_new = -1;
-			if (versions[2]) {
-				expired_version = get_version_number_from_string(versions[2]);
-				too_new = compare_version(current_version, expired_version);
-			}
-			retval = ((new_enough >= 0) && (too_new < 0));
-			g_strfreev(versions);
-			g_free(buffer);
-			buffer = NULL;
-			break;
-		}
+		gboolean found = parse_requires_line(buffer, current_version, &retval);
 		g_free(buffer);
+		if (found)
+			break;
 	}
 	ERROR_OR_COMPLETE:
 	/* Reachable with stream / data_input / file still NULL (e.g. g_file_read
@@ -422,9 +432,10 @@ static gboolean pyscript_version_check(const gchar *filename) {
 	const char *ext = get_filename_ext(filename);
 	gchar *scriptpath = g_build_path(G_DIR_SEPARATOR_S, siril_get_scripts_repo_path(), filename, NULL);
 	gboolean retval = TRUE; // default to TRUE - if check_module_version() is not called there are no version requirements
-	// For .pyc files, check the Python version magic number matches the inerpreter
-	if (!strcmp(ext, ".pyc") && !pyc_matches_magic(scriptpath, com.python_magic)) {
-		retval = FALSE;
+	// For .pyc files, check the Python version magic number matches the interpreter
+	// There is no source to look for version requirements in
+	if (!g_strcmp0(ext, PYCSCRIPT_EXT)) {
+		retval = pyc_matches_magic(scriptpath, com.python_magic);
 		goto ERROR_OR_COMPLETE;
 	}
 
@@ -509,6 +520,12 @@ int sync_gitscripts_repository(gboolean sync) {
 
 		// Try to open existing repository
 		int error = siril_repository_open(&repo, local_path);
+		if (error == REPO_LOCKED) {
+			// Do not delete a repository that another process is using
+			com.script_repo_available = FALSE;
+			retval = 1;
+			goto cleanup;
+		}
 		if (error != 0) {
 			com.script_repo_available = FALSE;
 			siril_log_error(_("Failed to open repository.\n"));
@@ -618,6 +635,8 @@ int sync_gitscripts_repository(gboolean sync) {
 	}
 
 	// Final verification of repository URL
+	git_remote_free(remote); // from the check above, if any
+	remote = NULL;
 	int error = git_remote_lookup(&remote, repo, remote_name);
 	if (error != 0) {
 		siril_log_error(_("Failed to lookup remote.\n"));
@@ -656,11 +675,19 @@ int sync_gitscripts_repository(gboolean sync) {
 		gui_repo_scripts_mutex_lock();
 
 		// fetch, analyse and merge changes from the remote
-		int fetch_val = lg2_fetch(repo);
+		git_remote_free(remote);
+		remote = NULL;
+		int fetch_val = lg2_fetch(&repo, SCRIPT_REPOSITORY_URL);
+		if (!repo) {
+			gui_repo_scripts_mutex_unlock();
+			com.script_repo_available = FALSE;
+			retval = 1;
+			goto cleanup;
+		}
 
-		// Get the FETCH_HEAD reference
+		// Get the FETCH_HEAD reference, which a new clone does not have
 		git_object *target_commit = NULL;
-		error = git_revparse_single(&target_commit, repo, "FETCH_HEAD");
+		error = git_revparse_single(&target_commit, repo, fetch_val == REPO_REPAIRED ? "HEAD" : "FETCH_HEAD");
 		if (error != 0) {
 			gui_repo_scripts_mutex_unlock();
 			siril_log_error(_("Error performing hard reset. If the problem "
@@ -835,6 +862,12 @@ int auto_update_gitspcc(gboolean sync) {
 
 		// Try to open existing repository
 		int error = siril_repository_open(&repo, local_path);
+		if (error == REPO_LOCKED) {
+			// Do not delete a repository that another process is using
+			com.spcc_repo_available = FALSE;
+			retval = 1;
+			goto cleanup;
+		}
 		if (error != 0) {
 			com.spcc_repo_available = FALSE;
 			siril_log_error(_("Failed to open repository.\n"));
@@ -920,6 +953,8 @@ int auto_update_gitspcc(gboolean sync) {
 	}
 
 	// Check we are using the correct repository
+	git_remote_free(remote); // from the check above, if any
+	remote = NULL;
 	int error = git_remote_lookup(&remote, repo, remote_name);
 	if (error != 0) {
 		siril_log_error(_("Failed to lookup remote.\n"));
@@ -956,11 +991,18 @@ int auto_update_gitspcc(gboolean sync) {
 	// Synchronise the repository
 	if (sync) {
 		// fetch, analyse and merge changes from the remote
-		lg2_fetch(repo);
+		git_remote_free(remote);
+		remote = NULL;
+		int fetch_val = lg2_fetch(&repo, SPCC_REPOSITORY_URL);
+		if (!repo) {
+			com.spcc_repo_available = FALSE;
+			retval = 1;
+			goto cleanup;
+		}
 
-		// Get the FETCH_HEAD reference
+		// Get the FETCH_HEAD reference, which a new clone does not have
 		git_object *target_commit = NULL;
-		error = git_revparse_single(&target_commit, repo, "FETCH_HEAD");
+		error = git_revparse_single(&target_commit, repo, fetch_val == REPO_REPAIRED ? "HEAD" : "FETCH_HEAD");
 		if (error != 0) {
 			siril_log_error(_("Error performing hard reset. If the problem "
 					"persists you may need to delete the local git repository and "
