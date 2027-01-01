@@ -783,45 +783,42 @@ int siril_change_dir(const char *dir, gchar **err) {
 	int retval = 0;
 	char *new_dir = NULL;
 
-	if (dir == NULL || dir[0] == '\0') {
+	// Resolve against com.wd without following symbolic links, as a shell's
+	// logical cd does: the kernel would resolve '..' from a symlinked directory
+	// against its target, making com.wd and the process cwd diverge. This also
+	// keeps com.wd in a consistent form for byte-wise path comparisons.
+	if (dir && dir[0] != '\0')
+		new_dir = siril_canonicalize_filename(dir, com.wd);
+
+	if (!new_dir) {
 		error = siril_log_message(_("Unknown error\n"));
 		retval = -1;
-	} else if (!g_file_test(dir, G_FILE_TEST_EXISTS)) {
+	} else if (!g_file_test(new_dir, G_FILE_TEST_EXISTS)) {
 		error = siril_log_message(_("'%s' No such file or directory\n"), dir);
 		retval = 2;
-	} else if (!g_file_test(dir, G_FILE_TEST_IS_DIR)) {
+	} else if (!g_file_test(new_dir, G_FILE_TEST_IS_DIR)) {
 		error = siril_log_message(_("'%s' is not a directory\n"), dir);
 		retval = 3;
-	} else if (g_access(dir, W_OK)) {
+	} else if (g_access(new_dir, W_OK)) {
 		error = siril_log_error(_("You don't have permission "
 				"to write in this directory: '%s'\n"), dir);
 		retval = 4;
 	} else {
 		/* sequences are invalidate when cwd is changed */
 		close_sequence(FALSE);
-		if (!g_chdir(dir)) {
-			/* do we need to search for sequences in the directory now? We still need to
-			* press the check seq button to display the list, and this is also done there. */
-			/* check_seq();
-			update_sequence_list();*/
-			// Always canonicalise so com.wd has a consistent form (native
-			// separators, no trailing slash, resolved '.'/'..'); this keeps later
-			// byte-wise comparisons of com.wd against other paths reliable. For a
-			// relative dir, com.wd is the base it is resolved against. Note
-			// g_canonicalize_filename does no I/O and does not resolve symbolic
-			// links, so the "don't follow symbolic links" intent is preserved.
-			new_dir = siril_canonicalize_filename(dir, com.wd);
+		if (!g_chdir(new_dir)) {
 			g_free(com.wd);
 			com.wd = new_dir;
-
-		siril_log_message(_("Setting CWD (Current Working Directory) to '%s'\n"), com.wd);
-		retval = 0;
+			new_dir = NULL;
+			siril_log_message(_("Setting CWD (Current Working Directory) to '%s'\n"), com.wd);
+			retval = 0;
 		} else {
 			int saved_errno = errno;
 			error = siril_log_error(_("Could not change directory to '%s'(error code %d: %s).\n"), dir, saved_errno, g_strerror(saved_errno));
 			retval = 1;
 		}
 	}
+	g_free(new_dir);
 	if (err) {
 		*err = error;
 	}
