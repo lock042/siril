@@ -65,32 +65,21 @@ static GtkScrolledWindow *sd_scrolledwindow3 = NULL;
  * that order; which one is preselected follows the document. */
 static GtkWidget *sd_format_frame = NULL;
 static GtkCheckButton *sd_format_fits = NULL, *sd_format_flis = NULL;
-static GtkWidget *sd_format_hint = NULL;
 
-/* The line under the two radios: what the selected format keeps or drops
- * for THIS document. */
-static void update_fits_format_hint(void) {
-	if (!sd_format_hint || !sd_format_flis)
-		return;
-	const gboolean flis = siril_toggle_get_active(GTK_WIDGET(sd_format_flis));
-	const char *txt;
-	if (flis)
-		txt = _("Keeps layers, masks, blend settings and the edit history. "
-		        "A FLIS is still a valid FITS file: other software reads a "
-		        "preview of the composite from it.");
-	else if (is_current_image_flis() && flis_save_default_is_flis())
-		txt = _("Writes a flattened copy of the visible layers. Layers, masks "
-		        "and the edit history are not saved; the image stays layered "
-		        "in Siril.");
-	else
-		txt = _("A single image, readable by any FITS software. The edit "
-		        "history is not saved.");
-	gtk_label_set_text(GTK_LABEL(sd_format_hint), txt);
-}
-
-static void on_fits_format_toggled(GtkCheckButton *b, gpointer u) {
-	(void)b; (void)u;
-	update_fits_format_hint();
+/* What each format keeps or drops for THIS document, as tooltips: a text in the
+ * dialog would change its size with the selected format. */
+static void update_fits_format_tooltips(void) {
+	gtk_widget_set_tooltip_text(GTK_WIDGET(sd_format_flis),
+			_("Keeps layers, masks, blend settings and the edit history. "
+			  "A FLIS is still a valid FITS file: other software reads a "
+			  "preview of the composite from it."));
+	gtk_widget_set_tooltip_text(GTK_WIDGET(sd_format_fits),
+			is_current_image_flis() && flis_save_default_is_flis() ?
+			_("Writes a flattened copy of the visible layers. Layers, masks "
+			  "and the edit history are not saved; the image stays layered "
+			  "in Siril.") :
+			_("A single image, readable by any FITS software. The edit "
+			  "history is not saved."));
 }
 
 /* Add the format choice above the "Sample Format" frame of the FITS page. */
@@ -113,22 +102,14 @@ static void build_fits_format_choice(void) {
 	gtk_widget_set_margin_top   (box, 5);
 	gtk_widget_set_margin_bottom(box, 5);
 	sd_format_fits = GTK_CHECK_BUTTON(gtk_check_button_new_with_label(
-			_("Standard FITS image")));
+			_("Standard FITS image (layers are flattened)")));
 	sd_format_flis = GTK_CHECK_BUTTON(gtk_check_button_new_with_label(
 			_("FLIS layered image")));
 	gtk_check_button_set_group(sd_format_flis, sd_format_fits);
-	sd_format_hint = gtk_label_new(NULL);
-	gtk_label_set_wrap(GTK_LABEL(sd_format_hint), TRUE);
-	gtk_label_set_xalign(GTK_LABEL(sd_format_hint), 0.0f);
-	gtk_label_set_max_width_chars(GTK_LABEL(sd_format_hint), 48);
-	gtk_widget_add_css_class(sd_format_hint, "dim-label");
 	gtk_box_append(GTK_BOX(box), GTK_WIDGET(sd_format_fits));
 	gtk_box_append(GTK_BOX(box), GTK_WIDGET(sd_format_flis));
-	gtk_box_append(GTK_BOX(box), sd_format_hint);
 	gtk_frame_set_child(GTK_FRAME(sd_format_frame), box);
 	gtk_box_prepend(GTK_BOX(page), sd_format_frame);
-	g_signal_connect(sd_format_fits, "toggled", G_CALLBACK(on_fits_format_toggled), NULL);
-	g_signal_connect(sd_format_flis, "toggled", G_CALLBACK(on_fits_format_toggled), NULL);
 }
 
 /* Preselect the format for the image about to be saved.  Run every time the
@@ -142,7 +123,7 @@ static void reset_fits_format_choice(void) {
 	gtk_widget_set_visible(sd_format_frame, offer);
 	const gboolean flis = offer && flis_save_proposes_flis();
 	siril_toggle_set_active(GTK_WIDGET(flis ? sd_format_flis : sd_format_fits), TRUE);
-	update_fits_format_hint();
+	update_fits_format_tooltips();
 }
 
 static void save_dialog_init_statics(void) {
