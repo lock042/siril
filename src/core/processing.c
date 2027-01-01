@@ -1684,6 +1684,27 @@ static gpointer img_worker_refuse(struct generic_img_args *args,
 	return GINT_TO_POINTER(1);
 }
 
+/* The preview of a step that is edited works under the mask of that step, not
+ * under the one the image has now.  @lent: @work had its own mask, now in @own,
+ * replaced, and gets it back later. */
+static gboolean lend_step_mask(struct generic_img_args *args, const rectangle *rect,
+		fits *work, gboolean *lent, mask_t **own, gboolean *own_active) {
+	mask_t *mask = work->mask;
+	const gboolean active = work->mask_active;
+	gboolean masked = FALSE;
+	if (!nde_amend_preview_mask(args->op, rect, work, &masked))
+		return TRUE;
+	*lent = TRUE;
+	*own = mask;
+	*own_active = active;
+	args->mask_aware = masked;
+	if (masked && !work->mask) {
+		siril_log_error(_("The mask of this step does not fit the image\n"));
+		return FALSE;
+	}
+	return TRUE;
+}
+
 /* Blend the result of an operation, in fit, with the original image according
  * to the mask of fit.  The operation may have changed the type of the image:
  * the original pixels are then converted, in a copy as others may be reading
@@ -1929,6 +1950,9 @@ gpointer generic_image_worker(gpointer p) {
 	 * the_end (never read on those paths — retval gates it — but the
 	 * compiler cannot see that). */
 	gboolean using_mask = FALSE;
+	/* the mask of the image, while the working copy has that of an edited step */
+	gboolean mask_lent = FALSE, own_mask_active = FALSE;
+	mask_t *own_mask = NULL;
 	gboolean nonswap_quiesced = FALSE;
 	gboolean preview_cancelled = FALSE;
 
@@ -2096,6 +2120,11 @@ gpointer generic_image_worker(gpointer p) {
 		/* The copy IS the current image as far as the hook is concerned, so
 		 * the document's colour profile must be found from it. */
 		icc_profile_add_stand_in(orig, NULL);
+		if (argpreview && !args->nde_replay && !lend_step_mask(args, NULL, hook_fit,
+				&mask_lent, &own_mask, &own_mask_active)) {
+			args->retval = 1;
+			goto the_end;
+		}
 	} else if (for_roi) {
 		/* Region path: crop the region out of the pre-op image.  The
 		 * source is get_preop_gfit(), not gfit, and that is what makes a
@@ -2139,6 +2168,11 @@ gpointer generic_image_worker(gpointer p) {
 			goto the_end;
 		}
 		hook_fit = roi_work;
+		if (!args->nde_replay && !lend_step_mask(args, &roi_grown, hook_fit,
+				&mask_lent, &own_mask, &own_mask_active)) {
+			args->retval = 1;
+			goto the_end;
+		}
 		/* Mask blending compares against the pre-hook pixels, which on this
 		 * path the hook is about to overwrite in place.  Keep a copy, under
 		 * the same condition (and in the same variable) as the non-swap
@@ -2335,6 +2369,12 @@ gpointer generic_image_worker(gpointer p) {
 the_end:;
 
 	int retval = args->retval;
+	if (mask_lent) {
+		if (hook_fit->mask)
+			free_mask(hook_fit->mask);
+		hook_fit->mask = own_mask;
+		hook_fit->mask_active = own_mask_active;
+	}
 	/* Capture mask state from hook_fit (post-hook state).  On the swap
 	 * path this is what gfit will hold after the swap. */
 	args->has_mask = (hook_fit->mask != NULL);

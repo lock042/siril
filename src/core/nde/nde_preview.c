@@ -491,6 +491,8 @@ static struct {
 	fits    *saved;      /* true pixels while installed (owned) */
 	mask_t  *mask;       /* insert: copy of the mask those pixels had (owned) */
 	gboolean mask_active;
+	gboolean masked;     /* not insert: the step was made under a mask */
+	fits    *step_mask;  /* that mask, not the one the image has now (owned) */
 	GArray  *props;      /* insert: of struct layer_props, before it (owned) */
 	gint64   next_id;    /* insert: of the first step that is recorded in it */
 	nde_amend_preview_ready_fn on_ready;
@@ -647,6 +649,10 @@ static void apv_clear_state_locked(void) {
 	apv.saved = NULL;
 	apv.mask = NULL;
 	apv.mask_active = FALSE;
+	apv.masked = FALSE;
+	if (apv.step_mask)
+		nde_fits_free(apv.step_mask);
+	apv.step_mask = NULL;
 	apv.props = NULL;
 	apv.next_id = 0;
 }
@@ -825,6 +831,7 @@ static gboolean apv_begin_execute(gint64 record_id, gboolean insert, gchar **err
 			break;
 		}
 	}
+	fits *step_mask = NULL;
 	gchar *op_id_copy = op_id ? g_strdup(op_id) : NULL;
 	gchar *params_copy = params ? g_strdup(params) : NULL;
 	if (live)
@@ -951,6 +958,16 @@ static gboolean apv_begin_execute(gint64 record_id, gboolean insert, gchar **err
 		nde_path_clear(&now);
 		nde_path_clear(&then);
 	}
+	const nde_pin *mask_pin = insert ? NULL : nde_record_input(g_ptr_array_index(chain->records, e), "mask");
+	const gboolean masked = mask_pin != NULL;
+	if (pre_k && masked)
+		step_mask = nde_state_release(nde_mask_state_get(mask_pin));
+	if (pre_k && masked && !step_mask) {
+		*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s): its mask is no longer stored"),
+		                       record_id, op_id_copy ? op_id_copy : "?");
+		nde_fits_free(pre_k);
+		pre_k = NULL;
+	}
 	nde_chain_free(chain);
 	if (!pre_k) {
 		if (!*err)
@@ -1014,12 +1031,16 @@ static gboolean apv_begin_execute(gint64 record_id, gboolean insert, gchar **err
 	apv.saved = pre_k;
 	apv.mask = mask;
 	apv.mask_active = mask_active;
+	apv.masked = masked;
+	apv.step_mask = step_mask;
 	apv.props = props;
 	apv.next_id = next_id;
 	g_mutex_unlock(&apv_mutex);
 	return TRUE;
 
 fail_free:
+	if (step_mask)
+		nde_fits_free(step_mask);
 	g_free(op_id_copy);
 	g_free(params_copy);
 	return FALSE;
@@ -1292,6 +1313,34 @@ static gboolean region_mask_pin_install(fits *region, const nde_record *rec,
 		*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s): its mask does not fit the image"),
 		                       rec->record_id, rec->op_id ? rec->op_id : "?");
 	return ok;
+}
+
+gboolean nde_amend_preview_mask(const op_descriptor *op, const rectangle *rect,
+                                fits *work, gboolean *masked) {
+	g_mutex_lock(&apv_mutex);
+	if (!apv.installed || apv.insert || !op || !(op->flags & OP_MASK_CAPABLE)
+			|| g_strcmp0(op->id, apv.op_id)) {
+		g_mutex_unlock(&apv_mutex);
+		return FALSE;
+	}
+	work->mask = NULL;
+	work->mask_active = FALSE;
+	*masked = apv.masked;
+	if (apv.masked) {
+		const rectangle all = { 0, 0, (int)work->rx, (int)work->ry };
+		fits cropped = { 0 };
+		if (!rect)
+			rect = &all;
+		if (rect->x >= 0 && rect->y >= 0
+			&& rect->x + rect->w <= (int)apv.step_mask->rx
+			&& rect->y + rect->h <= (int)apv.step_mask->ry
+			&& !crop_fits_region(apv.step_mask, rect, &cropped))
+			work->mask = fits_to_mask(&cropped);
+		clearfits(&cropped);
+		work->mask_active = work->mask != NULL;
+	}
+	g_mutex_unlock(&apv_mutex);
+	return TRUE;
 }
 
 /* Has this run been superseded?

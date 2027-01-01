@@ -277,6 +277,16 @@ void nde_replay_set_script_runner_for_tests(int (*run)(void));
  * pre-commit stage leaves pixels and log untouched.                        */
 
 /**
+ * The mask for a preview of the step that is edited with its dialog: the one
+ * the step was made with, or none, whatever mask the image has now.
+ * @rect is the part of the image in @work, NULL for all of it.  FALSE and
+ * nothing changed if @op is not that step; else the mask of @work is replaced
+ * (the caller keeps the old one) and @masked says whether there has to be one.
+ */
+gboolean nde_amend_preview_mask(const struct op_descriptor *op, const rectangle *rect,
+                                struct ffit *work, gboolean *masked);
+
+/**
  * The work itself (the caller has reserved the slot; the
  * _start wrappers and tests call these).  @new_params is the full new kv
  * blob for the record.  FALSE + heap @err message on any failure.
