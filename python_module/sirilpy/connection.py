@@ -1,5 +1,5 @@
 # Copyright (C) 2005-2011 Francois Meyer (dulle at free.fr)
-# Copyright (C) 2012-2026 team free-astro (see more in AUTHORS file)
+# Copyright (C) 2012-2027 team free-astro (see more in AUTHORS file)
 # Reference site is https://siril.org
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -2005,7 +2005,7 @@ class SirilInterface:
         Args:
             frame: selects the frame to retrieve pixel data from. This
                 uses a 0-based indexing scheme, i.e. the first frame is frame
-                number 0, not frame numer 1.
+                number 0, not frame number 1.
             shape: Optional list of [x, y, w, h] specifying the region to retrieve.
                 If provided, gets pixeldata for just that region.
                 If None, gets pixeldata for the entire image.
@@ -2461,7 +2461,7 @@ class SirilInterface:
         Args:
             index: integer specifying which frame to set the pixeldata for. This
                 uses a 0-based indexing scheme, i.e. the first frame is frame
-                number 0, not frame numer 1.
+                number 0, not frame number 1.
             image_data: numpy.ndarray containing the image data.
                 Must be 2D (single channel) or 3D (multi-channel) array
                 with dtype either np.float32 or np.uint16.
@@ -3108,7 +3108,7 @@ class SirilInterface:
         Args:
             frame (int): Specifies the frame index. This
                 uses a 0-based indexing scheme, i.e. the first frame is frame
-                number 0, not frame numer 1.
+                number 0, not frame number 1.
 
         Returns:
             The filename as a string.
@@ -3173,9 +3173,9 @@ class SirilInterface:
 
         Args:
             frame: Integer specifying which frame in the sequence to get registration
-                data for (between 0 and Sequence.number). This
+                data for (between 0 and Sequence.number - 1). This
                 uses a 0-based indexing scheme, i.e. the first frame is frame
-                number 0, not frame numer 1.
+                number 0, not frame number 1.
             channel: Integer specifying which channel to get registration data
                      for (typically 0, 1, or 2)
 
@@ -3212,9 +3212,9 @@ class SirilInterface:
 
         Args:
             frame: Integer specifying which frame in the sequence to get statistics
-                data for (between 0 and Sequence.number). This
+                data for (between 0 and Sequence.number - 1). This
                 uses a 0-based indexing scheme, i.e. the first frame is frame
-                number 0, not frame numer 1.
+                number 0, not frame number 1.
             channel: Integer specifying which channel to get statistics
                      for (typically 0, 1, or 2)
 
@@ -3249,9 +3249,9 @@ class SirilInterface:
 
         Args:
             frame: Integer specifying which frame in the sequence to get image
-                metadata for (between 0 and Sequence.number). This
+                metadata for (between 0 and Sequence.number - 1). This
                 uses a 0-based indexing scheme, i.e. the first frame is frame
-                number 0, not frame numer 1.
+                number 0, not frame number 1.
 
         Returns:
             ImgData object containing the frame metadata, or None if an error occurred
@@ -3280,7 +3280,7 @@ class SirilInterface:
         """
         Request sequence distortion data from Siril
 
-        channel: Integer specifying which channel to get registration data
+        channel: Integer specifying which channel to get distortion data
         for (typically 0, 1, or 2)
 
         Returns:
@@ -3542,7 +3542,7 @@ class SirilInterface:
         Args:
             frame: Integer specifying which frame in the sequence to retrieve data for
                 (between 0 and Sequence.number - 1). This uses a 0-based indexing scheme,
-                i.e. the first frame is frame number 0, not frame numer 1.
+                i.e. the first frame is frame number 0, not frame number 1.
             with_pixels: bool specifying whether or not to return the pixel data for the
                 frame (default is True).
             preview: bool specifying whether or not to return the real pixel data or an
@@ -3831,7 +3831,7 @@ class SirilInterface:
         Args:
             frame: Integer specifying which frame in the sequence to retrieve data for
                 (between 0 and Sequence.number - 1). This uses a 0-based indexing scheme, i.e.
-                the first frame is frame number 0, not frame numer 1.
+                the first frame is frame number 0, not frame number 1.
             return_as: Optional string specifying the format of the returned header.
                 Can be 'str' for a string or 'dict' for a dictionary.
 
@@ -4263,7 +4263,7 @@ class SirilInterface:
         """
         Send image metadata to Siril from a FITS header. The header can be
         obtained from a sirilpy FFit.header or alternatively from a FITS file
-        obened from disk using astropy.fits.
+        opened from disk using astropy.io.fits.
 
         Example:
 
@@ -5390,7 +5390,7 @@ class SirilInterface:
         except struct.error as e:
             raise SirilError(_("Error occurred in get_siril_stf(): {}").format(e)) from e
 
-    def set_siril_stf(self, mode: 'SlidersMode') -> bool:
+    def set_siril_stf(self, mode: STFType) -> bool:
         """
         Set the screen transfer function in Siril using the provided enum value.
         Args:
@@ -5594,9 +5594,11 @@ class SirilInterface:
 
     def set_siril_stf_linked(self, state: bool) -> bool:
         """
-        Set the screen transfer function in Siril using the provided enum value.
+        Set whether the screen transfer function in Siril is applied to the
+        color channels linked or independently.
+
         Args:
-            state: bool
+            state: True to link the channels, False to unlink them
 
         Raises:
             SirilError: if an error occurred.

@@ -1,7 +1,7 @@
 /*
  * This file is part of Siril, an astronomy image processor.
  * Copyright (C) 2005-2011 Francois Meyer (dulle at free.fr)
- * Copyright (C) 2012-2026 team free-astro (see more in AUTHORS file)
+ * Copyright (C) 2012-2027 team free-astro (see more in AUTHORS file)
  * Reference site is https://siril.org
  *
  * Siril is free software: you can redistribute it and/or modify
@@ -628,7 +628,9 @@ static void siril_heif_row_init(SirilHeifRow *self) { (void)self; }
 static void heif_factory_setup(GtkSignalListItemFactory *f, GtkListItem *li, gpointer u) {
 	(void)f; (void)u;
 	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
-	GtkWidget *image = gtk_image_new();
+	/* GtkPicture, not GtkImage: GtkImage draws paintables at icon size */
+	GtkWidget *image = gtk_picture_new();
+	gtk_picture_set_content_fit(GTK_PICTURE(image), GTK_CONTENT_FIT_SCALE_DOWN);
 	gtk_widget_set_size_request(image, MAX_THUMBNAIL_SIZE, MAX_THUMBNAIL_SIZE);
 	GtkWidget *label = gtk_label_new(NULL);
 	gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
@@ -646,7 +648,7 @@ static void heif_factory_bind(GtkSignalListItemFactory *f, GtkListItem *li, gpoi
 	SirilHeifRow *row = SIRIL_HEIF_ROW(gtk_list_item_get_item(li));
 	if (!row) return;
 	if (row->texture)
-		gtk_image_set_from_paintable(GTK_IMAGE(image), GDK_PAINTABLE(row->texture));
+		gtk_picture_set_paintable(GTK_PICTURE(image), GDK_PAINTABLE(row->texture));
 	gtk_label_set_text(GTK_LABEL(label), row->caption ? row->caption : "");
 }
 

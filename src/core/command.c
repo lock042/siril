@@ -1,7 +1,7 @@
 /*
  * This file is part of Siril, an astronomy image processor.
  * Copyright (C) 2005-2011 Francois Meyer (dulle at free.fr)
- * Copyright (C) 2012-2026 team free-astro (see more in AUTHORS file)
+ * Copyright (C) 2012-2027 team free-astro (see more in AUTHORS file)
  * Reference site is https://siril.org
  *
  * Siril is free software: you can redistribute it and/or modify
@@ -312,6 +312,7 @@ int process_seq_clean(int nb) {
 		gui_iface.update_reg_interface(FALSE);
 		gui_iface.adjust_sellabel();
 		gui_iface.set_layers_for_registration();
+		gui_iface.update_seqlist(get_registration_layer(&com.seq));
 		gui_iface.draw_plot();
 	} else {
 		free_sequence(seq, TRUE);
@@ -14134,9 +14135,9 @@ static int do_pcc(int nb, gboolean spectro) {
 			} else {
 				dslr = com.pref.spcc.is_dslr;
 			}
+			pcc_args->is_dslr = dslr == 1 ? TRUE : dslr == -1 ? FALSE : com.pref.spcc.is_dslr;
 			pcc_args->selected_filter_osc = get_favourite_spccobject(com.spcc_data.osc_filters, oscfilter ? oscfilter : com.pref.spcc.oscfilterpref ? com.pref.spcc.oscfilterpref : "No filter");
 			pcc_args->selected_filter_lpf = get_favourite_spccobject(com.spcc_data.osc_lpf, osclpf ? osclpf : com.pref.spcc.lpfpref ? com.pref.spcc.lpfpref : "Full spectrum");
-			pcc_args->is_dslr = dslr == 1 ? TRUE : dslr == -1 ? FALSE : com.pref.spcc.is_dslr;
 			/* narrowband mode does not use the filters, but the LPF */
 			if (!osc || (!nb_mode && !is_in_spcc_list(com.spcc_data.osc_filters, pcc_args->selected_filter_osc)) ||
 					(pcc_args->is_dslr && !is_in_spcc_list(com.spcc_data.osc_lpf, pcc_args->selected_filter_lpf))) {

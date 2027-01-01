@@ -1,7 +1,7 @@
 /*
  * This file is part of Siril, an astronomy image processor.
  * Copyright (C) 2005-2011 Francois Meyer (dulle at free.fr)
- * Copyright (C) 2012-2026 team free-astro (see more in AUTHORS file)
+ * Copyright (C) 2012-2027 team free-astro (see more in AUTHORS file)
  * Reference site is https://siril.org
  *
  * Siril is free software: you can redistribute it and/or modify
@@ -1433,7 +1433,7 @@ gpointer conesearch_worker(gpointer p) {
 	// Summary log message
 	siril_log_message(_("%d objects found%s in the image (mag limit %.2f) using %s catalogue\n"),
 					  j,
-				   siril_cat->phot ? " with valid photometry data" : "",
+				   siril_cat->phot ? _(" with valid photometry data") : "",
 				   siril_cat->limitmag,
 				   catalog_to_str(siril_cat->cat_index));
 	if (!j) {

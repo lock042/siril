@@ -1,7 +1,7 @@
 /*
  * This file is part of Siril, an astronomy image processor.
  * Copyright (C) 2005-2011 Francois Meyer (dulle at free.fr)
- * Copyright (C) 2012-2026 team free-astro (see more in AUTHORS file)
+ * Copyright (C) 2012-2027 team free-astro (see more in AUTHORS file)
  * Reference site is https://siril.org
  *
  * Siril is free software: you can redistribute it and/or modify
@@ -41,6 +41,7 @@
 #include "core/processing_thread.h"
 #include "core/proto.h"
 #include "core/siril.h"
+#include "core/siril_app_dirs.h"
 #include "core/siril_language.h"
 #include "core/siril_log.h"
 #include "core/siril_networking.h"
@@ -480,6 +481,15 @@ void load_prefered_theme(gint theme) {
 	default:                 dark = siril_system_is_dark_mode(); break;
 	}
 	g_object_set(settings, "gtk-application-prefer-dark-theme", dark, NULL);
+}
+
+void siril_set_animations(gboolean enable) {
+	GtkSettings *settings = gtk_settings_get_default();
+	/* when enabled, keep the system default instead of forcing it on */
+	if (enable)
+		gtk_settings_reset_property(settings, "gtk-enable-animations");
+	else
+		g_object_set(settings, "gtk-enable-animations", FALSE, NULL);
 }
 
 void set_sliders_value_to_gfit() {
@@ -1954,7 +1964,9 @@ static void on_menu_popover_closed(GtkPopover *popover, gpointer user_data) {
  * holds a single GtkLabel child whose xalign defaults to 0.5, so the
  * text sits centred — which makes the rows look unlike menu items.
  * CSS can't reach GtkLabel::xalign, so we walk the tree at startup and
- * left-align every plain-label button.  Submenu-nav buttons (whose
+ * left-align every plain-label button.  Start-aligned rows are also
+ * stretched to the full menu width, so the whole row is clickable like
+ * the submenu rows.  Submenu-nav buttons (whose
  * child is a GtkBox containing label + arrow) and check buttons
  * (already laid out left-to-right by GTK) are skipped automatically. */
 static void align_button_label_left_recursive(GtkWidget *widget) {
@@ -1967,6 +1979,8 @@ static void align_button_label_left_recursive(GtkWidget *widget) {
 			gtk_label_set_xalign(GTK_LABEL(child), 0.0f);
 			gtk_widget_set_halign(child, GTK_ALIGN_FILL);
 			gtk_widget_set_hexpand(child, TRUE);
+			if (gtk_widget_get_halign(widget) == GTK_ALIGN_START)
+				gtk_widget_set_halign(widget, GTK_ALIGN_FILL);
 		}
 	}
 	for (GtkWidget *child = gtk_widget_get_first_child(widget); child;
@@ -2421,6 +2435,10 @@ void panel_animate(gboolean show) {
 	panel_animating = TRUE;
 	anim->start_time = gdk_frame_clock_get_frame_time(
 	                       gtk_widget_get_frame_clock(GTK_WIDGET(paned)));
+	gboolean animations;
+	g_object_get(gtk_widget_get_settings(GTK_WIDGET(paned)), "gtk-enable-animations", &animations, NULL);
+	if (!animations)
+		anim->start_time -= PANEL_ANIM_DURATION_US;	/* finish on the first tick */
 
 	if (show) {
 		int total_w = gtk_widget_get_width(GTK_WIDGET(paned));
@@ -2482,9 +2500,9 @@ gpointer initialize_script_menu_and_spcc_widgets_serially(gpointer user_data) {
 	execute_idle_and_wait_for_it(initialize_script_menu_idle, GINT_TO_POINTER(1)); // script menu first as it's quick based on an already loaded list
 	populate_spcc_combos_async(NULL); // this after, as it takes a little time to load the actual files
 	// Now, in threads, update the repositories and then update the combos and menu again to reflect any changes
-	if (com.pref.auto_script_update && is_online())
+	if (com.pref.use_scripts_repository && com.pref.auto_script_update && is_online())
 		g_thread_unref(g_thread_new("update_scripts", update_scripts, NULL)); // this is slow as will require repository syncing
-	if (com.pref.spcc.auto_spcc_update && is_online())
+	if (com.pref.spcc.use_spcc_repository && com.pref.spcc.auto_spcc_update && is_online())
 		g_thread_unref(g_thread_new("update_spcc", update_spcc, NULL)); // this is slow as will require repository syncing
 	return FALSE;
 }
@@ -2526,6 +2544,12 @@ gpointer initialize_scripts(gpointer user_data) {
 		execute_idle_and_wait_for_it(refresh_script_menu_idle, GINT_TO_POINTER(0));
 		gui_mutex_unlock();
 	}
+#ifdef HAVE_LIBGIT2
+	else if (g_file_test(siril_get_scripts_repo_path(), G_FILE_TEST_IS_DIR)) {
+		// Not syncing: list the scripts of the existing local repository
+		update_repo_scripts_list_and_menu_in_thread();
+	}
+#endif
 	return GINT_TO_POINTER(0);
 }
 gboolean first_start_cb(gpointer user_data) {
@@ -3754,6 +3778,7 @@ void on_clean_sequence_button_clicked(GtkButton *button, gpointer user_data) {
 			adjust_sellabel();
 			reset_plot();
 			set_layers_for_registration();
+			drawPlot();
 			if (cleanstat)
 				gfit_modified_update_gui();
 			siril_message_dialog(GTK_MESSAGE_INFO, _("Sequence"), _("The requested data of the sequence has been cleaned."));

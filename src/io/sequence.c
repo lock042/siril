@@ -1,7 +1,7 @@
 /*
  * This file is part of Siril, an astronomy image processor.
  * Copyright (C) 2005-2011 Francois Meyer (dulle at free.fr)
- * Copyright (C) 2012-2026 team free-astro (see more in AUTHORS file)
+ * Copyright (C) 2012-2027 team free-astro (see more in AUTHORS file)
  * Reference site is https://siril.org
  *
  * Siril is free software: you can redistribute it and/or modify
@@ -309,7 +309,6 @@ static sequence *create_one_regular_seq(const char *seqname) {
 	char *root = remove_ext_from_filename(filename);
 	g_free(filename);
 	int fixed = 5; // TODO: isn't it defined somewhere else?
-	const gchar *ext = get_com_ext(com.pref.comp.fits_enabled);
 
 	GError* error = NULL;
 	GDir* dir = g_dir_open(search_folder, 0, &error);
@@ -320,42 +319,59 @@ static sequence *create_one_regular_seq(const char *seqname) {
 		free(root);
 		return NULL;
     }
-	const gchar* pattern = g_strdup_printf("^%s(\\d{%d})\\%s$", 
-										root,
-										fixed,
-										ext);
-	GRegex* regex = g_regex_new(pattern, 0, 0, &error);
- 
-	sequence *new_seq = calloc(1, sizeof(sequence));
-	initialize_sequence(new_seq, TRUE);
-	new_seq->seqname = root; // move it as we don't need it any more in this fn
-	new_seq->beg = INT_MAX;
-	new_seq->end = 0;
-	new_seq->number = 0;
-	new_seq->type = SEQ_REGULAR;
-	new_seq->fz = com.pref.comp.fits_enabled;
-	new_seq->fixed = fixed;
-	int n = 0;
+	/* conversion links FITS inputs under com.pref.ext even when they are
+	 * compressed, so match both forms and fall back to the other one */
+	gchar *root_esc = g_regex_escape_string(root, -1);
+	gchar *ext_esc = g_regex_escape_string(com.pref.ext, -1);
+	gchar *pattern = g_strdup_printf("^%s(\\d{%d})%s(\\.fz)?$", root_esc, fixed, ext_esc);
+	g_free(root_esc);
+	g_free(ext_esc);
+	GRegex* regex = g_regex_new(pattern, G_REGEX_RAW, 0, NULL);
+	g_free(pattern);
+	if (!regex) {
+		g_dir_close(dir);
+		free(root);
+		return NULL;
+	}
 
+	int n[2] = { 0 }, beg[2] = { INT_MAX, INT_MAX }, end[2] = { 0 };
 	const gchar *newfits;
 	while ((newfits = g_dir_read_name(dir))) {
 		GMatchInfo* match_info;
 		if (g_regex_match(regex, newfits, 0, &match_info)) {
-			const gchar* number_str = g_match_info_fetch(match_info, 1);
+			gchar *number_str = g_match_info_fetch(match_info, 1);
 			gint number = atoi(number_str);
-			if (number < new_seq->beg)
-				new_seq->beg = number;
-			if (number > new_seq->end)
-				new_seq->end = number;
-			n++;
+			g_free(number_str);
+			int fz = g_str_has_suffix(newfits, ".fz");
+			if (number < beg[fz])
+				beg[fz] = number;
+			if (number > end[fz])
+				end[fz] = number;
+			n[fz]++;
 		}
 		g_match_info_free(match_info);
 	}
-	if (n < 2) {
+	g_regex_unref(regex);
+	g_dir_close(dir);
+
+	int fz = com.pref.comp.fits_enabled ? 1 : 0;
+	if (n[fz] < 2)
+		fz = !fz;
+	if (n[fz] < 2) {
 		siril_log_warning(_("Cannot create sequence %s. Need at least 2 frames to be usable in Siril.\n"), seqname);
-		free_sequence(new_seq, TRUE);
+		free(root);
 		return NULL;
 	}
+
+	sequence *new_seq = calloc(1, sizeof(sequence));
+	initialize_sequence(new_seq, TRUE);
+	new_seq->seqname = root; // move it as we don't need it any more in this fn
+	new_seq->beg = beg[fz];
+	new_seq->end = end[fz];
+	new_seq->number = 0;
+	new_seq->type = SEQ_REGULAR;
+	new_seq->fz = fz;
+	new_seq->fixed = fixed;
 	if (buildseqfile(new_seq, 1)) {
 		free_sequence(new_seq, TRUE);
 		new_seq = NULL;
@@ -657,9 +673,10 @@ gboolean create_one_seq(const char *seqname, sequence_type seqtype) {
 				ext = get_com_ext(com.pref.comp.fits_enabled);
 			else
 				ext = ".ser";
-			const gchar *filename = g_strdup_printf("%s%s", root, ext);
-			g_free(root);
+			gchar *filename = g_strdup_printf("%s%s", root, ext);
+			free(root);
 			seq = check_seq_one_file(filename, seqtype == SEQ_FITSEQ);
+			g_free(filename);
 			break;
 		default:
 			return FALSE;

@@ -70,7 +70,16 @@ update_data(struct driz_param_t* p, const integer_t ii, const integer_t jj,
 
   vc_plus_dow = vc + dow;
 
-  if (vc == 0.0f) {
+  if (is_lanczos_kernel(p->kernel)) {
+    /* The weights are signed: their partial sums can be close to 0, where a
+     * running mean loses its precision. Store the sum of the weighted data,
+     * normalize_lanczos() divides it by the sum of the weights. */
+    if (oob_pixel(p->output_data, ii, jj)) {
+      driz_error_format_message(p->error, "OOB in output_data[%d,%d]", ii, jj);
+      return 1;
+    }
+    set_pixel(p->output_data, ii, jj, chan, get_pixel(p->output_data, ii, jj, chan) + dow * d);
+  } else if (vc == 0.0f) {
     if (oob_pixel(p->output_data, ii, jj)) {
       driz_error_format_message(p->error, "OOB in output_data[%d,%d]", ii, jj);
       return 1;
@@ -406,12 +415,10 @@ do_kernel_point(struct driz_param_t* p) {
     struct scanner s;
     integer_t i, j, ii, jj;
     integer_t /*ybounds[2],*/ osize[2];
-    float scale2, vc[3], d, dow;
+    float vc[3], d, dow;
     int xmin, xmax, ymin, ymax, n;
 	BYTE *cfa = p->cfa;
 	size_t cfadim = p->cfadim;
-
-    scale2 = p->scale * p->scale;
 
     if (init_image_scanner(p, &s, &ymin, &ymax)) return 1;
 
@@ -440,8 +447,10 @@ do_kernel_point(struct driz_param_t* p) {
         }
 
         for (i = xmin; i <= xmax; ++i) {
-            /* Allow for stretching because of scale change */
-            d = get_pixel(p->data, i, j, 0) * scale2;
+            /* No scale factor: the output is a weighted mean of the input, so
+             * it keeps its levels, as when registering with interpolation.
+             * Zero means no data, as in the rest of Siril. */
+            d = get_pixel(p->data, i, j, 0);
             if (!d)
                 continue;
             float ox, oy;
@@ -543,8 +552,10 @@ do_kernel_gaussian(struct driz_param_t* p) {
         }
 
         for (i = xmin; i <= xmax; ++i) {
-            /* Allow for stretching because of scale change */
-            d = get_pixel(p->data, i, j, 0) * scale2;
+            /* No scale factor: the output is a weighted mean of the input, so
+             * it keeps its levels, as when registering with interpolation.
+             * Zero means no data, as in the rest of Siril. */
+            d = get_pixel(p->data, i, j, 0);
             if (!d)
                 continue;
             float ox, oy;
@@ -614,6 +625,34 @@ do_kernel_gaussian(struct driz_param_t* p) {
  * p: structure containing options, input, and output
  */
 
+/* Pixels with a sum of weights below this fraction of the average are considered
+ * as not covered. This is at the edges of the image and around missing data, where
+ * the positive and negative lobes cancel out and the division would give any value. */
+#define LANCZOS_MIN_WEIGHT 0.1
+
+static void
+normalize_lanczos(struct driz_param_t* p) {
+    float *data = p->output_data->fdata, *counts = p->output_counts->fdata;
+    const size_t nbdata = (size_t)p->output_data->rx * p->output_data->ry * p->output_data->naxes[2];
+    double sum = 0.0;
+    size_t nb = 0;
+    for (size_t k = 0; k < nbdata; k++) {
+        if (counts[k] > 0.f) {
+            sum += counts[k];
+            nb++;
+        }
+    }
+    const float min_weight = nb ? (float)(LANCZOS_MIN_WEIGHT * sum / nb) : 0.f;
+    for (size_t k = 0; k < nbdata; k++) {
+        if (counts[k] > min_weight) {
+            data[k] /= counts[k];
+        } else {
+            data[k] = 0.f;
+            counts[k] = 0.f;
+        }
+    }
+}
+
 /**
  * Corrected Lanczos drizzle kernel function - distributes input pixel values onto
  * output grid using a Lanczos interpolation kernel.
@@ -632,7 +671,7 @@ do_kernel_lanczos(struct driz_param_t* p) {
     struct scanner s;
     integer_t i, j, ii, jj, nxi, nxa, nyi, nya, nhit, ix, iy;
     integer_t osize[2];                  // Output image dimensions [width, height]
-    float scale2, vc[3], d, dow;         // Scale factor squared, counts, data, weighted data
+    float vc[3], d, dow;                 // Counts, data, weight
     float pfo, xx, yy, xxi, xxa, yyi, yya, w, dx, dy, dover;
     int kernel_order;                    // Lanczos kernel order (2 or 3)
     struct lanczos_param_t lanczos;      // Lanczos lookup table parameters
@@ -647,7 +686,6 @@ do_kernel_lanczos(struct driz_param_t* p) {
     dx = 0.5f;
     dy = 0.5f;
 
-    scale2 = p->scale * p->scale;
     kernel_order = (p->kernel == kernel_lanczos2) ? 2 : 3;
 
     /* Calculate input pixel size in output coordinate system.
@@ -703,8 +741,10 @@ do_kernel_lanczos(struct driz_param_t* p) {
         }
 
         for (i = xmin; i <= xmax; ++i) {
-            /* Allow for stretching because of scale change */
-            d = get_pixel(p->data, i, j, 0) * scale2;
+            /* No scale factor: the output is a weighted mean of the input, so
+             * it keeps its levels, as when registering with interpolation.
+             * Zero means no data, as in the rest of Siril. */
+            d = get_pixel(p->data, i, j, 0);
             if (!d)
                 continue;
             int chan = FC_array(j, i, cfa, cfadim);
@@ -731,9 +771,6 @@ do_kernel_lanczos(struct driz_param_t* p) {
                 nya = MIN(ceilf(yya), osize[1]-1);
 
                 nhit = 0;
-
-                /* Allow for stretching because of scale change */
-                d = get_pixel(p->data, i, j, 0) * scale2;
 
                 /* Get input pixel weight (or default to 1.0) */
                 if (p->weights) {
@@ -798,6 +835,8 @@ do_kernel_lanczos(struct driz_param_t* p) {
         }
     }
 
+    normalize_lanczos(p);
+
     /* Clean up allocated memory */
     free(lanczos.lut);
     lanczos.lut = NULL;
@@ -858,8 +897,10 @@ do_kernel_turbo(struct driz_param_t* p) {
         }
 
         for (i = xmin; i <= xmax; ++i) {
-            /* Allow for stretching because of scale change */
-            d = get_pixel(p->data, i, j, 0) * scale2;
+            /* No scale factor: the output is a weighted mean of the input, so
+             * it keeps its levels, as when registering with interpolation.
+             * Zero means no data, as in the rest of Siril. */
+            d = get_pixel(p->data, i, j, 0);
             if (!d)
                 continue;
             float ox, oy;
@@ -902,8 +943,9 @@ do_kernel_turbo(struct driz_param_t* p) {
                         dover = over(ii, jj, xxi, xxa, yyi, yya);
 
                         if (dover > 0.0) {
-                            /* Correct for the pixfrac area factor */
-                            dover *= scale2 * ac;
+                            /* Divide by the area of the drop in output pixels, so
+                             * that weights are the same as for the square kernel */
+                            dover *= ac / scale2;
 
                             /* Count the hits */
                             ++nhit;
@@ -940,7 +982,7 @@ int
 do_kernel_square(struct driz_param_t* p) {
     integer_t i, j, ii, jj, min_ii, max_ii, min_jj, max_jj, nhit;
     integer_t osize[2],mapsize[2];
-    float scale2, vc[3], d, dow;
+    float vc[3], d, dow;
     float dh, jaco, dover, w;
     float xin[4], yin[4], xout[4], yout[4];
     struct scanner s;
@@ -951,7 +993,6 @@ do_kernel_square(struct driz_param_t* p) {
 
     siril_log_debug("starting do_kernel_square\n");
     dh = 0.5 * p->pixel_fraction;
-    scale2 = p->scale * p->scale;
 
     /* Next the "classic" drizzle square kernel...  this is different
        because we have to transform all four corners of the shrunken
@@ -989,8 +1030,10 @@ do_kernel_square(struct driz_param_t* p) {
         yin[3] = yin[2] = (float) j - dh;
 
         for (i = xmin; i <= xmax; ++i) {
-            /* Allow for stretching because of scale change */
-            d = get_pixel(p->data, i, j, 0) * scale2;
+            /* No scale factor: the output is a weighted mean of the input, so
+             * it keeps its levels, as when registering with interpolation.
+             * Zero means no data, as in the rest of Siril. */
+            d = get_pixel(p->data, i, j, 0);
             if (!d)
                 continue;
             nhit = 0;
@@ -1035,9 +1078,6 @@ do_kernel_square(struct driz_param_t* p) {
 
             jaco = 0.5f * ((xout[1] - xout[3]) * (yout[0] - yout[2]) -
                            (xout[0] - xout[2]) * (yout[1] - yout[3]));
-
-            /* Allow for stretching because of scale change */
-            d = get_pixel(p->data, i, j, 0) * scale2;
 
             /* Scale the weighting mask by the scale factor and inversely by
                the Jacobian to ensure conservation of weight in the output */
@@ -1092,7 +1132,7 @@ do_kernel_square(struct driz_param_t* p) {
         }
     }
 
-    printf("do_square max area: %d. (%d, %d) to (%d, %d)\n", maxarea, mnii, mnjj, mxii, mxjj);
+    siril_log_debug("do_square max area: %d. (%d, %d) to (%d, %d)\n", maxarea, mnii, mnjj, mxii, mxjj);
     siril_log_debug("ending do_kernel_square\n");
     return 0;
 }
@@ -1129,6 +1169,9 @@ dobox(struct driz_param_t* p) {
         kernel_handler = kernel_handler_map[p->kernel];
 
         if (kernel_handler != NULL) {
+            /* Errors are reported in p->error. A kernel can also return 1 without
+             * error when the image is out of the output frame, which is valid:
+             * the output is then empty. */
             kernel_handler(p);
         }
     }

@@ -1,7 +1,7 @@
 /*
  * This file is part of Siril, an astronomy image processor.
  * Copyright (C) 2005-2011 Francois Meyer (dulle at free.fr)
- * Copyright (C) 2012-2026 team free-astro (see more in AUTHORS file)
+ * Copyright (C) 2012-2027 team free-astro (see more in AUTHORS file)
  * Reference site is https://siril.org
  *
  * Siril is free software: you can redistribute it and/or modify
@@ -411,6 +411,7 @@ int open_single_image_internal(const char* filename) {
 		if (!com.headless)
 			gui_iface.execute_idle_sync(end_open_single_image, NULL);
 	} else {
+		gui_iface.add_recent_file(realname);
 		free(realname);
 	}
 	gui_iface.reset_cut_gui_filedependent(NULL);

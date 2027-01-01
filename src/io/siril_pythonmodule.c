@@ -1,5 +1,5 @@
 // Copyright (C) 2005-2011 Francois Meyer (dulle at free.fr)
-// Copyright (C) 2012-2026 team free-astro (see more in AUTHORS file)
+// Copyright (C) 2012-2027 team free-astro (see more in AUTHORS file)
 // Reference site is https://siril.org
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -3202,7 +3202,9 @@ static PythonVenvInfo* prepare_venv_environment(const gchar *venv_path, GError *
 		// Headless runs have no script menu and nothing else reads com.repo_scripts, so
 		// don't leave a detached git thread running there for nothing.
 #ifdef HAVE_LIBGIT2
-		if (!com.headless)
+		// If the repository is disabled, core scripts are still listed when it exists locally.
+		if (!com.headless && (com.pref.use_scripts_repository ||
+					g_file_test(siril_get_scripts_repo_path(), G_FILE_TEST_IS_DIR)))
 			g_thread_unref(g_thread_new("update_scripts_list", update_repo_scripts_list_and_menu_in_thread, NULL));
 #endif
 	}

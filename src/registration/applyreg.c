@@ -1,7 +1,7 @@
 /*
  * This file is part of Siril, an astronomy image processor.
  * Copyright (C) 2005-2011 Francois Meyer (dulle at free.fr)
- * Copyright (C) 2012-2026 team free-astro (see more in AUTHORS file)
+ * Copyright (C) 2012-2027 team free-astro (see more in AUTHORS file)
  * Reference site is https://siril.org
  *
  * Siril is free software: you can redistribute it and/or modify
@@ -968,6 +968,18 @@ int initialize_drizzle_params(struct generic_seq_args *args, struct registration
 	if (driz->is_bayer)
 		driz->cfadim = (int)cfadim;
 	clearfits(&fit);
+	/* the weights of these kernels are negative in places: with gaps between the
+	 * samples or with drops smaller than the pixels, their sum can cancel out */
+	if (is_lanczos_kernel(driz->kernel)) {
+		if (driz->is_bayer) {
+			siril_log_error(_("The Lanczos drizzle kernels cannot be used with CFA images, use another kernel.\n"));
+			return 1;
+		}
+		if (driz->pixel_fraction < 1.f) {
+			siril_log_error(_("The Lanczos drizzle kernels cannot be used with a pixel fraction below 1, use another kernel.\n"));
+			return 1;
+		}
+	}
 	return 0;
 }
 

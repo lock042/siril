@@ -1,7 +1,7 @@
 /*
  * This file is part of Siril, an astronomy image processor.
  * Copyright (C) 2005-2011 Francois Meyer (dulle at free.fr)
- * Copyright (C) 2012-2026 team free-astro (see more in AUTHORS file)
+ * Copyright (C) 2012-2027 team free-astro (see more in AUTHORS file)
  * Reference site is https://siril.org
  *
  * Siril is free software: you can redistribute it and/or modify
@@ -213,6 +213,8 @@ typedef struct {
 	void     (*on_sequence_frame_refused)(int index);
 	/* Called after a single image is loaded into gfit and displayed. */
 	void     (*on_image_loaded)(void);
+	/* Add an opened file (image or SER) to the recent-files list. */
+	void     (*add_recent_file)(const char *path);
 	/* Called when the current single image is closed/unloaded. */
 	void     (*on_image_closed)(void);
 	/* Called after stacking completes successfully; gfit holds the result. */

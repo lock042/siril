@@ -26,6 +26,9 @@ siril-1.5.0
 * Fixed integer overflow in drizzle pixel indexing and FITS buffer sizing for large images
 * Fixed drizzle registration continuing after it failed to read the reference frame's metadata
 * Fixed square-kernel drizzle using the wrong interpolation path for pixel fractions greater than one
+* Fixed drizzle multiplying the pixel values by the square of the scale: images now keep their levels at any scale, as with interpolation. Sequences drizzled at a scale other than 1 with previous versions must not be mixed with new ones
+* Fixed very large or negative pixel values with the Lanczos drizzle kernels, which are now refused for CFA images and for pixel fractions below 1
+* Fixed the weights of the turbo drizzle kernel, now comparable with those of the square kernel
 * Fixed the `-quality=` option of the `savejxl` command being ignored: images were always saved at the default quality of 94
 * Fixed an out-of-bounds read in two-pass global registration when no usable stars are found in any image
 * Fixed a crash when opening the histogram or GHT tool on a large image, and a possible freeze when opening a tool with a preview while Pixel Math or a stacking was running (!tbc)
@@ -59,6 +62,7 @@ siril-1.5.0
 * Fixed operations using FFTs becoming extremely slow after image statistics were computed, because nested parallel processing stayed enabled
 * Fixed the stopping criterion of Richardson-Lucy deconvolution stopping at different iterations in different parts of images processed in slices
 * Fixed visible seams in deconvolved images when they are processed in slices, which happens when memory is short or with the maximum slice size preference
+* Fixed deconvolution sometimes ignoring the memory limit and processing the whole image at once when memory is short, instead of in slices
 * Fixed Wiener deconvolution making images darker, by 0.2% with the default alpha and more with lower ones
 * Fixed the alpha value in the log and history of deconvolution, which was inverted and shown as 0.000 or 0.001
 * Split Bregman deconvolution now sets alpha from the noise of the image and does 3 iterations by default. Scripts using sb or seqsb can get the previous results with -alpha=3000 -iters=1
@@ -332,6 +336,13 @@ siril-1.5.0
 * Damaged layered files: a file with a wrong size in a header is refused instead of being opened as its preview, and more kinds of losses in the edit history are told on opening and saving
 * Fixed the wavelets dialog that could not be closed any more after the decomposition had failed
 * The window can be used while an image is plate solved
+* Fixed the display not updating when a Python script changes the display mode or the lo/hi cutoffs (!1162)
+* Fixed the spcc command ignoring -monosensor= when the preferred sensor is an OSC one, and using the first sensor, filters and white reference of the lists instead of the requested ones the first time it was run in siril-cli
+* Fixed SPCC reading outside of the table of the CIE color matching functions for wavelengths from 830 nm
+* Fixed the scripts and SPCC repositories being cloned and updated at startup after disabling them in the preferences
+* Fixed the repair of a broken local SPCC repository cloning the scripts repository in its place, and repaired repositories being reported as unavailable until the next start
+* Fixed local repositories being deleted, or their lock files removed, while another instance of Siril is using them
+* Fixed obsolete scripts, according to the second argument of requires, being listed in the scripts repository, and compiled Python scripts being listed when made for another version of Python
 
 **Improvements**
 * Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster
@@ -400,6 +411,16 @@ siril-1.5.0
 * Added PSF Signal Weight and PSF SNR stacking weighting, and fixed the existing weighting methods
 * Added a preference to not use the MIPS-LO/HI keywords to set the display sliders
 * Added Search box in the menus treeview (Image processing, Tools, Scripts)
+* Added a preference to disable the interface animations (#2030)
+* Plain menu rows are now clickable over their full width (#2032)
+
+siril-1.4.7
+--/--/--
+
+**Fixes**
+* Fixed saving of compressed 32-bit images (and drizzle weights) failing with "invalid ZDITHER0 value in file" with cfitsio 4.8.0 (#2047)
+* Fixed spurious "Cannot create sequence" warning after conversion or sequence processing (#2054)
+* Fixed rejection stopping at about half of the frames instead of 4 (#2051)
 
 siril-1.4.6
 12/17/26

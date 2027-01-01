@@ -1,7 +1,7 @@
 /*
  * This file is part of Siril, an astronomy image processor.
  * Copyright (C) 2005-2011 Francois Meyer (dulle at free.fr)
- * Copyright (C) 2012-2026 team free-astro (see more in AUTHORS file)
+ * Copyright (C) 2012-2027 team free-astro (see more in AUTHORS file)
  * Reference site is https://siril.org
  *
  * Siril is free software: you can redistribute it and/or modify
@@ -364,6 +364,7 @@ struct threaded_open_data {
 	fits  *newfit;    /* decoded on the worker, installed on the main thread */
 	char  *realname;  /* resolved path from the decode (owned) */
 	int    retval;
+	gboolean reprompt; /* opened from the file chooser */
 };
 
 static gboolean end_threaded_open(gpointer p) {
@@ -385,7 +386,7 @@ static gboolean end_threaded_open(gpointer p) {
 	gui_iface.set_progress(PROGRESS_RESET, PROGRESS_TEXT_RESET);
 	/* A sub-dialog cancelled mid-load (e.g. the RAW/debayer prompt) asks to
 	 * re-prompt, matching the old synchronous behaviour. */
-	if (d->retval == OPEN_IMAGE_CANCEL)
+	if (d->retval == OPEN_IMAGE_CANCEL && d->reprompt)
 		opendial(OD_OPEN);
 	g_free(d->filename);
 	free(d->realname);
@@ -405,8 +406,9 @@ static gpointer threaded_open_worker(gpointer p) {
 /* Open `path` as a single image with a live progress bar.  Returns 0 when the
  * load was handed off to the worker (its idle owns cursor/ICC/progress from
  * there), otherwise the synchronous open_single_image() return code — so the
- * caller can still honour OPEN_IMAGE_CANCEL.  Takes its own copy of `path`. */
-static int open_image_threaded(const char *path) {
+ * caller can still honour OPEN_IMAGE_CANCEL.  Takes its own copy of `path`.
+ * `reprompt` reopens the file chooser when a sub-dialog is cancelled. */
+static int open_image_threaded(const char *path, gboolean reprompt) {
 	if (processing_script_refuses(_("Opening an image")))
 		return 1;
 	set_cursor_waiting(TRUE);
@@ -420,6 +422,7 @@ static int open_image_threaded(const char *path) {
 			&& reserve_thread()) {
 		struct threaded_open_data *d = calloc(1, sizeof(*d));
 		d->filename = g_strdup(path);
+		d->reprompt = reprompt;
 		if (start_in_reserved_thread(threaded_open_worker, d))
 			return 0;  /* async: worker + end idle own the rest */
 		/* Submission failed — release the slot and fall through to sync. */
@@ -546,7 +549,7 @@ static void opendial(int whichdial) {
 			}
 			break;
 		case OD_OPEN:
-			retval = open_image_threaded(filename);
+			retval = open_image_threaded(filename, TRUE);
 			if (retval == OPEN_IMAGE_CANCEL) continue;  /* re-prompt */
 			break;
 		case OD_CONVERT:
@@ -640,7 +643,7 @@ void open_recent_action_activate(GSimpleAction *action, GVariant *parameter,
 	/* The GVariant target is owned by the menu item and will outlive
 	 * this handler, but downstream code passes the pointer into idles
 	 * that may run after we return — copy onto the heap to be safe. */
-	open_image_threaded(path);
+	open_image_threaded(path, FALSE);
 }
 
 static int recent_info_cmp_modified_desc(gconstpointer a, gconstpointer b) {
@@ -693,9 +696,8 @@ void populate_recent_files_menu(void) {
 			g_free(path);
 			continue;
 		}
-		/* Restrict to FITS and TIFF only */
 		image_type t = get_type_from_filename(path);
-		if (t != TYPEFITS && t != TYPETIFF) {
+		if (t != TYPEFITS && t != TYPETIFF && t != TYPESER) {
 			g_free(path);
 			continue;
 		}

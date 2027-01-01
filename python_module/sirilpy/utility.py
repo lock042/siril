@@ -1,5 +1,5 @@
 # Copyright (C) 2005-2011 Francois Meyer (dulle at free.fr)
-# Copyright (C) 2012-2026 team free-astro (see more in AUTHORS file)
+# Copyright (C) 2012-2027 team free-astro (see more in AUTHORS file)
 # Reference site is https://siril.org
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -56,7 +56,7 @@ def safe_subprocess_Popen(command, **kwargs):
 
 def safe_subprocess_run(command, **kwargs):
     """
-    Provides a safe alternative to subprocess.Popen, accounting for the fact that a subprocess
+    Provides a safe alternative to subprocess.run, accounting for the fact that a subprocess
     command line may be run from a flatpak environment and require use of flatpak-spawn to ensure
     it runs outside the sandbox, avoiding issues with subprocesses that rely on environment
     variables and so on. safe_subprocess_run is a drop-in replacement for subprocess.run

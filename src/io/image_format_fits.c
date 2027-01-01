@@ -1,7 +1,7 @@
 /*
  * This file is part of Siril, an astronomy image processor.
  * Copyright (C) 2005-2011 Francois Meyer (dulle at free.fr)
- * Copyright (C) 2012-2026 team free-astro (see more in AUTHORS file)
+ * Copyright (C) 2012-2027 team free-astro (see more in AUTHORS file)
  * Reference site is https://siril.org
  *
  * Siril is free software: you can redistribute it and/or modify
@@ -2180,6 +2180,13 @@ int siril_fits_compress(fits *f) {
 		return 1;
 	}
 	status = 0;
+
+	/* explicit per-file seed: cfitsio 4.8.0 rejects the ZDITHER0 = 0
+	 * placeholder of its default clock-based seed, failing all float saves */
+	if (fits_set_dither_seed(f->fptr, g_random_int_range(1, 10001), &status)) {
+		report_fits_error(status);
+		return 1;
+	}
 
 	if (fits_set_compression_type(f->fptr, comp_type, &status)) {
 		report_fits_error(status);

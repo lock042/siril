@@ -1,7 +1,7 @@
 /*
  * This file is part of Siril, an astronomy image processor.
  * Copyright (C) 2005-2011 Francois Meyer (dulle at free.fr)
- * Copyright (C) 2012-2026 team free-astro (see more in AUTHORS file)
+ * Copyright (C) 2012-2027 team free-astro (see more in AUTHORS file)
  * Reference site is https://siril.org
  *
  * Siril is free software: you can redistribute it and/or modify
@@ -408,9 +408,11 @@ static void update_seqlist_dialog_combo(int layer) {
 	 * handled by gtk_widget_set_sensitive() above.  Greying-out
 	 * individual entries can be reintroduced via a GtkSignalListItemFactory
 	 * in a follow-up pass. */
-	g_signal_handlers_unblock_by_func(GTK_DROP_DOWN(seqcombo), on_seqlist_dialog_combo_changed, NULL);
-
 	gtk_drop_down_set_selected(GTK_DROP_DOWN(seqcombo), activelayer);
+	g_signal_handlers_unblock_by_func(GTK_DROP_DOWN(seqcombo), on_seqlist_dialog_combo_changed, NULL);
+	/* the dropdown autoselects row 0 on append, so notify::selected may never
+	 * fire: refill explicitly (GTK3 relied on the combo "changed" signal) */
+	fill_sequence_list(&com.seq, activelayer, FALSE);
 
 	// siril_log_debug("Resetting cached filename and index\n");
 	g_free(cached_original_filename);
