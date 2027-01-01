@@ -15751,6 +15751,12 @@ int process_pyscript(int nb) {
 	}
 
 	if (script_name) {
+		// Python would run these, but there is no source to show or check
+		if (g_str_has_suffix(script_name, ".pyc")) {
+			siril_log_error(_("Compiled Python scripts (.pyc) are not supported\n"));
+			g_free(script_name);
+			return CMD_ARG_ERROR;
+		}
 		gchar** argv_script = NULL;
 
 		// Number of extra args after script name

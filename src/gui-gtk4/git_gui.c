@@ -486,7 +486,7 @@ static gboolean fill_script_repo_tree_idle(gpointer p) {
 			gboolean startup_capable = FALSE;
 			if (g_str_has_suffix(scriptname, SCRIPT_EXT))
 				scripttype = _("Siril Script File");
-			else if (g_str_has_suffix(scriptname, PYSCRIPT_EXT) || g_str_has_suffix(scriptname, PYCSCRIPT_EXT)) {
+			else if (g_str_has_suffix(scriptname, PYSCRIPT_EXT)) {
 				scripttype = _("Python script");
 				startup_capable = script_is_startup_capable(scriptpath);
 			} else scripttype = NULL;

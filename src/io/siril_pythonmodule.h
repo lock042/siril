@@ -289,6 +289,5 @@ void initialize_python_venv_in_thread();
 void python_init_limit_exit_wait(guint seconds);
 void shutdown_python_communication(CommunicationState *commstate);
 void rebuild_venv();
-gboolean pyc_matches_magic(const char *pyc_path, const char *expected_hex_magic);
 
 #endif

@@ -299,7 +299,7 @@ static GSList *search_script(const char *path) {
 		return NULL;
 	}
 	while ((file = g_dir_read_name(dir)) != NULL) {
-		if (g_str_has_suffix(file, SCRIPT_EXT) || g_str_has_suffix(file, PYSCRIPT_EXT) || g_str_has_suffix(file, PYCSCRIPT_EXT)) {
+		if (g_str_has_suffix(file, SCRIPT_EXT) || g_str_has_suffix(file, PYSCRIPT_EXT)) {
 			list = g_slist_prepend(list, g_strdup(file));  // Keep the full filename with extension
 		}
 	}
@@ -357,7 +357,7 @@ static void script_dispatch(const gchar *user_data) {
 	/* Run the script */
 	siril_log_message(_("Starting script %s\n"), script_file);
 
-	if (g_str_has_suffix(script_file, PYSCRIPT_EXT) || g_str_has_suffix(script_file, PYCSCRIPT_EXT)) {
+	if (g_str_has_suffix(script_file, PYSCRIPT_EXT)) {
 		// Run Python script
 		execute_python_script(script_file, TRUE, FALSE, NULL, FALSE, FALSE, get_python_debug_mode());
 		// script_file is freed by execute_python_script
@@ -630,8 +630,7 @@ static void append_script_entries(const gchar *display_name, const gchar *full_p
 	const gchar *extension = get_filename_ext(display_name);
 	if (!extension) return;
 	gboolean match_ssf = !g_strcmp0(extension, SCRIPT_EXT);
-	gboolean match_py  = !g_strcmp0(extension, PYSCRIPT_EXT)
-	                  || !g_strcmp0(extension, PYCSCRIPT_EXT);
+	gboolean match_py  = !g_strcmp0(extension, PYSCRIPT_EXT);
 	if (!match_ssf && !match_py) return;
 
 	add_to_script_search_list(display_name, full_path);

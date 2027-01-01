@@ -178,7 +178,7 @@ siril-1.5.0
 * Fixed the scripts and SPCC repositories being cloned and updated at startup after disabling them in the preferences
 * Fixed the repair of a broken local SPCC repository cloning the scripts repository in its place, and repaired repositories being reported as unavailable until the next start
 * Fixed local repositories being deleted, or their lock files removed, while another instance of Siril is using them
-* Fixed obsolete scripts, according to the second argument of requires, being listed in the scripts repository, and compiled Python scripts being listed when made for another version of Python
+* Fixed obsolete scripts, according to the second argument of requires, being listed in the scripts repository
 
 **Improvements**
 * Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster
@@ -224,6 +224,7 @@ siril-1.5.0
 * Added displaying velocity vectors for SSO annotations (!1045)
 * Removed autotools build support (!1056)
 * Added multipoint registration (for planetary, lunar and solar use) (!1034)
+* Removed support for compiled Python scripts (.pyc)
 * Removed original Starnet C interface (now covered by the new python script) (!tbc)
 * Added static autostretch mode to keep display stretch parameters fixed across images
 * Improve speed of extract_thumbnail_from_fits (!1066)

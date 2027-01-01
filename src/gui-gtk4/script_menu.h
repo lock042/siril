@@ -5,7 +5,6 @@
 
 #define SCRIPT_EXT "ssf"
 #define PYSCRIPT_EXT "py"
-#define PYCSCRIPT_EXT "pyc"
 
 GSList *get_list_from_preferences_dialog();
 GSList *set_list_to_preferences_dialog(GSList *list);

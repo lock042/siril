@@ -322,7 +322,6 @@ typedef enum {
  * pulling in gui/script_menu.h. */
 #define SCRIPT_EXT    "ssf"
 #define PYSCRIPT_EXT  "py"
-#define PYCSCRIPT_EXT "pyc"
 
 typedef enum {
 	OPEN_IMAGE_ERROR = -1,
@@ -936,7 +935,6 @@ struct cominf {
 
 	GThread *python_init_thread;	// python initialization thread, used to monitor startup completion
 	GThread *python_thread;		// the thread for the python interpreter
-	char python_magic[9];		// magic number for the python interpreter, used to check .pyc compatibility
 	gboolean python_script;		// python script being executed
 	GThread *script_thread;		// reads a script and executes its commands
 	gboolean script_thread_exited;	// boolean set by the script thread when it exits

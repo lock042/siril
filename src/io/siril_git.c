@@ -317,7 +317,7 @@ static gboolean script_version_check(const script_repo *repo, const gchar *filen
 	}
 	ERROR_OR_COMPLETE:
 	/* Reachable with stream / data_input / file still NULL (e.g. g_file_read
-	 * failed, or a pre-read .pyc magic check bailed out).  Guard every
+	 * failed).  Guard every
 	 * teardown so we don't trip G_IS_* assertions on NULL, and clear any
 	 * pending error before reusing it for the close. */
 	g_clear_error(&error);
@@ -429,15 +429,8 @@ static gboolean pyscript_version_check(const script_repo *repo, const gchar *fil
 	gchar *buffer = NULL;
 	gsize length = 0;
 	// Open the script and look for the required version number
-	const char *ext = get_filename_ext(filename);
 	gchar *scriptpath = g_build_path(G_DIR_SEPARATOR_S, repo->path, filename, NULL);
 	gboolean retval = TRUE; // default to TRUE - if check_module_version() is not called there are no version requirements
-	// For .pyc files, check the Python version magic number matches the interpreter
-	// There is no source to look for version requirements in
-	if (!g_strcmp0(ext, PYCSCRIPT_EXT)) {
-		retval = pyc_matches_magic(scriptpath, com.python_magic);
-		goto ERROR_OR_COMPLETE;
-	}
 
 	#ifdef DEBUG_GITSCRIPTS
 	printf("checking python script version requirements: %s\n", scriptpath);
@@ -467,7 +460,7 @@ static gboolean pyscript_version_check(const script_repo *repo, const gchar *fil
 	}
 	ERROR_OR_COMPLETE:
 	/* Reachable with stream / data_input / file still NULL (e.g. g_file_read
-	 * failed, or a pre-read .pyc magic check bailed out).  Guard every
+	 * failed).  Guard every
 	 * teardown so we don't trip G_IS_* assertions on NULL, and clear any
 	 * pending error before reusing it for the close. */
 	g_clear_error(&error);
@@ -491,7 +484,7 @@ static gboolean pyscript_version_check(const script_repo *repo, const gchar *fil
 static gboolean is_listed_script(const script_repo *repo, const gchar *path, GHashTable *selected) {
 	if (g_str_has_suffix(path, SCRIPT_EXT))
 		return script_version_check(repo, path) || g_hash_table_contains(selected, path);
-	if (g_str_has_suffix(path, PYSCRIPT_EXT) || g_str_has_suffix(path, PYCSCRIPT_EXT))
+	if (g_str_has_suffix(path, PYSCRIPT_EXT))
 		return pyscript_version_check(repo, path) || g_hash_table_contains(selected, path);
 	return FALSE;
 }

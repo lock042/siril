@@ -139,16 +139,6 @@ Test(siril_git, requires) {
 	cr_expect_not(parse_requires_line("load requires", v, &compatible));
 }
 
-Test(siril_git, pyc_magic) {
-	const gchar *dir = siril_get_scripts_repo_path();
-	g_mkdir_with_parents(dir, 0755);
-	write_file(dir, "good.pyc", "abcd");
-	write_file(dir, "bad.pyc", "efgh");
-	g_strlcpy(com.python_magic, "61626364", sizeof com.python_magic);
-	cr_expect(pyscript_version_check(script_repos_get_official(), "good.pyc"));
-	cr_expect_not(pyscript_version_check(script_repos_get_official(), "bad.pyc"));
-}
-
 static void set_age(const gchar *dir, const gchar *name, int seconds) {
 	gchar *path = g_build_filename(dir, name, NULL);
 	struct utimbuf times = { time(NULL) - seconds, time(NULL) - seconds };
@@ -286,6 +276,7 @@ Test(siril_git, sync) {
 Test(siril_git, list_scripts) {
 	SCRIPT_REPOSITORY_URL = commit_to_remote("scripts", "old.ssf", FALSE);
 	g_free(commit_to_remote("scripts", "new.py", FALSE));
+	g_free(commit_to_remote("scripts", "compiled.pyc", FALSE));	// not supported
 	const gchar *dir = siril_get_scripts_repo_path();
 	gchar *other = g_build_filename(tmpdir, "mine", "old.ssf", NULL);
 	com.pref.selected_scripts = g_slist_append(NULL, other);
