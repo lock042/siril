@@ -1,0 +1,63 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Siril script repositories",
+  "description": "The repositories of scripts approved or blocked by the Siril team. Increase serial by exactly 1 at each change: Siril ignores a list with a lower serial than the one it has, so reverting a change needs a new serial too. Deleting an entry of repositories stops its updates but leaves its scripts usable: if they can be harmful, also add it to blocked. The format can only be extended: published versions of Siril read this file.",
+  "type": "object",
+  "required": ["schema", "serial", "repositories", "blocked"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": 1 },
+    "serial": { "type": "integer", "minimum": 1 },
+    "repositories": { "type": "array", "items": { "$ref": "#/definitions/repository" } },
+    "blocked": { "type": "array", "items": { "$ref": "#/definitions/block" } }
+  },
+  "definitions": {
+    "url": {
+      "type": "string",
+      "pattern": "^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._-]+)+$"
+    },
+    "repository": {
+      "type": "object",
+      "required": ["id", "name", "author", "summary", "url"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Prefix for the pyscript command, as in pyscript id:script.py. Do not change it once published",
+          "type": "string",
+          "pattern": "^(?!x-)(?!siril$)[a-z][a-z0-9-]+$"
+        },
+        "name": { "description": "Shown in the menus", "type": "string", "minLength": 2, "maxLength": 40 },
+        "author": { "type": "string", "minLength": 2 },
+        "summary": { "type": "string", "maxLength": 120 },
+        "url": { "$ref": "#/definitions/url" },
+        "branch": { "description": "If not the default one", "type": "string", "minLength": 1 },
+        "previous_urls": {
+          "description": "Former addresses, when a repository moves",
+          "type": "array",
+          "items": { "$ref": "#/definitions/url" }
+        },
+        "replaces": {
+          "description": "Scripts of the official or legacy repositories that are now in this one",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[^/].*\\.(py|ssf)$" }
+        },
+        "legacy": { "description": "Set for the repository of the scripts that have no other one", "type": "boolean" }
+      }
+    },
+    "block": {
+      "type": "object",
+      "required": ["url", "since", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "description": "Any address, even if it was never approved. It can end with /* for all the repositories of an account",
+          "type": "string",
+          "pattern": "^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._-]+)+(/\\*)?$"
+        },
+        "since": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "reason": { "description": "Shown to the users", "type": "string", "minLength": 3, "maxLength": 200 },
+        "info": { "$ref": "#/definitions/url" }
+      }
+    }
+  }
+}

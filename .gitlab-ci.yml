@@ -146,6 +146,23 @@ siril-lint-gtk-includes:
   cache: {}
   artifacts: {}
 
+# Checks the list of approved and blocked script repositories
+script-repositories-list:
+  stage: siril
+  needs: []
+  cache: {}
+  variables:
+    GIT_DEPTH: "0"
+  rules:
+    - changes:
+        - notifications/script_repositories.*
+        - scripts/check-script-repositories.py
+  script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends git ca-certificates python3 python3-jsonschema
+    - git fetch origin "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-$CI_DEFAULT_BRANCH}"
+    - python3 scripts/check-script-repositories.py FETCH_HEAD
+
 siril-deb-meson:
   extends: .siril-debian/testing-base
   script:
