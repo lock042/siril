@@ -330,7 +330,10 @@ gboolean show_command_help_popup(gpointer user_data) {
 		gchar **command_line = g_strsplit_set(text, " ", -1);
 		while (current->process) {
 			if (!g_ascii_strcasecmp(current->name, command_line[0])) {
-				gchar **token = g_strsplit_set(current->usage, " \n", -1);
+				/* placeholders such as <file> are not markup */
+				gchar *usage = g_markup_escape_text(current->usage, -1);
+				gchar **token = g_strsplit_set(usage, " \n", -1);
+				g_free(usage);
 				GString *str = g_string_new(token[0]);
 				str = g_string_prepend(str, "<span foreground=\"red\" size=\"larger\"><b>");
 				str = g_string_append(str, "</b>");

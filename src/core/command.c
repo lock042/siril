@@ -13422,9 +13422,13 @@ int process_help(int nb) {
 		if (nb == 2) {
 			if (!g_ascii_strcasecmp(current->name, word[1])) {
 				siril_log_message("%s\n", current->usage);
-				char *def = strdup(current->definition);
-				log_several_lines(def);
-				free(def);
+				/* the definitions are markup, where these three are special */
+				GString *def = g_string_new(current->definition);
+				g_string_replace(def, "&lt;", "<", 0);
+				g_string_replace(def, "&gt;", ">", 0);
+				g_string_replace(def, "&amp;", "&", 0);
+				log_several_lines(def->str);
+				g_string_free(def, TRUE);
 				siril_log_message(_("Can be used in a script: %s\n"), current->scriptable ? _("YES") : _("NO"));
 				break;
 			}
