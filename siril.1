@@ -58,6 +58,10 @@ Provides an alternative path for the output pipe that prints logs and status upd
 Fetches the current list of SPCC (Spectrophotometric Color Calibration) mirror servers from the internet and caches it locally, then exits. This is useful when running \fBsiril-cli\fP in environments where the mirror list has not been previously populated. Without this option, \fBsiril-cli\fP uses a hardcoded default mirror URL.
 
 .TP
+.B --sync_scripts
+Updates the list of script repositories approved or blocked by the Siril team, then the script repositories, and exits. Repositories that have not been installed yet are cloned. Without this option, \fBsiril-cli\fP never updates them: to be protected from scripts that were blocked recently, run it regularly. Repositories that have not been reviewed by the Siril team are only updated if this has been enabled for them in the Script Manager. The exit status is not 0 if something could not be updated.
+
+.TP
 .B -d \fIworking_directory\fR, --directory=\fIworking_directory\fR
 Sets the specified path as the current working directory.
 

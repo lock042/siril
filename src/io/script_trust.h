@@ -70,4 +70,12 @@ script_repo_state script_trust_get_state(const script_trust_list *list, const gc
 		const gchar *origin_url, gboolean was_approved);
 gboolean script_repo_state_can_run(script_repo_state state);
 
+/* the list in use */
+extern const gchar *SCRIPT_TRUST_LIST_URL;
+const script_trust_list *script_trust_get_current(void);
+gboolean script_trust_apply(const gchar *json, gssize length);
+gboolean script_trust_refresh(guint max_age);
+gboolean script_trust_is_fresh(guint max_age);
+int script_trust_get_age(void);
+
 #endif

@@ -27,6 +27,7 @@ int on_open_pythonpad(GtkWidget *menuitem, gpointer user_data);
 void set_code_view_theme();
 gboolean code_view_exists();
 void new_script(const gchar *content, gint length, const char *ext);
+void editor_set_script_source(const gchar *path);
 gboolean script_editor_has_unsaved_changes();
 gboolean get_python_debug_mode();
 void set_python_debug_mode(gboolean enabled);

@@ -4001,12 +4001,9 @@
                                             <child>
                                               <object class="GtkCheckButton" id="pref_use_gitscripts">
                                                 <property name="focusable">1</property>
-                                                <property name="label" translatable="yes">Enable use of the siril-scripts online repository</property>
+                                                <property name="label" translatable="yes">Use online script repositories</property>
                                                 <property name="margin-start">6</property>
-                                                <property name="tooltip-markup" translatable="yes">Siril will fetch and update scripts from the official siril-scripts repository. These will be available offline and specific scripts can be selected for adding to the Scripts menu.
-
-    &lt;b&gt;Note:&lt;/b&gt;
-    Activating the repository will take place immediately, so that you can select scripts once the list populates. Deactivating the repository will only take place when the Apply button is clicked, in the usual way.</property>
+                                                <property name="tooltip-text" translatable="yes">Get scripts from the repository of the Siril team and from those that you add in the Script Manager. Disabling it hides them but keeps your choices.</property>
                                                 <signal name="toggled" handler="on_pref_use_gitscripts_toggled"/>
                                               </object>
                                             </child>
@@ -4018,45 +4015,15 @@
                                                     <property name="focusable">1</property>
                                                     <property name="label" translatable="yes">Automatic updates</property>
                                                     <property name="margin-start">6</property>
-                                                    <property name="tooltip-text" translatable="yes">Automatically update the repository at startup.</property>
+                                                    <property name="tooltip-text" translatable="yes">Automatically update the repositories at startup. Those that the Siril team has not reviewed are only updated at your request, unless you change it in the Script Manager.</property>
                                                   </object>
                                                 </child>
                                                 <child>
-                                                  <object class="GtkButton" id="manual_script_sync_button">
+                                                  <object class="GtkButton" id="open_script_manager_button">
                                                     <property name="focusable">1</property>
-                                                    <property name="label" translatable="yes">Manual update</property>
-                                                    <property name="name">update_scripts_now</property>
-                                                    <property name="receives-default">1</property>
-                                                    <property name="tooltip-text" translatable="yes">Update the scripts repository now. If there are any pending changes, the commit messages will be shown and you will be asked to confirm applying the changes.</property>
-                                                    <signal name="clicked" handler="on_manual_script_sync_button_clicked"/>
-                                                  </object>
-                                                </child>
-                                              </object>
-                                            </child>
-                                            <child>
-                                              <object class="GtkBox">
-                                                <property name="orientation">vertical</property>
-                                                <child>
-                                                  <object class="GtkSearchEntry" id="find_script_entry">
-                                                    <property name="focusable">1</property>
-                                                    <property name="margin-end">10</property>
-                                                    <property name="margin-start">10</property>
-                                                    <property name="tooltip-text" translatable="yes">Type here to filter the list of scripts. The search matches any part of the script name. Filtering is case-insensitive and updates instantly as you type.</property>
-                                                    <property name="width-chars">30</property>
-                                                    <signal name="changed" handler="on_find_script_entry_changed"/>
-                                                  </object>
-                                                </child>
-                                                <child>
-                                                  <object class="GtkScrolledWindow" id="scrolled_script_repo">
-                                                    <property name="focusable">1</property>
-                                                    <property name="margin-end">10</property>
-                                                    <property name="margin-start">10</property>
-                                                    <property name="max-content-height">350</property>
-                                                    <property name="min-content-height">200</property>
-                                                    <property name="tooltip-text" translatable="yes">List of available scripts. Selected scripts will be made available via the Scripts menu. Double-click a row to open the script in the Script Editor. (This can be used to make and save local changes to a script.)
-    To open an older revision (e.g. to get an older version after a bad script update) right click on a row.
-    Some python scripts can be selected to run at startup. These have toggles in the "At startup" column: scripts that are not designated for running at startup do not show a toggle.</property>
-                                                    <property name="vexpand">1</property>
+                                                    <property name="label" translatable="yes">Open Script Manager</property>
+                                                    <property name="tooltip-text" translatable="yes">Choose the scripts of the menu, add repositories and update them.</property>
+                                                    <signal name="clicked" handler="on_open_script_manager_clicked"/>
                                                   </object>
                                                 </child>
                                               </object>
@@ -4065,7 +4032,7 @@
                                         </property>
                                         <child type="label">
                                           <object class="GtkLabel">
-                                            <property name="label" translatable="yes">&lt;b&gt;Siril Scripts Repository&lt;/b&gt;</property>
+                                            <property name="label" translatable="yes">&lt;b&gt;Script repositories&lt;/b&gt;</property>
                                             <property name="use-markup">1</property>
                                           </object>
                                         </child>

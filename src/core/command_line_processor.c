@@ -34,6 +34,7 @@
 #include "core/command_line_processor.h"
 #include "core/command_list.h"
 #include "core/processing.h"
+#include "io/script_repos.h"
 #include "io/sequence.h"
 #include "io/ser.h"
 #include "io/single_image.h"
@@ -383,6 +384,13 @@ int processcommand(const char *line, gboolean wait_for_completion) {
 		char filename[256];
 		g_strlcpy(filename, line + 1, 250);
 		expand_home_in_filename(filename, 256);
+
+		gchar *reason = NULL;
+		if (!script_repos_check_path(filename, &reason)) {
+			siril_log_error(_("This script cannot be run: %s\n"), reason);
+			g_free(reason);
+			return CMD_GENERIC_ERROR;
+		}
 
 		GFile *file = g_file_new_for_path(filename);
 		GInputStream *input_stream = (GInputStream *)g_file_read(file, NULL, &error);

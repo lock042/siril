@@ -21,6 +21,7 @@
 #include "gui-gtk4/python_gui.h"
 #include "gui-gtk4/script_menu.h"
 #include "gui-gtk4/utils.h"
+#include "io/script_repos.h"
 #include "io/siril_pythonmodule.h"
 
 // Statics declarations
@@ -2717,6 +2718,28 @@ void new_script(const gchar *contents, gint length, const char *ext) {
 	gtk_widget_queue_draw(GTK_WIDGET(editor_window));
 }
 
+/* The editor runs a temporary copy of its contents. Remember where they come from, to not
+ * run the scripts of blocked repositories. To be called after new_script() */
+void editor_set_script_source(const gchar *path) {
+	g_object_set_data_full(G_OBJECT(sourcebuffer), "siril-script-source", g_strdup(path), g_free);
+}
+
+static gboolean check_script_source(void) {
+	gchar *path = current_file ? g_file_get_path(current_file) :
+		g_strdup(g_object_get_data(G_OBJECT(sourcebuffer), "siril-script-source"));
+	gchar *reason = NULL;
+	gboolean allowed = !path || script_repos_check_path(path, &reason);
+	if (!allowed) {
+		gchar *message = g_strdup_printf(_("This script cannot be run: %s"), reason);
+		siril_log_error("%s\n", message);
+		siril_message_dialog(GTK_MESSAGE_ERROR, _("Error"), message);
+		g_free(message);
+	}
+	g_free(reason);
+	g_free(path);
+	return allowed;
+}
+
 void on_action_file_close(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
 	(void) action; (void) parameter; (void) user_data;
 	/* Close the active tab (prompts if modified); closing the last tab really
@@ -3226,7 +3249,7 @@ void setup_python_editor_window() {
 }
 
 void on_action_file_execute(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
-	if (!accept_script_warning_dialog())
+	if (!check_script_source() || !accept_script_warning_dialog())
 		return;
 	gchar** script_args = NULL;
 	// Get the start and end iterators

@@ -36,6 +36,7 @@
 #include "gui-gtk4/newdeconv.h"
 #include "gui-gtk4/nina_light_curve.h"
 #include "gui-gtk4/saturation.h"
+#include "gui-gtk4/script_manager.h"
 #include "gui-gtk4/wavelets.h"
 
 static gboolean dialog_is_opened = FALSE;
@@ -87,6 +88,9 @@ static const SirilDialogEntry entries[] =
 	{"s_pcc_dialog", NULL, IMAGE_PROCESSING_DIALOG, FALSE, NULL},
 	{"satu_dialog", NULL, IMAGE_PROCESSING_DIALOG, TRUE, apply_satu_cancel},
 	{"SCNR_dialog", NULL, IMAGE_PROCESSING_DIALOG, FALSE, NULL},
+#ifdef HAVE_LIBGIT2
+	{"script_manager", get_script_manager, INFORMATION_DIALOG, FALSE, NULL},
+#endif
 	{"settings_window", NULL, INFORMATION_DIALOG, FALSE, NULL},
 	{"seqlist_dialog", NULL, INFORMATION_DIALOG, FALSE, NULL},
 	{"split_cfa_dialog", NULL, OTHER_DIALOG, FALSE, NULL},

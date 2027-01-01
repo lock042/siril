@@ -717,3 +717,14 @@ button.mpp-cog {
 button.mpp-cog image {
   -gtk-icon-size: 24px;
 }
+
+/* Script Manager: in some themes currentColor is white in a check box, and the
+ * empty ones cannot be seen on the background of a list. */
+.script-manager check:not(:checked) {
+	border-color: alpha(@theme_fg_color, 0.45);
+}
+
+.script-manager label.state-good { color: #26a269; }
+.script-manager label.state-warning { color: #c17d11; }
+.script-manager label.state-bad { color: #e01b24; font-weight: bold; }
+.script-manager row:selected label { color: inherit; }

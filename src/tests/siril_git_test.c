@@ -112,33 +112,6 @@ static gchar *commit_to_remote(const gchar *name, const gchar *file, gboolean br
 	return url;
 }
 
-static gboolean requires_ok(const gchar *line, const gchar *version) {
-	gboolean compatible = FALSE;
-	cr_expect(parse_requires_line(line, get_version_number_from_string(version), &compatible), "%s", line);
-	return compatible;
-}
-
-Test(siril_git, requires) {
-	cr_expect(requires_ok("requires 1.2.0", "1.5.0"));
-	cr_expect(requires_ok("requires 1.5.0", "1.5.0"));
-	cr_expect_not(requires_ok("requires 1.6.0", "1.5.0"));
-	/* obsolete from the second version */
-	cr_expect(requires_ok("requires 1.2.0 1.6.0", "1.5.0"));
-	cr_expect_not(requires_ok("requires 1.2.0 1.5.0", "1.5.0"));
-	cr_expect_not(requires_ok("requires 1.2.0 1.4.0", "1.5.0"));
-	/* spacing, line endings and comments */
-	cr_expect(requires_ok("  requires   1.2.0  \t 1.6.0 \r", "1.5.0"));
-	cr_expect(requires_ok("requires 1.2.0\r", "1.5.0"));
-	cr_expect(requires_ok("requires 1.2.0 # not 1.4.0", "1.5.0"));
-	cr_expect_not(requires_ok("requires", "1.5.0"));
-
-	gboolean compatible = FALSE;
-	version_number v = get_version_number_from_string("1.5.0");
-	cr_expect_not(parse_requires_line("# requires 1.2.0", v, &compatible));
-	cr_expect_not(parse_requires_line("", v, &compatible));
-	cr_expect_not(parse_requires_line("load requires", v, &compatible));
-}
-
 static void set_age(const gchar *dir, const gchar *name, int seconds) {
 	gchar *path = g_build_filename(dir, name, NULL);
 	struct utimbuf times = { time(NULL) - seconds, time(NULL) - seconds };
@@ -271,33 +244,21 @@ Test(siril_git, sync) {
 	g_free(other_url);
 }
 
-/* Incompatible scripts are only listed if they are selected: this very script, not one
- * whose path ends the same */
-Test(siril_git, list_scripts) {
-	SCRIPT_REPOSITORY_URL = commit_to_remote("scripts", "old.ssf", FALSE);
-	g_free(commit_to_remote("scripts", "new.py", FALSE));
-	g_free(commit_to_remote("scripts", "compiled.pyc", FALSE));	// not supported
-	const gchar *dir = siril_get_scripts_repo_path();
-	gchar *other = g_build_filename(tmpdir, "mine", "old.ssf", NULL);
-	com.pref.selected_scripts = g_slist_append(NULL, other);
-	cr_assert_eq(auto_update_gitscripts(TRUE), 0);	// old.ssf has no requires command
-	cr_expect_eq(g_slist_length(com.repo_scripts), 1);
-	cr_expect_str_eq(com.repo_scripts->data, "new.py");
-
-	gchar *selected = g_build_filename(dir, "old.ssf", NULL);
-	com.pref.selected_scripts->data = selected;
-	cr_assert_eq(auto_update_gitscripts(TRUE), 0);
-	cr_expect_eq(g_slist_length(com.repo_scripts), 2);
-
+/* Contents of a script at a revision, only from the repositories */
+Test(siril_git, script_revision) {
+	SCRIPT_REPOSITORY_URL = commit_to_remote("scripts", "new.py", FALSE);
+	const git_repo_spec spec = { .name = "test", .url = SCRIPT_REPOSITORY_URL, .path = siril_get_scripts_repo_path() };
+	gboolean available = FALSE;
+	g_mkdir_with_parents(siril_get_script_repos_dir(), 0755);
+	cr_assert_eq(git_repo_sync(&spec, TRUE, &available), 0);
+	gchar *script = g_build_filename(spec.path, "new.py", NULL);
+	gchar *other = g_build_filename(tmpdir, "mine", "new.py", NULL);
 	size_t size = 0;
-	gchar *content = get_script_content_string_from_file_revision(selected, 0, &size, NULL, NULL);
+	gchar *content = get_script_content_string_from_file_revision(script, 0, &size, NULL, NULL);
 	cr_expect_str_eq(content, "content\n");
 	g_free(content);
 	cr_expect_null(get_script_content_string_from_file_revision(other, 0, &size, NULL, NULL));
-
-	g_slist_free_full(com.repo_scripts, g_free);
-	g_slist_free(com.pref.selected_scripts);
-	g_free(selected);
+	g_free(script);
 	g_free(other);
 }
 

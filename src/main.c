@@ -85,6 +85,8 @@
 #include "gui-gtk4/ui_files.h"
 #include "gui-gtk4/utils.h"
 #include "io/conversion.h"
+#include "io/script_repos.h"
+#include "io/script_sync.h"
 #include "io/sequence.h"
 #include "io/single_image.h"
 #include "io/siril_pythonmodule.h"
@@ -148,6 +150,7 @@ static gchar *main_option_rpipe_path = NULL;
 static gchar *main_option_wpipe_path = NULL;
 static gboolean main_option_pipe = FALSE;
 static gboolean main_option_sync_spcc = FALSE;
+static gboolean main_option_sync_scripts = FALSE;
 
 static gboolean _print_version_and_exit(const gchar *option_name,
 		const gchar *value, gpointer data, GError **error) {
@@ -188,6 +191,7 @@ static GOptionEntry main_option[] = {
 	{ "inpipe", 'r', 0, G_OPTION_ARG_FILENAME, &main_option_rpipe_path, N_("specify the path for the read pipe, the one receiving commands"), NULL },
 	{ "outpipe", 'w', 0, G_OPTION_ARG_FILENAME, &main_option_wpipe_path, N_("specify the path for the write pipe, the one outputting messages"), NULL },
 	{ "sync_spcc", 0, 0, G_OPTION_ARG_NONE, &main_option_sync_spcc, N_("fetch the current SPCC mirror list from the internet and cache it locally, then exit"), NULL },
+	{ "sync_scripts", 0, 0, G_OPTION_ARG_NONE, &main_option_sync_scripts, N_("update the list of approved script repositories and the script repositories, then exit"), NULL },
 	{ "format", 'f', G_OPTION_FLAG_NO_ARG, G_OPTION_ARG_CALLBACK, _print_list_of_formats_and_exit, N_("print all supported image file formats (depending on installed libraries)" ), NULL },
 	{ "offline", 'o', G_OPTION_FLAG_NO_ARG, G_OPTION_ARG_CALLBACK, _set_offline, N_("start in offline mode"), NULL },
 	{ "version", 'v', G_OPTION_FLAG_NO_ARG, G_OPTION_ARG_CALLBACK, _print_version_and_exit, N_("print the application’s version"), NULL},
@@ -323,7 +327,6 @@ static void global_initialization() {
 	memset(&com.selection, 0, sizeof(rectangle));
 	memset(com.layers_hist, 0, sizeof(com.layers_hist));
 	gui.selected_star = -1;
-	com.repo_scripts = NULL;
 	gui.qphot = NULL;
 	gui.draw_extra = NULL;
 	gui.cvport = RED_VPORT;
@@ -418,7 +421,7 @@ static void siril_app_activate(GApplication *application) {
 	if (siril_app_activated) return;
 	siril_app_activated = TRUE;
 	/* the first thing we need to do is to know if we are headless or not */
-	if (main_option_script || main_option_pipe || main_option_sync_spcc) {
+	if (main_option_script || main_option_pipe || main_option_sync_spcc || main_option_sync_scripts) {
 		com.script = TRUE;
 		com.headless = TRUE;
 	}
@@ -518,6 +521,24 @@ static void siril_app_activate(GApplication *application) {
 #endif
 	}
 
+	/* Standalone too. Without this option, the list and the repositories are not
+	 * updated in headless mode */
+	if (main_option_sync_scripts) {
+		int retval = EXIT_FAILURE;
+#if defined(HAVE_LIBCURL) && defined(HAVE_LIBGIT2)
+		curl_global_init(CURL_GLOBAL_ALL);
+		retval = script_sync_command_line() ? EXIT_FAILURE : EXIT_SUCCESS;
+#else
+		siril_log_error(_("This version of Siril was built without networking or git support, cannot update the script repositories.\n"));
+#endif
+		g_free(supported_files);
+		exit(retval);
+	}
+#ifdef HAVE_LIBGIT2
+	if (com.headless && com.pref.use_scripts_repository && script_trust_get_age() < 0)
+		siril_log_warning(_("The script repositories have not been cloned: run siril-cli --sync_scripts to do it\n"));
+#endif
+
 	if (com.headless) {
 		/* The python venv initialisation is not started on the headless path:
 		 * the first `pyscript` starts it and waits for it (see
@@ -529,6 +550,11 @@ static void siril_app_activate(GApplication *application) {
 				input_stream = siril_input_stream_from_stdin();
 			} else {
 				GError *error = NULL;
+				gchar *reason = NULL;
+				if (!script_repos_check_path(main_option_script, &reason)) {
+					siril_log_error(_("This script cannot be run: %s\n"), reason);
+					exit(EXIT_FAILURE);
+				}
 				GFile *file = g_file_new_for_path(main_option_script);
 				if (file)
 					input_stream = (GInputStream *)g_file_read(file, NULL, &error);

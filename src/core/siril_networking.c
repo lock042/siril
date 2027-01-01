@@ -426,6 +426,36 @@ int http_check(const gchar *url) {
 	return result_val;
 }
 
+static size_t cbk_discard(void *ptr, size_t size, size_t nmemb, void *data) {
+	return size * nmemb;
+}
+
+/* Gets a URL without following redirections.
+ * Returns the HTTP code, or 0 if the server could not be reached. For a redirection,
+ * location is set to its target if not NULL, to be freed with g_free() */
+long http_get_status(const gchar *url, gchar **location) {
+	if (location)
+		*location = NULL;
+	CURL *curl = curl_easy_init();
+	if (!curl)
+		return 0;
+	CURLcode retval = CURLE_OK;
+	retval |= apply_common_curl_opts(curl);
+	retval |= curl_easy_setopt(curl, CURLOPT_URL, url);
+	retval |= curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+	retval |= curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, cbk_discard);
+	retval |= curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
+	long code = 0;
+	if (!retval && curl_easy_perform(curl) == CURLE_OK) {
+		curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+		char *target = NULL;
+		if (location && curl_easy_getinfo(curl, CURLINFO_REDIRECT_URL, &target) == CURLE_OK)
+			*location = g_strdup(target);
+	}
+	curl_easy_cleanup(curl);
+	return code;
+}
+
 gboolean siril_compiled_with_networking() {
 	return TRUE;
 }
@@ -434,6 +464,12 @@ gboolean siril_compiled_with_networking() {
 
 // Stub functions when libcurl is not available
 // These return errors but allow the code to compile and link
+
+long http_get_status(const gchar *url, gchar **location) {
+	if (location)
+		*location = NULL;
+	return 0;
+}
 
 gpointer fetch_url_async(gpointer p) {
 	fetch_url_async_data *args = (fetch_url_async_data *) p;

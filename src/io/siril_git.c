@@ -33,10 +33,8 @@
 #include "core/siril_app_dirs.h"
 #include "core/siril_log.h"
 #include "core/siril_networking.h"
-#include "core/siril_update.h" // for the version_number struct
 #include "io/script_repos.h"
 #include "io/siril_git.h"
-#include "io/siril_pythonmodule.h"
 
 #define REPO_REPAIRED 999
 #define REPO_LOCKED 998
@@ -47,16 +45,6 @@
 
 #ifdef HAVE_LIBGIT2
 #include <git2.h>
-
-static GMutex gui_repo_scripts_mutex = { 0 };
-
-void gui_repo_scripts_mutex_lock() {
-	g_mutex_lock(&gui_repo_scripts_mutex);
-}
-
-void gui_repo_scripts_mutex_unlock() {
-	g_mutex_unlock(&gui_repo_scripts_mutex);
-}
 
 const gchar *SPCC_REPOSITORY_URL = "https://gitlab.com/free-astro/siril-spcc-database";
 
@@ -115,7 +103,7 @@ static int remove_git_locks_by_path(const char *git_dir) {
 * WARNING: a failure here may be due to the path not existing so you cannot
 * rely on git_error_last being set. Check it is non-NULL before printing e->message!!
 */
-static int siril_repository_open(git_repository **out, const gchar *path) {
+int siril_repository_open(git_repository **out, const gchar *path) {
 	// Check if directory exists first
 	if (!g_file_test(path, G_FILE_TEST_IS_DIR)) {
 		// Directory doesn't exist, return with error
@@ -148,44 +136,6 @@ static int siril_repository_open(git_repository **out, const gchar *path) {
 
 	// Try opening again after removing locks
 	return git_repository_open(out, path);
-}
-
-int reset_repository(const gchar *local_path) {
-	// Open the repository
-	git_repository *repo = NULL;
-	int error = siril_repository_open(&repo, local_path);
-	if (error != 0) {
-		siril_log_error(
-			_("Error performing hard reset. You may need to delete the local git "
-			"repository and allow Siril to re-clone it.\n"));
-		git_repository_free(repo);
-		return -1;
-	}
-
-	// Get the FETCH_HEAD reference
-	git_object *target_commit = NULL;
-	error = git_revparse_single(&target_commit, repo, "FETCH_HEAD");
-	if (error != 0) {
-		siril_log_error(
-			_("Error performing hard reset. You may need to delete the local git "
-			"repository and allow Siril to re-clone it.\n"));
-		git_repository_free(repo);
-		return -1;
-	}
-
-	// Perform the reset
-	error = git_reset(repo, target_commit, GIT_RESET_HARD, NULL);
-	if (error != 0) {
-		siril_log_error(
-			_("Error performing hard reset. You may need to delete the local git "
-			"repository and allow Siril to re-clone it.\n"));
-		git_object_free(target_commit);
-		git_repository_free(repo);
-		return -1;
-	}
-
-	git_repository_free(repo);
-	return 0;
 }
 
 /* Fetches from the remote "origin". If the local repository is found to be broken
@@ -262,231 +212,6 @@ on_error:
 		git_remote_free(remote);
 	}
 	return val;
-}
-
-/* Checks a line of a Siril script for the requires command, whose arguments are
- * the minimum version of Siril and optionally the version from which the script is
- * obsolete, as in process_requires().
- * Returns TRUE if the line is a requires command, and sets compatible */
-static gboolean parse_requires_line(const gchar *line, version_number current_version, gboolean *compatible) {
-	// Ignore comments, and the carriage return of files with Windows line endings
-	gchar *command = g_strndup(line, strcspn(line, "#\r"));
-	gchar **tokens = g_strsplit_set(command, " \t", -1);
-	const gchar *args[3] = { NULL };
-	int nb = 0;
-	for (int i = 0; tokens[i] && nb < 3; i++) {
-		if (*tokens[i])
-			args[nb++] = tokens[i];
-	}
-
-	gboolean found = nb > 0 && !g_ascii_strcasecmp(args[0], "requires");
-	if (found) {
-		*compatible = nb > 1 &&
-			compare_version(current_version, get_version_number_from_string(args[1])) >= 0 &&
-			(nb < 3 || compare_version(current_version, get_version_number_from_string(args[2])) < 0);
-	}
-	g_strfreev(tokens);
-	g_free(command);
-	return found;
-}
-
-static gboolean script_version_check(const script_repo *repo, const gchar *filename) {
-	version_number current_version = get_current_version_number();
-	// Open the script and look for the required version number
-	GFile *file = NULL;
-	GInputStream *stream = NULL;
-	GDataInputStream *data_input = NULL;
-	GError *error = NULL;
-	gchar *buffer = NULL;
-	gsize length = 0;
-	gchar *scriptpath = g_build_path(G_DIR_SEPARATOR_S, repo->path, filename, NULL);
-	gboolean retval = FALSE;
-#ifdef DEBUG_GITSCRIPTS
-	printf("checking script version requirements: %s\n", scriptpath);
-#endif
-	file = g_file_new_for_path(scriptpath);
-	stream = (GInputStream *)g_file_read(file, NULL, &error);
-	if (error)
-		goto ERROR_OR_COMPLETE;
-	data_input = g_data_input_stream_new(stream);
-	while ((buffer = g_data_input_stream_read_line_utf8(data_input, &length, NULL, &error)) && !error) {
-		gboolean found = parse_requires_line(buffer, current_version, &retval);
-		g_free(buffer);
-		if (found)
-			break;
-	}
-	ERROR_OR_COMPLETE:
-	/* Reachable with stream / data_input / file still NULL (e.g. g_file_read
-	 * failed).  Guard every
-	 * teardown so we don't trip G_IS_* assertions on NULL, and clear any
-	 * pending error before reusing it for the close. */
-	g_clear_error(&error);
-	if (stream)
-		g_input_stream_close(stream, NULL, &error);
-	if (error) {
-		siril_log_debug("Error closing data input stream from file\n");
-		g_clear_error(&error);
-	}
-	g_free(scriptpath);
-	g_clear_object(&data_input);
-	g_clear_object(&stream);
-	g_clear_object(&file);
-	return retval;
-}
-
-static gboolean
-version_meets_constraint(const version_number *current, const version_number *required, const gchar *op)
-{
-	int cmp = compare_version(*current, *required);
-
-	if (g_strcmp0(op, "==") == 0) return cmp == 0;
-	if (g_strcmp0(op, "!=") == 0) return cmp != 0;
-	if (g_strcmp0(op, ">=") == 0) return cmp >= 0;
-	if (g_strcmp0(op, "<=") == 0) return cmp <= 0;
-	if (g_strcmp0(op, ">")  == 0) return cmp > 0;
-	if (g_strcmp0(op, "<")  == 0) return cmp < 0;
-
-	// Unknown operator
-	return FALSE;
-}
-
-static gboolean parse_version_string(const gchar *version_str, version_number *ver) {
-	gchar **parts = g_strsplit(version_str, ".", 4);
-	memset(ver, 0, sizeof(version_number));
-
-	if (parts[0]) ver->major_version = atoi(parts[0]);
-	if (parts[1]) ver->minor_version = atoi(parts[1]);
-	if (parts[2]) ver->micro_version = atoi(parts[2]);
-	if (parts[3]) ver->patched_version = atoi(parts[3]);
-
-	g_strfreev(parts);
-	return TRUE;
-}
-
-gboolean check_module_version_constraint(const gchar *line, GMatchInfo *match_info) {
-	// Regular expression to match check_module_version pattern
-	gboolean result = TRUE;
-
-	gchar *version_spec = g_match_info_fetch(match_info, 1);
-
-	// If no version specified, return TRUE
-	if (!version_spec || strlen(version_spec) == 0) {
-		result = TRUE;
-		return result;
-	}
-
-	// Split the version specifier into constraint parts
-	gchar **constraints = g_strsplit_set(version_spec, ",", -1);
-	version_number minver = {0}, maxver = {0};
-	gboolean min_set = FALSE, max_set = FALSE;
-
-	for (int i = 0; constraints[i] != NULL; i++) {
-		gchar *constraint = g_strstrip(constraints[i]);
-
-		if (strncmp(constraint, "==", 2) == 0) {
-			parse_version_string(constraint + 2, &minver);
-			parse_version_string(constraint + 2, &maxver);
-			min_set = max_set = TRUE;
-		} else if (strncmp(constraint, "!=", 2) == 0) {
-			parse_version_string(constraint + 2, &minver);
-			result = !version_meets_constraint(&com.python_version, &minver, "==");
-		} else if (strncmp(constraint, ">=", 2) == 0) {
-			parse_version_string(constraint + 2, &minver);
-			result = version_meets_constraint(&com.python_version, &minver, ">=");
-			min_set = TRUE;
-		} else if (strncmp(constraint, "<=", 2) == 0) {
-			parse_version_string(constraint + 2, &maxver);
-			result = version_meets_constraint(&com.python_version, &maxver, "<=");
-			max_set = TRUE;
-		} else if (strncmp(constraint, ">", 1) == 0) {
-			parse_version_string(constraint + 1, &minver);
-			result = version_meets_constraint(&com.python_version, &minver, ">");
-			min_set = TRUE;
-		} else if (strncmp(constraint, "<", 1) == 0) {
-			parse_version_string(constraint + 1, &maxver);
-			result = version_meets_constraint(&com.python_version, &maxver, "<");
-			max_set = TRUE;
-		}
-	}
-
-	// If multiple constraints are specified
-	if (min_set && max_set) {
-		result = version_meets_constraint(&com.python_version, &minver, ">=") &&
-					version_meets_constraint(&com.python_version, &maxver, "<");
-	}
-
-	g_strfreev(constraints);
-	g_free(version_spec);
-
-	return result;
-}
-
-static gboolean pyscript_version_check(const script_repo *repo, const gchar *filename) {
-	GFile *file = NULL;
-	GInputStream *stream = NULL;
-	GDataInputStream *data_input = NULL;
-	GError *error = NULL;
-	gchar *buffer = NULL;
-	gsize length = 0;
-	// Open the script and look for the required version number
-	gchar *scriptpath = g_build_path(G_DIR_SEPARATOR_S, repo->path, filename, NULL);
-	gboolean retval = TRUE; // default to TRUE - if check_module_version() is not called there are no version requirements
-
-	#ifdef DEBUG_GITSCRIPTS
-	printf("checking python script version requirements: %s\n", scriptpath);
-	#endif
-	file = g_file_new_for_path(scriptpath);
-	stream = (GInputStream *)g_file_read(file, NULL, &error);
-	if (error) {
-		retval = FALSE;
-		goto ERROR_OR_COMPLETE;
-	}
-	data_input = g_data_input_stream_new(stream);
-	while ((buffer = g_data_input_stream_read_line_utf8(data_input, &length, NULL, &error)) && !error) {
-		GRegex *regex;
-		GMatchInfo *match_info;
-		gboolean matched = FALSE;
-		// Regex to capture version checks with optional version specifier
-		regex = g_regex_new("check_module_version\\(\"([^\"]+)?\"\\)", 0, 0, NULL);
-		if (g_regex_match(regex, buffer, 0, &match_info)) {
-			retval = check_module_version_constraint(buffer, match_info);
-			matched = TRUE;
-		}
-		g_match_info_free(match_info);
-		g_regex_unref(regex);
-		g_free(buffer);
-		if (matched)
-			break;
-	}
-	ERROR_OR_COMPLETE:
-	/* Reachable with stream / data_input / file still NULL (e.g. g_file_read
-	 * failed).  Guard every
-	 * teardown so we don't trip G_IS_* assertions on NULL, and clear any
-	 * pending error before reusing it for the close. */
-	g_clear_error(&error);
-	if (stream)
-		g_input_stream_close(stream, NULL, &error);
-	if (error) {
-		siril_log_debug("Error closing data input stream from file\n");
-		g_clear_error(&error);
-	}
-	g_free(scriptpath);
-	g_clear_object(&data_input);
-	g_clear_object(&stream);
-	g_clear_object(&file);
-	return retval;
-}
-
-/* Whether a file of a repository is a script that should be listed. Those that are not
- * compatible with this version are not, unless they have been selected: this allows
- * for users to go back to the last compatible version using the right-click
- * functionality in the list of scripts */
-static gboolean is_listed_script(const script_repo *repo, const gchar *path, GHashTable *selected) {
-	if (g_str_has_suffix(path, SCRIPT_EXT))
-		return script_version_check(repo, path) || g_hash_table_contains(selected, path);
-	if (g_str_has_suffix(path, PYSCRIPT_EXT))
-		return pyscript_version_check(repo, path) || g_hash_table_contains(selected, path);
-	return FALSE;
 }
 
 /* Checks that the remote "origin" of a local repository is the expected one.
@@ -606,131 +331,10 @@ int git_repo_sync(const git_repo_spec *spec, gboolean sync, gboolean *available)
 		return 1;
 	*available = TRUE;
 
-	if (sync) {
-		if (spec->mutex)
-			g_mutex_lock(spec->mutex);
+	if (sync)
 		retval = update_repository(&repo, spec, available);
-		if (spec->mutex)
-			g_mutex_unlock(spec->mutex);
-	}
 
 	git_repository_free(repo);
-	return retval;
-}
-
-// Update GUI script list from repository
-int update_repo_scripts_list() {
-	int retval = 0;
-	git_repository *git_repo = NULL;
-	git_index *index = NULL;
-
-	const script_repo *repo = script_repos_get_official();
-	const gchar *local_path = repo->path;
-
-	// Check if repository directory exists
-	if (!g_file_test(local_path, G_FILE_TEST_IS_DIR)) {
-		siril_log_error(_("Scripts repository directory does not exist.\n"));
-		com.script_repo_available = FALSE;
-		retval = 1;
-		goto cleanup;
-	}
-
-	// Try to open existing repository
-	int error = siril_repository_open(&git_repo, local_path);
-	if (error != 0) {
-		siril_log_error(_("Failed to open scripts repository.\n"));
-		com.script_repo_available = FALSE;
-		retval = 1;
-		goto cleanup;
-	}
-
-	// Get repository index
-	error = git_repository_index(&index, git_repo);
-	if (error < 0) {
-		siril_log_error(_("Error accessing repository index.\n"));
-		retval = 1;
-		goto cleanup;
-	}
-
-	gui_repo_scripts_mutex_lock();
-
-	/* populate com.repo_scripts with all the scripts in the index.
-	* We ignore anything not ending in SCRIPT_EXT */
-	size_t entry_count = git_index_entrycount(index);
-	if (com.repo_scripts) {
-		g_slist_free_full(com.repo_scripts, g_free);
-		com.repo_scripts = NULL;
-	}
-
-	GHashTable *selected = script_repo_relative_paths(repo, com.pref.selected_scripts);
-	for (size_t i = 0; i < entry_count; i++) {
-		const git_index_entry *entry = git_index_get_byindex(index, i);
-		if (entry == NULL) {
-			siril_log_error(_("Warning: failed to get repository index entry.\n"));
-			continue;  // Skip this entry but continue processing
-		}
-
-		// Validate that the path is valid UTF-8
-		if (!g_utf8_validate(entry->path, -1, NULL)) {
-			siril_log_error(_("Warning: skipping script with invalid UTF-8 path.\n"));
-			continue;
-		}
-		if (is_listed_script(repo, entry->path, selected)) {
-			gchar *path_copy = g_strdup(entry->path);
-			if (path_copy == NULL) {
-				siril_log_error(_("Warning: memory allocation failed for script path.\n"));
-				continue;  // Skip this entry but continue processing
-			}
-
-			com.repo_scripts = g_slist_prepend(com.repo_scripts, path_copy);
-#ifdef DEBUG_GITSCRIPTS
-			printf("%s\n", entry->path);
-#endif
-		}
-	}
-	g_hash_table_destroy(selected);
-	gui_repo_scripts_mutex_unlock();
-
-cleanup:
-	if (index) {
-		git_index_free(index);
-	}
-	if (git_repo) {
-		git_repository_free(git_repo);
-	}
-
-	return retval;
-}
-
-// Called at the end of setting up the venv
-gpointer update_repo_scripts_list_and_menu_in_thread() {
-	update_repo_scripts_list();
-	gui_iface.refresh_script_menu();
-
-	return GINT_TO_POINTER(0);
-}
-
-int auto_update_gitscripts(gboolean sync) {
-	int retval = 0;
-
-	// First, sync the repository
-	const script_repo *repo = script_repos_get_official();
-	const git_repo_spec spec = {
-		.name = "siril-scripts",
-		.url = repo->url,
-		.path = repo->path,
-		.mutex = &gui_repo_scripts_mutex
-	};
-	retval = git_repo_sync(&spec, sync, &com.script_repo_available);
-	if (retval != 0) {
-		return retval;
-	}
-
-	// Only update script list if repository sync was successful
-	if (com.script_repo_available) {
-		retval = update_repo_scripts_list();
-	}
-
 	return retval;
 }
 

@@ -65,6 +65,8 @@
 #include "io/image_format_fits.h"
 #include "io/local_catalogues.h"
 #include "io/path_parse.h"
+#include "io/script_repos.h"
+#include "io/script_sync.h"
 #include "io/sequence.h"
 #include "io/single_image.h"
 #include "io/siril_catalogues.h"
@@ -15746,7 +15748,17 @@ int process_pyscript(int nb) {
 			path = path->next;
 		}
 		if (!script_name) {
-			script_name = find_file_recursively(word[arg_offset], siril_get_scripts_repo_path());
+			gchar *error = NULL;
+#ifdef HAVE_LIBGIT2
+			if (com.headless)
+				script_sync_scan_all();	// otherwise done at startup
+#endif
+			script_name = script_repos_resolve(word[arg_offset], &error);
+			if (error) {
+				siril_log_error("%s: %s\n", word[arg_offset], error);
+				g_free(error);
+				return CMD_ARG_ERROR;
+			}
 		}
 	}
 
@@ -15756,6 +15768,14 @@ int process_pyscript(int nb) {
 			siril_log_error(_("Compiled Python scripts (.pyc) are not supported\n"));
 			g_free(script_name);
 			return CMD_ARG_ERROR;
+		}
+		// execute_python_script() does it too, but cannot report it
+		gchar *reason = NULL;
+		if (!script_repos_check_path(script_name, &reason)) {
+			siril_log_error(_("This script cannot be run: %s\n"), reason);
+			g_free(reason);
+			g_free(script_name);
+			return CMD_GENERIC_ERROR;
 		}
 		gchar** argv_script = NULL;
 

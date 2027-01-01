@@ -986,8 +986,6 @@ struct cominf {
 	gchar *spcc_remote_catalogue_xpcts;	// Current mirror for the remote DR4 xp_continuous catalogue (NULL if no mirror serves it)
 
 	/* Repository / script state (not display state; lives here, not in guiinfo) */
-	GSList *repo_scripts;		// list of scripts from the remote repository
-	gboolean script_repo_available;	// remote script repository is reachable
 	gboolean spcc_repo_available;	// remote SPCC repository is reachable
 };
 

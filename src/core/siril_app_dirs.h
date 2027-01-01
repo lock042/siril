@@ -28,6 +28,8 @@ const gchar *siril_get_startup_dir();
 const gchar *siril_get_system_data_dir();
 const gchar* siril_get_config_dir();
 const gchar* siril_get_scripts_repo_path();
+const gchar* siril_get_script_repos_dir();
+const gchar* siril_get_old_scripts_repo_path();
 const gchar* siril_get_spcc_repo_path();
 const gchar *siril_get_user_data_dir();
 

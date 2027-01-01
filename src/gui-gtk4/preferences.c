@@ -36,6 +36,7 @@
 #include "gui-gtk4/PSF_list.h"
 #include "gui-gtk4/python_gui.h"
 #include "gui-gtk4/registration.h"
+#include "gui-gtk4/script_manager.h"
 #include "gui-gtk4/script_menu.h"
 #include "gui-gtk4/siril_intro.h"
 #include "gui-gtk4/utils.h"
@@ -90,12 +91,6 @@ gchar *get_interface_language(void) {
 static gchar *sw_dir = NULL;
 static gboolean update_custom_gamut = FALSE;
 void on_working_gamut_changed(GObject *obj, GParamSpec *pspec, gpointer user_data);
-
-static gboolean scripts_updated = FALSE;
-
-void notify_script_update() {
-	scripts_updated = TRUE;
-}
 
 static void reset_swapdir() {
 	GtkWidget *swap_dir = lookup_widget("filechooser_swap");
@@ -903,11 +898,8 @@ void on_settings_window_show(GtkWidget *widget, gpointer user_data) {
 	update_preferences_from_model();
 	g_signal_handlers_unblock_by_func(G_OBJECT(lookup_widget("spcc_repo_enable")), on_spcc_repo_enable_toggled, NULL);
 	g_signal_handlers_unblock_by_func(G_OBJECT(lookup_widget("pref_use_gitscripts")), on_pref_use_gitscripts_toggled, NULL);
-	scripts_updated = FALSE;
 #ifndef HAVE_LIBGIT2
 	hide_git_widgets();
-#else
-	fill_script_repo_tree(FALSE);
 #endif
 #ifndef HAVE_SQLITE
 	// Hide UI for cache if we don't have SQLite
@@ -953,20 +945,23 @@ void on_apply_settings_button_clicked(GtkButton *button, gpointer user_data) {
 	if (!check_pref_sanity(&err)) {
 		siril_message_dialog(GTK_MESSAGE_ERROR, _("Wrong value"), err);
 	} else {
+#ifdef HAVE_LIBGIT2
+		gboolean had_repositories = com.pref.use_scripts_repository;
+#endif
 		g_rw_lock_writer_lock(&com.pref_rwlock);
 		free_preferences(&com.pref);
 		dump_ui_to_global_var();
 		g_rw_lock_writer_unlock(&com.pref_rwlock);
 #ifdef HAVE_LIBGIT2
-		if (!com.pref.use_scripts_repository)
-			on_disable_gitscripts();
+		// if the repositories have just been enabled, get them
+		if (com.pref.use_scripts_repository && !had_repositories)
+			g_thread_unref(g_thread_new("update_scripts", start_script_repositories, NULL));
 		else
 #endif
-			g_thread_unref(g_thread_new("refresh_script_menu", refresh_script_menu_in_thread, GINT_TO_POINTER((int) scripts_updated)));
-			// To update the UI with scripts from the repo
+			g_thread_unref(g_thread_new("refresh_script_menu", refresh_script_menu_in_thread, GINT_TO_POINTER(0)));
+			// To update the script menu with new preferences.
 			// Note this line is part of the if/else with the #ifdef and always runs
 			// otherwise. This is intentional.
-		scripts_updated = FALSE;
 		initialize_FITS_name_entries();	// To update UI with new preferences
 		refresh_star_list();		// To update star list with new preferences
 		update_gaia_catalogue_labels();	// The local Gaia catalogue may have changed

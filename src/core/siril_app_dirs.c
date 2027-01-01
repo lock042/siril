@@ -30,6 +30,8 @@ static const gchar *siril_config_dir = NULL;
 static const gchar *siril_startup_dir = NULL;
 static const gchar *siril_locale_dir = NULL;
 static const gchar *siril_scripts_repo_dir = NULL;
+static const gchar *siril_script_repos_dir = NULL;
+static const gchar *siril_old_scripts_repo_dir = NULL;
 static const gchar *siril_spcc_repo_dir = NULL;
 static const gchar *siril_user_data_dir = NULL;
 
@@ -154,7 +156,10 @@ static void search_for_locale_dir() {
 }
 
 static void search_for_scripts_repo_dir() {
-	siril_scripts_repo_dir = g_build_filename(g_get_user_data_dir(), "siril-scripts", NULL);
+	// not in the siril directory: see io/script_repos.h
+	siril_script_repos_dir = g_build_filename(g_get_user_data_dir(), "siril-script-repos", NULL);
+	siril_scripts_repo_dir = g_build_filename(siril_script_repos_dir, "official", NULL);
+	siril_old_scripts_repo_dir = g_build_filename(g_get_user_data_dir(), "siril-scripts", NULL);
 }
 
 static void search_for_spcc_repo_dir() {
@@ -194,6 +199,16 @@ void initialize_siril_directories() {
 
 const gchar* siril_get_scripts_repo_path() {
 	return siril_scripts_repo_dir;
+}
+
+/* Directory of all script repositories */
+const gchar* siril_get_script_repos_dir() {
+	return siril_script_repos_dir;
+}
+
+/* Local clone of the scripts repository made by Siril 1.4, which still uses it */
+const gchar* siril_get_old_scripts_repo_path() {
+	return siril_old_scripts_repo_dir;
 }
 
 const gchar* siril_get_spcc_repo_path() {

@@ -20,8 +20,12 @@
 
 #include <string.h>
 
+#include <glib/gstdio.h>
+
 #include "core/siril.h"
+#include "core/siril_app_dirs.h"
 #include "core/siril_log.h"
+#include "core/siril_networking.h"
 #include "io/script_repos.h"
 #include "io/script_trust.h"
 #include "yyjson.h"
@@ -69,6 +73,9 @@ static approved_repo *parse_approved(yyjson_val *obj) {
 	const char *name = yyjson_get_str(yyjson_obj_get(obj, "name"));
 	const char *url = yyjson_get_str(yyjson_obj_get(obj, "url"));
 	if (!id || !*id || !name || !*name || !script_repo_url_is_allowed(url))
+		return NULL;
+	// these are for the other repositories, and ':' separates it from a script name
+	if (!strcmp(id, OFFICIAL_REPO_ID) || g_str_has_prefix(id, UNREVIEWED_ID_PREFIX) || strchr(id, ':'))
 		return NULL;
 
 	approved_repo *repo = g_new0(approved_repo, 1);
@@ -244,4 +251,142 @@ script_repo_state script_trust_get_state(const script_trust_list *list, const gc
 
 gboolean script_repo_state_can_run(script_repo_state state) {
 	return state != SCRIPT_REPO_BLOCKED;
+}
+
+/************************* list in use *************************/
+
+const gchar *SCRIPT_TRUST_LIST_URL = "https://gitlab.com/free-astro/siril/raw/master/notifications/script_repositories.json";
+
+#define TRUST_LIST_FILE "script_repositories.json"
+
+/* All are protected by the lock of the registry */
+static script_trust_list *current_list = NULL;
+static gboolean current_loaded = FALSE;
+static gint64 last_fetch = 0;	// monotonic time of the last successful one, 0 if none
+static gint64 last_failure = 0;
+
+#define RETRY_DELAY 10	// seconds
+
+/* The downloaded list, kept with the repositories. Its date is that of the download */
+static gchar *cache_path(void) {
+	return g_build_filename(siril_get_script_repos_dir(), TRUST_LIST_FILE, NULL);
+}
+
+static script_trust_list *read_list(const gchar *path) {
+	gchar *content = NULL;
+	gsize length = 0;
+	script_trust_list *list = NULL;
+	if (g_file_get_contents(path, &content, &length, NULL)) {
+		GError *error = NULL;
+		list = script_trust_list_parse(content, length, &error);
+		if (!list)
+			siril_log_debug("%s: %s\n", path, error->message);
+		g_clear_error(&error);
+		g_free(content);
+	}
+	return list;
+}
+
+/* Returns the most recent list that we have, or NULL. The lock of the registry must be
+ * held while it is used */
+const script_trust_list *script_trust_get_current(void) {
+	script_repos_lock();
+	if (!current_loaded) {
+		current_loaded = TRUE;
+		gchar *path = cache_path();
+		current_list = read_list(path);
+		g_free(path);
+		// the one that comes with Siril, for the first run, or if it is more recent
+		path = g_build_filename(siril_get_system_data_dir(), TRUST_LIST_FILE, NULL);
+		script_trust_list *bundled = read_list(path);
+		g_free(path);
+		if (script_trust_list_supersedes(bundled, current_list)) {
+			script_trust_list_free(current_list);
+			current_list = bundled;
+		} else {
+			script_trust_list_free(bundled);
+		}
+	}
+	const script_trust_list *list = current_list;
+	script_repos_unlock();
+	return list;
+}
+
+/* Uses and caches a downloaded list. Returns FALSE if it is invalid or older than the
+ * current one */
+gboolean script_trust_apply(const gchar *json, gssize length) {
+	GError *error = NULL;
+	script_trust_list *list = script_trust_list_parse(json, length, &error);
+	if (!list) {
+		siril_log_error("%s\n", error->message);
+		g_clear_error(&error);
+		return FALSE;
+	}
+
+	script_repos_lock();
+	// another instance may have got a newer one
+	gchar *path = cache_path();
+	script_trust_list *cached = read_list(path);
+	gboolean accepted = script_trust_list_supersedes(list, script_trust_get_current()) &&
+		script_trust_list_supersedes(list, cached);
+	script_trust_list_free(cached);
+	if (accepted) {
+		script_trust_list_free(current_list);
+		current_list = list;
+		last_fetch = g_get_monotonic_time();
+		g_mkdir_with_parents(siril_get_script_repos_dir(), 0755);
+		if (!g_file_set_contents(path, json, length, &error)) {
+			siril_log_error(_("Could not save the list of script repositories: %s\n"), error->message);
+			g_clear_error(&error);
+		}
+	} else {
+		siril_log_error(_("The downloaded list of script repositories is older than the current one and is ignored\n"));
+		script_trust_list_free(list);
+	}
+	g_free(path);
+	script_repos_unlock();
+	return accepted;
+}
+
+/* Downloads the list, unless this has been done in the last max_age seconds.
+ * Returns FALSE if this was not possible */
+gboolean script_trust_refresh(guint max_age) {
+	if (script_trust_is_fresh(max_age))
+		return TRUE;
+	if (!is_online())
+		return FALSE;
+	script_repos_lock();
+	gboolean just_failed = last_failure && g_get_monotonic_time() - last_failure < RETRY_DELAY * G_TIME_SPAN_SECOND;
+	script_repos_unlock();
+	if (just_failed)
+		return FALSE;
+	gsize length = 0;
+	int error = 0;
+	char *content = fetch_url(SCRIPT_TRUST_LIST_URL, &length, &error, TRUE);
+	gboolean done = !error && content && script_trust_apply(content, length);
+	free(content);
+	script_repos_lock();
+	last_failure = done ? 0 : g_get_monotonic_time();
+	script_repos_unlock();
+	if (!done)
+		siril_log_warning(_("Could not get the list of approved script repositories\n"));
+	return done;
+}
+
+gboolean script_trust_is_fresh(guint max_age) {
+	script_repos_lock();
+	gboolean fresh = last_fetch && g_get_monotonic_time() - last_fetch <= max_age * G_TIME_SPAN_SECOND;
+	script_repos_unlock();
+	return fresh;
+}
+
+/* Returns the number of days since a list was last downloaded, -1 if it never was */
+int script_trust_get_age(void) {
+	gchar *path = cache_path();
+	GStatBuf st;
+	int age = -1;
+	if (!g_stat(path, &st))
+		age = MAX(0, (g_get_real_time() / G_USEC_PER_SEC - (gint64) st.st_mtime) / 86400);
+	g_free(path);
+	return age;
 }

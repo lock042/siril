@@ -39,6 +39,7 @@
 #include "gui-gtk4/dialogs.h"
 #include "gui-gtk4/message_dialog.h"
 #include "gui-gtk4/python_gui.h"
+#include "gui-gtk4/script_manager.h"
 #include "gui-gtk4/script_menu.h"
 #include "gui-gtk4/utils.h"
 #include "io/script_repos.h"
@@ -332,6 +333,33 @@ static void install_script_popover_rmb(void);
  * script_execute_action_cb to decide whether to redirect to script-edit. */
 static gint64 script_secondary_press_time = 0;
 
+/* Checks that the repository of a script is not blocked, and warns before the first script
+ * of each repository that has not been reviewed */
+static gboolean check_repository(const gchar *path) {
+	gchar *reason = NULL;
+	if (!script_repos_check_path(path, &reason)) {
+		gchar *message = g_strdup_printf(_("This script cannot be run: %s"), reason);
+		siril_log_error("%s\n", message);
+		siril_message_dialog(GTK_MESSAGE_ERROR, _("Error"), message);
+		g_free(message);
+		g_free(reason);
+		return FALSE;
+	}
+	script_repo *repo = script_repos_lookup_path(path, NULL);
+	if (!repo || repo->warned || script_repo_get_state(repo) != SCRIPT_REPO_UNREVIEWED)
+		return TRUE;
+	gchar *name = script_repo_display_name(repo);
+	gchar *message = g_strdup_printf(_("This is the first time that you run a script of %s. The Siril team has not "
+				"reviewed this repository.\n\nPython scripts can read, change and delete any of your files. "
+				"Only run it if you trust its author."), name);
+	gboolean confirm = siril_confirm_dialog(_("Unreviewed repository"), message, _("Run Script"));
+	if (confirm)
+		script_repo_set_warned(repo);
+	g_free(message);
+	g_free(name);
+	return confirm;
+}
+
 /* Phase 15: dispatch helper called from the GAction "script-execute"
  * activation handler.  The legacy `on_script_execution` GtkMenuItem
  * trampoline that GTK3 used was deleted — its callers no longer exist
@@ -343,7 +371,7 @@ static void script_dispatch(const gchar *user_data) {
 		return;
 	}
 
-	if (!accept_script_warning_dialog())
+	if (!check_repository(user_data) || !accept_script_warning_dialog())
 		return;
 
 	if (get_script_thread_run())
@@ -503,48 +531,6 @@ void install_script_actions_once(GActionMap *map) {
 	}
 }
 
-gboolean test_last_subdir(const gchar *path, const gchar *expected_subdir) {
-	g_return_val_if_fail(path != NULL, FALSE);
-	g_return_val_if_fail(expected_subdir != NULL, FALSE);
-
-	gchar *dir = g_path_get_dirname(path);
-	gchar *last_dir_component = g_path_get_basename(dir);
-	gboolean result = (g_strcmp0(last_dir_component, expected_subdir) == 0);
-
-	g_free(last_dir_component);
-	g_free(dir);
-
-	return result;
-}
-
-static gint compare_basenames(gconstpointer a, gconstpointer b) {
-	// Handle NULL inputs
-	if (a == NULL && b == NULL) return 0;
-	if (a == NULL) return -1;
-	if (b == NULL) return 1;
-
-	const gchar *path_a = (const gchar*) a;
-	const gchar *path_b = (const gchar*) b;
-
-	gchar *basename_a = g_path_get_basename(path_a);
-	gchar *basename_b = g_path_get_basename(path_b);
-	gint result;
-	if (!path_a || !*path_a) {
-		result = -1;
-	} else if (!path_b || !*path_b) {
-		result = 1;
-	} else {
-	// Use g_utf8_collate for proper Unicode comparison
-	// This handles accented characters correctly
-	result = g_utf8_collate(g_utf8_casefold(basename_a, -1),
-								g_utf8_casefold(basename_b, -1));
-	}
-	g_free(basename_a);
-	g_free(basename_b);
-
-	return result;
-}
-
 /* GAction backer for the "win.script-edit" menu items.  Activation
  * parameter is a GVariant string holding the absolute script path; we
  * read its contents and hand them to new_script() to pop the editor.
@@ -570,6 +556,7 @@ static void open_script_in_editor(const gchar *path) {
 	if (g_file_get_contents(path, &contents, &length, &error) && length > 0) {
 		const char *ext = get_filename_ext(path);
 		new_script(contents, length, ext);
+		editor_set_script_source(path);
 		g_free(contents);
 	} else {
 		gchar *msg = g_strdup_printf(_("Error loading script contents: %s\n"),
@@ -584,132 +571,202 @@ static void open_script_in_editor(const gchar *path) {
 	}
 }
 
-/* Phase 15: GMenu-based dirname helper.  Returns or creates the GMenu
- * subsection corresponding to the script's directory (capitalised).
- *
- * `label_suffix` is appended to the submenu's display label.  GtkPopoverMenu
- * uses a single internal GtkStack across the whole popover; each submenu
- * label becomes a stack page name, so labels must be globally unique.
- * The edit-tree (parallel "Edit Scripts" submenu) passes " (edit)" so its
- * directory submenus don't collide with the run-tree's. */
-static GMenu *get_py_submenu(const gchar *script_path,
-                             GHashTable *py_submenus, const gchar *label_suffix) {
-	gchar *dir_path = g_path_get_dirname(script_path);
-	gchar *dir_name = g_path_get_basename(dir_path);
-	/* g_path_get_basename()/g_strdup() never return NULL here, so capitalized
-	 * is always a valid (possibly empty) string. */
-	gchar *capitalized = g_strdup(dir_name);
-	if (capitalized[0])
-		capitalized[0] = g_ascii_toupper(capitalized[0]);
-	gchar *display_label = label_suffix ? g_strconcat(capitalized, label_suffix, NULL)
-	                                    : g_strdup(capitalized);
+/* The entries of a submenu, with a heading for each group of them. They are only put in
+ * the menu at the end, in the order of their rank. */
+typedef struct {
+	gchar *label;
+	int rank;
+	GPtrArray *sections;	// menu_group *
+} menu_group;			// for a section, sections is NULL
 
-	GMenu *submenu = (GMenu *)g_hash_table_lookup(py_submenus, display_label);
-	if (!submenu) {
-		submenu = g_menu_new();
-		/* Don't append to menu_py here: the categories are discovered in
-		 * filesystem order, but we want a fixed display order. The hash
-		 * table owns the only reference until finalize_py_submenu_order()
-		 * appends every submenu to menu_py in the desired order. */
-		g_hash_table_insert(py_submenus, g_strdup(display_label), submenu);
-	}
+typedef struct {
+	menu_group group;
+	GMenu *menu;
+} menu_section;
 
-	g_free(dir_path);
-	g_free(dir_name);
-	g_free(capitalized);
-	g_free(display_label);
-	return submenu;
+/* Ranks of the submenus of Python scripts, and of the headings of Siril script files.
+ * Those of the repository have the rank of their category */
+#define RANK_OTHER SCRIPT_CATEGORY_OTHER
+#define RANK_LOCAL (SCRIPT_CATEGORY_OTHER + 1)
+
+static void free_menu_section(gpointer p) {
+	menu_section *section = p;
+	g_free(section->group.label);
+	g_object_unref(section->menu);
+	g_free(section);
 }
 
-/* Append a script entry to the appropriate run-tree submenu.  Each item
- * targets `win.script-execute` with the script path packed into the
- * action target.  Edit-on-right-click is wired via a CAPTURE-phase
+static void free_menu_group(gpointer p) {
+	menu_group *group = p;
+	g_free(group->label);
+	g_ptr_array_unref(group->sections);
+	g_free(group);
+}
+
+/* Returns the group of a label. Submenus are found by label: it has to be unique, as
+ * GtkPopoverMenu names its pages after them. */
+static menu_group *get_submenu(GPtrArray *submenus, const gchar *label, int rank) {
+	for (guint i = 0; i < submenus->len; i++) {
+		menu_group *group = g_ptr_array_index(submenus, i);
+		if (!strcmp(group->label, label))
+			return group;
+	}
+	menu_group *group = g_new0(menu_group, 1);
+	group->label = g_strdup(label);
+	group->rank = rank;
+	group->sections = g_ptr_array_new_with_free_func(free_menu_section);
+	g_ptr_array_add(submenus, group);
+	return group;
+}
+
+static GMenu *get_section(GPtrArray *sections, const gchar *label, int rank) {
+	for (guint i = 0; i < sections->len; i++) {
+		menu_section *section = g_ptr_array_index(sections, i);
+		if (!g_strcmp0(section->group.label, label))
+			return section->menu;
+	}
+	menu_section *section = g_new0(menu_section, 1);
+	section->group.label = g_strdup(label);
+	section->group.rank = rank;
+	section->menu = g_menu_new();
+	g_ptr_array_add(sections, section);
+	return section->menu;
+}
+
+static gint compare_groups(gconstpointer a, gconstpointer b) {
+	const menu_group *group_a = *(const menu_group * const *) a, *group_b = *(const menu_group * const *) b;
+	if (group_a->rank != group_b->rank)
+		return group_a->rank < group_b->rank ? -1 : 1;
+	return g_strcmp0(group_a->label, group_b->label);
+}
+
+static void append_sections(GMenu *menu, GPtrArray *sections) {
+	g_ptr_array_sort(sections, compare_groups);
+	for (guint i = 0; i < sections->len; i++) {
+		menu_section *section = g_ptr_array_index(sections, i);
+		g_menu_append_section(menu, section->group.label, G_MENU_MODEL(section->menu));
+	}
+}
+
+/* The categories first, then a separator and all others */
+static void append_submenus(GMenu *menu, GPtrArray *submenus) {
+	GMenu *parts[] = { g_menu_new(), g_menu_new() };
+	g_ptr_array_sort(submenus, compare_groups);
+	for (guint i = 0; i < submenus->len; i++) {
+		menu_group *group = g_ptr_array_index(submenus, i);
+		GMenu *submenu = g_menu_new();
+		append_sections(submenu, group->sections);
+		gchar *label = siril_menu_escape_underscores(group->label);
+		g_menu_append_submenu(parts[group->rank >= RANK_OTHER], label, G_MENU_MODEL(submenu));
+		g_free(label);
+		g_object_unref(submenu);
+	}
+	for (int i = 0; i < 2; i++) {
+		if (g_menu_model_get_n_items(G_MENU_MODEL(parts[i])))
+			g_menu_append_section(menu, NULL, G_MENU_MODEL(parts[i]));
+		g_object_unref(parts[i]);
+	}
+}
+
+/* Append a script entry to a menu. Each item targets `win.script-execute` with the script
+ * path packed into the action target.  Edit-on-right-click is wired via a CAPTURE-phase
  * gesture installed on the popover (see install_script_popover_rmb). */
 static void append_script_entries(const gchar *display_name, const gchar *full_path,
-                                  GMenu *menu_ssf, GHashTable *py_submenus) {
-	const gchar *extension = get_filename_ext(display_name);
-	if (!extension) return;
-	gboolean match_ssf = !g_strcmp0(extension, SCRIPT_EXT);
-	gboolean match_py  = !g_strcmp0(extension, PYSCRIPT_EXT);
-	if (!match_ssf && !match_py) return;
-
-	add_to_script_search_list(display_name, full_path);
-
+                                  GMenu *menu) {
 	gchar *menu_label = siril_menu_escape_underscores(display_name);
 	GMenuItem *run = g_menu_item_new(menu_label, NULL);
 	g_free(menu_label);
 	g_menu_item_set_action_and_target_value(run, "win.script-execute",
 	                                        g_variant_new_string(full_path));
-	if (match_ssf) {
-		g_menu_append_item(menu_ssf, run);
-	} else {
-		GMenu *psub = get_py_submenu(full_path, py_submenus, NULL);
-		g_menu_append_item(psub, run);
-	}
+	g_menu_append_item(menu, run);
 	g_object_unref(run);
 }
 
-/* Fixed display order for the well-known Python script categories. Any other
- * category is shown after these, alphabetically, separated by a section
- * break (which GtkPopoverMenu renders as a separator line). */
-static const gchar *py_priority_order[] = { "Core", "Preprocessing", "Processing", "Utility" };
-
-static gboolean is_priority_category(const gchar *label) {
-	for (guint i = 0; i < G_N_ELEMENTS(py_priority_order); i++) {
-		if (!g_ascii_strcasecmp(label, py_priority_order[i]))
-			return TRUE;
-	}
-	return FALSE;
+static gchar *capitalized(const gchar *name) {
+	gchar *result = g_strdup(name);
+	result[0] = g_ascii_toupper(result[0]);
+	return result;
 }
 
-static gint py_label_alpha_cmp(gconstpointer a, gconstpointer b) {
-	return g_ascii_strcasecmp(*(const gchar * const *)a, *(const gchar * const *)b);
-}
-
-/* Populate menu_py from the category submenus collected in py_submenus, in the
- * desired display order: the priority group first, then every other category
- * alphabetically in a separate section. */
-static void finalize_py_submenu_order(GMenu *menu_py, GHashTable *py_submenus) {
-	/* Priority section, in fixed order. */
-	GMenu *priority = g_menu_new();
-	guint n_priority = 0;
-	for (guint i = 0; i < G_N_ELEMENTS(py_priority_order); i++) {
-		GMenu *sub = (GMenu *)g_hash_table_lookup(py_submenus, py_priority_order[i]);
-		if (sub) {
-			g_menu_append_submenu(priority, py_priority_order[i], G_MENU_MODEL(sub));
-			n_priority++;
+/* Scripts of the user's own folders. Python scripts are in a submenu with the name of
+ * the folder. If it is that of a category, they are added to it */
+static void add_folder_script(const gchar *folder_path, const gchar *name, GPtrArray *ssf_sections, GPtrArray *py_submenus) {
+	gchar *full_path = g_build_filename(folder_path, name, NULL);
+	add_to_script_search_list(name, full_path);
+	if (g_str_has_suffix(name, "." SCRIPT_EXT)) {
+		append_script_entries(name, full_path, get_section(ssf_sections, _("Local scripts"), RANK_LOCAL));
+	} else {
+		gchar *dir = g_path_get_dirname(full_path), *folder = g_path_get_basename(dir);
+		const gchar *categories[] = { "core", "preprocessing", "processing", "utility" };
+		GMenu *section = NULL;
+		for (int i = 0; i < G_N_ELEMENTS(categories) && !section; i++) {
+			if (!g_ascii_strcasecmp(folder, categories[i])) {
+				menu_group *group = get_submenu(py_submenus, script_category_name((script_category) i), i);
+				section = get_section(group->sections, _("Local scripts"), RANK_LOCAL);
+			}
 		}
-	}
-	if (n_priority)
-		g_menu_append_section(menu_py, NULL, G_MENU_MODEL(priority));
-	g_object_unref(priority);
-
-	/* Alphabetical section: every remaining category. */
-	GList *labels = g_hash_table_get_keys(py_submenus);
-	GPtrArray *rest = g_ptr_array_new();
-	for (GList *l = labels; l; l = l->next) {
-		if (!is_priority_category(l->data))
-			g_ptr_array_add(rest, l->data);
-	}
-	g_list_free(labels);
-	g_ptr_array_sort(rest, py_label_alpha_cmp);
-
-	if (rest->len) {
-		GMenu *alpha = g_menu_new();
-		for (guint i = 0; i < rest->len; i++) {
-			const gchar *label = g_ptr_array_index(rest, i);
-			GMenu *sub = (GMenu *)g_hash_table_lookup(py_submenus, label);
-			gchar *menu_label = siril_menu_escape_underscores(label);
-			g_menu_append_submenu(alpha, menu_label, G_MENU_MODEL(sub));
-			g_free(menu_label);
+		if (!section) {
+			gchar *label = capitalized(folder);
+			section = get_section(get_submenu(py_submenus, label, RANK_LOCAL)->sections, NULL, -1);
+			g_free(label);
 		}
-		g_menu_append_section(menu_py, NULL, G_MENU_MODEL(alpha));
-		g_object_unref(alpha);
+		append_script_entries(name, full_path, section);
+		g_free(folder);
+		g_free(dir);
 	}
-	g_ptr_array_free(rest, TRUE);
+	g_free(full_path);
 }
 
-static int initialize_script_menu(gboolean verbose, gboolean first_run) {
+static gint compare_repositories(gconstpointer a, gconstpointer b) {
+	const script_repo *repo_a = *(const script_repo * const *) a, *repo_b = *(const script_repo * const *) b;
+	if (repo_a->official != repo_b->official)
+		return repo_a->official ? -1 : 1;
+	gchar *name_a = script_repo_display_name(repo_a), *name_b = script_repo_display_name(repo_b);
+	gint result = g_utf8_collate(name_a, name_b);
+	g_free(name_a);
+	g_free(name_b);
+	return result;
+}
+
+static void add_repository_scripts(GPtrArray *ssf_sections, GPtrArray *py_submenus, gboolean verbose) {
+	script_repos_lock();
+	GPtrArray *repos = g_ptr_array_new();
+	GPtrArray *all = script_repos_get_all();
+	for (guint i = 0; i < all->len; i++)
+		g_ptr_array_add(repos, g_ptr_array_index(all, i));
+	g_ptr_array_sort(repos, compare_repositories);
+
+	for (guint i = 0; i < repos->len; i++) {
+		const script_repo *repo = g_ptr_array_index(repos, i);
+		gchar *repo_name = repo->official ? NULL : script_repo_display_name(repo);
+		for (guint j = 0; j < repo->scripts->len; j++) {
+			const repo_script *script = g_ptr_array_index(repo->scripts, j);
+			if (!script_repo_in_menu(repo, script))
+				continue;
+			gchar *full_path = script_repo_script_path(repo, script->path);
+			gchar *long_name = repo_name ? g_strdup_printf("%s — %s", script->name, repo_name) : g_strdup(script->name);
+			const gchar *category = script_category_name(script->category);
+			add_to_script_search_list(long_name, full_path);
+			if (script->python) {
+				gchar *label = script->folder ? capitalized(script->folder) : g_strdup(category);
+				menu_group *group = get_submenu(py_submenus, label, script->category);
+				append_script_entries(script->name, full_path, get_section(group->sections, repo_name, i));
+				g_free(label);
+			} else {
+				append_script_entries(long_name, full_path, get_section(ssf_sections, category, script->category));
+			}
+			if (verbose)
+				siril_log_message(_("Loading script from repository: %s\n"), long_name);
+			g_free(long_name);
+			g_free(full_path);
+		}
+		g_free(repo_name);
+	}
+	g_ptr_array_unref(repos);
+	script_repos_unlock();
+}
+
+static int initialize_script_menu(gboolean verbose) {
 	GSList *list, *script_paths, *s;
 
 	script_menu_init_statics();
@@ -737,10 +794,8 @@ static int initialize_script_menu(gboolean verbose, gboolean first_run) {
 	GMenu *menu_ssf = g_menu_new();
 	GMenu *menu_py  = g_menu_new();
 
-	/* Values (category GMenus) are owned by the table until
-	 * finalize_py_submenu_order() appends them into menu_py. */
-	GHashTable *py_submenus = g_hash_table_new_full(g_str_hash, g_str_equal,
-	                                                g_free, (GDestroyNotify) g_object_unref);
+	GPtrArray *ssf_sections = g_ptr_array_new_with_free_func(free_menu_section);
+	GPtrArray *py_submenus = g_ptr_array_new_with_free_func(free_menu_group);
 
 	GMenu *search_section = g_menu_new();
 	GMenuItem *search_placeholder = g_menu_item_new(NULL, NULL);
@@ -751,7 +806,7 @@ static int initialize_script_menu(gboolean verbose, gboolean first_run) {
 	g_object_unref(search_section);
 
 	/* Wrap the submenu rows in their own (label-less) section so they sit at
-	 * the same GtkPopoverMenu nesting depth as the "Get Scripts" tail
+	 * the same GtkPopoverMenu nesting depth as the "Script Manager…" tail
 	 * section below.  A submenu appended directly to the top-level menu and
 	 * an item appended inside a <section> render at different left insets on
 	 * themes that indent sections, so the submenu labels and the tail item
@@ -764,7 +819,7 @@ static int initialize_script_menu(gboolean verbose, gboolean first_run) {
 	g_object_unref(head);
 
 	GMenu *tail = g_menu_new();
-	g_menu_append(tail, _("Get Scripts"),               "win.script-getscripts");
+	g_menu_append(tail, _("Script Manager…"),               "win.script-getscripts");
 	g_menu_append(tail, _("Script Editor…"),           "win.script-pythonpad");
 	g_menu_append(tail, _("Enable Python debug mode"), "win.script-pythondebug");
 	g_menu_append_section(menu, NULL, G_MENU_MODEL(tail));
@@ -779,89 +834,20 @@ static int initialize_script_menu(gboolean verbose, gboolean first_run) {
 			for (GSList *l = list; l; l = l->next) {
 				if (l->data == NULL)
 					continue;
-				gchar *display_name = l->data;
-				gchar *full_path = g_build_filename(s->data, l->data, NULL);
-				append_script_entries(display_name, full_path,
-				                      menu_ssf, py_submenus);
+				add_folder_script(s->data, l->data, ssf_sections, py_submenus);
 				if (verbose)
 					siril_log_message(_("Loading script: %s\n"), l->data);
-				g_free(full_path);
 			}
 			g_slist_free_full(list, g_free);
 		}
 	}
 
-	// Add scripts from the selections made in preferences
-	const script_repo *repo = script_repos_get_official();
-	if (com.pref.use_scripts_repository && com.pref.selected_scripts) {
-		// Remove NULL entries from selected_scripts in-place
-		// Sort selected_scripts in-place
-		com.pref.selected_scripts = g_slist_sort(com.pref.selected_scripts, compare_basenames);
-		// Iterate and prune any items not found in repo (if purge_removed)
-		GSList *l = com.pref.selected_scripts;
-		l = com.pref.selected_scripts;
-		while (l != NULL) {
-			GSList *next = l->next;
-			gchar *path = l->data;
-			// Remove any scripts with a NULL path
-			if (!path) {
-				com.pref.selected_scripts = g_slist_delete_link(com.pref.selected_scripts, l);
-				l = next;
-				continue;
-			}
-			gboolean exists = g_file_test(path, G_FILE_TEST_EXISTS);
-			gboolean included = !com.repo_scripts;
+	add_repository_scripts(ssf_sections, py_submenus, verbose);
 
-			if (com.repo_scripts != NULL && exists) {
-				gchar *relative_path = script_repo_relative_path(repo, path);
-				included = relative_path && g_slist_find_custom(com.repo_scripts,
-						relative_path, (GCompareFunc) g_strcmp0);
-				g_free(relative_path);
-			}
-
-			if (!first_run && (!exists && included)) {
-				siril_log_warning(_("Script %s no longer exists in repository, removing from Scripts menu...\n"), path);
-				// Remove the list element and free it as well as its data
-				g_free(path);
-				com.pref.selected_scripts = g_slist_delete_link(com.pref.selected_scripts, l);
-			} else if (included) {
-				gchar *basename = g_path_get_basename(path);
-				append_script_entries(basename, path, menu_ssf, py_submenus);
-				if (verbose)
-					siril_log_message(_("Loading script from repository: %s\n"), basename);
-				g_free(basename);
-			}
-
-			l = next;
-		}
-	}
-
-	// Add core scripts if they're not already in the menu
-	GHashTable *selected_paths = script_repo_relative_paths(repo, com.pref.selected_scripts);
-	for (GSList *core_iter = com.repo_scripts; core_iter; core_iter = core_iter->next) {
-		const gchar *script_path = (gchar*)core_iter->data;
-		if (test_last_subdir(script_path, "core")) {
-			if (!g_hash_table_contains(selected_paths, script_path)) {
-				gchar *basename = g_path_get_basename(script_path);
-				const char *extension = get_filename_ext(basename);
-				if (!extension) {
-					g_free(basename);
-					continue;
-				}
-				gchar *full_path = g_build_filename(repo->path, script_path, NULL);
-				append_script_entries(basename, full_path, menu_ssf, py_submenus);
-				if (verbose)
-					siril_log_message(_("Adding core script to menu: %s\n"), basename);
-				g_free(basename);
-				g_free(full_path);
-			}
-		}
-	}
-
-	g_hash_table_destroy(selected_paths);
-
-	// Order the Python category submenus before installing the model.
-	finalize_py_submenu_order(menu_py, py_submenus);
+	append_sections(menu_ssf, ssf_sections);
+	append_submenus(menu_py, py_submenus);
+	g_ptr_array_unref(ssf_sections);
+	g_ptr_array_unref(py_submenus);
 
 	// Phase 15: install the populated GMenuModel on the menu button.
 	gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(menuscript), G_MENU_MODEL(menu));
@@ -883,8 +869,6 @@ static int initialize_script_menu(gboolean verbose, gboolean first_run) {
 	g_object_unref(menu_py);
 	g_object_unref(menu);
 
-	g_hash_table_destroy(py_submenus);
-
 	return 0;
 }
 
@@ -893,7 +877,7 @@ static int initialize_script_menu(gboolean verbose, gboolean first_run) {
 // You must call this from a secondary thread and call gui_mutex_lock() / unlock() around it
 gboolean initialize_script_menu_idle(gpointer data) {
 	gboolean state = (gboolean) GPOINTER_TO_INT(data);
-	initialize_script_menu(state, TRUE);
+	initialize_script_menu(state);
 	return FALSE;
 }
 
@@ -906,9 +890,9 @@ gboolean refresh_script_menu_idle(gpointer user_data) {
 		// Remove the popup while we refresh the menu
 		gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(menuscript), NULL);
 	}
-	initialize_script_menu(verbose, FALSE);
+	initialize_script_menu(verbose);
 #ifdef HAVE_LIBGIT2
-	fill_script_repo_tree(FALSE);
+	script_manager_refresh();
 #endif
 	return FALSE;
 }
@@ -978,7 +962,11 @@ GSList *set_list_to_preferences_dialog(GSList *list) {
 }
 
 void on_get_scripts_clicked(gpointer user_data) {
+#ifdef HAVE_LIBGIT2
+	siril_open_dialog("script_manager");
+#else
 	siril_open_dialog("settings_window");
 	script_menu_init_statics();
 	gtk_stack_set_visible_child(script_stack_pref, script_scripts_page);
+#endif
 }

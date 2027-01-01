@@ -321,6 +321,15 @@ if criterion_dep.found()
 
      test('script_repos_test', script_repos_exec)
 
+     script_sync_exec = executable('script_sync_test',
+                                   'script_sync_test.c',
+                                   dependencies : [siril_dep, criterion_dep],
+                                   link_args : siril_link_arg,
+                                   c_args : siril_c_flag,
+                                   cpp_args : siril_cpp_flag)
+
+     test('script_sync_test', script_sync_exec)
+
      # Performance testing
      sorting_perf_exec = executable('sorting_perf',
                                    'measure_sorting.c',

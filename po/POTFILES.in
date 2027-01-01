@@ -206,6 +206,7 @@ src/gui-gtk4/saturation.c
 src/gui-gtk4/save_dialog.c
 src/gui-gtk4/scnr.c
 src/gui-gtk4/script_console.c
+src/gui-gtk4/script_manager.c
 src/gui-gtk4/script_menu.c
 src/gui-gtk4/search_objects.c
 src/gui-gtk4/sequence_export.c
@@ -249,6 +250,9 @@ src/io/seqwriter.c
 src/io/ser.c
 src/io/single_image.c
 src/io/siril_catalogues.c
+src/io/script_info.c
+src/io/script_repos.c
+src/io/script_sync.c
 src/io/script_trust.c
 src/io/siril_git.c
 src/io/siril_plot.c

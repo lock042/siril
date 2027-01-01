@@ -846,6 +846,10 @@ man_files = [
   ),
 ]
 
+# list of script repositories used until it is downloaded
+install_data('notifications/script_repositories.json',
+             install_dir : siril_datadir)
+
 install_man(man_files)
 install_data(['AUTHORS', 'LICENSE.md'],
              rename : [

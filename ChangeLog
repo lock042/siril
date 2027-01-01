@@ -179,8 +179,15 @@ siril-1.5.0
 * Fixed the repair of a broken local SPCC repository cloning the scripts repository in its place, and repaired repositories being reported as unavailable until the next start
 * Fixed local repositories being deleted, or their lock files removed, while another instance of Siril is using them
 * Fixed obsolete scripts, according to the second argument of requires, being listed in the scripts repository
+* Fixed Python scripts that need an exact version of sirilpy, or at most a version, not being listed in the scripts repository when this is the installed version
 
 **Improvements**
+* Scripts can come from several repositories: those of authors approved by the Siril team, and any other one. They are managed in the new Script Manager window, which replaces the list of the preferences. Repositories can be blocked by the Siril team if they become harmful
+* Scripts menu now has a heading for each category or repository, and shows where scripts come from
+* Disabling the online script repositories now keeps the selected and startup scripts
+* Added the --sync_scripts option to update the script repositories from the command line
+* The pyscript command accepts id:name to choose the repository of a script
+* Removed support for compiled Python scripts (.pyc)
 * Made Richardson-Lucy deconvolution about 3 times faster and the guided filter about 5 times faster
 * Improved deconvolution close to the borders of images, where a band half as wide as the PSF was hardly sharpened: the image is now extended with spectral pre-adaptation (Dong, Sroubek and Portilla, IPOL 2022)
 * Made Split Bregman deconvolution about 3 times faster and Wiener deconvolution 1.5 times faster, with about half the memory for Split Bregman

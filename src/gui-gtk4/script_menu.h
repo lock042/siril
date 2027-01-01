@@ -17,7 +17,6 @@ gpointer refresh_script_menu_in_thread(gpointer user_data);
 void script_widgets_enable(gboolean status);
 gboolean script_widgets_idle(gpointer user_data);
 gboolean accept_script_warning_dialog();
-gboolean test_last_subdir(const gchar *path, const gchar *expected_subdir);
 gboolean initialize_script_menu_idle(gpointer data);
 void on_get_scripts_clicked(gpointer user_data);
 #endif /* SRC_GUI_SCRIPT_MENU_H_ */

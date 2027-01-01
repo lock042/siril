@@ -42,10 +42,11 @@
 #include "core/siril_update.h"
 #include "filters/mtf.h"
 #include "gui-gtk4/user_polygons.h"
+#include "io/script_repos.h"
+#include "io/script_sync.h"
 #include "io/image_format_fits.h"
 #include "io/sequence.h"
 #include "io/single_image.h"
-#include "io/siril_git.h"
 #include "io/siril_plot.h"
 #include "io/siril_pythoncommands.h"
 #include "io/siril_pythonmodule.h"
@@ -2958,6 +2959,14 @@ gboolean install_module_with_pip(const gchar* module_path, const gchar* user_mod
 	return TRUE;
 }
 
+#ifdef HAVE_LIBGIT2
+static gpointer update_scripts_list(gpointer user_data) {
+	script_sync_scan_all();
+	gui_iface.refresh_script_menu();
+	return NULL;
+}
+#endif
+
 static PythonVenvInfo* prepare_venv_environment(const gchar *venv_path, GError **error) {
 	PythonVenvInfo *info = g_new0(PythonVenvInfo, 1);
 	info->venv_path = g_strdup(venv_path);
@@ -3025,16 +3034,11 @@ static PythonVenvInfo* prepare_venv_environment(const gchar *venv_path, GError *
 		goto cleanup;
 	} else {
 		siril_log_info(_("Python module is up-to-date\n"));
-		// this repopulates gui.repo_scripts and updates the script menu
-		// the reason for doing it on completion of python installation is that pyscript_version_check
-		// cannot check python script versions until it knows what module version is installed.
-		// Headless runs have no script menu and nothing else reads com.repo_scripts, so
-		// don't leave a detached git thread running there for nothing.
+		// The compatibility of the scripts could not be known before the version of the
+		// module was. Headless runs have no script menu.
 #ifdef HAVE_LIBGIT2
-		// If the repository is disabled, core scripts are still listed when it exists locally.
-		if (!com.headless && (com.pref.use_scripts_repository ||
-					g_file_test(siril_get_scripts_repo_path(), G_FILE_TEST_IS_DIR)))
-			g_thread_unref(g_thread_new("update_scripts_list", update_repo_scripts_list_and_menu_in_thread, NULL));
+		if (!com.headless)
+			g_thread_unref(g_thread_new("update_scripts_list", update_scripts_list, NULL));
 #endif
 	}
 	g_free(module_path);
@@ -3374,15 +3378,19 @@ cleanup:
 }
 
 static void execute_startup_scripts(void) {
-	if (!com.pref.startup_scripts)
+	if (!script_repos_have_startup_scripts())
+		return;
+#ifdef HAVE_LIBGIT2
+	script_sync_wait_for_startup();
+#endif
+	GSList *paths = script_repos_get_startup_paths();
+	if (!paths)
 		return;
 
 	gui_iface.switch_to_tab(OUTPUT_LOGS);
 
-	for (GSList *iter = com.pref.startup_scripts; iter; iter = iter->next) {
+	for (GSList *iter = paths; iter; iter = iter->next) {
 		const gchar *script_path = (const gchar *)iter->data;
-		if (!script_path)
-			continue;
 
 		/* Defensive: only execute Python scripts. The preference list should
 		* only ever contain Python scripts (enforced at toggle time), but this
@@ -3406,6 +3414,7 @@ static void execute_startup_scripts(void) {
 							FALSE,                   /* from_cli     */
 							FALSE);
 	}
+	g_slist_free_full(paths, g_free);
 }
 
 /* Called by the initialisation thread at each of its exit points, once the venv
@@ -3555,6 +3564,7 @@ void shutdown_python_communication(CommunicationState *commstate) {
 
 typedef struct {
     gchar *temp_filename;  // Path to temporary file
+    gchar *script_path;    // Path of the script if it is not a temporary file
     GPid child_pid;        // Process ID of the spawned Python process
     gboolean is_temp_file; // Flag indicating if file should be deleted after execution
     Connection *python_conn; // Python connection for cleanup
@@ -3621,6 +3631,10 @@ static void python_process_cleanup(GPid pid, gint status, gpointer user_data) {
 		// Re-enable widgets
 		gui_iface.script_widgets_async(TRUE);
 
+		if (cleanup->script_path)
+			script_repos_script_ended(cleanup->script_path);
+		g_free(cleanup->script_path);
+
 		// Free the cleanup structure
 		if (cleanup->temp_filename && g_unlink(cleanup->temp_filename)) {
 			siril_log_debug("g_unlink() failed in python_process_cleanup()\n");
@@ -3633,6 +3647,15 @@ static void python_process_cleanup(GPid pid, gint status, gpointer user_data) {
 void execute_python_script(gchar* script_name, gboolean from_file, gboolean sync,
 						gchar** argv_script, gboolean is_temp_file, gboolean from_cli,
 						gboolean debug_mode) {
+	/* This comes before anything else: scripts of blocked repositories must not run */
+	gchar *reason = NULL;
+	if (from_file && !is_temp_file && !script_repos_check_path(script_name, &reason)) {
+		siril_log_error(_("This script cannot be run: %s\n"), reason);
+		g_free(reason);
+		g_free(script_name);
+		return;
+	}
+
 	/* Wait for the initialisation whenever one is in flight, rather than only
 	 * when com.python_version is still unset: the version is assigned early in
 	 * the venv setup, while the venv's environment variables are only exported
@@ -3877,6 +3900,9 @@ void execute_python_script(gchar* script_name, gboolean from_file, gboolean sync
 	// Create cleanup info structure for either synchronous or async operation
 	python_cleanup_info *cleanup = g_malloc0(sizeof(python_cleanup_info));
 	cleanup->temp_filename = is_temp_file ? g_strdup(script_name) : NULL;
+	cleanup->script_path = from_file && !is_temp_file ? g_strdup(script_name) : NULL;
+	if (cleanup->script_path)
+		script_repos_script_started(cleanup->script_path);
 	/* execute_python_script() owns script_name (all error paths g_free it). On
 	 * the success path it was only borrowed by python_argv (freed with
 	 * free_segment=FALSE) and copied into cleanup->temp_filename, so the

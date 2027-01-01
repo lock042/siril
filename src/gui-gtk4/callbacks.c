@@ -70,6 +70,7 @@ void update_export_crop_label();
 #include "gui-gtk4/PSF_list.h"
 #include "gui-gtk4/registration_preview.h"
 #include "gui-gtk4/remixer.h"
+#include "gui-gtk4/script_manager.h"
 #include "gui-gtk4/script_menu.h"
 #include "gui-gtk4/sequence_list.h"
 #include "gui-gtk4/single_image.h"
@@ -2414,32 +2415,14 @@ gpointer update_spcc(gpointer user_data) {
 	return GINT_TO_POINTER(0);
 }
 
-// Updates the repository and then refreshes the scripts menu.
-gpointer update_scripts(gpointer user_data) {
-	if (is_online()) {
-#ifdef HAVE_LIBGIT2
-		// 1. Update the repository
-//		if (com.python_init_thread)
-//			g_thread_join(com.python_init_thread);
-//		com.python_init_thread = NULL;
-		auto_update_gitscripts(TRUE);
-#endif
-		// 2. Update the menu (not verbose)
-		gui_mutex_lock();
-		// refresh_script_menu runs in an idle in the GTK thread
-		execute_idle_and_wait_for_it(refresh_script_menu_idle, GINT_TO_POINTER(0));
-		gui_mutex_unlock();
-	}
-	return GINT_TO_POINTER(0);
-}
-
 gpointer initialize_script_menu_and_spcc_widgets_serially(gpointer user_data) {
 	// First fill the SPCC combos and script menu so they are immediately available
 	execute_idle_and_wait_for_it(initialize_script_menu_idle, GINT_TO_POINTER(1)); // script menu first as it's quick based on an already loaded list
 	populate_spcc_combos_async(NULL); // this after, as it takes a little time to load the actual files
 	// Now, in threads, update the repositories and then update the combos and menu again to reflect any changes
-	if (com.pref.use_scripts_repository && com.pref.auto_script_update && is_online())
-		g_thread_unref(g_thread_new("update_scripts", update_scripts, NULL)); // this is slow as will require repository syncing
+#ifdef HAVE_LIBGIT2
+	g_thread_unref(g_thread_new("update_scripts", start_script_repositories, NULL)); // this is slow as will require repository syncing
+#endif
 	if (com.pref.spcc.use_spcc_repository && com.pref.spcc.auto_spcc_update && is_online())
 		g_thread_unref(g_thread_new("update_spcc", update_spcc, NULL)); // this is slow as will require repository syncing
 	return FALSE;
@@ -2464,32 +2447,6 @@ gpointer initialize_spcc(gpointer user_data) {
 	return GINT_TO_POINTER(0);
 }
 
-// Initializes the scripts menu, updates the repository and then refreshes the scripts menu
-gpointer initialize_scripts(gpointer user_data) {
-	// 1. Initialize the menu (verbose)
-	// initialize_script_menu_idle runs as an idle in the GTK thread
-	gui_mutex_lock();
-	execute_idle_and_wait_for_it(initialize_script_menu_idle, GINT_TO_POINTER(1));
-	gui_mutex_unlock();
-	// 2. Update the repository
-	if (com.pref.auto_script_update && is_online()) {
-#ifdef HAVE_LIBGIT2
-		auto_update_gitscripts(TRUE);
-#endif
-		// 3. Update the menu (not verbose)
-		// refresh_script_menu runs in an idle in the GTK thread
-		gui_mutex_lock();
-		execute_idle_and_wait_for_it(refresh_script_menu_idle, GINT_TO_POINTER(0));
-		gui_mutex_unlock();
-	}
-#ifdef HAVE_LIBGIT2
-	else if (g_file_test(siril_get_scripts_repo_path(), G_FILE_TEST_IS_DIR)) {
-		// Not syncing: list the scripts of the existing local repository
-		update_repo_scripts_list_and_menu_in_thread();
-	}
-#endif
-	return GINT_TO_POINTER(0);
-}
 gboolean first_start_cb(gpointer user_data) {
 	if (g_strcmp0(com.pref.gui.first_start, PACKAGE_VERSION)) {
 		com.pref.gui.first_start = g_strdup(PACKAGE_VERSION);
