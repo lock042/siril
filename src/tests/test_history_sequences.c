@@ -635,6 +635,14 @@ SEQ(unmerged_with_a_duplicate_above,
 UNMERGED_MASK(unmerged_down_mask_off, "flis_mergedown B", "layer.merge_down", "mask_off; ", "")
 UNMERGED_MASK(unmerged_group_mask_on_opened, "flis_mergegroup G", "layer.merge_down", "", "; save_and_open")
 
+/* A merged group has the mode of the group, also after a later step of the merged layer is deleted; and if the
+ * merge is taken back, its layers have theirs */
+#define GROUPED "load a.fit; flis_promote -name=A; flis_addlayer b.fit -name=B; flis_addlayer c.fit -name=C; flis_addgroup -name=G; " \
+	"flis_setgroup B G; flis_setgroup C G; flis_setblend B SCREEN; flis_setblend C SCREEN; flis_setblend G CHROMA; "
+SEQ(merged_group_with_a_later_opacity_deleted, .before = GROUPED "flis_mergegroup G; flis_setopacity @2 0.5", .edit = "flis_hist_delete #layer.set_opacity",
+	.wanted = GROUPED "flis_mergegroup G", .end = RIGHT)
+SEQ(unmerged_group_has_its_modes, .before = GROUPED "flis_mergegroup G", .edit = "flis_hist_delete #layer.merge_down", .wanted = GROUPED, .end = RIGHT)
+
 /* Ctrl-Z does not undo a merge, only the history does: the states before it are gone, too */
 Test(history_sequences, control_no_ctrl_z_after_a_merge) {
 	const char *merges[] = { "flis_mergedown B", "flis_mergegroup G", "flis_flatten" };

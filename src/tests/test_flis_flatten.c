@@ -162,6 +162,77 @@ Test(flis_flatten, a_merged_group_keeps_its_opacity) {
 	clearfits(after); free(after);
 }
 
+/* Merges @g, which is above one other layer.  The picture has to stay as it is, and nobody is told otherwise */
+static const flis_layer_t *merge_group_and_compare(flis_group_t *g) {
+	fits *before = flis_render_layers(com.uniq->layers);
+	cr_expect(!flis_group_merge_changes_picture(g), "a change of the picture is announced");
+	cr_assert_eq(flis_merge_group(g), 0);
+	cr_assert_eq(flis_layer_count(), 2);
+	cr_assert_null(com.uniq->groups);
+	fits *after = flis_render_layers(com.uniq->layers);
+	for (size_t i = 0; i < 3 * before->rx * before->ry; i++)
+		cr_expect_float_eq(after->fdata[i], before->fdata[i], 1e-5, "value %zu: %g, not %g", i, after->fdata[i], before->fdata[i]);
+	clearfits(before); free(before);
+	clearfits(after); free(after);
+	return com.uniq->layers->next->data;
+}
+
+static flis_layer_t *add_member(fits *f, const char *name, flis_group_t *g, flis_blend_mode_t mode) {
+	flis_layer_t *l = flis_test_add_layer(f, name);
+	l->blend_mode = mode;
+	l->group_id = g->item_id;
+	return l;
+}
+
+/* Tinted channels that are combined with Screen, and the group gives its colour to a luminance */
+Test(flis_flatten, a_merged_group_keeps_its_mode_and_name) {
+	flis_test_add_layer(flis_test_make_rgb_fits(4, 2, .5f, .5f, .5f), "L");
+	flis_group_t *g = flis_group_add("RGB");
+	g->blend_mode = FLIS_BLEND_CHROMA;
+	static const char *names[] = { "R", "G", "B" };
+	for (int c = 0; c < 3; c++) {
+		fits *f = flis_test_make_mono_fits(4, 2, .2f + .2f * c);
+		f->fdata[c] = 0.f;	/* the edge of a registered channel */
+		flis_layer_set_tint(add_member(f, names[c], g, FLIS_BLEND_SCREEN), c == 0, c == 1, c == 2);
+	}
+	const flis_layer_t *l = merge_group_and_compare(g);
+	cr_expect_eq(l->blend_mode, FLIS_BLEND_CHROMA, "the mode is %d", l->blend_mode);
+	cr_expect_str_eq(l->layer_name, "RGB");
+}
+
+/* Also if the group is Normal and its lowest layer is not */
+Test(flis_flatten, a_merged_normal_group_is_normal) {
+	flis_test_add_layer(flis_test_make_rgb_fits(2, 2, .5f, .5f, .5f), "base");
+	flis_group_t *g = flis_group_add("g");
+	g->blend_mode = FLIS_BLEND_NORMAL;
+	add_member(flis_test_make_rgb_fits(2, 2, .2f, .3f, .4f), "a", g, FLIS_BLEND_MULTIPLY);
+	add_member(flis_test_make_rgb_fits(2, 2, .6f, .5f, .4f), "b", g, FLIS_BLEND_SCREEN);
+	cr_expect_eq(merge_group_and_compare(g)->blend_mode, FLIS_BLEND_NORMAL);
+}
+
+/* Each member is blended with what is below it, so the order of the merges matters */
+Test(flis_flatten, a_merged_group_with_several_modes) {
+	flis_test_add_layer(flis_test_make_rgb_fits(2, 2, .5f, .5f, .5f), "base");
+	flis_group_t *g = flis_group_add("g");
+	g->blend_mode = FLIS_BLEND_SCREEN;
+	add_member(flis_test_make_rgb_fits(2, 2, .8f, .7f, .6f), "a", g, FLIS_BLEND_NORMAL);
+	add_member(flis_test_make_rgb_fits(2, 2, .5f, .4f, .3f), "b", g, FLIS_BLEND_MULTIPLY)->opacity = .5f;
+	add_member(flis_test_make_rgb_fits(2, 2, .1f, .9f, .2f), "c", g, FLIS_BLEND_NORMAL)->opacity = .25f;
+	cr_expect_eq(merge_group_and_compare(g)->blend_mode, FLIS_BLEND_SCREEN);
+}
+
+/* Pass Through is no mode of a layer: then the lowest member has the say */
+Test(flis_flatten, a_merged_pass_through_group_keeps_the_mode_of_its_lowest_layer) {
+	flis_test_add_layer(flis_test_make_rgb_fits(2, 2, .5f, .5f, .5f), "base");
+	flis_group_t *g = flis_group_add("g");
+	add_member(flis_test_make_rgb_fits(2, 2, .2f, .3f, .4f), "a", g, FLIS_BLEND_SCREEN);
+	add_member(flis_test_make_rgb_fits(2, 2, .6f, .5f, .4f), "b", g, FLIS_BLEND_SCREEN);
+	cr_assert_eq(flis_merge_group(g), 0);
+	const flis_layer_t *l = com.uniq->layers->next->data;
+	cr_expect_eq(l->blend_mode, FLIS_BLEND_SCREEN);
+	cr_expect_str_eq(l->layer_name, "g");
+}
+
 /* ---- one layer alone ---- */
 
 /* Its properties are in the pixels then */
