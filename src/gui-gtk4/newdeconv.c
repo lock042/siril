@@ -874,7 +874,7 @@ static int deconv_update_preview(void) {
 	worker_args->idle_function = deconvolve_img_idle;
 	worker_args->description = _("Deconvolution Preview");  // override: variant label
 	worker_args->verbose = TRUE;
-	// worker_args->mask_aware = TRUE; // TODO: check the mask blend against a region crop
+	worker_args->mask_aware = TRUE;
 	worker_args->user = args; // Passed to deconvolve
 	worker_args->max_threads = com.max_thread;
 	worker_args->for_preview = TRUE;

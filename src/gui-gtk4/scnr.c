@@ -114,6 +114,7 @@ static int scnr_process_with_worker(scnr_type type, double amount, gboolean pres
 	args->verbose = !for_preview;
 	args->user = params;
 	args->max_threads = com.max_thread;
+	args->mask_aware = TRUE;
 	args->for_preview = for_preview;
 
 	if (!start_in_new_thread(generic_image_worker, args)) {
