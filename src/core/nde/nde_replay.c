@@ -122,6 +122,12 @@ gint nde_replay_script_item(void) {
 	return replay_script_item;
 }
 
+static int (*test_runner)(void);
+
+void nde_replay_set_script_runner_for_tests(int (*run)(void)) {
+	test_runner = run;
+}
+
 /* Re-run a Tier-C record's script with its recorded arguments, transforming
  * @scratch in place (approach B).  The script can only see
  * the document image, so the replay state is presented AS gfit for the run:
@@ -162,7 +168,7 @@ static int tier_c_rerun(fits *scratch, const nde_record *rec, gint item_id, gcha
 	fits_swap_all_except_rwlock(gfit, scratch);
 	nde_commit_unlock(gfit, quiesced);
 
-	int rc = execute_python_script(g_strdup(run_verified),
+	int rc = test_runner ? test_runner() : execute_python_script(g_strdup(run_verified),
 	                               FALSE,  /* from_file */
 	                               TRUE,   /* sync */
 	                               argv,
@@ -935,6 +941,8 @@ nde_state *nde_replay_apply_records(nde_state *state, const nde_chain *chain,
 			 * of them cleared the conductor's.  Take it back: there may be
 			 * many records still to replay after this one. */
 			gui_iface.set_busy(TRUE);
+			if (!nde_trial_keep_step_result(rec, state, err))
+				goto fail;
 			replay_deposit(state, chain, rec, last, &acc_us, step_t0);
 			continue;
 		}

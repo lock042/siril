@@ -135,6 +135,8 @@ struct nde_trial {
 	guint       forgotten;      /* how often the cache of one of these was cleared */
 	GHashTable *deposited;      /* item_id of those with new states in the cache */
 	const nde_state *result;    /* of the edited image itself, not owned */
+	GHashTable *step_results;   /* record_id -> nde_snap*, nde_trial_keep_step_result() */
+	gboolean    is_done;        /* nde_trial_is_done() */
 	gboolean    looks_ahead;
 	gboolean    installs;       /* the edit is done, these are put in place */
 	gboolean    preparing;
@@ -145,6 +147,7 @@ struct nde_trial {
 
 /* The edit that is running; used by its thread only */
 static nde_trial *current;
+static gboolean sees_before;    /* its thread sees the history before the edit */
 
 /* ---- the two histories --------------------------------------------------- */
 
@@ -195,6 +198,10 @@ static void ahead_free(gpointer p) {
 	g_free(p);
 }
 
+static void snap_unref(gpointer p) {
+	nde_snap_unref(p);
+}
+
 static nde_trial *trial_new(gint item_id, GPtrArray *after) {
 	nde_trial *t = g_new0(nde_trial, 1);
 	t->item_id = item_id;
@@ -205,6 +212,7 @@ static nde_trial *trial_new(gint item_id, GPtrArray *after) {
 	t->starts = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, start_free);
 	t->ahead = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, ahead_free);
 	t->deposited = g_hash_table_new(g_direct_hash, g_direct_equal);
+	t->step_results = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, snap_unref);
 	t->live = g_array_new(FALSE, TRUE, sizeof(struct live_mask));
 	t->made = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	t->stale_items = g_array_new(FALSE, FALSE, sizeof(gint));
@@ -224,6 +232,7 @@ static struct remade *copy_at(const nde_trial *t, guint i) {
 
 /* Make the calling thread see one of the histories, NULL: the real one again */
 static void see(struct history *h) {
+	sees_before = h && current && h == &current->before;
 	nde_history_overlay(h ? h->log : NULL);
 	nde_checkpoint_overlay_baselines(h && current && h == &current->after ? current->starts : NULL);
 }
@@ -247,6 +256,7 @@ void nde_trial_free(nde_trial *t) {
 	while (!t->installs && g_hash_table_iter_next(&it, &item, NULL))
 		nde_snapstore_invalidate_from(GPOINTER_TO_INT(item), 0);
 	g_hash_table_destroy(t->deposited);
+	g_hash_table_destroy(t->step_results);
 	g_hash_table_destroy(t->ahead);
 	for (guint i = 0; i < t->live->len; i++)
 		if (g_array_index(t->live, struct live_mask, i).mask)
@@ -312,6 +322,7 @@ void nde_trial_move(nde_trial *t, gint64 record_id, gint64 before_id) {
 }
 
 void nde_trial_is_done(nde_trial *t, const GArray *inserted) {
+	t->is_done = TRUE;
 	history_take(&t->after, nde_history_snapshot(NULL));
 	for (guint i = 0; inserted && i < inserted->len; i++) {
 		const gint k = position_of(&t->before, g_array_index(inserted, gint64, i));
@@ -2061,8 +2072,37 @@ gboolean nde_trial_take_result(gint item_id, nde_state **result) {
 	return a && a->calculated;
 }
 
+gboolean nde_trial_keep_step_result(const nde_record *rec, const nde_state *state, gchar **err) {
+	/* not for a check or a preview, nor for what the steps gave before the edit */
+	if (!current || (nde_history_is_overlaid() ? sees_before : !current->is_done && !current->installs))
+		return TRUE;
+	nde_snap *snap = nde_snap_create_as(state, NDE_SNAP_PIN);
+	if (!snap) {
+		*err = g_strdup_printf(_("record %" G_GINT64_FORMAT " (%s): its result could not be stored, is there space in the swap folder?"),
+		                       rec->record_id, rec->summary ? rec->summary : "?");
+		return FALSE;
+	}
+	if (current->installs) {
+		nde_checkpoint_output_replace(snap, rec->record_id, rec->target_item_id);
+	} else {
+		gint64 *key = g_new(gint64, 1);
+		*key = rec->record_id;
+		g_hash_table_replace(current->step_results, key, snap);
+	}
+	return TRUE;
+}
+
 void nde_trial_installs_results(nde_trial *t) {
 	t->installs = TRUE;
+	GHashTableIter it;
+	gpointer id, snap;
+	g_hash_table_iter_init(&it, t->step_results);
+	while (g_hash_table_iter_next(&it, &id, &snap)) {
+		const gint i = position_of(&t->after, *(gint64 *)id);
+		if (i >= 0)
+			nde_checkpoint_output_replace(nde_snap_ref(snap), *(gint64 *)id, record_at(&t->after, i)->target_item_id);
+	}
+	g_hash_table_remove_all(t->step_results);
 	settle_kept_solutions(t);
 }
 

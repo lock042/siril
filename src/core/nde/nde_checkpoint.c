@@ -773,6 +773,10 @@ void nde_checkpoint_output_take(nde_snap *snap, gint64 record_id, gint item_id) 
 	output_insert_snap(snap, record_id, item_id);
 }
 
+void nde_checkpoint_output_replace(nde_snap *snap, gint64 record_id, gint item_id) {
+	output_insert_snap(snap, record_id, item_id);
+}
+
 void nde_checkpoint_output_adopt(const nde_state *src, gint64 record_id, gint item_id) {
 	output_insert(src, record_id, item_id, FALSE);
 }

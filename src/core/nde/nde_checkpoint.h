@@ -240,6 +240,10 @@ nde_state *nde_checkpoint_output_get(gint64 record_id);
 /** nde_checkpoint_output_store() of a snapshot, which is taken over. */
 void nde_checkpoint_output_take(struct nde_snap *snap, gint64 record_id, gint item_id);
 
+/** The same for a result that an edit has calculated again.  @snap has the position that
+ *  belongs to it, if there is one. */
+void nde_checkpoint_output_replace(struct nde_snap *snap, gint64 record_id, gint item_id);
+
 gboolean nde_checkpoint_output_exists(gint64 record_id);
 
 /** As nde_checkpoint_baseline_lost(), for an output checkpoint. */

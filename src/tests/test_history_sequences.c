@@ -40,6 +40,7 @@ fits *gfit;
 #include "core/op_descriptor.h"
 #include "core/op_descriptors.h"
 #include "core/pixel_hash.h"
+#include "core/nde/nde_checkpoint.h"
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_script_scope.h"
 #include "core/processing.h"
@@ -2499,3 +2500,62 @@ Test(history_sequences, step_in_an_older_format_amended) {
 	forget(&other);
 	forget(&wanted);
 }
+
+static int inverts_again(void) {	/* what "write" did, in place of starting Python */
+	for (size_t i = 0; i < gfit->naxes[0] * gfit->naxes[1] * gfit->naxes[2]; i++)
+		gfit->fdata[i] = 1.f - gfit->fdata[i];
+	return 0;
+}
+
+static int fails(void) {
+	return 1;
+}
+
+/* How far is the image, divided by @factor, from the stored result of the script step? */
+static double away_from_result(gint64 id, float factor) {
+	nde_state *stored = nde_checkpoint_output_get(id);
+	cr_assert(stored && stored->pix, "the script step has no stored result");
+	double worst = 0.;
+	for (size_t i = 0; i < gfit->naxes[0] * gfit->naxes[1] * gfit->naxes[2]; i++)
+		worst = MAX(worst, fabs(gfit->fdata[i] / factor - stored->pix->fdata[i]));
+	nde_state_free(stored);
+	return worst;
+}
+
+/* An edit before a script step that can be repeated also changes the stored result of this step, from
+ * which the later steps are calculated when the script cannot be run */
+static void edit_before_script(const char *edit) {
+	run(ONE "fmul 0.8; neg; py: declare, write, args; fmul 0.9");
+	const gint64 id = step_of("python.script", 0, 1);
+	cr_assert_lt(away_from_result(id, 0.9f), tolerance, "setup");
+
+	nde_replay_set_script_runner_for_tests(fails);
+	cr_expect_not(carry_out(AMENDED), "done although the script failed");
+	cr_expect_lt(away_from_result(id, 0.9f), tolerance, "the failed edit changed the stored result");
+
+	nde_replay_set_script_runner_for_tests(inverts_again);
+	struct seen was = look();
+	run(edit);
+	struct seen edited = look();
+	cr_expect_gt(largest_difference(was.pix[0], edited.pix[0], was.len[0]), 0.01, "setup: the edit changes nothing");
+	double by = away_from_result(id, 0.9f);
+	cr_expect_lt(by, tolerance, "the stored result is wrong by %g", by);
+	nde_replay_set_script_runner_for_tests(NULL);
+
+	save_and_open();
+	g_unlink("tool.py");
+	const gint64 last = nde_history_last_record_for_item(flis_active_layer()->item_id);
+	DO("flis_amend %" G_GINT64_FORMAT " coeff=0.6", last);
+	for (size_t i = 0; i < edited.len[0]; i++)
+		edited.pix[0][i] *= 0.6f / 0.9f;
+	struct seen now = look();
+	by = largest_difference(now.pix[0], edited.pix[0], now.len[0]);
+	cr_expect_lt(by, tolerance, "without the script, the image is wrong by %g", by);
+	forget(&now);
+	forget(&edited);
+	forget(&was);
+}
+Test(history_sequences, amended_before_script) { edit_before_script(AMENDED); }
+Test(history_sequences, deleted_before_script) { edit_before_script("flis_hist_delete #arith.fmul"); }
+Test(history_sequences, moved_before_script) { edit_before_script("flis_hist_move #arith.neg -before=#arith.fmul"); }
+Test(history_sequences, inserted_before_script) { edit_before_script("flis_editat #arith.neg; fmul 0.7; flis_editat done"); }

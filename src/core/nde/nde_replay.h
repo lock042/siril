@@ -264,6 +264,10 @@ void nde_replay_set_current_record(gint64 record_id);
  */
 struct ffit *nde_chain_replay_tail(const nde_chain *chain, gchar **err);
 
+/** Tests only: call @run, which changes gfit, instead of starting Python when a script
+ *  step is replayed.  NULL: as usual. */
+void nde_replay_set_script_runner_for_tests(int (*run)(void));
+
 /* ---- amend-and-replay commit machinery ------------------
  * An amend/delete recomputes the target's pixels from the baseline through
  * the modified chain, then commits atomically: scratch replay first, a

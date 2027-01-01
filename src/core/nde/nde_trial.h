@@ -166,6 +166,10 @@ void nde_trial_forget_states(gint item_id);
  *  with nde_replay_set_joint_reanchor().  FALSE from the second: there is none that is still right. */
 void nde_trial_keep_result(gint item_id, nde_state *result, gboolean reanchor);
 gboolean nde_trial_has_result(gint item_id, gboolean reanchor);
+/** A replay has run the script of @rec again, which gave @state.  If this is for the running
+ *  edit, it becomes the stored result of the step once the edit is done: a later edit starts
+ *  from there if the script cannot be run.  FALSE with @err if it cannot be stored. */
+gboolean nde_trial_keep_step_result(const nde_record *rec, const nde_state *state, gchar **err);
 /** The history has been changed: these results are true, and so are the states that
  *  their replays left in the cache. */
 void nde_trial_installs_results(nde_trial *t);
