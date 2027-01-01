@@ -41,6 +41,7 @@
 #include "gui-gtk4/python_gui.h"
 #include "gui-gtk4/script_menu.h"
 #include "gui-gtk4/utils.h"
+#include "io/script_repos.h"
 #include "io/siril_git.h"
 #include "io/siril_pythonmodule.h"
 
@@ -792,6 +793,7 @@ static int initialize_script_menu(gboolean verbose, gboolean first_run) {
 	}
 
 	// Add scripts from the selections made in preferences
+	const script_repo *repo = script_repos_get_official();
 	if (com.pref.use_scripts_repository && com.pref.selected_scripts) {
 		// Remove NULL entries from selected_scripts in-place
 		// Sort selected_scripts in-place
@@ -812,12 +814,10 @@ static int initialize_script_menu(gboolean verbose, gboolean first_run) {
 			gboolean included = !com.repo_scripts;
 
 			if (com.repo_scripts != NULL && exists) {
-				for (GSList *it = com.repo_scripts; it; it = it->next) {
-					if (g_strrstr(path, it->data)) {
-						included = TRUE;
-						break;
-					}
-				}
+				gchar *relative_path = script_repo_relative_path(repo, path);
+				included = relative_path && g_slist_find_custom(com.repo_scripts,
+						relative_path, (GCompareFunc) g_strcmp0);
+				g_free(relative_path);
 			}
 
 			if (!first_run && (!exists && included)) {
@@ -838,26 +838,18 @@ static int initialize_script_menu(gboolean verbose, gboolean first_run) {
 	}
 
 	// Add core scripts if they're not already in the menu
+	GHashTable *selected_paths = script_repo_relative_paths(repo, com.pref.selected_scripts);
 	for (GSList *core_iter = com.repo_scripts; core_iter; core_iter = core_iter->next) {
 		const gchar *script_path = (gchar*)core_iter->data;
 		if (test_last_subdir(script_path, "core")) {
-			gboolean already_added = FALSE;
-			for (GSList *selected = com.pref.selected_scripts; selected; selected = selected->next) {
-				if (!selected->data) continue;
-				if (g_strrstr((gchar*)selected->data, script_path)) {
-					already_added = TRUE;
-					break;
-				}
-			}
-
-			if (!already_added) {
+			if (!g_hash_table_contains(selected_paths, script_path)) {
 				gchar *basename = g_path_get_basename(script_path);
 				const char *extension = get_filename_ext(basename);
 				if (!extension) {
 					g_free(basename);
 					continue;
 				}
-				gchar *full_path = g_build_filename(siril_get_scripts_repo_path(), script_path, NULL);
+				gchar *full_path = g_build_filename(repo->path, script_path, NULL);
 				append_script_entries(basename, full_path, menu_ssf, py_submenus);
 				if (verbose)
 					siril_log_message(_("Adding core script to menu: %s\n"), basename);
@@ -866,6 +858,8 @@ static int initialize_script_menu(gboolean verbose, gboolean first_run) {
 			}
 		}
 	}
+
+	g_hash_table_destroy(selected_paths);
 
 	// Order the Python category submenus before installing the model.
 	finalize_py_submenu_order(menu_py, py_submenus);

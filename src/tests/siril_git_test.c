@@ -145,8 +145,8 @@ Test(siril_git, pyc_magic) {
 	write_file(dir, "good.pyc", "abcd");
 	write_file(dir, "bad.pyc", "efgh");
 	g_strlcpy(com.python_magic, "61626364", sizeof com.python_magic);
-	cr_expect(pyscript_version_check("good.pyc"));
-	cr_expect_not(pyscript_version_check("bad.pyc"));
+	cr_expect(pyscript_version_check(script_repos_get_official(), "good.pyc"));
+	cr_expect_not(pyscript_version_check(script_repos_get_official(), "bad.pyc"));
 }
 
 static void set_age(const gchar *dir, const gchar *name, int seconds) {
@@ -279,6 +279,35 @@ Test(siril_git, sync) {
 	g_free(dir);
 	g_free(url);
 	g_free(other_url);
+}
+
+/* Incompatible scripts are only listed if they are selected: this very script, not one
+ * whose path ends the same */
+Test(siril_git, list_scripts) {
+	SCRIPT_REPOSITORY_URL = commit_to_remote("scripts", "old.ssf", FALSE);
+	g_free(commit_to_remote("scripts", "new.py", FALSE));
+	const gchar *dir = siril_get_scripts_repo_path();
+	gchar *other = g_build_filename(tmpdir, "mine", "old.ssf", NULL);
+	com.pref.selected_scripts = g_slist_append(NULL, other);
+	cr_assert_eq(auto_update_gitscripts(TRUE), 0);	// old.ssf has no requires command
+	cr_expect_eq(g_slist_length(com.repo_scripts), 1);
+	cr_expect_str_eq(com.repo_scripts->data, "new.py");
+
+	gchar *selected = g_build_filename(dir, "old.ssf", NULL);
+	com.pref.selected_scripts->data = selected;
+	cr_assert_eq(auto_update_gitscripts(TRUE), 0);
+	cr_expect_eq(g_slist_length(com.repo_scripts), 2);
+
+	size_t size = 0;
+	gchar *content = get_script_content_string_from_file_revision(selected, 0, &size, NULL, NULL);
+	cr_expect_str_eq(content, "content\n");
+	g_free(content);
+	cr_expect_null(get_script_content_string_from_file_revision(other, 0, &size, NULL, NULL));
+
+	g_slist_free_full(com.repo_scripts, g_free);
+	g_slist_free(com.pref.selected_scripts);
+	g_free(selected);
+	g_free(other);
 }
 
 Test(siril_git, repair_fails) {

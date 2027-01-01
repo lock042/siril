@@ -253,7 +253,7 @@ no_dep = dependency('', required: false)
 
 ## Core dependencies
 dbghelp = platform_windows ? cc.find_library('dbghelp') : no_dep
-glib_dep = dependency('glib-2.0', required : true, version: '>= 2.56.0')
+glib_dep = dependency('glib-2.0', required : true, version: '>= 2.66.0')
 gio_dep = dependency('gio-2.0', required : true, version: '>= 2.56.0')
 if platform_windows
   gio_platform_dep = dependency('gio-windows-2.0', required : true, version: '>= 2.56.0')

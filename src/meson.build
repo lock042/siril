@@ -203,6 +203,7 @@ src_files = [
   'io/mp4_output.c',
   'io/path_parse.c',
   'io/remote_catalogues.c',
+  'io/script_repos.c',
   'io/seqfile.c',
   'io/sequence.c',
   'io/sequence_export.c',

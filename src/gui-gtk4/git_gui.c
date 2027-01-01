@@ -27,6 +27,7 @@
 #include "gui-gtk4/python_gui.h"
 #include "gui-gtk4/script_menu.h"
 #include "gui-gtk4/utils.h"
+#include "io/script_repos.h"
 #include "io/siril_git.h"
 
 #ifdef HAVE_LIBGIT2
@@ -180,6 +181,17 @@ static GtkListItemFactory *make_string_factory(ScriptStringCol c) {
 	return f;
 }
 
+/* Finds the script of a row in one of the lists of the preferences */
+static GSList *find_row_in_list(SirilScriptRow *row, GSList *list) {
+	gchar *relative_path = NULL;
+	GSList *found = NULL;
+	const script_repo *repo = script_repos_lookup_path(row->scriptpath, &relative_path);
+	if (repo)
+		found = script_repo_find_script(repo, list, relative_path);
+	g_free(relative_path);
+	return found;
+}
+
 /* "Sel" toggle column: simple inline GtkCheckButton wired to row->selected. */
 static void on_selected_toggled(GtkCheckButton *btn, gpointer user_data) {
 	(void)user_data;
@@ -191,14 +203,14 @@ static void on_selected_toggled(GtkCheckButton *btn, gpointer user_data) {
 	row->selected = new_val;
 
 	if (new_val) {
-		if (!g_slist_find_custom(com.pref.selected_scripts, row->scriptpath, (GCompareFunc)g_strcmp0)) {
+		if (!find_row_in_list(row, com.pref.selected_scripts)) {
 #ifdef DEBUG_GITSCRIPTS
 			printf("Adding script: %s\n", row->scriptpath);
 #endif
 			com.pref.selected_scripts = g_slist_prepend(com.pref.selected_scripts, g_strdup(row->scriptpath));
 		}
 	} else {
-		GSList *found = g_slist_find_custom(com.pref.selected_scripts, row->scriptpath, (GCompareFunc)g_strcmp0);
+		GSList *found = find_row_in_list(row, com.pref.selected_scripts);
 		if (found) {
 #ifdef DEBUG_GITSCRIPTS
 			printf("Removing script: %s\n", row->scriptpath);
@@ -248,7 +260,7 @@ static void on_startup_toggled(GtkCheckButton *btn, gpointer user_data) {
 	gchar *canonical_path = g_canonicalize_filename(row->scriptpath, NULL);
 
 	if (new_val) {
-		if (!g_slist_find_custom(com.pref.startup_scripts, canonical_path, (GCompareFunc)g_strcmp0)) {
+		if (!find_row_in_list(row, com.pref.startup_scripts)) {
 #ifdef DEBUG_GITSCRIPTS
 			printf("Adding startup script: %s\n", canonical_path);
 #endif
@@ -257,7 +269,7 @@ static void on_startup_toggled(GtkCheckButton *btn, gpointer user_data) {
 			g_free(canonical_path);
 		}
 	} else {
-		GSList *found = g_slist_find_custom(com.pref.startup_scripts, canonical_path, (GCompareFunc)g_strcmp0);
+		GSList *found = find_row_in_list(row, com.pref.startup_scripts);
 		if (found) {
 #ifdef DEBUG_GITSCRIPTS
 			printf("Removing startup script: %s\n", canonical_path);
@@ -431,11 +443,12 @@ static gboolean fill_script_repo_tree_idle(gpointer p) {
 
 	gui_repo_scripts_mutex_lock();
 	if (com.repo_scripts) {
+		const script_repo *repo = script_repos_get_official();
+		GHashTable *selected = script_repo_relative_paths(repo, com.pref.selected_scripts);
+		GHashTable *at_startup = script_repo_relative_paths(repo, com.pref.startup_scripts);
 		GSList *iterator;
 		for (iterator = com.repo_scripts; iterator; iterator = iterator->next) {
 			const gchar *category;
-			gboolean included = FALSE;
-			gboolean startup = FALSE;
 			gboolean core = FALSE;
 			gchar *cat_owned = NULL;
 			if (test_last_subdir((gchar *)iterator->data, "preprocessing")) {
@@ -468,7 +481,7 @@ static gboolean fill_script_repo_tree_idle(gpointer p) {
 				}
 			}
 			gchar *scriptname = g_path_get_basename((gchar *)iterator->data);
-			gchar *scriptpath = g_build_path(G_DIR_SEPARATOR_S, siril_get_scripts_repo_path(), (gchar *)iterator->data, NULL);
+			gchar *scriptpath = g_build_path(G_DIR_SEPARATOR_S, repo->path, (gchar *)iterator->data, NULL);
 			const gchar *scripttype;
 			gboolean startup_capable = FALSE;
 			if (g_str_has_suffix(scriptname, SCRIPT_EXT))
@@ -478,27 +491,8 @@ static gboolean fill_script_repo_tree_idle(gpointer p) {
 				startup_capable = script_is_startup_capable(scriptpath);
 			} else scripttype = NULL;
 
-			GSList *iterator2 = NULL;
-			if (!included && !core) {
-				for (iterator2 = com.pref.selected_scripts; iterator2; iterator2 = iterator2->next) {
-					if (g_strrstr((gchar *)iterator2->data, (gchar *)iterator->data)) {
-						included = TRUE;
-					}
-				}
-			}
-
-			if (!startup_capable && !core) {
-				startup = FALSE;
-			} else if (!startup && !core) {
-				gchar *canonical_scriptpath = g_canonicalize_filename(scriptpath, NULL);
-				for (iterator2 = com.pref.startup_scripts; iterator2; iterator2 = iterator2->next) {
-					if (g_strcmp0((gchar *)iterator2->data, canonical_scriptpath) == 0) {
-						startup = TRUE;
-						break;
-					}
-				}
-				g_free(canonical_scriptpath);
-			}
+			gboolean included = g_hash_table_contains(selected, iterator->data);
+			gboolean startup = startup_capable && g_hash_table_contains(at_startup, iterator->data);
 
 			if (!core) {
 				SirilScriptRow *row = g_object_new(SIRIL_TYPE_SCRIPT_ROW, NULL);
@@ -517,6 +511,8 @@ static gboolean fill_script_repo_tree_idle(gpointer p) {
 			}
 			g_free(cat_owned);
 		}
+		g_hash_table_destroy(selected);
+		g_hash_table_destroy(at_startup);
 	}
 	gui_repo_scripts_mutex_unlock();
 

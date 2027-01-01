@@ -34,6 +34,7 @@
 #include "core/siril_log.h"
 #include "core/siril_networking.h"
 #include "core/siril_update.h" // for the version_number struct
+#include "io/script_repos.h"
 #include "io/siril_git.h"
 #include "io/siril_pythonmodule.h"
 
@@ -57,7 +58,6 @@ void gui_repo_scripts_mutex_unlock() {
 	g_mutex_unlock(&gui_repo_scripts_mutex);
 }
 
-const gchar *SCRIPT_REPOSITORY_URL = "https://gitlab.com/free-astro/siril-scripts";
 const gchar *SPCC_REPOSITORY_URL = "https://gitlab.com/free-astro/siril-spcc-database";
 
 /**
@@ -290,7 +290,7 @@ static gboolean parse_requires_line(const gchar *line, version_number current_ve
 	return found;
 }
 
-static gboolean script_version_check(const gchar *filename) {
+static gboolean script_version_check(const script_repo *repo, const gchar *filename) {
 	version_number current_version = get_current_version_number();
 	// Open the script and look for the required version number
 	GFile *file = NULL;
@@ -299,7 +299,7 @@ static gboolean script_version_check(const gchar *filename) {
 	GError *error = NULL;
 	gchar *buffer = NULL;
 	gsize length = 0;
-	gchar *scriptpath = g_build_path(G_DIR_SEPARATOR_S, siril_get_scripts_repo_path(), filename, NULL);
+	gchar *scriptpath = g_build_path(G_DIR_SEPARATOR_S, repo->path, filename, NULL);
 	gboolean retval = FALSE;
 #ifdef DEBUG_GITSCRIPTS
 	printf("checking script version requirements: %s\n", scriptpath);
@@ -421,7 +421,7 @@ gboolean check_module_version_constraint(const gchar *line, GMatchInfo *match_in
 	return result;
 }
 
-static gboolean pyscript_version_check(const gchar *filename) {
+static gboolean pyscript_version_check(const script_repo *repo, const gchar *filename) {
 	GFile *file = NULL;
 	GInputStream *stream = NULL;
 	GDataInputStream *data_input = NULL;
@@ -430,7 +430,7 @@ static gboolean pyscript_version_check(const gchar *filename) {
 	gsize length = 0;
 	// Open the script and look for the required version number
 	const char *ext = get_filename_ext(filename);
-	gchar *scriptpath = g_build_path(G_DIR_SEPARATOR_S, siril_get_scripts_repo_path(), filename, NULL);
+	gchar *scriptpath = g_build_path(G_DIR_SEPARATOR_S, repo->path, filename, NULL);
 	gboolean retval = TRUE; // default to TRUE - if check_module_version() is not called there are no version requirements
 	// For .pyc files, check the Python version magic number matches the interpreter
 	// There is no source to look for version requirements in
@@ -484,17 +484,15 @@ static gboolean pyscript_version_check(const gchar *filename) {
 	return retval;
 }
 
-static gboolean is_menu_script(const char* script_path) {
-	if (!script_path) {
-		return FALSE;
-	}
-
-	for (GSList *l = com.pref.selected_scripts; l != NULL; l = l->next) {
-		const char *selected_path = l->data;
-		if (selected_path && g_str_has_suffix(selected_path, script_path)) {
-			return TRUE;
-		}
-	}
+/* Whether a file of a repository is a script that should be listed. Those that are not
+ * compatible with this version are not, unless they have been selected: this allows
+ * for users to go back to the last compatible version using the right-click
+ * functionality in the list of scripts */
+static gboolean is_listed_script(const script_repo *repo, const gchar *path, GHashTable *selected) {
+	if (g_str_has_suffix(path, SCRIPT_EXT))
+		return script_version_check(repo, path) || g_hash_table_contains(selected, path);
+	if (g_str_has_suffix(path, PYSCRIPT_EXT) || g_str_has_suffix(path, PYCSCRIPT_EXT))
+		return pyscript_version_check(repo, path) || g_hash_table_contains(selected, path);
 	return FALSE;
 }
 
@@ -630,10 +628,11 @@ int git_repo_sync(const git_repo_spec *spec, gboolean sync, gboolean *available)
 // Update GUI script list from repository
 int update_repo_scripts_list() {
 	int retval = 0;
-	git_repository *repo = NULL;
+	git_repository *git_repo = NULL;
 	git_index *index = NULL;
 
-	const gchar *local_path = siril_get_scripts_repo_path();
+	const script_repo *repo = script_repos_get_official();
+	const gchar *local_path = repo->path;
 
 	// Check if repository directory exists
 	if (!g_file_test(local_path, G_FILE_TEST_IS_DIR)) {
@@ -644,7 +643,7 @@ int update_repo_scripts_list() {
 	}
 
 	// Try to open existing repository
-	int error = siril_repository_open(&repo, local_path);
+	int error = siril_repository_open(&git_repo, local_path);
 	if (error != 0) {
 		siril_log_error(_("Failed to open scripts repository.\n"));
 		com.script_repo_available = FALSE;
@@ -653,7 +652,7 @@ int update_repo_scripts_list() {
 	}
 
 	// Get repository index
-	error = git_repository_index(&index, repo);
+	error = git_repository_index(&index, git_repo);
 	if (error < 0) {
 		siril_log_error(_("Error accessing repository index.\n"));
 		retval = 1;
@@ -670,6 +669,7 @@ int update_repo_scripts_list() {
 		com.repo_scripts = NULL;
 	}
 
+	GHashTable *selected = script_repo_relative_paths(repo, com.pref.selected_scripts);
 	for (size_t i = 0; i < entry_count; i++) {
 		const git_index_entry *entry = git_index_get_byindex(index, i);
 		if (entry == NULL) {
@@ -682,14 +682,7 @@ int update_repo_scripts_list() {
 			siril_log_error(_("Warning: skipping script with invalid UTF-8 path.\n"));
 			continue;
 		}
-		// Add the script to com.repo_scripts if it passes its version check or if it is already in com.pref.selected_scripts
-		// The latter test allows for scripts that are in use but which have been updated to require a higher version of sirilpy
-		// This allows for users to go back to the last compatible version using the right-click functionality in the repository
-		// GTKTreeView.
-		if ((g_str_has_suffix(entry->path, SCRIPT_EXT) && (script_version_check(entry->path) || is_menu_script(entry->path))) ||
-			(g_str_has_suffix(entry->path, PYSCRIPT_EXT) && (pyscript_version_check(entry->path )|| is_menu_script(entry->path))) ||
-			(g_str_has_suffix(entry->path, PYCSCRIPT_EXT) && (pyscript_version_check(entry->path) || is_menu_script(entry->path)))) {
-
+		if (is_listed_script(repo, entry->path, selected)) {
 			gchar *path_copy = g_strdup(entry->path);
 			if (path_copy == NULL) {
 				siril_log_error(_("Warning: memory allocation failed for script path.\n"));
@@ -702,14 +695,15 @@ int update_repo_scripts_list() {
 #endif
 		}
 	}
+	g_hash_table_destroy(selected);
 	gui_repo_scripts_mutex_unlock();
 
 cleanup:
 	if (index) {
 		git_index_free(index);
 	}
-	if (repo) {
-		git_repository_free(repo);
+	if (git_repo) {
+		git_repository_free(git_repo);
 	}
 
 	return retval;
@@ -727,10 +721,11 @@ int auto_update_gitscripts(gboolean sync) {
 	int retval = 0;
 
 	// First, sync the repository
+	const script_repo *repo = script_repos_get_official();
 	const git_repo_spec spec = {
 		.name = "siril-scripts",
-		.url = SCRIPT_REPOSITORY_URL,
-		.path = siril_get_scripts_repo_path(),
+		.url = repo->url,
+		.path = repo->path,
 		.mutex = &gui_repo_scripts_mutex
 	};
 	retval = git_repo_sync(&spec, sync, &com.script_repo_available);
@@ -865,7 +860,7 @@ static int find_file_commit_by_modifications(git_repository *repo,
 	current_commit = (git_commit *)head_commit_obj;
 
 	if (file_revisions_to_backtrack == 0) {
-		git_commit_dup(out_commit, current_commit);
+		*out_commit = current_commit;
 		*out_relative_path = relative_path;
 		return 0;
 	}
@@ -1056,7 +1051,7 @@ cleanup:
 * Optionally returns the associated commit message.
 * The caller is responsible for freeing the returned strings using g_free().
 *
-* @param filepath Path to the file relative to repository root
+* @param filepath Absolute path of the file, in the local directory of a repository
 * @param file_revisions_to_backtrack Number of file modifications to go back
 * @param content_size (out) Size of the returned content
 * @param commit_message (out, optional) Pointer to receive commit message string
@@ -1076,25 +1071,8 @@ gchar *get_script_content_string_from_file_revision(const char *filepath,
 	gchar *content = NULL;
 	gchar *message = NULL;
 
-	// URL of the remote repository
-	siril_log_debug("Repository URL: %s\n", SCRIPT_REPOSITORY_URL);
-
-	// Local repository directory
-	const gchar *local_path = siril_get_scripts_repo_path();
-
-	// Check if directory exists
-	gboolean success = FALSE;
-	if (g_file_test(local_path, G_FILE_TEST_IS_DIR)) {
-		siril_log_debug("Directory exists, attempting to open repository...\n");
-
-		// Try to open existing repository
-		int error = siril_repository_open(&repo, local_path);
-		if (error == 0) {
-			siril_log_debug("Scripts repository opened successfully!\n");
-			success = TRUE;
-		}
-	}
-	if (!success) {
+	const script_repo *script_repo = script_repos_lookup_path(filepath, NULL);
+	if (!script_repo || siril_repository_open(&repo, script_repo->path) != 0) {
 		siril_log_error(_("Error opening scripts repository\n"));
 		goto cleanup;
 	}
