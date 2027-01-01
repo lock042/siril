@@ -18,7 +18,8 @@
  * along with Siril. If not, see <http://www.gnu.org/licenses/>.
  */
 
-/* Tests of the identification of script repositories and of their scripts */
+/* Tests of the identification of script repositories and of their scripts, and of the
+ * list of approved and blocked repositories */
 
 #include <criterion/criterion.h>
 #include <glib/gstdio.h>
@@ -29,6 +30,7 @@
 #include "core/siril.h"
 #include "core/proto.h"
 #include "io/script_repos.h"
+#include "io/script_trust.h"
 
 cominfo com;	// the core data struct
 fits *gfit;	// currently loaded image
@@ -152,4 +154,102 @@ Test(script_repos, relative_path) {
 	g_free(missing);
 	g_free(dots);
 	g_free(outside);
+}
+
+#define LIST(serial, approved, blocked) "{\"schema\": 1, \"serial\": " serial \
+	", \"repositories\": [" approved "], \"blocked\": [" blocked "]}"
+#define NORTHLIGHT "{\"id\": \"northlight\", \"name\": \"Northlight\", \"url\": \"https://gitlab.com/northlight/siril.git\", " \
+	"\"previous_urls\": [\"https://github.com/northlight/siril\"], \"replaces\": [\"processing/A.py\"]}"
+#define LEGACY "{\"id\": \"legacy\", \"name\": \"Legacy\", \"url\": \"https://gitlab.com/free-astro/siril-scripts-legacy\", \"legacy\": true}"
+
+static script_trust_list *parse(const char *json) {
+	GError *error = NULL;
+	script_trust_list *list = script_trust_list_parse(json, -1, &error);
+	cr_expect((list != NULL) == (error == NULL));
+	g_clear_error(&error);
+	return list;
+}
+
+Test(script_trust, parse) {
+	const char *invalid[] = { NULL, "", "[]", "{}", "{\"schema\": 1", "{\"schema\": 2, \"serial\": 1, \"repositories\": [], \"blocked\": []}",
+		LIST("-1", "", ""), LIST("\"1\"", "", ""), LIST("1.5", "", ""),
+		"{\"schema\": 1, \"serial\": 1, \"blocked\": []}", "{\"schema\": 1, \"serial\": 1, \"repositories\": []}" };
+	for (size_t i = 0; i < G_N_ELEMENTS(invalid); i++) {
+		script_trust_list *list = parse(invalid[i]);
+		cr_expect_null(list, "%s", invalid[i]);
+		script_trust_list_free(list);
+	}
+
+	/* invalid entries do not prevent the others from being used */
+	script_trust_list *list = parse(LIST("3",
+				"{\"id\": \"x\", \"name\": \"X\", \"url\": \"http://a.org/b\"}, {\"name\": \"Y\"}, 4, " NORTHLIGHT,
+				"{\"url\": \"nothing\"}, {}, {\"url\": \"https://github.com/oldmill/scripts\", \"reason\": \"Compromised\"}"));
+	cr_assert_not_null(list);
+	cr_expect_eq(list->serial, 3);
+	cr_assert_eq(list->approved->len, 1);
+	const approved_repo *repo = script_trust_find_approved(list, "https://github.com/Northlight/siril.git");
+	cr_assert_not_null(repo);
+	cr_expect_str_eq(repo->id, "northlight");
+	cr_expect_str_eq(repo->replaces[0], "processing/A.py");
+	cr_expect_null(repo->branch);
+	cr_expect_not(repo->legacy);
+	const blocked_repo *block = script_trust_find_blocked(list, "https://github.com/OldMill/Scripts.git");
+	cr_assert_not_null(block);
+	cr_expect_str_eq(block->reason, "Compromised");
+
+	/* older lists are refused */
+	script_trust_list *older = parse(LIST("2", "", "")), *same = parse(LIST("3", "", ""));
+	cr_expect(script_trust_list_supersedes(older, NULL));
+	cr_expect(script_trust_list_supersedes(list, older));
+	cr_expect(script_trust_list_supersedes(same, list));
+	cr_expect_not(script_trust_list_supersedes(older, list));
+	cr_expect_not(script_trust_list_supersedes(NULL, NULL));
+	script_trust_list_free(older);
+	script_trust_list_free(same);
+	script_trust_list_free(list);
+}
+
+static void expect_state(const script_trust_list *list, const char *url, const char *origin,
+		gboolean was_approved, script_repo_state expected) {
+	script_repo_state state = script_trust_get_state(list, url, origin, was_approved);
+	cr_expect_eq(state, expected, "%s (origin %s): got %d, expected %d", url,
+			origin ? origin : "none", state, expected);
+}
+
+Test(script_trust, states) {
+	const char *official = "https://gitlab.com/free-astro/siril-scripts";
+	const char *north = "https://gitlab.com/northlight/siril", *other = "https://github.com/someuser/tools";
+
+	/* no list yet */
+	expect_state(NULL, official, NULL, FALSE, SCRIPT_REPO_OFFICIAL);
+	expect_state(NULL, north, NULL, TRUE, SCRIPT_REPO_APPROVED);
+	expect_state(NULL, other, NULL, FALSE, SCRIPT_REPO_UNREVIEWED);
+
+	script_trust_list *list = parse(LIST("1", NORTHLIGHT ", " LEGACY, ""));
+	expect_state(list, official, NULL, FALSE, SCRIPT_REPO_OFFICIAL);
+	expect_state(list, north, NULL, TRUE, SCRIPT_REPO_APPROVED);
+	expect_state(list, north, NULL, FALSE, SCRIPT_REPO_APPROVED);	// approved since it was added
+	expect_state(list, "https://gitlab.com/free-astro/siril-scripts-legacy.git", NULL, TRUE, SCRIPT_REPO_LEGACY);
+	expect_state(list, other, NULL, FALSE, SCRIPT_REPO_UNREVIEWED);
+	expect_state(list, other, NULL, TRUE, SCRIPT_REPO_WITHDRAWN);
+	script_trust_list_free(list);
+
+	/* a block of any of the addresses wins over the approval */
+	const char *blocks[] = { "https://gitlab.com/Northlight/Siril", "https://github.com/northlight/siril.git",
+		"https://gitlab.com/northlight/*", "https://github.com/NorthLight/*" };
+	for (size_t i = 0; i < G_N_ELEMENTS(blocks); i++) {
+		gchar *json = g_strdup_printf(LIST("2", "%s", "{\"url\": \"%s\"}"), NORTHLIGHT, blocks[i]);
+		list = parse(json);
+		cr_assert_not_null(list);
+		expect_state(list, north, NULL, TRUE, SCRIPT_REPO_BLOCKED);
+		expect_state(list, "https://github.com/northlight/siril", NULL, FALSE, SCRIPT_REPO_BLOCKED);
+		expect_state(list, other, north, FALSE, SCRIPT_REPO_BLOCKED);	// from its clone
+		expect_state(list, other, NULL, FALSE, SCRIPT_REPO_UNREVIEWED);
+		expect_state(list, "https://gitlab.com/northlight2/siril", NULL, FALSE, SCRIPT_REPO_UNREVIEWED);
+		script_trust_list_free(list);
+		g_free(json);
+	}
+
+	cr_expect(script_repo_state_can_run(SCRIPT_REPO_WITHDRAWN));
+	cr_expect_not(script_repo_state_can_run(SCRIPT_REPO_BLOCKED));
 }
