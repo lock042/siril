@@ -189,7 +189,7 @@ static float linearfit_test(float *stack, int size, float sig[2], int rej[2]) {
 	m_dx2 = 1.f / m_dx2;
 	int *rejected = calloc(size, sizeof(int));
 
-	int changed, r = 0, N = size;
+	int changed, N = size;
 	do {
 		quicksort_f(stack, N);
 
@@ -201,6 +201,7 @@ static float linearfit_test(float *stack, int size, float sig[2], int rej[2]) {
 		sigma /= (float)N;
 		//printf("sigma = %f\n", sigma);
 
+		int r = 0;
 		for (int frame = 0; frame < N; frame++) {
 			if (N - r <= 4) {
 				// no more rejections
@@ -241,9 +242,9 @@ static void test_linearfit_float() {
 	sig[0] = 1.0f; sig[1] = 1.0f;
 	mean = linearfit_test(duplicate(set2, G_N_ELEMENTS(set2)), G_N_ELEMENTS(set2), sig, rej);
 	//printf("linearfit: %f\trej[0] = %d, rej[1] = %d\n", mean, rej[0], rej[1]);
-	cr_expect_eq(rej[0], 7);
-	cr_expect_eq(rej[1], 12);
-	cr_expect_float_eq(mean, 0.4966f, 1e-5);
+	cr_expect_eq(rej[0], 11);
+	cr_expect_eq(rej[1], 25);
+	cr_expect_float_eq(mean, 0.3731f, 1e-5);
 }
 
 Test(rejection, linearfit) { test_linearfit_float(); }
