@@ -191,6 +191,12 @@ Test(undo_steps, a_script_multiplies_after_an_undo) {
 	cr_expect_eq(recorded("arith.fmul", b->item_id), 2);
 }
 
+Test(undo_steps, a_script_sets_an_opacity_after_an_undo) {
+	changed_by_a_script(process_flis_setopacity, "flis_setopacity A 0.5");
+	expect_value(b, 0.2);
+	cr_expect_float_eq(a->opacity, 0.5, 1e-5);
+}
+
 /* ---- records of what an undo does not take back --------------------- */
 
 Test(undo_steps, a_step_of_a_script_outlives_the_undo_of_an_older_one) {

@@ -36,6 +36,20 @@
 cominfo com;
 fits *gfit;
 
+/* Room for one pointer has something else behind it, as with allocators that do not round up: who reads there finds no zeros */
+static gboolean no_spare_room;
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
+extern void *__libc_calloc(size_t, size_t);
+void *calloc(size_t n, size_t each) {
+	if (!no_spare_room || n * each != sizeof(void *))
+		return __libc_calloc(n, each);
+	guint64 *p = __libc_calloc(5, sizeof(guint64));
+	if (p)
+		p[1] = p[2] = p[3] = p[4] = 0x4141414141414140;
+	return p;
+}
+#endif
+
 #define W 400
 #define H 300
 #define N_STARS 45
@@ -251,3 +265,19 @@ static void history(flis_reg_method_id id, int c1, int c2) {
 }
 
 Test(flis_register_colour, history_mono_colour) { history(FLIS_REG_GLOBAL, 1, 3); }
+
+/* The same picture at another place needs no resampling, but it has to be moved */
+Test(flis_register_colour, same_picture_at_another_place) {
+	flis_test_add_layer(field(1, DATA_FLOAT, 0., 0., 0.), "first");
+	flis_layer_t *same = flis_test_add_layer(field(1, DATA_FLOAT, 0., 0., 0.), "same");
+	same->position_x = 8;
+	same->position_y = 6;
+	cr_assert_eq(run(FLIS_REG_DFT), 0, "the registration fails");
+	cr_expect(same->position_x == 0 && same->position_y == 0, "it is at %d,%d", same->position_x, same->position_y);
+}
+
+/* What belongs to a sequence is as large as what is read from it */
+Test(flis_register_colour, nothing_is_read_behind_the_statistics) {
+	no_spare_room = TRUE;
+	register_two(FLIS_REG_GLOBAL, DATA_FLOAT, 3, 1);
+}

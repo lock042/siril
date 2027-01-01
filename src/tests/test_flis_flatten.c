@@ -161,3 +161,60 @@ Test(flis_flatten, a_merged_group_keeps_its_opacity) {
 	clearfits(before); free(before);
 	clearfits(after); free(after);
 }
+
+/* ---- one layer alone ---- */
+
+/* Its properties are in the pixels then */
+Test(flis_flatten, flatten_of_one_layer_with_a_tint_and_an_opacity) {
+	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.6f), "only");
+	flis_layer_set_tint(l, 1.0, 0.5, 0.25);
+	flis_layer_set_opacity(l, 0.5f);
+	cr_assert_eq(flis_flatten_all(), 0);
+	l = com.uniq->layers->data;
+	cr_assert_eq(l->fit->naxes[2], 3);
+	cr_expect_float_eq(l->opacity, 1.f, 1e-6);
+	const float wanted[3] = { 0.3f, 0.15f, 0.075f };	/* half of it over a black canvas */
+	for (int c = 0; c < 3; c++)
+		cr_expect_float_eq(l->fit->fpdata[c][9], wanted[c], 1e-5, "channel %d is %g", c, l->fit->fpdata[c][9]);
+}
+
+/* A match gives an offset to pixels with data only, and leaves none of these without */
+Test(flis_flatten, an_offset_leaves_pixels_without_data) {
+	fits *f = flis_test_make_mono_fits(8, 8, 0.5f);
+	f->fdata[0] = 0.f;
+	f->fdata[1] = 0.05f;
+	flis_affine_layer_pixels(f, 1.0, -0.1);
+	cr_expect_eq(f->fdata[0], 0.f);
+	cr_expect(f->fdata[1] > 0.f && f->fdata[1] < 1e-6f, "a dark pixel is %g", f->fdata[1]);
+	cr_expect_float_eq(f->fdata[2], 0.4f, 1e-6);
+	flis_affine_layer_pixels(f, 1.0, 0.1);
+	cr_expect_eq(f->fdata[0], 0.f, "the pixel without data is %g", f->fdata[0]);
+	clearfits(f);
+	free(f);
+}
+
+/* Where the lower layer has no data, a half transparent upper one is mixed with the background.  The merged layer is not transparent and
+ * cannot show that: either the picture stays, or the user is told before */
+Test(flis_flatten, merge_down_says_if_the_picture_changes) {
+	for (int holes = 0; holes < 2; holes++) {
+		flis_test_add_layer(flis_test_make_rgb_fits(2, 2, 0.8f, 0.8f, 0.8f), "background");
+		fits *f = flis_test_make_rgb_fits(2, 2, 0.2f, 0.2f, 0.2f);
+		for (int c = 0; c < 3 && holes; c++)
+			f->fpdata[c][1] = 0.f;
+		flis_test_add_layer(f, "middle");
+		flis_layer_t *top = flis_test_add_layer(flis_test_make_rgb_fits(2, 2, 0.6f, 0.6f, 0.6f), "top");
+		cr_assert_eq(flis_layer_set_opacity(top, 0.5f), 0);
+		fits *before = flis_render_layers(com.uniq->layers);
+		const gboolean told = flis_merge_changes_picture(top);
+		cr_assert_eq(flis_merge_down_layer(top), 0);
+		fits *after = flis_render_layers(com.uniq->layers);
+		float d = 0.f;
+		for (int i = 0; i < 12; i++)
+			d = fmaxf(d, fabsf(before->fdata[i] - after->fdata[i]));
+		cr_expect(told || d < 1e-5f, "%s: the picture changes by %g and nothing says so", holes ? "with holes" : "without holes", d);
+		clearfits(before); free(before);
+		clearfits(after); free(after);
+		flis_test_cleanup_com();
+		flis_test_init_com();
+	}
+}

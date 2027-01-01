@@ -545,3 +545,7 @@ static void register_on(const char *method, rectangle at, rectangle part, rectan
 static const rectangle CORNER = { 70, 40, 64, 64 }, AROUND = { 38, 8, 96, 96 };
 static const rectangle AT_70_40 = { 70, 40, 320, 240 };
 Test(flis_selection, register_dft_uses_the_common_part) { register_on("dft", AT_70_40, CORNER, AROUND, FALSE); }
+/* a layer smaller than the reference: pixels outside it were read */
+Test(flis_selection, register_kombat_of_a_smaller_layer) {
+	register_on("kombat", (rectangle){ 0, 0, 240, 190 }, (rectangle){ 150, 100, 64, 64 }, (rectangle){ 150, 100, 64, 64 }, FALSE);
+}

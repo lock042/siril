@@ -28,6 +28,7 @@
 #include <glib/gstdio.h>
 #include <lcms2.h>
 
+#include "algos/Def_Wavelet.h"
 #include "core/command_line_processor.h"
 #include "core/icc_profile.h"
 #include "core/processing.h"
@@ -314,3 +315,82 @@ JXL(grey_lossless, 1, 1e-5)
 JXL(rgb_lossy, 3, .03)
 JXL(rgb_lossless, 3, 1e-5)
 #endif
+
+/* ---- pixels of other files, and of an even image -------------------------- */
+
+static double tenths(int c, int x, int y) { return (25. + (x + 3 * y + 40 * c) % 200) / 255.; }
+
+/* Pixel Math calculates with floats, a BMP file has 8 bits */
+Test(plain_regressions, pixel_math_with_a_bmp_file) {
+	write_image("im.fit", 3, DATA_USHORT, tenths);
+	do_command("set32bits");
+	do_command("load im.fit");
+	do_command("savebmp pic");
+	do_command("close");
+	do_command("pm \"$pic.bmp$ * 0.5\"");
+	waiting_for_thread();
+	cr_assert_eq(gfit->type, DATA_FLOAT);
+	cr_assert(gfit->rx == W && gfit->ry == H && gfit->naxes[2] == 3);
+	for (int c = 0; c < 3; c++)
+		for (int i = 0; i < N; i++)
+			cr_assert_float_eq(gfit->fpdata[c][i], 0.5 * tenths(c, i % W, i / W), 1e-3, "channel %d, pixel %d: %g", c, i, gfit->fpdata[c][i]);
+}
+
+/* The clipping at 0 sigma is the median: no division by zero */
+Test(plain_regressions, autostretch_with_the_clipping_at_the_median) {
+	write_image("im.fit", 1, DATA_FLOAT, slope);
+	do_command("set32bits");
+	do_command("load im.fit");
+	do_command("autostretch 0");
+	waiting_for_thread();
+	for (int i = 0; i < N; i++)
+		cr_assert(isfinite(gfit->fdata[i]), "pixel %d is not a number", i);
+}
+
+/* The wavelets of an image are written to a file in the user's folder, whose name can be long */
+Test(plain_regressions, wavelet_file_with_a_long_name) {
+	float *p = g_new(float, N);
+	for (int i = 0; i < N; i++)
+		p[i] = slope(0, i % W, i / W);
+	for (int length = 78; length < 90; length++) {
+		gchar *name = g_strnfill(length, 'x');
+		memcpy(name + length - 5, ".wave", 5);
+		cr_expect_eq(wavelet_transform_file_float(p, H, W, name, TO_PAVE_BSPLINE, 3, 0, 1), 0);
+		cr_expect(g_file_test(name, G_FILE_TEST_EXISTS), "no file with a name of %d characters", length);
+		g_free(name);
+	}
+	g_free(p);
+}
+
+/* One file that is converted is an image, no frame of a sequence: it keeps its profile */
+Test(plain_regressions, converted_file_keeps_its_profile) {
+	write_image("im.fit", 3, DATA_USHORT, tenths);
+	do_command("load im.fit");
+	do_command("icc_assign sRGB");
+	do_command("savetif pic");
+	waiting_for_thread();
+	do_command("close");
+	g_unlink("im.fit");
+	do_command("convert res");
+	waiting_for_thread();
+	fits f = { 0 };
+	struct icc_own_profile icc;
+	icc_own_profile_begin(&icc, &f);
+	const int r = readfits("res_00001.fit", &f, NULL, FALSE);
+	cr_expect(!r && icc.profile, "%s", r ? "no file" : "the profile is lost");
+	icc_own_profile_end(&icc);
+	clearfits(&f);
+}
+
+/* It crashed */
+Test(plain_regressions, seqsplit_cfa_with_a_prefix) {
+	write_image("cfa_00001.fit", 1, DATA_USHORT, tenths);
+	write_image("cfa_00002.fit", 1, DATA_USHORT, tenths);
+	do_command("seqsplit_cfa cfa -prefix=X");
+	cr_expect_eq(GPOINTER_TO_INT(waiting_for_thread()), 0);
+	for (int i = 0; i < 4; i++) {
+		gchar *name = g_strdup_printf("X%d_cfa_00002.fit", i);
+		cr_expect(g_file_test(name, G_FILE_TEST_EXISTS), "no %s", name);
+		g_free(name);
+	}
+}

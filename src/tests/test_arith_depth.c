@@ -238,3 +238,30 @@ Test(arith_depth, control_the_operand_has_8_bits) {
 		cr_expect_eq(bad, 0, "%s: %d pixels are wrong", lines[k], bad);
 	}
 }
+
+/* An image of 8 bits by a factor from 0 to 1 in a file of floats: the saved image is their product, not white */
+static double factor(int i) { return 0.2 + 0.7 * (i % SW) / SW; }
+Test(arith_depth, imul_by_a_file_of_floats) {
+	long naxes[2] = { SW, SH };
+	int status = 0;
+	fitsfile *f;
+	float *p = g_new(float, N);
+	for (int i = 0; i < N; i++)
+		p[i] = factor(i);
+	fits_create_file(&f, "factor.fit", &status);
+	fits_create_img(f, FLOAT_IMG, 2, naxes, &status);
+	fits_write_img(f, TFLOAT, 1, N, p, &status);
+	fits_close_file(f, &status);
+	cr_assert_eq(status, 0, "setup");
+	g_free(p);
+	DO("load p8.fit");
+	DO("imul factor.fit");
+	DO("save out");
+	fits o = { 0 };
+	cr_assert_eq(readfits("out.fit", &o, NULL, TRUE), 0);
+	double worst = 0.;
+	for (int i = 0; i < N; i++)
+		worst = MAX(worst, fabs(o.fdata[i] * 255. - as8(i) * factor(i)));
+	cr_expect_leq(worst, 1.5, "wrong by up to %.1f of 255", worst);
+	clearfits(&o);
+}

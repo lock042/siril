@@ -215,3 +215,13 @@ Test(flis_damaged, layer_with_two_planes) { shape("LAYER", 0, 3, W, H, 2, 0); }
 Test(flis_damaged, second_layer_with_four_planes) { shape("LAYER", 1, 3, W, H, 4, 0); }
 Test(flis_damaged, starting_state_with_four_planes) { shape("NDE_BASE", 0, 3, W, H, 4, 0); }
 Test(flis_damaged, starting_state_without_pixels) { shape("NDE_BASE", 0, 0, 0, 0, 0, 0); }
+
+/* Without the table of the layers only the preview could be opened, and saving it would replace the layers */
+Test(flis_damaged, table_of_layers_lost) {
+	fitsfile *f = good_file();
+	int status = 0;
+	move_to(f, "FLIS_META", 0);
+	fits_delete_hdu(f, NULL, &status);
+	close_file(f, status);
+	cr_expect_neq(processcommand("load doc.fit", TRUE), 0, "the preview is opened as the image");
+}

@@ -18,6 +18,8 @@
  * save_flis → load_flis cycle.
  */
 
+#include <signal.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include <criterion/criterion.h>
@@ -409,4 +411,31 @@ Test(flis_roundtrip, duplicates_get_an_order_of_their_own) {
 	for (GSList *l = com.uniq->layers; l->next; l = l->next)
 		cr_assert_lt(((flis_layer_t *)l->data)->layer_order,
 		             ((flis_layer_t *)l->next->data)->layer_order);
+}
+
+/* A full disk that shows only when the last bytes are written: the save fails and the previous file stays.  cfitsio
+ * does not always say so */
+Test(flis_roundtrip, a_file_without_its_end_does_not_replace_the_previous_one) {
+	flis_layer_t *l = flis_test_add_layer(flis_test_make_mono_fits(8, 8, 0.25f), "base");
+	cr_assert_eq(save_flis(tmppath), 0);
+	gchar *before = NULL, *after = NULL;
+	gsize size = 0, size_after = 0;
+	cr_assert(g_file_get_contents(tmppath, &before, &size, NULL));
+	l->fit->fdata[0] = 0.75f;
+	signal(SIGXFSZ, SIG_IGN);
+	struct rlimit was, limit;
+	getrlimit(RLIMIT_FSIZE, &was);
+	limit = was;
+	limit.rlim_cur = size - 1000;
+	cr_assert_eq(setrlimit(RLIMIT_FSIZE, &limit), 0);
+	const int r = save_flis(tmppath);
+	setrlimit(RLIMIT_FSIZE, &was);
+	cr_expect_neq(r, 0, "the save says that it was done");
+	cr_assert(g_file_get_contents(tmppath, &after, &size_after, NULL));
+	cr_expect(size == size_after && !memcmp(before, after, size), "the previous file was replaced");
+	gchar *part = g_strdup_printf("%s.part", tmppath);
+	g_unlink(part);
+	g_free(part);
+	g_free(before);
+	g_free(after);
 }

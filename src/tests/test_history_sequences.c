@@ -37,6 +37,7 @@ fits *gfit;
 #include "algos/photometric_cc.h"
 #include "algos/siril_wcs.h"
 #include "core/masks.h"
+#include "core/op_descriptor.h"
 #include "core/pixel_hash.h"
 #include "core/nde/nde_replay.h"
 #include "core/nde/nde_script_scope.h"
@@ -110,6 +111,25 @@ static void write_as_srgb(const char *name, int seed) {
 	g_free(p);
 }
 
+/* One star, in each channel two pixels further to the right and to the top */
+static void write_star(const char *name) {
+	const int w = 60, h = 44;
+	long naxes[3] = { w, h, 3 };
+	fitsfile *f;
+	int status = 0;
+	float *p = g_new(float, w * h * 3);
+	for (int i = 0; i < w * h * 3; i++) {
+		const int c = i / (w * h), x = i % w - 29 - 2 * c, y = i / w % h - 21 - 2 * c;
+		p[i] = 0.1f + 0.001f * (i * 7 % 5) + 0.6f * expf(-(x * x + y * y) / 8.f);
+	}
+	fits_create_file(&f, name, &status);
+	fits_create_img(f, FLOAT_IMG, 3, naxes, &status);
+	fits_write_img(f, TFLOAT, 1, w * h * 3, p, &status);
+	fits_close_file(f, &status);
+	cr_assert_eq(status, 0, "setup: %s", name);
+	g_free(p);
+}
+
 static void setup(void) {
 	static const struct { const char *name; int seed, channels; } images[] = {
 		{ "a.fit", 0, 3 }, { "b.fit", 1, 3 }, { "c.fit", 2, 3 }, { "mono.fit", 3, 1 }, { "mono2.fit", 2, 1 }, { "mono3.fit", 1, 1 } };
@@ -120,6 +140,7 @@ static void setup(void) {
 		add_keywords(images[i].name, 500. + i);
 	}
 	write_as_srgb("as_srgb.fit", 1);
+	write_star("star.fit");
 	add_keywords("as_srgb.fit", 501.);
 }
 TestSuite(history_sequences, .init = setup, .fini = session_end, .timeout = 60);
@@ -288,6 +309,29 @@ static int run_script(const char *what) {
 	return r;
 }
 
+/* "op: id parameters": an operation that only a window starts */
+static int run_operation(const char *text) {
+	gchar **w = g_strsplit(text, " ", 2);
+	const op_descriptor *op = op_descriptor_by_id(w[0]);
+	cr_assert(op && op->deserialize && w[1], "setup: no operation: %s", text);
+	struct generic_img_args *a = calloc(1, sizeof *a);
+	a->fit = gfit;
+	a->op = op;
+	a->max_threads = com.max_thread;
+	a->user = op->deserialize(w[1], op->version);
+	cr_assert(a->user, "setup: %s", text);
+	a->command = a->command_updates_gfit = TRUE;
+	cr_assert(start_in_new_thread(generic_image_worker, a));
+	const int r = GPOINTER_TO_INT(waiting_for_thread());
+	run_idles();
+	g_strfreev(w);
+	return r;
+}
+
+static gboolean says_failed(void) {	/* a registration says how many images failed, too */
+	return strstr(said->str, "failed") && !strstr(said->str, "Total: 0 failed");
+}
+
 /* One command, also undo and redo; TRUE if it was carried out */
 static gboolean carry_out(const char *text) {
 	gchar *line = expand(text);
@@ -314,6 +358,9 @@ static gboolean carry_out(const char *text) {
 			r = undo_display_data(undo ? UNDO : REDO);
 			wait_for_job();
 		}
+	} else if (g_str_has_prefix(line, "op: ")) {
+		g_string_truncate(said, 0);
+		r = run_operation(line + 4);
 	} else if (g_str_has_prefix(line, "py: ")) {
 		g_string_truncate(said, 0);
 		r = run_script(line + 4);
@@ -323,7 +370,7 @@ static gboolean carry_out(const char *text) {
 		com.script = FALSE;
 	}
 	g_free(line);
-	return !r && !strstr(said->str, "failed") && !strstr(said->str, "not carried out")
+	return !r && !says_failed() && !strstr(said->str, "not carried out")
 		&& !strstr(said->str, "Cannot insert");
 }
 
@@ -431,7 +478,7 @@ static int do_and_wait_for_edit(gint64 id) {
 	gchar *line = g_strdup_printf("flis_amend %" G_GINT64_FORMAT " coeff=0.8", id);
 	const int r = do_and_wait(line);
 	g_free(line);
-	return r || strstr(said->str, "failed");
+	return r || says_failed();
 }
 
 static void expect_replay(const char *when) {
@@ -1665,6 +1712,9 @@ static void calibrated_again(const char *lines, gboolean group, const char *edit
 /* the start has an older, wrong solution, and the present one is that of the mirrored pixels */
 CALIBRATED(pcc_of_an_image_solved_again_then_mirrored, "load wrong.fit; " CAST RIGHT_ONE PCC "mirrory", FALSE, NO_CAST,
 	"load colours.fit; " RIGHT_ONE PCC "mirrory")
+/* the colours that the stars should have depend on the profile of the image */
+CALIBRATED(pcc_of_an_image_with_another_profile, "load colours.fit; icc_assign rec2020linear; " CAST RIGHT_ONE PCC "mirrory", FALSE, NO_CAST,
+	"load colours.fit; icc_assign rec2020linear; " RIGHT_ONE PCC "mirrory")
 #define GROUP_OF_THREE(step) "load red.fit; flis_promote -name=R; " step RIGHT_ONE "flis_addlayer green.fit -name=G; flis_addlayer blue.fit -name=B; " \
 	"flis_settint R 1 0 0; flis_settint G 0 1 0; flis_settint B 0 0 1; flis_setblend G screen; flis_setblend B screen; flis_addgroup -name=Q; " \
 	"flis_setgroup R Q; flis_setgroup G Q; flis_setgroup B Q"
@@ -2242,4 +2292,157 @@ Test(history_sequences, mask_of_a_script_while_the_history_is_shown, .timeout = 
 	close(script.client_fd);
 	close(script_end);
 	step_of("python.script", 0, 1);
+}
+
+/* ---- operations that measure the image ----------------------------------- */
+/* A step before them is changed: they give what they give when they are done on the changed image */
+#define MEASURED(name, step) \
+	SEQ(name, .before = ONE CAST "fmul 0.9; " step, .edit = AMENDED, .wanted = ONE CAST "fmul 0.5; " step, .end = RIGHT, \
+		.other_history = TRUE)	/* the step has the values of the first time, too */
+MEASURED(white_reference_measured_again, "op: color.calibration kw0=0|bg0=0|kw1=0|bg1=0|kw2=0|bg2=0|auto_replay=1|manual=0|"
+	"white_x=30|white_y=10|white_w=10|white_h=10|bkg_x=2|bkg_y=2|bkg_w=8|bkg_h=8|low=0|high=1")
+MEASURED(automatic_stretch_measured_again, "autostretch")
+MEASURED(automatic_ghs_stretch_measured_again, "autoghs -linked 0 1")
+
+/* The channels are 2 pixels apart; the user has selected something else when the history is edited */
+SEQ(channels_aligned_on_the_star_of_the_step,
+	.before = "load star.fit; flis_promote -name=A; fmul 0.9; boxselect 20 12 21 21; rgbalign -psf; boxselect 1 1 10 10", .edit = AMENDED,
+	.wanted = "load star.fit; flis_promote -name=A; fmul 0.5; boxselect 20 12 21 21; rgbalign -psf; boxselect 1 1 10 10", .end = RIGHT)
+
+/* "each step installs the mask it needs" */
+SEQ(crop_inserted_before_a_step_without_the_mask,
+	.before = "load a.fit; neg; mask_from_lum; fmul 0.9 -mask; flis_editat #arith.neg; crop 4 6 30 20", .edit = "flis_editat done",
+	.after = "flis_promote -name=A", .wanted = "load a.fit; crop 4 6 30 20; neg; mask_from_lum; fmul 0.9 -mask; flis_promote -name=A", .end = RIGHT)
+
+/* ---- the size, the place and the masks of an image that was changed before --- */
+/* "each turns the whole image" */
+SEQ(rotation_after_an_amended_crop, .before = ONE "crop 4 6 24 18; rotate 10", .edit = "flis_amend #geometry.crop x=2|y=3|w=36|h=26",
+	.wanted = ONE "crop 2 3 36 26; rotate 10", .end = RIGHT, .other_history = TRUE)
+/* the mask is mirrored with the image */
+SEQ(step_of_a_mask_deleted_before_a_mirror, .before = "load a.fit; mask_from_lum; mask_invert; mirrorx; fmul 0.8 -mask", .edit = "flis_hist_delete #mask.invert",
+	.after = "flis_promote -name=A", .wanted = "load a.fit; mask_from_lum; mirrorx; fmul 0.8 -mask; flis_promote -name=A", .end = RIGHT)
+SEQ(step_of_a_mask_from_a_file_amended, .before = ONE "mask_from_lum -filename=mono.fit; mask_blur -r=2; fmul 0.8 -mask", .edit = "flis_amend #mask.blur radius=5",
+	.wanted = ONE "mask_from_lum -filename=mono.fit; mask_blur -r=5; fmul 0.8 -mask", .end = RIGHT)
+#define LARGER_CANVAS "flis_canvas_resize -w=60 -h=50 -dx=3 -dy=2; "
+SEQ(crop_amended_after_the_canvas_grew_and_a_merge, .before = TWO "crop 4 6 24 18; " LARGER_CANVAS "flis_flatten",
+	.edit = "flis_amend #geometry.crop x=2|y=3|w=36|h=26", .wanted = TWO "crop 2 3 36 26; " LARGER_CANVAS "flis_flatten", .end = RIGHT,
+	.other_history = TRUE)
+/* the pixels are as large as before again */
+SEQ(binning_deleted, .before = ONE "binxy 2; neg", .edit = "flis_hist_delete #geometry.binning", .wanted = ONE "neg", .end = RIGHT)
+SEQ(linked_duplicate_when_a_crop_is_undone, .before = ONE "crop 2 3 20 18" LINK, .edit = "undo", .wanted = ONE LINK, .end = RIGHT, .may_separate = TRUE)
+
+/* ---- a plain image with steps that becomes a layer ------------------------- */
+SEQ(step_undone_after_the_image_became_a_layer_below_another, .before = "load a.fit; fmul 0.9; flis_addlayer b.fit -name=B", .edit = "undo", .wanted = TWO, .end = RIGHT)
+/* the older state has the values 0 to 255 */
+#define OF_8_BITS "load a.fit; savebmp picture; close; set16bits; load picture.bmp; "
+SEQ(step_undone_after_an_image_of_8_bits_became_a_layer, .before = OF_8_BITS "mirrorx; flis_promote -name=A", .edit = "undo",
+	.wanted = OF_8_BITS "flis_promote -name=A", .end = RIGHT, .other_history = TRUE)
+Test(history_sequences, image_of_8_bits_changed_to_32) {
+	run(OF_8_BITS);
+	const WORD first = gfit->data[0];
+	cr_assert(gfit->type == DATA_USHORT && first > 0 && first <= 255);
+	cr_assert(carry_out("op: arith.precision bits=32"));
+	cr_assert_eq(gfit->type, DATA_FLOAT);
+	cr_expect_float_eq(gfit->fdata[0], first / 255.f, 1e-5, "%g instead of %g", gfit->fdata[0], first / 255.f);
+}
+SEQ(mask_of_an_image_that_became_a_layer, .before = "load a.fit; fmul 0.9; mask_from_lum; fmul 0.8 -mask; flis_promote -name=A", .edit = AMENDED,
+	.wanted = "load a.fit; fmul 0.5; mask_from_lum; fmul 0.8 -mask; flis_promote -name=A", .end = RIGHT)
+
+/* while a step is inserted the image shows an earlier state, which must not become the layer */
+Test(history_sequences, image_does_not_become_a_layer_during_an_insertion) {
+	run("load a.fit; fmul 0.8; neg");
+	guint64 was = 0, is = 0;
+	fits_pixel_hash(gfit, &was);
+	run("flis_editat #arith.neg");
+	cr_expect_not(carry_out("flis_promote -name=A") && is_current_image_flis());
+	run("flis_editat cancel");
+	fits_pixel_hash(gfit, &is);
+	cr_expect(is == was, "the image has not got its pixels back");
+}
+
+/* ---- files of a layered document -------------------------------------------- */
+/* A file in another profile: its colours are those of b.fit, which are taken for sRGB */
+SEQ(added_file_with_another_profile,
+	.before = "load b.fit; icc_assign sRGB; icc_convert_to sRGBlinear; save linear -fits; close; " ONE "icc_assign sRGB", .edit = "flis_addlayer linear.fit -name=B",
+	.wanted = ONE "icc_assign sRGB; flis_addlayer b.fit -name=B", .end = RIGHT, .other_history = TRUE, .tolerance = 1e-4)
+/* with one layer and no mask only the history and the settings of the layer would be lost */
+Test(history_sequences, save_without_an_option_keeps_the_history) {
+	run(ONE "fmul 0.5; flis_setopacity A 0.5; save doc; close; load doc.fit");
+	cr_expect(is_current_image_flis() && nde_history_live_count());
+}
+
+/* ---- what a script file changed after a step -------------------------------- */
+#define GREY "load mono.fit; flis_promote -name=A; "
+#define SCRIPT_TINT "!flis_settint A 1 0.5 0.2"
+SEQ(tint_set_by_a_script_undone, .before = GREY "fmul 0.8; " SCRIPT_TINT, .edit = "undo", .wanted = GREY, .or_wanted = GREY SCRIPT_TINT, .end = RIGHT)
+/* a layer that came after a conversion: as_srgb.fit has its colours calculated for sRGB */
+SEQ(added_layer_when_a_conversion_is_undone, .before = ONE "icc_assign sRGB; icc_convert_to sRGBlinear; flis_addlayer b.fit -name=B", .edit = "undo",
+	.wanted = ONE "icc_assign sRGB; flis_addlayer as_srgb.fit -name=B", .end = EITHER, .other_history = TRUE, .tolerance = 1e-4)
+/* Values above 1: what is shown after the match is what the history gives */
+#define BRIGHT TINTED "flis_addlayer mono3.fit -name=C; flis_settint C 0.2 0.4 1; flis_settint B 0.8 0.2 0.5; flis_layers_match; " \
+	"flis_active_layer B; flis_layers_match -subset=2,1; resample 1.3; "
+SEQ(match_of_bright_layers, .before = BRIGHT, .edit = "flis_layers_match", .wanted = BRIGHT "flis_layers_match", .end = RIGHT)
+
+/* The layer gets back the solution that it had at the merge, not that of its file */
+SOLVED_AGAIN(solved_again_merged_and_unmerged, LAYERED "gauss 0.7; " NEW "flis_addlayer b.fit -name=B; flis_flatten; flis_hist_delete #document.flatten", "load new.fit")
+
+/* ---- a registration ------------------------------------------------------- */
+/* 160 x 120 pixels of a field with 60 stars, from the pixel (dx,dy) of it on */
+static void write_field(const char *name, int dx, int dy) {
+	const int w = 160, h = 120;
+	long naxes[2] = { w, h };
+	fitsfile *f;
+	int status = 0;
+	float *p = g_new(float, w * h);
+	for (int i = 0; i < w * h; i++)
+		p[i] = 0.1f;
+	for (int k = 0; k < 60; k++) {
+		const int x = k * 73 % 167 - dx, y = k * 41 % 127 - dy;
+		for (int j = MAX(y - 4, 0); j <= MIN(y + 4, h - 1); j++)
+			for (int i = MAX(x - 4, 0); i <= MIN(x + 4, w - 1); i++)
+				p[j * w + i] += (0.1f + 0.005f * k) * expf(-((i - x) * (i - x) + (j - y) * (j - y)) / 3.f);
+	}
+	fits_create_file(&f, name, &status);
+	fits_create_img(f, FLOAT_IMG, 2, naxes, &status);
+	fits_write_img(f, TFLOAT, 1, w * h, p, &status);
+	fits_close_file(f, &status);
+	cr_assert_eq(status, 0, "setup: %s", name);
+	g_free(p);
+}
+
+/* The crop puts the layer at another place, so the selected area of the canvas is elsewhere in it */
+Test(history_sequences, registration_after_an_amended_crop) {
+#define FIELDS "load field1.fit; flis_addlayer field2.fit -name=B; "
+#define ON_AN_AREA "boxselect 60 40 64 64; flis_register_layers -method=dft -ref=@1"
+	static const struct sequence q = { .before = FIELDS "crop 50 30 100 90; " ON_AN_AREA, .edit = "flis_amend #geometry.crop x=5|y=8|w=150|h=108",
+		.wanted = FIELDS "crop 5 8 150 108; " ON_AN_AREA, .end = RIGHT, .other_history = TRUE };
+	write_field("field1.fit", 0, 0);
+	write_field("field2.fit", 5, 3);
+	check(&q);
+}
+
+/* Another program has changed the pixels in the file: an edit of the history would take that back */
+Test(history_sequences, edit_after_another_program_changed_the_file) {
+	run(ONE "fmul 0.9; neg; save doc -flis; close");
+	fitsfile *f;
+	int status = 0;
+	float value = 0.77f;
+	fits_open_file(&f, "doc.fit", READWRITE, &status);
+	for (int hdu = 2; !status; hdu++) {
+		char type[FLEN_VALUE] = "";
+		int none = 0;
+		fits_movabs_hdu(f, hdu, NULL, &status);
+		if (!fits_read_key(f, TSTRING, "FLIS_TYPE", type, NULL, &none) && !strcmp(type, "LAYER"))
+			break;
+	}
+	fits_write_img(f, TFLOAT, 100, 1, &value, &status);
+	fits_close_file(f, &status);
+	cr_assert_eq(status, 0, "setup");
+	run("load doc.fit");
+	gchar *all = everything();
+	cr_expect_not(carry_out(AMENDED), "the edit was carried out");
+	gchar *now = everything();
+	cr_expect_str_eq(now, all, "the document has changed");
+	g_free(now);
+	g_free(all);
 }

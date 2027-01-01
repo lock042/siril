@@ -498,3 +498,15 @@ Test(flis_compose, layer_mask_of_another_size_is_ignored) {
 	cr_assert_float_eq(out->fpdata[0][32 * 32 - 1], 0.5f, 1e-4);
 	clearfits(out); free(out);
 }
+
+/* Only a pixel that is 0 in all channels has no data, not one whose channels add up to 0 */
+Test(flis_compose, channels_with_a_sum_of_zero_are_data) {
+	flis_test_add_layer(flis_test_make_rgb_fits(8, 8, 0.5f, 0.6f, 0.7f), "base");
+	flis_test_add_layer(flis_test_make_rgb_fits(8, 8, 0.5f, -0.25f, -0.25f), "top");
+	fits *out = flis_render_layers(com.uniq->layers);
+	cr_assert_not_null(out);
+	cr_expect_float_eq(out->fpdata[0][9], 0.5f, 1e-5);
+	cr_expect_leq(out->fpdata[1][9], 0.f, "the layer below is seen: %g", out->fpdata[1][9]);
+	clearfits(out);
+	free(out);
+}
