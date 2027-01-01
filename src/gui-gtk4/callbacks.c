@@ -1707,7 +1707,9 @@ GtkWindow *siril_get_active_window() {
 		 * a modal nested-loop dialog to it can wedge the session. */
 		if (gtk_widget_has_css_class(GTK_WIDGET(cand), "splash-screen"))
 			continue;
-		if (gtk_window_is_active(cand)) {
+		/* A just-hidden window can still report active (Wayland updates it
+		 * asynchronously) but is no usable transient parent. */
+		if (gtk_widget_get_visible(GTK_WIDGET(cand)) && gtk_window_is_active(cand)) {
 			win = cand;
 			break;
 		}

@@ -674,6 +674,35 @@ void on_button_cancelpopup_clicked(GtkButton *button, gpointer user_data) {
 	reactivate_parent(sd_savepopup);
 }
 
+/* Deferred so that it runs after the browser's reactivate_parent() idle,
+ * which would otherwise raise the main window over what we show here. */
+static gboolean after_save_dialog_idle(gpointer user_data) {
+	/* now it is not needed for some formats */
+	if (type_of_image & (TYPEBMP | TYPEPNG | TYPEPNM)) {
+		struct savedial_data *args = calloc(1, sizeof(struct savedial_data));
+
+		set_cursor_waiting(TRUE);
+		initialize_data(args);
+		if (test_for_viewer_mode()) {
+			if (!start_in_new_thread(mini_save_dialog, args)) {
+				g_free(args->description);
+				g_free(args->copyright);
+				free(args);
+			}
+		} else {
+			g_free(args->copyright);
+			g_free(args->description);
+			free(args);
+			siril_add_idle(end_generic, NULL);
+		}
+	} else {
+		gtk_window_set_transient_for(GTK_WINDOW(sd_savepopup), sd_control_window);
+		gtk_widget_set_visible(sd_savepopup, TRUE);
+		gtk_window_present(GTK_WINDOW(sd_savepopup));
+	}
+	return G_SOURCE_REMOVE;
+}
+
 void on_header_save_as_button_clicked() {
 	if (single_image_is_loaded() || sequence_is_loaded()) {
 		if (save_dialog() != GTK_RESPONSE_ACCEPT) {
@@ -682,36 +711,7 @@ void on_header_save_as_button_clicked() {
 			 * bail out without showing the format popup. */
 			return;
 		}
-		{
-			GtkWidget *savepopup = sd_savepopup;
-			/* now it is not needed for some formats */
-			if (type_of_image & (TYPEBMP | TYPEPNG | TYPEPNM)) {
-				struct savedial_data *args = calloc(1, sizeof(struct savedial_data));
-
-				set_cursor_waiting(TRUE);
-				initialize_data(args);
-				if (test_for_viewer_mode()) {
-					if (!start_in_new_thread(mini_save_dialog, args)) {
-						g_free(args->description);
-						g_free(args->copyright);
-						free(args);
-					}
-				} else {
-					g_free(args->copyright);
-					g_free(args->description);
-					free(args);
-					siril_add_idle(end_generic, NULL);
-				}
-			} else {
-				GtkWindow *parent = siril_get_active_window();
-				if (!GTK_IS_WINDOW(parent)) {
-					parent = sd_control_window;
-				}
-				gtk_window_set_transient_for(GTK_WINDOW(savepopup), parent);
-				gtk_widget_set_visible(savepopup, TRUE);
-				gtk_window_present(GTK_WINDOW(savepopup));
-			}
-		}
+		g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, after_save_dialog_idle, NULL, NULL);
 	}
 }
 
