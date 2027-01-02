@@ -6,7 +6,7 @@ msgstr ""
 "Project-Id-Version: Siril 0.98.9\n"
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-12-11 11:47+0100\n"
-"PO-Revision-Date: 2026-12-27 18:49+0000\n"
+"PO-Revision-Date: 2027-01-02 06:43+0000\n"
 "Last-Translator: Alexander <akalachev@users.noreply.weblate.siril.org>\n"
 "Language-Team: Russian <https://weblate.siril.org/projects/siril/software/"
 "siril/ru/>\n"
@@ -206,7 +206,7 @@ msgstr ""
 #: src/gui/uifiles/Median_dialog.ui:297
 #: src/gui/uifiles/composition_dialog.ui:217
 msgid "Use Luminance"
-msgstr "Использовать светимость"
+msgstr "Использовать яркость"
 
 #: src/gui/uifiles/SCNR_dialog.ui:41
 msgid "Subtractive Chromatic Green Noise Reduction"
@@ -1932,10 +1932,10 @@ msgid ""
 "exactly for narrowband filters, or for broadband / OSC / luminance filters "
 "just use a representative central wavelength."
 msgstr ""
-"Длина волны для расчёта дифракционной картины. Может быть точно задано для "
-"узкополосных фильтров. Для широкополосных фильтров, цветных (OSC) фильтров "
-"или яркостного (luminance) фильтра используйте репрезентативную центральную "
-"длину волны."
+"Длина волны, для которой рассчитывается дифракционная картина. Может быть "
+"задана точно для узкополосных фильтров; для широкополосных фильтров, цветных "
+"(OSC) или яркостных (luminance) фильтров просто используйте репрезентативную "
+"центральную длину волны."
 
 #: src/gui/uifiles/bdeconv_dialog.ui:934
 msgid ""
@@ -2758,8 +2758,8 @@ msgid ""
 "Type of luminance-based colour composition. They represent the way of adding "
 "colour information to luminance data."
 msgstr ""
-"Способы совмещения цветов на основе светимости. Они представляют способ "
-"добавить информацию о цвете к данными светимости."
+"Тип цветовой композиции на основе яркости: определяет способ добавления "
+"цветовой информации к данным яркости."
 
 #: src/gui/uifiles/composition_dialog.ui:388
 msgid "HSL composition"
@@ -3073,7 +3073,7 @@ msgstr "Моно"
 
 #: src/gui/uifiles/cut_dialog.ui:121 src/gui/cut.c:1100
 msgid "Generates a single luminance profile along the profile line"
-msgstr "Создаёт одиночный профиль светимости вдоль линии профиля"
+msgstr "Создаёт одиночный профиль яркости вдоль линии профиля"
 
 #: src/gui/uifiles/cut_dialog.ui:132
 msgid "Color"
@@ -3112,9 +3112,8 @@ msgid ""
 "Generates 3 parallel intensity profiles separated by a given number of "
 "pixels. Tri-profiles always plot luminance along each profile."
 msgstr ""
-"Создаёт 3 параллельных профиля интенсивности, разделённые указанным "
-"количеством пикселей. Такие графики всегда отображают светимость вдоль "
-"каждого профиля."
+"Создаёт 3 параллельных профиля интенсивности, разделённые указанным числом "
+"пикселей. Такие графики всегда отображают яркость вдоль каждого профиля."
 
 #: src/gui/uifiles/cut_dialog.ui:193
 msgid "Set offset step size for tri-profile"
@@ -3196,9 +3195,9 @@ msgid ""
 "pixels. Tri-profiles always plot luminance along each profile and do not use "
 "spectrometric data."
 msgstr ""
-"Создаёт 3 параллельных профиля интенсивности, разделённые указанным "
-"количеством пикселей. Такие графики всегда отображают светимость вдоль "
-"каждого профиля и не используют данные спектрометрии."
+"Создаёт 3 параллельных профиля интенсивности, разделённые указанным числом "
+"пикселей. Такие графики всегда отображают яркость вдоль каждого профиля и не "
+"используют спектрометрические данные."
 
 #: src/gui/uifiles/cut_dialog.ui:302
 msgid "Tri-Profile offset (px)"
@@ -3735,7 +3734,7 @@ msgstr "Относительная чувствительность глаза"
 #: src/gui/uifiles/dialog_star_remix.ui:1012
 #: src/gui/uifiles/histogram_dialog.ui:914
 msgid "Even weighted luminance"
-msgstr "Равновзвешенная светимость"
+msgstr "Равновзвешенная яркость"
 
 #: src/gui/uifiles/dialog_star_remix.ui:409
 #: src/gui/uifiles/dialog_star_remix.ui:1046
@@ -10006,7 +10005,7 @@ msgid ""
 msgstr ""
 "Включить нормализацию изображений при экспорте. Это сделает яркость всех "
 "изображений одинаковой, поэтому рекомендуется для последовательностей с "
-"несогласующимися выдержками или значениями пикселей.\n"
+"неодинаковыми выдержками или значениями пикселей.\n"
 "Первый раз перед экспортом вычисление будет выполнено для всех изображений, "
 "поэтому это может занять некоторое время.\n"
 "\t\t\t"
@@ -15086,7 +15085,7 @@ msgstr "Продолжить"
 
 #: src/compositing/compositing.c:1362
 msgid "Using Luminance channel as reference.\n"
-msgstr "Использование канала \"Светимость\" как опорного.\n"
+msgstr "Использование канала яркости как опорного.\n"
 
 #. DFT shift ad KOMBAT require a selection to be made
 #: src/compositing/compositing.c:1477
@@ -15341,7 +15340,7 @@ msgstr "Ограничение обработки до 1900Мб (32-битная
 #: src/core/OS_utils.c:1143
 #, c-format
 msgid "unreleased %s %s-%s for %s (%s %s)"
-msgstr "невыпущенная версия %s %s-%s для %s (%s %s)"
+msgstr "невыпущенной версии %s %s-%s для %s (%s %s)"
 
 #: src/core/OS_utils.c:1146
 #, c-format
@@ -15351,7 +15350,7 @@ msgstr "%s %s для %s (%s %s)"
 #: src/core/OS_utils.c:1150
 #, c-format
 msgid "unreleased %s %s-%s for %s (%s)"
-msgstr "невыпущенная версия %s %s-%s для %s (%s)"
+msgstr "невыпущенной версии %s %s-%s для %s (%s)"
 
 #: src/core/OS_utils.c:1153
 #, c-format
@@ -20300,29 +20299,29 @@ msgid ""
 "The argument <b>\"-title=<i>My Title\"</i></b> sets a custom title \"My "
 "Title\""
 msgstr ""
-"Создаёт профиль интенсивность между двумя точками на изображении (разрез) - "
-"<i>cut</i>. Аргументы могут быть переданы в любом порядке. Обязательные "
-"аргументы - <b>-to=x,y</b> и <b>-from=x,y</b>.\n"
+"Строит график профиля интенсивности интенсивность между двумя точками на "
+"изображении (разрез) - <i>cut</i>. Аргументы могут быть переданы в любом "
+"порядке. Обязательные аргументы - <b>-to=x,y</b> и <b>-from=x,y</b>.\n"
 "\n"
-"Аргумент <b>-layer=<i>{red | green | blue | lum | col}</i></b> определяет "
-"какой канал (либо светимость или цвет) отобразить, если изображение цветное. "
-"Также это можно использовать с опцией <b>-tri</b>, которая создаёт 3 "
+"Аргумент <b>-layer=<i>{red | green | blue | lum | col}</i></b> определяет, "
+"какой канал (или яркость или цвет) отображать, если изображение цветное. Его "
+"также можно использовать с опцией <b>-tri</b>, которая создаёт 3 "
 "параллельных равноудалённых профиля, разделённых <b>-spacing=</b> пикселей. "
 "Следует отметить, что для трёхпрофильного типа, опция <i><b>col</b></i> "
 "обрабатывается так же, как <i><b>lum</b></i>.\n"
 "\n"
 "Опция <b>-cfa</b> включает режим CFA, создающий 4 профиля, по одному для "
-"каждого канала CFA, для изображения с шаблоном Байера. Эта опция не может "
-"быть использована со цветными или монохромными изображениями без шаблона "
-"Байера и, в это же время, не может использоваться с опцией <b>-tri</b>.\n"
+"каждого канала CFA изображения с шаблоном Байера. Эту опцию нельзя "
+"использовать со цветными или монохромными изображениями без шаблона Байера, "
+"а также вместе с опцией <b>-tri</b>.\n"
 "\n"
 "Опция <b>-arcsec</b> позволяет отобразить расстояние по оси x в угловых "
-"секундах, если доступны необходимые метаданные. Если необходимые метаданные "
-"не указаны или отсутствуют, расстояние отображается в пикселях.\n"
+"секундах, если необходимые метаданные доступны. Если опция не указана или "
+"необходимые метаданные, расстояние отображается в пикселях.\n"
 "\n"
 "Аргумент <b>-savedat</b> может быть передан в случае, если необходимо "
 "сохранить файлы данных; название файла будет выведено в журнал. В качестве "
-"альтернативы, для указания названия файла, куда сохранить данные, можно "
+"альтернативы, для указания названия файла для сохранения данных, можно "
 "использовать опцию <b>-filename=</b>. (Опция <b>-filename=</b> подразумевает "
 "<b>-savedat</b>.)\n"
 "\n"
@@ -22573,7 +22572,7 @@ msgstr ""
 
 #: src/core/command_def.h:218
 msgid "Resets the magnitude calibration to 0. See SETMAG"
-msgstr "Сбрасывает калибровку блеска к 0. См. SETMAG"
+msgstr "Сбрасывает калибровку звёздной величины к 0. См. SETMAG"
 
 #: src/core/command_def.h:219
 msgid ""
@@ -25928,7 +25927,7 @@ msgstr ""
 
 #: src/gui/callbacks.c:979
 msgid "Luminance"
-msgstr "Светимость"
+msgstr "Яркость"
 
 #: src/gui/callbacks.c:1011
 #, c-format
@@ -25986,7 +25985,7 @@ msgstr "неизвестный"
 #: src/gui/callbacks.c:1597
 #, c-format
 msgid "Binning %d x %d is not supported\n"
-msgstr "Бинниг %d × %d не поддерживается\n"
+msgstr "Биннинг %d × %d не поддерживается\n"
 
 #: src/gui/callbacks.c:1747 src/gui/callbacks.c:1889
 #, c-format
@@ -26727,8 +26726,8 @@ msgid ""
 "pixels. Tri-profiles always plot luminance along each profile"
 msgstr ""
 "Создаёт 3 параллельных профиля интенсивности, разделённые указанным "
-"количеством пикселей. Такие графики всегда отображают светимость вдоль "
-"каждого профиля"
+"количеством пикселей. Такие графики всегда отображают яркость вдоль каждого "
+"профиля"
 
 #: src/gui/cut.c:1103
 msgid "Tri-profile offset (px)"
@@ -26906,9 +26905,9 @@ msgid ""
 "Not all colour channels are selected. Human luminance colour model cannot be "
 "used: setting even weighted luminance colour model."
 msgstr ""
-"Не все цветовые каналы выбраны. Модель относительной чувствительности "
-"человеческого глаза не может быть использована: устанавливаем "
-"равновзвешенную цветовую модель."
+"Не все цветовые каналы выбраны. Модель яркости с учётом чувствительности "
+"глаза не может быть использована: устанавливается равновзвешенная модель "
+"яркости."
 
 #: src/gui/histogram.c:170 src/gui/histogram.c:1183 src/gui/histogram.c:1872
 msgid ""
@@ -29586,7 +29585,7 @@ msgstr "Изображения HEIF и AVIF"
 #: src/io/conversion.c:253
 #, c-format
 msgid "Supported file types: %s\n"
-msgstr "Поддерживаемые форматы: %s\n"
+msgstr "Поддерживаемые типы файлов: %s\n"
 
 #: src/io/conversion.c:399
 msgid ""
@@ -31489,7 +31488,7 @@ msgstr "GCVS"
 
 #: src/io/siril_catalogues.c:290
 msgid "Gaia DR3 Variability"
-msgstr "Вариативность Gaia DR3"
+msgstr "Переменность Gaia DR3"
 
 #: src/io/siril_catalogues.c:292
 msgid "PGC"
@@ -31501,7 +31500,7 @@ msgstr "Архив экзопланет"
 
 #: src/io/siril_catalogues.c:296
 msgid "IMCCE solar system"
-msgstr "IMCCE Солнечная система"
+msgstr "Каталог Солнечной системы IMCCE"
 
 #: src/io/siril_catalogues.c:298
 msgid "AAVSO VSP Chart"
@@ -32682,7 +32681,7 @@ msgid ""
 "\n"
 "%s\n"
 msgstr ""
-"ОШИБКА: не удалось выполнить проверку Python.\n"
+"ОШИБКА: проверка Python не пройдена.\n"
 "\n"
 "%s\n"
 
@@ -32692,7 +32691,7 @@ msgid ""
 "ERROR: Failed to execute venv creation command.\n"
 "%s\n"
 msgstr ""
-"ОШИБКА: не удалось выполнить команду создания вирт. окружения.\n"
+"ОШИБКА: не удалось выполнить команду создания venv.\n"
 "%s\n"
 
 #: src/io/siril_pythonmodule.c:2789
@@ -32701,7 +32700,7 @@ msgid ""
 "ERROR: Failed to create virtual environment.\n"
 "%s\n"
 msgstr ""
-"ОШИБКА: Не удалось создать виртуальное окружение.\n"
+"ОШИБКА: не удалось создать виртуальное окружение:\n"
 "%s\n"
 
 #: src/io/siril_pythonmodule.c:2793
