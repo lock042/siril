@@ -143,6 +143,7 @@ static void start_stacking() {
 	stackparam.coeff.scale = NULL;
 	stackparam.method =	stacking_methods[gtk_combo_box_get_active(method_combo)];
 	gboolean weighing_is_enabled = gtk_widget_get_visible(GTK_WIDGET(weighing_combo));
+	stackparam.weighting_type = NO_WEIGHT;
 	if (weighing_is_enabled) {
 		int weight_type = gtk_combo_box_get_active(weighing_combo);
 		if (weight_type == NOISE_WEIGHT) {
@@ -150,11 +151,9 @@ static void start_stacking() {
 			if (norm_type == NO_NORM) {
 				siril_log_color_message(_("Weighting by noise is allowed only if normalization has been activated, ignoring weights.\n"), "red");
 				weight_type = NO_WEIGHT;
-			} else
-				stackparam.weighting_type = norm_type;
-		} else {
-			stackparam.weighting_type = weight_type;
+			}
 		}
+		stackparam.weighting_type = weight_type;
 	}
 	stackparam.equalizeRGB = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(RGB_equal)) && gtk_widget_is_visible(RGB_equal)  && (gtk_combo_box_get_active(norm_combo) != NO_NORM);
 	stackparam.lite_norm = gtk_toggle_button_get_active(fast_norm);

@@ -7,6 +7,7 @@ siril-1.4.7
 * Fixed rejection stopping at about half of the frames instead of 4 (#2051)
 * Fixed Curves dropping the ICC profile of the image on undo or cancel (#1978)
 * Fixed percentage filtering on roundness, number of stars and quality accepting all images when some had no registration data (#2004)
+* Fixed GUI stacking with noise weighting using the star count, FWHM or number of images instead, depending on the normalization (#2057)
 
 siril-1.4.6
 12/17/26
