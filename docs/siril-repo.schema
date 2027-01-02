@@ -1,0 +1,71 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "siril-repo.json",
+  "description": "Describes a repository of Siril scripts. This file is required in the main directory of the repository. Example: {\"schema\": 1, \"name\": \"My scripts\", \"author\": \"My name\", \"scripts\": {\"processing/Example.py\": {\"name\": \"Example\", \"summary\": \"What it does\", \"version\": \"1.0.0\"}}}. Siril finds the scripts by where they are: .py and .ssf files must be directly in a directory named preprocessing, processing or utility, as processing/Example.py, or in a directory of the same name there with their other files, as processing/Example/Example.py. Files in other places are not listed. Symbolic links and submodules are not supported.",
+  "type": "object",
+  "required": [
+    "schema",
+    "name",
+    "author"
+  ],
+  "properties": {
+    "schema": {
+      "description": "Version of this format",
+      "const": 1
+    },
+    "name": {
+      "description": "Name of the repository, shown in the menus",
+      "type": "string",
+      "minLength": 1
+    },
+    "author": {
+      "description": "Who makes these scripts",
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "description": "What the scripts are for, in one line",
+      "type": "string",
+      "minLength": 1
+    },
+    "homepage": {
+      "description": "Address of a page about the scripts",
+      "type": "string",
+      "minLength": 1,
+      "format": "uri"
+    },
+    "support": {
+      "description": "Address where users can ask for help",
+      "type": "string",
+      "minLength": 1,
+      "format": "uri"
+    },
+    "scripts": {
+      "description": "Optional details of the scripts. The names are their paths in the repository",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^(preprocessing|processing|utility)/([^/]+|([^/]+)/\\3)\\.(py|ssf)$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "description": "Shown in the menus instead of the file name",
+            "type": "string",
+            "minLength": 1
+          },
+          "summary": {
+            "description": "What the script does, in one line",
+            "type": "string",
+            "minLength": 1
+          },
+          "version": {
+            "description": "Shown to the user. Siril does not compare it",
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}
