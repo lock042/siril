@@ -371,45 +371,37 @@ static double regdata_nbstars(regdata *reg) { return (double)reg->number_of_star
 /* from a percentage, find the lowest or highest accepted registration property
  * value for image filtering in sequences. */
 static double generic_compute_accepted_value(sequence *seq, int layer, double percent, gboolean lower_is_better, regdata_selector datasel) {
-	int i, number_images_with_data;
 	double threshold, *val;
-	double extreme_value = lower_is_better ? DBL_MAX : DBL_MIN;
 	if (layer < 0 || !seq->regparam || !seq->regparam[layer]) {
 		return 0.0;
 	}
 	val = malloc(seq->number * sizeof(double));
 	if (!val) return 0.0;
 
-	// copy values
-	for (i = 0; i < seq->number; i++) {
+	// copy only available values
+	int n = 0;
+	for (int i = 0; i < seq->number; i++) {
 		double data = datasel(&seq->regparam[layer][i]);
-		val[i] = data <= 0.0f ? extreme_value : data;
+		if (data > 0.0)
+			val[n++] = data;
 	}
-
-	//sort values
-	quicksort_d(val, seq->number);
-
-	if (val[seq->number-1] != extreme_value) {
-		number_images_with_data = seq->number;
-	} else {
-		for (i = 0; i < seq->number; i++)
-			if (val[i] == extreme_value)
-				break;
-		number_images_with_data = i;
+	if (!n) {
+		free(val);
+		return 0.0;
+	}
+	if (n < seq->number) {
 		siril_log_warning(_("Warning: some images don't have information available for best "
 				"images selection, using only available data (%d images on %d).\n"),
-				number_images_with_data, seq->number);
+				n, seq->number);
 	}
 
+	quicksort_d(val, n);
+
 	// get highest or lowest accepted (threshold)
-	double images_number = (double)(number_images_with_data - 1);
-	if (lower_is_better) {
+	double images_number = (double)(n - 1);
+	if (lower_is_better)
 		threshold = val[(int)(percent * images_number / 100.0)];
-		if (threshold == extreme_value)
-			threshold = 0.0;
-	} else {
-		threshold = val[(int)((100.0 - percent) * images_number / 100.0)];
-	}
+	else threshold = val[(int)((100.0 - percent) * images_number / 100.0)];
 
 	free(val);
 	return threshold;

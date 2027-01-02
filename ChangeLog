@@ -168,6 +168,7 @@ siril-1.4.7
 * Fixed spurious "Cannot create sequence" warning after conversion or sequence processing (#2054)
 * Fixed rejection stopping at about half of the frames instead of 4 (#2051)
 * Fixed Curves dropping the ICC profile of the image on undo or cancel (#1978)
+* Fixed percentage filtering on roundness, number of stars and quality accepting all images when some had no registration data (#2004)
 
 siril-1.4.6
 12/17/26
